@@ -865,9 +865,7 @@ mod tests {
             prepare_in_the_fixture_repository();
             return;
         }
-        let fixture = GitRepository::builder(GitFixture::Unborn)
-            .build()
-            .expect("repository");
+        let fixture = GitRepository::in_process(GitFixture::Unborn);
         // The shared fixture's fixed clock is older than the first sweep's window.
         let git = |arguments: &[&str]| {
             let status = Command::new("git") // lint-subprocess-via-runner: ok test-only helper builds a throwaway repository

@@ -5636,9 +5636,7 @@ mod tests {
 
     #[test]
     fn prefetch_command_writes_the_private_handoff_from_typed_github_data() {
-        let repository = GitRepository::builder(GitFixture::Unborn)
-            .build()
-            .expect("fixture repository");
+        let repository = GitRepository::in_process(GitFixture::Unborn);
         repository
             .write(
                 "python/larch/bug.py",
@@ -5969,9 +5967,7 @@ mod tests {
     #[test]
     #[allow(clippy::too_many_lines)] // One fixture verifies every required evidence outcome and fallback.
     fn prefetch_bundle_collects_bounded_synced_main_evidence() {
-        let repository = GitRepository::builder(GitFixture::Unborn)
-            .build()
-            .expect("fixture repository");
+        let repository = GitRepository::in_process(GitFixture::Unborn);
         repository
             .write("python/larch/bug.py", b"def old_name():\n    return 1\n")
             .expect("initial source");
@@ -6236,9 +6232,7 @@ mod tests {
 
     #[test]
     fn runtime_ranks_unique_shas_and_maps_static_harnesses() {
-        let repository = GitRepository::builder(GitFixture::Unborn)
-            .build()
-            .expect("fixture repository");
+        let repository = GitRepository::in_process(GitFixture::Unborn);
         repository
             .write("README.md", b"first runtime commit\n")
             .expect("first source");
@@ -6295,9 +6289,7 @@ mod tests {
 
     #[test]
     fn runtime_command_discovers_and_executes_a_changed_python_test() {
-        let repository = GitRepository::builder(GitFixture::Unborn)
-            .build()
-            .expect("fixture repository");
+        let repository = GitRepository::in_process(GitFixture::Unborn);
         repository
             .write("README.md", b"initial runtime fixture\n")
             .expect("initial source");
@@ -6661,9 +6653,7 @@ mod tests {
             .join("\n");
         ledger_text.push_str("\nnot-json\n");
         fs::write(&ledger, ledger_text).expect("ledger");
-        let repository = GitRepository::builder(GitFixture::Unborn)
-            .build()
-            .expect("fixture sweep repository");
+        let repository = GitRepository::in_process(GitFixture::Unborn);
         repository
             .write("README.md", b"sweep report fixture\n")
             .expect("sweep fixture source");

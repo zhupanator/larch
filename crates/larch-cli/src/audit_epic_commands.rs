@@ -1444,8 +1444,9 @@ mod tests {
     fn epic_leaf_opening(epic: u64) -> String {
         umbrella_leaf_opening_text(&epic.to_string())
     }
+    use crate::release_worktree::tests::of_worktrees;
     use larch_test_support::{
-        GitFixture, GitFixtureError, GitRepository, HttpResponseBuilder, IssueServiceExchange,
+        AnsweringRunner, GitFixture, GitRepository, HttpResponseBuilder, IssueServiceExchange,
         IssueServiceStub,
     };
     use serde_json::{Value, json};
@@ -3150,17 +3151,35 @@ mod tests {
         assert_eq!(server.finish().expect("stub completed").len(), 1);
     }
 
+    /// A repository that is its own `origin`, whose `main` is where a fetch finds it.
+    pub(super) fn own_origin() -> GitRepository {
+        crate::programs::set_test_programs(std::sync::Arc::new(AnsweringRunner::new(|asked| {
+            let line = asked.line();
+            let arguments = line.strip_prefix(&["git"])?;
+            match arguments {
+                [
+                    "fetch",
+                    "--no-tags",
+                    "--quiet",
+                    "origin",
+                    "refs/heads/main:refs/remotes/origin/main",
+                ] => Some(larch_test_support::ProcessOutputBuilder::success().build()),
+                _ => of_worktrees(arguments).then(|| asked.git(arguments)),
+            }
+        })));
+        let repository = GitRepository::in_process(GitFixture::Refs);
+        let root = repository.root().to_str().expect("UTF-8 root");
+        let added = repository.git(["remote", "add", "origin", root]);
+        assert!(added.expect("add origin").success());
+        repository
+    }
+
     #[test]
     fn remove_worktree_deletes_a_real_detached_worktree_directory() {
-        let repository = match GitRepository::builder(GitFixture::Refs).build() {
-            Ok(repository) => repository,
-            Err(GitFixtureError::Skip(skip)) => {
-                use std::io::Write;
-                let _ = writeln!(std::io::stderr(), "explicit capability skip: {skip}");
-                return;
-            }
-            Err(error) => panic!("git fixture failed: {error}"),
-        };
+        crate::programs::set_test_programs(std::sync::Arc::new(AnsweringRunner::git_in_process(
+            of_worktrees,
+        )));
+        let repository = GitRepository::in_process(GitFixture::Refs);
 
         let session_root = tempfile::tempdir().expect("session root");
         let worktree = session_root.path().join("worktree");

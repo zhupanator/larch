@@ -215,11 +215,17 @@ repositories, which larch and the installed `git` read.
 - `init` and `clone` leave out the samples of `git`: hooks, a description and an
   empty `info/exclude`.
 
+`index_info` puts entries into the index as `git update-index --index-info` does.
+`GitRepository::in_process(fixture)` gives a `GitFixture` that every later command
+of the test changes in process too; `GitRepository::builder` gives one for the
+installed `git`.
+
 A unit test also answers the `git` calls of larch itself. `AskedCommand::git`
 carries out what a command would have changed. An answer is for one whole command
 line, or hands the line that larch gave to the in-process `git`, so that a wrong
 command has its wrong effect. What such an answer relies on in `git` is held by a
-test of the installed one, in the `*_git.rs` files of `crates/larch-cli/tests/`.
+test of the installed one, in the `*_git.rs` files of `crates/larch-cli/tests/`:
+`recorded_git.rs` has it give the answers that only print.
 
 `prepared(key, build)` builds a setup once in a process and gives each test a
 private copy, on macOS as one `clonefile` of the whole folder. Give the key all

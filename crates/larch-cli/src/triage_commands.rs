@@ -1711,14 +1711,19 @@ mod tests {
         plan_valid_update, pull_request_head, recheck_verdict, restored_title, title_mutation,
         url_path, valid_mutation, valid_read_back,
     };
-    use crate::argparse_compat::parse_with_flags;
+    use crate::{argparse_compat::parse_with_flags, programs::set_test_programs};
     use larch_adapters::runtime::LarchRuntime;
     use larch_core::{
         BUG_PREFIX, DONE_PREFIX, GitHubIssue, GitHubIssueState, GitHubLabel, GitHubRepositoryRef,
         IssueMutationField, IssueMutationRequest, IssueMutationSnapshot, TRIAGE_MARKER_END,
         TRIAGE_MARKER_START, TRIAGED_TAG,
     };
-    use std::{collections::BTreeSet, ffi::OsString, sync::Mutex};
+    use larch_test_support::{AnsweringRunner, ProcessOutputBuilder};
+    use std::{
+        collections::BTreeSet,
+        ffi::OsString,
+        sync::{Arc, Mutex},
+    };
 
     fn snapshot(title: &str, body: &str, labels: &[&str], comments: &[&str]) -> TriageSnapshot {
         TriageSnapshot {
@@ -2483,6 +2488,10 @@ mod tests {
 
     #[test]
     fn the_git_version_probe_runs_bounded_and_reports_success() {
+        set_test_programs(Arc::new(AnsweringRunner::new(|asked| {
+            let version = ProcessOutputBuilder::success().stdout("git version 2.56.0\n");
+            (asked.line() == ["git", "--version"]).then(|| version.build())
+        })));
         assert_eq!(
             super::probe(&os_arguments(&["--name", "git-version"])),
             std::process::ExitCode::SUCCESS

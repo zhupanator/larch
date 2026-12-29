@@ -14,12 +14,14 @@ mod arguments;
 mod branches;
 mod commits;
 mod create;
+mod index_info;
 mod merges;
 mod reads;
 mod remotes;
 mod worktrees;
 
 use arguments::{Parsed, parse};
+pub use index_info::index_info;
 pub use merges::merge_conflicts;
 
 /// The name, address and date of every commit that sets no other.

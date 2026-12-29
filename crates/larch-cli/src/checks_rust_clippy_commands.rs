@@ -980,17 +980,8 @@ mod tests {
 
     // ---- Real-fixture coverage over Git discovery and Cargo metadata ----
 
-    use std::{fs, path::Path, path::PathBuf, process::Command};
-
-    fn git(root: &Path, args: &[&str]) {
-        let status = Command::new("git") // lint-subprocess-via-runner: ok test-only Git fixture
-            .arg("-C")
-            .arg(root)
-            .args(args)
-            .status()
-            .expect("run git fixture");
-        assert!(status.success(), "git {args:?} failed");
-    }
+    use larch_test_support::{RunFolder, git};
+    use std::{fs, path::Path, path::PathBuf};
 
     fn write(root: &Path, rel: &str, body: &str) {
         let path = root.join(rel);
@@ -998,11 +989,9 @@ mod tests {
         fs::write(path, body).expect("file");
     }
 
-    fn init_repo() -> tempfile::TempDir {
-        let dir = tempfile::tempdir().expect("repo");
+    fn init_repo() -> RunFolder {
+        let dir = RunFolder::new();
         git(dir.path(), &["init", "--quiet", "--initial-branch", "main"]);
-        git(dir.path(), &["config", "user.email", "t@example.invalid"]);
-        git(dir.path(), &["config", "user.name", "T"]);
         dir
     }
 

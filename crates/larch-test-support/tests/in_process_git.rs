@@ -5,12 +5,15 @@ use std::{
     ffi::OsStr,
     fmt::Write as _,
     fs,
+    io::Write as _,
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Stdio},
     sync::OnceLock,
 };
 
-use larch_test_support::{RunFolder, git, git_try, merge_conflicts, prepared, sorted_config};
+use larch_test_support::{
+    RunFolder, git, git_try, index_info, merge_conflicts, prepared, sorted_config,
+};
 
 /// A file with the settings that the one in process has without being told.
 fn settings() -> &'static Path {
@@ -1144,6 +1147,77 @@ fn the_last_worktree_leaves_nothing() {
         side.git("repo", "worktree remove --force @/work");
         assert!(!side.path("repo/.git/worktrees").exists());
     });
+}
+
+#[test]
+fn index_info_sets_entries_that_have_no_file() {
+    let id = "0123456789012345678901234567890123456789";
+    let mut lines: Vec<Vec<u8>> = [
+        format!("160000 {id} 0\tmodule"),
+        format!("100644 {id} 1\tdir/b.txt"),
+        format!("100755 {id} 2\tdir/b.txt"),
+        format!("100644 {id} 3\tdir/b.txt"),
+        format!("0 {} 0\ta.txt", "0".repeat(40)),
+        format!("100644 {id} 0\t"),
+    ]
+    .map(String::into_bytes)
+    .into();
+    // macOS refuses such a file name; the index takes it.
+    lines[5].extend(b"\xff.txt");
+    let lines: Vec<&[u8]> = lines.iter().map(Vec::as_slice).collect();
+    let staged =
+        |repository: &Path| installed(repository, &["ls-files", "--stage"]).expect("ls-files");
+    let [ours, theirs] = [(), ()].map(|()| {
+        let folder = RunFolder::new();
+        let at = folder.path();
+        git(at, &["init", "-q"]);
+        fs::create_dir(at.join("dir")).expect("folder");
+        for name in ["a.txt", "dir/b.txt"] {
+            fs::write(at.join(name), "text\n").expect(name);
+        }
+        git(at, &["add", "-A"]);
+        folder
+    });
+    index_info(ours.path(), &lines);
+    let mut command = Command::new("git") // lint-subprocess-via-runner: ok the installed git is what the contract compares with
+        .args(["update-index", "--index-info"])
+        .current_dir(theirs.path())
+        .stdin(Stdio::piped())
+        .spawn()
+        .expect("the installed git");
+    let mut input = command.stdin.take().expect("input");
+    input.write_all(&lines.join(&b'\n')).expect("lines");
+    input.write_all(b"\n").expect("the last line's end");
+    drop(input);
+    assert!(command.wait().expect("the installed git").success());
+    assert_eq!(staged(ours.path()), staged(theirs.path()));
+}
+
+#[test]
+fn index_info_takes_only_whole_ids_and_plain_paths() {
+    let id = "0123456789012345678901234567890123456789";
+    for line in [
+        "100644 01234567 0\ta.txt".to_owned(),
+        format!("100644 {id} 01\ta.txt"),
+        format!("100644 {id} +1\ta.txt"),
+        format!("100644 {id} 4\ta.txt"),
+        format!("100644 {} 0\ta.txt", "0".repeat(40)),
+        format!("0 {id} 0\ta.txt"),
+        format!("100644 {id} 0\tconflict.txt"),
+        format!("0 {} 0\tconflict.txt", "0".repeat(40)),
+        format!("100644 {id} 0\t\"a.txt\""),
+        format!("100644 {id} 0\ta.txt\n100644 {id} 0\tb.txt"),
+    ] {
+        let folder = RunFolder::new();
+        git(folder.path(), &["init", "-q"]);
+        let conflict = [1, 2].map(|stage| format!("100644 {id} {stage}\tconflict.txt"));
+        index_info(
+            folder.path(),
+            &[conflict[0].as_bytes(), conflict[1].as_bytes()],
+        );
+        let refused = std::panic::catch_unwind(|| index_info(folder.path(), &[line.as_bytes()]));
+        assert!(refused.is_err(), "{line}");
+    }
 }
 
 #[test]

@@ -275,6 +275,7 @@ fn text(value: Option<&OsStr>) -> String {
 mod commands_tests {
     use super::fixtures::*;
     use super::*;
+    use larch_test_support::git;
 
     fn render_arguments(arguments: &[OsString]) -> Vec<String> {
         arguments
@@ -393,8 +394,8 @@ mod commands_tests {
     //
     // `run_dispatch` runs its `implement step2-dispatch` child, and
     // `mark_step2_telemetry`'s timing mark, through the verified-larch process
-    // owner. Both go through one real `scripts/larch.sh` stub under a fixture
-    // plugin root. A request observer records the actual parent deadline.
+    // owner. The fixture answers for its `scripts/larch.sh`. A
+    // request observer records the actual parent deadline.
 
     /// A `run-dispatch` fixture whose `scripts/larch.sh` answers `timing mark`
     /// and forwards `child_stdout` as the `implement step2-dispatch` child's
@@ -405,7 +406,7 @@ mod commands_tests {
         let dir = tempfile::tempdir().expect("tmpdir");
         let repo_root = dir.path().join("repo-root");
         fs::create_dir_all(&repo_root).expect("repo root");
-        test_git(&repo_root, &["init", "--quiet"]);
+        git(&repo_root, &["init", "--quiet"]);
         let repo_root = fs::canonicalize(repo_root).expect("canonical repo root");
         let plugin_root = dir.path().join("plugin-root");
         fs::create_dir_all(&plugin_root).expect("plugin root");
@@ -420,12 +421,17 @@ mod commands_tests {
         test_write_fixture(&dir.path().join("feature-description.txt"), "feature\n");
         test_write_fixture(&dir.path().join("plan.txt"), "plan\n");
         let observed_cwd = dir.path().join("step2-child-cwd.txt");
-        let script = format!(
-            "#!/usr/bin/env bash\nset -euo pipefail\ncase \"${{1:-}} ${{2:-}}\" in\n  \"timing mark\")\n    exit 0\n    ;;\n  \"implement step2-dispatch\")\n    pwd > '{observed_cwd}'\n    [ \"$PWD\" = '{repo_root}' ] || exit 42\n    cat <<'STUBOUT'\n{child_stdout}\nSTUBOUT\n    exit 0\n    ;;\n  *)\n    exit 0\n    ;;\nesac\n",
-            observed_cwd = observed_cwd.display(),
-            repo_root = repo_root.display(),
-        );
-        test_stub_larch_sh(&plugin_root, &script);
+        let child_stdout = format!("{child_stdout}\n");
+        let launcher = plugin_root.join("scripts/larch.sh");
+        test_answer_programs(move |asked, words| {
+            if words.starts_with(&["implement", "step2-dispatch"]) {
+                assert_eq!(asked.directory, repo_root);
+                assert_eq!(Path::new(asked.line()[0]), launcher);
+                test_write_fixture(&observed_cwd, &format!("{}\n", asked.directory.display()));
+                return Some(child_stdout.clone());
+            }
+            Some(String::new())
+        });
         dir
     }
 

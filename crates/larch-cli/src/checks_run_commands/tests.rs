@@ -90,6 +90,11 @@ mod private_file_tests {
     /// Set in the process of a test below that finds its `cargo` on `PATH`.
     const APART: &str = "LARCH_TEST_CHECK_APART";
     const PASS: &str = "printf '\\nrunning 1 test\\ntest a ... ok\\n\\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\\n\\n'\nprintf '    Finished `test` profile [unoptimized] target(s) in 0.50s\\n     Running unittests src/lib.rs (x)\\n' >&2\n";
+    /// What [`PASS`] prints on stdout and on stderr.
+    const SAID: (&str, &str) = (
+        "\nrunning 1 test\ntest a ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+        "    Finished `test` profile [unoptimized] target(s) in 0.50s\n     Running unittests src/lib.rs (x)\n",
+    );
 
     /// Run `test` in a process of its own, whose `PATH` begins with the `bin` of
     /// a private directory, and give it that directory. It is the calling test,
@@ -144,6 +149,12 @@ mod private_file_tests {
             assert_eq!(exit, 83, "{answer}");
             assert!(answer.starts_with("check timed out: "), "{answer}");
             assert_eq!(record.verdict, Verdict::TimedOut);
+            // What it said before the limit is kept whole.
+            for (name, said) in [(STDOUT_FILE, SAID.0), (STDERR_FILE, SAID.1)] {
+                let kept = fs::read_to_string(home.join("run/checks/1").join(name));
+                assert_eq!(kept.expect(name), said, "{name}");
+            }
+            assert!(record.log_complete);
             let pids = fs::read_to_string(home.join("repo/pids")).expect("pids");
             let pids: Vec<i32> = pids.lines().filter_map(|line| line.parse().ok()).collect();
             assert_eq!(pids.len(), 2, "{pids:?}");
@@ -161,30 +172,33 @@ mod private_file_tests {
         });
     }
 
-    /// No summary before the limit, and a check that answers the stop with a
-    /// status of its own, which stays the failure it is.
+    /// Both ways in which a check goes when larch stops it: the signal ends it,
+    /// or it is quicker and exits with a status of its own, as `make` does whose
+    /// recipe went first. Larch ended it either way, so both are the same end.
     #[test]
-    fn a_time_limit_hides_no_status_and_needs_no_summary() {
+    fn a_time_limit_is_told_whatever_status_the_check_then_gives() {
         let _starts = larch_unit_test_starts::starting_programs_here_or_in_child(APART);
         apart(|home| {
-            for (script, status, verdict, shown) in [
+            for (script, own) in [
                 (
                     "echo building >&2\necho ready > mark\nexec sleep 900\n",
-                    83,
-                    Verdict::TimedOut,
-                    "building",
+                    false,
                 ),
                 (
-                    "trap 'exit 7' TERM\nsleep 900 &\necho ready > mark\nwait\n",
-                    7,
-                    Verdict::Failed,
-                    "why: ",
+                    "trap 'exit 2' TERM\necho building >&2\nsleep 900 &\necho ready > mark\nwait\n",
+                    true,
                 ),
             ] {
                 let (answer, exit, record) = stopped_at_its_limit(home, script, "mark");
-                assert_eq!(exit, status, "{answer}");
-                assert_eq!(record.verdict, verdict);
-                assert!(answer.contains(shown), "{answer}");
+                assert_eq!((exit, record.exit), (83, 83), "{answer}");
+                assert_eq!(
+                    (record.end, record.verdict),
+                    (CheckEnd::TimedOut, Verdict::TimedOut)
+                );
+                assert!(answer.starts_with("check timed out: "), "{answer}");
+                assert!(answer.contains("building"), "{answer}");
+                let told = answer.contains("\nwhy: the check exited 2 during the stop\n");
+                assert_eq!(told, own, "{answer}");
             }
         });
     }
@@ -390,14 +404,18 @@ mod private_file_tests {
                 "check failed: make says: the check itself exited 7; larch exits 7; ",
             ),
         ] {
-            // A deadline that stopped the check leaves no exit 0 of its own.
+            // A deadline that stopped the check leaves it no status of its own.
             let stopped = lost(ProcessErrorKind::TimedOut, code);
+            assert_eq!(stopped.end, CheckEnd::TimedOut);
+            assert_eq!(stopped.stopped.is_some(), code != 0, "{stopped:?}");
+            // A signal to larch leaves it a failing one.
+            let cancelled = lost(ProcessErrorKind::Cancelled, code);
             let end = if code == 0 {
-                CheckEnd::TimedOut
+                CheckEnd::Cancelled
             } else {
                 CheckEnd::Exited(code)
             };
-            assert_eq!(stopped.end, end);
+            assert_eq!(cancelled.end, end);
             let ended = lost(ProcessErrorKind::Capture, code);
             assert_eq!(ended.end, CheckEnd::Exited(code));
             let check = prepared(home.path(), "says").expect("prepared");

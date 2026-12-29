@@ -27,7 +27,7 @@ use larch_core::implement_epic::{
         AccessTier, Account, ApprovalTarget, Approvals, AuditItem, AuditPage, Branch, BranchCommit,
         ChangeRequest, ChangeSize, ChangeState, Closer, Comment, Commit, CommitRead, DefaultCi,
         EpicView, Failure, FailureKind, ForgeKind, Gate, Issue, IssueClosure, IssueText, Kept,
-        LastEditor, LiftReport, LiftRequest, MergeResult, Mergeability, OpenChanges, Parent,
+        LastEditor, LiftReport, LiftRequest, MergeResult, Mergeability, Moved, OpenChanges, Parent,
         Pipeline, RebaseResult, RebaseWait, Recovery, RepoSettings, Requirement, Resolution,
         RunForge, RunFuture, SourceClone, SquashPolicy, StartResult, UpdateResult,
     },
@@ -98,9 +98,8 @@ pub struct FakeChange {
     pub merge_commit: Option<String>,
     pub squash_commit: Option<String>,
     pub mergeable: Mergeability,
-    /// `Behind` is a stale base, not a rebase the forge asks for.
-    pub stale_base: bool,
-    /// The head lacks the target's tip; a `Behind` one always does.
+    /// The head lacks the target's tip and the forge insists on it; a
+    /// `Behind` one always does.
     pub behind: bool,
     pub queue: bool,
     pub merge_base: Option<String>,
@@ -332,6 +331,12 @@ pub struct FakeState {
     /// Read names (`current_user`, `access_level`, `issue_editors`) that fail
     /// as a forge outage.
     pub failing: BTreeSet<String>,
+    /// Where the repository went: once set, every operation is refused as
+    /// moved there.
+    pub moved: Option<Moved>,
+    /// Where each old name's repository went: a read of an epic or a
+    /// change of that project is refused as moved there, and no other call is.
+    pub moved_projects: BTreeMap<String, Moved>,
     /// Operation names that fail as a 502 this many more times.
     pub fail_times: BTreeMap<String, u32>,
     /// Operations named in `fail_times` first pass this many more times.
@@ -546,7 +551,6 @@ impl FakeRunForge {
                 merge_commit: None,
                 squash_commit: None,
                 mergeable: Mergeability::Clean,
-                stale_base: false,
                 behind: false,
                 queue: false,
                 merge_base: Some("ba5e000".to_owned()),
@@ -606,6 +610,9 @@ impl FakeRunForge {
         }
         let (denied, failing) = {
             let mut state = self.state();
+            if let Some(place) = state.moved.clone() {
+                return Err(Failure::moved(place));
+            }
             if let Some(refusal) = state
                 .refusals
                 .get_mut(operation)
@@ -962,7 +969,6 @@ impl FakeRunForge {
                 .rsplit_once('!')
                 .map(|(_, iid)| format!("gid://gitlab/MergeRequest/{iid}")),
             mergeable: change.mergeable.clone(),
-            stale_base: change.stale_base,
             behind: change.behind || change.mergeable == Mergeability::Behind,
             queue: change.queue,
             merge_base: change.merge_base.clone(),
@@ -1325,7 +1331,7 @@ const fn merge_status(item: &FakeChange) -> Option<MergeStatus> {
     }
     Some(match item.mergeable {
         Mergeability::Conflict => MergeStatus::Conflict,
-        Mergeability::Behind if !item.stale_base => MergeStatus::Behind,
+        Mergeability::Behind => MergeStatus::Behind,
         _ => MergeStatus::Clear,
     })
 }
@@ -1364,6 +1370,10 @@ impl RunForge for FakeRunForge {
             return boxed(Err(failure));
         }
         let mut state = self.state();
+        let project = epic.split('#').next().unwrap_or(epic);
+        if let Some(place) = state.moved_projects.get(project) {
+            return boxed(Err(Failure::moved(place.clone())));
+        }
         if let Some(path) = state.watch.clone() {
             state.watched.push(format!("read {}", path.exists()));
         }
@@ -1726,6 +1736,10 @@ impl RunForge for FakeRunForge {
             return boxed(Err(failure));
         }
         let mut state = self.state();
+        let project = change.split(['#', '!']).next().unwrap_or(change);
+        if let Some(place) = state.moved_projects.get(project) {
+            return boxed(Err(Failure::moved(place.clone())));
+        }
         let status = Self::next_scripted(state.statuses.get_mut(change));
         if let (Some((status, checking)), Some(item)) = (status, state.changes.get_mut(change)) {
             item.mergeable = status;

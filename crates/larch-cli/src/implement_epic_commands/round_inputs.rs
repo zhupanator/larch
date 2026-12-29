@@ -11,6 +11,7 @@ use super::{
     publishing::{Destination, establish, reserved},
     read_optional_file,
     round_files::{self, check_pr},
+    write_atomic,
 };
 use larch_core::implement_epic::{
     checks::Files,
@@ -175,6 +176,11 @@ pub(super) fn known(run: &Run, step: &str, files: &Files) -> Result<Vec<String>,
 pub(super) fn last_read(dir: &Path, step: &str) -> Result<Vec<String>, String> {
     let names = all_file_names(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
     let mut files = Files::new();
+    if let Some(names) = round_files::renamed_file(dir)
+        && let Some(text) = read_evidence(&names)?
+    {
+        files.insert(inputs::RENAMED_FILE.to_owned(), text);
+    }
     for name in names.into_iter().filter(|name| inputs::is_record(name)) {
         if let Some(text) = read_evidence(&dir.join(&name))? {
             files.insert(name, text);
@@ -267,8 +273,14 @@ fn records_name(run: &Run, step: &str, pr: &String) -> Result<bool, String> {
 /// that out.
 fn refuse_carried(run: &Run, step: &str, pr: &str) -> Result<(), String> {
     let dir = run.dir.join("steps").join(step);
+    let files = trusted(&dir)?;
+    let names = |text: &str| {
+        inputs::mentions(text, pr)
+            || inputs::read_record(&files, text)
+                .is_some_and(|record| record.references().iter().any(|own| own == pr))
+    };
     for name in carried_records(&dir)? {
-        if read_evidence(&dir.join(&name))?.is_some_and(|text| inputs::mentions(&text, pr)) {
+        if read_evidence(&dir.join(&name))?.is_some_and(|text| names(&text)) {
             return Err(format!(
                 "whose {pr} is can't be told: {name} of step {step}, carried from an earlier session, names it and is not verified: run `round-fetch --step {step}` with its PRs"
             ));
@@ -506,6 +518,58 @@ pub(super) async fn shown(
     Ok(known || named || made_here(forge, dir, change).await?)
 }
 
+/// Add to `read`, the files a fetch chose, the run's proved names of moved
+/// repositories, and prove those its records need (#10130): the forge answers
+/// for an old name with the repository's number, and the present name is that
+/// number's. An equal PR number, head, branch or author proves nothing. The
+/// projects of the step's known PRs, given beside `step`, are not asked.
+///
+/// # Errors
+/// A repository that moved to a place that can't be read, and a file error.
+async fn prove_names(
+    forge: &dyn RunForge,
+    dir: &Path,
+    (step, mut asked): (&str, Vec<String>),
+    trusted: &Files,
+    read: &mut Files,
+) -> Result<(), String> {
+    let mut names = trusted
+        .get(inputs::RENAMED_FILE)
+        .cloned()
+        .unwrap_or_default();
+    read.insert(inputs::RENAMED_FILE.to_owned(), names.clone());
+    let records: Vec<Inputs> = inputs::records(step, read).collect();
+    for pr in records.iter().flat_map(|record| &record.prs) {
+        let project = project_of(&pr.reference).unwrap_or_default();
+        // A fork is a repository of its own. Any PR's route tells its move.
+        let fork = (pr.source_project != project)
+            .then(|| pr.reference.replacen(project, &pr.source_project, 1));
+        for reference in [Some(pr.reference.clone()), fork].into_iter().flatten() {
+            let project = project_of(&reference).unwrap_or_default().to_owned();
+            if project.is_empty() || asked.contains(&project) {
+                continue;
+            }
+            asked.push(project.clone());
+            // Any other answer is judged where the PR itself is read.
+            let Err(error) = forge.read_change(&reference).await else {
+                continue;
+            };
+            let Some(place) = error.moved.as_deref() else {
+                continue;
+            };
+            let (Some(id), Some(to)) = (place.id, &place.to) else {
+                return Err(format!("cannot read {reference}: {error}"));
+            };
+            names = inputs::with_renamed(&names, &project, to, id);
+            if let Some(file) = round_files::renamed_file(dir) {
+                write_atomic(&file, &names)?;
+            }
+        }
+    }
+    read.insert(inputs::RENAMED_FILE.to_owned(), names);
+    Ok(())
+}
+
 /// Take from `selection` each round's record that names a PR nothing shows to
 /// be the step's, with the additions to it: a `skipped` line for each. A record
 /// read from a PR shows its PRs to be the step's from then on, so it is held to
@@ -525,7 +589,10 @@ pub(super) async fn drop_foreign(
         .into_iter()
         .map(|pr| (pr, true))
         .collect();
-    let read = selection.files.clone();
+    let mut read = selection.files.clone();
+    let projects = of_step.keys().filter_map(|pr| project_of(pr));
+    let projects = projects.map(str::to_owned).collect();
+    prove_names(forge, &dir, (step, projects), &files, &mut read).await?;
     for record in inputs::records(step, &read) {
         for pr in record.references() {
             if !of_step.contains_key(&pr) {
@@ -791,7 +858,7 @@ pub(super) async fn bind(
     }
     let to = establish(forge, run, &own.step, call.pr, Some(own.round)).await?;
     let bound = |text: &str| {
-        let bound = Inputs::parse(text)
+        let bound = inputs::read_record(&files, text)
             .filter(|bound| (&bound.step, bound.round) == (&own.step, own.round))
             .ok_or_else(|| format!("{name} is no record of round {}", own.round))?;
         bound.differs(own).map_or(Ok(bound), |why| {

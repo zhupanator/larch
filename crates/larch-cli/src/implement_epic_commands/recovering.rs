@@ -45,7 +45,7 @@ use std::{
 /// an agent the operator said has stopped, the `<run dir>/<step>/files` that
 /// the run `<why>` names after [`INTO`] took over, or `-` for a session with
 /// nothing left.
-const RECOVERED: &str = "recovered.tsv";
+pub(super) const RECOVERED: &str = "recovered.tsv";
 
 /// The start of the `<why>` of files taken over, before the run's directory.
 const INTO: &str = "carried into ";

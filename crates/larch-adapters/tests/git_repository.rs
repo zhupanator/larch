@@ -606,6 +606,61 @@ fn configured_status_matches_git_for_clean_and_dirty_worktrees() {
     assert!(untracked_only.is_dirty());
 }
 
+/// `git` too must find a change made in the second of its index entry, once it
+/// wrote the index again: by a mark in it, or by the nanoseconds.
+#[test]
+fn a_change_in_the_second_of_the_index_matches_git() {
+    let Some(fixture) = fixture(GitFixture::Refs, GitObjectFormat::Sha1) else {
+        return;
+    };
+    // Set the dates of files and index in one second. The date of the last
+    // status change can't be set, so it isn't compared.
+    let date = |path: PathBuf, millis: u64| {
+        let time = std::time::UNIX_EPOCH + std::time::Duration::from_millis(millis);
+        let file = std::fs::File::options().write(true).open(path).unwrap();
+        file.set_modified(time).unwrap();
+    };
+    let second = 1_700_000_000_000;
+    git_ok(&fixture, ["config", "core.trustctime", "false"]);
+    for name in ["same.txt", "changed.txt"] {
+        date(fixture.write(name, b"one\n").unwrap(), second + 100);
+    }
+    git_ok(&fixture, ["add", "same.txt", "changed.txt"]);
+    git_ok(&fixture, ["commit", "--quiet", "-m", "one"]);
+    date(fixture.root().join(".git/index"), second + 150);
+    date(fixture.write("same.txt", b"one\n").unwrap(), second + 200);
+    date(
+        fixture.write("changed.txt", b"two\n").unwrap(),
+        second + 200,
+    );
+
+    let reader = GixRepository::open(fixture.root()).unwrap();
+    let agree = |when: &str| {
+        let status = reader.local_status(&StatusOptions::default()).unwrap();
+        let ours: Vec<_> = status
+            .index_to_worktree
+            .paths()
+            .map(|path| path.as_bytes().to_vec())
+            .collect();
+        // Without the optional lock, `git` leaves the index as it is.
+        let printed = git_bytes(
+            &fixture,
+            ["--no-optional-locks", "status", "--porcelain", "-uno", "-z"],
+        );
+        let gits: Vec<_> = printed
+            .split(|byte| *byte == 0)
+            .filter(|line| line.get(1) == Some(&b'M'))
+            .map(|line| line[3..].to_vec())
+            .collect();
+        assert_eq!(ours, gits, "{when}");
+        assert_eq!(ours, [b"changed.txt"], "{when}");
+    };
+    agree("with the first index");
+    fixture.write("other.txt", b"other\n").unwrap();
+    git_ok(&fixture, ["add", "other.txt"]);
+    agree("with an index written later");
+}
+
 #[test]
 fn conflicts_are_only_unmerged_and_preserve_all_index_stages() {
     let Some(conflict) = fixture(GitFixture::Conflict, GitObjectFormat::Sha1) else {

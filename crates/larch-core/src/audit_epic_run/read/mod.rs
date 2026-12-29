@@ -23,6 +23,7 @@
 pub mod anomalies;
 pub mod body;
 pub mod costs;
+pub mod earlier;
 pub mod evidence;
 pub mod forge_part;
 pub mod mentions;
@@ -432,8 +433,14 @@ impl Records {
     }
 
     /// Read each session's transcripts, as `find` finds them on this machine.
-    /// `limit` is the context at which a session agent drains.
-    pub fn read_transcripts(&mut self, epic: &str, limit: u64, find: impl Fn(&Session) -> Found) {
+    /// `epics` are the epic's reference and its [`earlier`] ones, and `limit` is
+    /// the context at which a session agent drains.
+    pub fn read_transcripts(
+        &mut self,
+        epics: &[&str],
+        limit: u64,
+        find: impl Fn(&Session) -> Found,
+    ) {
         let agents: BTreeSet<&str> = self
             .sessions
             .iter()
@@ -445,7 +452,7 @@ impl Records {
             .map(|session| {
                 let found = find(session);
                 (
-                    DriverTables::read(session, &found, epic, &agents, limit),
+                    DriverTables::read(session, &found, epics, &agents, limit),
                     AgentTables::read(session, &found),
                     WorkTables::read(session, &found),
                 )
@@ -835,6 +842,41 @@ impl Records {
         ]
     }
 
+    /// What the bindings and transcripts of the sessions gave.
+    fn transcript_counts(&self) -> Vec<String> {
+        let mut lines = vec![
+            format!(
+                "bindings {} of {}",
+                self.sessions
+                    .iter()
+                    .filter(|session| session.transcripts.is_bound)
+                    .count(),
+                self.sessions.len()
+            ),
+            format!(
+                "transcripts {} of {}",
+                self.sessions
+                    .iter()
+                    .map(|session| session.transcripts.read)
+                    .sum::<usize>(),
+                self.sessions
+                    .iter()
+                    .map(|session| session.transcripts.bound)
+                    .sum::<usize>()
+            ),
+        ];
+        lines.extend(self.agent_counts());
+        let earlier = self
+            .sessions
+            .iter()
+            .filter(|session| session.transcripts.is_earlier)
+            .count();
+        if earlier > 0 {
+            lines.push(format!("earlier-name {earlier}"));
+        }
+        lines
+    }
+
     /// The lines between `epic` and the forge part's, in order.
     #[must_use]
     pub fn counts(&self) -> Vec<String> {
@@ -915,27 +957,8 @@ impl Records {
                     handbacks().map(|[handbacks, _]| handbacks.len()).sum()
                 )
             ),
-            format!(
-                "bindings {} of {}",
-                self.sessions
-                    .iter()
-                    .filter(|session| session.transcripts.is_bound)
-                    .count(),
-                self.sessions.len()
-            ),
-            format!(
-                "transcripts {} of {}",
-                self.sessions
-                    .iter()
-                    .map(|session| session.transcripts.read)
-                    .sum::<usize>(),
-                self.sessions
-                    .iter()
-                    .map(|session| session.transcripts.bound)
-                    .sum::<usize>()
-            ),
         ];
-        lines.extend(self.agent_counts());
+        lines.extend(self.transcript_counts());
         lines
     }
 

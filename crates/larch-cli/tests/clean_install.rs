@@ -1874,6 +1874,11 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
         "loop-hold",
     ),
     CleanInstallCase::new(
+        "clean-install-implement-epic-loop-relocate",
+        "implement-epic",
+        "loop-relocate",
+    ),
+    CleanInstallCase::new(
         "clean-install-implement-epic-merge-target",
         "implement-epic",
         "merge-target",

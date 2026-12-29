@@ -511,7 +511,8 @@ fn run_kind(words: &[&str], stdout: &str, stderr: &str, end: &str) -> (Sandbox, 
     } else {
         sandbox.program(words[0], &format!("{script}\n"));
     }
-    let mut line = vec!["--timeout-s", if end.contains("sleep") { "3" } else { "3600" }];
+    // Nothing hangs on where the check is when the limit passes.
+    let mut line = vec!["--timeout-s", if end.contains("sleep") { "1" } else { "3600" }];
     line.extend(words);
     let (code, answer) = sandbox.run(&line);
     (sandbox, code, answer)
@@ -554,26 +555,24 @@ fn each_kind_tells_every_end_apart() {
                     ("kill -9 $$", CheckEnd::Signal, 82, Verdict::Signal),
                 ] {
                     let (sandbox, code, answer) = run_kind(words, stdout, stderr, does);
-                    // GNU make on Linux can lose a race with its stopped recipe and
-                    // exit 2 by itself ("wait: No child processes"): a failure then.
-                    let lost = status == 83 && words[0] == "make" && code == Some(2);
-                    let (end, status, verdict) = if lost {
-                        assert!(answer.contains("why: external process timed out"), "{answer}");
-                        (CheckEnd::Exited(2), 2, Verdict::Failed)
-                    } else {
-                        (end, status, verdict)
-                    };
                     assert_eq!(code, Some(status), "{words:?}: {answer}");
                     let record = sandbox.record();
                     assert_eq!((record.end, record.verdict), (end, verdict), "{words:?}");
                     let first = format!("check {}: {}: ", verdict.words(), words.join(" "));
                     assert!(answer.starts_with(&first), "{answer}");
-                    // The limit may pass before a busy machine starts the program,
-                    // and a stopped `make` says so last.
+                    if verdict == Verdict::TimedOut {
+                        // The limit may pass before a busy machine starts the program,
+                        // so what is kept is asked in the unit tests, which hold the
+                        // clock. Both logs are there all the same.
+                        for name in ["stdout.log", "stderr.log"] {
+                            sandbox.bytes(name);
+                        }
+                        continue;
+                    }
+                    // A `make` that ends may say so last.
                     for (name, whole) in [("stdout.log", stdout), ("stderr.log", stderr)] {
-                        let (kept, whole) = (sandbox.bytes(name), whole.as_bytes());
-                        let cut = status != 82 && whole.starts_with(&kept);
-                        assert!(cut || kept.starts_with(whole), "{words:?} {name}");
+                        let kept = sandbox.bytes(name);
+                        assert!(kept.starts_with(whole.as_bytes()), "{words:?} {name}");
                     }
                 }
                 let sandbox = Sandbox::new("");

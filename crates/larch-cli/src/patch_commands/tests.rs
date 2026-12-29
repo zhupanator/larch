@@ -4,7 +4,9 @@
 pub mod patch_commands_tests {
     use super::super::*;
     use crate::{
-        programs::Programs, release_plugin_runtime::write_runtime_inputs,
+        commands::{self, answering},
+        programs::Programs,
+        release_plugin_runtime::write_runtime_inputs,
         release_worktree::tests::of_worktrees,
     };
     use larch_test_support::{
@@ -19,7 +21,7 @@ pub mod patch_commands_tests {
 
     const LAUNCHER: &str = include_str!("../../../../scripts/larch.sh");
     const VERSION: &str = "61.2.0";
-    const LARCH_URL: &str = "https://github.com/zhupanov/larch.git";
+    const LARCH_URL: &str = "https://github.com/zhupanator/larch.git";
     /// A file of the fixture whose text the scripted executable prints.
     const BUG: &str = "answer.txt";
 
@@ -125,12 +127,14 @@ pub mod patch_commands_tests {
                         return Ok(self_check(larch_adapters::build_metadata().target()));
                     };
                     // How a wrong answer is read is part of its test.
-                    let program = executable.with_file_name("self-check");
-                    larch_test_support::write_program(
-                        &program,
-                        &format!("#!/bin/sh\necho '{}'\n", printed?),
+                    let line = format!("{}\n", printed?);
+                    let (reported, asked) = answering(
+                        move |_| commands::printed(0, &line),
+                        || release_build::reported(executable, arguments),
                     );
-                    release_build::reported(&program, arguments)
+                    let executable = executable.to_str().expect("text");
+                    assert_eq!(asked, [[executable, "bootstrap", "self-check"]]);
+                    reported
                 }
                 _ => Err(format!("unexpected call {arguments:?}")),
             }
@@ -516,16 +520,18 @@ pub mod patch_commands_tests {
         fixture.adapt(&one[0], "one half\n");
         for url in [
             "https://github.com/someone/larch.git",
-            "https://example.invalid/zhupanov/larch.git",
-            "https://example.invalid/mirror@github.com/zhupanov/larch.git",
-            "https://example.invalid?@github.com/zhupanov/larch.git",
-            "https://example.invalid#@github.com/zhupanov/larch.git",
+            // Its name before the move, which anyone may take once it is free.
+            "https://github.com/zhupanov/larch.git",
+            "https://example.invalid/zhupanator/larch.git",
+            "https://example.invalid/mirror@github.com/zhupanator/larch.git",
+            "https://example.invalid?@github.com/zhupanator/larch.git",
+            "https://example.invalid#@github.com/zhupanator/larch.git",
         ] {
             git(&repo, &["remote", "set-url", "origin", url]);
-            fixture.refused(one, &host, "`origin` is not zhupanov/larch");
+            fixture.refused(one, &host, "`origin` is not zhupanator/larch");
         }
         git(&repo, &["remote", "remove", "origin"]);
-        fixture.refused(one, &host, "`origin` is not zhupanov/larch");
+        fixture.refused(one, &host, "`origin` is not zhupanator/larch");
         assert_eq!(host.compiled.get(), 0);
     }
 
@@ -590,7 +596,6 @@ pub mod patch_commands_tests {
 
     #[test]
     fn an_executable_that_fails_its_self_check_is_not_published() {
-        let _starts = larch_unit_test_starts::starting_programs();
         let fixture = Fixture::new();
         fixture.adapt(&fixture.fixes[0], "one half\n");
         // The launcher compares all but the final newlines.

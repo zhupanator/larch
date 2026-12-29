@@ -1275,6 +1275,11 @@ mod scripted_session_tests {
             rule.contains("Wind the session down `blocked`") && rule.contains("land nothing more"),
             "{rule}"
         );
+        // So does one that met a repository that moved (#10130).
+        assert!(rule.contains("`landing blocked moved: …`"), "{rule}");
+        let moved = bullet("- `blocked <step> left-lifted <why>`");
+        assert!(moved.contains("`blocked <step> moved: …`"), "{moved}");
+        assert!(moved.contains("never run `loop-relocate`"), "{moved}");
         let session = Session::new(kind, &[("s4", 4)]);
         let pr = session.in_review("s4", 51);
         session.review_owner("s4", "other");

@@ -685,19 +685,21 @@ fn github_gates(
     pr_merges(&change.pr)
 }
 
+/// Whether a base branch's rules require a PR up to date with it.
+pub fn strict<'a>(
+    protection: impl IntoIterator<Item = &'a ClassicProtection>,
+    rulesets: impl IntoIterator<Item = &'a Ruleset>,
+) -> bool {
+    protection.into_iter().any(|protection| protection.strict)
+        || rulesets.into_iter().any(|ruleset| ruleset.strict)
+}
+
 /// Whether the PR is behind a base branch that requires it up to date.
 fn github_behind(branch: &GitHubBranch, change: &GitHubChange) -> Result<(), Kept> {
-    let strict = branch
-        .protection
-        .iter()
-        .flatten()
-        .any(|protection| protection.strict)
-        || branch
-            .rulesets
-            .iter()
-            .flatten()
-            .any(|ruleset| ruleset.strict);
-    if strict {
+    if strict(
+        branch.protection.iter().flatten(),
+        branch.rulesets.iter().flatten(),
+    ) {
         flag(change.behind, "compare", Kept::Behind)?;
     }
     status_behind(&change.pr)

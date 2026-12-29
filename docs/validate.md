@@ -97,6 +97,37 @@ The checks don't see the caller's `LARCH_*`, `CARGO_*`, `RUST*`, `GIT_*`,
 `crates/larch-validate/src/checks.rs` lists the checks, and `pins.rs` the
 versions and limits, which a test compares with CI's.
 
+Nor do they get a credential. `crates/larch-core/data/credential-names.mk` lists
+the variables that hold one. `make` gives none of them to any recipe, whatever
+the goal, and stops if one is on its command line. So `gh` needs its own login:
+if you have only a variable, `unset GH_TOKEN GITHUB_TOKEN` and run
+`gh auth login` once. The driver gives them to no check, test, build or installer
+either. Started directly, as the receipt check on GitHub does, it leaves
+`GH_TOKEN` and `GITHUB_TOKEN` to `gh` and to the calls of `git` that ask the
+remote.
+
+## What covers macOS
+
+Larch ships only for macOS, and GitHub's CI, the run after a merge included, is on
+Linux. So `make validate` on a Mac before the merge is what tests larch there. It
+runs all tests of the workspace. No workflow uses a Mac: the operator removed the
+one that tested each merge on GitHub's Macs, since GitHub often had none for it
+(#10215).
+
+No Mac tests:
+
+- A merge that nobody validated. Nothing enforces `make validate`: CI's checks are
+  enough to merge until the switch of #10070.
+- The merged state, when the validated branch lacked the tip of `main`. To test it,
+  run `make validate` on `main` afterwards.
+- Another Mac than the developer's: an older macOS, a system without the
+  developer's programs and settings, or one with System Integrity Protection off.
+- The whole suite with each test in a process of its own, as `cargo nextest` runs
+  it. `make validate` uses `cargo test`, where the tests of a program share a
+  process. CI's `nextest` is on Linux.
+- The whole suite in a build without coverage, or with default features.
+  `make validate` measures coverage and turns all features on.
+
 ## The receipt
 
 A receipt is the ref `refs/larch-validated/v1/<tree id>` on `origin`, which
@@ -133,7 +164,8 @@ reported on `rust-coverage`, with the reason.
 A receipt counts for the tree it names, and for clean merges of `main` after it
 that bring no other validation and no other workflow. So GitHub can update a
 branch without another run. Two changes that pass alone may still break
-together. That is accepted: the run after the merge finds it.
+together. That is accepted: the run after the merge finds it, unless it breaks
+only on macOS, since that run is on Linux.
 
 `VALIDATION` in `pins.rs` lists what counts as the validation: the workflows, the
 Makefile, the driver, the settings of the linters and the scripts that a step
@@ -234,3 +266,16 @@ waiting request ends as a problem of the machine, and `--automatic` requests
 are refused until the memory has fallen.
 
 `LARCH_VALIDATE_MEMORY_MB` sets another limit.
+
+When `fseventsd` once grew past the limit here, it went on growing and its memory
+didn't fall for over an hour, so restart the Mac then. Others report the same,
+and guess that it comes after a number of clean-ups since the service started, at
+very roughly 150 million of its context switches. Apple has confirmed neither
+(#10207). So a validation writes the switches and the memory into its `progress`,
+before its checks and at the end, and into its result. That memory is the
+footprint that `top` shows. The limit above goes by the resident size from `ps`,
+so the two can differ. From 80 million switches on it advises to restart the Mac
+at the next convenient moment. This is a hint: no validation fails or waits
+because of the count, and a look that takes over 5 s is given up. A request that ends before its turn has no such line.
+`~/.cache/larch-validate/fseventsd.log` keeps the lines of all runs. What the
+worker writes on a pull request leaves them out.

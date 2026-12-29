@@ -296,13 +296,14 @@ test-finalize-sanity-check:
 	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --bin larch implement_finalize_commands::tests
 
 test-token-tally:
-	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --test integration token_commands::
+	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --bin larch in_process_tests::token::
 
 test-token-ledger:
-	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --test integration token_commands::
+	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --bin larch in_process_tests::token::
 
 test-token-report:
-	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --test integration token_commands::
+	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --bin larch in_process_tests::token::
+	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --test integration token_commands::report_
 
 test-token-report-dedup:
 	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-core --test integration token_scan::historical_transcript_shapes_still_parse_and_deduplicate
@@ -314,7 +315,7 @@ test-render-cost-line-realism:
 	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-core --test integration token_cost::
 
 test-token-report-summary-format:
-	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --test integration token_commands::report_renders_recorded_json_markdown_and_compact_modes
+	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --bin larch in_process_tests::token::report_renders_recorded_json_markdown_and_compact_modes
 
 test-timing-ledger:
 	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --test integration timing::
@@ -335,6 +336,7 @@ test-token-vendor-scrapers:
 
 test-token-claude-source:
 	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --test integration token_commands::claude_source_
+	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --bin larch in_process_tests::token::claude_source_
 
 test-verify-skill-called:
 	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --test integration -- developer_tooling_commands::verify_skill_called
@@ -680,10 +682,10 @@ write-final-report-bash-harness:
 	$(HARNESS_MARK) --label $@ -- bash skills/implement/scripts/test-write-final-report.sh
 
 test-token-cost:
-	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --test integration token_commands::cost_and_render_cost_line_preserve_cli_contracts
+	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --bin larch in_process_tests::token::cost_and_render_cost_line_preserve_cli_contracts
 
 test-render-cost-line:
-	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --test integration token_commands::cost_and_render_cost_line_preserve_cli_contracts
+	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --bin larch in_process_tests::token::cost_and_render_cost_line_preserve_cli_contracts
 
 test-harness-shards-coverage:
 	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-lint --test integration harness_shards::

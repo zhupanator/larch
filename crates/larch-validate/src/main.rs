@@ -7,6 +7,8 @@
 mod checks;
 mod children;
 mod covered;
+#[path = "../../larch-core/src/credential_names.rs"]
+mod credential_names;
 #[cfg(test)]
 mod fake;
 mod fsevents;
@@ -104,13 +106,14 @@ fn dispatch(arguments: &[String]) -> Result<(), String> {
 /// or a caller's time limit ends this process, and then the worker stops the run.
 fn heavy(arguments: &[String]) -> Result<(), String> {
     let myself = std::env::current_exe().map_err(|error| error.to_string())?;
-    let mut worker = Command::new(myself) // lint-subprocess-via-runner: ok the worker outlives its parent, in a crate without dependencies
+    let mut command = Command::new(myself); // lint-subprocess-via-runner: ok the worker outlives its parent, in a crate without dependencies
+    command
         .arg("heavy-worker")
         .args(arguments)
         .stdin(Stdio::piped())
-        .process_group(0)
-        .spawn()
-        .map_err(|error| error.to_string())?;
+        .process_group(0);
+    host::withhold_credentials(&mut command, false);
+    let mut worker = command.spawn().map_err(|error| error.to_string())?;
     // `wait` would close it.
     let _held = worker.stdin.take();
     let status = worker.wait().map_err(|error| error.to_string())?;
@@ -287,6 +290,7 @@ fn spawn(root: &Path, request: &Request, alive: File, options: &Options) -> Resu
         .stdout(log)
         .stderr(errors)
         .process_group(0);
+    host::withhold_credentials(&mut command, true);
     command.spawn().map_err(|error| error.to_string())?;
     Ok(())
 }

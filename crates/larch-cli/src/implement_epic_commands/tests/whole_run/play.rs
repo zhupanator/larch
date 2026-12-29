@@ -58,7 +58,8 @@ impl Session<'_> {
         self.harness.agent(description, "opus");
         let path = printed[0].strip_prefix("brief ").expect("brief");
         // By handle, the path is from the run.
-        fs::read_to_string(Path::new(&self.run).join(path)).expect("owner brief")
+        let brief = fs::read_to_string(Path::new(&self.run).join(path)).expect("owner brief");
+        super::super::expanded(&brief)
     }
 
     /// A successor owner of `step`, started `--why why`: its brief, `step

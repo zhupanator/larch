@@ -428,10 +428,9 @@ fn edit_subquestions(
     let mut words = editor.split_whitespace();
     if let Some(program) = words.next() {
         write_text_atomic(&draft, questions).map_err(failed)?;
-        let status = Command::new(program) // lint-subprocess-via-runner: ok the operator's own editor needs this terminal, which the runner never hands to a child
-            .args(words)
-            .arg(&draft)
-            .status()
+        let mut command = Command::new(program); // lint-subprocess-via-runner: ok the operator's own editor needs this terminal, which the runner never hands to a child
+        command.args(words).arg(&draft);
+        let status = crate::commands::status(&mut command)
             .map_err(|error| format!("the editor {program} could not start: {error}"))?;
         if !status.success() {
             return Err(format!("the editor {program} failed: {status}"));
@@ -646,10 +645,27 @@ mod tests {
 
     #[test]
     fn an_operator_confirms_edits_or_aborts() {
-        let _starts = larch_unit_test_starts::starting_programs();
         let root = tempfile::tempdir().expect("root");
         let ask = |editor: &str, typed: &str| {
-            ask_about_subquestions(root.path(), editor, &mut typed.as_bytes())
+            let draft = root.path().join("subquestions-edit.txt");
+            let editors = |command: &Command| {
+                let words = crate::commands::words(command);
+                match words[0].as_str() {
+                    "true" => crate::commands::printed(0, ""),
+                    "false" => crate::commands::printed(1, ""),
+                    "/larch/no-editor" => Err(io::ErrorKind::NotFound.into()),
+                    _ => panic!("no answer for {words:?}"),
+                }
+            };
+            let (reviewed, asked) = crate::commands::answering(editors, || {
+                ask_about_subquestions(root.path(), editor, &mut typed.as_bytes())
+            });
+            if editor.is_empty() {
+                assert!(asked.is_empty(), "{asked:?}");
+            } else {
+                assert_eq!(asked, [[editor, draft.to_str().expect("text")]]);
+            }
+            reviewed
         };
         let path = root.path().join(SUBQUESTIONS);
         assert!(ask("", "\n").is_err(), "no subquestions");

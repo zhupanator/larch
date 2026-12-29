@@ -69,6 +69,21 @@ mod loop_driver_tests {
         .to_string()
     }
 
+    /// An Opus request of `output` output tokens.
+    fn opus(id: &str, output: u32) -> String {
+        json!({
+            "type": "assistant",
+            "timestamp": "2026-01-01T00:02:30Z",
+            "message": {
+                "id": id,
+                "model": "claude-opus-5-5",
+                "content": [],
+                "usage": {"input_tokens": 0, "output_tokens": output},
+            },
+        })
+        .to_string()
+    }
+
     /// The loop driver's transcript: a conversation before the loop on an
     /// unpriced model, the operator's `/implement-epic` prompt just before
     /// the first launch, a prompt 300 ms after it, and a request a minute
@@ -210,6 +225,20 @@ mod loop_driver_tests {
         }
 
         /// Checkpoint session `n` (0-based) at `time`: its exit and lines.
+        /// The first session's owner of s1, with one request of 5 dollars.
+        fn owner_of_s1(&self) {
+            let owner = self
+                .transcript
+                .with_extension("")
+                .join("subagents/agent-o1.jsonl");
+            fs::write(&owner, opus("m-o1", 250_000) + "\n").expect("owner");
+            fs::write(
+                owner.with_extension("meta.json"),
+                json!({"description": "s1 own", "parentAgentId": "s0"}).to_string(),
+            )
+            .expect("meta");
+        }
+
         fn checkpoint(&self, n: usize, time: &str) -> (u8, Vec<String>) {
             let outcome = block_on(checkpoint_with(
                 self.world.dyn_forge(),
@@ -1039,46 +1068,35 @@ mod loop_driver_tests {
         }
     }
 
-    /// #9155 acceptance 6: a loop driver's row of 50 dollars is printed as
-    /// `loop 50.00` after `spend`, at a checkpoint and a wait, and moves
-    /// neither `spend` nor any average.
+    /// #9155 acceptance 6: a loop driver's row of 150 dollars is printed as
+    /// `loop 150.00` after `spend`, at a checkpoint and a wait, and moves
+    /// neither `spend` nor any average. #9827: over the limit itself, it
+    /// counts toward no step, so a step of 5 dollars doesn't trip.
     #[test]
     fn the_loop_line_moves_no_average_on_both_forges() {
         for kind in KINDS {
             let fixture = Fixture::new(kind, 1, &[0]);
             let mut lines = driver_lines(&[]);
-            lines.push(
-                json!({
-                    "type": "assistant",
-                    "timestamp": "2026-01-01T00:02:30Z",
-                    "message": {
-                        "id": "big",
-                        "model": "claude-opus-5-5",
-                        "content": [],
-                        "usage": {"input_tokens": 0, "output_tokens": 2_500_000},
-                    },
-                })
-                .to_string(),
-            );
+            lines.push(opus("big", 7_500_000));
             fixture.write_driver(&lines);
             fixture.session_agent(0, "2026-01-01T00:03:00Z");
+            fixture.owner_of_s1();
             let (code, printed) = fixture.checkpoint(0, "2026-01-01T00:05:00Z");
             assert_eq!(code, 0, "{printed:?}");
             let at = printed
                 .iter()
                 .position(|line| line.starts_with("spend "))
                 .expect("spend");
-            assert_eq!(printed[at], "spend 0.00", "{printed:?}");
-            assert_eq!(printed[at + 1], "loop 50.00", "{printed:?}");
+            assert_eq!(printed[at], "spend 5.00", "{printed:?}");
+            assert_eq!(printed[at + 1], "loop 150.00", "{printed:?}");
             assert_eq!(printed[at + 2], "session 0.00", "{printed:?}");
             assert_eq!(printed[at + 3], "finished 0 -", "{printed:?}");
-            assert_eq!(printed[at + 4], "started 0 0.00", "{printed:?}");
-            assert!(
-                printed.contains(&"tripwire 100.00 ok".to_owned()),
-                "{printed:?}"
-            );
+            assert_eq!(printed[at + 4], "started 0 1.66", "{printed:?}");
+            for line in ["steps 1 s1 5.00", "tripwire 100.00 ok"] {
+                assert!(printed.contains(&line.to_owned()), "{printed:?}");
+            }
             let costs = fixture.costs(&fixture.epic, IDS[0]);
-            assert!(costs.contains("\nloop 50.00\n"), "{costs}");
+            assert!(costs.contains("\nloop 150.00\n"), "{costs}");
 
             let run = &fixture.runs[0];
             let waited = block_on(watch_once(
@@ -1095,7 +1113,7 @@ mod loop_driver_tests {
             assert_eq!(waited.code, 0, "{:?}", waited.lines);
             assert_eq!(
                 run.read("trip-lines").lines().take(2).collect::<Vec<_>>(),
-                ["spend 0.00", "loop 50.00"]
+                ["spend 5.00", "loop 150.00"]
             );
         }
     }

@@ -5,7 +5,7 @@
 //! exit status and output streams. A case that needs a process of its own, for a relative
 //! path, its home or the `PATH` of its children, stays in `tests/`.
 
-#[path = "../../tests/support/recorded.rs"]
+#[path = "../support/recorded.rs"]
 #[allow(dead_code, reason = "the integration tests use the rest")]
 mod recorded_support;
 

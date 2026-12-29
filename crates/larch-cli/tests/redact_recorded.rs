@@ -1,6 +1,6 @@
 //! The recorded `redact` case that starts `git`: only a process of its own gives
 //! its children the sandbox's `PATH`, with the fake `git`. The rest run in
-//! `src/in_process_tests/redact_recorded.rs`.
+//! `tests/in_process/redact_recorded.rs`.
 
 #[path = "support/recorded.rs"]
 #[allow(dead_code)]

@@ -1,5 +1,5 @@
 //! The `voting` cases whose relative path only the program's own folder resolves.
-//! The rest run in `src/in_process_tests/voting.rs`.
+//! The rest run in `tests/in_process/voting.rs`.
 
 use std::{fs, process::Command};
 

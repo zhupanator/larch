@@ -17,6 +17,7 @@ mod relocating_tests {
         installation,
         ledger::ledger,
         locks, looping, moving,
+        programs::set_test_programs,
         recording::keep_line_in,
         recovering::RECOVERED,
         relocating::{relocate, set_test_break},
@@ -37,10 +38,11 @@ mod relocating_tests {
         rounds::compose_protocol_two_comment,
         table::{StateTable, Step, StepKind, StepState},
     };
-    use larch_test_support::git;
+    use larch_test_support::{AnsweringRunner, git};
     use std::{
         fs,
         path::{Path, PathBuf},
+        sync::Arc,
     };
 
     const CONTINUATION: &str =
@@ -133,6 +135,9 @@ mod relocating_tests {
     /// With `ended` false the session has no hand-back and no end, as when the
     /// larch the loop is pinned to is too old to end it, and its driver is gone.
     fn stopped_as(ended: bool) -> Stopped {
+        // The one program the relocation starts: it sets a clone's `origin`.
+        let sets_url = |line: &[&str]| line.contains(&"set-url");
+        set_test_programs(Arc::new(AnsweringRunner::git_in_process(sets_url)));
         let looped = Loop::new(ForgeKind::GitHub);
         let number = looped.epic.split_once('#').expect("reference").1.to_owned();
         let steps = vec![Step::new("1", StepKind::Issue, Some("a/app#5"))];

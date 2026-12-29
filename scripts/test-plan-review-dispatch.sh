@@ -5,13 +5,16 @@ set -euo pipefail
 
 binary="${LARCH_BINARY:?set LARCH_BINARY to the test larch executable}"
 repo_root="$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd -P)"
+# shellcheck source=crates/larch-test-support/isolation/write-program.sh
+source "$repo_root/crates/larch-test-support/isolation/write-program.sh"
 tmpdir="$(mktemp -d "${TMPDIR:-/tmp}/test-plan-review-dispatch.XXXXXX")"
 trap 'rm -rf -- "$tmpdir"' EXIT
 
-launcher="$tmpdir/plugin/scripts/larch.sh"
-mkdir -p "$(dirname "$launcher")"
-ln -s "$repo_root/skills" "$tmpdir/plugin/skills"
-cat >"$launcher" <<'EOF'
+fast_plugin="$tmpdir/fast-plugin"
+for plugin in "$tmpdir/plugin" "$fast_plugin"; do
+    mkdir -p "$plugin/scripts"
+    ln -s "$repo_root/skills" "$plugin/skills"
+    write_program "$plugin/scripts/larch.sh" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 
@@ -58,12 +61,7 @@ fi
 printf 'FINDING_1: YES CORRECTNESS=true SEVERITY=minor QUALITY=good UNCERTAIN=false\n' >"$out"
 printf '0\n' >"$out.done"
 EOF
-chmod +x "$launcher"
-
-fast_plugin="$tmpdir/fast-plugin"
-mkdir -p "$fast_plugin/scripts"
-cp "$launcher" "$fast_plugin/scripts/larch.sh"
-ln -s "$repo_root/skills" "$fast_plugin/skills"
+done
 
 run_larch() {
     env \

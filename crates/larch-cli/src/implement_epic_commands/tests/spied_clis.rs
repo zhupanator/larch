@@ -10,7 +10,7 @@ use larch_core::implement_epic::{
     panel_pins::{PanelPins, SHIPPED},
     settings::cli_limits,
 };
-use std::{env, fs, os::unix::fs::PermissionsExt, path::Path, process::Command};
+use std::{env, fs, path::Path, process::Command};
 
 pub const OPENAI: &str = "sentinel-openai";
 pub const CURSOR: &str = "sentinel-cursor";
@@ -71,13 +71,12 @@ pub fn try_call(world: &World, bin: &Path, openai: &str, args: &ReviewCliArgs) -
 /// keys on its error output, before it does what it did.
 pub fn spy(bin: &Path, name: &str) {
     let (path, real) = (bin.join(name), bin.join(format!("{name}-real")));
-    fs::rename(&path, &real).expect("fake CLI");
+    larch_test_support::rename_program(&path, &real);
     let script = format!(
         "#!/bin/sh\n{{ echo \"CALL {name} $*\"; env; }} >> '{0}/spied'\necho \"$OPENAI_API_KEY $CURSOR_API_KEY\" >&2\nexec '{0}/{name}-real' \"$@\"\n",
         bin.display()
     );
-    fs::write(&path, script).expect("spy");
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod");
+    larch_test_support::write_program(&path, &script);
 }
 
 /// Take the calls recorded since the last look: each one's arguments. Each

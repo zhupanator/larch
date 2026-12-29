@@ -1058,6 +1058,7 @@ mod tests {
         parse_gate_arguments, parse_refresh_arguments, plan_receipt_refresh, receipt_refresh_stage,
         refresh_receipt, render_scope_drift,
     };
+    use crate::programs::set_test_programs;
     use crate::{
         github_service::with_test_github_service, issue_wire_commands::resolve_named_block_run_id,
     };
@@ -1068,8 +1069,8 @@ mod tests {
         parse_named_block, parse_owner_block, upsert_implementation_lease, upsert_receipt,
     };
     use larch_test_support::{
-        GitFixture, GitRepository, HttpResponse, HttpResponseBuilder, IssueServiceExchange,
-        IssueServiceStub,
+        AnsweringRunner, GitFixture, GitRepository, HttpResponse, HttpResponseBuilder,
+        IssueServiceExchange, IssueServiceStub, ProcessOutputBuilder,
     };
     use serde_json::json;
     use std::{
@@ -1163,9 +1164,7 @@ mod tests {
 
     #[test]
     fn clean_gate_uses_typed_remote_snapshots_and_local_scope() {
-        let repository = GitRepository::builder(GitFixture::Refs)
-            .build()
-            .expect("git fixture");
+        let repository = GitRepository::in_process(GitFixture::Refs);
         let body = "<!-- larch:plan:start -->\n## Breaking changes and migration\n\nNone.\n<!-- larch:plan:end -->\n";
         let body_file = repository.root().join("gate-body.md");
         fs::write(&body_file, body).expect("write body");
@@ -1228,9 +1227,7 @@ mod tests {
     }
 
     fn refresh_fixture(title: &str) -> RefreshFixture {
-        let repository = GitRepository::builder(GitFixture::Refs)
-            .build()
-            .expect("git fixture");
+        let repository = GitRepository::in_process(GitFixture::Refs);
         let previous_base = sha(&repository, "HEAD");
         repository
             .write("second.txt", b"second\n")
@@ -1243,6 +1240,24 @@ mod tests {
             assert!(repository.git(arguments).expect("run git").success());
         }
         let base_sha = sha(&repository, "origin/main");
+        // The advance left `tracked.txt` as it was, so `git` prints nothing.
+        let range = [previous_base.clone(), base_sha.clone()];
+        set_test_programs(Arc::new(AnsweringRunner::new(move |asked| {
+            let output = match &asked.line()[..] {
+                [
+                    "git",
+                    "diff",
+                    "--no-ext-diff",
+                    "--name-status",
+                    from,
+                    to,
+                    "--",
+                    "tracked.txt",
+                ] if range == [*from, *to] => ProcessOutputBuilder::success().build(),
+                _ => return None,
+            };
+            Some(output)
+        })));
         let seed = format!(
             "Before.\n<!-- larch:plan:start -->\n{REFRESH_PLAN}<!-- larch:plan:end -->\nAfter.\n"
         );
@@ -1491,9 +1506,7 @@ mod tests {
     /// The issue under test has no parent, leaf title, or migration marker.
     #[test]
     fn an_ordinary_issue_is_refused_on_each_failed_admission_check() {
-        let repository = GitRepository::builder(GitFixture::Refs)
-            .build()
-            .expect("git fixture");
+        let repository = GitRepository::in_process(GitFixture::Refs);
         let plan = "Correct one sentence.\n<!-- larch:plan:start -->\n### UPDATED: tracked.txt\n\nCorrect it.\n<!-- larch:plan:end -->\n";
         let stamped =
             upsert_receipt(plan, &receipt(plan, &sha(&repository, "HEAD"))).expect("receipt");

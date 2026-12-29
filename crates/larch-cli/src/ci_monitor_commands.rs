@@ -976,7 +976,7 @@ mod tests {
     #[test]
     #[rustfmt::skip]
     fn behind_state_detects_the_squash_merge_subject() {
-        let repository=GitRepository::builder(GitFixture::Refs).build().unwrap(); repository.write("next.txt",b"next\n").unwrap();
+        let repository=GitRepository::in_process(GitFixture::Refs); repository.write("next.txt",b"next\n").unwrap();
         for args in [&["add","next.txt"][..],&["commit","--quiet","-m","Port monitor (#7)"][..],&["update-ref","refs/remotes/origin/main","HEAD"][..],&["reset","--hard","HEAD^"][..]] { assert!(repository.git(args).unwrap().success()); }
         assert_eq!(behind_state(repository.root(),&query()).unwrap(),(1,true));
     }

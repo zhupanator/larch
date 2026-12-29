@@ -262,7 +262,7 @@ crates/larch-cli/tests/bgjob.rs	assert_group_gone	time limit	1	let deadline = In
 crates/larch-cli/tests/bgjob.rs	assert_no_result_before_the_end_of	sleep	1	sleep(POLL);
 crates/larch-cli/tests/bgjob.rs	assert_no_result_before_the_end_of	time limit	1	assert!(Instant::now() < deadline, "{step} never ended");
 crates/larch-cli/tests/bgjob.rs	assert_no_result_before_the_end_of	time limit	1	let deadline = Instant::now() + DEADLINE;
-crates/larch-cli/tests/bgjob.rs	budget_expiry_kills_a_child_that_execs_a_different_program	sleep	1	"sleep 1; echo $$ > \"$0\"; exec sleep 60",
+crates/larch-cli/tests/bgjob.rs	budget_expiry_kills_a_child_that_execs_a_different_program	polling	1	"while [ ! -e \"$1\" ]; do sleep 0.05; done; echo $$ > \"$0\"; exec sleep 60",
 crates/larch-cli/tests/bgjob.rs	budget_expiry_kills_a_child_that_execs_a_different_program	time limit	1	wait_for_program(command_pid, "sleep");
 crates/larch-cli/tests/bgjob.rs	budget_expiry_reports_timeout_and_kills_the_child_group	sleep	1	"echo $$ > \"$0\"; while true; do sleep 1; done",
 crates/larch-cli/tests/bgjob.rs	budget_expiry_reports_timeout_and_kills_the_child_group	sleep	1	sleep(POLL);
@@ -385,7 +385,6 @@ crates/larch-cli/tests/implement_epic_reviewers.rs	read_through_a_pipe_it_ends_w
 crates/larch-cli/tests/implement_epic_reviewers.rs	read_through_a_pipe_it_ends_when_its_probes_end	elapsed time	1	started.elapsed() < Duration::from_secs(30),
 crates/larch-cli/tests/implement_epic_stop_jobs.rs	a_record_and_a_clean_run_as_jobs_of_the_step_stop_the_others_alone	sleep	1	"cd \"$0\" && exec /bin/sleep 120",
 crates/larch-cli/tests/implement_epic_stop_jobs.rs	a_record_and_a_clean_run_as_jobs_of_the_step_stop_the_others_alone	sleep	1	let sleeper = sandbox.start("s4", "sleeper", &["/bin/sleep", "120"]);
-crates/larch-cli/tests/implement_epic_stop_jobs.rs	a_record_and_a_clean_run_as_jobs_of_the_step_stop_the_others_alone	sleep	1	sleep(Duration::from_millis(500));
 crates/larch-cli/tests/implement_epic_stop_jobs.rs	a_record_and_a_clean_run_as_jobs_of_the_step_stop_the_others_alone	time limit	1	wait_until("the sleeper's end", || !group_alive(sleeper));
 crates/larch-cli/tests/implement_epic_stop_jobs.rs	a_record_made_again_stops_the_jobs_its_failed_stop_left	sleep	1	let landing = sandbox.start("s4", "landing", &["/bin/sleep", "120"]);
 crates/larch-cli/tests/implement_epic_stop_jobs.rs	a_record_made_again_stops_the_jobs_its_failed_stop_left	sleep	1	let sleeper = sandbox.start("s4", "sleeper", &["/bin/sleep", "120"]);

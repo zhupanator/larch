@@ -1263,6 +1263,7 @@ fn budget_expiry_kills_a_child_that_execs_a_different_program() {
     sandbox.hold_budget();
     let tmpdir = sandbox.session("budget-exec");
     let file = tmpdir.join("written");
+    let recorded = tmpdir.join("recorded");
     let stdout = start(
         &sandbox,
         "budget-exec",
@@ -1272,8 +1273,9 @@ fn budget_expiry_kills_a_child_that_execs_a_different_program() {
         &[
             "/bin/sh",
             "-c",
-            "sleep 1; echo $$ > \"$0\"; exec sleep 60",
+            "while [ ! -e \"$1\" ]; do sleep 0.05; done; echo $$ > \"$0\"; exec sleep 60",
             file.to_str().expect("path"),
+            recorded.to_str().expect("path"),
         ],
     );
     let pgid = started_pgid(&stdout, "budget-exec");
@@ -1292,6 +1294,8 @@ fn budget_expiry_kills_a_child_that_execs_a_different_program() {
         "the persistent worker must remain an exact identity"
     );
     let child_pid = child.pid;
+    // The command changes its program only once the row has been read.
+    fs::write(&recorded, "").expect("let the command go on");
     let command_pid = written_pid(&file);
     wait_for_program(command_pid, "sleep");
     sandbox.release_budget();
@@ -1441,9 +1445,9 @@ fn an_epic_jobs_timeout_waits_for_a_separately_grouped_child() {
     let owner = std::process::id().try_into().expect("pid");
     // The wrapper ends at the TERM and leaves the child behind.
     let script = format!("{NESTED} wait");
-    let (row, file) = start_landing(&sandbox, step, "3", "2", owner, &script);
+    let (row, file) = start_landing(&sandbox, step, "1", "2", owner, &script);
     let entry = read_entry(&row).expect("registry entry");
-    assert_eq!(entry.teardown_grace_ms, Some(3000));
+    assert_eq!(entry.teardown_grace_ms, Some(1000));
     let nested = written_pid(&file);
     assert_ne!(nested, entry.child.pgid);
     assert_eq!(

@@ -1197,7 +1197,6 @@ fn the_after_merge_checks_leave_nothing_out() {
             "make rust-clippy\n",
             "uses: EmbarkStudios/cargo-deny-action@",
             "make lint-only\n",
-            "bash scripts/test-pipe-sigpipe-safety.sh\n",
             "shellcheck -x --exclude=SC2329 --\n",
             "agent-lint --pedantic .\n",
             "agnix . --strict --target claude-code --config .agnix.toml\n",

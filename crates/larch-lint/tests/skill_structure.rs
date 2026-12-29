@@ -207,3 +207,91 @@ fn analyzer_skills_must_run_their_rust_command_while_they_exist() {
             .stdout(expected);
     }
 }
+
+#[test]
+fn skill_structure_reads_one_section_and_searches_a_tree() {
+    let repository = TempRepo::new();
+    repository.write(
+        "crates/larch-lint/config/skill-structure-pins.jsonl",
+        br###"{"id":"in section","path":"skills/demo/SKILL.md","kind":"contains","needle":"alpha","section":"## One"}
+{"id":"not in section","path":"skills/demo/SKILL.md","kind":"absent","needle":"omega","section":"## One"}
+{"id":"retired token","path":".","kind":"tree_absent","needle":"retired-[a-z]+","allow":["docs/old"]}
+{"id":"retired in skills","path":"skills","kind":"tree_absent","needle":"gone"}
+"###,
+    );
+    repository.write(
+        "skills/demo/SKILL.md",
+        b"## One (old)\nomega\n## One\n### Detail\n````\n```\n## Two\n````\n~~~\n## Two\n~~~\nalpha\n## Two\nomega\n",
+    );
+    repository.write("docs/old/log.md", b"retired-token\n");
+    repository.write("docs/new.md", b"gone\n");
+    repository.commit_all();
+    repository.write("docs/untracked.md", b"retired-token\n");
+    TempRepo::command_from(repository.path())
+        .args(["rule", "skill-structure"])
+        .assert()
+        .success()
+        .stdout(predicate::str::is_empty());
+
+    repository.write(
+        "skills/demo/SKILL.md",
+        b"## One\nomega\n## Two\nalpha\ngone\n",
+    );
+    repository.write("docs/new.md", b"new\nretired-token\n");
+    TempRepo::command_from(repository.path())
+        .args(["rule", "skill-structure"])
+        .assert()
+        .code(1)
+        .stdout(predicate::str::contains(
+            "in section: required text is missing",
+        ))
+        .stdout(predicate::str::contains(
+            "not in section: forbidden text is present",
+        ))
+        .stdout(predicate::str::contains(
+            "docs/new.md:2: retired token: forbidden regex matches",
+        ))
+        .stdout(predicate::str::contains(
+            "skills/demo/SKILL.md:5: retired in skills: forbidden regex matches",
+        ))
+        .stdout(predicate::str::contains("docs/old").not());
+
+    repository.write("skills/demo/SKILL.md", b"alpha\n");
+    TempRepo::command_from(repository.path())
+        .args(["rule", "skill-structure"])
+        .assert()
+        .code(1)
+        .stdout(predicate::str::contains(
+            "in section: required section is missing",
+        ));
+}
+
+#[test]
+fn skill_structure_rejects_a_field_that_its_kind_does_not_read() {
+    for (row, message) in [
+        (
+            r#"{"id":"x","path":"a.md","kind":"contains","needle":"n","allow":["b.md"]}"#,
+            "may use allow only with tree_absent",
+        ),
+        (
+            r###"{"id":"x","path":"a.md","kind":"exact_count","needle":"n","expected":1,"section":"## A"}"###,
+            "may use section only with a text or regex predicate",
+        ),
+        (
+            r#"{"id":"x","path":".","kind":"contains","needle":"n"}"#,
+            "has an unsafe path",
+        ),
+    ] {
+        let repository = TempRepo::new();
+        repository.write(
+            "crates/larch-lint/config/skill-structure-pins.jsonl",
+            row.as_bytes(),
+        );
+        repository.commit_all();
+        TempRepo::command_from(repository.path())
+            .args(["rule", "skill-structure"])
+            .assert()
+            .code(2)
+            .stderr(predicate::str::contains(message));
+    }
+}

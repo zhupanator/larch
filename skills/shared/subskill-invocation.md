@@ -94,7 +94,7 @@ See `## Anti-halt continuation reminder` below — the two sections govern the s
 
 **Generic relevant-checks clause**: every direct `scripts/larch.sh checks run-relevant` helper call anywhere in an orchestrator SKILL.md is covered by this rule. The parent must resume after the check returns — whether that means advancing to the next numbered step, re-running validation after a fix, or committing the fixed files.
 
-**/design note**: `/design` may cite `#anti-halt` for the generic numbered-step continuation core while retaining its local deltas in `skills/design/SKILL.md`. This does not add `/design` to the `test-anti-halt-banners.sh` scope list below.
+**/design note**: `/design` may cite `#anti-halt` for the generic numbered-step continuation core while retaining its local deltas in `skills/design/SKILL.md`. This does not add `/design` to the scope list below.
 
 ### Canonical banner (top of each orchestrator SKILL.md, after the title body, before `## Progress Reporting`)
 
@@ -102,7 +102,7 @@ See `## Anti-halt continuation reminder` below — the two sections govern the s
 **Anti-halt continuation reminder.** After every child `Skill` tool call (e.g., `/design`, `/review`, `/release`, `/issue`, `/implement`) returns AND after every numbered-step `Bash` helper call, including `scripts/larch.sh checks run-relevant`, IMMEDIATELY continue with this skill's NEXT numbered step — do NOT end the turn on the child's cleanup output or helper stdout, and do NOT write a summary, handoff, status recap, or "returning to parent" message — those are halts in disguise. The rule is strictly subordinate to any explicit non-sequential control-flow directive in THIS file (e.g., `skip to Step N`, `bail to cleanup`, `jump back`, `loop back`, `fall through`, `break out`). A normal sequential `proceed to Step N+1` instruction is the default continuation this rule reinforces, NOT an exception. Every relevant-checks helper call anywhere in this file is covered by this rule. → shared/subskill-invocation.md#anti-halt
 ````
 
-The substring `**Anti-halt continuation reminder.**` is a contract token asserted by `${CLAUDE_PLUGIN_ROOT}/scripts/test-anti-halt-banners.sh`.
+The substring `**Anti-halt continuation reminder.**` is a contract token asserted by `crates/larch-lint/config/skill-structure-pins.jsonl`.
 
 ### Canonical micro-reminder (per Skill-tool call site — branch-specific placement)
 
@@ -120,7 +120,7 @@ Loop-aware variant (for loop-internal Skill-tool call sites in orchestrators wit
 > **Continue after child returns (loop-internal).** When the child Skill returns, continue the loop per the parent's explicit loop-back directive — do NOT exit the loop unless the exit condition fires, and do NOT write a summary, handoff, or "returning to parent" message. → shared/subskill-invocation.md#anti-halt
 ````
 
-The substring `Continue after child returns` is a contract token asserted by `${CLAUDE_PLUGIN_ROOT}/scripts/test-anti-halt-banners.sh` (matches both the standard and loop-internal variants).
+The substring `Continue after child returns` is a contract token asserted by `crates/larch-lint/config/skill-structure-pins.jsonl` (matches both the standard and loop-internal variants).
 
 ### Scope list
 
@@ -141,7 +141,7 @@ The banner MUST NOT appear in pure-delegator SKILL.md files:
 - `skills/complete-umbrella/SKILL.md`
 - `skills/block-issue/SKILL.md`
 
-Both presence and absence are enforced by `${CLAUDE_PLUGIN_ROOT}/scripts/test-anti-halt-banners.sh`, wired into `make lint` via the `test-anti-halt` target.
+Both presence and absence are enforced by the pins of `crates/larch-lint/config/skill-structure-pins.jsonl`, which `make lint` evaluates.
 
 **`/run-and-debug`**: its child is the skill the operator named. When that child returns, `/run-and-debug` verifies the outcome, finishes the outstanding repairs and ends its own lifecycle. A child that ends early or blocked is not the end of the parent.
 
@@ -247,4 +247,4 @@ All `subagent_type` references in larch skills use the qualified name `larch:cod
 
 ## Update triggers
 
-This file is the canonical source for sub-skill invocation conventions (Pattern A bulleted vs Pattern B inline, `allowed-tools` narrowing heuristic, post-invocation verification for orchestrators, anti-halt continuation reminder for orchestrators (closes #177), `session-env` handoff and safe-parse rule, artifact-only return contract for nested child skills, subagent execution topology and the dual-flag (`--session-env` + `--subagent`) handoff for nested orchestrators (closes #1039), anti-conditional-phrasing for Skill-tool calls, bare-name-then-fully-qualified fallback, agent-type qualified-name-first fallback). Runtime surface (ships to consumers under `skills/`). No generated artifact — update directly. Update trigger: when a cited source-example skill (`/im`, `/implement`, `/review`) changes its invocation pattern, artifact-only nested return behavior, or its anti-halt banner/micro-reminder, update the corresponding example in the guide in the same PR. Additional trigger: when `/design` (`skills/design/SKILL.md` or `skills/design/references/heavy-worker.md`) changes `--subagent`, `--quick`, `--session-env`, manifest export, or nested verbosity behavior, update the `## Subagent execution topology` section in the same PR. `scripts/test-anti-halt-banners.sh` is the regression harness for the anti-halt banner and micro-reminder — it asserts banner presence in orchestrator SKILL.md files, absence in pure-delegator SKILL.md files (`/im`, `/block-issue`), and micro-reminder presence in each orchestrator. `/research` is classified as an orchestrator because it may invoke `/issue` via the Skill tool and continue to its report/cleanup steps. `/file-bug` is classified as an orchestrator because it invokes `/issue` via the Skill tool and continues to parse stdout, verify a sentinel, clean up, and report the issue URL. Wired into `make lint` via the `test-anti-halt` target.
+This file is the canonical source for sub-skill invocation conventions (Pattern A bulleted vs Pattern B inline, `allowed-tools` narrowing heuristic, post-invocation verification for orchestrators, anti-halt continuation reminder for orchestrators (closes #177), `session-env` handoff and safe-parse rule, artifact-only return contract for nested child skills, subagent execution topology and the dual-flag (`--session-env` + `--subagent`) handoff for nested orchestrators (closes #1039), anti-conditional-phrasing for Skill-tool calls, bare-name-then-fully-qualified fallback, agent-type qualified-name-first fallback). Runtime surface (ships to consumers under `skills/`). No generated artifact — update directly. Update trigger: when a cited source-example skill (`/im`, `/implement`, `/review`) changes its invocation pattern, artifact-only nested return behavior, or its anti-halt banner/micro-reminder, update the corresponding example in the guide in the same PR. Additional trigger: when `/design` (`skills/design/SKILL.md` or `skills/design/references/heavy-worker.md`) changes `--subagent`, `--quick`, `--session-env`, manifest export, or nested verbosity behavior, update the `## Subagent execution topology` section in the same PR. `crates/larch-lint/config/skill-structure-pins.jsonl` pins the anti-halt banner and micro-reminder: it asserts banner presence in orchestrator SKILL.md files, absence in pure-delegator SKILL.md files (`/im`, `/block-issue`), and micro-reminder presence in each orchestrator. `/research` is classified as an orchestrator because it may invoke `/issue` via the Skill tool and continue to its report/cleanup steps. `/file-bug` is classified as an orchestrator because it invokes `/issue` via the Skill tool and continues to parse stdout, verify a sentinel, clean up, and report the issue URL. `make rust-lint` checks these pins.

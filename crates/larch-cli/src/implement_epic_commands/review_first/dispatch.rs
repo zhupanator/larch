@@ -756,6 +756,7 @@ mod tests {
     /// acknowledges its start and writes down the owner it was given.
     #[test]
     fn the_start_of_the_job_needs_its_owner() {
+        let _starts = larch_unit_test_starts::starting_programs_here_or_in_child(CHILD);
         if let Some(dir) = env::var_os(CHILD) {
             let command = ["/bin/echo".to_owned(), "x".to_owned()];
             let started = start_job(Path::new(&dir), "first-1-1", &command);
@@ -799,7 +800,8 @@ mod tests {
                 command.env(ENV_LARCH_CLAUDE_PID, pid);
             }
             let output = command.output().expect("the test");
-            let said = String::from_utf8_lossy(&output.stdout);
+            let both = [output.stdout, output.stderr].concat();
+            let said = String::from_utf8_lossy(&both);
             assert!(output.status.success(), "{said}");
             assert!(said.contains(" 1 passed"), "{said}");
             assert_eq!(owner.exists(), given.is_some());

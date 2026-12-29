@@ -251,6 +251,7 @@ impl World {
             )]
             .into(),
         ));
+        super::bindings::set_test_processes(None);
         // A brief's handle names the installation that made it.
         set_test_var(
             "CLAUDE_PLUGIN_ROOT",

@@ -190,7 +190,7 @@ fn temporary(path: &Path) -> PathBuf {
 }
 
 /// Create `path` holding `line`, whole: written to a file of its own, then
-/// hard-linked into place, so it is never seen half-written. Returns whether
+/// published ([`crate::publish`]), so it is never seen half-written. Returns whether
 /// it was made; `false` when it is there already.
 ///
 /// # Errors
@@ -198,9 +198,7 @@ fn temporary(path: &Path) -> PathBuf {
 pub fn create(path: &Path, line: &str) -> Result<bool, String> {
     let aside = temporary(path);
     fs::write(&aside, line).map_err(|error| format!("{}: {error}", aside.display()))?;
-    let linked = fs::hard_link(&aside, path);
-    let _ = fs::remove_file(&aside);
-    match linked {
+    match crate::publish::publish_new(&aside, path) {
         Ok(()) => Ok(true),
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
         Err(error) => Err(format!("{}: {error}", path.display())),

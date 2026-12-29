@@ -30,7 +30,7 @@ mod cleanup_tests {
             table::{StateTable, Step, StepKind, StepState, render_list},
         },
     };
-    use larch_test_support::{RecordedGit, git, recorded_merge};
+    use larch_test_support::{OnTerm, RecordedGit, git, recorded_merge};
     use std::{
         collections::BTreeMap,
         fs,
@@ -1173,6 +1173,7 @@ mod cleanup_tests {
     /// session's run directory, and names what stays.
     #[test]
     fn the_loops_end_cleans_finished_steps_and_names_what_stays() {
+        let _starts = larch_unit_test_starts::starting_programs();
         for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
             let (world, pr) = world(kind, StepState::Merged);
             merge(&world, &pr);
@@ -1690,7 +1691,8 @@ mod cleanup_tests {
         set_test_var("LARCH_BGJOB_REGISTRY_ROOT", &registry.display().to_string());
         set_test_var("LARCH_TEST_IMPLEMENT_EPIC_STOP_GRACE_S", "10");
         let clone = pushed_in(&dir, "s1");
-        let on_term = "'echo late > late.txt; exit 0'";
+        let late = clone.join("late.txt");
+        let on_term = OnTerm::EndsAfter(Box::new(|| fs::write(late, "late\n").expect("late")));
         let _left = leave_running(&dir, &registry, "ci", &clone, on_term);
         let cleaned = lines(cleaning::clean(&args(&world)));
         assert_eq!(cleaned[0], "stopped s1 ci", "{cleaned:?}");

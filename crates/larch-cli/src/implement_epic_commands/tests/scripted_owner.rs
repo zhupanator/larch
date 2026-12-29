@@ -1167,11 +1167,13 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
 
     #[test]
     fn past_the_limits_a_fixer_fixes_and_a_successor_goes_on_on_github() {
+        let _starts = larch_unit_test_starts::starting_programs();
         a_fixer_then_a_successor(ForgeKind::GitHub);
     }
 
     #[test]
     fn past_the_limits_a_fixer_fixes_and_a_successor_goes_on_on_gitlab() {
+        let _starts = larch_unit_test_starts::starting_programs();
         a_fixer_then_a_successor(ForgeKind::GitLab);
     }
 }

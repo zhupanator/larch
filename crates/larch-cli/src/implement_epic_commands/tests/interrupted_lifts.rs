@@ -310,12 +310,14 @@ mod interrupted_lifts_tests {
 
     #[test]
     fn the_next_landing_restores_what_a_killed_one_left_before_it_merges() {
+        let _starts = larch_unit_test_starts::starting_programs();
         let gone = gone_pid();
         lands_after_the_restore(&killed(gone, gone));
     }
 
     #[test]
     fn a_dead_lift_s_process_number_that_another_program_has_now_holds_nothing() {
+        let _starts = larch_unit_test_starts::starting_programs();
         let sleeper = Sleeper::new();
         let lifting = killed(gone_pid(), sleeper.pid());
         lifting.world.forge.state().lift_env.holds = larch_adapters::lift_holder;
@@ -325,6 +327,7 @@ mod interrupted_lifts_tests {
     #[test]
     fn a_project_not_known_to_be_clean_is_not_landed_in() {
         type Damage = fn(&Lifting);
+        let _starts = larch_unit_test_starts::starting_programs();
         let damages: [(&str, Damage); 5] = [
             ("the state directory", |lifting| {
                 let dir = state_dir(lifting);
@@ -373,6 +376,7 @@ mod interrupted_lifts_tests {
 
     #[test]
     fn a_stop_during_the_recovery_waits_for_the_restore_and_lands_nothing() {
+        let _starts = larch_unit_test_starts::starting_programs();
         let gone = gone_pid();
         let lifting = killed(gone, gone);
         let term = term(&lifting);
@@ -388,6 +392,7 @@ mod interrupted_lifts_tests {
 
     #[test]
     fn a_stop_during_the_recovery_waits_for_no_queue() {
+        let _starts = larch_unit_test_starts::starting_programs();
         let gone = gone_pid();
         let lifting = killed(gone, gone);
         let world = &lifting.world;

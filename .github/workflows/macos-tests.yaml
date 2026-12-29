@@ -47,8 +47,8 @@ jobs:
       - name: Compile the tests
         run: >-
           cargo nextest run --no-run --locked --package larch-test-support
-          --package larch-adapters --package larch-cli
+          --package larch-adapters --package larch-cli --package larch-unit-test-starts
       - name: Run the tests
         run: >-
           cargo nextest run --no-fail-fast --locked --package larch-test-support
-          --package larch-adapters --package larch-cli
+          --package larch-adapters --package larch-cli --package larch-unit-test-starts

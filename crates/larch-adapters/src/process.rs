@@ -18,7 +18,7 @@ use larch_core::{
     BusinessClock, ChildEnvironment, ExternalProcessRunner, ExternalProgram, HostUtilityProgram,
     JournalRecord, ProcessCancellation, ProcessError, ProcessErrorKind, ProcessEvent,
     ProcessEventKind, ProcessFuture, ProcessObserver, ProcessOutput, ProcessRequest, ProcessStatus,
-    RunId, VendorProgram, account_vendor,
+    RunId, StdinHold, VendorProgram, account_vendor,
     accounts::{AccountCapability, Operator},
     env as larch_env, hex_lower,
 };
@@ -38,8 +38,9 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
     process::{Child, ChildStderr, ChildStdin, ChildStdout, Command},
+    sync::oneshot,
     task::{AbortHandle, JoinHandle},
     time,
 };
@@ -644,6 +645,8 @@ impl TokioProcessRunner {
     /// error after the child's end holds that status too. It is `TimedOut` only
     /// when the deadline stopped the child, and `Capture` when the child had
     /// ended by itself and something still held its pipes at the deadline.
+    /// Nothing looks for an answer in the output, so only its limit ends a
+    /// [`StdinHold`].
     pub fn run_with_sinks<'a>(
         &'a self,
         request: ProcessRequest,
@@ -765,8 +768,8 @@ pub async fn probe_open_file_holder<R: ExternalProcessRunner>(
 /// `None` where only [`probe_open_file_holder`] can tell. On macOS the answer
 /// is final: `lsof` reads all that each process has open, and on a loaded host
 /// took over a minute for one file, far past its time limit. As with `lsof`, a
-/// process of another account is left out, and a cancelled search or one past
-/// the time limit is `Unverifiable`.
+/// process of another account is left out. A file of another account is
+/// `Unverifiable`, and so is a cancelled search or one past the time limit.
 pub async fn probe_open_file_holder_in_kernel(
     path: &Path,
     cancellation: &Cancellation,
@@ -788,7 +791,10 @@ async fn darwin_holder_within(
     cancellation: &Cancellation,
 ) -> OpenFileHolderStatus {
     let path = path.to_path_buf();
-    bounded_holder_search(cancellation, limit, move || darwin_open_file_holder(&path)).await
+    let (started, cancelled) = (std::time::Instant::now(), cancellation.clone());
+    let given_up = move || cancelled.is_cancelled() || started.elapsed() >= limit;
+    let search = move || darwin_open_file_holder(&path, given_up);
+    bounded_holder_search(cancellation, limit, search).await
 }
 
 /// Run `search` off the runtime thread, so that a signal is seen meanwhile.
@@ -811,8 +817,14 @@ async fn bounded_holder_search(
 /// This process holds the file open during the search, so a search that did not
 /// find this process is no search. What replaced the file is not followed or
 /// waited for.
+///
+/// The kernel's own search by path passes over a whole process when one of its
+/// files is closed meanwhile, so it can miss the holder and proves nothing. It
+/// comes second, to find a process that only maps the file.
 #[cfg(target_os = "macos")]
-fn darwin_open_file_holder(path: &Path) -> OpenFileHolderStatus {
+fn darwin_open_file_holder(path: &Path, given_up: impl Fn() -> bool) -> OpenFileHolderStatus {
+    use std::os::unix::fs::MetadataExt as _;
+
     let Ok(open) = std::fs::OpenOptions::new()
         .read(true)
         .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK)
@@ -820,20 +832,121 @@ fn darwin_open_file_holder(path: &Path) -> OpenFileHolderStatus {
     else {
         return OpenFileHolderStatus::Unverifiable;
     };
-    if !open.metadata().is_ok_and(|metadata| metadata.is_file()) {
+    let Ok(file) = open.metadata() else {
+        return OpenFileHolderStatus::Unverifiable;
+    };
+    // The kernel tells nothing of another account's processes, and a file of that
+    // account is most likely held by one.
+    if !file.is_file() || file.uid() != nix::unistd::geteuid().as_raw() {
         return OpenFileHolderStatus::Unverifiable;
     }
-    let Ok(holders) = libproc::processes::pids_by_path(path, false, false) else {
+    let holds = |pid| {
+        darwin_open_vnodes(pid).map(|vnodes| {
+            let is_file = |vnode: &OpenVnode| {
+                // The kernel gives the device in 32 bits, `stat` with its sign.
+                u64::from(vnode.stat.vst_dev) == file.dev() & u64::from(u32::MAX)
+                    && vnode.stat.vst_ino == file.ino()
+            };
+            vnodes.iter().any(is_file)
+        })
+    };
+    let Some(processes) = darwin_read_processes(holds) else {
         return OpenFileHolderStatus::Unverifiable;
     };
     let own = std::process::id();
-    if holders.iter().any(|pid| *pid != own) {
-        OpenFileHolderStatus::Held
-    } else if holders.contains(&own) {
-        OpenFileHolderStatus::Absent
-    } else {
-        OpenFileHolderStatus::Unverifiable
+    let holds = |other: bool| {
+        let mut processes = processes.iter();
+        processes.any(|(pid, holds)| *holds && (*pid != own) == other)
+    };
+    if holds(true) {
+        return OpenFileHolderStatus::Held;
     }
+    if !holds(false) {
+        return OpenFileHolderStatus::Unverifiable;
+    }
+    // A search that lacks this process passed over it, or could not be made.
+    for _ in 0..6 {
+        if given_up() {
+            break;
+        }
+        let holders = libproc::processes::pids_by_path(path, false, false).unwrap_or_default();
+        if holders.iter().any(|pid| *pid != own) {
+            return OpenFileHolderStatus::Held;
+        }
+        if holders.contains(&own) {
+            return OpenFileHolderStatus::Absent;
+        }
+    }
+    OpenFileHolderStatus::Unverifiable
+}
+
+/// What `proc_pidfdinfo` answers for `PROC_PIDFDVNODEINFO`: a file that a process
+/// has open.
+#[cfg(target_os = "macos")]
+#[repr(C)]
+#[derive(Default)]
+struct OpenVnode {
+    _file: libproc::net_info::ProcFileInfo,
+    stat: libproc::net_info::VInfoStat,
+    /// Type, padding and file system.
+    _more: [i32; 4],
+}
+
+#[cfg(target_os = "macos")]
+impl libproc::file_info::PIDFDInfo for OpenVnode {
+    fn flavor() -> libproc::file_info::PIDFDInfoFlavor {
+        libproc::file_info::PIDFDInfoFlavor::VNodeInfo
+    }
+}
+
+/// The descriptors of `pid`, or `None` when the kernel doesn't list them.
+#[cfg(target_os = "macos")]
+fn darwin_descriptors(pid: i32) -> Option<Vec<libproc::file_info::ProcFDInfo>> {
+    use libproc::{
+        bsd_info::BSDInfo,
+        file_info::ListFDs,
+        proc_pid::{listpidinfo, pidinfo},
+    };
+    use nix::errno::Errno;
+
+    let table = pidinfo::<BSDInfo>(pid, 0).ok()?.pbi_nfiles;
+    let mut room = usize::try_from(table).ok()? + 32;
+    loop {
+        Errno::clear();
+        match listpidinfo::<ListFDs>(pid, room) {
+            // A full list may be a cut one.
+            Ok(listed) if listed.len() >= room => room *= 2,
+            Ok(listed) => return Some(listed),
+            // `libproc` takes an empty list for an error.
+            Err(_) if Errno::last_raw() == 0 => return Some(Vec::new()),
+            Err(_) => return None,
+        }
+    }
+}
+
+/// The files `pid` has open, or `None` when the kernel doesn't tell them all.
+///
+/// One that was closed after it was listed is left out. So is one that macOS
+/// protects from every other program, as the stores of some system services: the
+/// kernel never tells which file that is.
+#[cfg(target_os = "macos")]
+fn darwin_open_vnodes(pid: i32) -> Option<Vec<OpenVnode>> {
+    use libproc::file_info::{ProcFDType, pidfdinfo};
+    use nix::errno::Errno;
+
+    let mut vnodes = Vec::new();
+    for file in darwin_descriptors(pid)? {
+        if matches!(ProcFDType::from(file.proc_fdtype), ProcFDType::VNode) {
+            match pidfdinfo(pid, file.proc_fd) {
+                Ok(vnode) => vnodes.push(vnode),
+                Err(_) => match Errno::last() {
+                    Errno::EBADF | Errno::EPERM => {}
+                    _ => return None,
+                },
+            }
+        }
+    }
+    Some(vnodes)
 }
 
 /// The working directory of every other process this account can see.
@@ -884,50 +997,102 @@ fn darwin_working_directory(pid: i32) -> Option<std::path::PathBuf> {
 ///
 /// `lsof -d cwd` gives the same list, but reads all that each process has open:
 /// it took seconds, and several at once slowed each other past any useful time
-/// limit. As with `lsof`, a process that ended or belongs to another account is
-/// left out. This process can always be read, so a scan that did not read it is
-/// no scan.
-///
-/// A live process of this account can fail to be read for a moment, as while it
-/// becomes a setuid program. So each one that failed and that a fresh list of
-/// this account's processes still holds is read once more, and one that fails
-/// again and still runs makes the scan `None`.
+/// limit.
 #[cfg(target_os = "macos")]
 fn darwin_working_directories(
     read: impl Fn(i32) -> Option<std::path::PathBuf>,
 ) -> Option<Vec<std::path::PathBuf>> {
+    let own = std::process::id();
+    let others = darwin_read_processes(read)?.into_iter();
+    let paths = others.filter(|(pid, path)| *pid != own && !path.as_os_str().is_empty());
+    Some(paths.map(|(_, path)| path).collect())
+}
+
+/// What `read` gives for each process, by its PID.
+///
+/// As with `lsof`, a process that ended or belongs to another account is left
+/// out. This process can always be read, so a scan that did not read it is no
+/// scan.
+///
+/// A live process of this account can fail to be read for a moment, as while it
+/// becomes another program, or be missing from the list. So what a fresh list of
+/// this account's processes holds and was not read is read again, and the list is
+/// asked for anew, since one that becomes a setuid program then belongs to another
+/// account. One that stays in the list and unread makes the scan `None`.
+#[cfg(target_os = "macos")]
+fn darwin_read_processes<T>(read: impl Fn(i32) -> Option<T>) -> Option<Vec<(u32, T)>> {
     use libproc::processes::{ProcFilter, pids_by_type};
+    use nix::unistd::geteuid;
+
+    let uid = geteuid().as_raw();
+    let all = darwin_whole_list(|| pids_by_type(ProcFilter::All).ok())?;
+    let mine = || darwin_whole_list(|| pids_by_type(ProcFilter::ByUID { uid }).ok());
+    darwin_read_listed(all, mine, read)
+}
+
+#[cfg(target_os = "macos")]
+fn darwin_read_listed<T>(
+    all: Vec<u32>,
+    mine: impl Fn() -> Option<Vec<u32>>,
+    read: impl Fn(i32) -> Option<T>,
+) -> Option<Vec<(u32, T)>> {
     use nix::{
         errno::Errno,
-        unistd::{Pid, geteuid, getpgid},
+        unistd::{Pid, getpgid},
     };
 
-    let own = std::process::id();
-    let mut read_own = false;
-    let mut paths = Vec::new();
-    let mut failed = Vec::new();
-    for pid in pids_by_type(ProcFilter::All).ok()? {
-        match read(i32::try_from(pid).ok()?) {
-            Some(_) if pid == own => read_own = true,
-            Some(path) => paths.push(path),
-            None => failed.push(pid),
+    let mut found = std::collections::BTreeMap::new();
+    for id in all {
+        if let Some(value) = read(i32::try_from(id).ok()?) {
+            found.insert(id, value);
         }
     }
-    if !read_own {
+    if !found.contains_key(&std::process::id()) {
         return None;
     }
-    let uid = geteuid().as_raw();
-    let mine = pids_by_type(ProcFilter::ByUID { uid }).ok()?;
-    for pid in failed.into_iter().filter(|pid| mine.contains(pid)) {
-        let pid = i32::try_from(pid).ok()?;
-        if let Some(path) = read(pid) {
-            paths.push(path);
-        } else if getpgid(Some(Pid::from_raw(pid))) != Err(Errno::ESRCH) {
-            return None;
+    // Those that start from here on don't count, so this list only gets shorter.
+    let mut unread = mine()?;
+    for pause in [0, 1, 2, 5, 10, 20, 50] {
+        std::thread::sleep(Duration::from_millis(pause));
+        if pause > 0 {
+            let listed = mine()?;
+            unread.retain(|id| listed.contains(id));
+        }
+        let mut still = Vec::new();
+        for id in unread {
+            if found.contains_key(&id) {
+                continue;
+            }
+            let pid = i32::try_from(id).ok()?;
+            if let Some(value) = read(pid) {
+                found.insert(id, value);
+            } else if getpgid(Some(Pid::from_raw(pid))) != Err(Errno::ESRCH) {
+                still.push(id);
+            }
+        }
+        if still.is_empty() {
+            return Some(found.into_iter().collect());
+        }
+        unread = still;
+    }
+    None
+}
+
+/// A list of processes from `list` that isn't cut.
+///
+/// `libproc` asks the kernel first how much room the list needs, which has 20
+/// processes to spare, and then for the list. The kernel fills the room and drops
+/// the rest without a word when more have started meanwhile. So a list without
+/// room left may be a cut one, and is asked for again.
+#[cfg(target_os = "macos")]
+fn darwin_whole_list(list: impl Fn() -> Option<Vec<u32>>) -> Option<Vec<u32>> {
+    for _ in 0..10 {
+        let pids = list()?;
+        if pids.len() < pids.capacity() {
+            return Some(pids);
         }
     }
-    paths.retain(|path| !path.as_os_str().is_empty());
-    Some(paths)
+    None
 }
 
 /// Read `<procfs>/<pid>/cwd` of every other process with `read`. A process that
@@ -1405,9 +1570,9 @@ async fn wait_for_child(
     }
 }
 
-struct CapturedStream {
-    bytes: Vec<u8>,
-    truncated: bool,
+pub(crate) struct CapturedStream {
+    pub(crate) bytes: Vec<u8>,
+    pub(crate) truncated: bool,
 }
 
 struct CapturedPair {
@@ -1431,9 +1596,10 @@ impl Captures {
         let stdout = child.stdout().ok_or_else(|| missing_pipe("stdout"))?;
         let stderr = child.stderr().ok_or_else(|| missing_pipe("stderr"))?;
         let input = request.stdin().to_vec();
-        let open = request.stdin_open();
-        let stdin = tokio::spawn(write_input(stdin, input, open));
+        let hold = request.stdin_hold();
         if let Some(sinks) = sinks {
+            // Nothing reads the answers here, so only the limit ends a hold.
+            let stdin = tokio::spawn(write_input(stdin, input, hold, std::future::pending()));
             return Ok(Self {
                 stdin,
                 stdout: tokio::spawn(sink_stream(stdout, sinks.stdout)),
@@ -1441,10 +1607,11 @@ impl Captures {
             });
         }
         let limit = request.output_limit().get();
+        let (watch, answered) = watch_for_answer(hold);
         Ok(Self {
-            stdin,
-            stdout: tokio::spawn(capture_stream(stdout, limit)),
-            stderr: tokio::spawn(capture_stream(stderr, limit)),
+            stdin: tokio::spawn(write_input(stdin, input, hold, answered)),
+            stdout: tokio::spawn(capture_stream(stdout, limit, watch)),
+            stderr: tokio::spawn(capture_stream(stderr, limit, None)),
         })
     }
 
@@ -1541,17 +1708,72 @@ async fn reap_left_behind(child: &mut OwnedChild, grace: Duration) {
     let _unused = (child, grace);
 }
 
-async fn write_input(mut stdin: ChildStdin, input: Vec<u8>, open: Duration) -> io::Result<()> {
+/// Looks in captured output for the answer that ends a hold of the input.
+pub(crate) struct AnswerWatch {
+    hold: StdinHold,
+    /// Where the line begins that is still incomplete.
+    line: usize,
+    found: Option<oneshot::Sender<()>>,
+}
+
+impl AnswerWatch {
+    /// Look at `captured`, whose bytes from `new` on have just come.
+    fn look(&mut self, captured: &[u8], new: usize) {
+        for (end, _) in (new..)
+            .zip(&captured[new..])
+            .filter(|(_, byte)| **byte == b'\n')
+        {
+            // Read as the readers of the whole output do.
+            let line = String::from_utf8_lossy(&captured[self.line..end]);
+            if self.found.is_some() && self.hold.answer_in(&line).is_some() {
+                self.found = None;
+            }
+            self.line = end + 1;
+        }
+    }
+}
+
+/// A watch for the answer that ends `hold`, and a future that ends when the
+/// answer is complete, or when no more output can bring it.
+pub(crate) fn watch_for_answer(
+    hold: Option<StdinHold>,
+) -> (Option<AnswerWatch>, impl Future<Output = ()> + Send) {
+    let (found, answered) = oneshot::channel();
+    let watch = hold.map(|hold| AnswerWatch {
+        hold,
+        line: 0,
+        found: Some(found),
+    });
+    // The sender only ever goes, with the answer or with the whole watch.
+    (watch, async move {
+        let _gone = answered.await;
+    })
+}
+
+/// Write `input` and close it: at once, or for a hold when `answered` ends or
+/// the hold's limit is over.
+pub(crate) async fn write_input(
+    mut stdin: impl AsyncWrite + Unpin,
+    input: Vec<u8>,
+    hold: Option<StdinHold>,
+    answered: impl Future<Output = ()>,
+) -> io::Result<()> {
     stdin.write_all(&input).await?;
-    if !open.is_zero() {
-        tokio::time::sleep(open).await;
+    stdin.flush().await?;
+    if let Some(hold) = hold {
+        tokio::select! {
+            biased;
+            () = answered => {}
+            () = time::sleep(hold.limit) => {}
+        }
     }
     stdin.shutdown().await
 }
 
-async fn capture_stream(
+pub(crate) async fn capture_stream(
     mut stream: impl AsyncRead + Unpin,
     limit: usize,
+    mut watch: Option<AnswerWatch>,
 ) -> io::Result<CapturedStream> {
     let mut bytes = Vec::with_capacity(limit.min(8 * 1024));
     let mut buffer = [0_u8; 8 * 1024];
@@ -1564,6 +1786,9 @@ async fn capture_stream(
         let remaining = limit.saturating_sub(bytes.len());
         let keep = read.min(remaining);
         bytes.extend_from_slice(&buffer[..keep]);
+        if let Some(watch) = &mut watch {
+            watch.look(&bytes, bytes.len() - keep);
+        }
         truncated |= keep != read;
     }
     Ok(CapturedStream { bytes, truncated })
@@ -1750,6 +1975,176 @@ mod tests {
         assert!(output.stdout_truncated());
     }
 
+    const ANSWER: &str = "{\"id\":1,\"result\":{\"account\":null}}\n";
+    const HOLD: StdinHold = StdinHold {
+        answer: 1,
+        limit: Duration::from_secs(3),
+    };
+
+    /// When the server's input ended, and what was captured, for a server that
+    /// says each of `pieces` a tenth of a second after the last, then waits
+    /// for the end of its input.
+    async fn held(pieces: &[&str], limit: usize) -> (Duration, CapturedStream) {
+        let begun = time::Instant::now();
+        let (input, mut asked) = tokio::io::duplex(64);
+        let (mut said, output) = tokio::io::duplex(64);
+        let (watch, answered) = watch_for_answer(Some(HOLD));
+        let server = async {
+            let mut question = [0_u8; 3];
+            asked.read_exact(&mut question).await.expect("question");
+            assert_eq!(&question, b"ask");
+            for piece in pieces {
+                tokio::select! {
+                    biased;
+                    _ = asked.read(&mut question) => panic!("closed before {piece:?}"),
+                    () = time::sleep(Duration::from_millis(100)) => {}
+                }
+                said.write_all(piece.as_bytes()).await.expect("answer");
+            }
+            assert_eq!(asked.read(&mut question).await.expect("end"), 0);
+            drop(said);
+            begun.elapsed()
+        };
+        let (written, captured, ended) = tokio::join!(
+            write_input(input, b"ask".to_vec(), Some(HOLD), answered),
+            capture_stream(output, limit, watch),
+            server
+        );
+        written.expect("input");
+        (ended, captured.expect("output"))
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn held_input_closes_at_the_complete_answer() {
+        let initialized = "{\"id\":0,\"result\":{}}\n";
+        let notice = "{\"method\":\"account/updated\",\"params\":{}}\n";
+        let (half, rest) = ANSWER.split_at(9);
+        let (rest, newline) = rest.split_at(rest.len() - 1);
+        let (at, captured) = held(
+            &[initialized, notice, "no message\n", half, rest, newline],
+            4096,
+        )
+        .await;
+        assert_eq!(at, Duration::from_millis(600));
+        let whole = [initialized, notice, "no message\n", ANSWER].concat();
+        assert_eq!(captured.bytes, whole.as_bytes());
+        // All in one piece, with more after it.
+        let together = [initialized, ANSWER, notice].concat();
+        let (at, captured) = held(&[&together], 4096).await;
+        assert_eq!(at, Duration::from_millis(100));
+        assert_eq!(captured.bytes, together.as_bytes());
+        let refused = "{\"id\":1,\"error\":{\"code\":-32603}}\n";
+        assert_eq!(held(&[refused], 4096).await.0, Duration::from_millis(100));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_answer_with_bytes_that_are_no_text_closes_held_input() {
+        let begun = time::Instant::now();
+        let (input, _asked) = tokio::io::duplex(64);
+        let (mut said, output) = tokio::io::duplex(64);
+        let (watch, answered) = watch_for_answer(Some(HOLD));
+        said.write_all(b"{\"id\":1,\"result\":\"\xff\"}\n")
+            .await
+            .expect("answer");
+        tokio::select! {
+            written = write_input(input, Vec::new(), Some(HOLD), answered) => written.expect("input"),
+            _ = capture_stream(output, 64, watch) => panic!("the output is still open"),
+        }
+        assert_eq!(begun.elapsed(), Duration::ZERO);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn held_input_closes_at_its_limit_without_the_answer() {
+        for pieces in [
+            &[][..],
+            &["{\"id\":0,\"result\":{}}\n"],
+            &["{\"method\":\"account/updated\",\"params\":{}}\n"],
+            &["{\"id\":1,\"result\":\n"],
+            &[ANSWER.trim_end()],
+        ] {
+            assert_eq!(held(pieces, 4096).await.0, HOLD.limit, "{pieces:?}");
+        }
+        // An answer past what is kept is not read, so it ends nothing.
+        let (at, captured) = held(&["a long notice\n", ANSWER], 20).await;
+        assert_eq!(at, HOLD.limit);
+        assert!(captured.truncated);
+        assert_eq!(captured.bytes.len(), 20);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn held_input_closes_when_no_more_output_can_come() {
+        let begun = time::Instant::now();
+        let (input, _asked) = tokio::io::duplex(64);
+        let (watch, answered) = watch_for_answer(Some(HOLD));
+        let (written, captured) = tokio::join!(
+            write_input(input, Vec::new(), Some(HOLD), answered),
+            capture_stream(tokio::io::empty(), 64, watch)
+        );
+        written.expect("input");
+        assert_eq!(captured.expect("output").bytes, [] as [u8; 0]);
+        assert_eq!(begun.elapsed(), Duration::ZERO);
+    }
+
+    /// A child that takes its question, does what `then` says, and lives as long
+    /// as its input is open, which only its answer can close in time.
+    #[cfg(unix)]
+    fn server(place: &Path, then: &str) -> ProcessRequest {
+        std::fs::write(
+            place.join("Makefile"),
+            format!("all:\n\t@read -r question || exit 1; {then}; cat\n"),
+        )
+        .expect("makefile");
+        ProcessRequest::new(
+            ExternalProgram::Check(larch_core::checked_run::CheckProgram::Make),
+            ["all"],
+            place.to_path_buf(),
+            Duration::from_secs(60),
+            Duration::from_millis(50),
+            NonZeroUsize::new(4096).expect("limit"),
+        )
+        .expect("request")
+        .with_stdin("ask\n")
+        .with_stdin_hold(Some(StdinHold {
+            answer: 1,
+            limit: Duration::from_secs(3600),
+        }))
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_server_ends_after_its_answer() {
+        let place = tempfile::tempdir().expect("place");
+        let request = server(place.path(), &format!("echo '{}'", ANSWER.trim_end()));
+        let output = LarchRuntime::new()
+            .expect("runtime")
+            .block_on(TokioProcessRunner::default().run(request, &Cancellation::new()))
+            .expect("the answer closes the input");
+        assert!(output.status().success());
+        assert_eq!(output.stdout(), ANSWER.as_bytes());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_stop_ends_a_server_that_does_not_answer() {
+        let place = tempfile::tempdir().expect("place");
+        let asked = place.path().join("asked");
+        nix::unistd::mkfifo(&asked, nix::sys::stat::Mode::S_IRWXU).expect("pipe");
+        let cancellation = Cancellation::new();
+        let stop = cancellation.clone();
+        // Reads what the child writes once it has its question.
+        let stopper = std::thread::spawn(move || {
+            assert_eq!(std::fs::read(asked).expect("asked"), b"asked\n");
+            stop.cancel();
+        });
+        let request = server(place.path(), "echo asked > asked");
+        let error = LarchRuntime::new()
+            .expect("runtime")
+            .block_on(TokioProcessRunner::default().run(request, &cancellation))
+            .expect_err("stopped");
+        assert_eq!(error.kind(), ProcessErrorKind::Cancelled);
+        stopper.join().expect("stopper");
+    }
+
     /// Run `recipe` by `make` in `place`, its output going to sinks.
     #[cfg(unix)]
     fn sunk(place: &Path, recipe: &str, timeout: Duration) -> impl Future<Output = ProcessError> {
@@ -1895,9 +2290,26 @@ mod tests {
         assert_eq!(requests[0].arguments()[..2], ["-t", "--"]);
     }
 
+    /// It runs in a process of its own. A program that another test starts beside
+    /// it holds copies of all open files for a moment, before it becomes that
+    /// program, and is then rightly found.
     #[cfg(target_os = "macos")]
     #[test]
     fn the_kernel_tells_whether_another_process_has_a_file_open() {
+        const ALONE: &str = "LARCH_TEST_HOLDER_ALONE";
+        let Some(ran) = std::env::var_os(ALONE) else {
+            let temp = tempfile::tempdir().expect("temp");
+            let ran = temp.path().join("ran");
+            let name = std::thread::current().name().expect("name").to_owned();
+            let status = std::process::Command::new(std::env::current_exe().expect("test binary")) // lint-subprocess-via-runner: ok test-only child, in which no other test starts a program
+                .args(["--exact", &name, "--nocapture"])
+                .env(ALONE, &ran)
+                .status()
+                .expect("a process of its own");
+            assert!(status.success(), "{status}");
+            assert!(ran.exists(), "no test {name} ran");
+            return;
+        };
         let temp = tempfile::tempdir().expect("temp");
         let path = temp.path().join("index.lock");
         let runtime = LarchRuntime::new().expect("runtime");
@@ -1914,7 +2326,7 @@ mod tests {
         );
         let file = std::fs::File::create(&path).expect("file");
         assert_eq!(probe(), OpenFileHolderStatus::Absent);
-        let mut child = std::process::Command::new("/bin/sleep")
+        let mut child = std::process::Command::new("/bin/sleep") // lint-subprocess-via-runner: ok the test needs a real process that holds a file or a folder
             .arg("600")
             .stdin(file)
             .spawn()
@@ -1932,6 +2344,201 @@ mod tests {
         std::fs::remove_file(&path).expect("remove");
         nix::unistd::mkfifo(&path, nix::sys::stat::Mode::S_IRWXU).expect("fifo");
         assert_eq!(probe(), OpenFileHolderStatus::Unverifiable);
+        // A file of another account, unless this one is root.
+        let others = Path::new("/private/etc/hosts");
+        if !nix::unistd::geteuid().is_root() {
+            let status = runtime.block_on(probe_open_file_holder_in_kernel(others, &cancellation));
+            assert_eq!(status, Some(OpenFileHolderStatus::Unverifiable));
+        }
+        std::fs::write(ran, "").expect("ran");
+    }
+
+    /// The kernel's search by path misses a process that closes a file while it
+    /// is looked at: about every fifth search on the first Mac that showed it.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_holder_that_closes_other_files_meanwhile_is_found() {
+        struct Ended(std::process::Child);
+        impl Drop for Ended {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        let temp = tempfile::tempdir().expect("temp");
+        let path = temp.path().join("index.lock");
+        let file = std::fs::File::create(&path).expect("file");
+        // Its lock is file 9, and the files it opens and closes come before it.
+        // It ends by itself after a while, should this test be killed.
+        let script =
+            "exec 9<&0 0</dev/null; echo up; while [ $SECONDS -lt 600 ]; do : < /dev/null; done";
+        let mut child = Ended(
+            std::process::Command::new("/bin/bash") // lint-subprocess-via-runner: ok the test needs a real process that holds a file or a folder
+                .args(["-c", script])
+                .stdin(file)
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+                .expect("bash"),
+        );
+        let mut up = [0; 3];
+        std::io::Read::read_exact(child.0.stdout.as_mut().expect("stdout"), &mut up).expect("up");
+        let held: Vec<_> = (0..40)
+            .map(|_| darwin_open_file_holder(&path, || false))
+            .collect();
+        assert_eq!(held, [OpenFileHolderStatus::Held; 40]);
+        drop(child);
+
+        // The same for this process, which must find itself.
+        let (over, is_over) = std::sync::mpsc::channel::<()>();
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                while is_over.try_recv() == Err(std::sync::mpsc::TryRecvError::Empty) {
+                    let files = [(); 8].map(|()| std::fs::File::open("/dev/null"));
+                    drop(files);
+                }
+            });
+            // Its end, a panic too, ends the thread.
+            let _over = over;
+            for _ in 0..10 {
+                // A program that another test starts may hold a copy for a moment.
+                let status = darwin_open_file_holder(&path, || false);
+                assert_ne!(status, OpenFileHolderStatus::Unverifiable);
+            }
+        });
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_list_of_processes_without_room_left_is_asked_for_again() {
+        let lists = std::cell::Cell::new(0);
+        let list = |room| {
+            lists.set(lists.get() + 1);
+            let mut pids = Vec::with_capacity(room);
+            pids.extend([1, 2, 3]);
+            Some(pids)
+        };
+        let whole = darwin_whole_list(|| list(if lists.get() < 2 { 3 } else { 4 }));
+        assert_eq!((whole, lists.get()), (Some(vec![1, 2, 3]), 3));
+        assert_eq!(darwin_whole_list(|| list(3)), None);
+        // `libproc` hands on the room it asked for.
+        let filter = libproc::processes::ProcFilter::All;
+        let pids = darwin_whole_list(|| libproc::processes::pids_by_type(filter).ok());
+        assert!(pids.expect("a list").contains(&std::process::id()));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_unread_process_is_read_again_until_it_leaves_the_accounts_list() {
+        let own = std::process::id();
+        let mut child = std::process::Command::new("/bin/sleep") // lint-subprocess-via-runner: ok the test asks the kernel about a real process
+            .arg("600")
+            .spawn()
+            .expect("sleep");
+        let other = child.id();
+        let calls = std::cell::Cell::new(0);
+        let nth = || {
+            calls.set(calls.get() + 1);
+            calls.get()
+        };
+        // Unread in the first list, and in two of the account's own.
+        let later = darwin_read_listed(
+            vec![own, other],
+            || Some(vec![own, other]),
+            |pid| (u32::try_from(pid) == Ok(own) || nth() > 3).then_some(pid),
+        );
+        calls.set(0);
+        let left = darwin_read_listed(
+            vec![own, other],
+            || {
+                Some(if nth() > 2 {
+                    vec![own]
+                } else {
+                    vec![own, other]
+                })
+            },
+            |pid| (u32::try_from(pid) == Ok(own)).then_some(pid),
+        );
+        // Another one that starts meanwhile and can't be read, for which this
+        // one's parent stands, holds nothing up.
+        let parent = std::os::unix::process::parent_id();
+        calls.set(0);
+        let started = darwin_read_listed(
+            vec![own, other],
+            || match nth() {
+                1 => Some(vec![own, other]),
+                2 => Some(vec![own, other, parent]),
+                _ => Some(vec![own, parent]),
+            },
+            |pid| (u32::try_from(pid) == Ok(own)).then_some(pid),
+        );
+        child.kill().expect("kill");
+        child.wait().expect("wait");
+        let pids = |found: Option<Vec<(u32, i32)>>| -> std::collections::BTreeSet<u32> {
+            found
+                .expect("a scan")
+                .into_iter()
+                .map(|(pid, _)| pid)
+                .collect()
+        };
+        assert_eq!(pids(later), [own, other].into());
+        assert_eq!(pids(started), [own].into());
+        assert_eq!(
+            pids(left),
+            [own].into(),
+            "one that became another account's"
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_process_missing_from_the_first_list_is_read() {
+        let own = std::process::id();
+        let mut child = std::process::Command::new("/bin/sleep") // lint-subprocess-via-runner: ok the test asks the kernel about a real process
+            .arg("600")
+            .spawn()
+            .expect("sleep");
+        let other = child.id();
+        let read = darwin_read_listed(vec![own], || Some(vec![own, other]), Some);
+        let unread = darwin_read_listed(
+            vec![own],
+            || Some(vec![own, other]),
+            |pid| (u32::try_from(pid) == Ok(own)).then_some(pid),
+        );
+        child.kill().expect("kill");
+        child.wait().expect("wait");
+        let pids: Vec<_> = read
+            .expect("a scan")
+            .into_iter()
+            .map(|(pid, _)| pid)
+            .collect();
+        assert!(pids.len() == 2 && pids.contains(&other), "{pids:?}");
+        assert_eq!(unread, None, "one that runs and can't be read");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_process_without_open_files_can_be_read() {
+        let mut child = std::process::Command::new("/bin/bash") // lint-subprocess-via-runner: ok the test asks the kernel about a real process
+            .args([
+                "-c",
+                "i=3; while [ $i -lt 256 ]; do eval \"exec $i>&-\"; i=$((i + 1)); done; exec 0<&- 1>&- 2>&- /bin/sleep 600",
+            ])
+            .spawn()
+            .expect("bash");
+        let pid = i32::try_from(child.id()).expect("pid");
+        let start = std::time::Instant::now();
+        let mut open = None;
+        // Only ends a test that hangs: the shell has files open at first.
+        while start.elapsed() < Duration::from_mins(5) {
+            open = darwin_descriptors(pid).map(|files| files.len());
+            if open == Some(0) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        child.kill().expect("kill");
+        child.wait().expect("wait");
+        assert_eq!(open, Some(0));
     }
 
     #[test]
@@ -1975,7 +2582,7 @@ mod tests {
                 .map(|paths| paths.iter().filter(|path| **path == dir).count())
         };
         assert_eq!(works_in(), Some(0));
-        let mut child = std::process::Command::new("/bin/sleep")
+        let mut child = std::process::Command::new("/bin/sleep") // lint-subprocess-via-runner: ok the test needs a real process that holds a file or a folder
             .arg("600")
             .current_dir(&dir)
             .spawn()
@@ -1992,7 +2599,7 @@ mod tests {
     fn a_live_process_that_stays_unreadable_leaves_no_working_directories() {
         let temp = tempfile::tempdir().expect("temp");
         let dir = temp.path().canonicalize().expect("real path");
-        let mut child = std::process::Command::new("/bin/sleep")
+        let mut child = std::process::Command::new("/bin/sleep") // lint-subprocess-via-runner: ok the test needs a real process that holds a file or a folder
             .arg("600")
             .current_dir(&dir)
             .spawn()

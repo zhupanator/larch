@@ -57,7 +57,7 @@ pub use git::{
     GitFixture, GitFixtureError, GitObjectFormat, GitRepository, GitRepositoryBuilder,
     ProbeSnapshot, SemanticSnapshot, SnapshotEntry, SnapshotEntryKind,
 };
-pub use held_limit::{run_past_limit, run_to_limit, run_without_time};
+pub use held_limit::{run_past_limit, run_to_limit, run_with_time_while, run_without_time};
 pub use http::{HttpResponse, HttpResponseBuilder, HttpResponseError};
 pub use in_process_git::{
     commit_now, git, git_try, index_info, merge_conflicts,
@@ -84,7 +84,8 @@ pub use process::{
     AnsweringRunner, AskedCommand, FakeProcessRunner, NeverCancelled, ProcessOutputBuilder,
 };
 pub use process_identity::{
-    FAKE_CHILD_PID, FAKE_DAEMON_PID, FakeProcess, FakeProcessHost, fake_registry_entry,
+    FAKE_CHILD_PID, FAKE_DAEMON_PID, FakeProcess, FakeProcessHost, FakeProcesses, FakeSignal,
+    OnTerm, fake_registry_entry,
 };
 pub use run_folder::RunFolder;
 pub use run_forge::{

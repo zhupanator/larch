@@ -840,6 +840,7 @@ mod tests {
 
     #[test]
     fn an_account_is_in_use_while_the_loop_of_its_epic_runs() {
+        let _starts = larch_unit_test_starts::starting_programs();
         let state = tempfile::tempdir().expect("state");
         let lock = state.path().join("epic.loop");
         let epics = state.path().join(EPICS);
@@ -870,6 +871,7 @@ mod tests {
 
     #[test]
     fn an_account_is_in_use_while_an_audits_reviewer_is_called() {
+        let _starts = larch_unit_test_starts::starting_programs();
         let state = tempfile::tempdir().expect("state");
         let audit = EpicAccount::at(state.path().join(AUDITS).join("one"));
         let in_use =

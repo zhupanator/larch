@@ -14,9 +14,9 @@
 use std::{
     collections::BTreeMap,
     ffi::OsString,
-    fs,
+    fs, io,
     path::{Path, PathBuf},
-    process::{Command, ExitCode},
+    process::{Command, ExitCode, Output},
 };
 
 use larch_adapters::{PathIntent, TemporaryRoot, read_utf8, validate_design_tmpdir};
@@ -472,12 +472,42 @@ pub fn require_plugin_root(value: &str) -> Result<PathBuf, ExitCode> {
 // Bash %q codec (design_step0_env.py)
 // ---------------------------------------------------------------------------
 
+#[cfg(not(test))]
+fn bash(arguments: &[&str]) -> io::Result<Output> {
+    Command::new("bash") // lint-subprocess-via-runner: ok the bash %q codec must invoke bash directly to mirror the frozen design_step0_env.py encoder
+        .args(arguments)
+        .output()
+}
+
+/// What `bash` answered: `tests/bash_percent_q.rs` asks it again.
+#[cfg(test)]
+#[expect(clippy::unnecessary_wraps, reason = "as the one that starts it")]
+fn bash(arguments: &[&str]) -> io::Result<Output> {
+    use std::os::unix::process::ExitStatusExt as _;
+
+    let ["-c", "printf \"%q\" \"$1\"", "_", value] = arguments else {
+        panic!("a unit test starts no bash: {arguments:?}");
+    };
+    let plain = |letter: char| letter.is_ascii_alphanumeric() || "/._-:".contains(letter);
+    let stdout = match *value {
+        "" => "''",
+        "a\tb" => "$'a\\tb'",
+        "it's a test" => "it\\'s\\ a\\ test",
+        "two words" => "two\\ words",
+        value if value.chars().all(plain) => value,
+        other => panic!("tests/bash_percent_q.rs has no answer to {other:?}"),
+    };
+    Ok(Output {
+        status: std::process::ExitStatus::from_raw(0),
+        stdout: stdout.as_bytes().to_vec(),
+        stderr: Vec::new(),
+    })
+}
+
 /// Encode `value` with `printf %q` via bash. On non-zero bash exit, empty
 /// values yield `''` and everything else falls back to single-quote wrapping.
 fn bash_percent_q(value: &str) -> String {
-    let output = Command::new("bash") // lint-subprocess-via-runner: ok the bash %q codec must invoke bash directly to mirror the frozen design_step0_env.py encoder
-        .args(["-c", "printf \"%q\" \"$1\"", "_", value])
-        .output();
+    let output = bash(&["-c", "printf \"%q\" \"$1\"", "_", value]);
     match output {
         Ok(result) if result.status.success() => {
             String::from_utf8_lossy(&result.stdout).into_owned()

@@ -613,7 +613,7 @@ fn load_metadata(repo_root: &Path) -> Result<Metadata, ()> {
         .current_dir(repo_root)
         .no_deps()
         .other_options(vec!["--locked".to_owned()])
-        .exec()
+        .exec() // lint-subprocess-via-runner: ok reads Cargo's own metadata
         .map_err(|_| ())
 }
 
@@ -1132,12 +1132,13 @@ mod tests {
         cargo_metadata::MetadataCommand::new()
             .current_dir(root)
             .no_deps()
-            .exec()
+            .exec() // lint-subprocess-via-runner: ok reads Cargo's own metadata
             .expect("cargo metadata")
     }
 
     #[test]
     fn selection_over_real_cargo_metadata() {
+        let _starts = larch_unit_test_starts::starting_programs();
         let (_dir, root) = demo_workspace();
         let meta = metadata(&root);
 
@@ -1218,6 +1219,7 @@ mod tests {
 
     #[test]
     fn run_reports_a_metadata_failure_outside_a_cargo_workspace() {
+        let _starts = larch_unit_test_starts::starting_programs();
         let dir = tempfile::tempdir().expect("dir");
         // No Cargo.toml, so `cargo metadata` fails and the runner reports it.
         let _ = super::run_changed_rust_clippy(dir.path(), &["crates/x/src/lib.rs".to_owned()]);

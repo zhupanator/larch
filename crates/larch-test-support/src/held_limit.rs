@@ -17,6 +17,8 @@ use tokio::time::timeout;
 const HANGS: Duration = Duration::from_mins(5);
 /// How long a call that hangs may take to end what it started.
 const CLEANUP: Duration = Duration::from_mins(1);
+/// How far a clock moves at once that stands still at times.
+const STEP: Duration = Duration::from_millis(10);
 
 /// Run `call`, whose time limit is `limit`, and let the limit pass only once
 /// `up` says that the fake process it started is up.
@@ -116,28 +118,67 @@ fn on_moved_clock<F: Future>(
 /// and it gets a minute to end what it started. Panics too when the runtime
 /// cannot be built.
 pub fn run_without_time<F: Future>(call: F) -> F::Output {
-    without_time(HANGS, call)
+    time_while(HANGS, || false, call)
 }
 
-fn without_time<F: Future>(hangs: Duration, call: F) -> F::Output {
+/// Run `call` while the clock of its runtime moves only as long as `passes`
+/// says so.
+///
+/// That is asked before each step of a hundredth of a second. A step that was
+/// let through may still come after the answer has changed.
+///
+/// It is for a call that must wait a moment at one point, and has time limits
+/// at others: a limit passes only by the steps that `passes` lets through, so it
+/// says nothing of how long the machine takes to run a process elsewhere.
+///
+/// # Panics
+/// As [`run_without_time`].
+pub fn run_with_time_while<F: Future>(
+    passes: impl FnMut() -> bool + Send + 'static,
+    call: F,
+) -> F::Output {
+    time_while(HANGS, passes, call)
+}
+
+fn time_while<F: Future>(
+    hangs: Duration,
+    mut passes: impl FnMut() -> bool + Send + 'static,
+    call: F,
+) -> F::Output {
     runtime(true).block_on(async {
         let (ended, ending) = channel::<()>();
+        // One step waits at most, so none is made up for later.
+        let (step, mut steps) = tokio::sync::mpsc::channel(1);
         // While this runs, the paused clock doesn't move by itself.
-        let mut watch = tokio::task::spawn_blocking(move || {
-            ending.recv_timeout(hangs) == Err(RecvTimeoutError::Disconnected)
+        tokio::task::spawn_blocking(move || {
+            let started = Instant::now();
+            while ending.recv_timeout(STEP) == Err(RecvTimeoutError::Timeout) {
+                if started.elapsed() >= hangs {
+                    break;
+                }
+                if let Ok(step) = step.try_reserve()
+                    && passes()
+                {
+                    step.send(());
+                }
+            }
         });
         let mut call = pin!(call);
-        tokio::select! {
-            biased;
-            _ = &mut watch => {
-                tokio::time::advance(Duration::from_hours(1)).await;
-                tokio::time::resume();
-                let _ = timeout(CLEANUP, call).await;
-                panic!("the call waited for a time, or hangs");
-            }
-            output = &mut call => {
-                drop(ended);
-                output
+        loop {
+            tokio::select! {
+                biased;
+                step = steps.recv() => if step.is_some() {
+                    tokio::time::advance(STEP).await;
+                } else {
+                    tokio::time::advance(Duration::from_hours(1)).await;
+                    tokio::time::resume();
+                    let _ = timeout(CLEANUP, call).await;
+                    panic!("the call waited for a time, or hangs");
+                },
+                output = &mut call => {
+                    drop(ended);
+                    return output;
+                }
             }
         }
     })
@@ -153,7 +194,7 @@ fn runtime(stands: bool) -> tokio::runtime::Runtime {
 
 #[cfg(test)]
 mod tests {
-    use super::{run_past_limit, run_to_limit, run_without_time, without_time};
+    use super::{run_past_limit, run_to_limit, run_with_time_while, run_without_time, time_while};
     use std::{
         sync::{
             Arc,
@@ -176,9 +217,31 @@ mod tests {
     #[test]
     #[should_panic(expected = "the call waited for a time, or hangs")]
     fn a_call_that_waits_for_a_time_is_found() {
-        without_time(Duration::from_millis(20), async {
+        time_while(Duration::from_millis(20), || false, async {
             sleep(Duration::from_millis(1)).await;
         });
+    }
+
+    #[test]
+    fn time_passes_only_while_it_may() {
+        let may = Arc::new(AtomicBool::new(false));
+        let seen = Arc::clone(&may);
+        let work = || async {
+            let started = Instant::now();
+            let work = || std::thread::sleep(Duration::from_millis(100));
+            tokio::task::spawn_blocking(work).await.expect("work");
+            started.elapsed()
+        };
+        let stood = run_with_time_while(move || seen.load(Ordering::Acquire), async {
+            let before = work().await;
+            may.store(true, Ordering::Release);
+            sleep(Duration::from_millis(30)).await;
+            may.store(false, Ordering::Release);
+            (before, work().await)
+        });
+        assert_eq!(stood.0, Duration::ZERO);
+        // One step may have been let through, and another one begun.
+        assert!(stood.1 <= 2 * super::STEP, "{stood:?}");
     }
 
     #[test]

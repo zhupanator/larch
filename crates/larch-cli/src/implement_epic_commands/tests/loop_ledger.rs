@@ -2020,6 +2020,7 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
     /// runs as printed.
     #[test]
     fn a_tripwire_stop_prints_its_trip_and_a_command_that_runs() {
+        let _starts = larch_unit_test_starts::starting_programs();
         for kind in KINDS {
             let looped = Loop::new(kind);
             let id = value(&looped.start(), "id").to_owned();

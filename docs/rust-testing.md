@@ -43,7 +43,8 @@ crate-local tests where the dependency graph permits it.
 - `run_to_limit` lets a call's time limit pass once a fake is up, and
   `run_past_limit` does so for a call that itself needs time before that.
   `run_without_time` shows that a call ends without waiting for a time of its
-  runtime. How busy the machine is changes nothing in such a test. A limit in
+  runtime. `run_with_time_while` lets time pass only where a call must wait, so
+  that its other limits can't pass. How busy the machine is changes nothing in such a test. A limit in
   real time only ends a test that hangs.
 - `programs::set_test_programs` gives a runner to all commands of larch on the
   test's thread, `git` included. `AnsweringRunner` is one that starts nothing: a
@@ -504,6 +505,83 @@ Tests that need vendor process timing use `VendorProcessHarness` with
 `TokioProcessRunner`. Never append the ambient `PATH`; a missing fake must fail
 with `ProcessErrorKind::Spawn` even when a real vendor executable is installed.
 
+### Programs in unit tests
+
+A unit test of `larch-cli` starts no program. It answers larch's calls through
+`set_test_programs` (`crates/larch-cli/src/programs.rs`). Where what a program
+does is the subject, write an integration test.
+
+`crates/larch-unit-test-starts` holds that. It counts each start in the unit test
+executable, by larch's own runner, by `std::process::Command` or by anything else in it
+that calls the system's functions. It stops no start, but the whole run ends
+with status 101 when a program was started that isn't allowed, and says which:
+
+```text
+larch-unit-test-starts: <test or thread> started git, which isn't on its list
+```
+
+`starts.tsv` there lists the exceptions: the test, its mode, the program, the
+number of starts and the reason. `self` is the test executable. The list is a debt
+that only shrinks. The number is exact, so the run also fails when a listed test
+starts fewer: lower the number, or remove the line and the allowance. `0-1` is for a
+number that the test can't fix, with that as its reason. A test fails too when the list
+names one that isn't there. A listed test begins with
+
+```rust
+let _starts = larch_unit_test_starts::starting_programs();
+```
+
+and may start its programs until that value is dropped, also from threads it
+makes afterwards. No other test that runs at the same time shares it, and neither does
+a thread that was there before. What a thread of the test starts later isn't
+allowed. A value that is forgotten or put away ends with the test's thread, and
+fails the run. A test that starts programs only at times names that mode, as in
+`starting_programs_when("with-git")`; `-` in the list means no mode. A test that
+runs itself again has the mode `child` there, by
+`starting_programs_here_or_in_child`. Before you add a line, try to answer the
+program.
+
+The guard is C, as the recorder of [the count](test-program-starts.md) is, since it
+stands in for functions of the C library, and larch forbids `unsafe` Rust. It is a
+dev-dependency, and tests hold that no release has it
+(`crates/larch-test-support/tests/dependencies.rs`,
+`crates/larch-cli/tests/unit_test_starts.rs`).
+
+It protects from accidents, not from intent. It doesn't see:
+
+- what an allowed program starts itself;
+- a start inside another shared library, such as `system()` or `popen()` of the
+  C library;
+- `git` in a run with `LARCH_COLLECT_GIT`, whose purpose is to ask the installed one
+  ([the stored answers](#stored-answers-of-git-in-a-whole-run)): there it is let
+  through, and nothing else is;
+- a start that a thread left behind makes once the process has begun to end;
+- the unit tests of other crates;
+- which test asked, where a thread serves several tests, as in a runtime that they
+  share: it has the allowance of the test that made it. While that test runs, a start
+  that another test asks of this thread counts for it, and passes if it is listed;
+- the program of `fexecve`, and of `execveat` without a name, on Linux: the line says
+  `a file that is open`;
+- an `exec` that fails more than a second after its call, while nobody waits for it
+  any more: it counts as a start;
+- the `/bin/cp` that `larch-test-support` starts on Linux to write the scripts of
+  tests, whichever test comes first. It gets a name of its own as argument zero,
+  and any other `cp` counts. Linux runs no file that is open for writing, and
+  the forked child of another thread can hold one open that the test wrote itself;
+- the full name of a test that isn't on the list, when many tests share a
+  process: Linux keeps 15 bytes of a thread's name and macOS 63. The program's
+  name is whole otherwise. Run the tests with `cargo nextest`, or one alone, for the
+  test's name.
+
+`larch lint rule subprocess-via-runner` covers the source of every crate: each
+start there needs the runner or a reason on its line. It also refuses the names
+of threads that the guard takes for its orders. It doesn't see a start that a
+dependency makes, one hidden in a macro's own syntax, or `exec()` in a file that names
+neither `CommandExt` nor `MetadataCommand`. In a file that names both, each
+`.exec()` counts as `CommandExt`'s, which no test may call; write
+`MetadataCommand::exec(&command)` for the other one.
+[The count of starts](test-program-starts.md) sees integration tests too.
+
 ### One process for many tests
 
 `make rust-test` runs every test of the workspace with plain `cargo test`: one
@@ -524,10 +602,10 @@ Cargo starts every test through the runner that `.cargo/config.toml` names,
 `crates/larch-test-support/isolation/run-test.sh`. The test, and every program
 it starts, gets:
 
-- a new, empty `HOME` below `target/test-home`, in a folder of its run. The tests
+- a new, empty `HOME` below `target/test-home`. The tests
   of one process share it, so none can write to it: a test that needs a home
   makes one and passes it to what it tests. The first process of a run removes
-  the folders of ended and interrupted runs, and so does
+  the homes of ended processes, and so does
   `run-test.sh --clean`, which `make rust-test` calls at its end;
 - only the variables the runner lists. Your accounts, keys, tokens and `LARCH_*`
   settings aren't among them. A new switch for tests must be added there;

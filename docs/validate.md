@@ -188,13 +188,12 @@ it names it and fails, so the `CI` run of `main` is red, and the next push tries
 again. One can be left when CI ran more than once at the head, see below. A
 branch update helps too, since the new head has no checks.
 
-Until that job is done, such a pull request can still merge. The check on a pull
-request, which builds the same program, takes about half a minute once it has a
-runner; the job itself has not been measured yet. The check looks at `main` again
-right before it gives the last of the nine, `rust-coverage`, and right after. If
-its runner dies between these two, an outdated check can stay until the next push. The result is then the same as
-if it had merged just before the push. The full run after the merge covers it, on
-Linux.
+Until that job is done, such a pull request can still merge. The job took 22 s
+in its first run, once it had a runner. The check looks at `main` again right
+before it gives the last of the nine, `rust-coverage`, and right after. If its
+runner dies between these two, an outdated check can stay until the next push.
+The result is then the same as if it had merged just before the push. The full
+run after the merge covers it, on Linux.
 
 `.github/pull-request-checks` on `main` says who gives the nine checks: `ci`, its
 own jobs, or `receipt`, this check. Only `main`'s copy counts, so no branch can

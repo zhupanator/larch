@@ -20,7 +20,6 @@ use larch_test_support::Invented;
 use std::{
     ffi::OsString,
     fs,
-    os::unix::fs::PermissionsExt as _,
     path::{Path, PathBuf},
     process::Command, // lint-subprocess-via-runner: ok test-only login to kill
     sync::Mutex,
@@ -76,8 +75,7 @@ impl World {
     fn script(&self, name: &str, text: &str) {
         let file = self.path("bin").join(name);
         let root = self.root.display();
-        fs::write(&file, text.replace("$ROOT", &root.to_string())).expect("script");
-        fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).expect("mode");
+        larch_test_support::write_program(&file, &text.replace("$ROOT", &root.to_string()));
     }
 
     fn login(
@@ -332,8 +330,11 @@ fn a_command_replaced_after_its_check_is_not_run() {
     let cursor = vendor("cursor");
     let world = World::new(cursor, CURSOR);
     let ended = world.request(cursor, LONG, |runtime, request| {
-        fs::remove_file(world.path("bin/cursor-agent")).expect("removed");
-        world.script("cursor-agent", "#!/bin/sh\ntouch \"$ROOT/ran\"\n");
+        let ran = world.path("ran");
+        larch_test_support::replace_program(
+            &world.path("bin").join("cursor-agent"),
+            &format!("#!/bin/sh\ntouch \"{}\"\n", ran.display()),
+        );
         let cancellation = Cancellation::new();
         assert!(runtime.block_on(inspect(request)).is_none());
         runtime.block_on(sign_in(request, &NoOne, &world.record(), &cancellation))

@@ -14,7 +14,6 @@
 use std::{
     fmt::Write as _,
     fs,
-    os::unix::fs::PermissionsExt as _,
     path::{Path, PathBuf},
     process::Command,
 };
@@ -72,10 +71,7 @@ fn fixture(stub_body: &str) -> Fixture {
     .expect("repo-root.txt");
 
     let script = plugin_root.join("scripts/larch.sh");
-    fs::write(&script, stub_body).expect("stub larch.sh");
-    let mut permissions = fs::metadata(&script).expect("stub metadata").permissions();
-    permissions.set_mode(0o755);
-    fs::set_permissions(&script, permissions).expect("chmod stub");
+    larch_test_support::write_program(&script, stub_body);
 
     Fixture {
         _root: root,

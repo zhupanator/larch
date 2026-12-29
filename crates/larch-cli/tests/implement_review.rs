@@ -4,7 +4,7 @@
 //! assertions pin the relayed stdout grammar and exit codes rather than only
 //! the argument-validation boundary.
 
-use std::{fs, os::unix::fs::PermissionsExt as _, path::Path};
+use std::{fs, path::Path};
 
 use assert_cmd::Command as AssertCommand;
 use larch_test_support::{GitFixture, GitRepository};
@@ -34,8 +34,7 @@ fn fixture() -> Fixture {
     fs::create_dir_all(plugin.join("scripts")).expect("scripts dir");
     fs::create_dir_all(&tmpdir).expect("tmpdir");
     let larch = plugin.join("scripts").join("larch.sh");
-    fs::write(&larch, LARCH_STUB).expect("write larch stub");
-    fs::set_permissions(&larch, fs::Permissions::from_mode(0o755)).expect("chmod larch");
+    larch_test_support::write_program(&larch, LARCH_STUB);
     // Resolve `/var` -> `/private/var` and similar so the fixture tmpdir has no
     // symlinked ancestor, which the step-7a guard rejects by contract.
     let plugin = fs::canonicalize(&plugin).expect("canonical plugin");

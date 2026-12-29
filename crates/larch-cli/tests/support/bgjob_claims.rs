@@ -400,8 +400,7 @@ fn a_terminated_launcher_ends_the_agent_it_runs() {
     let bin = sandbox.session("bin");
     let written = tmpdir.join("written");
     let vendor = bin.join("claude");
-    fs::write(&vendor, "#!/bin/sh\necho $$ >\"$1\"\nexec sleep 60\n").expect("vendor");
-    fs::set_permissions(&vendor, fs::Permissions::from_mode(0o755)).expect("executable");
+    larch_test_support::write_program(&vendor, "#!/bin/sh\necho $$ >\"$1\"\nexec sleep 60\n");
     let path = std::env::var("PATH").expect("PATH");
     let mut launcher = raw_larch(&sandbox)
         .env("PATH", format!("{}:{path}", bin.display()))
@@ -578,8 +577,7 @@ fn an_unacknowledged_epic_start_ends_a_separately_grouped_child() {
     let barriers = sandbox.session("barriers");
     fs::write(barriers.join("before-acknowledgement.armed"), "").expect("arm barrier");
     let entry_point = tmpdir.join("larch.sh");
-    fs::write(&entry_point, format!("#!/bin/sh\nshift\n{NESTED} wait\n")).expect("entry point");
-    fs::set_permissions(&entry_point, fs::Permissions::from_mode(0o755)).expect("executable");
+    larch_test_support::write_program(&entry_point, &format!("#!/bin/sh\nshift\n{NESTED} wait\n"));
     let written = tmpdir.join("written");
     let launcher = raw_larch(&sandbox)
         .env(ENV_TEST_BGJOB_PHASE_BARRIER_DIR, &barriers)
@@ -755,12 +753,7 @@ fn design_cleanup_keeps_a_job_whose_nested_group_is_left() {
     fs::create_dir_all(plugin.join("scripts")).expect("plugin");
     let larch = assert_cmd::cargo::cargo_bin("larch");
     let entry_point = plugin.join("scripts/larch.sh");
-    fs::write(
-        &entry_point,
-        format!("#!/bin/sh\nexec '{}' \"$@\"\n", larch.display()),
-    )
-    .expect("entry point");
-    fs::set_permissions(&entry_point, fs::Permissions::from_mode(0o755)).expect("executable");
+    larch_test_support::write_program(&entry_point, &format!("#!/bin/sh\nexec '{}' \"$@\"\n", larch.display()));
 
     let step = "design-step5c";
     let script = format!("{NESTED} wait");
@@ -922,8 +915,7 @@ fn teardown_gives_an_older_epic_job_its_grace() {
     let plugin = sandbox.session("a plugin");
     let entry_point = plugin.join("larch.sh");
     let script = "#!/bin/sh\nshift\ntrap 'sleep 3; echo cleaned >\"$2\"; exit 0' TERM\n: >\"$2.ready\"\nwhile :; do sleep 0.2; done\n";
-    fs::write(&entry_point, script).expect("entry point");
-    fs::set_permissions(&entry_point, fs::Permissions::from_mode(0o755)).expect("executable");
+    larch_test_support::write_program(&entry_point, script);
     let cleaned = sandbox.root.path().join("cleaned");
     let mut start = raw_larch(&sandbox);
     start

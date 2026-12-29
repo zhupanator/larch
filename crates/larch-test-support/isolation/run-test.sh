@@ -74,7 +74,12 @@ remove_ended() {
         case "$folder" in
         *[!0-9-]* | *- | *-*-*) continue ;;
         *-*) ;;
-        *) if [ "$1" != marks ] || holds_a_live_test "$folder"; then continue; fi ;;
+        *)
+            if [ "$1" != marks ] || [ -L "$folder" ] || kill -0 "$folder" 2>/dev/null ||
+                holds_a_live_test "$folder"; then
+                continue
+            fi
+            ;;
         esac
         if [ -d "$folder" ] && [ ! -L "$folder" ] && ! kill -0 "${folder%-*}" 2>/dev/null; then
             ended+=("$folder")

@@ -394,14 +394,11 @@ fn the_cleanup_removes_no_home_made_since_it_looked() {
     // The clean-up has looked when it starts `rm`.
     let (bin, made) = (checkout.path().join("bin"), checkout.path().join("made"));
     fs::create_dir(&bin).expect("directory");
-    let script = format!(
-        "#!/bin/sh\n'{}' /bin/sh -c 'printf %s \"$HOME\"' > '{}'\nexec /bin/rm \"$@\"\n",
-        reused.display(),
-        made.display()
-    );
-    larch_test_support::write_program(&bin.join("rm"), &script);
+    let script = "#!/bin/sh\n\"$REUSED\" /bin/sh -c 'printf %s \"$HOME\"' > \"$MADE\"\nexec /bin/rm \"$@\"\n";
+    larch_test_support::write_program(&bin.join("rm"), script);
     let output = Command::new(&runner)
         .arg("/usr/bin/true")
+        .envs([("REUSED", &reused), ("MADE", &made)])
         .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
         .env("TMPDIR", checkout.path())
         .output()

@@ -21,6 +21,8 @@ pub struct FakeHost {
     pub asked: RefCell<Vec<String>>,
     /// The settings given to the last program.
     pub env: RefCell<Vec<(String, String)>>,
+    /// Whether the last program may sign in.
+    pub signs_in: Cell<bool>,
     pub clock: Rc<Cell<u64>>,
     /// How many seconds a program whose line contains this runs. Others end at
     /// once.
@@ -150,6 +152,8 @@ impl FakeHost {
         let line = step.argv.join(" ");
         self.asked.borrow_mut().push(line.clone());
         self.env.borrow_mut().clone_from(&step.env);
+        self.signs_in.set(step.signs_in);
+        assert!(!step.signs_in || step.argv[0] != "make", "{line}");
         self.answer
             .borrow()
             .as_ref()

@@ -123,6 +123,8 @@ Sourcing full `session-env.sh` remains forbidden because it imports the whole na
 
 Follow shared/verbosity-control.md rules.
 
+List environment variables by name only, never with values (`env`, `printenv`): see rule 6 of `${CLAUDE_PLUGIN_ROOT}/skills/shared/orchestrator-never.md`.
+
 **Preserved:** step breadcrumbs (`🔶`, `⏩`, `⏭️`), warning/error lines, structured summaries, plans, design decisions, code-review findings, and the final report.
 
 **Suppressed:** explanatory prose, script paths, inter-call rationale, and per-reviewer completion messages. Rebase-skip cases at Steps 1.r, 4.r, 7.r, and 7a.r silently continue unless the referenced routing file says otherwise.

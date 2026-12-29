@@ -140,25 +140,38 @@ pub fn stop_seen(
     Ok(false)
 }
 
-/// Stop everything that the run of `directory` started and left.
+/// Stop everything that the run of `directory` started and left. Several who
+/// wait can do this at the same time, so the record is removed only if nobody
+/// has added to it since it was read.
 pub fn stop(host: &dyn Host, directory: &Path) -> Result<(), String> {
     let path = directory.join(FILE);
-    let text = fs::read_to_string(&path).unwrap_or_default();
-    let seen = text
-        .lines()
-        .filter_map(|line| line.split_once('\t'))
-        .filter_map(|(pid, started)| Some((pid.parse().ok()?, started.to_owned())))
-        .collect();
-    if !stop_seen(host, directory, &[], seen)? {
-        return Err(format!(
-            "programs of an ended run still run, see {}",
-            path.display()
-        ));
+    let read = || fs::read_to_string(&path).unwrap_or_default();
+    let mut text = read();
+    for _ in 0..10 {
+        let seen = text
+            .lines()
+            .filter_map(|line| line.split_once('\t'))
+            .filter_map(|(pid, started)| Some((pid.parse().ok()?, started.to_owned())))
+            .collect();
+        if !stop_seen(host, directory, &[], seen)? {
+            break;
+        }
+        let now = read();
+        // Another may have removed it, once all were gone.
+        if now == text || now.is_empty() {
+            return match fs::remove_file(path) {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                    Err(error.to_string())
+                }
+                _ => Ok(()),
+            };
+        }
+        text = now;
     }
-    match fs::remove_file(path) {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.to_string()),
-        _ => Ok(()),
-    }
+    Err(format!(
+        "programs of an ended run still run, see {}",
+        path.display()
+    ))
 }
 
 #[cfg(test)]
@@ -211,6 +224,23 @@ mod tests {
         assert_eq!(host.signalled(), [10]);
         stop(&host, directory.path()).expect("stopped");
         assert_eq!(host.signalled(), [10, 11]);
+    }
+
+    #[test]
+    fn what_another_adds_to_the_record_meanwhile_is_stopped_too() {
+        let directory = tempfile::tempdir().expect("directory");
+        let late = process(11, 1, 11, "late");
+        let path = directory.path().join(FILE);
+        record(directory.path(), &[process(10, 1, 10, "sh")]).expect("record");
+        let host = FakeHost::default();
+        // The shell is gone, and the other one adds what it left while this one
+        // looks for it.
+        host.show(std::slice::from_ref(&late));
+        let line = format!("10\t{0}\n11\t{0}", late.started);
+        host.at_look.replace(Some((path.clone(), line)));
+        stop(&host, directory.path()).expect("stopped");
+        assert_eq!(host.signalled(), [11]);
+        assert!(!path.exists());
     }
 
     /// One of the few tests with real programs: only they show that a program

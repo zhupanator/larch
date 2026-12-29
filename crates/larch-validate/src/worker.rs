@@ -330,6 +330,11 @@ impl Worker<'_> {
         } = run.all(&closed.map_err(Stop::Broken)?);
         let stop = match end {
             None => None,
+            // The cancel can come while the programs are stopped. Then nobody
+            // waits for the memory, and no other request ends by it.
+            Some(End::Memory { during, .. }) if self.cancelled() => {
+                Some(Stop::Failed(format!("cancelled during {during}")))
+            }
             Some(End::Memory { megabytes, during }) => Some(Stop::Machine(format!(
                 "fseventsd grew to {megabytes} MB during {during}"
             ))),
@@ -674,15 +679,18 @@ mod tests {
 
     #[test]
     fn a_cancelled_request_ends_no_other_for_the_memory() {
-        let scene = scene(false, "");
-        let (waiting, _alive) = scene.queue.add("y").expect("another request");
-        scene.host.lasting.replace(vec![("rust-clippy", 90)]);
-        scene.host.grows_at.set(Some((20, MEMORY_LIMIT_KIB + 1)));
-        let cancel = scene.request.path(CANCEL);
-        scene.host.appears.replace(Some((20, cancel)));
-        let status = result(&scene, false);
-        assert!(status.starts_with("FAIL cancelled during"), "{status}");
-        assert_eq!(waiting.status(), None);
+        // With the growth, and while the programs are stopped for it.
+        for at in [20, 21] {
+            let scene = scene(false, "");
+            let (waiting, _alive) = scene.queue.add("y").expect("another request");
+            scene.host.lasting.replace(vec![("rust-clippy", 90)]);
+            scene.host.grows_at.set(Some((20, MEMORY_LIMIT_KIB + 1)));
+            let cancel = scene.request.path(CANCEL);
+            scene.host.appears.replace(Some((at, cancel)));
+            let status = result(&scene, false);
+            assert!(status.starts_with("FAIL cancelled during"), "{status}");
+            assert_eq!(waiting.status(), None);
+        }
     }
 
     #[test]

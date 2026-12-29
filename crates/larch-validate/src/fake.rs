@@ -41,6 +41,8 @@ pub struct FakeHost {
     /// This program outlives its first signal, and the look after that fails.
     pub stubborn: Cell<Option<u32>>,
     blinks: Cell<bool>,
+    /// The next look writes this file.
+    pub at_look: RefCell<Option<(PathBuf, String)>>,
     /// No signal ends a program.
     pub immortal: Cell<bool>,
     /// Calls that contain this don't end in time.
@@ -199,6 +201,9 @@ impl Host for FakeHost {
         }
         if self.blind.get() || self.blinks.take() {
             return Err("ps failed".to_owned());
+        }
+        if let Some((path, text)) = self.at_look.take() {
+            fs::write(path, text).expect("a file");
         }
         let mut memory = self.memory.borrow_mut();
         let rss = if memory.len() > 1 {

@@ -284,17 +284,23 @@ mod tests {
             Some((Some(0), text.to_owned()))
         });
         run(&host, root.path(), 1).expect("a pass");
-        let build = "cargo test --package larch-a --all-features --locked --no-run";
-        let clippy = "cargo clippy --package larch-a";
-        let tests = "cargo test --package larch-a --all-features --locked --no-fail-fast";
-        assert!(host.was_asked(tests));
-        {
-            let asked = host.asked.borrow();
-            let at = |part: &str| asked.iter().position(|line| line.contains(part));
-            assert!(at(clippy).max(at(build)) < at(tests), "{asked:?}");
-        }
+        assert!(host.was_asked("cargo test --package larch-a --all-features --locked --no-run"));
+        assert!(
+            host.was_asked("cargo test --package larch-a --all-features --locked --no-fail-fast")
+        );
         assert!(!host.was_asked("larch-b"));
         assert!(host.was_asked("validate-linters VALIDATE_CHANGED=1"));
+    }
+
+    #[test]
+    fn the_tests_wait_for_all_that_compiles() {
+        let affected = BTreeSet::from(["larch-a".to_owned()]);
+        let steps = compiled(Path::new("/clone"), &affected);
+        let names: Vec<&str> = steps.iter().map(|step| step.name.as_str()).collect();
+        assert_eq!(names, ["clippy", "build", "tests"]);
+        // That a step waits for all it needs is a test of `run.rs`.
+        assert_eq!(steps[2].needs, ["clippy", "build"]);
+        assert!(steps[..2].iter().all(|step| step.needs.is_empty()));
     }
 
     #[test]

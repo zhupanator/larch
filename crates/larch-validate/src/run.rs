@@ -205,16 +205,21 @@ impl Run<'_> {
     }
 
     /// Take the steps that have ended out of `active`, to `passed` or to
-    /// `failures`.
+    /// `failures`. Trouble with one hides no other.
     fn take_ended(
         &self,
         active: &mut Vec<Active>,
         passed: &mut BTreeSet<String>,
         failures: &mut BTreeMap<usize, Failure>,
     ) -> Result<(), String> {
+        let mut wrong = Vec::new();
         let mut at = 0;
         while at < active.len() {
-            let Some(ended) = active[at].program.ended()? else {
+            let ended = active[at].program.ended().unwrap_or_else(|why| {
+                wrong.push(why);
+                None
+            });
+            let Some(ended) = ended else {
                 at += 1;
                 continue;
             };
@@ -246,11 +251,17 @@ impl Run<'_> {
                 }
             }
             // What a step leaves running would disturb the others.
-            if !children::stop_seen(self.host, self.directory, &[root], one.seen)? {
-                return Err(format!("programs that {} left still run", one.name));
+            match children::stop_seen(self.host, self.directory, &[root], one.seen) {
+                Ok(true) => {}
+                Ok(false) => wrong.push(format!("programs that {} left still run", one.name)),
+                Err(why) => wrong.push(why),
             }
         }
-        Ok(())
+        if wrong.is_empty() {
+            Ok(())
+        } else {
+            Err(wrong.join("; "))
+        }
     }
 
     fn stop_after(&self, after: Vec<Active>, failed: &str) -> Result<(), String> {
@@ -449,6 +460,20 @@ mod tests {
         let (outcome, _) = run(&host, &steps, &|_| true);
         assert_eq!(failed(&outcome), ["one"]);
         assert!(matches!(outcome.end, Some(End::Memory { .. })));
+    }
+
+    #[test]
+    fn trouble_with_one_step_hides_no_failure_of_another() {
+        let host = FakeHost::default();
+        host.answers(|line| Some((Some(i32::from(line == "two")), String::new())));
+        host.lasting.replace(vec![("one", 5), ("two", 5)]);
+        host.grows_at.set(Some((5, 2048)));
+        // Two looks at the starts, and the one that finds the growth.
+        host.sighted.set(Some(3));
+        let steps = [step("one", &[]), step("two", &[])];
+        let (outcome, _) = run(&host, &steps, &|_| true);
+        assert_eq!(failed(&outcome), ["two"]);
+        assert!(outcome.left.is_some());
     }
 
     #[test]

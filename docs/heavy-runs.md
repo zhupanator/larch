@@ -29,7 +29,8 @@ others; Apple has not confirmed it (#10207).
   which. A healthy one has 5 to 20 MB.
 - It stops its own programs, and nothing else, when `fseventsd` has more than
   200 MB, when `LIMIT` is over, or when the command itself is ended, by Ctrl-C
-  say. It looks every 5 s. A run that took longer than `LIMIT` is no pass.
+  say. It looks every 5 s. A run that took over a second longer than `LIMIT` is no
+  pass, also when it ended by itself.
 - It says what the run cost, and adds that line to
   `~/.cache/larch-validate/fseventsd.log`, where validations write theirs.
 - The programs don't see the caller's `LARCH_*`, `CARGO_*`, `RUST*` and similar

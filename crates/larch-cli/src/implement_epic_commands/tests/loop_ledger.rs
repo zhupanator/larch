@@ -657,6 +657,10 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
             brief.contains("described exactly `<step> own`, a successor `<step> own <k>`"),
             "{brief}"
         );
+        // #9827: the plugin root and the loop's directory are given once.
+        let root = looped.root.path().display().to_string();
+        assert_eq!(brief.matches(&root).count(), 1, "{brief}");
+        let brief = super::super::expanded(&brief);
         assert!(
             brief.contains(&format!(
                 "--protocol 2 --session-id {} --loop {} --transcript {}",
@@ -1989,7 +1993,10 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
             let printed = looped.start();
             assert_eq!(value(&printed, "tripwire"), "40.00");
             let brief = fs::read_to_string(looped.dir().join("session-2-brief.md")).expect("brief");
-            assert_eq!(brief, "Session 2. Tripwire: 40.00.\n");
+            assert_eq!(
+                super::super::expanded(&brief),
+                "Session 2. Tripwire: 40.00.\n"
+            );
             // As its brief says, the next session sets the limit it was told,
             // which then wins over the setting (#9827).
             let run = looped.run(2, value(&printed, "id"));

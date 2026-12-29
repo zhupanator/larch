@@ -565,6 +565,10 @@ mod skill_reports_tests {
             assert_eq!(outcome.lines[1], format!("description {description}"));
             let path = outcome.lines[0].strip_prefix("brief ").expect("path");
             let brief = read(PathBuf::from(path));
+            assert_eq!(brief.matches("/tmp/larch").count(), 1, "{brief}");
+            let step_dir = world.run.dir.join("steps/k").display().to_string();
+            assert_eq!(brief.matches(&step_dir).count(), 1, "{brief}");
+            let brief = super::super::expanded(&brief);
             assert!(
                 brief.contains(&format!("You are {description}.")),
                 "{brief}"

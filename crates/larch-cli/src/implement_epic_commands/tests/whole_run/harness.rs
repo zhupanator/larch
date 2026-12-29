@@ -518,6 +518,7 @@ impl Harness {
         let brief = std::fs::read_to_string(self.loop_dir().join(format!("session-{n}-brief.md")))
             .expect("session brief");
         self.deliver("session", "session.md", &brief);
+        let brief = super::super::expanded(&brief);
         self.acting(Caller::Session);
         let (scratch, id) = (input(&brief, "Scratch"), input(&brief, "Session id"));
         let (dir, transcript) = (

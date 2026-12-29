@@ -530,7 +530,8 @@ mod protocol_tests {
         )
         .expect("template");
         assert_eq!(
-            read_template(&template, Path::new("/tmp/x/larch/59.0.0")),
+            read_template(&template, Path::new("/tmp/x/larch/59.0.0"))
+                .map(|text| super::expanded(&text)),
             Ok("Session {{session}}: `\"/tmp/x/larch/59.0.0/scripts/larch.sh\" implement-epic loop-end`.\n".to_owned())
         );
         let refused = read_template(&template, Path::new("/tmp/x\"y")).expect_err("refused");

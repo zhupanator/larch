@@ -35,6 +35,12 @@ pub fn set_test_env(values: Option<BTreeMap<String, String>>) {
     TEST_ENV.with(|slot| *slot.borrow_mut() = values);
 }
 
+/// This thread's test environment, for a thread that works for it.
+#[cfg(test)]
+pub fn test_env() -> Option<BTreeMap<String, String>> {
+    TEST_ENV.with_borrow(Clone::clone)
+}
+
 /// Set one variable of this thread's test environment.
 #[cfg(test)]
 pub fn set_test_var(name: &str, value: &str) {
@@ -105,6 +111,19 @@ pub fn process_host() -> Rc<dyn ProcessIdentityHost> {
         return host;
     }
     Rc::new(SystemProcessIdentityHost::new())
+}
+
+/// The machine's temporary directory, where a loop's runs are. Under test it is
+/// only what the thread's own environment says, and else no directory: the
+/// machine's holds the operator's runs, whose clones a test would read and lock
+/// (#10146).
+#[must_use]
+pub fn temp_dir() -> PathBuf {
+    if cfg!(test) {
+        let own = TEST_ENV.with_borrow(|values| values.as_ref()?.get("TMPDIR").cloned());
+        return own.map_or_else(|| PathBuf::from("/dev/null"), PathBuf::from);
+    }
+    std::env::temp_dir()
 }
 
 /// The bgjob registry root, as bgjob finds it, from [`env_os`]: a test

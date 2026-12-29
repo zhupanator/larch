@@ -14,6 +14,7 @@
 mod baseline_tests {
     use super::super::{
         super::{super::bindings::bgjob_registry_root, left_jobs::left_jobs_tests::leave, names},
+        coverage::spawn_in_test,
         harness::Harness,
         host_calls::{Caller, Form, Tally, difference, table, tally},
         panel::Call,
@@ -412,7 +413,7 @@ mod baseline_tests {
         thread::scope(|scope| {
             for kind in FORGES {
                 let test = &test;
-                scope.spawn(move || test(kind));
+                spawn_in_test(scope, move || test(kind));
             }
         });
     }

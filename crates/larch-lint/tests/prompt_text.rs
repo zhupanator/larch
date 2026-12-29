@@ -37,11 +37,17 @@ fn list(relative: &str) -> Vec<String> {
     names
 }
 
+/// Return what is at a path itself, not what a link there names.
+fn kind(path: &str) -> fs::FileType {
+    let found = fs::symlink_metadata(root().join(path));
+    found.expect("listed path").file_type()
+}
+
 /// Return the files of every directory below `relative` that is named `scripts`.
 fn list_scripts_below(relative: &str) -> Vec<String> {
     let mut found = Vec::new();
     for path in list(relative) {
-        if !root().join(&path).is_dir() {
+        if !kind(&path).is_dir() {
             continue;
         }
         if path.ends_with("/scripts") {
@@ -178,8 +184,8 @@ fn every_checks_launch_of_implement_says_how_to_continue() {
     assert_eq!(sites, 3, "launches of the checks in {IMPLEMENT_SKILL}");
 }
 
-const BANNER: &str = "\nThe banner MUST appear in these orchestrator SKILL.md files:\n";
-const NO_BANNER: &str = "\nThe banner MUST NOT appear in pure-delegator SKILL.md files:\n";
+const BANNER: &str = "The banner MUST appear in these orchestrator SKILL.md files:";
+const NO_BANNER: &str = "The banner MUST NOT appear in pure-delegator SKILL.md files:";
 
 /// The scope list tells an author which skills carry the banner. The pins
 /// enforce it. A skill added to one of them only is a defect.
@@ -192,15 +198,20 @@ fn the_banner_scope_list_names_the_skills_that_the_pins_check() {
         .1;
     let scope = scope.split("\n## ").next().unwrap_or(scope);
     let entry = regex(r"^- `(skills/[^`]+/SKILL\.md)`\s*$");
+    // The last introduction line above an entry tells its list.
     let listed = |heading: &str| -> BTreeSet<String> {
-        scope
-            .split_once(heading)
-            .unwrap_or_else(|| panic!("{heading}"))
-            .1
-            .lines()
-            .take_while(|line| ![BANNER, NO_BANNER].map(str::trim).contains(line))
-            .filter_map(|line| Some(entry.captures(line)?[1].to_owned()))
-            .collect()
+        let mut current = "";
+        let mut listed = BTreeSet::new();
+        for line in scope.lines() {
+            if [BANNER, NO_BANNER].contains(&line) {
+                current = line;
+            } else if let Some(found) = entry.captures(line)
+                && current == heading
+            {
+                listed.insert(found[1].to_owned());
+            }
+        }
+        listed
     };
     let manifest = read("crates/larch-lint/config/skill-structure-pins.jsonl");
     let pinned = |id: &str| -> BTreeSet<String> {
@@ -345,7 +356,7 @@ fn shell_harnesses_start_no_python() {
     let harnesses: Vec<_> = list("scripts")
         .into_iter()
         .chain(list_scripts_below("skills"))
-        .filter(|path| is_harness(path))
+        .filter(|path| is_harness(path) && kind(path).is_file())
         .collect();
     assert!(!harnesses.is_empty(), "no shell harness found");
     for path in harnesses {

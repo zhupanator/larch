@@ -292,7 +292,7 @@ fn evaluate(
     let path = RepoPath::parse(&pin.path)?;
     let exists = repository.paths().binary_search(&path).is_ok();
     let directory = is_directory(repository, &pin.path);
-    if evaluate_path_contract(pin, exists, directory, findings) {
+    if evaluate_path_contract(repository, pin, exists, directory, findings) {
         return Ok(());
     }
     if !exists {
@@ -366,6 +366,7 @@ fn pin_regex(pin: &Pin) -> Result<Regex, LintError> {
 }
 
 fn evaluate_path_contract(
+    repository: &Repository,
     pin: &Pin,
     exists: bool,
     directory: bool,
@@ -379,7 +380,12 @@ fn evaluate_path_contract(
             true
         }
         PinKind::PathAbsent => {
-            if exists || directory {
+            // A sparse checkout leaves files of the index out.
+            let retired = format!("{}/", pin.path);
+            let indexed = repository.committed_paths().iter().any(|path| {
+                path.as_str() == pin.path || path.as_str().starts_with(&retired)
+            });
+            if exists || directory || indexed {
                 findings.push(finding(pin, 1, "retired path is present"));
             }
             true

@@ -1959,7 +1959,7 @@
 {"id":"rejected-analysis: Rust core owns verdict ingestion","path":"crates/larch-core/src/rejected_analysis.rs","kind":"contains","needle":"pub fn ingest_artifact"}
 {"id":"rejected-analysis: Rust core owns finalization artifacts","path":"crates/larch-core/src/rejected_analysis.rs","kind":"contains","needle":"pub fn finalize_artifacts"}
 {"id":"rejected-analysis: Rust core owns recording decisions","path":"crates/larch-core/src/rejected_analysis.rs","kind":"contains","needle":"pub fn record_plan"}
-{"id":"rejected-analysis: the superseded Python runtime is gone","path":"python","kind":"tree_absent","needle":"^"}
+{"id":"rejected-analysis: the superseded Python runtime is gone","path":"python","kind":"path_absent"}
 {"id":"step2 routing: script-side coder selection pointer","path":"skills/implement/SKILL.md","kind":"contains","needle":"phase_coder_select"}
 {"id":"step2 routing: Rust difficulty-keyed coder preference","path":"crates/larch-cli/src/implement_bootstrap_continuation.rs","kind":"contains","needle":"fn coder_order_for_difficulty"}
 {"id":"step2 routing: moderate coder order","path":"crates/larch-cli/src/implement_bootstrap_continuation.rs","kind":"contains","needle":"const CURSOR_FIRST: &[&str] = &[\"cursor\", \"codex\", \"claude\"]"}

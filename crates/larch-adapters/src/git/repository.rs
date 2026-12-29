@@ -874,6 +874,15 @@ impl RepositoryRead for GixRepository {
                 PrefixLookup::Unique => {}
             }
         }
+        // A full ID that names an object is the answer, whatever ref has the same
+        // name. `rev_parse` would list objects and read every pack index for
+        // others that begin with it.
+        if value.len() == repository.object_hash().len_in_hex()
+            && let Ok(id) = gix::ObjectId::from_hex(value)
+            && repository.has_object(id)
+        {
+            return Ok(object_id(&id));
+        }
         let spec = repository
             .rev_parse(value.as_bstr())
             .map_err(|_| error(RepositoryErrorKind::RevisionNotFound))?;

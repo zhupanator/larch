@@ -1,11 +1,5 @@
 # Vote: s1 discuss cursor
 
-**Consumer**: One reviewer CLI of a step's panel under protocol 2, called by `implement-epic review-cli --role discuss`, in its own session of the step.
-
-**Contract**: Vote on every item of the discussion thread and answer with one ballot per item in the form below.
-
-**When to load**: Filled by `implement-epic brief --role discuss` under protocol 2 and staged as `brief.md`.
-
 You vote in discussion 1 of the findings of review 1 of 3 (round 1), of step s1 of epic g&1. The PRs implement issue g/app#5 of g/app (<https://forge.test/g/app#5>):
 
 - g/app!11: branch `s1-upper` into `s1-lower` at its head in `heads`

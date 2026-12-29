@@ -53,6 +53,7 @@ use std::{
 use transcripts::{
     DriverTables, Found,
     agents::{self, AgentTables, Counted},
+    work::{self, WorkTables},
 };
 
 /// The directory that holds each session's joined text. `read` claims a run
@@ -144,6 +145,8 @@ pub struct Session {
     pub transcripts: DriverTables,
     /// The same of its owners and skill-step agents.
     pub agent_transcripts: AgentTables,
+    /// What its owners' and fixers' transcripts tell of their work.
+    pub work: WorkTables,
     pub faults: Vec<Fault>,
 }
 
@@ -444,12 +447,14 @@ impl Records {
                 (
                     DriverTables::read(session, &found, epic, &agents, limit),
                     AgentTables::read(session, &found),
+                    WorkTables::read(session, &found),
                 )
             })
             .collect();
-        for (session, ((tables, faults), agents)) in self.sessions.iter_mut().zip(read) {
+        for (session, ((tables, faults), agents, work)) in self.sessions.iter_mut().zip(read) {
             session.transcripts = tables;
             session.agent_transcripts = agents;
+            session.work = work;
             session.faults.extend(faults);
         }
     }
@@ -591,6 +596,7 @@ impl Records {
             .into_iter()
             .chain(self.transcript_tables())
             .chain(self.agent_transcript_tables())
+            .chain(self.work_tables())
             .chain(part.tables())
             .chain(skill.tables())
         {
@@ -763,6 +769,32 @@ impl Records {
         ]
     }
 
+    /// The tables of the owners' and fixers' work.
+    fn work_tables(&self) -> [(&'static str, String); 4] {
+        [
+            (
+                "agent-work.tsv",
+                self.by_session(&work::WORK_COLUMNS, |session| session.work.work.clone()),
+            ),
+            (
+                "agent-operations.tsv",
+                self.by_session(&work::OPERATION_COLUMNS, |session| {
+                    session.work.operations.clone()
+                }),
+            ),
+            (
+                "agent-moments.tsv",
+                self.by_session(&work::MOMENT_COLUMNS, |session| {
+                    session.work.moments.clone()
+                }),
+            ),
+            (
+                "agent-reads.tsv",
+                self.by_session(&work::READ_COLUMNS, |session| session.work.reads.clone()),
+            ),
+        ]
+    }
+
     fn anomalies_text(&self) -> String {
         let mut text = String::new();
         for session in &self.sessions {
@@ -783,17 +815,24 @@ impl Records {
     }
 
     /// The line `<name> <read> of <all>` of the agents `of` counts.
-    fn found_agents(&self, name: &str, of: impl Fn(&AgentTables) -> Counted) -> String {
-        let counts = || {
-            self.sessions
-                .iter()
-                .map(|session| of(&session.agent_transcripts))
-        };
+    fn found_agents(&self, name: &str, of: impl Fn(&Session) -> Counted) -> String {
+        let counts = || self.sessions.iter().map(&of);
         format!(
             "{name} {} of {}",
             counts().map(|counted| counted.read).sum::<usize>(),
             counts().map(|counted| counted.all).sum::<usize>()
         )
+    }
+
+    /// How many owners, fixers and skill-step agents there are and were read.
+    fn agent_counts(&self) -> [String; 3] {
+        [
+            self.found_agents("owners", |session| session.agent_transcripts.owners),
+            self.found_agents("fixers", |session| session.work.fixers),
+            self.found_agents("skill-agents", |session| {
+                session.agent_transcripts.skill_agents
+            }),
+        ]
     }
 
     /// The lines between `epic` and the forge part's, in order.
@@ -826,7 +865,7 @@ impl Records {
                 .iter()
                 .filter_map(|session| session.skill_steps.as_ref())
         };
-        vec![
+        let mut lines = vec![
             format!("sessions {}", self.sessions.len()),
             format!(
                 "protocols {}",
@@ -895,9 +934,9 @@ impl Records {
                     .map(|session| session.transcripts.bound)
                     .sum::<usize>()
             ),
-            self.found_agents("owners", |tables| tables.owners),
-            self.found_agents("skill-agents", |tables| tables.skill_agents),
-        ]
+        ];
+        lines.extend(self.agent_counts());
+        lines
     }
 
     /// `audit` with a readable session; `nothing-to-audit` when the epic has

@@ -1,11 +1,5 @@
 # Review: s1 review codex
 
-**Consumer**: One reviewer CLI of a step's panel under protocol 2, called by `implement-epic review-cli --role review`.
-
-**Contract**: Review the PRs against the issue and answer with numbered findings in the form below.
-
-**When to load**: Filled by `implement-epic brief --role review` under protocol 2 and staged as `brief.md`.
-
 You are one reviewer of a panel, in review 1 of 3 (round 1) of step s1 of epic a/app#1. The PRs implement issue a/app#5 of a/app (<https://forge.test/a/app#5>):
 
 - a/app#10: branch `s1-lower` into `main` at -, merged

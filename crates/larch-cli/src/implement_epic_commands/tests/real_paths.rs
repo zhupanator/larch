@@ -173,7 +173,7 @@ mod real_paths_tests {
                 .find_map(|line| line.strip_prefix("brief "))
                 .expect("brief line");
             assert_real(Path::new(brief));
-            let filled = fs::read_to_string(brief).expect("brief");
+            let filled = super::super::expanded(&fs::read_to_string(brief).expect("brief"));
             for line in filled.lines() {
                 let path = line
                     .strip_prefix("run=")

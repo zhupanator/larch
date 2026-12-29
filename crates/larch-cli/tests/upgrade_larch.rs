@@ -1126,6 +1126,36 @@ fn a_registry_that_fails_after_its_update_is_verified_and_not_taken_for_empty() 
     }
 }
 
+/// Two installs share a release's files. The repair is for the one that can be
+/// repaired, wherever the list has it.
+#[test]
+fn a_broken_release_is_repaired_by_an_install_whose_directory_is_there() {
+    let harness = Harness::new();
+    harness.set_installed("2.0.0");
+    let own = harness.home.join("own");
+    let root = own.join("plugins/cache/larch-local/larch/2.0.0");
+    install_root(&root, "2.0.0", &harness.state, &harness.registry, &harness.log);
+    fs::remove_file(root.join("scripts/larch.sh")).expect("removed");
+    fs::write(own.join("plugins/installed_plugins.json"), "{}").expect("registry");
+    let gone = harness.home.join("gone");
+    for (name, scope, directory) in [("a-gone", "project", &*gone.to_string_lossy()), ("b-user", "user", "-")] {
+        harness.other(Some(&own), name, scope, directory);
+        let row = own.join("others").join(name);
+        let current = fs::read_to_string(&row).expect("row").replace("1.0.0", "2.0.0");
+        fs::write(&row, current).expect("current");
+    }
+    let mut command = harness.command();
+    command
+        .env("CLAUDE_PLUGIN_ROOT", &harness.new_root)
+        .env("CLAUDE_CONFIG_DIR", &own);
+    let said = said(&mut command);
+    let warned = warnings(&said);
+    assert_eq!(warned.len(), 1, "{said}");
+    assert!(warned[0].contains("Its files are incomplete"), "{said}");
+    assert!(warned[0].contains("plugin install larch@larch-local --scope user"), "{said}");
+    assert!(!warned[0].contains("gone"), "{said}");
+}
+
 /// #10229: the entry moves like any other, and its repair is named until it is
 /// gone. Another directory's entry is never named so.
 #[test]

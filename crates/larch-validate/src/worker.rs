@@ -4,7 +4,7 @@ use std::cell::Cell;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use crate::checks::{self, BUILT, Places};
 use crate::children;
@@ -181,6 +181,7 @@ impl Worker<'_> {
 
     /// Use the receipt of the tree, or do every check and publish one.
     fn attempt(&self, began: u64) -> Result<String, Stop> {
+        let written = self.written()?;
         self.unchanged()?;
         if !self.settings.measure
             && let Some(commit) = self.git().receipt(&self.wanted.tree)?
@@ -191,8 +192,7 @@ impl Worker<'_> {
             return Ok(format!("the receipt of {commit} covers this tree"));
         }
         let started = self.host.now();
-        self.all_checks()?;
-        self.unchanged()?;
+        self.of_the_commit(self.all_checks(), &written)?;
         // The run asks for it only every few seconds.
         if self.cancelled() {
             return Err(Stop::Failed("cancelled after its last check".to_owned()));
@@ -217,6 +217,61 @@ impl Worker<'_> {
         Err(Stop::Failed(format!(
             "the checkout moved from {} to {} meanwhile",
             self.wanted.commit, now.commit
+        )))
+    }
+
+    /// When each file of the checkout was last written. No check writes one, so
+    /// another time is an edit, also one that was taken back since.
+    fn written(&self) -> Result<Vec<(String, Option<SystemTime>)>, String> {
+        let at = |name: &str| fs::symlink_metadata(self.root.join(name))?.modified();
+        let files = self.git().files()?;
+        Ok(files
+            .into_iter()
+            .map(|name| {
+                let at = at(&name).ok();
+                (name, at)
+            })
+            .collect())
+    }
+
+    /// What the checks `found`, unless the checkout was edited since `written`:
+    /// then they read something else than the commit, and neither a pass nor a
+    /// failure is the commit's.
+    fn of_the_commit(
+        &self,
+        found: Result<(), Stop>,
+        written: &[(String, Option<SystemTime>)],
+    ) -> Result<(), Stop> {
+        if matches!(found, Err(Stop::Machine(_))) || self.cancelled() {
+            return found;
+        }
+        let edited = self.unchanged().and_then(|()| {
+            let now = self.written()?;
+            let other = now.iter().zip(written).find(|(now, then)| now != then);
+            other.map_or(Ok(()), |((name, _), _)| {
+                Err(Stop::Failed(format!("{name} was written meanwhile")))
+            })
+        });
+        let Err(Stop::Failed(why)) = edited else {
+            return found;
+        };
+        for name in [FAILED_CHECK, FAILED_TOO] {
+            match fs::remove_file(self.request.path(name)) {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(Stop::Failed(format!("{name}: {error}")));
+                }
+                _ => {}
+            }
+        }
+        let also = match found {
+            Err(Stop::Failed(what) | Stop::Broken(what)) => {
+                format!("\nThe checks ended with this, which may come from the edit: {what}")
+            }
+            _ => String::new(),
+        };
+        Err(Stop::Failed(format!(
+            "the checkout was edited during the validation, so nothing is known of {}. Leave it alone until `make validate-wait` has answered, and run `make validate` again: {why}{also}",
+            self.wanted.commit
         )))
     }
 
@@ -502,7 +557,9 @@ mod tests {
     use super::*;
     use crate::fake::{FakeHost, Home};
     use crate::pins::{MEMORY_LIMIT_KIB, TEST_THREADS};
+    use std::cell::RefCell;
     use std::fs::File;
+    use std::rc::Rc;
 
     const COMMIT: &str = "1111111111111111111111111111111111111111";
     const TREE: &str = "2222222222222222222222222222222222222222";
@@ -524,14 +581,19 @@ mod tests {
     /// The same, with how the failing program ends.
     fn scene_with(has_receipt: bool, failing: &'static str, code: Option<i32>) -> Scene {
         scene_where(has_receipt, move |line| {
-            (!failing.is_empty() && line.contains(failing)).then_some(code)
+            (!failing.is_empty() && line.contains(failing)).then(|| broke(code))
         })
+    }
+
+    /// The end of a program that fails so.
+    fn broke(code: Option<i32>) -> (Option<i32>, String) {
+        (code, "it broke".to_owned())
     }
 
     /// The same, where `ends` gives the end of each program that doesn't pass.
     fn scene_where(
         has_receipt: bool,
-        ends: impl Fn(&str) -> Option<Option<i32>> + 'static,
+        ends: impl Fn(&str) -> Option<(Option<i32>, String)> + 'static,
     ) -> Scene {
         let home = Home::new(tempfile::tempdir().expect("home"));
         let queue = Queue::open(home.path().join("state")).expect("queue");
@@ -543,8 +605,8 @@ mod tests {
         let host = FakeHost::default();
         let pushed = Cell::new(has_receipt);
         host.answers(move |line| {
-            if let Some(code) = ends(line) {
-                return Some((code, "it broke".to_owned()));
+            if let Some(end) = ends(line) {
+                return Some(end);
             }
             if line.starts_with("git push") {
                 pushed.set(true);
@@ -645,7 +707,7 @@ mod tests {
         for (clippy_s, build_s) in [(9, 3), (3, 9), (5, 5)] {
             let scene = scene_where(false, |line| {
                 let fails = line.contains("rust-clippy") || line.contains("--no-run");
-                fails.then_some(Some(1))
+                fails.then(|| broke(Some(1)))
             });
             scene
                 .host
@@ -704,7 +766,7 @@ mod tests {
     fn a_finding_beside_a_failed_fetch_is_a_failure_of_the_code() {
         let scene = scene_where(false, |line| {
             let fails = line.contains("cargo fetch") || line.contains("validate-linters");
-            fails.then_some(Some(1))
+            fails.then(|| broke(Some(1)))
         });
         scene.host.lasting.replace(vec![("validate-linters", 9)]);
         let status = result(&scene, false);
@@ -751,6 +813,52 @@ mod tests {
         assert_eq!(scans.count(), 1);
     }
 
+    /// The clone is edited while a check runs, and the edit stays, is committed or
+    /// is taken back. Whatever the check then says is not the commit's.
+    #[test]
+    fn a_checkout_edited_during_the_checks_has_neither_a_pass_nor_a_failed_check() {
+        for edit in ["stays", "is committed", "is taken back", "none"] {
+            for fails in [false, true] {
+                let file = Rc::new(RefCell::new(PathBuf::new()));
+                let (edits, edited) = (Rc::clone(&file), Cell::new(false));
+                let scene = scene_where(false, move |line| {
+                    if line.contains("rust-clippy") {
+                        if edit != "none" {
+                            let past = SystemTime::now() - Duration::from_secs(60);
+                            let file = File::options().write(true).open(&*edits.borrow());
+                            file.and_then(|file| file.set_modified(past)).expect("edit");
+                            edited.set(true);
+                        }
+                        return fails.then(|| broke(Some(1)));
+                    }
+                    let is = |what| edited.get() && edit == what;
+                    let answer = match line {
+                        _ if line.starts_with("git ls-files") => "a.rs\0b.rs\0".to_owned(),
+                        _ if line.starts_with("git status") && is("stays") => " M b.rs".to_owned(),
+                        _ if line.ends_with("HEAD^{commit}") && is("is committed") => {
+                            COMMIT.replace('1', "3")
+                        }
+                        _ => return None,
+                    };
+                    Some((Some(0), answer))
+                });
+                for name in ["a.rs", "b.rs"] {
+                    fs::write(scene.root.join(name), "").expect("file");
+                }
+                file.replace(scene.root.join("b.rs"));
+                let status = result(&scene, false);
+                let told = "FAIL the checkout was edited during the validation";
+                assert_eq!(status.starts_with(told), edit != "none", "{edit}: {status}");
+                assert_eq!(status.starts_with("PASS"), edit == "none" && !fails);
+                assert_eq!(status.contains("clippy failed"), fails, "{edit}: {status}");
+                let check = scene.request.path(FAILED_CHECK).exists();
+                assert_eq!(check, edit == "none" && fails, "{edit}");
+                let pushed = scene.host.was_asked("git push");
+                assert_eq!(pushed, edit == "none" && !fails, "{edit}");
+            }
+        }
+    }
+
     #[test]
     fn a_cancelled_request_ends_no_other_for_the_memory() {
         // With the growth, and while the programs are stopped for it.
@@ -771,7 +879,7 @@ mod tests {
     fn a_report_that_cannot_be_written_hides_no_finding() {
         let scene = scene_where(false, |line| {
             let fails = line.contains("cargo fetch") || line.contains("validate-linters");
-            fails.then_some(Some(1))
+            fails.then(|| broke(Some(1)))
         });
         scene.host.lasting.replace(vec![("validate-linters", 9)]);
         fs::create_dir(scene.request.path(FAILED_TOO)).expect("in the way");

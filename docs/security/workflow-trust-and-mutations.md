@@ -1046,7 +1046,8 @@ reader may treat it as such.
 - `gitleaks` reads the commits that a push would add before any ref is pushed,
   also when the tree has a receipt already.
 - The checkout must be clean, and its commit and tree the same before the run,
-  after waiting and before the receipt is pushed. The receipt is read back, and
+  after waiting and before the receipt is pushed. A file written while the checks
+  ran leaves no receipt, also when its text is the same again. The receipt is read back, and
   counts only if its commit has the tree in its name.
 - Old receipts are removed under a lease on the commit they name, and only after
   a complete list of open pull requests was read. The command changes no other

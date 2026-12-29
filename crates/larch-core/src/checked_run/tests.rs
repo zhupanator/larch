@@ -169,6 +169,7 @@ mod checked_run_tests {
             "ruff.....................................................................Passed\n";
         let skipped =
             "ruff.................................................(no files to check)Skipped\n";
+        let skipped_verbose = format!("{skipped}- hook id: cargo-clippy\n");
         let verbose = format!(
             "changed-path Rust Clippy lint....Passed\n- hook id: cargo-clippy\n- duration: 0.77s\n\n{ran}{CHECKED}\n"
         );
@@ -259,6 +260,38 @@ mod checked_run_tests {
             ),
             ("pre-commit run", skipped.to_owned(), "", nothing),
             ("pre-commit run", verbose, "", passed),
+            // A skipped hook that is verbose says its id, and nothing more.
+            (
+                "pre-commit run --files a.md",
+                format!("{hook}{skipped_verbose}{skipped}"),
+                "",
+                passed,
+            ),
+            ("pre-commit run", skipped_verbose.clone(), "", nothing),
+            (
+                "pre-commit run",
+                format!("{hook}{skipped_verbose}- hook id: ruff\n"),
+                "",
+                unverified,
+            ),
+            (
+                "pre-commit run",
+                format!("{hook}{skipped_verbose}- exit code: 1\n"),
+                "",
+                unverified,
+            ),
+            (
+                "pre-commit run",
+                format!("{hook}{skipped_verbose}{ran}"),
+                "",
+                unverified,
+            ),
+            (
+                "pre-commit run",
+                format!("{hook}{skipped_verbose}ruff....Failed\n- hook id: ruff\n- exit code: 1\n"),
+                "",
+                contradictory,
+            ),
             (
                 "pre-commit run",
                 format!("{hook}- hook id: ruff\n\nsomething\n"),

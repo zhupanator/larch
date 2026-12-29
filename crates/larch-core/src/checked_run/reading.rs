@@ -114,6 +114,9 @@ struct Hooks {
     details: bool,
     /// The hook now read failed, so its lines are its diagnostic.
     failing: bool,
+    /// The line before said that a hook was skipped. One line may follow it, with
+    /// the hook's id; a hook that didn't run has nothing else to say.
+    skipped: bool,
 }
 
 /// Reads the output of one check. Give it all of stdout, then all of stderr.
@@ -551,7 +554,8 @@ impl Reader {
         });
         if let Some(status) = status {
             self.close();
-            self.hooks.details = status != "Skipped";
+            self.hooks.skipped = status == "Skipped";
+            self.hooks.details = !self.hooks.skipped;
             self.hooks.failing = status == "Failed";
             match status {
                 "Passed" => self.hooks.counts.passed += 1,
@@ -562,6 +566,9 @@ impl Reader {
                     self.start(BlockClass::Failure, at);
                 }
             }
+            return true;
+        }
+        if std::mem::take(&mut self.hooks.skipped) && line.starts_with("- hook id: ") {
             return true;
         }
         if self.hooks.failing {

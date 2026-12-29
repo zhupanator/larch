@@ -183,9 +183,9 @@ mod checks_tests {
         assert!(first.len() <= 8_000, "{first}");
         // A failure is told by its first line, however the call ends.
         assert_eq!(first.starts_with("check failed: "), failed, "{first}");
+        let first = in_no_time(&first, &step);
         // Then every line of an output that the answer didn't hold.
-        let mut all = first.clone();
-        let mut pages = 0;
+        let (mut all, mut pages) = (first.clone(), 0);
         if first.contains("; read on: ") {
             let mut from = Some(1);
             while let Some(line) = from {
@@ -212,6 +212,53 @@ mod checks_tests {
             calls("checks run", 1 + pages),
             all.replace(MAKE_PLACE, "").len(),
         )
+    }
+
+    /// The answer of a check that took no whole second. The first line says how
+    /// many it took, and a slow machine needs more digits for it.
+    fn in_no_time(answer: &str, step: &str) -> String {
+        record_no_time(&format!("{step}/checks/1/result.json"));
+        no_time(answer)
+    }
+
+    fn no_time(answer: &str) -> String {
+        let (first, rest) = answer.split_once('\n').expect("a first line");
+        let is_time = |part: &&str| {
+            part.strip_suffix(" s")
+                .is_some_and(|seconds| seconds.parse::<u64>().is_ok())
+        };
+        let parts: Vec<&str> = first.split("; ").collect();
+        assert_eq!(
+            parts.iter().filter(|part| is_time(part)).count(),
+            1,
+            "{first}"
+        );
+        let parts = parts
+            .iter()
+            .map(|part| if is_time(part) { "0 s" } else { part });
+        format!("{}\n{rest}", parts.collect::<Vec<_>>().join("; "))
+    }
+
+    /// The same for the check's record, of which each page of `checks show` tells.
+    fn record_no_time(result: &str) {
+        let record = fs::read_to_string(result).expect("result");
+        let mut record: serde_json::Value = serde_json::from_str(&record).expect("a record");
+        assert!(record["seconds"].is_u64(), "{record}");
+        record["seconds"] = 0.into();
+        fs::write(result, record.to_string()).expect("result");
+    }
+
+    #[test]
+    fn a_slow_check_costs_what_a_quick_one_does() {
+        for told in [
+            "check passed: make x; 0 s; log /d\n",
+            "check failed: make x; 0 s\nlog: /d\n",
+        ] {
+            for seconds in ["9", "10", "125"] {
+                let slow = told.replace("0 s", &format!("{seconds} s"));
+                assert_eq!(no_time(&slow), told);
+            }
+        }
     }
 
     fn calls(verb: &str, times: usize) -> usize {

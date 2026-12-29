@@ -177,6 +177,13 @@ impl<'a> Git<'a> {
         })
     }
 
+    /// The files that git follows here.
+    pub fn files(&self) -> Result<Vec<String>, String> {
+        let files = self.git(&["ls-files", "-z"])?;
+        let names = files.split_terminator('\0');
+        Ok(names.map(ToOwned::to_owned).collect())
+    }
+
     pub fn remote_url(&self) -> Result<String, String> {
         self.git(&["remote", "get-url", REMOTE])
     }

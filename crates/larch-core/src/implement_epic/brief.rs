@@ -6,7 +6,7 @@
 
 use super::panel_pins::Cli;
 use super::reformat::may_limit;
-use std::{collections::BTreeMap, fmt::Write as _};
+use std::{collections::BTreeMap, fmt::Write as _, path::Path};
 
 /// The sentence every brief, the skill, and the session brief carry (section 3, Waiting without turns).
 pub const NO_DECISION_SENTENCE: &str = "Messages that carry no decision get no tool call and no read: wait notices, the end of a background command whose output you already read, and statuses you read before.";
@@ -93,6 +93,19 @@ impl Role {
     #[must_use]
     pub const fn is_panel(self) -> bool {
         matches!(self, Self::Reviewer | Self::Discuss | Self::Checker)
+    }
+
+    /// The agent type and the effort an owner and a fixer are launched with
+    /// (#9827), each type a file under `agents/` that names no model and no
+    /// effort. Any other agent is the host's `general-purpose`, at its
+    /// starter's effort.
+    #[must_use]
+    pub const fn launch(self) -> Option<(&'static str, &'static str)> {
+        match self {
+            Self::Owner => Some(("larch:epic-owner", "medium")),
+            Self::Fixer => Some(("larch:epic-fixer", "medium")),
+            _ => None,
+        }
     }
 
     /// Whether the role writes report files.
@@ -814,13 +827,97 @@ pub fn check_root(root: &str) -> Result<(), String> {
 }
 
 /// Replace every [`PLUGIN_ROOT`] of a protocol-2 brief template with the
-/// absolute plugin `root`, since its agents' Bash has no such variable.
+/// absolute plugin `root`, since its agents' Bash has no such variable, and
+/// leave out the lines written for the template's editors.
 ///
 /// # Errors
 /// As [`check_root`].
 pub fn fill_root(text: &str, root: &str) -> Result<String, String> {
     check_root(root)?;
-    Ok(text.replace(PLUGIN_ROOT, root))
+    Ok(drop_editor_lines(text).replace(PLUGIN_ROOT, root))
+}
+
+/// The lines of a template that are for its editors, not for its agent.
+const EDITOR_LINES: [&str; 3] = ["**Consumer**:", "**Contract**:", "**When to load**:"];
+
+/// `text` without its [`EDITOR_LINES`], each with the blank line after it.
+fn drop_editor_lines(text: &str) -> String {
+    let mut kept = String::with_capacity(text.len());
+    let mut lines = text.split_inclusive('\n').peekable();
+    while let Some(line) = lines.next() {
+        if EDITOR_LINES.iter().any(|label| line.starts_with(label)) {
+            lines.next_if(|next| next.trim().is_empty());
+        } else {
+            kept.push_str(line);
+        }
+    }
+    kept
+}
+
+/// The paths a brief of `role` names once, each name with its placeholder;
+/// `None` for a role whose template repeats no path.
+const fn named_places(role: Role) -> Option<&'static [(&'static str, &'static str)]> {
+    match role {
+        Role::Session => Some(&[
+            ("<loop>", "{{loop}}"),
+            ("<scratch>", "{{scratch}}"),
+            ("<transcript>", "{{transcript}}"),
+            ("<continuation>", "{{continuation}}"),
+            ("<hand-back>", "{{handback}}"),
+        ]),
+        Role::Owner => Some(&[("<run>", "{{run}}"), ("<step dir>", "{{step_dir}}")]),
+        Role::Fixer => Some(&[
+            ("<run>", "{{run}}"),
+            ("<step dir>", "{{step_dir}}"),
+            ("<clone>", "{{clone}}"),
+        ]),
+        Role::Skill => Some(&[("<step dir>", "{{step_dir}}")]),
+        Role::Implementer | Role::Reviewer | Role::Discuss | Role::Checker => None,
+    }
+}
+
+/// State each path of a brief of `role` once (#9827).
+///
+/// It is `template`, its plugin root filled, with a line of names after its
+/// title and those names in place of the paths. The template of a role that
+/// has no names is unchanged.
+#[must_use]
+pub fn name_paths(role: Role, template: &str, root: &str) -> String {
+    let Some(places) = named_places(role) else {
+        return template.to_owned();
+    };
+    let mut named = name_root(template, root);
+    let mut line = format!(
+        "**Paths**, given once here and typed out whole in each call: `<plugin>` is `{root}`, `<larch>` is `\"<plugin>/scripts/larch.sh\"`"
+    );
+    for (name, place) in places {
+        named = named.replace(place, name);
+        let _ = write!(line, ", `{name}` is `{place}`");
+    }
+    let (title, rest) = named.split_once('\n').unwrap_or((&named, ""));
+    format!("{title}\n\n{line}.\n{rest}")
+}
+
+/// `part`, which joins the brief of `role` in `run`, by the names that the
+/// brief gives.
+#[must_use]
+pub fn name_part(role: Role, part: String, root: Option<&str>, run: &Path) -> String {
+    let (Some(places), Some(root)) = (named_places(role), root) else {
+        return part;
+    };
+    let named = name_root(&part, root);
+    if places.iter().any(|(name, _)| *name == "<run>") {
+        named.replace(&run.display().to_string(), "<run>")
+    } else {
+        named
+    }
+}
+
+/// `text` with [`name_paths`]'s names for the plugin `root` and its script.
+#[must_use]
+pub fn name_root(text: &str, root: &str) -> String {
+    text.replace(&format!("\"{root}/scripts/larch.sh\""), "<larch>")
+        .replace(root, "<plugin>")
 }
 
 /// Lint a shipped template filled under protocol 2: it holds no [`PLUGIN_ROOT`].
@@ -2225,8 +2322,9 @@ mod tests {
     }
 
     /// #9915: the parts of a run under `/run-and-debug`, each with the briefs
-    /// it joins.
-    const PARTS: [(&str, &[&str]); 3] = [
+    /// it joins, and an owner's rare cases, which its brief names (#9827).
+    const PARTS: [(&str, &[&str]); 4] = [
+        ("owner-cases", &["owner"]),
         ("bug-report", &["owner", "fix", "skill-step"]),
         ("bug-report-cli", &["review", "discuss", "check"]),
         ("debugged", &["session"]),
@@ -2908,6 +3006,66 @@ mod tests {
             "{form}"
         );
         assert!(OWNER.contains("Notes are log lines (`log --phase note`), never hand-back lines."));
+    }
+
+    // #9827, item 10: a filled brief states each path once, under names that
+    // it uses, and a template with no names repeats no path.
+    #[test]
+    fn a_filled_brief_states_each_path_once() {
+        const ROOT: &str = "/plugins/larch/59.0.0";
+        for (role, template) in [
+            (
+                Role::Session,
+                include_str!("../../../../skills/implement-epic/references/v2/session.md"),
+            ),
+            (
+                Role::Owner,
+                include_str!("../../../../skills/implement-epic/references/v2/owner.md"),
+            ),
+            (
+                Role::Fixer,
+                include_str!("../../../../skills/implement-epic/references/v2/fix.md"),
+            ),
+            (
+                Role::Skill,
+                include_str!("../../../../skills/implement-epic/references/v2/skill-step.md"),
+            ),
+        ] {
+            let filled = fill_root(template, ROOT).expect("root");
+            let text = name_paths(role, &filled, ROOT);
+            assert_eq!(text.matches(ROOT).count(), 1, "{role:?}");
+            let mut lines = text.lines();
+            assert_eq!(lines.next(), template.lines().next(), "{role:?}");
+            let paths = lines.nth(1).expect("a line of names");
+            assert!(paths.starts_with("**Paths**"), "{role:?}: {paths}");
+            let rest: String = lines.collect();
+            for (name, place) in named_places(role).expect("names") {
+                assert_eq!(text.matches(place).count(), 1, "{role:?} {place}");
+                assert!(paths.contains(&format!("`{name}` is `{place}`")), "{paths}");
+                // An owner's and a fixer's `<run>` is for a debugged run's part.
+                let is_used = rest.contains(name) || *name == "<run>";
+                assert!(is_used, "{role:?} uses no {name}");
+            }
+            assert!(rest.contains("<larch>"), "{role:?}");
+        }
+        for role in [Role::Reviewer, Role::Discuss, Role::Checker] {
+            assert_eq!(name_paths(role, "a\n{{run}}\n", ROOT), "a\n{{run}}\n");
+        }
+    }
+
+    // A debugged run's part goes by the names its brief gives.
+    #[test]
+    fn a_part_goes_by_the_names_of_the_brief_it_joins() {
+        let part = "\"/p/scripts/larch.sh\" implement-epic anomaly --run /r";
+        for (role, want) in [
+            (Role::Owner, "<larch> implement-epic anomaly --run <run>"),
+            (Role::Fixer, "<larch> implement-epic anomaly --run <run>"),
+            (Role::Skill, "<larch> implement-epic anomaly --run /r"),
+            (Role::Reviewer, part),
+        ] {
+            let named = name_part(role, part.to_owned(), Some("/p"), Path::new("/r"));
+            assert_eq!(named, want, "{role:?}");
+        }
     }
 
     #[test]

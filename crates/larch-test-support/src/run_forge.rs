@@ -98,9 +98,8 @@ pub struct FakeChange {
     pub merge_commit: Option<String>,
     pub squash_commit: Option<String>,
     pub mergeable: Mergeability,
-    /// `Behind` is a stale base, not a rebase the forge asks for.
-    pub stale_base: bool,
-    /// The head lacks the target's tip; a `Behind` one always does.
+    /// The head lacks the target's tip and the forge insists on it; a
+    /// `Behind` one always does.
     pub behind: bool,
     pub queue: bool,
     pub merge_base: Option<String>,
@@ -552,7 +551,6 @@ impl FakeRunForge {
                 merge_commit: None,
                 squash_commit: None,
                 mergeable: Mergeability::Clean,
-                stale_base: false,
                 behind: false,
                 queue: false,
                 merge_base: Some("ba5e000".to_owned()),
@@ -971,7 +969,6 @@ impl FakeRunForge {
                 .rsplit_once('!')
                 .map(|(_, iid)| format!("gid://gitlab/MergeRequest/{iid}")),
             mergeable: change.mergeable.clone(),
-            stale_base: change.stale_base,
             behind: change.behind || change.mergeable == Mergeability::Behind,
             queue: change.queue,
             merge_base: change.merge_base.clone(),
@@ -1334,7 +1331,7 @@ const fn merge_status(item: &FakeChange) -> Option<MergeStatus> {
     }
     Some(match item.mergeable {
         Mergeability::Conflict => MergeStatus::Conflict,
-        Mergeability::Behind if !item.stale_base => MergeStatus::Behind,
+        Mergeability::Behind => MergeStatus::Behind,
         _ => MergeStatus::Clear,
     })
 }

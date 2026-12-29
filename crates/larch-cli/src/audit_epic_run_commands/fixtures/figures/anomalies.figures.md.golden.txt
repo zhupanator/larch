@@ -192,6 +192,26 @@ None: no owner in the sessions covered.
 
 None: no owner in the sessions covered.
 
+### Engineering agents by kind
+
+None: no owner or fixer in the sessions covered.
+
+### Engineering requests by operation
+
+None: no owner or fixer in the sessions covered.
+
+### Context at pushes and repair decisions
+
+None: no owner or fixer in the sessions covered.
+
+### Text read again
+
+None: no owner or fixer in the sessions covered.
+
+### Asked and observed assignments
+
+None: no owner or fixer in the sessions covered.
+
 ## Steps
 
 No state block in the epic: no run of /implement-epic has written one, so there are no steps to charge, and no review figures.

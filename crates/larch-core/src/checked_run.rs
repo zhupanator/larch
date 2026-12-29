@@ -25,7 +25,8 @@ pub const EXIT_UNPROVEN: u8 = 80;
 pub const EXIT_NOT_STARTED: u8 = 81;
 /// A signal ended the check.
 pub const EXIT_SIGNAL: u8 = 82;
-/// The check ran past its limit and was stopped.
+/// The check had not ended at its limit and larch stopped it, whatever status it
+/// gave from then on.
 pub const EXIT_TIMED_OUT: u8 = 83;
 /// The check was stopped from outside.
 pub const EXIT_CANCELLED: u8 = 84;
@@ -210,8 +211,8 @@ impl CheckState {
 }
 
 /// Judge one ended check. `log` and `view` say why the raw log or the redacted
-/// view is not whole, if so. `stopped` says why larch stopped a check that
-/// still gave a status of its own.
+/// view is not whole, if so. `stopped` tells of a check that gave a failing
+/// status of its own while larch stopped it.
 #[must_use]
 pub fn judge(
     end: &CheckEnd,
@@ -241,7 +242,9 @@ pub fn judge(
             );
         }
         CheckEnd::Signal => return ended(Verdict::Signal, "", EXIT_SIGNAL),
-        CheckEnd::TimedOut => return ended(Verdict::TimedOut, "", EXIT_TIMED_OUT),
+        CheckEnd::TimedOut => {
+            return ended(Verdict::TimedOut, stopped.unwrap_or(""), EXIT_TIMED_OUT);
+        }
         CheckEnd::Cancelled => return ended(Verdict::Cancelled, "", EXIT_CANCELLED),
         CheckEnd::NotStarted(why) => return ended(Verdict::NotStarted, why, EXIT_NOT_STARTED),
         CheckEnd::Lost(why) => return ended(Verdict::Lost, why, EXIT_LOST),

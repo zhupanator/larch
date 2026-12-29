@@ -141,7 +141,9 @@ impl<'ast> Visit<'ast> for Reader {
 fn has(source: &Source, test: &str, mode: &str) -> bool {
     const STARTS: &str = "larch_unit_test_starts::starting_programs";
     // The test's name in the file.
-    let Some(name) = test.strip_prefix(&format!("{}::", source.module.join("::"))) else {
+    let Some(name) = source.module.iter().try_fold(test, |test, part| {
+        test.strip_prefix(part.as_str())?.strip_prefix("::")
+    }) else {
         return false;
     };
     let here_or_in_child = format!("{STARTS}_here_or_in_child");

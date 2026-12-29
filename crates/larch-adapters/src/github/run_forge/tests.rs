@@ -701,7 +701,7 @@ mod github_run_forge_tests {
     const PR_STATE: &str = r#"{"data":{"repository":{"pullRequest":{"reviewDecision":null,"isMergeQueueEnabled":false,"reviewThreads":{"nodes":[]}}}}}"#;
 
     #[test]
-    fn trust_fails_closed_a_stale_base_is_behind_and_a_denied_merge_is_denied() {
+    fn trust_fails_closed_a_stale_base_github_merges_is_clean_and_a_denied_merge_is_denied() {
         crate::runtime::LarchRuntime::new()
             .expect("runtime")
             .block_on(routed_checks());
@@ -734,10 +734,10 @@ mod github_run_forge_tests {
         let change = forge.read_change("o/r#7").await.expect("change");
         assert_eq!(
             change.mergeable,
-            Mergeability::Behind,
-            "the base is ahead of the head"
+            Mergeability::Clean,
+            "GitHub merges it though the base is ahead of the head"
         );
-        assert!(change.stale_base, "behind for a stale base alone");
+        assert!(!change.behind, "no rule wants it up to date");
         assert_eq!(change.merge_base.as_deref(), Some("base123"));
         assert_eq!(
             change.merge_base_head.as_deref(),
@@ -790,15 +790,63 @@ mod github_run_forge_tests {
             .read_change("o/r#7")
             .await
             .expect("owed");
-        assert!(owed.behind, "whatever the forge names first");
-        // GitHub says `clean` where no rule wants the PR up to date.
         assert!(
             matches!(&owed.mergeable, Mergeability::ReviewRequired(review)
                 if review.kind == ReviewKind::Approval),
             "a stale base hides no owed review: {:?}",
             owed.mergeable
         );
-        assert!(owed.stale_base);
+        assert!(owed.behind, "the base branch's rules can't be read here");
+    }
+
+    /// GitHub says `blocked` of a PR that owes a review, and hides that it is
+    /// behind: the base branch's own rules tell whether that matters. Rules
+    /// that can't be read count as wanting it up to date.
+    #[test]
+    fn an_owing_pr_is_behind_only_where_the_base_wants_it_up_to_date() {
+        crate::runtime::LarchRuntime::new()
+            .expect("runtime")
+            .block_on(owing_and_behind());
+    }
+
+    async fn owing_and_behind() {
+        let cancellation = crate::runtime::Cancellation::new();
+        let checks = |strict: bool| {
+            json!([{"type": "required_status_checks", "ruleset_id": 5, "parameters": {
+                "strict_required_status_checks_policy": strict, "required_status_checks": []}}])
+        };
+        let classic = |strict: bool| {
+            json!({"enforce_admins": {"enabled": false},
+                "required_status_checks": {"strict": strict, "contexts": []}})
+        };
+        for (state, protection, rules, behind) in [
+            (classic(false), checks(false), false),
+            (classic(true), checks(false), true),
+            (classic(false), checks(true), true),
+            (classic(false), json!({"message": "no list"}), true),
+        ]
+        .into_iter()
+        .flat_map(|(protection, rules, behind)| {
+            ["blocked", "clean"].map(|state| (state, protection.clone(), rules.clone(), behind))
+        }) {
+            let case = format!("{state} {protection} {rules}");
+            let mut answers = main_with(protection, rules);
+            for answer in &mut answers {
+                if answer.1 == "/repos/o/r/pulls/7" {
+                    answer.3["mergeable_state"] = json!(state);
+                }
+                if answer.1 == approval_compare("main") {
+                    answer.3 = json!({"behind_by": 2, "merge_base_commit": {"sha": "m"}});
+                }
+            }
+            let (service, _) = scripted(answers);
+            let read = GitHubRunForge::new(&service, &cancellation)
+                .read_change("o/r#7")
+                .await
+                .expect("change");
+            assert!(matches!(read.mergeable, Mergeability::ReviewRequired(_)));
+            assert_eq!(read.behind, behind, "{case}");
+        }
     }
 
     /// GitHub names one state alone: a PR that is behind and owes a review
@@ -841,7 +889,7 @@ mod github_run_forge_tests {
         let merged = forge.read_change("o/r#11").await.expect("merged");
         assert_eq!(merged.state, ChangeState::Merged);
         assert_eq!(merged.merge_commit.as_deref(), Some("m11"));
-        assert!(!merged.stale_base, "not behind");
+        assert!(!merged.behind, "not behind");
         assert_eq!(merged.merge_base, None, "no merge base");
         let closed = forge.read_change("o/r#12").await.expect("closed");
         assert_eq!(closed.state, ChangeState::Closed);

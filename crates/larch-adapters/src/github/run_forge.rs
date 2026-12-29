@@ -1774,12 +1774,12 @@ impl<'a> GitHubRunForge<'a> {
         // says nothing of how far behind the head is: a stale base is never
         // guessed fresh. A merged or closed PR is not compared: its base
         // branch may be gone, and being behind matters only while it is open.
-        let (behind, merge_base) = if state == ChangeState::Open {
+        let (lacks_tip, merge_base) = if state == ChangeState::Open {
             let compare = self
                 .get(&route(&repository, &compare_path(&base, &head)))
                 .await
                 .map_err(Failure::of_related)?;
-            let behind = compare
+            let lacks_tip = compare
                 .get("behind_by")
                 .and_then(Value::as_u64)
                 .ok_or_else(|| failure(FailureKind::Other, "the compare names no behind_by"))?
@@ -1789,19 +1789,24 @@ impl<'a> GitHubRunForge<'a> {
                 .pointer("/merge_base_commit/sha")
                 .and_then(Value::as_str)
                 .map(str::to_owned);
-            (behind, merge_base)
+            (lacks_tip, merge_base)
         } else {
             (false, None)
         };
         let merge_base_head = merge_base.as_ref().map(|_| head.clone());
         let status = text(&value, "mergeable_state");
         let mut mergeable = mergeability(&status, review, open_thread(&extra));
-        // Only the compare says a clean PR is behind: it reads as one GitHub
-        // says is behind, so as owing the review it still owes.
-        if behind && mergeable == Mergeability::Clean {
-            mergeable = mergeability("behind", review, open_thread(&extra));
+        // GitHub merges a clean PR as it is, its base stale or not. A stale
+        // one still reads as owing the review it owes.
+        if lacks_tip
+            && mergeable == Mergeability::Clean
+            && let owed @ Mergeability::ReviewRequired(_) =
+                mergeability("behind", review, open_thread(&extra))
+        {
+            mergeable = owed;
         }
-        let stale_base = behind && status != "behind";
+        // Any other state may hide that the base branch wants it up to date.
+        let behind = lacks_tip && mergeable != Mergeability::Clean;
         Ok((
             ChangeRequest {
                 reference: reference.to_owned(),
@@ -1824,7 +1829,6 @@ impl<'a> GitHubRunForge<'a> {
                 url: text(&value, "html_url"),
                 global_id: None,
                 mergeable,
-                stale_base,
                 behind,
                 queue,
                 merge_base,
@@ -2663,6 +2667,20 @@ impl GitHubRunForge<'_> {
             .ok_or_else(|| failure(FailureKind::Other, "the compare names no behind_by"))
     }
 
+    /// Whether the branch `base` may want a PR up to date: only rules that
+    /// were read and say otherwise answer no.
+    async fn wants_up_to_date(&self, project: &str, base: &str) -> bool {
+        let Ok(repository) = repository(project) else {
+            return true;
+        };
+        let protection = self.protection_of(&repository, base, "").await;
+        let rulesets = self.rulesets_of(&repository, base).await;
+        match (protection, rulesets) {
+            (Ok(protection), Ok(rulesets)) => approvals::strict(&protection, &rulesets),
+            _ => true,
+        }
+    }
+
     /// The review decision and open threads of the PR `change`.
     async fn reviews_of(&self, change: &str) -> Result<(Option<String>, Option<bool>), Failure> {
         let (repository, number) = parts(change)?;
@@ -2715,17 +2733,10 @@ impl GitHubRunForge<'_> {
             })
             .await
         };
-        let strict = branch
-            .protection
-            .iter()
-            .flatten()
-            .any(|protection| protection.strict)
-            || branch
-                .rulesets
-                .iter()
-                .flatten()
-                .any(|ruleset| ruleset.strict);
-        let behind = if strict {
+        let behind = if approvals::strict(
+            branch.protection.iter().flatten(),
+            branch.rulesets.iter().flatten(),
+        ) {
             tried(self.read_poll, || self.behind_of(project, &pull.base, head)).await
         } else {
             Some(false)
@@ -3102,7 +3113,16 @@ impl GitHubRunForge<'_> {
     }
 
     async fn read_change(&self, change: &str) -> Result<ChangeRequest, Failure> {
-        async move { self.change(change).await.map(|(change, _)| change) }.await
+        let (mut read, _) = self.change(change).await?;
+        // An owed approval hides whether the base branch wants the PR up to date.
+        if read.behind
+            && matches!(&read.mergeable, Mergeability::ReviewRequired(review)
+                if review.kind == ReviewKind::Approval)
+            && let Some(project) = project_of(change)
+        {
+            read.behind = self.wants_up_to_date(project, &read.base).await;
+        }
+        Ok(read)
     }
 
     async fn find_change(

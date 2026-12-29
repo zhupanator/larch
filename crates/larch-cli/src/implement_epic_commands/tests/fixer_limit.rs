@@ -117,7 +117,9 @@ mod fixer_limit_tests {
         assert_eq!(first[1], "description s4 fix 3");
         let n = names(kind);
         assert_eq!(
-            fs::read_to_string(dir(&world).join("brief-fix-3.md")).expect("brief"),
+            super::super::expanded(
+                &fs::read_to_string(dir(&world).join("brief-fix-3.md")).expect("brief")
+            ),
             format!(
                 "Fix s4 round 3: {}{}9,{}{}10.\n",
                 n.app, n.change, n.lib, n.change

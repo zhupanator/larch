@@ -178,7 +178,6 @@ mod tests {
             url: String::new(),
             global_id: None,
             mergeable: Mergeability::Clean,
-            stale_base: false,
             behind: false,
             queue: false,
             merge_base: None,

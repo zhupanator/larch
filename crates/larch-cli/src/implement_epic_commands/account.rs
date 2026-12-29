@@ -746,6 +746,7 @@ fn last_session(step_dir: &Path, cli: Cli) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::locks::stand_ins::StandIn;
     use super::{
         AUDITS, AccountAdmission, Cli, Decision, EPICS, EpicAccount, SystemProcesses,
         held_by_another, in_use_at,
@@ -894,7 +895,6 @@ mod tests {
 
     #[test]
     fn an_account_is_in_use_while_the_loop_of_its_epic_runs() {
-        let _starts = larch_unit_test_starts::starting_programs();
         let state = tempfile::tempdir().expect("state");
         let lock = state.path().join("epic.loop");
         let epics = state.path().join(EPICS);
@@ -913,7 +913,8 @@ mod tests {
         )
         .expect("bound");
         assert!(!in_use("work"), "the loop holds no lock");
-        let parent = std::os::unix::process::parent_id();
+        let another = StandIn::new();
+        let parent = another.pid();
         let line = |start: &str| format!("{parent}\t{start}\t/loop\tmark\n");
         fs::write(&lock, line("-")).expect("lock");
         assert!(in_use("work") && !in_use("home"));
@@ -925,7 +926,6 @@ mod tests {
 
     #[test]
     fn an_account_is_in_use_while_an_audits_reviewer_is_called() {
-        let _starts = larch_unit_test_starts::starting_programs();
         let state = tempfile::tempdir().expect("state");
         let audit = EpicAccount::at(state.path().join(AUDITS).join("one"));
         let in_use =
@@ -934,7 +934,8 @@ mod tests {
         let running = audit.running(&under(Some("work"))).expect("recorded");
         let (own, line) = audit.runners().expect("runners").remove(0);
         // Another live process under the account, and one that is gone.
-        let parent = std::os::unix::process::parent_id();
+        let another = StandIn::new();
+        let parent = another.pid();
         let digest = line.rsplit('\t').next().expect("a mark");
         audit
             .write("running-1", &format!("{parent}\t-\t/run\t{digest}"))

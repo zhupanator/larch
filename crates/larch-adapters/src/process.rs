@@ -488,7 +488,7 @@ impl TokioProcessRunner {
                 );
             }
         };
-        let wait = wait_for_child(&mut child, &request, cancellation).await;
+        let wait = wait_for_child(&mut child, &request, cancellation, keeps_status).await;
         let (status, mut interrupted) = match wait {
             Ok(result) => result,
             Err(error) => {
@@ -584,13 +584,14 @@ impl TokioProcessRunner {
                 ));
             }
         };
-        let (status, interrupted) = match wait_for_child(&mut child, &request, cancellation).await {
-            Ok(result) => result,
-            Err(error) => {
-                self.observe(ProcessEventKind::Failed, &request, None);
-                return Err(error);
-            }
-        };
+        let (status, interrupted) =
+            match wait_for_child(&mut child, &request, cancellation, false).await {
+                Ok(result) => result,
+                Err(error) => {
+                    self.observe(ProcessEventKind::Failed, &request, None);
+                    return Err(error);
+                }
+            };
         if interrupted.is_none() && request.reaps_group_on_exit() {
             reap_left_behind(&mut child, request.shutdown_grace()).await;
         }
@@ -1524,10 +1525,14 @@ impl ChildProcess for OwnedChild {
     }
 }
 
+/// Wait for the child's end, its limit or its cancellation. A caller that
+/// `keeps_status` gets that of a child found ended at its limit; for any other
+/// the limit counts.
 async fn wait_for_child(
     child: &mut OwnedChild,
     request: &ProcessRequest,
     cancellation: &dyn ProcessCancellation,
+    keeps_status: bool,
 ) -> Result<(ExitStatus, Option<ProcessErrorKind>), ProcessError> {
     enum WaitResult {
         Exited(io::Result<ExitStatus>),
@@ -1556,6 +1561,13 @@ async fn wait_for_child(
                 "cannot wait for external process",
                 &wait_error,
             ))
+        }
+        // Such a child has ended by itself, though the limit had passed too when
+        // the runner came to look: nobody stopped it.
+        WaitResult::Interrupted(ProcessErrorKind::TimedOut)
+            if keeps_status && let Ok(Some(status)) = child.child.try_wait() =>
+        {
+            Ok((status, None))
         }
         WaitResult::Interrupted(kind) => shutdown_child(child, request.shutdown_grace())
             .await
@@ -2147,7 +2159,12 @@ mod tests {
 
     /// Run `recipe` by `make` in `place`, its output going to sinks.
     #[cfg(unix)]
-    fn sunk(place: &Path, recipe: &str, timeout: Duration) -> impl Future<Output = ProcessError> {
+    fn sunk<C: larch_core::ProcessCancellation>(
+        place: &Path,
+        recipe: &str,
+        timeout: Duration,
+        cancellation: C,
+    ) -> impl Future<Output = Result<ProcessOutput, ProcessError>> {
         std::fs::write(place.join("Makefile"), format!("all:\n\t@{recipe}\n")).expect("makefile");
         let request = ProcessRequest::new(
             ExternalProgram::Check(larch_core::checked_run::CheckProgram::Make),
@@ -2164,9 +2181,94 @@ mod tests {
         };
         async move {
             TokioProcessRunner::default()
-                .run_with_sinks(request, &Cancellation::new(), sinks)
+                .run_with_sinks(request, &cancellation, sinks)
                 .await
-                .expect_err("no whole output")
+        }
+    }
+
+    /// Never cancels. Asked again once `limit` is over on the runtime's clock, it
+    /// lets `make` end and returns when it has, so the runner finds both its
+    /// deadline passed and an ended child.
+    #[cfg(unix)]
+    struct EndsAtTheLimit {
+        place: std::path::PathBuf,
+        limit: Duration,
+    }
+
+    #[cfg(unix)]
+    impl EndsAtTheLimit {
+        /// `make` has ended, and nobody has asked for its status.
+        fn has_ended(&self) -> bool {
+            let Ok(pid) = std::fs::read_to_string(self.place.join("child")) else {
+                return false;
+            };
+            let state = std::process::Command::new("ps") // lint-subprocess-via-runner: ok it blocks the runner under test on purpose
+                .args(["-o", "stat=", "-p", pid.trim()])
+                .output()
+                .expect("ps");
+            state.stdout.trim_ascii_start().starts_with(b"Z")
+        }
+    }
+
+    #[cfg(unix)]
+    impl larch_core::ProcessCancellation for EndsAtTheLimit {
+        fn is_cancelled(&self) -> bool {
+            false
+        }
+
+        fn cancelled(&self) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+            let begun = time::Instant::now();
+            let mut ended = false;
+            Box::pin(std::future::poll_fn(move |_| {
+                if !ended && begun.elapsed() >= self.limit {
+                    std::fs::write(self.place.join("go"), "").expect("go");
+                    let asked = std::time::Instant::now();
+                    while !self.has_ended() {
+                        assert!(asked.elapsed() < Duration::from_mins(1), "make goes on");
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    ended = true;
+                }
+                std::task::Poll::Pending
+            }))
+        }
+    }
+
+    /// The deadline has passed when the runner looks, and the child has ended by
+    /// itself before that: it keeps its status and was stopped by nobody.
+    #[cfg(unix)]
+    #[test]
+    fn a_child_that_ended_as_its_deadline_passed_did_not_time_out() {
+        let place = tempfile::tempdir().expect("place"); // lint-tempfile-dir: ok a test's own directory
+        let recipe = "echo $$PPID >child; while ! test -e go; do sleep 0.02; done; test ! -e fails";
+        for (fails, code) in [(false, 0), (true, 2)] {
+            for name in ["child", "go"] {
+                let _none_yet = std::fs::remove_file(place.path().join(name));
+            }
+            if fails {
+                std::fs::write(place.path().join("fails"), "").expect("fails");
+            }
+            let limit = Duration::from_mins(1);
+            let at_the_limit = EndsAtTheLimit {
+                place: place.path().to_path_buf(),
+                limit,
+            };
+            let call = sunk(place.path(), recipe, limit, at_the_limit);
+            // This clock stands still, and moves to the deadline once the runner
+            // has nothing left to do but wait for `make`.
+            let runtime = LarchRuntime::current_thread().expect("runtime");
+            let end = runtime.block_on(async {
+                time::pause();
+                call.await
+            });
+            // The deadline may leave no time to read the last of the output.
+            let (kind, output) = match &end {
+                Ok(output) => (None, Some(output)),
+                Err(error) => (Some(error.kind()), error.output()),
+            };
+            assert_ne!(kind, Some(ProcessErrorKind::TimedOut), "{end:?}");
+            let status = output.expect("the status").status();
+            assert_eq!(status.code(), Some(code), "{end:?}");
         }
     }
 
@@ -2191,7 +2293,12 @@ mod tests {
                 })
         };
         let deadline = Duration::from_mins(10);
-        let error = run_past_limit(deadline, reaped, sunk(place.path(), recipe, deadline));
+        let error = run_past_limit(
+            deadline,
+            reaped,
+            sunk(place.path(), recipe, deadline, Cancellation::new()),
+        )
+        .expect_err("no whole output");
         let pid = std::fs::read_to_string(place.path().join("pid")).expect("pid");
         let pid = nix::unistd::Pid::from_raw(pid.parse().expect("pid"));
         nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGKILL).expect("holder");
@@ -2199,8 +2306,16 @@ mod tests {
         let output = error.output().expect("the status");
         assert_eq!(output.status().code(), Some(0));
         assert!(output.stdout_truncated() && output.stderr_truncated());
-        let stopped = sunk(place.path(), "exec sleep 60", Duration::from_millis(500));
-        let error = LarchRuntime::new().expect("runtime").block_on(stopped);
+        let stopped = sunk(
+            place.path(),
+            "exec sleep 60",
+            Duration::from_millis(500),
+            Cancellation::new(),
+        );
+        let error = LarchRuntime::new()
+            .expect("runtime")
+            .block_on(stopped)
+            .expect_err("stopped");
         assert_eq!(error.kind(), ProcessErrorKind::TimedOut, "{error:?}");
     }
 

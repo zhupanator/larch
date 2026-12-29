@@ -41,7 +41,7 @@ Every helper below is `"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" implement-epic <
 ## Agents
 
 - A step's owner (`references/v2/owner.md`) for each issue step, described exactly `<step> own`, a successor `<step> own <k>`. A skill step's agent is `<step> skill` (`<step> skill 2` to finish one).
-- Each is new, of type `general-purpose`, with model `opus` named. `brief` writes its brief to a file and prints `description`, `model` and `prompt`: make one Agent call with those three.
+- Each is new. `brief` writes its brief to a file and prints `description`, `model`, `prompt` and, for an owner, `agent-type` and `effort`: make one Agent call with exactly those, `agent-type` as `subagent_type`, else `general-purpose`. Leave out `effort` where the Agent tool has no such argument. Only when the host answers that it has no agent of that type, make the call as `general-purpose`, the rest unchanged, and log an anomaly.
 - The fixer (`<step> fix <n>`) and a skill's own agents are level 4 and start none. You start neither.
 - To send a step's owner a message, run `agent-id --handle $HANDLE --step <step>` first: its `agent <id> <description>` gives the id that `SendMessage` takes, which refuses a description such as `<step> own`. When it says that the owner `has ended`, send nothing: a message would resume it.
 - Never stop an agent with TaskStop: the harness refuses it. A late owner is asked to stop by a message (*Watch, and a late owner*).

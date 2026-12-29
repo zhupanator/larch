@@ -561,7 +561,7 @@ fn cap(settings: &LiftSettings) -> String {
 /// Why a lift stopped when a stop signal came.
 pub const INTERRUPTED: &str = "interrupted by a signal";
 
-/// Why a lift stopped when the head no longer holds the target's tip: the
+/// Why a lift stopped when the head lacks a target's tip the forge insists on: the
 /// landing brings the base in and starts over.
 const BASE_ADVANCED: &str = "the target advanced past the head's base";
 
@@ -618,7 +618,7 @@ fn read_failed(failure: &Failure) -> Stop {
 
 /// The PR read again before an admin merge: open, marked ready, at `head`, its
 /// requirement for the merge's method `lift`, and, read after the requirement, the
-/// same base branch and head, with the target's tip in the head. The PR as
+/// same base branch and head, not behind a base the forge insists on. The PR as
 /// read first and what owes its approval.
 async fn reread(
     forge: &dyn RunForge,

@@ -110,8 +110,11 @@ read_plugin_version() {
     local version=""
     local text=""
     local line=""
-    local rest=""
     local count=0
+    # Split at newlines, then at quotes, and expand no file names. Every caller
+    # runs this in a subshell, so the setting ends with it.
+    local IFS=$'\n'
+    set -f
     [ -f "$manifest" ] && [ ! -L "$manifest" ] || die "plugin manifest is missing or unsafe: $manifest"
     # Bash reads it itself: this runs before every command, and awk would be one
     # more program to start. It reads the file once, up to a NUL, which newer
@@ -119,18 +122,14 @@ read_plugin_version() {
     if IFS= read -r -d '' text < "$manifest"; then
         die "plugin manifest holds a NUL byte"
     fi
-    # In a line `"version": "1.2.3"`, take what the second pair of quotes holds.
-    while [ -n "$text" ]; do
-        line="${text%%$'\n'*}"
-        text="${text#"$line"}"
-        text="${text#$'\n'}"
-        rest="${line#*\"}"
-        case "$rest" in 'version"'*) ;; *) continue ;; esac
+    for line in $text; do
+        # In a line `"version": "1.2.3"`, the key is field 2 and the value field 4.
+        IFS='"'
+        # shellcheck disable=SC2086 # the split at quotes is the point
+        set -- $line
+        [ "${2-}" = version ] || continue
         count=$((count + 1))
-        rest="${rest#*\"}"
-        version="${rest#*\"}"
-        [ "$version" != "$rest" ] || version=""
-        version="${version%%\"*}"
+        version="${4-}"
     done
     [ "$count" -eq 1 ] || die "plugin manifest must contain exactly one version string"
     if ! [[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then

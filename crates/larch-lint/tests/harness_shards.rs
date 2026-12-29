@@ -113,6 +113,10 @@ fn problems(makefile: &str) -> Vec<String> {
     if !members.contains(TEXT_CHECKS) {
         problems.push(format!("{TEXT_CHECKS} is in no shard"));
     }
+    // A file of its name would else keep Make from running these checks.
+    if !phony.contains(TEXT_CHECKS) {
+        problems.push(format!("{TEXT_CHECKS} is not in .PHONY"));
+    }
     let standard = regex(r"^test-[a-z0-9-]+$");
     for (&name, &recipe) in &targets {
         if name.starts_with("test") && !standard.is_match(name) {
@@ -138,7 +142,7 @@ fn every_shell_harness_is_in_one_shard() {
 
 const GOOD: &str = "\
 .PHONY: test-harnesses test-harnesses-1 test-harnesses-2 test-alpha \\
-  test-beta report-bash-harness
+  test-beta report-bash-harness test-prompt-text
 test-harnesses: test-harnesses-1 test-harnesses-2
 test-harnesses-1: test-alpha report-bash-harness
 test-harnesses-2: test-beta test-prompt-text
@@ -186,6 +190,10 @@ fn a_broken_partition_is_found() {
             "with exactly the shards",
         ),
         (GOOD.replace("  test-beta ", "  "), "test-beta is not in .PHONY"),
+        (
+            GOOD.replace("harness test-prompt-text\n", "harness\n"),
+            "test-prompt-text is not in .PHONY",
+        ),
         (with("test-all", "test-all: test-alpha test-in-rust\n"), "Some(Aggregate)"),
         (with("test-x", "test-x:\n\tpytest -q x.py\n"), "Some(Pytest)"),
         (with("test-x", "test-x:\n\t$(PYTEST) -q x.py\n"), "Some(Pytest)"),

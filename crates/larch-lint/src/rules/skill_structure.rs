@@ -16,7 +16,7 @@ use serde::Deserialize;
 use super::larch_runtime_entrypoint::{LAUNCHER_PATH, runs_program};
 use crate::{
     Finding, LintError, RepoPath, Repository, Rule, RuleMetadata, RuleOutput,
-    syntax::{executable_index, markdown_shell_commands},
+    syntax::{FenceState, MarkdownDocument, executable_index, markdown_shell_commands},
 };
 
 const NAME: &str = "skill-structure";
@@ -314,11 +314,10 @@ fn evaluate(
 fn section<'source>(source: &'source str, heading: &str) -> Option<&'source str> {
     let mut start = None;
     let mut offset = 0;
-    let mut fenced = false;
-    for line in source.split_inclusive('\n') {
-        fenced ^= line.trim_start().starts_with("```");
+    let document = MarkdownDocument::new(source);
+    for (line, parsed) in source.split_inclusive('\n').zip(document.lines()) {
         match start {
-            _ if fenced => {}
+            _ if parsed.fence_state() != FenceState::Outside => {}
             None if line.trim_end() == heading => start = Some(offset + line.len()),
             Some(start) if line.starts_with("## ") => return Some(&source[start..offset]),
             _ => {}

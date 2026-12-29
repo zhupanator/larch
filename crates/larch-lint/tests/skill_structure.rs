@@ -221,7 +221,7 @@ fn skill_structure_reads_one_section_and_searches_a_tree() {
     );
     repository.write(
         "skills/demo/SKILL.md",
-        b"## One (old)\nomega\n## One\n### Detail\n```\n## Two\n```\nalpha\n## Two\nomega\n",
+        b"## One (old)\nomega\n## One\n### Detail\n````\n```\n## Two\n````\n~~~\n## Two\n~~~\nalpha\n## Two\nomega\n",
     );
     repository.write("docs/old/log.md", b"retired-token\n");
     repository.write("docs/new.md", b"gone\n");

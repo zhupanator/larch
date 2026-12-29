@@ -37,6 +37,21 @@ fn list(relative: &str) -> Vec<String> {
     names
 }
 
+/// Return the files of every directory below `relative` that is named `scripts`.
+fn list_scripts_below(relative: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    for path in list(relative) {
+        if !root().join(&path).is_dir() {
+            continue;
+        }
+        if path.ends_with("/scripts") {
+            found.extend(list(&path));
+        }
+        found.extend(list_scripts_below(&path));
+    }
+    found
+}
+
 /// Return the files of `skills/<skill>/<directory>` for every skill.
 fn list_in_skills(directory: &str) -> Vec<String> {
     list("skills")
@@ -163,6 +178,9 @@ fn every_checks_launch_of_implement_says_how_to_continue() {
     assert_eq!(sites, 3, "launches of the checks in {IMPLEMENT_SKILL}");
 }
 
+const BANNER: &str = "\nThe banner MUST appear in these orchestrator SKILL.md files:\n";
+const NO_BANNER: &str = "\nThe banner MUST NOT appear in pure-delegator SKILL.md files:\n";
+
 /// The scope list tells an author which skills carry the banner. The pins
 /// enforce it. A skill added to one of them only is a defect.
 #[test]
@@ -180,7 +198,7 @@ fn the_banner_scope_list_names_the_skills_that_the_pins_check() {
             .unwrap_or_else(|| panic!("{heading}"))
             .1
             .lines()
-            .take_while(|line| !line.starts_with("The banner "))
+            .take_while(|line| ![BANNER, NO_BANNER].map(str::trim).contains(line))
             .filter_map(|line| Some(entry.captures(line)?[1].to_owned()))
             .collect()
     };
@@ -198,21 +216,15 @@ fn the_banner_scope_list_names_the_skills_that_the_pins_check() {
             .collect()
     };
     for (heading, id) in [
-        (
-            "\nThe banner MUST appear in these orchestrator SKILL.md files:\n",
-            "anti-halt reminder: ",
-        ),
-        (
-            "\nThe banner MUST NOT appear in pure-delegator SKILL.md files:\n",
-            "anti-halt banner: a pure delegator has none: ",
-        ),
+        (BANNER, "anti-halt reminder: "),
+        (NO_BANNER, "anti-halt banner: a pure delegator has none: "),
     ] {
         let listed = listed(heading);
         assert!(!listed.is_empty(), "empty list: {heading}");
         assert_eq!(listed, pinned(id), "{SUBSKILL_INVOCATION}: {heading}");
     }
     // `/review` and `/triage` have their banner pins among those of their skill.
-    for path in listed("\nThe banner MUST appear in these orchestrator SKILL.md files:\n") {
+    for path in listed(BANNER) {
         let banner = manifest.lines().any(|line| {
             serde_json::from_str::<serde_json::Value>(line).is_ok_and(|pin| {
                 pin["path"] == path.as_str()
@@ -308,10 +320,14 @@ fn every_cited_skill_section_exists() {
                 continue;
             };
             citations += 1;
-            let exists = fs::read_to_string(root().join(path)).is_ok_and(|target| {
-                target.lines().map(str::trim_end).any(|line| {
-                    line.strip_prefix("## ").or_else(|| line.strip_prefix("### ")) == Some(heading)
-                })
+            // A path from the root would name a file of another checkout.
+            let source = if Path::new(path).is_relative() {
+                fs::read_to_string(root().join(path)).unwrap_or_default()
+            } else {
+                String::new()
+            };
+            let exists = source.lines().map(str::trim_end).any(|line| {
+                line.strip_prefix("## ").or_else(|| line.strip_prefix("### ")) == Some(heading)
             });
             if !exists {
                 violations.push(format!("line {}: {path} § {heading}", index + 1));
@@ -328,7 +344,7 @@ fn shell_harnesses_start_no_python() {
     let mut violations = Vec::new();
     let harnesses: Vec<_> = list("scripts")
         .into_iter()
-        .chain(list_in_skills("scripts"))
+        .chain(list_scripts_below("skills"))
         .filter(|path| is_harness(path))
         .collect();
     assert!(!harnesses.is_empty(), "no shell harness found");

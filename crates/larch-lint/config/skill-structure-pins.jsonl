@@ -1959,6 +1959,7 @@
 {"id":"rejected-analysis: Rust core owns verdict ingestion","path":"crates/larch-core/src/rejected_analysis.rs","kind":"contains","needle":"pub fn ingest_artifact"}
 {"id":"rejected-analysis: Rust core owns finalization artifacts","path":"crates/larch-core/src/rejected_analysis.rs","kind":"contains","needle":"pub fn finalize_artifacts"}
 {"id":"rejected-analysis: Rust core owns recording decisions","path":"crates/larch-core/src/rejected_analysis.rs","kind":"contains","needle":"pub fn record_plan"}
+{"id":"rejected-analysis: the superseded Python runtime is gone","path":"python","kind":"tree_absent","needle":"^"}
 {"id":"step2 routing: script-side coder selection pointer","path":"skills/implement/SKILL.md","kind":"contains","needle":"phase_coder_select"}
 {"id":"step2 routing: Rust difficulty-keyed coder preference","path":"crates/larch-cli/src/implement_bootstrap_continuation.rs","kind":"contains","needle":"fn coder_order_for_difficulty"}
 {"id":"step2 routing: moderate coder order","path":"crates/larch-cli/src/implement_bootstrap_continuation.rs","kind":"contains","needle":"const CURSOR_FIRST: &[&str] = &[\"cursor\", \"codex\", \"claude\"]"}
@@ -2081,6 +2082,8 @@
 {"id":"summary emit: cancellation fence must preserve sidecar Read/cache ordering","path":"skills/design/SKILL.md","kind":"contains","needle":"Complete the shared sidecar Read/cache before any cleanup, cancellation line, or exit."}
 {"id":"summary emit: Step 5c abort must preserve sidecar Read/cache before tmpdir loss","path":"skills/design/references/finalize-step5-failures.md","kind":"contains","needle":"follow the `/design` Read-always readiness profile to Read/cache the final summary and allowed sidecars before tmpdir loss"}
 {"id":"summary emit: shared final-summary emit must pin recap/no-cost rule","path":"skills/shared/final-summary-emit.md","kind":"contains","needle":"Do not add post-emit recap prose, artifact bullet recaps, or parenthetical cost paraphrases such as approximate no-cost restatements."}
+{"id":"summary emit: design SKILL must pin the render-exit carve-out in the preamble and Step 5c item 5","path":"skills/design/SKILL.md","kind":"count_at_least","needle":"**Not** gated on `scripts/larch.sh design render-final-summary` exit 0","expected":2,"count_unit":"matching_line"}
+{"id":"summary emit: design SKILL must point its emit sites to the shared contract","path":"skills/design/SKILL.md","kind":"count_at_least","needle":"skills/shared/final-summary-emit.md","expected":5,"count_unit":"matching_line"}
 {"id":"summary emit: design SKILL must not retain full marker-extraction procedure prose","path":"skills/design/SKILL.md","kind":"absent","needle":"Primary path: locate the markers in the task notification output text already in your context window"}
 {"id":"summary emit: design SKILL must not retain full tool-call prohibition procedure prose","path":"skills/design/SKILL.md","kind":"absent","needle":"Do NOT use a Bash tool call, Python script, or any other tool invocation to extract or print the final-summary body"}
 {"id":"summary emit: design SKILL must not retain shared no-paraphrase procedure prose","path":"skills/design/SKILL.md","kind":"absent","needle":"Do NOT paraphrase, summarize, reorder, or add prose between bullets"}

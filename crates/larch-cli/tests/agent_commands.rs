@@ -816,7 +816,7 @@ fn run_external_agent_fast_fails_a_codex_policy_rejection() {
     let _vendor = vendor_fixture(
         fixture.path(),
         "codex",
-        "#!/bin/sh\nprintf 'error=exec_command failed for bash: CreateProcess {\"message\":\"Rejected(blocked by policy)\"}\\n'\nwhile :; do sleep 1; done\n",
+        "#!/bin/sh\nprintf 'error=exec_command failed for bash: CreateProcess {\"message\":\"Rejected(blocked by policy)\"}\\n'\ni=0\nwhile [ $i -lt 300 ]; do sleep 1; i=$((i + 1)); done\necho survived\n",
     );
     let output = fixture.path().join("codex.out");
     larch_with_fixture_vendor(fixture.path())
@@ -826,9 +826,12 @@ fn run_external_agent_fast_fails_a_codex_policy_rejection() {
         .args(["--timeout", HANGS, "--capture-stdout-only", "--", "codex"])
         .assert()
         .code(1)
-        // Said only while the vendor still runs. At the time limit the exit code
-        // would be the same.
+        // Said only while the vendor still runs. When it ends by itself or at the
+        // time limit, the exit code would be the same.
         .stderr(predicate::str::contains("policy rejection detected, killing"));
+    let printed = fs::read_to_string(&output).expect("vendor output");
+    assert!(printed.contains("Rejected(blocked by policy)"));
+    assert!(!printed.contains("survived"), "the vendor was not stopped");
     let diag = fs::read_to_string(format!("{}.diag", output.display())).expect("policy diag");
     assert!(diag.contains("FAILURE_CLASS=policy-rejection"));
     assert!(diag.contains("POLICY_REJECTION=true"));

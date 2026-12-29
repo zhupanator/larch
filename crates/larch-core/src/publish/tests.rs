@@ -110,9 +110,11 @@ fn of_many_writers_one_wins_and_no_reader_sees_a_part() {
         let folder = tempfile::tempdir().expect("folder"); // lint-tempfile-dir: ok a disposable folder per test
         let path = folder.path().join("lock");
         let (start, ended) = (Barrier::new(WRITERS + 1), AtomicUsize::new(0));
+        for writer in 0..WRITERS {
+            fs::write(path.with_extension(writer.to_string()), line(writer)).expect("write");
+        }
         let publish = |writer: usize| {
             let written = path.with_extension(writer.to_string());
-            fs::write(&written, line(writer)).expect("write");
             start.wait();
             // Links race the renames, as when a rename is refused to some.
             let published = if writer % 2 == round % 2 {

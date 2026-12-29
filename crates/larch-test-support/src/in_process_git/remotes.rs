@@ -21,6 +21,12 @@ fn local(address: &str) {
     }
 }
 
+/// The repository on the other side, whose settings count as well.
+#[track_caller]
+fn open_other(folder: &str) -> Result<Repository, String> {
+    Call::new(Path::new(folder), &[]).open()
+}
+
 impl Call<'_> {
     pub fn remote(&self, rest: &[&str]) -> Answer {
         let parsed = parse("remote", rest, &[], &[]);
@@ -32,6 +38,20 @@ impl Call<'_> {
                 repository.remote_set_url(name, url)
             }
             ["remove", name] => {
+                // Where libgit2 would delete more than `git`, or leave a setting.
+                let remote = repository.find_remote(name).map_err(said)?;
+                let usual = format!("+refs/heads/*:refs/remotes/{name}/*");
+                for spec in &remote.fetch_refspecs().map_err(said)? {
+                    if spec.map_err(said)? != usual {
+                        unsupported("remote remove of one that fetches elsewhere");
+                    }
+                }
+                for branch in repository.branches(Some(BranchType::Local)).map_err(said)? {
+                    let (branch, _) = branch.map_err(said)?;
+                    if branch.name().map_err(said)?.contains('.') {
+                        unsupported("remote remove beside a branch with a dot");
+                    }
+                }
                 repository.remote_delete(name).map_err(said)?;
                 drop_empty_sections(&repository.commondir().join("config"))?;
                 Ok(())
@@ -78,12 +98,7 @@ impl Call<'_> {
             unsupported("push without a branch");
         }
         let mut remote = self.remote_of(&repository, name)?;
-        let served = Call {
-            directory: remote.url().map_err(said)?.into(),
-            arguments: &[],
-            settings: Vec::new(),
-        }
-        .open()?;
+        let served = open_other(remote.url().map_err(said)?)?;
         if !served.is_bare() {
             unsupported("push to a repository with a worktree");
         }
@@ -162,7 +177,7 @@ impl Call<'_> {
         if specs.is_empty() && remote.name().map_err(said)?.is_none() {
             unsupported("fetch of a folder without refs");
         }
-        let served = Repository::open(remote.url().map_err(said)?).map_err(said)?;
+        let served = open_other(remote.url().map_err(said)?)?;
         let mut followed = Vec::new();
         for spec in &remote.fetch_refspecs().map_err(said)? {
             let spec = spec.map_err(said)?;
@@ -175,6 +190,9 @@ impl Call<'_> {
         } else {
             wanted.collect()
         };
+        if wanted.is_empty() {
+            unsupported("fetch from a remote that names no refs to fetch");
+        }
         bring(&served, &repository, &wanted, !parsed.has("--no-tags"))?;
         let mut options = FetchOptions::new();
         options.download_tags(if parsed.has("--no-tags") {
@@ -201,7 +219,7 @@ impl Call<'_> {
             let folder = self.directory.canonicalize().map_err(failed)?;
             folder.join(from).display().to_string()
         };
-        let source = Repository::open(&url).map_err(said)?;
+        let source = open_other(&url)?;
         let directory = self.directory.join(to);
         if directory
             .read_dir()

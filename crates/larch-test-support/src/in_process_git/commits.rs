@@ -4,12 +4,11 @@ use std::path::{Path, PathBuf};
 
 use git2::{IndexAddOption, Repository};
 
-use super::{Answer, Call, Parsed, failed, move_head, parse, said, unsupported};
+use super::{Answer, Call, Parsed, SKIP_WORKTREE, failed, move_head, parse, said, unsupported};
 
 /// The bits of an index entry, which `git2` gives no name.
 const ASSUME_UNCHANGED: u16 = 0x8000;
 const EXTENDED: u16 = 0x4000;
-const SKIP_WORKTREE: u16 = 0x4000;
 
 /// A command's message, as `git` cleans it up without an editor.
 pub fn message_of(parts: &[&str]) -> Result<String, String> {

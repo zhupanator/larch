@@ -889,6 +889,57 @@ fn a_merge_over_staged_changes_is_refused() {
     git(at, &["merge", "-q", "-s", "ours", "--no-commit", "side"]);
 }
 
+/// Forms that depend on the state of the repository.
+#[test]
+fn a_state_that_would_make_a_difference_is_refused() {
+    let refused = |what: &str, prepare: &dyn Fn(&Path), arguments: &[&str]| {
+        let folder = small();
+        let at = folder.path();
+        git(at, &["add", "-A"]);
+        git(at, &["commit", "-q", "-m", "dir"]);
+        git(at, &["remote", "add", "origin", &at.display().to_string()]);
+        prepare(at);
+        let panicked = std::panic::catch_unwind(|| git_try(at, arguments));
+        let said = *panicked
+            .expect_err("a panic")
+            .downcast::<String>()
+            .expect("text");
+        assert!(said.contains(what), "{arguments:?}: {said}");
+    };
+    let skipped = |at: &Path| {
+        git(at, &["update-index", "--skip-worktree", "dir/new"]);
+        fs::remove_file(at.join("dir/new")).expect("remove");
+    };
+    let status = ["status", "--porcelain"];
+    refused("a skipped file is missing", &skipped, &status);
+    refused("a skipped file is missing", &skipped, &["add", "-u"]);
+    refused(
+        "a skipped file is missing",
+        &skipped,
+        &["commit", "-qam", "x"],
+    );
+    let remove = ["remote", "remove", "origin"];
+    let elsewhere = |at: &Path| {
+        let spec = "+refs/heads/side:refs/heads/low";
+        git(at, &["config", "remote.origin.fetch", spec]);
+    };
+    refused("fetches elsewhere", &elsewhere, &remove);
+    let dotted = |at: &Path| drop(git(at, &["branch", "release/v9.0.0"]));
+    refused("a branch with a dot", &dotted, &remove);
+    let hidden = |at: &Path| drop(git(at, &["config", "uploadpack.hideRefs", "refs/pull"]));
+    refused("uploadpack.hiderefs", &hidden, &["clone", ".", "../hidden"]);
+    let alias = ["symbolic-ref", "refs/heads/alias", "refs/heads/main"];
+    refused("a branch that is a symbolic ref", &|_| (), &alias);
+    let bare = |at: &Path| {
+        git(at, &["clone", "-q", "--bare", ".", "bare.git"]);
+    };
+    refused(
+        "names no refs",
+        &bare,
+        &["-C", "bare.git", "fetch", "-q", "origin"],
+    );
+}
+
 #[test]
 #[should_panic(expected = "doesn't carry out merge of an annotated tag")]
 fn a_merge_of_an_annotated_tag_is_refused() {

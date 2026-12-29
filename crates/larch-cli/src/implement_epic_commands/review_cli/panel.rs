@@ -16,7 +16,9 @@ use super::{
 };
 use crate::implement_epic_commands::{
     Outcome, ReviewCliArgs, ReviewPanelArgs, Run, SortFindingsArgs, Verb,
-    posting::UNCONFIRMED_EXIT, round_inputs, step_log, work::usage_rows,
+    posting::{UNCONFIRMED_EXIT, owes_key},
+    round_inputs, step_log,
+    work::usage_rows,
 };
 use larch_core::implement_epic::{
     calls::Calls,
@@ -25,7 +27,7 @@ use larch_core::implement_epic::{
     inputs::{self, Inputs},
     panel_answer,
     panel_pins::{Cli, Role},
-    sorting::{Claim, Route, record},
+    sorting::{Claim, Inventory, Route, record},
     step_panel::{ORDINARY, unread_ordinary},
     timeline::{Review, Seat},
     utc_now, waiting,
@@ -93,8 +95,7 @@ fn answered(
             // An answer that is there may still have to be posted, which the
             // call that wrote it does again with no CLI.
             evidence
-                .calls(role)
-                .due(of, name)
+                .due(&evidence.calls(role), of, name)
                 .or_else(|| evidence.files.contains_key(&answer).then_some(2))
         });
         let attempt = match due {
@@ -205,16 +206,23 @@ struct Evidence {
     files: Files,
     rows: Vec<UsageRow>,
     round: u32,
+    /// Its answers that are to be replaced ([`owes_key`]).
+    unfit: Vec<String>,
 }
 
 impl Evidence {
     fn read(dir: &Path, step: &str, round: u32) -> Result<Self, String> {
         let mut files = round_inputs::trusted(dir)?;
         inputs::drop_strays(step, &mut files);
+        let unfit = (files.iter())
+            .filter(|(name, text)| owes_key(dir, name, text))
+            .map(|(name, _)| name.clone())
+            .collect();
         Ok(Self {
             files,
             rows: usage_rows(dir)?,
             round,
+            unfit,
         })
     }
 
@@ -229,12 +237,25 @@ impl Evidence {
         }
     }
 
+    /// The attempt that `by`'s next call for `reviewer`'s part is. A retry that
+    /// answered, whose answer is not there, is made again: the answer was set
+    /// aside, as one that can't be posted is (#10119).
+    fn due(&self, calls: &Calls<'_>, reviewer: &str, by: &str) -> Option<u8> {
+        let name = panel_answer::file_name(Role::Review, &self.round.to_string(), reviewer);
+        calls.due(reviewer, by).or_else(|| {
+            let gone = !self.files.contains_key(&name) && calls.failed(reviewer, by).is_none();
+            gone.then_some(2)
+        })
+    }
+
     /// Whether `reviewer`'s part of the round, of `role`, has its answer: its
-    /// file, and no newer call of the one who gave it that failed.
+    /// file, not one to be replaced, and no newer call of the one who gave it
+    /// that failed.
     fn answered(&self, calls: &Calls<'_>, role: Role, reviewer: &str) -> bool {
         let name = panel_answer::file_name(Role::Review, &self.round.to_string(), reviewer);
         self.files.get(&name).is_some_and(|text| {
-            calls.answered(reviewer, answered_by(role, reviewer, text)) != Some(false)
+            !self.unfit.contains(&name)
+                && calls.answered(reviewer, answered_by(role, reviewer, text)) != Some(false)
         })
     }
 }
@@ -442,7 +463,7 @@ pub fn left(files: &Files, round: u32) -> Result<Vec<String>, String> {
         return Ok(Vec::new());
     };
     let mut lines = Vec::new();
-    for claim in &kept {
+    for claim in &(Inventory { claims: kept }).shown().claims {
         lines.push(format!(
             "## {}: blocking: {}",
             record::sources(claim),
@@ -565,7 +586,8 @@ fn uncertain(
         let calls = evidence.calls(role);
         let owing: Vec<(&str, Cli)> = (asked.iter().copied())
             .filter(|(of, by)| {
-                !evidence.answered(&calls, role, of) && calls.due(of, by.as_str()).is_some()
+                !evidence.answered(&calls, role, of)
+                    && evidence.due(&calls, of, by.as_str()).is_some()
             })
             .collect();
         let known = (&evidence.files, &calls);

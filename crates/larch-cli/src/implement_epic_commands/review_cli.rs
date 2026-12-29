@@ -80,6 +80,7 @@ use larch_core::{
         },
         utc_now,
     },
+    private_key_line,
     reviewer_panel::{Outcome as CallOutcome, PanelUsage, check_request},
 };
 use std::{
@@ -1755,6 +1756,10 @@ impl Target {
             if writer != seen {
                 continue;
             }
+            let by = writer
+                .as_ref()
+                .map(|writer| writer.session.clone())
+                .or_else(|| session.resume.clone());
             return match self.disposition(
                 request,
                 session,
@@ -1762,7 +1767,9 @@ impl Target {
                 pr_session.as_deref(),
                 substitute.as_deref(),
             ) {
-                None | Some(Disposition::Post) => self.checked(to, lines),
+                None | Some(Disposition::Post) => self
+                    .checked(to, lines)
+                    .and_then(|text| self.postable(text, by.as_deref(), lines)),
                 Some(Disposition::SetAside { new_name, line }) => {
                     Err(self.set_aside(&new_name, line))
                 }
@@ -1781,6 +1788,31 @@ impl Target {
         self.read(to, &self.file).map_err(|why| {
             lines.push(format!("unposted {} {why}", self.file));
             Posted::Unconfirmed
+        })
+    }
+
+    /// `text`, the answer's, unless it has a private key's BEGIN mark: then the
+    /// answer, which an older larch kept, is set aside under the name of the
+    /// `session` that wrote it, so that nothing is owed and its reviewer is
+    /// asked again (#10119). One that can't be set aside holds the round.
+    fn postable(
+        &self,
+        text: String,
+        session: Option<&str>,
+        lines: &mut Vec<String>,
+    ) -> Result<String, Posted> {
+        let Some(line) = private_key_line(&text) else {
+            return Ok(text);
+        };
+        let new_name = panel_sessions::set_aside_name(&self.file, session);
+        let mark = panel_answer::key_mark(line);
+        let line = format!("set aside {} as {new_name}: its {mark}", self.file);
+        Err(match self.set_aside(&new_name, line) {
+            Posted::Failed(why) => {
+                lines.push(format!("unposted {} {why}", self.file));
+                Posted::Unconfirmed
+            }
+            ended => ended,
         })
     }
 
@@ -1832,10 +1864,14 @@ impl Target {
     fn set_aside(&self, new_name: &str, line: String) -> Posted {
         match fs::rename(self.path(), self.dir.join(new_name)) {
             Ok(()) => {
-                let _ = fs::remove_file(self.dir.join(panel_sessions::writer_file(&self.file)));
-                // Left there, it says nothing of the next answer, whose write
-                // saves its own.
-                let _ = posting::paid(&self.dir, &self.file);
+                // Listed as a carried copy, it is still owed: only that lets
+                // the round go on without it.
+                if make_own(&self.dir, &self.file).is_ok() {
+                    let _ = fs::remove_file(self.dir.join(panel_sessions::writer_file(&self.file)));
+                    // Left there, it says nothing of the next answer, whose
+                    // write saves its own.
+                    let _ = posting::paid(&self.dir, &self.file);
+                }
                 Posted::SetAside(line)
             }
             Err(error) => Posted::Failed(format!(
@@ -2196,7 +2232,8 @@ fn write_answer(
         }),
         _ => Grammar::Review,
     };
-    let checked = panel_answer::checked_text(answer, &staged.heads, &grammar);
+    let checked = panel_answer::no_key_mark(answer)
+        .and_then(|()| panel_answer::checked_text(answer, &staged.heads, &grammar));
     let fault = checked.as_ref().err().cloned();
     let text = checked.map_err(|fault| fault.to_string());
     let written = target.write(request, session, writer, text);

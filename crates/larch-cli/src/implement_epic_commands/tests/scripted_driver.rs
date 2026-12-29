@@ -1114,17 +1114,27 @@ pub(in crate::implement_epic_commands::tests) mod scripted_driver_tests {
             assert_eq!(inbox(), ["empty"]);
             let dir = looped.dir();
             let settings = Settings {
-                await_seconds: 1,
+                await_seconds: 3,
                 await_poll: 1,
                 ..Settings::default()
             };
-            let watched = std::thread::scope(|scope| {
-                scope.spawn(|| {
-                    std::thread::sleep(std::time::Duration::from_millis(200));
-                    record_report(&dir, "f", FIRST, &host, &Pace::fake(0)).expect("loop-report");
-                });
-                block_on(watch_once(&opened, &Pace::real(), &settings, None, true))
+            let pace = Pace::fake(0);
+            let (watched, ()) = block_on(async {
+                tokio::join!(watch_once(&opened, &pace, &settings, None, true), async {
+                    while pace.now() == 0 {
+                        tokio::task::yield_now().await;
+                    }
+                    assert!(pace.now() < 3, "the watch goes on");
+                    // A command of its own, as the agent's is.
+                    std::thread::scope(|scope| {
+                        scope.spawn(|| {
+                            record_report(&dir, "f", FIRST, &host, &Pace::fake(0))
+                                .expect("loop-report");
+                        });
+                    });
+                })
             });
+            assert_eq!(pace.now(), 3, "it waited its time out");
             assert_eq!(watched.expect("watch").lines, ["watch: waiting"]);
             assert_eq!(
                 inbox(),

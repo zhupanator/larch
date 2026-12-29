@@ -308,15 +308,24 @@ mod epic_locks_tests {
         let mut table = world.run.table().expect("table");
         table.steps[0].note = "changed".to_owned();
         world.run.save_table(&table).expect("table");
-        let path = lock;
-        let holder = std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(1_500));
-            fs::remove_file(path).expect("let go");
+        let pace = super::super::Pace::fake(0);
+        let transcripts = world.scratch().join("transcripts");
+        let (forge, run) = (world.dyn_forge(), &world.run);
+        let (written, ()) = block_on(async {
+            tokio::join!(
+                checkpoint_with(forge, &pace, run, Some(&transcripts), false, false, None),
+                async {
+                    // Let go in the wait's third second.
+                    while pace.now() < 2 {
+                        tokio::task::yield_now().await;
+                    }
+                    assert_eq!(writes(&world), 1, "it waits");
+                    fs::remove_file(&lock).expect("let go");
+                }
+            )
         });
-        let started = std::time::Instant::now();
-        checkpoint_on(&world, &world.run, &super::super::Pace::real()).expect("after the wait");
-        holder.join().expect("holder");
-        assert!(started.elapsed() >= std::time::Duration::from_secs(1));
+        written.expect("after the wait");
+        assert!((2..300).contains(&pace.now()), "{}", pace.now());
         assert_eq!(writes(&world), 2);
     }
 
@@ -854,9 +863,11 @@ mod epic_locks_tests {
             format!("{} loop-start of {epic} -\n", std::process::id()),
         )
         .expect("write lock held");
+        // The one wait for a lock on the machine's own clock, whose first pause
+        // is this test's second.
         let write = locks.write;
         let holder = std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(1_500));
+            std::thread::sleep(std::time::Duration::from_millis(100));
             fs::remove_file(write).expect("let go");
         });
         let started = std::time::Instant::now();

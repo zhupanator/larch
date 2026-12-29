@@ -27,7 +27,6 @@ use std::{
     path::Path,
     process::ExitCode,
     sync::LazyLock,
-    thread,
     time::Duration,
 };
 
@@ -379,10 +378,28 @@ fn fetch_base(root: &Path, remote: &str, base_ref: &str) -> bool {
             return true;
         }
         if attempt < 2 {
-            thread::sleep(Duration::from_secs(1 << attempt));
+            fetch_pause(Duration::from_secs(1 << attempt));
         }
     }
     false
+}
+
+/// Pause between two tries at a fetch.
+#[cfg(not(test))]
+fn fetch_pause(pause: Duration) {
+    std::thread::sleep(pause);
+}
+
+/// The pauses of this thread's fetches, which no test waits out.
+#[cfg(test)]
+fn fetch_pause(pause: Duration) {
+    FETCH_PAUSES.with_borrow_mut(|pauses| pauses.push(pause));
+}
+
+#[cfg(test)]
+thread_local! {
+    static FETCH_PAUSES: std::cell::RefCell<Vec<Duration>> =
+        const { std::cell::RefCell::new(Vec::new()) };
 }
 
 fn branch_failure(status: &str, branch: &str, code: u8) -> ExitCode {
@@ -1020,13 +1037,24 @@ mod coverage_tests;
 #[cfg(test)]
 mod tests {
     use super::{
-        check_output_state, compose_summary_at, extract_closes_issue, format_duration,
-        github_pr_url_number, qualify_github_head, user_prefix, valid_pr_branch_selector,
+        Duration, FETCH_PAUSES, check_output_state, compose_summary_at, extract_closes_issue,
+        fetch_base, format_duration, github_pr_url_number, qualify_github_head, user_prefix,
+        valid_pr_branch_selector,
     };
     use larch_core::CheckBucket;
     use larch_test_support::{GitFixture, GitRepository};
     use std::fs;
     use tempfile::TempDir;
+
+    /// A fetch that fails is tried three times, a second and then two apart.
+    #[test]
+    fn a_failed_fetch_is_tried_again_after_longer_pauses() {
+        let repository = GitRepository::builder(GitFixture::Unborn)
+            .build()
+            .expect("repository");
+        assert!(!fetch_base(repository.root(), "nowhere", "main"));
+        assert_eq!(FETCH_PAUSES.take(), [1, 2].map(Duration::from_secs));
+    }
 
     #[test]
     fn composes_without_git_metadata() {

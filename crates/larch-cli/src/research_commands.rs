@@ -721,7 +721,7 @@ fn connect_real(url: &str, pinned: &str, timeout: u64) -> Result<u16, &'static s
 /// timeouts, matching the Python engine that terminated overrunning fetches.
 fn parallel_fetch_results(
     targets: &BTreeMap<String, String>,
-    budget: u64,
+    budget: Duration,
     per_fetch: u64,
     fetcher: &(dyn Fn(&str) -> FetchResult + Sync),
 ) -> BTreeMap<String, FetchResult> {
@@ -739,7 +739,7 @@ fn parallel_fetch_results(
             });
         }
         drop(sender);
-        let deadline = Instant::now() + Duration::from_secs(budget.max(1));
+        let deadline = Instant::now() + budget;
         while results.len() < targets.len() {
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
@@ -1563,15 +1563,16 @@ fenced body
     fn parallel_fetch_results_handles_empty_and_missing_reports() {
         let empty: BTreeMap<String, String> = BTreeMap::new();
         let never = |_target: &str| FetchResult::pass();
-        assert!(super::parallel_fetch_results(&empty, 1, 1, &never).is_empty());
+        let budget = std::time::Duration::from_millis(50);
+        assert!(super::parallel_fetch_results(&empty, budget, 1, &never).is_empty());
 
         let mut slow_targets: BTreeMap<String, String> = BTreeMap::new();
         slow_targets.insert("k".to_owned(), "https://example.com/".to_owned());
         let slow = |_target: &str| {
-            std::thread::sleep(std::time::Duration::from_millis(1500));
+            std::thread::sleep(budget * 4);
             FetchResult::pass()
         };
-        let results = super::parallel_fetch_results(&slow_targets, 1, 1, &slow);
+        let results = super::parallel_fetch_results(&slow_targets, budget, 1, &slow);
         assert_eq!(
             results.get("k").expect("filled").token(),
             "UNKNOWN(timeout)"

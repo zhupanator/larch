@@ -1,6 +1,7 @@
 //! The programs of a `review-cli` call, answered in the test's process
 //! (#10059): the reviewer CLIs by the test, and git by what it once answered.
 
+use crate::implement_epic_commands::review_cli::test_waits;
 use larch_adapters::TokioProcessRunner;
 use larch_core::{
     ExternalProcessRunner, ExternalProgram, ProcessCancellation, ProcessError, ProcessErrorKind,
@@ -29,6 +30,8 @@ pub struct Reply {
     pub stderr: String,
     /// The exit status, `None` after a signal.
     pub code: Option<i32>,
+    /// It never ended: only its call's time limit did that.
+    pub overran: bool,
 }
 
 impl Reply {
@@ -45,6 +48,14 @@ impl Reply {
         Self {
             stderr: format!("{why}\n"),
             code: Some(code),
+            ..Self::default()
+        }
+    }
+
+    /// Never ends: its call runs out of its time limit, at once.
+    pub fn overruns() -> Self {
+        Self {
+            overran: true,
             ..Self::default()
         }
     }
@@ -75,6 +86,8 @@ pub struct Programs {
     real_git: AtomicBool,
     checked_out: AtomicBool,
     real_vendors: AtomicBool,
+    /// The time limits that [`Reply::overruns`] ran out of.
+    overrun: Mutex<Vec<Duration>>,
     real: TokioProcessRunner,
 }
 
@@ -111,6 +124,11 @@ impl Programs {
 
     pub fn has(&self, name: &str) -> bool {
         self.vendors.lock().expect("vendors").contains_key(name)
+    }
+
+    /// The time limits that calls ran out of, in order.
+    pub fn overrun(&self) -> Vec<Duration> {
+        self.overrun.lock().expect("overrun").clone()
     }
 
     /// Whether a call asked git to check something out.
@@ -200,6 +218,12 @@ impl ExternalProcessRunner for Programs {
                     }
                 },
             };
+            if reply.overran {
+                let limit = request.timeout();
+                self.overrun.lock().expect("overrun").push(limit);
+                let kind = ProcessErrorKind::TimedOut;
+                return Err(ProcessError::new(kind, "timed out", None));
+            }
             let limit = request.output_limit().get();
             let kept = |text: String| {
                 let mut bytes = text.into_bytes();
@@ -225,4 +249,12 @@ pub async fn until(there: impl Fn() -> bool) {
     while !there() {
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
+}
+
+/// Give another call of this thread the time to wait for this one: until one
+/// waited since `before` ([`test_waits`]). A call that wrongly does not wait
+/// is given seconds to show it.
+pub async fn until_another_waits(before: u32) {
+    let waited = until(|| test_waits() > before);
+    let _ = tokio::time::timeout(Duration::from_secs(5), waited).await;
 }

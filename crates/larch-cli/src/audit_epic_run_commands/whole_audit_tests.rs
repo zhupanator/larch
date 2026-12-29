@@ -32,6 +32,7 @@ mod whole_audit {
             Verb,
             binding::{set_test_checkout, set_test_forge, set_test_github},
             bindings::{set_test_env, set_test_var},
+            programs::set_test_watchdog,
         },
     };
     use larch_adapters::forge::GitLabOrigin;
@@ -48,6 +49,7 @@ mod whole_audit {
         path::{Path, PathBuf},
         process::Command,
         sync::Arc,
+        time::Duration,
     };
 
     macro_rules! fixture {
@@ -572,12 +574,16 @@ mod whole_audit {
         /// One call of a reviewer, which must run in its clone at the
         /// snapshot with read-only tools. A call that times out is killed at
         /// its limit, on a loaded machine before the fake has recorded all of
-        /// it (#9823), so its record is not read.
+        /// it (#9823), so its record is not read. That limit is 2 seconds and
+        /// runs out after a tenth of one, so that no test waits it out.
         fn call(&mut self, reviewer: &str, role: &str, round: usize) -> (String, u8) {
             // Fable's review alone is meant to time out.
             let times_out = (reviewer, role) == ("fable", "review");
             let seconds = if times_out { "2" } else { "" };
             set_test_var("LARCH_AUDIT_EPIC_RUN_REVIEW_SECONDS", seconds);
+            set_test_watchdog(
+                times_out.then_some((Duration::from_secs(2), Duration::from_millis(100))),
+            );
             let before = self.logged();
             let verb = panel(&PanelArgs {
                 run: Some(self.run.clone()),

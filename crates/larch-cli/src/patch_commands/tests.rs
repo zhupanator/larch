@@ -3,12 +3,15 @@
 #[cfg(test)]
 pub mod patch_commands_tests {
     use super::super::*;
+    use crate::programs::Programs;
     use crate::release_plugin_runtime::write_runtime_inputs;
+    use larch_adapters::TokioProcessRunner;
     use larch_test_support::git;
     use std::{
         cell::{Cell, RefCell},
         os::unix::fs::symlink,
         process::{Command, Output},
+        sync::Arc,
     };
 
     const LAUNCHER: &str = include_str!("../../../../scripts/larch.sh");
@@ -143,7 +146,7 @@ pub mod patch_commands_tests {
         fixes: Vec<String>,
         runtime: LarchRuntime,
         cancellation: Cancellation,
-        runner: TokioProcessRunner,
+        runner: Programs,
     }
 
     impl Fixture {
@@ -220,7 +223,8 @@ pub mod patch_commands_tests {
                 fixes,
                 runtime: LarchRuntime::new().expect("runtime"),
                 cancellation: Cancellation::new(),
-                runner: TokioProcessRunner::default(),
+                // A whole run that takes the fixture has its own answers.
+                runner: Programs::asking(Arc::new(TokioProcessRunner::default())),
             }
         }
 

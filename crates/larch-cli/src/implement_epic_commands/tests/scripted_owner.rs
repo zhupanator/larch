@@ -1074,7 +1074,8 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
 
         // The fixer: in its owner's clone, the fix pushed, its answers and
         // file.
-        assert_eq!(printed.len(), 6, "no `clone fresh:` line: {printed:?}");
+        let lines = printed.len();
+        assert_eq!(lines, 6, "no `clone fresh:` line");
         let brief = fs::read_to_string(printed[0].strip_prefix("brief ").expect("brief"))
             .expect("the brief");
         let brief = super::super::expanded(&brief);

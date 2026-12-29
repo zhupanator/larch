@@ -287,7 +287,8 @@ fn fixer(owner: &Owner, round: &str, own: &Path) -> String {
         .strip_prefix("description ")
         .expect("description");
     assert_eq!(description, format!("{} fix {round}", owner.step));
-    assert_eq!(printed.len(), 6, "no `clone fresh:` line: {printed:?}");
+    let lines = printed.len();
+    assert_eq!(lines, 6, "no `clone fresh:` line");
     owner.log("start", description);
     harness.agent(description, "opus");
     let file = at(owner, &format!("fixer-{round}.md"));

@@ -803,17 +803,20 @@ typed override. What larch starts without the runner goes through
 - Cargo keeps `CARGO_REGISTRY_TOKEN` and the variables that begin with
   `CARGO_REGISTRIES_`.
 - Every other program gets none: a repository script that is asked for `--help`,
-  an override for tests, the editor, `make`, `bash`, `which`, and a program asked
+  an override for tests, the operator's editor, `make`, `bash`, `which`, and a program asked
   for its version.
 
-`scripts/larch.sh` passes on what it got, since it starts only standard tools, `gh`,
-which may sign in by `GH_TOKEN`, and larch, which withholds the rest. This guards
-against a program that prints its settings, not against malice: another process of
+`scripts/larch.sh` withholds the same variables from the tools and the version checks
+that it starts. `gh` keeps `GH_TOKEN` and `GITHUB_TOKEN`, by which it may sign in, and
+larch gets what the caller gave. `timing harness-mark` passes everything on: it runs
+the caller's own command in the caller's place, as `env` does. All this guards against a program that prints its settings, not against malice: another process of
 the user can still read them.
 
 `larch lint rule subprocess-via-runner` refuses a start that withholds nothing,
 whatever the reason on its line, and code that reads the whole environment in a
-file that isn't listed. `service-ownership` refuses shell code that prints it.
+file that isn't listed, or more often than listed. `service-ownership` refuses the
+usual shell commands that print it (`env`, `printenv`, `export -p`, `set`). Neither
+sees a start or a read that a dependency or a macro's own syntax hides.
 
 ### Vendor process, descendant, and diagnostic boundary
 

@@ -1192,21 +1192,23 @@ fn run_step1_log(
     Ok(ExitCode::SUCCESS)
 }
 
-fn compose_command(plugin_root: &Path) -> Vec<String> {
+/// The program with its first arguments, and the credentials that it needs.
+fn compose_command(plugin_root: &Path) -> (Vec<String>, Needs) {
     let override_value = env_or("RUN_STEP1_COMPOSE_CMD", "");
     let trimmed = override_value.trim();
     if trimmed.is_empty() {
-        vec![
+        let compose = vec![
             entrypoint(plugin_root).display().to_string(),
             "plan".to_owned(),
             "compose-goals-test".to_owned(),
-        ]
+        ];
+        (compose, Needs::NestedLarch)
     } else {
-        shlex_split(trimmed).unwrap_or_default()
+        (shlex_split(trimmed).unwrap_or_default(), Needs::Nothing)
     }
 }
 
-fn larch_log_command(plugin_root: &Path) -> Result<Vec<String>, ExitCode> {
+fn larch_log_command(plugin_root: &Path) -> Result<(Vec<String>, Needs), ExitCode> {
     let override_value = env_or("RUN_STEP1_LARCH_LOG_SH", "");
     let trimmed = override_value.trim();
     if trimmed.is_empty() {
@@ -1217,9 +1219,9 @@ fn larch_log_command(plugin_root: &Path) -> Result<Vec<String>, ExitCode> {
                 entry.display()
             )));
         }
-        Ok(vec![entry.display().to_string()])
+        Ok((vec![entry.display().to_string()], Needs::NestedLarch))
     } else if is_executable(Path::new(trimmed)) {
-        Ok(vec![trimmed.to_owned()])
+        Ok((vec![trimmed.to_owned()], Needs::Nothing))
     } else {
         Err(step1_log_fail(&format!(
             "run-log override not executable: {trimmed}"
@@ -1241,7 +1243,7 @@ fn is_executable(path: &Path) -> bool {
 /// Compose the plan-goals-test document into a temp file, then atomically
 /// rename it into place. Returns `Ok(Some(code))` when compose exits non-zero.
 fn compose_to_output(
-    compose_cmd: &[String],
+    (compose_cmd, needs): &(Vec<String>, Needs),
     plugin_root: &Path,
     implement_tmpdir: &Path,
     plan_file: &Path,
@@ -1260,7 +1262,7 @@ fn compose_to_output(
             )));
         }
     };
-    let mut command = without_credentials(Command::new(program), Needs::NestedLarch); // lint-subprocess-via-runner: ok leaf seam that runs the composed plan-goals drafter command, mirroring the frozen design_step_log.py subprocess call
+    let mut command = without_credentials(Command::new(program), *needs); // lint-subprocess-via-runner: ok leaf seam that runs the composed plan-goals drafter command, mirroring the frozen design_step_log.py subprocess call
     command.args(program_args);
     command.args(["--plan-file", &plan_file.display().to_string()]);
     command.args(["--goal-text", goal_text]);
@@ -1286,7 +1288,7 @@ fn compose_to_output(
 }
 
 fn run_larch_log_write(
-    larch_log_cmd: &[String],
+    (larch_log_cmd, needs): &(Vec<String>, Needs),
     plugin_root: &Path,
     implement_tmpdir: &Path,
     run_id: &str,
@@ -1296,7 +1298,7 @@ fn run_larch_log_write(
     let Some((program, program_args)) = larch_log_cmd.split_first() else {
         return (None, None, 1);
     };
-    let mut command = without_credentials(Command::new(program), Needs::NestedLarch); // lint-subprocess-via-runner: ok leaf seam that runs the larch `run-log write` entrypoint, mirroring the frozen design_step_log.py subprocess call
+    let mut command = without_credentials(Command::new(program), *needs); // lint-subprocess-via-runner: ok leaf seam that runs the larch `run-log write` entrypoint, mirroring the frozen design_step_log.py subprocess call
     command.args(program_args);
     command.args([
         "run-log",
@@ -1326,7 +1328,7 @@ fn run_larch_log_write(
 /// Best-effort `run-log write` for `parent-issue.md`, mirroring the frozen
 /// module's failure-log breadcrumb.
 fn log_parent_issue(
-    larch_log_cmd: &[String],
+    larch_log_cmd: &(Vec<String>, Needs),
     plugin_root: &Path,
     implement_tmpdir: &Path,
     run_id: &str,

@@ -139,6 +139,173 @@ fn a_step_starts_larch_with_its_own_credentials_alone() {
 }
 
 #[test]
+fn a_steps_replacement_programs_get_no_credential() {
+    let sandbox = Sandbox::new();
+    sandbox.write("session-env.sh", "RUN_ID=testrun\n");
+    sandbox.write("plan.txt", "a plan\n");
+    let compose = sandbox.stand_in("compose.sh", "");
+    let log = sandbox.stand_in("log.sh", "");
+    let folder = text(&sandbox.root);
+    let output = sandbox
+        .larch(&["plan", "step1-log", "--implement-tmpdir", folder])
+        .args(["--goal-text", "goal"])
+        .env("CLAUDE_PLUGIN_ROOT", &sandbox.root)
+        .env("RUN_STEP1_COMPOSE_CMD", &compose)
+        .env("RUN_STEP1_LARCH_LOG_SH", &log)
+        .output()
+        .expect("larch");
+    let composed = format!("--plan-file {}", text(&sandbox.root.join("plan.txt")));
+    sandbox.assert_seen(&[&composed, "run-log write"], NOTHING, &output);
+}
+
+#[test]
+fn the_lint_starts_git_and_cargo_without_a_credential() {
+    let sandbox = Sandbox::new();
+    let manifest = "[workspace]\nmembers = [\"crates/larch-core\"]\nresolver = \"3\"\n";
+    sandbox.write("Cargo.toml", manifest);
+    let package = "[package]\nname = \"larch-core\"\nversion = \"0.1.0\"\nedition = \"2024\"\n";
+    sandbox.write("crates/larch-core/Cargo.toml", package);
+    sandbox.write("crates/larch-core/src/lib.rs", "");
+    // The lint wants its own records in every repository.
+    let records = Path::new(env!("CARGO_MANIFEST_DIR")).join("../larch-lint/migration-ledger");
+    let copy = sandbox.root.join("crates/larch-lint/migration-ledger");
+    fs::create_dir_all(&copy).expect("folder");
+    for record in fs::read_dir(records).expect("records") {
+        let record = record.expect("record");
+        fs::copy(record.path(), copy.join(record.file_name())).expect("copy");
+    }
+    let path = std::env::var("PATH").expect("PATH");
+    for arguments in [&["init", "--quiet"][..], &["add", "."]] {
+        let mut git = Command::new("git");
+        let done = git.args(arguments).current_dir(&sandbox.root).status();
+        assert!(done.expect("git").success());
+    }
+    let real = format!("PATH='{path}' exec git \"$@\"");
+    let git = sandbox.stand_in("bin/git", &real);
+    let real = format!("exec '{}' \"$@\"", env!("CARGO"));
+    let cargo = sandbox.stand_in("bin/cargo", &real);
+    let folder = text(git.parent().expect("folder"));
+    let output = sandbox
+        .larch(&["lint", "rule", "layering"])
+        .env("PATH", format!("{folder}:{path}"))
+        .env("CARGO", &cargo)
+        .output()
+        .expect("larch");
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{said}");
+    let seen = fs::read_to_string(sandbox.seen()).expect("programs");
+    let lines: Vec<_> = seen.lines().filter_map(|line| line.split_once(':')).collect();
+    let started = |start: &str| lines.iter().any(|(program, _)| program.starts_with(start));
+    assert!(started("-C ") && started("metadata "), "{seen}");
+    assert!(lines.iter().all(|(_, names)| *names == " PLAIN"), "{seen}");
+}
+
+/// `scripts/larch.sh` of the repository in the sandbox, as the plugin's.
+fn bootstrap(sandbox: &Sandbox) -> PathBuf {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/larch.sh");
+    let script = sandbox.root.join("plugin/scripts/larch.sh");
+    let folder = script.parent().expect("folder");
+    fs::create_dir_all(folder).expect("folder");
+    write_program(&script, &fs::read_to_string(source).expect("script"));
+    script
+}
+
+/// Every name of the list: the bootstrap has a copy of it.
+#[test]
+fn the_bootstrap_gives_every_credential_to_larch_alone() {
+    let sandbox = Sandbox::new();
+    let script = bootstrap(&sandbox);
+    let version = env!("CARGO_PKG_VERSION");
+    let plugin = format!("{{\n  \"name\": \"larch\",\n  \"version\": \"{version}\"\n}}\n");
+    sandbox.write("plugin/.claude-plugin/plugin.json", &plugin);
+    let list = include_str!("../../larch-core/data/credential-names.mk");
+    let names: Vec<_> = list
+        .lines()
+        .filter_map(|line| line.strip_prefix("override CREDENTIAL_NAMES += "))
+        .map(|name| name.replace('%', "odd"))
+        .collect();
+    assert!(names.len() > 20, "{names:?}");
+    // Names alone, of the variables with the value that the test gives.
+    let note = |who: &str| {
+        let file = sandbox.root.join(who);
+        format!("env | sed -n 's/=made-up$//p' | sort > '{}'", file.display())
+    };
+    let system = match std::env::consts::OS {
+        "macos" => "apple-darwin",
+        _ => "unknown-linux-gnu",
+    };
+    let target = format!("{}-{system}", std::env::consts::ARCH);
+    let checked =
+        format!("{{\"schema_version\":1,\"version\":\"{version}\",\"target\":\"{target}\"}}");
+    let larch = sandbox.root.join("larch");
+    write_program(
+        &larch,
+        &format!(
+            "#!/bin/sh\ncase \"$1\" in\n--version) {}; echo 'larch {version}' ;;\nbootstrap) {}; echo '{checked}' ;;\n*) {} ;;\nesac\n",
+            note("version"),
+            note("self-check"),
+            note("larch-itself"),
+        ),
+    );
+    let path = std::env::var("PATH").expect("PATH");
+    fs::create_dir(sandbox.root.join("bin")).expect("folder");
+    let real = format!("PATH='{path}' exec uname \"$@\"");
+    let uname = format!("#!/bin/sh\n{}\n{real}\n", note("uname"));
+    write_program(&sandbox.root.join("bin/uname"), &uname);
+
+    let mut command = Command::new(&script);
+    for name in &names {
+        command.env(name, "made-up");
+    }
+    let output = command
+        .arg("status")
+        .env("PLAIN", "made-up")
+        .env("LARCH_BINARY", &larch)
+        .env("CLAUDE_PLUGIN_ROOT", sandbox.root.join("plugin"))
+        .env("PATH", format!("{}/bin:{path}", text(&sandbox.root)))
+        .current_dir(&sandbox.root)
+        .output()
+        .expect("the bootstrap");
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{said}");
+    let saw = |who: &str| -> Vec<String> {
+        let seen = fs::read_to_string(sandbox.root.join(who)).expect(who);
+        seen.lines().map(str::to_owned).collect()
+    };
+    for who in ["uname", "version", "self-check"] {
+        assert_eq!(saw(who), ["PLAIN"], "{who}");
+    }
+    let mut all = names;
+    all.push("PLAIN".to_owned());
+    all.sort();
+    let mut larch_saw = saw("larch-itself");
+    larch_saw.sort();
+    assert_eq!(larch_saw, all);
+}
+
+#[test]
+fn the_bootstrap_lets_gh_sign_in() {
+    let sandbox = Sandbox::new();
+    let script = bootstrap(&sandbox);
+    let gh = sandbox.stand_in("bin/gh", "echo v1.2.3");
+    let path = std::env::var("PATH").expect("PATH");
+    let folder = text(gh.parent().expect("folder"));
+    let mut command = Command::new(&script);
+    for name in CALLER {
+        command.env(name, "made-up");
+    }
+    let output = command
+        .arg("--latest-stable-version")
+        .env("PATH", format!("{folder}:{path}"))
+        .output()
+        .expect("the bootstrap");
+    let version = String::from_utf8_lossy(&output.stdout).into_owned();
+    assert_eq!(version, "LARCH_STABLE_VERSION=1.2.3\n");
+    let started = ["api --help", "api repos/zhupanator/larch/releases/latest"];
+    sandbox.assert_seen(&started, "GH_TOKEN PLAIN", &output);
+}
+
+#[test]
 fn a_script_asked_for_its_help_gets_no_credential() {
     let sandbox = Sandbox::new();
     sandbox.stand_in("scripts/demo.sh", "echo 'usage: demo.sh --mode'");

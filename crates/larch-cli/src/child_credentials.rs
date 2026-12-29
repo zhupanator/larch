@@ -26,7 +26,10 @@ impl Needs {
         match self {
             Self::Nothing => false,
             Self::NestedLarch => VERIFIED_LARCH_CONTEXT.iter().any(|key| key.name() == name),
-            Self::Cargo => name == "CARGO_REGISTRY_TOKEN" || name.starts_with("CARGO_REGISTRIES_"),
+            Self::Cargo => {
+                name == "CARGO_REGISTRY_TOKEN"
+                    || name.starts_with("CARGO_REGISTRIES_") && name.ends_with("_TOKEN")
+            }
         }
     }
 }
@@ -71,12 +74,17 @@ mod tests {
                     "GH_TOKEN",
                     "GITHUB_TOKEN",
                     "CARGO_REGISTRY_TOKEN",
+                    "LARCH_SLACK_WEBHOOK_URL",
                 ],
             ),
             (
                 Needs::Cargo,
                 &["CARGO_REGISTRY_TOKEN", "CARGO_REGISTRIES_OWN_TOKEN"],
-                &["OPENAI_API_KEY", "LARCH_GH_TOKEN"],
+                &[
+                    "OPENAI_API_KEY",
+                    "LARCH_GH_TOKEN",
+                    "CARGO_REGISTRIES_OWN_PASSWORD",
+                ],
             ),
         ] {
             assert!(kept.iter().all(|name| needs.keeps(name)), "{needs:?}");

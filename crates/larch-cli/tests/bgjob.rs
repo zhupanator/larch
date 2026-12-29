@@ -721,14 +721,16 @@ fn a_job_gets_only_the_credentials_that_a_nested_larch_needs() {
     for name in ["ODD_TOKEN", "GH_TOKEN", "OPENAI_API_KEY", "PLAIN"] {
         command.env(name, "made-up");
     }
-    command
+    // Not `assert`, which prints the variables of a command that fails.
+    let started = command
         .args(["bgjob", "start", "--step", step, "--tmpdir"])
         .arg(&tmpdir)
         .args(["--budget-s", "20", "--owner-pid"])
         .arg(std::process::id().to_string())
         .args(["--", "/bin/sh", "-c", shows])
-        .assert()
-        .success();
+        .output()
+        .expect("larch");
+    assert!(started.status.success());
     wait_until_settled(&sandbox, step, &tmpdir);
     let log = fs::read_to_string(tmpdir.join("bgjob/credentials.stdout.log")).expect("log");
     assert_eq!(log, "gets openai plain\n");

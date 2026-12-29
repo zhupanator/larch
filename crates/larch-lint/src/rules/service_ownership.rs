@@ -1080,7 +1080,11 @@ fn collect_shell_hits(node: Node<'_>, source: &str, hits: &mut Vec<(usize, Strin
                 {
                     hits.push((wrapped.start_position().row, message.to_owned()));
                 }
-                if prints_environment(node, &program, source) {
+                let mut cursor = node.walk();
+                let arguments = node.children_by_field_name("argument", &mut cursor);
+                let mut words = vec![program.as_str()];
+                words.extend(arguments.map(|argument| node_text(argument, source)));
+                if prints_environment(&words) {
                     hits.push((name.start_position().row, PRINTS_MESSAGE.to_owned()));
                 }
                 if program == "env" {
@@ -1098,7 +1102,9 @@ fn collect_shell_hits(node: Node<'_>, source: &str, hits: &mut Vec<(usize, Strin
                 }
             }
         }
-        "declaration_command" if PRINTING.contains(&node_text(node, source)) => {
+        "declaration_command"
+            if prints_environment(&node_text(node, source).split_whitespace().collect::<Vec<_>>()) =>
+        {
             hits.push((node.start_position().row, PRINTS_MESSAGE.to_owned()));
         }
         "variable_assignment" => {
@@ -1117,26 +1123,25 @@ fn collect_shell_hits(node: Node<'_>, source: &str, hits: &mut Vec<(usize, Strin
     }
 }
 
-/// Declarations that print the values of all variables.
-const PRINTING: [&str; 6] = [
-    "declare",
-    "declare -p",
-    "declare -x",
-    "export",
-    "export -p",
-    "typeset",
-];
-
-/// Whether a command prints the values of all variables, credentials included.
-fn prints_environment(command: Node<'_>, program: &str, source: &str) -> bool {
-    let mut cursor = command.walk();
-    let arguments: Vec<&str> = command
-        .children_by_field_name("argument", &mut cursor)
-        .map(|argument| node_text(argument, source))
-        .collect();
-    match program {
-        "env" => arguments.is_empty() || arguments == ["-0"],
-        "printenv" | "set" => arguments.is_empty(),
+/// Whether the words of a command print the values of all variables, credentials
+/// included.
+fn prints_environment(words: &[&str]) -> bool {
+    let Some((program, mut rest)) = words.split_first() else {
+        return false;
+    };
+    match program_basename(program).as_str() {
+        "printenv" => rest.iter().all(|word| word.starts_with('-')),
+        "set" => rest.is_empty(),
+        "declare" | "export" | "typeset" => matches!(rest, [] | ["-p" | "-x"]),
+        "builtin" | "command" | "exec" | "sudo" => prints_environment(rest),
+        "env" => loop {
+            rest = match rest {
+                [] => return true,
+                ["-u" | "-C" | "--unset" | "--chdir", _, after @ ..] => after,
+                [word, after @ ..] if word.starts_with('-') || is_assignment_word(word) => after,
+                _ => return prints_environment(rest),
+            };
+        },
         _ => false,
     }
 }

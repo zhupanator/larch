@@ -1,3 +1,5 @@
+use std::fmt::Write as _;
+
 use crate::support;
 
 use support::TempRepo;
@@ -66,6 +68,21 @@ fn all() { for one in std::env::vars() { log(one); } }
 fn one_of_two() { without_credentials(Command::new(\"git\")).status(); // lint-subprocess-via-runner: ok a reason
 Command::new(\"git\").status(); } // lint-subprocess-via-runner: ok a reason
 fn cargo() { cargo_metadata::MetadataCommand::new(); }
+fn other_block(one: bool) {
+if one { let mut command = Command::new(\"git\"); command.status(); } // lint-subprocess-via-runner: ok a reason
+let mut command = Command::new(\"git\"); // lint-subprocess-via-runner: ok a reason
+command.arg(\"status\").env_clear();
+let mut named = Command::new(\"git\"); // lint-subprocess-via-runner: ok a reason
+for name in withheld() { named.env_remove(name); }
+let mut taken = Command::new(\"git\"); // lint-subprocess-via-runner: ok a reason
+withhold_credentials(&mut taken);
+let mut twice = Command::new(\"git\"); // lint-subprocess-via-runner: ok a reason
+let mut twice = Command::new(\"git\").env_clear(); // lint-subprocess-via-runner: ok a reason
+}
+use std::env::{self as settings, vars_os as all_of_them};
+fn renamed() { settings::vars(); }
+use cargo_metadata::MetadataCommand as Metadata;
+fn renamed_cargo() { Metadata::new(); }
 #[cfg(test)]
 mod tests { fn bare() { Command::new(\"git\").status(); } } // lint-subprocess-via-runner: ok a reason
 ",
@@ -77,11 +94,28 @@ mod tests { fn bare() { Command::new(\"git\").status(); } } // lint-subprocess-v
     );
     repository.commit_all();
 
+    let passes_on =
+        "gives a program the caller's credentials; withhold them (without_credentials)";
+    let reads = "reads the whole environment, which can hold credentials; read settings by name, or count it in READING_ALL";
+    let mut expected = String::new();
+    for (line, message) in [
+        (2, passes_on),
+        (4, reads),
+        (6, passes_on),
+        (7, passes_on),
+        (9, passes_on),
+        (16, passes_on),
+        (19, reads),
+        (20, reads),
+        (22, passes_on),
+    ] {
+        writeln!(expected, "crates/larch-cli/src/starts.rs:{line}: {message}").expect("text");
+    }
     TempRepo::command_from(repository.path())
         .args(["rule", "subprocess-via-runner"])
         .assert()
         .code(1)
-        .stdout("crates/larch-cli/src/starts.rs:2: gives a program the caller's credentials; withhold them (without_credentials)\ncrates/larch-cli/src/starts.rs:4: reads the whole environment, which can hold credentials; read settings by name, or list the file in READING_ALL\ncrates/larch-cli/src/starts.rs:6: gives a program the caller's credentials; withhold them (without_credentials)\ncrates/larch-cli/src/starts.rs:7: gives a program the caller's credentials; withhold them (without_credentials)\n")
+        .stdout(expected)
         .stderr("");
 }
 

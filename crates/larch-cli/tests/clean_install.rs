@@ -2963,6 +2963,9 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
         "checks",
         "run-relevant",
     ),
+    CleanInstallCase::new("clean-install-checks-run", "checks", "run"),
+    CleanInstallCase::new("clean-install-checks-find", "checks", "find"),
+    CleanInstallCase::new("clean-install-checks-show", "checks", "show"),
     CleanInstallCase::new(
         "clean-install-checks-contains-pins",
         "checks",

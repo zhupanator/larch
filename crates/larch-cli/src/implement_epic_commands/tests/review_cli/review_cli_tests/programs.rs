@@ -244,8 +244,9 @@ impl ExternalProcessRunner for Programs {
     }
 }
 
-/// Wait until `there`, as a program that looks for it again and again.
-pub async fn until(there: impl Fn() -> bool) {
+/// Wait until `there`, as a program that looks for it again and again: for
+/// ever if it stays away, so a test waits through [`until_seen`].
+async fn until(there: impl Fn() -> bool) {
     while !there() {
         tokio::time::sleep(Duration::from_millis(5)).await;
     }

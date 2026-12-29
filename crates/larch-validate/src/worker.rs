@@ -1,7 +1,7 @@
 //! One request, from its place in the queue to its result.
 
 use std::cell::Cell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::os::unix::fs::MetadataExt as _;
@@ -211,10 +211,22 @@ impl Worker<'_> {
     }
 
     /// Which file each name that git follows stands for, and when it was last
-    /// changed or renamed. No check changes one, so another value is an edit, also
-    /// one that was taken back since. The directories are left out: tests leave
-    /// coverage profiles beside the followed files.
+    /// changed or renamed, with the directories of these files, where a new file
+    /// would show. No check changes one, so another value is an edit, also one
+    /// that was taken back since. The top directory and those with a `Cargo.toml`
+    /// are left out: builds write into the first, and the tests of a package run
+    /// in the others and leave coverage profiles there.
     fn stamps(&self) -> Result<Stamps, String> {
+        let files = self.git().files()?;
+        let mut names: BTreeSet<PathBuf> = files.into_iter().map(PathBuf::from).collect();
+        let directories: Vec<PathBuf> = names
+            .iter()
+            .flat_map(|file| file.ancestors().skip(1))
+            .filter(|directory| !directory.as_os_str().is_empty())
+            .filter(|directory| !names.contains(&directory.join("Cargo.toml")))
+            .map(Path::to_owned)
+            .collect();
+        names.extend(directories);
         let stamp = |name: PathBuf| match fs::symlink_metadata(self.root.join(&name)) {
             Ok(found) => {
                 let stamp = (found.ino(), found.ctime(), found.ctime_nsec());
@@ -223,8 +235,7 @@ impl Worker<'_> {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok((name, None)),
             Err(error) => Err(format!("{}: {error}", name.display())),
         };
-        let names = self.git().files()?.into_iter().map(PathBuf::from);
-        names.map(stamp).collect()
+        names.into_iter().map(stamp).collect()
     }
 
     /// How the checkout was edited since `before`, if it was.
@@ -811,7 +822,7 @@ mod tests {
     fn edit_clone(root: &Path, edit: &str) {
         // The clock of a file system may stand still for some milliseconds.
         std::thread::sleep(Duration::from_millis(20));
-        let file = root.join("src/b.rs");
+        let file = root.join("a/src/b.rs");
         let aside = root.join("aside");
         match edit {
             "a swap" => {
@@ -819,7 +830,11 @@ mod tests {
                 fs::write(&file, "other").expect("another");
                 fs::rename(&aside, &file).expect("back");
             }
-            "a profile" => fs::write(root.join("src/x.profraw"), "").expect("no edit"),
+            "a file for a while" => {
+                fs::write(root.join("a/src/c.rs"), "").expect("a file");
+                fs::remove_file(root.join("a/src/c.rs")).expect("gone");
+            }
+            "a profile" => fs::write(root.join("a/x.profraw"), "").expect("no edit"),
             "none" => {}
             _ => {
                 fs::write(&file, "other").expect("an edit");
@@ -837,6 +852,7 @@ mod tests {
             "is committed",
             "is taken back",
             "a swap",
+            "a file for a while",
             "a profile",
             "none",
         ];
@@ -859,8 +875,12 @@ mod tests {
                 }
                 let is = |what| edited.get() && edit == what;
                 let answer = match line {
-                    _ if line.starts_with("git ls-files") => "src/a.rs\0src/b.rs\0".to_owned(),
-                    _ if line.starts_with("git status") && is("stays") => " M src/b.rs".to_owned(),
+                    _ if line.starts_with("git ls-files") => {
+                        "a/Cargo.toml\0a/src/a.rs\0a/src/b.rs\0".to_owned()
+                    }
+                    _ if line.starts_with("git status") && is("stays") => {
+                        " M a/src/b.rs".to_owned()
+                    }
                     _ if line.ends_with("HEAD^{commit}") && is("is committed") => {
                         COMMIT.replace('1', "3")
                     }
@@ -868,8 +888,8 @@ mod tests {
                 };
                 Some((Some(0), answer))
             });
-            fs::create_dir(scene.root.join("src")).expect("src");
-            for name in ["src/a.rs", "src/b.rs"] {
+            fs::create_dir_all(scene.root.join("a/src")).expect("src");
+            for name in ["a/Cargo.toml", "a/src/a.rs", "a/src/b.rs"] {
                 fs::write(scene.root.join(name), "").expect("file");
             }
             root.replace(scene.root.clone());

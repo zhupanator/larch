@@ -20,7 +20,7 @@ jobs:
       fail-fast: false
       matrix:
         part: [full, unit, integ, rest]
-        how: [cov, plain]
+        how: [cov]
     steps:
       - uses: actions/checkout@v6
         with: {persist-credentials: false}
@@ -29,15 +29,6 @@ jobs:
           PLAIN: ${{ matrix.how == 'plain' && '1' || '0' }}
           LABEL: ${{ matrix.how }}
         run: bash "$RUNNER_TEMP/part.sh" ${{ matrix.part }}
-      - run: |
-          set -euo pipefail
-          cd target/llvm-cov-target/debug
-          nproc; find . deps -maxdepth 1 -type f -perm -u+x -size +5M -exec ls -la {} +
-          mapfile -t files < <(find deps -maxdepth 1 -type f -perm -u+x ! -name '*.so' -size +2M)
-          for level in 1 3; do
-            s=$(date +%s%3N); tar -cf - "${files[@]}" | zstd -q -T0 -$level > "$RUNNER_TEMP/b.zst"
-            echo "RESULT pack level=$level ms=$(($(date +%s%3N) - s)) bytes=$(stat -c %s "$RUNNER_TEMP/b.zst")"
-          done
   passes:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -55,7 +46,7 @@ jobs:
           set -euo pipefail
           T=$GITHUB_WORKSPACE/target/llvm-cov-target
           eval "$(cargo llvm-cov show-env --sh)"; unset CARGO_LLVM_COV_SHOW_ENV
-          cargo rustc -p larch-cli --bin larch --profile test --all-features --locked --target-dir "$T" -- --test -Ztime-passes -Zthreads=${{ matrix.threads }} 2>&1 | grep -vE 'time: +0\.[0-4]'
+          cargo rustc -p larch-cli --bin larch --profile test --all-features --locked --target-dir "$T" -- -Ztime-passes -Zthreads=${{ matrix.threads }} 2>&1 | grep -vE 'time: +0\.[0-4]'
   base:
     name: base ${{ matrix.part }} ${{ matrix.pair }}
     runs-on: ubuntu-24.04
@@ -108,3 +99,124 @@ jobs:
       - run: mkdir -p target/llvm-cov-target/debug; time zstd -dc "$RUNNER_TEMP/inc.tzst" | tar -xf - -C target/llvm-cov-target/debug
       - env: {CARGO_INCREMENTAL: "1", LABEL: "from ${{ matrix.pair }}"}
         run: bash "$RUNNER_TEMP/part.sh" ${{ matrix.part }}
+
+  # The proposed way: three builds, each handed to shards of its own.
+  build:
+    name: build ${{ matrix.part }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [unit, integ, rest]
+    steps:
+      - uses: actions/checkout@v6
+        with: {persist-credentials: false}
+      - uses: ./.github/actions/exp-setup
+      - run: |
+          set -euo pipefail
+          unset PKG_CONFIG_PATH
+          T=$GITHUB_WORKSPACE/target/llvm-cov-target
+          eval "$(cargo llvm-cov show-env --sh)"; unset CARGO_LLVM_COV_SHOW_ENV
+          case ${{ matrix.part }} in
+            unit) a=(--package larch-cli --bin larch) ;;
+            integ) a=(--package larch-cli --test integration --lib) ;;
+            rest) a=(--workspace --exclude larch-cli) ;;
+          esac
+          s=$(date +%s)
+          cargo nextest run --no-run --all-features --locked --target-dir "$T" "${a[@]}"
+          b=$(date +%s)
+          cargo nextest archive --all-features --locked --target-dir "$T" "${a[@]}" --zstd-level 1 --archive-file "$RUNNER_TEMP/tests.tar.zst"
+          echo "RESULT build ${{ matrix.part }} compile=$((b - s)) archive=$(($(date +%s) - b)) bytes=$(stat -c %s "$RUNNER_TEMP/tests.tar.zst")"
+          tar --zstd -tvf "$RUNNER_TEMP/tests.tar.zst" | sort -k3nr | head -12
+          (cd "$RUNNER_TEMP"; printf '%s\n' "$GITHUB_SHA" > commit; sha256sum tests.tar.zst commit > SHA256SUMS)
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: tests-${{ matrix.part }}
+          path: |
+            ${{ runner.temp }}/tests.tar.zst
+            ${{ runner.temp }}/commit
+            ${{ runner.temp }}/SHA256SUMS
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+
+  shard-unit:
+    name: unit ${{ matrix.shard }}
+    needs: build
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+    steps:
+      - uses: actions/checkout@v6
+        with: {persist-credentials: false}
+      - uses: ./.github/actions/exp-shard
+        with: {part: unit, shard: "${{ matrix.shard }}", count: "12"}
+
+  shard-integ:
+    name: integ ${{ matrix.shard }}
+    needs: build
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+    steps:
+      - uses: actions/checkout@v6
+        with: {persist-credentials: false}
+      - uses: ./.github/actions/exp-shard
+        with: {part: integ, shard: "${{ matrix.shard }}", count: "8"}
+
+  shard-rest:
+    name: rest ${{ matrix.shard }}
+    needs: build
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    steps:
+      - uses: actions/checkout@v6
+        with: {persist-credentials: false}
+      - uses: ./.github/actions/exp-shard
+        with: {part: rest, shard: "${{ matrix.shard }}", count: "2"}
+
+  report:
+    needs: [shard-unit, shard-integ, shard-rest]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with: {persist-credentials: false}
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with: {pattern: "tests-*", path: "${{ runner.temp }}/in"}
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with: {pattern: "prof-*", path: "${{ runner.temp }}/in"}
+      - run: |
+          set -euo pipefail
+          rustup component add llvm-tools-preview
+          curl -sSfL --retry 5 -o "$RUNNER_TEMP/c.tgz" https://github.com/taiki-e/cargo-llvm-cov/releases/download/v0.8.7/cargo-llvm-cov-x86_64-unknown-linux-gnu.tar.gz
+          echo "9a75fe29538d3800b3da57f6f6efb64cba5c720a257bf0cb8b51f39d495a9168  $RUNNER_TEMP/c.tgz" | sha256sum --check --strict
+          tar -xzf "$RUNNER_TEMP/c.tgz" -C ~/.cargo/bin cargo-llvm-cov
+      - run: |
+          set -euo pipefail
+          s=$(date +%s); T=target/llvm-cov-target; mkdir -p $T
+          for part in unit integ rest; do tar --zstd -xf "$RUNNER_TEMP/in/tests-$part/tests.tar.zst" -C $T --strip-components=1 target; done
+          for d in "$RUNNER_TEMP"/in/prof-*; do n=${d##*/prof-}; mkdir "$RUNNER_TEMP/x"; tar --zstd -xf "$d/prof.tar.zst" -C "$RUNNER_TEMP/x"; for f in "$RUNNER_TEMP"/x/*.profraw; do mv "$f" "$T/$n-${f##*/}"; done; rmdir "$RUNNER_TEMP/x"; done
+          ls $T | head; ls $T/*.profraw | wc -l; du -sh $T
+          m=$(date +%s)
+          mkdir -p target/llvm-cov
+          cargo llvm-cov report --ignore-filename-regex '(^|/)(crates/larch-test-support|tests|fixtures)(/|$)|/build\.rs$' --lcov --output-path target/llvm-cov/lcov.info
+          awk -F: '$1=="LF"{f+=$2} $1=="LH"{h+=$2} END{printf "RESULT coverage %.3f%% (%d of %d)\n",100*h/f,h,f}' target/llvm-cov/lcov.info
+          echo "RESULT report unpack=$((m - s)) export=$(($(date +%s) - m))"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with: {name: exp-lcov, path: target/llvm-cov/lcov.info, retention-days: 2}

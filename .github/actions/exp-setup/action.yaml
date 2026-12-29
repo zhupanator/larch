@@ -29,6 +29,18 @@ runs:
         set -euo pipefail
         rustc --version
         rustup component add llvm-tools-preview
+        cd "$RUNNER_TEMP"
+        if [ ! -x ~/.cargo/bin/cargo-llvm-cov ]; then
+          curl -sSfL --retry 5 -o c.tgz https://github.com/taiki-e/cargo-llvm-cov/releases/download/v0.8.7/cargo-llvm-cov-x86_64-unknown-linux-gnu.tar.gz
+          echo '9a75fe29538d3800b3da57f6f6efb64cba5c720a257bf0cb8b51f39d495a9168  c.tgz' | sha256sum --check --strict
+          tar -xzf c.tgz -C ~/.cargo/bin cargo-llvm-cov
+        fi
+        if [ ! -x ~/.cargo/bin/cargo-nextest ]; then
+          curl -sSfL --retry 5 -o n.tgz https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-0.9.137/cargo-nextest-0.9.137-x86_64-unknown-linux-gnu.tar.gz
+          echo '38fd6275e111b200bbbed1bd2ae91cbb0d7edd28504879875cff2b3d96f3f311  n.tgz' | sha256sum --check --strict
+          tar -xzf n.tgz -C ~/.cargo/bin cargo-nextest
+        fi
+        cd "$GITHUB_WORKSPACE"
         cat > "$RUNNER_TEMP/part.sh" <<'EOS'
         # part.sh <part> [extra cargo arguments]: compile one part, instrumented unless PLAIN=1
         set -euo pipefail

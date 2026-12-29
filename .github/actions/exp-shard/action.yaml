@@ -1,0 +1,42 @@
+name: Experiment shard
+description: Run one part's share of the tests from the archive that this run built.
+inputs:
+  part: {required: true, description: Which build}
+  shard: {required: true, description: Number}
+  count: {required: true, description: Of how many}
+runs:
+  using: composite
+  steps:
+    - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      with: {name: "tests-${{ inputs.part }}", path: "${{ runner.temp }}/in"}
+    - shell: bash
+      run: |
+        set -euo pipefail
+        (cd "$RUNNER_TEMP/in"; sha256sum --check --strict SHA256SUMS; test "$(<commit)" = "$GITHUB_SHA")
+        # Side by side: the toolchain that some tests need, the runner, the programs, pre-commit.
+        s=$(date +%s)
+        rustc --version & a=$!
+        (curl -sSfL --retry 5 -o "$RUNNER_TEMP/n.tgz" https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-0.9.137/cargo-nextest-0.9.137-x86_64-unknown-linux-gnu.tar.gz
+         echo "38fd6275e111b200bbbed1bd2ae91cbb0d7edd28504879875cff2b3d96f3f311  $RUNNER_TEMP/n.tgz" | sha256sum --check --strict
+         tar -xzf "$RUNNER_TEMP/n.tgz" -C ~/.cargo/bin cargo-nextest) & b=$!
+        python3 -m pip install --user --break-system-packages -q pre-commit & c=$!
+        wait $a; wait $b; wait $c
+        echo "RESULT shard-tools ${{ inputs.part }} ${{ inputs.shard }} seconds=$(($(date +%s) - s))"
+    - shell: bash
+      run: |
+        set -euo pipefail
+        export PATH="$HOME/.local/bin:$PATH"
+        mkdir -p target; ln -s . target/llvm-cov-target
+        export LLVM_PROFILE_FILE="$GITHUB_WORKSPACE/target/llvm-cov-target/larch-%4m.profraw" CARGO_LLVM_COV=1 CARGO_LLVM_COV_TARGET_DIR="$GITHUB_WORKSPACE/target/llvm-cov-target"
+        rc=0
+        cargo-nextest nextest run --archive-file "$RUNNER_TEMP/in/tests.tar.zst" --extract-to "$GITHUB_WORKSPACE" --extract-overwrite \
+          --workspace-remap "$GITHUB_WORKSPACE" --partition "hash:${{ inputs.shard }}/${{ inputs.count }}" --no-fail-fast \
+          --test-threads 16 --status-level pass --final-status-level slow || rc=$?
+        cd target; ls -la *.profraw | head -4; ls *.profraw | wc -l
+        s=$(date +%s)
+        tar --zstd -cf "$RUNNER_TEMP/prof.tar.zst" *.profraw
+        echo "RESULT profiles seconds=$(($(date +%s) - s)) bytes=$(stat -c %s "$RUNNER_TEMP/prof.tar.zst")"
+        exit $rc
+    - if: ${{ !cancelled() }}
+      uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      with: {name: "prof-${{ inputs.part }}-${{ inputs.shard }}", path: "${{ runner.temp }}/prof.tar.zst", compression-level: 0, retention-days: 1}

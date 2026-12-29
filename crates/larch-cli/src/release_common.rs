@@ -2,7 +2,7 @@ use std::{env, path::Path, process::ExitCode};
 
 use larch_adapters::{
     FetchRequest, GitCli, GitCliPolicy, GitRef, GitRefspec, GitRemote, GixRepository,
-    LsRemoteRequest, PushRequest, TokioProcessRunner,
+    LsRemoteRequest, PushRequest,
     github::{
         OctocrabGitHubService, OctocrabReleaseTransport, ReleaseCandidatePullRequest,
         ReleaseCandidatePullRequestState, ReleaseOperations, RepoSlug,
@@ -14,6 +14,7 @@ use larch_core::{
     resolve_tag_object_id,
 };
 
+use crate::programs::Programs;
 use crate::{git_command_runtime::GitCommandRuntime, github_repository_resolution};
 
 pub struct ProductionReleaseServices {
@@ -22,7 +23,7 @@ pub struct ProductionReleaseServices {
     pub(crate) github: OctocrabGitHubService,
     pub(crate) repository: GixRepository,
     git_policy: GitCliPolicy,
-    runner: TokioProcessRunner,
+    runner: Programs,
 }
 
 /// Resolve the commit GitHub recorded for a merged release PR.
@@ -119,12 +120,12 @@ impl ProductionReleaseServices {
         is_ancestor(&self.repository, ancestor, descendant)
     }
 
-    pub fn git_cli(&self) -> GitCli<'_, TokioProcessRunner> {
+    pub fn git_cli(&self) -> GitCli<'_, Programs> {
         GitCli::new(&self.runner, self.git_policy.clone())
     }
 
     /// The shared process runner backing every typed Git operation.
-    pub const fn runner(&self) -> &TokioProcessRunner {
+    pub const fn runner(&self) -> &Programs {
         &self.runner
     }
 

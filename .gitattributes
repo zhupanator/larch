@@ -31,3 +31,5 @@ larch-logs/ export-ignore
 
 # Prepared git repositories for the tests (docs/rust-testing.md).
 test_data/git/**/*.tar binary
+# git's answers to the whole runs, one long line each: see the same document.
+test_data/git/whole-run.txt linguist-generated -diff

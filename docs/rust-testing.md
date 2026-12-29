@@ -13,6 +13,11 @@ crate-local tests where the dependency graph permits it.
   the program's own text beside it, in `<path>.text`. A shell harness sources
   `crates/larch-test-support/isolation/write-program.sh` for the same. A test
   whose subject is an updated executable calls `replace_program`.
+- `install_script` installs a script with its own text in the file, for one that a
+  test compares or that Git keeps. It is a hard link to one read-only file for
+  each text, so keep the test's own paths out of the text and let the script find
+  them by its `$0`. Never write or `chmod` through the link. Begin it with
+  `#!/bin/bash`: on macOS `/bin/sh` starts a second shell, which takes longer.
 - `link_program` installs a program that Cargo built, `larch` above all, as a
   symbolic link. No test copies one, unless a regular file is its subject:
   macOS checks each new or changed executable file when it first runs, which
@@ -25,6 +30,9 @@ crate-local tests where the dependency graph permits it.
   slow probes move. `bgjob wait` takes its limits and pauses from the host, so a
   test reaches the end of a wait at once. `bindings::set_test_host` gives a host
   to `implement-epic wait` on the test's thread.
+- `ENV_TEST_PATIENCE_S` shortens, for one command of a debug build, how long
+  `bgjob` and a session's cleanup look again at a job they can't verify. A test
+  sets it when its subject is what the command says once it gives up.
 - `programs::set_test_watchdog` lets a program that `implement-epic` or
   `audit-epic-run` starts with one given time limit run out of it after a
   moment. `Reply::overruns` does the same for a program answered in the test's
@@ -32,6 +40,11 @@ crate-local tests where the dependency graph permits it.
 - A test waits for an event, not for a time: `until_another_waits` holds a
   review call until another one waits for it. A test that still spends a second
   or more on the machine's clock says why, at the wait.
+- `programs::set_test_programs` gives a runner to all commands of larch on the
+  test's thread, `git` included. `AnsweringRunner` is one that starts nothing: a
+  test matches each whole command line and gives its output. A command without an
+  answer fails the test with its line. A thread that starts programs runs a
+  `programs::handed_on`, and `programs::joined` takes its panic on to the test.
 - `FakeProcessRunner` records typed requests and returns queued outcomes.
   `ProcessOutputBuilder` creates byte-exact success and failure results.
 - `VendorProcessHarness` links the Cargo-built fake `claude`, `codex`, and
@@ -218,21 +231,29 @@ the folders of all ended processes, killed ones too, without anybody waiting for
 it. They are in `larch-test-runs-<uid>` of the temporary folder, outside the
 checkout. A test whose subject is deletion deletes its own.
 
-### Recorded git in a whole run
+### Stored answers of git in a whole run
 
 The `whole_run` tests of `/implement-epic` give each verb's thread a process
 runner (`programs.rs`) that answers Codex and Claude in the test's process and
-runs `git` through `whole_run/recorded.rs`:
+`git` through `whole_run/recorded.rs`. No scenario starts `git`, except for the
+patched copy that scenario j builds with the fixture of `larch patch`:
 
-- The installed `git` runs a command the first time that the test process meets
-  it. The key is its arguments and the part of the repositories that it reads
-  (`read_by`). What it printed and wrote is then written out for the next
-  repository with the same key, and nothing starts.
-- So a record is what `git` did in this run of the tests, never a decision of the
-  tests. No record outlives the process.
-- A merge, a linked worktree and every command that `RECORDED` doesn't list always
-  start `git`. Before you add a command, or narrow what `read_by` keeps, run
-  `git` beside each record once and compare both repositories.
+- `test_data/git/whole-run.txt` holds what the installed `git` said and wrote
+  for each request (#10146). The key of a request is its arguments, the
+  repositories, or the part of them that the command reads (`read_by`), and the
+  objects that git finds in them. Paths of the run are tokens there, and commits
+  have a fixed date.
+- A request without a stored answer fails the test with the `git` command. If a
+  scenario or larch asks something new on purpose, run
+  `make store-whole-run-git`. It runs the scenarios with the installed `git` and
+  writes the file.
+- `make check-whole-run-git` runs them so too, and compares: an answer that
+  differs, is missing or is no longer asked for fails, and so do two answers to
+  one request. CI runs the comparison in `rust-coverage` and `rust-partial`. How
+  git packs and compresses objects depends on its version, so objects are
+  compared by their names and contents.
+- The lines are sorted by their keys. After a merge conflict in the file, keep
+  the lines of both sides, and then store the answers anew.
 - The tests' own reads of commits go through `GixRepository`.
 
 ## Run-log fixtures and reporting parity
@@ -449,6 +470,11 @@ it starts, gets:
   settings aren't among them. A new switch for tests must be added there;
 - a `USER` and `LOGNAME` of its own process, since larch names locks and caches
   in `/tmp` by the user;
+- an `SSL_CERT_FILE` with one authority that no server has a certificate of.
+  Octocrab's default connector reads it in place of the system's certificates.
+  On a Mac those take over a tenth of a second to load for each client, even one
+  that only reaches a local server without TLS. The clients of `reqwest` don't
+  read it on a Mac, and load nothing when they are built;
 - a `PATH` on which refusing stand-ins for `claude`, `codex` and Cursor's
   executables come first. They exit with 97.
 

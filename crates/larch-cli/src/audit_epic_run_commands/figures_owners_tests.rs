@@ -680,4 +680,123 @@ mod audit_epic_run_figures_owners_tests {
             );
         }
     }
+
+    const WORK: [&str; 5] = [
+        "Engineering agents by kind",
+        "Engineering requests by operation",
+        "Context at pushes and repair decisions",
+        "Text read again",
+        "Asked and observed assignments",
+    ];
+
+    fn tabbed(line: &str) -> String {
+        format!("{FIRST}\t{}", line.replace(' ', "\t").replace('_', " "))
+    }
+
+    #[test]
+    fn the_work_of_owners_and_fixers_is_shown_by_kind() {
+        let owners = [
+            (FIRST, "a", "s1 own", "08", "09"),
+            (FIRST, "b", "s1 own 2", "09", "10"),
+            (FIRST, "c", "s2 own", "09", "10"),
+        ];
+        let world = crafted(&owners, &[]);
+        let of = |table: &str, lines: &[&str]| {
+            let lines: Vec<String> = lines.iter().map(|line| tabbed(line)).collect();
+            put(&world, table, &lines);
+        };
+        of(
+            "agent-work.tsv",
+            &[
+                "a s1 own s1_own yes engineering 1000 9 8 10 t t opus o medium medium",
+                "b s1 own s1_own_2 yes procedural 3000 2 2 3 t t opus o medium -",
+                "c s2 own s2_own no - - - - - - - - - - -",
+                "d s1 fix s1_fix yes engineering - 1 1 1 - - - - - -",
+            ],
+        );
+        of(
+            "agent-operations.tsv",
+            &[
+                "a s1 own s1_own edit 6 6 6 1 2 3 1.0000",
+                "a s1 own s1_own wait 3 2 4 1 2 3 0.2500",
+                "b s1 own s1_own_2 wait 1 1 1 1 2 3 -",
+                "d s1 fix s1_fix edit 1 1 1 1 2 3 0.5000",
+            ],
+        );
+        of(
+            "agent-moments.tsv",
+            &[
+                "a s1 own s1_own 2026-01-06T09:00:00Z push 1000",
+                "a s1 own s1_own 2026-01-06T09:10:00Z push 2000",
+            ],
+        );
+        of(
+            "agent-reads.tsv",
+            &["a s1 own s1_own source 4 25 200 1 1 50"],
+        );
+        let shown = figures(&world);
+        for (table, starts) in [
+            (
+                WORK[0],
+                &[
+                    "| first owner, engineering | 1 | 1 | 1.50 | 1000 | 9 | 8 | 10 | 3 | 0.25 |",
+                    // A transcript that wasn't found leaves nothing 0.
+                    "| first owner, work unknown | 1 | 0 | 1.50 | - | - | - | - | - | - |",
+                    "| fixer | 1 | 1 | - | - | 1 | 1 | 1 | 0 | 0.00 |",
+                    "| successor, procedural | 1 | 1 | 1.50 | 3000 | 2 | 2 | 3 | 1 | - |",
+                ][..],
+            ),
+            (
+                WORK[1],
+                &[
+                    "| owner | edit | 1 | 6 | 60.0% | 6 | 6 | 2 | 3 | 1.00 |",
+                    "| owner | wait | 2 | 4 | 40.0% | 3 | 5 | 4 | 6 |",
+                    "| fixer | edit | 1 | 1 | 100.0% | 1 | 1 | 2 | 3 | 0.50 |",
+                ],
+            ),
+            (WORK[2], &["| owner | push | 1 | 2 | 1500 | 2000 |"]),
+            (
+                WORK[3],
+                &["| owner | source | 1 | 4 | 200 | 1 | 1 | 50 | 25.0% |"],
+            ),
+        ] {
+            let table: Vec<&str> = section(&shown, table)
+                .lines()
+                .filter(|line| line.starts_with("| "))
+                .skip(1)
+                .collect();
+            assert_eq!(table.len(), starts.len(), "{table:?}");
+            for (line, start) in table.iter().zip(starts) {
+                assert!(line.starts_with(start), "{line}\n{start}");
+            }
+        }
+        let assigned = section(&shown, WORK[4]);
+        assert!(assigned.contains("| owner | t | t | opus | o | medium | medium | 1 | 1000 |"));
+        assert!(assigned.contains("| owner | - | - | - | - | - | - | 1 | - |"));
+    }
+
+    #[test]
+    fn work_not_read_or_not_found_is_unknown() {
+        let world = world(ForgeKind::GitHub, TWO_SESSIONS);
+        let all = |lines: &[String], sentence: &str| {
+            put(&world, "agent-work.tsv", lines);
+            let shown = figures(&world);
+            for table in WORK {
+                assert_eq!(section(&shown, table).trim(), sentence);
+            }
+        };
+        all(
+            &[tabbed("a s1 own s1_own no - - - - - - - - - - -")],
+            "Unknown: no owner's or fixer's transcript was found on the machine that read the epic (1 agents).",
+        );
+        all(&[], "None: no owner or fixer in the sessions covered.");
+        fs::remove_file(world.path().join("agent-work.tsv")).expect("the table");
+        let shown = figures(&world);
+        for table in WORK {
+            assert_eq!(
+                section(&shown, table).trim(),
+                "The audit run was read before its reader took in what the owners and fixers did: these figures are unknown."
+            );
+        }
+    }
 }

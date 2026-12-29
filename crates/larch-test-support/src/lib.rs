@@ -10,6 +10,7 @@ const _: &str = env!(
 #[cfg(unix)]
 mod accounts;
 mod audit_panel;
+mod cargo_workspace;
 mod clock;
 mod design;
 mod environment;
@@ -39,6 +40,7 @@ mod vendor;
 #[cfg(unix)]
 pub use accounts::{ClaudeProject, Invented};
 pub use audit_panel::{AuditPanelClis, CLAUDE_SESSION, CODEX_THREAD, codex_answers};
+pub use cargo_workspace::{stored_cargo_metadata, write_cargo_workspace};
 pub use clock::TestClock;
 pub use design::{
     DesignEntrySnapshot, DesignFixture, DesignGithubScenario, DesignParityOracle, DesignSession,
@@ -99,7 +101,7 @@ pub use run_log::{
     RunLogTree, RunLogTreeBuilder,
 };
 pub use stored_answers::{StoredAnswers, packed_objects};
-pub use stored_git::{StoredGit, archive_differences, sorted_config};
+pub use stored_git::{FORMATTER, StoredGit, archive_differences, sorted_config};
 pub use vendor::{
     VENDOR_FIXTURE_SCRIPT_FILE, VendorBinarySet, VendorChunk, VendorContractFixture,
     VendorFixtureError, VendorProcessHarness, VendorRunOptions, VendorScript, VendorStream,

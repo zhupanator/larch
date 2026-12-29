@@ -26,11 +26,10 @@ impl<'ast> Visit<'ast> for Calls {
     }
 }
 
-/// A file of the executable, with its module's path, its `#[test]` functions by their
+/// A file of the executable: its module's path, its `#[test]` functions by their
 /// names in it, and the calls in their own bodies.
 struct Source {
     module: Vec<String>,
-    text: String,
     tests: Vec<(String, BTreeSet<String>)>,
 }
 
@@ -60,7 +59,6 @@ impl Reader {
         reader.visit_file(&syn::parse_file(&text).expect("Rust"));
         reader.found.push(Source {
             module: reader.module,
-            text,
             tests: reader.tests,
         });
         reader.found
@@ -154,14 +152,8 @@ fn has(source: &Source, test: &str, mode: &str) -> bool {
         "with-git" => vec!["with_git".to_owned()],
         _ => return false,
     };
-    if let Some((_, calls)) = source.tests.iter().find(|(own, _)| own == name) {
-        return allowances.iter().any(|allowance| calls.contains(allowance));
-    }
-    // A line of a macro, whose shared code opens it.
-    let name = name.rsplit("::").next().unwrap_or(name);
-    mode == "-"
-        && source.text.contains(&format!("\n    {name}:"))
-        && source.text.contains(&format!("{STARTS}_if_listed(\"-\");"))
+    let own = source.tests.iter().find(|(own, _)| own == name);
+    own.is_some_and(|(_, calls)| allowances.iter().any(|allowance| calls.contains(allowance)))
 }
 
 #[test]

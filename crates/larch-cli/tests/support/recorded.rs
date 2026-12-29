@@ -4,7 +4,7 @@ use std::{
     io::{self, Read, Write},
     path::{Component, Path, PathBuf},
     process::{Command, Output, Stdio},
-    sync::OnceLock,
+    sync::{Arc, OnceLock, mpsc},
     thread,
     time::Duration,
 };
@@ -275,7 +275,7 @@ impl Sandbox {
 
 pub fn assert_recorded_case(case: &RecordedCase, golden_path: &Path) -> Result<(), String> {
     validate_program(&case.program, "recorded command")?;
-    let sandbox = Sandbox::new(&case.seed_files)?;
+    let sandbox = Arc::new(Sandbox::new(&case.seed_files)?);
     let record_paths: BTreeSet<PathBuf> = case.side_effect_records.iter().cloned().collect();
     for path in &record_paths {
         validate_relative_path(path)?;
@@ -319,7 +319,7 @@ fn validate_relative_path(path: &Path) -> Result<(), String> {
 
 fn run_program(
     program: &Program,
-    sandbox: &Sandbox,
+    sandbox: &Arc<Sandbox>,
     record_paths: &BTreeSet<PathBuf>,
 ) -> Result<Capture, String> {
     let mut command = Command::new(&program.executable);
@@ -352,7 +352,7 @@ fn run_program(
     }
     let stdin = program.stdin.as_deref();
     let output = match program.called {
-        Some(called) => call_with_timeout(called, command, stdin, program.timeout)?,
+        Some(called) => call_with_timeout(called, command, stdin, sandbox, program.timeout)?,
         None => output_with_timeout(command, &program.executable, stdin, program.timeout)?,
     };
     let (files, side_effects) = capture_tree(sandbox.root(), record_paths)?;
@@ -366,15 +366,22 @@ fn run_program(
 }
 
 /// Call in a thread of its own, so that a command that never ends fails its test.
+/// Such a command keeps the sandbox until it ends, so it writes nowhere else.
 fn call_with_timeout(
     called: Called,
     command: Command,
     stdin: Option<&[u8]>,
+    sandbox: &Arc<Sandbox>,
     timeout: Duration,
 ) -> Result<Output, String> {
     let input = stdin.unwrap_or_default().to_vec();
-    let (send, receive) = std::sync::mpsc::channel();
-    thread::spawn(move || send.send(called(&command, &input)));
+    let sandbox = Arc::clone(sandbox);
+    let (send, receive) = mpsc::channel();
+    thread::spawn(move || {
+        let output = called(&command, &input);
+        drop(sandbox);
+        send.send(output)
+    });
     receive
         .recv_timeout(timeout)
         .map_err(|error| format!("recorded command in this process: {error}"))

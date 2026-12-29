@@ -3885,6 +3885,7 @@ fn the_launcher_refuses_a_manifest_without_one_clean_version() {
     for (manifest, refusal) in [
         ("{\n  \"version\": \"1.2.\x003\"\n}\n", "plugin manifest holds a NUL byte"),
         ("{\n  \"name\": \"larch\"\n}\n", one),
+        ("version\": \"1.2.3\"\n", one),
         ("{\n  \"version\": \"1.2.3\",\n  \"version\": \"1.2.3\"\n}\n", one),
         (
             "{\n  \"version\": \"1.2\"\n}",

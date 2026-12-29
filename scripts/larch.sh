@@ -108,20 +108,30 @@ validate_absolute_path() {
 read_plugin_version() {
     local manifest="$1"
     local version=""
-    local name=""
-    local value=""
+    local text=""
+    local line=""
+    local rest=""
     local count=0
     [ -f "$manifest" ] && [ ! -L "$manifest" ] || die "plugin manifest is missing or unsafe: $manifest"
     # Bash reads it itself: this runs before every command, and awk would be one
-    # more program to start. Newer versions of Bash drop a NUL, so refuse it first.
-    if IFS= read -r -d '' _ < "$manifest"; then
+    # more program to start. It reads the file once, up to a NUL, which newer
+    # versions of Bash would drop from a line.
+    if IFS= read -r -d '' text < "$manifest"; then
         die "plugin manifest holds a NUL byte"
     fi
-    while IFS='"' read -r _ name _ value _ || [ -n "$name" ]; do
-        [ "$name" = version ] || continue
+    # In a line `"version": "1.2.3"`, take what the second pair of quotes holds.
+    while [ -n "$text" ]; do
+        line="${text%%$'\n'*}"
+        text="${text#"$line"}"
+        text="${text#$'\n'}"
+        rest="${line#*\"}"
+        case "$rest" in 'version"'*) ;; *) continue ;; esac
         count=$((count + 1))
-        version="$value"
-    done < "$manifest"
+        rest="${rest#*\"}"
+        version="${rest#*\"}"
+        [ "$version" != "$rest" ] || version=""
+        version="${version%%\"*}"
+    done
     [ "$count" -eq 1 ] || die "plugin manifest must contain exactly one version string"
     if ! [[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
         die "plugin manifest version is not a release semantic version"

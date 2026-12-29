@@ -40,6 +40,11 @@ crate-local tests where the dependency graph permits it.
 - A test waits for an event, not for a time: `until_another_waits` holds a
   review call until another one waits for it. A test that still spends a second
   or more on the machine's clock says why, at the wait.
+- `programs::set_test_programs` gives a runner to all commands of larch on the
+  test's thread, `git` included. `AnsweringRunner` is one that starts nothing: a
+  test matches each whole command line and gives its output. A command without an
+  answer fails the test with its line. A thread that starts programs runs a
+  `programs::handed_on`, and `programs::joined` takes its panic on to the test.
 - `FakeProcessRunner` records typed requests and returns queued outcomes.
   `ProcessOutputBuilder` creates byte-exact success and failure results.
 - `VendorProcessHarness` links the Cargo-built fake `claude`, `codex`, and

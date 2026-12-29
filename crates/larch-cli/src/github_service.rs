@@ -6,7 +6,6 @@
 //! only thing a caller supplies.
 
 use larch_adapters::{
-    TokioProcessRunner,
     github::OctocrabGitHubService,
     runtime::{Cancellation, LarchRuntime},
 };
@@ -15,6 +14,8 @@ use larch_core::{
     GitHubRepositoryRef, GitHubService, GitHubTransportPolicy,
 };
 use std::env;
+
+use crate::programs::programs;
 
 #[cfg(test)]
 use std::{cell::RefCell, sync::Arc};
@@ -130,7 +131,7 @@ pub fn with_github_service_policy<T>(
     }
     let (working_directory, runtime) = service_setup()?;
     runtime.block_on(async {
-        let runner = TokioProcessRunner::default();
+        let runner = programs();
         let cancellation = Cancellation::new();
         let service = OctocrabGitHubService::from_gh_with_policy(
             &runner,

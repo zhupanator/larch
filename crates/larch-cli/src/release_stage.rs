@@ -17,7 +17,7 @@ use std::{
 use larch_adapters::{
     AddRequest, CommitMessage, CommitRequest, FetchMode, FetchRequest, GitCli, GitCliPolicy,
     GitRef, GitRefspec, GitRemote, GixRepository, MergeRequest, RepositoryRoot, SecureTempDir,
-    TagMutationRequest, TemporaryRoot, TokioProcessRunner,
+    TagMutationRequest, TemporaryRoot,
     clock::TokioClock,
     github::{
         AssetUpload, AttestationOperations, DraftReleaseInput, OctocrabAttestationTransport,
@@ -32,6 +32,7 @@ use larch_core::{
     WorkflowDispatchRequest, WorkflowRun, WorkflowRunFilters, emit_kv,
 };
 
+use crate::programs::Programs;
 use crate::{
     git_command_runtime::{GitCommandRuntime, exact_name_only_request},
     release_assets, release_build, release_common, release_plugin_runtime,
@@ -741,7 +742,7 @@ pub fn build_projection_commit_with_git(
     repo_root: &Path,
     runtime: &LarchRuntime,
     cancellation: &Cancellation,
-    runner: &TokioProcessRunner,
+    runner: &Programs,
     source_commit: &str,
     stable_oid: &str,
     version: &str,
@@ -768,7 +769,7 @@ fn build_projection_commit_in_worktree(
     worktree_path: &Path,
     runtime: &LarchRuntime,
     cancellation: &Cancellation,
-    runner: &TokioProcessRunner,
+    runner: &Programs,
     stable_oid: &str,
     version: &str,
 ) -> Result<String, String> {
@@ -1142,6 +1143,7 @@ fn require_safe_file(path: &Path, message: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::programs::programs;
     use larch_adapters::{
         github::{ReleaseCandidatePullRequest, ReleaseCandidatePullRequestState},
         runtime::LarchRuntime,
@@ -1996,7 +1998,7 @@ mod tests {
 
         let runtime = LarchRuntime::new().expect("runtime");
         let cancellation = Cancellation::new();
-        let runner = TokioProcessRunner::default();
+        let runner = programs();
         let projection = build_projection_commit_with_git(
             root,
             &runtime,

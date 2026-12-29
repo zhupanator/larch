@@ -9,6 +9,7 @@ mod copy;
 #[cfg(test)]
 pub mod tests;
 
+use crate::programs::programs;
 use crate::{
     github_repository_resolution::parse_github_remote_url,
     implement_epic_commands::{
@@ -27,7 +28,7 @@ use crate::{
 use clap::{Args, Subcommand};
 use copy::{Base, Change, Copy, EXECUTABLE, Fix, MANIFEST, Manifest, RECEIPT, RUNTIME};
 use larch_adapters::{
-    GixRepository, RepositoryRoot, TokioProcessRunner,
+    GixRepository, RepositoryRoot,
     runtime::{Cancellation, LarchRuntime},
 };
 use larch_core::{
@@ -293,7 +294,7 @@ fn built(args: &BuildArgs) -> Verb {
     let runtime = LarchRuntime::new().map_err(|error| error.to_string())?;
     let cancellation = Cancellation::new();
     stop_on_signal(&runtime, &cancellation)?;
-    let runner = TokioProcessRunner::default();
+    let runner = programs();
     let source = fs::canonicalize(&args.source)
         .map_err(|error| format!("{}: {error}", args.source.display()))?;
     let worktrees = Worktrees {

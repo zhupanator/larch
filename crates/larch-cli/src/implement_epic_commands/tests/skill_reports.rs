@@ -540,6 +540,8 @@ mod skill_reports_tests {
 
     #[test]
     fn the_shipped_protocol_two_brief_fills_for_each_agent() {
+        // Not below /tmp: CI's test directories are /tmp/larch-test-runs-<uid>.
+        const ROOT: &str = "/plugins/larch";
         let world = skill_world(ForgeKind::GitHub, 2);
         let template = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../skills/implement-epic/references/v2/skill-step.md");
@@ -559,13 +561,13 @@ mod skill_reports_tests {
                     size: None,
                     reviewer: None,
                 },
-                Some("/tmp/larch"),
+                Some(ROOT),
             )
             .expect("brief");
             assert_eq!(outcome.lines[1], format!("description {description}"));
             let path = outcome.lines[0].strip_prefix("brief ").expect("path");
             let brief = read(PathBuf::from(path));
-            assert_eq!(brief.matches("/tmp/larch").count(), 1, "{brief}");
+            assert_eq!(brief.matches(ROOT).count(), 1, "{brief}");
             let step_dir = world.run.dir.join("steps/k").display().to_string();
             assert_eq!(brief.matches(&step_dir).count(), 1, "{brief}");
             let brief = super::super::expanded(&brief);
@@ -574,7 +576,7 @@ mod skill_reports_tests {
                 "{brief}"
             );
             assert!(
-                brief.contains("\"/tmp/larch/scripts/larch.sh\" implement-epic reports"),
+                brief.contains("\"/plugins/larch/scripts/larch.sh\" implement-epic reports"),
                 "{brief}"
             );
             assert!(

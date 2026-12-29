@@ -1718,6 +1718,9 @@ pub struct LoopRelocateArgs {
     /// The loop's directory, as `loop-end` named it.
     #[arg(long = "loop")]
     dir: PathBuf,
+    /// The repository's old name, when it is a step's and not the epic's own.
+    #[arg(long)]
+    from: Option<String>,
     /// The repository's present name, `<owner>/<repo>`.
     #[arg(long)]
     to: String,

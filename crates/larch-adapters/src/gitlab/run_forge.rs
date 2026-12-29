@@ -98,6 +98,9 @@ pub struct GitLabRunForge<'a> {
 }
 
 fn failure(error: &GitLabError) -> Failure {
+    if let Some(place) = error.place() {
+        return Failure::moved(place.clone());
+    }
     let kind = match error.kind() {
         GitLabErrorKind::Credential
         | GitLabErrorKind::InsufficientScope
@@ -809,11 +812,12 @@ enum HeadRead {
 
 impl<'a> GitLabRunForge<'a> {
     #[must_use]
-    pub const fn new(
+    pub fn new(
         client: &'a GitLabClient,
         lifecycle: GitLabLifecycleConfig,
         cancellation: &'a dyn ProcessCancellation,
     ) -> Self {
+        client.refuse_moved_projects();
         Self {
             client,
             lifecycle,

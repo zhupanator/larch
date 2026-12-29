@@ -806,6 +806,7 @@ fn a_number_never_chooses_an_installation() {
         let (matched, _) = matched.split_once(". ").expect("sentence");
         assert!(matched.split(", ").any(|epic| epic == named), "{why}");
         assert!(why.contains(&format!(": the run of {named} keeps")), "{why}");
+        assert!(why.contains("`implement-epic loop-relocate --loop /"), "{why}");
         assert_eq!(ran(&sandbox), "", "nothing ran");
     };
     let git = sandbox.join(".git");

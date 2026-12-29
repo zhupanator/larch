@@ -1119,7 +1119,7 @@ refuse_pinned() {
     if [ "$held_how" = unsure ]; then
         # The commands below hold for the loop's own epic alone, which may be
         # another repository's, or have another name since a move (#10130).
-        asked="\`$epic_epic\` alone does not say whose epic it is. Give the full reference, \`<owner>/<repo>#<number>\`, or the URL of the epic you mean, under its repository's present name. It matched the stopped run of $(epics_matched "$epic"). The rest holds only if you mean $epic, and its repository has not moved: "
+        asked="\`$epic_epic\` alone does not say whose epic it is. Give the full reference, \`<owner>/<repo>#<number>\`, or the URL of the epic you mean, under its repository's present name. It matched the stopped run of $(epics_matched "$epic"). If its repository has moved, the operator goes on with that run by \`implement-epic loop-relocate --loop $2 --to <owner>/<repo>\`. The rest holds only if you mean $epic, and its repository has not moved: "
     fi
     if [ -n "$moved_pin" ]; then
         matched="$matched Or cancel the move to it with \`larch patch use $move_cancel --epic $epic\`."

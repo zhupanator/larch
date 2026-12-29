@@ -1,5 +1,5 @@
-//! `loop-relocate` (#10130): a stopped loop whose epic's repository has
-//! another name now goes on under it. The forge's own answer proves that both
+//! `loop-relocate` (#10130): a stopped loop whose epic's repository, or one
+//! of its steps', has another name now goes on under it. The forge's own answer proves that both
 //! names are one repository. The loop's `epic` file is written last, so until
 //! then no larch starts a session of the loop. Broken off, the same command
 //! does it all again: every part of it done twice changes nothing more.
@@ -24,6 +24,7 @@ use larch_core::{
     RepositoryRead as _,
     implement_epic::{
         blocks::{self, parts},
+        forge::ForgeKind,
         inputs,
         ledger::{loop_key, loop_name},
         lift::{disk, lift_settings},
@@ -109,10 +110,11 @@ fn relocations(dir: &Path) -> Result<Vec<Relocation>, String> {
 pub fn settled(dir: &Path) -> Result<(), String> {
     match relocations(dir)?.last() {
         Some(last) if !last.done => Err(format!(
-            "the change of {} to {} broke off: the operator finishes it with `implement-epic loop-relocate --loop {} --to {}`",
+            "the change of {} to {} broke off: the operator finishes it with `implement-epic loop-relocate --loop {} --from {} --to {}`",
             last.from,
             last.to,
             dir.display(),
+            last.from,
             last.to
         )),
         _ => Ok(()),
@@ -138,17 +140,34 @@ fn found(given: &Path) -> Result<PathBuf, String> {
     Err(none())
 }
 
-/// Ask the forge for `epic` by its old name, and have the answer show that its
-/// repository is `to` now.
-fn proved(epic: &str, to: &str) -> Result<u64, String> {
-    let place = match ledger::read_epic(epic) {
+/// Ask the forge for `epic` by its old name, or for a change of `step`, a
+/// step's repository, and have the answer show that the repository is `to` now.
+fn proved(epic: &str, step: Option<&str>, to: &str) -> Result<u64, String> {
+    let read = match step {
+        None => ledger::read_epic(epic).map(|_| ()),
+        // A moved repository answers so for any number.
+        Some(project) => with_forge(epic, async |forge, _| {
+            let change = match forge.kind() {
+                ForgeKind::GitHub => format!("{project}#1"),
+                ForgeKind::GitLab => format!("{project}!1"),
+            };
+            Ok(forge.read_change(&change).await)
+        })?
+        .map(|_| ())
+        .map_err(|error| match error.moved {
+            Some(place) => Unread::Moved(place),
+            None => Unread::Failed(error.to_string()),
+        }),
+    };
+    let epic = step.unwrap_or(epic);
+    let place = match read {
         Err(Unread::Moved(place)) => place,
         Err(Unread::Failed(why)) => {
             return Err(format!(
                 "nothing shows that the repository of {epic} is {to} now: {why}"
             ));
         }
-        Ok(_) => {
+        Ok(()) => {
             return Err(format!(
                 "the forge still answers for {epic}: its repository has not moved, or its old name is another repository's by now, and then nothing shows that the run is {to}'s"
             ));
@@ -320,8 +339,10 @@ impl Change {
 
     /// A post's record with its PR under the new name, its text as it was.
     fn posted_to(&self, record: &str) -> String {
-        let pr = |project: &str| format!("\"pr\": \"{project}#");
-        record.replace(&pr(&self.one.from), &pr(&self.one.to))
+        let pr = |project: &str, sign| format!("\"pr\": \"{project}{sign}");
+        ['#', '!'].iter().fold(record.to_owned(), |record, sign| {
+            record.replace(&pr(&self.one.from, sign), &pr(&self.one.to, sign))
+        })
     }
 
     /// `origin` of the clone in `dir`.
@@ -394,7 +415,7 @@ impl Change {
     }
 }
 
-/// `loop-relocate --loop <dir> --to <owner/repo>`.
+/// `loop-relocate --loop <dir> [--from <owner/repo>] --to <owner/repo>`.
 ///
 /// # Errors
 /// Refuses a repository that is not proved to be the epic's, a loop that is
@@ -404,23 +425,42 @@ pub fn relocate(args: &LoopRelocateArgs, pace: &Pace) -> Verb {
     let to = args.to.as_str();
     let last = relocations(&dir)?.pop();
     let open = last.filter(|one| !one.done);
-    if let Some(one) = open.as_ref().filter(|one| one.to != to) {
+    let given = args.from.as_deref();
+    let other = |one: &Relocation| one.to != to || given.is_some_and(|from| from != one.from);
+    if let Some(one) = open.as_ref().filter(|one| other(one)) {
         return Err(format!(
-            "a change of {} to {} broke off: finish it first with `--to {}`",
-            one.from, one.to, one.to
+            "a change of {} to {} broke off: finish it first with `--from {} --to {}`",
+            one.from, one.to, one.from, one.to
         ));
     }
     let named = fs::read_to_string(dir.join("epic")).unwrap_or_default();
     let named = named.trim();
-    let (project, number) = project_of(named)
-        .map(|project| (project, &named[project.len()..]))
-        .ok_or_else(|| format!("{} names no epic", dir.join("epic").display()))?;
-    let now = normalize_epic(&format!("{to}{number}"))?;
-    if project == to && open.is_none() {
+    if named.is_empty() {
+        return Err(format!("{} names no epic", dir.join("epic").display()));
+    }
+    // A GitLab epic is a group's: only its steps have a repository.
+    let project = project_of(named);
+    let from = open.as_ref().map(|one| one.from.as_str());
+    let from = from.or(given).or(project).ok_or_else(|| {
+        format!("{named} is in no repository: say which step's repository moved with `--from`")
+    })?;
+    let step = (project != Some(from) && project != Some(to)).then_some(from);
+    let (epic, now) = match project {
+        Some(project) if step.is_none() => {
+            let number = &named[project.len()..];
+            (
+                format!("{from}{number}"),
+                normalize_epic(&format!("{to}{number}"))?,
+            )
+        }
+        _ => (named.to_owned(), named.to_owned()),
+    };
+    let done = relocations(&dir)?
+        .iter()
+        .any(|one| one.from == from && one.to == to);
+    if open.is_none() && (project == Some(to) || (step.is_some() && done)) {
         return Ok(Outcome::ok(vec![format!("relocated already\t{now}")]));
     }
-    let from = open.as_ref().map_or(project, |one| one.from.as_str());
-    let epic = format!("{from}{number}");
     let target = dir.with_file_name(loop_name(&loop_key(&epic_host(&now)?, &now)));
     if target != dir && target.exists() {
         return Err(format!(
@@ -428,32 +468,40 @@ pub fn relocate(args: &LoopRelocateArgs, pace: &Pace) -> Verb {
             target.display()
         ));
     }
+    let act = || {
+        let one = match &open {
+            // Proved before anything was changed.
+            Some(one) => one.clone(),
+            None => Relocation {
+                dir: dir.display().to_string(),
+                from: from.to_owned(),
+                to: to.to_owned(),
+                id: proved(&epic, step, to)?,
+                done: false,
+            },
+        };
+        let mut roots = at_rest(&dir, &epic)?;
+        if open.is_some() && step.is_none() {
+            roots.extend(at_rest(&dir, &now)?);
+        }
+        let mut change = Change {
+            one,
+            dir: target.clone(),
+            write: !args.dry_run,
+            lines: vec![step.map_or_else(
+                || format!("relocate\t{epic}\t{now}"),
+                |from| format!("relocate\t{from}\t{to}"),
+            )],
+        };
+        change.all(&dir, (&epic, &now), &roots)?;
+        Ok(change.lines)
+    };
     let lines = moving::locked(&epic, &dir, false, pace, || {
-        moving::locked(&now, &dir, false, pace, || {
-            let one = match &open {
-                // Proved before anything was changed.
-                Some(one) => one.clone(),
-                None => Relocation {
-                    dir: dir.display().to_string(),
-                    from: from.to_owned(),
-                    to: to.to_owned(),
-                    id: proved(&epic, to)?,
-                    done: false,
-                },
-            };
-            let mut roots = at_rest(&dir, &epic)?;
-            if open.is_some() {
-                roots.extend(at_rest(&dir, &now)?);
-            }
-            let mut change = Change {
-                one,
-                dir: target.clone(),
-                write: !args.dry_run,
-                lines: vec![format!("relocate\t{epic}\t{now}")],
-            };
-            change.all(&dir, (&epic, &now), &roots)?;
-            Ok(change.lines)
-        })
+        if step.is_some() {
+            act()
+        } else {
+            moving::locked(&now, &dir, false, pace, act)
+        }
     })?;
     Ok(Outcome::ok(lines))
 }
@@ -491,10 +539,13 @@ impl Change {
         }
         let own = self.dir.display().to_string();
         let dirs = (self.one.dir.as_str(), own.as_str());
-        moving::relocate(epic, now, dirs)?;
-        wrote()?;
-        installation::relocate(epic, now, dirs)?;
-        wrote()?;
+        // Under a step's repository the epic, and what goes by it, keep theirs.
+        if epic != now {
+            moving::relocate(epic, now, dirs)?;
+            wrote()?;
+            installation::relocate(epic, now, dirs)?;
+            wrote()?;
+        }
         self.epic(now, true)?;
         wrote()?;
         self.file(&place.join("epic"), Self::renamed)?;

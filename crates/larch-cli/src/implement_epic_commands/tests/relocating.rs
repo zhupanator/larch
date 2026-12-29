@@ -3,20 +3,29 @@
 #[cfg(test)]
 mod relocating_tests {
     use super::super::{
-        World, lines,
+        FakeWorkspace, World, block_on, lines,
         loop_ledger::loop_ledger_tests::{Loop, value},
+        publishing::publishing_tests::{inputs, place},
+        reviewed_at,
     };
     use crate::implement_epic_commands::{
-        LoopRelocateArgs,
+        CheckpointArgs, LoopRelocateArgs, RoundFetchArgs, Run,
+        attempts::land,
         binding::Pace,
-        installation, moving,
+        checkpoint::checkpoint_verb,
+        installation, locks, looping, moving,
         recovering::RECOVERED,
         relocating::{relocate, set_test_break},
+        round_files::round_fetch,
     };
     use larch_core::implement_epic::{
         blocks::{self, DurableState},
-        forge::{ForgeKind, Moved},
-        table::{StateTable, Step, StepKind},
+        forge::{ChangeState, ForgeKind, Moved},
+        landing::SentMerge,
+        last_line,
+        relocation::rename_project,
+        rounds::compose_protocol_two_comment,
+        table::{StateTable, Step, StepKind, StepState},
     };
     use std::{
         fs,
@@ -131,8 +140,20 @@ mod relocating_tests {
         fn relocate(&self, to: &str, dry_run: bool) -> Result<Vec<String>, String> {
             let args = LoopRelocateArgs {
                 dir: self.old.clone(),
+                from: None,
                 to: to.to_owned(),
                 dry_run,
+            };
+            relocate(&args, &Pace::fake(0)).map(|outcome| lines(Ok(outcome)))
+        }
+
+        /// `loop-relocate` of the repository of a step.
+        fn relocate_step(&self, from: &str, to: &str) -> Result<Vec<String>, String> {
+            let args = LoopRelocateArgs {
+                dir: self.old.clone(),
+                from: Some(from.to_owned()),
+                to: to.to_owned(),
+                dry_run: false,
             };
             relocate(&args, &Pace::fake(0)).map(|outcome| lines(Ok(outcome)))
         }
@@ -329,6 +350,23 @@ mod relocating_tests {
             "new/r",
             "is not concluded",
         );
+        // A job or an agent that may still act.
+        refused(
+            &|stopped| fs::remove_file(stopped.old.join(RECOVERED)).expect("settled"),
+            "new/r",
+            "is not at rest",
+        );
+        // A live loop, of this very process.
+        refused(
+            &|stopped| {
+                let env = &crate::implement_epic_commands::bindings::env;
+                let locks = looping::epic_locks(stopped.looped.epic, &stopped.old, env);
+                let line = locks::loop_line(std::process::id(), None, &stopped.old, "x");
+                fs::write(locks.expect("locks").looping, line).expect("lock");
+            },
+            "new/r",
+            "a live loop of",
+        );
         // A loop of the present name.
         refused(
             &|stopped| {
@@ -340,6 +378,176 @@ mod relocating_tests {
             "new/r",
             "is a loop of new/r#",
         );
+    }
+
+    /// A relocated run lands its step under the new name: a merge sent before
+    /// the move is checked and not sent again, and a round record posted under
+    /// the old name is fetched (#10130).
+    #[test]
+    fn a_relocated_run_fetches_and_lands_its_step() {
+        let mut stopped = stopped();
+        stopped.relocate("new/r", false).expect("loop-relocate");
+        let epic = format!("new/r#{}", stopped.number);
+        stopped.looped.epic = Box::leak(epic.into_boxed_str());
+        let file = stopped.run.join("continue.md");
+        let looped = &stopped.looped;
+        let started = looped.start_limited(&looped.scratch(), Some("2"), &[], Some(&file), None);
+        let started = started.expect("loop-start");
+        let (dir, _) = looped.run_limited(2, value(&started, "id"), None);
+        let run = Run { dir };
+        let step_dir = run.step_dir("1").expect("step");
+        // The step's PR, its reviews and the merge that was sent for it.
+        let (pr, head) = ("new/r#8".to_owned(), "1".repeat(40));
+        let forge = &looped.world.forge;
+        forge.add_project("new/r");
+        forge.add_change(&pr, "5-x", &head);
+        let mut had = inputs(1, &["a/app#8".to_owned()]);
+        "1".clone_into(&mut had.step);
+        "a/app".clone_into(&mut had.prs[0].source_project);
+        let body = compose_protocol_two_comment("1", "inputs-1.md", "x", &had.text());
+        place(&looped.world, &pr, &body.expect("body"));
+        let mut table = run.table().expect("table");
+        let row = table.get_mut("1").expect("row");
+        row.state = StepState::Agreed;
+        row.mr = vec![pr.clone()];
+        row.head = vec![head.clone()];
+        run.save_table(&table).expect("table");
+        fs::remove_file(step_dir.join("inputs-1.md")).ok();
+        let fetched = round_fetch(&RoundFetchArgs {
+            run: run.dir.clone(),
+            step: "1".to_owned(),
+            prs: Vec::new(),
+        });
+        let fetched = lines(fetched);
+        assert!(
+            !fetched.iter().any(|line| line.contains("skipped")),
+            "{fetched:?}"
+        );
+        let text = fs::read_to_string(step_dir.join("inputs-1.md")).expect("fetched");
+        assert_eq!(text, had.text());
+        fs::remove_file(step_dir.join("inputs-1.md")).expect("removed");
+        reviewed_at(&step_dir, &head);
+        let sent = SentMerge {
+            pr: "a/app#8".to_owned(),
+            head: head.clone(),
+            agreed: head.clone(),
+            queue: false,
+            at: 0,
+        };
+        let sent = rename_project(&sent.line(), "a/app", "new/r");
+        fs::write(step_dir.join("merge-sent.tsv"), sent).expect("sent");
+        {
+            let mut state = forge.state();
+            let change = state.changes.get_mut(&pr).expect("change");
+            change.state = ChangeState::Merged;
+            change.merge_commit = Some("2".repeat(40));
+            state.calls.clear();
+        }
+        let workspace = FakeWorkspace::default();
+        let world = &looped.world;
+        let landed = block_on(land(
+            world.dyn_forge(),
+            &world.pace,
+            &run,
+            &workspace,
+            "1",
+            None,
+        ));
+        let landed = landed.expect("land").join("\n");
+        let last = last_line(&landed);
+        assert!(last.contains("merged"), "{landed}");
+        let calls = forge.state().calls.clone();
+        assert!(
+            !calls.iter().any(|call| call.starts_with("merge ")),
+            "{calls:?}"
+        );
+        assert!(
+            !calls.iter().any(|call| call.contains("a/app")),
+            "{calls:?}"
+        );
+        drop(stopped);
+    }
+
+    /// A `checkpoint` after the move is refused with both places, and what it
+    /// has not written stays for the one after the relocation (#10130).
+    #[test]
+    fn a_checkpoint_after_a_move_keeps_what_it_has_not_written() {
+        let stopped = stopped();
+        let run = Run {
+            dir: stopped.run.clone(),
+        };
+        let mut table = run.table().expect("table");
+        table.get_mut("1").expect("row").state = StepState::Review;
+        run.save_table(&table).expect("table");
+        let transcripts = stopped.looped.scratch().join("transcripts");
+        fs::create_dir_all(transcripts.join("subagents")).expect("transcripts");
+        let table = run.read("state.tsv");
+        let body = stopped.body();
+        let why = checkpoint_verb(&CheckpointArgs {
+            run: run.dir.clone(),
+            transcripts: Some(transcripts),
+            late: false,
+            epic_closed: false,
+            note: None,
+        })
+        .map(|_| ())
+        .expect_err("moved");
+        assert!(why.contains("a/app has moved to new/r"), "{why}");
+        assert!(why.contains("loop-relocate"), "{why}");
+        assert_eq!(run.read("state.tsv"), table);
+        assert_eq!(stopped.body(), body);
+        stopped.relocate("new/r", false).expect("loop-relocate");
+        let table = run.table().expect("table");
+        let row = table.get("1").expect("row");
+        assert_eq!(row.state, StepState::Review);
+        assert_eq!(row.issue.as_deref(), Some("new/r#5"));
+    }
+
+    /// A step's repository moved, and the epic's did not: the loop keeps its
+    /// name and place, and only that repository's is changed.
+    #[test]
+    fn a_steps_repository_is_relocated_alone() {
+        let stopped = stopped();
+        let read = |name: &str| fs::read_to_string(stopped.run.join(name)).expect(name);
+        // Back where it was: here only the step's `b/lib` moves, to `c/lib`.
+        let mut state = stopped.looped.world.forge.state();
+        state.moved_projects.clear();
+        let name = format!("new/r#{}", stopped.number);
+        let mut epic = state.issues.remove(&name).expect("epic");
+        epic.body = epic.body.replace("a/app#5", "b/lib#5");
+        state.issues.insert(stopped.looped.epic.to_owned(), epic);
+        let place = Moved {
+            from: "b/lib".to_owned(),
+            ..there("c/lib")
+        };
+        state.moved_projects.insert("b/lib".to_owned(), place);
+        drop(state);
+        fs::write(stopped.run.join("steps/1/round-1"), "x\tb/lib!8\n").expect("round");
+        let told = stopped.relocate_step("b/lib", "c/lib").expect("relocated");
+        assert_eq!(told[0], "relocate\tb/lib\tc/lib");
+        assert!(stopped.old.exists());
+        assert_eq!(read("epic").trim(), stopped.looped.epic);
+        assert_eq!(read("steps/1/round-1"), "x\tc/lib!8\n");
+        assert_eq!(read("steps/1/merge-sent.tsv"), "a/app#8\n");
+        let body = stopped.looped.world.forge.state().issues[stopped.looped.epic]
+            .body
+            .clone();
+        assert!(
+            body.contains("c/lib#5") && !body.contains("b/lib#5"),
+            "{body}"
+        );
+        let record = installation::loop_dirs(stopped.looped.epic).expect("record");
+        assert_eq!(record, [stopped.old.clone()]);
+        let again = stopped.relocate_step("b/lib", "c/lib").expect("again");
+        assert_eq!(
+            again,
+            [format!("relocated already\t{}", stopped.looped.epic)]
+        );
+        // One that has not moved.
+        let why = stopped
+            .relocate_step("d/lib", "e/lib")
+            .expect_err("not moved");
+        assert!(why.contains("nothing shows"), "{why}");
     }
 
     /// The record of a move to another installation goes along.

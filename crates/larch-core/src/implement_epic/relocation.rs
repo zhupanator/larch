@@ -90,11 +90,11 @@ fn begins(before: &str) -> bool {
     let Some(path) = before.strip_suffix('/') else {
         return !before.bytes().next_back().is_some_and(in_name);
     };
-    let host = path
-        .rfind(|c: char| !c.is_ascii() || !in_name(c as u8))
-        .map_or(path, |at| &path[at + 1..]);
-    (!host.is_empty() && path[..path.len() - host.len()].ends_with("://"))
-        || (host == "repos" && !path.starts_with(host))
+    // A host may have a user before it and a port after it.
+    let host = path.rsplit_once("://").is_some_and(|(_, host)| {
+        !host.is_empty() && !host.contains(|c: char| c == '/' || c.is_whitespace())
+    });
+    host || path.ends_with("/repos")
 }
 
 /// Whether a project's name can end before `after`; a clone's `.git` and a
@@ -124,6 +124,8 @@ mod tests {
             ),
             ("git@github.com:o/r.git", "git@github.com:n/w.git"),
             ("https://github.com/o/r.git", "https://github.com/n/w.git"),
+            ("ssh://git@h:22/o/r.git", "ssh://git@h:22/n/w.git"),
+            ("https://h/x/o/r", "https://h/x/o/r"),
             ("o/r\t8\n", "n/w\t8\n"),
             ("in o/r.", "in n/w."),
             (

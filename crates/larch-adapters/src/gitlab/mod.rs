@@ -34,10 +34,11 @@ use larch_core::{
     ExternalProcessRunner, ProcessCancellation, RuntimeRedactor,
     forge::{LIST_PAGE_SIZES, smaller_page_size},
     gitlab::{
-        GitLabError, GitLabErrorKind, GitLabHost, GitLabToken, GitLabTokenError,
+        GitLabError, GitLabErrorKind, GitLabHost, GitLabProjectPath, GitLabToken, GitLabTokenError,
         GitLabTransportPolicy, GitLabVersion, MINIMUM_GITLAB_VERSION, acquire_gitlab_token,
         unfenced_quick_action_line,
     },
+    implement_epic::forge::Moved,
 };
 use reqwest::{Method, StatusCode, header::HeaderMap};
 use serde::de::DeserializeOwned;
@@ -47,7 +48,10 @@ use std::{
     future::Future,
     path::{Path, PathBuf},
     pin::Pin,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 use url::Url;
@@ -146,6 +150,8 @@ pub struct GitLabClient {
     redactor: Mutex<RuntimeRedactor>,
     /// Serializes this client's issue mutations, as the GitHub runtime does.
     mutation_lock: tokio::sync::Mutex<()>,
+    /// Whether a moved project's old path is refused, reads too (#10130).
+    refuses_moved: Arc<AtomicBool>,
 }
 
 impl GitLabClient {
@@ -196,10 +202,15 @@ impl GitLabClient {
         let mut redactor = RuntimeRedactor::default();
         redactor.register_exact_secret(token.expose().to_owned());
         let redirect_origin = origin.origin();
+        let refuses_moved = Arc::new(AtomicBool::new(false));
+        let refuses = Arc::clone(&refuses_moved);
         let http = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::custom(move |attempt| {
                 if attempt.previous().len() > MAX_REDIRECTS
                     || attempt.url().origin() != redirect_origin
+                    || (refuses.load(Ordering::Relaxed)
+                        && matches!(attempt.status().as_u16(), 301 | 308)
+                        && attempt.previous().first().and_then(named_project).is_some())
                 {
                     attempt.stop()
                 } else {
@@ -226,6 +237,7 @@ impl GitLabClient {
             token: Mutex::new(token.expose().to_owned()),
             redactor: Mutex::new(redactor),
             mutation_lock: tokio::sync::Mutex::new(()),
+            refuses_moved,
         })
     }
 
@@ -245,6 +257,88 @@ impl GitLabClient {
     ) -> Result<Self, GitLabError> {
         let origin = Url::parse(base).expect("test origin");
         Self::build(source, policy, origin, &crate::runtime::Cancellation::new()).await
+    }
+
+    /// From now on fail with [`GitLabErrorKind::Moved`] where a project's old
+    /// path is asked, instead of following a read to its new one. GitLab takes
+    /// no write by the old path, and a run goes by the name in its records.
+    pub fn refuse_moved_projects(&self) {
+        self.refuses_moved.store(true, Ordering::Relaxed);
+    }
+
+    /// The failure when `response` says that the project of `request` moved.
+    /// The words of a write's 405 are only a hint: the project's own route
+    /// says whether that is a move.
+    async fn moved(
+        &self,
+        request: &Request,
+        response: &Response,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Option<GitLabError> {
+        if !self.refuses_moved.load(Ordering::Relaxed) {
+            return None;
+        }
+        let from = named_project(&request.url)?;
+        let status = response.status.as_u16();
+        let route = Request::read(self.rest_url(&["projects", &from], &[]));
+        let own;
+        let answer = match (status, request.idempotency) {
+            (301 | 308, _) => response,
+            (405, Idempotency::Write)
+                if self
+                    .response_detail(&response.body)
+                    .contains("moved project") =>
+            {
+                own = self
+                    .send_once(&route, &self.current_token(), cancellation)
+                    .await;
+                match &own {
+                    Ok(answer) if answer.status.is_success() => return None,
+                    Ok(answer) => answer,
+                    Err(_) => {
+                        let (id, to) = (None, None);
+                        return Some(GitLabError::moved(status, Moved { from, id, to }));
+                    }
+                }
+            }
+            _ => return None,
+        };
+        let id = matches!(answer.status.as_u16(), 301 | 308)
+            .then(|| self.moved_id(&answer.headers))
+            .flatten();
+        let mut to = None;
+        if let Some(id) = id {
+            let route = Request::read(self.rest_url(&["projects", &id.to_string()], &[]));
+            let read = self
+                .send_once(&route, &self.current_token(), cancellation)
+                .await;
+            to = read
+                .ok()
+                .filter(|read| read.status.is_success())
+                .and_then(|read| serde_json::from_slice::<Value>(&read.body).ok())
+                .filter(|project| project.get("id").and_then(Value::as_u64) == Some(id))
+                .and_then(|project| {
+                    let path = project.get("path_with_namespace")?.as_str()?;
+                    GitLabProjectPath::parse(path).ok()
+                })
+                .map(|path| path.as_str().to_owned());
+        }
+        Some(GitLabError::moved(status, Moved { from, id, to }))
+    }
+
+    /// The project's number in a redirect's address, `None` when that is on
+    /// another origin or names none.
+    fn moved_id(&self, headers: &HeaderMap) -> Option<u64> {
+        let address = headers.get(reqwest::header::LOCATION)?.to_str().ok()?;
+        let address = self.origin.join(address).ok()?;
+        if address.origin() != self.origin.origin()
+            || !address.username().is_empty()
+            || address.password().is_some()
+        {
+            return None;
+        }
+        let id = project_segment(&address)?.parse().ok()?;
+        (id > 0).then_some(id)
     }
 
     /// Return the transport policy this client enforces.
@@ -427,7 +521,12 @@ impl GitLabClient {
                         () = tokio::time::sleep(wait) => {}
                     }
                 }
-                _ => return Ok(response),
+                _ => {
+                    return match self.moved(request, &response, cancellation).await {
+                        Some(moved) => Err(moved),
+                        None => Ok(response),
+                    };
+                }
             }
         }
     }
@@ -776,6 +875,22 @@ fn insufficient_scope(headers: &HeaderMap, body: &[u8]) -> Option<String> {
 }
 
 /// Percent-encode one path segment: everything but ASCII letters, digits, `-`, `_`, and `~`.
+/// What a REST URL has in the place of its project: a number or an encoded path.
+fn project_segment(url: &Url) -> Option<&str> {
+    let rest = url
+        .path()
+        .strip_prefix(REST_ROOT)?
+        .strip_prefix("projects/")?;
+    rest.split('/').next()
+}
+
+/// The path of the project that a REST URL names by it.
+fn named_project(url: &Url) -> Option<String> {
+    let segment = project_segment(url)?;
+    let (name, _) = url::form_urlencoded::parse(segment.as_bytes()).next()?;
+    name.contains('/').then(|| name.into_owned())
+}
+
 fn encode_segment(segment: &str) -> String {
     let mut encoded = String::with_capacity(segment.len());
     for byte in segment.bytes() {

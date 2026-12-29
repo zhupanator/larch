@@ -91,15 +91,18 @@ impl fmt::Display for Moved {
         match (&self.to, self.id) {
             (Some(to), Some(id)) => write!(
                 formatter,
-                " to {to} (repository {id}); once no session of the run is live, the operator goes on there with `implement-epic loop-relocate --loop <loop directory> --to {to}`"
+                " to {to} (repository {id}); once no session of the run is live, the operator goes on there with `implement-epic loop-relocate --loop <loop directory> --from {} --to {to}`",
+                self.from
             ),
             (_, id) => {
                 formatter.write_str(", and its new place is unknown")?;
                 if let Some(id) = id {
                     write!(formatter, " (repository {id})")?;
                 }
-                formatter.write_str(
-                    "; find its new name, then the operator goes on there with `implement-epic loop-relocate --loop <loop directory> --to <owner>/<repo>`",
+                write!(
+                    formatter,
+                    "; find its new name, then the operator goes on there with `implement-epic loop-relocate --loop <loop directory> --from {} --to <owner>/<repo>`",
+                    self.from
                 )
             }
         }

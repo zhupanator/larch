@@ -224,10 +224,6 @@ if [ "$(pwd -P)" = "$(cd "$HOME" && pwd -P)" ]; then
 fi
 "#;
 
-fn launcher_header() -> String {
-    format!("# Written by larch. Change accounts with {ACCOUNTS_LAUNCHER}.")
-}
-
 /// The launcher that starts `host` under `home`.
 #[must_use]
 pub fn account_launcher(
@@ -245,8 +241,7 @@ pub fn account_launcher(
             (format!("export {name}={home}\n"), NOT_AT_HOME)
         });
     format!(
-        "#!/bin/sh\n{}\n{}{selected}export CLAUDE_CODE_PLUGIN_CACHE_DIR=\"$HOME/{PLUGINS}\"\n{not_at_home}exec {} \"$@\"\n",
-        launcher_header(),
+        "#!/bin/sh\n# Written by larch. Change accounts with {ACCOUNTS_LAUNCHER}.\n{}{selected}export CLAUDE_CODE_PLUGIN_CACHE_DIR=\"$HOME/{PLUGINS}\"\n{not_at_home}exec {} \"$@\"\n",
         unset(vendors),
         host.executables()[0]
     )
@@ -332,16 +327,31 @@ struct Found {
 /// The largest file that can be a launcher.
 const LAUNCHER_BYTES: u64 = 64 * 1024;
 
-/// The launcher of an account with its own configuration as it is now, for the
-/// one of an earlier larch, `found`. It has to be that one byte for byte.
+/// The launcher of an account with its own configuration as every release up to
+/// 61.3.0 wrote it, without its last line. It stays as it is when what larch
+/// writes changes: an upgrade can come from any of these releases.
+const EARLIER_LAUNCHER: &str = r#"#!/bin/sh
+# Written by larch. Change accounts with larch-accounts.
+unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN ANTHROPIC_AWS_API_KEY ANTHROPIC_BASE_URL CLAUDE_CODE_OAUTH_REFRESH_TOKEN CLAUDE_CODE_OAUTH_TOKEN CLAUDE_CODE_USE_ANTHROPIC_AWS CLAUDE_CODE_USE_BEDROCK CLAUDE_CODE_USE_FOUNDRY CLAUDE_CODE_USE_VERTEX CLAUDE_CONFIG_DIR CODEX_ACCESS_TOKEN CODEX_API_KEY CODEX_HOME CURSOR_API_ENDPOINT CURSOR_API_KEY CURSOR_API_KEY_FILE CURSOR_AUTH_TOKEN CURSOR_AUTH_TOKEN_FILE GROK_BUILD_API_KEY LARCH_ACCOUNT LARCH_ACCOUNTS_DOCUMENT OPENAI_API_KEY OPENAI_BASE_URL
+export CLAUDE_CONFIG_DIR=DIRECTORY
+export CLAUDE_CODE_PLUGIN_CACHE_DIR="$HOME/.claude/plugins"
+"#;
+const EARLIER_LAST_LINE: &str = "exec claude \"$@\"\n";
+
+/// `found` with the refusal, if it is one of an earlier larch byte for byte.
 fn refusing_launcher(host: &dyn AccountVendor, user_home: &Path, found: &str) -> Option<String> {
-    let selects = format!("export {}='", host.home_variable()?);
     let mut lines = found.lines();
-    let selected = lines.find_map(|line| line.strip_prefix(&selects)?.strip_suffix('\''))?;
+    let selected = lines.find_map(|line| {
+        let line = line.strip_prefix("export CLAUDE_CONFIG_DIR='")?;
+        line.strip_suffix('\'')
+    })?;
     let home = PathBuf::from(selected.replace("'\\''", "'"));
-    let text = account_launcher(&account_vendors(), host, &home, user_home);
-    let same = text.contains(NOT_AT_HOME) && launcher_parts(&text) == launcher_parts(found);
-    same.then_some(text)
+    if home == host.default_home(user_home) {
+        return None;
+    }
+    let start = EARLIER_LAUNCHER.replacen("DIRECTORY", &quoted(&home.to_string_lossy()), 1);
+    (launcher_parts(found)? == (&start, EARLIER_LAST_LINE))
+        .then(|| format!("{start}{NOT_AT_HOME}{EARLIER_LAST_LINE}"))
 }
 
 fn unrefusing_launchers(user_home: &Path) -> Found {
@@ -394,8 +404,8 @@ fn starts_at_home(
     }
     let bytes = read_regular(&file.path(), LAUNCHER_BYTES).map_err(named)?;
     let text = String::from_utf8_lossy(&bytes);
-    let selects = format!("export {}=", host.home_variable().unwrap_or_default());
-    if !text.contains(&launcher_header()) || !text.contains(&selects) {
+    let header = EARLIER_LAUNCHER.lines().nth(1).unwrap_or_default();
+    if !text.contains(header) || !text.contains("export CLAUDE_CONFIG_DIR=") {
         return Ok(None);
     }
     // The refusal counts where larch puts it, right before the last line.

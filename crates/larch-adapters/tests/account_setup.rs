@@ -2,7 +2,7 @@
 #![cfg(unix)]
 
 use larch_adapters::{
-    account_files::{INSTALLED_ROOT, account_launcher, launchers_to_refresh, refresh_launchers},
+    account_files::{INSTALLED_ROOT, launchers_to_refresh, refresh_launchers},
     account_health::{AccountReport, inspect_vendors},
     account_leftovers::LoginRecord,
     account_login::{ActionUnderWay, LoginFailure, OperatorPort},
@@ -820,29 +820,37 @@ fn existing_launchers_get_the_refusal_and_nothing_else() {
     let world = set_up(Interface::Terminal);
     let (corporate, private) = (".local/bin/claude-corporate", ".local/bin/claude-private");
     let [set_up, default] = [corporate, private].map(|name| world.read(name));
-    // As it is without the vendor that these tests invent.
-    let selected = set_up.lines().find_map(|line| line.strip_prefix("export CLAUDE_CONFIG_DIR='"));
-    let selected = selected.and_then(|it| it.strip_suffix('\'')).expect("a directory");
-    let vendors = account_vendors();
-    let host = vendors.iter().find(|vendor| vendor.key() == "claude").expect("claude");
-    let written = account_launcher(&vendors, *host, Path::new(selected), &world.home);
-    let refresh = || refresh_launchers(&world.home);
-    assert_eq!(refresh(), Vec::<String>::new());
-    let (before, rest) = written.split_once("if [ . -ef").expect("the refusal");
-    let last = rest.split_once("fi\n").expect("its end").1;
-    let by_hand = r#"# Edited by hand until larch#10229 is fixed: in the home directory, the default
+    // The whole of what 61.3.0 wrote, with the edit made by hand. It stays as
+    // it is, whatever larch writes later.
+    let marked = r#"#!/bin/sh
+# Written by larch. Change accounts with larch-accounts.
+unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN ANTHROPIC_AWS_API_KEY ANTHROPIC_BASE_URL CLAUDE_CODE_OAUTH_REFRESH_TOKEN CLAUDE_CODE_OAUTH_TOKEN CLAUDE_CODE_USE_ANTHROPIC_AWS CLAUDE_CODE_USE_BEDROCK CLAUDE_CODE_USE_FOUNDRY CLAUDE_CODE_USE_VERTEX CLAUDE_CONFIG_DIR CODEX_ACCESS_TOKEN CODEX_API_KEY CODEX_HOME CURSOR_API_ENDPOINT CURSOR_API_KEY CURSOR_API_KEY_FILE CURSOR_AUTH_TOKEN CURSOR_AUTH_TOKEN_FILE GROK_BUILD_API_KEY LARCH_ACCOUNT LARCH_ACCOUNTS_DOCUMENT OPENAI_API_KEY OPENAI_BASE_URL
+export CLAUDE_CONFIG_DIR='/u/own'
+export CLAUDE_CODE_PLUGIN_CACHE_DIR="$HOME/.claude/plugins"
+# Edited by hand until larch#10229 is fixed: in the home directory, the default
 # account's settings would count as a project's and install larch a second time.
 if [ "$(pwd -P)" = "$(cd "$HOME" && pwd -P)" ]; then
   set -- --setting-sources user "$@"
 fi
-"#;
+exec claude "$@"
+"#
+        .replace("/u/own", world.home.join("own").to_str().expect("text"));
+    let refresh = || refresh_launchers(&world.home);
+    assert_eq!(refresh(), Vec::<String>::new());
+    let at = marked.find("# Edited by hand").expect("the edit");
+    let (before, rest) = marked.split_at(at);
+    let last = "exec claude \"$@\"\n";
+    let by_hand = rest.strip_suffix(last).expect("the last line");
+    let refusal = set_up.find("if [ . -ef").expect("the refusal");
+    let refusal = set_up[refusal..].strip_suffix(last).expect("the last line");
+    let written = format!("{before}{refusal}{last}");
     let record = ".local/state/larch/account-launchers.json";
     let digest = |text: &str| larch_core::hex_lower(&Sha256::digest(text));
     let earlier = format!("{before}{last}");
     let recorded = world.read(record).replace(&digest(&set_up), &digest(&earlier));
     // A renamed account's launcher keeps the directory it selects.
     let renamed = ".local/bin/claude-before";
-    for found in [&earlier, &format!("{before}{by_hand}{last}")] {
+    for found in [&earlier, &marked] {
         for name in [corporate, renamed] {
             world.write(name, found);
         }
@@ -876,7 +884,7 @@ fi
         format!("{by_hand}{before}{last}"),
         format!("{before}{last}# mine\n"),
         earlier.replacen("unset ", "unset HOME ", 1),
-        format!("{earlier}{}", &written[before.len()..written.len() - last.len()]),
+        format!("{earlier}{refusal}"),
     ];
     for edit in &edits {
         world.write(renamed, edit);

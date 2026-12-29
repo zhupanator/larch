@@ -326,6 +326,49 @@ fn a_signal_to_larch_ends_the_check_and_records_no_pass() {
     }
 }
 
+/// Both ways in which a check goes when larch stops it at its limit: the signal
+/// ends it, or it is quicker and exits with a status of its own, as `make` does
+/// whose recipe went first. Larch ended it either way, so both are the same end.
+#[test]
+fn a_time_limit_ends_the_check_and_all_it_started_and_keeps_what_it_said() {
+    std::thread::scope(|scope| {
+        for own in [false, true] {
+            scope.spawn(move || {
+                let trap = if own { "trap 'exit 2' TERM\n" } else { "" };
+                let (sandbox, code, answer) = stopped_at_its_limit(&format!("{trap}{PASS}{LINGER}"));
+                Sandbox::assert_gone(&sandbox.pids());
+                let record = sandbox.record();
+                assert_eq!((code, record.exit), (Some(83), 83), "{answer}");
+                assert_eq!((record.end, record.verdict), (CheckEnd::TimedOut, Verdict::TimedOut));
+                assert!(answer.starts_with("check timed out: "), "{answer}");
+                let told = answer.contains("\nwhy: the check exited 2 during the stop\n");
+                assert_eq!(told, own, "{answer}");
+                // What it said before the limit is kept whole, and shown.
+                assert_eq!(sandbox.bytes("stdout.log"), SUITE.as_bytes());
+                let built = "    Finished `test` profile [unoptimized] target(s) in 0.50s\n     Running unittests src/lib.rs (x)\n";
+                assert_eq!(sandbox.bytes("stderr.log"), built.as_bytes());
+                assert!(record.log_complete);
+                assert!(answer.contains("Running unittests src/lib.rs"), "{answer}");
+            });
+        }
+    });
+}
+
+/// `cargo test` with `script` for `cargo`, which its limit stopped once it had
+/// written its pids. A busy machine may take longer than a limit to start the
+/// script, so another check then gets a longer one.
+fn stopped_at_its_limit(script: &str) -> (Sandbox, Option<i32>, String) {
+    for limit in ["1", "5", "25", "125"] {
+        let sandbox = Sandbox::new(script);
+        let (code, answer) = sandbox.run(&["--timeout-s", limit, "cargo", "test"]);
+        let pids = fs::read_to_string(sandbox.path("repo/pids"));
+        if pids.is_ok_and(|text| text.ends_with("ready\n")) {
+            return (sandbox, code, answer);
+        }
+    }
+    panic!("the check never started");
+}
+
 fn signal(pid: u32, signal: Signal) {
     let pid = nix::unistd::Pid::from_raw(i32::try_from(pid).expect("pid"));
     nix::sys::signal::kill(pid, signal).expect("signal");
@@ -562,8 +605,9 @@ fn each_kind_tells_every_end_apart() {
                     assert!(answer.starts_with(&first), "{answer}");
                     if verdict == Verdict::TimedOut {
                         // The limit may pass before a busy machine starts the program,
-                        // so what is kept is asked in the unit tests, which hold the
-                        // clock. Both logs are there all the same.
+                        // so what is kept is asked in
+                        // `a_time_limit_ends_the_check_and_all_it_started_and_keeps_what_it_said`.
+                        // Both logs are there all the same.
                         for name in ["stdout.log", "stderr.log"] {
                             sandbox.bytes(name);
                         }
@@ -735,6 +779,14 @@ fn make_rust_check_passes_only_on_its_evidence() {
         let (code, answer) = sandbox.run(&["make", target]);
         assert_eq!(code, Some(status), "{answer}");
         assert_eq!(sandbox.record().verdict, verdict, "{answer}");
+        if recipe == bad {
+            // The unit tests that answer for `make` end a failed check so too.
+            // GNU make 4 names the place of the target, and make 3.81 doesn't.
+            let log = String::from_utf8(sandbox.bytes("stderr.log")).expect("log");
+            let end = log.strip_prefix("error: a lint\nRUST_CLIPPY_HOOK_RAN=false REASON=clippy-failed\n");
+            let end = end.unwrap_or_else(|| panic!("{log}"));
+            assert_eq!(end.replace("[Makefile:3: ", "["), "make: *** [rust-check] Error 101\n");
+        }
     }
 }
 

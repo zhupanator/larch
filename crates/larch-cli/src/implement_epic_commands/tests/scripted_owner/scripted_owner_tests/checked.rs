@@ -1,9 +1,14 @@
 //! The checks of a scripted owner and fixer (#10053), as their briefs say:
 //! each through `checks run`, and a required one it refuses by itself.
 use super::{Owner, git, last};
-use crate::checks_run_commands::{Refusal, RunArguments, answer};
+use crate::{
+    checks_run_commands::{Refusal, RunArguments, answer},
+    programs::with_test_programs,
+};
 use clap::Parser;
-use std::{fs, path::Path, process::Command};
+use larch_core::ProcessOutput;
+use larch_test_support::{AnsweringRunner, ProcessOutputBuilder};
+use std::{fs, path::Path, process::Command, sync::Arc};
 
 /// The repo's checks: `make rust-check` ends as larch's does and fails until
 /// `x.txt` starts with `X`. `lint.sh` is required and no kind larch takes.
@@ -19,6 +24,22 @@ const FILES: [(&str, &str); 3] = [
     ("lint.sh", "test -s x.txt\n"),
 ];
 
+/// What the real `make rust-check` of [`FILES`] ends with in `clone`.
+fn rust_check(clone: &Path) -> ProcessOutput {
+    let selected = "RUST_CLIPPY_CHANGED_PATHS=x.rs\nRUST_CLIPPY_SELECTED_PACKAGES=x\nRUST_CLIPPY_SELECTED_TARGETS=\nRUST_CLIPPY_COMMAND=cargo clippy --locked\n";
+    let text = fs::read_to_string(clone.join("x.txt")).expect("x.txt");
+    if text.lines().any(|line| line.starts_with('X')) {
+        ProcessOutputBuilder::success()
+            .stdout(format!("{selected}RUST_CLIPPY_HOOK_RAN=true\n"))
+            .stderr("    Finished `dev` profile [unoptimized] target(s) in 0.1s\n")
+    } else {
+        ProcessOutputBuilder::failure(2)
+            .stdout(selected)
+            .stderr("error: x.txt has no X\nmake: *** [rust-check] Error 101\n")
+    }
+    .build()
+}
+
 #[derive(Parser)]
 struct Line {
     #[command(flatten)]
@@ -33,17 +54,22 @@ impl Owner {
         }
     }
 
-    /// `checks run` of `words` in `clone`, its records in the step directory.
+    /// `checks run` of `words` in `clone`, its records in the step directory. Only
+    /// the owners with real programs start `make`.
     fn checked(&self, clone: &Path, words: &[&str]) -> Result<(String, u8), Refusal> {
         let (clone, dir) = (clone.display().to_string(), self.dir.display().to_string());
         let mut line = vec!["run", "--repo-root", &clone, "--tmpdir", &dir];
         line.extend(["--timeout-s", "160", "--"]);
         line.extend(words);
-        answer(
-            &Line::try_parse_from(line)
-                .expect("a line of checks run")
-                .run,
-        )
+        let line = Line::try_parse_from(line).expect("a line of checks run");
+        let checked = || answer(&line.run);
+        if self.real {
+            return checked();
+        }
+        let make = AnsweringRunner::new(|asked| {
+            (asked.line() == ["make", "rust-check"]).then(|| rust_check(&asked.directory))
+        });
+        with_test_programs(Arc::new(make), checked)
     }
 
     /// Every check the repo requires, before a push: a broken `x.txt` fails
@@ -73,12 +99,17 @@ impl Owner {
             .expect_err("refused");
         assert!(refused.why.contains("is no supported check"), "{refused:?}");
         assert_eq!(self.checks_run(), before + 2);
-        let lint = Command::new("sh") // lint-subprocess-via-runner: ok the check's own route, which larch doesn't run
-            .arg("lint.sh")
-            .current_dir(clone)
-            .status()
-            .expect("lint.sh");
-        assert!(lint.success());
+        if self.real {
+            let lint = Command::new("sh") // lint-subprocess-via-runner: ok the check's own route, which larch doesn't run
+                .arg("lint.sh")
+                .current_dir(clone)
+                .status()
+                .expect("lint.sh");
+            assert!(lint.success());
+        } else {
+            let read = fs::read(clone.join("x.txt")).expect("x.txt");
+            assert_ne!(read, b"", "lint.sh");
+        }
         self.log("note", "ran sh lint.sh: passed");
         let log: Vec<String> = self.read("log.md").lines().map(str::to_owned).collect();
         assert!(last(&log).ends_with("ran sh lint.sh: passed"));

@@ -823,7 +823,6 @@ mod design_finalize_commands_tests {
             let entry = fake_registry_entry(&design, "run-1", STEP5C_STEP);
             let row = write_entry_at(&entry, Some(&design.join("registry"))).unwrap();
             let host = FakeProcessHost::new(processes);
-            host.miss_in_ps(4243);
             (entry_in_flight(&host, &row, &entry), row.exists())
         };
         let (daemon, child) = (FAKE_DAEMON_PID, FAKE_CHILD_PID);
@@ -840,8 +839,6 @@ mod design_finalize_commands_tests {
         }
         // Both are gone and a process group of the job is left.
         assert_eq!(in_flight(&[(4242, Live)]), (false, true));
-        // The same with one that `ps` misses (#10202).
-        assert_eq!(in_flight(&[(4243, Live)]), (false, true));
     }
 
     #[test]

@@ -487,7 +487,7 @@ pub use process_identity::{
     DESIGN_STEP3_MISSING_PID_GRACE, DESIGN_STEP3_WRAPPER_DETACHED_FILE, ENV_TEST_PATIENCE_S,
     EVIDENCE_NOT_STORED, IMPLEMENT_STEP5_KILL_LOG_FILE, IMPLEMENT_STEP5_LOOP_IDENTITY_FILE,
     IMPLEMENT_STEP5_WRAPPER_DETACHED_FILE, IdentityProbeOutput, JobGroups, JobStopRequest,
-    KillLogEvent, KillTargetSnapshot, Members, PROBE_ATTEMPTS, PROCESS_IDENTITY_CAPTURE_ATTEMPTS,
+    KillLogEvent, KillTargetSnapshot, PROBE_ATTEMPTS, PROCESS_IDENTITY_CAPTURE_ATTEMPTS,
     PROCESS_IDENTITY_CAPTURE_SLEEP, PROCESS_IDENTITY_PS_TIMEOUT, PS_LSTART_FIELD_COUNT,
     ProcessBirthIdentity, ProcessBirthIdentityProbeOutput, ProcessIdentityHost,
     ProcessIdentityProbeResult, ProcessIdentityValidationPolicy, ProcessRow,

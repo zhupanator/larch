@@ -792,27 +792,22 @@ its groups are the job's, even after the wrapper that started one has exited. A
 descendant that left the session is found through its live parent. Before each
 signal to a group, larch revalidates the recorded birth identity of one of its
 members. A group in the session with no recorded process left to prove it is
-reported as unverified and never signaled. An unreadable process table proves
-nothing, and one cut short by the output limit counts as unreadable. The table
-that `ps` prints is of no single moment: a process may start another one and end
-while it is read, and neither is in it then. So larch also asks the kernel who is
-in the job's sessions, and reads everybody again until two readings are like the
-one before, for at most half a second. Only that proves an absence; otherwise the
-table counts as unreadable (#10202). Whoever may be the job's but isn't proven to
-be, such as a new group in a session that a process of the job made, is reported
-as unverified and never signaled. In each case the teardown fails as below. A
-descendant that left the session and whose parent exited before any look is not
-found, and neither is a process that Linux hides from the user, with `/proc`
-mounted `hidepid`.
+reported as unverified and never signaled. larch reads the process table from
+the kernel, and reads everybody again until two rounds in a row show that no
+session with a member all the time is missing (#10202). A table that does not get
+there within five seconds or the caller's limit, or that cannot be read, proves
+nothing. In each case the teardown fails as below. Whoever is in a session that a
+process of the job made, or may have made since a look saw it, is reported as
+unverified too. A descendant that left the session and whose parent exited before
+any look is not found, and neither is a process that Linux hides from the user,
+with `/proc` mounted `hidepid`. The supervisor's group never gets a signal.
 
 An identity captured during a stop is kept only when a second process table,
 read after the capture, still proves that process to be the job's, so a PID
 reused in between authorizes nothing. One known by its parent alone must still
 have that parent. A group that is still there without such a proof stays known
-and unverified, even when only another member of it is left. When such a
-process may have gone to a session of its own meanwhile, that session is known
-too, as unverified. The group of the supervisor and the daemon never gets a
-signal: work that joined it is only reported. Before the first TERM the stop appends these identities to an owner-only file beside the
+and unverified, even when only another member of it is left. Before the first
+TERM the stop appends these identities to an owner-only file beside the
 registry row, `.<row>.stop.jsonl`, bound to the job by its daemon's PID, start
 time and birth identity. While any of them could not be stored, nothing is
 signaled. The file also holds each TERM twice: the intent before the signal and

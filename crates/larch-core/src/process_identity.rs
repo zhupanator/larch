@@ -15,9 +15,7 @@ use std::{
 
 mod job_groups;
 mod stop_evidence;
-pub use job_groups::{
-    EVIDENCE_NOT_STORED, JobGroups, JobStopRequest, Members, ProcessRow, STOP_TIME_LIMIT,
-};
+pub use job_groups::{EVIDENCE_NOT_STORED, JobGroups, JobStopRequest, ProcessRow, STOP_TIME_LIMIT};
 
 /// Field count for `ps -o lstart=` (weekday month day time year).
 pub const PS_LSTART_FIELD_COUNT: usize = 5;
@@ -351,27 +349,12 @@ pub trait ProcessIdentityHost {
     fn parent_pid(&self) -> i32;
     /// Parent of `pid`, when available.
     fn parent_of(&self, pid: i32) -> Option<i32>;
-    /// Every process with its parent, group and session, or `None` when the
-    /// table cannot be read. An exited one has no session.
-    ///
-    /// The table is of no single moment, so it alone proves no absence: a group
-    /// can be missing that had a member all the time. [`Self::members_checked`]
-    /// can prove one.
+    /// Every live process with its parent, group and session, or `None` when
+    /// the table cannot be read. An exited, unreaped process has no row.
     ///
     /// The default fails closed: a host that cannot answer proves no absence.
     fn process_table(&self) -> Option<Vec<ProcessRow>> {
         None
-    }
-    /// The live processes of `sessions` and of `groups`, and whether nobody can be
-    /// missing.
-    ///
-    /// The default is for hosts whose table is of one moment.
-    fn members_checked(&self, sessions: &BTreeSet<i32>, groups: &BTreeSet<i32>) -> Members {
-        let Some(mut rows) = self.process_table() else {
-            return Members::default();
-        };
-        rows.retain(|row| row.is_member(sessions, groups));
-        Members { rows, whole: true }
     }
     /// Full process table as `(pid, command)` rows, or `None` when it could not
     /// be read whole.

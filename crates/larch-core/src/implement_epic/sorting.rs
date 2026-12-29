@@ -84,6 +84,36 @@ impl Inventory {
         Self { claims }
     }
 
+    /// The claims as they are shown, to the judge or on stdout: a text ends
+    /// where a private key's BEGIN mark stands in it (#10119). An older larch
+    /// kept such answers. The claims' digest is of the whole texts.
+    #[must_use]
+    pub fn shown(&self) -> Self {
+        let cut = |text: &String| {
+            crate::private_key_line(text).map_or_else(
+                || text.clone(),
+                |line| {
+                    let mut kept: Vec<&str> = text.split('\n').take(line - 1).collect();
+                    kept.push("(cut at the BEGIN mark of a private key)");
+                    kept.join("\n")
+                },
+            )
+        };
+        let claims = self.claims.iter().map(|claim| Claim {
+            title: cut(&claim.title),
+            // A key that begins in the title goes on in the text.
+            texts: if crate::private_key_line(&claim.title).is_some() {
+                Vec::new()
+            } else {
+                claim.texts.iter().map(cut).collect()
+            },
+            ..claim.clone()
+        });
+        Self {
+            claims: claims.collect(),
+        }
+    }
+
     /// The claims as a judge reads them: no finder, finding number or grade.
     #[must_use]
     pub fn blinded(&self) -> String {

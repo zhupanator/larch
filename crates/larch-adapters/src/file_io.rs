@@ -1,7 +1,7 @@
 //! UTF-8 filesystem and same-directory atomic publication adapters.
 
 use crate::{ConfinedPath, PathIntent, PathSafetyError, PathSafetyErrorKind, TemporaryRoot};
-use larch_core::{CommentPolicy, EnvFile, KvDocument, KvError, ParseOptions};
+use larch_core::{CommentPolicy, EnvFile, KvDocument, KvError, ParseOptions, durable};
 use std::{
     error::Error,
     fmt,
@@ -498,10 +498,7 @@ fn staged(
         .as_file_mut()
         .flush()
         .map_err(|error| io_error(raw_path, &error))?;
-    temporary
-        .as_file()
-        .sync_all()
-        .map_err(|error| io_error(raw_path, &error))?;
+    durable::flush(temporary.as_file()).map_err(|error| io_error(raw_path, &error))?;
     Ok(temporary)
 }
 
@@ -546,9 +543,7 @@ fn sync_parent(path: &Path) -> Result<(), FileIoError> {
     let parent = path.parent().ok_or_else(|| {
         FileIoError::new(FileIoErrorKind::InvalidPath, path, "path has no parent")
     })?;
-    File::open(parent)
-        .and_then(|directory| directory.sync_all())
-        .map_err(|error| durability_error(path, &error))
+    durable::flush_directory(parent).map_err(|error| durability_error(path, &error))
 }
 
 fn wire_error(path: &Path, error: &KvError) -> FileIoError {
@@ -625,6 +620,27 @@ mod tests {
             0o600
         );
         assert_no_temporary_files(root.path());
+    }
+
+    /// Tests leave out the flushes, so this shows that they are asked for.
+    #[test]
+    #[cfg(debug_assertions)]
+    fn atomic_write_flushes_the_file_and_then_its_directory() {
+        use std::os::unix::fs::MetadataExt as _;
+
+        let directory = tempfile::tempdir().expect("tempdir should create");
+        let root = temporary_root(&directory);
+        let path = root
+            .confine("state.env", PathIntent::Write)
+            .expect("write path should confine");
+
+        let (written, asked) = larch_core::durable::flushes_asked(|| {
+            atomic_write_with(&path, 0o600, |file| file.write_all(b"A=one\n"))
+        });
+
+        written.expect("write should succeed");
+        let inode = |path: &Path| fs::metadata(path).expect("metadata should read").ino();
+        assert_eq!(asked, [inode(path.path()), inode(root.path())]);
     }
 
     #[test]

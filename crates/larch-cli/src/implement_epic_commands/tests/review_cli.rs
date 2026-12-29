@@ -7585,6 +7585,190 @@ fi
         }
     }
 
+    impl Setup {
+        /// A review with one finding whose text is `text`, as its reviewer
+        /// gives it and as its file holds it.
+        fn finding(&self, text: &str) -> (String, String) {
+            let heads = self.heads_line();
+            (
+                format!("{heads}\n## 1. wrong\n{text}\nfindings: 1"),
+                format!("{heads}\n## 1. blocking: wrong\n{text}\n"),
+            )
+        }
+
+        /// An answer that an older larch kept and could not post: `text` as
+        /// the finding of review 1.
+        fn owed_finding(&self, args: &ReviewCliArgs, text: &str) -> String {
+            const FILE: &str = "findings-1-codex.md";
+            let pr = &self.prs[0];
+            assert_eq!(last(&self.outcome(args)), format!("wrote {FILE}"));
+            self.drop_comment(pr, FILE);
+            fs::remove_dir_all(self.dir().join("posting").join(FILE)).expect("no post");
+            let (_, kept) = self.finding(text);
+            self.step_file(FILE, &kept);
+            self.step_file(&format!("owed-{FILE}"), &format!("codex {THREAD}\n"));
+            kept
+        }
+    }
+
+    /// The BEGIN and END marks of a made-up private key.
+    fn key_marks() -> [String; 2] {
+        ["-----BEGIN ", "-----END "].map(|side| format!("{side}RSA PRIVATE KEY-----"))
+    }
+
+    /// #10119: an answer that names a private key's BEGIN mark in prose, or
+    /// holds a key, whole or cut off, is refused by its line, and nothing of it
+    /// is kept, posted, printed or told its reviewer, whatever its form.
+    #[test]
+    fn an_answer_with_a_key_mark_is_refused_before_all_else() {
+        const FILE: &str = "findings-1-codex.md";
+        let [begin, end] = key_marks();
+        for kind in KINDS {
+            let texts = |setup: &Setup| {
+                [
+                    setup.finding(&format!("the text `{begin}` is matched")).0,
+                    setup.finding(&format!("{begin}\nMADE-UP-KEY\n{end}")).0,
+                    setup.finding(&format!("{begin}\nMADE-UP-KEY")).0,
+                    // No counts line: that fault would quote the last line.
+                    format!("{}\n\n\n{begin}\nMADE-UP-KEY", setup.heads_line()),
+                ]
+            };
+            for case in 0..4 {
+                let setup = setup(kind);
+                let clone = setup.clone();
+                let pr = setup.prs[0].clone();
+                let mut args = setup.args(&clone, "review", "1");
+                args.post = Some(pr.clone());
+                setup.answer(&texts(&setup)[case]);
+                let outcome = setup.outcome(&args);
+                assert_eq!(outcome.code, 2, "{:?}", outcome.lines);
+                let line = if case == 3 { 6 } else { 5 };
+                let why = format!("failed the answer's line {line} has the BEGIN mark");
+                assert!(last(&outcome).starts_with(&why), "{:?}", outcome.lines);
+                let printed = outcome.lines.concat();
+                assert!(!printed.contains("MADE-UP-KEY"), "{printed}");
+                assert!(!printed.contains("-----"), "{printed}");
+                assert!(!setup.dir().join(FILE).exists());
+                assert_eq!(setup.on_pr(&pr, FILE), 0);
+
+                setup.answer(&setup.finding("a private key's BEGIN mark is matched").0);
+                args.attempt = Some("2".to_owned());
+                assert_eq!(last(&setup.outcome(&args)), format!("wrote {FILE}"));
+                let told = setup.prompt();
+                assert!(told.contains(&why["failed ".len()..]), "{told}");
+                assert!(!told.contains("-----"), "{told}");
+                assert_eq!(setup.on_pr(&pr, FILE), 1);
+                let posted = setup.bodies(&pr).concat();
+                assert!(!posted.contains("MADE-UP-KEY"), "{posted}");
+            }
+        }
+    }
+
+    /// #10119: a check's own `checked by:` line is dropped from its file, and
+    /// a mark on it is seen all the same: the key after it is never kept.
+    #[test]
+    fn a_key_mark_on_a_dropped_line_is_refused() {
+        let setup = setup(ForgeKind::GitHub);
+        let clone = setup.clone();
+        let args = setup.args(&clone, "review", "1");
+        let [begin, end] = key_marks();
+        setup.answer(&format!(
+            "{}\nchecked by: {begin}\nMADE-UP-KEY\n{end}\nresult: none\nfindings: 0",
+            setup.heads_line()
+        ));
+        let outcome = setup.outcome(&args);
+        assert!(last(&outcome).starts_with("failed the answer's line 4 has"));
+        assert!(!setup.dir().join("findings-1-codex.md").exists());
+    }
+
+    /// #10119: an owed answer with a key mark that can't be set aside stays
+    /// owed: no call is made, and nothing reads it.
+    #[test]
+    fn an_answer_that_cannot_be_set_aside_holds_the_round() {
+        const FILE: &str = "findings-1-codex.md";
+        let setup = setup(ForgeKind::GitHub);
+        let clone = setup.clone();
+        let mut args = setup.args(&clone, "review", "1");
+        args.post = Some(setup.prs[0].clone());
+        let [begin, _] = key_marks();
+        setup.owed_finding(&args, &format!("the text `{begin}` is matched"));
+        let aside = setup.dir().join(format!(".{FILE}.set-aside-{THREAD}"));
+        fs::create_dir(&aside).expect("in the way");
+        let calls = setup.statuses().len();
+        let outcome = setup.outcome(&args);
+        assert_eq!(outcome.code, 5, "{:?}", outcome.lines);
+        assert_eq!(last(&outcome), format!("unconfirmed {FILE}"));
+        assert_eq!(setup.statuses().len(), calls);
+        setup.held_for(&setup.run, FILE);
+        fs::remove_dir(aside).expect("removed");
+        setup.answer(&setup.finding("in words").0);
+        assert_eq!(last(&setup.outcome(&args)), format!("wrote {FILE}"));
+    }
+
+    /// #10119: an answer that an older larch kept, owed and could never post
+    /// is set aside by the same call, whose reviewer is asked again, also in a
+    /// continuation. Then nothing holds the next round.
+    #[test]
+    fn an_owed_answer_with_a_key_mark_is_asked_for_again() {
+        const FILE: &str = "findings-1-codex.md";
+        let [begin, _] = key_marks();
+        for kind in KINDS {
+            for text in [
+                format!("the text `{begin}` is matched"),
+                format!("{begin}\nMADE-UP-KEY"),
+            ] {
+                for continued in [false, true] {
+                    let setup = setup(kind);
+                    let clone = setup.clone();
+                    let pr = setup.prs[0].clone();
+                    let mut args = setup.args(&clone, "review", "1");
+                    args.post = Some(pr.clone());
+                    let kept = setup.owed_finding(&args, &text);
+                    setup.held_for(&setup.run, FILE);
+                    let run = if continued {
+                        setup.continued("run-b")
+                    } else {
+                        Run {
+                            dir: setup.run.dir.clone(),
+                        }
+                    };
+                    args.run = Some(run.dir.clone());
+                    let dir = run.step_dir("s1").expect("dir");
+                    setup.answer(&setup.finding("a private key's BEGIN mark is matched").0);
+                    let outcome = setup
+                        .outcome_in(&run, &args, std::future::pending())
+                        .expect("a call");
+                    assert_eq!(last(&outcome), format!("wrote {FILE}"));
+                    let aside = format!(".{FILE}.set-aside-{THREAD}");
+                    let line = format!(
+                        "set aside {FILE} as {aside}: its line 3 has the BEGIN mark of a private key"
+                    );
+                    assert!(
+                        outcome.lines.iter().any(|said| said.starts_with(&line)),
+                        "{:?}",
+                        outcome.lines
+                    );
+                    assert_eq!(read(&dir, &aside), kept);
+                    let told = setup.prompt();
+                    assert!(told.contains("name it in words"), "{told}");
+                    let resumed = format!("exec resume {THREAD} ");
+                    assert!(setup.last_codex_call().starts_with(&resumed));
+                    assert_eq!(setup.on_pr(&pr, FILE), 1);
+                    let posted = setup.bodies(&pr).concat();
+                    assert!(!posted.contains(&begin), "{posted}");
+                    assert!(!posted.contains("MADE-UP-KEY"), "{posted}");
+                    assert!(!dir.join(format!("owed-{FILE}")).exists());
+                    round_review(&RoundFetchArgs {
+                        run: run.dir,
+                        step: "s1".to_owned(),
+                        prs: setup.prs.to_vec(),
+                    })
+                    .expect("a round");
+                }
+            }
+        }
+    }
+
     /// #9783: a failed retry stopped only once its row is written leaves the
     /// correction for the call that runs again.
     #[test]

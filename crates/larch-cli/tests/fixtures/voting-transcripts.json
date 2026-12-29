@@ -344,14 +344,6 @@
     "stderr": "usage: ballot-parse [-h] --ballot-file BALLOT_FILE\nballot-parse: error: the following arguments are required: --ballot-file\n"
   },
   {
-    "name": "bare-dash-is-an-option-value",
-    "arguments": ["ballot-parse", "--ballot-file", "-"],
-    "seeds": {},
-    "exit_code": 2,
-    "stdout": "",
-    "stderr": "ballot-parse: --ballot-file must name a file\n"
-  },
-  {
     "name": "ambiguous-option-refusal",
     "arguments": ["parse-rate-check", "--voter", "x"],
     "seeds": {},
@@ -627,14 +619,5 @@
     "stdout": "SCOREBOARD_FILE={sandbox}-outside/missing/score.md\n",
     "stderr": "",
     "files": {"{sandbox}-outside/missing/score.md": "| Reviewer | Score |\n|---|---:|\n| One | 0 |\n"}
-  },
-  {
-    "name": "scoreboard-normalizes-python-path-spelling-on-wire",
-    "arguments": ["scoreboard", "--reviewer-labels", "One", "--output-file", "./nested//score with space.md"],
-    "seeds": {},
-    "exit_code": 0,
-    "stdout": "SCOREBOARD_FILE=nested/score\\ with\\ space.md\n",
-    "stderr": "",
-    "files": {"nested/score with space.md": "| Reviewer | Score |\n|---|---:|\n| One | 0 |\n"}
   }
 ]

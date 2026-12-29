@@ -1,7 +1,7 @@
 //! Rust-owned `render plan-review` prompt composition.
 
+use crate::process_scope::{env, eprintln, println};
 use std::{
-    env,
     ffi::OsString,
     fs,
     io::Read as _,

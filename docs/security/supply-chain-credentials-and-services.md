@@ -565,9 +565,11 @@ in production. They also reject `bin/larch` and
 `target/{debug,release}/larch` execution. The GCS adapter confines its
 `cargo build` output and does not execute the resulting binary directly. Only
 verified bootstrap owners may do that. The command registry requires each live Rust-owned
-selector to name a unique shared clean-install fixture. Those fixtures start
-without `bin/larch`, verify version and target before dispatch, and invoke the
-selector only through `scripts/larch.sh`. Issue-registry audit input is typed
+selector to name a unique shared clean-install fixture, which the built
+executable must dispatch. The fixtures of `implement-epic`, the one domain whose
+words `scripts/larch.sh` reads, and four others also start without `bin/larch`
+and go through that script, which verifies version and target before dispatch.
+A test holds the script to passing on every other command unread. Issue-registry audit input is typed
 JSON derived from the canonical owner and plan parsers. It is validation
 evidence, not executable input.
 

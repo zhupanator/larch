@@ -6,6 +6,7 @@
 
 use assert_cmd::Command as AssertCommand;
 use larch_core::checked_run::{CheckEnd, CheckRecord, Verdict};
+use larch_test_support::write_program;
 use std::{
     fs,
     io::Read as _,
@@ -38,9 +39,7 @@ impl Sandbox {
     }
 
     fn program(&self, name: &str, script: &str) {
-        let program = self.path("bin").join(name);
-        fs::write(&program, format!("#!/bin/sh\n{script}")).expect("script");
-        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).expect("mode");
+        write_program(&self.path("bin").join(name), &format!("#!/bin/sh\n{script}"));
     }
 
     fn path(&self, name: &str) -> PathBuf {

@@ -35,7 +35,7 @@ clean_install_test = "clean-install-agent-model-args"
   case. So does every Rust-owned agent, state, background-job, release,
   upgrade, plugin, issue, tracking, review, reporting, and analysis command,
   called or not, except `bootstrap self-check`, which the launcher runs before
-  every case. `INSTALLED_CASE_DOMAINS` lists the exact domains.
+  every command. `INSTALLED_CASE_DOMAINS` lists the exact domains.
 
 The registry also contains one `[[callers]]` row per production path:
 
@@ -117,9 +117,13 @@ so a command with no row and a row with no command each fail. `generate` and
 `stall-recovery` parse their verb from raw arguments and list none, so the test
 reads their verbs from their dispatch code instead.
 
-The shared clean-install matrix starts without `bin/larch`, validates the local
-binary version and target through `scripts/larch.sh`, and reaches the named
-selector. The missing-coverage diagnostic is
+The shared clean-install matrix starts the built executable with each case's
+arguments and environment, and checks its exit status. `scripts/larch.sh` reads
+the words of `implement-epic` commands alone and passes on every other command
+unread, which a test of the script holds it to. So each `implement-epic` case,
+and four others, also go through it: they start without `bin/larch`, and the
+script asks for the version and target before it dispatches exactly that
+command. The missing-coverage diagnostic is
 `clean-install-coverage-missing <domain> <verb>`.
 
 No rule pins the command set of any domain, with one exception: `git-ownership`

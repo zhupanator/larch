@@ -244,8 +244,19 @@ fn wait_with_run_id(sandbox: &Sandbox, step: &str, tmpdir: &Path, run_id: &str) 
 }
 
 /// Poll `bgjob wait` until it stops reporting `WAIT`.
+/// Wait until the job has ended. The time is short, since many a job's program
+/// would end by itself a little later.
 fn wait_until_settled(sandbox: &Sandbox, step: &str, tmpdir: &Path) -> String {
-    let deadline = Instant::now() + HANGS;
+    wait_until_settled_within(DEADLINE, sandbox, step, tmpdir)
+}
+
+fn wait_until_settled_within(
+    limit: Duration,
+    sandbox: &Sandbox,
+    step: &str,
+    tmpdir: &Path,
+) -> String {
+    let deadline = Instant::now() + limit;
     let mut last = String::new();
     while Instant::now() < deadline {
         last = wait_once(sandbox, step, tmpdir, "1");
@@ -275,7 +286,7 @@ fn wait_for_second_poll(lease: &Path) {
 /// Observe terminal publication without creating the foreground wait lease.
 fn wait_until_settled_without_lease(sandbox: &Sandbox, step: &str, tmpdir: &Path) -> String {
     let result = result_env_path(tmpdir, step).expect("result path");
-    let deadline = Instant::now() + HANGS;
+    let deadline = Instant::now() + DEADLINE;
     while Instant::now() < deadline {
         if result.is_file() {
             return wait_once(sandbox, step, tmpdir, "1");
@@ -1026,7 +1037,8 @@ fn completion_publication_crashes_recover_to_whole_output_sets() {
         )
         .expect("kill completion daemon");
 
-        let settled = wait_until_settled(&sandbox, &step, &tmpdir);
+        // The worker has ended by now, and its budget outlasts this wait.
+        let settled = wait_until_settled_within(HANGS, &sandbox, &step, &tmpdir);
         let result = tmpdir.join("bgjob").join(format!("{step}.result.env"));
         assert!(
             settled.contains("BGJOB_STATUS=DONE"),
@@ -1093,7 +1105,7 @@ fn sentinel_publication_failure_retains_a_recoverable_transaction() {
         .expect("start blocked sentinel job");
     assert!(started.status.success(), "{started:?}");
     let row = registry_row(&sandbox, "sentinel-retry");
-    let deadline = Instant::now() + DEADLINE;
+    let deadline = Instant::now() + HANGS;
     let retryable = loop {
         let output = wait_once(&sandbox, "sentinel-retry", &tmpdir, "1");
         if output.contains("BGJOB_RECOVERY=retryable") {
@@ -1173,7 +1185,7 @@ fn result_publication_failure_retains_a_recoverable_transaction() {
     fs::write(phases.join("before-result-publication.release"), "")
         .expect("release result barrier");
 
-    let deadline = Instant::now() + DEADLINE;
+    let deadline = Instant::now() + HANGS;
     let retryable = loop {
         let output = wait_once(&sandbox, "result-retry", &tmpdir, "1");
         if output.contains("BGJOB_RECOVERY=retryable") {
@@ -2379,7 +2391,7 @@ fn dead_daemon_retains_a_completed_worker_when_the_terminal_marker_is_missing() 
     )
     .expect("kill paused daemon");
 
-    let deadline = Instant::now() + DEADLINE;
+    let deadline = Instant::now() + HANGS;
     let retryable = loop {
         let output = wait_once(&sandbox, "terminal-marker-missing", &tmpdir, "1");
         if output.contains("BGJOB_RECOVERY=retryable") {

@@ -222,6 +222,17 @@ fn elsewhere(route: &str, to: Option<u64>) -> Failure {
     )
 }
 
+/// What `read` gave, `None` for a failure that is no move.
+///
+/// # Errors
+/// The failure of a repository that moved.
+fn unless_moved<T>(read: Result<T, Failure>) -> Result<Option<T>, Failure> {
+    match read {
+        Err(failure) if failure.kind == FailureKind::Moved => Err(failure),
+        read => Ok(read.ok()),
+    }
+}
+
 /// The file of the workflow of `run`, without the ref it was read at. One of
 /// another repository's has that before it.
 fn run_file(run: &Value) -> String {
@@ -2669,16 +2680,19 @@ impl GitHubRunForge<'_> {
 
     /// Whether the branch `base` may want a PR up to date: only rules that
     /// were read and say otherwise answer no.
-    async fn wants_up_to_date(&self, project: &str, base: &str) -> bool {
+    ///
+    /// # Errors
+    /// The failure of a repository that moved: no later read answers.
+    async fn wants_up_to_date(&self, project: &str, base: &str) -> Result<bool, Failure> {
         let Ok(repository) = repository(project) else {
-            return true;
+            return Ok(true);
         };
-        let protection = self.protection_of(&repository, base, "").await;
-        let rulesets = self.rulesets_of(&repository, base).await;
-        match (protection, rulesets) {
-            (Ok(protection), Ok(rulesets)) => approvals::strict(&protection, &rulesets),
+        let protection = unless_moved(self.protection_of(&repository, base, "").await)?;
+        let rulesets = unless_moved(self.rulesets_of(&repository, base).await)?;
+        Ok(match (protection, rulesets) {
+            (Some(protection), Some(rulesets)) => approvals::strict(&protection, &rulesets),
             _ => true,
-        }
+        })
     }
 
     /// The review decision and open threads of the PR `change`.
@@ -3120,7 +3134,7 @@ impl GitHubRunForge<'_> {
                 if review.kind == ReviewKind::Approval)
             && let Some(project) = project_of(change)
         {
-            read.behind = self.wants_up_to_date(project, &read.base).await;
+            read.behind = self.wants_up_to_date(project, &read.base).await?;
         }
         Ok(read)
     }

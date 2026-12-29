@@ -157,9 +157,7 @@ validate-tools: $(VALIDATE_DRIVER)
 	@$(VALIDATE_RUN) tools
 
 # For use while working. It gives no receipt.
-validate-quick:
-	@$(MAKE) --no-print-directory -k -j 8 validate-linters VALIDATE_CHANGED=1
-	@$(MAKE) --no-print-directory $(VALIDATE_DRIVER)
+validate-quick: $(VALIDATE_DRIVER)
 	@$(VALIDATE_RUN) quick
 
 # Every linter that CI runs, at CI's versions. Each prints its output whole, and

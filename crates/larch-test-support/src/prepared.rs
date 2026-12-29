@@ -43,7 +43,9 @@ type Setups = Mutex<HashMap<Key, Arc<OnceLock<Setup>>>>;
 /// calls copy its folder, on macOS as one `clonefile`. The repositories in it
 /// keep their objects in one pack. In a copy the addresses in their settings
 /// lead into the copy, and an unchanged file is unchanged for `git` too. So
-/// give the key everything that `build` uses, and return ids, not paths.
+/// give the key everything that `build` uses, and return ids, not paths. Don't
+/// prepare what a test asks of loose objects or of the dates of a repository's
+/// files: a copy has others.
 ///
 /// # Panics
 /// When the setup can't be built or copied, and when a file outside the

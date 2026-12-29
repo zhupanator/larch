@@ -3,7 +3,10 @@
 //! lists what it carries out; `tests/in_process_git.rs` compares each form with
 //! the installed `git`.
 
-use std::path::{Path, PathBuf};
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+};
 
 use git2::{Config, ConfigLevel, Oid, Repository, RepositoryOpenFlags, Signature, Time};
 
@@ -141,21 +144,13 @@ impl<'a> Call<'a> {
             "config" => self.config(rest),
             "fetch" => self.fetch(rest),
             "init" => self.init(rest),
-            "log" => self.log(rest),
             "ls-files" => self.ls_files(rest),
             "merge" => self.merge(rest),
-            "mv" => self.mv(&parse(verb, rest, &[], &[])),
             "push" => self.push(rest),
-            "read-tree" => self.read_tree(rest),
             "remote" => self.remote(rest),
             "reset" => self.reset(rest),
-            "rev-list" => self.rev_list(rest),
             "rev-parse" => self.rev_parse(rest),
-            "rm" => self.rm(&parse(verb, rest, &["-q", "--cached", "-f", "-r"], &[])),
-            "show" => self.show(rest),
-            "stash" => self.stash(rest),
             "status" => self.status(rest),
-            "symbolic-ref" => self.symbolic_ref(rest),
             "tag" => self.tag(rest),
             "update-index" => self.update_index(rest),
             "update-ref" => self.update_ref(rest),
@@ -265,17 +260,21 @@ fn check_settings(config: &Config) -> Result<(), String> {
     Ok(())
 }
 
-/// Refuse attributes, which may change the bytes of a file.
+/// Refuse attributes, which may change the bytes of a file, beside or above any
+/// file of the index.
 #[track_caller]
 fn check_attributes(repository: &Repository) -> Result<(), String> {
-    let name = ".gitattributes";
     let mut there = repository.commondir().join("info/attributes").exists();
     if let Some(top) = repository.workdir() {
-        there |= top.join(name).exists();
-        let index = repository.index().map_err(said)?;
-        there |= index
+        let mut folders = BTreeSet::from([PathBuf::new()]);
+        for entry in repository.index().map_err(said)?.iter() {
+            let path = PathBuf::from(String::from_utf8_lossy(&entry.path).into_owned());
+            there |= path.ends_with(".gitattributes");
+            folders.extend(path.ancestors().skip(1).map(Path::to_owned));
+        }
+        there |= folders
             .iter()
-            .any(|entry| entry.path.rsplit(|byte| *byte == b'/').next() == Some(name.as_bytes()));
+            .any(|folder| top.join(folder).join(".gitattributes").exists());
     }
     if there {
         unsupported("a command under attributes");

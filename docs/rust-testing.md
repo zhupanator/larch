@@ -174,10 +174,11 @@ command fails; `git_try` returns a `Result`. Commands that read return what `git
 prints; the others return nothing of what `git` tells a person. It writes real
 repositories, which larch and the installed `git` read.
 
-- It carries out a closed list of forms, and panics on any other: `init`, `config`,
-  `add`, `rm`, `mv`, `commit`, `checkout`, `branch`, `tag`, `reset`, `merge`,
-  `clone`, `fetch`, `push`, `remote`, `update-ref`, `symbolic-ref`,
-  `update-index`, `read-tree`, `stash`, `rev-parse`, `rev-list`, `log`, `show`,
+- It is for the simple commands of a setup, and no second `git`. A test whose
+  subject is what `git` does runs the real one, as an integration test.
+- It carries out a closed list of forms, and panics on any other: `init`, `config`
+  to set a value, `add`, `commit`, `checkout`, `branch`, `tag`, `reset`, `merge`,
+  `clone`, `fetch`, `push`, `remote`, `update-ref`, `update-index`, `rev-parse`,
   `ls-files` and `status --porcelain`, each with the switches that its code in
   `crates/larch-test-support/src/in_process_git/` names.
 - A new form needs a contract in `crates/larch-test-support/tests/in_process_git.rs`,
@@ -186,8 +187,8 @@ repositories, which larch and the installed `git` read.
   log aren't those of `git`.
 - Every commit has one identity, unless the repository's settings or `-c` name
   another, and one date, so the same commands give the same ids each time.
-- It follows the settings of the repository alone, and refuses a command under a
-  setting that it doesn't know, and under attributes.
+- It refuses a command under a setting of the repository that it doesn't know, and
+  under attributes.
 - Conflicts, hooks, filters, signing, linked worktrees, locks, SHA-256, partial and
   shallow clones and networks stay with the real `git` in an integration test, or
   with a stored repository. `merge_conflicts` only tells whether two commits
@@ -198,10 +199,11 @@ repositories, which larch and the installed `git` read.
 
 `prepared(key, build)` builds a setup once in a process and gives each test a
 private copy, on macOS as one `clonefile` of the whole folder. Give the key all
-that `build` uses: two setups with one key are one setup. In a copy, addresses in the repositories' settings and logs lead
-into the copy, its index knows its files, and all objects are in one pack. Return
-ids from `build`, never paths. A file outside the repositories' own that names the
-folder is refused.
+that `build` uses: two setups with one key are one setup. In a copy, addresses in
+the repositories' settings and logs lead into the copy, its index knows its files,
+and all objects are in one pack. Return ids from `build`, never paths. A file outside the repositories' own that names the
+folder is refused. Don't prepare what a test asks of loose objects or of the dates
+of a repository's files, since a copy has others.
 
 `RunFolder` is a folder of a test in place of `tempfile::TempDir`. On a managed Mac
 each deleted file costs as much as a new one, up to a millisecond, so dropping it

@@ -9,7 +9,7 @@ use git2::{
 
 use super::{
     Answer, Call,
-    create::{drop_empty_sections, lay_out, quoted},
+    create::{lay_out, quoted},
     current_branch, failed, parse, said, unsupported,
 };
 
@@ -30,11 +30,6 @@ impl Call<'_> {
             ["set-url", name, url] => {
                 repository.find_remote(name).map_err(said)?;
                 repository.remote_set_url(name, url)
-            }
-            ["remove" | "rm", name] => {
-                repository.remote_delete(name).map_err(said)?;
-                drop_empty_sections(&repository.commondir().join("config"))?;
-                Ok(())
             }
             ["get-url", name] => {
                 let remote = repository.find_remote(name).map_err(said)?;
@@ -78,7 +73,12 @@ impl Call<'_> {
             unsupported("push without a branch");
         }
         let mut remote = self.remote_of(&repository, name)?;
-        let served = Repository::open(remote.url().map_err(said)?).map_err(said)?;
+        let served = Call {
+            directory: remote.url().map_err(said)?.into(),
+            arguments: &[],
+            settings: Vec::new(),
+        }
+        .open()?;
         if !served.is_bare() {
             unsupported("push to a repository with a worktree");
         }
@@ -132,12 +132,7 @@ impl Call<'_> {
     }
 
     pub fn fetch(&self, rest: &[&str]) -> Answer {
-        let parsed = parse(
-            "fetch",
-            rest,
-            &["-q", "--no-tags", "--tags", "--prune"],
-            &[],
-        );
+        let parsed = parse("fetch", rest, &["-q", "--no-tags"], &[]);
         let repository = self.open_to_change()?;
         let names = parsed.all();
         let current = current_branch(&repository)?;
@@ -162,20 +157,24 @@ impl Call<'_> {
         if specs.is_empty() && remote.name().map_err(said)?.is_none() {
             unsupported("fetch of a folder without refs");
         }
+        let served = Repository::open(remote.url().map_err(said)?).map_err(said)?;
+        for spec in specs {
+            // libgit2 says nothing of a ref that isn't there.
+            let from = spec.trim_start_matches('+').split(':').next();
+            let from = from.unwrap_or_default();
+            if !from.contains('*') && served.find_reference(from).is_err() {
+                return Err(format!("couldn't find remote ref {from}"));
+            }
+        }
         for spec in &remote.fetch_refspecs().map_err(said)? {
             check_fetched(spec.map_err(said)?, onto);
         }
         let mut options = FetchOptions::new();
         options.download_tags(if parsed.has("--no-tags") {
             AutotagOption::None
-        } else if parsed.has("--tags") {
-            AutotagOption::All
         } else {
             AutotagOption::Auto
         });
-        if parsed.has("--prune") {
-            options.prune(git2::FetchPrune::On);
-        }
         remote
             .fetch(specs, Some(&mut options), None)
             .map_err(said)?;
@@ -255,7 +254,14 @@ fn check_fetched(spec: &str, onto: Option<&str>) {
     let Some((_, to)) = spec
         .strip_prefix('+')
         .and_then(|spec| spec.split_once(':'))
-        .filter(|(from, to)| from.starts_with("refs/") && to.starts_with("refs/"))
+        .filter(|(from, to)| {
+            // A `*` ends both or neither. Tags have rules of their own.
+            let plain = |name: &str| {
+                let name = name.strip_suffix("/*").unwrap_or(name);
+                name.starts_with("refs/") && !name.starts_with("refs/tags") && !name.contains('*')
+            };
+            plain(from) && plain(to) && from.ends_with('*') == to.ends_with('*')
+        })
     else {
         unsupported("fetch of anything but +refs/<there>:refs/<here>");
     };
@@ -328,6 +334,9 @@ fn whole(
         return Err(format!(
             "unable to delete '{target}': remote ref does not exist"
         ));
+    }
+    if target.starts_with("refs/tags/") && !forced && served.find_reference(&target).is_ok() {
+        unsupported("push to a tag that is there");
     }
     Ok(format!("{plus}{source}:{target}"))
 }

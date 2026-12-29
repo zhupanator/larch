@@ -100,15 +100,23 @@ impl SystemProcessIdentityHost {
 
     fn pgrep_group_by_program(&self, process_group_id: i32) -> Option<Vec<i32>> {
         let process_group_text = process_group_id.to_string();
-        match self.run_host_utility(
-            HostUtilityProgram::Pgrep,
-            &["-g", &process_group_text],
-            Duration::from_secs(5),
-        ) {
+        let answer = self
+            .host_utility_output(
+                HostUtilityProgram::Pgrep,
+                &["-g", &process_group_text],
+                Duration::from_secs(5),
+                ANSWER_LIMIT,
+            )
+            .ok()?;
+        if answer.stdout_truncated() {
+            return None;
+        }
+        match exit_code_and_stdout(&answer) {
             // It names somebody, or its answer can't be trusted.
             Ok((0, stdout)) => {
                 let members = parse_pid_list(&stdout);
-                (!members.is_empty() && members.len() == stdout.lines().count()).then_some(members)
+                let whole = members.len() == stdout.lines().count() && !members.contains(&0);
+                (!members.is_empty() && whole).then_some(members)
             }
             // `pgrep` reserves 1 for a successful empty match.
             Ok((1, _)) => Some(Vec::new()),
@@ -876,7 +884,7 @@ fn parse_pid_list(stdout: &str) -> Vec<i32> {
 #[cfg(target_os = "macos")]
 fn kernel_group_members(group: i32, in_time: &dyn Fn() -> bool) -> Option<Vec<i32>> {
     // 0 is the asking program's own group for `pgrep`, and `killpg(1)` is everyone.
-    if group <= 1 {
+    if group <= 1 || !in_time() {
         return None;
     }
     let number = u32::try_from(group).ok()?;
@@ -909,6 +917,9 @@ fn kernel_group_members(group: i32, in_time: &dyn Fn() -> bool) -> Option<Vec<i3
 /// process and end, or leave the group, before it is looked at. The second list
 /// then names the new one, and the reading starts again. A process that both
 /// lists name, and that `group_of` can't find, has ended and waits to be reaped.
+///
+/// A member may end right after it was looked at, so the answer can name one that
+/// has just gone, but it leaves nobody out.
 #[cfg(target_os = "macos")]
 fn settled_members(
     list: impl Fn() -> Option<Vec<i32>>,

@@ -183,6 +183,10 @@ fn seed_tracked_tree(root: &Path) {
         b"fixture authority\n",
     );
     seed_skill_run_lifecycle_fixture(root);
+    seed_inventories(root);
+}
+
+fn seed_inventories(root: &Path) {
     write(
         root,
         "crates/larch-lint/data/reserved-skill-names.toml",

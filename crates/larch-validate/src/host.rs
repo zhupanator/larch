@@ -504,7 +504,10 @@ mod tests {
                 host.sleep(Duration::from_millis(2));
             }
             let told = program.told();
-            children::stop_family(&host, program.pid()).expect("nothing is left");
+            // Its end was taken, so only its group is still its own.
+            let taken = [(program.pid(), true)];
+            let gone = children::stop_seen(&host, home.path(), &taken, children::Seen::new());
+            assert_eq!(gone, Ok(true), "nothing is left");
             told
         };
         let kept = told("echo out; echo secret >&2");

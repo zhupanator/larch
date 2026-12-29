@@ -351,7 +351,9 @@ impl Worker<'_> {
             Some(End::Cancelled { during }) => {
                 Some(Stop::Failed(format!("cancelled during {during}")))
             }
-            Some(End::Trouble(why)) => Some(Stop::Failed(why)),
+            // A program that can't be started or looked after says nothing
+            // of the code.
+            Some(End::Trouble(why)) => Some(Stop::Broken(why)),
         };
         if failures.is_empty() && left.is_none() {
             return stop.map_or(Ok(()), Err);
@@ -648,6 +650,16 @@ mod tests {
             );
             assert!(!scene.host.was_asked("--tests"));
         }
+    }
+
+    #[test]
+    fn a_program_that_cannot_be_started_is_a_problem_of_the_machine() {
+        let scene = scene(false, "");
+        scene.host.unstartable.set(Some("a/a-1"));
+        let status = result(&scene, false);
+        assert_eq!(status, "MACHINE a/a-1 can't start\n");
+        assert!(!scene.request.path(FAILED_CHECK).exists());
+        assert!(!scene.host.was_asked("git push"));
     }
 
     /// The step keeps its name, whichever program fails, since a failure counts

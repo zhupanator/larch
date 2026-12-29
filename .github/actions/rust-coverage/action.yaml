@@ -25,7 +25,7 @@ runs:
           *) printf 'invalid Rust coverage phase mode: %s\n' "$RUST_COVERAGE_PHASE_MODE" >&2; exit 1 ;;
         esac
         case "${RUST_COVERAGE_EXECUTION_ROLE:?}" in
-          combined|dependencies|test-shard)
+          combined|dependencies|candidates|test-shard)
             coverage_run_tests=true
             ;;
           programs)
@@ -64,7 +64,7 @@ runs:
             coverage_primary_shard=false
             coverage_run_policy=false
             ;;
-          test-shard) coverage_run_policy=false ;;
+          test-shard|candidates) coverage_run_policy=false ;;
           policy)
             coverage_primary_shard=false
             coverage_run_policy=true
@@ -487,7 +487,9 @@ runs:
             integration) selection=(--package larch-cli --lib --test integration) ;;
             other) selection=(--workspace --exclude larch-cli) ;;
           esac &&
-          eval "$(cargo llvm-cov show-env --sh)" &&
+          # A failed command inside `eval` would leave a build without counters.
+          environment="$(cargo llvm-cov show-env --sh)" &&
+          eval "$environment" &&
           unset CARGO_LLVM_COV_SHOW_ENV &&
           cargo nextest run "${selection[@]}" --all-features --locked \
             --target-dir "$coverage_target_dir" --no-run &&
@@ -511,10 +513,11 @@ runs:
         elif [ "$RUST_COVERAGE_EXECUTION_ROLE" != doctests ]; then
           run_timed compilation compile_policy_coverage
         fi
-        if [ "$RUST_COVERAGE_EXECUTION_ROLE" = dependencies ]; then
-          # The trusted publisher needs only the compiled dependencies.
-          exit 0
-        fi
+        case "$RUST_COVERAGE_EXECUTION_ROLE" in
+          # The trusted publisher needs only the compiled dependencies, and its
+          # candidates only them, `larch` and the tools.
+          dependencies|candidates) exit 0 ;;
+        esac
         # Reuse the coverage-instrumented target and compiler environment.
         # This keeps required doctests visible and locked without rebuilding
         # the workspace in Cargo's default target directory.
@@ -677,7 +680,7 @@ runs:
         retention-days: 1
     - name: Run plugin validations with coverage executable
       id: plugin-validation
-      if: success() && steps.coverage-init.outputs.primary == 'true'
+      if: success() && steps.coverage-init.outputs.primary == 'true' && env.RUST_COVERAGE_EXECUTION_ROLE != 'candidates'
       env:
         LLVM_PROFILE_FILE: ${{ runner.temp }}/larch-coverage-validation-%p.profraw
       shell: bash
@@ -706,7 +709,7 @@ runs:
     # The whole runs of /implement-epic answer git from stored answers. This runs
     # them once with the installed git and compares what it says and writes.
     - name: Compare the stored git answers of the whole runs
-      if: success() && steps.coverage-init.outputs.primary == 'true' && steps.coverage-init.outputs.run-tests == 'true' && env.COVERAGE_COMPARE_WHOLE_RUN_GIT != 'false'
+      if: success() && steps.coverage-init.outputs.primary == 'true' && steps.coverage-init.outputs.run-tests == 'true' && env.RUST_COVERAGE_EXECUTION_ROLE != 'candidates'
       env:
         LARCH_COLLECT_GIT: ${{ runner.temp }}/whole-run-git.txt
       shell: bash
@@ -737,7 +740,7 @@ runs:
           "$((finished - started))" "$outcome" "$result" >> "$COVERAGE_TIMING_FILE"
         exit "$result"
     - name: Run bootstrap integration with coverage executable
-      if: success() && steps.coverage-init.outputs.primary == 'true' && env.COVERAGE_RUN_BOOTSTRAP_INTEGRATION == 'true'
+      if: success() && steps.coverage-init.outputs.primary == 'true' && env.COVERAGE_RUN_BOOTSTRAP_INTEGRATION == 'true' && env.RUST_COVERAGE_EXECUTION_ROLE != 'candidates'
       env:
         LARCH_TEST_RUST_BINARY: ${{ github.workspace }}/target/llvm-cov-target/debug/larch
         RUST_CI_MODE: full
@@ -749,7 +752,7 @@ runs:
         bash scripts/test-rust-integration-consumer.sh
         LARCH_BINARY="$LARCH_TEST_RUST_BINARY" make test-findings-classification
     - name: Upload Rust coverage report
-      if: success() && !contains(fromJSON('["dependencies", "programs", "doctests"]'), env.RUST_COVERAGE_EXECUTION_ROLE)
+      if: success() && !contains(fromJSON('["dependencies", "candidates", "programs", "doctests"]'), env.RUST_COVERAGE_EXECUTION_ROLE)
       uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
       with:
         name: rust-coverage-lcov${{ env.COVERAGE_LCOV_ARTIFACT_SUFFIX }}
@@ -766,7 +769,7 @@ runs:
       # A successful merge-group run may stage this bundle for trusted-main
       # policy-cache publication. Keep its source SHA, checksum, and version
       # beside the executable so promotion can reject stale or altered input.
-      if: success() && steps.coverage-init.outputs.primary == 'true' && env.COVERAGE_RUN_BOOTSTRAP_INTEGRATION == 'true' && github.event_name == 'merge_group'
+      if: success() && env.RUST_COVERAGE_EXECUTION_ROLE == 'candidates' && github.event_name == 'merge_group'
       shell: bash
       run: |
         set -euo pipefail
@@ -942,7 +945,7 @@ runs:
       shell: bash
       run: |
         set -euo pipefail
-        CLAUDE_PLUGIN_ROOT="$GITHUB_WORKSPACE" LARCH_BINARY="$GITHUB_WORKSPACE/target/llvm-cov-target/debug/larch" \
+        CLAUDE_PLUGIN_ROOT="$GITHUB_WORKSPACE" LARCH_BINARY="$RUNNER_TEMP/coverage-larch-preserved" \
           "$GITHUB_WORKSPACE/scripts/larch.sh" ci stage-main-cache-candidate \
           --artifact-name main-cache-cargo-nextest-candidate \
           --cache-class cargo-nextest \
@@ -970,7 +973,7 @@ runs:
       shell: bash
       run: |
         set -euo pipefail
-        CLAUDE_PLUGIN_ROOT="$GITHUB_WORKSPACE" LARCH_BINARY="$GITHUB_WORKSPACE/target/llvm-cov-target/debug/larch" \
+        CLAUDE_PLUGIN_ROOT="$GITHUB_WORKSPACE" LARCH_BINARY="$RUNNER_TEMP/coverage-larch-preserved" \
           "$GITHUB_WORKSPACE/scripts/larch.sh" ci stage-main-cache-candidate \
           --artifact-name main-cache-cargo-llvm-cov-candidate \
           --cache-class cargo-llvm-cov \

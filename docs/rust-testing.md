@@ -696,7 +696,8 @@ follows:
   the other crates. They run on machines of their own, since rustc works on one
   crate with little more than one core, and start before the selection has
   decided. Each uploads a nextest archive for the jobs of its own run. In
-  partial and skip mode nothing uses them, and no check judges them.
+  partial and skip mode nothing uses them, but the required checks still ask
+  for their success.
 - `rust-full-shards`, `rust-full-policy`, `rust-full-whole-run-git` and
   `rust-full-doctests` are the other full-mode producers; `rust-partial` and
   `rust-skip` are the mutually exclusive alternatives. `rust-coverage` is the
@@ -804,11 +805,14 @@ that of any push run of `CI`. What installed versions do with it:
 
 ### Rust coverage shard count
 
-The production matrix uses four hash partitions. This is a measured tradeoff,
-not a claim that hash partitioning balances test runtime exactly. The policy
-job runs in parallel with every test shard. A resize changes only the test
-matrix; the stable merger expects one policy report in addition to the
-configured shard count.
+The production matrix uses 16 hash partitions. This is a measured tradeoff,
+not a claim that hash partitioning balances test runtime exactly. The shards
+compile nothing: they run the programs of the three builds, so one more shard
+costs its setup, not one more build. The policy job runs in parallel with them.
+A resize changes only the test matrix; `rust-coverage` expects the counters of
+the policy job in addition to those of the configured shard count.
+
+The next measurement is from the time when every shard compiled the workspace.
 
 [Merge-group run 32695855775](https://github.com/character-ai/larch/actions/runs/32695855775)
 measured shard 1 at 470 seconds and the other three shards at 286 to 331
@@ -985,7 +989,7 @@ and the `skills/implement-epic` files larch-core compiles in (`prices.tsv`,
 select `full`. `rust-coverage` remains the stable
 required status: it accepts either all successful full-mode producers or one
 successful alternative (`rust-partial` or `rust-skip`), with every unselected
-producer skipped, the builds excepted. An unavailable selector defaults to `full`, and the
+producer skipped. The three builds must succeed in every mode. An unavailable selector defaults to `full`, and the
 aggregate passes only when that full path succeeds. The
 merge group is the per-merge full-run backstop; manual dispatch provides a
 full rerun. To force the full
@@ -1192,7 +1196,8 @@ A final production claim needs three comparable warm full-path successful
 direct URL and the results for every `rust-full shard N` cell, `rust-full
 policy`, `rust-coverage`, `rust-gate`, and
 the selected producer's bootstrap integration step.
-For every sample, link each build's coverage-timing TSV and the LCOV artifact. Record each job duration, cache hit
+The jobs do not run after a merge now, so this evidence needs a workflow that
+runs them there. For every sample, link each build's coverage-timing TSV and the LCOV artifact. Record each job duration, cache hit
 or miss, restored bytes and restore time, compile time, cache-save outcome and
 time, and end-to-end time. Keep warm exact hits separate from cold or miss
 samples. Report raw values and medians. A pull-request or manual run does not

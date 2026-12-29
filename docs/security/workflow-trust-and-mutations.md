@@ -1013,8 +1013,9 @@ full mode it requires the three builds of the test programs, every
 `rust-full-shards` matrix cell, and the parallel `rust-full-policy` producer.
 Those jobs take the programs of their own run and commit alone. The aggregate
 requires the coverage counters of each of them before it applies the combined
-line gate to one report. The builds start before the selection has decided, so
-in partial and skip mode they are not judged. The separately required `rust-gate`
+line gate to one report. The builds start before the selection has decided, and
+must succeed in every mode. The aggregate also requires the doctests and the
+comparison with the installed Git. The separately required `rust-gate`
 validates lint, dependency policy, the doctests, the comparison with the
 installed Git, and the raw producer-result shape without
 waiting for `rust-coverage`; either required status fails closed. An

@@ -51,7 +51,7 @@ fn selected_rust_paths_own_bootstrap_integration_without_python_checks() {
 
     assert_contains_all(
         &section(&workflow, "\n  rust-full-cache-candidates:"),
-        &["COVERAGE_RUN_BOOTSTRAP_INTEGRATION: \"true\""],
+        &["RUST_COVERAGE_EXECUTION_ROLE: candidates"],
     );
     assert_contains_all(
         &action,
@@ -161,7 +161,7 @@ fn trusted_base_cache_key_cutovers_fall_back_to_full_rust_ci() {
 }
 
 /// What a gate says when the jobs it needs ended as `result` tells.
-fn gate_passes(gate: &str, mode: &str, result: &dyn Fn(&str) -> String) -> bool {
+fn gate_answer(gate: &str, mode: &str, result: &dyn Fn(&str) -> String) -> (bool, String) {
     let workflow = read(".github/workflows/ci.yaml");
     let job = section(&workflow, &format!("\n  {gate}:"));
     let name = match gate {
@@ -206,59 +206,96 @@ fn gate_passes(gate: &str, mode: &str, result: &dyn Fn(&str) -> String) -> bool 
             command.env(variable, fill(&format!("${{{{ {value}")));
         }
     }
-    command.output().expect("run gate").status.success()
+    let output = command.output().expect("run gate");
+    (
+        output.status.success(),
+        String::from_utf8(output.stdout).expect("UTF-8"),
+    )
 }
 
-/// A skipped check counts as passed on GitHub, so the two required checks have
-/// to refuse every job that did not do its work.
+/// A skipped check counts as passed on GitHub, so each of the two required
+/// checks has to refuse every job that did not do its work, and say which.
 #[test]
 fn a_required_rust_check_refuses_each_job_that_did_not_do_its_work() {
+    const BUILDS: [(&str, &str); 3] = [
+        ("rust-full-unit-programs", "rust-full unit programs"),
+        (
+            "rust-full-integration-programs",
+            "rust-full integration programs",
+        ),
+        ("rust-full-other-programs", "rust-full other programs"),
+    ];
+    const FULL: [(&str, &str); 4] = [
+        ("rust-full-doctests", "rust-full doctests"),
+        ("rust-full-shards", "rust-full shard"),
+        ("rust-full-policy", "rust-full policy"),
+        ("rust-full-whole-run-git", "rust-full whole-run-git"),
+    ];
+    const OTHER: [(&str, &str); 2] = [
+        ("rust-partial", "rust-partial"),
+        ("rust-skip", "rust-skip"),
+    ];
     let workflow = read(".github/workflows/ci.yaml");
-    let needs = |gate: &str| {
-        let job = section(&workflow, &format!("\n  {gate}:"));
-        let (_, list) = job.split_once("    needs: [").expect("needs");
-        let (list, _) = list.split_once(']').expect("needs");
-        list.split(", ").map(str::to_owned).collect::<Vec<_>>()
+    let own = |gate| match gate {
+        "rust-gate" => &[("rust-lint", "rust-lint"), ("rust-deny", "rust-deny")][..],
+        _ => &[],
     };
-    let gates = ["rust-gate", "rust-coverage"].map(|gate| (gate, needs(gate)));
-    for mode in ["full", "partial", "skip"] {
-        let expected = |job: &str| {
-            let of_mode = match job {
-                "rust-partial" => mode == "partial",
-                "rust-skip" => mode == "skip",
-                // The builds start before the mode is known.
-                _ => mode == "full" || !job.starts_with("rust-full-") || job.ends_with("-programs"),
+    for gate in ["rust-gate", "rust-coverage"] {
+        let jobs = [own(gate), &BUILDS, &FULL, &OTHER].concat();
+        let section = section(&workflow, &format!("\n  {gate}:"));
+        let (_, list) = section.split_once("    needs: [").expect("needs");
+        let (list, _) = list.split_once(']').expect("needs");
+        let needs = list
+            .split(", ")
+            .filter(|id| *id != "rust-selection")
+            .collect::<Vec<_>>();
+        assert_eq!(
+            needs,
+            jobs.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+            "{gate}"
+        );
+        for mode in ["full", "partial", "skip"] {
+            let expected = |job: &str| {
+                let runs = match job {
+                    "rust-partial" => mode == "partial",
+                    "rust-skip" => mode == "skip",
+                    _ => mode == "full" || !FULL.iter().any(|(id, _)| *id == job),
+                };
+                if runs { "success" } else { "skipped" }.to_owned()
             };
-            if of_mode { "success" } else { "skipped" }.to_owned()
-        };
-        for (gate, needs) in &gates {
-            assert!(gate_passes(gate, mode, &expected), "{gate} {mode}");
-            for wrong in needs {
-                if wrong == "rust-selection" || (mode != "full" && wrong.ends_with("-programs")) {
-                    continue;
-                }
+            assert!(gate_answer(gate, mode, &expected).0, "{gate} {mode}");
+            for (wrong, name) in &jobs {
                 for result in ["success", "failure", "cancelled", "skipped", ""] {
-                    if result != expected(wrong) {
-                        let planted = |job: &str| {
-                            if job == wrong {
-                                result.to_owned()
-                            } else {
-                                expected(job)
-                            }
-                        };
+                    if result == expected(wrong) {
+                        continue;
+                    }
+                    let planted = |job: &str| {
+                        if job == *wrong {
+                            result.to_owned()
+                        } else {
+                            expected(job)
+                        }
+                    };
+                    let (passes, says) = gate_answer(gate, mode, &planted);
+                    assert!(!passes, "{gate} passes {mode} with {wrong} {result:?}");
+                    // `implement-epic ci-wait` finds the job by this line.
+                    if ["failure", "cancelled"].contains(&result) {
                         assert!(
-                            !gate_passes(gate, mode, &planted),
-                            "{gate} passes {mode} with {wrong} {result:?}"
+                            says.contains(&format!("::error::{name} result={result}\n")),
+                            "{gate} {mode} {wrong} {result}: {says}"
                         );
                     }
                 }
             }
         }
     }
-    // Each job of the full path is behind one of them.
+    // Each job of the full path is behind both of them.
     for (id, _) in jobs(&workflow) {
         if id.starts_with("rust-full-") && id != "rust-full-cache-candidates" {
-            assert!(gates.iter().any(|(_, needs)| needs.contains(&id)), "{id}");
+            assert!(
+                BUILDS.iter().chain(&FULL).any(|(known, _)| *known == id),
+                "{id}"
+            );
         }
     }
 }
@@ -268,7 +305,7 @@ fn the_required_rust_checks_always_run_and_name_the_job_that_failed() {
     let workflow = read(".github/workflows/ci.yaml");
     for (id, needle) in [
         ("rust-coverage", "::error::rust-full shard result=%s"),
-        ("rust-gate", "::error::${lane% *} result=failure"),
+        ("rust-gate", "::error::${lane% *} result=${lane##* }"),
     ] {
         assert_contains_all(
             &section(&workflow, &format!("\n  {id}:")),
@@ -280,7 +317,6 @@ fn the_required_rust_checks_always_run_and_name_the_job_that_failed() {
         );
     }
     assert!(!section(&workflow, "\n  rust-gate:").contains("rust-coverage"));
-    // `implement-epic ci-wait` finds a job by the name in the gate's line.
     for part in ["unit", "integration", "other"] {
         assert_contains_all(
             &workflow,
@@ -311,11 +347,11 @@ fn the_stored_git_data_is_compared_once_before_and_after_a_merge() {
     assert!(after_merge.contains("make check-stored-git\n"));
     let tests = section(&after_merge, "\n  tests:");
     assert!(tests.contains("uses: ./.github/actions/rust-coverage"));
-    assert!(!tests.contains("COVERAGE_COMPARE_WHOLE_RUN_GIT"));
+    assert!(tests.contains("RUST_COVERAGE_EXECUTION_ROLE: test-shard"));
     assert_contains_all(
         &read(".github/actions/rust-coverage/action.yaml"),
         &[
-            "steps.coverage-init.outputs.run-tests == 'true' && env.COVERAGE_COMPARE_WHOLE_RUN_GIT != 'false'",
+            "steps.coverage-init.outputs.run-tests == 'true' && env.RUST_COVERAGE_EXECUTION_ROLE != 'candidates'",
             "/debug/store-git\" whole-run check \"$LARCH_COLLECT_GIT\"",
         ],
     );

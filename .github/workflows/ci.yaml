@@ -857,7 +857,8 @@ jobs:
   # Compiling is most of it, and rustc works on a crate with little more than one
   # core. So three machines compile a part of the test programs each, and start
   # before the selection has decided. The other jobs run what they built, and
-  # compile nothing. When the selection is not full, nothing uses the builds.
+  # compile nothing. When the selection is not full, nothing uses the builds, but
+  # the gates still ask for them: a red job is never passed over.
   rust-full-unit-programs:
     name: rust-full unit programs
     if: github.event_name != 'push'
@@ -897,8 +898,8 @@ jobs:
 
   # A merge-group run stages what the trusted publication workflow, the sole
   # cache writer, may take for main. That needs the whole workspace in one target
-  # directory, so this job compiles it, and runs a part of the tests. It is no
-  # proof of the tests: the publisher asks for its success, the gates don't.
+  # directory, so this job compiles it, and runs no test. The publisher asks for its
+  # success; the gates don't.
   rust-full-cache-candidates:
     name: rust-full cache candidates
     if: github.event_name == 'merge_group'
@@ -920,14 +921,10 @@ jobs:
       COVERAGE_PROFILE_BENCHMARK: "false"
       COVERAGE_PROFILE_SAMPLE: "1"
       RUST_COVERAGE_PHASE_MODE: sequential
-      RUST_COVERAGE_EXECUTION_ROLE: test-shard
-      COVERAGE_SHARD_INDEX: "1"
-      COVERAGE_SHARD_COUNT: "4"
+      RUST_COVERAGE_EXECUTION_ROLE: candidates
       COVERAGE_LCOV_ARTIFACT_SUFFIX: "-cache-candidates"
       COVERAGE_TIMING_ARTIFACT_SUFFIX: "-opt0-sample1-cache-candidates"
-      COVERAGE_RUN_BOOTSTRAP_INTEGRATION: "true"
-      # `rust-full whole-run-git` does it.
-      COVERAGE_COMPARE_WHOLE_RUN_GIT: "false"
+      COVERAGE_RUN_BOOTSTRAP_INTEGRATION: "false"
       COVERAGE_TARGET_CACHE_ENABLED: "true"
       COVERAGE_TARGET_CACHE_SCHEMA: "v3"
       COVERAGE_TARGET_CACHE_KEY_PREFIX: "coverage-target-deps"
@@ -951,13 +948,6 @@ jobs:
           sparse-checkout-cone-mode: false
       - id: main-cache-keys
         uses: ./.github/actions/main-cache-keys
-      # `checks run-relevant` spawns `pre-commit`; install it so the coverage
-      # run can exercise that path (#8616).
-      - uses: actions/setup-python@v6
-        with:
-          python-version: "3.11"
-      - name: Install pre-commit for relevant-checks coverage
-        run: python -m pip install pre-commit
       - uses: ./.github/actions/rust-coverage
         env:
           CARGO_INPUTS_CACHE_KEY: ${{ steps.main-cache-keys.outputs.cargo-inputs }}
@@ -1359,7 +1349,7 @@ jobs:
   # shard and of the policy scan, and applies the 88% line gate to it.
   rust-coverage:
     name: rust-coverage
-    needs: [rust-selection, rust-full-unit-programs, rust-full-integration-programs, rust-full-other-programs, rust-full-shards, rust-full-policy, rust-partial, rust-skip]
+    needs: [rust-selection, rust-full-unit-programs, rust-full-integration-programs, rust-full-other-programs, rust-full-doctests, rust-full-shards, rust-full-policy, rust-full-whole-run-git, rust-partial, rust-skip]
     if: always() && github.event_name != 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -1379,6 +1369,8 @@ jobs:
           FULL_UNIT_RESULT: ${{ needs.rust-full-unit-programs.result }}
           FULL_INTEGRATION_RESULT: ${{ needs.rust-full-integration-programs.result }}
           FULL_OTHER_RESULT: ${{ needs.rust-full-other-programs.result }}
+          FULL_DOCTESTS_RESULT: ${{ needs.rust-full-doctests.result }}
+          FULL_WHOLE_RUN_GIT_RESULT: ${{ needs.rust-full-whole-run-git.result }}
           PARTIAL_RESULT: ${{ needs.rust-partial.result }}
           SELECTION_MODE: ${{ needs.rust-selection.outputs.mode }}
           SELECTION_RESULT: ${{ needs.rust-selection.result }}
@@ -1391,13 +1383,15 @@ jobs:
             mode=full
             printf '::warning::rust-selection result=%s; requiring the full Rust path.\n' "$SELECTION_RESULT"
           fi
+          test "$FULL_UNIT_RESULT" = success || { printf '::error::rust-full unit programs result=%s\n' "$FULL_UNIT_RESULT"; exit 1; }
+          test "$FULL_INTEGRATION_RESULT" = success || { printf '::error::rust-full integration programs result=%s\n' "$FULL_INTEGRATION_RESULT"; exit 1; }
+          test "$FULL_OTHER_RESULT" = success || { printf '::error::rust-full other programs result=%s\n' "$FULL_OTHER_RESULT"; exit 1; }
           case "$mode" in
             full)
-              test "$FULL_UNIT_RESULT" = success || { printf '::error::rust-full unit programs result=%s\n' "$FULL_UNIT_RESULT"; exit 1; }
-              test "$FULL_INTEGRATION_RESULT" = success || { printf '::error::rust-full integration programs result=%s\n' "$FULL_INTEGRATION_RESULT"; exit 1; }
-              test "$FULL_OTHER_RESULT" = success || { printf '::error::rust-full other programs result=%s\n' "$FULL_OTHER_RESULT"; exit 1; }
               test "$FULL_SHARDS_RESULT" = success || { printf '::error::rust-full shard result=%s\n' "$FULL_SHARDS_RESULT"; exit 1; }
               test "$FULL_POLICY_RESULT" = success || { printf '::error::rust-full policy result=%s\n' "$FULL_POLICY_RESULT"; exit 1; }
+              test "$FULL_WHOLE_RUN_GIT_RESULT" = success || { printf '::error::rust-full whole-run-git result=%s\n' "$FULL_WHOLE_RUN_GIT_RESULT"; exit 1; }
+              test "$FULL_DOCTESTS_RESULT" = success || { printf '::error::rust-full doctests result=%s\n' "$FULL_DOCTESTS_RESULT"; exit 1; }
               test "$PARTIAL_RESULT" = skipped || { printf '::error::rust-partial result=%s\n' "$PARTIAL_RESULT"; exit 1; }
               test "$SKIP_RESULT" = skipped || { printf '::error::rust-skip result=%s\n' "$SKIP_RESULT"; exit 1; }
               ;;
@@ -1405,12 +1399,16 @@ jobs:
               test "$PARTIAL_RESULT" = success || { printf '::error::rust-partial result=%s\n' "$PARTIAL_RESULT"; exit 1; }
               test "$FULL_SHARDS_RESULT" = skipped || { printf '::error::rust-full shard result=%s\n' "$FULL_SHARDS_RESULT"; exit 1; }
               test "$FULL_POLICY_RESULT" = skipped || { printf '::error::rust-full policy result=%s\n' "$FULL_POLICY_RESULT"; exit 1; }
+              test "$FULL_WHOLE_RUN_GIT_RESULT" = skipped || { printf '::error::rust-full whole-run-git result=%s\n' "$FULL_WHOLE_RUN_GIT_RESULT"; exit 1; }
+              test "$FULL_DOCTESTS_RESULT" = skipped || { printf '::error::rust-full doctests result=%s\n' "$FULL_DOCTESTS_RESULT"; exit 1; }
               test "$SKIP_RESULT" = skipped || { printf '::error::rust-skip result=%s\n' "$SKIP_RESULT"; exit 1; }
               ;;
             skip)
               test "$SKIP_RESULT" = success || { printf '::error::rust-skip result=%s\n' "$SKIP_RESULT"; exit 1; }
               test "$FULL_SHARDS_RESULT" = skipped || { printf '::error::rust-full shard result=%s\n' "$FULL_SHARDS_RESULT"; exit 1; }
               test "$FULL_POLICY_RESULT" = skipped || { printf '::error::rust-full policy result=%s\n' "$FULL_POLICY_RESULT"; exit 1; }
+              test "$FULL_WHOLE_RUN_GIT_RESULT" = skipped || { printf '::error::rust-full whole-run-git result=%s\n' "$FULL_WHOLE_RUN_GIT_RESULT"; exit 1; }
+              test "$FULL_DOCTESTS_RESULT" = skipped || { printf '::error::rust-full doctests result=%s\n' "$FULL_DOCTESTS_RESULT"; exit 1; }
               test "$PARTIAL_RESULT" = skipped || { printf '::error::rust-partial result=%s\n' "$PARTIAL_RESULT"; exit 1; }
               ;;
             *) printf '::error::invalid Rust CI mode=%s\n' "$mode"; exit 1 ;;
@@ -1466,12 +1464,14 @@ jobs:
           cargo llvm-cov report --ignore-filename-regex "$RUST_COVERAGE_IGNORE_REGEX" \
             --lcov --output-path "$report"
           # Without the counters of a program its lines would be missing, not red.
+          crates="$(jq -er '.workspace_members as $members | .packages[] | select(.id | IN($members[])) | .manifest_path | split("/")[-2] | select(. != "larch-test-support")' "$target/nextest/cargo-metadata.json")"
+          test -n "$crates"
           while IFS= read -r crate; do
             grep -q "^SF:.*/crates/$crate/src/" "$report" || {
               printf '::error::the coverage report has no line of %s\n' "$crate"
               exit 1
             }
-          done < <(jq -r '.workspace_members as $members | .packages[] | select(.id | IN($members[])) | .manifest_path | split("/")[-2] | select(. != "larch-test-support")' "$target/nextest/cargo-metadata.json")
+          done <<< "$crates"
           LC_ALL=C awk -F: -v minimum="$RUST_COVERAGE_MIN_LINES" '
             $1 == "LF" {
               found_records++
@@ -1751,20 +1751,19 @@ jobs:
           skip_result="${{ needs.rust-skip.result }}"
           [ "$lint_result" = success ] || { echo "::error::rust-lint result=$lint_result"; exit 1; }
           [ "$deny_result" = success ] || { echo "::error::rust-deny result=$deny_result"; exit 1; }
-          # The builds run before the selection is known, so they count only where
-          # the full path does.
-          if [ "$partial_result" != success ] && [ "$skip_result" != success ]; then
-            for lane in "rust-full unit programs $full_unit_result" \
-              "rust-full integration programs $full_integration_result" \
-              "rust-full other programs $full_other_result"; do
-              [ "${lane##* }" = success ] || { echo "::error::${lane% *} result=${lane##* }"; exit 1; }
-            done
-          fi
-          # `implement-epic ci-wait` reads `<display name> result=failure` as a failure of that job alone.
+          # `implement-epic ci-wait` reads `<display name> result=failure`, or
+          # `cancelled`, as an end of that job alone.
+          for lane in "rust-full unit programs $full_unit_result" \
+            "rust-full integration programs $full_integration_result" \
+            "rust-full other programs $full_other_result"; do
+            [ "${lane##* }" = success ] || { echo "::error::${lane% *} result=${lane##* }"; exit 1; }
+          done
           for lane in "rust-full shard $full_shards_result" "rust-full policy $full_policy_result" \
             "rust-full whole-run-git $full_git_result" "rust-full doctests $full_doctests_result" \
             "rust-partial $partial_result" "rust-skip $skip_result"; do
-            [ "${lane##* }" != failure ] || { echo "::error::${lane% *} result=failure"; exit 1; }
+            case "${lane##* }" in
+              failure|cancelled) echo "::error::${lane% *} result=${lane##* }"; exit 1 ;;
+            esac
           done
           case "$full_shards_result:$full_policy_result:$full_git_result:$full_doctests_result:$partial_result:$skip_result" in
             success:success:success:success:skipped:skipped|skipped:skipped:skipped:skipped:success:skipped|skipped:skipped:skipped:skipped:skipped:success) ;;

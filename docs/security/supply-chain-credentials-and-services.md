@@ -277,10 +277,10 @@ rewrites that one provenance field to `refs/heads/main` and rechecks the bundle.
 The `trusted-main-rust-policy` cache is a distinct executable cache, not a
 compiler-output cache or an artifact-provenance substitute. Only the trusted
 publisher may save it, and only after an exact successful merge-group source
-for the newly landed `main` SHA produced the shard-1 coverage binary and the
-stable aggregate proved both its plugin validation and the same-SHA policy
-job. Its exact key binds the runner OS and architecture plus tracked crate Rust
-sources (not generated target output),
+for the newly landed `main` SHA produced the coverage binary in its
+`rust-full cache candidates` job and the stable aggregate proved the same-SHA
+policy job, which runs the plugin validation. Its exact key binds the runner OS
+and architecture plus tracked crate Rust sources (not generated target output),
 root and crate manifests, root or crate build scripts, lockfile, toolchain, and
 Cargo configuration. It has no restore-key fallback.
 For a pull request, the isolated base checkout's trusted cache-key action

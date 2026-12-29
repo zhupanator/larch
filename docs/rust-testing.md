@@ -12,6 +12,10 @@ crate-local tests where the dependency graph permits it.
 - `write_program` writes an executable script by way of another process, so no
   child that a parallel test forks can hold it open and make Linux refuse to run
   it (`Text file busy`).
+- `link_program` installs a program that Cargo built, `larch` above all, as a
+  symbolic link. No test copies one, unless a regular file is its subject:
+  macOS checks each new or changed executable file when it first runs, which
+  takes seconds for `larch`, also after a hard link to it is made.
 - `TestEnvironment` builds a complete child environment without changing the
   test process. Call `env_clear` before applying its iterator to a command.
 - `TestClock` implements the core wall, monotonic, and async clock ports.
@@ -22,8 +26,8 @@ crate-local tests where the dependency graph permits it.
   to `implement-epic wait` on the test's thread.
 - `FakeProcessRunner` records typed requests and returns queued outcomes.
   `ProcessOutputBuilder` creates byte-exact success and failure results.
-- `VendorProcessHarness` installs the Cargo-built fake `claude`, `codex`, and
-  `cursor` binaries on a private complete `PATH`. `VendorScript` replays ordered
+- `VendorProcessHarness` links the Cargo-built fake `claude`, `codex`, and
+  `cursor` binaries into a private complete `PATH`. `VendorScript` replays ordered
   stdout and stderr chunks, bounded inter-chunk delays, an exit code, or a
   never-exit process. A never-exit script may spawn a chain of at most two
   descendants in separate process groups and record their PIDs so timeout tests

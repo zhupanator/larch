@@ -59,7 +59,9 @@ fn output(sandbox: &Path, binary: &Path, root: &Path, verb: &[&str]) -> std::pro
         .expect("run larch")
 }
 
+/// Put `script` at `path` as a file of its own, never through a link there.
 fn executable(path: &Path, script: &str) {
+    let _ = fs::remove_file(path);
     put(path, script.as_bytes());
     let mut mode = fs::metadata(path).expect("mode").permissions();
     std::os::unix::fs::PermissionsExt::set_mode(&mut mode, 0o755);
@@ -196,14 +198,19 @@ fn an_upgrade_runs_the_original_and_a_changed_one_stops() {
 /// The version this build's executable reports.
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// Put this build's larch at `binary`, afresh.
-fn put_larch(binary: &Path) {
-    let _ = fs::remove_file(binary);
-    fs::copy(cargo_bin("larch"), binary).expect("larch");
+/// An executable of `version` that `scripts/larch.sh` takes for larch and that
+/// checks nothing: it notes that it ran, prints the sandbox's `say` and exits
+/// with its `code`.
+fn stand_in(sandbox: &Path, version: &str) -> String {
+    let target = r#"$(uname -m | sed s/arm64/aarch64/)-$([ "$(uname)" = Darwin ] && echo apple-darwin || echo unknown-linux-gnu)"#;
+    let at = sandbox.display();
+    format!(
+        "#!/bin/sh\ncase \"$1\" in --version) echo 'larch {version}'; exit;; bootstrap) printf '{{\"schema_version\":1,\"version\":\"{version}\",\"target\":\"%s\"}}\\n' \"{target}\"; exit;; esac\nprintf '%s\\n' \"{version} $CLAUDE_PLUGIN_ROOT $*\" >> \"{at}/ran\"\n[ ! -f \"{at}/say\" ] || cat \"{at}/say\"\n[ ! -f \"{at}/code\" ] || exit \"$(cat \"{at}/code\")\"\n"
+    )
 }
 
-/// This build as the plugin installed in the sandbox: its root, its script
-/// and its executable.
+/// This version as the plugin installed in the sandbox, with a [`stand_in`]
+/// for larch: its root, its script and its executable.
 fn plugin_here(sandbox: &Path) -> (PathBuf, PathBuf, PathBuf) {
     let root = sandbox.join("cache").join(VERSION);
     let script = root.join("scripts/larch.sh");
@@ -212,8 +219,7 @@ fn plugin_here(sandbox: &Path) -> (PathBuf, PathBuf, PathBuf) {
     let plugin = format!("{{\n  \"name\": \"larch\",\n  \"version\": \"{VERSION}\"\n}}\n");
     put(&root.join(".claude-plugin/plugin.json"), plugin.as_bytes());
     let binary = root.join("bin/larch");
-    fs::create_dir_all(root.join("bin")).expect("bin");
-    put_larch(&binary);
+    executable(&binary, &stand_in(sandbox, VERSION));
     (root, script, binary)
 }
 
@@ -232,14 +238,20 @@ fn the_script_compares_the_executable_before_it_runs_or_installs_one() {
     let temp = TempDir::new().expect("sandbox");
     let sandbox = fs::canonicalize(temp.path()).expect("sandbox");
     let (root, script, binary) = plugin_here(&sandbox);
-    let install = || put_larch(&binary);
+    let install = || executable(&binary, &stand_in(&sandbox, VERSION));
     make_run(&sandbox);
     let files = [".claude-plugin/plugin.json", "scripts/larch.sh"];
     keep(&sandbox, &pin(&root, VERSION, &sha(&binary), &files));
-    let (done, why) = log(&sandbox, &script, &root, "the original");
-    assert!(done, "{why}");
+    let original = |text: &str| {
+        let (done, why) = log(&sandbox, &script, &root, text);
+        assert!(done, "{why}");
+        let ran = ran(&sandbox);
+        let here = format!("{VERSION} {} implement-epic log", root.display());
+        assert!(ran.starts_with(&here) && ran.contains(text), "{ran}");
+    };
+    original("the original");
 
-    let mark = sandbox.join("ran");
+    let mark = sandbox.join("replacement");
     let replacement = format!(
         "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"{}\"\necho \"larch {VERSION}\"\n",
         mark.display()
@@ -326,9 +338,9 @@ fn the_script_compares_the_executable_before_it_runs_or_installs_one() {
     }
     run_alone(&sandbox, &script, &root, &["loop-hold", &looped, "--words", "x"]);
     assert!(mark.exists(), "loop-hold works with any larch");
+    assert_eq!(ran(&sandbox), "", "the original ran without its executable");
     install();
-    let (done, why) = log(&sandbox, &script, &root, "restored");
-    assert!(done, "{why}");
+    original("restored");
 }
 
 /// The kept executable alone is no reason to install another.
@@ -344,7 +356,7 @@ fn the_script_tells_a_broken_installation() {
     put(&own.join("sessions.tsv"), b"session\n1\ti\tl\tt\tepic\t-\t-\n");
     let held = pin(&root, VERSION, &sha(&binary), &files);
     put(&own.join("installation.tsv"), held.as_bytes());
-    let mark = sandbox.join("ran");
+    let mark = sandbox.join("replacement");
     let start = |epic: &str, extra: &[&str]| start_loop(&sandbox, &root, epic, extra);
     let replacement = format!("#!/bin/sh\nprintf x >> \"{}\"\n", mark.display());
     executable(&binary, &replacement);
@@ -388,12 +400,17 @@ fn patched_copy(sandbox: &Path, root: &Path, files: &[&str]) -> PathBuf {
 }
 
 /// A run goes on with the release it was started by: a local patched copy of
-/// that release (#9916) is refused, and changes nothing of the run.
+/// that release (#9916) is refused, and changes nothing of the run. The release
+/// and the copy each have this build's larch as a file of their own, as the
+/// script demands, but only the copy's is ever started: macOS takes seconds to
+/// check such a file first.
 #[test]
 fn a_patched_copy_is_refused_for_a_pinned_run() {
     let temp = TempDir::new().expect("sandbox");
     let sandbox = fs::canonicalize(temp.path()).expect("sandbox");
     let (root, script, binary) = plugin_here(&sandbox);
+    fs::remove_file(&binary).expect("stand-in");
+    fs::copy(cargo_bin("larch"), &binary).expect("larch");
     make_run(&sandbox);
     let files = [".claude-plugin/plugin.json", "scripts/larch.sh"];
     let pinned = pin(&root, VERSION, &sha(&binary), &files);
@@ -424,17 +441,23 @@ fn a_patched_copy_is_refused_for_a_pinned_run() {
         let kept = fs::read_to_string(sandbox.join(dir).join("installation.tsv")).expect("pin");
         assert_eq!(kept, pinned);
     }
-    assert!(!sandbox.join("run/steps/s1/log.md").exists(), "the run is unchanged");
+    let logged = sandbox.join("run/steps/s1/log.md");
+    assert!(!logged.exists(), "the run is unchanged");
+    // The same file, already checked by macOS, which a moved folder leaves as
+    // it is.
+    fs::remove_dir_all(root.join("bin")).expect("the release's own");
+    fs::rename(patched.join("bin"), root.join("bin")).expect("the release's again");
     let (done, why) = log(&sandbox, &script, &root, "by the release");
     assert!(done, "{why}");
+    let logged = fs::read_to_string(logged).expect("log");
+    assert!(logged.contains("by the release"), "{logged}");
 }
 
 /// What a pin of an installation [`two_installed`] makes lists.
 const FILES: [&str; 3] = [".claude-plugin/plugin.json", BRIEF, "scripts/larch.sh"];
 
-/// Larch 60.0.0 and 61.0.0 in one plugin cache, each with this script. Their
-/// executables check nothing: they note that they ran, print the sandbox's
-/// `say` and exit with its `code`.
+/// Larch 60.0.0 and 61.0.0 in one plugin cache, each with this script and a
+/// [`stand_in`] for its executable.
 fn two_installed(sandbox: &Path) -> [PathBuf; 2] {
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/larch.sh");
     let source = fs::read_to_string(source).expect("script");
@@ -443,12 +466,7 @@ fn two_installed(sandbox: &Path) -> [PathBuf; 2] {
         let plugin = format!("{{\n  \"version\": \"{version}\"\n}}\n");
         put(&root.join(".claude-plugin/plugin.json"), plugin.as_bytes());
         put(&root.join(BRIEF), version.as_bytes());
-        let target = r#"$(uname -m | sed s/arm64/aarch64/)-$([ "$(uname)" = Darwin ] && echo apple-darwin || echo unknown-linux-gnu)"#;
-        let at = sandbox.display();
-        let binary = format!(
-            "#!/bin/sh\ncase \"$1\" in --version) echo 'larch {version}'; exit;; bootstrap) printf '{{\"schema_version\":1,\"version\":\"{version}\",\"target\":\"%s\"}}\\n' \"{target}\"; exit;; esac\nprintf '%s\\n' \"{version} $CLAUDE_PLUGIN_ROOT $*\" >> \"{at}/ran\"\n[ ! -f \"{at}/say\" ] || cat \"{at}/say\"\n[ ! -f \"{at}/code\" ] || exit \"$(cat \"{at}/code\")\"\n"
-        );
-        executable(&root.join("bin/larch"), &binary);
+        executable(&root.join("bin/larch"), &stand_in(sandbox, version));
         executable(&root.join("scripts/larch.sh"), &source);
         root
     })

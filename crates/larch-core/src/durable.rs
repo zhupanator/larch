@@ -10,12 +10,15 @@
 use std::{fs::File, io, path::Path};
 
 /// What a build that ships passes to Cargo, so that no Cargo configuration of
-/// the Mac it runs on can switch the debug assertions on, and the flushes off.
-pub const RELEASE_ARGUMENTS: [&str; 4] = [
+/// the Mac it runs on can switch the debug assertions on, and the flushes off
+/// or the settings that only tests may use on.
+pub const RELEASE_ARGUMENTS: [&str; 6] = [
     "--config",
     "profile.release.debug-assertions=false",
     "--config",
     "profile.release.package.larch-core.debug-assertions=false",
+    "--config",
+    "profile.release.package.larch-cli.debug-assertions=false",
 ];
 
 /// Wait until the disk has `file`: its bytes and its metadata.

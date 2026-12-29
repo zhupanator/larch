@@ -112,6 +112,12 @@ if [ "$1" = --clean ]; then
     remove_ended_runs
     exit 0
 fi
+# For a validation, which has time for it before its tests and wants it in no
+# test's process group: here the folders are gone at the end.
+if [ "$1" = --clean-folders ]; then
+    remove_ended_folders
+    exit 0
+fi
 
 cleaned="$homes/$PPID"
 if [ ! -d "$cleaned" ]; then

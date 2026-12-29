@@ -30,10 +30,35 @@ pub struct Step {
     pub cwd: PathBuf,
     /// The steps that must have passed before this one starts.
     pub needs: Vec<String>,
+    pub kind: Kind,
     /// It asks GitHub, so it keeps `SIGN_IN`.
     pub signs_in: bool,
     /// How long a call may take, where it is less than for others.
     pub within: Option<Duration>,
+}
+
+/// What a step is besides a program.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Kind {
+    #[default]
+    Program,
+    /// It prints test programs, which then run in its place, see `suite.rs`.
+    /// It has passed once they have. What it prints goes to `Running::told`
+    /// alone, in no file.
+    Lists,
+    /// A test program, which runs this many tests at a time. If `counted`, its
+    /// output says how many tests it has and how each ended.
+    Tests { threads: u32, counted: bool },
+}
+
+impl Kind {
+    /// How many tests it runs at a time.
+    pub const fn threads(&self) -> u32 {
+        match self {
+            Self::Tests { threads, .. } => *threads,
+            Self::Program | Self::Lists => 0,
+        }
+    }
 }
 
 impl Step {
@@ -44,9 +69,15 @@ impl Step {
             env: Vec::new(),
             cwd: cwd.to_owned(),
             needs: Vec::new(),
+            kind: Kind::Program,
             signs_in: false,
             within: None,
         }
+    }
+
+    pub const fn of_kind(mut self, kind: Kind) -> Self {
+        self.kind = kind;
+        self
     }
 
     pub fn after(mut self, needs: &[&str]) -> Self {
@@ -85,6 +116,11 @@ pub trait Running {
     /// How it ended, or none while it runs. Until this gives an end, no other
     /// program gets its pid.
     fn ended(&mut self) -> Result<Option<Ended>, String>;
+    /// What a program of `Host::pipe` printed. To be asked once it has ended and
+    /// nothing that it started is left, since that could hold the pipe.
+    fn told(&mut self) -> Result<String, String> {
+        Err("its output is in a file".to_owned())
+    }
 }
 
 pub trait Host {
@@ -94,6 +130,8 @@ pub trait Host {
     fn capture(&self, step: &Step) -> Result<(Option<i32>, String), String>;
     /// Start a program with its output in `log`.
     fn start(&self, step: &Step, log: &Path) -> Result<Box<dyn Running>, String>;
+    /// Start a program whose output stays in memory. Its errors are dropped.
+    fn pipe(&self, step: &Step) -> Result<Box<dyn Running>, String>;
     fn processes(&self) -> Result<Vec<Process>, String>;
     fn signal(&self, name: &str, pids: &BTreeSet<u32>);
     fn now(&self) -> u64;
@@ -206,6 +244,37 @@ impl Running for Child {
                 Ended::Failed(status.code())
             }
         }))
+    }
+}
+
+struct Piped {
+    child: Child,
+    reader: Option<Reader>,
+}
+
+impl Running for Piped {
+    fn pid(&self) -> u32 {
+        self.child.id()
+    }
+
+    fn ended(&mut self) -> Result<Option<Ended>, String> {
+        self.child.ended()
+    }
+
+    fn told(&mut self) -> Result<String, String> {
+        // A program that nobody saw could still hold the pipe.
+        let began = Instant::now();
+        while self.reader.as_ref().is_some_and(|one| !one.is_finished()) {
+            if began.elapsed() >= GONE {
+                return Err("a program still holds its output".to_owned());
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let reader = self.reader.take().ok_or("its output was read before")?;
+        let bytes = reader.join().map_err(|_| "its output was not read")?;
+        let bytes = bytes.map_err(|error| error.to_string())?;
+        // Changed bytes would change what the list says, and nobody is told them.
+        String::from_utf8(bytes).map_err(|_| "its output is no text".to_owned())
     }
 }
 
@@ -338,6 +407,20 @@ impl Host for Machine {
         Ok(Box::new(child))
     }
 
+    fn pipe(&self, step: &Step) -> Result<Box<dyn Running>, String> {
+        let mut command = command(step)?;
+        if self.own_groups {
+            command.process_group(0);
+        }
+        let mut child = command
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|error| cannot_start(step, &error))?;
+        let reader = Some(read(child.stdout.take()));
+        Ok(Box::new(Piped { child, reader }))
+    }
+
     fn processes(&self) -> Result<Vec<Process>, String> {
         let columns = "pid=,ppid=,pgid=,rss=,stat=,lstart=,comm=";
         let mut step = Step::new(PS, Path::new("/"), &[PS, "-axo", columns]);
@@ -437,6 +520,35 @@ mod tests {
     }
 
     #[test]
+    fn a_pipe_gives_whole_text_and_waits_for_no_program_that_holds_it() {
+        let _alone = starts();
+        let home = tempfile::tempdir().expect("home");
+        let host = Machine {
+            own_groups: true,
+            answer_within: CALL,
+        };
+        let told = |script: &str| {
+            let step = Step::new("list", home.path(), &["sh", "-c", script]);
+            let mut program = host.pipe(&step).expect("a start");
+            while program.ended().expect("an end").is_none() {
+                host.sleep(Duration::from_millis(2));
+            }
+            let told = program.told();
+            // Its end was taken, so only its group is still its own.
+            let taken = [(program.pid(), true)];
+            let gone = children::stop_seen(&host, home.path(), &taken, children::Seen::new());
+            assert_eq!(gone, Ok(true), "nothing is left");
+            told
+        };
+        let kept = told("echo out; echo secret >&2");
+        assert_eq!(kept, Ok("out\n".to_owned()));
+        let why = told("printf '\\377'").expect_err("no text");
+        assert_eq!(why, "its output is no text");
+        let why = told("echo out; sleep 600 &").expect_err("it is held");
+        assert_eq!(why, "a program still holds its output");
+    }
+
+    #[test]
     fn a_call_is_waited_for_when_the_look_at_the_processes_fails() {
         let _alone = starts();
         let home = tempfile::tempdir().expect("home");
@@ -533,6 +645,11 @@ mod tests {
             host.sleep(Duration::from_millis(2));
         }
         println!("check: {}", fs::read_to_string(log).expect("log"));
+        let mut list = host.pipe(&step).expect("a start");
+        while list.ended().expect("an end").is_none() {
+            host.sleep(Duration::from_millis(2));
+        }
+        println!("list: {}", list.told().expect("text"));
         step.signs_in = true;
         let (_, signs_in) = host.capture(&step).expect("an answer");
         println!("signs in: {signs_in}");
@@ -562,6 +679,7 @@ mod tests {
         let text = String::from_utf8(output.stdout).expect("text");
         assert!(output.status.success(), "{text}");
         assert!(text.contains("check: plain\n"), "{text}");
+        assert!(text.contains("list: plain\n"), "{text}");
         assert!(text.contains("signs in: gh github plain\n"), "{text}");
     }
 

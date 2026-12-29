@@ -601,7 +601,8 @@ pub fn read_live_process_identity(
 
 /// Whether an identity probe's `reason` says that the probe itself failed, not
 /// that the process is gone or changed.
-fn is_failed_probe(reason: &str) -> bool {
+#[must_use]
+pub fn is_failed_probe(reason: &str) -> bool {
     matches!(
         reason,
         "identity-probe-error" | "identity-probe-timeout" | "process-birth-identity-probe-error"

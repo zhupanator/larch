@@ -7,6 +7,7 @@ use larch_core::{
     ExternalProcessRunner, ExternalProgram, ProcessCancellation, ProcessError, ProcessErrorKind,
     ProcessFuture, ProcessOutput, ProcessRequest, ProcessStatus, VendorProgram,
 };
+use larch_test_support::RecordedGit;
 use std::{
     collections::BTreeMap,
     future::Future,
@@ -20,7 +21,7 @@ use std::{
 };
 
 /// What `git diff` said of the stored stack's `main` and `low`. No test that
-/// is given it reads it: a test of what is staged runs the real git.
+/// is given it reads it: a test of what is staged has [`Programs::with_git`].
 const DIFF: &str = "diff --git a/low.txt b/low.txt\nnew file mode 100644\n--- /dev/null\n+++ b/low.txt\n@@ -0,0 +1 @@\n+low.txt\n";
 
 /// How a call of a program ended.
@@ -83,7 +84,7 @@ type Vendor = Arc<dyn Fn(Called) -> Answering + Send + Sync>;
 #[derive(Default)]
 pub struct Programs {
     vendors: Mutex<BTreeMap<&'static str, Vendor>>,
-    real_git: AtomicBool,
+    answered_git: AtomicBool,
     no_git: AtomicBool,
     checked_out: AtomicBool,
     real_vendors: AtomicBool,
@@ -137,9 +138,10 @@ impl Programs {
         self.checked_out.load(Ordering::Relaxed)
     }
 
-    /// Run the installed git: the test is of what git does.
+    /// Answer git by what is asked, and move the clone as it does: the test is of
+    /// what git does ([`RecordedGit`]).
     pub fn with_git(&self) {
-        self.real_git.store(true, Ordering::Relaxed);
+        self.answered_git.store(true, Ordering::Relaxed);
     }
 
     /// Refuse every git command: nothing here has a clone.
@@ -171,22 +173,21 @@ impl ExternalProcessRunner for Programs {
         request: ProcessRequest,
         cancellation: &'a dyn ProcessCancellation,
     ) -> ProcessFuture<'a> {
-        let real = match request.program() {
-            ExternalProgram::Git(operation) => {
-                assert!(
-                    !self.no_git.load(Ordering::Relaxed),
-                    "git {} {:?}",
-                    operation.subcommand(),
-                    request.arguments()
-                );
-                if operation.subcommand() == "checkout" {
-                    self.checked_out.store(true, Ordering::Relaxed);
-                }
-                &self.real_git
+        if let ExternalProgram::Git(operation) = request.program() {
+            assert!(
+                !self.no_git.load(Ordering::Relaxed),
+                "git {} {:?}",
+                operation.subcommand(),
+                request.arguments()
+            );
+            if operation.subcommand() == "checkout" {
+                self.checked_out.store(true, Ordering::Relaxed);
             }
-            _ => &self.real_vendors,
-        };
-        if real.load(Ordering::Relaxed) {
+            if self.answered_git.load(Ordering::Relaxed) {
+                let git = RecordedGit::new("review_cli");
+                return Box::pin(async move { git.run(request, cancellation).await });
+            }
+        } else if self.real_vendors.load(Ordering::Relaxed) {
             return self.real.run(request, cancellation);
         }
         let called = Called {

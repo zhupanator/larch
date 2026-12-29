@@ -19,6 +19,7 @@ pub(super) mod review_cli_tests {
             clone::{claim, clone_step},
             ledger::admit,
             outstanding::settle,
+            programs::set_test_programs,
             restricting,
             review_cli::{
                 CallSetup, call_environment, context::of_round, review_cli, review_cli_verb,
@@ -56,7 +57,7 @@ pub(super) mod review_cli_tests {
     };
     use larch_test_support::{
         CallHook, FakeRunForge, GitRepository, HttpResponse, HttpResponseBuilder, IssueServiceStub,
-        StoredGit, StubRequest, sorted_config,
+        RecordedGit, StoredGit, StubRequest, git, recorded_merge, sorted_config,
     };
     use programs::{Called, Programs, Reply, until_another_waits, until_seen};
     use serde_json::{Value, json};
@@ -82,33 +83,6 @@ pub(super) mod review_cli_tests {
     const UNREAD: &str = "heads: 0123456789012345678901234567890123456789,-\nresult: none\n";
     const ANOTHER: &str = "9876543210987654321098765432109876543210,-";
 
-    fn git(repository: &GitRepository, arguments: &[&str]) -> String {
-        let output = repository.git(arguments).expect("run git");
-        assert!(
-            output.success(),
-            "git {arguments:?}: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        String::from_utf8_lossy(&output.stdout).trim().to_owned()
-    }
-
-    fn in_clone(dir: &Path, arguments: &[&str]) -> String {
-        let output = std::process::Command::new("git") // lint-subprocess-via-runner: ok test-only setup and check of the reviewer's clone
-            .arg("-C")
-            .arg(dir)
-            // No upkeep after a fetch: it would be a program for nothing.
-            .args(["-c", "maintenance.auto=false"])
-            .args(arguments)
-            .output()
-            .expect("git");
-        assert!(
-            output.status.success(),
-            "git {arguments:?}: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        String::from_utf8_lossy(&output.stdout).trim().to_owned()
-    }
-
     /// The branch checked out in `clone`.
     fn branch_of(clone: &Path) -> String {
         let head = read(clone, ".git/HEAD");
@@ -121,9 +95,9 @@ pub(super) mod review_cli_tests {
             repository
                 .write(file, format!("{file}\n").as_bytes())
                 .expect("write");
-            git(repository, &["add", "--", file]);
+            git(repository.root(), &["add", "--", file]);
         }
-        git(repository, &["commit", "--quiet", "-m", files[0]]);
+        git(repository.root(), &["commit", "--quiet", "-m", files[0]]);
         resolved(repository.root(), "HEAD")
     }
 
@@ -172,8 +146,8 @@ pub(super) mod review_cli_tests {
         dyn Fn(PathBuf) -> Pin<Box<dyn Future<Output = Option<Reply>> + Send>> + Send + Sync;
     type Hooked = Arc<Mutex<Option<Arc<Hook>>>>;
 
-    /// A setup whose calls run the installed git: what is staged, what the
-    /// clone shows and what git refuses are git's own.
+    /// A setup whose calls are given git's own answers, by what they ask: what
+    /// is staged, what the clone shows and what git refuses ([`RecordedGit`]).
     fn setup_with_git(kind: ForgeKind) -> Setup {
         let setup = setup(kind);
         setup.programs.with_git();
@@ -266,9 +240,6 @@ pub(super) mod review_cli_tests {
         StoredGit::ReviewStack
             .unpack("served.git", &bare, source.workspace_root())
             .expect("served repository");
-        // No upkeep after a push: it would be a program for nothing.
-        let settings = read(&bare, "config") + "[receive]\n\tautogc = false\n";
-        fs::write(bare.join("config"), settings).expect("settings");
         let bare = bare.display().to_string();
         world.forge.add_project(names.app);
         world
@@ -389,7 +360,7 @@ pub(super) mod review_cli_tests {
         /// Push `branch` to the served repository and give the forge its head.
         fn push(&self, index: usize, branch: &str) {
             git(
-                &self.source,
+                self.source.root(),
                 &["push", "--quiet", "--force", &self.bare, branch],
             );
             let head = self.head(branch);
@@ -505,6 +476,7 @@ fi
 
         /// The clone of the step that `clone` makes.
         fn clone_with_git(&self) -> PathBuf {
+            set_test_programs(Arc::new(RecordedGit::new("none")));
             let prs = self.prs.join(",");
             let lines = block_on(clone_step(
                 self.world.dyn_forge(),
@@ -769,10 +741,8 @@ fi
                 "the stack's upper diff is its own: {up}"
             );
             assert_eq!(resolved(&clone, "HEAD"), setup.head("up"));
-            assert!(
-                in_clone(&clone, &["status", "--porcelain=2", "--branch"])
-                    .contains("# branch.head (detached)")
-            );
+            let detached = format!("{}\n", setup.head("up"));
+            assert_eq!(read(&clone, ".git/HEAD"), detached);
             let stdin = fs::read_to_string(setup.record.with_extension("stdin")).expect("stdin");
             assert_eq!(
                 stdin,
@@ -787,7 +757,7 @@ fi
             );
             assert!(out.join("call.stdout").is_file());
             assert!(
-                in_clone(&clone, &["status", "--porcelain"]).is_empty(),
+                git(&clone, &["status", "--porcelain"]).is_empty(),
                 "nothing staged is a change of the tree"
             );
         }
@@ -841,7 +811,7 @@ fi
         let setup = setup(ForgeKind::GitHub);
         // The second in this order, since `clone` borrows from one that is there.
         let [made, stored] = [setup.clone_with_git(), setup.clone()].map(|clone| {
-            assert_eq!(in_clone(&clone, &["status", "--porcelain"]), "");
+            assert_eq!(git(&clone, &["status", "--porcelain"]), "");
             let mut files = BTreeMap::new();
             files_below(&clone, "", &mut files);
             files
@@ -865,11 +835,17 @@ fi
         for kind in KINDS {
             let setup = setup_with_git(kind);
             git(
-                &setup.source,
+                setup.source.root(),
                 &["merge", "--quiet", "--no-ff", "--no-edit", "low"],
             );
-            git(&setup.source, &["push", "--quiet", &setup.bare, "main"]);
-            git(&setup.source, &["push", "--quiet", &setup.bare, ":low"]);
+            git(
+                setup.source.root(),
+                &["push", "--quiet", &setup.bare, "main"],
+            );
+            git(
+                setup.source.root(),
+                &["push", "--quiet", &setup.bare, ":low"],
+            );
             setup.change(0, |change| {
                 change.state = ChangeState::Merged;
                 change.merge_commit = Some("c".repeat(40));
@@ -982,14 +958,14 @@ fi
             let setup = setup_with_git(kind);
             let before = setup.head("up");
             let read_at = setup.heads_line();
-            git(&setup.source, &["checkout", "--quiet", "up"]);
+            git(setup.source.root(), &["checkout", "--quiet", "up"]);
             commit(&setup.source, &["fix.txt"]);
             setup
                 .source
                 .write("up.txt", b"up.txt\nfixed\n")
                 .expect("write");
-            git(&setup.source, &["commit", "--quiet", "-am", "fix up"]);
-            git(&setup.source, &["checkout", "--quiet", "main"]);
+            git(setup.source.root(), &["commit", "--quiet", "-am", "fix up"]);
+            git(setup.source.root(), &["checkout", "--quiet", "main"]);
             setup.push(1, "up");
             let clone = setup.clone();
             setup.numbered_files(&read_at);
@@ -1058,13 +1034,13 @@ fi
     impl Setup {
         /// Commit `files` to PR 1's branch and push it; the new head.
         fn push_low(&self, files: &[(&str, &str)]) -> String {
-            git(&self.source, &["checkout", "--quiet", "low"]);
+            git(self.source.root(), &["checkout", "--quiet", "low"]);
             for (path, text) in files {
                 self.source.write(path, text.as_bytes()).expect("write");
             }
-            git(&self.source, &["add", "-A"]);
-            git(&self.source, &["commit", "--quiet", "-m", "change"]);
-            git(&self.source, &["checkout", "--quiet", "main"]);
+            git(self.source.root(), &["add", "-A"]);
+            git(self.source.root(), &["commit", "--quiet", "-m", "change"]);
+            git(self.source.root(), &["checkout", "--quiet", "main"]);
             self.push(0, "low");
             self.head("low")
         }
@@ -1161,7 +1137,7 @@ fi
 
             // An edit elsewhere ends the limit; the whole change shows it.
             let edited = write(&[("low.txt", "slipped in\n")]);
-            in_clone(&clone, &["fetch", "--quiet", "origin"]);
+            git(&clone, &["fetch", "--quiet", "origin"]);
             let read_at = format!("heads: {proved}");
             setup.step_file("findings-1-codex.md", &format!("{read_at}\nresult: none\n"));
             let list = "## 1. blocking: a\nraised by: codex\n";
@@ -1183,7 +1159,7 @@ fi
             // Undone, the rest is proved again at the new head, and the fix
             // patch still holds all of it.
             let undone = write(&[("low.txt", "low.txt\n"), ("hand.txt", "better\n")]);
-            in_clone(&clone, &["fetch", "--quiet", "origin"]);
+            git(&clone, &["fetch", "--quiet", "origin"]);
             let open = "settled: none\nlater: none\n\n## 1. blocking: a (open after round 2)\nraised by: codex\n";
             setup.step_file("findings-2.md", &format!("heads: {edited}\n{open}"));
             setup.step_file("answers-2.md", "## 1. fixed in abc1234\n");
@@ -1221,11 +1197,11 @@ fi
         for kind in KINDS {
             let setup = setup_with_git(kind);
             let clone = setup.clone();
-            git(&setup.source, &["checkout", "--quiet", "up"]);
+            git(setup.source.root(), &["checkout", "--quiet", "up"]);
             commit(&setup.source, &["late.txt"]);
-            git(&setup.source, &["checkout", "--quiet", "main"]);
+            git(setup.source.root(), &["checkout", "--quiet", "main"]);
             setup.push(1, "up");
-            in_clone(&clone, &["fetch", "--quiet", "origin"]);
+            git(&clone, &["fetch", "--quiet", "origin"]);
             assert_ne!(resolved(&clone, "up"), setup.head("up"));
             setup
                 .call(&setup.args(&clone, "review", "1"))
@@ -1269,11 +1245,11 @@ fi
             fs::write(&tracked, "changed\n").expect("write");
             refused("change to a tracked file");
             fs::write(&tracked, "changed\n").expect("write");
-            in_clone(&clone, &["add", "tracked.txt"]);
+            git(&clone, &["add", "tracked.txt"]);
             fs::write(&tracked, "base\n").expect("put back");
             refused("change to a tracked file");
-            in_clone(&clone, &["reset", "--quiet", "--hard"]);
-            in_clone(&clone, &["checkout", "--quiet", "low"]);
+            git(&clone, &["reset", "--quiet", "--hard"]);
+            git(&clone, &["checkout", "--quiet", "low"]);
             fs::write(clone.join(".git/info/exclude"), "up.txt\n").expect("exclude");
             fs::write(clone.join("up.txt"), "mine\n").expect("ignored");
             let error = setup.call(&args).expect_err("ignored");
@@ -1296,11 +1272,14 @@ fi
         for kind in KINDS {
             let setup = setup_with_git(kind);
             let old_low = setup.head("low");
-            git(&setup.source, &["checkout", "--quiet", "low"]);
+            git(setup.source.root(), &["checkout", "--quiet", "low"]);
             commit(&setup.source, &["low-fix.txt"]);
-            git(&setup.source, &["checkout", "--quiet", "up"]);
-            git(&setup.source, &["merge", "--quiet", "--no-edit", "low"]);
-            git(&setup.source, &["checkout", "--quiet", "main"]);
+            git(setup.source.root(), &["checkout", "--quiet", "up"]);
+            git(
+                setup.source.root(),
+                &["merge", "--quiet", "--no-edit", "low"],
+            );
+            git(setup.source.root(), &["checkout", "--quiet", "main"]);
             setup.push(0, "low");
             setup.push(1, "up");
             let clone = setup.clone();
@@ -1311,11 +1290,11 @@ fi
             let up = read(&dir, "diff-2.patch");
             assert!(up.contains("up.txt") && !up.contains("low-fix.txt"), "{up}");
             assert_eq!(resolved(&clone, "HEAD"), setup.head("up"));
-            git(&setup.source, &["checkout", "--quiet", "low"]);
+            git(setup.source.root(), &["checkout", "--quiet", "low"]);
             commit(&setup.source, &["low-late.txt"]);
-            git(&setup.source, &["checkout", "--quiet", "main"]);
+            git(setup.source.root(), &["checkout", "--quiet", "main"]);
             setup.push(0, "low");
-            in_clone(&clone, &["fetch", "--quiet", "origin"]);
+            git(&clone, &["fetch", "--quiet", "origin"]);
             setup
                 .call(&setup.args(&clone, "review", "2"))
                 .expect("review");
@@ -1504,8 +1483,9 @@ fi
         let clone = setup.clone();
         let stub =
             IssueServiceStub::start_with_handler(gitlab_answer(&setup, "")).expect("GitLab stub");
-        // Through the command itself, whose runner starts programs.
-        setup.real_codex();
+        // Through the command itself, which takes the runner of its thread.
+        setup.programs.with_git();
+        set_test_programs(setup.programs.clone());
         set_test_forge(None);
         set_test_var("PATH", &format!("{}:/usr/bin:/bin", setup.bin.display()));
         let origin = GitLabOrigin {
@@ -1583,7 +1563,7 @@ fi
     fn a_gitlab_target_that_cannot_be_read_starts_no_call() {
         for lost in ["main", "low"] {
             let setup = setup(ForgeKind::GitLab);
-            setup.real_codex();
+            set_test_programs(setup.programs.clone());
             let clone = setup.clone();
             let stub = IssueServiceStub::start_with_handler(gitlab_answer(&setup, lost))
                 .expect("GitLab stub");
@@ -2919,11 +2899,11 @@ fi
     impl Setup {
         /// Commit `file` on `up`, push it and fetch it into `clone`: its head.
         fn next_up(&self, clone: &Path, file: &str) -> String {
-            git(&self.source, &["checkout", "--quiet", "up"]);
+            git(self.source.root(), &["checkout", "--quiet", "up"]);
             commit(&self.source, &[file]);
-            git(&self.source, &["checkout", "--quiet", "main"]);
+            git(self.source.root(), &["checkout", "--quiet", "main"]);
             self.push(1, "up");
-            in_clone(clone, &["fetch", "--quiet", "origin"]);
+            git(clone, &["fetch", "--quiet", "origin"]);
             self.head("up")
         }
 
@@ -3409,7 +3389,7 @@ fi
         for kind in KINDS {
             let setup = setup(kind);
             git(
-                &setup.source,
+                setup.source.root(),
                 &["push", "--quiet", &setup.bare, "low:refs/heads/5-low"],
             );
             let clone = setup.clone();
@@ -3458,18 +3438,23 @@ fi
             let error = setup.refusal(&review("1"));
             assert!(error.contains(&setup.prs[0]), "{error}");
             setup.change(0, |change| change.branch = "5-low".to_owned());
-            in_clone(
+            git(
                 &clone,
-                &["fetch", "--quiet", "origin", "5-low:refs/heads/5-low"],
+                &[
+                    "fetch",
+                    "--quiet",
+                    "origin",
+                    "+refs/heads/5-low:refs/heads/5-low",
+                ],
             );
             let error = setup.refusal(&review("1"));
             assert!(error.contains(&setup.prs[1]), "{error}");
             // The owner's clone, where PR 2's head is committed.
             let own = setup.clone();
-            in_clone(&own, &["checkout", "--quiet", "-B", "up", "origin/up"]);
+            git(&own, &["checkout", "--quiet", "-B", "up", "origin/up"]);
             fs::write(own.join("mine.txt"), "mine\n").expect("file");
-            in_clone(&own, &["add", "mine.txt"]);
-            in_clone(
+            git(&own, &["add", "mine.txt"]);
+            git(
                 &own,
                 &[
                     "-c",
@@ -3482,10 +3467,10 @@ fi
                     "Mine",
                 ],
             );
-            in_clone(&own, &["push", "--quiet", "origin", "up"]);
+            git(&own, &["push", "--quiet", "origin", "up"]);
             let head = resolved(&own, "HEAD");
             setup.change(1, |change| change.head = head);
-            in_clone(&clone, &["fetch", "--quiet", "origin"]);
+            git(&clone, &["fetch", "--quiet", "origin"]);
             setup.call(&review("1")).expect("review");
             // An open PR in the merged one's slot.
             setup.change(0, |change| change.state = ChangeState::Open);
@@ -4105,11 +4090,16 @@ fi
                 .state()
                 .merge_bases
                 .insert(format!("{project}:{from}:{onto}"), from);
-            git(&setup.source, &["push", "--quiet", &setup.bare, "main"]);
-            git(&setup.source, &["checkout", "--quiet", "low"]);
-            git(&setup.source, &["rebase", "--quiet", "main"]);
+            git(
+                setup.source.root(),
+                &["push", "--quiet", &setup.bare, "main"],
+            );
+            git(setup.source.root(), &["checkout", "--quiet", "low"]);
+            // As a rebase leaves it: its one commit again, on the new main.
+            git(setup.source.root(), &["reset", "-q", "--hard", "main"]);
+            commit(&setup.source, &["low.txt"]);
             commit(&setup.source, &["repair.txt"]);
-            git(&setup.source, &["checkout", "--quiet", "main"]);
+            git(setup.source.root(), &["checkout", "--quiet", "main"]);
             setup.push(0, "low");
             for (index, base, branch) in [(0, "main", "low"), (1, "low", "up")] {
                 let at = merge_base(&setup.source, base, branch);
@@ -4117,7 +4107,7 @@ fi
                 setup.serve(base, &setup.head(base));
             }
             assert_ne!(merge_base(&setup.source, "low", "up"), setup.head("low"));
-            in_clone(&clone, &["fetch", "--quiet", "origin"]);
+            git(&clone, &["fetch", "--quiet", "origin"]);
             let mut check = setup.args(&clone, "check", "3");
             check.findings = Some(setup.dir().join("findings-2.md"));
             setup.call(&check).expect("the check after agreement");
@@ -4141,25 +4131,19 @@ fi
             let before = setup.head("low");
             source.write("low.txt", b"theirs\n").expect("write");
             source.write("later.txt", b"unrelated\n").expect("write");
-            git(source, &["add", "-A"]);
-            git(source, &["commit", "--quiet", "-m", "target"]);
-            git(source, &["push", "--quiet", &setup.bare, "main"]);
+            git(source.root(), &["add", "-A"]);
+            git(source.root(), &["commit", "--quiet", "-m", "target"]);
+            git(source.root(), &["push", "--quiet", &setup.bare, "main"]);
             let target = setup.head("main");
-            git(source, &["checkout", "--quiet", "low"]);
+            git(source.root(), &["checkout", "--quiet", "low"]);
             // The PR's version of the file in conflict, the target's dropped.
-            git(
-                source,
-                &[
-                    "merge",
-                    "--quiet",
-                    "--no-ff",
-                    "-X",
-                    "ours",
-                    "--no-edit",
-                    "main",
-                ],
-            );
-            git(source, &["checkout", "--quiet", "main"]);
+            let merge = ["merge", "--no-ff", "--no-edit", "main"];
+            let clean = recorded_merge("review_cli", source.root(), &merge);
+            assert!(!clean, "a conflict");
+            source.write("low.txt", b"low.txt\n").expect("write");
+            git(source.root(), &["add", "low.txt"]);
+            git(source.root(), &["commit", "--quiet", "--no-edit"]);
+            git(source.root(), &["checkout", "--quiet", "main"]);
             setup.push(0, "low");
             setup.change(0, |change| change.merge_base = Some(target.clone()));
             setup.serve("main", &target);
@@ -4201,30 +4185,31 @@ fi
             let setup = setup_with_git(kind);
             let source = &setup.source;
             // `low` changes a file of the base, and the target deletes it.
-            git(source, &["checkout", "--quiet", "main"]);
+            git(source.root(), &["checkout", "--quiet", "main"]);
             source.write("[k]ept.txt", b"one\n").expect("write");
-            git(source, &["add", "-A"]);
-            git(source, &["commit", "--quiet", "-m", "base"]);
-            git(source, &["checkout", "--quiet", "low"]);
-            git(source, &["merge", "--quiet", "--no-edit", "main"]);
+            git(source.root(), &["add", "-A"]);
+            git(source.root(), &["commit", "--quiet", "-m", "base"]);
+            git(source.root(), &["checkout", "--quiet", "low"]);
+            git(source.root(), &["merge", "--quiet", "--no-edit", "main"]);
             source.write("[k]ept.txt", b"two\n").expect("write");
-            git(source, &["commit", "--quiet", "-am", "change"]);
+            git(source.root(), &["commit", "--quiet", "-am", "change"]);
             let before = setup.head("low");
-            git(source, &["checkout", "--quiet", "main"]);
-            git(source, &["rm", "--quiet", "[k]ept.txt"]);
+            git(source.root(), &["checkout", "--quiet", "main"]);
+            fs::remove_file(source.root().join("[k]ept.txt")).expect("deleted");
             // Its name as a pattern matches a file that is in no conflict.
             source.write("kept.txt", b"unrelated\n").expect("write");
-            git(source, &["add", "-A"]);
-            git(source, &["commit", "--quiet", "-m", "delete"]);
-            git(source, &["push", "--quiet", &setup.bare, "main"]);
+            git(source.root(), &["add", "-A"]);
+            git(source.root(), &["commit", "--quiet", "-m", "delete"]);
+            git(source.root(), &["push", "--quiet", &setup.bare, "main"]);
             let target = setup.head("main");
-            git(source, &["checkout", "--quiet", "low"]);
-            let merge = source.git(["merge", "--no-edit", "main"]).expect("git");
-            assert!(!merge.success(), "a conflict");
-            git(source, &["add", "[k]ept.txt"]);
-            git(source, &["commit", "--quiet", "--no-edit"]);
+            git(source.root(), &["checkout", "--quiet", "low"]);
+            let merge = ["merge", "--no-edit", "main"];
+            let clean = recorded_merge("review_cli", source.root(), &merge);
+            assert!(!clean, "a conflict");
+            git(source.root(), &["add", "[k]ept.txt"]);
+            git(source.root(), &["commit", "--quiet", "--no-edit"]);
             let head = setup.head("low");
-            git(source, &["checkout", "--quiet", "main"]);
+            git(source.root(), &["checkout", "--quiet", "main"]);
             setup.push(0, "low");
             setup.change(0, |change| change.merge_base = Some(target.clone()));
             setup.serve("main", &target);
@@ -7258,20 +7243,20 @@ fi
             ] {
                 let setup = setup_with_git(ForgeKind::GitHub);
                 let clone = setup.clone();
-                in_clone(&clone, &["checkout", "-q", "-b", "odd"]);
+                git(&clone, &["checkout", "-q", "-b", "odd"]);
                 let file = clone.join(&tracked);
                 fs::create_dir_all(file.parent().expect("parent")).expect("dirs");
                 fs::write(&file, "tracked").expect("tracked");
-                in_clone(&clone, &["add", "-A"]);
+                git(&clone, &["add", "-A"]);
                 let identity = ["-c", "user.name=t", "-c", "user.email=t@t"];
-                in_clone(&clone, &[&identity[..], &["commit", "-qm", "odd"]].concat());
+                git(&clone, &[&identity[..], &["commit", "-qm", "odd"]].concat());
                 let head = resolved(&clone, "HEAD").trim().to_owned();
-                in_clone(&clone, &["checkout", "-q", "HEAD~1"]);
+                git(&clone, &["checkout", "-q", "HEAD~1"]);
                 fs::write(clone.join(".git/info/exclude"), "*\n").expect("exclude");
                 let file = clone.join(&ignored);
                 fs::create_dir_all(file.parent().expect("parent")).expect("dirs");
                 fs::write(&file, "mine").expect("ignored");
-                in_clone(&clone, &["branch", "-f", "up", &head]);
+                git(&clone, &["branch", "-f", "up", &head]);
                 setup.change(1, |change| {
                     change.head.clone_from(&head);
                 });

@@ -23,7 +23,6 @@ mod report;
 mod run;
 mod suite;
 mod tools;
-mod watch;
 mod worker;
 
 use std::cell::Cell;
@@ -63,7 +62,7 @@ fn dispatch(arguments: &[String]) -> Result<(), String> {
     };
     let (verb, rest) = arguments
         .split_first()
-        .ok_or("usage: larch-validate start|wait|quick|tools|check|recall|watch")?;
+        .ok_or("usage: larch-validate start|wait|quick|tools|check|recall")?;
     match verb.as_str() {
         "start" => start(&machine, &root, &Options::parse(rest)?)?,
         "wait" => println!("{}", wait(&machine, &root)?),
@@ -73,14 +72,6 @@ fn dispatch(arguments: &[String]) -> Result<(), String> {
         "tools" => tools::install(&machine, &tools::directory()?, &root)?,
         "check" => report::check(&machine, &root, rest)?,
         "recall" => report::recall(&machine, &root)?,
-        "watch" => watch::ensure(&open_queue()?, &Git::new(&machine, &root).remote_url()?)?,
-        "supervise" => {
-            let [url] = rest else {
-                return Err("a supervisor is started by `watch` alone".to_owned());
-            };
-            watch::supervise(&machine, &open_queue()?, url)?;
-        }
-        "watch-worker" => watch::work(&machine, &open_queue()?, &root)?,
         "worker" => work(&root, rest)?,
         "record" => suite::record(rest)?,
         _ => return Err(format!("unknown command {verb}")),
@@ -145,9 +136,7 @@ fn memory_limit_kib() -> Result<u64, String> {
 struct Options {
     threads: Option<u32>,
     measure: bool,
-    automatic: bool,
     progress: Option<PathBuf>,
-    deadline: Option<u64>,
     /// The pull request whose checks the result answers.
     pr: Option<u64>,
 }
@@ -161,12 +150,10 @@ impl Options {
             let number = |text: &String| text.parse().map_err(|_| format!("{text} is no number"));
             match word.as_str() {
                 "--measure" => options.measure = true,
-                "--automatic" => options.automatic = true,
                 "--threads" => {
                     options.threads =
                         Some(value()?.parse().map_err(|_| "--threads needs a number")?);
                 }
-                "--deadline" => options.deadline = Some(number(value()?)?),
                 "--pr" => options.pr = Some(number(value()?)?),
                 "--progress" => options.progress = Some(PathBuf::from(value()?)),
                 _ => return Err(format!("unknown option {word}")),
@@ -202,15 +189,9 @@ fn start(host: &Machine, root: &Path, options: &Options) -> Result<(), String> {
     let git = Git::new(host, root);
     let wanted = git.checkout()?;
     tools::refuse_missing(host, &tools::directory()?, root)?;
-    let limit = memory_limit_kib()?;
+    // The worker reads it too, but only its log would tell of a mistake.
+    memory_limit_kib()?;
     let queue = open_queue()?;
-    if options.automatic
-        && let Some(why) = worker::hold(host, &queue, limit)?
-    {
-        return Err(format!(
-            "MACHINE {why}: no automatic request until the memory has fallen"
-        ));
-    }
     let mut hasher = DefaultHasher::new();
     (git.remote_url()?, pins::CONTRACT, options.threads).hash(&mut hasher);
     let mut identity = format!("{}-{:016x}", wanted.commit, hasher.finish());
@@ -236,7 +217,7 @@ fn start(host: &Machine, root: &Path, options: &Options) -> Result<(), String> {
     println!("now run `make validate-wait` until it says PASS or FAIL");
     if let Some(number) = options.pr {
         println!(
-            "a pass starts the check of #{number}; a failure is reported by the worker of `make validate-watch` alone, if it runs"
+            "a pass starts the check of #{number}; only `make validate-wait` tells of a failure"
         );
     }
     Ok(())
@@ -245,9 +226,7 @@ fn start(host: &Machine, root: &Path, options: &Options) -> Result<(), String> {
 /// Leave what this asker wants of the request, beside what others want.
 fn note(request: &Request, options: &Options, host: &dyn Host) -> Result<(), String> {
     let name = std::process::id().to_string();
-    let deadline = options
-        .deadline
-        .unwrap_or_else(|| host.now() + pins::DEADLINE_S);
+    let deadline = host.now() + pins::DEADLINE_S;
     write_whole(
         &request.path("deadlines").join(&name),
         &deadline.to_string(),

@@ -649,7 +649,7 @@ mod audit_epic_run_landings_tests {
                 commit(HEAD, "08:59:50", &[]),
             ],
         );
-        world.read();
+        world.lay_out();
         world
     }
 

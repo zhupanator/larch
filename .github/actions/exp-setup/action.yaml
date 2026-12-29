@@ -1,0 +1,55 @@
+name: Experiment setup
+description: Caches and tools of the coverage lanes, for measurements only.
+runs:
+  using: composite
+  steps:
+    - id: k
+      uses: ./.github/actions/main-cache-keys
+    - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+      with:
+        path: ~/.cargo/bin/cargo-nextest
+        key: ${{ steps.k.outputs.cargo-nextest }}
+    - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+      with:
+        path: ~/.cargo/bin/cargo-llvm-cov
+        key: ${{ steps.k.outputs.cargo-llvm-cov }}
+    - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+      with:
+        path: |
+          ~/.cargo/registry
+          ~/.cargo/git
+        key: ${{ steps.k.outputs.cargo-inputs }}
+    - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+      with:
+        path: target/llvm-cov-target
+        key: ${{ steps.k.outputs.coverage-target }}
+        restore-keys: ${{ steps.k.outputs.coverage-target-fallback }}
+    - shell: bash
+      run: |
+        set -euo pipefail
+        rustc --version
+        rustup component add llvm-tools-preview
+        cat > "$RUNNER_TEMP/part.sh" <<'EOS'
+        # part.sh <part> [extra cargo arguments]: compile one part, instrumented unless PLAIN=1
+        set -euo pipefail
+        part=$1; shift
+        T=$GITHUB_WORKSPACE/target/llvm-cov-target
+        if [ "${PLAIN:-0}" != 1 ]; then eval "$(cargo llvm-cov show-env --sh)"; unset CARGO_LLVM_COV_SHOW_ENV; fi
+        case $part in
+          full) a=(--workspace) ;;
+          unit) a=(--package larch-cli --bin larch) ;;
+          integ) a=(--package larch-cli --test integration) ;;
+          rest) a=(--workspace --exclude larch-cli) ;;
+        esac
+        s=$(date +%s)
+        cargo test --no-run --all-features --locked --target-dir "$T" --timings "${a[@]}" "$@" 2>&1 | tee "$RUNNER_TEMP/build.log"
+        e=$(($(date +%s) - s))
+        echo "RESULT part=$part label=${LABEL:-} seconds=$e compiled=$(grep -c ' Compiling ' "$RUNNER_TEMP/build.log") larch=$(grep -c ' Compiling larch-' "$RUNNER_TEMP/build.log")"
+        python3 - "$T" <<'P'
+        import re,json,sys,glob
+        t=open(sorted(glob.glob(sys.argv[1]+'/cargo-timings/cargo-timing*.html'))[-1]).read()
+        u=json.loads(re.search(r'UNIT_DATA = (\[.*?\]);\n',t,re.S).group(1))
+        for x in sorted(u,key=lambda x:x['start']):
+            if x['duration']>=1.5: print('UNIT %6.1f + %6.1f = %6.1f  %s%s %s %s'%(x['start'],x['duration'],x['start']+x['duration'],x['name'],x.get('target',''),x.get('mode',''),json.dumps(x.get('sections') or x.get('rmeta_time'))))
+        P
+        EOS

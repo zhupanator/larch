@@ -1,0 +1,110 @@
+name: Experiment, parallel build
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+permissions:
+  contents: read
+concurrency:
+  group: exp-build-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  CARGO_PROFILE_TEST_OPT_LEVEL: "0"
+jobs:
+  part:
+    name: part ${{ matrix.part }} ${{ matrix.how }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [full, unit, integ, rest]
+        how: [cov, plain]
+    steps:
+      - uses: actions/checkout@v6
+        with: {persist-credentials: false}
+      - uses: ./.github/actions/exp-setup
+      - env:
+          PLAIN: ${{ matrix.how == 'plain' && '1' || '0' }}
+          LABEL: ${{ matrix.how }}
+        run: bash "$RUNNER_TEMP/part.sh" ${{ matrix.part }}
+      - run: |
+          set -euo pipefail
+          cd target/llvm-cov-target/debug
+          nproc; find . deps -maxdepth 1 -type f -perm -u+x -size +5M -exec ls -la {} +
+          mapfile -t files < <(find deps -maxdepth 1 -type f -perm -u+x ! -name '*.so' -size +2M)
+          for level in 1 3; do
+            s=$(date +%s%3N); tar -cf - "${files[@]}" | zstd -q -T0 -$level > "$RUNNER_TEMP/b.zst"
+            echo "RESULT pack level=$level ms=$(($(date +%s%3N) - s)) bytes=$(stat -c %s "$RUNNER_TEMP/b.zst")"
+          done
+  passes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        threads: [1, 4]
+    steps:
+      - uses: actions/checkout@v6
+        with: {persist-credentials: false}
+      - uses: ./.github/actions/exp-setup
+      # An unsupported switch of the compiler, to learn where its time goes.
+      - env: {RUSTC_BOOTSTRAP: "1"}
+        run: |
+          set -euo pipefail
+          T=$GITHUB_WORKSPACE/target/llvm-cov-target
+          eval "$(cargo llvm-cov show-env --sh)"; unset CARGO_LLVM_COV_SHOW_ENV
+          cargo rustc -p larch-cli --bin larch --profile test --all-features --locked --target-dir "$T" -- --test -Ztime-passes -Zthreads=${{ matrix.threads }} 2>&1 | grep -vE 'time: +0\.[0-4]'
+  base:
+    name: base ${{ matrix.part }} ${{ matrix.pair }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix: &inc
+        part: [unit, integ, rest]
+        pair: [5093d4c558-1f9c88a1b4, f5c0d509ca-7ddd75ed4a, 6e76a4a724-2c38f1d4fb]
+    steps:
+      - uses: actions/checkout@v6
+        with: {persist-credentials: false, fetch-depth: 60}
+      - run: |
+          set -euo pipefail
+          pair=${{ matrix.pair }}
+          mv .github/actions/exp-setup "$RUNNER_TEMP/s"; git checkout -q --detach "${pair%-*}"; mv "$RUNNER_TEMP/s" .github/actions/exp-setup; git log -1 --oneline
+      - uses: ./.github/actions/exp-setup
+      - env: {CARGO_INCREMENTAL: "1", LABEL: "cold-incremental ${{ matrix.pair }}"}
+        run: bash "$RUNNER_TEMP/part.sh" ${{ matrix.part }}
+      - run: |
+          set -euo pipefail
+          cd target/llvm-cov-target/debug; du -sm incremental/* | sort -n | tail -12
+          s=$(date +%s%3N); tar -cf - incremental | zstd -q -T0 -1 > "$RUNNER_TEMP/inc.tzst"
+          echo "RESULT pack-incremental ms=$(($(date +%s%3N) - s)) bytes=$(stat -c %s "$RUNNER_TEMP/inc.tzst")"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: inc-${{ matrix.part }}-${{ matrix.pair }}
+          path: ${{ runner.temp }}/inc.tzst
+          compression-level: 0
+          retention-days: 1
+  head:
+    name: head ${{ matrix.part }} from ${{ matrix.pair }}
+    needs: base
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix: *inc
+    steps:
+      - uses: actions/checkout@v6
+        with: {persist-credentials: false, fetch-depth: 60}
+      - run: |
+          set -euo pipefail
+          pair=${{ matrix.pair }}
+          mv .github/actions/exp-setup "$RUNNER_TEMP/s"; git checkout -q --detach "${pair#*-}"; mv "$RUNNER_TEMP/s" .github/actions/exp-setup; git log -1 --oneline
+      - uses: ./.github/actions/exp-setup
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with: {name: "inc-${{ matrix.part }}-${{ matrix.pair }}", path: "${{ runner.temp }}"}
+      - run: mkdir -p target/llvm-cov-target/debug; time zstd -dc "$RUNNER_TEMP/inc.tzst" | tar -xf - -C target/llvm-cov-target/debug
+      - env: {CARGO_INCREMENTAL: "1", LABEL: "from ${{ matrix.pair }}"}
+        run: bash "$RUNNER_TEMP/part.sh" ${{ matrix.part }}

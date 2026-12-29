@@ -144,7 +144,11 @@ pub fn stop_seen(
 /// wait can come to do this for the same dead run: they take turns, since each
 /// adds to the record and the last removes it.
 pub fn stop(host: &dyn Host, directory: &Path) -> Result<(), String> {
-    let _turn = lock(&directory.join("stopping"))?;
+    let _turn = match lock(&directory.join("stopping")) {
+        // Another has done it, and the ended request was removed since.
+        Err(_) if !directory.exists() => return Ok(()),
+        turn => turn?,
+    };
     let path = directory.join(FILE);
     let text = fs::read_to_string(&path).unwrap_or_default();
     let seen = text
@@ -242,6 +246,15 @@ mod tests {
         assert_eq!(second.join().expect("an end"), [11]);
         assert!(!directory.join(FILE).exists());
         drop(home);
+    }
+
+    #[test]
+    fn a_request_that_was_removed_meanwhile_has_nothing_left_to_stop() {
+        let home = tempfile::tempdir().expect("directory");
+        let gone = home.path().join("gone");
+        assert_eq!(stop(&FakeHost::default(), &gone), Ok(()));
+        fs::create_dir_all(gone.join("stopping")).expect("in the way");
+        stop(&FakeHost::default(), &gone).expect_err("no lock");
     }
 
     /// One of the few tests with real programs: only they show that a program

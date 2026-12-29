@@ -2,7 +2,6 @@
 
 use std::{
     fs,
-    os::unix::fs::PermissionsExt as _,
     path::{Path, PathBuf},
     process::{Command as ProcessCommand, Output},
 };
@@ -43,9 +42,7 @@ fn install_larch_stub(root: &Path) -> std::path::PathBuf {
     let script = plugin.join("scripts/larch.sh");
     let events = root.join("events.log");
     let mode_file = root.join("stub-mode");
-    fs::write(
-        &script,
-        format!(
+    larch_test_support::write_program(&script, &format!(
             r#"#!/bin/sh
 printf '%s\n' "$*" >> '{0}'
 mode=success
@@ -112,10 +109,7 @@ exit 0
 "#,
             events.display(),
             mode_file.display()
-        ),
-    )
-    .expect("stub");
-    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).expect("chmod");
+        ));
     plugin
 }
 
@@ -1029,17 +1023,12 @@ fn pre_driver_stops_when_the_real_oos_filer_refuses_the_cap() {
     .expect("accepted records");
     let bootstrap = fixture.plugin.join("scripts/larch.sh");
     let stub = fixture.plugin.join("scripts/stub.sh");
-    fs::rename(&bootstrap, &stub).expect("keep the stub");
-    fs::write(
-        &bootstrap,
-        format!(
+    larch_test_support::rename_program(&bootstrap, &stub);
+    larch_test_support::write_program(&bootstrap, &format!(
             "#!/bin/sh\nif [ \"$1 $2\" = 'oos file' ]; then exec '{}' \"$@\"; fi\nexec '{}' \"$@\"\n",
             env!("CARGO_BIN_EXE_larch"),
             stub.display()
-        ),
-    )
-    .expect("bootstrap");
-    fs::set_permissions(&bootstrap, fs::Permissions::from_mode(0o755)).expect("chmod");
+        ));
 
     let output = larch(&fixture.tmpdir)
         .env("CLAUDE_PLUGIN_ROOT", &fixture.plugin)

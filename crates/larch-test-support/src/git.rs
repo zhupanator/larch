@@ -503,8 +503,7 @@ impl GitRepository {
     fn setup_attributes(&self) -> Result<(), GitFixtureError> {
         let filter = self.workspace.root().join("bin/larch-filter");
         let script = "#!/bin/sh\nset -eu\nprintf '%s\\n' \"$1\" >> \"${0%/*}/../transcripts/filter.log\"\n/bin/cat\n";
-        fs::write(&filter, script)?;
-        fs::set_permissions(&filter, fs::Permissions::from_mode(0o755))?;
+        crate::write_program(&filter, script);
         self.write(
             ".gitattributes",
             b"filtered.txt filter=larch eol=crlf\n*.bin -text\n",
@@ -623,16 +622,13 @@ impl GitRepository {
         self.seed_commit()?;
         let hook = self.root.join(".git/hooks/pre-commit");
         let script = "#!/bin/sh\nprintf 'pre-commit\\n' >> \"${LARCH_GIT_FIXTURE_TRANSCRIPTS}/pre-commit.log\"\n";
-        fs::write(&hook, script)?;
-        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755))?;
+        crate::write_program(&hook, script);
         let helper = self.workspace.root().join("bin/larch-credential-helper");
         let helper_script = "#!/bin/sh\nprintf 'helper\\n' >> \"${LARCH_GIT_FIXTURE_TRANSCRIPTS}/credential-helper.log\"\nprintf 'username=fixture\\npassword=fixture-secret\\n'\n";
-        fs::write(&helper, helper_script)?;
-        fs::set_permissions(&helper, fs::Permissions::from_mode(0o755))?;
+        crate::write_program(&helper, helper_script);
         let askpass = self.workspace.root().join("bin/larch-askpass");
         let askpass_script = "#!/bin/sh\nprintf 'askpass\\n' >> \"${LARCH_GIT_FIXTURE_TRANSCRIPTS}/askpass.log\"\nprintf 'fixture-secret\\n'\n";
-        fs::write(&askpass, askpass_script)?;
-        fs::set_permissions(&askpass, fs::Permissions::from_mode(0o755))?;
+        crate::write_program(&askpass, askpass_script);
         self.checked(["config", "commit.gpgSign", "true"])?;
         self.checked(["config", "tag.gpgSign", "true"])?;
         self.checked(["config", "user.signingKey", "fixture-key"])?;

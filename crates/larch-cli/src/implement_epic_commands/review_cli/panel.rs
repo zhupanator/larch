@@ -7,11 +7,11 @@
 //! there, and makes no call that ended again.
 
 use super::{
-    BUSY_EXIT, FAILED_EXIT, STOPPED_EXIT,
+    BUSY_EXIT, FAILED_EXIT, STOPPED_EXIT, later_round,
     lost::{
         Cut, all_rows, cut_off, keep_saved, lost_parts, none_uncertain, saved, settled, write_end,
     },
-    review_cli_verb,
+    not_passed, review_cli_verb,
     sorting::{JUDGE, UNCERTAIN_EXIT, sort_findings_verb},
 };
 use crate::implement_epic_commands::{
@@ -534,7 +534,9 @@ pub fn noticed(args: &ReviewPanelArgs, outcome: Verb) -> Verb {
 /// The calls of `parts` that were cut off after their launch and that no
 /// evidence settles, each with whose of these parts it holds. One whose answer
 /// is saved is recorded as answered first, and holds none; then those that
-/// `--spent` names are counted as failed attempts and hold no longer.
+/// `--spent` names are counted as failed attempts and hold no longer. In a round
+/// that a later one passed none is counted or holds: no retry of it is made, and
+/// each reviewer's own call is refused with the way on.
 ///
 /// # Errors
 /// Evidence that can't be read or written, a call still under way, and a
@@ -584,6 +586,9 @@ fn uncertain(
             .min_by_key(|(_, one)| one.fits.len())
             .ok_or_else(|| none_uncertain(who, round))?;
         spent.push(held.remove(at).of(who));
+    }
+    if later_round(dir, round).is_some() {
+        return Ok(Vec::new());
     }
     if spent.is_empty() {
         return Ok(held);
@@ -646,7 +651,9 @@ pub fn review_panel_with(
     if role == Role::Review {
         let mut left = left_out(args, &dir, &parts)?;
         left.retain(|name| !held.is_some_and(|held| held.contains(name)));
-        if !left.is_empty() {
+        if let Some(name) = left.first() {
+            let file = panel_answer::file_name(role, &args.round.to_string(), name);
+            not_passed(&dir, (role, args.round), &file)?;
             return Err(format!(
                 "round {} is owed by {}, with no `--call` here: give every reviewer of the panel one",
                 args.round,

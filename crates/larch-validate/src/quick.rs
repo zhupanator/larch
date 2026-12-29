@@ -174,7 +174,7 @@ pub fn run(host: &dyn Host, root: &Path, memory_limit_kib: u64) -> Result<(), St
         children::stop(host, &directory)?;
         match ended? {
             Ended::Passed => println!("{} passed", step.name),
-            Ended::Failed => return Err(format!("{} failed\n{}", step.name, last_lines(&log))),
+            Ended::Failed(_) => return Err(format!("{} failed\n{}", step.name, last_lines(&log))),
             Ended::Stopped => {
                 return Err(format!(
                     "{} was stopped to protect the machine, not for a fault of the code",

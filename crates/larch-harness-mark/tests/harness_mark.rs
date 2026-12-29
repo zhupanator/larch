@@ -100,7 +100,7 @@ fn wrapper_rejects_a_missing_child_and_reports_missing_programs() {
 #[test]
 fn wrapper_records_a_signal_terminated_child() {
     let output = run(&["signal", "/bin/sh", "-c", "kill -TERM $$"]);
-    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.status.code(), Some(143));
     assert!(
         stdout(&output).contains("LARCH_HARNESS_TIMING\tsignal\t"),
         "{}",

@@ -2,7 +2,7 @@
 //! tests, which start no program, can't show (#10148).
 #![cfg(unix)]
 
-use crate::implement_epic_stop_jobs::Sandbox;
+use crate::implement_epic_stop_jobs::{Sandbox, wait_until};
 use std::{
     ffi::OsStr,
     fs,
@@ -135,6 +135,35 @@ fn tar_gives_a_saved_clone_back_and_git_reads_all_of_its_work() {
         assert!(ran(&back, "tar", &line).0, "tar");
         assert_eq!(work(&back.join("s5-1")), before);
     }
+}
+
+/// What a job in a clone writes when it is asked to end is saved with the rest.
+#[test]
+fn clean_saves_what_a_stopped_job_writes_last() {
+    let sandbox = Sandbox::new();
+    sandbox.drop_s5();
+    let clone = pushed(&sandbox, "s5-1");
+    let ready = sandbox.path("ready");
+    let script = "cd \"$0\"; trap 'echo late > late.txt; exit 0' TERM; : > \"$1\"; while :; do sleep 0.1; done";
+    let words = [
+        "/bin/sh",
+        "-c",
+        script,
+        clone.to_str().expect("utf8 path"),
+        ready.to_str().expect("utf8 path"),
+    ];
+    sandbox.start("s5", "writer", &words);
+    wait_until("the job's trap", || ready.exists());
+    assert_eq!(git(&clone, "status --porcelain"), "");
+    let lines = cleaned(&sandbox, &[]);
+    assert_eq!(lines[0], "stopped s5 writer", "{lines:?}");
+    let archive = saved(&sandbox, &lines, &clone, "uncommitted changes");
+    let back = sandbox.path("back");
+    fs::create_dir(&back).expect("back");
+    let line = [OsStr::new("-xzf"), archive.as_os_str()];
+    assert!(ran(&back, "tar", &line).0, "tar");
+    let late = fs::read_to_string(back.join("s5-1/late.txt")).expect("late");
+    assert_eq!(late, "late\n");
 }
 
 /// The git that `clean` starts looks at the clone, whatever repository the

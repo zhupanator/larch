@@ -1,8 +1,13 @@
 use std::{
-    cell::{Cell, RefCell},
+    cell::Cell,
     collections::{BTreeMap, BTreeSet},
     env, fs,
-    path::Path,
+    io::Write as _,
+    path::{Path, PathBuf},
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicI32, Ordering},
+    },
     time::Duration,
 };
 
@@ -20,6 +25,10 @@ pub const FAKE_DAEMON_PID: i32 = 11;
 /// The child's PID in [`fake_registry_entry`].
 pub const FAKE_CHILD_PID: i32 = 12;
 
+/// The number of the next [`FakeProcesses::start`]. No other table has it, so
+/// that a row registered for one is never taken for another's.
+static NEXT_PID: AtomicI32 = AtomicI32::new(1_000_000_001);
+
 /// How one process in a [`FakeProcessHost`] answers a probe.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FakeProcess {
@@ -33,12 +42,155 @@ pub enum FakeProcess {
     RecycledOnce,
 }
 
-/// An in-memory process table. A PID it does not hold has no process, each
-/// process leads a group of its own, and a signal ends the whole group.
+/// What a process that [`FakeProcesses::start`] starts does at a TERM. A KILL
+/// ends each.
+pub enum OnTerm {
+    /// It ends.
+    Ends,
+    /// It runs on.
+    Ignored,
+    /// It does this last, then ends.
+    EndsAfter(Box<dyn FnOnce() + Send>),
+}
+
+/// A signal to the process group `pgid`, sent `at` this time of its sender.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FakeSignal {
+    pub pgid: i32,
+    pub signal: TerminateSignal,
+    pub at: Duration,
+}
+
+struct Process {
+    kind: FakeProcess,
+    session: i32,
+    directory: Option<PathBuf>,
+    on_term: OnTerm,
+}
+
+#[derive(Default)]
+struct Table {
+    processes: BTreeMap<i32, Process>,
+    ended: BTreeSet<i32>,
+    answered: BTreeSet<i32>,
+    signals: Vec<FakeSignal>,
+    waited: Duration,
+}
+
+/// An in-memory process table for the [`FakeProcessHost`]s of several threads.
+///
+/// Each process leads a group of its own. A PID that no process of it ever had
+/// fails the test: nothing is known of it.
+pub struct FakeProcesses(Mutex<Table>);
+
+impl Default for FakeProcesses {
+    /// Hold the live current process alone.
+    fn default() -> Self {
+        Self::holding(&[], &[])
+    }
+}
+
+impl FakeProcesses {
+    /// Hold `processes`, in the session of [`FAKE_DAEMON_PID`], and the live
+    /// current process. Those of the PIDs `ended` that `processes` lacks ran
+    /// once.
+    fn holding(processes: &[(i32, FakeProcess)], ended: &[i32]) -> Self {
+        let process = |(pid, kind): (i32, FakeProcess)| {
+            let session = match kind {
+                _ if pid == CURRENT_PID => CURRENT_PID,
+                // It came after the job, so it is in no session of the job's.
+                FakeProcess::Recycled | FakeProcess::RecycledOnce => 1,
+                FakeProcess::Live | FakeProcess::Unanswered => FAKE_DAEMON_PID,
+            };
+            let process = Process {
+                kind,
+                session,
+                directory: None,
+                on_term: OnTerm::Ends,
+            };
+            (pid, process)
+        };
+        let current = (CURRENT_PID, FakeProcess::Live);
+        Self(Mutex::new(Table {
+            processes: processes
+                .iter()
+                .copied()
+                .chain([current])
+                .map(process)
+                .collect(),
+            ended: ended.iter().copied().collect(),
+            ..Table::default()
+        }))
+    }
+
+    /// A panic elsewhere while the table was held has failed the test already.
+    fn table(&self) -> MutexGuard<'_, Table> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Start a process that works in `directory`, in the session of the current
+    /// one: its PID, which [`FakeProcessHost::identity`] identifies.
+    #[must_use]
+    pub fn start(&self, directory: &Path, on_term: OnTerm) -> i32 {
+        let pid = NEXT_PID.fetch_add(1, Ordering::Relaxed);
+        let process = Process {
+            kind: FakeProcess::Live,
+            session: CURRENT_PID,
+            directory: Some(directory.to_owned()),
+            on_term,
+        };
+        self.table().processes.insert(pid, process);
+        pid
+    }
+
+    /// The process `pid` ends, if it runs.
+    pub fn end(&self, pid: i32) {
+        self.table().end(pid);
+    }
+
+    /// Where the processes of [`Self::start`] that run work.
+    #[must_use]
+    pub fn directories(&self) -> Vec<PathBuf> {
+        self.table()
+            .processes
+            .values()
+            .filter_map(|process| process.directory.clone())
+            .collect()
+    }
+
+    /// Every group signal sent, in order.
+    #[must_use]
+    pub fn signals(&self) -> Vec<FakeSignal> {
+        self.table().signals.clone()
+    }
+
+    /// How long its hosts paused, all together.
+    #[must_use]
+    pub fn waited(&self) -> Duration {
+        self.table().waited
+    }
+
+    fn kind(&self, pid: i32) -> Option<FakeProcess> {
+        let table = self.table();
+        let kind = table.processes.get(&pid).map(|process| process.kind);
+        let known = kind.is_some() || table.ended.contains(&pid);
+        drop(table);
+        assert!(known, "the fake process table never held {pid}");
+        kind
+    }
+}
+
+impl Table {
+    fn end(&mut self, pid: i32) -> bool {
+        self.ended.insert(pid);
+        self.processes.remove(&pid).is_some()
+    }
+}
+
+/// A host whose processes are those of a [`FakeProcesses`], and whose clock and
+/// probe limits are its own. It moves its clock by its pauses.
 pub struct FakeProcessHost {
-    processes: RefCell<BTreeMap<i32, FakeProcess>>,
-    answered: RefCell<BTreeSet<i32>>,
-    signals: RefCell<Vec<(i32, TerminateSignal)>>,
+    processes: Arc<FakeProcesses>,
     now: Cell<Duration>,
     probe_takes: Cell<Duration>,
     failing: Cell<u32>,
@@ -46,15 +198,20 @@ pub struct FakeProcessHost {
 }
 
 impl FakeProcessHost {
-    /// Hold `processes` and the live current process.
+    /// Look at `processes` and the live current process alone. A signal ends
+    /// each. The two that a [`fake_registry_entry`] names have ended when
+    /// `processes` lacks them.
     #[must_use]
     pub fn new(processes: &[(i32, FakeProcess)]) -> Self {
-        let mut table: BTreeMap<_, _> = processes.iter().copied().collect();
-        table.insert(CURRENT_PID, FakeProcess::Live);
+        let ended = [FAKE_DAEMON_PID, FAKE_CHILD_PID];
+        Self::on(Arc::new(FakeProcesses::holding(processes, &ended)))
+    }
+
+    /// Look at `processes`.
+    #[must_use]
+    pub fn on(processes: Arc<FakeProcesses>) -> Self {
         Self {
-            processes: RefCell::new(table),
-            answered: RefCell::default(),
-            signals: RefCell::default(),
+            processes,
             now: Cell::default(),
             probe_takes: Cell::default(),
             failing: Cell::default(),
@@ -88,11 +245,12 @@ impl FakeProcessHost {
     /// Every group signal sent, in order.
     #[must_use]
     pub fn signals(&self) -> Vec<(i32, TerminateSignal)> {
-        self.signals.borrow().clone()
+        let signals = self.processes.signals().into_iter();
+        signals.map(|sent| (sent.pgid, sent.signal)).collect()
     }
 
     fn process(&self, pid: i32) -> Option<FakeProcess> {
-        self.processes.borrow().get(&pid).copied()
+        self.processes.kind(pid)
     }
 }
 
@@ -132,11 +290,18 @@ pub fn fake_registry_entry(tmpdir: &Path, run_id: &str, step: &str) -> RegistryE
     }
 }
 
-fn birth_identity(pid: i32, seconds: u64) -> ProcessBirthIdentity {
+/// The birth of the `birth`th process that had the number `pid`.
+fn birth_identity(pid: i32, birth: u64) -> ProcessBirthIdentity {
+    let pid = u64::try_from(pid).expect("a PID");
     ProcessBirthIdentity::Darwin {
-        seconds,
-        microseconds: u64::try_from(pid).unwrap_or_default(),
+        seconds: birth * 10_000 + pid / 1_000_000,
+        microseconds: pid % 1_000_000,
     }
+}
+
+/// larch asks for something that the fake does not have: no answer is right.
+fn unmodelled(what: &str) -> ! {
+    panic!("the fake process host does not model {what}")
 }
 
 impl ProcessIdentityHost for FakeProcessHost {
@@ -144,7 +309,13 @@ impl ProcessIdentityHost for FakeProcessHost {
         self.process(pid).map(|_| pid)
     }
 
+    fn process_is_zombie(&self, pid: i32) -> bool {
+        let _known = self.process(pid);
+        false
+    }
+
     fn probe_ps_identity(&self, pid: i32) -> IdentityProbeOutput {
+        let process = self.process(pid);
         if let Some(left) = self.failing.get().checked_sub(1) {
             self.failing.set(left);
             return IdentityProbeOutput::Timeout;
@@ -155,10 +326,10 @@ impl ProcessIdentityHost for FakeProcessHost {
         if end > until {
             return IdentityProbeOutput::Timeout;
         }
-        match self.process(pid) {
+        match process {
             None => IdentityProbeOutput::Missing,
             Some(FakeProcess::Unanswered) => IdentityProbeOutput::Timeout,
-            Some(FakeProcess::RecycledOnce) if !self.answered.borrow_mut().insert(pid) => {
+            Some(FakeProcess::RecycledOnce) if !self.processes.table().answered.insert(pid) => {
                 IdentityProbeOutput::Timeout
             }
             Some(FakeProcess::Live | FakeProcess::Recycled | FakeProcess::RecycledOnce) => {
@@ -179,7 +350,9 @@ impl ProcessIdentityHost for FakeProcessHost {
         }
     }
 
-    fn pgrep_children(&self, _pid: i32) -> Vec<i32> {
+    /// No process has a child: each of [`Self::process_table`] has the parent 1.
+    fn pgrep_children(&self, pid: i32) -> Vec<i32> {
+        let _known = self.process(pid);
         Vec::new()
     }
 
@@ -187,34 +360,50 @@ impl ProcessIdentityHost for FakeProcessHost {
         self.process(pgid).map(|_| pgid).into_iter().collect()
     }
 
-    /// Every process leads its own group, and each but the caller is in the
-    /// session of the daemon.
     fn process_table(&self) -> Option<Vec<larch_core::ProcessRow>> {
-        let row = |(pid, process): (&i32, &FakeProcess)| larch_core::ProcessRow {
+        let row = |(pid, process): (&i32, &Process)| larch_core::ProcessRow {
             pid: *pid,
             ppid: 1,
             pgid: *pid,
-            sid: match process {
-                _ if *pid == CURRENT_PID => CURRENT_PID,
-                // It came after the job, so it is in no session of the job's.
-                FakeProcess::Recycled | FakeProcess::RecycledOnce => 1,
-                FakeProcess::Live | FakeProcess::Unanswered => FAKE_DAEMON_PID,
-            },
+            sid: process.session,
         };
-        Some(self.processes.borrow().iter().map(row).collect())
+        Some(self.processes.table().processes.iter().map(row).collect())
     }
 
-    fn signal_process(&self, _pid: i32, _signal: TerminateSignal) -> bool {
-        false
+    fn signal_process(&self, pid: i32, _signal: TerminateSignal) -> bool {
+        unmodelled(&format!("a signal to the process {pid} alone"))
     }
 
     fn signal_group(&self, pgid: i32, signal: TerminateSignal) -> bool {
-        self.signals.borrow_mut().push((pgid, signal));
-        self.processes.borrow_mut().remove(&pgid).is_some()
+        let _known = self.process(pgid);
+        let mut table = self.processes.table();
+        table.signals.push(FakeSignal {
+            pgid,
+            signal,
+            at: self.now.get(),
+        });
+        let Some(process) = table.processes.get_mut(&pgid) else {
+            return false;
+        };
+        if signal == TerminateSignal::Term {
+            match std::mem::replace(&mut process.on_term, OnTerm::Ignored) {
+                OnTerm::Ignored => return true,
+                OnTerm::Ends => {}
+                OnTerm::EndsAfter(last) => {
+                    // It may take a while, in which others look at the table.
+                    drop(table);
+                    last();
+                    table = self.processes.table();
+                }
+            }
+        }
+        table.end(pgid);
+        true
     }
 
     fn sleep(&self, duration: Duration) {
         self.now.set(self.now.get() + duration);
+        self.processes.table().waited += duration;
     }
 
     fn monotonic_now(&self) -> Duration {
@@ -234,42 +423,48 @@ impl ProcessIdentityHost for FakeProcessHost {
     }
 
     fn parent_pid(&self) -> i32 {
-        0
+        unmodelled("the parent of the current process")
     }
 
-    fn parent_of(&self, _pid: i32) -> Option<i32> {
-        None
+    fn parent_of(&self, pid: i32) -> Option<i32> {
+        unmodelled(&format!("the parent of {pid}"))
     }
 
     fn list_processes(&self) -> Option<Vec<(i32, String)>> {
-        None
+        unmodelled("the commands of all processes")
     }
 
     fn resolve_path(&self, path: &str) -> String {
-        path.to_owned()
+        unmodelled(&format!("resolving {path}"))
     }
 
-    fn append_kill_log_line(&self, _path: &Path, _line: &str) {}
-
-    fn write_identity_file(&self, _path: &Path, _text: &str) -> Result<(), String> {
-        Ok(())
+    fn append_kill_log_line(&self, path: &Path, line: &str) {
+        let log = fs::OpenOptions::new().create(true).append(true).open(path);
+        log.and_then(|mut log| log.write_all(line.as_bytes()))
+            .expect("kill log");
     }
 
-    fn read_identity_file(&self, _path: &Path) -> Option<String> {
-        None
+    fn write_identity_file(&self, path: &Path, _text: &str) -> Result<(), String> {
+        unmodelled(&format!("writing {}", path.display()))
     }
 
-    fn remove_file(&self, _path: &Path) {}
-
-    fn is_regular_file(&self, _path: &Path) -> bool {
-        false
+    fn read_identity_file(&self, path: &Path) -> Option<String> {
+        unmodelled(&format!("reading {}", path.display()))
     }
 
-    fn file_mtime_ns(&self, _path: &Path) -> Option<u64> {
-        None
+    fn remove_file(&self, path: &Path) {
+        unmodelled(&format!("removing {}", path.display()))
     }
 
-    fn read_text_lossy(&self, _path: &Path) -> Option<String> {
-        None
+    fn is_regular_file(&self, path: &Path) -> bool {
+        unmodelled(&format!("looking at {}", path.display()))
+    }
+
+    fn file_mtime_ns(&self, path: &Path) -> Option<u64> {
+        unmodelled(&format!("the time of {}", path.display()))
+    }
+
+    fn read_text_lossy(&self, path: &Path) -> Option<String> {
+        unmodelled(&format!("reading {}", path.display()))
     }
 }

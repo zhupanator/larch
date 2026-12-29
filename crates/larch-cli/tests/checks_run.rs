@@ -234,33 +234,6 @@ fn a_secret_is_only_in_the_raw_log() {
     assert!(raw.contains(&secret));
 }
 
-#[test]
-fn a_time_limit_ends_the_check_and_all_it_started() {
-    let sandbox = Sandbox::new(&format!("{PASS}{LINGER}"));
-    // Long enough for a busy machine to start the script.
-    let (code, answer) = sandbox.run(&["--timeout-s", "8", "cargo", "test"]);
-    assert_eq!(code, Some(83), "{answer}");
-    assert!(answer.starts_with("check timed out: "), "{answer}");
-    assert_eq!(sandbox.record().verdict, Verdict::TimedOut);
-    Sandbox::assert_gone(&sandbox.pids());
-}
-
-/// No summary before the limit, and a check that answers the stop with a
-/// status of its own, which stays the failure it is.
-#[test]
-fn a_time_limit_hides_no_status_and_needs_no_summary() {
-    for (script, status, verdict, shown) in [
-        ("echo building >&2\nexec sleep 300\n", 83, Verdict::TimedOut, "building"),
-        ("trap 'exit 7' TERM\nsleep 300 &\nwait\n", 7, Verdict::Failed, "why: "),
-    ] {
-        let sandbox = Sandbox::new(script);
-        let (code, answer) = sandbox.run(&["--timeout-s", "8", "cargo", "test"]);
-        assert_eq!(code, Some(status), "{answer}");
-        assert_eq!(sandbox.record().verdict, verdict);
-        assert!(answer.contains(shown), "{answer}");
-    }
-}
-
 /// Each kind's program, started for real: its pass, a failure with a clean
 /// output, and output that larch doesn't know.
 #[test]

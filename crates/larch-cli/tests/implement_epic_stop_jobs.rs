@@ -8,12 +8,16 @@
 
 use crate::implement_epic_installation::hold_run;
 use assert_cmd::Command as AssertCommand;
-use larch_core::implement_epic::ledger::LEDGER_HEADER;
+use larch_core::{
+    ENV_TEST_PATIENCE_S, ProcessBirthIdentity, RegistryEntry, implement_epic::ledger::LEDGER_HEADER, read_entry,
+    write_entry_at,
+};
 use larch_test_support::write_program;
 use std::{
     env, fs,
+    io::ErrorKind,
     os::unix::fs::symlink,
-    path::PathBuf,
+    path::{Path, PathBuf},
     thread::sleep,
     time::{Duration, Instant},
 };
@@ -100,11 +104,16 @@ impl Sandbox {
 
     /// Start `command` as the bgjob `job` under `step`'s directory and give
     /// its worker's process group.
-    fn start(&self, step: &str, job: &str, command: &[&str]) -> i32 {
+    pub fn start(&self, step: &str, job: &str, command: &[&str]) -> i32 {
+        self.start_in(&self.step(step), job, command)
+    }
+
+    /// [`Self::start`] under any step directory.
+    fn start_in(&self, step_dir: &Path, job: &str, command: &[&str]) -> i32 {
         let output = self
             .larch()
             .args(["bgjob", "start", "--step", job, "--tmpdir"])
-            .arg(self.step(step))
+            .arg(step_dir)
             .args(["--budget-s", "300", "--owner-pid"])
             .arg(std::process::id().to_string())
             .arg("--")
@@ -120,6 +129,27 @@ impl Sandbox {
             .rsplit_once("PGID=")
             .and_then(|(_, pgid)| pgid.parse().ok())
             .unwrap_or_else(|| panic!("no PGID in {stdout:?}"))
+    }
+
+    /// The job `job` that ignores TERM, once it does: its group.
+    fn start_stubborn(&self, step: &str, job: &str) -> i32 {
+        let ready = self.path(&format!("{job}.ready"));
+        let path = ready.to_str().expect("utf8 path");
+        let script = "trap '' TERM; : > \"$0\"; sleep 120";
+        let group = self.start(step, job, &["/bin/sh", "-c", script, path]);
+        wait_until("the job's trap", || ready.exists());
+        group
+    }
+
+    /// The registry row of `job`, and its path.
+    fn row(&self, job: &str) -> (PathBuf, RegistryEntry) {
+        let path = fs::read_dir(self.path("registry"))
+            .expect("registry")
+            .map(|entry| entry.expect("row").path())
+            .find(|path| path.to_string_lossy().ends_with(&format!("-{job}.env")))
+            .expect("registry row");
+        let entry = read_entry(&path).expect("row");
+        (path, entry)
     }
 
     fn verb(&self, arguments: &[&str]) -> Vec<String> {
@@ -225,10 +255,29 @@ fn group_alive(pgid: i32) -> bool {
     nix::sys::signal::killpg(nix::unistd::Pid::from_raw(pgid), None).is_ok()
 }
 
+/// The signals in the kill log of `job` of the step directory `dir`: each one's
+/// name, group and time in seconds.
+fn kill_log(dir: &Path, job: &str) -> Vec<(String, i64, f64)> {
+    let log = dir.join("bgjob").join(format!("{job}.kill.log.jsonl"));
+    let text = match fs::read_to_string(log) {
+        // No signal was sent.
+        Err(error) if error.kind() == ErrorKind::NotFound => String::new(),
+        text => text.expect("kill log"),
+    };
+    text.lines()
+        .map(|line| {
+            let row: serde_json::Value = serde_json::from_str(line).expect("a line of JSON");
+            let name = row["signal"].as_str().expect("signal").to_owned();
+            let group = row["pgid"].as_i64().expect("pgid");
+            (name, group, row["ts"].as_f64().expect("ts"))
+        })
+        .collect()
+}
+
 /// Wait for `done`. The limit only bounds a hang: a verb first hashes the whole
 /// unoptimized larch, so a job of one can take past 20 s on a loaded CI runner.
 /// It is shorter than the 120 s the jobs sleep.
-fn wait_until(what: &str, done: impl Fn() -> bool) {
+pub fn wait_until(what: &str, done: impl Fn() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(60);
     while !done() {
         assert!(Instant::now() < deadline, "{what} never happened");
@@ -243,11 +292,7 @@ fn wait_until(what: &str, done: impl Fn() -> bool) {
 fn jobs_left_running_are_stopped_at_the_record_and_by_the_sweep() {
     let sandbox = Sandbox::new();
     let sleeper = sandbox.start("s4", "sleeper", &["/bin/sleep", "120"]);
-    let stubborn = sandbox.start(
-        "s4",
-        "stubborn",
-        &["/bin/sh", "-c", "trap '' TERM; sleep 120"],
-    );
+    let stubborn = sandbox.start_stubborn("s4", "stubborn");
     let ended = sandbox.start("s4", "ended", &["/bin/sh", "-c", "exit 0"]);
     let other = sandbox.start("s5", "other", &["/bin/sleep", "120"]);
     wait_until("the ended job's end", || !group_alive(ended));
@@ -257,11 +302,18 @@ fn jobs_left_running_are_stopped_at_the_record_and_by_the_sweep() {
     );
     fs::write(sandbox.run().join("steps/s4/handback.md"), handback).expect("handback");
     sandbox.reviewed("s4");
-    let started = Instant::now();
     let lines = sandbox.verb(&["record", "--step", "s4"]);
+    let signals = kill_log(&sandbox.step("s4"), "stubborn");
+    let of = |name: &str| {
+        let sent = signals.iter().find(|(signal, ..)| signal == name);
+        let (_, group, at) = sent.unwrap_or_else(|| panic!("no {name}: {signals:?}"));
+        assert_eq!(*group, i64::from(stubborn), "{signals:?}");
+        *at
+    };
+    let (term, kill) = (of("SIGTERM"), of("SIGKILL"));
     assert!(
-        started.elapsed() >= Duration::from_secs(GRACE_S),
-        "the stubborn job was killed before its grace"
+        kill - term >= f64::from(u32::try_from(GRACE_S).expect("small")),
+        "the stubborn job was killed before its grace: {signals:?}"
     );
     assert_eq!(lines[0], "next agreed");
     let mut stopped = lines[1..].to_vec();
@@ -479,4 +531,102 @@ fn the_sweep_ends_a_group_the_wrapper_left_behind() {
     assert_eq!(sandbox.verb(&["stop-jobs"]), ["stopped s4 cli"]);
     assert!(started.elapsed() >= Duration::from_secs(GRACE_S));
     assert!(!group_alive(nested) && !group_alive(worker));
+}
+
+/// A sweep signals no process that is not the recorded one: the recorded
+/// number now belongs to a process born at another time, so the job is named
+/// as unanswered. Under its true row the same process is stopped.
+#[test]
+fn the_sweep_signals_no_process_that_took_a_jobs_number() {
+    let sandbox = Sandbox::new();
+    let group = sandbox.start_stubborn("s4", "reused");
+    let (path, mut entry) = sandbox.row("reused");
+    // The daemon would keep its own row, and prove the session the job's.
+    let daemon = nix::unistd::Pid::from_raw(entry.daemon.pid);
+    nix::sys::signal::kill(daemon, nix::sys::signal::Signal::SIGKILL).expect("kill the daemon");
+    wait_until("the daemon's end", || {
+        nix::sys::signal::kill(daemon, None).is_err()
+    });
+    let real = entry.child.clone();
+    let mut other = real.clone();
+    match other.birth_identity.as_mut().expect("birth") {
+        ProcessBirthIdentity::Darwin { microseconds, .. } => {
+            *microseconds = (*microseconds + 1) % 1_000_000;
+        }
+        ProcessBirthIdentity::Linux { start_ticks, .. } => *start_ticks += 1,
+    }
+    entry.child = other;
+    write_entry_at(&entry, path.parent()).expect("reused row");
+
+    let unanswered = format!("unanswered s4 reused {group}");
+    let mut sweep = sandbox.larch();
+    sweep.env(ENV_TEST_PATIENCE_S, "1");
+    let sweep = sweep.args(["implement-epic", "stop-jobs", "--run"]);
+    sweep
+        .arg(sandbox.run())
+        .assert()
+        .success()
+        .stdout(format!("{unanswered}\n"));
+    assert_eq!(kill_log(&sandbox.step("s4"), "reused"), []);
+    assert!(group_alive(group), "it was signaled");
+
+    entry.child = real;
+    write_entry_at(&entry, path.parent()).expect("true row");
+    assert_eq!(sandbox.verb(&["stop-jobs"]), ["stopped s4 reused"]);
+    assert!(!group_alive(group));
+    let signals = kill_log(&sandbox.step("s4"), "reused");
+    let mut sent: Vec<_> = signals.iter().map(|(name, to, _)| (name.as_str(), *to)).collect();
+    // A signal is logged before the last look at its target, and again when that
+    // look failed and the stop is tried again.
+    sent.dedup();
+    assert_eq!(sent, [("SIGTERM", i64::from(group)), ("SIGKILL", i64::from(group))]);
+}
+
+/// A job that a session which broke off left holds its step while its process
+/// lives, and no longer: `next` only looks, and signals nothing.
+#[test]
+fn a_job_of_a_broken_session_holds_its_step_while_it_lives() {
+    let sandbox = Sandbox::new();
+    let ledger = format!(
+        "{LEDGER_HEADER}\n1\t20251231T000000Z\t-\t-\t-\tbroken\t-\n2\t20260101T000000Z\t-\t-\t-\t-\t-\n"
+    );
+    fs::write(sandbox.path("loop/sessions.tsv"), ledger).expect("ledger");
+    let old = sandbox.path("old");
+    fs::create_dir_all(old.join("steps/s5")).expect("the old run");
+    for name in ["epic", "protocol", "state.tsv", "installation.tsv"] {
+        fs::copy(sandbox.run().join(name), old.join(name)).expect(name);
+    }
+    fs::write(old.join("session"), "1 20251231T000000Z\n").expect("session");
+    fs::write(sandbox.run().join("session"), "2 20260101T000000Z\n").expect("session");
+    let pairs = fs::read_to_string(sandbox.run().join("run.tsv")).expect("run.tsv");
+    fs::write(
+        old.join("run.tsv"),
+        pairs.replace("20260101T000000Z", "20251231T000000Z"),
+    )
+    .expect("run.tsv");
+    fs::write(
+        sandbox.run().join("run.tsv"),
+        pairs.replace("session\t1\n", "session\t2\n"),
+    )
+    .expect("run.tsv");
+    let old_step = fs::canonicalize(old.join("steps/s5")).expect("step");
+    let group = sandbox.start_in(&old_step, "landing-1", &["/bin/sleep", "120"]);
+    let held = || {
+        let lines = sandbox.verb(&["next"]);
+        // Its agent is not read either: that session was looked at.
+        let agent = "recovering s4,s5 session 1 unsure session-1: ";
+        assert!(lines.iter().any(|line| line.starts_with(agent)), "{lines:?}");
+        let job = "recovering s5 session 1 job landing-1: ";
+        lines.iter().any(|line| line.starts_with(job))
+    };
+    assert!(held(), "a live job holds nothing");
+    assert!(group_alive(group), "it was signaled");
+    assert_eq!(kill_log(&old_step, "landing-1"), []);
+    nix::sys::signal::killpg(
+        nix::unistd::Pid::from_raw(group),
+        nix::sys::signal::Signal::SIGKILL,
+    )
+    .expect("the job's end");
+    wait_until("the job's end", || !group_alive(group));
+    assert!(!held(), "an ended job holds its step");
 }

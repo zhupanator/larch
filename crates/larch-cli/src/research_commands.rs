@@ -721,7 +721,7 @@ fn connect_real(url: &str, pinned: &str, timeout: u64) -> Result<u16, &'static s
 /// timeouts, matching the Python engine that terminated overrunning fetches.
 fn parallel_fetch_results(
     targets: &BTreeMap<String, String>,
-    budget: u64,
+    budget: Duration,
     per_fetch: u64,
     fetcher: &(dyn Fn(&str) -> FetchResult + Sync),
 ) -> BTreeMap<String, FetchResult> {
@@ -739,19 +739,9 @@ fn parallel_fetch_results(
             });
         }
         drop(sender);
-        let deadline = Instant::now() + Duration::from_secs(budget.max(1));
-        while results.len() < targets.len() {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                break;
-            }
-            match receiver.recv_timeout(remaining) {
-                Ok((key, result)) => {
-                    results.insert(key, result);
-                }
-                Err(_timeout) => break,
-            }
-        }
+        results = received_within(budget, targets.len(), &Instant::now, &mut |left| {
+            receiver.recv_timeout(left).ok()
+        });
     });
     for key in targets.keys() {
         results
@@ -759,6 +749,30 @@ fn parallel_fetch_results(
             .or_insert_with(|| FetchResult::new("UNKNOWN", "timeout"));
     }
     let _ = per_fetch;
+    results
+}
+
+/// The first `count` results, or those that came within `budget` by the clock
+/// `now`. `next` waits for one as long as it is told, and gives none when that
+/// time is over or no more can come.
+fn received_within(
+    budget: Duration,
+    count: usize,
+    now: &dyn Fn() -> Instant,
+    next: &mut dyn FnMut(Duration) -> Option<(String, FetchResult)>,
+) -> BTreeMap<String, FetchResult> {
+    let deadline = now() + budget;
+    let mut results = BTreeMap::new();
+    while results.len() < count {
+        let left = deadline.saturating_duration_since(now());
+        if left.is_zero() {
+            break;
+        }
+        let Some((key, result)) = next(left) else {
+            break;
+        };
+        results.insert(key, result);
+    }
     results
 }
 
@@ -898,9 +912,13 @@ fn path_from_git_bytes(bytes: &[u8]) -> Option<PathBuf> {
 mod tests {
     //! Offline unit coverage for the four `/research` Rust commands.
 
-    use std::collections::BTreeMap;
     use std::ffi::OsString;
     use std::path::Path;
+    use std::{
+        cell::Cell,
+        collections::BTreeMap,
+        time::{Duration, Instant},
+    };
 
     use tempfile::tempdir;
 
@@ -1563,19 +1581,47 @@ fenced body
     fn parallel_fetch_results_handles_empty_and_missing_reports() {
         let empty: BTreeMap<String, String> = BTreeMap::new();
         let never = |_target: &str| FetchResult::pass();
-        assert!(super::parallel_fetch_results(&empty, 1, 1, &never).is_empty());
+        assert!(super::parallel_fetch_results(&empty, Duration::ZERO, 1, &never).is_empty());
 
-        let mut slow_targets: BTreeMap<String, String> = BTreeMap::new();
-        slow_targets.insert("k".to_owned(), "https://example.com/".to_owned());
-        let slow = |_target: &str| {
-            std::thread::sleep(std::time::Duration::from_millis(1500));
-            FetchResult::pass()
-        };
-        let results = super::parallel_fetch_results(&slow_targets, 1, 1, &slow);
+        // No time is left for the one report.
+        let mut targets: BTreeMap<String, String> = BTreeMap::new();
+        targets.insert("k".to_owned(), "https://example.com/".to_owned());
+        let results = super::parallel_fetch_results(&targets, Duration::ZERO, 1, &never);
         assert_eq!(
             results.get("k").expect("filled").token(),
             "UNKNOWN(timeout)"
         );
+    }
+
+    /// Of three fetches that report after 4, 5 and 6 seconds, those within the
+    /// budget are kept, each waited for only as long as the budget still lasts,
+    /// and none is waited for once all have reported.
+    #[test]
+    fn reports_are_waited_for_as_long_as_the_budget_lasts() {
+        let received = |budget: u64, count: usize| {
+            let start = Instant::now();
+            let clock = Cell::new(start);
+            let mut reports = [("a", 4), ("b", 5), ("c", 6)].into_iter();
+            let mut waits = Vec::new();
+            let results = super::received_within(
+                Duration::from_secs(budget),
+                count,
+                &|| clock.get(),
+                &mut |left| {
+                    waits.push(left.as_secs());
+                    let (key, at) = reports.next()?;
+                    let at = start + Duration::from_secs(at);
+                    clock.set(at.min(clock.get() + left));
+                    (clock.get() == at).then(|| (key.to_owned(), FetchResult::pass()))
+                },
+            );
+            (results.into_keys().collect::<String>(), waits)
+        };
+        assert_eq!(received(10, 3), ("abc".to_owned(), vec![10, 6, 5]));
+        assert_eq!(received(10, 2), ("ab".to_owned(), vec![10, 6]));
+        assert_eq!(received(5, 3), ("ab".to_owned(), vec![5, 1]));
+        assert_eq!(received(3, 3), (String::new(), vec![3]));
+        assert_eq!(received(0, 3), (String::new(), vec![]));
     }
 
     #[test]

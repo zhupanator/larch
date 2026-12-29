@@ -2815,7 +2815,7 @@ mod tests {
             (vec!["--step"], "BGJOB_ERROR="),
             (
                 vec!["--step", "s", "--max-wait-s", &too_long],
-                "BGJOB_ERROR=max-wait-too-large ",
+                "BGJOB_ERROR=invalid-max-wait",
             ),
         ] {
             let (output, code) = wait_output_at(&host, &arguments(&words), None);

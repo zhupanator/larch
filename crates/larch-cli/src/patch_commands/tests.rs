@@ -4,7 +4,9 @@
 pub mod patch_commands_tests {
     use super::super::*;
     use crate::{
-        programs::Programs, release_plugin_runtime::write_runtime_inputs,
+        commands::{self, answering},
+        programs::Programs,
+        release_plugin_runtime::write_runtime_inputs,
         release_worktree::tests::of_worktrees,
     };
     use larch_test_support::{
@@ -125,12 +127,14 @@ pub mod patch_commands_tests {
                         return Ok(self_check(larch_adapters::build_metadata().target()));
                     };
                     // How a wrong answer is read is part of its test.
-                    let program = executable.with_file_name("self-check");
-                    larch_test_support::write_program(
-                        &program,
-                        &format!("#!/bin/sh\necho '{}'\n", printed?),
+                    let line = format!("{}\n", printed?);
+                    let (reported, asked) = answering(
+                        move |_| commands::printed(0, &line),
+                        || release_build::reported(executable, arguments),
                     );
-                    release_build::reported(&program, arguments)
+                    let executable = executable.to_str().expect("text");
+                    assert_eq!(asked, [[executable, "bootstrap", "self-check"]]);
+                    reported
                 }
                 _ => Err(format!("unexpected call {arguments:?}")),
             }
@@ -590,7 +594,6 @@ pub mod patch_commands_tests {
 
     #[test]
     fn an_executable_that_fails_its_self_check_is_not_published() {
-        let _starts = larch_unit_test_starts::starting_programs();
         let fixture = Fixture::new();
         fixture.adapt(&fixture.fixes[0], "one half\n");
         // The launcher compares all but the final newlines.

@@ -2410,10 +2410,10 @@ impl GitLabRunForge<'_> {
             .update_work_item(&update, self.cancellation)
             .await
             .map_err(|error| failure(&error))?;
-        if updated.parent.is_some() {
+        if !updated.has_hierarchy_widget || updated.parent.is_some() {
             return Err(Failure::new(
                 FailureKind::Other,
-                format!("GitLab still names a parent of {issue} after clearing it"),
+                format!("GitLab did not read back that {issue} has no parent now"),
             ));
         }
         Ok(())

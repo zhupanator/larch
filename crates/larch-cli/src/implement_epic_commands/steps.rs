@@ -2507,7 +2507,7 @@ pub fn move_out(args: &MoveArgs) -> Verb {
         return Err("another step depends on it".to_owned());
     }
     if table.sharing(&issue).len() > 1
-        || issue == epic
+        || issue.eq_ignore_ascii_case(&epic)
         || args
             .to
             .as_ref()

@@ -289,6 +289,12 @@ impl<'a> GitLabEpicForge<'a> {
                 ));
             }
         }
+        if !item.has_hierarchy_widget {
+            return Err(EpicForgeError::new(
+                EpicForgeErrorKind::MalformedResponse,
+                format!("GitLab gave no hierarchy of {child}, so its parent is unknown"),
+            ));
+        }
         match item.parent {
             Some(current) if current == parent.id => {
                 return Ok(EpicMutation::AlreadyInDesiredState);

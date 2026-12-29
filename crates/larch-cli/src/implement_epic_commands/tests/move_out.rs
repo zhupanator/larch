@@ -91,11 +91,12 @@ mod move_out_tests {
         }
     }
 
-    /// Fail each write of a parent that is even tried: the fake takes an add
-    /// to the epic that has the issue already without a trace in its calls.
-    fn deny_writes(world: &World) {
+    /// Fail the test at each write of a parent that is even tried: one that
+    /// is refused or changes nothing leaves no trace in the fake's calls.
+    fn forbid_writes(world: &World) {
         for write in ["remove_child", "add_child"] {
-            world.forge.state().denied.insert(write.to_owned());
+            let tried = CallHook(Box::new(move || panic!("{write} was tried")));
+            world.forge.state().before.insert(write.to_owned(), tried);
         }
     }
 
@@ -107,7 +108,7 @@ mod move_out_tests {
             (None, None),
         ] {
             let world = world(kind, parent);
-            deny_writes(&world);
+            forbid_writes(&world);
             lines(steps::move_out(&args(&world, to)));
             assert_moved(&world, kind, to, parent);
             let calls = &world.forge.state().calls;
@@ -145,6 +146,7 @@ mod move_out_tests {
         for kind in KINDS {
             let [other, third] = others(kind);
             let world = world(kind, Some(third));
+            forbid_writes(&world);
             let refused = steps::move_out(&args(&world, Some(other))).expect_err("refused");
             assert!(refused.contains("another epic's child"), "{refused}");
             assert_kept(&world, kind, Some(third));
@@ -174,13 +176,22 @@ mod move_out_tests {
     }
 
     #[test]
-    fn the_runs_own_epic_is_no_target_in_any_case() {
+    fn the_runs_own_epic_never_moves_nor_is_a_target_in_any_case() {
         for kind in KINDS {
             let world = world(kind, None);
             let own = names(kind).epic.to_uppercase();
-            steps::move_out(&args(&world, Some(&own))).expect_err("refused");
+            let refused = steps::move_out(&args(&world, Some(&own))).expect_err("refused");
+            assert!(refused.contains("the run's own epic"), "{refused}");
             assert_kept(&world, kind, None);
         }
+        // On GitHub the epic is an issue, which a step can name.
+        let world = world(ForgeKind::GitHub, None);
+        let own = names(ForgeKind::GitHub).epic.to_uppercase();
+        let step = Step::new("s1", StepKind::Issue, Some(&own));
+        let table = StateTable::new(vec![step]);
+        world.run.save_table(&table).expect("table");
+        let refused = steps::move_out(&args(&world, None)).expect_err("refused");
+        assert!(refused.contains("the run's own epic"), "{refused}");
     }
 
     #[test]
@@ -198,7 +209,7 @@ mod move_out_tests {
                     world
                         .forge
                         .script_refusal(read, FailureKind::NotFound, "returned 404");
-                    deny_writes(&world);
+                    forbid_writes(&world);
                     steps::move_out(&args(&world, to)).expect_err(read);
                     assert_kept(&world, kind, parent);
                 }
@@ -208,9 +219,9 @@ mod move_out_tests {
             {
                 let mut state = world.forge.state();
                 state.pass_first.insert("parent_of".to_owned(), 1);
-                state.failing.insert("parent_of".to_owned());
+                state.fail_times.insert("parent_of".to_owned(), 1);
             }
-            deny_writes(&world);
+            forbid_writes(&world);
             let refused = steps::move_out(&args(&world, Some(other))).expect_err("refused");
             assert!(refused.contains("parent_of returned 502"), "{refused}");
             assert_kept(&world, kind, Some(other));

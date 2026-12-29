@@ -358,6 +358,7 @@ pub mod patch_commands_tests {
 
     #[test]
     fn a_copy_runs_through_its_own_launcher_beside_an_unchanged_release() {
+        let _starts = larch_unit_test_starts::starting_programs();
         let fixture = Fixture::new();
         let before = copy::inventory(&fixture.installed()).expect("release");
         let first = fixture.one_fix();
@@ -391,6 +392,7 @@ pub mod patch_commands_tests {
 
     #[test]
     fn sessions_on_a_copy_and_on_the_release_run_side_by_side_under_two_accounts() {
+        let _starts = larch_unit_test_starts::starting_programs();
         let fixture = Fixture::new();
         let copy = fixture.one_fix();
         let release = fixture.installed();
@@ -417,6 +419,7 @@ pub mod patch_commands_tests {
 
     #[test]
     fn use_prints_the_exact_call_and_what_to_read_or_restart_for() {
+        let _starts = larch_unit_test_starts::starting_programs();
         let fixture = Fixture::new();
         let repo = fixture.repo();
         let skill = repo.join("skills/new/SKILL.md");
@@ -587,6 +590,7 @@ pub mod patch_commands_tests {
 
     #[test]
     fn an_executable_that_fails_its_self_check_is_not_published() {
+        let _starts = larch_unit_test_starts::starting_programs();
         let fixture = Fixture::new();
         fixture.adapt(&fixture.fixes[0], "one half\n");
         // The launcher compares all but the final newlines.
@@ -658,6 +662,7 @@ pub mod patch_commands_tests {
 
     #[test]
     fn a_copy_below_a_linked_state_directory_is_built_used_and_listed() {
+        let _starts = larch_unit_test_starts::starting_programs();
         let mut fixture = Fixture::new();
         let linked = fixture.directory.path().join("linked");
         symlink(fixture.state(), &linked).expect("link");
@@ -753,6 +758,7 @@ pub mod patch_commands_tests {
 
     #[test]
     fn the_launcher_refuses_changed_evidence_before_it_runs_the_copy() {
+        let _starts = larch_unit_test_starts::starting_programs();
         let fixture = Fixture::new();
         let copy = fixture.one_fix();
         let folder = &copy.folder;
@@ -799,6 +805,7 @@ pub mod patch_commands_tests {
 
     #[test]
     fn the_launcher_refuses_an_override_and_a_foreign_root() {
+        let _starts = larch_unit_test_starts::starting_programs();
         let fixture = Fixture::new();
         let copy = fixture.one_fix();
         let folder = &copy.folder;

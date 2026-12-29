@@ -336,6 +336,15 @@ pub struct SystemProcesses {
     host: SystemProcessIdentityHost,
 }
 
+/// The start of a test's own process, as `ps` would tell it: before all that a test
+/// does, and after what a test dates back by a day.
+#[cfg(test)]
+static OWN_START: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    let start = jiff::Timestamp::now() - jiff::SignedDuration::from_hours(1);
+    let start = jiff::tz::TimeZone::system().to_datetime(start);
+    jiff::fmt::strtime::format("%a %b %-d %H:%M:%S %Y", start).expect("a time")
+});
+
 impl SystemProcesses {
     #[must_use]
     pub fn new() -> Self {
@@ -344,12 +353,13 @@ impl SystemProcesses {
         }
     }
 
-    /// The start time and command line of `pid`. A test's own are read once.
+    /// The start time and command line of `pid`. A test's own process is answered
+    /// here, without `ps`: many tests ask for it, and only for itself.
     fn identity(&self, pid: u32) -> Option<(String, String)> {
         #[cfg(test)]
         if pid == std::process::id() {
-            static OWN: std::sync::OnceLock<Option<(String, String)>> = std::sync::OnceLock::new();
-            return OWN.get_or_init(|| self.ask(pid)).clone();
+            let command = std::env::current_exe().ok()?.display().to_string();
+            return Some((OWN_START.clone(), command));
         }
         self.ask(pid)
     }

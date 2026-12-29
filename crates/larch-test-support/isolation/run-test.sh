@@ -143,6 +143,9 @@ kept=(
     # larch names locks and caches in the shared /tmp by the user.
     "USER=larch-test-$$"
     "LOGNAME=larch-test-$$"
+    # `git init` and `git clone` copy nothing into a new repository: the template's
+    # 16 files, above all samples of hooks, take a third of its processor time.
+    "GIT_TEMPLATE_DIR="
     # Tests that run Cargo need the toolchain, which rustup finds by the home.
     "CARGO_HOME=${CARGO_HOME:-${HOME:-}/.cargo}"
     "RUSTUP_HOME=${RUSTUP_HOME:-${HOME:-}/.rustup}"

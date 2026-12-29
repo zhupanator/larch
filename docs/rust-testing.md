@@ -211,6 +211,12 @@ and all objects are in one pack. Return ids from `build`, never paths. A file ou
 folder is refused. Don't prepare what a test asks of loose objects or of the dates
 of a repository's files, since a copy has others.
 
+An integration test may build its setup with the real `git`: call
+`installed_git(directory, arguments)` inside `build`, so it runs once a process.
+It reads no settings but the repository's. Write what names the test's own folder,
+such as an environment file, after `prepared` returned, and install a program there
+with `write_program`.
+
 `RunFolder` is a folder of a test in place of `tempfile::TempDir`. On a managed Mac
 each deleted file costs as much as a new one, up to a millisecond, so dropping it
 deletes nothing. `run-test.sh --clean` and the first process of the next run remove
@@ -449,6 +455,9 @@ it starts, gets:
   settings aren't among them. A new switch for tests must be added there;
 - a `USER` and `LOGNAME` of its own process, since larch names locks and caches
   in `/tmp` by the user;
+- an empty `GIT_TEMPLATE_DIR`, so `git init` and `git clone` make no `hooks` and
+  no `info` folder. The 16 samples took a third of the processor time of
+  `git init`. A test that writes a hook or an exclude file makes its folder;
 - a `PATH` on which refusing stand-ins for `claude`, `codex` and Cursor's
   executables come first. They exit with 97.
 

@@ -26,7 +26,7 @@ const NAME: &str = "Larch Fixture";
 const EMAIL: &str = "fixture@example.invalid";
 /// 2001-02-03T04:05:06Z, as in `GitRepository`. All commits have this one date,
 /// so the same setup gives the same ids each time.
-const DATE: i64 = 981_173_106;
+pub const DATE: i64 = 981_173_106;
 
 /// The bit of an index entry for `update-index --skip-worktree`.
 const SKIP_WORKTREE: u16 = 0x4000;

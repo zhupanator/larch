@@ -224,6 +224,24 @@ fn a_test_has_a_user_name_of_its_own_process() {
     assert_eq!((user, logname), (own, own));
 }
 
+/// Otherwise `git init` copies 16 files that no test reads.
+#[test]
+fn a_test_makes_repositories_without_the_samples_of_git() {
+    let folder = tempfile::tempdir().expect("folder");
+    let made = folder.path().join("made");
+    let output = Developer::new().runs(
+        as_cargo_starts(Path::new("/usr/bin/env"))
+            .args(["git", "init", "--quiet"])
+            .arg(&made),
+    );
+    assert!(output.status.success(), "{}", text(&output));
+    let git = made.join(".git");
+    assert!(git.join("HEAD").exists());
+    for sample in ["hooks", "info/exclude", "description"] {
+        assert!(!git.join(sample).exists(), "{sample}");
+    }
+}
+
 /// A checkout with the runner alone, and the root of its homes.
 fn checkout_with_runner() -> (tempfile::TempDir, PathBuf, PathBuf) {
     let checkout = tempfile::tempdir().expect("checkout");

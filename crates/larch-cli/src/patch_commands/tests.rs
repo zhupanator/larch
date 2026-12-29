@@ -544,6 +544,7 @@ pub mod patch_commands_tests {
 
         let host = Scripted::default();
         let hook = repo.join(".git/hooks/post-checkout");
+        fs::create_dir_all(repo.join(".git/hooks")).expect("hooks");
         larch_test_support::write_program(&hook, "#!/bin/sh\necho changed >LICENSE\n");
         fixture.refused(one, &host, "changed at its checkout");
         fs::remove_file(&hook).expect("remove");

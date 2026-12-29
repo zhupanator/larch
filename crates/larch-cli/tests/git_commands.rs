@@ -1058,6 +1058,7 @@ fn rejected_pre_commit_hook_preserves_git_stderr_and_exit() {
     let repo = init_repo(temp.path());
     fs::write(repo.join("file.txt"), "changed\n").expect("write");
     let hook = repo.join(".git/hooks/pre-commit");
+    fs::create_dir_all(repo.join(".git/hooks")).expect("hooks");
     larch_test_support::write_program(&hook, "#!/bin/sh\necho hook-rejected >&2\nexit 1\n");
 
     larch()
@@ -1081,6 +1082,7 @@ fn interrupted_commit_cleans_up_children_and_temporary_message() {
     fs::create_dir(&messages).expect("message directory");
     let marker = repo.join(".git/hook-started");
     let hook = repo.join(".git/hooks/pre-commit");
+    fs::create_dir_all(repo.join(".git/hooks")).expect("hooks");
     larch_test_support::write_program(&hook, "#!/bin/sh\nprintf started > .git/hook-started\nkill -STOP $$\n");
 
     let mut child = StdCommand::new(assert_cmd::cargo::cargo_bin!("larch"))

@@ -53,6 +53,7 @@ mod plan_scope;
 mod process;
 mod process_identity;
 mod progress;
+pub mod publish;
 mod rebalance_tests;
 mod redaction;
 /// Rejected-finding corpus and verdict-wire domain contract shared by migration leaves.
@@ -476,7 +477,8 @@ pub use process::{
     FormatterProgram, GitCliOperation, GitHubCliOperation, GitLabCliOperation, HostUtilityProgram,
     LarchProgram, ProcessCancellation, ProcessError, ProcessErrorKind, ProcessEvent,
     ProcessEventKind, ProcessFuture, ProcessObserver, ProcessOutput, ProcessRequest,
-    ProcessRequestError, ProcessRequestErrorKind, ProcessStatus, ScannerProgram, VendorProgram,
+    ProcessRequestError, ProcessRequestErrorKind, ProcessStatus, ScannerProgram, StdinHold,
+    VendorProgram,
 };
 pub use process_identity::{
     COMMAND_LOG_LIMIT, DESIGN_STEP3_KILL_LOG_FILE, DESIGN_STEP3_LOOP_IDENTITY_FILE,

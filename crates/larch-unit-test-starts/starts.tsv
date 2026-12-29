@@ -7,6 +7,10 @@ checks_run_commands::tests::private_file_tests::a_failed_redaction_shows_no_outp
 checks_run_commands::tests::private_file_tests::a_result_written_before_the_lock_was_free_is_left_as_it_is	-	make	1	what checks run says of a program that fails is its subject
 checks_run_commands::tests::private_file_tests::a_signal_while_the_logs_are_read_keeps_the_status_of_the_check	-	self	1	runs itself again in a process with an environment of its own
 checks_run_commands::tests::private_file_tests::a_signal_while_the_logs_are_read_keeps_the_status_of_the_check	child	make	1	what checks run says of a program that fails is its subject
+checks_run_commands::tests::private_file_tests::a_time_limit_ends_the_check_and_all_it_started	-	self	1	runs itself again in a process with an environment of its own
+checks_run_commands::tests::private_file_tests::a_time_limit_ends_the_check_and_all_it_started	child	cargo	1	a check that is stopped at its limit, with all it started
+checks_run_commands::tests::private_file_tests::a_time_limit_hides_no_status_and_needs_no_summary	-	self	1	runs itself again in a process with an environment of its own
+checks_run_commands::tests::private_file_tests::a_time_limit_hides_no_status_and_needs_no_summary	child	cargo	2	a check that is stopped at its limit, with all it started
 checks_run_commands::tests::private_file_tests::an_equal_check_under_way_is_refused_and_a_lost_one_is_settled	-	sleep	1	a process that holds a check's output
 checks_rust_clippy_commands::tests::run_reports_a_metadata_failure_outside_a_cargo_workspace	-	cargo	1	reads what cargo metadata prints
 checks_rust_clippy_commands::tests::selection_over_real_cargo_metadata	-	cargo	1	reads what cargo metadata prints
@@ -137,7 +141,6 @@ release_build::tests::a_build_that_fails_after_the_compile_is_continued_by_the_n
 release_build::tests::a_cancelled_cargo_call_stops_with_every_process_below_it	-	cargo	1	the build stops, retries and cleans up after stand-ins of its tools
 release_build::tests::a_cargo_call_sees_only_its_own_environment_and_never_starts_after_a_cancellation	-	cargo	2	the build stops, retries and cleans up after stand-ins of its tools
 release_build::tests::a_cargo_call_that_kills_itself_leaves_no_work_for_the_next_call	-	cargo	2	the build stops, retries and cleans up after stand-ins of its tools
-release_build::tests::a_finished_archive_is_reused_only_for_its_own_commit_and_unchanged	-	cp	1	the build stops, retries and cleans up after stand-ins of its tools
 release_build::tests::a_finished_archive_is_reused_only_for_its_own_commit_and_unchanged	-	larch	4	the build stops, retries and cleans up after stand-ins of its tools
 release_build::tests::a_release_compiles_the_executable_and_starts_no_test	-	cargo	2	the build stops, retries and cleans up after stand-ins of its tools
 release_build::tests::only_a_failure_that_says_nothing_against_the_executable_keeps_the_work	-	cargo	10	the build stops, retries and cleans up after stand-ins of its tools

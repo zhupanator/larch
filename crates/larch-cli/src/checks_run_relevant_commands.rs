@@ -1090,7 +1090,7 @@ mod tests {
             &root.to_string_lossy(),
         );
         assert!(!result.ok, "{result:?}");
-        assert!(asked.asked().is_empty());
+        assert_eq!(asked.asked().len(), 0);
         let (line, code) = result.render(false);
         assert!(code != 0 && line.starts_with("STATUS=fail"), "{line}");
         let log = result.redacted_log_path.expect("a redacted log");

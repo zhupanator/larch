@@ -83,8 +83,8 @@ pub(super) fn held(line: &str) -> bool {
 }
 
 /// Make `path` hold `line`, whole: the line is written beside it first, then
-/// hard-linked into place, so the file is never seen half-written. Returns
-/// the link's result; an error writing the line beside it fails.
+/// published (`larch_core::publish`), so the file is never seen half-written.
+/// Returns the publication's result; an error writing the line beside it fails.
 pub fn link_whole(path: &Path, line: &str) -> Result<std::io::Result<()>, String> {
     let temporary = path.with_extension(format!(
         "new-{}-{}",
@@ -92,9 +92,7 @@ pub fn link_whole(path: &Path, line: &str) -> Result<std::io::Result<()>, String
         uuid::Uuid::new_v4().simple()
     ));
     fs::write(&temporary, line).map_err(|error| format!("{}: {error}", temporary.display()))?;
-    let linked = fs::hard_link(&temporary, path);
-    let _ = fs::remove_file(&temporary);
-    Ok(linked)
+    Ok(larch_core::publish::publish_new(&temporary, path))
 }
 
 /// Create `path` holding `line`, whole. Returns whether it was made.

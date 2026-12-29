@@ -123,7 +123,7 @@ The native dependencies beyond those of the TLS and parser crates:
   program (#10149). Rust can do that only with `unsafe`, which the workspace forbids.
   It needs a C compiler and the system's C library, and nothing else. Its targets
   are those of the tests, macOS and Linux with glibc; CI builds and probes it on
-  Linux, and a developer's Mac on macOS. It is a dev-dependency of `larch-cli` alone,
+  Linux for a pull request, and on macOS for each commit on `main`. It is a dev-dependency of `larch-cli` alone,
   so no release contains it: `crates/larch-test-support/tests/dependencies.rs` checks
   that, and `crates/larch-cli/tests/unit_test_starts.rs` looks into the built `larch`.
 

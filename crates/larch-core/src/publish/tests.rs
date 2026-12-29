@@ -1,22 +1,31 @@
 use super::{publish_new, publish_with};
-use rustix::io::Errno;
 use std::{
     fs, io,
     os::unix::fs::{MetadataExt as _, symlink},
     path::Path,
-    sync::Barrier,
+    sync::{
+        Barrier,
+        atomic::{AtomicUsize, Ordering},
+    },
     thread,
 };
 
-/// Every way to publish: the system's rename, and the hard link after each
-/// refusal of a file system or kernel without it.
-fn each_way(check: impl Fn(&Path, &dyn Fn(&Path, &Path) -> io::Result<()>)) {
-    let folder = tempfile::tempdir().expect("folder");
+type Publish = dyn Fn(&Path, &Path) -> io::Result<()>;
+
+/// Check every way to publish, each in a folder of its own: as this system does
+/// it, and by the link after each kind of refusal of the rename.
+fn each_way(check: impl Fn(&Path, &Publish)) {
+    let folder = tempfile::tempdir().expect("folder"); // lint-tempfile-dir: ok a disposable folder per test
     check(folder.path(), &publish_new);
-    for refusal in [Errno::INVAL, Errno::NOSYS, Errno::NOTSUP, Errno::OPNOTSUPP] {
-        let folder = tempfile::tempdir().expect("folder");
-        check(folder.path(), &|written, path| {
-            publish_with(written, path, |_, _| Err(refusal))
+    for refusal in [
+        io::ErrorKind::Unsupported,
+        io::ErrorKind::InvalidInput,
+        io::ErrorKind::PermissionDenied,
+        io::ErrorKind::Other,
+    ] {
+        let folder = tempfile::tempdir().expect("folder"); // lint-tempfile-dir: ok a disposable folder per test
+        check(folder.path(), &move |written, path| {
+            publish_with(written, path, |_, _| Err(refusal.into()))
         });
     }
 }
@@ -77,14 +86,20 @@ fn no_entry_of_any_kind_is_replaced() {
     });
 }
 
+/// Without this the tests above would pass on links alone.
+#[cfg(target_os = "macos")]
 #[test]
-fn another_error_is_no_reason_to_link() {
-    let folder = tempfile::tempdir().expect("folder");
+fn a_local_volume_of_macos_takes_the_rename() {
+    let folder = tempfile::tempdir().expect("folder"); // lint-tempfile-dir: ok a disposable folder per test
     let (written, path) = (folder.path().join("written"), folder.path().join("lock"));
     fs::write(&written, "line").expect("write");
-    let error = publish_with(&written, &path, |_, _| Err(Errno::IO)).expect_err("an error");
-    assert_eq!(error.raw_os_error(), Some(Errno::IO.raw_os_error()));
-    assert_eq!(names(folder.path()), [""; 0]);
+    super::rename_new(&written, &path).expect("renamed");
+    assert_eq!(names(folder.path()), ["lock"]);
+    fs::write(&written, "second").expect("write");
+    let error = super::rename_new(&written, &path).expect_err("there");
+    assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+    assert_eq!(names(folder.path()), ["lock", "written"]);
+    assert_eq!(fs::read_to_string(&path).expect("read"), "line");
 }
 
 #[test]
@@ -92,52 +107,53 @@ fn of_many_writers_one_wins_and_no_reader_sees_a_part() {
     const WRITERS: usize = 8;
     let line = |writer: usize| writer.to_string().repeat(20_000);
     for round in 0..20 {
-        let folder = tempfile::tempdir().expect("folder");
+        let folder = tempfile::tempdir().expect("folder"); // lint-tempfile-dir: ok a disposable folder per test
         let path = folder.path().join("lock");
-        let start = Barrier::new(WRITERS + 1);
-        let winners: Vec<usize> = thread::scope(|scope| {
+        let (start, ended) = (Barrier::new(WRITERS + 1), AtomicUsize::new(0));
+        let publish = |writer: usize| {
+            let written = path.with_extension(writer.to_string());
+            fs::write(&written, line(writer)).expect("write");
+            start.wait();
+            // Links race the renames, as when a rename is refused to some.
+            let published = if writer % 2 == round % 2 {
+                publish_new(&written, &path)
+            } else {
+                publish_with(&written, &path, |_, _| Err(io::ErrorKind::Other.into()))
+            };
+            ended.fetch_add(1, Ordering::SeqCst);
+            published
+        };
+        let (published, seen) = thread::scope(|scope| {
+            let publish = &publish;
             let writers: Vec<_> = (0..WRITERS)
-                .map(|writer| {
-                    let (path, start, line) = (&path, &start, &line);
-                    scope.spawn(move || {
-                        let written = path.with_extension(writer.to_string());
-                        fs::write(&written, line(writer)).expect("write");
-                        start.wait();
-                        // Writers whose file system has no such rename race the others.
-                        let published = if writer % 2 == round % 2 {
-                            publish_new(&written, path)
-                        } else {
-                            publish_with(&written, path, |_, _| Err(Errno::NOTSUP))
-                        };
-                        match published {
-                            Ok(()) => Some(writer),
-                            Err(error) => {
-                                assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
-                                None
-                            }
-                        }
-                    })
-                })
+                .map(|writer| scope.spawn(move || publish(writer)))
                 .collect();
             start.wait();
-            let seen = loop {
-                if let Ok(seen) = fs::read_to_string(&path) {
-                    break seen;
-                }
-            };
-            assert!(
-                (0..WRITERS).any(|writer| seen == line(writer)),
-                "a part was seen"
-            );
-            writers
+            let mut seen = Vec::new();
+            while ended.load(Ordering::SeqCst) < WRITERS
+                && !writers.iter().all(thread::ScopedJoinHandle::is_finished)
+            {
+                seen.extend(fs::read_to_string(&path));
+            }
+            let published: Vec<_> = writers
                 .into_iter()
-                .filter_map(|writer| writer.join().expect("writer"))
-                .collect()
+                .map(|writer| writer.join().expect("writer"))
+                .collect();
+            (published, seen)
         });
+        let winners: Vec<_> = (0..WRITERS).filter(|n| published[*n].is_ok()).collect();
         let [winner] = winners[..] else {
-            panic!("{winners:?} won");
+            panic!("{winners:?} won: {published:?}");
         };
-        assert_eq!(fs::read_to_string(&path).expect("read"), line(winner));
+        for error in published.into_iter().filter_map(Result::err) {
+            assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+        }
+        let whole = line(winner);
+        assert!(
+            seen.iter().all(|text| *text == whole),
+            "not the winner's line"
+        );
+        assert_eq!(fs::read_to_string(&path).expect("read"), whole);
         assert_eq!(names(folder.path()), ["lock"]);
     }
 }

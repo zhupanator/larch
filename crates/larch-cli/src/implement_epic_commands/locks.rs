@@ -3,7 +3,7 @@
 //! (#9144).
 //!
 //! A lock is a file holding its holder's line. It appears whole: the line is
-//! written aside, then renamed into place. A lock whose process is
+//! written aside, then linked or renamed into place. A lock whose process is
 //! gone, or whose pid another process now has, is taken over (#9776). The locks are local to this machine; across machines
 //! only the compare-before-write and the later-session guard order writers.
 

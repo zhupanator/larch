@@ -144,7 +144,10 @@ impl Call<'_> {
                 if !self.leaves_conflicts {
                     unsupported("a merge with conflicts");
                 }
-                return leave_conflicts(&repository, &theirs, name, &message);
+                // `git` calls what it fetched by its id.
+                let id = theirs.id().to_string();
+                let label = if name == "FETCH_HEAD" { &id } else { name };
+                return leave_conflicts(&repository, &theirs, label, &message);
             }
             merged.write_tree_to(&repository).map_err(said)?
         };

@@ -276,7 +276,6 @@ impl Call<'_> {
         if parsed.has("--shared") {
             let objects = objects.canonicalize().map_err(failed)?;
             let list = made_objects.join("info");
-            fs::create_dir(&list).map_err(failed)?;
             fs::write(list.join("alternates"), format!("{}\n", objects.display()))
                 .map_err(failed)?;
         } else {
@@ -291,8 +290,28 @@ impl Call<'_> {
     }
 }
 
-/// Bring the objects of the refs that `specs` name, as `git` would, and with
-/// `tags` those of the tags on them. The fetch then finds all there: by itself
+/// The repository that `repository` borrows objects from, if any.
+#[track_caller]
+fn lender_of(repository: &Repository) -> Result<Option<Repository>, String> {
+    let list = repository.commondir().join("objects/info/alternates");
+    let text = match fs::read_to_string(&list) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(failed(error)),
+    };
+    let objects = Path::new(text.strip_suffix('\n').unwrap_or(&text));
+    let folder = objects.parent().filter(|_| {
+        !text.trim_end().contains('\n') && objects.is_absolute() && objects.ends_with("objects")
+    });
+    let Some(lender) = folder.and_then(|folder| Repository::open_bare(folder).ok()) else {
+        unsupported("alternates but the objects of one repository");
+    };
+    Ok(Some(lender))
+}
+
+/// Bring the objects of the refs that `specs` name, as `git` would, which leaves
+/// out what a ref here or of a lender of objects reaches, and with `tags` those of
+/// the tags on them. The fetch then finds all there: by itself
 /// libgit2 takes from a folder what any ref of it reaches.
 pub fn bring(
     served: &Repository,
@@ -320,12 +339,15 @@ pub fn bring(
             walk.push(found.id()).map_err(said)?;
         }
     }
-    for here in repository.references().map_err(said)? {
-        // What a commit here reaches is here too.
-        if let Ok(here) = here.and_then(|here| here.peel_to_commit())
-            && served.find_commit(here.id()).is_ok()
-        {
-            walk.hide(here.id()).map_err(said)?;
+    let near = lender_of(repository)?;
+    for near in near.iter().chain([repository]) {
+        for here in near.references().map_err(said)? {
+            // What a commit here reaches is here too.
+            if let Ok(here) = here.and_then(|here| here.peel_to_commit())
+                && served.find_commit(here.id()).is_ok()
+            {
+                walk.hide(here.id()).map_err(said)?;
+            }
         }
     }
     let mut builder = served.packbuilder().map_err(said)?;

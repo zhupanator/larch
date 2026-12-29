@@ -43,6 +43,14 @@ Please make sure you have the correct access rights
 and the repository exists.
 ";
 
+/// What `git clone --reference-if-able <lender> --dissociate <repository> s1-2`
+/// says where the lender lacks a file `x\n` that it names.
+/// `tests/recorded_git.rs` compares it.
+pub const CLONE_FROM_A_BROKEN_LENDER: &str = "Cloning into 's1-2'...
+fatal: unable to read 587be6b4c3f93f93c489c0111bba5596147a26cb
+fatal: cannot repack to clean up
+";
+
 /// A command and all that `git` reads to answer it.
 #[derive(Clone, Debug, Default, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 struct Question {
@@ -298,6 +306,9 @@ fn question(directory: &Path, arguments: &[&str]) -> Result<Option<Question>, St
         }
     }
     for name in commits {
+        if name == "FETCH_HEAD" {
+            check_fetched(&repository)?;
+        }
         let id = commit_of(&repository, name)?.id().to_string();
         if name != id {
             let name = whole_name(&repository, name)
@@ -306,6 +317,18 @@ fn question(directory: &Path, arguments: &[&str]) -> Result<Option<Question>, St
         }
     }
     Ok(Some(question))
+}
+
+/// Refuse a `FETCH_HEAD` of anything but one commit to merge, which its first id
+/// alone wouldn't tell.
+#[track_caller]
+fn check_fetched(repository: &Repository) -> Result<(), String> {
+    let text = fs::read_to_string(repository.path().join("FETCH_HEAD")).map_err(failed)?;
+    let id = commit_of(repository, "FETCH_HEAD")?.id();
+    if text.lines().count() != 1 || !text.starts_with(&format!("{id}\t\t")) {
+        unsupported("a merge of FETCH_HEAD but of one commit fetched to merge");
+    }
+    Ok(())
 }
 
 /// `question` about these files of `directory`.

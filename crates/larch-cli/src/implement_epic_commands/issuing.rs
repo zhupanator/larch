@@ -5,7 +5,7 @@
 use super::{
     Run,
     granting::read_ledger,
-    ledger::{RUN_TSV, run_root_dirs},
+    ledger::{RUN_TSV, run_root_dirs, run_slug},
     lifting::loop_dir,
     operator_answers::{lift_marked, pending, reconcile},
     recording::RecordLock,
@@ -45,14 +45,24 @@ pub(super) fn read_issued(dir: &Path) -> Result<Vec<Issued>, String> {
 
 /// Every run directory of the epic of the loop directory `dir`, the oldest
 /// first: a run is named by its session's start.
+///
+/// # Errors
+/// Names a run root, or a run whose name is the epic's, that can't be read:
+/// what it holds is unknown, not absent (#10081).
 fn runs(dir: &Path) -> Result<Vec<PathBuf>, String> {
     let epic = read_ledger(&dir.join("epic"))?;
+    let named = format!("{}-", run_slug(epic.trim()));
     let mut runs = Vec::new();
     for path in run_root_dirs(dir)? {
-        if path != dir
-            && path.join("session").exists()
-            && read_ledger(&path.join("epic"))?.trim() == epic.trim()
-        {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let session = path.join("session");
+        let started = match session.try_exists() {
+            Err(error) if name.starts_with(&named) => {
+                return Err(format!("{}: {error}", session.display()));
+            }
+            there => there.unwrap_or(false),
+        };
+        if path != dir && started && read_ledger(&path.join("epic"))?.trim() == epic.trim() {
             runs.push(path);
         }
     }

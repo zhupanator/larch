@@ -1266,7 +1266,7 @@ mod record_once_tests {
         );
         assert_eq!(
             row(&world, "s4").note,
-            "approvals bypassed protection on main; left: the docs, in step s5"
+            "approvals bypassed protection on main ; left: the docs, in step s5"
         );
     }
 

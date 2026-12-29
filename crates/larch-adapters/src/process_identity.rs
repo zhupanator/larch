@@ -90,6 +90,14 @@ impl SystemProcessIdentityHost {
         Some(stdout.trim().to_owned()).filter(|program| !program.is_empty())
     }
 
+    /// Whether the bound of the probes leaves any time.
+    #[cfg(target_os = "macos")]
+    fn in_time(&self) -> bool {
+        self.probes_until
+            .get()
+            .is_none_or(|until| self.monotonic_now() < until)
+    }
+
     fn pgrep_group_by_program(&self, process_group_id: i32) -> Option<Vec<i32>> {
         let process_group_text = process_group_id.to_string();
         match self.run_host_utility(
@@ -97,7 +105,11 @@ impl SystemProcessIdentityHost {
             &["-g", &process_group_text],
             Duration::from_secs(5),
         ) {
-            Ok((0, stdout)) => Some(parse_pid_list(&stdout)),
+            // It names somebody, or its answer can't be trusted.
+            Ok((0, stdout)) => {
+                let members = parse_pid_list(&stdout);
+                (!members.is_empty() && members.len() == stdout.lines().count()).then_some(members)
+            }
             // `pgrep` reserves 1 for a successful empty match.
             Ok((1, _)) => Some(Vec::new()),
             Ok(_) | Err(_) => None,
@@ -221,12 +233,7 @@ impl ProcessIdentityHost for SystemProcessIdentityHost {
 
     fn pgrep_group_checked(&self, process_group_id: i32) -> Option<Vec<i32>> {
         #[cfg(target_os = "macos")]
-        if self
-            .probes_until
-            .get()
-            .is_none_or(|until| self.monotonic_now() < until)
-            && let Some(members) = kernel_group_members(process_group_id)
-        {
+        if let Some(members) = kernel_group_members(process_group_id, &|| self.in_time()) {
             return Some(members);
         }
         self.pgrep_group_by_program(process_group_id)
@@ -864,49 +871,74 @@ fn parse_pid_list(stdout: &str) -> Vec<i32> {
 
 /// What `pgrep -g` answers for `group`, asked of the kernel without a program.
 ///
-/// `None` means that this reading proves nothing, and `pgrep` has to say. An
-/// empty answer is given only when the kernel finds nobody to signal: a member
-/// may start another process and end between the list and the question about it.
+/// `None` means that this reading proves nothing, and `pgrep` has to say.
+/// `in_time` tells whether the probe may go on.
 #[cfg(target_os = "macos")]
-fn kernel_group_members(group: i32) -> Option<Vec<i32>> {
+fn kernel_group_members(group: i32, in_time: &dyn Fn() -> bool) -> Option<Vec<i32>> {
     // 0 is the asking program's own group for `pgrep`, and `killpg(1)` is everyone.
     if group <= 1 {
         return None;
     }
-    let members = members_among(all_process_ids()?, group, |process_id| {
-        getpgid(Some(Pid::from_raw(process_id))).map(Pid::as_raw)
-    })?;
+    let number = u32::try_from(group).ok()?;
+    let members = settled_members(
+        || listed_process_ids(ProcFilter::ByProgramGroup { pgrpid: number }),
+        |process_id| getpgid(Some(Pid::from_raw(process_id))).map(Pid::as_raw),
+        group,
+        in_time,
+    )?;
     if members.is_empty() {
-        return (killpg(Pid::from_raw(group), None) == Err(Errno::ESRCH)).then_some(members);
+        let nobody = killpg(Pid::from_raw(group), None) == Err(Errno::ESRCH);
+        return (nobody && in_time()).then_some(members);
     }
     // `pgrep` leaves out itself and its ancestors, which larch is one of.
-    let ancestors = OwnAncestors::read()?;
+    let ancestors = OwnAncestors::read(in_time)?;
     let mut others = Vec::new();
     for member in members {
-        if !ancestors.include(member)? {
+        if !ancestors.include(member, in_time)? {
             others.push(member);
         }
     }
-    (!others.is_empty()).then_some(others)
+    others.sort_unstable();
+    (!others.is_empty() && in_time()).then_some(others)
 }
 
-/// Those of `process_ids` in `group`. A process that is gone, or ended and not
-/// reaped, is in none. Any other refusal leaves the answer open.
+/// The living members of `group`, once two lists around the look at each member
+/// name the same processes.
+///
+/// The kernel makes each list at one moment. A member may still start another
+/// process and end, or leave the group, before it is looked at. The second list
+/// then names the new one, and the reading starts again. A process that both
+/// lists name, and that `group_of` can't find, has ended and waits to be reaped.
 #[cfg(target_os = "macos")]
-fn members_among(
-    process_ids: Vec<i32>,
-    group: i32,
+fn settled_members(
+    list: impl Fn() -> Option<Vec<i32>>,
     group_of: impl Fn(i32) -> nix::Result<i32>,
+    group: i32,
+    in_time: &dyn Fn() -> bool,
 ) -> Option<Vec<i32>> {
-    let mut members = Vec::new();
-    for process_id in process_ids {
-        match group_of(process_id) {
-            Ok(found) if found == group => members.push(process_id),
-            Ok(_) | Err(Errno::ESRCH) => {}
-            Err(_) => return None,
+    let listed = || list().map(|listed| listed.into_iter().collect::<BTreeSet<i32>>());
+    let mut before = listed()?;
+    for _ in 0..3 {
+        let mut members = Vec::new();
+        let mut left = false;
+        for process_id in &before {
+            if !in_time() {
+                return None;
+            }
+            match group_of(*process_id) {
+                Ok(found) if found == group => members.push(*process_id),
+                Ok(_) => left = true,
+                Err(Errno::ESRCH) => {}
+                Err(_) => return None,
+            }
         }
+        let after = listed()?;
+        if after == before && !left {
+            return Some(members);
+        }
+        before = after;
     }
-    Some(members)
+    None
 }
 
 /// The processes that `filter` names, or `None` when the list may be wrong.
@@ -926,15 +958,6 @@ fn listed_process_ids(filter: ProcFilter) -> Option<Vec<i32>> {
         .collect()
 }
 
-/// Every process but the kernel's own, sorted by number like the answer of `pgrep`.
-#[cfg(target_os = "macos")]
-fn all_process_ids() -> Option<Vec<i32>> {
-    let mut listed = listed_process_ids(ProcFilter::All)?;
-    listed.retain(|process_id| *process_id != 0);
-    listed.sort_unstable();
-    (!listed.is_empty()).then_some(listed)
-}
-
 /// This process and those above it, as far as their parents can be read.
 #[cfg(target_os = "macos")]
 struct OwnAncestors {
@@ -946,12 +969,12 @@ struct OwnAncestors {
 
 #[cfg(target_os = "macos")]
 impl OwnAncestors {
-    fn read() -> Option<Self> {
+    fn read(in_time: &dyn Fn() -> bool) -> Option<Self> {
         let mut known = BTreeSet::from([i32::try_from(process::id()).ok()?]);
         let mut parent = getppid().as_raw();
         while parent > 1 {
             // A number seen before was used again while this went on.
-            if !known.insert(parent) {
+            if !in_time() || !known.insert(parent) {
                 return None;
             }
             match pidinfo::<BSDInfo>(parent, 0) {
@@ -970,12 +993,15 @@ impl OwnAncestors {
         })
     }
 
-    fn include(&self, process_id: i32) -> Option<bool> {
+    fn include(&self, process_id: i32, in_time: &dyn Fn() -> bool) -> Option<bool> {
         if self.known.contains(&process_id) {
             return Some(true);
         }
         self.unread.map_or(Some(false), |unread| {
             is_descendant(unread, process_id, |parent| {
+                if !in_time() {
+                    return None;
+                }
                 listed_process_ids(ProcFilter::ByParentProcess {
                     ppid: u32::try_from(parent).ok()?,
                 })
@@ -1085,20 +1111,46 @@ mod group_member_tests {
     use super::*;
     use std::os::unix::process::CommandExt as _;
 
+    /// Lists to be given one after the other.
+    fn lists(lists: &[&[i32]]) -> impl Fn() -> Option<Vec<i32>> {
+        let left =
+            std::cell::RefCell::new(lists.iter().map(|list| list.to_vec()).collect::<Vec<_>>());
+        move || {
+            let mut left = left.borrow_mut();
+            (!left.is_empty()).then(|| left.remove(0))
+        }
+    }
+
     #[test]
     fn an_unsure_reading_of_a_group_is_no_answer() {
-        let gone = |_| Err(Errno::ESRCH);
-        assert_eq!(members_among(vec![5, 6], 5, gone), Some(Vec::new()));
-        let one_refused = |process_id| {
-            if process_id == 6 {
-                Err(Errno::EPERM)
-            } else {
-                Ok(5)
-            }
+        let always = &|| true;
+        let group_of = |process_id| match process_id {
+            1..=4 => Ok(9),
+            5 => Ok(8),
+            6 => Err(Errno::EPERM),
+            _ => Err(Errno::ESRCH),
         };
-        assert_eq!(members_among(vec![5, 7], 5, one_refused), Some(vec![5, 7]));
-        assert_eq!(members_among(vec![5, 6, 7], 5, one_refused), None);
-        assert_eq!(members_among(vec![5, 7], 8, one_refused), Some(Vec::new()));
+        let settled = |given: &[&[i32]]| settled_members(lists(given), group_of, 9, always);
+        assert_eq!(settled(&[&[2, 1], &[1, 2]]), Some(vec![1, 2]));
+        assert_eq!(settled(&[&[], &[]]), Some(Vec::new()));
+        // Ended and not reaped.
+        assert_eq!(settled(&[&[1, 7], &[1, 7]]), Some(vec![1]));
+        assert_eq!(settled(&[&[1, 5], &[1, 5], &[1, 5], &[1, 5]]), None);
+        // 5 left after it had started 3; 7 ended after it had started 4.
+        assert_eq!(settled(&[&[1, 5], &[1, 3], &[1, 3]]), Some(vec![1, 3]));
+        assert_eq!(settled(&[&[7], &[4], &[4]]), Some(vec![4]));
+        // A refusal, a list that fails, and a group that never settles.
+        assert_eq!(settled(&[&[1, 6], &[1, 6]]), None);
+        assert_eq!(settled(&[&[1]]), None);
+        assert_eq!(settled(&[&[1], &[2], &[3], &[4]]), None);
+        // The time ends within the reading.
+        let left = Cell::new(1);
+        let once = &|| left.replace(0) > 0;
+        assert_eq!(
+            settled_members(lists(&[&[1, 2], &[1, 2]]), group_of, 9, once),
+            None
+        );
+
         let children = |process_id| match process_id {
             2 => Some(vec![3, 4]),
             4 => Some(vec![5]),
@@ -1109,7 +1161,7 @@ mod group_member_tests {
         assert_eq!(is_descendant(5, 3, children), Some(false));
         assert_eq!(is_descendant(5, 6, children), None);
         for no_group in [-5, 0, 1] {
-            assert_eq!(kernel_group_members(no_group), None, "{no_group}");
+            assert_eq!(kernel_group_members(no_group, always), None, "{no_group}");
         }
     }
 
@@ -1134,7 +1186,7 @@ mod group_member_tests {
 
         let members = host.pgrep_group_by_program(group).expect("pgrep");
         assert_eq!(members.len(), 3, "{members:?}");
-        assert_eq!(kernel_group_members(group), Some(members));
+        assert_eq!(kernel_group_members(group, &|| true), Some(members));
 
         signal_process_group(group, TerminateSignal::Kill).expect("kill");
         leader.wait().expect("reap");
@@ -1144,7 +1196,7 @@ mod group_member_tests {
             assert!(Instant::now() < until, "the group never ended");
             std::thread::sleep(Duration::from_millis(5));
         }
-        assert_eq!(kernel_group_members(group), Some(Vec::new()));
+        assert_eq!(kernel_group_members(group, &|| true), Some(Vec::new()));
         assert_eq!(host.pgrep_group_by_program(group), Some(Vec::new()));
     }
 
@@ -1163,7 +1215,7 @@ mod group_member_tests {
             assert!(Instant::now() < until, "it never ended");
             std::thread::sleep(Duration::from_millis(5));
         }
-        assert_ne!(kernel_group_members(group), Some(vec![group]));
+        assert_eq!(kernel_group_members(group, &|| true), None);
         assert_eq!(host.pgrep_group_checked(group), Some(Vec::new()));
         ended.wait().expect("reap");
     }

@@ -56,7 +56,6 @@ mod scripted_owner_tests {
     use std::{
         ffi::OsString,
         fs,
-        os::unix::fs::PermissionsExt,
         path::{Path, PathBuf},
     };
 
@@ -222,8 +221,7 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
             .replace("ANSWER", &self.bin.join("codex.answer").display().to_string())
             .replace("THREAD", THREAD);
             let path = self.bin.join("codex");
-            fs::write(&path, script).expect("fake codex");
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod");
+            larch_test_support::write_program(&path, &script);
         }
 
         /// Codex's next answer is `text`.
@@ -257,8 +255,7 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
                 answer.display()
             );
             let path = self.bin.join("claude");
-            fs::write(&path, script).expect("fake claude");
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod");
+            larch_test_support::write_program(&path, &script);
         }
 
         /// `call` with the fake CLIs.

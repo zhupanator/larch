@@ -22,6 +22,8 @@ if [[ "${BASH_SOURCE[0]}" != "$0" ]]; then
     return 0
 fi
 
+# shellcheck source=crates/larch-test-support/isolation/write-program.sh
+source "$REPO_ROOT/crates/larch-test-support/isolation/write-program.sh"
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/test-step3-orchestrator-fence.XXXXXX")"
 TMP="$(cd "$TMP" && pwd -P)"
 trap 'rm -rf "$TMP"' EXIT
@@ -40,7 +42,7 @@ case "$(uname -s):$(uname -m)" in
     *) echo "FAIL: unsupported harness target" >&2; exit 1 ;;
 esac
 export LARCH_BINARY="$TMP/larch-fixture"
-cat >"$LARCH_BINARY" <<EOF_LARCH
+write_program "$LARCH_BINARY" <<EOF_LARCH
 #!$BASH_BIN
 set -u
 if [[ "\${1:-}" == --version ]]; then printf '%s\n' 'larch $PLUGIN_VERSION'; exit 0; fi
@@ -61,7 +63,6 @@ if [[ "\${1:-}" == bgjob && "\${2:-}" == adapt && "\${3:-}" == --resolve-session
 fi
 exit 2
 EOF_LARCH
-chmod +x "$LARCH_BINARY"
 
 PASS=0
 FAIL=0

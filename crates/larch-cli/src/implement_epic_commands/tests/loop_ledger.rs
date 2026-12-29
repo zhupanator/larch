@@ -2018,16 +2018,10 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
             let scripts = root.path().join("scripts");
             fs::create_dir_all(&scripts).expect("scripts");
             let script = scripts.join("larch.sh");
-            fs::write(
+            larch_test_support::write_program(
                 &script,
                 "#!/bin/sh\nfor word in \"$@\"; do printf '%s\\n' \"$word\"; done\n",
-            )
-            .expect("script");
-            fs::set_permissions(
-                &script,
-                <fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o755),
-            )
-            .expect("mode");
+            );
             let printed = end_at(&looped, root.path());
             assert_eq!(printed[0], "stop\ttripwire\ta reason");
             assert_eq!(printed[1], "tripped\t20.00\tfinished\t25.00");

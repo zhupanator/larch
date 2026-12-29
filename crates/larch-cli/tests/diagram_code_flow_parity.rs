@@ -9,7 +9,7 @@
 
 #![cfg(unix)]
 
-use std::{fs, os::unix::fs::PermissionsExt as _, path::Path};
+use std::{fs, path::Path};
 
 use assert_cmd::Command as AssertCommand;
 use tempfile::TempDir;
@@ -17,10 +17,7 @@ use tempfile::TempDir;
 /// Write an executable stub launcher and return its path.
 fn write_stub(dir: &Path, name: &str, body: &str) -> String {
     let path = dir.join(name);
-    fs::write(&path, body).unwrap();
-    let mut permissions = fs::metadata(&path).unwrap().permissions();
-    permissions.set_mode(0o755);
-    fs::set_permissions(&path, permissions).unwrap();
+    larch_test_support::write_program(&path, body);
     path.display().to_string()
 }
 

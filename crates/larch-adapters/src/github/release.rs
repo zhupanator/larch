@@ -8,8 +8,9 @@
 //! and bounds the streamed body by a per-asset byte cap.
 
 use super::{
-    BodyError, GitHubCompletionError, GitHubHostError, OctocrabGitHubService, build_public_client,
-    collect_bounded_response, collect_capped_response, octocrab_status, validate_approved_url,
+    BodyError, GitHubCompletionError, GitHubHostError, OctocrabGitHubService,
+    OctocrabReleaseService, build_public_client, collect_bounded_response, collect_capped_response,
+    octocrab_status, validate_approved_url,
 };
 use bytes::Bytes;
 use http::header::{CONTENT_LENGTH, CONTENT_TYPE, HeaderMap, HeaderName, LOCATION};
@@ -1035,7 +1036,7 @@ type OctoResponse = http::Response<BoxBody<Bytes, octocrab::Error>>;
 /// than a partial result. No method accepts a caller-supplied path or URL:
 /// paths are constructed from the validated repository slug and object ids.
 pub struct OctocrabReleaseTransport<'a> {
-    service: &'a OctocrabGitHubService,
+    service: &'a OctocrabReleaseService,
     cancellation: &'a dyn ProcessCancellation,
 }
 
@@ -1043,7 +1044,7 @@ impl<'a> OctocrabReleaseTransport<'a> {
     /// Bind the transport to a hardened service and a cancellation source.
     #[must_use]
     pub const fn new(
-        service: &'a OctocrabGitHubService,
+        service: &'a OctocrabReleaseService,
         cancellation: &'a dyn ProcessCancellation,
     ) -> Self {
         Self {
@@ -2523,7 +2524,7 @@ mod transport_tests {
 
     // A loopback HTTP stub that serves scripted replies in order, mirroring the
     // hardened client against a local socket the same way `github_rest` does.
-    fn stub(replies: Vec<Reply>) -> (OctocrabGitHubService, String, thread::JoinHandle<()>) {
+    fn stub(replies: Vec<Reply>) -> (OctocrabReleaseService, String, thread::JoinHandle<()>) {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind stub");
         let base = format!("http://{}/", listener.local_addr().expect("stub address"));
         let server = thread::spawn(move || {
@@ -2565,7 +2566,7 @@ mod transport_tests {
             .build()
             .expect("stub client");
         (
-            OctocrabGitHubService::with_test_client(client),
+            OctocrabReleaseService::with_test_client(client),
             base,
             server,
         )
@@ -2922,7 +2923,7 @@ mod transport_tests {
     }
 
     /// A service on the test clock, whose replies each start after 45 seconds.
-    fn slow_service(replies: Vec<http::Response<SlowBody>>) -> OctocrabGitHubService {
+    fn slow_service(replies: Vec<http::Response<SlowBody>>) -> OctocrabReleaseService {
         let replies = Mutex::new(VecDeque::from(replies));
         let client = octocrab::OctocrabBuilder::new_empty()
             .with_service(service_fn(
@@ -2937,7 +2938,7 @@ mod transport_tests {
             .with_auth(octocrab::AuthState::None)
             .build()
             .expect("slow client");
-        OctocrabGitHubService::with_test_client(client)
+        OctocrabReleaseService::with_test_client(client)
     }
 
     fn slow_redirect() -> http::Response<SlowBody> {

@@ -7,6 +7,7 @@
 //! replaced by the session cannot lose it.
 
 use super::super::{
+    lift::NOTE_SEPARATOR,
     split::noted_parts,
     table::{StateTable, Step, StepKind, StepState},
 };
@@ -142,7 +143,7 @@ fn before_left<'a>(note: &'a str, tsv: &str) -> &'a str {
             }
         })
         .min();
-    cut.map_or(note, |at| &note[..at])
+    cut.map_or(note, |at| note[..at].trim_end())
 }
 
 /// The steps that hold the rest of `name`'s issue, in this order: the steps
@@ -227,7 +228,7 @@ fn line(holders: &Holders, issue: &str, name: &str, text: &str) -> String {
 }
 
 /// The step's note with `left: <text>, in step <steps>` after what it held,
-/// `; ` between, or `None` when the note holds that entry already.
+/// [`NOTE_SEPARATOR`] between, or `None` when the note holds that entry already.
 #[must_use]
 pub fn noted(note: &str, text: &str, steps: &[String]) -> Option<String> {
     let entry = format!("{}{}", entry_start(text), steps.join(","));
@@ -236,7 +237,7 @@ pub fn noted(note: &str, text: &str, steps: &[String]) -> Option<String> {
     } else if note.is_empty() || note == "-" {
         Some(entry)
     } else {
-        Some(format!("{note}; {entry}"))
+        Some(format!("{note}{NOTE_SEPARATOR}{entry}"))
     }
 }
 

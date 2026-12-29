@@ -49,6 +49,26 @@ mod settle_tests {
         files.insert(format!("vote-1-{k}-{party}.md"), text.to_owned());
     }
 
+    #[test]
+    fn a_fix_that_names_a_round_file_is_refused_before_the_vote_alone() {
+        let mut files = world(&["codex"]);
+        let named = files["triage-1.md"].replace(
+            ": keep the line",
+            ": check the places in findings-1-codex.md",
+        );
+        files.insert("triage-1.md".to_owned(), named);
+        let faults = settle(1, &files, false).expect_err("a file no checker has");
+        assert_eq!(faults.len(), 1, "{faults:?}");
+        assert!(
+            faults[0].starts_with("fix 1a refers to `findings-1-codex.md`")
+                && faults[0].contains("write the places and the change in the fix itself"),
+            "{faults:?}"
+        );
+        // A round that an earlier larch took to its vote goes on.
+        cast(&mut files, 1, &[("owner", "keep"), ("codex", "keep")]);
+        lines(&files);
+    }
+
     fn lines(files: &Files) -> Vec<String> {
         settle(1, files, false).unwrap_or_else(|faults| panic!("refused: {faults:?}"))
     }

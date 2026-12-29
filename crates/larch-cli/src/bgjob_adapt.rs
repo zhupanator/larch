@@ -16,13 +16,14 @@ use larch_adapters::{
 use larch_core::{
     BGJOB_INPUT_FP_SUFFIX, BGJOB_RC_KEY, BGJOB_STATUS_DONE, BGJOB_STATUS_KEY, BGJOB_STATUS_STARTED,
     BgjobError, JobSpec, KvDocument, LivenessVerdict, MalformedLinePolicy, OwnerIdentity,
-    ParseOptions, ProcessIdentityHost, RecordedProcessIdentity, RegistryEntry, SlotLock, bgjob_dir,
-    checked_dir, child_liveness, cleanup_cache_sessions_root, clear_completion_residue,
-    completion_result_is_visible, daemon_liveness, ensure_under, entry_expired, job_groups,
-    kv_row_value, log_paths, parse_allowlisted_env_line, parse_single_kv_row, phase_barrier,
-    private_atomic_write, read_entry, read_live_process_identity, registry_path, registry_root,
-    resolve_run_id, result_env_path, shell_quote, validate_initial_merge_rows,
-    validate_merge_result_env, validate_slug,
+    PROCESS_IDENTITY_CAPTURE_SLEEP, ParseOptions, ProcessIdentityHost, RecordedProcessIdentity,
+    RegistryEntry, SlotLock, bgjob_dir, checked_dir, child_liveness, cleanup_cache_sessions_root,
+    clear_completion_residue, completion_result_is_visible, daemon_liveness, ensure_under,
+    entry_expired_at, epoch_now, is_failed_probe, job_groups, kv_row_value, log_paths,
+    parse_allowlisted_env_line, parse_single_kv_row, phase_barrier, private_atomic_write,
+    read_entry, read_live_process_identity, registry_path, registry_root, resolve_run_id,
+    result_env_path, shell_quote, validate_initial_merge_rows, validate_merge_result_env,
+    validate_slug,
 };
 use std::{
     collections::BTreeMap,
@@ -573,6 +574,22 @@ impl SystemAdapterHost {
     }
 }
 
+/// Look once more when the probe itself failed: one `ps` that hangs says nothing
+/// of the process, and an adapter asks only once. A third look would hold the slot
+/// longer than a heartbeat may be late.
+fn past_a_failed_probe<Host: ProcessIdentityHost>(
+    host: &Host,
+    look: fn(&dyn ProcessIdentityHost, &RegistryEntry) -> LivenessVerdict,
+    entry: &RegistryEntry,
+) -> LivenessVerdict {
+    let verdict = look(host, entry);
+    if !is_failed_probe(&verdict.reason) {
+        return verdict;
+    }
+    host.sleep(PROCESS_IDENTITY_CAPTURE_SLEEP);
+    look(host, entry)
+}
+
 /// The first owner that is named, when `host` has it as a live process.
 fn validated_owner_pid(host: &dyn ProcessIdentityHost, raw: &str) -> DecisionResult<String> {
     let candidates = [
@@ -596,11 +613,11 @@ fn validated_owner_pid(host: &dyn ProcessIdentityHost, raw: &str) -> DecisionRes
 
 impl AdapterHost for SystemAdapterHost {
     fn daemon_liveness(&self, entry: &RegistryEntry) -> LivenessVerdict {
-        daemon_liveness(&self.identity_host, entry)
+        past_a_failed_probe(&self.identity_host, daemon_liveness, entry)
     }
 
     fn child_liveness(&self, entry: &RegistryEntry) -> LivenessVerdict {
-        let mut verdict = child_liveness(&self.identity_host, entry);
+        let mut verdict = past_a_failed_probe(&self.identity_host, child_liveness, entry);
         // A worker that is gone may have left a group of its job behind.
         if verdict.gone
             && registry_path(&entry.run_id, &entry.step, None).map_or(true, |registry| {
@@ -653,6 +670,9 @@ struct StartRequest {
 struct Adapter<'a, Host: AdapterHost> {
     host: &'a Host,
     slot: &'a SlotLock,
+    /// When this process got the slot. The daemon renews no heartbeat from then
+    /// on, so the row's age counts up to here.
+    held_since: i64,
     registry_root: &'a Path,
     cwd: &'a Path,
     spec: JobSpec,
@@ -677,6 +697,7 @@ fn run_with_host<Host: AdapterHost>(
     let adapter = Adapter {
         host,
         slot,
+        held_since: epoch_now(),
         registry_root,
         cwd,
         spec,
@@ -729,7 +750,7 @@ impl<Host: AdapterHost> Adapter<'_, Host> {
         self.validate_entry(&entry)?;
         let daemon_state = process_state(&self.host.daemon_liveness(&entry));
         let child_state = process_state(&self.host.child_liveness(&entry));
-        if entry_expired(&entry) {
+        if entry_expired_at(&entry, self.held_since) {
             return self.handle_expired(&snapshot, daemon_state, child_state);
         }
         self.handle_active(&snapshot, &entry, daemon_state, child_state)
@@ -756,7 +777,7 @@ impl<Host: AdapterHost> Adapter<'_, Host> {
             return Ok(());
         }
         let child_state = process_state(&self.host.child_liveness(entry));
-        if child_state.live {
+        if child_state.live && daemon_state.proven_dead {
             return Err(DecisionError::token("registry-ownership-lost"));
         }
         if !daemon_state.proven_dead || !child_state.proven_dead {
@@ -940,7 +961,7 @@ impl<Host: AdapterHost> Adapter<'_, Host> {
         child_state: ProcessState,
     ) -> DecisionResult<String> {
         if !daemon_state.live {
-            if child_state.live {
+            if child_state.live && daemon_state.proven_dead {
                 return Err(DecisionError::token("registry-ownership-lost"));
             }
             if !daemon_state.proven_dead || !child_state.proven_dead {
@@ -1398,9 +1419,12 @@ mod tests {
         write_stdout,
     };
     use larch_core::{
-        ParseOptions, ProcessBirthIdentity, RecordedProcessIdentity, shell_quote, write_entry_at,
+        BGJOB_HEARTBEAT_STALE_AFTER_S, ParseOptions, ProcessBirthIdentity, RecordedProcessIdentity,
+        shell_quote, write_entry_at,
     };
-    use larch_test_support::{FakeProcess, FakeProcessHost};
+    use larch_test_support::{
+        FAKE_CHILD_PID, FAKE_DAEMON_PID, FakeProcess, FakeProcessHost, fake_registry_entry,
+    };
     use std::{
         env,
         ffi::OsString,
@@ -1849,6 +1873,37 @@ mod tests {
     }
 
     #[test]
+    fn one_failed_probe_makes_no_verdict() {
+        let sandbox = tempfile::tempdir().expect("tempdir");
+        let entry = fake_registry_entry(sandbox.path(), "run", "demo-step");
+        let both = |kind| [(FAKE_DAEMON_PID, kind), (FAKE_CHILD_PID, kind)];
+        let live = both(FakeProcess::Live);
+        let recycled = both(FakeProcess::Recycled);
+        let recycled_once = both(FakeProcess::RecycledOnce);
+        for look in [super::daemon_liveness, super::child_liveness] {
+            for (failing, processes, reason) in [
+                (0, &live[..], "ok"),
+                (1, &live[..], "ok"),
+                (2, &live[..], "identity-probe-timeout"),
+                (0, &[][..], "missing-pid"),
+                (1, &recycled[..], "process-birth-identity-mismatch"),
+                // This one is answered once: a second look would time out.
+                (0, &recycled_once[..], "process-birth-identity-mismatch"),
+            ] {
+                let host = FakeProcessHost::new(processes);
+                host.fail_probes(failing);
+                let verdict = super::past_a_failed_probe(&host, look, &entry);
+                assert_eq!(verdict.reason, reason, "{failing} failed probes");
+                assert_eq!(verdict.live, reason == "ok");
+                assert_eq!(
+                    verdict.gone,
+                    !matches!(reason, "ok" | "identity-probe-timeout")
+                );
+            }
+        }
+    }
+
+    #[test]
     fn active_registry_liveness_cases_reattach_or_fail_closed() {
         let cases = [
             (verdict(true), verdict(true), None),
@@ -1857,6 +1912,11 @@ mod tests {
                 dead_verdict("missing-pid"),
                 verdict(true),
                 Some("registry-ownership-lost"),
+            ),
+            (
+                dead_verdict("identity-probe-timeout"),
+                verdict(true),
+                Some("registry-identity-unverifiable"),
             ),
             (
                 dead_verdict("missing-pid"),
@@ -1921,6 +1981,45 @@ mod tests {
             assert_eq!(output, "BGJOB_STATUS=STARTED STEP=demo-step PGID=303\n");
             assert_eq!(host.starts.load(Ordering::SeqCst), 1);
         }
+    }
+
+    /// The probes of a healthy job may take longer than its heartbeat may be
+    /// late, and the slot is held from the daemon meanwhile.
+    #[test]
+    fn the_time_that_the_adapter_holds_the_slot_expires_no_row() {
+        let sandbox = tempfile::tempdir().expect("tempdir");
+        let registry = sandbox.path().join("registry");
+        fs::create_dir_all(&registry).expect("registry");
+        let job = spec(sandbox.path());
+        // By the clock, its heartbeat has been stale for years.
+        let entry = dead_entry(&job);
+        let row = write_entry_at(&entry, Some(&registry)).expect("row");
+        let host = ScenarioHost::new(sandbox.path().to_path_buf(), verdict(true), verdict(true));
+        let adapter = |age: i64| {
+            Adapter {
+                host: &host,
+                slot: &SlotLock::acquire(&row).expect("slot"),
+                held_since: entry.heartbeat_epoch + age,
+                registry_root: &registry,
+                cwd: &current_dir(),
+                spec: job.clone(),
+                options: AdaptOptions::default(),
+                session_values: SessionValues::default(),
+                owner_pid: String::new(),
+            }
+            .decide()
+        };
+        assert_eq!(
+            adapter(BGJOB_HEARTBEAT_STALE_AFTER_S).expect("fresh when the slot was taken"),
+            "BGJOB_STATUS=STARTED STEP=demo-step PGID=303\n"
+        );
+        assert_eq!(
+            adapter(BGJOB_HEARTBEAT_STALE_AFTER_S + 1)
+                .expect_err("stale when the slot was taken")
+                .token,
+            "expired-live"
+        );
+        assert_eq!(host.starts.load(Ordering::SeqCst), 0);
     }
 
     #[test]
@@ -2068,16 +2167,14 @@ mod tests {
         let mut job = spec(sandbox.path());
         job.merge_result_env = Some(job.tmpdir.join("custom-merge.env"));
         job.initial_merge_rows = vec![("OUTCOME".to_owned(), "continue".to_owned())];
-        let host = ScenarioHost::new(
-            sandbox.path().to_path_buf(),
-            dead_verdict("missing-pid"),
-            dead_verdict("missing-pid"),
-        );
+        let gone = dead_verdict("missing-pid");
+        let host = ScenarioHost::new(sandbox.path().to_path_buf(), gone.clone(), gone);
         let cwd = current_dir();
         let slot = SlotLock::acquire(&registry.join("test-slot.env")).expect("claim");
         let adapter = Adapter {
             host: &host,
             slot: &slot,
+            held_since: now(),
             registry_root: &registry,
             cwd: &cwd,
             spec: job.clone(),
@@ -2180,6 +2277,7 @@ mod tests {
         let adapter = Adapter {
             host: &host,
             slot: &slot,
+            held_since: now(),
             registry_root: &registry,
             cwd: &cwd,
             spec: job.clone(),
@@ -2276,6 +2374,7 @@ mod tests {
         let adapter = Adapter {
             host: &host,
             slot: &slot,
+            held_since: now(),
             registry_root: &registry,
             cwd: &cwd,
             spec: job,
@@ -2331,6 +2430,7 @@ mod tests {
         let adapter = Adapter {
             host: &host,
             slot: &slot,
+            held_since: now(),
             registry_root: &registry,
             cwd: &cwd,
             spec: job,

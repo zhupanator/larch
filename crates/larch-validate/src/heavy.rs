@@ -4,13 +4,14 @@
 //! It takes its turn in the queue of the validations, so one heavy thing runs on
 //! the Mac at a time, and who comes after a dead run stops what that left.
 
+use std::cell::Cell;
 use std::path::Path;
 use std::time::Duration;
 
 use crate::children;
 use crate::fsevents::{self, HEAVY_LIMIT_KIB, HEAVY_SWITCHES, Look};
 use crate::host::{Host, Step};
-use crate::queue::Queue;
+use crate::queue::{Queue, Request};
 use crate::run::{End, Run, memory_kib};
 use crate::worker::last_lines;
 
@@ -40,6 +41,50 @@ fn fit(host: &dyn Host) -> Result<Look, String> {
     Ok(look)
 }
 
+/// Wait for the turn of `request`, and look at the service then.
+fn turn(
+    host: &dyn Host,
+    wanted: &dyn Fn() -> bool,
+    queue: &Queue,
+    request: &Request,
+) -> Result<Look, String> {
+    let mut told = false;
+    loop {
+        let (mine, dead) = queue.turn(request)?;
+        for one in dead {
+            children::stop(host, &one.directory)?;
+        }
+        // After the turn: a validation that gives up ends all who wait.
+        if let Some(status) = request.status() {
+            return Err(format!("nothing was started: {}", status.trim_end()));
+        }
+        if !wanted() {
+            request.end("FAIL nobody waits for it any more\n")?;
+            return Err("nothing was started: nobody waits for it any more".to_owned());
+        }
+        if mine {
+            break;
+        }
+        if !told {
+            println!("waiting for the validations and heavy runs asked before");
+            told = true;
+        }
+        host.sleep(Duration::from_secs(2));
+    }
+    match fit(host) {
+        // The look takes its time, and the asker can end meanwhile.
+        Ok(_) if !wanted() => {
+            request.end("FAIL nobody waits for it any more\n")?;
+            Err("nothing was started: nobody waits for it any more".to_owned())
+        }
+        Ok(look) => Ok(look),
+        Err(why) => {
+            request.end(&format!("MACHINE {why}\n"))?;
+            Err(why)
+        }
+    }
+}
+
 /// Run `argv` once it is its turn, for at most `limit_s` seconds unless that is
 /// 0, and only while it is `wanted`. The text tells how it went and what it cost.
 pub fn run(
@@ -64,51 +109,28 @@ pub fn run(
     let adding = queue.lock()?;
     let (request, _alive) = queue.add(&format!("heavy-{name}"))?;
     drop(adding);
-    let mut told = false;
-    loop {
-        let (mine, dead) = queue.turn(&request)?;
-        for one in dead {
-            children::stop(host, &one.directory)?;
-        }
-        // After the turn: a validation that gives up ends all who wait.
-        if let Some(status) = request.status() {
-            return Err(format!("nothing was started: {}", status.trim_end()));
-        }
-        if !wanted() {
-            request.end("FAIL nobody waits for it any more\n")?;
-            return Err("nothing was started: nobody waits for it any more".to_owned());
-        }
-        if mine {
-            break;
-        }
-        if !told {
-            println!("waiting for the validations and heavy runs asked before");
-            told = true;
-        }
-        host.sleep(Duration::from_secs(2));
-    }
-    let before = match fit(host) {
-        Ok(look) => look,
-        Err(why) => {
-            request.end(&format!("MACHINE {why}\n"))?;
-            return Err(why);
-        }
-    };
+    let before = turn(host, wanted, queue, &request)?;
     let logs = request.path("logs");
     let log = logs.join(format!("{name}.log"));
     println!("{name} runs, its output goes to {}", log.display());
     let began = host.now();
-    let over = || limit_s > 0 && host.now().saturating_sub(began) >= limit_s;
+    // Of whole seconds, only one more than the limit is surely over it.
+    let over = |at: u64| limit_s > 0 && at.saturating_sub(began) > limit_s;
+    let stopped_late = Cell::new(false);
+    // The last it says is the end of the program, before anything is cleaned up.
+    let last = Cell::new(began);
     let report = Run {
         host,
         directory: &request.directory,
         logs,
         memory_limit_kib: HEAVY_LIMIT_KIB,
-        say: &|_| {},
-        goes_on: &|_| wanted() && !over(),
+        say: &|_| last.set(host.now()),
+        goes_on: &|_| {
+            stopped_late.set(over(host.now()));
+            wanted() && !stopped_late.get()
+        },
     }
     .all(&[Step::new(name, root, argv)]);
-    let late = over();
     let seconds = host.now().saturating_sub(began);
 
     let mut wrong: Vec<String> = Vec::new();
@@ -123,12 +145,12 @@ pub fn run(
         End::Memory { megabytes, .. } => format!(
             "{name} was stopped: fseventsd grew to {megabytes} MB. Start nothing heavy any more and restart the Mac at the next chance"
         ),
-        End::Cancelled { .. } if late => format!("{name} was stopped at its limit of {limit_s} s"),
+        End::Cancelled { .. } if stopped_late.get() => format!("{name} was stopped at its limit of {limit_s} s"),
         End::Cancelled { .. } => format!("{name} was stopped, since nobody waits for it any more"),
         End::Trouble(why) => why,
     }));
     // The time is looked at every few seconds, so a run can end past its limit.
-    if late && wrong.is_empty() {
+    if wrong.is_empty() && over(last.get()) {
         wrong.push(format!("{name} took longer than its limit of {limit_s} s"));
     }
     let clean = report.left.is_none();
@@ -160,7 +182,6 @@ pub fn run(
 mod tests {
     use super::*;
     use crate::fake::{FakeHost, Home, process};
-    use std::cell::Cell;
     use std::fs;
     use std::rc::Rc;
 
@@ -297,7 +318,23 @@ mod tests {
             why.starts_with("unit took longer than its limit of 1 s"),
             "{why}"
         );
+        assert!(go(&host, &queue, 3).is_ok());
         assert!(go(&host, &queue, u64::MAX).is_ok());
+    }
+
+    #[test]
+    fn nothing_starts_when_the_asker_ends_during_the_last_look() {
+        let (_home, queue) = queue();
+        let host = mac(100, 0);
+        // One `top` before the turn, and one after it.
+        let looks = || {
+            let asked = host.asked.borrow();
+            asked.iter().filter(|line| line.starts_with("top ")).count()
+        };
+        let wanted = || looks() < 2;
+        let why = run(&host, &wanted, &queue, Path::new("/"), "unit", 0, &["load"]);
+        assert!(why.expect_err("no start").contains("nobody waits"));
+        assert!(!host.was_asked("load"));
     }
 
     #[test]

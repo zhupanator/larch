@@ -11,7 +11,7 @@ write_program_here="$(cd "${BASH_SOURCE[0]%/*}" && pwd -P)"
 # and the script's own text is beside it, in `<path>.text`. Never write through
 # the link, and never copy it without the text.
 write_program() {
-    local path="$1" text interpreter shared script
+    local path="$1" text interpreter shared script staged
     IFS= read -r -d '' text || true
     interpreter="${text%%$'\n'*}"
     [[ "$interpreter" == '#!'* ]] || {
@@ -22,9 +22,11 @@ write_program() {
     shared="${write_program_here%/crates/*}/target/shared-programs/${interpreter//[!A-Za-z0-9]/-}"
     if [[ ! -x "$shared" || "$(<"$shared")" != "$script" ]]; then
         mkdir -p "${shared%/*}"
-        printf '%s\n' "$script" >"$shared.$$"
-        chmod 555 "$shared.$$"
-        mv -f "$shared.$$" "$shared"
+        # A name of its own: calls in parallel subshells have the same `$$`.
+        staged="$(mktemp "$shared.XXXXXX")"
+        printf '%s\n' "$script" >"$staged"
+        chmod 555 "$staged"
+        mv -f "$staged" "$shared"
     fi
     printf '%s' "$text" >"$path.text"
     if [[ ! "$path" -ef "$shared" ]]; then

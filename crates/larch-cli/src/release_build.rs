@@ -934,7 +934,8 @@ mod tests {
         let directory = tempfile::tempdir().expect("directory");
         let root = directory.path().join("cache");
         let binary = directory.path().join("larch");
-        larch_test_support::write_program(&binary, "#!/bin/sh\nprintf 'larch 1.2.3\\n'\n");
+        // The archive holds the file alone, so it can't be a link that needs its text.
+        larch_test_support::replace_program(&binary, "#!/bin/sh\nprintf 'larch 1.2.3\\n'\n");
         fs::write(directory.path().join("LICENSE"), "license\n").expect("license");
         let builds = Cell::new(0);
         let get = |identity: &BuildIdentity<'_>| {

@@ -203,6 +203,8 @@ pub fn program_text(path: &Path) -> String {
 /// When it can't be moved.
 #[cfg(unix)]
 pub fn rename_program(from: &Path, to: &Path) {
+    // Renaming one link over another of the same file does nothing.
+    remove_program(to);
     fs::rename(from, to).expect("program");
     fs::rename(text_path(from), text_path(to)).expect("program text");
 }
@@ -351,6 +353,14 @@ mod tests {
             assert_eq!(inode(&one), inode(&two));
             let said = format!("{}|2|a b|in\n", two.display());
             assert_eq!(run(&two), (Some(7), said));
+
+            // A name that another link has is replaced, and the old one is gone.
+            let third = root.path().join("third");
+            write_program(&third, &script.replace('7', "6"));
+            rename_program(&third, &two);
+            assert!(!third.exists());
+            assert_eq!(run(&two).0, Some(6));
+            write_program(&two, script);
 
             // A new script in its place is a new text, and changes no other.
             let changed = script.replace('7', "8");

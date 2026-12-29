@@ -437,7 +437,7 @@ mod round_files_tests {
         let refused = || {
             assert_eq!(
                 try_post(&world, &pr, "triage-2.md").expect_err("no readable comment"),
-                "triage-2.md was not posted: its comment, as the forge keeps it, can't be read back"
+                "triage-2.md was not posted: its line 9 has the BEGIN mark of a private key, which is never posted, nor what follows it: write it in words, such as `a private key's BEGIN mark`, and post the file again"
             );
         };
         refused();

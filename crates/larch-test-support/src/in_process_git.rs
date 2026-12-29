@@ -5,6 +5,8 @@
 
 use std::{
     collections::BTreeSet,
+    ffi::OsStr,
+    os::unix::ffi::OsStrExt as _,
     path::{Path, PathBuf},
 };
 
@@ -14,8 +16,10 @@ mod arguments;
 mod branches;
 mod commits;
 mod create;
+mod larchs;
 mod merges;
 mod reads;
+pub mod recorded;
 mod remotes;
 
 use arguments::{Parsed, parse};
@@ -97,6 +101,9 @@ struct Call<'a> {
     arguments: &'a [&'a str],
     /// The settings of `-c`.
     settings: Vec<(String, &'a str)>,
+    /// Whether a merge may leave conflicts: only [`recorded`] lets it, which
+    /// compares them with those that the installed `git` left.
+    leaves_conflicts: bool,
 }
 
 impl<'a> Call<'a> {
@@ -105,6 +112,7 @@ impl<'a> Call<'a> {
             directory: directory.to_owned(),
             arguments,
             settings: Vec::new(),
+            leaves_conflicts: false,
         };
         while let [flag, value, rest @ ..] = call.arguments {
             match *flag {
@@ -244,7 +252,11 @@ fn check_settings(config: &Config) -> Result<(), String> {
                 matches!(value, "0" | "false")
             }
             ("core", true, "filemode") => value == "true",
-            ("core", true, "autocrlf") | ("commit" | "tag", true, "gpgsign") => value == "false",
+            // The null device holds no hook.
+            ("core", true, "hookspath") => value == "/dev/null",
+            ("core", true, "autocrlf")
+            | ("commit" | "tag", true, "gpgsign")
+            | ("rerere", true, "enabled") => value == "false",
             (
                 "core",
                 true,
@@ -270,21 +282,59 @@ fn check_settings(config: &Config) -> Result<(), String> {
     Ok(())
 }
 
+/// The attributes that larch's own repository has. They change no byte of a file
+/// that has no carriage return.
+const LINE_ENDINGS: &[u8] = b"* text=auto eol=lf\n";
+
+/// Whether the only attributes that `top` has at its own level are
+/// [`LINE_ENDINGS`], in the file and in the index, and nothing that the index
+/// names has a carriage return.
+fn plain_line_endings(repository: &Repository, top: &Path) -> Result<bool, String> {
+    // The bytes of a plain file; none where there is no file.
+    let read = |path: &Path| match path.symlink_metadata() {
+        Ok(found) if found.is_file() => std::fs::read(path).map(Some).map_err(failed),
+        Ok(_) => Err(format!("{} is no plain file", path.display())),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(failed(error)),
+    };
+    let own = top.join(".gitattributes");
+    if !own.is_file() || read(&own).ok().flatten().as_deref() != Some(LINE_ENDINGS) {
+        return Ok(false);
+    }
+    for entry in repository.index().map_err(said)?.iter() {
+        let blob = repository.find_blob(entry.id).map_err(said)?;
+        if entry.path == b".gitattributes" && blob.content() != LINE_ENDINGS {
+            return Ok(false);
+        }
+        let file = top.join(OsStr::from_bytes(&entry.path));
+        let Ok(text) = read(&file) else {
+            return Ok(false);
+        };
+        let returns = |text: &[u8]| text.contains(&b'\r');
+        if returns(blob.content()) || text.is_some_and(|text| returns(&text)) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 /// Refuse attributes, which may change the bytes of a file, beside or above any
-/// file of the index.
+/// file of the index: all but [`plain_line_endings`].
 #[track_caller]
 fn check_attributes(repository: &Repository) -> Result<(), String> {
     let mut there = repository.commondir().join("info/attributes").exists();
     if let Some(top) = repository.workdir() {
+        let plain = plain_line_endings(repository, top)?;
         let mut folders = BTreeSet::from([PathBuf::new()]);
         for entry in repository.index().map_err(said)?.iter() {
-            let path = PathBuf::from(String::from_utf8_lossy(&entry.path).into_owned());
-            there |= path.ends_with(".gitattributes");
+            let path = PathBuf::from(OsStr::from_bytes(&entry.path));
+            there |=
+                path.ends_with(".gitattributes") && !(plain && path == Path::new(".gitattributes"));
             folders.extend(path.ancestors().skip(1).map(Path::to_owned));
         }
-        there |= folders
-            .iter()
-            .any(|folder| top.join(folder).join(".gitattributes").exists());
+        there |= folders.iter().any(|folder| {
+            !(plain && folder == Path::new("")) && top.join(folder).join(".gitattributes").exists()
+        });
     }
     if there {
         unsupported("a command under attributes");

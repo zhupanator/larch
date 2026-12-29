@@ -26,7 +26,7 @@ pub use selection::{
     select,
 };
 
-use crate::implement_epic::cost::prices::Billing;
+use crate::{StdinHold, implement_epic::cost::prices::Billing};
 use std::{
     ffi::OsString,
     fmt::Debug,
@@ -91,9 +91,9 @@ pub struct AccountInspection {
     pub arguments: Vec<&'static str>,
     /// Lines written to the command's standard input.
     pub stdin: &'static str,
-    /// How long the input stays open after them, for a command that stops at
-    /// its end and answers before it.
-    pub stdin_open: Duration,
+    /// Keeps the input open after them, for a command that stops at its end and
+    /// answers before it.
+    pub stdin_hold: Option<StdinHold>,
     pub timeout: Duration,
 }
 

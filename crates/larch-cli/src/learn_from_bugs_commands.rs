@@ -24,7 +24,7 @@ use larch_core::{
     BUG_PREFIX, FILE_CONFLICT_DEFAULT_CLUSTER_CAP, FILE_CONFLICT_DEFAULT_GLOBAL_CAP,
     GUIDELINE_HEADING_RE, GitHubIssue, GitHubIssueSearch, GitHubIssueSearchSort, GitHubIssueState,
     GitHubService, INVARIANT_HEADING_RE, ParsedInput, bug_title_match, parse_issue_input,
-    plan_file_conflict_deps, private_atomic_write, render_deps_tsv,
+    plan_file_conflict_deps, present_repository, private_atomic_write, render_deps_tsv,
 };
 use regex::Regex;
 use serde::Serialize;
@@ -3200,7 +3200,7 @@ fn state_from_value(value: &Value) -> Option<StateRecord> {
         return None;
     }
     let run_date = scalar_string(object.get("run_date")?)?;
-    let repo = scalar_string(object.get("repo")?)?;
+    let repo = present_repository(&scalar_string(object.get("repo")?)?).to_owned();
     if run_date.is_empty() || repo.is_empty() {
         return None;
     }

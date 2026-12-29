@@ -376,6 +376,26 @@ fn write_state_round_trip_and_rejects_foreign_repo() {
         .failure()
         .code(2)
         .stderr("validate-merged: committed state marker has an unsupported schema or foreign repository\n");
+
+    // A marker of larch's own from before it moved is still its own.
+    let marker = fs::read_to_string(&published).expect("published");
+    fs::write(&published, marker.replace("o/r", "zhupanov/larch")).expect("an old marker");
+    let next = fs::read_to_string(&input).expect("input");
+    fs::write(&input, next.replace("o/r", "zhupanator/larch")).expect("a present input");
+    fixture
+        .command()
+        .args([
+            "validate-merged",
+            "write-state",
+            "--root",
+            fixture.root.to_str().expect("utf8"),
+            "--repo",
+            "zhupanator/larch",
+            "--state-input",
+            input.to_str().expect("utf8"),
+        ])
+        .assert()
+        .success();
 }
 
 #[test]

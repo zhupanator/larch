@@ -630,7 +630,7 @@ Later commits to the skill	20202020	Title	Free the queue	20260102T080000Z-00a1	a
 Later commits to the skill	20202020	Closes	#41	20260102T080000Z-00a1	anomalies:20260102T080000Z-00a1#A3
 Later commits to the skill	20202020	Names	none	20260102T080000Z-00a1	anomalies:20260102T080000Z-00a1#A3
 Later commits to the skill	20202020	Mark	explicit fix	20260102T080000Z-00a1	anomalies:20260102T080000Z-00a1#A3
-Later commits to the skill	20202020	Why	zhupanov/larch#40 by #41: 20260102T080000Z-00a1 A3	20260102T080000Z-00a1	anomalies:20260102T080000Z-00a1#A3
+Later commits to the skill	20202020	Why	zhupanator/larch#40 by #41: 20260102T080000Z-00a1 A3	20260102T080000Z-00a1	anomalies:20260102T080000Z-00a1#A3
 Later commits to the skill	30303030	Commit	30303030	-	-
 Later commits to the skill	30303030	Time	2026-01-02T09:30:00Z	-	-
 Later commits to the skill	30303030	Title	Reword a line	-	-
@@ -651,7 +651,7 @@ Later commits to the skill	60606060	Title	Fix the reviewer (#47)	20260102T100000
 Later commits to the skill	60606060	Closes	#43	20260102T100000Z-00b2	anomalies:20260102T100000Z-00b2#A3
 Later commits to the skill	60606060	Names	#47, #40, #44	20260102T100000Z-00b2	anomalies:20260102T100000Z-00b2#A3
 Later commits to the skill	60606060	Mark	explicit fix	20260102T100000Z-00b2	anomalies:20260102T100000Z-00b2#A3
-Later commits to the skill	60606060	Why	zhupanov/larch#43: 20260102T100000Z-00b2 A3; names zhupanov/larch#40: 20260102T080000Z-00a1 A3	20260102T080000Z-00a1,20260102T100000Z-00b2	anomalies:20260102T100000Z-00b2#A3,anomalies:20260102T080000Z-00a1#A3
+Later commits to the skill	60606060	Why	zhupanator/larch#43: 20260102T100000Z-00b2 A3; names zhupanator/larch#40: 20260102T080000Z-00a1 A3	20260102T080000Z-00a1,20260102T100000Z-00b2	anomalies:20260102T100000Z-00b2#A3,anomalies:20260102T080000Z-00a1#A3
 Later commits to the skill	summary	Explicit fix	2	20260102T080000Z-00a1,20260102T100000Z-00b2	anomalies:20260102T080000Z-00a1#A3,anomalies:20260102T100000Z-00b2#A3
 Later commits to the skill	summary	Worth a look	1	-	-
 Later commits to the skill	summary	Neither	1	-	-

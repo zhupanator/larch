@@ -626,7 +626,7 @@ The copy's identifier derives from that manifest.
   and each name, with `git cherry-pick -x`, a commit merged into larch's default
   branch that a `--fix` gives. It proves that mapping. It can't prove that an
   adapted commit does what the merged one does, so an independent reviewer judges
-  a substantive difference first. The clone's `origin` must be `zhupanov/larch`
+  a substantive difference first. The clone's `origin` must be `zhupanator/larch`
   on GitHub, and GitHub's own history of that repository, not a ref of the clone,
   proves that a fix is merged. No answer is a refusal. A file that Git is told not
   to check, or a local commit that changes the generated `plugin/`, is refused.

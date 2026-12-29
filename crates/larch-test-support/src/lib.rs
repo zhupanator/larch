@@ -18,12 +18,16 @@ mod filesystem;
 mod git;
 mod held_limit;
 mod http;
+mod in_process_git;
+mod index_stat;
 mod issue;
 mod issue_forge;
 mod lift_section;
 mod linked_program;
+mod prepared;
 mod process;
 mod process_identity;
+mod run_folder;
 mod run_forge;
 mod run_log;
 mod snapshot_util;
@@ -52,6 +56,7 @@ pub use git::{
 };
 pub use held_limit::run_to_limit;
 pub use http::{HttpResponse, HttpResponseBuilder, HttpResponseError};
+pub use in_process_git::{git, git_try, merge_conflicts};
 pub use issue::{
     IssueEdge, IssueFixture, IssueGraph, IssueGraphBuilder, IssueGraphSnapshot, IssueGraphState,
     IssueNodeSnapshot, IssueParityOracle, IssueRecord, IssueServiceExchange, IssueServiceRequest,
@@ -64,10 +69,12 @@ pub use issue_forge::{
 };
 pub use lift_section::legacy_lift_section;
 pub use linked_program::link_program;
+pub use prepared::prepared;
 pub use process::{FakeProcessRunner, NeverCancelled, ProcessOutputBuilder};
 pub use process_identity::{
     FAKE_CHILD_PID, FAKE_DAEMON_PID, FakeProcess, FakeProcessHost, fake_registry_entry,
 };
+pub use run_folder::RunFolder;
 pub use run_forge::{
     BodyEdit, CallHook, FakeApprovalBranch, FakeApprovalChange, FakeChange, FakeIssue,
     FakeLiftClock, FakeLiftEnv, FakeLiftProject, FakePipeline, FakeRunForge, FakeStart, FakeState,

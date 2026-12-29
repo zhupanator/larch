@@ -284,11 +284,12 @@ fn is_id(word: &str) -> bool {
     word.len() == 40 && Oid::from_str(word).is_ok()
 }
 
-/// The two commits or trees that a `diff` with these `words` compares, given by
-/// whole ids or `HEAD`; none for one of the index or the files. It is of all
-/// paths or of literal ones, and with no option that reads something else.
+/// The two commits or trees that a `diff` with these `words` in `directory`
+/// compares, given by whole ids or `HEAD`; none for one of the index or the
+/// files. It is of all paths or of literal ones, and with no option that reads
+/// something else.
 #[track_caller]
-fn compared<'a>(words: &[&'a str]) -> Option<Vec<&'a str>> {
+fn compared<'a>(directory: &Path, words: &[&'a str]) -> Option<Vec<&'a str>> {
     let end = words.iter().position(|word| *word == "--");
     let (before, paths) = words.split_at(end.unwrap_or(words.len()));
     let (options, named): (Vec<_>, Vec<_>) = before
@@ -310,6 +311,10 @@ fn compared<'a>(words: &[&'a str]) -> Option<Vec<&'a str>> {
     {
         unsupported("another form of a diff of two commits");
     }
+    let is_file = |word: &&str| directory.join(word).symlink_metadata().is_ok();
+    if end.is_none() && named.iter().any(is_file) {
+        unsupported("a diff of a commit or a file of the same name");
+    }
     Some(named)
 }
 
@@ -325,10 +330,9 @@ fn check_compared(repository: &Repository, one: &str, other: &str) -> Result<(),
     let changes = repository
         .diff_tree_to_tree(Some(&tree(one)?), Some(&tree(other)?), None)
         .map_err(said)?;
-    let bytes = repository.odb().map_err(said)?;
     for change in changes.deltas() {
         for file in [change.old_file(), change.new_file()] {
-            if !file.id().is_zero() && !bytes.exists(file.id()) {
+            if !file.id().is_zero() && repository.find_blob(file.id()).is_err() {
                 unsupported("a diff of a file whose bytes are lost");
             }
             let path = file.path().unwrap_or_else(|| Path::new(""));
@@ -372,12 +376,8 @@ fn question(directory: &Path, arguments: &[&str]) -> Result<Option<Question>, St
         ["diff", "--no-index", .., "--", one, other] => {
             return with_files(question, directory, &[one, other]);
         }
-        ["diff", words @ ..] => match compared(words) {
-            Some(both) => {
-                let repository = Call::new(directory, &[]).open()?;
-                check_compared(&repository, both[0], both[1])?;
-                both
-            }
+        ["diff", words @ ..] => match compared(directory, words) {
+            Some(both) => both,
             None => return Ok(None),
         },
         ["merge" | "merge-tree" | "range-diff" | "merge-file", ..] => {
@@ -386,6 +386,9 @@ fn question(directory: &Path, arguments: &[&str]) -> Result<Option<Question>, St
         _ => return Ok(None),
     };
     let repository = Call::new(directory, &[]).open()?;
+    if arguments[0] == "diff" {
+        check_compared(&repository, commits[0], commits[1])?;
+    }
     if arguments[0] == "merge" {
         question.head = Some(commit_of(&repository, "HEAD")?.id().to_string());
         question.branch = current_branch(&repository)?;
@@ -1054,8 +1057,26 @@ mod tests {
         fs::write(&attributes, "* -diff\n").expect("attributes");
         assert!(refusal(at, &words).contains("a diff under attributes"));
         fs::remove_file(attributes).expect("gone");
-        fs::remove_file(at.join(".git/objects/58/7be6b4c3f93f93c489c0111bba5596147a26cb"))
-            .expect("the file's bytes");
+        // Damaged, then gone.
+        let bytes = at.join(".git/objects/58/7be6b4c3f93f93c489c0111bba5596147a26cb");
+        let whole = fs::read(&bytes).expect("the file's bytes");
+        fs::remove_file(&bytes).expect("a file that may be written");
+        fs::write(&bytes, &whole[..whole.len() / 2]).expect("half of them");
         assert!(refusal(at, &words).contains("whose bytes are lost"));
+        fs::remove_file(&bytes).expect("gone");
+        assert!(refusal(at, &words).contains("whose bytes are lost"));
+    }
+
+    #[test]
+    fn a_diff_of_a_name_that_is_a_file_too_is_refused() {
+        let folder = RunFolder::new();
+        let at = folder.path();
+        let [one, _] = two(at);
+        fs::write(at.join(".git/info/exclude"), "HEAD\n").expect("exclude");
+        fs::write(at.join("HEAD"), "").expect("a file");
+        let words = ["diff", "--no-ext-diff", "HEAD", &one];
+        assert!(refusal(at, &words).contains("a file of the same name"));
+        let words = ["diff", "--no-ext-diff", "HEAD", &one, "--"];
+        assert!(question(at, &words).expect("asked").is_some());
     }
 }

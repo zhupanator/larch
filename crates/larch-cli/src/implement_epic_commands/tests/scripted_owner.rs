@@ -6,10 +6,11 @@
 //! command runs inline, where an owner would run it as a `bgjob` job.
 #[cfg(test)]
 mod scripted_owner_tests {
-    use super::super::{World, check, names};
+    use super::super::{World, check, names, review_cli::review_cli_tests::programs::Programs};
     use crate::implement_epic_commands::{
         ImplementEpicCommand, Outcome, ReviewCliArgs, SortFindingsArgs, Verb, dispatch,
         fixing::await_file_paced,
+        programs::with_test_programs,
         review_cli::{
             CallSetup,
             panel::{in_turn, review_panel},
@@ -37,6 +38,7 @@ mod scripted_owner_tests {
     }
     mod clean_first;
     mod first_job;
+    mod programs;
     use first_job::Jobs;
 
     use larch_core::{
@@ -57,6 +59,7 @@ mod scripted_owner_tests {
         ffi::OsString,
         fs,
         path::{Path, PathBuf},
+        sync::Arc,
     };
 
     const ROOT: &str = "/plugins/larch/59.0.0";
@@ -102,6 +105,9 @@ mod scripted_owner_tests {
         world: World,
         kind: ForgeKind,
         bin: PathBuf,
+        programs: Arc<Programs>,
+        /// Whether larch's git and the CLIs are started.
+        real: bool,
         transcripts: PathBuf,
         run: String,
         dir: PathBuf,
@@ -111,7 +117,17 @@ mod scripted_owner_tests {
     }
 
     impl Owner {
+        /// larch's git and the CLIs are answered in this process.
         fn new(kind: ForgeKind) -> Self {
+            Self::with(kind, false)
+        }
+
+        /// larch's git is the installed one, and the CLIs are scripts.
+        fn real(kind: ForgeKind) -> Self {
+            Self::with(kind, true)
+        }
+
+        fn with(kind: ForgeKind, real: bool) -> Self {
             let n = names(kind);
             let world = World::new(kind, n.epic);
             world.keep_installation();
@@ -152,6 +168,8 @@ mod scripted_owner_tests {
                 world,
                 kind,
                 bin,
+                programs: programs::programs(real),
+                real,
                 transcripts,
                 run,
                 dir,
@@ -211,6 +229,10 @@ mod scripted_owner_tests {
         /// A fake Codex answering `<bin>/codex.answer` between the markers.
         fn fake_codex(&self) {
             fs::create_dir_all(&self.bin).expect("bin");
+            programs::plain(&self.programs, &self.bin);
+            if !self.real {
+                return;
+            }
             let script = r#"#!/bin/sh
 cat > /dev/null
 while [ $# -gt 0 ]; do [ "$1" = --output-last-message ] && out="$2"; shift; done
@@ -249,6 +271,9 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
                 "usage": {"input_tokens": 20_000, "output_tokens": 1_000}});
             let judge = self.bin.join("opus.json");
             fs::write(&judge, judged.to_string()).expect("the judge's answer");
+            if !self.real {
+                return;
+            }
             let script = format!(
                 "#!/bin/sh\ncat > /dev/null\ncase \"$*\" in *claude-opus-*) cat '{}' ;; *) cat '{}' ;; esac\n",
                 judge.display(),
@@ -265,7 +290,7 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
             let environment = [(ChildEnvironment::Path, OsString::from(path))];
             let pins = PanelPins::shipped().expect("pins");
             call(&CallSetup {
-                runner: &larch_adapters::TokioProcessRunner::default(),
+                runner: &*self.programs,
                 pins: &pins,
                 limits: &limits,
                 environment: &environment,
@@ -305,8 +330,8 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
             let line =
                 Line::try_parse_from(std::iter::once("implement-epic").chain(argv.iter().copied()))
                     .unwrap_or_else(|error| panic!("{argv:?}: {error}"));
-            let result =
-                match line.verb {
+            let call =
+                || match line.verb {
                     ImplementEpicCommand::Brief(brief) => steps::brief_at(&brief, Some(ROOT)),
                     ImplementEpicCommand::ReviewFirst(first) => self.review_first(&first),
                     ImplementEpicCommand::ReviewCli(call) => self.review_cli(&call),
@@ -320,6 +345,7 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
                     ),
                     verb => dispatch(verb),
                 };
+            let result = with_test_programs(self.programs.clone(), call);
             result.unwrap_or_else(|error| panic!("{argv:?}: {error}"))
         }
 
@@ -879,8 +905,7 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
 
     /// A step past its first review, its one fix and that fix's check, and its
     /// PR's head.
-    fn a_checked_step(kind: ForgeKind) -> (Owner, String) {
-        let owner = Owner::new(kind);
+    fn a_checked_step(owner: Owner) -> (Owner, String) {
         let (clone, before) = to_the_compiled_list(&owner);
 
         // One fix round, made by the owner, then its pipeline and check.
@@ -920,7 +945,13 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
     // Acceptance 4: the whole step, landed by its owner, every round file
     // on the PR.
     fn a_step_to_its_landing(kind: ForgeKind) {
-        let (owner, head) = a_checked_step(kind);
+        // On GitHub with real programs: no fake proves that larch's clones, a
+        // reviewer's checkouts, the pushed fix and the clean-up fit together.
+        let owner = match kind {
+            ForgeKind::GitHub => Owner::real(kind),
+            ForgeKind::GitLab => Owner::new(kind),
+        };
+        let (owner, head) = a_checked_step(owner);
         land_and_hand_back(&owner, &head);
         owner.every_round_file_posted();
         findings_measured(&owner);
@@ -930,7 +961,7 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
     // the command that ran it, so its owner lands with nothing more to write;
     // one with a finding left has neither and can't land.
     fn a_later_review(kind: ForgeKind, clean: bool) {
-        let (owner, head) = a_checked_step(kind);
+        let (owner, head) = a_checked_step(Owner::new(kind));
         let answer = if clean {
             format!("heads: {head}\nread: x.txt\nresult: none\nfindings: 0")
         } else {

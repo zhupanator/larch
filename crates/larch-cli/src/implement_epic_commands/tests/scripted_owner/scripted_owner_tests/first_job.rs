@@ -372,15 +372,17 @@ impl Owner {
         ] {
             fs::write(self.bin.join(format!("{name}.says")), text).expect(name);
         }
+        super::programs::counting(&self.programs, &self.bin, &self.dir);
+        if !self.real {
+            return;
+        }
         let common = format!(
             "cd '{bin}' || exit 9\ncat > \"stdin.$$\"\n\
              brief=$(sed -n 's/^Read \\(.*\\) first, and do.*/\\1/p' \"stdin.$$\")\n\
              [ -z \"$brief\" ] || cat \"$brief\" > \"stdin.$$\"\n\
              begin() {{\n echo \"$1\" >> calls\n\
-             [ -e keep ] && rm keep && mkdir kept && (cd '{dir}' && for f in * .[!.]*; do [ \"$f\" = clones ] || [ ! -e \"$f\" ] || cp -R \"$f\" '{bin}/kept/'; done)\n\
              if [ -s \"$1.fails\" ]; then sed -i.old 1d \"$1.fails\"; echo down >&2; exit 1; fi\n}}\n",
             bin = self.bin.display(),
-            dir = self.dir.display()
         );
         let codex = format!(
             "#!/bin/sh\nwhile [ $# -gt 0 ]; do [ \"$1\" = --output-last-message ] && out=\"$2\"; shift; done\n{common}begin codex\ncp codex.says \"$out\"\n\
@@ -464,7 +466,11 @@ impl Owner {
 
 /// An owner whose PR waits for its first review, by the counting fakes.
 pub(super) fn ready(kind: ForgeKind) -> Owner {
-    let owner = Owner::new(kind);
+    ready_by(Owner::new(kind))
+}
+
+/// [`ready`] with `owner`, which nothing was done with.
+fn ready_by(owner: Owner) -> Owner {
     let (_, head) = implement(&owner);
     owner.counting_clis(&head);
     owner
@@ -554,7 +560,13 @@ fn failures_are_retried_then_stood_in_for(kind: ForgeKind) {
             2,
         ),
     ] {
-        let owner = ready(kind);
+        // One failure, retried, on GitLab with real programs: no fake proves
+        // that a CLI's own exit status and output reach the round.
+        let owner = if kind == ForgeKind::GitLab && fails == [1, 0, 0] {
+            ready_by(Owner::real(kind))
+        } else {
+            ready(kind)
+        };
         for (name, times) in ["codex", "sonnet", "opus"].into_iter().zip(fails) {
             owner.fails(name, times);
         }
@@ -968,12 +980,10 @@ fn a_charge_that_is_not_recorded_holds_every_call(kind: ForgeKind) {
 fn a_whole_panel_waits_for_its_last_charge(kind: ForgeKind) {
     let owner = clean_panel(kind);
     let usage = owner.dir.join("cli-usage.tsv");
-    let claude = owner.bin.join("claude");
-    let script = larch_test_support::program_text(&claude);
-    let begin = "begin sonnet;";
-    assert!(script.contains(begin), "{script}");
-    let shut = format!("{begin} chmod 444 '{}';", usage.display());
-    larch_test_support::write_program(&claude, &script.replace(begin, &shut));
+    let shut = usage.clone();
+    super::programs::at_start(&owner.programs, "claude", move || {
+        fs::set_permissions(&shut, fs::Permissions::from_mode(0o444)).expect("mode");
+    });
     let held = |lines: &[String]| {
         let text = lines.join("\n");
         assert!(

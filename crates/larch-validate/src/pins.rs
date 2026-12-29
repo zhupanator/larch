@@ -42,7 +42,6 @@ pub const VALIDATION: &[&str] = &[
     "scripts/larch.sh",
     "scripts/pre-commit-bash-syntax.sh",
     "scripts/pre-commit-shellcheck.sh",
-    "scripts/test-pipe-sigpipe-safety.sh",
     "scripts/test-rust-integration-consumer.sh",
     "scripts/validate-changed-files.sh",
 ];
@@ -209,7 +208,7 @@ mod tests {
             .map(ToOwned::to_owned)
             .chain(hooks)
             .collect();
-        for known in ["scripts/larch.sh", "scripts/test-pipe-sigpipe-safety.sh"] {
+        for known in ["scripts/larch.sh", "scripts/validate-changed-files.sh"] {
             assert!(scripts.iter().any(|script| script == known), "{scripts:?}");
         }
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");

@@ -163,7 +163,8 @@ fn external_defaults_docs_role_and_resolve_vendor() {
         .assert()
         .success()
         .stdout(predicate::str::contains("ROLE=implement.step2_coder"))
-        .stdout(predicate::str::contains("KIND="));
+        .stdout(predicate::str::contains("KIND=waterfall"))
+        .stdout(predicate::str::contains("ORDER=codex,cursor,claude"));
 
     larch()
         .args(["external-defaults", "role", "--role", "missing.role"])

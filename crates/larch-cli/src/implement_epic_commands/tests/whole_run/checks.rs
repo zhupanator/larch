@@ -22,6 +22,11 @@ mod checks_tests {
     const HOST_CHARS: usize = 10_000;
     /// The lines `| tail` leaves.
     const TAIL: usize = 5;
+    /// The length of the step's path. The answer names the path and shows less
+    /// output the longer it is, so it may not follow the machine's.
+    const STEP_PATH: usize = 160;
+    /// What GNU make 4 names before the failed target, and make 3.81 doesn't.
+    const MAKE_PLACE: &str = "Makefile:2: ";
 
     #[derive(Parser)]
     struct Line {
@@ -100,7 +105,12 @@ mod checks_tests {
     /// One case's row, and what the checks show of how it ended.
     fn row(case: &Case) -> String {
         let home = tempfile::tempdir().expect("home"); // lint-tempfile-dir: ok a test's own directory
-        let (repo, step) = (home.path().join("repo"), home.path().join("step"));
+        let place = home.path().canonicalize().expect("real path");
+        let padding = (STEP_PATH - 1)
+            .checked_sub(place.as_os_str().len())
+            .filter(|left| *left > 0)
+            .expect("a temporary directory of a shorter path");
+        let (repo, step) = (place.join("repo"), place.join("s".repeat(padding)));
         fs::create_dir_all(repo.join(".git")).expect("repo");
         fs::create_dir_all(&step).expect("step");
         fs::write(repo.join("out"), output(case)).expect("output");
@@ -123,7 +133,9 @@ mod checks_tests {
             .stdin(Stdio::null())
             .output()
             .expect("make");
-        let raw = String::from_utf8([by_hand.stdout, by_hand.stderr].concat()).expect("text");
+        let raw = String::from_utf8([by_hand.stdout, by_hand.stderr].concat())
+            .expect("text")
+            .replace(MAKE_PLACE, "");
         assert_eq!(by_hand.status.success(), case.failures == 0);
         let failed = case.failures > 0;
         let shown = if failed {
@@ -171,7 +183,7 @@ mod checks_tests {
             "{}: {hand_calls} -> {} calls, {hand_chars} -> {} characters, {again} -> {} repeats\n",
             case.name,
             calls("checks run", 1),
-            first.replace(&step, "<step>").len(),
+            first.replace(&step, "<step>").replace(MAKE_PLACE, "").len(),
             runs - 1,
         )
     }

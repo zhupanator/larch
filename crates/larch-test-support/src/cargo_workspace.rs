@@ -2,7 +2,7 @@
 //! test starts no `cargo`. `tests/cargo_metadata.rs` of `larch-cli` compares the
 //! stored output with the real one.
 
-use std::{fs, path::Path};
+use std::{fmt::Write as _, fs, path::Path};
 
 /// `larch-cli` depends on `leaf`, and nothing on `unused`. `demo` has a target of
 /// each kind.
@@ -62,11 +62,24 @@ pub fn write_cargo_workspace(root: &Path) {
 }
 
 /// What `cargo metadata --no-deps` says of the workspace at `root`, a real path.
+///
+/// # Panics
+/// When that path is no text.
 #[must_use]
 pub fn stored_cargo_metadata(root: &Path) -> String {
-    let root = root.display().to_string();
+    let root = root.to_str().expect("text");
     let url = |root: &str| format!("path+file://{root}/");
+    let mut encoded = String::new();
+    for byte in root.bytes() {
+        match byte {
+            b' ' | b'"' | b'#' | b'<' | b'>' | b'?' | b'`' | b'{' | b'}' | ..=0x1f | 0x7f.. => {
+                let _ = write!(encoded, "%{byte:02X}");
+            }
+            _ => encoded.push(char::from(byte)),
+        }
+    }
+    let text = serde_json::Value::from(root).to_string();
     include_str!("../fixtures/cargo-metadata.json")
-        .replace(&url(PLACE), &url(&root.replace(' ', "%20")))
-        .replace(PLACE, &root)
+        .replace(&url(PLACE), &url(&encoded))
+        .replace(PLACE, text.trim_matches('"'))
 }

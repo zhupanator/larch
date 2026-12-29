@@ -1069,45 +1069,45 @@ mod real_trees_tests {
         let made = home.file_name().expect("a name").to_string_lossy();
         assert!(made.starts_with("implement-epic-git-home-"), "{made}");
         let bare = asked[0].directory.join("carry.git");
-        // Each command, whether it is in the bare clone, whether it has the empty home
-        // and no settings of the user, and the repository that it is told.
+        // Each command, whether it is in the bare clone, the home and the user's settings
+        // that it is given, and the repository that it is told.
         let asked: Vec<_> = asked
             .iter()
             .map(|command| {
-                let alone = set(command, ChildEnvironment::GitConfigGlobal)
-                    == Some("/dev/null".into())
-                    && set(command, ChildEnvironment::Home).as_ref() == Some(&home);
+                let users = [ChildEnvironment::Home, ChildEnvironment::GitConfigGlobal]
+                    .map(|name| set(command, name));
                 let told = set(command, ChildEnvironment::GitDir);
                 (
                     command.words.join(" "),
                     command.directory == bare,
-                    alone,
+                    users,
                     told,
                 )
             })
             .collect();
+        let alone = [Some(home), Some("/dev/null".into())];
         let wanted = [
-            ("git init --bare carry.git", false, true, None),
+            ("git init --bare carry.git", false, alone.clone(), None),
             (
                 "git config --local core.hooksPath /dev/null",
                 true,
-                true,
+                alone.clone(),
                 None,
             ),
             (
                 "git remote add origin https://forge.test/a/b.git",
                 true,
-                true,
+                alone,
                 None,
             ),
             (
                 "git fetch --no-tags --quiet origin +refs/pull/7/head:refs/larch/head",
                 true,
-                false,
+                [None, None],
                 Some(bare),
             ),
         ]
-        .map(|(line, inside, alone, told)| (line.to_owned(), inside, alone, told));
+        .map(|(line, inside, users, told)| (line.to_owned(), inside, users, told));
         assert_eq!(asked, wanted);
     }
 

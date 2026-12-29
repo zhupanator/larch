@@ -10,8 +10,9 @@ pub mod driver_transcript_tests {
     use crate::implement_epic_commands::bindings::set_test_var;
     use larch_core::implement_epic::{
         bindings::{Binding, render_binding},
-        forge::ForgeKind,
+        forge::{ForgeKind, Moved},
     };
+    use larch_test_support::FakeRunForge;
     use serde_json::{Value, json};
     use std::{
         fmt::Write as _,
@@ -383,7 +384,136 @@ pub mod driver_transcript_tests {
             }
         }
         assert_eq!(world.cells("drivers.tsv", "loop no").len(), 3);
+        // Another epic of the same repository is said, and asked about nowhere.
+        assert_eq!(
+            world.refusals(),
+            [format!("{UNUSED}that is another epic's number")]
+        );
+        assert!(!lines.iter().any(|line| line.starts_with("earlier-name")));
+    }
+
+    const UNUSED: &str = "the session's binding has another epic reference, and is not used: ";
+
+    /// Where the repository `old/app` went, as the forge answers for its name.
+    pub fn moved(to: Option<&str>) -> Moved {
+        Moved {
+            from: "old/app".to_owned(),
+            id: Some(7),
+            to: to.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn a_session_from_before_the_repository_moved_is_read_whole() {
+        let drain = format!("{NEW}.1\t2026-01-02T03:55:00Z\t210000\n");
+        let world = World::bound_with(|costs| costs.replace(&drain, ""));
+        let binding = Binding {
+            epic: "old/app#1".to_owned(),
+            ..world.binding()
+        };
+        world.bind(NEW, &binding);
+        let mut conversation = plain_loop();
+        let start = json!({"description": "session 1", "prompt": "Run the epic old/app#1."});
+        conversation.push(sent(
+            "04:01:10",
+            "req_l3",
+            300,
+            &call("t1", "Agent", &start),
+        ));
+        keep(&world.loop_transcript(), &conversation);
+        let over = "checkpoint 2026-01-02T03:20:00Z old/app#1\ndriver 205000 over";
+        keep(&world.agent_transcript(), &checkpoints(&[Some(over)]));
+        let moves = moved(Some("acme/app"));
+        let mut state = world.forge.state();
+        state.moved_projects.insert("old/app".to_owned(), moves);
+        drop(state);
+        let lines = world.read();
+        for line in ["bindings 1 of 1", "transcripts 2 of 2", "earlier-name 1"] {
+            assert!(lines.contains(&line.to_owned()), "{line}: {lines:?}");
+        }
         assert_eq!(world.refusals(), Vec::<String>::new());
+        assert!(
+            world.cells("drivers.tsv", "session")[0].ends_with(" 205000 transcript"),
+            "{:?}",
+            world.cells("drivers.tsv", "session")
+        );
+        assert_eq!(
+            world.cells("messages.tsv", "2026-01-02T04:01:10Z"),
+            ["2026-01-02T04:01:10Z session 1"]
+        );
+        // The audit only reads a binding.
+        let file = world.home().join(BINDINGS).join(NEW);
+        let kept = fs::read_to_string(file).expect("the binding");
+        assert_eq!(kept, render_binding(&binding));
+    }
+
+    #[test]
+    fn a_name_that_is_not_proved_to_be_the_epics_reads_no_transcript() {
+        type Lay = fn(&FakeRunForge);
+        let other = "its repository is not the audited one";
+        let unknown =
+            "the forge could not say whether that is the audited repository's earlier name";
+        let cases: [(ForgeKind, &str, Lay, &str); 6] = [
+            (
+                ForgeKind::GitHub,
+                "old/app#1",
+                |forge| {
+                    let to = moved(Some("acme/another"));
+                    let mut state = forge.state();
+                    state.moved_projects.insert("old/app".to_owned(), to);
+                },
+                other,
+            ),
+            // The old name is another repository's by now.
+            (
+                ForgeKind::GitHub,
+                "old/app#1",
+                |forge| forge.add_issue("old/app#1", "Another", ""),
+                other,
+            ),
+            (ForgeKind::GitHub, "old/app#1", |_| {}, other),
+            (
+                ForgeKind::GitHub,
+                "old/app#1",
+                |forge| {
+                    let mut state = forge.state();
+                    state
+                        .moved_projects
+                        .insert("old/app".to_owned(), moved(None));
+                },
+                unknown,
+            ),
+            // Its own repository, whatever name, has another epic.
+            (
+                ForgeKind::GitHub,
+                "acme/app#12",
+                |_| {},
+                "that is another epic's number",
+            ),
+            (
+                ForgeKind::GitLab,
+                "old&1",
+                |_| {},
+                "GitLab doesn't say where a group moved to",
+            ),
+        ];
+        for (kind, epic, lay, why) in cases {
+            let world = World::new(kind, &body(&state_text()));
+            world.post("11", &format!("costs:{NEW}"), &costs(NEW, 1, LOOP_ROW));
+            let binding = Binding {
+                epic: epic.to_owned(),
+                ..world.binding()
+            };
+            world.bind(NEW, &binding);
+            keep(&world.loop_transcript(), &plain_loop());
+            lay(&world.forge);
+            let lines = world.read();
+            assert!(lines.contains(&"bindings 0 of 1".to_owned()), "{lines:?}");
+            assert_eq!(world.refusals(), [format!("{UNUSED}{why}")]);
+            // The other reference may name a private project.
+            assert!(!world.file("faults.tsv").contains(epic));
+            assert_eq!(world.cells("drivers.tsv", "loop no").len(), 1);
+        }
     }
 
     #[test]

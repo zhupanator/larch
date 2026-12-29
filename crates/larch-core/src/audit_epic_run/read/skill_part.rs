@@ -183,7 +183,7 @@ impl<'a> Judge<'a> {
                     continue;
                 };
                 let host = issue.host.unwrap_or_else(|| epic_host.to_owned());
-                let reference = present_name(&host, &issue.reference);
+                let reference = present_name(host == GITHUB_HOST, &issue.reference);
                 let anomaly = (session.key.clone(), entry.entry.clone());
                 let known = filed.iter_mut().find(|known| {
                     known.host == host && known.reference.eq_ignore_ascii_case(&reference)

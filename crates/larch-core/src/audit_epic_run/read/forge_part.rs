@@ -10,7 +10,7 @@
 
 use super::{Records, anomalies::filed_issue, body::State, mentions::present_name, or_none, table};
 use crate::implement_epic::{
-    forge::{FailureKind, IssueClosure, Resolution, RunForge, RunFuture},
+    forge::{Failure, FailureKind, ForgeKind, IssueClosure, Resolution, RunForge, RunFuture},
     records::Anomaly,
     reports::parse_follow_ups,
     settings::limits::{CI_POLL_SECONDS, CI_READ_TRIES},
@@ -66,38 +66,49 @@ impl<'a, P: AsyncFn(u64)> Asker<'a, P> {
     }
 
     /// The answer of `read`, or `None` when the forge can't give it.
+    pub(super) async fn ask<'f, T>(&mut self, read: impl Fn() -> RunFuture<'f, T>) -> Option<T> {
+        self.answer(read).await.ok()
+    }
+
+    /// The answer of `read`, or its last failure.
     ///
     /// A failed read is asked again as `/implement-epic`'s are, except one no
-    /// second try can change: not found, or refused as it stands. Those are
-    /// answers too, and each answer gives the pauses back. However often a
+    /// second try can change: not found, moved, or refused as it stands. Those
+    /// are answers too, and each answer gives the pauses back. However often a
     /// read is tried, it counts once.
-    pub(super) async fn ask<'f, T>(&mut self, read: impl Fn() -> RunFuture<'f, T>) -> Option<T> {
+    pub(super) async fn answer<'f, T>(
+        &mut self,
+        read: impl Fn() -> RunFuture<'f, T>,
+    ) -> Result<T, Failure> {
         self.asked += 1;
-        for tries in 1..=CI_READ_TRIES {
-            let answer = match read().await {
-                Ok(answer) => Some(answer),
-                Err(error)
-                    if matches!(
+        let mut tries = 1;
+        loop {
+            let answer = read().await;
+            let settled = answer.as_ref().map_or_else(
+                |error| {
+                    matches!(
                         error.kind,
                         FailureKind::NotFound
                             | FailureKind::RelatedNotFound
                             | FailureKind::Rejected
-                    ) =>
-                {
-                    None
-                }
-                Err(_) if tries == CI_READ_TRIES || self.left == 0 => return None,
-                Err(_) => {
-                    let seconds = CI_POLL_SECONDS.min(self.left);
-                    self.left -= seconds;
-                    (self.pause)(seconds).await;
-                    continue;
-                }
-            };
-            self.left = PAUSE_SECONDS;
-            return answer;
+                            | FailureKind::Moved
+                            | FailureKind::Elsewhere
+                    )
+                },
+                |_| true,
+            );
+            if settled {
+                self.left = PAUSE_SECONDS;
+                return answer;
+            }
+            if tries == CI_READ_TRIES || self.left == 0 {
+                return answer;
+            }
+            tries += 1;
+            let seconds = CI_POLL_SECONDS.min(self.left);
+            self.left -= seconds;
+            (self.pause)(seconds).await;
         }
-        None
     }
 }
 
@@ -113,6 +124,7 @@ struct Merged<'a> {
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct ForgePart {
     host: String,
+    on_github: bool,
     /// Each issue an anomaly was filed as on this host: open or not, `None`
     /// where the forge can't say.
     filed: BTreeMap<String, Option<bool>>,
@@ -241,7 +253,6 @@ async fn found_cells<P: AsyncFn(u64)>(
 /// `merges.tsv`'s rows of one repository.
 async fn merge_rows<P: AsyncFn(u64)>(
     asker: &mut Asker<'_, P>,
-    host: &str,
     merged: &Merged<'_>,
     pages: usize,
 ) -> Vec<Vec<String>> {
@@ -251,7 +262,7 @@ async fn merge_rows<P: AsyncFn(u64)>(
         row.extend(cells.map(str::to_owned));
         row
     };
-    let asked = present_name(host, project);
+    let asked = present_name(forge.kind() == ForgeKind::GitHub, project);
     let branch = asker
         .ask(|| forge.settings(&asked))
         .await
@@ -298,6 +309,7 @@ impl ForgePart {
         let mut asker = Asker::new(forge, pause);
         let mut part = Self {
             host: host.to_owned(),
+            on_github: forge.kind() == ForgeKind::GitHub,
             ..Self::default()
         };
         let filed: BTreeSet<String> = records
@@ -324,7 +336,7 @@ impl ForgePart {
                     .is_some_and(|step| step.kind == StepKind::Skill);
                 let kind = kinds.get(issue).filter(|_| of_skill);
                 let mut row = vec![issue.clone(), found_in.clone()];
-                let asked = present_name(host, issue);
+                let asked = present_name(part.on_github, issue);
                 row.extend(found_cells(&mut asker, &mut archived, &asked, kind).await);
                 if of_skill {
                     part.followups.push(row);
@@ -336,7 +348,7 @@ impl ForgePart {
         for merged in merged_repositories(records) {
             part.repositories += 1;
             part.merges
-                .extend(merge_rows(&mut asker, host, &merged, pages).await);
+                .extend(merge_rows(&mut asker, &merged, pages).await);
         }
         part.asked = asker.asked;
         part
@@ -347,7 +359,7 @@ impl ForgePart {
     fn reference_here(&self, entry: &Anomaly) -> Option<String> {
         filed_issue(entry)
             .filter(|issue| issue.host.as_ref().is_none_or(|host| *host == self.host))
-            .map(|issue| present_name(&self.host, &issue.reference))
+            .map(|issue| present_name(self.on_github, &issue.reference))
     }
 
     /// The `state` of the issue an anomaly was filed as.

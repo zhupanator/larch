@@ -2261,7 +2261,8 @@ x\t{NEW}.1\t1\tsession\t4\nx\t{NEW}.1\ts1\town\tmany\nx\t{NEW}.1\t\town\t1\nx\to
             .iter()
             .map(|row| row.split('\t').nth(6).expect("state").to_owned())
             .collect();
-        assert_eq!(states, ["opened", "opened"]);
+        // The URL is on another host than the test forge's.
+        assert_eq!(states, ["unknown", "opened"]);
         assert_eq!(
             world.rows("bugs.tsv"),
             ["zhupanov/larch#7\ts1\t-\topened\t-\t-\t?"]

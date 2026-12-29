@@ -7,11 +7,12 @@
 //! a refusal names the rule and no path.
 
 use crate::implement_epic_commands::{
-    bindings::read_binding,
+    bindings::recorded_binding,
     watching::{BadTranscript, checked_transcript, session_dir_of, transcript_root},
 };
 use larch_core::audit_epic_run::read::{
     Session,
+    earlier::Earlier,
     transcripts::{
         Found,
         agents::{agent_ids, waiting_children},
@@ -42,11 +43,29 @@ fn read_transcript(path: &Path, root: &Path) -> Result<Option<(PathBuf, String)>
     )))
 }
 
-/// `session`'s transcripts, by its binding for `epic`.
-pub fn find(session: &Session, epic: &str) -> Found {
+/// The epics that the bindings of `sessions` name, those that can be read.
+pub fn recorded_epics(sessions: &[Session]) -> BTreeSet<String> {
+    sessions
+        .iter()
+        .filter_map(|session| recorded_binding(&session.key).ok().flatten())
+        .map(|binding| binding.epic)
+        .collect()
+}
+
+/// `session`'s transcripts, by its binding for the epic `earlier` is about.
+pub fn find(session: &Session, earlier: &Earlier) -> Found {
     let mut found = Found::default();
-    let binding = match read_binding(&session.key, epic) {
-        Ok(Some(binding)) => binding,
+    let binding = match recorded_binding(&session.key) {
+        Ok(Some(binding)) => match earlier.check(&binding.epic) {
+            Ok(()) => binding,
+            // The other reference may name a private project.
+            Err(why) => {
+                found.faults.push(format!(
+                    "the session's binding has another epic reference, and is not used: {why}"
+                ));
+                return found;
+            }
+        },
         Ok(None) => return found,
         // The reason may quote a path of this machine.
         Err(_) => {

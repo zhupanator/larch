@@ -7,12 +7,12 @@ mod agent_transcript_tests {
     use super::super::{
         World,
         drivers::driver_transcript_tests::{
-            PRIVATE, bash, call, compaction, keep, line, plain_loop, result, said, sent, text,
-            written,
+            PRIVATE, bash, call, compaction, keep, line, moved, plain_loop, result, said, sent,
+            text, written,
         },
         on_each_forge,
     };
-    use larch_core::implement_epic::bindings::Binding;
+    use larch_core::implement_epic::{bindings::Binding, forge::ForgeKind};
     use serde_json::{Value, json};
     use std::{fmt::Write as _, fs, path::PathBuf};
 
@@ -327,6 +327,24 @@ mod agent_transcript_tests {
                 assert!(world.file(name).starts_with("session\tagent\t"), "{name}");
             }
         });
+    }
+
+    #[test]
+    fn an_owner_from_before_the_repository_moved_is_found() {
+        let world = World::new(ForgeKind::GitHub, &body(&state_text()));
+        world.bind_agents(&AGENTS[..1]);
+        let binding = Binding {
+            epic: "old/app#1".to_owned(),
+            agents: vec!["own1".to_owned()],
+            ..world.binding()
+        };
+        world.bind(NEW, &binding);
+        world.lay("own1", &first_owner());
+        let moves = moved(Some("acme/app"));
+        let mut state = world.forge.state();
+        state.moved_projects.insert("old/app".to_owned(), moves);
+        drop(state);
+        assert_eq!(world.counted()[0], "owners 1 of 1");
     }
 
     #[test]

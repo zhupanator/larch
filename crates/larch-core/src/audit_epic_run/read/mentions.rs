@@ -21,12 +21,12 @@ pub const GITHUB_HOST: &str = "github.com";
 /// The records of that time name it, and its issues kept their numbers.
 const LARCH_BEFORE: &str = "zhupanov/larch";
 
-/// `name` on `host`, a repository or something in it, under larch's present
-/// name where it has the one from before the move.
+/// `name`, a repository or something in it, under larch's present name where
+/// it is `on_github` and has the one from before the move.
 #[must_use]
-pub fn present_name(host: &str, name: &str) -> String {
+pub fn present_name(on_github: bool, name: &str) -> String {
     let (project, rest) = name.split_at(name.find(['#', '!']).unwrap_or(name.len()));
-    if host == GITHUB_HOST && project.eq_ignore_ascii_case(LARCH_BEFORE) {
+    if on_github && project.eq_ignore_ascii_case(LARCH_BEFORE) {
         format!("{RELEASE_REPOSITORY}{rest}")
     } else {
         name.to_owned()
@@ -163,7 +163,7 @@ pub fn mentions(text: &str, home: &str) -> Vec<Mention> {
         let Some((host, reference)) = named else {
             continue;
         };
-        let reference = present_name(host.as_deref().unwrap_or_default(), &reference);
+        let reference = present_name(host.as_deref() == Some(GITHUB_HOST), &reference);
         let mut mention = Mention {
             host,
             reference,

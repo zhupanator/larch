@@ -6,9 +6,6 @@
 
 use std::{fs, path::Path, process::Command};
 
-#[cfg(unix)]
-use std::os::unix::fs::PermissionsExt as _;
-
 use tempfile::TempDir;
 
 fn repo_root() -> std::path::PathBuf {
@@ -17,7 +14,7 @@ fn repo_root() -> std::path::PathBuf {
 }
 
 fn write_stub(path: &Path) {
-    fs::write(
+    larch_test_support::write_program(
         path,
         "#!/usr/bin/env bash\n\
          set -euo pipefail\n\
@@ -31,10 +28,7 @@ fn write_stub(path: &Path) {
            printf '%s\\n' \"$out\" >> \"$paths\"\n\
          done < \"$slots\"\n\
          printf 'DISPATCH_OK=true\\nFALLBACK_COUNT=0\\nCOMBINED_FALLBACK_COUNT=0\\nSTATIC_DISPATCH_OK=true\\nALL_OUTPUT_FILES_PATH=%s\\n' \"$paths\"\n",
-    )
-    .expect("write stub");
-    #[cfg(unix)]
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).expect("chmod stub");
+    );
 }
 
 #[test]
@@ -144,17 +138,12 @@ fn panel_both_tools_absent_uses_generic_claude() {
     fs::write(design.join("feature-description.txt"), "Feature\n").expect("feature");
     fs::write(design.join("plan.txt"), "## Plan\n").expect("plan");
     let claude = temp.path().join("claude.sh");
-    fs::write(
-        &claude,
-        "#!/usr/bin/env bash\n\
+    larch_test_support::write_program(&claude, "#!/usr/bin/env bash\n\
          set -euo pipefail\n\
          out=\"\"\n\
          while [[ $# -gt 0 ]]; do if [[ $1 == --output ]]; then out=$2; shift 2; else shift; fi; done\n\
          printf '## Recommendation\\nGeneric\\n' > \"$out\"\n\
-         printf '0\\n' > \"${out}.done\"\n",
-    )
-    .expect("write claude stub");
-    fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).expect("chmod claude");
+         printf '0\\n' > \"${out}.done\"\n");
     let root = repo_root();
 
     let panel = Command::new(env!("CARGO_BIN_EXE_larch"))

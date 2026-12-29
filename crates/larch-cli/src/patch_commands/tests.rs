@@ -119,7 +119,10 @@ pub mod patch_commands_tests {
                         Ok(self_check(larch_adapters::build_metadata().target()))
                     })?;
                     let program = executable.with_file_name("self-check");
-                    write_program(&program, &format!("#!/bin/sh\necho '{printed}'\n"));
+                    larch_test_support::write_program(
+                        &program,
+                        &format!("#!/bin/sh\necho '{printed}'\n"),
+                    );
                     release_build::reported(&program, arguments)
                 }
                 _ => Err(format!("unexpected call {arguments:?}")),
@@ -542,7 +545,7 @@ pub mod patch_commands_tests {
 
         let host = Scripted::default();
         let hook = repo.join(".git/hooks/post-checkout");
-        write_program(&hook, "#!/bin/sh\necho changed >LICENSE\n");
+        larch_test_support::write_program(&hook, "#!/bin/sh\necho changed >LICENSE\n");
         fixture.refused(one, &host, "changed at its checkout");
         fs::remove_file(&hook).expect("remove");
         for (set, unset) in [

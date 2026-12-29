@@ -10,7 +10,6 @@
 
 use std::{
     env, fs,
-    os::unix::fs::PermissionsExt as _,
     path::{Path, PathBuf},
     process::Command,
     time::Duration,
@@ -57,8 +56,8 @@ fn write(path: &Path, contents: &str) {
 }
 
 fn write_executable(path: &Path, contents: &str) {
-    write(path, contents);
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).expect("fixture permissions");
+    fs::create_dir_all(path.parent().expect("folder")).expect("folder");
+    larch_test_support::write_program(path, contents);
 }
 
 fn repository_root() -> PathBuf {

@@ -2314,7 +2314,6 @@ mod tests {
     use std::{
         env,
         fs,
-        os::unix::fs::PermissionsExt as _,
         path::Path,
         process::Command, // lint-subprocess-via-runner: ok a test starts itself again to signal a whole process
         time::{Duration, Instant},
@@ -2367,8 +2366,7 @@ while :; do sleep 0.1; done
         let root = tempfile::tempdir_in("/tmp").expect("fixture");
         let launcher = root.path().join("plugin/scripts/larch.sh");
         fs::create_dir_all(launcher.parent().expect("scripts")).expect("scripts");
-        fs::write(&launcher, SLOW_TO_END).expect("launcher");
-        fs::set_permissions(&launcher, fs::Permissions::from_mode(0o755)).expect("executable");
+        larch_test_support::write_program(&launcher, SLOW_TO_END);
         let prompt = root.path().join("prompt.txt");
         fs::write(&prompt, "prompt\n").expect("prompt");
         let slot = format!(

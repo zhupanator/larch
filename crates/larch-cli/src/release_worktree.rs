@@ -1106,8 +1106,7 @@ pub mod tests {
         );
         let hook = hooks.join("post-checkout");
         fs::create_dir_all(&hooks).expect("hooks");
-        fs::write(&hook, "#!/bin/sh\nexit 1\n").expect("hook");
-        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).expect("mode");
+        larch_test_support::write_program(&hook, "#!/bin/sh\nexit 1\n");
         let unused = |_: &Path| -> Result<(), String> { panic!("no checkout") };
         fixture
             .worktrees(&repo)

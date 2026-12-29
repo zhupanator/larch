@@ -4,7 +4,6 @@
 
 use std::{
     fs,
-    os::unix::fs::PermissionsExt as _,
     path::{Path, PathBuf},
 };
 
@@ -108,12 +107,9 @@ impl AuditPanelClis {
     /// # Panics
     /// When it can't be written.
     pub fn program(&self, name: &str, body: &str) {
-        self.write(&format!("bin/{name}"), body);
-        fs::set_permissions(
-            self.root.join("bin").join(name),
-            fs::Permissions::from_mode(0o755),
-        )
-        .expect("fake mode");
+        let bin = self.root.join("bin");
+        fs::create_dir_all(&bin).expect("dirs");
+        crate::write_program(&bin.join(name), body);
     }
 
     /// What the fake `name` does when it is called for a review or a vote. It

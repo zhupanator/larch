@@ -178,18 +178,11 @@ impl World {
         world
     }
 
-    /// Install a command. Another process writes it: a file this one has open
-    /// for writing may be open in a child of another test too, and Linux
-    /// starts no command that is ("Text file busy").
+    /// Install a command.
     fn script(&self, name: &str, text: &str) {
-        self.write(&format!("{name}.text"), text);
         let file = self.home.join(name);
-        let copied = Command::new("/bin/sh") // lint-subprocess-via-runner: ok test-only writer of a script
-            .args(["-c", r#"rm -f "$1" && cat "$1.text" > "$1" && chmod 755 "$1" && rm "$1.text""#, "sh"])
-            .arg(file)
-            .status()
-            .expect("sh");
-        assert!(copied.success(), "{name}");
+        fs::create_dir_all(file.parent().expect("folder")).expect("folder");
+        larch_test_support::write_program(&file, text);
     }
 
     /// Install the scripted command of a vendor, which signs in by [`AWAIT`].

@@ -22,7 +22,7 @@ use super::{
     CleanArgs, Outcome, Run, Verb,
     attempts::newest_landing,
     binding::with_forge,
-    bindings::working_directories,
+    bindings,
     clone::{Git, changed_names, failed, git_ref},
     fixing, ledger,
     leftover::{self, Item},
@@ -982,7 +982,8 @@ impl<'a> Pass<'a> {
     /// working directories.
     fn worked_in(clone: &Path) -> Option<bool> {
         let real = fs::canonicalize(clone).ok()?;
-        working_directories().map(|paths| paths.iter().any(|path| path.starts_with(&real)))
+        bindings::working_directories()
+            .map(|paths| paths.iter().any(|path| path.starts_with(&real)))
     }
 
     /// Refuse to start on `entry` past the time given.

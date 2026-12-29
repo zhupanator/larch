@@ -78,6 +78,7 @@ crates/larch-cli/src/audit_epic_commands.rs	gix-read	#7671	typed-read
 crates/larch-cli/src/audit_epic_run_commands/panel/snapshot.rs	gix-read	#7671	typed-read
 crates/larch-cli/src/audit_epic_run_commands/skill_tests.rs	gix-read	#7671	typed-read
 crates/larch-cli/src/audit_runs_commands.rs	gix-read	#7671	typed-read
+crates/larch-cli/src/checks_run_commands.rs	gix-read	#7671	typed-read
 crates/larch-cli/src/epic_forge_commands.rs	gix-read	#7671	typed-read
 crates/larch-cli/src/implement_epic_commands/cleaning.rs	gix-read	#7671	typed-read
 crates/larch-cli/src/implement_epic_commands/clone.rs	git-cli	#7671	typed-cli,typed-read
@@ -90,6 +91,8 @@ crates/larch-cli/src/implement_epic_commands/review_cli.rs	gix-read	#7671	typed-
 crates/larch-cli/src/implement_epic_commands/rows.rs	git-cli	#7671	typed-cli,typed-read
 crates/larch-cli/src/implement_epic_commands/same.rs	git-cli	#7671	typed-cli,typed-read
 crates/larch-cli/src/implement_epic_commands/scripted.rs	git-cli	#7671	typed-cli,typed-read
+crates/larch-cli/src/implement_epic_commands/tests/clone.rs	gix-read	#7671	typed-read
+crates/larch-cli/src/implement_epic_commands/tests/merge_in.rs	gix-read	#7671	typed-read
 crates/larch-cli/src/implement_epic_commands/tests/real_trees.rs	gix-read	#7671	typed-read
 crates/larch-cli/src/implement_epic_commands/tests/review_cli.rs	gix-read	#7671	typed-read
 crates/larch-cli/src/implement_epic_commands/tests/whole_run/served.rs	gix-read	#7671	typed-read

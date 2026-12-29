@@ -9,6 +9,7 @@ mod reformat_proof_tests {
         attempts::{record_reformat, reformat_check, reformat_do},
         land_check::land_check,
         landing::land_given,
+        programs::set_test_programs,
         scripted::{Compared, Formatted, GitWorkspace, Workspace as _},
         steps,
     };
@@ -19,8 +20,12 @@ mod reformat_proof_tests {
         reformat::parse_command,
         table::{StateTable, Step, StepKind, StepState},
     };
-    use larch_test_support::{CallHook, FakeChange, FakePipeline, GitFixture, GitRepository};
-    use std::fs;
+    use larch_core::{ExternalProcessRunner, ProcessCancellation, ProcessFuture, ProcessRequest};
+    use larch_test_support::{
+        CallHook, FakeChange, FakePipeline, GitFixture, GitRepository, ProcessOutputBuilder,
+        RecordedGit, git,
+    };
+    use std::{fs, sync::Arc};
 
     const KINDS: [ForgeKind; 2] = [ForgeKind::GitHub, ForgeKind::GitLab];
     const HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -29,27 +34,44 @@ mod reformat_proof_tests {
 
     /// Commit `files` on a new branch of `main`, `None` one removed.
     fn branch(repository: &GitRepository, name: &str, files: &[(&str, Option<&str>)]) -> String {
-        let git = |arguments: &[&str]| {
-            let output = repository.git(arguments).expect("run git");
-            let error = String::from_utf8_lossy(&output.stderr).into_owned();
-            assert!(output.success(), "git {arguments:?}: {error}");
-            String::from_utf8_lossy(&output.stdout).trim().to_owned()
-        };
-        git(&["checkout", "--quiet", "-B", name, "main"]);
+        let root = repository.root();
+        git(root, &["checkout", "-q", "-B", name, "main"]);
         for (path, text) in files {
             match text {
                 Some(text) => drop(repository.write(path, text.as_bytes()).expect("write")),
                 None => fs::remove_file(repository.root().join(path)).expect("remove"),
             }
         }
-        git(&["add", "-A"]);
-        git(&["commit", "--quiet", "-m", name]);
-        git(&["rev-parse", "HEAD"])
+        git(root, &["add", "-A"]);
+        git(root, &["commit", "-q", "-m", name]);
+        git(root, &["rev-parse", "HEAD"])
+    }
+
+    /// The formatter of the test's repository, whose `fmt` writes `a.txt`, and git:
+    /// neither starts a program.
+    struct Formatting;
+
+    impl ExternalProcessRunner for Formatting {
+        fn run<'a>(
+            &'a self,
+            request: ProcessRequest,
+            cancellation: &'a dyn ProcessCancellation,
+        ) -> ProcessFuture<'a> {
+            if request.program().executable() == "make" {
+                assert_eq!(request.arguments(), ["fmt"]);
+                let file = request.working_directory().join("a.txt");
+                fs::write(file, "formatted\n").expect("format");
+                let ended = Ok(ProcessOutputBuilder::success().build());
+                return Box::pin(std::future::ready(ended));
+            }
+            Box::pin(async move { RecordedGit::new("none").run(request, cancellation).await })
+        }
     }
 
     /// The real recheck names both paths of a rename, and digests the rest.
     #[test]
     fn the_recheck_compares_whole_trees() {
+        set_test_programs(Arc::new(Formatting));
         let repository = GitRepository::builder(GitFixture::Refs)
             .build()
             .expect("fixture");
@@ -63,8 +85,7 @@ mod reformat_proof_tests {
                 ("old.txt", Some("one\ntwo\nthree\n")),
             ],
         );
-        let output = repository.git(["branch", "-f", "main", "base"]);
-        assert!(output.expect("git").success());
+        git(repository.root(), &["branch", "-f", "main", "base"]);
         let formatted = ("a.txt", Some("formatted\n"));
         let moved = [("old.txt", None), ("new.txt", Some("one\ntwo\nthree\n"))];
         let same = branch(&repository, "same", &[formatted]);

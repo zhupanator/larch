@@ -79,7 +79,7 @@ pub use git::{
 };
 pub use process::{
     NoopProcessObserver, OpenFileHolderStatus, ProcessFileRouting, ProcessOutputRouting,
-    ProcessStdinRouting, TokioProcessRunner, probe_open_file_holder,
+    ProcessSinks, ProcessStdinRouting, TokioProcessRunner, probe_open_file_holder,
     probe_open_file_holder_in_kernel, probe_process_command_name, probe_working_directories,
     spawn_release_cargo,
 };

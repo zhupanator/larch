@@ -1,0 +1,758 @@
+//! `checks run` as an agent calls it, over scripted programs: the exit status,
+//! the retained bytes, the typed result and the answer, each on its own, in the
+//! foreground and under `bgjob`.
+
+#![cfg(unix)]
+
+use assert_cmd::Command as AssertCommand;
+use larch_core::checked_run::{CheckEnd, CheckRecord, Verdict};
+use std::{
+    fs,
+    io::Read as _,
+    os::unix::fs::PermissionsExt as _,
+    path::PathBuf,
+    process::{Command, Output, Stdio},
+    thread::sleep,
+    time::{Duration, Instant},
+};
+use nix::sys::signal::Signal;
+use tempfile::TempDir;
+
+const DEADLINE: Duration = Duration::from_secs(20);
+const PASS: &str = "printf '\\nrunning 1 test\\ntest a ... ok\\n\\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\\n\\n'\nprintf '    Finished `test` profile [unoptimized] target(s) in 0.50s\\n     Running unittests src/lib.rs (x)\\n' >&2\n";
+
+struct Sandbox(TempDir);
+
+impl Sandbox {
+    /// A checkout and a step directory, with `script` for `cargo`.
+    fn new(script: &str) -> Self {
+        let sandbox = Self(tempfile::tempdir().expect("sandbox"));
+        for directory in ["repo/.git/objects", "repo/.git/refs", "step", "bin", "registry"] {
+            fs::create_dir_all(sandbox.path(directory)).expect("directory");
+        }
+        fs::write(sandbox.path("repo/.git/HEAD"), "ref: refs/heads/main\n").expect("HEAD");
+        if !script.is_empty() {
+            sandbox.program("cargo", script);
+        }
+        sandbox
+    }
+
+    fn program(&self, name: &str, script: &str) {
+        let program = self.path("bin").join(name);
+        fs::write(&program, format!("#!/bin/sh\n{script}")).expect("script");
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).expect("mode");
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.0.path().canonicalize().expect("root").join(name)
+    }
+
+    fn command(&self, words: &[&str]) -> Vec<String> {
+        let mut command = vec![
+            AssertCommand::cargo_bin("larch")
+                .expect("larch")
+                .get_program()
+                .to_string_lossy()
+                .into_owned(),
+        ];
+        command.extend(["checks", "run", "--repo-root"].map(str::to_owned));
+        command.push(self.path("repo").display().to_string());
+        command.push("--tmpdir".to_owned());
+        command.push(self.path("step").display().to_string());
+        command.extend(words.iter().map(|word| (*word).to_owned()));
+        command
+    }
+
+    fn spawnable(&self, words: &[String]) -> Command {
+        let mut command = Command::new(&words[0]); // lint-subprocess-via-runner: ok the test runs the larch binary
+        command
+            .args(&words[1..])
+            .env("PATH", format!("{}:/usr/bin:/bin", self.path("bin").display()))
+            .env("LARCH_BGJOB_REGISTRY_ROOT", self.path("registry"))
+            .env("LARCH_TEST_BGJOB_OWNER_GRACE_S", "0.2")
+            .env("LARCH_TEST_BGJOB_DAEMON_POLL_INTERVAL_S", "0.1")
+            .env("MAKEFLAGS", "-i")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        command
+    }
+
+    fn run(&self, words: &[&str]) -> (Option<i32>, String) {
+        told(&self.spawnable(&self.command(words)).output().expect("larch"))
+    }
+
+    /// `checks show` of the check numbered `check`.
+    fn show(&self, check: u32, from: &str) -> (Option<i32>, String) {
+        let check = self.path("step/checks").join(check.to_string());
+        let mut words = vec![self.command(&[])[0].clone()];
+        words.extend(["checks", "show", "--from", from, "--check"].map(str::to_owned));
+        words.push(check.display().to_string());
+        told(&self.spawnable(&words).output().expect("show"))
+    }
+
+    fn bytes(&self, name: &str) -> Vec<u8> {
+        fs::read(self.path("step/checks/1").join(name)).expect(name)
+    }
+
+    fn record(&self) -> CheckRecord {
+        serde_json::from_slice(&self.bytes("result.json")).expect("record")
+    }
+
+    /// Wait for the pid that the script wrote, and its child's.
+    fn pids(&self) -> Vec<i32> {
+        let file = self.path("repo/pids");
+        let start = Instant::now();
+        loop {
+            let text = fs::read_to_string(&file).unwrap_or_default();
+            if text.ends_with("ready\n") {
+                return text.lines().filter_map(|line| line.parse().ok()).collect();
+            }
+            assert!(start.elapsed() < DEADLINE, "the check never started");
+            sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn assert_gone(pids: &[i32]) {
+        let live = |pid: i32| nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None).is_ok();
+        let start = Instant::now();
+        while pids.iter().any(|pid| live(*pid)) {
+            assert!(start.elapsed() < DEADLINE, "still running: {pids:?}");
+            sleep(Duration::from_millis(50));
+        }
+    }
+}
+
+fn told(output: &Output) -> (Option<i32>, String) {
+    let text = String::from_utf8([output.stdout.clone(), output.stderr.clone()].concat());
+    (output.status.code(), text.expect("UTF-8"))
+}
+
+const LINGER: &str = "sleep 300 &\nprintf '%s\\n%s\\nready\\n' $$ $! > pids\nwait\n";
+
+#[test]
+fn a_pass_is_one_line_and_its_log_is_whole() {
+    let sandbox = Sandbox::new(PASS);
+    let (code, answer) = sandbox.run(&["cargo", "test", "-p", "x"]);
+    assert_eq!(code, Some(0), "{answer}");
+    assert!(answer.starts_with("check passed: cargo test -p x; 1 passed"), "{answer}");
+    assert_eq!(answer.lines().count(), 1);
+    let record = sandbox.record();
+    assert_eq!((record.end, record.verdict), (CheckEnd::Exited(0), Verdict::Passed));
+    assert!(record.log_complete);
+    assert_eq!(record.stdout_bytes, sandbox.bytes("stdout.log").len() as u64);
+    assert!(sandbox.bytes("stderr.log").starts_with(b"    Finished"));
+    for name in ["stdout.log", "stderr.log", "redacted.log", "result.json", "start.json"] {
+        let data = fs::metadata(sandbox.path("step/checks/1").join(name)).expect(name);
+        assert_eq!(data.permissions().mode() & 0o777 & !0o600, 0, "{name}");
+    }
+}
+
+/// The failures that filters of other tools reported as a success.
+#[test]
+fn no_failure_reads_as_a_pass() {
+    let clean = format!("{PASS}exit 1\n");
+    let hidden = format!("{PASS}echo 'error: hidden' >&2; exit 0\n");
+    let cases: [(&str, &str, Option<i32>, Verdict, &str); 8] = [
+        ("clean output", &clean, Some(1), Verdict::Failed, "test a ... ok"),
+        ("only stderr", "echo 'error: lost' >&2; exit 101", Some(101), Verdict::Failed, "error: lost"),
+        ("larch's own number", "echo no; exit 80", Some(80), Verdict::Failed, "the check itself exited 80"),
+        ("not UTF-8", "printf 'error: \\377 bad\\n' >&2; exit 1", Some(1), Verdict::Failed, "error: \u{fffd} bad"),
+        ("exit 0 with an error", &hidden, Some(80), Verdict::Contradictory, "error: hidden"),
+        ("unknown", "echo v9", Some(80), Verdict::Unverified, "v9"),
+        ("signal", "echo started; kill -9 $$", Some(82), Verdict::Signal, "started"),
+        ("missing", "", Some(81), Verdict::NotStarted, "never ran"),
+    ];
+    for (name, script, status, verdict, shown) in cases {
+        let sandbox = Sandbox::new(script);
+        let words = sandbox.command(&["cargo", "test"]);
+        let mut command = sandbox.spawnable(&words);
+        if script.is_empty() {
+            command.env("PATH", sandbox.path("bin"));
+        }
+        let (code, answer) = told(&command.output().expect("larch"));
+        assert_eq!(code, status, "{name}: {answer}");
+        assert_eq!(sandbox.record().verdict, verdict, "{name}");
+        assert!(answer.contains(shown), "{name}: {answer}");
+        assert!(!answer.starts_with("check passed"), "{name}");
+    }
+    let sandbox = Sandbox::new("printf 'error: \\377 bad\\n' >&2; exit 1");
+    sandbox.run(&["cargo", "test"]);
+    assert_eq!(sandbox.bytes("stderr.log"), b"error: \xff bad\n");
+}
+
+/// More than `checks run-relevant` captures, on both streams at once, and the
+/// error after it.
+#[test]
+fn an_error_after_a_flood_on_both_streams_is_kept_and_shown() {
+    // Long lines, since the cost of reading a log is by the line.
+    let noise = "noise ".repeat(150);
+    let sandbox = Sandbox::new(&format!(
+        "yes '{noise}' | head -c 2097152 &\nyes '{noise}' | head -c 34603008 >&2\nwait\necho 'error: the last word' >&2\nexit 9\n",
+    ));
+    let (code, answer) = sandbox.run(&["cargo", "build"]);
+    assert_eq!(code, Some(9), "{answer}");
+    assert!(answer.contains("error: the last word"), "{answer}");
+    assert!(answer.contains("failures not shown: unknown"), "{answer}");
+    assert!(answer.len() <= 8_000);
+    let record = sandbox.record();
+    assert!(record.log_complete);
+    assert_eq!(record.stdout_bytes, 2_097_152);
+    assert_eq!(sandbox.bytes("stdout.log").len(), 2_097_152);
+    assert!(sandbox.bytes("stderr.log").ends_with(b"error: the last word\n"));
+    let (code, page) = sandbox.show(1, "30000");
+    assert_eq!(code, Some(0), "{page}");
+    assert!(page.starts_with("check failed: cargo build: the check itself exited 9; "), "{page}");
+    assert!(page.contains("\nlines 30000-") && page.len() <= 8_000, "{page}");
+}
+
+/// A log that can't be finished: larch may write no file past the limit.
+#[test]
+fn a_full_disk_is_no_pass_and_keeps_what_was_written() {
+    for (end, status, verdict) in [(0, 80, Verdict::Incomplete), (5, 5, Verdict::Failed)] {
+        let sandbox = Sandbox::new(&format!("yes | head -c 400000; exit {end}\n"));
+        let mut words = ["/bin/sh", "-c", "trap '' XFSZ; ulimit -f 100; exec \"$@\"", "sh"]
+            .map(str::to_owned)
+            .to_vec();
+        words.extend(sandbox.command(&["cargo", "build"]));
+        let (code, answer) = told(&sandbox.spawnable(&words).output().expect("larch"));
+        assert_eq!(code, Some(status), "{answer}");
+        assert!(answer.contains("the log is incomplete: stdout.log"), "{answer}");
+        let record = sandbox.record();
+        assert_eq!((record.verdict, record.log_complete), (verdict, false));
+        assert_ne!(sandbox.bytes("stdout.log"), b"");
+    }
+}
+
+#[test]
+fn a_secret_is_only_in_the_raw_log() {
+    let secret = ["ghp_", &"a1B2".repeat(9)].concat();
+    let sandbox = Sandbox::new(&format!("echo 'error: token {secret}' >&2; exit 1\n"));
+    let (_, answer) = sandbox.run(&["cargo", "build"]);
+    assert!(answer.contains("error: token ") && !answer.contains(&secret), "{answer}");
+    let raw = String::from_utf8(sandbox.bytes("stderr.log")).expect("raw");
+    assert!(raw.contains(&secret));
+}
+
+#[test]
+fn a_time_limit_ends_the_check_and_all_it_started() {
+    let sandbox = Sandbox::new(&format!("{PASS}{LINGER}"));
+    // Long enough for a busy machine to start the script.
+    let (code, answer) = sandbox.run(&["--timeout-s", "8", "cargo", "test"]);
+    assert_eq!(code, Some(83), "{answer}");
+    assert!(answer.starts_with("check timed out: "), "{answer}");
+    assert_eq!(sandbox.record().verdict, Verdict::TimedOut);
+    Sandbox::assert_gone(&sandbox.pids());
+}
+
+/// No summary before the limit, and a check that answers the stop with a
+/// status of its own, which stays the failure it is.
+#[test]
+fn a_time_limit_hides_no_status_and_needs_no_summary() {
+    for (script, status, verdict, shown) in [
+        ("echo building >&2\nexec sleep 300\n", 83, Verdict::TimedOut, "building"),
+        ("trap 'exit 7' TERM\nsleep 300 &\nwait\n", 7, Verdict::Failed, "why: "),
+    ] {
+        let sandbox = Sandbox::new(script);
+        let (code, answer) = sandbox.run(&["--timeout-s", "8", "cargo", "test"]);
+        assert_eq!(code, Some(status), "{answer}");
+        assert_eq!(sandbox.record().verdict, verdict);
+        assert!(answer.contains(shown), "{answer}");
+    }
+}
+
+/// Each kind's program, started for real: its pass, a failure with a clean
+/// output, and output that larch doesn't know.
+#[test]
+fn each_kind_passes_on_its_own_evidence_alone() {
+    let built = "    Finished `dev` profile [unoptimized] target(s) in 0.1s\n";
+    let hooks = "a......Passed\nb......(no files to check)Skipped\n";
+    for (words, stdout, stderr) in [
+        (&["cargo", "clippy"][..], "", built),
+        (&["cargo", "check"], "", built),
+        (&["cargo", "build"], "", built),
+        (&["cargo", "fmt", "--check"], "", ""),
+        (&["pre-commit", "run"], hooks, ""),
+        (&["agent-lint", "--pedantic"], "Plugin structure OK\n", ""),
+    ] {
+        for (more, exit, status, verdict) in [
+            ("", 0, 0, Verdict::Passed),
+            ("", 3, 3, Verdict::Failed),
+            ("v9 says so\n", 0, 80, Verdict::Unverified),
+        ] {
+            let sandbox = Sandbox::new("");
+            fs::write(sandbox.path("repo/out"), stdout).expect("out");
+            fs::write(sandbox.path("repo/err"), format!("{stderr}{more}")).expect("err");
+            sandbox.program(words[0], &format!("cat out; cat err >&2\nexit {exit}\n"));
+            let (code, answer) = sandbox.run(words);
+            assert_eq!(code, Some(status), "{words:?}: {answer}");
+            let record = sandbox.record();
+            assert_eq!((record.end, record.verdict), (CheckEnd::Exited(exit), verdict));
+            assert_eq!(sandbox.bytes("stdout.log"), stdout.as_bytes());
+            assert_eq!(sandbox.bytes("stderr.log"), format!("{stderr}{more}").as_bytes());
+            assert!(answer.contains(more.trim_end()), "{answer}");
+            if words[0] == "pre-commit" {
+                assert!(answer.contains("hooks: 1 passed, 1 skipped"), "{answer}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_check_gets_the_callers_caches_and_profile_but_no_wrapper() {
+    let sandbox = Sandbox::new("env >&2; exit 1\n");
+    let output = sandbox
+        .spawnable(&sandbox.command(&["cargo", "build"]))
+        .env("XDG_CACHE_HOME", "/kept/cache")
+        .env("CARGO_INCREMENTAL", "0")
+        .env("CARGO_HOME", "/kept/cargo")
+        .env("RUSTUP_HOME", "/kept/rustup")
+        .env("RUSTUP_TOOLCHAIN", "kept-toolchain")
+        .env("CARGO_TARGET_DIR", "/kept/target")
+        .env("PRE_COMMIT_HOME", "/kept/hooks")
+        .env("RUSTC_WRAPPER", "/dropped/wrapper")
+        .output()
+        .expect("larch");
+    assert_eq!(output.status.code(), Some(1));
+    let seen = String::from_utf8(sandbox.bytes("stderr.log")).expect("environment");
+    for (word, kept) in [
+        ("XDG_CACHE_HOME=/kept/cache", true),
+        ("CARGO_INCREMENTAL=0", true),
+        ("CARGO_HOME=/kept/cargo", true),
+        ("RUSTUP_HOME=/kept/rustup", true),
+        ("RUSTUP_TOOLCHAIN=kept-toolchain", true),
+        ("CARGO_TARGET_DIR=/kept/target", true),
+        ("PRE_COMMIT_HOME=/kept/hooks", true),
+        ("RUSTC_WRAPPER", false),
+        ("MAKEFLAGS", false),
+    ] {
+        assert_eq!(seen.contains(word), kept, "{word}\n{seen}");
+    }
+}
+
+#[test]
+fn a_signal_to_larch_ends_the_check_and_records_no_pass() {
+    // A check that answers the stop with a status of its own has failed with it.
+    let own = format!("trap 'exit 7' TERM\n{LINGER}");
+    for (script, end, verdict, status) in [
+        (format!("{PASS}{LINGER}"), CheckEnd::Cancelled, Verdict::Cancelled, 143),
+        (own, CheckEnd::Exited(7), Verdict::Failed, 7),
+    ] {
+        let sandbox = Sandbox::new(&script);
+        let child = sandbox
+            .spawnable(&sandbox.command(&["cargo", "test"]))
+            .spawn()
+            .expect("larch");
+        let pids = sandbox.pids();
+        signal(child.id(), Signal::SIGTERM);
+        let (code, answer) = told(&child.wait_with_output().expect("end"));
+        Sandbox::assert_gone(&pids);
+        let record = sandbox.record();
+        assert_eq!((record.end, record.verdict, record.exit), (end, verdict, status));
+        assert_eq!(code, Some(i32::from(status)), "{answer}");
+    }
+}
+
+fn signal(pid: u32, signal: Signal) {
+    let pid = nix::unistd::Pid::from_raw(i32::try_from(pid).expect("pid"));
+    nix::sys::signal::kill(pid, signal).expect("signal");
+}
+
+/// What the briefs have an agent do that can't tell how its check ended.
+#[test]
+fn show_tells_which_check_it_is_and_what_became_of_it() {
+    let sandbox = Sandbox::new(&format!(
+        "if [ $1 = test ]; then\n{LINGER}fi\necho 'error: no build' >&2\nexit 3\n"
+    ));
+    let mut child = sandbox
+        .spawnable(&sandbox.command(&["cargo", "test"]))
+        .spawn()
+        .expect("larch");
+    let pids = sandbox.pids();
+    // Another check overlaps it and has the last number.
+    let (code, answer) = sandbox.run(&["cargo", "build"]);
+    assert_eq!(code, Some(3), "{answer}");
+    let (code, other) = sandbox.show(2, "1");
+    assert_eq!(code, Some(0), "{other}");
+    let first = "check failed: cargo build: the check itself exited 3; larch exits 3; ";
+    assert!(other.starts_with(first), "{other}");
+    assert!(other.contains("\nstarted 20") && other.contains("error: no build"), "{other}");
+    let running = "check still running: cargo test; it has no result yet\n";
+    assert!(sandbox.show(1, "1").1.starts_with(running));
+    // The check outlives a larch that was killed.
+    signal(child.id(), Signal::SIGKILL);
+    child.wait().expect("larch");
+    let (code, left) = sandbox.show(1, "1");
+    assert!(code == Some(0) && left.starts_with(running), "{left}");
+    for pid in &pids {
+        signal(u32::try_from(*pid).expect("pid"), Signal::SIGKILL);
+    }
+    let start = Instant::now();
+    let ended = loop {
+        let (code, text) = sandbox.show(1, "1");
+        assert_eq!(code, Some(0), "{text}");
+        if !text.starts_with(running) {
+            break text;
+        }
+        assert!(start.elapsed() < DEADLINE, "{text}");
+        sleep(Duration::from_millis(50));
+    };
+    let gone = "check without a result: cargo test; nothing of it runs any more";
+    assert!(ended.starts_with(gone), "{ended}");
+    assert!(ended.contains("not shown: all of the output"), "{ended}");
+    assert!(!sandbox.path("step/checks/1/result.json").exists(), "show changes nothing");
+    // The next check gives the lost one its result.
+    sandbox.run(&["cargo", "build"]);
+    let (code, lost) = sandbox.show(1, "1");
+    let first = "check lost: cargo test: how the check itself ended is unknown; larch exits 85; ";
+    assert!(code == Some(0) && lost.starts_with(first), "{lost}");
+    assert!(lost.contains("not shown: all of the output"), "{lost}");
+    let (code, none) = sandbox.show(9, "1");
+    assert_eq!(code, Some(1), "{none}");
+}
+
+#[test]
+fn a_check_runs_in_a_directory_of_the_checkout_alone() {
+    let sandbox = Sandbox::new(&format!(
+        "pwd\ncase $PWD in */sub)\ncd ..\n{LINGER};;\nesac\nexit 3\n"
+    ));
+    fs::create_dir(sandbox.path("repo/sub")).expect("sub");
+    std::os::unix::fs::symlink(sandbox.path("step"), sandbox.path("repo/out")).expect("link");
+    let outside = sandbox.path("bin").display().to_string();
+    for (directory, why) in [
+        ("..", "outside the checkout"),
+        ("out", "outside the checkout"),
+        (&outside, "outside the checkout"),
+        ("none", "--directory"),
+    ] {
+        let (code, answer) = sandbox.run(&["--directory", directory, "cargo", "test"]);
+        assert_eq!(code, Some(86), "{answer}");
+        assert!(answer.contains(why), "{answer}");
+    }
+    let within = ["--directory", "sub", "cargo", "test"];
+    let child = sandbox.spawnable(&sandbox.command(&within)).spawn().expect("larch");
+    let pids = sandbox.pids();
+    // The same words elsewhere are another check.
+    let (code, answer) = sandbox.run(&["cargo", "test"]);
+    assert_eq!(code, Some(3), "{answer}");
+    let (code, answer) = sandbox.run(&within);
+    assert_eq!(code, Some(86), "{answer}");
+    assert!(answer.contains("the same check still runs"), "{answer}");
+    signal(child.id(), Signal::SIGTERM);
+    child.wait_with_output().expect("end");
+    Sandbox::assert_gone(&pids);
+    let place = sandbox.path("repo/sub").display().to_string();
+    assert_eq!(sandbox.record().start.working_directory, place);
+    assert_eq!(sandbox.bytes("stdout.log"), format!("{place}\n").as_bytes());
+    assert!(sandbox.show(1, "1").1.contains(&format!(" in {place}\n")));
+}
+
+/// Another directory has another makefile, which larch knows nothing of.
+#[test]
+fn make_runs_in_the_top_directory_alone() {
+    let sandbox = Sandbox::new("");
+    fs::create_dir(sandbox.path("repo/sub")).expect("sub");
+    let makefile = "rust-check:\n\t@touch ran; echo RUST_CLIPPY_HOOK_RAN=false REASON=no-rust-changes\n";
+    for place in ["repo", "repo/sub"] {
+        fs::write(sandbox.path(place).join("Makefile"), makefile).expect("makefile");
+    }
+    let (code, answer) = sandbox.run(&["--directory", "sub", "make", "rust-check"]);
+    assert_eq!(code, Some(2), "{answer}");
+    assert!(answer.contains("unsupported, nothing was started: make: "), "{answer}");
+    assert!(!sandbox.path("repo/sub/ran").exists() && !sandbox.path("step/checks").exists());
+    let (code, answer) = sandbox.run(&["--directory", ".", "make", "rust-check"]);
+    assert_eq!(code, Some(0), "{answer}");
+}
+
+#[test]
+fn find_tells_of_a_launch_by_the_words_of_its_run() {
+    let sandbox = Sandbox::new("echo 'error: no build' >&2; exit 3\n");
+    let ask = |launch: &str| {
+        let mut words = sandbox.command(&["--launch", launch, "cargo", "build"]);
+        words[2] = "find".to_owned();
+        told(&sandbox.spawnable(&words).output().expect("find"))
+    };
+    let (code, none) = ask("check-1");
+    assert!(code == Some(3) && none.starts_with("no record of this launch"), "{none}");
+    let (code, _) = sandbox.run(&["--launch", "check-1", "cargo", "build"]);
+    assert_eq!(code, Some(3));
+    let (code, one) = ask("check-1");
+    assert_eq!(code, Some(0), "{one}");
+    assert!(one.starts_with("check failed: cargo build: the check itself exited 3; "), "{one}");
+    assert!(one.ends_with(", launch check-1\n"), "{one}");
+    let (code, twice) = sandbox.run(&["--launch", "check-1", "cargo", "build"]);
+    assert!(code == Some(86) && twice.contains("has a record already"), "{twice}");
+    let (code, bad) = sandbox.run(&["--launch", "a b", "cargo", "build"]);
+    assert!(code == Some(2) && bad.contains("a launch's name"), "{bad}");
+}
+
+/// A key is left out from mark to mark wherever they stand, and what is left
+/// out is told.
+#[test]
+fn a_private_key_is_left_out_and_counted() {
+    let [begin, end] =
+        ["BEGIN", "END"].map(|side| format!("-----{side} PRIVATE KEY{}", "-".repeat(5)));
+    let inside = format!("error: got \"{begin}\nMIIbody\nMIImore\n{end}\" in a.json\nerror: after\n");
+    let one_line = format!("{begin}MIIbody{end}\nerror: after\n");
+    let never = format!("error: before {begin}\nMIIbody\nerror: after\n");
+    for (output, exit, shown, not_shown) in [
+        (&inside, 1, &["error: got \"", "\" in a.json", "error: after"][..], "2 lines that may"),
+        (&one_line, 1, &["error: after"], "nothing"),
+        (&never, 1, &["error: before ", "which never ends"], "2 lines that may"),
+        (&never, 0, &["error: before ", "because a private key that never ends"], "2 lines that may"),
+    ] {
+        let sandbox = Sandbox::new(&format!("cat err >&2; exit {exit}\n"));
+        fs::write(sandbox.path("repo/err"), output).expect("err");
+        let (code, answer) = sandbox.run(&["cargo", "build"]);
+        assert_eq!(code, Some(if exit == 0 { 80 } else { exit }), "{answer}");
+        for text in shown {
+            assert!(answer.contains(text), "{text}\n{answer}");
+        }
+        assert!(answer.contains(&format!("\nnot shown: {not_shown}")), "{answer}");
+        assert!(!answer.contains("MII"), "{answer}");
+        assert!(!sandbox.show(1, "1").1.contains("MII"));
+        assert_eq!(sandbox.bytes("stderr.log"), output.as_bytes());
+    }
+}
+
+const WARNING: &str = "warning: unused variable: `a`\n --> src/lib.rs:1:14\n  |\n1 | pub fn f() { let a = 1; }\n  |                  ^ help: if this is intentional, prefix it with an underscore: `_a`\n  |\n  = note: `#[warn(unused_variables)]` on by default\n\n";
+const SUITE: &str = "\nrunning 1 test\ntest a ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n";
+const HOOKS: &str = "a......Passed\nb......(no files to check)Skipped\n";
+const CLIPPY: &str = "RUST_CLIPPY_CHANGED_PATHS=a.rs\nRUST_CLIPPY_SELECTED_PACKAGES=x\nRUST_CLIPPY_SELECTED_TARGETS=\nRUST_CLIPPY_COMMAND=cargo clippy --locked\nRUST_CLIPPY_HOOK_RAN=true\n";
+
+/// What a program prints on stdout and on stderr.
+type Printed<'a> = (&'a str, &'a str);
+
+/// Run `words` over a program that prints `stdout` and `stderr` and then does
+/// `end`. `make` is the real one, with these as its recipe.
+fn run_kind(words: &[&str], stdout: &str, stderr: &str, end: &str) -> (Sandbox, Option<i32>, String) {
+    let sandbox = Sandbox::new("");
+    fs::write(sandbox.path("repo/out"), stdout).expect("out");
+    fs::write(sandbox.path("repo/err"), stderr).expect("err");
+    let script = format!("cat out; cat err >&2; {end}");
+    if words[0] == "make" {
+        // A signal has to end `make` itself, and not its recipe's shell.
+        let recipe = script.replace("$$", "$$PPID");
+        let makefile = format!("{}:\n\t@{recipe}\n", words[1]);
+        fs::write(sandbox.path("repo/Makefile"), makefile).expect("makefile");
+    } else {
+        sandbox.program(words[0], &format!("{script}\n"));
+    }
+    let mut line = vec!["--timeout-s", if end.contains("sleep") { "3" } else { "3600" }];
+    line.extend(words);
+    let (code, answer) = sandbox.run(&line);
+    (sandbox, code, answer)
+}
+
+/// The ends that every kind of check can have, beside those of
+/// [`each_kind_passes_on_its_own_evidence_alone`].
+#[test]
+fn each_kind_tells_every_end_apart() {
+    let finished = "    Finished `dev` profile [unoptimized] target(s) in 0.1s\n";
+    // As Cargo sums up what a crate's build printed.
+    let summed = |more: &str| {
+        format!("    Checking x v0.1.0 (/x)\n{WARNING}warning: `x` (lib) generated 1 warning{more}\n")
+    };
+    let fix = " (run `cargo clippy --fix --lib -p x` to apply 1 suggestion)";
+    let tested = format!(
+        "{}warning: `x` (lib test) generated 1 warning (1 duplicate)\n{finished}     Running unittests src/lib.rs (x)\n",
+        summed("")
+    );
+    let warned = format!("{}{finished}", summed(""));
+    let lints = format!("{}{finished}", summed(fix));
+    let unstaged = format!("[WARNING] Unstaged files detected.\n{HOOKS}");
+    // The words, a clean output and one with a warning, where the kind has one.
+    let kinds: [(&[&str], Printed<'_>, Option<Printed<'_>>); 8] = [
+        (&["cargo", "test"], (SUITE, finished), Some((SUITE, &tested))),
+        (&["cargo", "clippy"], ("", finished), Some(("", &lints))),
+        (&["cargo", "check"], ("", finished), Some(("", &warned))),
+        (&["cargo", "build"], ("", finished), Some(("", &warned))),
+        (&["cargo", "fmt", "--check"], ("", ""), None),
+        (&["pre-commit", "run"], (HOOKS, ""), Some((&unstaged, ""))),
+        (&["agent-lint"], ("Plugin structure OK\n", ""), None),
+        (&["make", "rust-check"], (CLIPPY, finished), Some((CLIPPY, &lints))),
+    ];
+    // Side by side, since each waits out its time limit.
+    std::thread::scope(|scope| {
+        for (words, (stdout, stderr), warning) in kinds {
+            scope.spawn(move || {
+                for (does, end, status, verdict) in [
+                    ("exec sleep 300", CheckEnd::TimedOut, 83, Verdict::TimedOut),
+                    ("kill -9 $$", CheckEnd::Signal, 82, Verdict::Signal),
+                ] {
+                    let (sandbox, code, answer) = run_kind(words, stdout, stderr, does);
+                    assert_eq!(code, Some(status), "{words:?}: {answer}");
+                    let record = sandbox.record();
+                    assert_eq!((record.end, record.verdict), (end, verdict), "{words:?}");
+                    let first = format!("check {}: {}: ", verdict.words(), words.join(" "));
+                    assert!(answer.starts_with(&first), "{answer}");
+                    // The limit may pass before a busy machine starts the program,
+                    // and a stopped `make` says so last.
+                    for (name, whole) in [("stdout.log", stdout), ("stderr.log", stderr)] {
+                        let (kept, whole) = (sandbox.bytes(name), whole.as_bytes());
+                        let cut = verdict == Verdict::TimedOut && whole.starts_with(&kept);
+                        assert!(cut || kept.starts_with(whole), "{words:?} {name}");
+                    }
+                }
+                let sandbox = Sandbox::new("");
+                let mut command = sandbox.spawnable(&sandbox.command(words));
+                let output = command.env("PATH", sandbox.path("bin")).output();
+                let (code, answer) = told(&output.expect("larch"));
+                assert_eq!(code, Some(81), "{words:?}: {answer}");
+                assert_eq!(sandbox.record().verdict, Verdict::NotStarted);
+                assert!(answer.contains("the check itself never ran"), "{answer}");
+                if let Some((stdout, stderr)) = warning {
+                    let (sandbox, code, answer) = run_kind(words, stdout, stderr, "exit 0");
+                    assert_eq!(code, Some(0), "{words:?}: {answer}");
+                    let record = sandbox.record();
+                    let told = (record.end, record.verdict, record.warnings);
+                    assert_eq!(told, (CheckEnd::Exited(0), Verdict::PassedWithWarnings, 1));
+                    assert!(answer.starts_with("check passed with warnings: "), "{answer}");
+                    let shown = if stderr.is_empty() { "[WARNING] Unstaged" } else { WARNING };
+                    assert!(answer.contains(shown), "{answer}");
+                }
+            });
+        }
+    });
+}
+
+/// The answer without what differs from run to run: its paths and seconds.
+fn settled(answer: &str, sandbox: &Sandbox) -> String {
+    let text = answer.replace(&sandbox.path("").display().to_string(), "/");
+    regex::Regex::new(r"; \d+ s").expect("pattern").replace_all(&text, "; - s").into_owned()
+}
+
+#[test]
+fn the_answer_is_the_same_on_a_terminal() {
+    let colored = format!("printf '\\033[1;31merror\\033[0m: a bad thing\\n' >&2\n{PASS}exit 4\n");
+    for (script, first) in [(PASS, "check passed: "), (&colored, "check failed: "), ("echo v9", "check unverified: ")] {
+        let sandbox = Sandbox::new(script);
+        let words = sandbox.command(&["cargo", "test"]);
+        let piped = sandbox.spawnable(&words).env("TERM", "xterm-256color").output();
+        let (code, answer) = told(&piped.expect("larch"));
+        assert!(answer.starts_with(first), "{answer}");
+
+        let sandbox_on_terminal = Sandbox::new(script);
+        let words = sandbox_on_terminal.command(&["cargo", "test"]);
+        let terminal = nix::pty::openpty(None, None).expect("terminal");
+        let side = || Stdio::from(terminal.slave.try_clone().expect("terminal"));
+        let mut command = sandbox_on_terminal.spawnable(&words);
+        command.env("TERM", "xterm-256color").stdin(side()).stdout(side()).stderr(side());
+        let mut child = command.spawn().expect("larch");
+        // Once larch has ended nothing holds this side, and the read ends.
+        drop(command);
+        drop(terminal.slave);
+        let mut seen = Vec::new();
+        // Linux ends it with an error, and what was read before is kept.
+        let _ = fs::File::from(terminal.master).read_to_end(&mut seen);
+        assert_eq!(child.wait().expect("end").code(), code);
+        let seen = String::from_utf8(seen).expect("UTF-8").replace("\r\n", "\n");
+        assert_eq!(settled(&seen, &sandbox_on_terminal), settled(&answer, &sandbox));
+    }
+}
+
+impl Sandbox {
+    fn bgjob(&self, verb: &str, more: &[String]) -> String {
+        let mut words = vec![self.command(&[])[0].clone()];
+        words.extend(["bgjob", verb, "--step", "check-1", "--tmpdir"].map(str::to_owned));
+        words.push(self.path("step").display().to_string());
+        words.extend_from_slice(more);
+        told(&self.spawnable(&words).output().expect("bgjob")).1
+    }
+
+    fn start_job(&self, words: &[&str]) {
+        let mut more = vec![
+            "--budget-s".to_owned(),
+            "60".to_owned(),
+            "--owner-pid".to_owned(),
+            std::process::id().to_string(),
+            "--".to_owned(),
+        ];
+        more.extend(self.command(words));
+        let started = self.bgjob("start", &more);
+        assert!(started.contains("BGJOB_STATUS=STARTED"), "{started}");
+    }
+}
+
+#[test]
+fn a_job_ends_with_the_checks_status_and_holds_the_answer() {
+    for (script, rc, first) in [
+        (PASS, "0", "check passed: "),
+        ("echo no; exit 80", "80", "check failed: "),
+        ("echo v9", "80", "check unverified: "),
+    ] {
+        let sandbox = Sandbox::new(script);
+        sandbox.start_job(&["cargo", "test"]);
+        let wait = ["--max-wait-s", "20", "--poll-interval-s", "0.1"].map(str::to_owned);
+        let ended = sandbox.bgjob("wait", &wait);
+        assert!(ended.contains(&format!("BGJOB_RC={rc}\n")), "{ended}");
+        let answer = fs::read_to_string(sandbox.path("step/bgjob/check-1.stdout.log"));
+        assert!(answer.expect("answer").starts_with(first));
+    }
+}
+
+#[test]
+fn a_stopped_job_leaves_no_process_and_no_pass() {
+    let sandbox = Sandbox::new(&format!("{PASS}{LINGER}"));
+    sandbox.start_job(&["cargo", "test"]);
+    let pids = sandbox.pids();
+    sandbox.bgjob("stop", &[]);
+    Sandbox::assert_gone(&pids);
+    let result = sandbox.path("step/checks/1/result.json");
+    if result.exists() {
+        assert!(!sandbox.record().verdict.is_success());
+    }
+    let answer = fs::read_to_string(sandbox.path("step/bgjob/check-1.stdout.log"));
+    assert!(!answer.unwrap_or_default().contains("check passed"));
+}
+
+#[test]
+fn a_refused_check_starts_nothing() {
+    let sandbox = Sandbox::new("touch started\n");
+    for words in [
+        &["cargo test | tail"][..],
+        &["sh", "-c", "ls"],
+        &["cargo", "test", "--config", "build.rustc=\"/x\""],
+        &["make", "lint", "SHELL=/x"],
+    ] {
+        let (code, answer) = sandbox.run(words);
+        assert_eq!(code, Some(2), "{answer}");
+        assert!(answer.contains("unsupported, nothing was started"), "{answer}");
+    }
+    let long = format!("--{}", "x".repeat(20_000));
+    let (code, answer) = sandbox.run(&["cargo", "test", &long]);
+    assert!(code == Some(2) && answer.len() < 1_200, "{answer}");
+    // A directory with a `.git` that is no repository is refused as unfit.
+    fs::remove_file(sandbox.path("repo/.git/HEAD")).expect("HEAD");
+    let (code, answer) = sandbox.run(&["cargo", "test"]);
+    assert_eq!(code, Some(86), "{answer}");
+    assert!(answer.contains("not the top of a Git checkout"), "{answer}");
+    assert!(!sandbox.path("step/checks").exists() && !sandbox.path("repo/started").exists());
+}
+
+/// `make rust-check` through the real `make`, which must not take `MAKEFLAGS`.
+#[test]
+fn make_rust_check_passes_only_on_its_evidence() {
+    let clippy = "\t@echo RUST_CLIPPY_CHANGED_PATHS=a.rs\n\t@echo RUST_CLIPPY_SELECTED_PACKAGES=x\n\t@echo RUST_CLIPPY_SELECTED_TARGETS=\n\t@echo RUST_CLIPPY_COMMAND=cargo clippy --locked\n\t@echo '    Finished `dev` profile [unoptimized] target(s) in 0.1s' >&2\n";
+    let bad = "\t@echo RUST_CLIPPY_COMMAND=cargo clippy --locked\n\t@echo 'error: a lint' >&2\n\t@echo RUST_CLIPPY_HOOK_RAN=false REASON=clippy-failed >&2; exit 101\n";
+    for (recipe, target, status, verdict) in [
+        (format!("{clippy}\t@echo RUST_CLIPPY_HOOK_RAN=true\n"), "rust-check", 0, Verdict::Passed),
+        (clippy.to_owned(), "rust-check", 80, Verdict::Unverified),
+        (bad.to_owned(), "rust-check", 2, Verdict::Failed),
+        ("\t@echo 'error: no build' >&2; exit 1\n".to_owned(), "rust-check", 2, Verdict::Failed),
+        (
+            "\t@echo RUST_CLIPPY_HOOK_RAN=false REASON=no-rust-changes\n".to_owned(),
+            "rust-check",
+            0,
+            Verdict::NotApplicable,
+        ),
+        ("\t@echo fine\n".to_owned(), "lint", 80, Verdict::Unverified),
+    ] {
+        let sandbox = Sandbox::new("");
+        let makefile = format!("{target}:\n{recipe}");
+        fs::write(sandbox.path("repo/Makefile"), makefile).expect("makefile");
+        let (code, answer) = sandbox.run(&["make", target]);
+        assert_eq!(code, Some(status), "{answer}");
+        assert_eq!(sandbox.record().verdict, verdict, "{answer}");
+    }
+}

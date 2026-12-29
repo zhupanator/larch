@@ -115,24 +115,23 @@ pub fn process_host() -> Rc<dyn ProcessIdentityHost> {
 
 #[cfg(test)]
 thread_local! {
-    static TEST_WORKING_DIRECTORIES: std::cell::RefCell<Option<Vec<PathBuf>>> =
+    static TEST_WORKING: std::cell::RefCell<Option<Vec<PathBuf>>> =
         const { std::cell::RefCell::new(None) };
 }
 
-/// Have the machine's other processes work in `paths` for this thread, or where
-/// they do again with `None`.
+/// Let processes work in exactly `directories` for this thread, or in the
+/// machine's again with `None`.
 #[cfg(test)]
-pub fn set_test_working_directories(paths: Option<Vec<PathBuf>>) {
-    TEST_WORKING_DIRECTORIES.set(paths);
+pub fn set_test_working_directories(directories: Option<Vec<PathBuf>>) {
+    TEST_WORKING.set(directories);
 }
 
-/// [`probe_working_directories`]: the kernel is asked about each process of the
-/// machine.
+/// Where the machine's processes work: `None` when that can't be told.
 #[must_use]
 pub fn working_directories() -> Option<Vec<PathBuf>> {
     #[cfg(test)]
-    if let Some(paths) = TEST_WORKING_DIRECTORIES.with_borrow(Clone::clone) {
-        return Some(paths);
+    if let Some(given) = TEST_WORKING.with_borrow(Clone::clone) {
+        return Some(given);
     }
     probe_working_directories()
 }

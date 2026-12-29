@@ -16,6 +16,7 @@ mod elsewhere_tests {
         binding::Pace,
         cleaning::{self, clean_step},
         looping::record_answer,
+        programs::set_test_programs,
         round_files::write_carried,
         steps,
     };
@@ -27,10 +28,11 @@ mod elsewhere_tests {
         rounds,
         table::{StateTable, Step, StepKind, StepState},
     };
-    use larch_test_support::CallHook;
+    use larch_test_support::{CallHook, RecordedGit, RunFolder, git, prepared};
     use std::{
         fs,
         path::{Path, PathBuf},
+        sync::Arc,
     };
 
     const KINDS: [ForgeKind; 2] = [ForgeKind::GitHub, ForgeKind::GitLab];
@@ -49,6 +51,8 @@ mod elsewhere_tests {
 
     impl Fixture {
         fn new(kind: ForgeKind) -> Self {
+            // No test here asks what git makes of a merge or a comparison.
+            set_test_programs(Arc::new(RecordedGit::new("none")));
             let looped = Loop::new(kind);
             let id = value(&looped.start(), "id").to_owned();
             let run = Run {
@@ -355,26 +359,21 @@ mod elsewhere_tests {
         /// A repository in a clone directory of `step`, with one commit.
         fn clone_of(&self, step: &str, word: &str) -> PathBuf {
             let clone = cleaning::new_clone_dir(&self.dir(step), word).expect("clone");
-            git(&clone, &["init", "-q", "-b", "leaf"]);
-            commit(&clone, "one");
+            let (leaf, ()) = prepared("leaf", |leaf| {
+                git(leaf, &["init", "-q", "-b", "leaf"]);
+                commit(leaf, "one");
+            });
+            fs::remove_dir(&clone).expect("claimed");
+            fs::rename(leaf.path(), &clone).expect("clone");
             clone
         }
     }
 
-    fn git(clone: &Path, args: &[&str]) {
-        let done = std::process::Command::new("git") // lint-subprocess-via-runner: ok test fixture builds a throwaway repo
-            .args(["-c", "user.name=t", "-c", "user.email=t@example.test"])
-            // A detached maintenance would still work in the clone being cleaned.
-            .args(["-c", "maintenance.auto=false"])
-            .args(args)
-            .current_dir(clone)
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env_remove("GIT_WORK_TREE")
-            .env_remove("GIT_INDEX_FILE")
-            .status()
-            .expect("git runs");
-        assert!(done.success(), "git {args:?}");
+    /// Put the changes of `clone` in a commit that only `refs/stash` names.
+    fn stash(clone: &Path) {
+        git(clone, &["commit", "-q", "-am", "stash"]);
+        git(clone, &["update-ref", "refs/stash", "HEAD"]);
+        git(clone, &["reset", "-q", "--hard", "HEAD~1"]);
     }
 
     fn commit(clone: &Path, name: &str) {
@@ -615,7 +614,7 @@ mod elsewhere_tests {
             fs::write(dirty.join("new"), "mine").expect("file");
             commit(&ahead, "two");
             fs::write(stashed.join("one"), "mine").expect("file");
-            git(&stashed, &["stash", "-q"]);
+            stash(&stashed);
             let forge = fixture.looped.world.dyn_forge();
             let cleaned = block_on(clean_step(forge, &fixture.run, "s1", &[])).expect("clean");
             for (clone, why) in [
@@ -1150,7 +1149,9 @@ mod elsewhere_tests {
             // A file name with a line break makes no second line.
             let broken = pushed("broken");
             let name = "one\r\nunrecorded s2";
-            commit(&broken, name);
+            fs::write(broken.join(name), "broken").expect("file");
+            git(&broken, &["add", "."]);
+            git(&broken, &["commit", "-q", "-m", "broken"]);
             git(&broken, &["update-ref", "refs/remotes/origin/leaf", "HEAD"]);
             git(&broken, &["update-index", "--skip-worktree", name]);
             let escaped = format!("{hidden}\\r\\nunrecorded s2");
@@ -1192,9 +1193,10 @@ mod elsewhere_tests {
     /// worktree and index: it passes only if every read is of the clone.
     #[test]
     fn clean_reads_the_clone_whatever_the_environment_names() {
-        let other = tempfile::tempdir().expect("other");
+        let other = RunFolder::new();
         git(other.path(), &["init", "-q"]);
-        git(other.path(), &["read-tree", "--empty"]);
+        fs::write(other.path().join("other"), "other").expect("file");
+        git(other.path(), &["add", "other"]);
         let (_, module) = module_path!().split_once("::").expect("a crate's module");
         let mut command =
             std::process::Command::new(std::env::current_exe().expect("test executable")); // lint-subprocess-via-runner: ok test-only child with an environment of its own

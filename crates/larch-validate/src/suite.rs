@@ -112,18 +112,13 @@ fn described(
     command: &[String],
     env: impl Iterator<Item = (OsString, OsString)>,
 ) -> Vec<u8> {
-    let settings: Vec<OsString> = env
+    let settings: Vec<(OsString, OsString)> = env
         .filter(|(name, _)| name.to_str().is_some_and(|name| SETTINGS.contains(&name)))
-        .map(|(mut name, value)| {
-            name.push("=");
-            name.push(value);
-            name
-        })
         .collect();
     let mut parts: Vec<OsString> = vec![cwd.into(), command.len().to_string().into()];
     parts.extend(command.iter().map(OsString::from));
     parts.push(settings.len().to_string().into());
-    parts.extend(settings);
+    parts.extend(settings.into_iter().flat_map(<[OsString; 2]>::from));
     let mut bytes = Vec::new();
     for part in parts {
         bytes.extend(part.into_vec());
@@ -151,20 +146,24 @@ fn recorded(text: &str) -> Option<Vec<Recorded>> {
     }
     let mut all = Vec::new();
     while let Some(cwd) = parts.next() {
-        let mut counted = || -> Option<Vec<String>> {
-            let number: usize = parts.next()?.parse().ok()?;
+        let mut counted = |each: usize| -> Option<Vec<String>> {
+            let number = parts.next()?.parse::<usize>().ok()?.checked_mul(each)?;
             let words: Vec<String> = parts.by_ref().take(number).collect();
             (words.len() == number).then_some(words)
         };
-        let command = counted().filter(|command| !command.is_empty())?;
-        let env = counted()?
+        let command = counted(1).filter(|command| !command.is_empty())?;
+        let env = counted(2)?
+            .as_chunks::<2>()
+            .0
             .iter()
-            .map(|pair| {
-                pair.split_once('=')
-                    .filter(|(name, _)| SETTINGS.contains(name))
-            })
-            .map(|pair| pair.map(|(name, value)| (name.to_owned(), value.to_owned())))
-            .collect::<Option<_>>()?;
+            .map(|[name, value]| (name.clone(), value.clone()))
+            .collect::<Vec<_>>();
+        if env
+            .iter()
+            .any(|(name, _)| !SETTINGS.contains(&name.as_str()))
+        {
+            return None;
+        }
         all.push(Recorded { cwd, command, env });
     }
     Some(all)
@@ -535,20 +534,20 @@ mod tests {
     fn no_other_setting_of_the_caller_is_passed_on_or_told() {
         let all = ["core/core-1"];
         let text = printed(&all);
-        assert!(!text.contains(TOKEN) && text.contains("CARGO_PKG_NAME=core"));
+        assert!(!text.contains(TOKEN) && text.contains("CARGO_PKG_NAME\0core\0"));
         // What a list that failed printed is told to nobody, nor kept.
         let broken = format!("error: LARCH_GH_TOKEN={TOKEN}\n");
         let whole = |folder: &str, program: &str, setting: &str| {
             format!("{folder}\x001\0{program}\x001\0{setting}\0")
         };
-        let (core, package) = (path("core/core-1"), "CARGO_PKG_NAME=core");
+        let (core, package) = (path("core/core-1"), "CARGO_PKG_NAME\0core");
         for text in [
             &broken,
             &format!("{text}{broken}"),
-            &whole("/a", &core, &format!("LARCH_GH_TOKEN={TOKEN}")),
+            &whole("/a", &core, &format!("LARCH_GH_TOKEN\0{TOKEN}")),
             &whole("/a", TOKEN, package),
             &whole(TOKEN, &format!("{core}{TOKEN}"), package),
-            &whole("/a", &core, &format!("CARGO_PKG_NAME=a {TOKEN}")),
+            &whole("/a", &core, &format!("CARGO_PKG_NAME\0a {TOKEN}")),
         ] {
             let (home, steps) = listed(&messages(&all), text, 8);
             let steps = steps.expect_err("no list");

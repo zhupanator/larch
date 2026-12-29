@@ -530,7 +530,7 @@ mod tests {
             }
             let text = match line {
                 _ if line.contains(" --tests ") => {
-                    "/a\x001\0/a-1\x001\0CARGO_PKG_NAME=a\0".to_owned()
+                    "/a\x001\0/a-1\x001\0CARGO_PKG_NAME\0a\0".to_owned()
                 }
                 _ if line.contains(" /a-1 ") => "running 1 test\ntest result: ok. 1 passed; \
                      0 failed; 0 ignored; 0 measured; 0 filtered out\n"

@@ -9,7 +9,6 @@
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::{
     collections::{BTreeMap, BTreeSet},
-    env,
     ffi::OsString,
     fs,
     io::{Read as _, Write as _},
@@ -35,6 +34,7 @@ use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
 use crate::argparse_compat::{ParsedCommandLine, parse_with_flags};
+use crate::process_scope::{env, eprintln, println};
 use crate::run_log_commands::{emit_log_envelope, resolve_log_root};
 
 const REQUIRED_FILES_TSV: &str = "docs/run-logs-required-files.tsv";

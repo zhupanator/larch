@@ -14,6 +14,7 @@
     clippy::cognitive_complexity
 )]
 
+use crate::child_credentials::{Needs, without_credentials};
 use std::{
     env,
     ffi::OsString,
@@ -389,7 +390,7 @@ fn run_launch_tier(
             )
         })
     } else {
-        let mut command = Command::new(override_command); // lint-subprocess-via-runner: ok the scout tier override names an operator-supplied double, which has no typed first-party program
+        let mut command = without_credentials(Command::new(override_command), Needs::Nothing); // lint-subprocess-via-runner: ok the scout tier override names an operator-supplied double, which has no typed first-party program
         command
             .args(override_prefix)
             .args(tail)

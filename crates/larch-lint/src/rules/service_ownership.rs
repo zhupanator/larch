@@ -22,6 +22,7 @@ use serde::Deserialize;
 use syn::{Attribute, ItemFn, ItemImpl, ItemMod, ItemUse, LitStr, Macro, UseTree, visit};
 use tree_sitter::Node;
 
+use crate::credential_names::is_credential;
 use crate::{
     Finding, LintError, PathSelector, RepoPath, Repository, Rule, RuleMetadata, RuleOutput,
     suppression,
@@ -104,25 +105,6 @@ const SERVICE_HOSTS: [&str; 4] = [
     "githubusercontent.com",
     "googleapis.com",
 ];
-/// Service credentials that must never enter a spawned child environment.
-const CHILD_CREDENTIALS: [&str; 15] = [
-    "AUTHORIZATION",
-    "CLOUDSDK_AUTH_ACCESS_TOKEN",
-    "CLOUDSDK_AUTH_REFRESH_TOKEN",
-    "CLOUDSDK_CONFIG",
-    "GH_ENTERPRISE_TOKEN",
-    "LARCH_GH_TOKEN",
-    "GH_TOKEN",
-    "GITHUB_ENTERPRISE_TOKEN",
-    "GITHUB_TOKEN",
-    "GITLAB_ACCESS_TOKEN",
-    "GITLAB_TOKEN",
-    "OAUTH_TOKEN",
-    "GOOGLE_APPLICATION_CREDENTIALS",
-    "GOOGLE_API_KEY",
-    "GOOGLE_OAUTH_ACCESS_TOKEN",
-];
-
 const GCLOUD_MESSAGE: &str =
     "production runtime must not invoke the gcloud CLI; use the Rust Google adapter";
 const GLAB_MESSAGE: &str = "production runtime must not invoke the glab CLI; use the Rust GitLab adapter";
@@ -135,6 +117,7 @@ const DUPLICATE_GITHUB: &str =
     "duplicate concrete GitHub client owner; Octocrab must be constructed by one adapter module";
 const DUPLICATE_GOOGLE: &str =
     "duplicate concrete Google client owner; google-cloud-auth must be used by one adapter module";
+const PRINTS_MESSAGE: &str = "prints the values of the whole environment, which can hold credentials; list names only";
 const GRAPHQL_MESSAGE: &str = "GraphQL document appears outside crates/larch-adapters";
 const GENERIC_GITHUB_CREDENTIAL: &str = "GitHub service must not read caller-supplied GH_TOKEN or GITHUB_TOKEN as a credential fallback";
 
@@ -1097,6 +1080,13 @@ fn collect_shell_hits(node: Node<'_>, source: &str, hits: &mut Vec<(usize, Strin
                 {
                     hits.push((wrapped.start_position().row, message.to_owned()));
                 }
+                let mut cursor = node.walk();
+                let arguments = node.children_by_field_name("argument", &mut cursor);
+                let mut words = vec![program.as_str()];
+                words.extend(arguments.map(|argument| node_text(argument, source)));
+                if prints_environment(&words) {
+                    hits.push((name.start_position().row, PRINTS_MESSAGE.to_owned()));
+                }
                 if program == "env" {
                     let mut cursor = node.walk();
                     for argument in node.children_by_field_name("argument", &mut cursor) {
@@ -1112,10 +1102,15 @@ fn collect_shell_hits(node: Node<'_>, source: &str, hits: &mut Vec<(usize, Strin
                 }
             }
         }
+        "declaration_command"
+            if prints_environment(&node_text(node, source).split_whitespace().collect::<Vec<_>>()) =>
+        {
+            hits.push((node.start_position().row, PRINTS_MESSAGE.to_owned()));
+        }
         "variable_assignment" => {
             if let Some(name) = node.child_by_field_name("name") {
                 let variable = node_text(name, source);
-                if is_child_credential(variable) {
+                if is_credential(variable) {
                     hits.push((name.start_position().row, credential_message(variable)));
                 }
             }
@@ -1125,6 +1120,29 @@ fn collect_shell_hits(node: Node<'_>, source: &str, hits: &mut Vec<(usize, Strin
     let mut cursor = node.walk();
     for child in node.named_children(&mut cursor) {
         collect_shell_hits(child, source, hits);
+    }
+}
+
+/// Whether the words of a command print the values of all variables, credentials
+/// included.
+fn prints_environment(words: &[&str]) -> bool {
+    let Some((program, mut rest)) = words.split_first() else {
+        return false;
+    };
+    match program_basename(program).as_str() {
+        "printenv" => rest.iter().all(|word| word.starts_with('-')),
+        "set" => rest.is_empty(),
+        "declare" | "export" | "typeset" => matches!(rest, [] | ["-p" | "-x"]),
+        "builtin" | "command" | "exec" | "sudo" => prints_environment(rest),
+        "env" => loop {
+            rest = match rest {
+                [] => return true,
+                ["-u" | "-C" | "--unset" | "--chdir", _, after @ ..] => after,
+                [word, after @ ..] if word.starts_with('-') || is_assignment_word(word) => after,
+                _ => return prints_environment(rest),
+            };
+        },
+        _ => false,
     }
 }
 
@@ -1140,13 +1158,7 @@ fn forbidden_cli(program: &str) -> Option<&'static str> {
 fn credential_in_assignment(word: &str) -> Option<String> {
     let equals = word.find('=')?;
     let name = &word[..equals];
-    is_child_credential(name).then(|| name.to_owned())
-}
-
-fn is_child_credential(name: &str) -> bool {
-    CHILD_CREDENTIALS.contains(&name)
-        || name.ends_with("_ACCESS_TOKEN")
-        || name.ends_with("_REFRESH_TOKEN")
+    is_credential(name).then(|| name.to_owned())
 }
 
 /// Process launchers whose real executable is the first non-option argument, so

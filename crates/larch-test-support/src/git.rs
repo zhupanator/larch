@@ -286,6 +286,9 @@ impl GitRepository {
     /// Returns filesystem errors.
     pub fn stored(scenario: StoredGit) -> Result<Self, GitFixtureError> {
         let repository = Self::empty()?;
+        // A folder that isn't there can be a clone.
+        #[cfg(target_os = "macos")]
+        fs::remove_dir(&repository.root)?;
         scenario.unpack("repo", &repository.root, repository.workspace_root())?;
         Ok(repository)
     }

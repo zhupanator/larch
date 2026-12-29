@@ -791,6 +791,39 @@ least-privilege scopes and IAM permissions. Offline tests use local fixtures.
 Live ADC tests are ignored by default, require explicit opt-in, and do not render
 credential headers.
 
+### Credentials that programs inherit
+
+A program that larch starts gets no credential of the caller unless it needs it.
+`crates/larch-core/data/credential-names.mk` lists the variables that hold one.
+The process runner clears the environment, and passes a credential only by a
+typed override. What larch starts without the runner goes through
+`crates/larch-cli/src/child_credentials.rs`, which removes the listed variables:
+
+- Another larch, and a job of `bgjob start`, keep those that the verified-larch
+  allowlist names: the vendors' API keys and the storage credentials (see
+  [Object storage credentials and transport](#object-storage-credentials-and-transport)).
+  So a job sees no `GH_TOKEN`, `GITHUB_TOKEN` or `NPM_TOKEN` of the caller, whatever
+  its command is. `gh` and `glab` use their own logins there.
+- Cargo keeps the tokens of its registries: `CARGO_REGISTRY_TOKEN` and
+  `CARGO_REGISTRIES_<name>_TOKEN`.
+- Every other program gets none: a repository script that is asked for `--help`,
+  an override for tests, the operator's editor, `make`, `bash`, `which`, and a program asked
+  for its version.
+
+`scripts/larch.sh` withholds the same variables from the tools and the version checks
+that it starts. Two of the system's own tools do this for it, and so get them: `awk`, which
+tells the names alone, and `env`, which removes those that Bash can't. `gh` keeps `GH_TOKEN` and `GITHUB_TOKEN`, by which it may sign in, and
+larch gets what the caller gave, but for a credential whose name isn't one of a shell
+variable, such as `APP-X_TOKEN`. `timing harness-mark` passes everything on: it runs
+the caller's own command in the caller's place, as `env` does. All this guards against a program that prints its settings, not against malice: another process of
+the user can still read them.
+
+`larch lint rule subprocess-via-runner` refuses a start that withholds nothing,
+whatever the reason on its line, and code that reads the whole environment in a
+file that isn't listed, or more often than listed. `service-ownership` refuses the
+usual shell commands that print it (`env`, `printenv`, `export -p`, `set`). Neither
+sees a start or a read that a dependency or a macro's own syntax hides.
+
 ### Vendor process, descendant, and diagnostic boundary
 
 Every larch-owned Claude, Codex, and Cursor binary launch enters through

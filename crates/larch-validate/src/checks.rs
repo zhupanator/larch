@@ -121,7 +121,6 @@ fn dependencies(places: &Places) -> Vec<Step> {
 /// The checks that need no coverage build. They judge what was fetched.
 fn uninstrumented(places: &Places) -> Vec<Step> {
     let root = places.root;
-    let fetched = &FETCHES[1..];
     let plain = [
         pair("CARGO_PROFILE_DEV_DEBUG", "0"),
         pair("CARGO_PROFILE_TEST_DEBUG", "0"),
@@ -139,10 +138,11 @@ fn uninstrumented(places: &Places) -> Vec<Step> {
                 "check",
             ],
         )
-        .after(fetched),
+        .after(&FETCHES[1..]),
+        // Clippy and the build use the crates, and nothing else that is fetched.
         with_make("clippy", places, "through_make rust-clippy", &[])
             .with_env(&plain)
-            .after(fetched),
+            .after(&FETCHES[..1]),
     ]
 }
 
@@ -292,8 +292,8 @@ fn instrumented(places: &Places) -> Vec<Step> {
             .with_env(profiles)
             // Whatever build directory the caller's Cargo is set to.
             .with_env(&[pair("CARGO_LLVM_COV_TARGET_DIR", &target)])
-            .after(&FETCHES[1..]),
-        old_compiler_state(root, COMPILER_STATE_MIB).after(&FETCHES[1..]),
+            .after(&FETCHES[..1]),
+        old_compiler_state(root, COMPILER_STATE_MIB).after(&FETCHES[..1]),
         counted("build", root, &["sh", "-ec", build, "build", &larch, &programs])
             .after(&["old-profiles", "old-compiler-state"]),
         counted("policy-scan", root, &["scripts/larch.sh", "lint", "all"])
@@ -621,7 +621,7 @@ esac
             ("advisories", "dependency-settings"),
             ("dependency-policy", "advisories"),
             ("clippy", "crates"),
-            ("build", "advisories"),
+            ("build", "crates"),
             // The profiles of the build are among those counted.
             ("build", "old-profiles"),
             // It must not remove what the build is writing.
@@ -636,6 +636,10 @@ esac
             ("test-homes", "shell-harnesses"),
         ] {
             assert!(before(&steps, name).contains(needs), "{name}: {needs}");
+        }
+        // The tests wait for these two, so they wait for nothing they don't use.
+        for name in ["clippy", "build"] {
+            assert!(!before(&steps, name).contains("dependency-settings"));
         }
     }
 

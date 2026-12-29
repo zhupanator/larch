@@ -5,6 +5,7 @@
 //! so a successful migration must preserve both their ordering and their
 //! fail-open behavior.
 
+use crate::child_credentials::{Needs, without_credentials};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     env,
@@ -1694,7 +1695,7 @@ fn dispatch_aggregate(
         let panel_round_num = (context.round_num > 0)
             .then_some(context.round_num)
             .or_else(|| panel_round_dir.and_then(round_number_from_path));
-        let mut command = Command::new(override_path); // lint-subprocess-via-runner: ok retained deterministic-harness compatibility override has no typed executable owner
+        let mut command = without_credentials(Command::new(override_path), Needs::Nothing); // lint-subprocess-via-runner: ok retained deterministic-harness compatibility override has no typed executable owner
         command
             .args(arguments)
             .env("LARCH_PANEL_ARTIFACT_DIR", context.artifact_dir)

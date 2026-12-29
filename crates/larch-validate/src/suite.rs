@@ -353,12 +353,11 @@ impl Suite<'_> {
     }
 }
 
-/// The tests that a program names as failed, each once.
-fn failed_tests(output: &str) -> BTreeSet<&str> {
+/// The tests that a program names as failed, in the order in which they failed.
+pub fn failed_tests(output: &str) -> impl Iterator<Item = &str> {
     output
         .lines()
         .filter_map(|line| line.strip_prefix("test ")?.strip_suffix(" ... FAILED"))
-        .collect()
 }
 
 /// A test program that failed: its name, why, and its output.
@@ -392,7 +391,7 @@ pub fn told(failed: &[Bad]) -> String {
         names.push(format!("{} {}", one.name, one.why));
     }
     for one in failed {
-        let tests = failed_tests(&one.output);
+        let tests: BTreeSet<&str> = failed_tests(&one.output).collect();
         names.extend(tests.iter().map(|test| format!("  {test} of {}", one.name)));
     }
     let more = names.len().saturating_sub(NAMES);

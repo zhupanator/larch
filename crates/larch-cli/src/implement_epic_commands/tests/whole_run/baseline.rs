@@ -11,7 +11,7 @@
 //! the schedule is fixed here: one scheduler pass ([`pass`]) a state change,
 //! before the owner's start and after each recorded hand-back.
 #[cfg(test)]
-mod baseline_tests {
+pub mod baseline_tests {
     use super::super::{
         super::{super::bindings::bgjob_registry_root, left_jobs::left_jobs_tests::leave, names},
         coverage::spawn_in_test,
@@ -57,7 +57,7 @@ mod baseline_tests {
 
     /// Step `s1` from its owner's start to its open PR, then `rest`, which
     /// gets the owner and the PR's head and ends with the merge recorded.
-    fn opened(kind: ForgeKind, by_handle: bool, rest: impl FnOnce(&Owner, &str)) -> Harness {
+    pub fn opened(kind: ForgeKind, by_handle: bool, rest: impl FnOnce(&Owner, &str)) -> Harness {
         let harness = Harness::new(kind);
         harness.by_handle.set(by_handle);
         let n = names(kind);
@@ -88,31 +88,38 @@ mod baseline_tests {
         harness
     }
 
-    /// A step whose owner transfers its push (#9828): the session takes it
-    /// through CI and a clean first review, and lands it, with no other owner.
+    /// The owner transfers its push (#9828), and the session takes the step
+    /// through CI and the first review and records what that came to.
+    pub fn advanced(owner: &Owner, head: &str) {
+        let (session, pr) = (owner.session, owner.pr);
+        context_at(owner, 160_000);
+        owner.verb("context", &[]);
+        let headings = advance::HEADINGS.map(|heading| format!("## {heading}\nnone\n"));
+        owner.write("evidence.md", &headings.concat());
+        let file = session.step_dir("s1").join("evidence.md");
+        let file = file.display().to_string();
+        let said = owner.verb("transfer", &["--prs", pr, "--heads", head, "--file", &file]);
+        assert!(said[0].starts_with("transfer 160"), "{said:?}");
+        owner.write("handback.md", &format!(
+            "step: s1\nverdict: more\nmr: {pr}\nhead: {head}\nmerged: -\nlanding: -\napprovals: none\ndone_by: -\nred_after: 0\nrisk: -\nreviewers: -\ncontested: 0\nsettled: -\nrounds: 0\nblocking: -\nother: -\ncapped: 0\ndecided_alone: 0\nescalate: none\nfound: none\nnext: first review\nleft: none\n"
+        ));
+        session.harness.acting(Caller::Session);
+        session.record_handback("s1");
+        returned(session.harness, "s1");
+        assert_eq!(pass(session), ["advance s1", "go"]);
+        session.verb("advance", &["--step", "s1", "--job", "advance-1"]);
+        let line = "advanced s1: run `record --step s1`";
+        assert_eq!(session.verb("watch", &[]), [line]);
+        session.verb("record", &["--step", "s1"]);
+        session.checkpoint();
+    }
+
+    /// A step whose owner transfers its push, with a clean first review: the
+    /// session lands it, with no other owner.
     fn transferred(kind: ForgeKind) -> Harness {
         opened(kind, false, |owner, head| {
             let (session, pr) = (owner.session, owner.pr);
-            context_at(owner, 160_000);
-            owner.verb("context", &[]);
-            let headings = advance::HEADINGS.map(|heading| format!("## {heading}\nnone\n"));
-            owner.write("evidence.md", &headings.concat());
-            let file = session.step_dir("s1").join("evidence.md");
-            let file = file.display().to_string();
-            let said = owner.verb("transfer", &["--prs", pr, "--heads", head, "--file", &file]);
-            assert!(said[0].starts_with("transfer 160"), "{said:?}");
-            owner.write("handback.md", &format!(
-                "step: s1\nverdict: more\nmr: {pr}\nhead: {head}\nmerged: -\nlanding: -\napprovals: none\ndone_by: -\nred_after: 0\nrisk: -\nreviewers: -\ncontested: 0\nsettled: -\nrounds: 0\nblocking: -\nother: -\ncapped: 0\ndecided_alone: 0\nescalate: none\nfound: none\nnext: first review\nleft: none\n"
-            ));
-            session.harness.acting(Caller::Session);
-            session.record_handback("s1");
-            returned(session.harness, "s1");
-            assert_eq!(pass(session), ["advance s1", "go"]);
-            session.verb("advance", &["--step", "s1", "--job", "advance-1"]);
-            let line = "advanced s1: run `record --step s1`";
-            assert_eq!(session.verb("watch", &[]), [line]);
-            session.verb("record", &["--step", "s1"]);
-            session.checkpoint();
+            advanced(owner, head);
             assert_eq!(pass(session), ["land s1", "go"]);
             let landed = session.verb("land", &["--step", "s1", "--prs", pr, "--heads", head]);
             let file = session.step_dir("s1").join("land-1.out");
@@ -149,7 +156,7 @@ mod baseline_tests {
 
     /// One scheduler pass of the session: the waiting list, `next`, whose
     /// lines it gives, and the session's own context.
-    fn pass(session: &Session) -> Vec<String> {
+    pub fn pass(session: &Session) -> Vec<String> {
         session.verb("waiting-check", &[]);
         let next = session.next();
         session.verb("context", &["--description", "session 1", "--driver"]);
@@ -222,20 +229,30 @@ mod baseline_tests {
         one_found(owner, head, true)
     }
 
-    fn one_found(owner: &Owner, head: &str, first: bool) -> (String, Counts) {
-        let panel = &owner.session.harness.panel;
-        panel.script(
+    /// Codex's next call has the one finding.
+    pub fn finds_one(harness: &Harness) {
+        harness.panel.script(
             "codex",
             &[Call::Says(
                 "## 1. blocking: the parser drops a line\ns1.txt:1\nit drops the last line\nFix: keep the last line\nblocking: 1   not blocking: 0",
             )],
         );
+    }
+
+    fn one_found(owner: &Owner, head: &str, first: bool) -> (String, Counts) {
+        finds_one(owner.session.harness);
         let end = if first {
             by_first(owner)
         } else {
             by_hand(owner)
         };
         assert_eq!(end, "answered 1 ran codex,sonnet failed -");
+        one_settled(owner, head, first)
+    }
+
+    /// Round 1's one finding from its triage to its settled check, the round's
+    /// own command having logged its lines where `first`.
+    pub fn one_settled(owner: &Owner, head: &str, first: bool) -> (String, Counts) {
         context(owner);
         owner.write(
             "triage-1.md",

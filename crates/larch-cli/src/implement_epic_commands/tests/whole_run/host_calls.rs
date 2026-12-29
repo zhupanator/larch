@@ -90,7 +90,7 @@ pub fn is_job(verb: &str) -> bool {
 fn operation(verb: &str) -> Operation {
     match verb {
         "loop-start" | "start-run" | "next" | "step" | "deadline" | "brief" | "clone" | "panel"
-        | "round-review" | "round" | "context" | "checks plan" | "waiting-check" => {
+        | "round-review" | "round" | "view" | "context" | "checks plan" | "waiting-check" => {
             Operation::Preparation
         }
         "checks run" | "shell check" | "ci-wait" | "review-first" | "review-panel"

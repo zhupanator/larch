@@ -12,12 +12,36 @@ pub fn programs() -> Programs {
     TokioProcessRunner::new(Arc::new(NoopProcessObserver))
 }
 
+/// What the thread that did `what` gave. A test's own panic goes on, so that
+/// nothing takes it for an answer.
+///
+/// # Errors
+/// The thread panicked.
+pub fn joined<T>(result: std::thread::Result<T>, what: &str) -> Result<T, String> {
+    result.map_err(|panic| {
+        if cfg!(test) {
+            std::panic::resume_unwind(panic);
+        }
+        format!("{what} panicked")
+    })
+}
+
+/// `work` for another thread, which starts its programs as this one does:
+/// outside a test every thread has the shared runner.
+#[cfg(not(test))]
+pub fn handed_on<T>(work: impl FnOnce() -> T) -> impl FnOnce() -> T {
+    work
+}
+
 #[cfg(test)]
-pub use given::{Programs, programs, set_test_programs, set_test_watchdog};
+pub use given::{Programs, handed_on, programs, set_test_programs, set_test_watchdog};
 
 #[cfg(test)]
 mod given {
-    use super::{Arc, NoopProcessObserver, TokioProcessRunner};
+    use super::{
+        super::bindings::{set_test_env, test_env},
+        Arc, NoopProcessObserver, TokioProcessRunner,
+    };
     use larch_core::{
         ExternalProcessRunner, ProcessCancellation, ProcessError, ProcessErrorKind, ProcessFuture,
         ProcessRequest,
@@ -48,6 +72,20 @@ mod given {
         static WATCHDOG: RefCell<Option<Watchdog>> = const { RefCell::new(None) };
         static GIVEN: RefCell<Option<Arc<dyn ExternalProcessRunner>>> =
             const { RefCell::new(None) };
+    }
+
+    /// `work` for another thread, which starts its programs and reads its
+    /// environment as this one does.
+    pub fn handed_on<T>(work: impl FnOnce() -> T) -> impl FnOnce() -> T {
+        let runner = GIVEN.with_borrow(Clone::clone);
+        let watchdog = WATCHDOG.with_borrow(Clone::clone);
+        let environment = test_env();
+        move || {
+            GIVEN.set(runner);
+            WATCHDOG.set(watchdog);
+            set_test_env(environment);
+            work()
+        }
     }
 
     /// This thread's verbs start their programs through `runner`.

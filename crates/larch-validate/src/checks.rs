@@ -1,4 +1,9 @@
-//! What a full validation runs, in order: what is cheap comes first.
+//! What a full validation runs, and what each step needs. The list goes from
+//! cheap to dear: a failure ends only what comes after it, see `run.rs`.
+//!
+//! Steps that don't need each other run at the same time, so no two of them may
+//! write the same file, but for coverage profiles, which LLVM locks. Clippy and the coverage build have a build directory
+//! each, and what runs larch besides the tests has a copy of it.
 
 use std::path::Path;
 
@@ -14,6 +19,9 @@ pub struct Places<'a> {
 fn pair(name: &str, value: impl Into<String>) -> (String, String) {
     (name.to_owned(), value.into())
 }
+
+/// The names of `secret_scans`. Nothing else starts before they have passed.
+const SCANS: [&str; 3] = ["secrets", "secrets-of-octopus-merges", "secrets-in-files"];
 
 /// The secret scans of the commits after `base`, and of the files at HEAD.
 /// The range is scanned as in CI: `--remerge-diff` shows what a merge adds to
@@ -31,17 +39,14 @@ pub fn secret_scans(places: &Places, base: &str) -> Vec<Step> {
          gitleaks detect --source \"$1\" --config .gitleaks.toml --redact --no-banner --no-git; \
          rm -rf \"$1\"";
     let copy = places.request.join("tree").display().to_string();
+    let [commits, merges, in_files] = SCANS;
     vec![
-        scan("secrets", &format!("--remerge-diff {base}..HEAD")),
+        scan(commits, &format!("--remerge-diff {base}..HEAD")),
         scan(
-            "secrets-of-octopus-merges",
+            merges,
             &format!("--diff-merges=first-parent --min-parents=3 {base}..HEAD"),
         ),
-        Step::new(
-            "secrets-in-files",
-            places.root,
-            &["sh", "-c", files, "scan", &copy],
-        ),
+        Step::new(in_files, places.root, &["sh", "-c", files, "scan", &copy]),
     ]
 }
 
@@ -66,14 +71,18 @@ fn with_make(name: &str, places: &Places, script: &str, arguments: &[&str]) -> S
     let script = format!("{THROUGH_MAKE}{script}");
     let mut argv = vec!["sh", "-ec", &script, "check"];
     argv.extend_from_slice(arguments);
-    let ends = places.request.join("make").display().to_string();
+    // Each step writes the codes of its own recipes.
+    let ends = places.request.join("make").join(name);
+    let ends = ends.display().to_string();
     Step::new(name, places.root, &argv).with_env(&[pair("MAKE_ENDS", ends)])
 }
 
-/// The linters, all of them whatever fails, before anything is compiled.
-pub fn linters(places: &Places) -> Step {
-    let script = "through_make -k -j 8 validate-linters";
-    with_make("linters", places, script, &[])
+/// The linters, all of them whatever fails. With `changed`, those that take
+/// files get the changed ones only.
+pub fn linters(places: &Places, changed: bool) -> Step {
+    let changed = if changed { " VALIDATE_CHANGED=1" } else { "" };
+    let script = format!("through_make -k -j 8 validate-linters{changed}");
+    with_make("linters", places, &script, &[])
 }
 
 /// The steps that fetch. Their failure says nothing about the code.
@@ -82,7 +91,7 @@ pub const FETCHES: [&str; 2] = ["crates", "advisories"];
 /// Get the crates, the index and the advisories, so that the checks after it
 /// judge without the network. The crates are fetched for a copy, where Cargo may
 /// bring `Cargo.lock` up to date: whether it is so is a check of the code.
-pub fn dependencies(places: &Places) -> Vec<Step> {
+fn dependencies(places: &Places) -> Vec<Step> {
     let copy = places.request.join("crates").display().to_string();
     let [crates, advisories] = FETCHES;
     let fetch = "rm -rf \"$1\"; mkdir -p \"$1\"; git archive HEAD | tar -x -C \"$1\"; \
@@ -91,19 +100,21 @@ pub fn dependencies(places: &Places) -> Vec<Step> {
     let settings = "cargo metadata --locked --offline --format-version 1 > /dev/null; \
          cargo deny --locked --offline --all-features check sources";
     vec![
-        Step::new(crates, places.root, &["sh", "-ec", fetch, "fetch", &copy]),
-        Step::new("dependency-settings", places.root, &["sh", "-ec", settings]),
+        Step::new(crates, places.root, &["sh", "-ec", fetch, "fetch", &copy]).after(&SCANS),
+        Step::new("dependency-settings", places.root, &["sh", "-ec", settings]).after(&[crates]),
         Step::new(
             advisories,
             places.root,
             &["cargo", "deny", "--locked", "--all-features", "fetch"],
-        ),
+        )
+        .after(&["dependency-settings"]),
     ]
 }
 
-/// The checks that need no coverage build.
-pub fn uninstrumented(places: &Places) -> Vec<Step> {
+/// The checks that need no coverage build. They judge what was fetched.
+fn uninstrumented(places: &Places) -> Vec<Step> {
     let root = places.root;
+    let fetched = &FETCHES[1..];
     let plain = [
         pair("CARGO_PROFILE_DEV_DEBUG", "0"),
         pair("CARGO_PROFILE_TEST_DEBUG", "0"),
@@ -120,8 +131,11 @@ pub fn uninstrumented(places: &Places) -> Vec<Step> {
                 "--all-features",
                 "check",
             ],
-        ),
-        with_make("clippy", places, "through_make rust-clippy", &[]).with_env(&plain),
+        )
+        .after(fetched),
+        with_make("clippy", places, "through_make rust-clippy", &[])
+            .with_env(&plain)
+            .after(fetched),
     ]
 }
 
@@ -151,12 +165,19 @@ fn counted(name: &str, root: &Path, argv: &[&str]) -> Step {
 
 /// Everything that uses the one coverage build, with that build. `clean` and
 /// `report` get the name of the profiles alone: they find the directory.
-pub fn instrumented(places: &Places, threads: u32) -> Vec<Step> {
+///
+/// On a Mac, Cargo removes `debug/larch` and copies it there again whenever it
+/// starts, also when nothing has changed. So whatever runs larch beside the
+/// tests gets a copy of its own. The copy replaces an old one by a new file,
+/// since macOS ends a program whose file was written over.
+fn instrumented(places: &Places, threads: u32) -> Vec<Step> {
     let root = places.root;
-    let larch = root
-        .join("target/llvm-cov-target/debug/larch")
-        .display()
-        .to_string();
+    let larch = root.join("target/validate/built/larch");
+    let larch = larch.display().to_string();
+    // The new file shares its blocks with the old one where the disk can do so.
+    let build = "cargo test --workspace --all-features --locked --no-run
+         mkdir -p \"${1%/*}\"; rm -f \"$1\"; built=target/llvm-cov-target/debug/larch
+         cp -c \"$built\" \"$1\" 2>/dev/null || cp \"$built\" \"$1\"";
     let plugin = places.request.join("plugin").display().to_string();
     let report = places.request.join("lcov.info").display().to_string();
     let threads = threads.to_string();
@@ -179,19 +200,18 @@ pub fn instrumented(places: &Places, threads: u32) -> Vec<Step> {
         with_make(name, places, script, &[&plugin])
             .with_env(&runtime)
             .with_env(&uncounted)
+            .after(&["build"])
     };
     vec![
         // Old executables in the directory can only lower the figure, so the
         // build is kept; profiles are this run's alone.
         Step::new("old-profiles", root, &["cargo", "llvm-cov", "clean", "--profraw-only"])
-            .with_env(profiles),
-        counted(
-            "build",
-            root,
-            &["cargo", "test", "--workspace", "--all-features", "--locked", "--no-run"],
-        ),
+            .with_env(profiles)
+            .after(&FETCHES[1..]),
+        counted("build", root, &["sh", "-ec", build, "build", &larch]).after(&["old-profiles"]),
         counted("policy-scan", root, &["scripts/larch.sh", "lint", "all"])
-            .with_env(&runtime),
+            .with_env(&runtime)
+            .after(&["build"]),
         own(
             "agent-sync",
             "scripts/larch.sh generate check
@@ -221,7 +241,9 @@ pub fn instrumented(places: &Places, threads: u32) -> Vec<Step> {
                 "cargo", "test", "--workspace", "--all-features", "--locked", "--no-fail-fast",
                 "--", "--test-threads", &threads,
             ],
-        ),
+        )
+        // Some tests depend on time, so nothing compiles beside them.
+        .after(&["clippy", "build"]),
         Step::new(
             "coverage",
             root,
@@ -230,13 +252,25 @@ pub fn instrumented(places: &Places, threads: u32) -> Vec<Step> {
                 "--fail-under-lines", MIN_LINES, "--lcov", "--output-path", &report,
             ],
         )
-        .with_env(profiles),
+        .with_env(profiles)
+        .after(&["policy-scan", "tests-and-doctests"]),
         Step::new(
             "test-homes",
             root,
             &["crates/larch-test-support/isolation/run-test.sh", "--clean"],
-        ),
+        )
+        .after(&["shell-harnesses", "tests-and-doctests"]),
     ]
+}
+
+/// Everything, from cheap to dear.
+pub fn all(places: &Places, base: &str, threads: u32) -> Vec<Step> {
+    let mut steps = secret_scans(places, base);
+    steps.push(linters(places, false).after(&SCANS));
+    steps.extend(dependencies(places));
+    steps.extend(uninstrumented(places));
+    steps.extend(instrumented(places, threads));
+    steps
 }
 
 #[cfg(test)]
@@ -244,6 +278,7 @@ mod tests {
     use super::*;
     use crate::fake::starts;
     use crate::host::{CALL, Host, Machine};
+    use std::collections::BTreeSet;
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
 
@@ -306,13 +341,106 @@ mod tests {
         }
     }
 
-    #[test]
-    fn nothing_but_the_tests_and_the_policy_scan_adds_to_the_coverage() {
+    fn every_step() -> Vec<Step> {
         let places = Places {
             root: Path::new("/clone"),
             request: Path::new("/request"),
         };
-        let counted: Vec<String> = instrumented(&places, 8)
+        all(&places, "base", 8)
+    }
+
+    /// All that a step waits for, directly or not.
+    fn before(steps: &[Step], name: &str) -> BTreeSet<String> {
+        let step = steps.iter().find(|step| step.name == name);
+        let needs = &step.expect("a step").needs;
+        let mut all: BTreeSet<String> = needs.iter().cloned().collect();
+        for need in needs {
+            all.extend(before(steps, need));
+        }
+        all
+    }
+
+    #[test]
+    fn a_step_needs_only_steps_before_it_and_all_of_them_need_the_secret_scans() {
+        let steps = every_step();
+        for (at, step) in steps.iter().enumerate() {
+            for need in &step.needs {
+                assert!(
+                    steps[..at].iter().any(|one| one.name == *need),
+                    "{} needs {need}",
+                    step.name
+                );
+            }
+            let scan = SCANS.contains(&step.name.as_str());
+            let after = before(&steps, &step.name);
+            assert_eq!(!scan, SCANS.iter().all(|one| after.contains(*one)));
+        }
+    }
+
+    #[test]
+    fn a_step_waits_for_what_it_uses() {
+        let steps = every_step();
+        for (name, needs) in [
+            ("advisories", "dependency-settings"),
+            ("dependency-policy", "advisories"),
+            ("clippy", "crates"),
+            ("build", "advisories"),
+            // The profiles of the build are among those counted.
+            ("build", "old-profiles"),
+            ("shell-harnesses", "build"),
+            ("tests-and-doctests", "build"),
+            ("coverage", "policy-scan"),
+            ("coverage", "tests-and-doctests"),
+            ("tests-and-doctests", "clippy"),
+            ("test-homes", "tests-and-doctests"),
+            // Some harnesses have a home there too.
+            ("test-homes", "shell-harnesses"),
+        ] {
+            assert!(before(&steps, name).contains(needs), "{name}: {needs}");
+        }
+    }
+
+    #[test]
+    fn steps_that_run_at_the_same_time_have_their_own_places() {
+        let steps = every_step();
+        let set = |name: &str, setting: &str| {
+            let step = steps.iter().find(|step| step.name == name).expect("a step");
+            let mut all = step.env.iter();
+            all.find(|(name, _)| name == setting)
+                .map(|(_, value)| value.clone())
+        };
+        // Cargo replaces its own copy of larch when the tests start.
+        let larch = Some("/clone/target/validate/built/larch".to_owned());
+        assert_eq!(set("policy-scan", "LARCH_BINARY"), larch);
+        let uncounted = Some("/request/uncounted-%4m.profraw".to_owned());
+        for name in [
+            "agent-sync",
+            "contains-pins",
+            "plugin",
+            "bootstrap",
+            "shell-harnesses",
+        ] {
+            assert_eq!(set(name, "LARCH_BINARY"), larch, "{name}");
+            // LLVM locks a file that programs share.
+            assert_eq!(set(name, "LLVM_PROFILE_FILE"), uncounted, "{name}");
+            let ends = Some(format!("/request/make/{name}"));
+            assert_eq!(set(name, "MAKE_ENDS"), ends);
+        }
+        for name in ["linters", "clippy"] {
+            let ends = Some(format!("/request/make/{name}"));
+            assert_eq!(set(name, "MAKE_ENDS"), ends);
+        }
+        // Without the setting Cargo builds in `target`.
+        assert_eq!(set("clippy", "CARGO_TARGET_DIR"), None);
+        let own = Some("/clone/target/llvm-cov-target".to_owned());
+        for name in ["build", "tests-and-doctests"] {
+            assert_eq!(set(name, "CARGO_TARGET_DIR"), own);
+        }
+    }
+
+    #[test]
+    fn nothing_but_the_tests_and_the_policy_scan_adds_to_the_coverage() {
+        let counted: Vec<String> = every_step()
             .into_iter()
             .filter(|step| step.argv.iter().any(|word| word.contains("show-env")))
             .map(|step| step.name)

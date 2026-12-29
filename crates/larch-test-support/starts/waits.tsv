@@ -302,7 +302,7 @@ crates/larch-cli/tests/bgjob.rs	dead_recovery_ignores_termination_evidence_for_a
 crates/larch-cli/tests/bgjob.rs	dead_recovery_ignores_termination_evidence_for_a_different_daemon_pid	time limit	1	let deadline = Instant::now() + DEADLINE;
 crates/larch-cli/tests/bgjob.rs	dead_recovery_ignores_termination_evidence_for_a_different_daemon_pid	time limit	1	while Instant::now() < deadline
 crates/larch-cli/tests/bgjob.rs	direct_child_pid	sleep	1	sleep(POLL);
-crates/larch-cli/tests/bgjob.rs	direct_child_pid	time limit	1	let deadline = Instant::now() + DEADLINE;
+crates/larch-cli/tests/bgjob.rs	direct_child_pid	time limit	1	let deadline = Instant::now() + HANGS;
 crates/larch-cli/tests/bgjob.rs	direct_child_pid	time limit	1	while Instant::now() < deadline {
 crates/larch-cli/tests/bgjob.rs	direct_start_revalidates_raced_merge_result_env	sleep	1	"printf 'CUSTOM=raced\\n' > \"$1\"; : > \"$2\"; while [ ! -f \"$3\" ]; do sleep 0.05; done",
 crates/larch-cli/tests/bgjob.rs	direct_start_revalidates_raced_merge_result_env	sleep	1	sleep(POLL);
@@ -336,7 +336,7 @@ crates/larch-cli/tests/bgjob.rs	reap_retries_a_stale_malformed_recovery_lease_wi
 crates/larch-cli/tests/bgjob.rs	reap_retries_a_stale_malformed_recovery_lease_without_stranding_the_child_group	time limit	1	let deadline = Instant::now() + DEADLINE;
 crates/larch-cli/tests/bgjob.rs	reap_retries_a_stale_malformed_recovery_lease_without_stranding_the_child_group	time limit	1	while pid_is_live(entry.daemon.pid) && Instant::now() < deadline {
 crates/larch-cli/tests/bgjob.rs	registry_row	sleep	1	sleep(POLL);
-crates/larch-cli/tests/bgjob.rs	registry_row	time limit	1	let deadline = Instant::now() + DEADLINE;
+crates/larch-cli/tests/bgjob.rs	registry_row	time limit	1	let deadline = Instant::now() + HANGS;
 crates/larch-cli/tests/bgjob.rs	registry_row	time limit	1	while Instant::now() < deadline {
 crates/larch-cli/tests/bgjob.rs	result_publication_failure_retains_a_recoverable_transaction	time limit	1	Instant::now() < deadline,
 crates/larch-cli/tests/bgjob.rs	result_publication_failure_retains_a_recoverable_transaction	time limit	1	let deadline = Instant::now() + DEADLINE;
@@ -352,18 +352,18 @@ crates/larch-cli/tests/bgjob.rs	stop_ends_a_term_resistant_job_and_a_running_wai
 crates/larch-cli/tests/bgjob.rs	stop_refuses_the_job_of_another_step_with_the_same_registry_name	sleep	1	.args(["--", "/bin/sleep", "60"])
 crates/larch-cli/tests/bgjob.rs	the_registry_row_records_the_named_clone_path_or_the_launch_directory	sleep	1	.args(["--", "/bin/sh", "-c", "sleep 2"])
 crates/larch-cli/tests/bgjob.rs	wait_for_file	sleep	1	sleep(POLL);
-crates/larch-cli/tests/bgjob.rs	wait_for_file	time limit	1	let deadline = Instant::now() + DEADLINE;
+crates/larch-cli/tests/bgjob.rs	wait_for_file	time limit	1	let deadline = Instant::now() + HANGS;
 crates/larch-cli/tests/bgjob.rs	wait_for_file	time limit	1	while Instant::now() < deadline {
 crates/larch-cli/tests/bgjob.rs	wait_for_program	sleep	1	sleep(POLL);
 crates/larch-cli/tests/bgjob.rs	wait_for_program	time limit	1	let deadline = Instant::now() + DEADLINE;
 crates/larch-cli/tests/bgjob.rs	wait_for_program	time limit	1	while Instant::now() < deadline {
-crates/larch-cli/tests/bgjob.rs	wait_until_settled	time limit	1	let deadline = Instant::now() + DEADLINE;
+crates/larch-cli/tests/bgjob.rs	wait_until_settled	time limit	1	let deadline = Instant::now() + HANGS;
 crates/larch-cli/tests/bgjob.rs	wait_until_settled	time limit	1	while Instant::now() < deadline {
 crates/larch-cli/tests/bgjob.rs	wait_until_settled_without_lease	sleep	1	sleep(POLL);
-crates/larch-cli/tests/bgjob.rs	wait_until_settled_without_lease	time limit	1	let deadline = Instant::now() + DEADLINE;
+crates/larch-cli/tests/bgjob.rs	wait_until_settled_without_lease	time limit	1	let deadline = Instant::now() + HANGS;
 crates/larch-cli/tests/bgjob.rs	wait_until_settled_without_lease	time limit	1	while Instant::now() < deadline {
 crates/larch-cli/tests/bgjob.rs	written_pid	sleep	1	sleep(POLL);
-crates/larch-cli/tests/bgjob.rs	written_pid	time limit	1	let deadline = Instant::now() + DEADLINE;
+crates/larch-cli/tests/bgjob.rs	written_pid	time limit	1	let deadline = Instant::now() + HANGS;
 crates/larch-cli/tests/bgjob.rs	written_pid	time limit	1	while Instant::now() < deadline {
 crates/larch-cli/tests/ci_launcher_commands.rs	a_timed_out_claude_launch_publishes_the_timeout_exit	sleep	1	vendor_fixture(&fixture.path, "claude", "#!/bin/sh\nsleep 30\n");
 crates/larch-cli/tests/ci_launcher_commands.rs	a_timed_out_codex_launch_publishes_the_stall_record	sleep	1	vendor_fixture(&fixture.path, "codex", "#!/bin/sh\nsleep 30\n");

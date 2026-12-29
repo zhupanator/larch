@@ -159,7 +159,7 @@ impl StoredGit {
     /// already, and returns filesystem errors.
     ///
     /// # Panics
-    /// On macOS as [`RunFolder::new`] does.
+    /// On macOS as [`crate::RunFolder::new`] does.
     pub fn unpack(self, part: &str, directory: &Path, workspace: &Path) -> io::Result<()> {
         static READ: [OnceLock<Result<Vec<Entry>, String>>; StoredGit::ALL.len()] =
             [const { OnceLock::new() }; StoredGit::ALL.len()];

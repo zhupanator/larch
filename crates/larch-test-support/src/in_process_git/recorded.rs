@@ -20,8 +20,7 @@ use std::{
 };
 
 use git2::{
-    Commit, DiffOptions, ObjectType, Oid, Repository, RepositoryState, Status, TreeWalkMode,
-    TreeWalkResult,
+    Commit, DiffOptions, ObjectType, Oid, Repository, RepositoryState, TreeWalkMode, TreeWalkResult,
 };
 use larch_core::{
     ChildEnvironment, ExternalProcessRunner, ExternalProgram, ProcessCancellation, ProcessError,
@@ -301,14 +300,8 @@ fn question(directory: &Path, arguments: &[&str]) -> Result<Option<Question>, St
     if arguments[0] == "merge" {
         question.head = Some(commit_of(&repository, "HEAD")?.id().to_string());
         question.branch = current_branch(&repository)?;
-        let theirs = commit_of(&repository, commits[0])?.tree().map_err(said)?;
         let changes = repository.statuses(None).map_err(said)?;
-        let beside = changes.iter().any(|change| {
-            // A file that git ignores stays, unless the merge writes one there.
-            let path = Path::new(change.path().unwrap_or_default());
-            change.status() != Status::IGNORED || theirs.get_path(path).is_ok()
-        });
-        if repository.state() != RepositoryState::Clean || beside {
+        if repository.state() != RepositoryState::Clean || !changes.is_empty() {
             unsupported("a merge beside other changes");
         }
     }

@@ -1287,3 +1287,46 @@ fn line_ending_attributes_are_refused_beside_a_carriage_return() {
     fs::write(folder.path().join("one"), "one\r\n").expect("write");
     git(folder.path(), &["add", "."]);
 }
+
+/// Where that can't be told, or isn't so, a later command refuses them too.
+#[cfg(unix)]
+#[test]
+fn line_ending_attributes_are_refused_beside_anything_but_plain_files() {
+    const LINE: &str = "* text=auto eol=lf\n";
+    type Change = fn(&Path);
+    let changes: [(&str, Change); 4] = [
+        ("a carriage return", |at| {
+            fs::write(at.join("one"), "one\r\n").expect("write");
+        }),
+        ("a link", |at| {
+            fs::remove_file(at.join("one")).expect("remove");
+            std::os::unix::fs::symlink("two", at.join("one")).expect("link");
+        }),
+        ("a pipe", |at| {
+            fs::remove_file(at.join("one")).expect("remove");
+            nix::unistd::mkfifo(&at.join("one"), nix::sys::stat::Mode::S_IRWXU).expect("pipe");
+        }),
+        ("other attributes in the index", |at| {
+            fs::write(at.join(".gitattributes"), "* text\n").expect("write");
+            installed(at, &["add", ".gitattributes"]).expect("staged");
+            fs::write(at.join(".gitattributes"), LINE).expect("write");
+        }),
+    ];
+    for (what, change) in changes {
+        let folder = RunFolder::new();
+        let at = folder.path();
+        git(at, &["init", "-q"]);
+        fs::write(at.join(".gitattributes"), LINE).expect("write");
+        fs::write(at.join("one"), "one\n").expect("write");
+        git(at, &["add", "."]);
+        change(at);
+        let said = *std::panic::catch_unwind(|| git(at, &["status", "--porcelain"]))
+            .expect_err(what)
+            .downcast::<String>()
+            .expect("text");
+        assert!(
+            said.contains("a command under attributes"),
+            "{what}: {said}"
+        );
+    }
+}

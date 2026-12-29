@@ -36,8 +36,20 @@ const JOB_BUDGET: Duration = Duration::from_mins(125);
 /// What a job keeps for its forge reads and posts.
 const FORGE_TIME: Duration = Duration::from_mins(5);
 
-/// Between two looks at what another call holds.
-const POLL: Duration = Duration::from_millis(200);
+/// Between two looks at what another call holds; shorter in the tests, whose
+/// calls hold it for no time.
+const POLL: Duration = Duration::from_millis(if cfg!(test) { 5 } else { 200 });
+
+#[cfg(test)]
+thread_local! {
+    static WAITS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// How often this thread's calls waited for what another one held.
+#[cfg(test)]
+pub fn test_waits() -> u32 {
+    WAITS.get()
+}
 
 /// Why a call goes on to no CLI.
 pub(super) enum Unheld {
@@ -214,6 +226,8 @@ impl Apart {
                 why()
             )));
         }
+        #[cfg(test)]
+        WAITS.set(WAITS.get() + 1);
         tokio::time::sleep(POLL).await;
         Ok(())
     }

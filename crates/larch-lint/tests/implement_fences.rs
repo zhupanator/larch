@@ -138,7 +138,7 @@ fn launcher_problems(body: &[&str]) -> Vec<String> {
     if !regex(r"^[A-Za-z0-9_][A-Za-z0-9_./-]*\.sh$").is_match(target) || target.contains("..") {
         problems.push(format!("target is no .sh path below the repository: {target}"));
     }
-    if has_control_logic(line) && line != BEST_EFFORT_TIMING {
+    if has_control_logic(line) {
         problems.push("holds shell control logic".to_owned());
     }
     if regex(r"/(token|timing)-(ledger|report)\.sh([^a-zA-Z0-9_]|$)").is_match(line) {
@@ -163,7 +163,7 @@ fn fence_problems(source: &str) -> (Vec<String>, usize, usize) {
             ("ship seed-initial-state", true),
             ("session read-key", true),
             ("scripts/larch.sh timing report", true),
-            (TELEMETRY_MARK, body != BEST_EFFORT_TIMING),
+            (TELEMETRY_MARK, true),
             ("plan-block read", body.contains("larch.sh")),
             ("gh issue view", true),
         ] {
@@ -218,7 +218,6 @@ fn a_bad_fence_is_found() {
     let fence = |body: &str| fence_problems(&format!("text\n```bash\n{body}\n```\n")).0;
     let call = format!("{LAUNCHER}scripts/larch.sh bgjob wait");
     assert_eq!(fence(&call), [] as [&str; 0]);
-    assert_eq!(fence(BEST_EFFORT_TIMING), [] as [&str; 0]);
     for (body, problem) in [
         (format!("{call}\n{call}"), "holds 2 lines"),
         (format!("# why\n{call}"), "holds 2 lines"),
@@ -234,6 +233,7 @@ fn a_bad_fence_is_found() {
         (format!("{LAUNCHER}scripts/larch.sh plan-block read"), "must not call"),
         (format!("{LAUNCHER}scripts/larch.sh timing report"), "must not call"),
         (format!("{LAUNCHER}{TELEMETRY_MARK} --label x"), "must not call"),
+        (BEST_EFFORT_TIMING.to_owned(), "must not call"),
         (format!("{LAUNCHER}scripts/x.sh 8-pre-ship"), "must not call"),
         (
             r#""${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" implement preflight --issue 1"#.to_owned(),

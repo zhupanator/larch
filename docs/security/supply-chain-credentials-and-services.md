@@ -56,7 +56,6 @@ The `CI` workflow handles pull requests, merge groups, and manual diagnosis,
 and checks each push to `main` once more through
 `.github/workflows/after-merge.yaml`. It is read-only for production caches. A
 push to `main` also runs
-`.github/workflows/macos-tests.yaml`, which uses no cache, and
 `.github/workflows/main-cache-publication.yaml`, whose admission job refuses
 any event or ref other than `push` or `workflow_dispatch` on
 `refs/heads/main`.
@@ -328,12 +327,11 @@ embeds a local path. It packages only `larch` and `LICENSE` with normalized
 archive metadata and uploads the archive to the draft Release.
 
 The release runs no test itself. CI tests the release PR on Linux, and the
-ruleset of `main` requires those checks on a branch that is up to date, with no
-bypass, so the merged tree is the tested one. After the merge, the
-`.github/workflows/macos-tests.yaml` workflow tests the commit on a Mac.
-That run is informational: `/release` neither waits for it nor reads its
-result. The workflow has only `contents: read`, and uses no secret and no
-cache.
+ruleset of `main` requires those checks, with no bypass. It doesn't ask that the
+branch is up to date, so the merged tree can differ from the tested one. The CI
+run after the merge tests that tree, also on Linux. No CI job tests on a Mac:
+`make validate` does so before a merge, and `/release` doesn't check that it ran.
+See "What covers macOS" in `docs/validate.md`.
 
 `larch release prebuild` can compile the release branch commit earlier, while
 its PR is in CI. It uses the same fixed environment and publishes

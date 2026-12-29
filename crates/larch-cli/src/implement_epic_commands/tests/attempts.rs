@@ -15,16 +15,20 @@ mod attempts_tests {
         steps, unfinished, waitlist,
     };
     use larch_core::implement_epic::{
+        approvals,
         ci::Conclusion,
-        forge::{Branch, ChangeState, ChildStatus, ForgeKind, Mergeability},
+        forge::{Branch, ChangeState, ChildStatus, ForgeKind, MergeResult, Mergeability, Moved},
         handback::recording::digest,
+        landing::SentMerge,
+        last_line,
         table::{StateTable, Step, StepKind, StepState, WaitingKind},
     };
-    use larch_test_support::CallHook;
+    use larch_test_support::{CallHook, FakeRunForge};
     use std::{
         fs,
         os::unix::fs::{PermissionsExt as _, symlink},
         path::Path,
+        sync::Arc,
     };
 
     const KINDS: [ForgeKind; 2] = [ForgeKind::GitHub, ForgeKind::GitLab];
@@ -117,6 +121,152 @@ mod attempts_tests {
         fs::create_dir_all(&dir).expect("bgjob");
         fs::write(dir.join(format!("{name}.stdout.log")), output).expect("log");
         fs::write(dir.join(format!("{name}.result.env")), "BGJOB_RC=0\n").expect("env");
+    }
+
+    /// A repository that moves before the merge, or once one was sent, ends
+    /// the landing with the documented last line, asks nothing again after a
+    /// wait, sends no merge twice, and leaves no lock. A merge whose outcome
+    /// is not known stays kept as sent, and one refused for certain does not
+    /// (#10130).
+    #[test]
+    fn a_repository_that_moves_ends_the_landing_blocked() {
+        for (at, merges, kept) in [
+            ("read_change", 0, false),
+            ("merge", 0, false),
+            ("lost", 1, true),
+            ("refused", 0, false),
+        ] {
+            let world = stacks(ForgeKind::GitHub);
+            let forge = world.forge.clone();
+            let moves = CallHook(Box::new(move || {
+                forge.state().moved = Some(Moved {
+                    from: "o/r".to_owned(),
+                    id: Some(7),
+                    to: Some("new/r".to_owned()),
+                });
+            }));
+            let one = pr(&world, 11);
+            let (operation, hook) = if matches!(at, "lost" | "refused") {
+                // The first PR's merge is answered so, and the next read meets
+                // the move.
+                if at == "lost" {
+                    world.forge.state().lost_merges.insert(one);
+                } else {
+                    let refused = MergeResult::Refused("Base branch was modified.".to_owned());
+                    let merges = &mut world.forge.state().merges;
+                    merges.insert(one, [refused].into());
+                }
+                let forge = world.forge.clone();
+                let sent = move || {
+                    let before = &mut forge.state().before;
+                    before.insert("read_change".to_owned(), moves);
+                };
+                ("merge", CallHook(Box::new(sent)))
+            } else {
+                (at, moves)
+            };
+            // The guard ends with the statement: the landing takes the lock.
+            world
+                .forge
+                .state()
+                .before
+                .insert(operation.to_owned(), hook);
+            let started = world.pace.now();
+            let step = world.run.step_dir("s1").expect("step");
+            let mut sent = None;
+            for _ in 0..2 {
+                let output = landed(&world, "s1");
+                let last = last_line(&output).to_owned();
+                let documented = "blocked moved: the repository o/r has moved to new/r";
+                assert!(last.starts_with(documented), "{at}: {last}");
+                assert!(last.contains("loop-relocate"), "{at}: {last}");
+                record(&world, "s1", &output).expect("land-record takes it");
+                let now = fs::read_to_string(step.join("merge-sent.tsv")).ok();
+                assert_eq!(now.is_some(), kept, "{at}");
+                assert!(sent.is_none() || sent == now, "{at}: sent again");
+                sent = now;
+            }
+            assert_eq!(world.pace.now(), started, "{at}: asked again after a wait");
+            let calls = world.forge.state().calls.clone();
+            let sent = calls.iter().filter(|call| call.starts_with("merge "));
+            assert_eq!(sent.count(), merges, "{at}: {calls:?}");
+            assert!(!step.join("landing.lock").exists(), "{at}");
+            let log = fs::read_to_string(step.join("log.md")).unwrap_or_default();
+            let refusals = log.matches("merge refused ").count();
+            assert_eq!(refusals, usize::from(at == "refused"), "{at}: {log}");
+        }
+    }
+
+    /// Have `o/r` moved from the `reads`th next `read` of a PR on. A read of
+    /// it after that is logged as `asked again`.
+    fn moves_after(forge: &Arc<FakeRunForge>, read: &'static str, reads: u32) {
+        let own = Arc::clone(forge);
+        let hook = CallHook(Box::new(move || {
+            if reads > 1 {
+                return moves_after(&own, read, reads - 1);
+            }
+            let mut state = own.state();
+            state.moved = Some(Moved {
+                from: "o/r".to_owned(),
+                id: Some(7),
+                to: Some("new/r".to_owned()),
+            });
+            for later in ["read_change", "queued"] {
+                let own = Arc::clone(&own);
+                let again = move || own.state().calls.push("asked again".to_owned());
+                let again = CallHook(Box::new(again));
+                state.before.insert(later.to_owned(), again);
+            }
+        }));
+        let before = &mut forge.state().before;
+        before.insert(read.to_owned(), hook);
+    }
+
+    /// Whichever read of a landing meets the move, of a PR or of its place in
+    /// the queue, its last line is the documented one, and an earlier landing's
+    /// merge that was not settled before stays kept as sent. Nothing is read
+    /// after a look at the queue that met it (#10130).
+    #[test]
+    fn a_move_met_by_any_read_of_a_landing_is_its_last_line() {
+        for (read, queue) in [("read_change", false), ("queued", true)] {
+            moves_at_each(read, queue);
+        }
+    }
+
+    fn moves_at_each(read: &'static str, queue: bool) {
+        let mut checked = 0;
+        for reads in 1.. {
+            let world = stacks(ForgeKind::GitHub);
+            let step = world.run.step_dir("s1").expect("step");
+            let sent = SentMerge {
+                pr: pr(&world, 11),
+                head: sha(11),
+                agreed: sha(11),
+                queue,
+                at: 0,
+            };
+            fs::write(step.join("merge-sent.tsv"), sent.line()).expect("sent");
+            moves_after(&world.forge, read, reads);
+            let output = landed(&world, "s1");
+            if last_line(&output) == "merged s1" {
+                assert!(reads > 4, "{reads} reads");
+                break;
+            }
+            let last = last_line(&output);
+            assert!(last.starts_with("blocked moved: "), "{reads}: {output}");
+            assert!(last.contains("loop-relocate"), "{reads}: {output}");
+            let again = |call: &String| call == "asked again";
+            let again = world.forge.state().calls.iter().any(again);
+            assert!(!(queue && again), "{reads}");
+            let kept = fs::read_to_string(step.join("merge-sent.tsv")).ok();
+            let log = fs::read_to_string(step.join("log.md")).unwrap_or_default();
+            if log.contains("sent by an earlier landing") {
+                checked += 1;
+                assert_eq!(kept, Some(sent.line()), "{reads}: {log}");
+            }
+        }
+        // At least each read of the merge's check, and the last look after them.
+        assert!(checked > approvals::TRIES, "{checked}");
     }
 
     #[test]

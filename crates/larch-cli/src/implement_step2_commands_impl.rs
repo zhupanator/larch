@@ -1802,7 +1802,9 @@ mod impl_tests {
     #[test]
     fn working_tree_reports_staged_unstaged_and_untracked_paths() {
         let repo = test_committed_repo();
-        test_write_fixture(&repo.path().join("a.txt"), "two\n");
+        // Of another length: gix compares whole seconds, so it can miss a text of the
+        // same length that was written in the second of the first.
+        test_write_fixture(&repo.path().join("a.txt"), "changed\n");
         test_write_fixture(&repo.path().join("staged.txt"), "s\n");
         git(repo.path(), &["add", "staged.txt"]);
         test_write_fixture(&repo.path().join("untracked.txt"), "u\n");

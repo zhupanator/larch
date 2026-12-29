@@ -1065,6 +1065,7 @@ fn a_lost_install_and_a_foreign_marketplace_are_named() {
     fs::remove_file(root.join("bin/larch")).expect("not yet there");
     fs::write(own.join("plugins/installed_plugins.json"), "{}").expect("registry");
     fs::write(own.join("legacy"), "").expect("legacy");
+    fs::write(own.join("forget"), "").expect("forget");
     harness.other(Some(&own), "user", "user", "-");
     let row = own.join("others/user");
     let current = fs::read_to_string(&row).expect("row").replace("1.0.0", "2.0.0");
@@ -1075,12 +1076,15 @@ fn a_lost_install_and_a_foreign_marketplace_are_named() {
         .env("CLAUDE_CONFIG_DIR", &own);
     let said = said(&mut command);
     let warned = warnings(&said);
-    assert_eq!(warned.len(), 2, "{said}");
+    assert_eq!(warned.len(), 3, "{said}");
     assert!(warned[0].contains("no longer in the plugin list for project scope"), "{said}");
     assert!(warned[0].contains("plugin update larch@larch-local failed"), "{said}");
     assert!(warned[0].contains("claude plugin install larch@larch-local --scope project"), "{said}");
     assert!(!warned[0].contains("plugin uninstall"), "{said}");
     assert!(warned[1].contains("was left as it is in the plugin registry of "), "{said}");
+    // No command against that marketplace, also for a row that is gone.
+    assert!(warned[2].contains("no longer in the plugin list for user scope"), "{said}");
+    assert!(!warned[2].contains("plugin install"), "{said}");
     assert!(!root.join("bin/larch").exists(), "{said}");
 }
 
@@ -1117,7 +1121,7 @@ fn a_registry_that_fails_after_its_update_is_not_taken_for_empty() {
         assert!(!said.contains("plugin install larch"), "{flag}: {said}");
         let warned = warnings(&said);
         assert!(warned.iter().any(|line| line.contains("not a regular file")), "{flag}: {said}");
-        assert!(warned.iter().any(|line| line.contains("not installed yet")), "{flag}: {said}");
+        assert!(warned.iter().any(|line| line.contains("executable is not installed in")), "{flag}: {said}");
         assert_eq!(warned.len(), 4, "{said}");
         if flag == "damage_rows_after_update" {
             let named = "not readable in the plugin list";
@@ -1148,7 +1152,9 @@ fn an_install_for_the_home_directory_is_named_with_its_repair() {
 fn the_registry_of_another_account_is_upgraded_and_nothing_in_it_is_run() {
     for (state, warned) in [
         ("whole", ""),
-        ("no-executable", "larch's executable is not installed yet"),
+        ("no-executable", "Install it in a terminal outside Claude Code: CLAUDE_PLUGIN_ROOT="),
+        ("fail-late", "Install it in a terminal outside Claude Code: CLAUDE_PLUGIN_ROOT="),
+        ("other-release", "does not hold larch 2.0.0 whole"),
         ("legacy", "its marketplace larch-local is not https://"),
     ] {
         let harness = Harness::new();
@@ -1159,6 +1165,16 @@ fn the_registry_of_another_account_is_upgraded_and_nothing_in_it_is_run() {
         fs::write(own.join("plugins/installed_plugins.json"), "{}").expect("registry");
         match state {
             "no-executable" => fs::remove_file(root.join("bin/larch")).expect("not yet there"),
+            // Its update moves it and fails all the same.
+            "fail-late" => {
+                fs::remove_file(root.join("bin/larch")).expect("not yet there");
+                fs::write(own.join("fail-late"), "").expect("fail late");
+            }
+            "other-release" => {
+                fs::remove_file(root.join("bin/larch")).expect("not yet there");
+                let manifest = root.join(".claude-plugin/plugin.json");
+                fs::write(manifest, r#"{"version":"1.0.0"}"#).expect("manifest");
+            }
             "legacy" => fs::write(own.join("legacy"), "").expect("legacy"),
             _ => {}
         }
@@ -1194,7 +1210,7 @@ fn the_registry_of_another_account_is_upgraded_and_nothing_in_it_is_run() {
         for name in ["user", "project"] {
             assert_eq!(harness.other_version(Some(&own), name), version, "{state}");
         }
-        assert_eq!(root.join("bin/larch").exists(), state != "no-executable", "{state}");
+        assert_eq!(root.join("bin/larch").exists(), ["whole", "legacy"].contains(&state), "{state}");
         let log = fs::read_to_string(&harness.log).expect("log");
         assert!(!ran.exists(), "{state}: {said}");
         assert!(!log.contains("claude with another cache"), "{log}");
@@ -1347,6 +1363,7 @@ for row in "$rows"/*; do
       [ ! -e "$directory/vanish" ] || {{ rm "$row"; exit 1; }}
       : > '{state}/updated'
       printf '%s\n%s\n2.0.0\n' "$scope" "$directory" > "$row"
+      [ ! -e "$directory/fail-late" ] || exit 1
     fi
   fi
   if [ "$version" = 2.0.0 ]; then root='{new_root}'; else root='{old_root}'; fi
@@ -1358,7 +1375,9 @@ for row in "$rows"/*; do
 done
 if [ -n "$CLAUDE_CONFIG_DIR" ]; then
   case "$*" in
-    'plugin list --json') printf '[%s]\n' "${{others#,}}" ;;
+    'plugin list --json')
+      printf '[%s]\n' "${{others#,}}"
+      [ ! -e "$CLAUDE_CONFIG_DIR/forget" ] || rm "$rows"/* ;;
     'plugin marketplace update larch-local') : > "$CLAUDE_CONFIG_DIR/refreshed" ;;
     'plugin marketplace list --json')
       [ -f "$CLAUDE_CONFIG_DIR/legacy" ] && url=legacy || url='{source}'

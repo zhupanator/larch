@@ -47,6 +47,16 @@ struct Earlier {
     tried: Option<Result<(), Refusal>>,
 }
 
+impl Earlier {
+    /// The install, if as far as the attempt tells it is at the release now.
+    const fn if_current(&self) -> Option<&Install> {
+        match self.tried {
+            Some(Err(_)) => None,
+            _ => Some(&self.install),
+        }
+    }
+}
+
 /// One larch install of a registry.
 #[derive(Deserialize)]
 struct Install {
@@ -437,9 +447,6 @@ impl Others {
                 Earlier { install, tried }
             })
             .collect();
-        if trusted.is_ok() {
-            self.name_missing_executable(registry, &earlier, version);
-        }
         eprintln!("Other larch installs{of}:");
         let after = match registry.installs(context) {
             Ok(after) => after,
@@ -447,6 +454,10 @@ impl Others {
                 self.warnings.push(format!(
                     "the other larch installs{of} can't be read again: {why}. Run /upgrade-larch again."
                 ));
+                if trusted.is_ok() {
+                    let moved = earlier.iter().filter_map(Earlier::if_current);
+                    self.name_missing_executable(registry, version, moved);
+                }
                 self.report_unread(registry, &earlier);
                 return;
             }
@@ -454,6 +465,11 @@ impl Others {
         // A row that can't be read may be one that is missed below.
         let is_whole = after.faults.is_empty();
         self.name_faults(&of, after.faults);
+        if trusted.is_ok() {
+            let listed = after.installs.iter().filter(|it| !is_old(it));
+            let moved = earlier.iter().filter_map(Earlier::if_current);
+            self.name_missing_executable(registry, version, listed.chain(moved));
+        }
         for install in &after.installs {
             // Each row of the list stands for one of the earlier ones.
             let was = earlier.iter().position(|was| was.install.is_same(install));
@@ -599,33 +615,47 @@ impl Others {
     }
 
     /// Say that larch's hooks refuse in another account's registry until its
-    /// executable is installed there. The shared cache's own is verified already.
-    fn name_missing_executable(
+    /// executable is installed there, if one of the `current` installs needs it.
+    /// The shared cache's own is verified already.
+    fn name_missing_executable<'a>(
         &mut self,
         registry: Registry<'_>,
-        earlier: &[Earlier],
         version: &str,
+        mut current: impl Iterator<Item = &'a Install>,
     ) {
         let Some(config) = registry.0 else {
             return;
         };
         let root = config.join(LARCH_CACHE).join(version);
         // One for the home directory is to be removed.
-        let is_there = earlier.iter().any(|Earlier { install, tried }| {
-            !matches!(tried, Some(Err(_)))
-                && !install.is_for_home
-                && install.place(registry).is_ok()
-        });
-        if !is_there || !root.is_dir() || root.join("bin/larch").is_file() {
+        let is_needed = |it: &Install| !it.is_for_home && it.place(registry).is_ok();
+        if !current.any(is_needed) || root.join("bin/larch").is_file() {
             return;
         }
+        let script = root.join("scripts/larch.sh");
+        let manifest = read_regular(&root.join(".claude-plugin/plugin.json"), SETTINGS_BYTES)
+            .ok()
+            .and_then(|text| serde_json::from_slice::<Value>(&text).ok());
+        // The bootstrap installs what the manifest says.
+        let is_whole = script.is_file()
+            && manifest.is_some_and(|manifest| manifest["version"].as_str() == Some(version));
         let quoted = |path: &Path| shell_quote(&path.to_string_lossy());
+        let install = if is_whole {
+            format!(
+                "Install it in a terminal outside Claude Code: CLAUDE_PLUGIN_ROOT={} CLAUDE_PLUGIN_DATA={} {} --version",
+                quoted(&root),
+                quoted(&config.join("plugins/data/larch-larch-local")),
+                quoted(&script)
+            )
+        } else {
+            format!(
+                "{} does not hold larch {version} whole, so look at it first.",
+                root.display()
+            )
+        };
         self.warnings.push(format!(
-            "larch's executable is not installed yet in the plugin registry of {}. Until it is, larch's hooks refuse edits and commands there. Install it: CLAUDE_PLUGIN_ROOT={} CLAUDE_PLUGIN_DATA={} {} --version",
-            config.display(),
-            quoted(&root),
-            quoted(&config.join("plugins/data/larch-larch-local")),
-            quoted(&root.join("scripts/larch.sh"))
+            "larch's executable is not installed in the plugin registry of {}. Until it is, larch's hooks refuse edits and commands there. {install}",
+            config.display()
         ));
     }
 }

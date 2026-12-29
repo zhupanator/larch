@@ -816,8 +816,8 @@ async fn bounded_holder_search(
 /// waited for.
 ///
 /// The kernel's own search by path passes over a whole process when one of its
-/// files is closed meanwhile, so it can miss the holder. It comes second, for a
-/// process that only maps the file.
+/// files is closed meanwhile, so it can miss the holder and proves nothing. It
+/// comes second, to find a process that only maps the file.
 #[cfg(target_os = "macos")]
 fn darwin_open_file_holder(path: &Path) -> OpenFileHolderStatus {
     use std::os::unix::fs::MetadataExt as _;
@@ -860,9 +860,9 @@ fn darwin_open_file_holder(path: &Path) -> OpenFileHolderStatus {
         return OpenFileHolderStatus::Unverifiable;
     }
     match libproc::processes::pids_by_path(path, false, false) {
-        Ok(holders) if holders.iter().all(|pid| *pid == own) => OpenFileHolderStatus::Absent,
-        Ok(_) => OpenFileHolderStatus::Held,
-        Err(_) => OpenFileHolderStatus::Unverifiable,
+        Ok(holders) if holders.iter().any(|pid| *pid != own) => OpenFileHolderStatus::Held,
+        // It gives an error too when it found none after passing one over.
+        Ok(_) | Err(_) => OpenFileHolderStatus::Absent,
     }
 }
 
@@ -885,9 +885,11 @@ impl libproc::file_info::PIDFDInfo for OpenVnode {
     }
 }
 
-/// The files `pid` has open, or `None` when the kernel doesn't list them. One
-/// that was closed after it was listed is left out; one that stays open can be
-/// read.
+/// The files `pid` has open, or `None` when the kernel doesn't tell them all.
+///
+/// One that was closed after it was listed is left out. So is one that macOS
+/// protects from every other program, as the stores of some system services: the
+/// kernel never tells which file that is.
 #[cfg(target_os = "macos")]
 fn darwin_open_vnodes(pid: i32) -> Option<Vec<OpenVnode>> {
     use libproc::{
@@ -895,25 +897,34 @@ fn darwin_open_vnodes(pid: i32) -> Option<Vec<OpenVnode>> {
         file_info::{ListFDs, ProcFDType, pidfdinfo},
         proc_pid::{listpidinfo, pidinfo},
     };
+    use nix::errno::Errno;
 
     let table = pidinfo::<BSDInfo>(pid, 0).ok()?.pbi_nfiles;
-    if table == 0 {
-        return Some(Vec::new());
-    }
     let mut room = usize::try_from(table).ok()? + 32;
     let listed = loop {
-        let listed = listpidinfo::<ListFDs>(pid, room).ok()?;
-        // A full list may be a cut one.
-        if listed.len() < room {
-            break listed;
+        Errno::clear();
+        match listpidinfo::<ListFDs>(pid, room) {
+            // A full list may be a cut one.
+            Ok(listed) if listed.len() >= room => room *= 2,
+            Ok(listed) => break listed,
+            // No file is open: `libproc` takes the empty list for an error.
+            Err(_) if Errno::last_raw() == 0 => break Vec::new(),
+            Err(_) => return None,
         }
-        room *= 2;
     };
-    let vnodes = listed
-        .iter()
-        .filter(|file| matches!(ProcFDType::from(file.proc_fdtype), ProcFDType::VNode))
-        .filter_map(|file| pidfdinfo(pid, file.proc_fd).ok());
-    Some(vnodes.collect())
+    let mut vnodes = Vec::new();
+    for file in listed {
+        if matches!(ProcFDType::from(file.proc_fdtype), ProcFDType::VNode) {
+            match pidfdinfo(pid, file.proc_fd) {
+                Ok(vnode) => vnodes.push(vnode),
+                Err(_) => match Errno::last() {
+                    Errno::EBADF | Errno::ENOENT | Errno::EPERM => {}
+                    _ => return None,
+                },
+            }
+        }
+    }
+    Some(vnodes)
 }
 
 /// The working directory of every other process this account can see.
@@ -987,26 +998,43 @@ fn darwin_working_directories(
 /// again and still runs makes the scan `None`.
 #[cfg(target_os = "macos")]
 fn darwin_read_processes<T>(read: impl Fn(i32) -> Option<T>) -> Option<Vec<(u32, T)>> {
-    use libproc::processes::{ProcFilter, pids_by_type};
+    darwin_read_listed(|filter| libproc::processes::pids_by_type(filter).ok(), read)
+}
+
+/// [`darwin_read_processes`] with `list` for the kernel's list of processes. The
+/// kernel cuts it without a word when many start at that moment, so a second one
+/// adds what the first one lacks.
+#[cfg(target_os = "macos")]
+fn darwin_read_listed<T>(
+    list: impl Fn(libproc::processes::ProcFilter) -> Option<Vec<u32>>,
+    read: impl Fn(i32) -> Option<T>,
+) -> Option<Vec<(u32, T)>> {
+    use libproc::processes::ProcFilter;
     use nix::{
         errno::Errno,
         unistd::{Pid, geteuid, getpgid},
     };
 
     let own = std::process::id();
+    let mut seen = std::collections::HashSet::new();
     let mut found = Vec::new();
     let mut failed = Vec::new();
-    for pid in pids_by_type(ProcFilter::All).ok()? {
-        match read(i32::try_from(pid).ok()?) {
-            Some(value) => found.push((pid, value)),
-            None => failed.push(pid),
+    for _ in 0..2 {
+        for pid in list(ProcFilter::All)? {
+            if !seen.insert(pid) {
+                continue;
+            }
+            match read(i32::try_from(pid).ok()?) {
+                Some(value) => found.push((pid, value)),
+                None => failed.push(pid),
+            }
         }
     }
     if !found.iter().any(|(pid, _)| *pid == own) {
         return None;
     }
     let uid = geteuid().as_raw();
-    let mine = pids_by_type(ProcFilter::ByUID { uid }).ok()?;
+    let mine = list(ProcFilter::ByUID { uid })?;
     for id in failed.into_iter().filter(|pid| mine.contains(pid)) {
         let pid = i32::try_from(id).ok()?;
         if let Some(value) = read(pid) {
@@ -2257,45 +2285,89 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn a_holder_that_closes_other_files_meanwhile_is_found() {
+        struct Ended(std::process::Child);
+        impl Drop for Ended {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
         let temp = tempfile::tempdir().expect("temp");
         let path = temp.path().join("index.lock");
         let file = std::fs::File::create(&path).expect("file");
         // Its lock is file 9, and the files it opens and closes come before it.
-        let mut child = std::process::Command::new("/bin/bash")
-            .args([
-                "-c",
-                "exec 9<&0 0</dev/null; echo up; while :; do : < /dev/null; done",
-            ])
-            .stdin(file)
-            .stdout(std::process::Stdio::piped())
-            .spawn()
-            .expect("bash");
+        // It ends by itself after a while, should this test be killed.
+        let script =
+            "exec 9<&0 0</dev/null; echo up; while [ $SECONDS -lt 600 ]; do : < /dev/null; done";
+        let mut child = Ended(
+            std::process::Command::new("/bin/bash")
+                .args(["-c", script])
+                .stdin(file)
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+                .expect("bash"),
+        );
         let mut up = [0; 3];
-        let told = std::io::Read::read_exact(child.stdout.as_mut().expect("stdout"), &mut up);
+        std::io::Read::read_exact(child.0.stdout.as_mut().expect("stdout"), &mut up).expect("up");
         let held: Vec<_> = (0..40).map(|_| darwin_open_file_holder(&path)).collect();
-        child.kill().expect("kill");
-        child.wait().expect("wait");
-        told.expect("up");
         assert_eq!(held, [OpenFileHolderStatus::Held; 40]);
+        drop(child);
 
         // The same for this process, which must find itself.
-        let over = std::sync::atomic::AtomicBool::new(false);
-        let alone = std::thread::scope(|scope| {
-            scope.spawn(|| {
-                while !over.load(Ordering::Acquire) {
+        let (over, is_over) = std::sync::mpsc::channel::<()>();
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                while is_over.try_recv() == Err(std::sync::mpsc::TryRecvError::Empty) {
                     let files = [(); 8].map(|()| std::fs::File::open("/dev/null"));
                     drop(files);
                 }
             });
-            let alone: Vec<_> = (0..10).map(|_| darwin_open_file_holder(&path)).collect();
-            over.store(true, Ordering::Release);
-            alone
+            // Its end, a panic too, ends the thread.
+            let _over = over;
+            for _ in 0..10 {
+                // A program that another test starts may hold a copy for a moment.
+                let status = darwin_open_file_holder(&path);
+                assert_ne!(status, OpenFileHolderStatus::Unverifiable);
+            }
         });
-        // A program that another test starts may hold a copy for a moment.
-        assert!(
-            !alone.contains(&OpenFileHolderStatus::Unverifiable),
-            "{alone:?}"
-        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_process_missing_from_a_cut_list_is_read_from_the_next() {
+        let lists = std::cell::Cell::new(0);
+        let list = |filter| {
+            let whole = libproc::processes::pids_by_type(filter).ok()?;
+            lists.set(lists.get() + 1);
+            let cut = |pid: &u32| lists.get() > 1 || *pid != std::process::id();
+            Some(whole.into_iter().filter(cut).collect())
+        };
+        let read = darwin_read_listed(list, Some).expect("a scan");
+        let own = std::process::id();
+        assert_eq!(read.iter().filter(|(pid, _)| *pid == own).count(), 1);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_process_without_open_files_can_be_read() {
+        let mut child = std::process::Command::new("/bin/bash")
+            .args(["-c", "exec 0<&- 1>&- 2>&- /bin/sleep 600"])
+            .spawn()
+            .expect("bash");
+        let pid = i32::try_from(child.id()).expect("pid");
+        let start = std::time::Instant::now();
+        let mut open = None;
+        // Only ends a test that hangs: the shell has files open at first.
+        while start.elapsed() < Duration::from_mins(5) {
+            open = darwin_open_vnodes(pid).map(|vnodes| vnodes.len());
+            if open == Some(0) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        child.kill().expect("kill");
+        child.wait().expect("wait");
+        assert_eq!(open, Some(0));
     }
 
     #[test]

@@ -809,9 +809,10 @@ An identity captured during a stop is kept only when a second process table,
 read after the capture, still proves that process to be the job's, so a PID
 reused in between authorizes nothing. One known by its parent alone must still
 have that parent. A group that is still there without such a proof stays known
-and unverified, even when only another member of it is left. A process that went
-to another group meanwhile is followed by its birth identity, as unverified. The
-group of the supervisor and the daemon never gets a signal. Before the first TERM the stop appends these identities to an owner-only file beside the
+and unverified, even when only another member of it is left. When such a
+process may have gone to a session of its own meanwhile, that session is known
+too, as unverified. The group of the supervisor and the daemon never gets a
+signal: work that joined it is only reported. Before the first TERM the stop appends these identities to an owner-only file beside the
 registry row, `.<row>.stop.jsonl`, bound to the job by its daemon's PID, start
 time and birth identity. While any of them could not be stored, nothing is
 signaled. The file also holds each TERM twice: the intent before the signal and

@@ -316,14 +316,21 @@ impl ProcessIdentityHost for SystemProcessIdentityHost {
 
     fn members_checked(&self, sessions: &BTreeSet<i32>, groups: &BTreeSet<i32>) -> Members {
         let end = self.monotonic_now().saturating_add(MEMBERS_TIMEOUT);
+        let homes: BTreeMap<i32, i32> = groups
+            .iter()
+            .filter_map(|group| Some((*group, session_of_group(*group)?)))
+            .collect();
+        let mut searched = sessions.clone();
+        searched.extend(homes.values());
         let mut members = every_member(
             every_process_id,
-            |process_id| read_member(process_id, sessions, groups),
+            |process_id| read_member(process_id, &searched, groups),
             &|| self.in_time() && self.monotonic_now() < end,
         );
-        members.whole &= groups.iter().all(|group| {
-            members.rows.iter().any(|row| row.pgid == *group) || group_is_empty(*group)
-        });
+        members.whole &= groups
+            .iter()
+            .all(|group| group_is_told(*group, &homes, &members.rows, group_is_empty));
+        members.rows.retain(|row| row.is_member(sessions, groups));
         members
     }
 
@@ -898,7 +905,7 @@ enum MemberReading {
 ///
 /// A process may start another one and end before it is read, and the new one is
 /// then in no list yet. So everybody is listed and read again, until two passes
-/// in a row find each listed process just as the pass before did. Then nobody is
+/// in a row find the same processes, each just as the pass before did. Then nobody is
 /// missing in a session that was asked for:
 ///
 /// Say it has a member all the time, though never the same one for long. The one
@@ -911,16 +918,18 @@ enum MemberReading {
 ///   before had read it in the first session, or another process, with another
 ///   start.
 /// - A later process with its number. Then two processes got this number since the
-///   pass before, so every number was handed out in between. A reading has no time
-///   for that.
+///   pass before, so the numbers were handed out all the way round in between.
 ///
 /// That holds for a list of one moment. Linux gives `/proc` in the order of the
 /// numbers. A new process has a higher one than its parent and is still to come,
-/// unless the numbers have just started again from the lowest. That can't be so
-/// in two passes in a row.
+/// unless the numbers have just started again from the lowest.
+///
+/// So a miss takes numbers that start again in each of the last two passes, with
+/// all other processes the same ones. A pass takes milliseconds. Only a machine
+/// that has hardly a free number left could do that, and is not covered.
 ///
 /// The members of a group can come and go between the groups of a session, so
-/// nobody being found in one proves nothing here: see [`group_is_empty`].
+/// nobody being found in one proves nothing here: see [`group_is_told`].
 ///
 /// `in_time` tells whether the reading may go on.
 fn every_member(
@@ -934,9 +943,7 @@ fn every_member(
         let Some(now) = read_everybody(&list, &read, in_time) else {
             break;
         };
-        let settled = now.iter().all(|(process_id, reading)| {
-            *reading != MemberReading::Unsettled && before.get(process_id) == Some(reading)
-        });
+        let settled = now == before && !now.values().any(|one| *one == MemberReading::Unsettled);
         alike = if settled { alike + 1 } else { 0 };
         before = now;
     }
@@ -1009,6 +1016,34 @@ fn read_member(
         })
     } else {
         MemberReading::Unsettled
+    })
+}
+
+/// Whether it is certain that `rows` name a member of the group or that it has
+/// none. Its members can take turns, so that each is read elsewhere. So its
+/// session in `homes` must be empty, or the kernel must say in one answer that
+/// the group `is_empty`.
+fn group_is_told(
+    group: i32,
+    homes: &BTreeMap<i32, i32>,
+    rows: &[ProcessRow],
+    is_empty: impl Fn(i32) -> bool,
+) -> bool {
+    rows.iter().any(|row| row.pgid == group)
+        || homes
+            .get(&group)
+            .is_some_and(|home| rows.iter().all(|row| row.sid != Some(*home)))
+        || is_empty(group)
+}
+
+/// The session of a group, if somebody in it tells. On Linux that can be one that
+/// has ended and that nobody reaps.
+fn session_of_group(group: i32) -> Option<i32> {
+    every_process_id()?.into_iter().find_map(|process_id| {
+        let process = Some(Pid::from_raw(process_id));
+        let is_member = || getpgid(process).is_ok_and(|current| current.as_raw() == group);
+        let session = is_member().then(|| getsid(process).ok()).flatten()?;
+        is_member().then_some(session.as_raw())
     })
 }
 
@@ -1514,7 +1549,11 @@ mod tests {
         IdentityProbeOutput, ProcessBirthIdentity, ProcessBirthIdentityProbeOutput,
         ProcessErrorKind, ProcessIdentityHost as _, ProcessOutput, ProcessStatus,
     };
-    use std::{cell::Cell, collections::BTreeSet, time::Duration};
+    use std::{
+        cell::Cell,
+        collections::{BTreeMap, BTreeSet},
+        time::Duration,
+    };
 
     #[test]
     fn a_failed_search_is_not_taken_for_a_refused_signal() {
@@ -1655,16 +1694,41 @@ mod tests {
         assert_eq!(members(&passes, 99), (vec![23], true, 6));
     }
 
+    #[test]
+    fn a_group_is_told_by_a_member_by_its_empty_session_or_by_the_kernel() {
+        let member = |pgid, sid| larch_core::ProcessRow {
+            pid: 7,
+            ppid: 1,
+            pgid,
+            sid: Some(sid),
+        };
+        let homes = BTreeMap::from([(5, 3)]);
+        let told = |group, rows: &[_], is_empty| {
+            super::group_is_told(group, &homes, rows, |asked| {
+                assert_eq!(asked, group);
+                is_empty
+            })
+        };
+        assert!(told(5, &[member(5, 3)], false));
+        assert!(told(5, &[member(6, 4)], false));
+        // Somebody else in its session may take turns with a member of it.
+        assert!(!told(5, &[member(6, 3)], false));
+        assert!(told(5, &[member(6, 3)], true));
+        // Nobody told its session.
+        assert!(!told(6, &[], false));
+        assert!(told(6, &[], true));
+    }
+
     /// Other processes that start and end all the time delay an answer only while
-    /// no two passes in a row are free of them.
+    /// no three passes in a row are free of them.
     #[test]
     fn others_that_come_and_go_do_not_keep_the_members_from_an_answer() {
         let calm: Pass<'_> = &[OTHER, (10, row(10))];
         let busy: Pass<'_> = &[OTHER, (10, row(10)), (30, GONE)];
         let passes: Vec<Pass<'_>> = (0..100)
-            .map(|pass| if pass % 3 == 0 { busy } else { calm })
+            .map(|pass| if pass % 4 == 0 { busy } else { calm })
             .collect();
-        assert_eq!(members(&passes, 99), (vec![10], true, 3));
+        assert_eq!(members(&passes, 99), (vec![10], true, 4));
         let passes: Vec<Pass<'_>> = (0..100)
             .map(|pass| {
                 if pass % 2 == 0 && pass < 50 {
@@ -1674,7 +1738,7 @@ mod tests {
                 }
             })
             .collect();
-        assert_eq!(members(&passes, 99), (vec![10], true, 51));
+        assert_eq!(members(&passes, 99), (vec![10], true, 52));
         // Without an end to it, whoever was found is named, and nothing proven.
         assert_eq!(members(&[busy], 40), (vec![10], false, 41));
     }
@@ -1751,6 +1815,8 @@ mod tests {
         // Two processes of a session can take turns in a group, so only the kernel's
         // one answer proves that it is empty.
         assert_eq!(named(&one(i32::MAX), &one(i32::MAX)), []);
+        assert_eq!(super::session_of_group(pgid), Some(sid));
+        assert_eq!(super::session_of_group(i32::MAX), None);
         assert!(!super::group_is_empty(pgid) && super::group_is_empty(i32::MAX));
         assert!(!super::group_is_empty(1) && !super::group_is_empty(0));
         assert_eq!(host.bound_probes(Some(Duration::ZERO)), None);

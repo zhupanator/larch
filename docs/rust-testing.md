@@ -193,7 +193,7 @@ repositories, which larch and the installed `git` read.
 - Every commit has one identity, unless the repository's settings or `-c` name
   another, and one date, so the same commands give the same ids each time.
 - It refuses a command under a setting of the repository that it doesn't know, and
-  under attributes.
+  under attributes, except `* text=auto eol=lf` where nothing has a carriage return.
 - Conflicts, hooks, filters, signing, linked worktrees, locks, SHA-256, partial and
   shallow clones and networks stay with the real `git` in an integration test, or
   with a stored repository. `merge_conflicts` only tells whether two commits

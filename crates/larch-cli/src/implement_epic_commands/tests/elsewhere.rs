@@ -1145,7 +1145,9 @@ mod elsewhere_tests {
             // A file name with a line break makes no second line.
             let broken = pushed("broken");
             let name = "one\r\nunrecorded s2";
-            commit(&broken, name);
+            fs::write(broken.join(name), "broken").expect("file");
+            git(&broken, &["add", "."]);
+            git(&broken, &["commit", "-q", "-m", "broken"]);
             git(&broken, &["update-ref", "refs/remotes/origin/leaf", "HEAD"]);
             git(&broken, &["update-index", "--skip-worktree", name]);
             let escaped = format!("{hidden}\\r\\nunrecorded s2");

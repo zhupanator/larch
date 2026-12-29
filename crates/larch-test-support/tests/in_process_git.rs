@@ -1258,3 +1258,32 @@ fn a_diff_of_the_files_reads_an_index_that_is_gone_or_conflicts() {
         side.git("repo", LINE);
     });
 }
+
+/// The attributes of larch's own repository.
+#[test]
+fn line_ending_attributes_change_nothing_where_no_line_ends_otherwise() {
+    const LINE: &str = "diff --no-ext-diff --name-only";
+    same(&["repo"], |side| {
+        begin(side);
+        side.write("repo/.gitattributes", "* text=auto eol=lf\n");
+        side.write("repo/one", "one");
+        side.git("repo", "add .");
+        side.git("repo", "commit -q -m two");
+        side.git("repo", LINE);
+        side.write("repo/one", "mine");
+        side.git("repo", LINE);
+        side.git("repo", "commit -q -am three");
+        side.git("repo", "reset -q --hard HEAD~1");
+        side.git("repo", "status --porcelain");
+    });
+}
+
+#[test]
+#[should_panic(expected = "doesn't carry out a command under attributes")]
+fn line_ending_attributes_are_refused_beside_a_carriage_return() {
+    let folder = RunFolder::new();
+    git(folder.path(), &["init", "-q"]);
+    fs::write(folder.path().join(".gitattributes"), "* text=auto eol=lf\n").expect("write");
+    fs::write(folder.path().join("one"), "one\r\n").expect("write");
+    git(folder.path(), &["add", "."]);
+}

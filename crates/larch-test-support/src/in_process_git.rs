@@ -280,21 +280,45 @@ fn check_settings(config: &Config) -> Result<(), String> {
     Ok(())
 }
 
+/// The attributes that larch's own repository has. They change no byte of a file
+/// that has no carriage return.
+const LINE_ENDINGS: &[u8] = b"* text=auto eol=lf\n";
+
+/// Whether the only attributes that `top` has at its own level are
+/// [`LINE_ENDINGS`], and no file or object of the index has a carriage return.
+fn plain_line_endings(repository: &Repository, top: &Path) -> Result<bool, String> {
+    if std::fs::read(top.join(".gitattributes")).ok().as_deref() != Some(LINE_ENDINGS) {
+        return Ok(false);
+    }
+    for entry in repository.index().map_err(said)?.iter() {
+        let file = top.join(String::from_utf8_lossy(&entry.path).as_ref());
+        let blob = repository.find_blob(entry.id).map_err(said)?;
+        if blob.content().contains(&b'\r')
+            || std::fs::read(file).is_ok_and(|text| text.contains(&b'\r'))
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 /// Refuse attributes, which may change the bytes of a file, beside or above any
-/// file of the index.
+/// file of the index: all but [`plain_line_endings`].
 #[track_caller]
 fn check_attributes(repository: &Repository) -> Result<(), String> {
     let mut there = repository.commondir().join("info/attributes").exists();
     if let Some(top) = repository.workdir() {
+        let plain = plain_line_endings(repository, top)?;
         let mut folders = BTreeSet::from([PathBuf::new()]);
         for entry in repository.index().map_err(said)?.iter() {
             let path = PathBuf::from(String::from_utf8_lossy(&entry.path).into_owned());
-            there |= path.ends_with(".gitattributes");
+            there |=
+                path.ends_with(".gitattributes") && !(plain && path == Path::new(".gitattributes"));
             folders.extend(path.ancestors().skip(1).map(Path::to_owned));
         }
-        there |= folders
-            .iter()
-            .any(|folder| top.join(folder).join(".gitattributes").exists());
+        there |= folders.iter().any(|folder| {
+            !(plain && folder == Path::new("")) && top.join(folder).join(".gitattributes").exists()
+        });
     }
     if there {
         unsupported("a command under attributes");

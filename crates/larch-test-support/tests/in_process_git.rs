@@ -599,6 +599,7 @@ fn a_clone_has_the_refs_settings_and_files_of_git() {
             side.git(".", "clone -q -b side served.git side");
             side.refuses(".", "clone -q served.git clone");
             side.refuses(".", "clone -q missing other");
+            side.refuses(".", "clone -q repo/dir other");
         },
     );
     same(&["empty"], |side| {
@@ -935,12 +936,16 @@ fn a_state_that_would_make_a_difference_is_refused() {
         git(at, &["config", "remote.origin.fetch", spec]);
     };
     refused("fetches elsewhere", &elsewhere, &remove);
-    let dotted = |at: &Path| drop(git(at, &["branch", "release/v9.0.0"]));
+    let dotted = |at: &Path| {
+        git(at, &["config", "branch.release/v9.0.0.remote", "origin"]);
+    };
     refused("a branch with a dot", &dotted, &remove);
     let hidden = |at: &Path| drop(git(at, &["config", "uploadpack.hideRefs", "refs/pull"]));
     refused("uploadpack.hiderefs", &hidden, &["clone", ".", "../hidden"]);
     let alias = ["symbolic-ref", "refs/heads/alias", "refs/heads/main"];
     refused("a branch that is a symbolic ref", &|_| (), &alias);
+    let head = ["symbolic-ref", "HEAD", "refs/remotes/origin/main"];
+    refused("a HEAD that names no branch", &|_| (), &head);
     let bare = |at: &Path| {
         git(at, &["clone", "-q", "--bare", ".", "bare.git"]);
     };

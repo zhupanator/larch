@@ -401,10 +401,10 @@ mod relocating_tests {
         let forge = &looped.world.forge;
         forge.add_project("new/r");
         forge.add_change(&pr, "5-x", &head);
-        let mut had = inputs(1, &["a/app#8".to_owned()]);
-        "1".clone_into(&mut had.step);
-        "a/app".clone_into(&mut had.prs[0].source_project);
-        let body = compose_protocol_two_comment("1", "inputs-1.md", "x", &had.text());
+        let mut record = inputs(1, &["a/app#8".to_owned()]);
+        "1".clone_into(&mut record.step);
+        "a/app".clone_into(&mut record.prs[0].source_project);
+        let body = compose_protocol_two_comment("1", "inputs-1.md", "x", &record.text());
         place(&looped.world, &pr, &body.expect("body"));
         let mut table = run.table().expect("table");
         let row = table.get_mut("1").expect("row");
@@ -424,13 +424,13 @@ mod relocating_tests {
             "{fetched:?}"
         );
         let text = fs::read_to_string(step_dir.join("inputs-1.md")).expect("fetched");
-        assert_eq!(text, had.text());
+        assert_eq!(text, record.text());
         fs::remove_file(step_dir.join("inputs-1.md")).expect("removed");
         reviewed_at(&step_dir, &head);
         let sent = SentMerge {
             pr: "a/app#8".to_owned(),
             head: head.clone(),
-            agreed: head.clone(),
+            agreed: head,
             queue: false,
             at: 0,
         };
@@ -537,7 +537,7 @@ mod relocating_tests {
             "{body}"
         );
         let record = installation::loop_dirs(stopped.looped.epic).expect("record");
-        assert_eq!(record, [stopped.old.clone()]);
+        assert_eq!(record, std::slice::from_ref(&stopped.old));
         let again = stopped.relocate_step("b/lib", "c/lib").expect("again");
         assert_eq!(
             again,

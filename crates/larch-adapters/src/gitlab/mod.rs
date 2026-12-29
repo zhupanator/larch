@@ -306,24 +306,31 @@ impl GitLabClient {
         let id = matches!(answer.status.as_u16(), 301 | 308)
             .then(|| self.moved_id(&answer.headers))
             .flatten();
-        let mut to = None;
-        if let Some(id) = id {
-            let route = Request::read(self.rest_url(&["projects", &id.to_string()], &[]));
-            let read = self
-                .send_once(&route, &self.current_token(), cancellation)
-                .await;
-            to = read
-                .ok()
-                .filter(|read| read.status.is_success())
-                .and_then(|read| serde_json::from_slice::<Value>(&read.body).ok())
-                .filter(|project| project.get("id").and_then(Value::as_u64) == Some(id))
-                .and_then(|project| {
-                    let path = project.get("path_with_namespace")?.as_str()?;
-                    GitLabProjectPath::parse(path).ok()
-                })
-                .map(|path| path.as_str().to_owned());
-        }
+        let to = match id {
+            Some(id) => self.present_path(id, cancellation).await,
+            None => None,
+        };
         Some(GitLabError::moved(status, Moved { from, id, to }))
+    }
+
+    /// The present path of project `id`, `None` when it can't be read.
+    async fn present_path(
+        &self,
+        id: u64,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Option<String> {
+        let route = Request::read(self.rest_url(&["projects", &id.to_string()], &[]));
+        let read = self
+            .send_once(&route, &self.current_token(), cancellation)
+            .await
+            .ok()
+            .filter(|read| read.status.is_success())?;
+        let project: Value = serde_json::from_slice(&read.body).ok()?;
+        if project.get("id").and_then(Value::as_u64) != Some(id) {
+            return None;
+        }
+        let path = GitLabProjectPath::parse(project.get("path_with_namespace")?.as_str()?).ok()?;
+        Some(path.as_str().to_owned())
     }
 
     /// The project's number in a redirect's address, `None` when that is on
@@ -522,10 +529,8 @@ impl GitLabClient {
                     }
                 }
                 _ => {
-                    return match self.moved(request, &response, cancellation).await {
-                        Some(moved) => Err(moved),
-                        None => Ok(response),
-                    };
+                    let moved = self.moved(request, &response, cancellation).await;
+                    return moved.map_or(Ok(response), Err);
                 }
             }
         }

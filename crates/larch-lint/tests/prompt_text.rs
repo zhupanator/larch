@@ -15,7 +15,13 @@ fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
+fn is_file(relative: &str) -> bool {
+    root().join(relative).is_file()
+}
+
 pub fn read(relative: &str) -> String {
+    // Opening a named pipe would wait for a writer.
+    assert!(is_file(relative), "{relative}: not a regular file");
     fs::read_to_string(root().join(relative)).unwrap_or_else(|error| panic!("{relative}: {error}"))
 }
 
@@ -283,7 +289,7 @@ fn changing_text_in_a_prompt_is_annotated() {
     surfaces.extend(
         list("agents")
             .into_iter()
-            .filter(|path| has_extension(path, "md")),
+            .filter(|path| has_extension(path, "md") && is_file(path)),
     );
     let mut violations = Vec::new();
     let mut check = |path: &str, matches: &dyn Fn(&str) -> bool| {
@@ -336,8 +342,8 @@ fn every_cited_skill_section_exists() {
             };
             citations += 1;
             // A path from the root would name a file of another checkout.
-            let source = if Path::new(path).is_relative() {
-                fs::read_to_string(root().join(path)).unwrap_or_default()
+            let source = if Path::new(path).is_relative() && is_file(path) {
+                read(path)
             } else {
                 String::new()
             };

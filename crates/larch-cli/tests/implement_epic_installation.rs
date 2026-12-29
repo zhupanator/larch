@@ -59,13 +59,30 @@ fn output(sandbox: &Path, binary: &Path, root: &Path, verb: &[&str]) -> std::pro
         .expect("run larch")
 }
 
-/// Put `script` at `path` as a file of its own, never through a link there.
+/// Put `script` at `path` as a new file, never through a link there.
 fn executable(path: &Path, script: &str) {
-    let _ = fs::remove_file(path);
-    put(path, script.as_bytes());
+    match fs::remove_file(path) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => panic!("{error}"),
+        _ => {}
+    }
+    fs::create_dir_all(path.parent().expect("parent")).expect("dir");
+    let mut file = fs::File::create_new(path).expect("new file");
+    std::io::Write::write_all(&mut file, script.as_bytes()).expect("file");
+    drop(file);
     let mut mode = fs::metadata(path).expect("mode").permissions();
     std::os::unix::fs::PermissionsExt::set_mode(&mut mode, 0o755);
     fs::set_permissions(path, mode).expect("executable");
+}
+
+#[test]
+fn an_executable_in_the_place_of_a_link_leaves_what_it_named() {
+    let temp = TempDir::new().expect("sandbox");
+    let [built, at] = ["built", "at"].map(|name| temp.path().join(name));
+    executable(&built, "built");
+    larch_test_support::link_program(&built, &at).expect("link");
+    executable(&at, "own");
+    assert_eq!(fs::read_to_string(&at).expect("own"), "own");
+    assert_eq!(fs::read_to_string(&built).expect("built"), "built");
 }
 
 /// A protocol-2 run with step `s1`, and the loop its `run.tsv` names.
@@ -443,8 +460,12 @@ fn a_patched_copy_is_refused_for_a_pinned_run() {
     }
     let logged = sandbox.join("run/steps/s1/log.md");
     assert!(!logged.exists(), "the run is unchanged");
-    // The same file, already checked by macOS, which a moved folder leaves as
-    // it is.
+    // The release's own file is as it was. The copy's takes its place: macOS has
+    // checked that one, and a moved folder leaves it so.
+    let meta = fs::symlink_metadata(&binary).expect("the release's own");
+    let mode = std::os::unix::fs::PermissionsExt::mode(&meta.permissions());
+    assert!(meta.is_file() && mode & 0o111 == 0o111, "{meta:?}");
+    assert_eq!(pin(&root, VERSION, &sha(&binary), &files), pinned);
     fs::remove_dir_all(root.join("bin")).expect("the release's own");
     fs::rename(patched.join("bin"), root.join("bin")).expect("the release's again");
     let (done, why) = log(&sandbox, &script, &root, "by the release");
@@ -1250,30 +1271,45 @@ fn a_verb_of_a_gitlab_run_works_outside_a_checkout() {
     let temp = TempDir::new().expect("sandbox");
     let sandbox = fs::canonicalize(temp.path()).expect("sandbox");
     let (root, script, binary) = plugin_here(&sandbox);
-    make_run(&sandbox);
+    let larch = cargo_bin("larch");
     let epic = "g&3";
     let files = [".claude-plugin/plugin.json", "scripts/larch.sh"];
-    let pinned = pin(&root, VERSION, &sha(&binary), &files);
-    let of = sandbox.join("implement-epic/loop-g.example_2fg_263");
-    let own = of.display().to_string();
-    for (name, text) in [("epic", "g&3\n"), ("protocol", "2\n"), ("installation.tsv", pinned.as_str())] {
-        put(&of.join(name), text.as_bytes());
-    }
-    put(&sandbox.join("run/epic"), b"g&3\n");
-    put(&sandbox.join("run/run.tsv"), format!("epic\t{epic}\nid\tj\nloop\t{own}\nloop_id\tj\n").as_bytes());
-    put(&sandbox.join("run/installation.tsv"), pinned.as_bytes());
-    record_of(&sandbox, epic, &own, &pinned);
-    let (done, why) = log(&sandbox, &script, &root, "never moved");
-    assert!(done, "{why}");
-    let from = pin(&root, "1.0.0", &sha(&binary), &files);
-    let rows = "session\tid\tloop\tlaunched\tcontinuation\tverdict\twhy\n1\ti\tl\tt\tepic\tblocked\t-\n2\tj\tj\tt\tepic\t-\t-\n";
-    put(&of.join("sessions.tsv"), rows.as_bytes());
-    record_move(&sandbox, epic, &of, (&sandbox.join("old"), &from), (&root, &pinned));
-    let (done, why) = log(&sandbox, &binary, &root, "moved");
-    assert!(done, "{why}");
-    put(&of.join("sessions.tsv"), rows.split_inclusive('\n').take(2).collect::<String>().as_bytes());
-    for by in [&script, &binary] {
+    // The script judges for itself, and so does larch: each by a run held to the
+    // executable that it runs.
+    for (by, held) in [(&script, &binary), (&larch, &larch)] {
+        make_run(&sandbox);
+        let pinned = pin(&root, VERSION, &sha(held), &files);
+        let of = sandbox.join("implement-epic/loop-g.example_2fg_263");
+        let own = of.display().to_string();
+        for (name, text) in [("epic", "g&3\n"), ("protocol", "2\n"), ("installation.tsv", pinned.as_str())] {
+            put(&of.join(name), text.as_bytes());
+        }
+        put(&sandbox.join("run/epic"), b"g&3\n");
+        put(&sandbox.join("run/run.tsv"), format!("epic\t{epic}\nid\tj\nloop\t{own}\nloop_id\tj\n").as_bytes());
+        put(&sandbox.join("run/installation.tsv"), pinned.as_bytes());
+        record_of(&sandbox, epic, &own, &pinned);
+        let logs = |text: &str| {
+            let (done, why) = log(&sandbox, by, &root, text);
+            assert!(done, "{why}");
+            let logged = if by == &script {
+                ran(&sandbox)
+            } else {
+                fs::read_to_string(sandbox.join("run/steps/s1/log.md")).expect("log")
+            };
+            assert!(logged.contains(text), "{logged}");
+        };
+        logs("never moved");
+        let from = pin(&root, "1.0.0", &sha(held), &files);
+        let rows = "session\tid\tloop\tlaunched\tcontinuation\tverdict\twhy\n1\ti\tl\tt\tepic\tblocked\t-\n2\tj\tj\tt\tepic\t-\t-\n";
+        put(&of.join("sessions.tsv"), rows.as_bytes());
+        record_move(&sandbox, epic, &of, (&sandbox.join("old"), &from), (&root, &pinned));
+        logs("moved");
+        put(&of.join("sessions.tsv"), rows.split_inclusive('\n').take(2).collect::<String>().as_bytes());
         let (done, why) = log(&sandbox, by, &root, "prepared");
         assert!(!done && why.contains("its next session is not started"), "{why}");
+        assert_eq!(ran(&sandbox), "", "nothing ran");
+        for left in ["run", "loop", "implement-epic", ".local"] {
+            fs::remove_dir_all(sandbox.join(left)).expect("the next one's");
+        }
     }
 }

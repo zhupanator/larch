@@ -1,4 +1,8 @@
-use std::{fs, io, path::Path};
+use std::{
+    fs, io,
+    os::unix::fs::{MetadataExt as _, PermissionsExt as _},
+    path::Path,
+};
 
 /// Install the program `built` at `at` as a symbolic link, in the place of what
 /// is there.
@@ -12,17 +16,24 @@ use std::{fs, io, path::Path};
 /// Remove the link first, as this does.
 ///
 /// # Errors
-/// When `built` is no regular file, or the link can't be made.
+/// When `built` is no executable file, `at` is that file itself, or the link
+/// can't be made.
 pub fn link_program(built: &Path, at: &Path) -> io::Result<()> {
-    if !built.is_absolute() || !fs::symlink_metadata(built)?.is_file() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            format!("{} is no absolute path of a program", built.display()),
-        ));
+    let refused = |why: &str| {
+        let why = format!("{} {why}", built.display());
+        Err(io::Error::new(io::ErrorKind::InvalidInput, why))
+    };
+    let program = fs::symlink_metadata(built)?;
+    if !built.is_absolute() || !program.is_file() || program.permissions().mode() & 0o111 == 0 {
+        return refused("is no absolute path of a program");
     }
-    match fs::remove_file(at) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
-        _ => {}
+    match fs::symlink_metadata(at) {
+        Ok(own) if (own.dev(), own.ino()) == (program.dev(), program.ino()) => {
+            return refused("would be removed for a link to itself");
+        }
+        Ok(_) => fs::remove_file(at)?,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
     }
     std::os::unix::fs::symlink(built, at)
 }
@@ -63,8 +74,18 @@ mod tests {
 
         // Neither one was written, or changed so that macOS checks it again.
         assert_eq!(state(), before);
-        for wrong in [at.as_path(), "relative".as_ref(), root.path()] {
+        let plain = root.path().join("plain");
+        fs::write(&plain, "no program").expect("plain");
+        for wrong in [at.as_path(), "relative".as_ref(), root.path(), &plain] {
             link_program(wrong, &root.path().join("other")).expect_err("no program");
         }
+
+        // The built one is never removed for a link to itself.
+        let folder = root.path().join("folder");
+        std::os::unix::fs::symlink(root.path(), &folder).expect("folder link");
+        for itself in [one.clone(), folder.join("one")] {
+            link_program(&one, &itself).expect_err("itself");
+        }
+        assert_eq!(state(), before);
     }
 }

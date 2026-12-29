@@ -350,7 +350,10 @@ impl Worker<'_> {
             // The next run has to wait for the memory all the same.
             Some(Stop::Machine(why)) => {
                 self.progress(&why);
-                write_whole(&self.queue.root.join(HOLD), &why)?;
+                if let Err(why) = write_whole(&self.queue.root.join(HOLD), &why) {
+                    // It hides nothing of what follows.
+                    self.progress(&why);
+                }
             }
             Some(Stop::Failed(why) | Stop::Broken(why)) => self.progress(&why),
             None => {}
@@ -647,17 +650,21 @@ mod tests {
     }
 
     #[test]
-    fn a_failure_does_not_hide_that_the_memory_grew() {
-        let scene = scene(false, "--no-run");
-        scene.host.lasting.replace(vec![("rust-clippy", 90)]);
-        scene.host.grows_at.set(Some((20, MEMORY_LIMIT_KIB + 1)));
-        let status = result(&scene, false);
-        assert!(status.starts_with("FAIL build failed"), "{status}");
-        assert!(
-            hold(&scene.host, &scene.queue, MEMORY_LIMIT_KIB)
-                .expect("hold")
-                .is_some()
-        );
+    fn a_failure_does_not_hide_that_the_memory_grew_nor_the_other_way_round() {
+        for in_the_way in [false, true] {
+            let scene = scene(false, "--no-run");
+            scene.host.lasting.replace(vec![("rust-clippy", 90)]);
+            scene.host.grows_at.set(Some((20, MEMORY_LIMIT_KIB + 1)));
+            let path = scene.queue.root.join(HOLD);
+            if in_the_way {
+                fs::create_dir(&path).expect("a directory");
+            }
+            let status = result(&scene, false);
+            assert!(status.starts_with("FAIL build failed"), "{status}");
+            let check = fs::read_to_string(scene.request.path(FAILED_CHECK));
+            assert_eq!(check.expect("a failed check"), "build");
+            assert_eq!(path.is_file(), !in_the_way);
+        }
     }
 
     /// Another attempt would run beside what the first one left.

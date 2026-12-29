@@ -6,7 +6,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use crate::host::{Host, Process};
-use crate::queue::write_whole;
+use crate::queue::{lock, write_whole};
 
 /// The file in a request's directory that names what the run started, one
 /// `pid<TAB>start time` a line. Whoever comes after a dead run reads it.
@@ -141,43 +141,33 @@ pub fn stop_seen(
 }
 
 /// Stop everything that the run of `directory` started and left. Several who
-/// wait can do this at the same time, so the record is removed only if nobody
-/// has added to it since it was read.
+/// wait can come to do this for the same dead run: they take turns, since each
+/// adds to the record and the last removes it.
 pub fn stop(host: &dyn Host, directory: &Path) -> Result<(), String> {
+    let _turn = lock(&directory.join("stopping"))?;
     let path = directory.join(FILE);
-    let read = || fs::read_to_string(&path).unwrap_or_default();
-    let mut text = read();
-    for _ in 0..10 {
-        let seen = text
-            .lines()
-            .filter_map(|line| line.split_once('\t'))
-            .filter_map(|(pid, started)| Some((pid.parse().ok()?, started.to_owned())))
-            .collect();
-        if !stop_seen(host, directory, &[], seen)? {
-            break;
-        }
-        let now = read();
-        // Another may have removed it, once all were gone.
-        if now == text || now.is_empty() {
-            return match fs::remove_file(path) {
-                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-                    Err(error.to_string())
-                }
-                _ => Ok(()),
-            };
-        }
-        text = now;
+    let text = fs::read_to_string(&path).unwrap_or_default();
+    let seen = text
+        .lines()
+        .filter_map(|line| line.split_once('\t'))
+        .filter_map(|(pid, started)| Some((pid.parse().ok()?, started.to_owned())))
+        .collect();
+    if !stop_seen(host, directory, &[], seen)? {
+        return Err(format!(
+            "programs of an ended run still run, see {}",
+            path.display()
+        ));
     }
-    Err(format!(
-        "programs of an ended run still run, see {}",
-        path.display()
-    ))
+    match fs::remove_file(path) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.to_string()),
+        _ => Ok(()),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fake::{FakeHost, process, starts};
+    use crate::fake::{FakeHost, Home, process, starts};
     use crate::host::{Ended, Machine, Step};
 
     #[test]
@@ -227,20 +217,31 @@ mod tests {
     }
 
     #[test]
-    fn what_another_adds_to_the_record_meanwhile_is_stopped_too() {
-        let directory = tempfile::tempdir().expect("directory");
-        let late = process(11, 1, 11, "late");
-        let path = directory.path().join(FILE);
-        record(directory.path(), &[process(10, 1, 10, "sh")]).expect("record");
-        let host = FakeHost::default();
-        // The shell is gone, and the other one adds what it left while this one
-        // looks for it.
-        host.show(std::slice::from_ref(&late));
-        let line = format!("10\t{0}\n11\t{0}", late.started);
-        host.at_look.replace(Some((path.clone(), line)));
-        stop(&host, directory.path()).expect("stopped");
-        assert_eq!(host.signalled(), [11]);
-        assert!(!path.exists());
+    fn who_stops_a_dead_run_waits_for_another_who_does() {
+        let home = Home::new(tempfile::tempdir().expect("directory"));
+        let directory = home.path().to_owned();
+        record(&directory, &[process(10, 1, 10, "sh")]).expect("record");
+        let turn = lock(&directory.join("stopping")).expect("a turn");
+        let (began, begins) = std::sync::mpsc::channel();
+        let second = std::thread::spawn({
+            let directory = directory.clone();
+            move || {
+                let host = FakeHost::default();
+                host.show(&[process(11, 1, 11, "late")]);
+                began.send(()).expect("told");
+                stop(&host, &directory).expect("stopped");
+                host.signalled()
+            }
+        });
+        begins.recv().expect("it runs");
+        // Time to read the record too early, if it did not wait.
+        std::thread::sleep(Duration::from_millis(100));
+        // The shell is gone, and the first finds what it left.
+        record(&directory, &[process(11, 1, 11, "late")]).expect("record");
+        drop(turn);
+        assert_eq!(second.join().expect("an end"), [11]);
+        assert!(!directory.join(FILE).exists());
+        drop(home);
     }
 
     /// One of the few tests with real programs: only they show that a program

@@ -102,6 +102,20 @@ When adding or changing a dependency:
    list its system libraries and supported targets, and add release-platform
    build coverage before merging. Do not add a native dependency by default.
 
+The native dependencies beyond those of the TLS and parser crates:
+
+- `git2`, with the vendored C library libgit2, builds the Git repositories of tests
+  without starting a program (#10145). Only `larch-test-support` depends on it, and
+  the crates use that only in tests, so no release contains it.
+  `crates/larch-test-support/tests/dependencies.rs` checks that. No pure-Rust crate
+  meets the contract: `gix` can't push, merge into a worktree or check out with
+  full `git` behavior, and it is the code under test, so a fixture made by it would
+  hide its own faults. It needs a C compiler and zlib, from the system or built
+  with it. The feature `vendored-libgit2` takes the same version everywhere;
+  `https` and `ssh` stay off. Its targets are those of the tests, macOS and Linux,
+  which CI builds. The crates are MIT or Apache-2.0; libgit2 itself is GPL-2.0 with
+  an exception that allows linking it into any program.
+
 Feature flags describe real build variants. Do not add flags for speculative
 future use or use a feature to weaken a security check. Keep release builds on
 one reviewed feature set unless CI builds and tests every supported variant.

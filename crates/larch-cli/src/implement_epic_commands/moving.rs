@@ -907,6 +907,27 @@ fn quiet(
     Ok((last.clone(), sha(held.trim())))
 }
 
+/// Put the record of `epic`'s moves under `now`, its reference since its
+/// repository has another name, and the loop in `dirs.0` in `dirs.1`.
+///
+/// # Errors
+/// Refuses a damaged record, and fails when one can't be written.
+pub fn relocate(epic: &str, now: &str, dirs: (&str, &str)) -> Result<(), String> {
+    let name = name_on(&epic_host(epic)?, epic);
+    // The evidence goes before the record: broken off between the two, the
+    // record is written again.
+    let Some(mut moves) = read(epic, &name)? else {
+        return Ok(());
+    };
+    now.clone_into(&mut moves.epic);
+    for one in moves.list.iter_mut().filter(|one| one.loop_dir == dirs.0) {
+        dirs.1.clone_into(&mut one.loop_dir);
+    }
+    write(&moves)?;
+    installation::note_moved(epic, &name, false)?;
+    ledger::remove_file(&moves_dir()?.join(&name))
+}
+
 /// Prepare the move of `epic`'s stopped run to the installation at `to`: the
 /// patched copy `patch`, or on the way back the one the move left.
 /// `fits` judges the installation the run has now, by its pin.
@@ -1187,7 +1208,7 @@ pub fn meanwhile() {
 
 /// Run `act` under the epic's write lock and, with `ledger`, the ledger's lock
 /// of `dir`, with no live loop of the epic.
-fn locked<T>(
+pub(super) fn locked<T>(
     epic: &str,
     dir: &Path,
     ledger: bool,

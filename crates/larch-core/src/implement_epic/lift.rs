@@ -692,6 +692,10 @@ fn lift_outcome(result: MergeResult, what: &str, url: &str) -> LiftReport {
         MergeResult::MethodNotAllowed => "GitHub does not allow the merge method".to_owned(),
         MergeResult::Queued => "GitHub queued the PR".to_owned(),
         MergeResult::QueueRed(why) => format!("the queue removed the PR: {why}"),
+        MergeResult::Moved { answer, failure } => match &**answer {
+            MergeResult::Unknown(message) => format!("merge outcome unknown: {message}; {failure}"),
+            _ => format!("GitHub refused the merge: {failure}"),
+        },
     };
     LiftReport {
         lines: vec![format!("lifted none\t{why}")],

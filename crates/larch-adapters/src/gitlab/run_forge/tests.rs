@@ -2007,4 +2007,85 @@ pub(super) mod gitlab_run_forge_tests {
         );
         assert_eq!(approval_state_rules(&json!({})), None, "no rules array");
     }
+
+    /// GitLab after `old/p` became `new/p`, number 7: 301 for a read, 405 for a
+    /// write (#10130). No request goes on to the new place but the one read of
+    /// its present path.
+    #[tokio::test]
+    async fn a_moved_project_is_a_move_for_a_read_and_a_write() {
+        use larch_test_support::{HttpResponseBuilder, IssueServiceStub};
+        use serde_json::json;
+        use std::sync::{Arc, Mutex};
+        const OLD: &str = "/api/v4/projects/old%2Fp"; // lint-service-ownership: ok loopback fake GitLab route, not a client request
+        const NEW: &str = "/api/v4/projects/7"; // lint-service-ownership: ok loopback fake GitLab route, not a client request
+        for (place, known) in [
+            (NEW, Some("new/p")),
+            ("http://127.0.0.1:1/api/v4/projects/7", None),
+            ("/elsewhere", None),
+        ] {
+            let asked = Arc::new(Mutex::new(Vec::new()));
+            let seen = Arc::clone(&asked);
+            let stub = IssueServiceStub::start_with_handler(move |request| {
+                let (status, body) = if request.path == NEW {
+                    (200, json!({"id": 7, "path_with_namespace": "new/p"}))
+                } else if request.path == "/api/v4/user" {
+                    (200, json!({"id": 1, "username": "bot"}))
+                } else if request.method == "GET" {
+                    (301, json!({"message": "Moved"}))
+                } else {
+                    let why = "405 Non GET methods are not allowed for moved projects";
+                    (405, json!({"message": why}))
+                };
+                let line = format!("{} {}", request.method, request.path);
+                seen.lock().expect("asked").push(line);
+                let mut builder = HttpResponseBuilder::new(status)
+                    .header("content-type", "application/json")
+                    .expect("header");
+                if status == 301 {
+                    let rest = request.path.strip_prefix(OLD).unwrap_or_default();
+                    let to = format!("{place}{rest}");
+                    builder = builder.header("location", &to).expect("location");
+                }
+                builder.body(body.to_string()).build().expect("response")
+            })
+            .expect("stub");
+            let client = stub_client(stub.base_url()).await;
+            let cancellation = crate::runtime::Cancellation::new();
+            let forge =
+                GitLabRunForge::new(&client, GitLabLifecycleConfig::default(), &cancellation);
+            let head = "1".repeat(40);
+            let failures = [
+                forge
+                    .read_change("old/p!3")
+                    .await
+                    .map(|_| ())
+                    .expect_err("read"),
+                forge
+                    .merge("old/p!3", &head, MergeMethod::Merge, None)
+                    .await
+                    .map(|_| ())
+                    .expect_err("merge"),
+                forge
+                    .post_comment("old/p!3", "text")
+                    .await
+                    .map(|_| ())
+                    .expect_err("comment"),
+            ];
+            for failure in failures {
+                assert_eq!(failure.kind, FailureKind::Moved, "{failure}");
+                let moved = failure.moved.expect("place");
+                assert_eq!(moved.from, "old/p");
+                assert_eq!(moved.to.as_deref(), known);
+                assert_eq!(moved.id, known.map(|_| 7));
+            }
+            let asked = asked.lock().expect("asked").clone();
+            let new: Vec<_> = asked.iter().filter(|line| !line.contains(OLD)).collect();
+            assert!(
+                new.iter().all(|line| *line == &format!("GET {NEW}")),
+                "{asked:?}"
+            );
+            let writes = asked.iter().filter(|line| !line.starts_with("GET "));
+            assert_eq!(writes.count(), 2, "{asked:?}");
+        }
+    }
 }

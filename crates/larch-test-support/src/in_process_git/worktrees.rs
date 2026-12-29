@@ -96,6 +96,7 @@ impl Call<'_> {
         write(own.join("gitdir"), dot_git.display().to_string())?;
         write(dot_git, format!("gitdir: {}", own.display()))?;
         let linked = Call {
+            date: self.date,
             directory: path,
             arguments: &[],
             settings: self.settings.clone(),

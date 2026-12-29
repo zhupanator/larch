@@ -6,7 +6,7 @@ use std::{
     process::{Command, Output},
 };
 
-use larch_test_support::{GitFixture, GitRepository, git};
+use larch_test_support::{GitFixture, GitRepository, RunFolder, git};
 
 /// `line`, run by the installed `git` in `directory`.
 fn installed(directory: &Path, line: &str) -> Output {
@@ -22,6 +22,14 @@ fn installed_with(directory: &Path, arguments: &[&str]) -> Output {
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .output()
         .expect("git")
+}
+
+/// The first line that `line` prints.
+fn first(directory: &Path, line: &str) -> String {
+    let output = installed(directory, line);
+    assert!(output.status.success(), "{line}: {output:?}");
+    let text = String::from_utf8(output.stdout).expect("UTF-8");
+    text.lines().next().unwrap_or_default().to_owned()
 }
 
 /// `line` succeeds and prints `text`.
@@ -107,6 +115,28 @@ fn a_restore_and_a_reset_need_what_they_name() {
     fails(root, &format!("reset --hard {absent}"), 128, "");
 }
 
+/// `forked_repo_commands`: a ref of a remote, one that isn't there, and an update
+/// of a submodule that needs none.
+#[test]
+fn a_remote_lists_a_ref_and_a_submodule_stays() {
+    let repository = GitRepository::in_process(GitFixture::Submodule);
+    let root = repository.root();
+    let head = first(&root.join("submodule"), "rev-parse HEAD");
+    let source = repository.workspace_root().join("submodule-source");
+    let list = |source: &Path, name: &str| {
+        let source = source.to_str().expect("UTF-8");
+        let output = installed_with(root, &["ls-remote", source, &format!("refs/heads/{name}")]);
+        let text = String::from_utf8(output.stdout).expect("UTF-8");
+        (output.status.code(), text)
+    };
+    let listed = format!("{head}\trefs/heads/main\n");
+    assert_eq!(list(&source, "main"), (Some(0), listed));
+    assert_eq!(list(&source, "absent"), (Some(0), String::new()));
+    let nowhere = source.join("nowhere");
+    assert_eq!(list(&nowhere, "main"), (Some(128), String::new()));
+    prints(root, "submodule update --init --recursive", "");
+}
+
 /// `implement_step2_commands_impl`: everything is committed with the message of a
 /// file outside the repository, and without a change there is no commit.
 #[test]
@@ -161,4 +191,69 @@ fn a_fetch_from_the_repository_itself_changes_nothing() {
         "",
     );
     assert_eq!(git(root, &["rev-parse", "origin/main"]), before);
+}
+
+/// `pr_commands`: a branch without an upstream, and a push with a lease that is
+/// refused until the branch is fetched.
+#[test]
+fn a_push_with_a_lease_needs_the_branch_as_it_was_fetched() {
+    let folder = RunFolder::new();
+    let path = |name: &str| folder.path().join(name);
+    let served = path("served.git");
+    let [ours, theirs] = ["ours", "theirs"].map(path);
+    git(folder.path(), &["init", "-q", "--bare", "served.git"]);
+    git(folder.path(), &["init", "-q", "ours"]);
+    git(&ours, &["config", "user.name", "T"]);
+    git(&ours, &["config", "user.email", "t@example.invalid"]);
+    git(&ours, &["commit", "-q", "--allow-empty", "-m", "base"]);
+    let address = served.to_str().expect("UTF-8");
+    git(&ours, &["remote", "add", "origin", address]);
+    git(&ours, &["push", "-q", "origin", "main"]);
+    git(folder.path(), &["clone", "-q", address, "theirs"]);
+
+    prints(&ours, "fetch --quiet origin main", "");
+    assert!(
+        installed(&ours, "checkout --no-track -b ada/one origin/main")
+            .status
+            .success()
+    );
+    fails(&ours, "rev-parse --abbrev-ref @{upstream}", 128, "upstream");
+    let first = "push --set-upstream origin HEAD:refs/heads/ada/one";
+    assert!(installed(&ours, first).status.success());
+    prints(&ours, "rev-parse --abbrev-ref @{upstream}", "origin/ada/one\n");
+
+    git(&theirs, &["commit", "-q", "--allow-empty", "-m", "theirs"]);
+    git(&theirs, &["push", "-q", "origin", "HEAD:refs/heads/ada/one"]);
+    git(&ours, &["commit", "-q", "--allow-empty", "-m", "ours"]);
+    fails(&ours, first, 1, "rejected");
+    let lease = "push --force-with-lease origin HEAD:refs/heads/ada/one";
+    fails(&ours, lease, 1, "stale info");
+    let fetch = "fetch --quiet origin refs/heads/ada/one:refs/remotes/origin/ada/one";
+    prints(&ours, fetch, "");
+    assert!(installed(&ours, lease).status.success());
+    let head = git(&ours, &["rev-parse", "HEAD"]);
+    assert_eq!(git(&served, &["rev-parse", "refs/heads/ada/one"]), head);
+}
+
+/// `forked_repo_commands`: a mirror's branches and tags take the place of a fork's.
+#[test]
+fn a_mirror_takes_the_place_of_a_fork() {
+    let repository = GitRepository::in_process(GitFixture::Refs);
+    let (root, folder) = (repository.root(), repository.workspace_root());
+    prints(root, "clone -q --bare . ../fork.git", "");
+    git(root, &["commit", "-q", "--allow-empty", "-m", "upstream change"]);
+    let clone = |arguments: &[&str]| installed_with(folder, arguments).status.success();
+    let source = root.to_str().expect("UTF-8");
+    assert!(clone(&["clone", "--mirror", source, "upstream.git"]));
+    let [mirror, fork] = ["upstream.git", "fork.git"].map(|name| folder.join(name));
+    prints(&fork, "update-ref refs/heads/only-here HEAD", "");
+    let fork_address = fork.to_str().expect("UTF-8");
+    let heads = "+refs/heads/*:refs/heads/*";
+    let pushed = ["push", "--prune", fork_address, heads, "+refs/tags/*:refs/tags/*"];
+    assert!(installed_with(&mirror, &pushed).status.success());
+    for name in ["refs/heads/main", "refs/tags/v1"] {
+        let [there, here] = [&fork, &mirror].map(|side| first(side, &format!("rev-parse {name}")));
+        assert_eq!(there, here, "{name}");
+    }
+    fails(&fork, "rev-parse --verify refs/heads/only-here", 128, "");
 }

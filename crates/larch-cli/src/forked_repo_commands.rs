@@ -1105,10 +1105,12 @@ fn path_from_git_bytes(bytes: &[u8]) -> Result<PathBuf, String> {
 
 #[cfg(test)]
 mod tests {
-    use std::{ffi::OsString, fmt::Debug};
+    use std::{ffi::OsString, fmt::Debug, sync::Arc};
 
     use larch_core::RemoteClassification;
-    use larch_test_support::{GitFixture, GitRepository};
+    use larch_test_support::{
+        AnsweringRunner, GitFixture, GitRepository, ProcessOutputBuilder, git_try,
+    };
 
     use super::*;
 
@@ -1131,7 +1133,67 @@ mod tests {
     }
 
     fn fixture(kind: GitFixture) -> GitRepository {
-        GitRepository::builder(kind).build().expect("Git fixture")
+        GitRepository::in_process(kind)
+    }
+
+    /// Does what `git` does for the commands of a setup. `served` is the folder
+    /// that answers for GitHub. `tests/recorded_git.rs` has the installed `git`
+    /// list a remote's ref and update a submodule that is there.
+    fn effects(served: Option<&Path>) -> GitEffects {
+        let served = served.map(|path| path.to_str().expect("UTF-8 path").to_owned());
+        crate::programs::set_test_programs(Arc::new(AnsweringRunner::new(move |asked| {
+            let line = asked.line();
+            Some(match line.strip_prefix(&["git"])? {
+                ["ls-remote", remote, MAIN_REF] => {
+                    // The bare repositories of the fixtures, and no folder in one.
+                    let bare = Path::new(remote);
+                    assert!(bare.join("HEAD").is_file(), "{remote} is no repository");
+                    let listed = match git_try(bare, &["rev-parse", "--verify", MAIN_REF]) {
+                        Ok(id) => format!("{id}\t{MAIN_REF}\n"),
+                        Err(why) => {
+                            assert!(why.contains("not found"), "{why}");
+                            String::new()
+                        }
+                    };
+                    ProcessOutputBuilder::success().stdout(listed).build()
+                }
+                ["fetch", "origin"] => {
+                    let served = served.as_deref().expect("a fetch from GitHub");
+                    let refs = "+refs/heads/*:refs/remotes/origin/*";
+                    asked.git(&["fetch", "-q", served, refs])
+                }
+                ["fetch", "origin", "--prune", "--tags"] => asked.git(&["fetch", "-q", "origin"]),
+                ["submodule", "update", "--init", "--recursive"] => {
+                    ProcessOutputBuilder::success().build()
+                }
+                ["clone", "--mirror", from, into] => {
+                    asked.git(&["clone", "-q", "--bare", from, into])
+                }
+                [
+                    "push",
+                    "--prune",
+                    fork,
+                    heads @ "+refs/heads/*:refs/heads/*",
+                    tags @ "+refs/tags/*:refs/tags/*",
+                ] => {
+                    // The fixture's only tag is in both, so the heads are what changes.
+                    let mirror = asked.directory.to_str().expect("UTF-8 path");
+                    let [here, there] = [mirror, fork]
+                        .map(|path| git_try(Path::new(path), &["rev-parse", "refs/tags/v1"]));
+                    assert_eq!(here.expect("a tag"), there.expect("a tag"), "{tags}");
+                    match git_try(Path::new(fork), &["fetch", "-q", mirror, heads]) {
+                        Ok(_) => ProcessOutputBuilder::success().build(),
+                        Err(why) => ProcessOutputBuilder::failure(1).stderr(why).build(),
+                    }
+                }
+                arguments @ (["fetch", "missing"]
+                | ["config", "--local", ..]
+                | ["remote", "rename" | "add" | "remove", ..]
+                | ["branch", "--set-upstream-to", "origin/main", "main"]) => asked.git(arguments),
+                _ => return None,
+            })
+        })));
+        GitEffects::new().expect("Git effects")
     }
 
     fn assert_error<T: Debug>(result: Result<T, String>, expected: &str) {
@@ -1313,17 +1375,8 @@ mod tests {
                 "https://github.com/upstream/repo.git",
             ],
         );
-        let rewrite_key = format!("url.{}.insteadOf", upstream.display());
-        checked_git_os(
-            &repository,
-            &[
-                OsString::from("config"),
-                OsString::from(rewrite_key),
-                OsString::from("https://github.com/upstream/repo.git"),
-            ],
-        );
         let mut setup = context(repository.root(), &upstream, &upstream, false);
-        let effects = GitEffects::new().expect("Git effects");
+        let effects = effects(Some(&upstream));
         phase_preflight(&mut setup, &effects).expect("clean preflight");
         assert_eq!(
             setup.classification,
@@ -1398,7 +1451,7 @@ mod tests {
     #[test]
     fn local_mirror_rewrite_and_final_verification_cover_the_transaction() {
         let (repository, upstream, fork) = local_fork_fixture(true);
-        let effects = GitEffects::new().expect("Git effects");
+        let effects = effects(None);
         let mut setup = context(repository.root(), &upstream, &fork, false);
 
         assert!(
@@ -1465,7 +1518,7 @@ mod tests {
     #[test]
     fn rollback_restores_the_exact_remote_snapshot() {
         let (repository, upstream, fork) = local_fork_fixture(false);
-        let effects = GitEffects::new().expect("Git effects");
+        let effects = effects(None);
         let original =
             snapshot_remote_state(&open_repository(repository.root()).expect("initial repository"))
                 .expect("initial snapshot");
@@ -1499,7 +1552,7 @@ mod tests {
         assert!(!no_operation_in_progress(&clean_repository).expect("operation status"));
 
         let (repository, upstream, fork) = local_fork_fixture(false);
-        let effects = GitEffects::new().expect("Git effects");
+        let effects = effects(None);
         let mut setup = context(repository.root(), &upstream, &fork, false);
         phase_remotes(&mut setup, &effects).expect("remote rewrite");
         checked_git(
@@ -1583,7 +1636,7 @@ mod tests {
 
     #[test]
     fn setup_and_sync_refusal_branches_are_covered() {
-        let effects = GitEffects::new().expect("Git effects");
+        let effects = effects(None);
         let (repository, upstream, fork) = local_fork_fixture(false);
         assert_eq!(
             setup_from(setup_options(), repository.root().join("missing").as_path()),
@@ -1613,7 +1666,7 @@ mod tests {
 
     #[test]
     fn additional_preflight_remote_and_submodule_branches_are_covered() {
-        let effects = GitEffects::new().expect("Git effects");
+        let effects = effects(None);
         let (repository, upstream, fork) = local_fork_fixture(false);
 
         let ambiguous = fixture(GitFixture::Refs);

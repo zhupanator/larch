@@ -9,7 +9,7 @@ use git2::{
 
 use super::{
     Answer, Call,
-    create::{drop_empty_sections, lay_out, quoted},
+    create::{drop_empty_sections, lay_out, needs_quotes, quoted},
     current_branch, failed, parse, said, unsupported,
 };
 
@@ -27,6 +27,49 @@ fn open_other(folder: &str) -> Result<Repository, String> {
     Call::new(Path::new(folder), &[]).open()
 }
 
+/// Refuse a remote with several addresses: `git` fetches from the first and
+/// pushes to all, and libgit2 takes the last.
+fn one_address(repository: &Repository, name: &str) -> Result<(), String> {
+    let config = repository.config().map_err(said)?;
+    let mut addresses = 0;
+    config
+        .multivar(&format!("remote.{name}.url"), None)
+        .and_then(|found| found.for_each(|_| addresses += 1))
+        .map_err(said)?;
+    if addresses > 1 {
+        unsupported("a remote with several addresses");
+    }
+    Ok(())
+}
+
+/// Refuse to move or remove a remote where libgit2 would touch another one's
+/// settings, or leave some of its own.
+fn usual(repository: &Repository, name: &str) -> Result<(), String> {
+    let remote = repository.find_remote(name).map_err(said)?;
+    let specs = format!("+refs/heads/*:refs/remotes/{name}/*");
+    for spec in &remote.fetch_refspecs().map_err(said)? {
+        if spec.map_err(said)? != specs {
+            unsupported("a change of a remote that fetches elsewhere");
+        }
+    }
+    let config = repository.config().map_err(said)?;
+    let mut settings = config.entries(None).map_err(said)?;
+    while let Some(setting) = settings.next() {
+        let setting = setting.map_err(said)?;
+        let key = setting.name().map_err(said)?;
+        let Some(key) = key.strip_prefix(&format!("remote.{name}.")) else {
+            continue;
+        };
+        if key.contains('.') {
+            unsupported("a change of a remote beside one of its name and a dot");
+        }
+        if needs_quotes(setting.value().map_err(said)?) {
+            unsupported("a change of a remote with a setting that needs quotes");
+        }
+    }
+    Ok(())
+}
+
 impl Call<'_> {
     pub fn remote(&self, rest: &[&str]) -> Answer {
         let parsed = parse("remote", rest, &[], &[]);
@@ -39,13 +82,7 @@ impl Call<'_> {
             }
             ["remove", name] => {
                 // Where libgit2 would delete more than `git`, or leave a setting.
-                let remote = repository.find_remote(name).map_err(said)?;
-                let usual = format!("+refs/heads/*:refs/remotes/{name}/*");
-                for spec in &remote.fetch_refspecs().map_err(said)? {
-                    if spec.map_err(said)? != usual {
-                        unsupported("remote remove of one that fetches elsewhere");
-                    }
-                }
+                usual(&repository, name)?;
                 for branch in repository.branches(Some(BranchType::Local)).map_err(said)? {
                     let (branch, _) = branch.map_err(said)?;
                     if branch.name().map_err(said)?.contains('.') {
@@ -56,7 +93,14 @@ impl Call<'_> {
                 drop_empty_sections(&repository.commondir().join("config"))?;
                 Ok(())
             }
+            ["rename", from, to] => {
+                usual(&repository, from)?;
+                repository.remote_rename(from, to).map_err(said)?;
+                drop_empty_sections(&repository.commondir().join("config"))?;
+                Ok(())
+            }
             ["get-url", name] => {
+                one_address(&repository, name)?;
                 let remote = repository.find_remote(name).map_err(said)?;
                 return remote.url().map(str::to_owned).map_err(said);
             }
@@ -70,6 +114,7 @@ impl Call<'_> {
     /// folder of the command.
     fn remote_of<'r>(&self, repository: &'r Repository, name: &str) -> Result<Remote<'r>, String> {
         if let Ok(remote) = repository.find_remote(name) {
+            one_address(repository, name)?;
             let url = remote.url().map_err(said)?;
             local(url);
             if !Path::new(url).is_absolute() {
@@ -98,6 +143,9 @@ impl Call<'_> {
             unsupported("push without a branch");
         }
         let mut remote = self.remote_of(&repository, name)?;
+        if remote.pushurl().map_err(said)?.is_some() {
+            unsupported("push to a pushurl");
+        }
         let served = open_other(remote.url().map_err(said)?)?;
         if !served.is_bare() {
             unsupported("push to a repository with a worktree");
@@ -257,6 +305,7 @@ impl Call<'_> {
         lay_out(&made, bare, &head, &more)?;
         let made_objects = made.join("objects");
         let clone = Call {
+            date: self.date,
             directory: made,
             arguments: &[],
             settings: self.settings.clone(),

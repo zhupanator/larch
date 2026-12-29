@@ -68,6 +68,18 @@ pub fn git_try(directory: &Path, arguments: &[&str]) -> Result<String, String> {
     Ok(printed.trim_end_matches('\n').to_owned())
 }
 
+/// Commit what is staged as of now, for a test of how old a commit is.
+///
+/// # Panics
+/// When there is nothing to commit.
+#[track_caller]
+pub fn commit_now(directory: &Path, message: &str) {
+    let arguments = ["commit", "-q", "-m", message];
+    let mut call = Call::new(directory, &arguments);
+    call.date = Signature::now(NAME, EMAIL).map_or(DATE, |now| now.when().seconds());
+    call.run().expect("a commit");
+}
+
 /// Refuse a form that only the real `git` may carry out.
 #[track_caller]
 fn unsupported(what: &str) -> ! {
@@ -100,6 +112,8 @@ struct Call<'a> {
     arguments: &'a [&'a str],
     /// The settings of `-c`.
     settings: Vec<(String, &'a str)>,
+    /// The date of its commits.
+    date: i64,
 }
 
 impl<'a> Call<'a> {
@@ -108,6 +122,7 @@ impl<'a> Call<'a> {
             directory: directory.to_owned(),
             arguments,
             settings: Vec::new(),
+            date: DATE,
         };
         while let [flag, value, rest @ ..] = call.arguments {
             match *flag {
@@ -228,7 +243,7 @@ impl<'a> Call<'a> {
 
     fn signature(&self, repository: &Repository) -> Result<Signature<'static>, String> {
         let (name, email) = self.identity(&repository.config().map_err(said)?);
-        Signature::new(&name, &email, &Time::new(DATE, 0)).map_err(said)
+        Signature::new(&name, &email, &Time::new(self.date, 0)).map_err(said)
     }
 }
 
@@ -256,7 +271,7 @@ fn check_settings(config: &Config) -> Result<(), String> {
             )
             | ("user", true, "name" | "email")
             | ("init", true, "defaultbranch")
-            | ("remote", false, "url" | "fetch")
+            | ("remote", false, "url" | "fetch" | "pushurl")
             | ("branch", false, "remote" | "merge")
             // What a server allows a client to ask for, and larch's own.
             | (

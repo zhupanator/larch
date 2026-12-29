@@ -195,7 +195,7 @@ repositories, which larch and the installed `git` read.
 - It is for the simple commands of a setup, and no second `git`. A test whose
   subject is what `git` does runs the real one, as an integration test.
 - It carries out a closed list of forms, and panics on any other: `init`, `config`
-  to set a value, `add`, `commit`, `checkout`, `branch`, `tag`, `reset`, `merge`,
+  to set, add or unset a value, `add`, `commit`, `checkout`, `branch`, `tag`, `reset`, `merge`,
   `clone`, `fetch`, `push`, `remote`, `update-ref`, `symbolic-ref` to
   set one, `update-index`, `rev-parse`, `ls-files`, `status --porcelain`, and
   `worktree` to add, list and remove a detached one, each with the switches that its code in
@@ -206,6 +206,7 @@ repositories, which larch and the installed `git` read.
   log aren't those of `git`.
 - Every commit has one identity, unless the repository's settings or `-c` name
   another, and one date, so the same commands give the same ids each time.
+  `commit_now` commits as of now, for a test of how old a commit is.
 - It refuses a command under a setting of the repository that it doesn't know, and
   under attributes.
 - Conflicts, hooks, filters, signing, locks, SHA-256, partial and shallow clones and

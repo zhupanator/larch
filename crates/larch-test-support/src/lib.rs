@@ -58,7 +58,7 @@ pub use git::{
 };
 pub use held_limit::run_to_limit;
 pub use http::{HttpResponse, HttpResponseBuilder, HttpResponseError};
-pub use in_process_git::{git, git_try, index_info, merge_conflicts};
+pub use in_process_git::{commit_now, git, git_try, index_info, merge_conflicts};
 pub use issue::{
     IssueEdge, IssueFixture, IssueGraph, IssueGraphBuilder, IssueGraphSnapshot, IssueGraphState,
     IssueNodeSnapshot, IssueParityOracle, IssueRecord, IssueServiceExchange, IssueServiceRequest,

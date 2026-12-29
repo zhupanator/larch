@@ -12,7 +12,7 @@ use std::{
 };
 
 use larch_test_support::{
-    RunFolder, git, git_try, index_info, merge_conflicts, prepared, sorted_config,
+    RunFolder, commit_now, git, git_try, index_info, merge_conflicts, prepared, sorted_config,
 };
 
 /// A file with the settings that the one in process has without being told.
@@ -320,6 +320,17 @@ fn config_reads_and_writes_the_repositorys_settings() {
         side.git("repo", "config user.email someone@example.invalid");
         side.git("repo", "config uploadpack.allowAnySHA1InWant true");
         side.git("repo", "config --local larch.note x#_y");
+        side.refuses("repo", "config --local --unset-all larch.many");
+        side.git("repo", "config --local --add larch.many one");
+        side.git("repo", "config --add larch.many two");
+        // An empty value stays when one is added.
+        let settings = side.path("repo").join(".git/config");
+        let text = fs::read_to_string(&settings).expect("settings");
+        fs::write(&settings, format!("{text}[larch]\n\tempty = \n")).expect("settings");
+        side.git("repo", "config --add larch.empty two");
+        side.git("repo", "config larch.gone one");
+        side.git("repo", "config --add larch.gone two");
+        side.git("repo", "config --local --unset-all larch.gone");
         // The settings of the repository name the author, and `-c` goes first.
         side.git("repo", "commit -q --allow-empty -m by_someone");
         side.git(
@@ -648,6 +659,86 @@ fn remote_changes_the_settings() {
         side.git("repo", "remote remove other");
         side.refuses("repo", "remote remove other");
     });
+}
+
+#[test]
+fn a_renamed_remote_takes_its_refs_and_branches_along() {
+    same(&["repo"], |side| {
+        serve(side);
+        side.git("repo", "remote add origin @/served.git");
+        side.git("repo", "remote add other @/missing.git");
+        side.git("repo", "fetch -q origin");
+        side.git("repo", "branch --set-upstream-to origin/main");
+        side.refuses("repo", "remote rename origin other");
+        side.refuses("repo", "remote rename absent new");
+        side.git("repo", "remote rename origin upstream");
+        side.git("repo", "remote get-url upstream");
+        side.git("repo", "rev-parse upstream/main");
+        side.refuses("repo", "rev-parse --verify origin/main");
+    });
+}
+
+#[test]
+fn a_remote_can_have_its_name_back() {
+    same(&["repo"], |side| {
+        serve(side);
+        side.git("repo", "remote add origin @/served.git");
+        side.git("repo", "fetch -q origin");
+        side.git("repo", "branch --set-upstream-to origin/main");
+        side.git("repo", "remote rename origin upstream");
+        side.git("repo", "remote rename upstream origin");
+        side.git("repo", "fetch -q origin");
+    });
+}
+
+/// `arguments` panics in a repository after `steps`, and changes no setting.
+fn not_carried_out(steps: &[&[&str]], arguments: &[&str]) {
+    let folder = RunFolder::new();
+    let at = folder.path();
+    git(at, &["init", "-q", "-b", "main"]);
+    for step in steps {
+        git(at, step);
+    }
+    let settings = || fs::read_to_string(at.join(".git/config")).expect("settings");
+    let before = settings();
+    let refused = std::panic::catch_unwind(|| git_try(at, arguments)).expect_err("a refusal");
+    let said = refused.downcast_ref::<String>().expect("a text");
+    assert!(said.contains("doesn't carry out"), "{said}");
+    assert_eq!(settings(), before);
+}
+
+#[test]
+fn what_libgit2_does_otherwise_with_a_remote_is_refused() {
+    let origin: &[&str] = &["remote", "add", "origin", "/one.git"];
+    let beside: &[&str] = &["remote", "add", "origin.backup", "/two.git"];
+    // What is left of it is no remote for libgit2.
+    let without_address: &[&str] = &["config", "--unset-all", "remote.origin.backup.url"];
+    let odd: &[&str] = &["remote", "add", "origin", "/one\\two.git"];
+    let second: &[&str] = &["config", "--add", "remote.origin.url", "/two.git"];
+    let elsewhere: &[&str] = &[
+        "config",
+        "remote.origin.fetch",
+        "+refs/heads/*:refs/other/*",
+    ];
+    for change in [
+        &["remote", "rename", "origin", "upstream"][..],
+        &["remote", "remove", "origin"],
+    ] {
+        not_carried_out(&[origin, beside], change);
+        not_carried_out(&[origin, elsewhere], change);
+        not_carried_out(&[origin, beside, without_address], change);
+        not_carried_out(&[odd], change);
+    }
+    for use_of in [
+        &["fetch", "-q", "origin"][..],
+        &["push", "-q", "origin", "main"],
+        &["remote", "get-url", "origin"],
+    ] {
+        not_carried_out(&[origin, second], use_of);
+    }
+    for value in ["", " a", "a\"b", "a\\b", "a#b"] {
+        not_carried_out(&[], &["config", "--add", "larch.note", value]);
+    }
 }
 
 #[test]
@@ -1251,4 +1342,34 @@ fn a_worktree_of_a_commit_with_attributes_is_refused() {
             .to_string()
     };
     git(&root, &["worktree", "add", "--detach", "../work", &commit]);
+}
+
+#[test]
+fn a_commit_of_now_differs_from_others_in_its_date_alone() {
+    let folder = RunFolder::new();
+    let root = folder.path();
+    git(root, &["init", "-q", "-b", "main"]);
+    git(root, &["commit", "-q", "--allow-empty", "-m", "old"]);
+    fs::write(root.join("file"), "text\n").expect("file");
+    git(root, &["add", "file"]);
+    let now = || git2::Signature::now("T", "t@example.invalid").expect("name");
+    let before = now().when().seconds();
+    commit_now(root, "new");
+    let after = now().when().seconds();
+    let repository = git2::Repository::open(root).expect("repository");
+    let new = repository
+        .head()
+        .expect("head")
+        .peel_to_commit()
+        .expect("commit");
+    let old = new.parent(0).expect("parent");
+    assert!((before..=after).contains(&new.time().seconds()));
+    assert_eq!(new.author().when(), new.committer().when());
+    assert_eq!(new.message().ok(), Some("new\n"));
+    assert_eq!(new.committer().email().ok(), old.committer().email().ok());
+    assert!(new.tree().expect("tree").get_name("file").is_some());
+    assert_eq!(git(root, &["status", "--porcelain"]), "");
+    let read = installed(root, &["log", "-1", "--format=%ct %at %s"]).expect("git reads it");
+    let time = new.time().seconds();
+    assert_eq!(read.trim(), format!("{time} {time} new"));
 }

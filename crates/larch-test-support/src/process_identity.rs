@@ -84,15 +84,17 @@ struct Table {
 pub struct FakeProcesses(Mutex<Table>);
 
 impl Default for FakeProcesses {
+    /// Hold the live current process alone.
     fn default() -> Self {
-        Self::holding(&[])
+        Self::holding(&[], &[])
     }
 }
 
 impl FakeProcesses {
     /// Hold `processes`, in the session of [`FAKE_DAEMON_PID`], and the live
-    /// current process.
-    fn holding(processes: &[(i32, FakeProcess)]) -> Self {
+    /// current process. Those of the PIDs `ended` that `processes` lacks ran
+    /// once.
+    fn holding(processes: &[(i32, FakeProcess)], ended: &[i32]) -> Self {
         let process = |(pid, kind): (i32, FakeProcess)| {
             let session = match kind {
                 _ if pid == CURRENT_PID => CURRENT_PID,
@@ -116,8 +118,7 @@ impl FakeProcesses {
                 .chain([current])
                 .map(process)
                 .collect(),
-            // The rows of `fake_registry_entry` name them, running or not.
-            ended: [FAKE_DAEMON_PID, FAKE_CHILD_PID].into(),
+            ended: ended.iter().copied().collect(),
             ..Table::default()
         }))
     }
@@ -198,10 +199,12 @@ pub struct FakeProcessHost {
 
 impl FakeProcessHost {
     /// Look at `processes` and the live current process alone. A signal ends
-    /// each.
+    /// each. The two that a [`fake_registry_entry`] names have ended when
+    /// `processes` lacks them.
     #[must_use]
     pub fn new(processes: &[(i32, FakeProcess)]) -> Self {
-        Self::on(Arc::new(FakeProcesses::holding(processes)))
+        let ended = [FAKE_DAEMON_PID, FAKE_CHILD_PID];
+        Self::on(Arc::new(FakeProcesses::holding(processes, &ended)))
     }
 
     /// Look at `processes`.
@@ -306,7 +309,13 @@ impl ProcessIdentityHost for FakeProcessHost {
         self.process(pid).map(|_| pid)
     }
 
+    fn process_is_zombie(&self, pid: i32) -> bool {
+        let _known = self.process(pid);
+        false
+    }
+
     fn probe_ps_identity(&self, pid: i32) -> IdentityProbeOutput {
+        let process = self.process(pid);
         if let Some(left) = self.failing.get().checked_sub(1) {
             self.failing.set(left);
             return IdentityProbeOutput::Timeout;
@@ -317,7 +326,7 @@ impl ProcessIdentityHost for FakeProcessHost {
         if end > until {
             return IdentityProbeOutput::Timeout;
         }
-        match self.process(pid) {
+        match process {
             None => IdentityProbeOutput::Missing,
             Some(FakeProcess::Unanswered) => IdentityProbeOutput::Timeout,
             Some(FakeProcess::RecycledOnce) if !self.processes.table().answered.insert(pid) => {

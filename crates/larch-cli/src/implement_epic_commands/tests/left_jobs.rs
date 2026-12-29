@@ -112,16 +112,21 @@ pub(in crate::implement_epic_commands::tests) mod left_jobs_tests {
         on_term: OnTerm,
     ) -> Left {
         let tmpdir = checked_dir(dir, "tmpdir", true).expect("tmpdir");
-        let clone = env::current_dir().expect("cwd");
         let processes = processes();
         // The kernel names a directory by its real path.
         let cwd = fs::canonicalize(cwd).expect("the job's directory");
         let pid = processes.start(&cwd, on_term);
-        let mut entry = fake_registry_entry(&tmpdir, &resolve_run_id("", &tmpdir, &clone), job);
-        entry.daemon = FakeProcessHost::identity(pid);
-        entry.child = entry.daemon.clone();
-        write_entry_at(&entry, Some(registry)).expect("registry row");
+        register(&tmpdir, registry, job, pid, pid);
         Left { processes, pid }
+    }
+
+    /// Register `job` under `dir` with these PIDs of its daemon and its worker.
+    fn register(dir: &Path, registry: &Path, job: &str, daemon: i32, worker: i32) {
+        let clone = env::current_dir().expect("cwd");
+        let mut entry = fake_registry_entry(dir, &resolve_run_id("", dir, &clone), job);
+        entry.daemon = FakeProcessHost::identity(daemon);
+        entry.child = FakeProcessHost::identity(worker);
+        write_entry_at(&entry, Some(registry)).expect("registry row");
     }
 
     /// `wait` reads the job's row under the thread's registry root: with no
@@ -155,7 +160,11 @@ pub(in crate::implement_epic_commands::tests) mod left_jobs_tests {
         let (world, registry) = world();
         set_test_var("LARCH_IMPLEMENT_EPIC_AWAIT_SECONDS", "7");
         let dir = world.run.step_dir("s4").expect("dir");
-        let _left = leave(&dir, &registry, "ci");
+        // Its worker has ended, and its daemon is yet to publish the result.
+        let dir = checked_dir(&dir, "tmpdir", true).expect("dir");
+        let [daemon, worker] = [(); 2].map(|()| processes().start(&dir, OnTerm::Ends));
+        processes().end(worker);
+        register(&dir, &registry, "ci", daemon, worker);
         let lines = job_wait(&JobWaitArgs {
             run: world.run.dir.clone(),
             step: "s4".to_owned(),
@@ -213,9 +222,22 @@ pub(in crate::implement_epic_commands::tests) mod left_jobs_tests {
         let dir = world.run.step_dir("s4").expect("dir");
         fs::create_dir_all(&dir).expect("dir");
         processes();
-        let mut entry = fake_registry_entry(&dir, "run-1", "ci");
-        entry.child = FakeProcessHost::identity(4242);
-        write_entry_at(&entry, Some(&registry)).expect("registry row");
+        register(&dir, &registry, "ci", 4242, 4242);
+        let _ = stop_jobs(&StopJobsArgs {
+            run: world.run.dir.clone(),
+            step: None,
+        });
+    }
+
+    /// Nor does a panic while a job is stopped, on a thread of its own, come out
+    /// as a job that gave no answer.
+    #[test]
+    #[should_panic(expected = "the job's last words")]
+    fn a_panic_in_a_jobs_stop_fails_the_test() {
+        let (world, registry) = world();
+        let dir = world.run.step_dir("s4").expect("dir");
+        let last = OnTerm::EndsAfter(Box::new(|| panic!("the job's last words")));
+        let _left = leave_running(&dir, &registry, "ci", Path::new("."), last);
         let _ = stop_jobs(&StopJobsArgs {
             run: world.run.dir.clone(),
             step: None,

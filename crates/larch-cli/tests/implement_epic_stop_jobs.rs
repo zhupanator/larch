@@ -9,12 +9,13 @@
 use crate::implement_epic_installation::hold_run;
 use assert_cmd::Command as AssertCommand;
 use larch_core::{
-    ProcessBirthIdentity, RegistryEntry, implement_epic::ledger::LEDGER_HEADER, read_entry,
+    ENV_TEST_PATIENCE_S, ProcessBirthIdentity, RegistryEntry, implement_epic::ledger::LEDGER_HEADER, read_entry,
     write_entry_at,
 };
 use larch_test_support::write_program;
 use std::{
     env, fs,
+    io::ErrorKind,
     os::unix::fs::symlink,
     path::{Path, PathBuf},
     thread::sleep,
@@ -258,7 +259,11 @@ fn group_alive(pgid: i32) -> bool {
 /// name, group and time in seconds.
 fn kill_log(dir: &Path, job: &str) -> Vec<(String, i64, f64)> {
     let log = dir.join("bgjob").join(format!("{job}.kill.log.jsonl"));
-    let text = fs::read_to_string(log).unwrap_or_default();
+    let text = match fs::read_to_string(log) {
+        // No signal was sent.
+        Err(error) if error.kind() == ErrorKind::NotFound => String::new(),
+        text => text.expect("kill log"),
+    };
     text.lines()
         .map(|line| {
             let row: serde_json::Value = serde_json::from_str(line).expect("a line of JSON");
@@ -554,7 +559,14 @@ fn the_sweep_signals_no_process_that_took_a_jobs_number() {
     write_entry_at(&entry, path.parent()).expect("reused row");
 
     let unanswered = format!("unanswered s4 reused {group}");
-    assert_eq!(sandbox.verb(&["stop-jobs"]), [unanswered]);
+    let mut sweep = sandbox.larch();
+    sweep.env(ENV_TEST_PATIENCE_S, "1");
+    let sweep = sweep.args(["implement-epic", "stop-jobs", "--run"]);
+    sweep
+        .arg(sandbox.run())
+        .assert()
+        .success()
+        .stdout(format!("{unanswered}\n"));
     assert_eq!(kill_log(&sandbox.step("s4"), "reused"), []);
     assert!(group_alive(group), "it was signaled");
 
@@ -562,6 +574,9 @@ fn the_sweep_signals_no_process_that_took_a_jobs_number() {
     write_entry_at(&entry, path.parent()).expect("true row");
     assert_eq!(sandbox.verb(&["stop-jobs"]), ["stopped s4 reused"]);
     assert!(!group_alive(group));
+    let signals = kill_log(&sandbox.step("s4"), "reused");
+    let names: Vec<&str> = signals.iter().map(|(name, ..)| name.as_str()).collect();
+    assert_eq!(names, ["SIGTERM", "SIGKILL"]);
 }
 
 /// A job that a session which broke off left holds its step while its process

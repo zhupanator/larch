@@ -320,9 +320,16 @@ mod panel_brief_tests {
                 let (_, text) = brief(&world, &Call::new(role, template, reviewer)).expect(role);
                 assert!(!text.contains("The step's note"), "{kind:?} {role}: {text}");
                 assert!(!text.contains("**Reformat**"), "{kind:?} {role}: {text}");
+                // Only the fixer's names a head: a reviewer's is staged (#10115).
+                let head = if role == "fixer" {
+                    UPPER
+                } else {
+                    "its head in `heads`"
+                };
+                assert_eq!(text.contains(UPPER), role == "fixer", "{role}: {text}");
                 assert!(
                     text.contains(&format!(
-                        "- {}{}10: branch `s1-lower` into `main` at -, merged\n- {}{}11: branch `s1-upper` into `s1-lower` at {UPPER}\n",
+                        "- {}{}10: branch `s1-lower` into `main` at -, merged\n- {}{}11: branch `s1-upper` into `s1-lower` at {head}\n",
                         n.app, n.change, n.app, n.change
                     )),
                     "{kind:?} {role}: {text}"

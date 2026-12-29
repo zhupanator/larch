@@ -1367,6 +1367,50 @@ mod sorting_tests {
         format!("{heads}\nsettled: {number}\nlater: none\nopen: 0   new: 0")
     }
 
+    /// #10115: the command makes no call of a round that a later one passed,
+    /// and says why for each reviewer; the round it is run as again does.
+    #[test]
+    fn a_passed_round_pays_for_no_call() {
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            let setup = setup(kind);
+            let clones = [setup.clone(), setup.clone()];
+            let calls = [("codex:1", &*clones[0]), ("sonnet:2", &*clones[1])];
+            let review = round_of(
+                &setup,
+                "review",
+                1,
+                &[("codex", &clones[0]), ("sonnet", &clones[1])],
+            );
+            let check = check_of(&setup, &calls);
+            for cli in ["codex", "sonnet"] {
+                fs::remove_file(setup.dir().join(format!("findings-1-{cli}.md"))).expect("removed");
+            }
+            setup.step_file("round-3", "");
+            for (args, passed) in [
+                (&review, "round 1 was passed by round 3"),
+                (&check, "round 2 was passed by round 3"),
+            ] {
+                let refused = panel(&setup, args);
+                assert_eq!(refused.code, 1, "{:?}", refused.lines);
+                assert!(last(&refused).starts_with("unfinished: "), "{refused:?}");
+                for cli in ["codex", "sonnet"] {
+                    let said = |line: &&String| line.contains(passed) && line.contains(cli);
+                    assert_eq!(
+                        refused.lines.iter().filter(said).count(),
+                        1,
+                        "{:?}",
+                        refused.lines
+                    );
+                }
+            }
+            assert!(!setup.started(), "Codex was called");
+            assert!(setup.claude_calls().is_empty(), "Sonnet was called");
+            let usage = setup.dir().join("cli-usage.tsv");
+            assert!(!usage.exists(), "no attempt spent");
+            assert!(review_lines(&setup).is_empty(), "no round ran");
+        }
+    }
+
     /// `args`, counting the lost call of each of `who`.
     fn spending(args: &ReviewPanelArgs, who: &[&str]) -> ReviewPanelArgs {
         ReviewPanelArgs {

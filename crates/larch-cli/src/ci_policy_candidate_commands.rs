@@ -530,8 +530,8 @@ mod tests {
         candidate_producer_ref, prepare_integration_artifact, promote_policy_candidate,
         stage_policy_candidate,
     };
-    use crate::commands::{answering, printed, words};
-    use std::{fs, os::unix::fs::PermissionsExt as _, path::Path, process::Command};
+    use crate::commands::{answering, printed};
+    use std::{fs, os::unix::fs::PermissionsExt as _, path::Path};
     use tempfile::TempDir;
 
     const SOURCE_SHA: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -687,13 +687,12 @@ mod tests {
     #[test]
     fn read_binary_version_reads_and_rejects_the_child_output() {
         let read = |answer: fn() -> std::io::Result<std::process::Output>| {
-            let ask = move |command: &Command| {
-                assert_eq!(words(command), ["/bundle/larch", "--version"]);
-                answer()
-            };
-            answering(ask, || {
-                super::read_binary_version(Path::new("/bundle/larch"))
-            })
+            let (version, asked) = answering(
+                move |_| answer(),
+                || super::read_binary_version(Path::new("/bundle/larch")),
+            );
+            assert_eq!(asked, [["/bundle/larch", "--version"]]);
+            version
         };
         assert_eq!(
             read(|| printed(0, "larch 9.9.9\n")).expect("version"),
@@ -718,18 +717,30 @@ mod tests {
 
     #[test]
     fn cli_wrappers_return_zero_on_success_and_one_on_failure() {
-        let ask = |command: &Command| {
-            assert_eq!(words(command)[1..], ["--version"]);
-            printed(0, "larch 1.0.0\n")
-        };
-        answering(ask, cli_wrappers);
+        let root = TempDir::new().expect("root");
+        let ((), asked) = answering(
+            |_| printed(0, "larch 1.0.0\n"),
+            || cli_wrappers(root.path()),
+        );
+        // The coverage build, the artifact made of it, and at the stage that artifact
+        // and the policy's copy.
+        let asks = [
+            "larch-bin",
+            "artifact/larch",
+            "artifact/larch",
+            "policy/larch",
+        ]
+        .map(|path| {
+            let path = root.path().join(path).display().to_string();
+            [path, "--version".to_owned()]
+        });
+        assert_eq!(asked, asks);
     }
 
-    fn cli_wrappers() {
-        let root = TempDir::new().expect("root");
-        let larch = root.path().join("larch-bin");
+    fn cli_wrappers(root: &Path) {
+        let larch = root.join("larch-bin");
         executable_script(&larch, "#!/bin/sh\necho 'larch 1.0.0'\n");
-        let artifact_dir = root.path().join("artifact");
+        let artifact_dir = root.join("artifact");
         let ok = PrepareRustIntegrationArtifactArgs {
             coverage_larch: larch,
             artifact_dir: artifact_dir.clone(),
@@ -740,8 +751,8 @@ mod tests {
         assert!(artifact_dir.join("larch").is_file());
 
         let bad = PrepareRustIntegrationArtifactArgs {
-            coverage_larch: root.path().join("absent"),
-            artifact_dir: root.path().join("artifact2"),
+            coverage_larch: root.join("absent"),
+            artifact_dir: root.join("artifact2"),
             source_sha: SOURCE_SHA.to_owned(),
             rust_inputs_sha256: INPUTS_SHA.to_owned(),
         };
@@ -749,7 +760,7 @@ mod tests {
 
         let stage = StageRustPolicyCandidateArgs {
             artifact_dir: artifact_dir.clone(),
-            policy_dir: root.path().join("policy"),
+            policy_dir: root.join("policy"),
             event_name: "push".to_owned(),
             ref_value: "refs/heads/main".to_owned(),
             source_sha: SOURCE_SHA.to_owned(),
@@ -757,13 +768,13 @@ mod tests {
         };
         assert_eq!(super::stage_rust_policy_candidate(&stage), 0);
         assert_eq!(
-            fs::read_to_string(root.path().join("policy/producer-ref")).expect("provenance"),
+            fs::read_to_string(root.join("policy/producer-ref")).expect("provenance"),
             format!("{TRUSTED_MAIN_PROVENANCE}\n")
         );
 
         let bad_stage = StageRustPolicyCandidateArgs {
             artifact_dir,
-            policy_dir: root.path().join("policy2"),
+            policy_dir: root.join("policy2"),
             event_name: "push".to_owned(),
             ref_value: "refs/heads/main".to_owned(),
             source_sha: "short".to_owned(),
@@ -772,8 +783,8 @@ mod tests {
         assert_eq!(super::stage_rust_policy_candidate(&bad_stage), 1);
 
         let bad_promote = PromoteRustPolicyCandidateArgs {
-            artifact_dir: root.path().join("policy"),
-            policy_dir: root.path().join("trusted"),
+            artifact_dir: root.join("policy"),
+            policy_dir: root.join("trusted"),
             source_sha: SOURCE_SHA.to_owned(),
             rust_inputs_sha256: INPUTS_SHA.to_owned(),
         };

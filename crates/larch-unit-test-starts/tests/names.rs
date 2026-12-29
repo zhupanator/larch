@@ -140,13 +140,10 @@ impl<'ast> Visit<'ast> for Reader {
 /// Whether `source` has the listed `test` with the allowance of `mode`.
 fn has(source: &Source, test: &str, mode: &str) -> bool {
     const STARTS: &str = "larch_unit_test_starts::starting_programs";
-    let module: String = source
-        .module
-        .iter()
-        .map(|part| format!("{part}::"))
-        .collect();
     // The test's name in the file.
-    let Some(name) = test.strip_prefix(&module) else {
+    let Some(name) = source.module.iter().try_fold(test, |test, part| {
+        test.strip_prefix(part.as_str())?.strip_prefix("::")
+    }) else {
         return false;
     };
     let here_or_in_child = format!("{STARTS}_here_or_in_child");

@@ -37,30 +37,37 @@ mod given {
     use std::{cell::RefCell, os::unix::process::ExitStatusExt as _, rc::Rc};
 
     type Answers = Rc<dyn Fn(&Command) -> io::Result<Output>>;
+    /// The words of each program that was asked for, in order.
+    type Asked = Rc<RefCell<Vec<Vec<String>>>>;
 
     thread_local! {
-        static ANSWERS: RefCell<Option<Answers>> = const { RefCell::new(None) };
+        static ANSWERS: RefCell<Option<(Answers, Asked)>> = const { RefCell::new(None) };
     }
 
     pub fn answered(command: &Command) -> Option<io::Result<Output>> {
-        let answers = ANSWERS.with_borrow(Clone::clone)?;
+        let (answers, asked) = ANSWERS.with_borrow(Clone::clone)?;
+        asked.borrow_mut().push(words(command));
         Some(answers(command))
     }
 
     /// `call`, on whose thread `answers` stands for each program. It panics with the
-    /// words of one that it doesn't expect.
+    /// words of one that it doesn't expect. Beside what `call` gives come the words of
+    /// each program that it asked for, whose number and order are the test's to hold.
     pub fn answering<T>(
         answers: impl Fn(&Command) -> io::Result<Output> + 'static,
         call: impl FnOnce() -> T,
-    ) -> T {
-        struct Before(Option<Answers>);
+    ) -> (T, Vec<Vec<String>>) {
+        struct Before(Option<(Answers, Asked)>);
         impl Drop for Before {
             fn drop(&mut self) {
                 ANSWERS.set(self.0.take());
             }
         }
-        let _before = Before(ANSWERS.replace(Some(Rc::new(answers))));
-        call()
+        let asked = Asked::default();
+        let given: Answers = Rc::new(answers);
+        let _before = Before(ANSWERS.replace(Some((given, asked.clone()))));
+        let result = call();
+        (result, asked.take())
     }
 
     /// A program that prints `text` and exits with `code`.

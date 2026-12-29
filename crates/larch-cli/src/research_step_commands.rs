@@ -648,9 +648,8 @@ mod tests {
         let root = tempfile::tempdir().expect("root");
         let ask = |editor: &str, typed: &str| {
             let draft = root.path().join("subquestions-edit.txt");
-            let editors = move |command: &Command| {
+            let editors = |command: &Command| {
                 let words = crate::commands::words(command);
-                assert_eq!(words[1..], [draft.to_str().expect("text")]);
                 match words[0].as_str() {
                     "true" => crate::commands::printed(0, ""),
                     "false" => crate::commands::printed(1, ""),
@@ -658,9 +657,15 @@ mod tests {
                     _ => panic!("no answer for {words:?}"),
                 }
             };
-            crate::commands::answering(editors, || {
+            let (reviewed, asked) = crate::commands::answering(editors, || {
                 ask_about_subquestions(root.path(), editor, &mut typed.as_bytes())
-            })
+            });
+            if editor.is_empty() {
+                assert!(asked.is_empty(), "{asked:?}");
+            } else {
+                assert_eq!(asked, [[editor, draft.to_str().expect("text")]]);
+            }
+            reviewed
         };
         let path = root.path().join(SUBQUESTIONS);
         assert!(ask("", "\n").is_err(), "no subquestions");

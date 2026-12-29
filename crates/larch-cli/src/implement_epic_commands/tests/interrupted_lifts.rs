@@ -13,10 +13,11 @@ mod interrupted_lifts_tests {
         Run,
         landing::{land, set_test_pid, set_test_stop},
         locks::{
-            lock_dir,
-            stand_ins::{StandIn, gone_pid},
+            alive, lock_dir,
+            stand_ins::{StandIn, gone_pid, runs},
         },
     };
+    use larch_adapters::lift_holder_by;
     use larch_core::implement_epic::{
         ci::{CheckState, Conclusion},
         forge::{ApprovalSetting, AutoMerge, ChangeState, ForgeKind, MergeResult},
@@ -318,12 +319,19 @@ mod interrupted_lifts_tests {
 
     #[test]
     fn a_dead_lift_s_process_number_that_another_program_has_now_holds_nothing() {
+        static LOOKED: AtomicBool = AtomicBool::new(false);
         let process = StandIn::new();
         let lifting = killed(gone_pid(), process.pid());
-        // As `lift_holder` judges it, by the program: `a_reused_pid_holds_no_lock` of
-        // larch-adapters asks it about real processes.
-        lifting.world.forge.state().lift_env.holds = |_| false;
+        // `a_reused_pid_holds_no_lock` of larch-adapters asks about real processes.
+        lifting.world.forge.state().lift_env.holds = |line| {
+            lift_holder_by(line, &|_| None, &alive, &|pid| {
+                assert_eq!(runs(pid), Some(true), "{line}");
+                LOOKED.store(true, Ordering::SeqCst);
+                Some("/bin/sleep".to_owned())
+            })
+        };
         lands_after_the_restore(&lifting);
+        assert!(LOOKED.load(Ordering::SeqCst), "the live process's program");
     }
 
     #[test]

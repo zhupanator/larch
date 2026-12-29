@@ -42,6 +42,7 @@ fn a_release_cargo_call_sees_only_its_own_environment_and_tells_its_end() {
     for (end, code, signal) in [
         ("exit 0", Some(0), None),
         ("exit 3", Some(3), None),
+        ("exit 101", Some(101), None),
         ("kill -KILL $$", None, Some(9)),
     ] {
         let script = format!("printf '%s|' \"$@\" > words; /usr/bin/env > seen; {end}");
@@ -66,16 +67,19 @@ fn a_cancelled_release_cargo_call_stops_with_every_process_below_it() {
          ps -o pgid= -p $a > groups; ps -o pgid= -p $! >> groups; \
          echo \"$a $!\" > new; mv new children; wait";
     let cancellation = Cancellation::new();
-    let ended = std::thread::scope(|scope| {
-        scope.spawn(|| {
+    let (ended, ready) = std::thread::scope(|scope| {
+        let ready = scope.spawn(|| {
             let deadline = Instant::now() + Duration::from_mins(1);
             while !children.exists() && Instant::now() < deadline {
                 std::thread::sleep(Duration::from_millis(20));
             }
             cancellation.cancel();
+            children.exists()
         });
-        cargo(directory.path(), script, &cancellation)
+        let ended = cargo(directory.path(), script, &cancellation);
+        (ended, ready.join().expect("a waiter"))
     });
+    assert!(ready, "the call never started its children");
     assert_eq!(ended.status.expect("waited"), None);
     ended.stopped.expect("stopped");
     let groups = fs::read_to_string(directory.path().join("groups")).expect("groups");

@@ -78,9 +78,12 @@ fn a_clone_of_a_repository_with_broken_settings_says_all_this() {
 #[test]
 fn a_clone_of_nothing_says_all_this() {
     let folder = RunFolder::new();
-    let output = installed(folder.path(), &["clone", "file:///gone", "repo"], "");
+    let at = folder.path().display().to_string();
+    let gone = format!("file://{at}/gone");
+    let output = installed(folder.path(), &["clone", &gone, "repo"], "");
     assert_eq!(output.status.code(), Some(128));
-    assert_eq!(String::from_utf8_lossy(&output.stderr), CLONE_OF_NOTHING);
+    let said = String::from_utf8_lossy(&output.stderr).replace(&at, "");
+    assert_eq!(said, CLONE_OF_NOTHING);
 }
 
 /// Unpack every object of the repository `git_directory`, and delete the file

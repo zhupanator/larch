@@ -192,8 +192,8 @@ the build includes them, and run `make store-git`.
 
 `real_trees` in `crates/larch-cli/src/implement_epic_commands/tests/` holds the
 tests that prove with recorded answers of `git` that larch recognizes the same
-change after a merge or a rebase. `tests/checks_same.rs` and, in `larch-adapters`,
-`tests/git_hygiene.rs` have the installed one replay and fetch. A new
+change after a merge or a rebase. `tests/checks_same.rs` has the installed one
+fetch and replay. A new
 behavior of the comparison gets a case in `stored_git/changes.rs` and one such
 test; a new caller of it gets the recorded answers.
 
@@ -544,7 +544,7 @@ makes afterwards. No other test that runs at the same time shares it, and neithe
 a thread that was there before. What a thread of the test starts later isn't
 allowed. A value that is forgotten or put away ends with the test's thread, and
 fails the run. A test that starts programs only at times names that mode, as in
-`starting_programs_when("with-git")`; `-` in the list means no mode. A test that
+`starting_programs_when("<mode>")`; `-` in the list means no mode. A test that
 runs itself again has the mode `child` there, by
 `starting_programs_here_or_in_child`. Before you add a line, try to answer the
 program.

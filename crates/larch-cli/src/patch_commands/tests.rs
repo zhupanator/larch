@@ -66,12 +66,16 @@ pub mod patch_commands_tests {
     }
 
     /// What the scripted executable of the installation `root` answers to a call, read
-    /// from its text. `tests/patch_launcher.rs` runs such a one.
+    /// from its text. Its launcher is larch's own, which `tests/patch_launcher.rs`
+    /// runs.
     pub fn answer_at(root: &Path) -> String {
-        let path = root.join(EXECUTABLE);
-        let mode = fs::metadata(&path).expect("the tool").permissions().mode();
-        assert_ne!(mode & 0o100, 0, "no program");
-        let text = fs::read_to_string(&path).expect("the tool");
+        let [text, launcher] = [EXECUTABLE, "scripts/larch.sh"].map(|name| {
+            let path = root.join(name);
+            let mode = fs::metadata(&path).expect(name).permissions().mode();
+            assert_eq!(mode & 0o777, 0o755, "{name}");
+            fs::read_to_string(&path).expect(name)
+        });
+        assert_eq!(launcher, LAUNCHER);
         let (_, answer) = text.rsplit_once("*) echo '").expect("an answer");
         let (answer, _) = answer.split_once('\'').expect("its end");
         assert_eq!(text, executable(answer));

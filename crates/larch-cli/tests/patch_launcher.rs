@@ -13,6 +13,7 @@ use std::{
     process::{Command, Output, Stdio},
 };
 
+use larch_test_support::replace_program;
 use sha2::{Digest as _, Sha256};
 use tempfile::TempDir;
 
@@ -25,6 +26,14 @@ fn sha(bytes: impl AsRef<[u8]>) -> String {
 
 fn put(path: &Path, text: &str, mode: u32) {
     fs::create_dir_all(path.parent().expect("parent")).expect("directory");
+    if mode == 0o755 {
+        // No other test may hold it open when it runs, and a copy has no file more.
+        replace_program(path, text);
+        let mut beside = path.as_os_str().to_owned();
+        beside.push(".text");
+        fs::remove_file(beside).expect("the text beside it");
+        return;
+    }
     fs::write(path, text).expect("file");
     fs::set_permissions(path, fs::Permissions::from_mode(mode)).expect("mode");
 }
@@ -222,8 +231,13 @@ fn sessions_on_a_copy_and_on_the_release_run_side_by_side_under_two_accounts() {
             }
         }
     }
-    for (child, answer) in running {
-        let output = child.wait_with_output().expect("run");
+    // Each has ended before one can fail the test.
+    let ended: Vec<_> = running
+        .into_iter()
+        .map(|(child, answer)| (child.wait_with_output(), answer))
+        .collect();
+    for (output, answer) in ended {
+        let output = output.expect("run");
         assert!(output.status.success(), "{output:?}");
         assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), answer);
     }
@@ -240,8 +254,7 @@ fn the_launcher_refuses_changed_evidence_before_it_runs_the_copy() {
         folder.join("bin/larch"),
     ] {
         let kept = file.with_extension("kept");
-        fs::copy(&file, &kept).expect("keep");
-        fs::remove_file(&file).expect("remove");
+        fs::rename(&file, &kept).expect("keep");
         machine.refuses(&mut machine.launch(folder), "is missing");
         let mut text = fs::read(&kept).expect("text");
         text.extend(b"# altered\n");

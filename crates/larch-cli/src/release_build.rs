@@ -643,9 +643,16 @@ fn cargo(
     say(&format!("{label}: started"));
     let runtime = LarchRuntime::current_thread().map_err(|error| error.to_string())?;
     timed(label, || {
-        let answered =
-            crate::commands::answered(&command(worktree, "cargo", arguments, environment));
         let call = || {
+            #[cfg(test)]
+            if let Some(answer) =
+                crate::commands::answered(&command(worktree, "cargo", arguments, environment))
+            {
+                return answer.map(|output| ReleaseCargoEnd {
+                    status: Ok(Some(output.status)),
+                    stopped: Ok(()),
+                });
+            }
             runtime.block_on(run_release_cargo(
                 worktree,
                 arguments,
@@ -654,16 +661,8 @@ fn cargo(
                 cancellation,
             ))
         };
-        let end = answered.map_or_else(call, |answer| {
-            answer.map(|output| ReleaseCargoEnd {
-                status: Ok(Some(output.status)),
-                stopped: Ok(()),
-            })
-        });
-        judged(
-            label,
-            end.map_err(|error| format!("{label} could not start: {error}"))?,
-        )
+        let end = call().map_err(|error| format!("{label} could not start: {error}"))?;
+        judged(label, end)
     })
 }
 
@@ -747,6 +746,7 @@ mod tests {
     use larch_core::HeldFile;
     use std::{
         cell::{Cell, RefCell},
+        collections::BTreeMap,
         os::unix::fs::{PermissionsExt as _, symlink},
         process::Output,
         rc::Rc,
@@ -764,6 +764,20 @@ mod tests {
             .iter()
             .find(|(key, _)| key == name)
             .and_then(|(_, value)| value.to_str())
+    }
+
+    /// A file that may run, and that no test does.
+    fn executable_file(path: &Path) {
+        fs::write(path, "an executable").expect("executable");
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).expect("mode");
+    }
+
+    /// How often `asked` has each program, by its file's name.
+    fn count(calls: &RefCell<BTreeMap<String, usize>>, asked: &[Vec<String>]) {
+        for words in asked {
+            let name = words[0].rsplit('/').next().expect("a name").to_owned();
+            *calls.borrow_mut().entry(name).or_default() += 1;
+        }
     }
 
     /// The folder of a call of `program`.
@@ -929,7 +943,7 @@ mod tests {
         let directory = tempfile::tempdir().expect("directory");
         let root = directory.path().join("cache");
         let binary = directory.path().join("larch");
-        larch_test_support::replace_program(&binary, "an executable");
+        executable_file(&binary);
         fs::write(directory.path().join("LICENSE"), "license\n").expect("license");
         let builds = Cell::new(0);
         let get = |identity: &BuildIdentity<'_>| {
@@ -1001,7 +1015,7 @@ mod tests {
             let binary = worktree.join("target/larch");
             if !binary.exists() {
                 fs::create_dir_all(worktree.join("target")).expect("target");
-                larch_test_support::replace_program(&binary, "an executable");
+                executable_file(&binary);
                 let before = fs::read_to_string(&at).unwrap_or_default();
                 fs::write(&at, format!("{before}{}\n", worktree.display())).expect("compiled");
             }
@@ -1024,6 +1038,7 @@ mod tests {
                 .map(PathBuf::from)
                 .collect::<Vec<_>>()
         };
+        let calls = RefCell::default();
         let call = |check: Result<(), String>| {
             let made = || {
                 archive(
@@ -1044,7 +1059,9 @@ mod tests {
                     |_| Err("nothing else builds".to_owned()),
                 )
             };
-            answering(tools.clone(), made).0
+            let (made, asked) = answering(tools.clone(), made);
+            count(&calls, &asked);
+            made
         };
 
         let failure = || Err("codesign failed".to_owned());
@@ -1084,6 +1101,10 @@ mod tests {
         fixture.wait_until_unlocked();
         forget(&root, &worktrees, &identity);
         fixture.assert_nothing_left();
+        // Each compile that is there is proven usable by a call of its own.
+        let calls = calls.into_inner().into_iter().collect::<Vec<_>>();
+        let wanted = [("cargo".to_owned(), 8), ("larch".to_owned(), 2)];
+        assert_eq!(calls, wanted);
     }
 
     /// A `cargo` that compiles `executable`, whose lines are its architecture and
@@ -1113,11 +1134,11 @@ mod tests {
                 ["otool", "-l", path] => {
                     let text = built(path);
                     let oldest = text.lines().nth(1).expect("a line");
-                    let mut output =
-                        printed(0, &format!("cmd LC_BUILD_VERSION\nminos {oldest}\n"))?;
-                    if let Some(signal) = signal.get() {
-                        output.status = ExitStatus::from_raw(signal as i32);
-                    }
+                    let Some(signal) = signal.get() else {
+                        return printed(0, &format!("cmd LC_BUILD_VERSION\nminos {oldest}\n"));
+                    };
+                    let mut output = printed(0, "")?;
+                    output.status = ExitStatus::from_raw(signal as i32);
                     Ok(output)
                 }
                 ["codesign", ..] => printed(1, ""),
@@ -1150,6 +1171,7 @@ mod tests {
                 &fixture.cancellation,
             )
         };
+        let calls = RefCell::default();
         let call = || {
             let made = || {
                 archive(
@@ -1165,7 +1187,9 @@ mod tests {
                     |_| Err("nothing else builds".to_owned()),
                 )
             };
-            answering(tools.clone(), made).0.err().expect("failure")
+            let (made, asked) = answering(tools.clone(), made);
+            count(&calls, &asked);
+            made.err().expect("failure")
         };
         for (text, failure) in [
             ("damaged\n11.0\n", "lipo failed"),
@@ -1201,6 +1225,10 @@ mod tests {
         let worktree = fixture.worktree();
         assert_eq!(stopped.as_ref(), Some(&worktree));
         assert!(worktree.with_file_name("ready").is_file());
+
+        let calls = calls.borrow().clone().into_iter().collect::<Vec<_>>();
+        let wanted = [("cargo", 12), ("codesign", 1), ("lipo", 9), ("otool", 7)];
+        assert_eq!(calls, wanted.map(|(name, times)| (name.to_owned(), times)));
 
         // A tool that cannot start says nothing about the executable either.
         let (result, _) = answering(

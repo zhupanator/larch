@@ -45,7 +45,7 @@ and the repository exists.
 ";
 
 /// What `git clone file:///gone repo` says, where nothing is.
-/// `tests/recorded_git.rs` compares it.
+/// `tests/recorded_git.rs` compares it, with another folder before `/gone`.
 pub const CLONE_OF_NOTHING: &str = "Cloning into 'repo'...
 fatal: '/gone' does not appear to be a git repository
 fatal: Could not read from remote repository.

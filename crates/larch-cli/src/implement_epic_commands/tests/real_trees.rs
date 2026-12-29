@@ -1041,18 +1041,25 @@ mod real_trees_tests {
     }
 
     /// What larch does so that neither a hook of the user nor a variable of the
-    /// caller reaches the bare clone: `tests/git_hygiene.rs` of `larch-adapters` does
-    /// the same with the installed `git`, and `tests/checks_same.rs` runs a replay.
+    /// caller reaches the bare clone: `tests/checks_same.rs` does the same with the
+    /// installed `git`.
     #[test]
     fn a_bare_clone_has_no_hooks_before_its_fetch_with_the_users_settings() {
         let asked = Arc::new(Mutex::new(Vec::new()));
         let log = asked.clone();
         let programs = AnsweringRunner::new(move |command| {
-            let has = |name| command.environment.iter().any(|(own, _)| *own == name);
+            let set = |name| {
+                let mut set = command.environment.iter();
+                set.find(|(own, _)| *own == name)
+                    .map(|(_, value)| PathBuf::from(value))
+            };
+            let directory = command.directory.clone();
             log.lock().expect("log").push((
                 command.words.join(" "),
-                has(ChildEnvironment::GitConfigGlobal),
-                has(ChildEnvironment::GitDir),
+                directory.file_name().expect("a name") == "carry.git",
+                set(ChildEnvironment::GitConfigGlobal) == Some("/dev/null".into())
+                    && set(ChildEnvironment::Home).is_some_and(|home| home != directory),
+                set(ChildEnvironment::GitDir).map(|told| told == directory),
             ));
             Some(ProcessOutputBuilder::success().build())
         });
@@ -1065,24 +1072,34 @@ mod real_trees_tests {
         with_test_programs(Arc::new(programs), || {
             Bare::fetch_beside(&source, runs.path()).expect("bare clone")
         });
-        // Each command, and whether it goes without the user's settings and is told
-        // its repository.
+        // Each command, whether it is in the bare clone and goes without the user's
+        // settings, and whether the repository that it is told is that clone.
         let wanted = [
-            ("git init --bare carry.git", true, false),
-            ("git config --local core.hooksPath /dev/null", true, false),
+            ("git init --bare carry.git", false, true, None),
+            (
+                "git config --local core.hooksPath /dev/null",
+                true,
+                true,
+                None,
+            ),
             (
                 "git remote add origin https://forge.test/a/b.git",
                 true,
-                false,
+                true,
+                None,
             ),
             (
                 "git fetch --no-tags --quiet origin +refs/pull/7/head:refs/larch/head",
-                false,
                 true,
+                false,
+                Some(true),
             ),
         ];
         let asked = std::mem::take(&mut *asked.lock().expect("log"));
-        let asked: Vec<_> = asked.iter().map(|(line, a, b)| (&**line, *a, *b)).collect();
+        let asked: Vec<_> = asked
+            .iter()
+            .map(|(line, a, b, c)| (&**line, *a, *b, *c))
+            .collect();
         assert_eq!(asked, wanted);
     }
 

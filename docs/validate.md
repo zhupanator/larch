@@ -180,8 +180,8 @@ Linux.
 `.github/pull-request-checks` on `main` says who gives the nine checks: `ci`, its
 own jobs, or `receipt`, this check. Only `main`'s copy counts, so no branch can
 choose. While it says `ci`, the answer is only recorded in the workflow's run,
-except for branches that start with `receipt-proof/`, which need a receipt like
-any other. The run also says whether CI agrees, and names each check that
+except for branches that start with `receipt-proof/`. There the check reports, for
+a receipt alone; CI's own jobs give the nine as well while the branch has them. The run also says whether CI agrees, and names each check that
 differs. A failure is compared on `rust-coverage` alone, since it gives no answer
 on the others, whatever step failed.
 The worker starts the workflow for a comparison once CI's newest run for the pull

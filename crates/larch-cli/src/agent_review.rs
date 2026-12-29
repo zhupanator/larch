@@ -12,7 +12,9 @@ use crate::{
     child_process::ShutdownScope,
     claude_commands::{panel_artifact_path, panel_slot_kind, parse_uint},
     dirty_tree_commands,
-    external_agent::{ExternalAgentLaunch, ExternalAgentRouting, run_external_agent_launch},
+    external_agent::{
+        ExternalAgentLaunch, ExternalAgentRouting, run_external_agent_launch, startup_lock_config,
+    },
     rendering_commands::{SpecialistError, specialist_result},
     runtime_entrypoint::run_verified_larch_with_options_in,
     valid_meta_path,
@@ -27,8 +29,7 @@ use larch_adapters::{
     },
     vendor_diagnostics::{external_stream_reset, parse_codex_usage_file, write_failure_diag},
     vendor_lifecycle::{
-        StartupLockConfig, StartupLockRelease, external_startup_lock_acquire,
-        external_startup_lock_release_after,
+        StartupLockRelease, external_startup_lock_acquire, external_startup_lock_release_after,
     },
 };
 use larch_core::{
@@ -1244,7 +1245,7 @@ fn launch_cursor(
         );
         return 1;
     };
-    let Some(startup_lock) = startup_lock_config(VendorProgram::Cursor) else {
+    let Ok(startup_lock) = startup_lock_config(VendorProgram::Cursor, Some("0")) else {
         preflight_failure(
             args,
             artifacts,
@@ -1623,7 +1624,7 @@ fn external_agent_poll_interval() -> Duration {
 
 fn acquire_startup_lock(program: VendorProgram) -> Option<StartupLockRelease> {
     let root = shared_startup_lock_root()?;
-    let config = startup_lock_config(program)?;
+    let config = startup_lock_config(program, None).ok()?;
     external_startup_lock_acquire(&root, &config)
         .ok()
         .and_then(|state| external_startup_lock_release_after(state, &config).ok())
@@ -1632,22 +1633,6 @@ fn acquire_startup_lock(program: VendorProgram) -> Option<StartupLockRelease> {
 fn shared_startup_lock_root() -> Option<TemporaryRoot> {
     let root = fs::canonicalize("/tmp").ok()?;
     TemporaryRoot::resolve(Some(&root)).ok()
-}
-
-fn startup_lock_config(program: VendorProgram) -> Option<StartupLockConfig> {
-    StartupLockConfig::from_values(
-        program,
-        platform_name(),
-        env::var("USER").ok().as_deref(),
-        env::var("LARCH_EXTERNAL_STARTUP_LOCK_TTL").ok().as_deref(),
-        env::var("LARCH_EXTERNAL_STARTUP_LOCK_TRIES")
-            .ok()
-            .as_deref(),
-        env::var("LARCH_EXTERNAL_STARTUP_LOCK_DELAY")
-            .ok()
-            .as_deref(),
-    )
-    .ok()
 }
 
 fn platform_name() -> &'static str {

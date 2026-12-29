@@ -643,7 +643,10 @@ startup paths can contend for the same per-user macOS Keychain resource. The
 lock is a reliability mechanism, not an authorization boundary. Unset and empty
 `USER` both resolve to `larch` in the Rust runtime. The release delay is
 **`LARCH_EXTERNAL_STARTUP_LOCK_DELAY`** (default `0.5` seconds) via
-`external_startup_lock_release_after`. Other operator knobs are
+`external_startup_lock_release_after`. It may have a fraction. A value that is
+negative, not finite or no number counts as unset. There is no upper limit: a
+launch ends only after its delay, so a very large value holds it up for as long,
+while other launches wait for the lock up to 30 seconds. Other operator knobs are
 **`LARCH_EXTERNAL_STARTUP_LOCK_TTL`**, **`LARCH_EXTERNAL_STARTUP_LOCK_TRIES`**,
 and the test-only **`LARCH_EXTERNAL_STARTUP_LOCK_FORCE_UNAME`**. Cursor's
 Darwin keychain preflight and preread sections also use this shared lock when

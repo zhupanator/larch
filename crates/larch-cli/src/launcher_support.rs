@@ -30,7 +30,6 @@ use larch_adapters::{
         cursor_preread_service_token,
     },
     vendor_diagnostics::write_failure_diag,
-    vendor_lifecycle::StartupLockConfig,
 };
 use larch_core::{
     AuthVerdict, ChildEnvironment, ClaudeUsageTotals, ExternalAuthVerdict, LaunchFailureInputs,
@@ -41,6 +40,7 @@ use larch_core::{
 use crate::external_agent::{
     BareVendorOutput, BareVendorRun, ExternalAgentLaunch, ExternalAgentRouting,
     ExternalAgentStallWatch, platform_name, run_bare_vendor, shared_startup_lock_root,
+    startup_lock_config,
 };
 use crate::run_log_entry_commands::{FailureRecordRequest, record_execution_failure};
 use crate::timing_commands::record_vendor_timing;
@@ -836,15 +836,8 @@ pub fn cursor_launch_credential(
             format!("{prefix}: could not resolve the shared vendor startup-lock directory"),
         )
     })?;
-    let startup_lock = StartupLockConfig::from_values(
-        VendorProgram::Cursor,
-        platform_name(),
-        env::var(larch_core::env::USER).ok().as_deref(),
-        None,
-        None,
-        None,
-    )
-    .map_err(|_error| {
+    // Held for the keychain read alone: a launch at the same time must not wait longer.
+    let startup_lock = startup_lock_config(VendorProgram::Cursor, Some("0")).map_err(|_error| {
         (
             1,
             format!("{prefix}: USER is unusable as a startup-lock path component"),

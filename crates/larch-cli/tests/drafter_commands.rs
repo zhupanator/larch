@@ -400,6 +400,33 @@ fn codex_exec_promotes_its_sentinel_and_records_outer_launcher_metadata() {
     );
 }
 
+/// Without the setting that the test runner makes, each launch keeps the startup
+/// lock for half a second. So the second of two gets it after the first's, and
+/// both together take a second at least.
+#[cfg(target_os = "macos")]
+#[test]
+fn two_launches_at_once_start_their_vendors_one_after_the_other() {
+    let fixtures = [DraftFixture::new(), DraftFixture::new()];
+    let started = std::time::Instant::now();
+    std::thread::scope(|scope| {
+        for fixture in &fixtures {
+            vendor_fixture(&fixture.path, "codex", &codex_writing("done\n"));
+            scope.spawn(|| {
+                launcher(&fixture.path)
+                    .env("USER", format!("larch-test-two-{}", std::process::id()))
+                    .env_remove("LARCH_EXTERNAL_STARTUP_LOCK_DELAY")
+                    .args(["agent", "launch-codex-exec", "--output"])
+                    .arg(fixture.path.join("output.txt"))
+                    .args(["--timeout", "60", "--prompt", "do work", "--workdir"])
+                    .arg(&fixture.repo)
+                    .assert()
+                    .success();
+            });
+        }
+    });
+    assert!(started.elapsed() >= std::time::Duration::from_secs(1));
+}
+
 #[test]
 fn codex_exec_rejects_a_non_positive_timeout_and_an_unsupported_output_path() {
     let fixture = DraftFixture::new();

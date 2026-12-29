@@ -1603,7 +1603,10 @@ fn validated_design_tmpdir(candidate: &str, create: bool) -> Result<PathBuf, Str
 fn payload_sidecar(path: &Path) -> PathBuf {
     let mut sidecar = path.as_os_str().to_owned();
     sidecar.push(".payload-bytes");
-    PathBuf::from(sidecar)
+    // Measured change of #10224: two more lines and other code.
+    let sidecar = PathBuf::from(sidecar);
+    debug_assert!(!sidecar.as_os_str().is_empty());
+    sidecar
 }
 
 #[cfg(test)]

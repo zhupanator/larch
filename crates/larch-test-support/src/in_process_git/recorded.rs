@@ -19,7 +19,9 @@ use std::{
     },
 };
 
-use git2::{Commit, ObjectType, Oid, Repository, RepositoryState, TreeWalkMode, TreeWalkResult};
+use git2::{
+    Commit, DiffOptions, ObjectType, Oid, Repository, RepositoryState, TreeWalkMode, TreeWalkResult,
+};
 use larch_core::{
     ChildEnvironment, ExternalProcessRunner, ExternalProgram, ProcessCancellation, ProcessError,
     ProcessErrorKind, ProcessFuture, ProcessOutput, ProcessRequest, ProcessStatus,
@@ -341,8 +343,10 @@ fn left_by_merge(directory: &Path) -> Result<String, String> {
     };
     let mut left = format!("tree {}\nparents{}\n", head.tree_id(), parents(&head));
     let index = repository.index().map_err(said)?;
+    let mut options = DiffOptions::new();
+    options.include_untracked(true).recurse_untracked_dirs(true);
     for change in repository
-        .diff_index_to_workdir(Some(&index), None)
+        .diff_index_to_workdir(Some(&index), Some(&mut options))
         .map_err(said)?
         .deltas()
     {
@@ -605,10 +609,11 @@ impl Facts {
         stream
     }
 
-    /// Add what the tests asked since, unanswered.
-    fn add_asked(&mut self, group: &str) {
+    /// Add what the tests asked since, unanswered, and give the files of it.
+    fn add_asked(&mut self, group: &str) -> Vec<PathBuf> {
+        let mut added = Vec::new();
         let Ok(files) = fs::read_dir(asked_of(group)) else {
-            return;
+            return added;
         };
         for file in files {
             let file = file.expect("a question").path();
@@ -629,9 +634,11 @@ impl Facts {
                     left: String::new(),
                 });
             }
+            added.push(file);
         }
         self.answers
             .sort_by(|one, other| one.question.cmp(&other.question));
+        added
     }
 }
 
@@ -689,9 +696,11 @@ pub fn check_recorded_git(
     run: impl Fn(&Path, &[&str], &str) -> process::Output,
 ) {
     let mut facts = read(group);
-    if updating() {
-        facts.add_asked(group);
-    }
+    let asked = if updating() {
+        facts.add_asked(group)
+    } else {
+        Vec::new()
+    };
     let must = |directory: &Path, arguments: &[&str], input: &str| {
         let output = run(directory, arguments, input);
         let said = String::from_utf8_lossy(&output.stderr);
@@ -776,20 +785,25 @@ pub fn check_recorded_git(
         }
     }
     if updating() {
-        let text = serde_json::to_string_pretty(&facts).expect("facts") + "\n";
-        let file = file_of(group);
-        fs::create_dir_all(file.parent().expect("a folder")).expect("folder");
-        let new = file.with_extension("new");
-        fs::write(&new, text).expect("facts");
-        fs::rename(&new, &file).expect("facts");
-        // Answered, and only now: a failure above leaves them to be answered.
-        if asked_of(group).exists() {
-            fs::remove_dir_all(asked_of(group)).expect("the questions");
-        }
+        write(group, &facts, asked);
         return;
     }
     assert!(!facts.answers.is_empty(), "{group} has no question");
     assert!(differ.is_empty(), "{}", differ.join("\n"));
+}
+
+/// Write the answers of `group`, and only then delete the questions `asked`: a
+/// failure before that leaves them to be answered.
+fn write(group: &str, facts: &Facts, asked: Vec<PathBuf>) {
+    let text = serde_json::to_string_pretty(facts).expect("facts") + "\n";
+    let file = file_of(group);
+    fs::create_dir_all(file.parent().expect("a folder")).expect("folder");
+    let new = file.with_extension("new");
+    fs::write(&new, text).expect("facts");
+    fs::rename(&new, &file).expect("facts");
+    for question in asked {
+        fs::remove_file(question).expect("a question");
+    }
 }
 
 /// The groups that have answers, or questions in an update.

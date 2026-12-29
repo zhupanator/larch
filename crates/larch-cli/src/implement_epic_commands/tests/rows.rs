@@ -9,7 +9,7 @@ mod rows_tests {
         rows::{policy, rows},
         same::LocalGit,
     };
-    use larch_test_support::{RecordedGit, RunFolder, git, recorded_merge};
+    use larch_test_support::{RecordedGit, RunFolder, git, git_try, recorded_merge};
     use std::{fs, path::Path, sync::Arc};
 
     const GROUP: &str = "rows";
@@ -79,6 +79,7 @@ mod rows_tests {
         git(dir.path(), &["commit", "-q", "--no-edit"]);
         let parents = git(dir.path(), &["rev-parse", "HEAD^1", "HEAD^2"]);
         assert_eq!(parents.lines().count(), 2);
+        assert!(git_try(dir.path(), &["rev-parse", "HEAD^3"]).is_err());
     }
 
     /// A replay takes a conflict the rules leave as no tree, and a path that

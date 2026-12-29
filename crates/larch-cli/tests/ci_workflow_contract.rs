@@ -343,8 +343,8 @@ fn only_the_main_publisher_saves_rust_dependency_caches() {
         assert_contains_all(
             job,
             &[
-                "needs: [main-cache-admission]",
-                "if: github.event.repository.owner.type != 'Organization'",
+                "needs: [main-cache-admission, main-cache-production-path]",
+                "if: needs.main-cache-production-path.outputs.merge-queue == 'false'",
                 "    permissions:\n      contents: read\n    ",
                 "actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8",
                 "persist-credentials: false",
@@ -889,6 +889,215 @@ fn a_pull_request_checkout_shows_the_scanners_what_the_full_history_shows() {
             assert_contains_all(&seen, &["+secret-merge", "+secret-octopus"]);
         }
     }
+}
+
+const PUBLISHER: &str = ".github/workflows/main-cache-publication.yaml";
+
+/// Runs the publisher's merge queue lookup against a `gh` that gives `answer`
+/// after failing `failures` times. Returns the output and the number of calls.
+fn merge_queue_lookup(answer: &str, failures: usize) -> (Option<String>, usize) {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let directory = tempfile::tempdir().expect("directory");
+    let root = directory.path();
+    fs::create_dir(root.join("bin")).expect("bin");
+    for (name, body) in [
+        ("sleep", "exit 0\n".to_owned()),
+        (
+            "gh",
+            format!(
+                "[ \"$1 $2\" = 'api graphql' ] || exit 2\n\
+                 case \"$*\" in *'mergeQueue(branch:\"main\")'*' owner=acme '*' name=tool'*) ;; *) exit 2 ;; esac\n\
+                 echo call >> calls\n\
+                 [ \"$(grep -c call calls)\" -gt {failures} ] || {{ echo refused >&2; exit 1; }}\n\
+                 cat answer\n"
+            ),
+        ),
+    ] {
+        let path = root.join("bin").join(name);
+        fs::write(&path, format!("#!/bin/sh\n{body}")).expect("write program");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("make executable");
+    }
+    fs::write(root.join("answer"), answer).expect("answer");
+    fs::write(root.join("output"), "").expect("output");
+    let mut path = root.join("bin").into_os_string();
+    path.push(":");
+    path.push(std::env::var_os("PATH").expect("PATH"));
+    let result = isolated("bash", root)
+        .args(["-c", &step_script(PUBLISHER, "Look up the merge queue of main")])
+        .env("PATH", path)
+        .env("GITHUB_REPOSITORY", "acme/tool")
+        .env("GITHUB_OUTPUT", root.join("output"))
+        .output()
+        .expect("run lookup");
+    let output = fs::read_to_string(root.join("output")).expect("read output");
+    let found = output
+        .strip_prefix("merge-queue=")
+        .map(|value| value.trim().to_owned());
+    assert_eq!(result.status.success(), found.is_some(), "{result:?}");
+    if found.is_none() {
+        assert_eq!(output, "");
+        assert!(String::from_utf8_lossy(&result.stdout).contains("::error::Cannot tell"));
+    }
+    let calls = fs::read_to_string(root.join("calls")).expect("read calls");
+    (found, calls.lines().count())
+}
+
+#[test]
+fn the_publisher_reads_the_merge_queue_or_fails() {
+    let none = r#"{"data":{"repository":{"mergeQueue":null}}}"#;
+    let queue = r#"{"data":{"repository":{"mergeQueue":{"id":"MQ_1"}}}}"#;
+    assert_eq!(merge_queue_lookup(none, 0), (Some("false".into()), 1));
+    assert_eq!(merge_queue_lookup(queue, 0), (Some("true".into()), 1));
+    assert_eq!(merge_queue_lookup(none, 2), (Some("false".into()), 3));
+    assert_eq!(merge_queue_lookup(none, 3), (None, 3), "every call refused");
+    for unclear in [
+        "",
+        "<html>",
+        "{}",
+        r#"{"data":{"repository":null}}"#,
+        r#"{"data":{"repository":{}}}"#,
+        r#"{"data":{"repository":{"mergeQueue":{}}}}"#,
+    ] {
+        assert_eq!(merge_queue_lookup(unclear, 0), (None, 3), "{unclear:?}");
+    }
+}
+
+/// The publisher jobs that run Rust cache production, from the `needs` and `if`
+/// of each job. `queue` is the lookup's output, or `None` when it failed.
+fn rust_cache_jobs_that_run(queue: Option<&str>, all_hit: bool) -> Vec<String> {
+    let mut results: Vec<(String, &str)> = Vec::new();
+    for (id, job) in jobs(&read(PUBLISHER)) {
+        let field = |name: &str| {
+            job.split_once(&format!("\n    {name}: "))
+                .map(|(_, rest)| rest)
+        };
+        let needs = field("needs")
+            .and_then(|rest| rest.strip_prefix('[')?.split_once(']'))
+            .map_or_else(Vec::new, |(list, _)| list.split(", ").collect());
+        let mut condition = field("if").map_or_else(
+            || "true".to_owned(),
+            |rest| match rest.strip_prefix(">-\n") {
+                Some(block) => block
+                    .lines()
+                    .take_while(|line| line.starts_with("      "))
+                    .collect(),
+                None => rest.lines().next().expect("condition").to_owned(),
+            },
+        );
+        let always = condition.contains("always()");
+        let ready = needs.iter().all(|need| {
+            results
+                .iter()
+                .any(|(id, result)| id == need && *result == "success")
+        });
+        // A skipped or failed job has no outputs.
+        let ran = |id: &str| results.iter().any(|(job, result)| job == id && *result == "success");
+        let candidates = match (ran("main-cache-probe"), all_hit) {
+            (false, _) => "",
+            (true, true) => "false",
+            (true, false) => "true",
+        };
+        condition = condition
+            .replace("always()", "true")
+            .replace(
+                "needs.main-cache-production-path.outputs.merge-queue",
+                &format!("'{}'", queue.unwrap_or_default()),
+            )
+            .replace(
+                "needs.main-cache-probe.outputs.rust-candidates-needed",
+                &format!("'{candidates}'"),
+            );
+        for need in &needs {
+            let result = results
+                .iter()
+                .find(|(id, _)| id == need)
+                .unwrap_or_else(|| panic!("{id} needs {need}, which comes later"))
+                .1;
+            condition = condition.replace(&format!("needs.{need}.result"), &format!("'{result}'"));
+        }
+        // What is left is an expression that jq reads too.
+        let filter = condition
+            .replace("&&", " and ")
+            .replace("||", " or ")
+            .replace('\'', "\"");
+        assert!(!filter.contains("needs.") && !filter.contains("github."), "{id}: {filter}");
+        let output = std::process::Command::new("jq")
+            .args(["-n", &filter])
+            .output()
+            .expect("run jq");
+        let holds = match String::from_utf8_lossy(&output.stdout).trim() {
+            "true" => true,
+            "false" => false,
+            other => panic!("{id}: {filter} gave {other:?}"),
+        };
+        let result = if !holds || !(ready || always) {
+            "skipped"
+        } else if id == "main-cache-production-path" && queue.is_none() {
+            "failure"
+        } else {
+            "success"
+        };
+        results.push((id, result));
+    }
+    results
+        .into_iter()
+        .filter(|(id, result)| {
+            *result == "success"
+                && [
+                    "main-cache-rust-lint-deps",
+                    "main-cache-coverage-target",
+                    "main-cache-probe",
+                    "main-cache-merge-group-source",
+                    "main-cache-rust-promotion",
+                ]
+                .contains(&id.as_str())
+        })
+        .map(|(id, _)| id)
+        .collect()
+}
+
+#[test]
+fn the_merge_queue_alone_picks_who_produces_rust_caches() {
+    // Nothing else decides, so personal and organization repositories agree.
+    assert!(!read(PUBLISHER).contains("owner.type"));
+    for all_hit in [false, true] {
+        // The builders look for an exact hit themselves.
+        assert_eq!(
+            rust_cache_jobs_that_run(Some("false"), all_hit),
+            ["main-cache-rust-lint-deps", "main-cache-coverage-target"]
+        );
+        assert!(rust_cache_jobs_that_run(None, all_hit).is_empty());
+    }
+    assert_eq!(
+        rust_cache_jobs_that_run(Some("true"), false),
+        [
+            "main-cache-probe",
+            "main-cache-merge-group-source",
+            "main-cache-rust-promotion"
+        ]
+    );
+    // With every class cached, promotion finds nothing to do.
+    assert_eq!(
+        rust_cache_jobs_that_run(Some("true"), true),
+        ["main-cache-probe", "main-cache-rust-promotion"]
+    );
+
+    // The lookup compiles nothing and holds no more than read access.
+    let publisher = read(PUBLISHER);
+    assert!(publisher.contains("\npermissions:\n  actions: read\n  contents: read\n\nenv:"));
+    let (_, lookup) = jobs(&publisher)
+        .into_iter()
+        .find(|(id, _)| id == "main-cache-production-path")
+        .expect("lookup job");
+    assert_contains_all(
+        &lookup,
+        &[
+            "needs: [main-cache-admission]",
+            "    permissions:\n      contents: read\n    ",
+        ],
+    );
+    assert!(!lookup.contains("cargo") && !lookup.contains("uses:"));
 }
 
 /// Each merge starts one run of everything, which the next merge can't cancel

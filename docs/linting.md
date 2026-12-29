@@ -344,7 +344,7 @@ the full, read-only validation lane before each merge. A push to `main`
 runs every check [once more](rust-testing.md#after-each-merge), and starts the
 trusted cache-publication workflow. That one may publish an expensive
 cache only from a successful `CI` merge-group source with the exact final main
-SHA, or, in a user-owned repository, by compiling the dependencies
+SHA, or, when `main` has no merge queue, by compiling the dependencies
 from the `main` checkout. Merge-group validation itself cannot write a cache. The publisher's
 lightweight cache jobs do not run validation checks. `strict_required_status_checks_policy`
 remains false: the merge queue, rather than a stale branch-head check, validates

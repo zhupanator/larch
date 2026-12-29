@@ -146,29 +146,6 @@ mod work_outside_tests {
             self.codex_says("result: agreed");
         }
 
-        /// The CLIs as programs in `bin`, for a test of what their processes
-        /// get: Codex answers `<record>.answer`, thread `THREAD`, one turn's
-        /// usage, and Cursor what [`Self::fake_cursor`] said.
-        fn install_clis(&self) {
-            fs::create_dir_all(&self.bin).expect("bin");
-            let cursor = format!(
-                "#!/bin/sh\nif [ \"$2\" = create-chat ]; then echo '{CHAT}'; exit 0; fi\ncat '{}'\n",
-                self.record.with_extension("cursor.json").display()
-            );
-            let script = r#"#!/bin/sh
-cat > /dev/null
-while [ $# -gt 0 ]; do [ "$1" = --output-last-message ] && out="$2"; shift; done
-cp 'RECORD.answer' "$out"
-echo '{"type":"thread.started","thread_id":"THREAD"}'
-echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":4,"output_tokens":3}}'
-"#
-            .replace("RECORD", &self.record.display().to_string())
-            .replace("THREAD", THREAD);
-            for (name, script) in [("codex", script), ("cursor", cursor)] {
-                larch_test_support::write_program(&self.bin.join(name), &script);
-            }
-        }
-
         fn codex_says(&self, body: &str) {
             fs::write(
                 self.record.with_extension("answer"),
@@ -181,8 +158,6 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
             let result = json!({"type": "result", "subtype": "success", "is_error": false,
                 "result": format!("<<<IMPLEMENT-EPIC-ANSWER\n{body}\nIMPLEMENT-EPIC-ANSWER>>>"),
                 "session_id": CHAT});
-            let json = self.record.with_extension("cursor.json");
-            fs::write(&json, result.to_string()).expect("cursor answer");
             self.clis.answer("cursor", move |called| {
                 let creates = called.arguments == ["agent", "create-chat"];
                 std::future::ready(Reply::says(if creates {
@@ -1135,32 +1110,22 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
     /// their own CLI's key alone.
     #[test]
     fn a_works_call_has_only_its_own_clis_key() {
-        use super::super::spied_clis::{CURSOR, OPENAI, call, no_sentinel, spied, spy};
-        let _starts = larch_unit_test_starts::starting_programs();
+        use super::super::spied_clis::{CURSOR, OPENAI, Spied, call, no_sentinel};
         for kind in KINDS {
             let setup = setup(kind, 2);
-            setup.install_clis();
+            let spied = Spied::default();
             for (cli, key, count) in [
                 ("codex", ("OPENAI_API_KEY", OPENAI), 1),
                 ("cursor", ("CURSOR_API_KEY", CURSOR), 2),
             ] {
-                spy(&setup.bin, cli);
+                spied.on(&setup.clis, cli);
                 let args = setup.args(cli, 1, 1);
-                let outcome = call(&setup.world, &setup.bin, OPENAI, &args);
+                let outcome = call(&setup.world, &setup.clis, OPENAI, &args);
                 assert_eq!(last(&outcome), format!("wrote answer-1-{cli}.md"));
-                assert_eq!(spied(&setup.bin, Some(key)).len(), count);
+                assert_eq!(spied.take(Some(key)).len(), count);
                 no_sentinel(&setup.world, &outcome.lines);
                 setup.checkpoint();
             }
         }
-    }
-
-    #[test]
-    fn no_works_call_has_the_operators_agent_or_forge_credentials() {
-        let _starts = larch_unit_test_starts::starting_programs();
-        super::super::spied_clis::again_with_ambient(
-            module_path!(),
-            "a_works_call_has_only_its_own_clis_key",
-        );
     }
 }

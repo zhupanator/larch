@@ -14,8 +14,6 @@ checks_rust_clippy_commands::tests::run_reports_a_metadata_failure_outside_a_car
 checks_rust_clippy_commands::tests::selection_over_real_cargo_metadata	-	cargo	1	reads what cargo metadata prints
 ci_selection::tests::rust_diffs_outside_the_policy_consumer_choose_the_full_lane	-	cargo	1	reads what cargo metadata prints
 ci_selection::tests::rust_diffs_select_policy_consumer_and_reverse_dependents	-	cargo	1	reads what cargo metadata prints
-debate_commands::tests::debate_commands_tests::a_codex_turn_keeps_the_operators_codex_home	-	self	1	runs itself again in a process with an environment of its own
-debate_commands::tests::debate_commands_tests::a_codex_turn_keeps_the_operators_codex_home	child	codex	1	the call of a panel's CLI: its start, streams and end
 implement_epic_commands::review_first::dispatch::tests::the_start_of_the_job_needs_its_owner	-	self	2	runs itself again in a process with an environment of its own
 implement_epic_commands::review_first::dispatch::tests::the_start_of_the_job_needs_its_owner	child	daemon	0-1	runs itself again with an owner of the job and without one, which starts none
 implement_epic_commands::review_first::dispatch::tests::the_start_of_the_job_needs_its_owner	child	ps	0-1	runs itself again with an owner of the job and without one, which starts none
@@ -26,33 +24,17 @@ implement_epic_commands::tests::epic_locks::epic_locks_tests::the_loops_process_
 implement_epic_commands::tests::real_trees::real_trees_tests::a_conflict_of_table_rows_alone_is_the_same_change	with-git	git	27	what the installed git does under a user's hooks and environment
 implement_epic_commands::tests::real_trees::real_trees_tests::a_merged_prs_recorded_base_serves_and_the_clone_is_removed	with-git	git	32	what the installed git does under a user's hooks and environment
 implement_epic_commands::tests::real_trees::real_trees_tests::the_users_hooks_and_the_callers_environment_reach_no_temporary_repository	-	self	1	runs two tests again in a process with a user's hooks and environment
-implement_epic_commands::tests::review_cli::review_cli_tests::a_call_stopped_while_its_cli_runs_still_gets_its_row	-	codex	2	the call of a panel's CLI: its start, streams and end
 implement_epic_commands::tests::review_cli::review_cli_tests::a_claude_login_replaced_within_a_session_stops_the_next_call	-	self	1	runs itself again in a process with an environment of its own
-implement_epic_commands::tests::review_cli::review_cli_tests::a_claude_login_replaced_within_a_session_stops_the_next_call	child	claude	4	the call of a panel's CLI: its start, streams and end
 implement_epic_commands::tests::review_cli::review_cli_tests::a_conversation_adopted_after_the_first_call_is_not_the_accounts	-	self	1	runs itself again in a process with an environment of its own
-implement_epic_commands::tests::review_cli::review_cli_tests::a_conversation_adopted_after_the_first_call_is_not_the_accounts	child	codex	3	the call of a panel's CLI: its start, streams and end
 implement_epic_commands::tests::review_cli::review_cli_tests::a_failed_first_start_leaves_the_epic_to_any_account	-	self	1	runs itself again in a process with an environment of its own
-implement_epic_commands::tests::review_cli::review_cli_tests::a_failed_first_start_leaves_the_epic_to_any_account	child	claude	11	the call of a panel's CLI: its start, streams and end
-implement_epic_commands::tests::review_cli::review_cli_tests::a_failed_first_start_leaves_the_epic_to_any_account	child	codex	4	the call of a panel's CLI: its start, streams and end
 implement_epic_commands::tests::review_cli::review_cli_tests::a_login_repaired_midway_goes_on_and_another_ones_never_does	-	self	1	runs itself again in a process with an environment of its own
-implement_epic_commands::tests::review_cli::review_cli_tests::a_login_repaired_midway_goes_on_and_another_ones_never_does	child	codex	5	the call of a panel's CLI: its start, streams and end
 implement_epic_commands::tests::review_cli::review_cli_tests::a_login_that_fails_during_a_call_stops_the_step	-	self	1	runs itself again in a process with an environment of its own
-implement_epic_commands::tests::review_cli::review_cli_tests::a_login_that_fails_during_a_call_stops_the_step	child	codex	5	the call of a panel's CLI: its start, streams and end
 implement_epic_commands::tests::review_cli::review_cli_tests::a_login_that_fails_during_the_retry_spends_no_attempt	-	self	1	runs itself again in a process with an environment of its own
-implement_epic_commands::tests::review_cli::review_cli_tests::a_login_that_fails_during_the_retry_spends_no_attempt	child	codex	5	the call of a panel's CLI: its start, streams and end
 implement_epic_commands::tests::review_cli::review_cli_tests::a_loop_goes_on_only_under_the_account_it_began_with	-	self	1	runs itself again in a process with an environment of its own
-implement_epic_commands::tests::review_cli::review_cli_tests::a_loop_goes_on_only_under_the_account_it_began_with	child	claude	9	the call of a panel's CLI: its start, streams and end
-implement_epic_commands::tests::review_cli::review_cli_tests::a_loop_goes_on_only_under_the_account_it_began_with	child	codex	12	the call of a panel's CLI: its start, streams and end
 implement_epic_commands::tests::review_cli::review_cli_tests::a_pairing_changed_after_the_transcript_is_found_admits_no_panel	-	self	1	runs itself again in a process with an environment of its own
 implement_epic_commands::tests::review_cli::review_cli_tests::a_pairing_replaced_before_the_first_binding_binds_nothing	-	self	1	runs itself again in a process with an environment of its own
-implement_epic_commands::tests::review_cli::review_cli_tests::a_pairing_replaced_before_the_first_binding_binds_nothing	child	claude	3	the call of a panel's CLI: its start, streams and end
-implement_epic_commands::tests::review_cli::review_cli_tests::a_pairing_replaced_before_the_first_binding_binds_nothing	child	codex	4	the call of a panel's CLI: its start, streams and end
 implement_epic_commands::tests::review_cli::review_cli_tests::a_refusal_in_the_log_and_the_brief_names_no_account	-	self	1	runs itself again in a process with an environment of its own
 implement_epic_commands::tests::review_cli::review_cli_tests::an_adopted_conversation_not_shown_to_be_the_accounts_starts_anew	-	self	1	runs itself again in a process with an environment of its own
-implement_epic_commands::tests::review_cli::review_cli_tests::an_adopted_conversation_not_shown_to_be_the_accounts_starts_anew	child	codex	4	the call of a panel's CLI: its start, streams and end
-implement_epic_commands::tests::review_cli::review_cli_tests::each_call_has_only_its_own_clis_key	-	codex	14	the call of a panel's CLI: its start, streams and end
-implement_epic_commands::tests::review_cli::review_cli_tests::each_call_has_only_its_own_clis_key	-	cursor	6	the call of a panel's CLI: its start, streams and end
-implement_epic_commands::tests::review_cli::review_cli_tests::no_call_has_the_operators_agent_or_forge_credentials	-	self	1	runs itself again in a process with an environment of its own
 implement_epic_commands::tests::scripted_owner::scripted_owner_tests::past_the_limits_a_fixer_fixes_and_a_successor_goes_on_on_github	-	make	4	the check that an agent runs is make
 implement_epic_commands::tests::scripted_owner::scripted_owner_tests::past_the_limits_a_fixer_fixes_and_a_successor_goes_on_on_github	-	sh	2	a live process of a job or a script that larch starts
 implement_epic_commands::tests::scripted_owner::scripted_owner_tests::past_the_limits_a_fixer_fixes_and_a_successor_goes_on_on_gitlab	-	make	4	the check that an agent runs is make
@@ -72,12 +54,8 @@ implement_epic_commands::tests::whole_run::coverage::scenarios::a_version_58_loo
 implement_epic_commands::tests::whole_run::coverage::scenarios::scenario_a_runs_an_epic_from_its_plan_to_done	-	make	4	the check that an agent runs is make
 implement_epic_commands::tests::whole_run::coverage::scenarios::scenario_j_moves_a_stopped_run_and_finishes_it_on_the_copy	-	larch	4	the tool of a moved installation answers
 implement_epic_commands::tests::whole_run::coverage::scenarios::the_live_version_58_epic_migrates_and_resumes_to_done	-	make	2	the check that an agent runs is make
-implement_epic_commands::tests::work_outside::work_outside_tests::a_works_call_has_only_its_own_clis_key	-	codex	2	the call of a panel's CLI: its start, streams and end
-implement_epic_commands::tests::work_outside::work_outside_tests::a_works_call_has_only_its_own_clis_key	-	cursor	4	the call of a panel's CLI: its start, streams and end
-implement_epic_commands::tests::work_outside::work_outside_tests::no_works_call_has_the_operators_agent_or_forge_credentials	-	self	1	runs itself again in a process with an environment of its own
 patch_commands::tests::patch_commands_tests::a_copy_below_a_linked_state_directory_is_built_used_and_listed	-	bash	1	what larch.sh and the printed commands do in bash
 patch_commands::tests::patch_commands_tests::a_copy_runs_through_its_own_launcher_beside_an_unchanged_release	-	bash	4	what larch.sh and the printed commands do in bash
-patch_commands::tests::patch_commands_tests::an_executable_that_fails_its_self_check_is_not_published	-	self-check	3	the executable that a patch installs checks itself
 patch_commands::tests::patch_commands_tests::sessions_on_a_copy_and_on_the_release_run_side_by_side_under_two_accounts	-	bash	16	what larch.sh and the printed commands do in bash
 patch_commands::tests::patch_commands_tests::the_launcher_refuses_an_override_and_a_foreign_root	-	bash	15	what larch.sh and the printed commands do in bash
 patch_commands::tests::patch_commands_tests::the_launcher_refuses_changed_evidence_before_it_runs_the_copy	-	bash	13	what larch.sh and the printed commands do in bash

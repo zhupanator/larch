@@ -1304,6 +1304,8 @@ fn a_recorded_merge_of_other_fetched_heads_is_refused() {
         format!("{id}\t\tbranch 'side' of x\n{id}\t\tbranch 'other' of x\n"),
         format!("{id}\t\tbranch 'side' of x\n{id}\tnot-for-merge\tbranch 'other' of x\n"),
         format!("{id}\n"),
+        format!("{id}\t"),
+        format!("{id} garbage\t\tbranch 'side' of x\n"),
     ] {
         fs::write(at.join(".git/FETCH_HEAD"), &fetched).expect("fetched");
         let said = *std::panic::catch_unwind(|| recorded_merge("none", at, &merge))

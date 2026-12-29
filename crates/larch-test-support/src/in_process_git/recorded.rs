@@ -324,8 +324,8 @@ fn question(directory: &Path, arguments: &[&str]) -> Result<Option<Question>, St
 #[track_caller]
 fn check_fetched(repository: &Repository) -> Result<(), String> {
     let text = fs::read_to_string(repository.path().join("FETCH_HEAD")).map_err(failed)?;
-    let one = text.lines().count() == 1;
-    if !one || text.split('\t').nth(1) != Some("") {
+    let id = commit_of(repository, "FETCH_HEAD")?.id();
+    if text.lines().count() != 1 || !text.starts_with(&format!("{id}\t\t")) {
         unsupported("a merge of FETCH_HEAD but of one commit fetched to merge");
     }
     Ok(())

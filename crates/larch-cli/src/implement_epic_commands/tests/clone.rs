@@ -631,13 +631,14 @@ mod clone_tests {
                 };
                 assert_eq!(operation.subcommand(), "clone");
                 // `--dissociate`: it needs no lender later.
-                let [.., flag, lender, alone, url, directory] = words else {
+                let [flag, lender, alone, url, directory] = words else {
                     panic!("another form of a clone that borrows: {words:?}");
                 };
                 assert_eq!(
                     (flag, alone),
                     (&"--reference-if-able".into(), &"--dissociate".into())
                 );
+                assert_eq!(request.stdin(), b"");
                 let at = request.working_directory();
                 self.borrows.lock().expect("borrows").push(Borrows {
                     lender: at.join(lender),

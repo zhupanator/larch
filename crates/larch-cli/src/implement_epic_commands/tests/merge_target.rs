@@ -704,7 +704,7 @@ mod merge_target_tests {
         let heads = format!("heads: {}\n", repos.feature);
         assert!(first.starts_with(&heads), "{first}");
 
-        git(&repos.clone(), &["merge", "--abort"]);
+        git(&repos.clone(), &["reset", "-q", "--hard", "HEAD"]);
         assert_eq!(lines(merge(&world, &repos, &pr, 1)), ["conflicts g.txt"]);
         assert_eq!(step_file(&world, "findings-1.md"), first);
     }

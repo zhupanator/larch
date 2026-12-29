@@ -165,22 +165,38 @@ fn counted(name: &str, root: &Path, argv: &[&str]) -> Step {
 
 /// Runs a report on the programs that Cargo named in `$2`, and on this run's
 /// profiles. `cargo llvm-cov report` counts every program of the workspace that
-/// it finds in its directory. A change of a dependency gives all programs new
+/// it finds in its directory. A change of a dependency can give programs new
 /// names, and the old ones stay: their lines counted beside the new ones, and
 /// took a figure of 90% down to 74%. So the report gets a directory, `$1`, with
-/// links to the right ones. A program that isn't there ends the step: without
-/// it, its unused lines would not count.
+/// links to the right ones. An incomplete list or a missing program ends the
+/// step, since the unused lines of a program left out would not count.
 const REPORT_OF_ONE_BUILD: &str = r#"counted="$1" built="$2"; shift 2
+    fail() { echo "coverage: $1"; exit 1; }
     rm -rf "$counted"; mkdir -p "$counted/debug"
+    grep -q '^{"reason":"build-finished","success":true}$' "$built" || fail "$built has no end"
+    ! grep '"reason":"compiler-artifact"' "$built" |
+        grep -qvE '"executable":(null|"[^"\\]+")[,}]' || fail "$built names a program unclearly"
     sed -n 's/.*"executable":"\([^"]*\)".*/\1/p' "$built" > "$counted/programs"
-    test -s "$counted/programs" || { echo "no program in $built"; exit 1; }
+    test -s "$counted/programs" || fail "$built names no program"
     while IFS= read -r program; do
-        test -x "$program" || { echo "$program is gone"; exit 1; }
+        test -f "$program" && test -x "$program" || fail "$program is gone"
         ln -s "$program" "$counted/debug/"
     done < "$counted/programs"
     ln -s "$PWD"/target/llvm-cov-target/*.profraw "$counted/"
-    CARGO_LLVM_COV_TARGET_DIR="$counted" exec "$@"
+    CARGO_TARGET_DIR="$counted" CARGO_LLVM_COV_TARGET_DIR="$counted" exec "$@"
 "#;
+
+/// A regular expression for what lies below a directory.
+fn below(directory: &str) -> String {
+    let mut all = String::from("^");
+    for letter in directory.chars() {
+        if letter.is_ascii_punctuation() && !matches!(letter, '/' | '_' | '-') {
+            all.push('\\');
+        }
+        all.push(letter);
+    }
+    all + "/"
+}
 
 /// Everything that uses the one coverage build, with that build. `clean` and
 /// `report` get the name of the profiles alone: they find the directory.
@@ -203,9 +219,10 @@ fn instrumented(places: &Places, threads: u32) -> Vec<Step> {
     let built = places.request.join("built.json").display().to_string();
     let report = places.request.join("lcov.info").display().to_string();
     let counted_only = root.join("target/validate/counted").display().to_string();
-    // The report leaves out what lies in the directory it is given. Sources
-    // that a build made lie in the build's own.
-    let ignore = format!("{COVERAGE_IGNORE}|/target/llvm-cov-target/");
+    // By itself the report leaves out only what lies in its own directory, not
+    // the sources that a build made in the build's.
+    let target = root.join("target/llvm-cov-target").display().to_string();
+    let ignore = format!("{COVERAGE_IGNORE}|{}", below(&target));
     let threads = threads.to_string();
     let profiles = &coverage_settings(root)[..1];
     let runtime = [
@@ -233,6 +250,8 @@ fn instrumented(places: &Places, threads: u32) -> Vec<Step> {
         // of earlier ones: `REPORT_OF_ONE_BUILD` leaves those out.
         Step::new("old-profiles", root, &["cargo", "llvm-cov", "clean", "--profraw-only"])
             .with_env(profiles)
+            // Whatever build directory the caller's Cargo is set to.
+            .with_env(&[pair("CARGO_LLVM_COV_TARGET_DIR", &target)])
             .after(&FETCHES[1..]),
         counted("build", root, &["sh", "-ec", build, "build", &larch, &built]).after(&["old-profiles"]),
         counted("policy-scan", root, &["scripts/larch.sh", "lint", "all"])
@@ -368,26 +387,35 @@ mod tests {
         }
     }
 
-    /// A `cargo` that builds one program, named after `$BUILD`, and whose report
-    /// lists what the real one would count: every program below `debug`.
+    /// A `cargo` that builds one program, named after `$BUILD`, unless it is
+    /// there. As with the real one, a report counts every program below `debug`
+    /// but those in an `out` without a `fingerprint` beside it.
     const CARGO: &str = r#"#!/bin/sh
 target="$PWD/target/llvm-cov-target"
 case "$*" in
 *show-env*) echo "export LLVM_PROFILE_FILE='$target/larch.profraw'" ;;
 test*)
-    new="$target/debug/build/larch-cli/$BUILD/out/larch-$BUILD"
-    mkdir -p "${new%/*}"; echo > "$new"; echo > "$target/debug/larch"
-    chmod +x "$new" "$target/debug/larch"; echo > "$target/larch.profraw"
+    unit="$target/debug/build/larch-cli/$BUILD"; new="$unit/out/larch-$BUILD"
+    [ -e "$new" ] || {
+        mkdir -p "$unit/out" "$unit/fingerprint"
+        echo > "$new"; echo > "$target/debug/larch"; chmod +x "$new" "$target/debug/larch"
+        echo "$BUILD" >> compiled
+    }
+    echo > "$target/larch.profraw"
     case "$*" in *--message-format=json*)
         echo '{"reason":"compiler-artifact","filenames":["/libx.rlib"],"executable":null,"fresh":true}'
         for one in "$new" "$target/debug/larch"; do
             echo "{\"reason\":\"compiler-artifact\",\"executable\":\"$one\",\"fresh\":true}"
-        done ;;
+        done
+        echo '{"reason":"build-finished","success":true}' ;;
     esac ;;
 *report*)
     for last; do :; done
     cd "${CARGO_LLVM_COV_TARGET_DIR:-$target}"
-    { ls ./*.profraw; find debug ! -type d -exec test -x {} ';' -print; } | sed 's,.*/,,' | sort > "$last" ;;
+    { ls ./*.profraw; find debug ! -type d -exec test -x {} ';' -print | while read -r one; do
+        case "$one" in */out/*) [ -d "${one%/out/*}/fingerprint" ] || continue ;; esac
+        echo "$one"
+    done; } | sed 's,.*/,,' | sort > "$last" ;;
 esac
 "#;
 
@@ -429,14 +457,30 @@ esac
         assert_eq!(run("coverage", ""), Some(0));
         assert_eq!(report(), "larch\nlarch-a1\nlarch.profraw\n");
 
+        let compiled = fs::read_to_string(home.path().join("compiled"));
+        assert_eq!(compiled.expect("the builds"), "a1\nb2\n");
+
         // Lines that nobody can count don't pass for covered ones.
-        let old = home
-            .path()
-            .join("target/llvm-cov-target/debug/build/larch-cli/a1");
-        fs::remove_dir_all(old).expect("removed");
-        assert_eq!(run("coverage", ""), Some(1));
-        fs::write(request.join("built.json"), "").expect("no programs");
-        assert_eq!(run("coverage", ""), Some(1));
+        let list = request.join("built.json");
+        let whole = fs::read_to_string(&list).expect("the programs");
+        let end = "{\"reason\":\"build-finished\",\"success\":true}\n";
+        let unclear = "{\"reason\":\"compiler-artifact\",\"executable\":\"/a\\\"b\"}\n";
+        for (broken, why) in [
+            (whole.replace(end, ""), "cut off"),
+            (format!("{unclear}{whole}"), "a name with an escape"),
+            (end.to_owned(), "no program"),
+            (whole.replace("larch-a1", "larch-c3"), "a missing program"),
+        ] {
+            fs::write(&list, broken).expect("a list");
+            assert_eq!(run("coverage", ""), Some(1), "{why}");
+        }
+        fs::write(&list, whole).expect("a list");
+        assert_eq!(run("coverage", ""), Some(0));
+    }
+
+    #[test]
+    fn what_lies_below_a_directory_is_named_from_its_start() {
+        assert_eq!(below("/a b/c.d+/x-y_z"), r"^/a b/c\.d\+/x-y_z/");
     }
 
     fn every_step() -> Vec<Step> {

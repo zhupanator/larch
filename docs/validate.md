@@ -61,7 +61,7 @@ at the same time:
    doctests.
 6. After the policy scan and the tests, the 88% limit with CI's exclusions. It
    counts the programs of this run's build alone. Those of earlier builds stay in
-   the directory, so that a commit with their dependencies needn't build them again.
+   the directory, where Cargo uses again what still fits a commit.
 
 The list goes from cheap to dear. A failure stands in `progress` at once. It ends
 the steps that come after it in the list, and starts none of them. Those before

@@ -730,10 +730,12 @@ pub fn install_local(version: &str, current: &str, pr_list: Option<&Path>) -> St
 
 fn restart_values(said: &str, upgraded: bool) -> [bool; 3] {
     let migrated = "Migrating it to the runtime-only source and reinstalling";
+    // A directory that is named in the output can hold any text.
+    let says = |marker: &str| said.lines().any(|line| line == marker);
     let reconciled =
-        said.contains("LARCH_MARKETPLACE_RECONCILED=true") || (upgraded && said.contains(migrated));
-    let installed = said.contains("LARCH_NEW_VERSION_INSTALLED=true");
-    let restart = reconciled || installed || said.contains("LARCH_RESTART_REQUIRED=true");
+        says("LARCH_MARKETPLACE_RECONCILED=true") || (upgraded && said.contains(migrated));
+    let installed = says("LARCH_NEW_VERSION_INSTALLED=true");
+    let restart = reconciled || installed || says("LARCH_RESTART_REQUIRED=true");
     [reconciled, installed, restart]
 }
 
@@ -900,6 +902,11 @@ mod tests {
                 [false, true, true],
             ),
             ("LARCH_RESTART_REQUIRED=true", true, [false, false, true]),
+            (
+                "  project scope, /LARCH_RESTART_REQUIRED=true: 1 -> 1",
+                true,
+                [false, false, false],
+            ),
         ] {
             assert_eq!(restart_values(said, upgraded), expected, "{said}");
         }

@@ -315,10 +315,18 @@ fn is_own(recorded: Option<&String>, found: &str) -> bool {
 
 /// A launcher of an account with its own configuration that isn't known to
 /// refuse the home directory.
-struct Unrefusing {
+struct StartsAtHome {
     name: String,
-    /// What it is now, and what it has to be, or why larch leaves it alone.
-    refusing: Result<(String, u32, String), String>,
+    /// What it is now, its mode, and what it has to be, where larch knows it.
+    refusing: Option<(String, u32, String)>,
+}
+
+/// The launchers that aren't known to refuse the home directory, and why other
+/// files can't be looked at.
+#[derive(Default)]
+struct Found {
+    launchers: Vec<StartsAtHome>,
+    unread: Vec<String>,
 }
 
 /// The largest file that can be a launcher.
@@ -336,63 +344,77 @@ fn refusing_launcher(host: &dyn AccountVendor, user_home: &Path, found: &str) ->
     same.then_some(text)
 }
 
-fn unrefusing_launchers(user_home: &Path) -> Vec<Unrefusing> {
+fn unrefusing_launchers(user_home: &Path) -> Found {
+    let mut found = Found::default();
     let mut hosts = account_vendors().into_iter();
     let Some(host) = hosts.find(|vendor| vendor.role() == AccountRole::Host) else {
-        return Vec::new();
+        return found;
     };
-    let prefix = launcher_name(host, "");
-    let selects = format!("export {}=", host.home_variable().unwrap_or_default());
-    let unread = |name: String, error: &io::Error| Unrefusing {
-        name,
-        refusing: Err(format!("it can't be read: {error}")),
-    };
-    let every = || format!("{prefix}*");
+    let shown = |error: &io::Error| format!("~/{LAUNCHER_DIRECTORY}: {error}");
     let files = match fs::read_dir(user_home.join(LAUNCHER_DIRECTORY)) {
         Ok(files) => files,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Vec::new(),
-        Err(error) => return vec![unread(every(), &error)],
-    };
-    let look = |file: io::Result<fs::DirEntry>| {
-        let file = match file {
-            Ok(file) => file,
-            Err(error) => return Some(unread(every(), &error)),
-        };
-        let name = file.file_name().into_string().ok()?;
-        if !name.strip_prefix(&prefix).is_some_and(is_label) {
-            return None;
+        Err(error) => {
+            if error.kind() != io::ErrorKind::NotFound {
+                found.unread.push(shown(&error));
+            }
+            return found;
         }
-        // Larch writes no links, and what one leads to may not answer.
-        let bytes = match file.file_type() {
-            Ok(kind) if !kind.is_file() => return None,
-            Ok(_) => read_regular(&file.path(), LAUNCHER_BYTES),
-            Err(error) => Err(error),
-        };
-        let (bytes, mode) = match bytes.and_then(|bytes| Ok((bytes, file.metadata()?.mode()))) {
-            Ok(found) => found,
-            Err(error) => return Some(unread(name, &error)),
-        };
-        let found = String::from_utf8(bytes).ok()?;
-        let is_larchs = found.contains(&launcher_header()) && found.contains(&selects);
-        if !is_larchs || found.contains(NOT_AT_HOME) {
-            return None;
-        }
-        let text = refusing_launcher(host, user_home, &found)
-            .ok_or_else(|| "it is not as larch wrote it, so it was left alone".to_owned());
-        let refusing = text.map(|text| (found, mode & 0o777, text));
-        Some(Unrefusing { name, refusing })
     };
-    let mut launchers: Vec<_> = files.filter_map(look).collect();
-    launchers.sort_by(|one, other| one.name.cmp(&other.name));
-    launchers
+    for file in files {
+        match file.and_then(|file| starts_at_home(host, user_home, &file)) {
+            Ok(launcher) => found.launchers.extend(launcher),
+            Err(error) => found.unread.push(shown(&error)),
+        }
+    }
+    found
+        .launchers
+        .sort_by(|one, other| one.name.cmp(&other.name));
+    found
+}
+
+/// `file` as a launcher of larch's that isn't known to refuse the home
+/// directory.
+fn starts_at_home(
+    host: &dyn AccountVendor,
+    user_home: &Path,
+    file: &fs::DirEntry,
+) -> io::Result<Option<StartsAtHome>> {
+    let Ok(name) = file.file_name().into_string() else {
+        return Ok(None);
+    };
+    let prefix = launcher_name(host, "");
+    if !name.strip_prefix(&prefix).is_some_and(is_label) {
+        return Ok(None);
+    }
+    let named = |error: io::Error| io::Error::new(error.kind(), format!("{name}: {error}"));
+    // Larch writes no links, and what one leads to may not answer.
+    let metadata = file.metadata().map_err(named)?;
+    if !metadata.is_file() || metadata.len() > LAUNCHER_BYTES {
+        return Ok(None);
+    }
+    let bytes = read_regular(&file.path(), LAUNCHER_BYTES).map_err(named)?;
+    let text = String::from_utf8_lossy(&bytes);
+    let selects = format!("export {}=", host.home_variable().unwrap_or_default());
+    if !text.contains(&launcher_header()) || !text.contains(&selects) {
+        return Ok(None);
+    }
+    // The refusal counts where larch puts it, right before the last line.
+    let start = text.trim_end_matches('\n').rsplit_once('\n');
+    if start.is_some_and(|(start, _)| start.ends_with(NOT_AT_HOME.trim_end())) {
+        return Ok(None);
+    }
+    let refusing = refusing_launcher(host, user_home, &text);
+    let refusing = refusing.map(|new| (text.into_owned(), metadata.mode() & 0o777, new));
+    Ok(Some(StartsAtHome { name, refusing }))
 }
 
 /// The launchers of accounts with their own configuration that aren't known to
-/// refuse the home directory.
+/// refuse the home directory, and why other files can't be looked at.
 #[must_use]
-pub fn launchers_to_refresh(user_home: &Path) -> Vec<String> {
-    let launchers = unrefusing_launchers(user_home).into_iter();
-    launchers.map(|launcher| launcher.name).collect()
+pub fn launchers_to_refresh(user_home: &Path) -> (Vec<String>, Vec<String>) {
+    let Found { launchers, unread } = unrefusing_launchers(user_home);
+    let names = launchers.into_iter().map(|launcher| launcher.name);
+    (names.collect(), unread)
 }
 
 /// Have the launchers an earlier larch wrote refuse the home directory. Returns
@@ -403,11 +425,12 @@ pub fn launchers_to_refresh(user_home: &Path) -> Vec<String> {
 /// upgrade by an earlier release may not find.
 #[must_use]
 pub fn refresh_launchers(user_home: &Path) -> Vec<String> {
-    let refresh = |Unrefusing { name, refusing }| {
+    let refresh = |StartsAtHome { name, refusing }| {
         let shown = format!("~/{LAUNCHER_DIRECTORY}/{name}");
         let path = user_home.join(LAUNCHER_DIRECTORY).join(&name);
-        let written =
-            refusing.and_then(|(found, mode, text)| replace(&path, Some(&found), &text, mode));
+        let written = refusing
+            .ok_or_else(|| "it is not as larch wrote it, so it was left alone".to_owned())
+            .and_then(|(found, mode, text)| replace(&path, Some(&found), &text, mode));
         match written {
             Ok(()) => format!("{shown} was updated: it no longer starts in your home directory"),
             Err(why) => format!(
@@ -415,8 +438,11 @@ pub fn refresh_launchers(user_home: &Path) -> Vec<String> {
             ),
         }
     };
-    let launchers = unrefusing_launchers(user_home).into_iter();
-    launchers.map(refresh).collect()
+    let Found { launchers, unread } = unrefusing_launchers(user_home);
+    let unread = unread.into_iter().map(|why| {
+        format!("Warning: larch can't tell whether an account's launcher starts in your home directory: {why}")
+    });
+    launchers.into_iter().map(refresh).chain(unread).collect()
 }
 
 /// The launchers larch wrote, by a record beside its account evidence.

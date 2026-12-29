@@ -1078,8 +1078,53 @@ fn a_lost_install_and_a_foreign_marketplace_are_named() {
     assert_eq!(warned.len(), 2, "{said}");
     assert!(warned[0].contains("no longer in the plugin list for project scope"), "{said}");
     assert!(warned[0].contains("plugin update larch@larch-local failed"), "{said}");
+    assert!(warned[0].contains("claude plugin install larch@larch-local --scope project"), "{said}");
+    assert!(!warned[0].contains("plugin uninstall"), "{said}");
     assert!(warned[1].contains("was not verified: its marketplace"), "{said}");
     assert!(!root.join("bin/larch").exists(), "{said}");
+}
+
+/// The executable of an account's own registry is there also when the list
+/// can't prove the update. A row that turns unreadable isn't taken for a
+/// removal, and a pipe in place of a registry isn't waited for.
+#[test]
+fn a_registry_that_fails_after_its_update_is_verified_and_not_taken_for_empty() {
+    for flag in ["fail_list_after_update", "damage_rows_after_update"] {
+        let harness = Harness::new();
+        harness.set_installed("2.0.0");
+        harness.flag(flag);
+        let own = harness.home.join("own");
+        let root = own.join("plugins/cache/larch-local/larch/2.0.0");
+        install_root(&root, "2.0.0", &harness.state, &harness.registry, &harness.log);
+        fs::remove_file(root.join("bin/larch")).expect("not yet there");
+        fs::write(own.join("plugins/installed_plugins.json"), "{}").expect("registry");
+        harness.other(Some(&own), "user", "user", "-");
+        let pipe = harness.home.join("pipe");
+        fs::create_dir_all(pipe.join("plugins")).expect("plugins");
+        let made = std::process::Command::new("/usr/bin/mkfifo") // lint-subprocess-via-runner: ok test-only pipe
+            .arg(pipe.join("plugins/installed_plugins.json"))
+            .status();
+        assert!(made.expect("mkfifo").success());
+        let directory = harness.home.join(".config/larch");
+        fs::create_dir_all(&directory).expect("directory");
+        fs::write(
+            directory.join("larch.toml"),
+            "[accounts.own]\nclaude = \"~/own\"\n[accounts.pipe]\nclaude = \"~/pipe\"\n",
+        )
+        .expect("accounts");
+        let said = said(harness.command().env("CLAUDE_PLUGIN_ROOT", &harness.new_root));
+        assert!(said.contains("LARCH_RESTART_REQUIRED=true"), "{flag}: {said}");
+        assert!(!said.contains("plugin install larch"), "{flag}: {said}");
+        let warned = warnings(&said);
+        assert!(warned.iter().any(|line| line.contains("not a regular file")), "{flag}: {said}");
+        if flag == "fail_list_after_update" {
+            assert!(root.join("bin/larch").exists(), "{said}");
+            assert_eq!(warned.len(), 2, "{said}");
+        } else {
+            assert!(warned.iter().any(|line| line.contains("not readable in the plugin list")), "{said}");
+            assert_eq!(warned.len(), 3, "{said}");
+        }
+    }
 }
 
 /// #10229: the entry moves like any other, and its repair is named until it is
@@ -1307,6 +1352,7 @@ for row in "$rows"/*; do
   fi
   if [ "$version" = 2.0.0 ]; then root='{new_root}'; else root='{old_root}'; fi
   [ -z "$CLAUDE_CONFIG_DIR" ] || root="$CLAUDE_CONFIG_DIR/plugins/cache/larch-local/larch/$version"
+  [ ! -f '{state}/damage_rows_after_update' ] || [ ! -f '{state}/updated' ] || root='x","projectPath":7,"y":"'
   project=",\"projectPath\":\"$directory\""
   [ "$scope" != user ] || project=''
   others="$others,{{\"id\":\"larch@larch-local\",\"version\":\"$version\",\"scope\":\"$scope\",\"installPath\":\"$root\"$project}}"
@@ -1335,7 +1381,7 @@ case "$*" in
     if [ -f '{state}/user_scope_conflict' ]; then
       entries="$entries,{{\"id\":\"larch@larch-local\",\"version\":\"9.9.9\"$scope_user,\"installPath\":\"$root/conflict\"}}"
     fi
-    [ ! -f '{state}/foreign_row' ] || entries="$entries,{{\"id\":\"other@market\",\"projectPath\":7}}"
+    [ ! -f '{state}/foreign_row' ] || entries="$entries,{{\"id\":\"other@market\",\"projectPath\":7,\"version\":7,\"installPath\":7,\"scope\":7}}"
     if [ -f '{state}/project_scope_pin' ]; then
       entries="$entries,{{\"id\":\"larch@larch-local\",\"version\":\"1.0.0\",\"scope\":\"project\",\"installPath\":\"{old_root}\",\"projectPath\":\"{state}/other-clone\"}}"
     fi

@@ -18,8 +18,12 @@ fn emit_home_directory_findings(home: &Path) {
             Err(why) => eprintln!("installs for the home directory: {why}"),
         }
     }
-    for name in larch_adapters::account_files::launchers_to_refresh(home) {
+    let (launchers, unread) = larch_adapters::account_files::launchers_to_refresh(home);
+    for name in launchers {
         emit("LARCH_LAUNCHER_STARTS_AT_HOME", &name);
+    }
+    for why in unread {
+        eprintln!("account launchers: {why}");
     }
 }
 

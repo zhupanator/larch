@@ -94,9 +94,7 @@ const USER_SCOPE: &str = "user";
 
 #[derive(Clone, Debug, Deserialize)]
 struct InstalledEntry {
-    id: Option<String>,
     version: Option<String>,
-    scope: Option<String>,
     #[serde(rename = "installPath")]
     install_path: Option<PathBuf>,
 }
@@ -255,18 +253,16 @@ impl<'a> Context<'a> {
     /// `Err` is a failed read (command, exit status, truncation, or JSON), which
     /// callers must not confuse with a successfully read empty registry.
     fn installed_entries(&self) -> Result<Vec<InstalledEntry>, String> {
-        let larch = serde_json::from_slice::<Vec<InstalledEntry>>(&self.plugin_list(None)?)
-            .map_err(|error| format!("claude plugin list --json is not a plugin array: {error}"))?
-            .into_iter()
-            .filter(|entry| entry.id.as_deref() == Some(LARCH_ID))
-            .collect::<Vec<_>>();
-        if larch.iter().all(|entry| entry.scope.is_none()) {
-            return Ok(larch);
+        let not_plugins =
+            |error| format!("claude plugin list --json is not a plugin array: {error}");
+        let mut larch = serde_json::from_slice::<Vec<serde_json::Value>>(&self.plugin_list(None)?)
+            .map_err(not_plugins)?;
+        larch.retain(|entry| entry["id"].as_str() == Some(LARCH_ID));
+        // No other row decides anything here, whatever it holds.
+        if !larch.iter().all(|entry| entry["scope"].is_null()) {
+            larch.retain(|entry| entry["scope"].as_str() == Some(USER_SCOPE));
         }
-        Ok(larch
-            .into_iter()
-            .filter(|entry| entry.scope.as_deref() == Some(USER_SCOPE))
-            .collect())
+        serde_json::from_value(larch.into()).map_err(not_plugins)
     }
 
     /// What `claude plugin list --json` prints for the installation of `config`,

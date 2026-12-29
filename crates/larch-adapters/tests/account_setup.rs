@@ -855,7 +855,8 @@ fi
         }
         fs::rename(world.home.join(".config"), world.home.join("away")).expect("no accounts");
         fs::remove_file(world.home.join(record)).expect("no record");
-        assert_eq!(launchers_to_refresh(&world.home), ["claude-before", "claude-corporate"]);
+        let named = ["claude-before", "claude-corporate"].map(str::to_owned);
+        assert_eq!(launchers_to_refresh(&world.home), (named.to_vec(), Vec::new()));
         let notes = refresh();
         assert!(notes.len() == 2 && notes.iter().all(|note| note.contains(" was updated")), "{notes:?}");
         for name in [corporate, renamed] {
@@ -875,6 +876,7 @@ fi
         format!("{by_hand}{before}{last}"),
         format!("{before}{last}# mine\n"),
         earlier.replacen("unset ", "unset HOME ", 1),
+        format!("{earlier}{}", &written[before.len()..written.len() - last.len()]),
     ];
     for edit in &edits {
         world.write(renamed, edit);
@@ -884,8 +886,10 @@ fi
     }
     fs::remove_file(world.home.join(renamed)).expect("removed");
     fs::set_permissions(world.home.join(corporate), fs::Permissions::from_mode(0o200)).expect("mode");
+    // What can't be read isn't known to be larch's.
     let notes = refresh();
-    assert!(matches!(&notes[..], [note] if note.contains("it can't be read")), "{notes:?}");
+    assert!(matches!(&notes[..], [note] if note.contains("claude-corporate: ") && !note.contains("delete")), "{notes:?}");
+    assert_eq!(launchers_to_refresh(&world.home).1.len(), 1);
     fs::set_permissions(world.home.join(corporate), fs::Permissions::from_mode(0o755)).expect("mode");
     // The launcher is still larch's own, by the record of what it was before.
     let remove = Begin::Remove { label: "corporate".to_owned() };

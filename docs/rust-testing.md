@@ -40,6 +40,11 @@ crate-local tests where the dependency graph permits it.
 - A test waits for an event, not for a time: `until_another_waits` holds a
   review call until another one waits for it. A test that still spends a second
   or more on the machine's clock says why, at the wait.
+- `run_to_limit` lets a call's time limit pass once a fake is up, and
+  `run_past_limit` does so for a call that itself needs time before that.
+  `run_without_time` shows that a call ends without waiting for a time of its
+  runtime. How busy the machine is changes nothing in such a test. A limit in
+  real time only ends a test that hangs.
 - `programs::set_test_programs` gives a runner to all commands of larch on the
   test's thread, `git` included. `AnsweringRunner` is one that starts nothing: a
   test matches each whole command line and gives its output. A command without an

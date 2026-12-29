@@ -135,7 +135,9 @@ fn text(output: &Output) -> String {
 fn a_developers_accounts_change_no_vendor_suite_and_are_not_used() {
     let developer = Developer::new();
     let program = env::current_exe().expect("test");
-    let output = developer.runs(as_cargo_starts(&program).args(SUITES));
+    // Without a number it would run as many tests at once as the machine has
+    // cores, beside those of the run that this test belongs to.
+    let output = developer.runs(as_cargo_starts(&program).args(SUITES).args(["--test-threads", "4"]));
     assert_eq!(developer.started(), "", "{}", text(&output));
     assert!(output.status.success(), "{}", text(&output));
     let passed = text(&output);

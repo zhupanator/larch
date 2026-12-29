@@ -248,6 +248,16 @@ fn wait_until_settled(sandbox: &Sandbox, step: &str, tmpdir: &Path) -> String {
     panic!("bgjob wait never settled for {step}: {last:?}");
 }
 
+/// Wait for a settled job's daemon to remove its `row`, which it does after its
+/// result is there.
+fn assert_row_goes(row: &Path, otherwise: &str) {
+    let deadline = Instant::now() + DEADLINE;
+    while row.exists() && Instant::now() < deadline {
+        sleep(QUICK_POLL);
+    }
+    assert!(!row.exists(), "{otherwise}");
+}
+
 /// Wait until a running `bgjob wait` has written its `lease` twice.
 fn wait_for_second_poll(lease: &Path) {
     wait_for_file(lease, "the running wait");
@@ -1309,7 +1319,7 @@ fn budget_expiry_kills_a_child_that_execs_a_different_program() {
     );
     assert_group_gone(pgid, "timeout after exec");
     assert!(!pid_is_live(command_pid), "timeout left the command alive");
-    assert!(!row.exists(), "timeout retained the registry row");
+    assert_row_goes(&row, "timeout retained the registry row");
 }
 
 #[test]
@@ -1351,7 +1361,7 @@ fn a_target_leader_can_exit_while_a_term_resistant_descendant_remains_owned() {
     assert!(settled.contains("BGJOB_RC=timeout"), "{settled:?}");
     assert_group_gone(pgid, "leaderless target descendant");
     assert!(!pid_is_live(descendant), "timeout left the descendant alive");
-    assert!(!row.exists(), "leaderless target retained the registry row");
+    assert_row_goes(&row, "leaderless target retained the registry row");
 }
 
 /// A script's child in a process group of its own that ignores TERM, as a
@@ -1461,7 +1471,7 @@ fn an_epic_jobs_timeout_waits_for_a_separately_grouped_child() {
     let settled = wait_until_settled(&sandbox, step, &tmpdir);
     assert!(settled.contains("BGJOB_RC=timeout"), "{settled:?}");
     assert_group_gone(entry.child.pgid, "epic timeout");
-    assert!(!row.exists(), "a proven end retained the registry row");
+    assert_row_goes(&row, "a proven end retained the registry row");
 }
 
 #[test]
@@ -1489,7 +1499,7 @@ fn an_orphaned_epic_job_ends_a_child_whose_wrapper_was_killed_first() {
     assert_no_result_before_the_end_of(&tmpdir, step, nested);
     let settled = wait_until_settled(&sandbox, step, &tmpdir);
     assert!(settled.contains("BGJOB_RC=orphaned"), "{settled:?}");
-    assert!(!row.exists(), "a proven end retained the registry row");
+    assert_row_goes(&row, "a proven end retained the registry row");
 }
 
 fn kill_daemon(entry: &RegistryEntry) {
@@ -2874,15 +2884,7 @@ fn a_cancelled_wait_leaves_the_daemon_and_its_result_intact() {
     let result =
         fs::read_to_string(tmpdir.join("bgjob/cancel-wait.result.env")).expect("result env");
     assert!(result.ends_with("STEP=cancel-wait\n"), "{result:?}");
-    // The row goes after the result is there.
-    let deadline = Instant::now() + DEADLINE;
-    while row.exists() && Instant::now() < deadline {
-        sleep(QUICK_POLL);
-    }
-    assert!(
-        !row.exists(),
-        "the finished daemon left its registry row behind"
-    );
+    assert_row_goes(&row, "the finished daemon left its registry row behind");
 }
 
 fn stop(sandbox: &Sandbox, step: &str, tmpdir: &Path) -> AssertCommand {

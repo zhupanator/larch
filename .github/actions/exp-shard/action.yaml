@@ -47,9 +47,10 @@ runs:
             read -r LARCH_TEST_RUST_BINARY_SHA256 _ < <(sha256sum "$LARCH_TEST_RUST_BINARY"); export LARCH_TEST_RUST_BINARY_SHA256
             env -u LARCH_BINARY -u CLAUDE_PLUGIN_ROOT bash scripts/test-rust-integration-consumer.sh
             echo "RESULT plugin-and-bootstrap seconds=$(($(date +%s) - s))" ;;
-          whole-run)
-            LLVM_PROFILE_FILE="$RUNNER_TEMP/w-%4m.profraw" LARCH_COLLECT_GIT="$RUNNER_TEMP/whole-run-git.txt" test_programs -E 'package(larch-cli) & kind(bin) & test(/::whole_run::/)' || rc=$?
-            wc "$RUNNER_TEMP/whole-run-git.txt"
+          whole-run-*)
+            shard=${{ inputs.shard }}
+            LLVM_PROFILE_FILE="$RUNNER_TEMP/w-%4m.profraw" LARCH_COLLECT_GIT="$RUNNER_TEMP/whole-run-git.txt" test_programs -E 'package(larch-cli) & kind(bin) & test(/::whole_run::/)' --partition "hash:${shard##*-}/${{ inputs.count }}" || rc=$?
+            wc "$RUNNER_TEMP/whole-run-git.txt"; cp "$RUNNER_TEMP/whole-run-git.txt" "$T/whole-run-git.txt.profraw"
             echo "RESULT whole-run-git seconds=$(($(date +%s) - s))" ;;
           *) test_programs --partition "hash:${{ inputs.shard }}/${{ inputs.count }}" || rc=$? ;;
         esac

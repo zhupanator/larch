@@ -164,14 +164,18 @@ jobs:
         with: {part: rest, shard: "${{ matrix.shard }}", count: "2"}
 
   whole-run-git:
-    needs: [build-unit, build-rest]
+    needs: build-unit
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     steps:
       - uses: actions/checkout@v6
         with: {persist-credentials: false}
       - uses: ./.github/actions/exp-shard
-        with: {part: unit, shard: whole-run, count: "1"}
+        with: {part: unit, shard: "whole-run-${{ matrix.shard }}", count: "3"}
   policy:
     needs: build-integ
     runs-on: ubuntu-24.04
@@ -219,7 +223,7 @@ jobs:
           esac 2>&1 | tee log
           echo "RESULT ${{ matrix.what }} seconds=$(($(date +%s) - s)) compiled=$(grep -cE ' (Compiling|Checking) ' log)"
   report:
-    needs: [shard-unit, shard-integ, shard-rest, policy]
+    needs: [shard-unit, shard-integ, shard-rest, policy, whole-run-git]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -242,25 +246,18 @@ jobs:
           for part in unit integ rest; do tar --zstd -xf "$RUNNER_TEMP/in/tests-$part/tests.tar.zst" -C $T --strip-components=1 target; done
           for d in "$RUNNER_TEMP"/in/prof-*; do n=${d##*/prof-}; mkdir "$RUNNER_TEMP/x"; tar --zstd -xf "$d/prof.tar.zst" -C "$RUNNER_TEMP/x"; rm "$RUNNER_TEMP/x/none.profraw"; for f in "$RUNNER_TEMP"/x/*.profraw; do test -e "$f" || continue; mv "$f" "$T/$n-${f##*/}"; done; rmdir "$RUNNER_TEMP/x"; done
           ls $T/*.profraw | wc -l; du -sh $T
+          for n in 1 2 3; do cat "$T/unit-whole-run-$n-whole-run-git.txt.profraw"; done > "$RUNNER_TEMP/git.txt"; rm $T/unit-whole-run-*
+          $T/debug/store-git whole-run check "$RUNNER_TEMP/git.txt" && echo "RESULT whole-run answers compared"
           m=$(date +%s)
           mkdir -p target/llvm-cov
-          cargo llvm-cov report -v --ignore-filename-regex '(^|/)(crates/larch-test-support|tests|fixtures)(/|$)|/build\.rs$' --lcov --output-path "$RUNNER_TEMP/tool.lcov" 2>&1 | grep running | tee cmd | cut -c1-1500
-          # The tool finds no test program in an unpacked archive, so name every object: what nextest lists, and the programs beside it.
-          tail -1 cmd | grep -oE "ignore-filename-regex(=| )[^ ]+" | sed -e "s/^ignore-filename-regex.//" -e "s/^'//" -e "s/'$//" > ignore; cat ignore
-          L=$(rustc --print sysroot)/lib/rustlib/x86_64-unknown-linux-gnu/bin
-          objects=()
-          for part in unit integ rest; do
-            while IFS= read -r o; do test -f "$T/$o"; objects+=(-object "$T/$o"); done < <(tar --zstd -xOf "$RUNNER_TEMP/in/tests-$part/tests.tar.zst" target/nextest/binaries-metadata.json | jq -r '."rust-build-meta"."target-directory" as $d | (."rust-binaries"[]."binary-path" | ltrimstr($d + "/")), (."rust-build-meta"."non-test-binaries"[][].path)')
-          done
-          mapfile -t objects < <(printf '%s\n' "${objects[@]}" | grep -v '^-object$' | sort -u)
-          printf '%s\n' "${objects[@]}"
-          a=(); for o in "${objects[@]}"; do a+=(-object "$o"); done
-          $L/llvm-profdata merge -sparse -o all.profdata $T/*.profraw
-          $L/llvm-cov export -format=lcov -instr-profile=all.profdata "${a[@]}" -ignore-filename-regex="$(cat ignore)" > target/llvm-cov/lcov.info
-          awk -F: '$1=="LF"{f+=$2} $1=="LH"{h+=$2} END{printf "RESULT coverage %.3f%% (%d of %d)\n",100*h/f,h,f}' target/llvm-cov/lcov.info
-          rm $T/policy-*.profraw || true
-          $L/llvm-profdata merge -sparse -o tests.profdata $T/*.profraw
-          $L/llvm-cov export -format=lcov -instr-profile=tests.profdata "${a[@]}" -ignore-filename-regex="$(cat ignore)" | awk -F: '$1=="LF"{f+=$2} $1=="LH"{h+=$2} END{printf "RESULT without-policy %.3f%% (%d of %d)\n",100*h/f,h,f}'
+          # cargo-llvm-cov takes `out` for a test program's folder only where Cargo's `fingerprint` lies beside it, which no archive holds.
+          for d in $T/debug/build/larch*/*/out; do mkdir -p "$d/../fingerprint"; done
+          report() { cargo llvm-cov report --ignore-filename-regex '(^|/)(crates/larch-test-support|tests|fixtures)(/|$)|/build\.rs$' --lcov --output-path "$1"; awk -F: -v n="$2" '$1=="LF"{f+=$2} $1=="LH"{h+=$2} END{printf "RESULT coverage %s %.3f%% (%d of %d)\n",n,100*h/f,h,f}' "$1"; }
+          report target/llvm-cov/lcov.info all
+          echo "RESULT first report done after $(($(date +%s) - m))"
+          rm $T/policy-*.profraw
+          report "$RUNNER_TEMP/tests.info" tests-alone
+          find $T/debug -type f -perm -u+x -size +1M | sort
           echo "RESULT report unpack=$((m - s)) export=$(($(date +%s) - m))"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with: {name: exp-lcov, path: target/llvm-cov/lcov.info, retention-days: 2}

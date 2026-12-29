@@ -210,6 +210,18 @@ fn project_of_route(route: &str) -> String {
     rest.split(['/', '?']).take(2).collect::<Vec<_>>().join("/")
 }
 
+/// The failure of a `route` whose item is in the repository numbered `to` now.
+fn elsewhere(route: &str, to: Option<u64>) -> Failure {
+    let place = to.map_or_else(String::new, |to| format!(" (repository {to})"));
+    let project = project_of_route(route);
+    failure(
+        FailureKind::Elsewhere,
+        format!(
+            "{route} is in another repository now{place}, and that is no move of {project}: name it by its present reference"
+        ),
+    )
+}
+
 /// The file of the workflow of `run`, without the ref it was read at. One of
 /// another repository's has that before it.
 fn run_file(run: &Value) -> String {
@@ -1315,29 +1327,67 @@ impl<'a> GitHubRunForge<'a> {
         let Some((status, location, value)) = self.answer(method, route, body).await? else {
             return Ok(None);
         };
-        match status {
-            301 | 308 => return Err(self.moved(route, location.as_deref(), &value).await),
-            // GitHub answers a write to a moved repository with 307, so its
-            // own route says whether that is a move.
-            307 if !reads => {
-                if let Some(moved) = self.whereabouts(&project_of_route(route)).await {
-                    return Err(moved);
-                }
+        if matches!(status, 301 | 308) || (status == 307 && !reads) {
+            // GitHub answers a write to a moved place with 307.
+            let to = self.redirected_to(location.as_deref(), &value);
+            if let Some(failure) = self.redirect(route, to, !reads).await {
+                return Err(failure);
             }
-            _ => {}
+            if status != 307 {
+                return Err(elsewhere(route, to));
+            }
         }
         Ok(Some((status, value)))
     }
 
-    /// The failure of `route` answered with a permanent redirect: where its
-    /// repository went. Only the repository's number is taken from the answer,
-    /// and only on the API's own origin; its present name is read once by that
-    /// number. No request goes to the address itself.
-    async fn moved(&self, route: &str, location: Option<&str>, body: &Value) -> Failure {
+    /// The failure of `route`, answered with a redirect to the repository
+    /// numbered `to`. An issue that was transferred redirects too, so only the
+    /// repository's own route, answering with a permanent redirect to that
+    /// same number, says that the repository moved. `None` when it answers
+    /// under its name and the redirect names no other repository; `writes`
+    /// says that the request was a write, which a redirect never takes.
+    async fn redirect(&self, route: &str, to: Option<u64>, writes: bool) -> Option<Failure> {
         let from = project_of_route(route);
-        let id = location
+        let own = format!("/repos/{from}");
+        if route.split('?').next() == Some(own.as_str()) && !writes {
+            return Some(self.moved(from, to).await);
+        }
+        match self.answer(Method::Get, &own, None).await {
+            Ok(Some((301 | 308, location, value))) => {
+                let id = self.redirected_to(location.as_deref(), &value);
+                Some(match (id, to) {
+                    (Some(id), Some(to)) if id != to => elsewhere(route, Some(to)),
+                    _ => self.moved(from, id).await,
+                })
+            }
+            Ok(Some((200..=299, ..)) | None) => to.map(|to| elsewhere(route, Some(to))),
+            // Nothing says which it is: a read is asked again, and a write
+            // was not taken.
+            Ok(Some(_)) | Err(_) => Some(failure(
+                if writes {
+                    FailureKind::Rejected
+                } else {
+                    FailureKind::Other
+                },
+                format!(
+                    "{route} was redirected, and {own} can't be read to tell whether the repository moved"
+                ),
+            )),
+        }
+    }
+
+    /// The number of the repository that a redirect's address, or its body's,
+    /// names.
+    fn redirected_to(&self, location: Option<&str>, body: &Value) -> Option<u64> {
+        location
             .or_else(|| body.get("url").and_then(Value::as_str))
-            .and_then(|address| self.moved_id(address));
+            .and_then(|address| self.moved_id(address))
+    }
+
+    /// The failure for the repository `from`, which its own route redirects to
+    /// the number `id`: its present name is read once by that number. No
+    /// request goes to the redirect's address itself.
+    async fn moved(&self, from: String, id: Option<u64>) -> Failure {
         let to = match id {
             None => None,
             Some(id) => match self
@@ -1372,25 +1422,8 @@ impl<'a> GitHubRunForge<'a> {
             .filter(|id| *id > 0)
     }
 
-    /// Where `project` went, by its own route: `None` when it answers under
-    /// that name, and a move to an unknown place when it can't be read.
-    async fn whereabouts(&self, project: &str) -> Option<Failure> {
-        let route = format!("/repos/{project}");
-        match self.answer(Method::Get, &route, None).await {
-            Ok(Some((301 | 308, location, value))) => {
-                Some(self.moved(&route, location.as_deref(), &value).await)
-            }
-            Ok(Some((200..=299, ..)) | None) => None,
-            Ok(Some(_)) | Err(_) => Some(Failure::moved(Moved {
-                from: project.to_owned(),
-                id: None,
-                to: None,
-            })),
-        }
-    }
-
-    /// `other`, or where the repository went when GitHub redirected the
-    /// mutation owner's request, so that nothing was written.
+    /// `other`, or where the repository or its item went when GitHub
+    /// redirected the mutation owner's request, so that nothing was written.
     async fn owner_failure(
         &self,
         repository: &GitHubRepositoryRef,
@@ -1400,8 +1433,15 @@ impl<'a> GitHubRunForge<'a> {
         if !error.is_moved() {
             return other;
         }
-        let project = format!("{}/{}", repository.owner(), repository.name());
-        self.whereabouts(&project).await.unwrap_or(other)
+        let own = format!("/repos/{}/{}", repository.owner(), repository.name());
+        // The owner's error keeps no address: a repository that answers under
+        // its name has not moved, so its item has.
+        self.redirect(&own, None, true).await.unwrap_or_else(|| {
+            failure(
+                FailureKind::Elsewhere,
+                format!("{other}: the item is in another repository now, and {own} has not moved"),
+            )
+        })
     }
 
     /// One exchange as answered: its status, its `Location`, and its body.

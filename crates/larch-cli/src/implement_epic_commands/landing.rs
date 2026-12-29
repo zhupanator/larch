@@ -191,7 +191,7 @@ impl CiStop {
         }
     }
 
-    fn read(error: &larch_core::implement_epic::forge::Failure) -> Self {
+    fn read(error: &Failure) -> Self {
         Self::new(CiStopKind::Read, error.to_string())
     }
 
@@ -375,12 +375,13 @@ pub async fn ci_wait(
 }
 
 /// Ask a forge read again after a failure (protocol 2's patient reads):
-/// every failure but not-found and a move is asked again after the poll, the pause cut
-/// to what is left before `limit_at`, up to 5 tries in all. Each failure
+/// every failure but not-found, a move and an item elsewhere is asked again after the
+/// poll, the pause cut to what is left before `limit_at`, up to 5 tries in all. Each failure
 /// asked again is said on stderr and kept in `notes`. Writes never come here.
 ///
 /// # Errors
-/// The forge's error on not-found, on a move, on the fifth failure, or with no time left.
+/// The forge's error on not-found, on a move, on an item elsewhere, on the fifth
+/// failure, or with no time left.
 pub(super) async fn patient<'f, T>(
     pace: &Pace,
     limit_at: i64,
@@ -400,7 +401,10 @@ pub(super) async fn patient<'f, T>(
             .min(limits::CI_POLL_SECONDS);
         let settled = matches!(
             error.kind,
-            FailureKind::NotFound | FailureKind::RelatedNotFound | FailureKind::Moved
+            FailureKind::NotFound
+                | FailureKind::RelatedNotFound
+                | FailureKind::Moved
+                | FailureKind::Elsewhere
         );
         if settled || tries >= limits::CI_READ_TRIES || pause == 0 {
             return Err(error.to_string());
@@ -1118,9 +1122,28 @@ fn still_by(now: Authorized, authorization: &Authorization) -> Result<(), String
 /// The pass's end when `pr`, its base or its CI can't be read just before a
 /// merge: nothing shows that the head is still fresh.
 fn unread_again(pr: &str, why: &str) -> Next {
-    Next::Done(Some(Landing::Blocked(format!(
-        "{pr} can't be read again before its merge: {why}"
-    ))))
+    Next::Done(Some(Landing::Blocked(format!("{pr}{UNREAD_AGAIN}{why}"))))
+}
+
+/// The end of a landing whose merge call failed for certain.
+fn merge_call_failed(failure: &Failure) -> Landing {
+    Landing::Blocked(if failure.kind == FailureKind::Moved {
+        failure.to_string()
+    } else {
+        format!("the merge call failed: {failure}")
+    })
+}
+
+const UNREAD_AGAIN: &str = " can't be read again before its merge: ";
+const REVIEW_UNREAD: &str = "its review unread: ";
+
+/// Whether a landing's `last` line says that a read which failed ended it,
+/// with nothing sent and no approval lifted.
+pub(super) fn ended_unread(last: &str) -> bool {
+    match Landing::parse(last) {
+        Some(Landing::Blocked(why)) => why.starts_with(REVIEW_UNREAD) || why.contains(UNREAD_AGAIN),
+        _ => false,
+    }
 }
 
 /// One PR's landing state.
@@ -1664,9 +1687,21 @@ impl Lander<'_> {
         } else {
             MergeCall::Merge
         };
-        let result = settle_merge(self.forge, &sent.pr, &sent.head, call, open)
+        let mut result = settle_merge(self.forge, &sent.pr, &sent.head, call, open)
             .await
             .map_err(|error| error.to_string())?;
+        let mut untaken = false;
+        if matches!(result, MergeResult::Unknown(_)) && self.pace.now() - sent.at >= SENT_SECONDS {
+            match self.untaken(&sent).await {
+                Ok(shown) => untaken = shown,
+                Err(failure) => {
+                    result = MergeResult::Moved {
+                        answer: Box::new(result),
+                        failure,
+                    };
+                }
+            }
+        }
         // The review agreed to the head sent, or still agrees to the head it
         // was sent for: `land-record` takes an adopted head for the agreed one.
         let agreed = [&sent.head, &sent.agreed].contains(&&attempt.agreed);
@@ -1686,9 +1721,7 @@ impl Lander<'_> {
             }
             MergeResult::Merged { .. } => Ok(Some(Next::Elsewhere)),
             MergeResult::MergedElsewhere(at) if at != attempt.agreed => Ok(Some(Next::Elsewhere)),
-            MergeResult::Unknown(_)
-                if self.pace.now() - sent.at < SENT_SECONDS || !self.untaken(&sent).await =>
-            {
+            MergeResult::Moved { .. } | MergeResult::Unknown(_) if !untaken => {
                 Ok(Some(self.merged(attempt, Ok(result))?))
             }
             _ => {
@@ -1701,15 +1734,20 @@ impl Lander<'_> {
     /// Whether a read shows that a merge sent long ago was never taken: the
     /// PR open at the head sent, with no conflict, no merge under way, and,
     /// for one sent to a queue, not queued. A failed read shows nothing.
-    async fn untaken(&self, sent: &SentMerge) -> bool {
-        let Ok(change) = self.forge.read_change(&sent.pr).await else {
-            return false;
+    ///
+    /// # Errors
+    /// The failure of a repository that moved.
+    async fn untaken(&self, sent: &SentMerge) -> Result<bool, Failure> {
+        let change = match self.forge.read_change(&sent.pr).await {
+            Ok(change) => change,
+            Err(failure) if failure.kind == FailureKind::Moved => return Err(failure),
+            Err(_) => return Ok(false),
         };
-        change.state == ChangeState::Open
+        Ok(change.state == ChangeState::Open
             && change.head == sent.head
             && change.mergeable != Mergeability::Conflict
             && !change.checking
-            && (!sent.queue || self.forge.queued(&sent.pr).await == Ok(false))
+            && (!sent.queue || self.forge.queued(&sent.pr).await == Ok(false)))
     }
 
     /// A PR this landing sent a merge for, or meant to, merged at another
@@ -1773,15 +1811,30 @@ impl Lander<'_> {
     fn merged(
         &self,
         attempt: &mut Attempt,
-        result: Result<MergeResult, larch_core::implement_epic::forge::Failure>,
+        result: Result<MergeResult, Failure>,
     ) -> Result<Next, String> {
         if !matches!(
             result,
-            Ok(MergeResult::Unknown(_) | MergeResult::MergedElsewhere(_))
+            Ok(MergeResult::Unknown(_)
+                | MergeResult::MergedElsewhere(_)
+                | MergeResult::Moved { .. })
         ) {
             self.sent_known()?;
         }
-        let end = match result.map_err(|error| error.to_string())? {
+        let result = match result {
+            // Not taken, and nothing else is asked under the old name.
+            Err(failure) if failure.kind == FailureKind::Moved => {
+                return Ok(Next::Done(Some(Landing::Blocked(failure.to_string()))));
+            }
+            result => result.map_err(|error| error.to_string())?,
+        };
+        let end = match result {
+            MergeResult::Moved { answer, failure } => {
+                // One with an unknown outcome stays kept as sent, so that the
+                // next landing settles it under the new name.
+                self.merged(attempt, Ok(*answer))?;
+                Landing::Blocked(failure.to_string())
+            }
             MergeResult::Merged {
                 commit,
                 squash_commit,
@@ -1831,7 +1884,7 @@ impl Lander<'_> {
         attempt: &mut Attempt,
         method: MergeMethod,
         squash: Option<bool>,
-    ) -> Result<Result<MergeResult, larch_core::implement_epic::forge::Failure>, String> {
+    ) -> Result<Result<MergeResult, Failure>, String> {
         self.sending(attempt, false)?;
         let (pr, head) = (&attempt.pr, &attempt.expected);
         let answer = self.forge.merge(pr, head, method, squash).await;
@@ -2241,10 +2294,7 @@ impl Lander<'_> {
         // A lift that fails sent no merge, or one refused for certain.
         let report = match report {
             Ok(report) => report,
-            Err(error) => {
-                self.sent_known()?;
-                return Err(error.to_string());
-            }
+            Err(error) => return self.merged(attempt, Err(error)),
         };
         self.lift_lines(&report.lines)?;
         let merged = match report.result.clone() {
@@ -2267,9 +2317,7 @@ impl Lander<'_> {
         // A merge call that failed for certain, as for a missing right, owes
         // no approval.
         if let Some(failure) = &report.merge_failure {
-            return Ok(Next::Done(Some(Landing::Blocked(format!(
-                "the merge call failed: {failure}"
-            )))));
+            return Ok(Next::Done(Some(merge_call_failed(failure))));
         }
         Ok(end)
     }
@@ -2846,7 +2894,7 @@ pub(super) async fn reviewed_gate(forge: &dyn RunForge, run: &Run, step: &Step) 
         Ok(Verdict::Blocked { head, why }) => {
             Some(Landing::Blocked(format!("no review of {head}: {why}")))
         }
-        Err(why) => Some(Landing::Blocked(format!("its review unread: {why}"))),
+        Err(why) => Some(Landing::Blocked(format!("{REVIEW_UNREAD}{why}"))),
     }
 }
 

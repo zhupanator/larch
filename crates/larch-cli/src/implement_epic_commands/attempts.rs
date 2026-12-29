@@ -8,7 +8,7 @@ use super::{
     Run,
     binding::Pace,
     bindings,
-    landing::{Given, land_given, landing_effects, record_landing_checked},
+    landing::{Given, ended_unread, land_given, landing_effects, record_landing_checked},
     landing_left::{Left, begun_earlier, reconciled, replayed},
     locks,
     recording::CheckedResult,
@@ -208,13 +208,23 @@ pub async fn land(
     };
     let prs = attempt.prs.clone();
     let work = Box::pin(async {
-        match land_given(forge, pace, run, workspace, name, given).await {
-            Err(why) if run.protocol()? == 2 => moved(forge, &prs)
-                .await
-                .map(|gone| vec![landing::Outcome::Blocked(gone).line(name)])
-                .ok_or(why),
-            result => result,
+        let mut result = land_given(forge, pace, run, workspace, name, given).await;
+        if run.protocol()? != 2 {
+            return result;
         }
+        // Where a read that failed ended it, the forge says whether that was
+        // a move, which then is its last line.
+        let unread = result.as_ref().map_or(Some(Vec::new()), |lines| {
+            let (last, before) = lines.split_last()?;
+            ended_unread(last).then(|| before.to_vec())
+        });
+        if let Some(mut lines) = unread
+            && let Some(gone) = moved(forge, &prs).await
+        {
+            lines.push(landing::Outcome::Blocked(gone).line(name));
+            result = Ok(lines);
+        }
+        result
     });
     run_attempt(&dir, held, attempt, work).await
 }
@@ -226,7 +236,7 @@ async fn moved(forge: &dyn RunForge, prs: &[String]) -> Option<String> {
         if let Err(failure) = forge.read_change(pr).await
             && failure.kind == FailureKind::Moved
         {
-            return Some(failure.detail);
+            return Some(failure.to_string());
         }
     }
     None

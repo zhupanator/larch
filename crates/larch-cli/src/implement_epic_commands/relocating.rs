@@ -3,19 +3,23 @@
 //! names are one repository. The loop's `epic` file is written last, so until
 //! then no larch starts a session of the loop. Broken off, the same command
 //! does it all again: every part of it done twice changes nothing more.
+//!
+//! A pinned loop's own `loop-end` may be too old to end a session whose epic
+//! it can't read, so a last session with no end is ended here first.
 
 use super::{
-    LoopRelocateArgs, Outcome, Run, Verb, all_file_names,
+    LoopRelocateArgs, Outcome, Run, Verb,
+    account::EpicAccount,
+    all_file_names, allowance,
     binding::{Pace, epic_host, normalize_epic, with_forge},
     cleaning::{self, CLONES},
     clone::{Git, failed},
     granting, installation,
     landing::MERGE_SENT,
-    ledger::{self, LEDGER, Unread, ledger},
+    ledger::{self, LEDGER, RUN_TSV, Unread, ledger, read_pairs},
+    locks,
     migrating::write_body,
-    moving, posting, real_path,
-    recording::RECORDED,
-    recovering, write_atomic,
+    moving, posting, real_path, recording, recovering, unfinished, write_atomic,
 };
 use larch_adapters::{
     GitRemote, GitUrl, GixRepository, RemoteMutationRequest, runtime::LarchRuntime,
@@ -24,16 +28,18 @@ use larch_core::{
     RepositoryRead as _,
     implement_epic::{
         blocks::{self, parts},
-        forge::ForgeKind,
+        forge::{ForgeKind, Moved},
         inputs,
+        landing::SentMerge,
         ledger::{loop_key, loop_name},
         lift::{disk, lift_settings},
         read_optional,
         relocation::{RELOCATIONS, Relocation, rename_project},
-        table::project_of,
+        table::{Step, project_of},
     },
 };
 use std::{
+    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
 };
@@ -183,15 +189,18 @@ fn proved(epic: &str, step: Option<&str>, to: &str) -> Result<u64, String> {
     }
 }
 
-/// Refuse a loop in `dir` of `epic` that is not at rest: a session that is not
-/// concluded, a job or an agent of its runs that may still act, or approvals
-/// that a landing lifted. Its run directories.
-fn at_rest(dir: &Path, epic: &str) -> Result<Vec<PathBuf>, String> {
+/// Refuse a loop in `dir` of `epic` that is not at rest: a job or an agent of
+/// its runs that may still act, or approvals that a landing lifted. Its run
+/// directories, and the number of a last session that is not concluded. One
+/// is refused where only a `step`'s repository moved: any larch can read the
+/// epic then, and end it.
+fn at_rest(dir: &Path, epic: &str, step: bool) -> Result<(Vec<PathBuf>, Option<u32>), String> {
     let rows = ledger(dir)?;
     if !granting::protocol_two(dir) || rows.is_empty() {
         return Err(format!("{} holds no loop of protocol 2", dir.display()));
     }
-    if rows.last().is_some_and(|row| row.verdict == "-") {
+    let open = rows.last().filter(|row| row.verdict == "-");
+    if step && open.is_some() {
         return Err(format!(
             "the last session of the loop is not concluded: run `implement-epic loop-end --loop {}` first",
             dir.display()
@@ -228,7 +237,102 @@ fn at_rest(dir: &Path, epic: &str) -> Result<Vec<PathBuf>, String> {
                 .to_owned(),
         );
     }
-    Ok(roots)
+    Ok((roots, open.map(|row| row.session)))
+}
+
+/// The newest of the runs in `roots` with a directory of each step, by the
+/// step's name: a continuation takes on what the run before it left.
+fn newest_runs(roots: &[PathBuf]) -> Result<BTreeMap<String, &Path>, String> {
+    let mut runs: Vec<_> = roots
+        .iter()
+        .map(|root| (read_pairs(&root.join(RUN_TSV)).remove("started"), root))
+        .collect();
+    runs.sort();
+    let mut newest = BTreeMap::new();
+    for (_, root) in runs {
+        for step in names_in(&root.join("steps"))? {
+            newest.insert(step, root.as_path());
+        }
+    }
+    Ok(newest)
+}
+
+/// Refuse a live landing in one of `roots`, and a write of another repository
+/// than the moved one, `one`, that a step has not settled: its forge still
+/// answers for it. One of the moved repository can be settled under the new
+/// name alone, so it is kept, and its line says by what. With `begun`, the
+/// refusals but that of a landing were made before the first change.
+fn unsettled(roots: &[PathBuf], one: &Relocation, begun: bool) -> Result<Vec<String>, String> {
+    for root in roots {
+        for step in names_in(&root.join("steps"))? {
+            let lock = root.join("steps").join(&step).join("landing.lock");
+            if read_optional(&lock)?.is_some_and(|line| locks::held(&line)) {
+                return Err(format!(
+                    "a landing of step {step} runs: {} is held. Wait for its end",
+                    lock.display()
+                ));
+            }
+        }
+    }
+    let moved = |name: &str| {
+        project_of(name).is_some_and(|own| [one.from.as_str(), one.to.as_str()].contains(&own))
+    };
+    let now = |name: &str| rename_project(name, &one.from, &one.to);
+    let mut kept = Vec::new();
+    for (step, root) in newest_runs(roots)? {
+        let run = Run {
+            dir: root.to_owned(),
+        };
+        let table = run.saved_table()?;
+        let Some(row) = table.get(&step).filter(|row| !row.state.is_finished()) else {
+            continue;
+        };
+        let dir = root.join("steps").join(&step);
+        // What is open, whether the moved repository has it, and what settles it.
+        let mut open = Vec::new();
+        if let Some(line) = read_optional(&dir.join(MERGE_SENT))? {
+            let sent = SentMerge::parse(&line)
+                .ok_or_else(|| format!("{}: no sent merge", dir.join(MERGE_SENT).display()))?;
+            open.push((
+                format!("the merge sent for {}", now(&sent.pr)),
+                moved(&sent.pr),
+                "run `land`, which checks it first".to_owned(),
+            ));
+        }
+        for post in posting::unknown_posts(&dir)? {
+            open.push((
+                format!("the post of {} on {}", post.file, now(&post.pr)),
+                moved(&post.pr),
+                post.again.to_owned(),
+            ));
+        }
+        if let Some(record) = unfinished::begun(&run, row)? {
+            let its = |row: &Step| row.issue.iter().chain(&row.mr).any(|name| moved(name));
+            let verb = if record.landing.is_some() {
+                "land-record"
+            } else {
+                "record"
+            };
+            open.push((
+                format!("the recording of its `{}` result", record.verdict),
+                record.rows.iter().any(its),
+                format!("run `{verb}` again"),
+            ));
+        }
+        for (what, own, act) in open {
+            if own {
+                kept.push(format!(
+                    "kept\t{step}\t{what} is not settled: under the new name, {act}"
+                ));
+            } else if !begun {
+                return Err(format!(
+                    "{what}, of step {step}, is not settled, and its repository has not moved: {act}, for the run in {}",
+                    root.display()
+                ));
+            }
+        }
+    }
+    Ok(kept)
 }
 
 /// One `loop-relocate`: what it changes, and whether it does.
@@ -237,6 +341,10 @@ struct Change {
     /// The loop's directory from now on.
     dir: PathBuf,
     write: bool,
+    /// An earlier call broke off.
+    begun: bool,
+    /// The last session, when it has no end.
+    unended: Option<u32>,
     lines: Vec<String>,
 }
 
@@ -302,7 +410,8 @@ impl Change {
 
     /// The run in `root`: its own files, and of each step what the next
     /// session acts on. Round records, posted text and logs stay as they are.
-    fn run(&mut self, root: &Path) -> Result<(), String> {
+    /// `roots` are all of the epic's runs.
+    fn run(&mut self, root: &Path, roots: &[PathBuf]) -> Result<(), String> {
         let names = root.join(inputs::RENAMED_FILE);
         let text = read_optional(&names)?.unwrap_or_default();
         let one = &self.one;
@@ -312,14 +421,20 @@ impl Change {
             wrote()?;
         }
         let steps = root.join("steps");
-        for step in names_in(&steps)? {
-            let step = steps.join(step);
+        for name in names_in(&steps)? {
+            let step = steps.join(&name);
+            // A recorded hand-back is known by its digest, in each run.
+            let receipts: Vec<_> = roots
+                .iter()
+                .map(|root| root.join("steps").join(&name))
+                .collect();
+            if step.join("handback.md").is_file() && !recording::is_recorded(&step, &receipts)? {
+                self.handback(&step.join("handback.md"))?;
+            }
+            self.recording(&step)?;
             for name in names_in(&step)? {
-                let path = step.join(&name);
-                // A recorded hand-back is known by its digest.
-                let unrecorded = name == "handback.md" && !step.join(RECORDED).exists();
-                if name == MERGE_SENT || name.starts_with("round-") || unrecorded {
-                    self.file(&path, Self::renamed)?;
+                if name == MERGE_SENT || name.starts_with("round-") {
+                    self.file(&step.join(&name), Self::renamed)?;
                 }
             }
             for post in names_in(&step.join(posting::DIR))? {
@@ -335,6 +450,65 @@ impl Change {
         // Its `epic` file last: until then it is still found by the old name.
         self.files_in(root)?;
         self.file(&root.join("epic"), Self::renamed)
+    }
+
+    /// The hand-back at `path`, which keeps its time: larch tells by it what
+    /// was recorded since.
+    fn handback(&mut self, path: &Path) -> Result<(), String> {
+        let failed = |error: std::io::Error| format!("{}: {error}", path.display());
+        let written = fs::metadata(path)
+            .and_then(|meta| meta.modified())
+            .map_err(failed)?;
+        self.file(path, Self::renamed)?;
+        if !self.write {
+            return Ok(());
+        }
+        fs::File::options()
+            .write(true)
+            .open(path)
+            .and_then(|file| file.set_modified(written))
+            .map_err(failed)
+    }
+
+    /// The unfinished recording in the step directory `step`, its copy last:
+    /// broken off between the two, its digest is the changed copy's.
+    fn recording(&mut self, step: &Path) -> Result<(), String> {
+        if unfinished::read(step)?.is_none() {
+            return Ok(());
+        }
+        let copy = step.join(unfinished::HANDBACK_COPY);
+        let text = read_optional(&copy)?.unwrap_or_default();
+        // It was read just now, so it has the form of one.
+        self.file(&step.join(unfinished::RECORDING), |change, record| {
+            unfinished::renamed(record, &text, &|text| change.renamed(text))
+                .unwrap_or_else(|_| record.to_owned())
+        })?;
+        if copy.is_file() {
+            self.file(&copy, Self::renamed)?;
+        }
+        Ok(())
+    }
+
+    /// Give the loop's last session, number `n`, the end that `loop-end` gives
+    /// one whose epic it can't read since the move.
+    fn conclude(&mut self, dir: &Path, epic: &str, n: u32, pace: &Pace) -> Result<(), String> {
+        self.lines.push(format!(
+            "conclude\tsession {n} has no end: it gets the one that `loop-end` gives after a move"
+        ));
+        if !self.write {
+            return Ok(());
+        }
+        let unread = |_: &str| {
+            Err(Unread::Moved(Box::new(Moved {
+                from: self.one.from.clone(),
+                id: Some(self.one.id),
+                to: Some(self.one.to.clone()),
+            })))
+        };
+        let (lines, _) = ledger::conclude(dir, &unread, pace, None, false)?;
+        wrote()?;
+        write_atomic(&dir.join("resume"), &allowance::kept_command(epic, &lines))?;
+        wrote()
     }
 
     /// A post's record with its PR under the new name, its text as it was.
@@ -419,7 +593,8 @@ impl Change {
 ///
 /// # Errors
 /// Refuses a repository that is not proved to be the epic's, a loop that is
-/// not at rest, and a loop there already under the new name.
+/// not at rest or has a write that is to be settled first, and a loop or an
+/// account there already under the new name.
 pub fn relocate(args: &LoopRelocateArgs, pace: &Pace) -> Verb {
     let dir = found(&args.dir)?;
     let to = args.to.as_str();
@@ -480,20 +655,25 @@ pub fn relocate(args: &LoopRelocateArgs, pace: &Pace) -> Verb {
                 done: false,
             },
         };
-        let mut roots = at_rest(&dir, &epic)?;
-        if open.is_some() && step.is_none() {
-            roots.extend(at_rest(&dir, &now)?);
+        let begun = open.is_some();
+        let (mut roots, unended) = at_rest(&dir, &epic, step.is_some())?;
+        if begun && step.is_none() {
+            roots.extend(at_rest(&dir, &now, false)?.0);
         }
+        let kept = unsettled(&roots, &one, begun)?;
         let mut change = Change {
             one,
             dir: target.clone(),
             write: !args.dry_run,
+            begun,
+            unended,
             lines: vec![step.map_or_else(
                 || format!("relocate\t{epic}\t{now}"),
                 |from| format!("relocate\t{from}\t{to}"),
             )],
         };
-        change.all(&dir, (&epic, &now), &roots)?;
+        change.lines.extend(kept);
+        change.all(&dir, (&epic, &now), &roots, pace)?;
         Ok(change.lines)
     };
     let lines = moving::locked(&epic, &dir, false, pace, || {
@@ -513,10 +693,18 @@ impl Change {
         dir: &Path,
         (epic, now): (&str, &str),
         roots: &[PathBuf],
+        waits: &Pace,
     ) -> Result<(), String> {
         // Read before the first write, as every refusal is.
         if self.epic(now, false)? {
             self.lines.push(format!("epic\t{now}"));
+        }
+        let accounts = (EpicAccount::of_epic(epic)?, EpicAccount::of_epic(now)?);
+        if epic != now && accounts.0.moves_to(&accounts.1, self.begun)? {
+            self.lines.push(format!("account\t{now}"));
+        }
+        if let Some(n) = self.unended {
+            self.conclude(dir, epic, n, waits)?;
         }
         self.lines.push(format!("loop\t{}", self.dir.display()));
         let mut place = dir.to_path_buf();
@@ -530,7 +718,7 @@ impl Change {
             place.clone_from(&self.dir);
         }
         for root in roots {
-            self.run(root)?;
+            self.run(root, roots)?;
         }
         self.files_in(&place)?;
         if !self.write {
@@ -544,6 +732,8 @@ impl Change {
             moving::relocate(epic, now, dirs)?;
             wrote()?;
             installation::relocate(epic, now, dirs)?;
+            wrote()?;
+            accounts.0.relocate(&accounts.1)?;
             wrote()?;
         }
         self.epic(now, true)?;

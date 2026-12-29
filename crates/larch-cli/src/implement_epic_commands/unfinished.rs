@@ -34,7 +34,7 @@ use std::{
 /// A step's unfinished recording; gone with its receipt.
 pub(super) const RECORDING: &str = "recording.json";
 /// The hand-back of that recording, as it was when it began.
-const HANDBACK_COPY: &str = "recording.md";
+pub(super) const HANDBACK_COPY: &str = "recording.md";
 
 /// A step's record of landings recorded whole, one line each (#9787).
 pub(super) const LANDINGS: &str = "landings.tsv";
@@ -77,6 +77,42 @@ fn dir_of(run: &Run, step: &str) -> PathBuf {
 pub(super) fn own(run: &Run, step: &str) -> Result<Option<Unfinished>, String> {
     let here = run.dir.display().to_string();
     Ok(read(&dir_of(run, step))?.filter(|kept| kept.run == here))
+}
+
+/// The text of the unfinished recording `text` with `rename` made in all of it
+/// but its round's findings, which stay as they are. `copy` is the text it is
+/// of, still as it was or renamed already: its digest goes along.
+///
+/// # Errors
+/// Refuses a text that is no recording this larch can read.
+pub(super) fn renamed(
+    text: &str,
+    copy: &str,
+    rename: &dyn Fn(&str) -> String,
+) -> Result<String, String> {
+    fn walk(value: &mut serde_json::Value, rename: &dyn Fn(&str) -> String) {
+        match value {
+            serde_json::Value::String(text) => *text = rename(text),
+            serde_json::Value::Array(list) => {
+                for value in list {
+                    walk(value, rename);
+                }
+            }
+            serde_json::Value::Object(map) => {
+                for (_, value) in map.iter_mut().filter(|(key, _)| *key != "findings") {
+                    walk(value, rename);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut form = serde_json::from_str(text).map_err(|error| error.to_string())?;
+    walk(&mut form, rename);
+    let mut kept = Unfinished::parse(&form.to_string())?;
+    if kept.digest == digest(copy.as_bytes()) {
+        kept.digest = digest(rename(copy).as_bytes());
+    }
+    Ok(kept.render())
 }
 
 /// Whether the recording `kept`, carried into a run where the step's row is
@@ -187,7 +223,7 @@ fn partial(run: &Run, row: &Step) -> Result<Option<Partial>, String> {
 
 /// The recording begun and not ended of the saved `row`'s hand-back in this
 /// run, by whichever larch.
-fn begun(run: &Run, row: &Step) -> Result<Option<Unfinished>, String> {
+pub(super) fn begun(run: &Run, row: &Step) -> Result<Option<Unfinished>, String> {
     if let Some(kept) = own(run, &row.name)? {
         return Ok(Some(kept));
     }

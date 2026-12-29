@@ -407,7 +407,8 @@ pub enum MergeCall {
 /// a refusal that claimed no review stays a refusal. A queue lookup that fails
 /// is read again and never says the change is not queued. An unknown outcome
 /// the reads don't resolve stays unknown, and so does any answer once a read
-/// showed the change merged with no full revision.
+/// showed the change merged with no full revision. A repository that moved
+/// meanwhile is [`MergeResult::Moved`], beside what the answer came to.
 ///
 /// # Errors
 /// A failure that says the request was not taken: a missing right, or a
@@ -440,11 +441,10 @@ pub async fn settle_merge(
         let change = match forge.read_change(pr).await {
             Ok(change) => change,
             // No later read answers for a repository that moved.
-            Err(moved) if moved.kind == FailureKind::Moved => {
-                return Ok(match answer {
-                    MergeResult::Unknown(why) => MergeResult::Unknown(format!("{why}; {moved}")),
-                    MergeResult::ReviewRequired(review) => MergeResult::Refused(review.why),
-                    other => other,
+            Err(failure) if failure.kind == FailureKind::Moved => {
+                return Ok(MergeResult::Moved {
+                    answer: Box::new(unread(answer, unrevised)),
+                    failure,
                 });
             }
             Err(_) => continue,
@@ -490,16 +490,20 @@ pub async fn settle_merge(
             _ => {}
         }
     }
-    if unrevised {
-        return Ok(MergeResult::Unknown(
-            "it is merged, but no full commit id is shown".to_owned(),
-        ));
-    }
-    // A refusal that no read could explain stays one; it is no approval hold.
-    Ok(match answer {
+    Ok(unread(answer, unrevised))
+}
+
+/// What a merge's `answer` comes to when no read settled it; `unrevised` says
+/// that one showed the change merged with no full revision.
+fn unread(answer: MergeResult, unrevised: bool) -> MergeResult {
+    match answer {
+        _ if unrevised => {
+            MergeResult::Unknown("it is merged, but no full commit id is shown".to_owned())
+        }
+        // A refusal that no read could explain stays one; it is no approval hold.
         MergeResult::ReviewRequired(review) => MergeResult::Refused(review.why),
         other => other,
-    })
+    }
 }
 
 /// How long after it was sent a merge with an unknown outcome may still

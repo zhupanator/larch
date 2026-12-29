@@ -106,7 +106,11 @@ mod github_moved_tests {
         );
         assert_eq!(
             requests,
-            ["GET /repos/old/repo/issues/5", "GET /repositories/7"]
+            [
+                "GET /repos/old/repo/issues/5",
+                "GET /repos/old/repo",
+                "GET /repositories/7"
+            ]
         );
     }
 
@@ -214,8 +218,71 @@ mod github_moved_tests {
                 })
             );
             assert!(failure.to_string().contains("unknown"), "{failure}");
-            assert_eq!(requests, ["GET /repos/old/repo/issues/5"]);
+            assert_eq!(
+                requests,
+                ["GET /repos/old/repo/issues/5", "GET /repos/old/repo"]
+            );
         }
+    }
+
+    /// An issue transferred to repository 9 redirects as a moved repository's
+    /// does, but its old repository answers under its name, or went to another
+    /// place (#10130).
+    #[test]
+    fn a_transferred_issue_is_elsewhere_and_no_move() {
+        let transferred = |own_moved: bool| {
+            move |request: &StubRequest, origin: &str| {
+                if request.path == "/repos/old/repo" && !own_moved {
+                    return answer(200, &json!({"id": 7, "full_name": "old/repo"}), None);
+                }
+                moved_github(request, origin, |origin, rest| {
+                    let id = if rest.is_empty() { 7 } else { 9 };
+                    Some(format!("{origin}/repositories/{id}{rest}"))
+                })
+            }
+        };
+        for own_moved in [false, true] {
+            let (failure, requests) = asked(transferred(own_moved), async |forge| {
+                forge.read_issue("old/repo#5").await
+            });
+            assert_eq!(failure.kind, FailureKind::Elsewhere, "{failure}");
+            assert_eq!(failure.moved, None);
+            let said = failure.to_string();
+            assert!(said.contains("(repository 9)"), "{said}");
+            assert!(!said.contains("loop-relocate"), "{said}");
+            assert_eq!(
+                requests,
+                ["GET /repos/old/repo/issues/5", "GET /repos/old/repo"]
+            );
+        }
+        // No write is taken there, and none has an unknown outcome.
+        let (failure, requests) = asked(transferred(false), async |forge| {
+            forge.post_comment("old/repo#5", "text").await
+        });
+        assert_eq!(failure.kind, FailureKind::Elsewhere, "{failure}");
+        assert_eq!(failure.moved, None);
+        let writes = requests.iter().filter(|one| !one.starts_with("GET"));
+        assert_eq!(writes.count(), 1, "{requests:?}");
+        let (failure, _) = asked(transferred(false), async |forge| {
+            forge.remove_child("old/repo#5", "old/repo#6").await
+        });
+        assert_eq!(failure.kind, FailureKind::Elsewhere, "{failure}");
+    }
+
+    /// While the repository itself can't be read, a redirect is no proof.
+    #[test]
+    fn a_redirect_beside_an_outage_is_no_move() {
+        let (failure, _) = asked(
+            |request, origin| {
+                if request.path == "/repos/old/repo" {
+                    return answer(502, &json!({"message": "later"}), None);
+                }
+                moved_github(request, origin, by_number)
+            },
+            async |forge| forge.read_issue("old/repo#5").await,
+        );
+        assert_eq!(failure.kind, FailureKind::Other, "{failure}");
+        assert_eq!(failure.moved, None);
     }
 
     #[test]

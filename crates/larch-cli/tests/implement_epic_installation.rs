@@ -844,6 +844,19 @@ fn a_number_never_chooses_an_installation() {
     looped(&sandbox, "loop-two.test_3a8443_2fg_2fsub_261", "g/sub&1", &new, "tripwire");
     refused("g/sub&1", "g/sub&1");
     refused("&1", "g/sub&1");
+    // One that ended at its limit counts too, by the continuation that this
+    // machine alone holds.
+    let limited = looped(&sandbox, "loop-github.com_2fc_2fapp_231", "c/app#1", &old, "limit");
+    let held = run_of(&limited, "c-app-1", "c/app#1");
+    put(&limited.join("resume"), format!("/implement-epic c/app#1 {held} --limit 2\n").as_bytes());
+    looped(&sandbox, "loop-github.com_2fd_2fapp_231", "d/app#1", &old, "tripwire");
+    for named in ["c/app#1", "d/app#1"] {
+        let (said, why) = start("1");
+        assert_eq!(said, "", "{why}");
+        let matched = why.split("It matched the stopped run of ").nth(1).expect("the loops");
+        let (matched, _) = matched.split_once(". ").expect("sentence");
+        assert_eq!(matched.matches(named).count(), 1, "{matched}");
+    }
     assert_eq!(start("https://one.test/groups/g/sub/-/epics/1").0, handover(&old));
     for url in ["https://Two.test:8443/groups/g/sub/-/work_items/1/", "https://three.test/groups/g/sub/-/epics/1"] {
         let (_, why) = start(url);

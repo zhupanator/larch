@@ -554,7 +554,9 @@ impl<'a> Waiter<'a> {
                 ));
                 Ok(())
             }
-            Err(error) if error.kind == FailureKind::Moved => Err(refused(error.to_string())),
+            Err(error) if matches!(error.kind, FailureKind::Moved | FailureKind::Elsewhere) => {
+                Err(refused(error.to_string()))
+            }
             Err(error) => {
                 self.failed_starts += 1;
                 let tries = limits::CI_READ_TRIES;

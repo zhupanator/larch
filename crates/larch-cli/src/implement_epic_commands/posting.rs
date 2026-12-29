@@ -541,6 +541,44 @@ pub(super) fn open_posts(dir: &Path) -> Result<Vec<String>, String> {
     Ok(open)
 }
 
+/// A step's last post of a file, whose outcome is unknown.
+pub(super) struct UnknownPost {
+    pub file: String,
+    pub pr: String,
+    /// What looks for it, and posts it again only by the operator's word.
+    pub again: &'static str,
+}
+
+/// What asks again for the outcome of the post of `file`.
+fn again(file: &str) -> &'static str {
+    if by_review_cli(file) {
+        "make the same `review-cli` call again"
+    } else {
+        "run `round-post` for it again"
+    }
+}
+
+/// The posts of the step in `dir` whose outcome is unknown.
+///
+/// # Errors
+/// Names a record that can't be read.
+pub(super) fn unknown_posts(dir: &Path) -> Result<Vec<UnknownPost>, String> {
+    let mut unknown = Vec::new();
+    for file in names_in(&dir.join(DIR))? {
+        if let Some(row) = read(dir, &file)?.pop()
+            && row.state == State::Unknown
+        {
+            let again = again(&file);
+            unknown.push(UnknownPost {
+                file,
+                pr: row.pr,
+                again,
+            });
+        }
+    }
+    Ok(unknown)
+}
+
 /// Whether nothing says yet if the last post of `file` is there.
 ///
 /// # Errors
@@ -601,13 +639,9 @@ pub(super) fn unconfirmed(dir: &Path) -> Result<Option<String>, String> {
             _ => false,
         };
         if owed || answer {
-            let again = if by_review_cli(name) {
-                "make the same `review-cli` call again"
-            } else {
-                "run `round-post` for it again"
-            };
             return Ok(Some(format!(
-                "the post of {name} is not confirmed: {again}"
+                "the post of {name} is not confirmed: {}",
+                again(name)
             )));
         }
     }

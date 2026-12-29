@@ -70,6 +70,10 @@ pub enum FailureKind {
     /// old one with where it went (GitHub's 301 and 308). Nothing was read or
     /// written, and asking again never helps (#10130).
     Moved,
+    /// The item, such as an issue that was transferred, is in another
+    /// repository now, and its own repository has not moved with it. Nothing
+    /// was read or written, and asking again never helps (#10130).
+    Elsewhere,
     Other,
 }
 
@@ -161,6 +165,7 @@ impl fmt::Display for Failure {
             FailureKind::OtherParent => "another parent",
             FailureKind::StillRunning => "still running",
             FailureKind::Moved => "moved",
+            FailureKind::Elsewhere => "elsewhere",
             FailureKind::Other => "failed",
         };
         write!(
@@ -473,6 +478,13 @@ pub enum MergeResult {
     Queued,
     /// The queue removed the PR: its checks failed.
     QueueRed(String),
+    /// The repository moved before a read could settle the merge's `answer`,
+    /// an [`Self::Unknown`] or a [`Self::Refused`] that stands apart from the
+    /// move, `failure`. Nothing is asked again under the old name (#10130).
+    Moved {
+        answer: Box<Self>,
+        failure: Failure,
+    },
 }
 
 /// What a non-rewriting branch update did.

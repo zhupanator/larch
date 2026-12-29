@@ -1072,7 +1072,8 @@ restoring_root() {
 epics_matched() {
     local how="" loop="" file="" epic="" all=""
     while IFS="$TAB" read -r how loop file; do
-        [ "$file" = - ] || continue
+        # One that ended at its limit has a continuation in place of `-`.
+        [ "$file" = - ] || { [ -n "$file" ] && [ -z "$epic_continuation" ]; } || continue
         epic="$(first_line "$loop/epic")"
         case ", $all, " in *", $epic, "*) continue ;; esac
         all="${all:+$all, }$epic"

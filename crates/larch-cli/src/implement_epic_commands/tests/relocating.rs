@@ -10,25 +10,38 @@ mod relocating_tests {
     };
     use crate::implement_epic_commands::{
         CheckpointArgs, LoopRelocateArgs, RoundFetchArgs, Run,
+        account::EpicAccount,
         attempts::land,
         binding::Pace,
         checkpoint::checkpoint_verb,
-        installation, locks, looping, moving,
+        installation,
+        ledger::ledger,
+        locks, looping, moving,
+        recording::keep_line_in,
         recovering::RECOVERED,
         relocating::{relocate, set_test_break},
         round_files::round_fetch,
     };
+    use larch_adapters::accounts::AccountError;
+    use larch_core::accounts::AccountDecision;
     use larch_core::implement_epic::{
         blocks::{self, DurableState},
-        forge::{ChangeState, ForgeKind, Moved},
-        landing::SentMerge,
+        forge::{ChangeState, FailureKind, ForgeKind, Moved},
+        handback::{
+            recording::{RecordLine, digest},
+            unfinished::Unfinished,
+        },
+        landing::{SentMerge, lock_line},
         last_line,
         relocation::rename_project,
         rounds::compose_protocol_two_comment,
         table::{StateTable, Step, StepKind, StepState},
     };
     use larch_test_support::git;
-    use std::{fs, path::PathBuf};
+    use std::{
+        fs,
+        path::{Path, PathBuf},
+    };
 
     const CONTINUATION: &str =
         "#### Where the run stands\nPR a/app#8.\n#### First\nx\n#### Instructions\nx\n";
@@ -63,7 +76,63 @@ mod relocating_tests {
             .insert("a/app".to_owned(), there("new/r"));
     }
 
+    fn sent_merge(pr: &str) -> String {
+        let head = "1".repeat(40);
+        format!("{pr}\t{head}\t{head}\tmerge\t5\n")
+    }
+
+    /// The record of one post on `pr`, whose text names the old one.
+    fn post(pr: &str, state: &str) -> String {
+        format!(
+            r#"[
+  {{
+    "step": "1",
+    "pr": "{pr}",
+    "account": "larch",
+    "file": "findings-1.md",
+    "occurrence": 1,
+    "digest": "d",
+    "source": "s",
+    "state": "{state}",
+    "sends": 1,
+    "comment": null,
+    "before": [],
+    "body": "in a/app#8"
+  }}
+]
+"#
+        )
+    }
+
+    /// The receipt of the hand-back `text`, recorded an hour from now: after
+    /// any time the file has.
+    fn receipt(text: &str) -> RecordLine {
+        RecordLine {
+            digest: digest(text.as_bytes()),
+            path: "handback.md".to_owned(),
+            verdict: "agreed".to_owned(),
+            when: jiff::Timestamp::now() + jiff::SignedDuration::from_hours(1),
+        }
+    }
+
+    #[expect(
+        clippy::unnecessary_wraps,
+        reason = "the record takes a decision that may have failed"
+    )]
+    fn under(label: &str) -> Result<AccountDecision, AccountError> {
+        Ok(AccountDecision {
+            label: Some(label.to_owned()),
+            ..AccountDecision::default()
+        })
+    }
+
     fn stopped() -> Stopped {
+        stopped_as(true)
+    }
+
+    /// With `ended` false the session has no hand-back and no end, as when the
+    /// larch the loop is pinned to is too old to end it, and its driver is gone.
+    fn stopped_as(ended: bool) -> Stopped {
         let looped = Loop::new(ForgeKind::GitHub);
         let number = looped.epic.split_once('#').expect("reference").1.to_owned();
         let steps = vec![Step::new("1", StepKind::Issue, Some("a/app#5"))];
@@ -90,14 +159,14 @@ mod relocating_tests {
         let step = run.join("steps/1");
         fs::create_dir_all(step.join("posting/findings-1.md")).expect("step");
         for (name, text) in [
-            ("merge-sent.tsv", "a/app#8\n"),
+            ("merge-sent.tsv", sent_merge("a/app#8").as_str()),
             ("round-1", "2026-01-01T00:00:00Z\ta/app#8\n"),
             ("handback.md", "mr: a/app#8\n"),
             ("inputs-1.md", "pr: a/app#8\n"),
             ("log.md", "- opened a/app#8\n"),
             (
                 "posting/findings-1.md/record.json",
-                "{\"pr\": \"a/app#8\", \"body\": \"in a/app#8\"}\n",
+                &post("a/app#8", "unknown"),
             ),
         ] {
             fs::write(step.join(name), text).expect(name);
@@ -107,12 +176,22 @@ mod relocating_tests {
         git(&clone, &["init", "-q"]);
         let url = "https://github.com/a/app.git";
         git(&clone, &["remote", "add", "origin", url]);
-        looped.hand_back(1, "blocked", &run, &file.display().to_string(), "none");
+        if ended {
+            looped.hand_back(1, "blocked", &run, &file.display().to_string(), "none");
+        }
         // Its transcript is empty here: a person settled what it left.
         let settled = format!("{}\t-\tnothing runs\n", value(&started, "id"));
         fs::write(looped.dir().join(RECOVERED), settled).expect("settled");
         moves(&looped.world);
-        looped.end_as(false).expect("loop-end");
+        if ended {
+            looped.end_as(false).expect("loop-end");
+        } else {
+            let env = &crate::implement_epic_commands::bindings::env;
+            let locks = looping::epic_locks(looped.epic, &looped.dir(), env);
+            fs::remove_file(locks.expect("locks").looping).expect("the driver's lock");
+        }
+        // An earlier owner's receipt says nothing of the hand-back there now.
+        keep_line_in(&step.join("recorded.tsv"), &receipt("mr: a/app#7\n")).expect("receipt");
         let old = looped.dir();
         Stopped {
             looped,
@@ -123,6 +202,37 @@ mod relocating_tests {
     }
 
     impl Stopped {
+        /// Leave the recording of step 1's hand-back, whose PR is in `project`,
+        /// broken off.
+        fn leave_recording(&self, project: &str) {
+            let mut start = Step::new("1", StepKind::Issue, Some(&format!("{project}#5")));
+            start.state = StepState::Review;
+            let mut end = start.clone();
+            end.state = StepState::Agreed;
+            end.mr = vec![format!("{project}#8")];
+            end.head = vec!["1".repeat(40)];
+            let step = self.run.join("steps/1");
+            let text = format!("mr: {project}#8\n");
+            let kept = Unfinished {
+                run: self.run.display().to_string(),
+                digest: digest(text.as_bytes()),
+                owner: "-".to_owned(),
+                verdict: "agreed".to_owned(),
+                began: jiff::Timestamp::now(),
+                moves: vec![format!("the comment on {project}#5")],
+                whole: true,
+                rows: vec![start, end],
+                unclear: None,
+                question: None,
+                rest: Vec::new(),
+                landing: None,
+                shown: None,
+            };
+            fs::write(step.join("handback.md"), &text).expect("hand-back");
+            fs::write(step.join("recording.md"), &text).expect("copy");
+            fs::write(step.join("recording.json"), kept.render()).expect("recording");
+        }
+
         fn relocate(&self, to: &str, dry_run: bool) -> Result<Vec<String>, String> {
             let args = LoopRelocateArgs {
                 dir: self.old.clone(),
@@ -183,13 +293,13 @@ mod relocating_tests {
                 ("epic", format!("{epic}\n")),
                 ("continue.md", CONTINUATION.replace("a/app#8", "new/r#8")),
                 ("renamed.tsv", "a/app\tnew/r\t7\n".to_owned()),
-                ("steps/1/merge-sent.tsv", "new/r#8\n".to_owned()),
+                ("steps/1/merge-sent.tsv", sent_merge("new/r#8")),
                 ("steps/1/handback.md", "mr: new/r#8\n".to_owned()),
                 ("steps/1/inputs-1.md", "pr: a/app#8\n".to_owned()),
                 ("steps/1/log.md", "- opened a/app#8\n".to_owned()),
                 (
                     "steps/1/posting/findings-1.md/record.json",
-                    "{\"pr\": \"new/r#8\", \"body\": \"in a/app#8\"}\n".to_owned(),
+                    post("new/r#8", "unknown"),
                 ),
             ] {
                 assert_eq!(read(name), text, "{name}");
@@ -244,6 +354,143 @@ mod relocating_tests {
         stopped.goes_on();
     }
 
+    /// A last session that has no end, of a loop pinned to another larch than
+    /// this one, is ended here, and the next one starts under the new name.
+    #[test]
+    fn a_session_with_no_end_is_ended_by_the_relocation() {
+        let verdict = |dir: &Path| ledger(dir).expect("ledger").pop().expect("row").verdict;
+        let stopped = stopped_as(false);
+        let pin = fs::read(stopped.old.join("installation.tsv")).expect("pin");
+        assert_eq!(verdict(&stopped.old), "-");
+        let before = stopped.all();
+        let said =
+            "conclude\tsession 1 has no end: it gets the one that `loop-end` gives after a move";
+        let shown = stopped.relocate("new/r", true).expect("dry run");
+        assert!(shown.contains(&said.to_owned()), "{shown:?}");
+        assert_eq!(stopped.all(), before);
+        let told = stopped.relocate("new/r", false).expect("loop-relocate");
+        assert!(told.contains(&said.to_owned()), "{told:?}");
+        let epic = format!("new/r#{}", stopped.number);
+        let [dir] = &installation::loop_dirs(&epic).expect("record")[..] else {
+            panic!("one loop");
+        };
+        assert_eq!(verdict(dir), "broken");
+        assert_eq!(fs::read(dir.join("installation.tsv")).expect("pin"), pin);
+        stopped.goes_on();
+
+        // One that may still work: its agent, or its driver.
+        let stopped = stopped_as(false);
+        fs::remove_file(stopped.old.join(RECOVERED)).expect("settled");
+        let before = stopped.all();
+        let why = stopped.relocate("new/r", false).expect_err("at work");
+        assert!(why.contains("is not at rest"), "{why}");
+        assert_eq!(stopped.all(), before);
+        // The epic of a step's repository that moved can be read.
+        let why = stopped
+            .relocate_step("b/lib", "c/lib")
+            .expect_err("not moved");
+        assert!(why.contains("nothing shows"), "{why}");
+    }
+
+    /// Broken off after each write, the end of a session with none and the
+    /// recording that broke off are finished by the same command too.
+    #[test]
+    fn an_unended_session_and_its_recording_survive_a_break() {
+        for writes in 1.. {
+            let stopped = stopped_as(false);
+            stopped.leave_recording("a/app");
+            let step = stopped.run.join("steps/1");
+            let old = fs::metadata(step.join("handback.md")).expect("hand-back");
+            set_test_break(Some(writes));
+            let broken = stopped.relocate("new/r", false);
+            set_test_break(None);
+            let whole = broken.is_ok();
+            if !whole {
+                stopped.relocate("new/r", false).expect("again");
+            }
+            let read = |name: &str| fs::read_to_string(step.join(name)).expect(name);
+            let text = "mr: new/r#8\n";
+            assert_eq!(read("handback.md"), text, "after {writes}");
+            assert_eq!(read("recording.md"), text, "after {writes}");
+            let kept = Unfinished::parse(&read("recording.json")).expect("recording");
+            assert_eq!(kept.digest, digest(text.as_bytes()), "after {writes}");
+            assert_eq!(kept.moves, ["the comment on new/r#5"]);
+            assert_eq!(kept.rows[0].issue.as_deref(), Some("new/r#5"));
+            assert_eq!(kept.rows[1].mr, ["new/r#8"]);
+            if whole {
+                let now = fs::metadata(step.join("handback.md")).expect("hand-back");
+                assert_eq!(now.modified().ok(), old.modified().ok());
+                assert!(writes > 18, "{writes} writes");
+                break;
+            }
+        }
+    }
+
+    /// What only the new name can settle is kept, and said.
+    #[test]
+    fn unsettled_writes_of_the_moved_repository_are_kept_and_said() {
+        let stopped = stopped();
+        stopped.leave_recording("a/app");
+        for dry_run in [true, false] {
+            let told = stopped.relocate("new/r", dry_run).expect("loop-relocate");
+            for line in [
+                "kept\t1\tthe merge sent for new/r#8 is not settled: under the new name, run `land`, which checks it first",
+                "kept\t1\tthe post of findings-1.md on new/r#8 is not settled: under the new name, run `round-post` for it again",
+                "kept\t1\tthe recording of its `agreed` result is not settled: under the new name, run `record` again",
+            ] {
+                assert!(told.contains(&line.to_owned()), "{line}: {told:?}");
+            }
+        }
+    }
+
+    /// A hand-back that was recorded and not written since stays as it was.
+    #[test]
+    fn a_recorded_hand_back_is_left_byte_for_byte() {
+        let stopped = stopped();
+        let step = stopped.run.join("steps/1");
+        let text = "mr: a/app#8\n";
+        keep_line_in(&step.join("recorded.tsv"), &receipt(text)).expect("receipt");
+        stopped.relocate("new/r", false).expect("loop-relocate");
+        let kept = fs::read_to_string(step.join("handback.md"));
+        assert_eq!(kept.expect("hand-back"), text);
+    }
+
+    /// The run goes on under the account it began with, and no other, also
+    /// when the relocation broke off.
+    #[test]
+    fn the_account_of_the_run_goes_along() {
+        let account = |epic: &str| EpicAccount::of_epic(epic).expect("record");
+        for writes in 1.. {
+            let stopped = stopped();
+            let old = account(stopped.looped.epic);
+            old.bind(&under("work")).expect("bound");
+            set_test_break(Some(writes));
+            let told = stopped.relocate("new/r", false);
+            set_test_break(None);
+            let whole = told.is_ok();
+            let told = told.or_else(|_| stopped.relocate("new/r", false));
+            let told = told.expect("loop-relocate");
+            let epic = format!("new/r#{}", stopped.number);
+            assert!(!whole || told.contains(&format!("account\t{epic}")));
+            let now = account(&epic);
+            now.check(&under("home")).expect_err("another account");
+            now.check(&under("work")).expect("its own");
+            // Nothing is left under the old name.
+            old.check(&under("home")).expect("no record");
+            if whole {
+                break;
+            }
+        }
+        // The same record at both names is one that moved already.
+        let stopped = stopped();
+        let epic = format!("new/r#{}", stopped.number);
+        for epic in [stopped.looped.epic, &epic] {
+            account(epic).bind(&under("work")).expect("bound");
+        }
+        stopped.relocate("new/r", false).expect("loop-relocate");
+        account(&epic).check(&under("home")).expect_err("another");
+    }
+
     /// Broken off after each write, no session starts, and the same command
     /// ends in the same place.
     #[test]
@@ -254,7 +501,7 @@ mod relocating_tests {
             let broken = stopped.relocate("new/r", false);
             set_test_break(None);
             if broken.is_ok() {
-                assert!(writes > 12, "{writes} writes");
+                assert!(writes > 16, "{writes} writes");
                 break;
             }
             assert_eq!(broken, Err("broken off".to_owned()), "after {writes}");
@@ -280,16 +527,19 @@ mod relocating_tests {
         }
     }
 
+    /// After `change`, the relocation to `to` is refused with `words`, and
+    /// nothing was changed.
+    fn refused(change: &dyn Fn(&Stopped), to: &str, words: &str) {
+        let stopped = stopped();
+        change(&stopped);
+        let before = stopped.all();
+        let why = stopped.relocate(to, false).expect_err(words);
+        assert!(why.contains(words), "{words}: {why}");
+        assert_eq!(stopped.all(), before, "{words}");
+    }
+
     #[test]
     fn a_loop_that_may_not_be_relocated_is_left_as_it_was() {
-        let refused = |change: &dyn Fn(&Stopped), to: &str, words: &str| {
-            let stopped = stopped();
-            change(&stopped);
-            let before = stopped.all();
-            let why = stopped.relocate(to, false).expect_err(words);
-            assert!(why.contains(words), "{words}: {why}");
-            assert_eq!(stopped.all(), before, "{words}");
-        };
         // Another repository than the one the old name leads to.
         refused(
             &|_| (),
@@ -325,18 +575,6 @@ mod relocating_tests {
             "new/r",
             "its new place is unknown",
         );
-        // A session that is not concluded.
-        refused(
-            &|stopped| {
-                let path = stopped.old.join("sessions.tsv");
-                let text = fs::read_to_string(&path).expect("ledger");
-                let rows = text.replace("\tblocked\ta reason", "\t-\t-");
-                assert_ne!(rows, text);
-                fs::write(&path, rows).expect("ledger");
-            },
-            "new/r",
-            "is not concluded",
-        );
         // A job or an agent that may still act.
         refused(
             &|stopped| fs::remove_file(stopped.old.join(RECOVERED)).expect("settled"),
@@ -364,6 +602,69 @@ mod relocating_tests {
             },
             "new/r",
             "is a loop of new/r#",
+        );
+    }
+
+    /// A landing at work, a write that another repository has to settle, and
+    /// an account or an issue that is not the run's (#10130).
+    #[test]
+    fn a_loop_with_something_unsettled_is_left_as_it_was() {
+        // A landing that runs, here in this very process.
+        refused(
+            &|stopped| {
+                let pid = std::process::id();
+                let line = locks::started(pid, &lock_line(pid, "1", stopped.looped.epic));
+                fs::write(stopped.run.join("steps/1/landing.lock"), line).expect("lock");
+            },
+            "new/r",
+            "a landing of step 1 runs",
+        );
+        // What another repository than the moved one can settle.
+        for (name, text, words) in [
+            (
+                "merge-sent.tsv",
+                sent_merge("b/lib#8"),
+                "the merge sent for b/lib#8, of step 1, is not settled",
+            ),
+            (
+                "posting/findings-1.md/record.json",
+                post("b/lib#8", "unknown"),
+                "the post of findings-1.md on b/lib#8, of step 1, is not settled",
+            ),
+        ] {
+            refused(
+                &|stopped| fs::write(stopped.run.join("steps/1").join(name), &text).expect(name),
+                "new/r",
+                words,
+            );
+        }
+        refused(
+            &|stopped| stopped.leave_recording("b/lib"),
+            "new/r",
+            "the recording of its `agreed` result, of step 1, is not settled",
+        );
+        // Another account's record under the present name.
+        refused(
+            &|stopped| {
+                let account = |epic: &str| EpicAccount::of_epic(epic).expect("record");
+                let own = account(stopped.looped.epic);
+                own.bind(&under("work")).expect("bound");
+                let there = account(&format!("new/r#{}", stopped.number));
+                there.bind(&under("home")).expect("bound");
+            },
+            "new/r",
+            "is another one than that of the old",
+        );
+        // An issue that was transferred, its repository where it was.
+        refused(
+            &|stopped| {
+                let forge = &stopped.looped.world.forge;
+                forge.state().moved_projects.clear();
+                let why = "it is in another repository now (repository 7)";
+                forge.script_refusal("read_epic", FailureKind::Elsewhere, why);
+            },
+            "new/r",
+            "nothing shows",
         );
     }
 
@@ -510,12 +811,37 @@ mod relocating_tests {
         state.moved_projects.insert("b/lib".to_owned(), place);
         drop(state);
         fs::write(stopped.run.join("steps/1/round-1"), "x\tb/lib!8\n").expect("round");
+        // Any larch can end a session whose epic it can read.
+        let path = stopped.old.join("sessions.tsv");
+        let ledger = fs::read_to_string(&path).expect("ledger");
+        let open = ledger.replace("\tblocked\ta reason", "\t-\t-");
+        assert_ne!(open, ledger);
+        fs::write(&path, open).expect("ledger");
+        let why = stopped.relocate_step("b/lib", "c/lib").expect_err("open");
+        assert!(why.contains("is not concluded"), "{why}");
+        fs::write(&path, ledger).expect("ledger");
+        // `a/app` still answers, so what is open there is settled first.
+        for (name, words) in [
+            ("merge-sent.tsv", "the merge sent for a/app#8, of step 1,"),
+            (
+                "posting",
+                "the post of findings-1.md on a/app#8, of step 1,",
+            ),
+        ] {
+            let why = stopped.relocate_step("b/lib", "c/lib").expect_err(name);
+            assert!(why.contains(words), "{why}");
+            let step = stopped.run.join("steps/1");
+            fs::rename(step.join(name), stopped.run.join(name)).expect(name);
+        }
+        let account = EpicAccount::of_epic(stopped.looped.epic).expect("record");
+        account.bind(&under("work")).expect("bound");
         let told = stopped.relocate_step("b/lib", "c/lib").expect("relocated");
+        account.check(&under("home")).expect_err("it stays");
         assert_eq!(told[0], "relocate\tb/lib\tc/lib");
         assert!(stopped.old.exists());
         assert_eq!(read("epic").trim(), stopped.looped.epic);
         assert_eq!(read("steps/1/round-1"), "x\tc/lib!8\n");
-        assert_eq!(read("steps/1/merge-sent.tsv"), "a/app#8\n");
+        assert_eq!(read("steps/1/handback.md"), "mr: a/app#8\n");
         let body = stopped.looped.world.forge.state().issues[stopped.looped.epic]
             .body
             .clone();

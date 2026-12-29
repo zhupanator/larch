@@ -1911,7 +1911,7 @@ mod tests {
             capture_stream(tokio::io::empty(), 64, watch)
         );
         written.expect("input");
-        assert!(captured.expect("output").bytes.is_empty());
+        assert_eq!(captured.expect("output").bytes, [] as [u8; 0]);
         assert_eq!(begun.elapsed(), Duration::ZERO);
     }
 
@@ -1921,7 +1921,7 @@ mod tests {
     fn server(place: &Path, then: &str) -> ProcessRequest {
         std::fs::write(
             place.join("Makefile"),
-            format!("all:\n\t@read -r question; {then}; cat\n"),
+            format!("all:\n\t@read -r question || exit 1; {then}; cat\n"),
         )
         .expect("makefile");
         ProcessRequest::new(

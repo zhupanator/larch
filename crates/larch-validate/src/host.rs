@@ -36,8 +36,9 @@ pub struct Step {
 pub enum Kind {
     #[default]
     Program,
-    /// It names test programs, which run in its place, see `suite.rs`. It has
-    /// passed once they have.
+    /// It prints test programs, which then run in its place, see `suite.rs`.
+    /// It has passed once they have. What it prints goes to `Running::told`
+    /// alone, in no file.
     Lists,
     /// A test program, which runs this many tests at a time. If `counted`, its
     /// output says how many tests it has and how each ended.
@@ -107,6 +108,11 @@ pub trait Running {
     /// How it ended, or none while it runs. Until this gives an end, no other
     /// program gets its pid.
     fn ended(&mut self) -> Result<Option<Ended>, String>;
+    /// What a program of `Host::pipe` printed. To be asked once it has ended and
+    /// nothing that it started is left, since that could hold the pipe.
+    fn told(&mut self) -> Result<String, String> {
+        Err("its output is in a file".to_owned())
+    }
 }
 
 pub trait Host {
@@ -116,6 +122,8 @@ pub trait Host {
     fn capture(&self, step: &Step) -> Result<(Option<i32>, String), String>;
     /// Start a program with its output in `log`.
     fn start(&self, step: &Step, log: &Path) -> Result<Box<dyn Running>, String>;
+    /// Start a program whose output stays in memory. Its errors are dropped.
+    fn pipe(&self, step: &Step) -> Result<Box<dyn Running>, String>;
     fn processes(&self) -> Result<Vec<Process>, String>;
     fn signal(&self, name: &str, pids: &BTreeSet<u32>);
     fn now(&self) -> u64;
@@ -207,6 +215,28 @@ impl Running for Child {
                 Ended::Failed(status.code())
             }
         }))
+    }
+}
+
+struct Piped {
+    child: Child,
+    reader: Option<Reader>,
+}
+
+impl Running for Piped {
+    fn pid(&self) -> u32 {
+        self.child.id()
+    }
+
+    fn ended(&mut self) -> Result<Option<Ended>, String> {
+        self.child.ended()
+    }
+
+    fn told(&mut self) -> Result<String, String> {
+        let reader = self.reader.take().ok_or("its output was read before")?;
+        let bytes = reader.join().map_err(|_| "its output was not read")?;
+        let bytes = bytes.map_err(|error| error.to_string())?;
+        Ok(String::from_utf8_lossy(&bytes).into_owned())
     }
 }
 
@@ -336,6 +366,20 @@ impl Host for Machine {
             .spawn()
             .map_err(|error| cannot_start(step, &error))?;
         Ok(Box::new(child))
+    }
+
+    fn pipe(&self, step: &Step) -> Result<Box<dyn Running>, String> {
+        let mut command = command(step)?;
+        if self.own_groups {
+            command.process_group(0);
+        }
+        let mut child = command
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|error| cannot_start(step, &error))?;
+        let reader = Some(read(child.stdout.take()));
+        Ok(Box::new(Piped { child, reader }))
     }
 
     fn processes(&self) -> Result<Vec<Process>, String> {

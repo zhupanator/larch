@@ -145,7 +145,7 @@ pub fn run(host: &dyn Host, root: &Path, memory_limit_kib: u64) -> Result<(), St
         logs: directory.clone(),
         memory_limit_kib,
         say: &|line| println!("{line}"),
-        programs: &|step| Err(format!("{} lists test programs", step.name).into()),
+        programs: &|_| Err("no step here lists test programs".to_owned().into()),
         threads: TEST_THREADS,
         goes_on: &|_| true,
     };

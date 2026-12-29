@@ -318,7 +318,6 @@ impl Worker<'_> {
             // Each is kept from the logins, as any other step.
             programs: &|list| {
                 Suite {
-                    host: self.host,
                     root: &self.root,
                     built: &self.request.path(BUILT),
                     threads: self.settings.threads,

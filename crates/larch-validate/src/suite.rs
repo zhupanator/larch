@@ -15,7 +15,7 @@ use std::os::unix::ffi::OsStringExt;
 use std::path::Path;
 
 use crate::checks::counted;
-use crate::host::{Host, Kind, Step};
+use crate::host::{Kind, Step};
 use crate::pins::TEST_THREADS;
 
 /// Starts each test program, as `.cargo/config.toml` says.
@@ -32,7 +32,8 @@ pub const LIST: [&str; 9] = [
     "--no-fail-fast",
     "--tests",
     "--config",
-    "target.'cfg(unix)'.runner=['target/validate/larch-validate','record']",
+    // Text, as the setting that it replaces is: Cargo merges no list with it.
+    "target.'cfg(unix)'.runner='target/validate/larch-validate record'",
 ];
 
 /// The programs that take long, the longest first. They get all threads that a
@@ -76,8 +77,8 @@ const PACKAGE: &str = "CARGO_PKG_NAME";
 /// Why there are no programs to run.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Unlisted {
-    /// The step failed, with the exit code of its program.
-    Failed(Option<i32>, String),
+    /// The list is wrong.
+    Failed(String),
     /// It could not be done.
     Trouble(String),
 }
@@ -89,7 +90,6 @@ impl From<String> for Unlisted {
 }
 
 pub struct Suite<'a> {
-    pub host: &'a dyn Host,
     pub root: &'a Path,
     /// What Cargo said about the build, see `REPORT_OF_ONE_BUILD`.
     pub built: &'a Path,
@@ -142,7 +142,8 @@ pub fn record(command: &[String]) -> Result<(), String> {
         .map_err(|error| error.to_string())
 }
 
-/// All that `record` printed, or none if it is not whole.
+/// All that `record` printed, or none if it is not whole or names a setting that
+/// `record` never does. What is wrong with it is told to nobody.
 fn recorded(text: &str) -> Option<Vec<Recorded>> {
     let mut parts = text.split_terminator('\0').map(ToOwned::to_owned);
     if !text.is_empty() && !text.ends_with('\0') {
@@ -158,7 +159,10 @@ fn recorded(text: &str) -> Option<Vec<Recorded>> {
         let command = counted().filter(|command| !command.is_empty())?;
         let env = counted()?
             .iter()
-            .map(|pair| pair.split_once('='))
+            .map(|pair| {
+                pair.split_once('=')
+                    .filter(|(name, _)| SETTINGS.contains(name))
+            })
             .map(|pair| pair.map(|(name, value)| (name.to_owned(), value.to_owned())))
             .collect::<Option<_>>()?;
         all.push(Recorded { cwd, command, env });
@@ -207,11 +211,10 @@ fn compare(built: &[String], run: &[String]) -> Result<(), String> {
             .difference(&started)
             .map(|one| format!("{one} would not run")),
     );
-    wrong.extend(
-        started
-            .difference(&named)
-            .map(|one| format!("{one} is not in the build")),
-    );
+    // Its text could be anything.
+    if started.difference(&named).next().is_some() {
+        wrong.push("a listed program is not in the build".to_owned());
+    }
     if started.len() != run.len() || named.len() != built.len() {
         wrong.push("a test program would run twice".to_owned());
     }
@@ -270,8 +273,14 @@ fn name_of(one: &Recorded) -> Result<String, String> {
         .file_name()
         .and_then(|name| name.to_str());
     match (package, file) {
-        (Some((_, package)), Some(file)) => Ok(format!("{package}/{file}")),
-        _ => Err(format!("Cargo names no package for {}", one.command[0])),
+        (Some((_, package)), Some(file))
+            if package
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"-_".contains(&byte)) =>
+        {
+            Ok(format!("{package}/{file}"))
+        }
+        _ => Err(format!("no package is named for {}", one.command[0])),
     }
 }
 
@@ -283,31 +292,24 @@ fn rank(name: &str) -> usize {
 }
 
 impl Suite<'_> {
-    /// The steps that `list` stands for, in the order in which to start them:
+    /// The steps that the list of `LIST` stands for, in the order in which to start them:
     /// every test program of the build once, and the doctests.
-    pub fn programs(&self, list: &Step) -> Result<Vec<Step>, Unlisted> {
-        // What Cargo printed is told to nobody.
-        let (code, text) = self.host.capture(list)?;
-        if code != Some(0) {
-            let why =
-                "Cargo did not list the test programs, as `cargo test --tests` would run them";
-            return Err(Unlisted::Failed(code, why.to_owned()));
-        }
-        let listed =
-            recorded(&text).ok_or_else(|| "the list of test programs is not whole".to_owned())?;
+    pub fn programs(&self, list: &str) -> Result<Vec<Step>, Unlisted> {
+        let broken = || Unlisted::Failed("the list of test programs is not whole".to_owned());
+        let listed = recorded(list).ok_or_else(broken)?;
         let built = fs::read_to_string(self.built)
             .map_err(|error| format!("{}: {error}", self.built.display()))?;
         let started: Vec<String> = listed.iter().map(|one| one.command[0].clone()).collect();
         test_programs(&built)
             .and_then(|built| compare(&built, &started))
-            .map_err(|why| Unlisted::Failed(Some(1), why))?;
+            .map_err(Unlisted::Failed)?;
 
         let long = self.threads.clamp(1, TEST_THREADS);
         let small = (long / 2).max(1);
         let runner = self.root.join(RUNNER).display().to_string();
         let mut programs = Vec::new();
         for one in listed {
-            let name = name_of(&one)?;
+            let name = name_of(&one).map_err(Unlisted::Failed)?;
             let threads = if rank(&name) < LONGEST.len() {
                 long
             } else {
@@ -372,12 +374,13 @@ pub struct Bad {
 pub fn told(failed: &[Bad]) -> String {
     const ENDS: usize = 110;
     const NAMES: usize = 70;
+    // A heading and an empty line go with each.
+    let shown = (ENDS / failed.len().max(1)).saturating_sub(2).max(1);
     let mut text = String::new();
     for one in failed {
         let lines: Vec<&str> = one.output.lines().collect();
-        let from = lines
-            .len()
-            .saturating_sub((ENDS / failed.len().max(1)).max(1));
+        let from = lines.len().saturating_sub(shown);
+
         let _ = writeln!(
             text,
             "== the end of {}\n{}\n",
@@ -405,7 +408,6 @@ pub fn told(failed: &[Bad]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fake::FakeHost;
 
     const TOKEN: &str = "made-up-token-9f3";
 
@@ -449,23 +451,18 @@ mod tests {
     /// The steps where Cargo built `built` and lists `text`.
     fn listed(
         built: &str,
-        code: Option<i32>,
         text: &str,
         threads: u32,
     ) -> (tempfile::TempDir, Result<Vec<Step>, Unlisted>) {
         let home = tempfile::tempdir().expect("home");
         let messages = home.path().join("built.json");
         fs::write(&messages, built).expect("messages");
-        let host = FakeHost::default();
-        let text = text.to_owned();
-        host.answers(move |_| Some((code, text.clone())));
         let suite = Suite {
-            host: &host,
             root: home.path(),
             built: &messages,
             threads,
         };
-        let steps = suite.programs(&Step::new("tests", home.path(), &LIST));
+        let steps = suite.programs(text);
         (home, steps)
     }
 
@@ -476,7 +473,7 @@ mod tests {
             "larch-cli/integration-2",
             "larch-cli/larch-3",
         ];
-        let (home, steps) = listed(&messages(&all), Some(0), &printed(&all), 16);
+        let (home, steps) = listed(&messages(&all), &printed(&all), 16);
         let steps = steps.expect("programs");
         let started: Vec<(&str, u32)> = steps
             .iter()
@@ -512,7 +509,7 @@ mod tests {
     #[test]
     fn whoever_wants_one_test_at_a_time_gets_that() {
         let all = ["larch-cli/larch-3", "core/core-1"];
-        let (_home, steps) = listed(&messages(&all), Some(0), &printed(&all), 1);
+        let (_home, steps) = listed(&messages(&all), &printed(&all), 1);
         let steps = steps.expect("programs");
         assert!(steps.iter().all(|step| step.kind.threads() == 1));
     }
@@ -526,7 +523,6 @@ mod tests {
         let homes = home.path().join("target/test-home");
         std::os::unix::fs::symlink(&elsewhere, homes).expect("a link");
         let suite = Suite {
-            host: &FakeHost::default(),
             root: home.path(),
             built: home.path(),
             threads: 8,
@@ -542,14 +538,22 @@ mod tests {
         assert!(!text.contains(TOKEN) && text.contains("CARGO_PKG_NAME=core"));
         // What a list that failed printed is told to nobody, nor kept.
         let broken = format!("error: LARCH_GH_TOKEN={TOKEN}\n");
-        for (code, text) in [
-            (Some(101), &broken),
-            (None, &broken),
-            (Some(0), &broken),
-            (Some(0), &format!("{text}{broken}")),
+        let whole = |folder: &str, program: &str, setting: &str| {
+            format!("{folder}\x001\0{program}\x001\0{setting}\0")
+        };
+        let (core, package) = (path("core/core-1"), "CARGO_PKG_NAME=core");
+        for text in [
+            &broken,
+            &format!("{text}{broken}"),
+            &whole("/a", &core, &format!("LARCH_GH_TOKEN={TOKEN}")),
+            &whole("/a", TOKEN, package),
+            &whole(TOKEN, &format!("{core}{TOKEN}"), package),
+            &whole("/a", &core, &format!("CARGO_PKG_NAME=a {TOKEN}")),
         ] {
-            let (home, steps) = listed(&messages(&all), code, text, 8);
-            let told = format!("{:?}", steps.expect_err("no list"));
+            let (home, steps) = listed(&messages(&all), text, 8);
+            let steps = steps.expect_err("no list");
+            assert!(matches!(steps, Unlisted::Failed(_)));
+            let told = format!("{steps:?}");
             assert!(!told.contains(TOKEN), "{told}");
             let files = fs::read_dir(home.path()).expect("files");
             let names: Vec<_> = files
@@ -557,8 +561,6 @@ mod tests {
                 .collect();
             assert_eq!(names, ["built.json"]);
         }
-        let (_home, steps) = listed(&messages(&all), Some(101), &broken, 8);
-        assert!(matches!(steps, Err(Unlisted::Failed(Some(101), _))));
     }
 
     #[test]
@@ -580,14 +582,18 @@ mod tests {
         );
         let cases: [Case; 5] = [
             (&["a/a-1", "b/b-2"], &["a/a-1"], "b/b-2 would not run"),
-            (&["a/a-1"], &["a/a-1", "b/b-2"], "b/b-2 is not in the build"),
+            (
+                &["a/a-1"],
+                &["a/a-1", "b/b-2"],
+                "a listed program is not in",
+            ),
             (&["a/a-1"], &["a/a-1", "a/a-1"], "would run twice"),
             (&["a/a-1"], &[], "a/a-1 would not run"),
             (&[], &[], "no test program"),
         ];
         for (built, run, why) in cases {
-            let (_home, steps) = listed(&messages(built), Some(0), &printed(run), 8);
-            let Err(Unlisted::Failed(Some(1), told)) = steps else {
+            let (_home, steps) = listed(&messages(built), &printed(run), 8);
+            let Err(Unlisted::Failed(told)) = steps else {
                 panic!("another list: {steps:?}");
             };
             assert!(told.contains(why), "{told}");
@@ -646,6 +652,10 @@ mod tests {
             "  a::t1 of two",
         ] {
             assert!(text.lines().any(|told| told == line), "{line}");
+        }
+        for number in 1..=29 {
+            let all: Vec<Bad> = (0..number).map(|_| bad("one", 9)).collect();
+            assert!(told(&all).lines().count() <= 200, "{number}");
         }
         let many = told(&[bad("one", 500), bad("two", 1)]);
         assert!(many.lines().count() <= 200);

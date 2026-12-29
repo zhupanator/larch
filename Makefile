@@ -319,6 +319,7 @@ test-token-ledger:
 
 test-token-report:
 	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --bin larch in_process_tests::token::
+	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --test integration token_commands::report_
 
 test-token-report-dedup:
 	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-core --test integration token_scan::historical_transcript_shapes_still_parse_and_deduplicate

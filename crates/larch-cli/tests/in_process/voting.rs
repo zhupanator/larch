@@ -166,6 +166,18 @@ fn self_review_write_tally_composes_exact_paired_artifacts() {
         String::from_utf8_lossy(&output.stderr)
     );
     let tally = log_root.join("implement/run-sr/code-review-tally.json");
+    let said = String::from_utf8(output.stdout).expect("envelope");
+    let (written, sha256) = said.split_once("SHA256=").expect("checksum line");
+    assert_eq!(
+        written,
+        format!(
+            "LOG_WRITTEN=true\nLOG_PATH={}\nBYTES={}\n",
+            tally.display(),
+            fs::metadata(&tally).expect("tally").len()
+        )
+    );
+    assert_eq!(sha256.lines().next().map(str::len), Some(64));
+    assert!(sha256.ends_with("\nCOMMIT_SHA=\nUNCHANGED=false\n"));
     assert_eq!(
         fs::read_to_string(tally).expect("read tally"),
         "{\"schema_version\":2,\"phase\":\"code-review\",\"batch\":\"code-review-tally\",\"mode\":\"self-review\",\"rounds\":1,\"accepted_count\":1,\"rejected_count\":1,\"exonerated_count\":0}\n",

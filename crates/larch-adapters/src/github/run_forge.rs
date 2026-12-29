@@ -2822,7 +2822,17 @@ impl GitHubRunForge<'_> {
                 None,
             )
             .await?;
-        Ok(children.iter().map(issue_view).collect())
+        let children: Vec<Issue> = children.iter().map(issue_view).collect();
+        if children
+            .iter()
+            .any(|child| parts(&child.reference).is_err())
+        {
+            return Err(failure(
+                FailureKind::Other,
+                format!("a child of {epic} has no readable reference"),
+            ));
+        }
+        Ok(children)
     }
 
     async fn add_child(&self, epic: &str, issue: &str) -> Result<(), Failure> {

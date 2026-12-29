@@ -99,12 +99,15 @@ mod move_out_tests {
             (None, None),
         ] {
             let world = world(kind, parent);
-            // Neither write is even tried.
+            // Neither is even tried: the forge would take an add to the
+            // epic that has the issue already without a trace in its calls.
             for write in ["remove_child", "add_child"] {
                 world.forge.state().denied.insert(write.to_owned());
             }
             lines(steps::move_out(&args(&world, to)));
             assert_moved(&world, kind, to, parent);
+            let calls = &world.forge.state().calls;
+            assert!(calls.is_empty(), "{calls:?}");
         }
     }
 
@@ -144,11 +147,43 @@ mod move_out_tests {
         }
     }
 
+    /// Somebody moves the issue after `move` read its parent.
+    #[test]
+    fn an_issue_moved_during_the_move_keeps_its_new_parent() {
+        for kind in KINDS {
+            let [other, third] = others(kind);
+            let world = world(kind, Some(names(kind).epic));
+            let forge = world.forge.clone();
+            let away = CallHook(Box::new(move || {
+                let mut state = forge.state();
+                let item = state.issues.get_mut(&issue(kind)).expect("issue");
+                item.parent = Some(third.to_owned());
+            }));
+            let mut state = world.forge.state();
+            state.before.insert("remove_child".to_owned(), away);
+            drop(state);
+            steps::move_out(&args(&world, Some(other))).expect_err("refused");
+            assert_kept(&world, kind, Some(third));
+            lines(steps::move_out(&args(&world, None)));
+            assert_moved(&world, kind, None, Some(third));
+        }
+    }
+
+    #[test]
+    fn the_runs_own_epic_is_no_target_in_any_case() {
+        for kind in KINDS {
+            let world = world(kind, None);
+            let own = names(kind).epic.to_uppercase();
+            steps::move_out(&args(&world, Some(&own))).expect_err("refused");
+            assert_kept(&world, kind, None);
+        }
+    }
+
     #[test]
     fn an_unproven_absence_changes_nothing() {
         for kind in KINDS {
-            // The parent, or the issue itself, can't be read.
-            for read in ["parent_of", "read_issue"] {
+            // The parent, the issue, or the epic's children can't be read.
+            for read in ["parent_of", "read_issue", "epic_children"] {
                 let world = world(kind, None);
                 world
                     .forge

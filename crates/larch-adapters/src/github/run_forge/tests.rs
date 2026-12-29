@@ -5769,14 +5769,17 @@ mod github_run_forge_tests {
         assert!(forge.parent_of("o/r#5", "o/r#1").await.is_err());
         assert!(forge.parent_of("o/r#5", "o/r#1").await.is_err());
 
-        // An answer that is no list doesn't say that the epic has no children.
+        // An answer that is no list, or a row that names no issue, doesn't say
+        // which children the epic has.
         let children = "/repos/o/r/issues/1/sub_issues?per_page=100&page=1";
         let (service, _log) = scripted(vec![
             ("GET", children, 200, json!([row(2)])),
             ("GET", children, 200, json!({})),
+            ("GET", children, 200, json!([row(2), {}])),
         ]);
         let forge = GitHubRunForge::new(&service, &cancellation);
         assert_eq!(forge.epic_children("o/r#1").await.expect("read").len(), 1);
+        assert!(forge.epic_children("o/r#1").await.is_err());
         assert!(forge.epic_children("o/r#1").await.is_err());
     }
 

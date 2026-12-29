@@ -1434,6 +1434,9 @@ impl RunForge for FakeRunForge {
     }
 
     fn epic_children<'a>(&'a self, epic: &'a str) -> RunFuture<'a, Vec<Issue>> {
+        if let Err(failure) = self.check("epic_children") {
+            return boxed(Err(failure));
+        }
         let state = self.state();
         boxed(Ok(state
             .issues
@@ -1905,9 +1908,14 @@ impl RunForge for FakeRunForge {
                 .issues
                 .get_mut(issue)
                 .ok_or_else(|| not_found(issue))?;
-            // GitLab clears the parent, whichever it is.
-            if self.kind == ForgeKind::GitHub && item.parent.as_deref() != Some(epic) {
-                return Err(not_found(&format!("{epic}/sub_issue")));
+            if item.parent.as_deref() != Some(epic) {
+                return Err(match self.kind {
+                    ForgeKind::GitHub => not_found(&format!("{epic}/sub_issue")),
+                    ForgeKind::GitLab => Failure::new(
+                        FailureKind::Conflict,
+                        format!("{issue} is no child of {epic} now"),
+                    ),
+                });
             }
             item.parent = None;
             state.calls.push(format!("remove-child {epic} {issue}"));

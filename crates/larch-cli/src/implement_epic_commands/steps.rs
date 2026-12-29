@@ -2500,7 +2500,12 @@ pub fn move_out(args: &MoveArgs) -> Verb {
     }) {
         return Err("another step depends on it".to_owned());
     }
-    if table.sharing(&issue).len() > 1 || issue == epic || args.to.as_deref() == Some(epic.as_str())
+    if table.sharing(&issue).len() > 1
+        || issue == epic
+        || args
+            .to
+            .as_ref()
+            .is_some_and(|to| to.eq_ignore_ascii_case(&epic))
     {
         return Err("a shared issue or the run's own epic cannot move".to_owned());
     }

@@ -768,8 +768,8 @@ pub async fn probe_open_file_holder<R: ExternalProcessRunner>(
 /// `None` where only [`probe_open_file_holder`] can tell. On macOS the answer
 /// is final: `lsof` reads all that each process has open, and on a loaded host
 /// took over a minute for one file, far past its time limit. As with `lsof`, a
-/// process of another account is left out, and a cancelled search or one past
-/// the time limit is `Unverifiable`.
+/// process of another account is left out. A file of another account is
+/// `Unverifiable`, and so is a cancelled search or one past the time limit.
 pub async fn probe_open_file_holder_in_kernel(
     path: &Path,
     cancellation: &Cancellation,
@@ -832,7 +832,9 @@ fn darwin_open_file_holder(path: &Path) -> OpenFileHolderStatus {
     let Ok(file) = open.metadata() else {
         return OpenFileHolderStatus::Unverifiable;
     };
-    if !file.is_file() {
+    // The kernel tells nothing of another account's processes, and a file of that
+    // account is most likely held by one.
+    if !file.is_file() || file.uid() != nix::unistd::geteuid().as_raw() {
         return OpenFileHolderStatus::Unverifiable;
     }
     let holds = |pid| {
@@ -859,21 +861,17 @@ fn darwin_open_file_holder(path: &Path) -> OpenFileHolderStatus {
     if !holds(false) {
         return OpenFileHolderStatus::Unverifiable;
     }
-    match libproc::processes::pids_by_path(path, false, false) {
-        Ok(holders) if holders.iter().any(|pid| *pid != own) => OpenFileHolderStatus::Held,
-        // The search could not be made, or the file is gone.
-        Err(error)
-            if matches!(
-                error.raw_os_error(),
-                Some(nix::libc::ENOMEM | nix::libc::ENOENT)
-            ) =>
-        {
-            OpenFileHolderStatus::Unverifiable
+    // A search that lacks this process passed over it, or could not be made.
+    for _ in 0..6 {
+        let holders = libproc::processes::pids_by_path(path, false, false).unwrap_or_default();
+        if holders.iter().any(|pid| *pid != own) {
+            return OpenFileHolderStatus::Held;
         }
-        // One that finds nothing shows the error of the last process it passed
-        // over.
-        Ok(_) | Err(_) => OpenFileHolderStatus::Absent,
+        if holders.contains(&own) {
+            return OpenFileHolderStatus::Absent;
+        }
     }
+    OpenFileHolderStatus::Unverifiable
 }
 
 /// What `proc_pidfdinfo` answers for `PROC_PIDFDVNODEINFO`: a file that a process
@@ -933,12 +931,18 @@ fn darwin_open_vnodes(pid: i32) -> Option<Vec<OpenVnode>> {
     let mut vnodes = Vec::new();
     for file in darwin_descriptors(pid)? {
         if matches!(ProcFDType::from(file.proc_fdtype), ProcFDType::VNode) {
-            match pidfdinfo(pid, file.proc_fd) {
-                Ok(vnode) => vnodes.push(vnode),
-                Err(_) => match Errno::last() {
-                    Errno::EBADF | Errno::ENOENT | Errno::EPERM => {}
-                    _ => return None,
-                },
+            // `ENOENT` also comes while a file is being closed, but proves no end.
+            let mut tries = 0..10;
+            loop {
+                match pidfdinfo(pid, file.proc_fd) {
+                    Ok(vnode) => vnodes.push(vnode),
+                    Err(_) => match Errno::last() {
+                        Errno::EBADF | Errno::EPERM => {}
+                        Errno::ENOENT if tries.next().is_some() => continue,
+                        _ => return None,
+                    },
+                }
+                break;
             }
         }
     }
@@ -2272,9 +2276,26 @@ mod tests {
         assert_eq!(requests[0].arguments()[..2], ["-t", "--"]);
     }
 
+    /// It runs in a process of its own. A program that another test starts beside
+    /// it holds copies of all open files for a moment, before it becomes that
+    /// program, and is then rightly found.
     #[cfg(target_os = "macos")]
     #[test]
     fn the_kernel_tells_whether_another_process_has_a_file_open() {
+        const ALONE: &str = "LARCH_TEST_HOLDER_ALONE";
+        let Some(ran) = std::env::var_os(ALONE) else {
+            let temp = tempfile::tempdir().expect("temp");
+            let ran = temp.path().join("ran");
+            let name = std::thread::current().name().expect("name").to_owned();
+            let status = std::process::Command::new(std::env::current_exe().expect("test binary"))
+                .args(["--exact", &name, "--nocapture"])
+                .env(ALONE, &ran)
+                .status()
+                .expect("a process of its own");
+            assert!(status.success(), "{status}");
+            assert!(ran.exists(), "no test {name} ran");
+            return;
+        };
         let temp = tempfile::tempdir().expect("temp");
         let path = temp.path().join("index.lock");
         let runtime = LarchRuntime::new().expect("runtime");
@@ -2309,6 +2330,13 @@ mod tests {
         std::fs::remove_file(&path).expect("remove");
         nix::unistd::mkfifo(&path, nix::sys::stat::Mode::S_IRWXU).expect("fifo");
         assert_eq!(probe(), OpenFileHolderStatus::Unverifiable);
+        // A file of another account, unless this one is root.
+        let others = Path::new("/private/etc/hosts");
+        if !nix::unistd::geteuid().is_root() {
+            let status = runtime.block_on(probe_open_file_holder_in_kernel(others, &cancellation));
+            assert_eq!(status, Some(OpenFileHolderStatus::Unverifiable));
+        }
+        std::fs::write(ran, "").expect("ran");
     }
 
     /// The kernel's search by path misses a process that closes a file while it

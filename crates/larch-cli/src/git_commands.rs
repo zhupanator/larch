@@ -817,7 +817,8 @@ fn native_path(bytes: &[u8]) -> PathBuf {
 
 fn lock_held_by_procfs(lock_path: &Path) -> Option<bool> {
     let proc_root = Path::new("/proc");
-    if !proc_root.is_dir() {
+    // macOS has none of its own, so one there proves nothing.
+    if cfg!(target_os = "macos") || !proc_root.is_dir() {
         return None;
     }
     let wanted = lock_path

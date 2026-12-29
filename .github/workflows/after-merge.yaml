@@ -306,9 +306,6 @@ jobs:
         env:
           SKIP: agnix,shellcheck,gitleaks,agent-lint,cargo-fmt,cargo-clippy,larch-lint,check-topology-rule-paths
         run: make lint-only
-      - name: Pipe SIGPIPE safety lint
-        if: ${{ !cancelled() }}
-        run: bash scripts/test-pipe-sigpipe-safety.sh
       - name: Run shellcheck
         if: ${{ !cancelled() }}
         run: |

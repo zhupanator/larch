@@ -6397,6 +6397,8 @@ pub(super) mod review_cli_tests {
                 .expect("a call");
             assert_eq!(outcome.code, 143, "{:?}", outcome.lines);
             assert_eq!(last(&outcome), "stopped");
+            let calls = fs::read_to_string(setup.record.with_extension("args")).expect("calls");
+            assert_eq!(calls.lines().count(), 1, "{calls}");
             let rows = setup.rows();
             assert_eq!(rows.len(), 1, "{rows:?}");
             assert_eq!(rows[0]["status"], "stopped");
@@ -7795,6 +7797,7 @@ pub(super) mod review_cli_tests {
             spied.on(&setup.programs, "codex");
             assert_eq!(run(OPENAI, &args), "wrote findings-1-codex.md");
             let calls = spied.take(Some(openai));
+            assert_eq!(calls.len(), 1, "{calls:?}");
             assert!(calls[0].contains("openai-larch-env"), "{calls:?}");
             let written = read(&setup.dir(), "findings-1-codex.md");
             assert!(written.contains("the key is <REDACTED-TOKEN>"), "{written}");
@@ -7804,6 +7807,7 @@ pub(super) mod review_cli_tests {
             args.round = Some("2".to_owned());
             assert_eq!(run(" ", &args), "wrote findings-2-codex.md");
             let calls = spied.take(None);
+            assert_eq!(calls.len(), 1, "{calls:?}");
             assert!(calls[0].starts_with(&format!("codex exec resume {THREAD} ")));
             assert!(!calls[0].contains("openai-larch-env"), "{calls:?}");
 
@@ -7827,12 +7831,14 @@ pub(super) mod review_cli_tests {
                 setup.hook(move |_| std::future::ready(Some(Reply::exits(1, error))));
                 let ended = run(key, &args);
                 assert!(ended.starts_with(&format!("failed {why}")), "{ended}");
-                spied.take((!key.is_empty()).then_some(openai));
+                let calls = spied.take((!key.is_empty()).then_some(openai));
+                assert_eq!(calls.len(), 1, "{calls:?}");
             }
             setup.unhook();
             args.attempt = Some("2".to_owned());
             assert_eq!(run(OPENAI, &args), "wrote findings-3-codex.md");
             let calls = spied.take(Some(openai));
+            assert_eq!(calls.len(), 1, "{calls:?}");
             assert!(!calls[0].contains(" resume "), "{calls:?}");
 
             setup.fake_cursor(&format!(
@@ -7927,6 +7933,7 @@ pub(super) mod review_cli_tests {
             &setup.run.dir,
             &["ada@example", "bob@example", "larch.toml"],
         );
+        assert_eq!(questions(&signed.logins), [("codex app-server", 4)]);
     }
 
     /// #9834: a login that fails while its reviewer runs is an infrastructure
@@ -7971,6 +7978,8 @@ pub(super) mod review_cli_tests {
         fs::write(signed.home.join("who"), "ada@example.com").expect("the same");
         let answered = signed.call("1", None).expect("a call");
         assert_eq!(last(&answered), "wrote findings-1-codex.md");
+        assert_eq!(questions(&signed.logins), [("codex app-server", 3)]);
+        assert_eq!(signed.calls().len(), 2);
     }
 
     /// #9834: a login that fails during the retry is no failure of the
@@ -8016,6 +8025,8 @@ pub(super) mod review_cli_tests {
         let answered = signed.attempt("1", "2", None).expect("a call");
         assert_eq!(last(&answered), "wrote findings-1-codex.md");
         assert_eq!(setup.statuses(), ["failed", "stopped", "ok"]);
+        assert_eq!(questions(&signed.logins), [("codex app-server", 2)]);
+        assert_eq!(signed.calls().len(), 3);
     }
 
     /// #9834: another run's session, which a first call adopts only once its
@@ -8053,6 +8064,7 @@ pub(super) mod review_cli_tests {
         let calls = signed.calls();
         assert_eq!(calls.len(), 2, "{calls:?}");
         assert!(!calls[1].contains(" resume "), "{calls:?}");
+        assert_eq!(questions(&signed.logins), [("codex app-server", 1)]);
     }
 
     /// #9834: the PR's session is resumed only when this epic's account is
@@ -8090,6 +8102,8 @@ pub(super) mod review_cli_tests {
             calls[2].starts_with(&format!("exec resume {NEW} ")),
             "{calls:?}"
         );
+        assert_eq!(questions(&signed.logins), [("codex app-server", 1)]);
+        assert_eq!(signed.calls().len(), 3);
     }
 
     /// #9834: `loop-start` holds the epic to the account of its first session
@@ -8103,7 +8117,7 @@ pub(super) mod review_cli_tests {
             again_with_an_account(HERE);
             return;
         };
-        let (looped, account) = loop_of_two(&home);
+        let (looped, account, logins) = loop_of_two(&home);
         let scratch = looped.scratch();
         let start = |label: &str, down: &'static [&'static str]| {
             set_test_var("LARCH_ACCOUNT", label);
@@ -8135,6 +8149,15 @@ pub(super) mod review_cli_tests {
         let why = start("work", &[]).expect_err("no answer");
         assert!(why.contains("account claude"), "{why}");
         assert!(!looped.dir().join("session-2-brief.md").exists());
+        assert_eq!(
+            questions(&logins),
+            [
+                ("claude auth status", 2),
+                ("claude auth status --json", 4),
+                ("codex app-server", 3),
+                ("codex login status", 9)
+            ]
+        );
     }
 
     /// #9834: a first start that fails once the epic is bound, at the ledger's
@@ -8148,7 +8171,7 @@ pub(super) mod review_cli_tests {
             again_with_an_account(HERE);
             return;
         };
-        let (looped, account) = loop_of_two(&home);
+        let (looped, account, logins) = loop_of_two(&home);
         let scratch = looped.scratch();
         let start = |label: &str, bound: &dyn Fn() -> Result<(), String>| {
             set_test_var("LARCH_ACCOUNT", label);
@@ -8187,6 +8210,15 @@ pub(super) mod review_cli_tests {
         assert_eq!(entries(&record()), Vec::<PathBuf>::new());
 
         start("work", &|| Ok(())).expect("another account");
+        assert_eq!(
+            questions(&logins),
+            [
+                ("claude auth status", 3),
+                ("claude auth status --json", 3),
+                ("codex app-server", 1),
+                ("codex login status", 3)
+            ]
+        );
     }
 
     /// #9834: `loop-start` reads the driver's transcript before it asks the
@@ -8201,7 +8233,7 @@ pub(super) mod review_cli_tests {
             again_with_an_account(HERE);
             return;
         };
-        let (_looped, account) = loop_of_two(&home);
+        let (_looped, account, logins) = loop_of_two(&home);
         set_test_var("LARCH_ACCOUNT", "work");
         set_test_var("CLAUDE_CODE_SESSION_ID", SESSION);
         for directory in ["claude", "other"] {
@@ -8223,6 +8255,7 @@ pub(super) mod review_cli_tests {
             .expect_err("another pairing");
         assert!(why.contains("changed after this command"), "{why}");
         driver_transcript(None).expect_err("another pairing");
+        assert_eq!(questions(&logins), []);
     }
 
     /// #9834: a replacement that holds the accounts' lock as the epic is bound
@@ -8236,7 +8269,7 @@ pub(super) mod review_cli_tests {
             again_with_an_account(HERE);
             return;
         };
-        let (_looped, account) = loop_of_two(&home);
+        let (_looped, account, logins) = loop_of_two(&home);
         set_test_var("LARCH_ACCOUNT", "work");
         let panel = EpicPanel::new(&account, &shipped);
         panel.probe().expect("admitted");
@@ -8255,11 +8288,20 @@ pub(super) mod review_cli_tests {
             assert!(why.contains("changed after this command"), "{why}");
         });
         assert!(!state.join("epics").exists(), "nothing is recorded");
+        assert_eq!(
+            questions(&logins),
+            [
+                ("claude auth status", 1),
+                ("claude auth status --json", 1),
+                ("codex app-server", 1),
+                ("codex login status", 3)
+            ]
+        );
     }
 
     /// A loop's epic in `home`, whose accounts are `work` and `home`, with a
     /// Claude signed in as its directory's `who`.
-    fn loop_of_two(home: &Path) -> (Loop, EpicAccount) {
+    fn loop_of_two(home: &Path) -> (Loop, EpicAccount, Arc<AnsweringRunner>) {
         let config = home.join(".config/larch/larch.toml");
         let accounts = fs::read_to_string(&config).expect("accounts");
         fs::create_dir_all(home.join("other")).expect("directory");
@@ -8281,8 +8323,9 @@ pub(super) mod review_cli_tests {
         // A plain terminal, which `LARCH_ACCOUNT` alone selects for.
         set_test_var("CLAUDE_CONFIG_DIR", "");
         let account = EpicAccount::of_epic(looped.epic).expect("record");
-        set_test_programs(logins(home));
-        (looped, account)
+        let logins = logins(home);
+        set_test_programs(logins.clone());
+        (looped, account, logins)
     }
 
     #[expect(
@@ -8331,7 +8374,8 @@ pub(super) mod review_cli_tests {
             again_with_an_account(HERE);
             return;
         };
-        set_test_programs(logins(&home));
+        let logins = logins(&home);
+        set_test_programs(logins.clone());
         let accounts = call_environment().accounts;
         let account = EpicAccount::at(home.join("epics/one"));
         account.bind(&accounts).expect("bound");
@@ -8350,6 +8394,8 @@ pub(super) mod review_cli_tests {
         assert!(why.contains("identity-mismatch"), "{why}");
         sign_in("ada@example.com");
         account.recheck(&accounts, Cli::Opus).expect("repaired");
+        // Each time anew: no file shows that the login changed.
+        assert_eq!(questions(&logins), [("claude auth status --json", 4)]);
     }
 
     /// #9834: why no login can be used reaches the reviewers' log and the
@@ -8406,6 +8452,7 @@ pub(super) mod review_cli_tests {
         home: PathBuf,
         setup: Setup,
         clone: PathBuf,
+        logins: Arc<AnsweringRunner>,
     }
 
     impl Signed {
@@ -8416,13 +8463,19 @@ pub(super) mod review_cli_tests {
                 return None;
             };
             let setup = setup(ForgeKind::GitHub);
-            set_test_programs(logins(&home));
+            let logins = logins(&home);
+            set_test_programs(logins.clone());
             let clone = setup.clone();
             // The scratch step's setup sets some of these.
             for name in ["HOME", "LARCH_ACCOUNT", "OPENAI_API_KEY", "PATH"] {
                 set_test_var(name, &env::var(name).expect("the child's own"));
             }
-            let signed = Self { home, setup, clone };
+            let signed = Self {
+                home,
+                setup,
+                clone,
+                logins,
+            };
             signed.sign_in("ada@example.com");
             Some(signed)
         }
@@ -8499,8 +8552,13 @@ pub(super) mod review_cli_tests {
         Arc::new(AnsweringRunner::new(move |asked| {
             let said = match asked.line()[..] {
                 ["codex", "app-server"] => {
-                    let stdin = String::from_utf8_lossy(&asked.stdin);
-                    assert!(stdin.contains("\"account/read\""), "{stdin}");
+                    let stdin = std::str::from_utf8(&asked.stdin).expect("text");
+                    let messages = stdin.lines().map(|line| {
+                        let message: Value = serde_json::from_str(line).expect("a message");
+                        message["method"].as_str().expect("a method").to_owned()
+                    });
+                    let messages: Vec<_> = messages.collect();
+                    assert_eq!(messages, ["initialize", "initialized", "account/read"]);
                     let who = fs::read_to_string(home.join("who")).expect("who");
                     let account = (!who.is_empty())
                         .then(|| json!({"type": "chatgpt", "email": who, "planType": "pro"}));
@@ -8510,7 +8568,7 @@ pub(super) mod review_cli_tests {
                 ["codex", "login", "status"] => {
                     return Some(ProcessOutputBuilder::failure(1).build());
                 }
-                ["claude", "auth", "status", ..] => {
+                ["claude", "auth", "status"] | ["claude", "auth", "status", "--json"] => {
                     if home.join("claude-fails").exists() {
                         return Some(ProcessOutputBuilder::failure(1).build());
                     }
@@ -8524,6 +8582,23 @@ pub(super) mod review_cli_tests {
             let said = format!("{said}\n");
             Some(ProcessOutputBuilder::success().stdout(said).build())
         }))
+    }
+
+    /// How often each question was asked so far.
+    fn questions(logins: &AnsweringRunner) -> Vec<(&'static str, usize)> {
+        let asked = logins.asked();
+        let lines: Vec<_> = asked.iter().map(|asked| asked.line().join(" ")).collect();
+        let times = |question| lines.iter().filter(|line| *line == question).count();
+        [
+            "claude auth status",
+            "claude auth status --json",
+            "codex app-server",
+            "codex login status",
+        ]
+        .map(|question| (question, times(question)))
+        .into_iter()
+        .filter(|(_, times)| *times > 0)
+        .collect()
     }
 
     /// Run `test` again in a process of its own whose home has one account,

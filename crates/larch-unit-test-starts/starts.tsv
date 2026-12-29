@@ -5,13 +5,9 @@ checks_run_commands::tests::private_file_tests::a_signal_while_the_logs_are_read
 implement_epic_commands::review_first::dispatch::tests::the_start_of_the_job_needs_its_owner	-	self	2	runs itself again in a process with an environment of its own
 implement_epic_commands::review_first::dispatch::tests::the_start_of_the_job_needs_its_owner	child	daemon	0-1	runs itself again with an owner of the job and without one, which starts none
 implement_epic_commands::review_first::dispatch::tests::the_start_of_the_job_needs_its_owner	child	ps	0-1	runs itself again with an owner of the job and without one, which starts none
-implement_epic_commands::scripted::tests::a_failed_clone_shows_all_that_git_printed	-	git	1	the text of git's own error
 implement_epic_commands::tests::elsewhere::elsewhere_tests::clean_reads_the_clone_whatever_the_environment_names	-	self	1	runs itself again in a process with an environment of its own
 implement_epic_commands::tests::epic_locks::epic_locks_tests::the_loops_process_is_found_past_the_shells	-	ps	5	asks the system about a real process
 implement_epic_commands::tests::epic_locks::epic_locks_tests::the_loops_process_is_found_past_the_shells	-	sh	1	a live process of a job or a script that larch starts
-implement_epic_commands::tests::real_trees::real_trees_tests::a_conflict_of_table_rows_alone_is_the_same_change	with-git	git	27	what the installed git does under a user's hooks and environment
-implement_epic_commands::tests::real_trees::real_trees_tests::a_merged_prs_recorded_base_serves_and_the_clone_is_removed	with-git	git	32	what the installed git does under a user's hooks and environment
-implement_epic_commands::tests::real_trees::real_trees_tests::the_users_hooks_and_the_callers_environment_reach_no_temporary_repository	-	self	1	runs two tests again in a process with a user's hooks and environment
 implement_epic_commands::tests::review_cli::review_cli_tests::a_claude_login_replaced_within_a_session_stops_the_next_call	-	self	1	runs itself again in a process with an environment of its own
 implement_epic_commands::tests::review_cli::review_cli_tests::a_conversation_adopted_after_the_first_call_is_not_the_accounts	-	self	1	runs itself again in a process with an environment of its own
 implement_epic_commands::tests::review_cli::review_cli_tests::a_failed_first_start_leaves_the_epic_to_any_account	-	self	1	runs itself again in a process with an environment of its own

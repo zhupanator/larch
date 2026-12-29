@@ -191,8 +191,9 @@ To add a scenario, add it to `StoredGit` and its commands to `generate` in
 the build includes them, and run `make store-git`.
 
 `real_trees` in `crates/larch-cli/src/implement_epic_commands/tests/` holds the
-tests that prove with the real `git` that larch recognizes the same change after
-a merge or a rebase. Only the replay or the fetch under test starts it. A new
+tests that prove with recorded answers of `git` that larch recognizes the same
+change after a merge or a rebase. `tests/checks_same.rs` and, in `larch-adapters`,
+`tests/git_hygiene.rs` have the installed one replay and fetch. A new
 behavior of the comparison gets a case in `stored_git/changes.rs` and one such
 test; a new caller of it gets the recorded answers.
 

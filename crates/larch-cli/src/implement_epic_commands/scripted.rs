@@ -1718,14 +1718,23 @@ pub fn chore(args: &StepOnlyArgs) -> Verb {
 #[cfg(test)]
 mod tests {
     use super::{super::tests::block_on, Clone, private_folder};
-    use std::{collections::BTreeSet, sync::Mutex, thread};
+    use crate::programs::with_test_programs;
+    use larch_test_support::{AnsweringRunner, CLONE_OF_NOTHING, ProcessOutputBuilder};
+    use std::{
+        collections::BTreeSet,
+        sync::{Arc, Mutex},
+        thread,
+    };
 
     #[test]
     fn a_failed_clone_shows_all_that_git_printed() {
-        let _starts = larch_unit_test_starts::starting_programs();
-        let folder = private_folder().expect("folder");
-        let url = format!("file://{}/gone", folder.path().display());
-        let error = block_on(Clone::new(&url)).err().expect("refused");
+        let git = AnsweringRunner::new(|asked| {
+            assert_eq!(asked.line(), ["git", "clone", "file:///gone", "repo"]);
+            let said = ProcessOutputBuilder::failure(128).stderr(CLONE_OF_NOTHING);
+            Some(said.build())
+        });
+        let clone = || block_on(Clone::new("file:///gone")).err();
+        let error = with_test_programs(Arc::new(git), clone).expect("refused");
         assert!(
             error.starts_with("git cannot clone the repository: \"")
                 && error.contains("does not appear to be a git repository; ")

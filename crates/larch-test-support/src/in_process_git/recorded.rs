@@ -44,6 +44,16 @@ Please make sure you have the correct access rights
 and the repository exists.
 ";
 
+/// What `git clone file:///gone repo` says, where nothing is.
+/// `tests/recorded_git.rs` compares it.
+pub const CLONE_OF_NOTHING: &str = "Cloning into 'repo'...
+fatal: '/gone' does not appear to be a git repository
+fatal: Could not read from remote repository.
+
+Please make sure you have the correct access rights
+and the repository exists.
+";
+
 /// What `git clone --reference-if-able <lender> --dissociate <repository> s1-2`
 /// says where the lender lacks a file `x\n` that it names.
 /// `tests/recorded_git.rs` compares it.

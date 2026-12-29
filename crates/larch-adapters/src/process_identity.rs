@@ -211,7 +211,7 @@ impl ProcessIdentityHost for SystemProcessIdentityHost {
     fn process_is_zombie(&self, process_id: i32) -> bool {
         #[cfg(target_os = "linux")]
         {
-            linux_process_state(process_id).is_some_and(|state| state == 'Z')
+            matches!(read_process(process_id), Some(Reading::Ended(_)))
         }
         #[cfg(not(target_os = "linux"))]
         {
@@ -828,9 +828,9 @@ fn read_process_list(
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Reading {
     /// It is alive, and started at this time.
-    Alive(ProcessRow, (i64, i64)),
+    Alive(ProcessRow, i64),
     /// It ended and waits to be reaped. It started at this time.
-    Ended((i64, i64)),
+    Ended(i64),
     /// It is gone or just being created, or it changed between two questions.
     Unsettled,
 }
@@ -838,29 +838,32 @@ enum Reading {
 /// Every living process, or `None` when somebody may be missing.
 ///
 /// A process may start another one and end before it is read, and the new one is
-/// then in no list yet (#10202). So everybody is listed and read again, until two
-/// rounds in a row show that each session with a living member all the time has a
-/// row. Say that member is X when a round makes its list, and X isn't read as a
-/// member of its session:
+/// then in no list yet (#10202). So the processes are listed again, and the new
+/// ones read, until a list has no new one that is gone, has ended or leads a
+/// session. Then whoever lived when that list was made has a row, and was read
+/// where it was then or before that:
 ///
-/// - X is gone or has ended. If the round before read it, it read it alive in this
-///   session, and the round counts only when somebody else is in it. If it was not
-///   read before, the round doesn't count.
-/// - X made a session of its own. The round before didn't read it as that leader,
-///   so the round doesn't count.
-/// - X can't be in any other session: no process can join one.
+/// - It was new in an earlier list. If it was read alive, it has a row. If it was
+///   gone when it was read, it didn't live to be in the last one.
+/// - It was new in the last list, and was read alive. It can have left its session
+///   since only to lead one of its own, which asks for another list.
 ///
-/// So other processes that come and go hold nothing up, as long as they aren't new
-/// and gone before their first reading. New ones are therefore read first.
+/// A row stays as it was first read, also when its process has moved or ended
+/// since. It is what ties that one, and whoever it has started since, to others. So
+/// a table can name somebody who has just ended, and the next one won't.
 ///
-/// The round before may have read another process with the number of X, when that
-/// one ended and its number was the next to be handed out. If X lives on, the
-/// next round reads it. So a miss takes that twice in a row, for two members one
-/// after the other. The same holds for `/proc`, which gives a list in the order of
-/// the numbers and not of one moment: a new process is still to come in it unless
-/// the numbers have just started again from the lowest.
+/// Its number may have passed to another process between two lists. So everybody is
+/// read once more, and whoever started at another time has a row too.
 ///
-/// Only whole sessions are covered: members can take turns in a group of one.
+/// Other processes that come and go hold this up only when they are new and end, or
+/// lead a session, in the moment between a list and their reading, each time.
+///
+/// Not covered is a number that passes to another process meanwhile when that one
+/// also ends before everybody is read once more. For that a number has to be the
+/// next one to be handed out just when it gets free. `/proc` gives a list in the
+/// order of the numbers and not of one moment: a new process is still to come in it
+/// unless the numbers have just started again from the lowest. There are at least
+/// two lists, so that would have to happen in both.
 ///
 /// `in_time` tells whether the reading may go on.
 fn settled_table(
@@ -868,55 +871,41 @@ fn settled_table(
     read: impl Fn(i32) -> Option<Reading>,
     in_time: &dyn Fn() -> bool,
 ) -> Option<Vec<ProcessRow>> {
-    let mut before = BTreeMap::new();
-    let mut good = 0;
-    loop {
-        let mut listed = in_time().then(&list).flatten()?;
-        listed.sort_by_key(|process_id| before.contains_key(process_id));
-        let mut now = BTreeMap::new();
-        for process_id in listed {
-            now.insert(process_id, in_time().then(|| read(process_id)).flatten()?);
+    let read = |process_id| in_time().then(|| read(process_id)).flatten();
+    let mut known: BTreeMap<i32, Reading> = BTreeMap::new();
+    let mut lists = 0;
+    let mut again = true;
+    while again {
+        lists += 1;
+        again = lists == 1;
+        for process_id in in_time().then(&list).flatten()? {
+            if known.contains_key(&process_id) {
+                continue;
+            }
+            let reading = read(process_id)?;
+            again |= !matches!(reading, Reading::Alive(row, _) if row.sid != row.pid);
+            if reading != Reading::Unsettled {
+                known.insert(process_id, reading);
+            }
         }
-        good = if nobody_is_missing(&before, &now) {
-            good + 1
-        } else {
-            0
-        };
-        if good == 2 {
-            let rows = now.into_values().filter_map(|reading| match reading {
-                Reading::Alive(row, _) => Some(row),
-                _ => None,
-            });
-            return in_time().then(|| rows.collect());
-        }
-        before = now;
     }
-}
-
-/// Whether a round of [`settled_table`] counts, after the one `before`.
-fn nobody_is_missing(before: &BTreeMap<i32, Reading>, now: &BTreeMap<i32, Reading>) -> bool {
-    let sessions: BTreeSet<i32> = now
-        .values()
-        .filter_map(|reading| match reading {
-            Reading::Alive(row, _) => Some(row.sid),
-            _ => None,
-        })
-        .collect();
-    !sessions.is_empty()
-        && now.iter().all(
-            |(process_id, reading)| match (reading, before.get(process_id)) {
-                (Reading::Alive(row, _), _) if row.sid != row.pid => true,
-                (Reading::Alive(row, started), Some(Reading::Alive(old, old_start))) => {
-                    old.sid == row.sid && old_start == started
-                }
-                (Reading::Ended(started), Some(Reading::Ended(old_start))) => old_start == started,
-                (Reading::Unsettled, Some(Reading::Ended(_))) => true,
-                (Reading::Ended(_) | Reading::Unsettled, Some(Reading::Alive(old, _))) => {
-                    sessions.contains(&old.sid)
-                }
-                _ => false,
-            },
-        )
+    let mut rows = Vec::new();
+    for (process_id, first) in known {
+        let started = match first {
+            Reading::Alive(row, started) => {
+                rows.push(row);
+                started
+            }
+            Reading::Ended(started) => started,
+            Reading::Unsettled => continue,
+        };
+        if let Reading::Alive(row, later) = read(process_id)?
+            && later != started
+        {
+            rows.push(row);
+        }
+    }
+    Some(rows).filter(|rows| !rows.is_empty())
 }
 
 /// One process, or `None` when the kernel doesn't tell.
@@ -941,8 +930,9 @@ fn read_process(process_id: i32) -> Option<Reading> {
     if info.kp_proc.p_pid != process_id {
         return None;
     }
+    // In microseconds.
     let started = info.kp_proc.p_un;
-    let started = (started.tv_sec, started.tv_usec.into());
+    let started = started.tv_sec * 1_000_000 + i64::from(started.tv_usec);
     match (info.kp_proc.p_stat, session) {
         (ENDED, _) => Some(Reading::Ended(started)),
         (BEING_CREATED, _) | (_, Err(Errno::ESRCH)) => Some(Reading::Unsettled),
@@ -985,7 +975,7 @@ fn reading_in_stat(process_id: i32, stat: &str) -> Option<Reading> {
     let (_, fields) = stat.rsplit_once(") ")?;
     let fields: Vec<&str> = fields.split_whitespace().collect();
     let number = |index: usize| fields.get(index)?.parse::<i32>().ok();
-    let started = (fields.get(19)?.parse().ok()?, 0);
+    let started = fields.get(19)?.parse().ok()?;
     let row = ProcessRow {
         pid: process_id,
         ppid: number(1)?,
@@ -1274,17 +1264,6 @@ fn linux_process_birth_identity(process_id: i32) -> ProcessBirthIdentityProbeOut
     ProcessBirthIdentityProbeOutput::Identity(identity)
 }
 
-/// Read Linux `/proc/<pid>/stat` state after its final `) ` delimiter.
-#[cfg(target_os = "linux")]
-fn linux_process_state(process_id: i32) -> Option<char> {
-    if process_id <= 0 {
-        return None;
-    }
-    let stat = fs::read_to_string(format!("/proc/{process_id}/stat")).ok()?;
-    let (_, fields) = stat.rsplit_once(") ")?;
-    fields.chars().next()
-}
-
 #[cfg(test)]
 #[cfg(target_os = "macos")]
 mod group_member_tests {
@@ -1430,10 +1409,7 @@ mod tests {
         IdentityProbeOutput, ProcessBirthIdentity, ProcessBirthIdentityProbeOutput,
         ProcessErrorKind, ProcessIdentityHost as _, ProcessOutput, ProcessStatus,
     };
-    use std::{
-        cell::{Cell, RefCell},
-        time::Duration,
-    };
+    use std::{cell::Cell, time::Duration};
 
     #[test]
     fn a_failed_search_is_not_taken_for_a_refused_signal() {
@@ -1476,22 +1452,43 @@ mod tests {
             pgid: sid,
             sid,
         };
-        (pid, Reading::Alive(row, (5, 0)))
+        (pid, Reading::Alive(row, 5))
+    }
+
+    /// The same number, of a process that started later.
+    fn later(pid: i32, sid: i32) -> (i32, Reading) {
+        match alive(pid, sid).1 {
+            Reading::Alive(row, _) => (pid, Reading::Alive(row, 6)),
+            other => (pid, other),
+        }
     }
 
     const fn gone(pid: i32) -> (i32, Reading) {
         (pid, Reading::Unsettled)
     }
 
-    const fn ended(pid: i32, started: i64) -> (i32, Reading) {
-        (pid, Reading::Ended((started, 0)))
+    const fn ended(pid: i32) -> (i32, Reading) {
+        (pid, Reading::Ended(5))
     }
 
     type Round<'a> = &'a [(i32, Reading)];
 
-    /// The PIDs of the table when each round finds what `rounds` say, the last one
-    /// again and again, and the number of rounds, at most 50.
+    /// The PIDs of the table when what the kernel lists and says is as in one of
+    /// `rounds` after each list, the last one again and again, and the number of
+    /// lists, at most 50. Whoever is in no list is gone.
     fn table(rounds: &[Round<'_>]) -> (Option<Vec<i32>>, usize) {
+        let (rows, lists) = rows(rounds);
+        let pids = rows.map(|rows| rows.iter().map(|row| row.pid).collect());
+        (pids, lists)
+    }
+
+    /// The sessions in the rows of [`table`].
+    fn sessions(rounds: &[Round<'_>]) -> Vec<i32> {
+        let rows = rows(rounds).0.expect("table");
+        rows.iter().map(|row| row.sid).collect()
+    }
+
+    fn rows(rounds: &[Round<'_>]) -> (Option<Vec<larch_core::ProcessRow>>, usize) {
         let made = Cell::new(0);
         let round = || rounds[(made.get() - 1).min(rounds.len() - 1)];
         let rows = super::settled_table(
@@ -1499,71 +1496,88 @@ mod tests {
                 made.set(made.get() + 1);
                 Some(round().iter().map(|(pid, _)| *pid).collect())
             },
-            |pid| Some(round().iter().find(|(listed, _)| *listed == pid)?.1),
+            |pid| {
+                let listed = round().iter().find(|(listed, _)| *listed == pid);
+                Some(listed.map_or(Reading::Unsettled, |(_, reading)| *reading))
+            },
             &|| made.get() < 50,
         );
-        let pids = rows.map(|rows| rows.iter().map(|row| row.pid).collect());
-        (pids, made.get())
+        (rows, made.get())
     }
 
+    /// The supervisor leads session 10 and lives on, whatever its work does.
     #[test]
-    fn a_session_that_always_has_a_member_is_in_the_table() {
-        let init = alive(1, 1);
-        // The first round knows no leader yet.
-        assert_eq!(table(&[&[init, alive(20, 10)]]), (Some(vec![1, 20]), 3));
+    fn whoever_lives_at_the_last_list_is_in_the_table() {
+        let leader = alive(10, 10);
+        // The first list has a new leader in any case.
+        assert_eq!(table(&[&[leader, alive(20, 10)]]), (Some(vec![10, 20]), 2));
         // Each of a chain has started the next one and ended when it is read, or
-        // waits for its reaper, until one is met alive.
-        let last: Round<'_> = &[init, alive(23, 10)];
-        for (first, second) in [(gone(21), gone(22)), (ended(21, 6), ended(22, 7))] {
-            let chain: [Round<'_>; 4] = [&[init], &[init, first], &[init, second], last];
-            assert_eq!(table(&chain), (Some(vec![1, 23]), 5));
+        // waits for its reaper, until one is met alive (#10202).
+        let last: Round<'_> = &[leader, alive(23, 10)];
+        for (first, second) in [(gone(21), gone(22)), (ended(21), ended(22))] {
+            let chain: [Round<'_>; 3] = [&[leader, first], &[leader, second], last];
+            assert_eq!(table(&chain), (Some(vec![10, 23]), 3));
         }
-        // One that was read before is gone, and nobody else is in its session.
-        let chain: [Round<'_>; 4] = [
-            &[init, alive(21, 10)],
-            &[init, alive(21, 10)],
-            &[init, gone(21)],
-            last,
-        ];
-        assert_eq!(table(&chain), (Some(vec![1, 23]), 5));
-        // One made a session of its own after it had started the next one.
-        let chain: [Round<'_>; 4] = [
-            &[init, alive(21, 10)],
-            &[init, alive(21, 10)],
-            &[init, alive(21, 21)],
-            &[init, alive(21, 21), alive(23, 10)],
-        ];
-        assert_eq!(table(&chain), (Some(vec![1, 21, 23]), 5));
-        // Its number was another process's, which led a session or had ended.
-        let later = (21, Reading::Ended((8, 0)));
-        for old in [alive(21, 21), ended(21, 6)] {
-            let chain: [Round<'_>; 4] = [&[init, old], &[init, old], &[init, later], last];
-            assert_eq!(table(&chain), (Some(vec![1, 23]), 5));
+        // One that was read alive is gone at the last list, or after it. It may
+        // have started another one, so it is not dropped.
+        for end in [&[leader][..], &[leader, gone(21)], &[leader, ended(21)]] {
+            let chain: [Round<'_>; 2] = [&[leader, alive(21, 10)], end];
+            assert_eq!(table(&chain), (Some(vec![10, 21]), 2));
         }
-        // A list missed the next one, as the numbers started again: once is not
-        // enough.
-        let chain: [Round<'_>; 3] = [&[init], &[init], &[init, alive(2, 10)]];
-        assert_eq!(table(&chain), (Some(vec![1, 2]), 3));
+        // One made a session of its own after it had started the next one. The row
+        // that names its first session stays, and is enough.
+        let chain: [Round<'_>; 2] = [
+            &[leader, alive(21, 10)],
+            &[leader, alive(21, 21), alive(23, 10)],
+        ];
+        assert_eq!(table(&chain), (Some(vec![10, 21, 23]), 2));
+        assert_eq!(sessions(&chain), [10, 10, 10]);
+        // A new one that did so asks for another list.
+        let chain: [Round<'_>; 3] = [
+            &[leader],
+            &[leader, alive(21, 21)],
+            &[leader, alive(21, 21), alive(23, 10)],
+        ];
+        assert_eq!(table(&chain), (Some(vec![10, 21, 23]), 3));
+        // Its number was another process's, alive or ended, in the first list.
+        let chain: [Round<'_>; 2] = [&[leader, alive(23, 1)], &[leader, later(23, 10)]];
+        assert_eq!(table(&chain), (Some(vec![10, 23, 23]), 2));
+        assert_eq!(sessions(&chain), [10, 1, 10]);
+        let chain: [Round<'_>; 2] = [&[leader, ended(23)], &[leader, later(23, 10)]];
+        assert_eq!(table(&chain), (Some(vec![10, 23]), 2));
+        // A list missed the next one, as the numbers started again.
+        let chain: [Round<'_>; 2] = [&[leader], &[leader, alive(2, 10)]];
+        assert_eq!(table(&chain), (Some(vec![2, 10]), 2));
+        // Also when no leader of a session can be seen.
+        let chain: [Round<'_>; 2] = [&[alive(20, 1)], &[alive(20, 1), alive(2, 10)]];
+        assert_eq!(table(&chain), (Some(vec![2, 20]), 2));
     }
 
     /// Processes that start and end all the time, as on a busy machine, hold a
-    /// table up only when they are new and end before their first reading.
+    /// table up only when each list has a new one that ends before its reading.
     #[test]
     fn others_that_come_and_go_do_not_hold_the_table_up() {
         let init = alive(1, 1);
-        let rounds: Vec<Vec<(i32, Reading)>> = (0..50)
-            .map(|round| {
-                let own = 100 + round;
-                vec![init, gone(own - 2), ended(own - 1, 5), alive(own, 1)]
-            })
-            .collect();
-        let rounds: Vec<Round<'_>> = rounds.iter().map(Vec::as_slice).collect();
-        assert_eq!(table(&rounds), (Some(vec![1, 102]), 3));
+        let busy = |per_round: &dyn Fn(i32) -> Vec<(i32, Reading)>| {
+            let rounds: Vec<Vec<(i32, Reading)>> = (0..50)
+                .map(|round| [vec![init], per_round(100 + 10 * round)].concat())
+                .collect();
+            table(&rounds.iter().map(Vec::as_slice).collect::<Vec<_>>())
+        };
+        let settles = |others: &dyn Fn(i32) -> Vec<(i32, Reading)>| busy(others).1;
+        // New ones at each list, while those of the list before are gone.
+        assert_eq!(settles(&|own| vec![gone(own - 10), alive(own, 1)]), 2);
+        assert_eq!(settles(&|own| vec![ended(own - 10), alive(own, 1)]), 2);
+        // New sessions, and new ones that end at once, in all lists up to the
+        // seventh.
+        let until = |own: i32, other: (i32, Reading)| {
+            let calm = own > 160;
+            if calm { vec![] } else { vec![other] }
+        };
+        assert_eq!(settles(&|own| until(own, alive(own, own))), 8);
+        assert_eq!(settles(&|own| until(own, gone(own))), 8);
         // Without an end to it, nothing is proven.
-        let rounds: Vec<Vec<(i32, Reading)>> =
-            (0..50).map(|round| vec![init, gone(99 + round)]).collect();
-        let rounds: Vec<Round<'_>> = rounds.iter().map(Vec::as_slice).collect();
-        assert_eq!(table(&rounds), (None, 50));
+        assert_eq!(busy(&|own| vec![gone(own)]), (None, 50));
     }
 
     #[test]
@@ -1574,30 +1588,14 @@ mod tests {
         };
         assert_eq!(given(None, Some(reading)), None);
         assert_eq!(given(Some(vec![20]), None), None);
-        // Two rounds ask for the time twice each, and the answer once.
-        for (asked, whole) in [(0, false), (1, false), (3, false), (4, false), (5, true)] {
+        assert_eq!(given(Some(vec![]), None), None);
+        // The time is asked for before both lists and both readings.
+        for (asked, whole) in [(0, false), (1, false), (3, false), (4, true)] {
             let left = Cell::new(asked);
             let in_time = || left.replace(left.get() - 1) > 0;
             let rows = super::settled_table(|| Some(vec![20]), |_| Some(reading), &in_time);
             assert_eq!(rows.is_some(), whole, "{asked}");
         }
-        // Those that are new are read first.
-        let order = RefCell::new(Vec::new());
-        let lists = Cell::new(0);
-        let list = || {
-            lists.set(lists.get() + 1);
-            Some(if lists.get() == 1 {
-                vec![20]
-            } else {
-                vec![20, 21]
-            })
-        };
-        let read = |pid| {
-            order.borrow_mut().push(pid);
-            Some(alive(pid, 10).1)
-        };
-        assert!(super::settled_table(list, read, &|| true).is_some());
-        assert_eq!(*order.borrow(), [20, 21, 20]);
     }
 
     #[test]
@@ -1614,12 +1612,12 @@ mod tests {
             pgid: 9,
             sid: 10,
         };
-        let living = Some(Reading::Alive(row, (5, 0)));
+        let living = Some(Reading::Alive(row, 5));
         assert_eq!(line("S", 10, 1), living);
         // Its first thread alone has ended.
         assert_eq!(line("Z", 10, 2), living);
-        assert_eq!(line("Z", 10, 1), Some(Reading::Ended((5, 0))));
-        assert_eq!(line("X", -1, 0), Some(Reading::Ended((5, 0))));
+        assert_eq!(line("Z", 10, 1), Some(Reading::Ended(5)));
+        assert_eq!(line("X", -1, 0), Some(Reading::Ended(5)));
         assert_eq!(line("R", -1, 0), Some(Reading::Unsettled));
         assert_eq!(super::reading_in_stat(20, "20 (a) S 7 9"), None);
     }

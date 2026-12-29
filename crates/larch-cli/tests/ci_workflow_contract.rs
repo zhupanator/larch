@@ -243,8 +243,8 @@ fn a_required_rust_check_refuses_each_job_that_did_not_do_its_work() {
     };
     for gate in ["rust-gate", "rust-coverage"] {
         let jobs = match gate {
-            "rust-gate" => [own(gate), &BUILDS, &FULL, &OTHER].concat(),
-            _ => [&BUILDS, &FULL, own(gate), &OTHER].concat(),
+            "rust-gate" => [own(gate), &BUILDS[..], &FULL[..], &OTHER[..]].concat(),
+            _ => [&BUILDS[..], &FULL[..], own(gate), &OTHER[..]].concat(),
         };
         let section = section(&workflow, &format!("\n  {gate}:"));
         let (_, list) = section.split_once("    needs: [").expect("needs");

@@ -1,0 +1,67 @@
+{
+  "answers": [
+    {
+      "arguments": [
+        "merge",
+        "-q",
+        "other"
+      ],
+      "head": "4e13dd12821d1e86d847769e48abdaa231970368",
+      "branch": "main",
+      "refs": {
+        "refs/heads/other": "0af3871dea48acb2aa30e3134bfa520552904122"
+      },
+      "code": 1,
+      "stdout": "Auto-merging a.txt\nCONFLICT (content): Merge conflict in a.txt\nAutomatic merge failed; fix conflicts and then commit the result.\n",
+      "left": "tree e090bd7a21250456d1cb4b1c87b7c2fe55452ec0\nparents 884aed4aee928600724829b5eb32f41f88678d90\nchanged a.txt\n100644 3ecf71a5b0e603d3363dc9133f5668a0cd4fbe03 0 .gitignore\n100644 5626abf0f72e58d7a153368ba57db4c673c0e171 1 a.txt\n100644 5ea2ed416fbd4a4cbe227b75fe255dd7fa6bd4d6 2 a.txt\n100644 950b81b7eee953d050aa05a641f8e056c85dd1bd 3 a.txt\n120000 a31ac67b3e6978d224b79daf00df7352e18d6191 0 link\n100644 5a72eb2edc5d0da32ff615d210d6fa90c31ed940 0 new.txt\n100644 291371b3ccf8c4084f0c443c3be4c4d62ca279bc 0 staged.txt\nfile a.txt\n<<<<<<< HEAD\nchanged\n=======\ntheirs\n>>>>>>> other\n\nMERGE_HEAD\n0af3871dea48acb2aa30e3134bfa520552904122\nMERGE_MSG\nMerge branch 'other'\n\n# Conflicts:\n#\ta.txt\n"
+    }
+  ],
+  "commits": {
+    "0af3871dea48acb2aa30e3134bfa520552904122": {
+      "parents": [
+        "884aed4aee928600724829b5eb32f41f88678d90"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "theirs\n",
+      "files": {
+        ".gitignore": "100644 3ecf71a5b0e603d3363dc9133f5668a0cd4fbe03",
+        "a.txt": "100644 950b81b7eee953d050aa05a641f8e056c85dd1bd"
+      }
+    },
+    "4e13dd12821d1e86d847769e48abdaa231970368": {
+      "parents": [
+        "884aed4aee928600724829b5eb32f41f88678d90"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "mine\n",
+      "files": {
+        ".gitignore": "100644 3ecf71a5b0e603d3363dc9133f5668a0cd4fbe03",
+        "a.txt": "100644 5ea2ed416fbd4a4cbe227b75fe255dd7fa6bd4d6",
+        "link": "120000 a31ac67b3e6978d224b79daf00df7352e18d6191",
+        "new.txt": "100644 5a72eb2edc5d0da32ff615d210d6fa90c31ed940",
+        "staged.txt": "100644 291371b3ccf8c4084f0c443c3be4c4d62ca279bc"
+      }
+    },
+    "884aed4aee928600724829b5eb32f41f88678d90": {
+      "parents": [],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "one\n",
+      "files": {
+        ".gitignore": "100644 3ecf71a5b0e603d3363dc9133f5668a0cd4fbe03",
+        "a.txt": "100644 5626abf0f72e58d7a153368ba57db4c673c0e171"
+      }
+    }
+  },
+  "blobs": {
+    "291371b3ccf8c4084f0c443c3be4c4d62ca279bc": "staged, then changed\n",
+    "3ecf71a5b0e603d3363dc9133f5668a0cd4fbe03": "/target\n/notes\n",
+    "5626abf0f72e58d7a153368ba57db4c673c0e171": "one\n",
+    "5a72eb2edc5d0da32ff615d210d6fa90c31ed940": "untracked\n",
+    "5ea2ed416fbd4a4cbe227b75fe255dd7fa6bd4d6": "changed\n",
+    "950b81b7eee953d050aa05a641f8e056c85dd1bd": "theirs\n",
+    "a31ac67b3e6978d224b79daf00df7352e18d6191": "/nowhere/at/all"
+  }
+}

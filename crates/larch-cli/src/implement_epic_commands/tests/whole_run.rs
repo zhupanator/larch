@@ -11,6 +11,8 @@ mod baseline;
 #[cfg(test)]
 mod body_cap;
 #[cfg(test)]
+mod checks;
+#[cfg(test)]
 mod children;
 #[cfg(test)]
 mod coverage;

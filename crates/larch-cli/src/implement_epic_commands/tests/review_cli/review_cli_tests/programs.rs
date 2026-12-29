@@ -84,6 +84,7 @@ type Vendor = Arc<dyn Fn(Called) -> Answering + Send + Sync>;
 pub struct Programs {
     vendors: Mutex<BTreeMap<&'static str, Vendor>>,
     real_git: AtomicBool,
+    no_git: AtomicBool,
     checked_out: AtomicBool,
     real_vendors: AtomicBool,
     /// The time limits that [`Reply::overruns`] ran out of.
@@ -141,6 +142,12 @@ impl Programs {
         self.real_git.store(true, Ordering::Relaxed);
     }
 
+    /// Refuse every git command: nothing here has a clone.
+    pub fn without_git(self) -> Self {
+        self.no_git.store(true, Ordering::Relaxed);
+        self
+    }
+
     /// Start the reviewer CLIs found on the call's `PATH`: the test is of
     /// processes.
     pub fn with_vendors(&self) {
@@ -166,6 +173,12 @@ impl ExternalProcessRunner for Programs {
     ) -> ProcessFuture<'a> {
         let real = match request.program() {
             ExternalProgram::Git(operation) => {
+                assert!(
+                    !self.no_git.load(Ordering::Relaxed),
+                    "git {} {:?}",
+                    operation.subcommand(),
+                    request.arguments()
+                );
                 if operation.subcommand() == "checkout" {
                     self.checked_out.store(true, Ordering::Relaxed);
                 }

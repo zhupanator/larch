@@ -113,7 +113,7 @@ use larch_core::implement_epic::{
     forge::{ChangeState, ForgeKind, RunForge},
     reformat::Command,
 };
-use larch_test_support::FakeRunForge;
+use larch_test_support::{FakeRunForge, RunFolder};
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
@@ -226,7 +226,7 @@ pub struct World {
     pub run: Run,
     pub pace: Pace,
     /// Kept so the scratch directory lives as long as the world.
-    _scratch_dir: tempfile::TempDir,
+    _scratch_dir: RunFolder,
     /// The scratch directory's real path, as `Run::open` resolves it.
     scratch_path: PathBuf,
 }
@@ -242,7 +242,7 @@ impl World {
         let forge = Arc::new(FakeRunForge::new(kind));
         set_test_forge(Some(forge.clone() as Arc<dyn RunForge>));
         super::approvals::set_test_lift(Some((forge.clone(), "forge.test".to_owned())));
-        let scratch = tempfile::tempdir().expect("scratch"); // lint-tempfile-dir: ok a disposable run directory per test
+        let scratch = RunFolder::new();
         let scratch_path = std::fs::canonicalize(scratch.path()).expect("scratch path");
         set_test_env(Some(
             [(

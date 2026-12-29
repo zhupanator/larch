@@ -1,0 +1,2669 @@
+{
+  "answers": [
+    {
+      "arguments": [
+        "diff",
+        "--no-index",
+        "--no-color",
+        "--no-ext-diff",
+        "--text",
+        "--inter-hunk-context=0",
+        "--diff-algorithm=myers",
+        "-U0",
+        "--",
+        "old",
+        "new"
+      ],
+      "files": {
+        "new": "33af99541c47a9f1bb18215983a06c43e7f409f4",
+        "old": "e0497b98a5debb91437a4c5fcf144adb87330a65"
+      },
+      "code": 1,
+      "stdout": "diff --git a/old b/new\nindex e0497b9..33af995 100644\n--- a/old\n+++ b/new\n@@ -8,0 +9,2 @@ one\n+X\n+ \n"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-index",
+        "--no-color",
+        "--no-ext-diff",
+        "--text",
+        "--inter-hunk-context=0",
+        "--diff-algorithm=myers",
+        "-U0",
+        "--",
+        "old",
+        "new"
+      ],
+      "files": {
+        "new": "537534ced5562cb2f3a639dbbee0a2f44e205f2c",
+        "old": "c2c98de4a05384abf9e7c2226cf92728d913b667"
+      },
+      "code": 1,
+      "stdout": "diff --git a/old b/new\nindex c2c98de..537534c 100644\n--- a/old\n+++ b/new\n@@ -7 +7 @@ b\n-2\n+3\n"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-index",
+        "--no-color",
+        "--no-ext-diff",
+        "--text",
+        "--inter-hunk-context=0",
+        "--diff-algorithm=myers",
+        "-U0",
+        "--",
+        "old",
+        "new"
+      ],
+      "files": {
+        "new": "59ef0c3e317123dc2c5bdbd1fb79c00917d45cc6",
+        "old": "c2c98de4a05384abf9e7c2226cf92728d913b667"
+      },
+      "code": 1,
+      "stdout": "diff --git a/old b/new\nindex c2c98de..59ef0c3 100644\n--- a/old\n+++ b/new\n@@ -7 +7 @@ b\n-2\n+4\n"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-index",
+        "--no-color",
+        "--no-ext-diff",
+        "--text",
+        "--inter-hunk-context=0",
+        "--diff-algorithm=myers",
+        "-U0",
+        "--",
+        "old",
+        "new"
+      ],
+      "files": {
+        "new": "5a236fed52d20f98e1982e0ff2d2032b77e636ee",
+        "old": "30cc232941d499885727102c010c52dbf1a7dec7"
+      },
+      "code": 1,
+      "stdout": "diff --git a/old b/new\nindex 30cc232..5a236fe 100644\n--- a/old\n+++ b/new\n@@ -7 +7 @@ a\n-1\n+10\n"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-index",
+        "--no-color",
+        "--no-ext-diff",
+        "--text",
+        "--inter-hunk-context=0",
+        "--diff-algorithm=myers",
+        "-U0",
+        "--",
+        "old",
+        "new"
+      ],
+      "files": {
+        "new": "5d84f9cd754f24608fe53571150d03a0f62cd7eb",
+        "old": "3a31112b00126ce8d7c268b69e7d6032a4d30ef4"
+      },
+      "code": 1,
+      "stdout": "diff --git a/old b/new\nindex 3a31112..5d84f9c 100644\n--- a/old\n+++ b/new\n@@ -11 +11 @@ a\n-2\n+Z\n"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-index",
+        "--no-color",
+        "--no-ext-diff",
+        "--text",
+        "--inter-hunk-context=0",
+        "--diff-algorithm=myers",
+        "-U0",
+        "--",
+        "old",
+        "new"
+      ],
+      "files": {
+        "new": "70e806a14a0413e9e682ef18b40a9db4761d4816",
+        "old": "30cc232941d499885727102c010c52dbf1a7dec7"
+      },
+      "code": 1,
+      "stdout": "diff --git a/old b/new\nindex 30cc232..70e806a 100644\n--- a/old\n+++ b/new\n@@ -11 +11 @@ a\n-x\n+X\n"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-index",
+        "--no-color",
+        "--no-ext-diff",
+        "--text",
+        "--inter-hunk-context=0",
+        "--diff-algorithm=myers",
+        "-U0",
+        "--",
+        "old",
+        "new"
+      ],
+      "files": {
+        "new": "7ba43c4ada5b9778217e4e78729029f3827a37b1",
+        "old": "3a31112b00126ce8d7c268b69e7d6032a4d30ef4"
+      },
+      "code": 1,
+      "stdout": "diff --git a/old b/new\nindex 3a31112..7ba43c4 100644\n--- a/old\n+++ b/new\n@@ -7 +7 @@ a\n-1\n+X\n@@ -15 +15 @@ a\n-3\n+Y\n"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-index",
+        "--no-color",
+        "--no-ext-diff",
+        "--text",
+        "--inter-hunk-context=0",
+        "--diff-algorithm=myers",
+        "-U0",
+        "--",
+        "old",
+        "new"
+      ],
+      "files": {
+        "new": "858cbeafc10206adab5b1e76e2bbb91ae9fcd4ae",
+        "old": "66741a17c32849a0ecbd6160b15464c4e663f8bf"
+      },
+      "code": 1,
+      "stdout": "diff --git a/old b/new\nindex 66741a1..858cbea 100644\n--- a/old\n+++ b/new\n@@ -4 +4 @@ a\\|x\n-one\n+ONE\n"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-index",
+        "--no-color",
+        "--no-ext-diff",
+        "--text",
+        "--inter-hunk-context=0",
+        "--diff-algorithm=myers",
+        "-U0",
+        "--",
+        "old",
+        "new"
+      ],
+      "files": {
+        "new": "9129f9795d97aa49c885bd931d73e70b4c0815bc",
+        "old": "9e60febaffe34971bc9750e87544dea5a6c9e8a8"
+      },
+      "code": 1,
+      "stdout": "diff --git a/old b/new\nindex 9e60feb..9129f97 100644\n--- a/old\n+++ b/new\n@@ -7 +7 @@ a\n-1\n+2\n@@ -11 +11 @@ a\n-x\n+y\n"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-index",
+        "--no-color",
+        "--no-ext-diff",
+        "--text",
+        "--inter-hunk-context=0",
+        "--diff-algorithm=myers",
+        "-U0",
+        "--",
+        "old",
+        "new"
+      ],
+      "files": {
+        "new": "a3e92b4be4e9850e0d664bf1a6289d2b32a68793",
+        "old": "c2c98de4a05384abf9e7c2226cf92728d913b667"
+      },
+      "code": 1,
+      "stdout": "diff --git a/old b/new\nindex c2c98de..a3e92b4 100644\n--- a/old\n+++ b/new\n@@ -9,0 +10,4 @@ b\n+ \n+extra\n+ \n+|\n"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-index",
+        "--no-color",
+        "--no-ext-diff",
+        "--text",
+        "--inter-hunk-context=0",
+        "--diff-algorithm=myers",
+        "-U0",
+        "--",
+        "old",
+        "new"
+      ],
+      "files": {
+        "new": "bfd1efa6fe26a9760042b77fdfa36b06d5fe0fe0",
+        "old": "66741a17c32849a0ecbd6160b15464c4e663f8bf"
+      },
+      "code": 1,
+      "stdout": "diff --git a/old b/new\nindex 66741a1..bfd1efa 100644\n--- a/old\n+++ b/new\n@@ -6 +6 @@ one\n-two\n+TWO\n"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-index",
+        "--no-color",
+        "--no-ext-diff",
+        "--text",
+        "--inter-hunk-context=0",
+        "--diff-algorithm=myers",
+        "-U0",
+        "--",
+        "old",
+        "new"
+      ],
+      "files": {
+        "new": "c3605bd906ec4299903e619c1f7d86ccaa271664",
+        "old": "9e60febaffe34971bc9750e87544dea5a6c9e8a8"
+      },
+      "code": 1,
+      "stdout": "diff --git a/old b/new\nindex 9e60feb..c3605bd 100644\n--- a/old\n+++ b/new\n@@ -7 +7 @@ a\n-1\n+2\n@@ -11 +11 @@ a\n-x\n+z\n"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-index",
+        "--no-color",
+        "--no-ext-diff",
+        "--text",
+        "--inter-hunk-context=0",
+        "--diff-algorithm=myers",
+        "-U0",
+        "--",
+        "old",
+        "new"
+      ],
+      "files": {
+        "new": "efe3ef224f82eea291187c21007a48b37e8af853",
+        "old": "e0497b98a5debb91437a4c5fcf144adb87330a65"
+      },
+      "code": 1,
+      "stdout": "diff --git a/old b/new\nindex e0497b9..efe3ef2 100644\n--- a/old\n+++ b/new\n@@ -8,0 +9,2 @@ one\n+Y\n+ \n"
+    },
+    {
+      "arguments": [
+        "merge",
+        "-q",
+        "--no-edit",
+        "side"
+      ],
+      "head": "07d47662feda1ec1dd9c179c0e4c5077ca916fc3",
+      "branch": "main",
+      "refs": {
+        "refs/heads/side": "f9cd7bb544032ce107cabb0d5e6f8f74af15371f"
+      },
+      "code": 1,
+      "stdout": "Auto-merging t.md\nCONFLICT (content): Merge conflict in t.md\nAutomatic merge failed; fix conflicts and then commit the result.\n",
+      "left": "tree e1a9123f5df31b4b981db32a6b0a73eb5b03edb3\nparents 9257846b4cc242562c73306353ecf19393d48758\nchanged t.md\n100644 eec1b85da29217e4702e6304659ba65a93862476 1 t.md\n100644 280cd6d2c86d94a0025f130c6d597de1da677051 2 t.md\n100644 f71cefbd715aff7c57e02502f9eea029d6ff00d8 3 t.md\nfile t.md\n# T\n\n| key | value |\n| --- | --- |\n| a | 1 |\n| b | 2 |\n<<<<<<< HEAD\n| c | 3 |\n=======\n| d | 4 |\n>>>>>>> side\n\nMERGE_HEAD\nf9cd7bb544032ce107cabb0d5e6f8f74af15371f\nMERGE_MSG\nMerge branch 'side'\n\n# Conflicts:\n#\tt.md\n"
+    },
+    {
+      "arguments": [
+        "merge",
+        "-q",
+        "--no-edit",
+        "side"
+      ],
+      "head": "08dbce14f068e3f0d8b362190499dffe2e9c6644",
+      "branch": "main",
+      "refs": {
+        "refs/heads/side": "a4d8c6ddb353082313571ca59ab680126e4de3cc"
+      },
+      "code": 1,
+      "stdout": "Auto-merging t.md\nCONFLICT (content): Merge conflict in t.md\nAutomatic merge failed; fix conflicts and then commit the result.\n",
+      "left": "tree d6402c6958caff4b7a531c2e486bd0ae40e2fd93\nparents 9f1ce3cfc7af2f2a079d9018fdd00b84c9fb5852\nchanged t.md\n100644 587be6b4c3f93f93c489c0111bba5596147a26cb 0 o.md\n100644 55a848d89842cbc62a04226febce21742acb5e5d 1 t.md\n100644 4671a707f321fde36e917f1a31847b291460da1c 2 t.md\n100644 7730539eccdb2685519b4357807f7f4d1a3c4d89 3 t.md\nfile t.md\nINTRO\n\n# T\n\n| key | value |\n| --- | --- |\n| a | 1 |\n| b | 2 |\n<<<<<<< HEAD\n| c | 3 |\n| e | 5 |\n=======\n| d | 4 |\n>>>>>>> side\n\nmiddle\n\n# T\n\n| key | value |\n| --- | --- |\n| a | 1 |\n| b | 2 |\n<<<<<<< HEAD\n| f | 6 |\n=======\n| g | 7 |\n| h | 8 |\n>>>>>>> side\n\nMERGE_HEAD\na4d8c6ddb353082313571ca59ab680126e4de3cc\nMERGE_MSG\nMerge branch 'side'\n\n# Conflicts:\n#\tt.md\n"
+    },
+    {
+      "arguments": [
+        "merge",
+        "-q",
+        "--no-edit",
+        "side"
+      ],
+      "head": "1af225bfffbbf9c9236b94d445af81b9afcc4aae",
+      "branch": "main",
+      "refs": {
+        "refs/heads/side": "97315b3808c05d1234100946a4590d13a37f3f56"
+      },
+      "code": 1,
+      "stdout": "Auto-merging t.md\nCONFLICT (content): Merge conflict in t.md\nAutomatic merge failed; fix conflicts and then commit the result.\n",
+      "left": "tree 393e657f688d9acade9146f6731d83db0a74b192\nparents 1e7adfce6e01b634c522cf2aab1fb1ddb899e7f2\nchanged t.md\n100644 8288b8328bb50f84c5913b75cc1bf3b06469b874 1 t.md\n100644 bcb4cfb8f832a40611696ec98eb638b88c942b3b 2 t.md\n100644 2543c97e63420ac54c89e976352c223fe9f4c665 3 t.md\nfile t.md\n```\r\ncode\r\n```\r\n\r\n| k | v | w |\r\n| --- | --- | --- |\r\n<<<<<<< HEAD\r\n| a | 10 | x |\r\n| b | 2 | y |\r\n| c | 3 | z |\r\n=======\r\n| a | 1 | X |\r\n| b | 2 | y |\r\n| d | 4 | q |\r\n>>>>>>> side\r\n\nMERGE_HEAD\n97315b3808c05d1234100946a4590d13a37f3f56\nMERGE_MSG\nMerge branch 'side'\n\n# Conflicts:\n#\tt.md\n"
+    },
+    {
+      "arguments": [
+        "merge",
+        "-q",
+        "--no-edit",
+        "side"
+      ],
+      "head": "21e91db4d9ab501f99484ebe8db4e2cf18264a6e",
+      "branch": "main",
+      "refs": {
+        "refs/heads/side": "f9cd7bb544032ce107cabb0d5e6f8f74af15371f"
+      },
+      "code": 1,
+      "stdout": "Auto-merging t.md\nCONFLICT (content): Merge conflict in t.md\nAutomatic merge failed; fix conflicts and then commit the result.\n",
+      "left": "tree 2fd1631ed175013b33e3ee881ae4bcc649e73c78\nparents 9257846b4cc242562c73306353ecf19393d48758\nchanged t.md\n100644 eec1b85da29217e4702e6304659ba65a93862476 1 t.md\n100644 b2e9182d64fb28848b69f8a20368c7b831aad530 2 t.md\n100644 f71cefbd715aff7c57e02502f9eea029d6ff00d8 3 t.md\nfile t.md\n# T\n\n| key | value |\n| --- | --- |\n| a | 1 |\n| b | 2 |\n<<<<<<< HEAD\n| c | first half\nsecond half |\n=======\n| d | 4 |\n>>>>>>> side\n\nMERGE_HEAD\nf9cd7bb544032ce107cabb0d5e6f8f74af15371f\nMERGE_MSG\nMerge branch 'side'\n\n# Conflicts:\n#\tt.md\n"
+    },
+    {
+      "arguments": [
+        "merge",
+        "-q",
+        "--no-edit",
+        "side"
+      ],
+      "head": "270ef9f84c3c2471e34b8be8f95b775800923cda",
+      "branch": "main",
+      "refs": {
+        "refs/heads/side": "7361649fdfd869c645e421fe5b738f37329db3b4"
+      },
+      "code": 1,
+      "stdout": "Auto-merging t.md\nCONFLICT (content): Merge conflict in t.md\nAutomatic merge failed; fix conflicts and then commit the result.\n",
+      "left": "tree 80a6599e9f793e4466f1f1a1bc7d14a696d3e686\nparents 70e0808522176c1e44bd17fbbc02f0a8fa6837f6\nchanged t.md\n100644 da1d0ba126dce0c791d9987c0f8010261e4d77f9 1 t.md\n100644 231f46402534458d6caa667c68679e4db7356130 2 t.md\n100644 09a72ad767fdca8f6bf28d6737b5d7a8057d8940 3 t.md\nfile t.md\n```\n| x | y |\n```\n\n# T\n\n| key | value |\n| --- | --- |\n| a | 1 |\n| b | 2 |\n<<<<<<< HEAD\n| c | 3 |\n=======\n| d | 4 |\n>>>>>>> side\n\nMERGE_HEAD\n7361649fdfd869c645e421fe5b738f37329db3b4\nMERGE_MSG\nMerge branch 'side'\n\n# Conflicts:\n#\tt.md\n"
+    },
+    {
+      "arguments": [
+        "merge",
+        "-q",
+        "--no-edit",
+        "side"
+      ],
+      "head": "4db80fa1747ba044630fcdfd284f5f2b6a9812a6",
+      "branch": "main",
+      "refs": {
+        "refs/heads/side": "a2dd3ec718e15e84cb55fe4e2e9a7f6efeec87e8"
+      },
+      "code": 1,
+      "stdout": "Auto-merging t.md\nCONFLICT (content): Merge conflict in t.md\nAutomatic merge failed; fix conflicts and then commit the result.\n",
+      "left": "tree 7618de3ec4fc84e16c034a39da3ecfca47f0e44c\nparents 9257846b4cc242562c73306353ecf19393d48758\nchanged t.md\n100644 eec1b85da29217e4702e6304659ba65a93862476 1 t.md\n100644 59119bfe49191ec92b618d62f5ca673c1bc86a26 2 t.md\n100644 78d334bbe74aea7018b6c74c2e3d84f01f5b9a40 3 t.md\nfile t.md\n# T\n\n| key | value |\n| --- | --- |\n| a | 1 |\n| b | 2 |\n<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> side\n\nMERGE_HEAD\na2dd3ec718e15e84cb55fe4e2e9a7f6efeec87e8\nMERGE_MSG\nMerge branch 'side'\n\n# Conflicts:\n#\tt.md\n"
+    },
+    {
+      "arguments": [
+        "merge",
+        "-q",
+        "--no-edit",
+        "side"
+      ],
+      "head": "516aace88d67d1644518b1643402c37361f16bf4",
+      "branch": "main",
+      "refs": {
+        "refs/heads/side": "042870cb444017e5232804c96f3daca5f874a0a9"
+      },
+      "code": 1,
+      "stdout": "Auto-merging t.md\nCONFLICT (add/add): Merge conflict in t.md\nAutomatic merge failed; fix conflicts and then commit the result.\n",
+      "left": "tree b125806f89f7aee04caae224033ca9ce0d35cf7b\nparents 5e85dcce3c60f58ab334c5a465579978b1cbef34\nchanged t.md\n100644 280cd6d2c86d94a0025f130c6d597de1da677051 2 t.md\n100644 f71cefbd715aff7c57e02502f9eea029d6ff00d8 3 t.md\n100644 587be6b4c3f93f93c489c0111bba5596147a26cb 0 x.txt\nfile t.md\n# T\n\n| key | value |\n| --- | --- |\n| a | 1 |\n| b | 2 |\n<<<<<<< HEAD\n| c | 3 |\n=======\n| d | 4 |\n>>>>>>> side\n\nMERGE_HEAD\n042870cb444017e5232804c96f3daca5f874a0a9\nMERGE_MSG\nMerge branch 'side'\n\n# Conflicts:\n#\tt.md\n"
+    },
+    {
+      "arguments": [
+        "merge",
+        "-q",
+        "--no-edit",
+        "side"
+      ],
+      "head": "5298f96091e1e53bcf91b2ef5b68608b66eae4df",
+      "branch": "main",
+      "refs": {
+        "refs/heads/side": "dfa70bc7346adf48a50641c59b782aeb281cb955"
+      },
+      "code": 1,
+      "stdout": "Auto-merging t.md\nCONFLICT (content): Merge conflict in t.md\nAutomatic merge failed; fix conflicts and then commit the result.\n",
+      "left": "tree 71ae277d0e67a33bec61465b3b55725ede8362f4\nparents 9257846b4cc242562c73306353ecf19393d48758\nchanged t.md\n100644 eec1b85da29217e4702e6304659ba65a93862476 1 t.md\n100644 f2002ecc270e1534835959af4a7c7413575f4159 2 t.md\n100644 025545eb806e32f06791aa9109fdcdff94e8f7d3 3 t.md\nfile t.md\n# T\n\n| key | value |\n| --- | --- |\n| a | 1 |\n<<<<<<< HEAD\n| b | 2 | extra |\n=======\n| b | 3 |\n>>>>>>> side\n\nMERGE_HEAD\ndfa70bc7346adf48a50641c59b782aeb281cb955\nMERGE_MSG\nMerge branch 'side'\n\n# Conflicts:\n#\tt.md\n"
+    },
+    {
+      "arguments": [
+        "merge",
+        "-q",
+        "--no-edit",
+        "side"
+      ],
+      "head": "5350a70d1f05ab95bbffd1b9277231b54afbfeab",
+      "branch": "main",
+      "refs": {
+        "refs/heads/side": "4584ff23a6c93ed8b2c8a634971446b4718fe1e6"
+      },
+      "code": 1,
+      "stdout": "Auto-merging t.md\nCONFLICT (content): Merge conflict in t.md\nAutomatic merge failed; fix conflicts and then commit the result.\n",
+      "left": "tree 8a6ed7f4973d1211f1a76f1eb88e05426bd500a4\nparents 9257846b4cc242562c73306353ecf19393d48758\nchanged t.md\n100644 eec1b85da29217e4702e6304659ba65a93862476 1 t.md\n100644 bb031a6aa4966e00fa1dd765c93277b4326e7796 2 t.md\n100644 02ab3fd7eee2ee46f7afc9447901d43f31265e52 3 t.md\nfile t.md\n# T\n\n| key | value |\n| --- | --- |\n| a | 1 |\n<<<<<<< HEAD\n| z | 2 |\n=======\n| b | 9 |\n>>>>>>> side\n\nMERGE_HEAD\n4584ff23a6c93ed8b2c8a634971446b4718fe1e6\nMERGE_MSG\nMerge branch 'side'\n\n# Conflicts:\n#\tt.md\n"
+    },
+    {
+      "arguments": [
+        "merge",
+        "-q",
+        "--no-edit",
+        "side"
+      ],
+      "head": "584dabf1691c11247d8a10ae12f4702872c2c3ef",
+      "branch": "main",
+      "refs": {
+        "refs/heads/side": "67f23ef736c8e57e4619f7caaf819567058d0f6c"
+      },
+      "code": 1,
+      "stdout": "Auto-merging other.txt\nCONFLICT (content): Merge conflict in other.txt\nAutomatic merge failed; fix conflicts and then commit the result.\n",
+      "left": "tree e45bfb2eacf75eb63b523cc3db43e77e601b5dd5\nparents 930579fff21cfee8b73e7b5d2c03c1bbdd31458d\nchanged other.txt\n100644 78981922613b2afb6025042ff6bd878ac1994e85 1 other.txt\n100644 61780798228d17af2d34fce4cfbdf35556832472 2 other.txt\n100644 f2ad6c76f0115a6ba5b00456a849810e7ec0af20 3 other.txt\nfile other.txt\n<<<<<<< HEAD\nb\n=======\nc\n>>>>>>> side\n\nMERGE_HEAD\n67f23ef736c8e57e4619f7caaf819567058d0f6c\nMERGE_MSG\nMerge branch 'side'\n\n# Conflicts:\n#\tother.txt\n"
+    },
+    {
+      "arguments": [
+        "merge",
+        "-q",
+        "--no-edit",
+        "side"
+      ],
+      "head": "5a09505c79878ef4b6d1c6ce8c9db3b33e9b9d68",
+      "branch": "main",
+      "refs": {
+        "refs/heads/side": "bf2a3b5c67c4617c210e91cdc7cbf8657c5da59c"
+      },
+      "code": 1,
+      "stdout": "Auto-merging t.md\nCONFLICT (content): Merge conflict in t.md\nAutomatic merge failed; fix conflicts and then commit the result.\n",
+      "left": "tree ccaccc442cea7d32f2a7183ffe1aec378916f430\nparents e2f58ea217d796ee00f1a4346a01e1c0350e2dad\nchanged t.md\n100644 aeb0589be62d2703200443afca5d2bc85b0101a4 1 t.md\n100644 ca6dda112bf887c2a25f80be2ee20498cce08044 2 t.md\n100644 ca21b456ba4ce838fd907e04ee6020638e1d1d9a 3 t.md\nfile t.md\n| key | value |\n| --- |\n| a | 1 |\n<<<<<<< HEAD\n| b | 2 |\n=======\n| c | 3 |\n>>>>>>> side\n\nMERGE_HEAD\nbf2a3b5c67c4617c210e91cdc7cbf8657c5da59c\nMERGE_MSG\nMerge branch 'side'\n\n# Conflicts:\n#\tt.md\n"
+    },
+    {
+      "arguments": [
+        "merge",
+        "-q",
+        "--no-edit",
+        "side"
+      ],
+      "head": "6164426c9e3278a94a237552b2a232ceb2e1f28d",
+      "branch": "main",
+      "refs": {
+        "refs/heads/side": "421f973e7b070924fbe80b4e6382cce01cb5aae9"
+      },
+      "code": 1,
+      "stdout": "Auto-merging t.md\nCONFLICT (content): Merge conflict in t.md\nAutomatic merge failed; fix conflicts and then commit the result.\n",
+      "left": "tree ea2f51c74a6ddf311ee850defcfc869f1b981c03\nparents c83ffbe7efb0a961861f0ad5aca0b2dea8379746\nchanged t.md\n100644 4d3fb04ef75c19fe076985806580e7b6ed40e6eb 1 t.md\n100644 43fd425c3a237a1a4330e9d147fed612f28b6ddb 2 t.md\n100644 05539d436301ef378ae68b75ec923d85ea886e0b 3 t.md\nfile t.md\n| k | v |\n| --- | --- |\n<<<<<<< HEAD\n| a | 10 |\n| b | 2 |\n| c | 30 |\n=======\n| a | 1 |\n| b | 20 |\n| c | 3 |\n>>>>>>> side\n\nMERGE_HEAD\n421f973e7b070924fbe80b4e6382cce01cb5aae9\nMERGE_MSG\nMerge branch 'side'\n\n# Conflicts:\n#\tt.md\n"
+    },
+    {
+      "arguments": [
+        "merge",
+        "-q",
+        "--no-edit",
+        "side"
+      ],
+      "head": "7f5b583b69e52d523d1e8911816cf83b2524bccb",
+      "branch": "main",
+      "refs": {
+        "refs/heads/side": "98f15ba6b117e5a9abc91f36d6de5b12adb34c90"
+      },
+      "code": 1,
+      "stdout": "Auto-merging t.md\nCONFLICT (content): Merge conflict in t.md\nAutomatic merge failed; fix conflicts and then commit the result.\n",
+      "left": "tree f575e230c809050cb7579b4eaa9c3c780f40ce1e\nparents d028ef8ba38a83c6543b13720276547d57661820\nchanged t.md\n100644 456a5f5a867584f3034d4b6a7ca5137591cb35ba 1 t.md\n100644 5116240b5866be86404859478a8f3faa00105c1e 2 t.md\n100644 809a08ed57ed285da6ea9c1e35d8d7ce955d0fbe 3 t.md\nfile t.md\n# T\n\n| key | value |\n| --- | --- |\n| a | 1 |\n| b | 2 |\n<<<<<<< HEAD\n| c | 3 |\n=======\n| d | 4 |\n>>>>>>> side\n\nMERGE_HEAD\n98f15ba6b117e5a9abc91f36d6de5b12adb34c90\nMERGE_MSG\nMerge branch 'side'\n\n# Conflicts:\n#\tt.md\n"
+    },
+    {
+      "arguments": [
+        "merge",
+        "-q",
+        "--no-edit",
+        "side"
+      ],
+      "head": "8d2ecbd93ac3aad394495bc700e3bb79777576fe",
+      "branch": "main",
+      "refs": {
+        "refs/heads/side": "31f916f2094a8278b7a6d32469be0918f2c2a9cd"
+      },
+      "code": 1,
+      "stdout": "Auto-merging -\nCONFLICT (content): Merge conflict in -\nAuto-merging a b.md\nCONFLICT (content): Merge conflict in a b.md\nAutomatic merge failed; fix conflicts and then commit the result.\n",
+      "left": "tree 3d96bfd70ad4131656dd807f145f37a8f68d8958\nparents ea9aa38820d4d9f2665e803d8a65b87515bcef4c\nchanged -\nchanged a b.md\n100644 78981922613b2afb6025042ff6bd878ac1994e85 1 -\n100644 61780798228d17af2d34fce4cfbdf35556832472 2 -\n100644 f2ad6c76f0115a6ba5b00456a849810e7ec0af20 3 -\n100644 eec1b85da29217e4702e6304659ba65a93862476 1 a b.md\n100644 280cd6d2c86d94a0025f130c6d597de1da677051 2 a b.md\n100644 f71cefbd715aff7c57e02502f9eea029d6ff00d8 3 a b.md\nfile -\n<<<<<<< HEAD\nb\n=======\nc\n>>>>>>> side\n\nfile a b.md\n# T\n\n| key | value |\n| --- | --- |\n| a | 1 |\n| b | 2 |\n<<<<<<< HEAD\n| c | 3 |\n=======\n| d | 4 |\n>>>>>>> side\n\nMERGE_HEAD\n31f916f2094a8278b7a6d32469be0918f2c2a9cd\nMERGE_MSG\nMerge branch 'side'\n\n# Conflicts:\n#\t-\n#\ta b.md\n"
+    },
+    {
+      "arguments": [
+        "merge",
+        "-q",
+        "--no-edit",
+        "side"
+      ],
+      "head": "aa20345b82ef5591c434f2b6b81dadb48e338321",
+      "branch": "main",
+      "refs": {
+        "refs/heads/side": "f9cd7bb544032ce107cabb0d5e6f8f74af15371f"
+      },
+      "code": 1,
+      "stdout": "Auto-merging t.md\nCONFLICT (content): Merge conflict in t.md\nAutomatic merge failed; fix conflicts and then commit the result.\n",
+      "left": "tree 6f5fe3beb8647db060627b16b23b6b7cc1bb84ea\nparents 9257846b4cc242562c73306353ecf19393d48758\nchanged t.md\n100644 eec1b85da29217e4702e6304659ba65a93862476 1 t.md\n100644 439b42e7a3358fd9f3a25875a273056950e89e9b 2 t.md\n100644 f71cefbd715aff7c57e02502f9eea029d6ff00d8 3 t.md\nfile t.md\n# T\n\n| key | value |\n| --- | --- |\n| a | 1 |\n| b | 2 |\n<<<<<<< HEAD\n| c | 3 |\n| --- | --- |\n=======\n| d | 4 |\n>>>>>>> side\n\nMERGE_HEAD\nf9cd7bb544032ce107cabb0d5e6f8f74af15371f\nMERGE_MSG\nMerge branch 'side'\n\n# Conflicts:\n#\tt.md\n"
+    },
+    {
+      "arguments": [
+        "merge",
+        "-q",
+        "--no-edit",
+        "side"
+      ],
+      "head": "abd969eb97e3aeda2ffc2e2f918e7dd614486b3e",
+      "branch": "main",
+      "refs": {
+        "refs/heads/side": "dfa70bc7346adf48a50641c59b782aeb281cb955"
+      },
+      "code": 1,
+      "stdout": "Auto-merging t.md\nCONFLICT (content): Merge conflict in t.md\nAutomatic merge failed; fix conflicts and then commit the result.\n",
+      "left": "tree 351ee60cde7bbb44ac688a10f5ad8ea6b86548e5\nparents 9257846b4cc242562c73306353ecf19393d48758\nchanged t.md\n100644 eec1b85da29217e4702e6304659ba65a93862476 1 t.md\n100644 b17f9abc2df39fd863d29e7446a89b393fb9b21a 2 t.md\n100644 025545eb806e32f06791aa9109fdcdff94e8f7d3 3 t.md\nfile t.md\n# T\n\n| key | value |\n| --- | --- |\n| a | 1 |\n<<<<<<< HEAD\nb is 2\n=======\n| b | 3 |\n>>>>>>> side\n\nMERGE_HEAD\ndfa70bc7346adf48a50641c59b782aeb281cb955\nMERGE_MSG\nMerge branch 'side'\n\n# Conflicts:\n#\tt.md\n"
+    },
+    {
+      "arguments": [
+        "merge",
+        "-q",
+        "--no-edit",
+        "side"
+      ],
+      "head": "b11325cd30cf105f11023cb31abbe6c8ec8926fd",
+      "branch": "main",
+      "refs": {
+        "refs/heads/side": "5b30dedd0b6d356c3bf0464cf6a051d7159a9d84"
+      },
+      "code": 1,
+      "stdout": "Auto-merging t.md\nCONFLICT (content): Merge conflict in t.md\nAutomatic merge failed; fix conflicts and then commit the result.\n",
+      "left": "tree af41ac7c1109c31193b059530a26c00e8f15544f\nparents 856f90fea2891a467c4836034ba41a7c8e64b88d\nchanged t.md\n100644 13f78ef879ac36e8785f6b7bb61a9fd2cc691441 1 t.md\n100644 6a8bb3995b5640378ff7cad2a8177efd3f0bb0dd 2 t.md\n100644 ca1d14314fe92d1a4f4cf83b729fbad8e53804fb 3 t.md\nfile t.md\n|k|v|w|\n|-|-|-|\n<<<<<<< HEAD\n|a\\|x|ONE|two|\n=======\n|a\\|x|one|TWO|\n>>>>>>> side\n\nMERGE_HEAD\n5b30dedd0b6d356c3bf0464cf6a051d7159a9d84\nMERGE_MSG\nMerge branch 'side'\n\n# Conflicts:\n#\tt.md\n"
+    },
+    {
+      "arguments": [
+        "merge",
+        "-q",
+        "--no-edit",
+        "side"
+      ],
+      "head": "b1e808995c80ea1cdd58d5ad89a0ac55d9eed21f",
+      "branch": "main",
+      "refs": {
+        "refs/heads/side": "10b9d6f16fc521a47466de00b170498419cc1a92"
+      },
+      "code": 1,
+      "stdout": "Auto-merging t.md\nCONFLICT (content): Merge conflict in t.md\nAutomatic merge failed; fix conflicts and then commit the result.\n",
+      "left": "tree b99fd2cde5ff91bf364596e65967c5f82742f676\nparents 0e1ecd27220719a8d961131cbe9bcc9e855965ea\nchanged t.md\n100644 4a012a0de72eb83163dc8cf64eaffd5b74516a44 1 t.md\n100644 2da728c8ce66b5aabc0c3736b0b491f8b9066e87 2 t.md\n100644 09d3fccd5a07910396fda1c8cd0095e435bbee6a 3 t.md\nfile t.md\n| key | value |\n| --- | --- |\n<<<<<<< HEAD\n| a | 9 |\n| a | 2 |\n=======\n| a | 1 |\n| a | 9 |\n>>>>>>> side\n\nMERGE_HEAD\n10b9d6f16fc521a47466de00b170498419cc1a92\nMERGE_MSG\nMerge branch 'side'\n\n# Conflicts:\n#\tt.md\n"
+    },
+    {
+      "arguments": [
+        "merge",
+        "-q",
+        "--no-edit",
+        "side"
+      ],
+      "head": "b364c46c40c1072fa11588b14aeaad2c079eafb2",
+      "branch": "main",
+      "refs": {
+        "refs/heads/side": "aa65f97a678bd3fb64e50967d96356e708625a25"
+      },
+      "code": 1,
+      "stdout": "Auto-merging t.md\nCONFLICT (content): Merge conflict in t.md\nAutomatic merge failed; fix conflicts and then commit the result.\n",
+      "left": "tree 315a3d692fca5521d05eba32c1abe40d5487e7df\nparents a83cf8986daa0a4c0972ed78b1e77e982ca09c6b\nchanged t.md\n100644 db61ca3882c206608129f5d95f571718e34e1fe8 1 t.md\n100644 1acd671c5426514efaa2ed67dfd9c8cc97ede3ee 2 t.md\n100644 fd21de0ea8c0c7b213682951d58f91d38470d37b 3 t.md\nfile t.md\n    ```\n\n# T\n\n| key | value |\n| --- | --- |\n| a | 1 |\n| b | 2 |\n<<<<<<< HEAD\n| c | 3 |\n=======\n| d | 4 |\n>>>>>>> side\n\nMERGE_HEAD\naa65f97a678bd3fb64e50967d96356e708625a25\nMERGE_MSG\nMerge branch 'side'\n\n# Conflicts:\n#\tt.md\n"
+    },
+    {
+      "arguments": [
+        "merge",
+        "-q",
+        "--no-edit",
+        "side"
+      ],
+      "head": "b3a912c5468bb1221565e9ec4bf3f0e9122ec125",
+      "branch": "main",
+      "refs": {
+        "refs/heads/side": "9c3833ca138ff5495ed2a1cdf017753efa4e28e8"
+      },
+      "code": 1,
+      "stdout": "Auto-merging t.md\nCONFLICT (content): Merge conflict in t.md\nAutomatic merge failed; fix conflicts and then commit the result.\n",
+      "left": "tree 1dbaa587a9a68a4530b672ddeb1ee0ab648d7398\nparents ed0f16dd1b611cec2b9ea75ac85796ce2256e74f\nchanged t.md\n100644 12302fc16df6aeb1bc04478d8e5f63616e5d75b6 1 t.md\n100644 34f41a0fcbd96f5a48cc1c4a089ee3f16c5ec1c3 2 t.md\n100644 33bd9792058c4ca0a41ad454b5a64ff57bdf8ffb 3 t.md\nfile t.md\n```\n# T\n\n| key | value |\n| --- | --- |\n| a | 1 |\n| b | 2 |\n<<<<<<< HEAD\n| c | 3 |\n=======\n| d | 4 |\n>>>>>>> side\n```\n\nMERGE_HEAD\n9c3833ca138ff5495ed2a1cdf017753efa4e28e8\nMERGE_MSG\nMerge branch 'side'\n\n# Conflicts:\n#\tt.md\n"
+    },
+    {
+      "arguments": [
+        "merge",
+        "-q",
+        "--no-edit",
+        "side"
+      ],
+      "head": "bac751a56dc53e0b9ce6413b95f304f6d4e5b3c6",
+      "branch": "main",
+      "refs": {
+        "refs/heads/side": "dc5912bbc8de47468906fd6074b8fe39315360fe"
+      },
+      "code": 1,
+      "stdout": "warning: Cannot merge binary files: t.md (HEAD vs. side)\nAuto-merging t.md\nCONFLICT (content): Merge conflict in t.md\nAutomatic merge failed; fix conflicts and then commit the result.\n",
+      "left": "tree 645bb3cebe891b25111cabcb981ffdf91a28850f\nparents 586fd208258cac704e3f2e6f8d65072c585db5a3\nchanged t.md\n100644 0743be0f50d02ce3c33624c3ec07da4a1fa3159b 1 t.md\n100644 2e1e6f54067cf52532c7101a6493664b0fc85ce9 2 t.md\n100644 754caf16519231d849a62154cbfb5aa9ec819817 3 t.md\nfile t.md\ny\u0000\n\nMERGE_HEAD\ndc5912bbc8de47468906fd6074b8fe39315360fe\nMERGE_MSG\nMerge branch 'side'\n\n# Conflicts:\n#\tt.md\n"
+    },
+    {
+      "arguments": [
+        "merge",
+        "-q",
+        "--no-edit",
+        "side"
+      ],
+      "head": "bd78ee63b9f1586a697b394403fd2294607c9f5a",
+      "branch": "main",
+      "refs": {
+        "refs/heads/side": "6823c9aa17c338e55309bcedd4718e35ec16fde6"
+      },
+      "code": 1,
+      "stdout": "Auto-merging t.md\nCONFLICT (content): Merge conflict in t.md\nAutomatic merge failed; fix conflicts and then commit the result.\n",
+      "left": "tree c6d4f41c3ce851aa7499c4984ea2c65c82647e23\nparents 9257846b4cc242562c73306353ecf19393d48758\nchanged t.md\n100644 eec1b85da29217e4702e6304659ba65a93862476 1 t.md\n100644 025545eb806e32f06791aa9109fdcdff94e8f7d3 2 t.md\n100644 de4012116455f45e05fefe19ebefd147ac84ae28 3 t.md\nfile t.md\n# T\n\n| key | value |\n| --- | --- |\n| a | 1 |\n| b | 3 |\n<<<<<<< HEAD\n=======\n| c | 5 |\n>>>>>>> side\n\nMERGE_HEAD\n6823c9aa17c338e55309bcedd4718e35ec16fde6\nMERGE_MSG\nMerge branch 'side'\n\n# Conflicts:\n#\tt.md\n"
+    },
+    {
+      "arguments": [
+        "merge",
+        "-q",
+        "--no-edit",
+        "side"
+      ],
+      "head": "bd78ee63b9f1586a697b394403fd2294607c9f5a",
+      "branch": "main",
+      "refs": {
+        "refs/heads/side": "85ebfd157a104ff5516ff12d203870e9d593f225"
+      },
+      "code": 1,
+      "stdout": "Auto-merging t.md\nCONFLICT (content): Merge conflict in t.md\nAutomatic merge failed; fix conflicts and then commit the result.\n",
+      "left": "tree c6d4f41c3ce851aa7499c4984ea2c65c82647e23\nparents 9257846b4cc242562c73306353ecf19393d48758\nchanged t.md\n100644 eec1b85da29217e4702e6304659ba65a93862476 1 t.md\n100644 025545eb806e32f06791aa9109fdcdff94e8f7d3 2 t.md\n100644 912134d6b90a448fcbacaebda1f20c512e8cda13 3 t.md\nfile t.md\n# T\n\n| key | value |\n| --- | --- |\n| a | 1 |\n<<<<<<< HEAD\n| b | 3 |\n=======\n| b | 4 |\n>>>>>>> side\n\nMERGE_HEAD\n85ebfd157a104ff5516ff12d203870e9d593f225\nMERGE_MSG\nMerge branch 'side'\n\n# Conflicts:\n#\tt.md\n"
+    },
+    {
+      "arguments": [
+        "merge",
+        "-q",
+        "--no-edit",
+        "side"
+      ],
+      "head": "bf117a408ad762a56b2f8cd7ca7fe3ba0eccff5f",
+      "branch": "main",
+      "refs": {
+        "refs/heads/side": "8501d682ca0cb1c953424ce417a3d7368b1de2de"
+      },
+      "code": 1,
+      "stdout": "Auto-merging t.md\nCONFLICT (content): Merge conflict in t.md\nAutomatic merge failed; fix conflicts and then commit the result.\n",
+      "left": "tree 346e099706675469b185711eeb981b9a5a1870d3\nparents 5302112287fdb99b63ccb9e2052411630e3df4c1\nchanged t.md\n100644 cc018b9fa374605afb9ac79ebf2d800cd603668a 1 t.md\n100644 0effaf75d2fce4dd7e35a6ada9e7df1ea6a99b62 2 t.md\n100644 9ca8cfa979b4a90fcfe618f2dddb418e2171b1e5 3 t.md\nfile t.md\n| key | v | w |\n| --- | --- | --- |\n<<<<<<< HEAD\n| a | 2 | y |\n=======\n| a | 2 | z |\n>>>>>>> side\n\nMERGE_HEAD\n8501d682ca0cb1c953424ce417a3d7368b1de2de\nMERGE_MSG\nMerge branch 'side'\n\n# Conflicts:\n#\tt.md\n"
+    },
+    {
+      "arguments": [
+        "merge",
+        "-q",
+        "--no-edit",
+        "side"
+      ],
+      "head": "cf73e5a7f26482689e16dbe62af4ee1dbb06eaec",
+      "branch": "main",
+      "refs": {
+        "refs/heads/side": "4c77d033cb4b53b9ff9bbbd8d8c2dd16141421d5"
+      },
+      "code": 1,
+      "stdout": "Auto-merging t.md\nCONFLICT (content): Merge conflict in t.md\nAutomatic merge failed; fix conflicts and then commit the result.\n",
+      "left": "tree 39d27c001c7d2910599012b83c2b9fe91ba1d40e\nparents 948e3dbcd66b9e3220547dcfe29b5f2482606f95\nchanged t.md\n100644 83db9d7310598055458b28314cc81474c8ed371e 1 t.md\n100644 bd34f8f114190e01ae00e95f93d08c05daec8696 2 t.md\n100644 04a99c77e2ae9e94a4fb2130c841f33302959238 3 t.md\nfile t.md\n| key | value |\n| --- | --- |\n<<<<<<< HEAD\n| a \\| y | 1 |\n=======\n| a \\| x | 2 |\n>>>>>>> side\n\nMERGE_HEAD\n4c77d033cb4b53b9ff9bbbd8d8c2dd16141421d5\nMERGE_MSG\nMerge branch 'side'\n\n# Conflicts:\n#\tt.md\n"
+    },
+    {
+      "arguments": [
+        "merge",
+        "-q",
+        "--no-edit",
+        "side"
+      ],
+      "head": "d398f9d493858709e344cc439a2982462c07d045",
+      "branch": "main",
+      "refs": {
+        "refs/heads/side": "ff9cb277e4aee1563030498493bdd00503b71d6b"
+      },
+      "code": 1,
+      "stdout": "Auto-merging t.md\nCONFLICT (content): Merge conflict in t.md\nAutomatic merge failed; fix conflicts and then commit the result.\n",
+      "left": "tree d97639f1f176c93f645b39acc2a9f69821dde917\nparents 5cde364d1e6fa90532d0db7e8615d4484e5b9b72\nchanged t.md\n100644 ae397d0b2784f2fc1710d73e7b744e8964a9228d 1 t.md\n100644 ebe6a4f62af5d14e713a6756bed8614f2ae2015d 2 t.md\n100644 70e2aaf7e41405b770998f542ced10386f404ebe 3 t.md\nfile t.md\nx\n<<<<<<< HEAD\n01\n=======\n1.0\n>>>>>>> side\ny\n\nMERGE_HEAD\nff9cb277e4aee1563030498493bdd00503b71d6b\nMERGE_MSG\nMerge branch 'side'\n\n# Conflicts:\n#\tt.md\n"
+    },
+    {
+      "arguments": [
+        "merge",
+        "-q",
+        "--no-edit",
+        "side"
+      ],
+      "head": "d688cea91299cca3a793528ea20ae120accc2f35",
+      "branch": "main",
+      "refs": {
+        "refs/heads/side": "31ed4b100eabe22df6ec2a98debf0baa74d44d94"
+      },
+      "code": 1,
+      "stdout": "Auto-merging  \nCONFLICT (content): Merge conflict in  \nAuto-merging t.md\nCONFLICT (content): Merge conflict in t.md\nAutomatic merge failed; fix conflicts and then commit the result.\n",
+      "left": "tree 84e197b661b7e0ae92139da7a10ea50d99247917\nparents a774ca439de4313f8ab95a4cda24745b4606cec1\nchanged  \nchanged t.md\n100644 78981922613b2afb6025042ff6bd878ac1994e85 1  \n100644 61780798228d17af2d34fce4cfbdf35556832472 2  \n100644 f2ad6c76f0115a6ba5b00456a849810e7ec0af20 3  \n100644 eec1b85da29217e4702e6304659ba65a93862476 1 t.md\n100644 280cd6d2c86d94a0025f130c6d597de1da677051 2 t.md\n100644 f71cefbd715aff7c57e02502f9eea029d6ff00d8 3 t.md\nfile  \n<<<<<<< HEAD\nb\n=======\nc\n>>>>>>> side\n\nfile t.md\n# T\n\n| key | value |\n| --- | --- |\n| a | 1 |\n| b | 2 |\n<<<<<<< HEAD\n| c | 3 |\n=======\n| d | 4 |\n>>>>>>> side\n\nMERGE_HEAD\n31ed4b100eabe22df6ec2a98debf0baa74d44d94\nMERGE_MSG\nMerge branch 'side'\n\n# Conflicts:\n#\t \n#\tt.md\n"
+    },
+    {
+      "arguments": [
+        "merge",
+        "-q",
+        "--no-edit",
+        "side"
+      ],
+      "head": "dbb18c8faac8d9a2383f062715c9c3e59a9200cd",
+      "branch": "main",
+      "refs": {
+        "refs/heads/side": "581724ca2e4f6039d71df0894fb52d2f13ebf191"
+      },
+      "code": 1,
+      "stdout": "Auto-merging t.md\nCONFLICT (content): Merge conflict in t.md\nAutomatic merge failed; fix conflicts and then commit the result.\n",
+      "left": "tree bf439d3057e23ee347adb64ba3ef0fe3f4090d2e\nparents 9257846b4cc242562c73306353ecf19393d48758\nchanged t.md\n100644 eec1b85da29217e4702e6304659ba65a93862476 1 t.md\n100644 3df482595aeed2cc1d960951c931deb89557e1b6 2 t.md\n100644 5dfdf4f8b873a336c2a268e79c79174ec2777aa2 3 t.md\nfile t.md\n# T\n\n| key | value |\n| --- | --- |\n| a | 1 |\n| b | 2 |\n| c | 3 |\n<<<<<<< HEAD\n| d | 4 |\n=======\n| e | 5 |\n>>>>>>> side\n\nMERGE_HEAD\n581724ca2e4f6039d71df0894fb52d2f13ebf191\nMERGE_MSG\nMerge branch 'side'\n\n# Conflicts:\n#\tt.md\n"
+    },
+    {
+      "arguments": [
+        "merge",
+        "-q",
+        "--no-edit",
+        "side"
+      ],
+      "head": "e2e7fd2a1435dc4aaca7e18e275ac491bc928869",
+      "branch": "main",
+      "refs": {
+        "refs/heads/side": "122c059e3edd3cc89d99c03b96d758596e2f48e1"
+      },
+      "code": 1,
+      "stdout": "Auto-merging t.md\nCONFLICT (content): Merge conflict in t.md\nAutomatic merge failed; fix conflicts and then commit the result.\n",
+      "left": "tree a97f85ea182ddc015f4179fc8f1d70bbc6845d1d\nparents 9257846b4cc242562c73306353ecf19393d48758\nchanged t.md\n100644 eec1b85da29217e4702e6304659ba65a93862476 1 t.md\n100644 5675c84a03393220ab957fd0afc5d783f0cab4db 2 t.md\n100644 f9608edc8429381b191e0652576dfa62f22b871f 3 t.md\nfile t.md\n# T\n\n| key | value |\n| --- | --- |\n<<<<<<< HEAD\n| a | 10 |\n| b | 2 |\n=======\n| a | 1 |\n| b | 20 |\n>>>>>>> side\n\nMERGE_HEAD\n122c059e3edd3cc89d99c03b96d758596e2f48e1\nMERGE_MSG\nMerge branch 'side'\n\n# Conflicts:\n#\tt.md\n"
+    },
+    {
+      "arguments": [
+        "merge",
+        "-q",
+        "--no-edit",
+        "side"
+      ],
+      "head": "f32ff59165452aea502634bac57e3d4c075fce77",
+      "branch": "main",
+      "refs": {
+        "refs/heads/side": "bfe19d8f56c83e2f8fb9c2ddef103830699e35cc"
+      },
+      "code": 1,
+      "stdout": "Auto-merging t.md\nCONFLICT (content): Merge conflict in t.md\nAutomatic merge failed; fix conflicts and then commit the result.\n",
+      "left": "tree d78c66aca013d51f39b63346501a5e710416d8ed\nparents 2a9304d6e331a5b7ad69f257dca54997b57bc1e9\nchanged t.md\n100644 33129c9c8f8af5ce244b191c9adf57a9b05c6c1a 1 t.md\n100644 2561faaa05bd7dcce29e942519443e72edad2a28 2 t.md\n100644 7195f8ee2cc59b8244d5f47f498672444a096a1f 3 t.md\nfile t.md\n| key | value |\n| --- | --- |\n<<<<<<< HEAD\n| a | one X two |\n=======\n| a | one Y two |\n>>>>>>> side\n\nMERGE_HEAD\nbfe19d8f56c83e2f8fb9c2ddef103830699e35cc\nMERGE_MSG\nMerge branch 'side'\n\n# Conflicts:\n#\tt.md\n"
+    },
+    {
+      "arguments": [
+        "merge",
+        "-q",
+        "--no-edit",
+        "side"
+      ],
+      "head": "f54849786745540131a0b5402bd0c51d20d46ace",
+      "branch": "main",
+      "refs": {
+        "refs/heads/side": "cfa3f1281f5fde216bff1bff8793f868b5a03ca7"
+      },
+      "code": 1,
+      "stdout": "Auto-merging t.md\nCONFLICT (content): Merge conflict in t.md\nAutomatic merge failed; fix conflicts and then commit the result.\n",
+      "left": "tree 998661beb374dcace7781b54f1f845a2fe1570b7\nparents 21aa34820675e9377f7b852366f78181ba6cf6ed\nchanged t.md\n100644 ea2228fec81fd0759f8f481fa0077775598e4a1d 1 t.md\n100644 56dbed15c200419afb00c90fdfdcecff5a797a8b 2 t.md\n100644 f66362519a5db5557fe18ab4a9012ec8c6b1c8a9 3 t.md\nfile t.md\n````\n```\n# T\n\n| key | value |\n| --- | --- |\n| a | 1 |\n| b | 2 |\n<<<<<<< HEAD\n| c | 3 |\n=======\n| d | 4 |\n>>>>>>> side\n```\n````\n\nMERGE_HEAD\ncfa3f1281f5fde216bff1bff8793f868b5a03ca7\nMERGE_MSG\nMerge branch 'side'\n\n# Conflicts:\n#\tt.md\n"
+    },
+    {
+      "arguments": [
+        "merge",
+        "-q",
+        "--no-edit",
+        "side"
+      ],
+      "head": "f5ff4c5b855ae89d2ddf58d05b879bc21302f423",
+      "branch": "main",
+      "refs": {
+        "refs/heads/side": "0e848803fb26de0067374a94cb76960702182edb"
+      },
+      "code": 1,
+      "stdout": "Auto-merging other.txt\nCONFLICT (content): Merge conflict in other.txt\nAuto-merging t.md\nCONFLICT (content): Merge conflict in t.md\nAutomatic merge failed; fix conflicts and then commit the result.\n",
+      "left": "tree f57edfa196303fc93e0558a624048e6df4c2da2d\nparents 897e89cd7f70417a6575826e6118b59483c85a5f\nchanged other.txt\nchanged t.md\n100644 78981922613b2afb6025042ff6bd878ac1994e85 1 other.txt\n100644 61780798228d17af2d34fce4cfbdf35556832472 2 other.txt\n100644 f2ad6c76f0115a6ba5b00456a849810e7ec0af20 3 other.txt\n100644 eec1b85da29217e4702e6304659ba65a93862476 1 t.md\n100644 280cd6d2c86d94a0025f130c6d597de1da677051 2 t.md\n100644 f71cefbd715aff7c57e02502f9eea029d6ff00d8 3 t.md\nfile other.txt\n<<<<<<< HEAD\nb\n=======\nc\n>>>>>>> side\n\nfile t.md\n# T\n\n| key | value |\n| --- | --- |\n| a | 1 |\n| b | 2 |\n<<<<<<< HEAD\n| c | 3 |\n=======\n| d | 4 |\n>>>>>>> side\n\nMERGE_HEAD\n0e848803fb26de0067374a94cb76960702182edb\nMERGE_MSG\nMerge branch 'side'\n\n# Conflicts:\n#\tother.txt\n#\tt.md\n"
+    },
+    {
+      "arguments": [
+        "merge",
+        "-q",
+        "--no-edit",
+        "side"
+      ],
+      "head": "f7776667c331824c6e7fb0f1f0a48e2468793a2b",
+      "branch": "main",
+      "refs": {
+        "refs/heads/side": "dfa70bc7346adf48a50641c59b782aeb281cb955"
+      },
+      "code": 1,
+      "stdout": "Auto-merging t.md\nCONFLICT (content): Merge conflict in t.md\nAutomatic merge failed; fix conflicts and then commit the result.\n",
+      "left": "tree d71640ea837c2e326c885da8e3410b2b783e622b\nparents 9257846b4cc242562c73306353ecf19393d48758\nchanged t.md\n100644 eec1b85da29217e4702e6304659ba65a93862476 1 t.md\n100644 9eccfaab27c8444881acef76d0839750f6a08dcf 2 t.md\n100644 025545eb806e32f06791aa9109fdcdff94e8f7d3 3 t.md\nfile t.md\n# T\n\n| key | value |\n| --- | --- |\n| a | 1 |\n<<<<<<< HEAD\n=======\n| b | 3 |\n>>>>>>> side\n\nMERGE_HEAD\ndfa70bc7346adf48a50641c59b782aeb281cb955\nMERGE_MSG\nMerge branch 'side'\n\n# Conflicts:\n#\tt.md\n"
+    },
+    {
+      "arguments": [
+        "merge",
+        "-q",
+        "--no-edit",
+        "side"
+      ],
+      "head": "f7cbac8be48d48f9dd19eb332b4ade07a90a909e",
+      "branch": "main",
+      "refs": {
+        "refs/heads/side": "9257846b4cc242562c73306353ecf19393d48758"
+      },
+      "code": 0,
+      "stdout": "",
+      "left": "tree 30680de22f705b2eea657e0df87a8ed201825a05\nparents 9257846b4cc242562c73306353ecf19393d48758\n"
+    },
+    {
+      "arguments": [
+        "merge",
+        "-q",
+        "--no-edit",
+        "side"
+      ],
+      "head": "fc5bd64b20e0ef9f49ed14ccfd6e5416fee8184f",
+      "branch": "main",
+      "refs": {
+        "refs/heads/side": "314cf057e744e27d013cc10e9600db2d7fb66efd"
+      },
+      "code": 1,
+      "stdout": "Auto-merging t.md\nCONFLICT (content): Merge conflict in t.md\nAutomatic merge failed; fix conflicts and then commit the result.\n",
+      "left": "tree aebdf24fac8dceb2d7884cf3160a1b39b988013e\nparents d09e57cba917db4d129bb017cc8729cd1e6898db\nchanged t.md\n100644 26004b71b6326fc09f2a983f38d98b5d3431fd21 1 t.md\n100644 f7d02f76eafa52f82695acb1353076bd783bd3e6 2 t.md\n100644 dd4c87a62715fba3b1a4e9bed6fef71844014efc 3 t.md\nfile t.md\n| k | v | w | x |\n| --- | --- | --- | --- |\n<<<<<<< HEAD\n| a | X | 2 | Y |\n=======\n| a | 1 | Z | 3 |\n>>>>>>> side\n\nMERGE_HEAD\n314cf057e744e27d013cc10e9600db2d7fb66efd\nMERGE_MSG\nMerge branch 'side'\n\n# Conflicts:\n#\tt.md\n"
+    },
+    {
+      "arguments": [
+        "merge",
+        "-q",
+        "--no-edit",
+        "side"
+      ],
+      "head": "ff7c89e3ba95c3f182d040126c3c22c3d6b84f87",
+      "branch": "main",
+      "refs": {
+        "refs/heads/side": "414339518fab519bfe4b5b129f9747ea23a540bc"
+      },
+      "code": 1,
+      "stdout": "Auto-merging t.md\nCONFLICT (content): Merge conflict in t.md\nAutomatic merge failed; fix conflicts and then commit the result.\n",
+      "left": "tree b39658398b3f05b7476d6b2fec10057bcd3f76ff\nparents 4c03cfeca7677b7af60255452d1c2961ca9a97d6\nchanged t.md\n100644 b631d70fabf2ffa150ce011ca54c20006c608003 1 t.md\n100644 8fe0b07fca0ce878f8e87512bfb10bed148de57f 2 t.md\n100644 e71561d7b85821a5e4efae062a91cfcd674f3750 3 t.md\nfile t.md\n| a | b |\n| c | d |\n<<<<<<< HEAD\n| e | f |\n=======\n| g | h |\n>>>>>>> side\n\nMERGE_HEAD\n414339518fab519bfe4b5b129f9747ea23a540bc\nMERGE_MSG\nMerge branch 'side'\n\n# Conflicts:\n#\tt.md\n"
+    },
+    {
+      "arguments": [
+        "merge-file",
+        "-p",
+        "--diff3",
+        "--marker-size=32",
+        "-L",
+        "ours",
+        "-L",
+        "base",
+        "-L",
+        "theirs",
+        "ours",
+        "base",
+        "theirs"
+      ],
+      "files": {
+        "base": "12302fc16df6aeb1bc04478d8e5f63616e5d75b6",
+        "ours": "34f41a0fcbd96f5a48cc1c4a089ee3f16c5ec1c3",
+        "theirs": "33bd9792058c4ca0a41ad454b5a64ff57bdf8ffb"
+      },
+      "code": 1,
+      "stdout": "```\n# T\n\n| key | value |\n| --- | --- |\n| a | 1 |\n| b | 2 |\n<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<< ours\n| c | 3 |\n|||||||||||||||||||||||||||||||| base\n================================\n| d | 4 |\n>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>> theirs\n```\n"
+    },
+    {
+      "arguments": [
+        "merge-file",
+        "-p",
+        "--diff3",
+        "--marker-size=32",
+        "-L",
+        "ours",
+        "-L",
+        "base",
+        "-L",
+        "theirs",
+        "ours",
+        "base",
+        "theirs"
+      ],
+      "files": {
+        "base": "13f78ef879ac36e8785f6b7bb61a9fd2cc691441",
+        "ours": "6a8bb3995b5640378ff7cad2a8177efd3f0bb0dd",
+        "theirs": "ca1d14314fe92d1a4f4cf83b729fbad8e53804fb"
+      },
+      "code": 1,
+      "stdout": "|k|v|w|\n|-|-|-|\n<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<< ours\n|a\\|x|ONE|two|\n|||||||||||||||||||||||||||||||| base\n|a\\|x|one|two|\n================================\n|a\\|x|one|TWO|\n>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>> theirs\n"
+    },
+    {
+      "arguments": [
+        "merge-file",
+        "-p",
+        "--diff3",
+        "--marker-size=32",
+        "-L",
+        "ours",
+        "-L",
+        "base",
+        "-L",
+        "theirs",
+        "ours",
+        "base",
+        "theirs"
+      ],
+      "files": {
+        "base": "26004b71b6326fc09f2a983f38d98b5d3431fd21",
+        "ours": "f7d02f76eafa52f82695acb1353076bd783bd3e6",
+        "theirs": "dd4c87a62715fba3b1a4e9bed6fef71844014efc"
+      },
+      "code": 1,
+      "stdout": "| k | v | w | x |\n| --- | --- | --- | --- |\n<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<< ours\n| a | X | 2 | Y |\n|||||||||||||||||||||||||||||||| base\n| a | 1 | 2 | 3 |\n================================\n| a | 1 | Z | 3 |\n>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>> theirs\n"
+    },
+    {
+      "arguments": [
+        "merge-file",
+        "-p",
+        "--diff3",
+        "--marker-size=32",
+        "-L",
+        "ours",
+        "-L",
+        "base",
+        "-L",
+        "theirs",
+        "ours",
+        "base",
+        "theirs"
+      ],
+      "files": {
+        "base": "33129c9c8f8af5ce244b191c9adf57a9b05c6c1a",
+        "ours": "2561faaa05bd7dcce29e942519443e72edad2a28",
+        "theirs": "7195f8ee2cc59b8244d5f47f498672444a096a1f"
+      },
+      "code": 1,
+      "stdout": "| key | value |\n| --- | --- |\n<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<< ours\n| a | one X two |\n|||||||||||||||||||||||||||||||| base\n| a | one two |\n================================\n| a | one Y two |\n>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>> theirs\n"
+    },
+    {
+      "arguments": [
+        "merge-file",
+        "-p",
+        "--diff3",
+        "--marker-size=32",
+        "-L",
+        "ours",
+        "-L",
+        "base",
+        "-L",
+        "theirs",
+        "ours",
+        "base",
+        "theirs"
+      ],
+      "files": {
+        "base": "4a012a0de72eb83163dc8cf64eaffd5b74516a44",
+        "ours": "2da728c8ce66b5aabc0c3736b0b491f8b9066e87",
+        "theirs": "09d3fccd5a07910396fda1c8cd0095e435bbee6a"
+      },
+      "code": 1,
+      "stdout": "| key | value |\n| --- | --- |\n<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<< ours\n| a | 9 |\n| a | 2 |\n|||||||||||||||||||||||||||||||| base\n| a | 1 |\n| a | 2 |\n================================\n| a | 1 |\n| a | 9 |\n>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>> theirs\n"
+    },
+    {
+      "arguments": [
+        "merge-file",
+        "-p",
+        "--diff3",
+        "--marker-size=32",
+        "-L",
+        "ours",
+        "-L",
+        "base",
+        "-L",
+        "theirs",
+        "ours",
+        "base",
+        "theirs"
+      ],
+      "files": {
+        "base": "4d3fb04ef75c19fe076985806580e7b6ed40e6eb",
+        "ours": "43fd425c3a237a1a4330e9d147fed612f28b6ddb",
+        "theirs": "05539d436301ef378ae68b75ec923d85ea886e0b"
+      },
+      "code": 1,
+      "stdout": "| k | v |\n| --- | --- |\n<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<< ours\n| a | 10 |\n| b | 2 |\n| c | 30 |\n|||||||||||||||||||||||||||||||| base\n| a | 1 |\n| b | 2 |\n| c | 3 |\n================================\n| a | 1 |\n| b | 20 |\n| c | 3 |\n>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>> theirs\n"
+    },
+    {
+      "arguments": [
+        "merge-file",
+        "-p",
+        "--diff3",
+        "--marker-size=32",
+        "-L",
+        "ours",
+        "-L",
+        "base",
+        "-L",
+        "theirs",
+        "ours",
+        "base",
+        "theirs"
+      ],
+      "files": {
+        "base": "55a848d89842cbc62a04226febce21742acb5e5d",
+        "ours": "4671a707f321fde36e917f1a31847b291460da1c",
+        "theirs": "7730539eccdb2685519b4357807f7f4d1a3c4d89"
+      },
+      "code": 2,
+      "stdout": "INTRO\n\n# T\n\n| key | value |\n| --- | --- |\n| a | 1 |\n| b | 2 |\n<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<< ours\n| c | 3 |\n| e | 5 |\n|||||||||||||||||||||||||||||||| base\n================================\n| d | 4 |\n>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>> theirs\n\nmiddle\n\n# T\n\n| key | value |\n| --- | --- |\n| a | 1 |\n| b | 2 |\n<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<< ours\n| f | 6 |\n|||||||||||||||||||||||||||||||| base\n================================\n| g | 7 |\n| h | 8 |\n>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>> theirs\n"
+    },
+    {
+      "arguments": [
+        "merge-file",
+        "-p",
+        "--diff3",
+        "--marker-size=32",
+        "-L",
+        "ours",
+        "-L",
+        "base",
+        "-L",
+        "theirs",
+        "ours",
+        "base",
+        "theirs"
+      ],
+      "files": {
+        "base": "78981922613b2afb6025042ff6bd878ac1994e85",
+        "ours": "61780798228d17af2d34fce4cfbdf35556832472",
+        "theirs": "f2ad6c76f0115a6ba5b00456a849810e7ec0af20"
+      },
+      "code": 1,
+      "stdout": "<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<< ours\nb\n|||||||||||||||||||||||||||||||| base\na\n================================\nc\n>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>> theirs\n"
+    },
+    {
+      "arguments": [
+        "merge-file",
+        "-p",
+        "--diff3",
+        "--marker-size=32",
+        "-L",
+        "ours",
+        "-L",
+        "base",
+        "-L",
+        "theirs",
+        "ours",
+        "base",
+        "theirs"
+      ],
+      "files": {
+        "base": "8288b8328bb50f84c5913b75cc1bf3b06469b874",
+        "ours": "bcb4cfb8f832a40611696ec98eb638b88c942b3b",
+        "theirs": "2543c97e63420ac54c89e976352c223fe9f4c665"
+      },
+      "code": 2,
+      "stdout": "```\r\ncode\r\n```\r\n\r\n| k | v | w |\r\n| --- | --- | --- |\r\n<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<< ours\r\n| a | 10 | x |\r\n|||||||||||||||||||||||||||||||| base\r\n| a | 1 | x |\r\n================================\r\n| a | 1 | X |\r\n>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>> theirs\r\n| b | 2 | y |\r\n<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<< ours\r\n| c | 3 | z |\r\n|||||||||||||||||||||||||||||||| base\r\n================================\r\n| d | 4 | q |\r\n>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>> theirs\r\n"
+    },
+    {
+      "arguments": [
+        "merge-file",
+        "-p",
+        "--diff3",
+        "--marker-size=32",
+        "-L",
+        "ours",
+        "-L",
+        "base",
+        "-L",
+        "theirs",
+        "ours",
+        "base",
+        "theirs"
+      ],
+      "files": {
+        "base": "83db9d7310598055458b28314cc81474c8ed371e",
+        "ours": "bd34f8f114190e01ae00e95f93d08c05daec8696",
+        "theirs": "04a99c77e2ae9e94a4fb2130c841f33302959238"
+      },
+      "code": 1,
+      "stdout": "| key | value |\n| --- | --- |\n<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<< ours\n| a \\| y | 1 |\n|||||||||||||||||||||||||||||||| base\n| a \\| x | 1 |\n================================\n| a \\| x | 2 |\n>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>> theirs\n"
+    },
+    {
+      "arguments": [
+        "merge-file",
+        "-p",
+        "--diff3",
+        "--marker-size=32",
+        "-L",
+        "ours",
+        "-L",
+        "base",
+        "-L",
+        "theirs",
+        "ours",
+        "base",
+        "theirs"
+      ],
+      "files": {
+        "base": "ae397d0b2784f2fc1710d73e7b744e8964a9228d",
+        "ours": "ebe6a4f62af5d14e713a6756bed8614f2ae2015d",
+        "theirs": "70e2aaf7e41405b770998f542ced10386f404ebe"
+      },
+      "code": 1,
+      "stdout": "x\n<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<< ours\n01\n|||||||||||||||||||||||||||||||| base\n1\n================================\n1.0\n>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>> theirs\ny\n"
+    },
+    {
+      "arguments": [
+        "merge-file",
+        "-p",
+        "--diff3",
+        "--marker-size=32",
+        "-L",
+        "ours",
+        "-L",
+        "base",
+        "-L",
+        "theirs",
+        "ours",
+        "base",
+        "theirs"
+      ],
+      "files": {
+        "base": "aeb0589be62d2703200443afca5d2bc85b0101a4",
+        "ours": "ca6dda112bf887c2a25f80be2ee20498cce08044",
+        "theirs": "ca21b456ba4ce838fd907e04ee6020638e1d1d9a"
+      },
+      "code": 1,
+      "stdout": "| key | value |\n| --- |\n| a | 1 |\n<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<< ours\n| b | 2 |\n|||||||||||||||||||||||||||||||| base\n================================\n| c | 3 |\n>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>> theirs\n"
+    },
+    {
+      "arguments": [
+        "merge-file",
+        "-p",
+        "--diff3",
+        "--marker-size=32",
+        "-L",
+        "ours",
+        "-L",
+        "base",
+        "-L",
+        "theirs",
+        "ours",
+        "base",
+        "theirs"
+      ],
+      "files": {
+        "base": "b631d70fabf2ffa150ce011ca54c20006c608003",
+        "ours": "8fe0b07fca0ce878f8e87512bfb10bed148de57f",
+        "theirs": "e71561d7b85821a5e4efae062a91cfcd674f3750"
+      },
+      "code": 1,
+      "stdout": "| a | b |\n| c | d |\n<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<< ours\n| e | f |\n|||||||||||||||||||||||||||||||| base\n================================\n| g | h |\n>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>> theirs\n"
+    },
+    {
+      "arguments": [
+        "merge-file",
+        "-p",
+        "--diff3",
+        "--marker-size=32",
+        "-L",
+        "ours",
+        "-L",
+        "base",
+        "-L",
+        "theirs",
+        "ours",
+        "base",
+        "theirs"
+      ],
+      "files": {
+        "base": "cc018b9fa374605afb9ac79ebf2d800cd603668a",
+        "ours": "0effaf75d2fce4dd7e35a6ada9e7df1ea6a99b62",
+        "theirs": "9ca8cfa979b4a90fcfe618f2dddb418e2171b1e5"
+      },
+      "code": 1,
+      "stdout": "| key | v | w |\n| --- | --- | --- |\n<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<< ours\n| a | 2 | y |\n|||||||||||||||||||||||||||||||| base\n| a | 1 | x |\n================================\n| a | 2 | z |\n>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>> theirs\n"
+    },
+    {
+      "arguments": [
+        "merge-file",
+        "-p",
+        "--diff3",
+        "--marker-size=32",
+        "-L",
+        "ours",
+        "-L",
+        "base",
+        "-L",
+        "theirs",
+        "ours",
+        "base",
+        "theirs"
+      ],
+      "files": {
+        "base": "da1d0ba126dce0c791d9987c0f8010261e4d77f9",
+        "ours": "231f46402534458d6caa667c68679e4db7356130",
+        "theirs": "09a72ad767fdca8f6bf28d6737b5d7a8057d8940"
+      },
+      "code": 1,
+      "stdout": "```\n| x | y |\n```\n\n# T\n\n| key | value |\n| --- | --- |\n| a | 1 |\n| b | 2 |\n<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<< ours\n| c | 3 |\n|||||||||||||||||||||||||||||||| base\n================================\n| d | 4 |\n>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>> theirs\n"
+    },
+    {
+      "arguments": [
+        "merge-file",
+        "-p",
+        "--diff3",
+        "--marker-size=32",
+        "-L",
+        "ours",
+        "-L",
+        "base",
+        "-L",
+        "theirs",
+        "ours",
+        "base",
+        "theirs"
+      ],
+      "files": {
+        "base": "db61ca3882c206608129f5d95f571718e34e1fe8",
+        "ours": "1acd671c5426514efaa2ed67dfd9c8cc97ede3ee",
+        "theirs": "fd21de0ea8c0c7b213682951d58f91d38470d37b"
+      },
+      "code": 1,
+      "stdout": "    ```\n\n# T\n\n| key | value |\n| --- | --- |\n| a | 1 |\n| b | 2 |\n<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<< ours\n| c | 3 |\n|||||||||||||||||||||||||||||||| base\n================================\n| d | 4 |\n>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>> theirs\n"
+    },
+    {
+      "arguments": [
+        "merge-file",
+        "-p",
+        "--diff3",
+        "--marker-size=32",
+        "-L",
+        "ours",
+        "-L",
+        "base",
+        "-L",
+        "theirs",
+        "ours",
+        "base",
+        "theirs"
+      ],
+      "files": {
+        "base": "ea2228fec81fd0759f8f481fa0077775598e4a1d",
+        "ours": "56dbed15c200419afb00c90fdfdcecff5a797a8b",
+        "theirs": "f66362519a5db5557fe18ab4a9012ec8c6b1c8a9"
+      },
+      "code": 1,
+      "stdout": "````\n```\n# T\n\n| key | value |\n| --- | --- |\n| a | 1 |\n| b | 2 |\n<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<< ours\n| c | 3 |\n|||||||||||||||||||||||||||||||| base\n================================\n| d | 4 |\n>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>> theirs\n```\n````\n"
+    },
+    {
+      "arguments": [
+        "merge-file",
+        "-p",
+        "--diff3",
+        "--marker-size=32",
+        "-L",
+        "ours",
+        "-L",
+        "base",
+        "-L",
+        "theirs",
+        "ours",
+        "base",
+        "theirs"
+      ],
+      "files": {
+        "base": "eec1b85da29217e4702e6304659ba65a93862476",
+        "ours": "025545eb806e32f06791aa9109fdcdff94e8f7d3",
+        "theirs": "912134d6b90a448fcbacaebda1f20c512e8cda13"
+      },
+      "code": 1,
+      "stdout": "# T\n\n| key | value |\n| --- | --- |\n| a | 1 |\n<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<< ours\n| b | 3 |\n|||||||||||||||||||||||||||||||| base\n| b | 2 |\n================================\n| b | 4 |\n>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>> theirs\n"
+    },
+    {
+      "arguments": [
+        "merge-file",
+        "-p",
+        "--diff3",
+        "--marker-size=32",
+        "-L",
+        "ours",
+        "-L",
+        "base",
+        "-L",
+        "theirs",
+        "ours",
+        "base",
+        "theirs"
+      ],
+      "files": {
+        "base": "eec1b85da29217e4702e6304659ba65a93862476",
+        "ours": "025545eb806e32f06791aa9109fdcdff94e8f7d3",
+        "theirs": "de4012116455f45e05fefe19ebefd147ac84ae28"
+      },
+      "code": 1,
+      "stdout": "# T\n\n| key | value |\n| --- | --- |\n| a | 1 |\n<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<< ours\n| b | 3 |\n|||||||||||||||||||||||||||||||| base\n| b | 2 |\n================================\n| b | 3 |\n| c | 5 |\n>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>> theirs\n"
+    },
+    {
+      "arguments": [
+        "merge-file",
+        "-p",
+        "--diff3",
+        "--marker-size=32",
+        "-L",
+        "ours",
+        "-L",
+        "base",
+        "-L",
+        "theirs",
+        "ours",
+        "base",
+        "theirs"
+      ],
+      "files": {
+        "base": "eec1b85da29217e4702e6304659ba65a93862476",
+        "ours": "280cd6d2c86d94a0025f130c6d597de1da677051",
+        "theirs": "f71cefbd715aff7c57e02502f9eea029d6ff00d8"
+      },
+      "code": 1,
+      "stdout": "# T\n\n| key | value |\n| --- | --- |\n| a | 1 |\n| b | 2 |\n<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<< ours\n| c | 3 |\n|||||||||||||||||||||||||||||||| base\n================================\n| d | 4 |\n>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>> theirs\n"
+    },
+    {
+      "arguments": [
+        "merge-file",
+        "-p",
+        "--diff3",
+        "--marker-size=32",
+        "-L",
+        "ours",
+        "-L",
+        "base",
+        "-L",
+        "theirs",
+        "ours",
+        "base",
+        "theirs"
+      ],
+      "files": {
+        "base": "eec1b85da29217e4702e6304659ba65a93862476",
+        "ours": "3df482595aeed2cc1d960951c931deb89557e1b6",
+        "theirs": "5dfdf4f8b873a336c2a268e79c79174ec2777aa2"
+      },
+      "code": 1,
+      "stdout": "# T\n\n| key | value |\n| --- | --- |\n| a | 1 |\n| b | 2 |\n<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<< ours\n| c | 3 |\n| d | 4 |\n|||||||||||||||||||||||||||||||| base\n================================\n| c | 3 |\n| e | 5 |\n>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>> theirs\n"
+    },
+    {
+      "arguments": [
+        "merge-file",
+        "-p",
+        "--diff3",
+        "--marker-size=32",
+        "-L",
+        "ours",
+        "-L",
+        "base",
+        "-L",
+        "theirs",
+        "ours",
+        "base",
+        "theirs"
+      ],
+      "files": {
+        "base": "eec1b85da29217e4702e6304659ba65a93862476",
+        "ours": "439b42e7a3358fd9f3a25875a273056950e89e9b",
+        "theirs": "f71cefbd715aff7c57e02502f9eea029d6ff00d8"
+      },
+      "code": 1,
+      "stdout": "# T\n\n| key | value |\n| --- | --- |\n| a | 1 |\n| b | 2 |\n<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<< ours\n| c | 3 |\n| --- | --- |\n|||||||||||||||||||||||||||||||| base\n================================\n| d | 4 |\n>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>> theirs\n"
+    },
+    {
+      "arguments": [
+        "merge-file",
+        "-p",
+        "--diff3",
+        "--marker-size=32",
+        "-L",
+        "ours",
+        "-L",
+        "base",
+        "-L",
+        "theirs",
+        "ours",
+        "base",
+        "theirs"
+      ],
+      "files": {
+        "base": "eec1b85da29217e4702e6304659ba65a93862476",
+        "ours": "5675c84a03393220ab957fd0afc5d783f0cab4db",
+        "theirs": "f9608edc8429381b191e0652576dfa62f22b871f"
+      },
+      "code": 1,
+      "stdout": "# T\n\n| key | value |\n| --- | --- |\n<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<< ours\n| a | 10 |\n| b | 2 |\n|||||||||||||||||||||||||||||||| base\n| a | 1 |\n| b | 2 |\n================================\n| a | 1 |\n| b | 20 |\n>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>> theirs\n"
+    },
+    {
+      "arguments": [
+        "merge-file",
+        "-p",
+        "--diff3",
+        "--marker-size=32",
+        "-L",
+        "ours",
+        "-L",
+        "base",
+        "-L",
+        "theirs",
+        "ours",
+        "base",
+        "theirs"
+      ],
+      "files": {
+        "base": "eec1b85da29217e4702e6304659ba65a93862476",
+        "ours": "59119bfe49191ec92b618d62f5ca673c1bc86a26",
+        "theirs": "78d334bbe74aea7018b6c74c2e3d84f01f5b9a40"
+      },
+      "code": 1,
+      "stdout": "# T\n\n| key | value |\n| --- | --- |\n| a | 1 |\n| b | 2 |\n<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<< ours\nours\n|||||||||||||||||||||||||||||||| base\n================================\ntheirs\n>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>> theirs\n"
+    },
+    {
+      "arguments": [
+        "merge-file",
+        "-p",
+        "--diff3",
+        "--marker-size=32",
+        "-L",
+        "ours",
+        "-L",
+        "base",
+        "-L",
+        "theirs",
+        "ours",
+        "base",
+        "theirs"
+      ],
+      "files": {
+        "base": "eec1b85da29217e4702e6304659ba65a93862476",
+        "ours": "9eccfaab27c8444881acef76d0839750f6a08dcf",
+        "theirs": "025545eb806e32f06791aa9109fdcdff94e8f7d3"
+      },
+      "code": 1,
+      "stdout": "# T\n\n| key | value |\n| --- | --- |\n| a | 1 |\n<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<< ours\n|||||||||||||||||||||||||||||||| base\n| b | 2 |\n================================\n| b | 3 |\n>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>> theirs\n"
+    },
+    {
+      "arguments": [
+        "merge-file",
+        "-p",
+        "--diff3",
+        "--marker-size=32",
+        "-L",
+        "ours",
+        "-L",
+        "base",
+        "-L",
+        "theirs",
+        "ours",
+        "base",
+        "theirs"
+      ],
+      "files": {
+        "base": "eec1b85da29217e4702e6304659ba65a93862476",
+        "ours": "b17f9abc2df39fd863d29e7446a89b393fb9b21a",
+        "theirs": "025545eb806e32f06791aa9109fdcdff94e8f7d3"
+      },
+      "code": 1,
+      "stdout": "# T\n\n| key | value |\n| --- | --- |\n| a | 1 |\n<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<< ours\nb is 2\n|||||||||||||||||||||||||||||||| base\n| b | 2 |\n================================\n| b | 3 |\n>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>> theirs\n"
+    },
+    {
+      "arguments": [
+        "merge-file",
+        "-p",
+        "--diff3",
+        "--marker-size=32",
+        "-L",
+        "ours",
+        "-L",
+        "base",
+        "-L",
+        "theirs",
+        "ours",
+        "base",
+        "theirs"
+      ],
+      "files": {
+        "base": "eec1b85da29217e4702e6304659ba65a93862476",
+        "ours": "b2e9182d64fb28848b69f8a20368c7b831aad530",
+        "theirs": "f71cefbd715aff7c57e02502f9eea029d6ff00d8"
+      },
+      "code": 1,
+      "stdout": "# T\n\n| key | value |\n| --- | --- |\n| a | 1 |\n| b | 2 |\n<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<< ours\n| c | first half\nsecond half |\n|||||||||||||||||||||||||||||||| base\n================================\n| d | 4 |\n>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>> theirs\n"
+    },
+    {
+      "arguments": [
+        "merge-file",
+        "-p",
+        "--diff3",
+        "--marker-size=32",
+        "-L",
+        "ours",
+        "-L",
+        "base",
+        "-L",
+        "theirs",
+        "ours",
+        "base",
+        "theirs"
+      ],
+      "files": {
+        "base": "eec1b85da29217e4702e6304659ba65a93862476",
+        "ours": "bb031a6aa4966e00fa1dd765c93277b4326e7796",
+        "theirs": "02ab3fd7eee2ee46f7afc9447901d43f31265e52"
+      },
+      "code": 1,
+      "stdout": "# T\n\n| key | value |\n| --- | --- |\n| a | 1 |\n<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<< ours\n| z | 2 |\n|||||||||||||||||||||||||||||||| base\n| b | 2 |\n================================\n| b | 9 |\n>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>> theirs\n"
+    },
+    {
+      "arguments": [
+        "merge-file",
+        "-p",
+        "--diff3",
+        "--marker-size=32",
+        "-L",
+        "ours",
+        "-L",
+        "base",
+        "-L",
+        "theirs",
+        "ours",
+        "base",
+        "theirs"
+      ],
+      "files": {
+        "base": "eec1b85da29217e4702e6304659ba65a93862476",
+        "ours": "f2002ecc270e1534835959af4a7c7413575f4159",
+        "theirs": "025545eb806e32f06791aa9109fdcdff94e8f7d3"
+      },
+      "code": 1,
+      "stdout": "# T\n\n| key | value |\n| --- | --- |\n| a | 1 |\n<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<< ours\n| b | 2 | extra |\n|||||||||||||||||||||||||||||||| base\n| b | 2 |\n================================\n| b | 3 |\n>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>> theirs\n"
+    },
+    {
+      "arguments": [
+        "merge-file",
+        "-p",
+        "ours",
+        "base",
+        "theirs"
+      ],
+      "files": {
+        "base": "30cc232941d499885727102c010c52dbf1a7dec7",
+        "ours": "5a236fed52d20f98e1982e0ff2d2032b77e636ee",
+        "theirs": "70e806a14a0413e9e682ef18b40a9db4761d4816"
+      },
+      "code": 0,
+      "stdout": "|\n \na\n \n|\n \n10\n \n|\n \nX\n \n|\n\r\n"
+    },
+    {
+      "arguments": [
+        "merge-file",
+        "-p",
+        "ours",
+        "base",
+        "theirs"
+      ],
+      "files": {
+        "base": "3a31112b00126ce8d7c268b69e7d6032a4d30ef4",
+        "ours": "7ba43c4ada5b9778217e4e78729029f3827a37b1",
+        "theirs": "5d84f9cd754f24608fe53571150d03a0f62cd7eb"
+      },
+      "code": 0,
+      "stdout": "|\n \na\n \n|\n \nX\n \n|\n \nZ\n \n|\n \nY\n \n|\n"
+    },
+    {
+      "arguments": [
+        "merge-file",
+        "-p",
+        "ours",
+        "base",
+        "theirs"
+      ],
+      "files": {
+        "base": "66741a17c32849a0ecbd6160b15464c4e663f8bf",
+        "ours": "858cbeafc10206adab5b1e76e2bbb91ae9fcd4ae",
+        "theirs": "bfd1efa6fe26a9760042b77fdfa36b06d5fe0fe0"
+      },
+      "code": 0,
+      "stdout": "|\na\\|x\n|\nONE\n|\nTWO\n|\n"
+    },
+    {
+      "arguments": [
+        "merge-file",
+        "-p",
+        "ours",
+        "base",
+        "theirs"
+      ],
+      "files": {
+        "base": "c2c98de4a05384abf9e7c2226cf92728d913b667",
+        "ours": "a3e92b4be4e9850e0d664bf1a6289d2b32a68793",
+        "theirs": "537534ced5562cb2f3a639dbbee0a2f44e205f2c"
+      },
+      "code": 0,
+      "stdout": "|\n \nb\n \n|\n \n3\n \n|\n \nextra\n \n|\n"
+    }
+  ],
+  "commits": {
+    "042870cb444017e5232804c96f3daca5f874a0a9": {
+      "parents": [
+        "5e85dcce3c60f58ab334c5a465579978b1cbef34"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "theirs\n",
+      "files": {
+        "t.md": "100644 f71cefbd715aff7c57e02502f9eea029d6ff00d8",
+        "x.txt": "100644 587be6b4c3f93f93c489c0111bba5596147a26cb"
+      }
+    },
+    "07d47662feda1ec1dd9c179c0e4c5077ca916fc3": {
+      "parents": [
+        "9257846b4cc242562c73306353ecf19393d48758"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "ours\n",
+      "files": {
+        "t.md": "100644 280cd6d2c86d94a0025f130c6d597de1da677051"
+      }
+    },
+    "08dbce14f068e3f0d8b362190499dffe2e9c6644": {
+      "parents": [
+        "9f1ce3cfc7af2f2a079d9018fdd00b84c9fb5852"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "ours\n",
+      "files": {
+        "o.md": "100644 587be6b4c3f93f93c489c0111bba5596147a26cb",
+        "t.md": "100644 4671a707f321fde36e917f1a31847b291460da1c"
+      }
+    },
+    "0e1ecd27220719a8d961131cbe9bcc9e855965ea": {
+      "parents": [],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "base\n",
+      "files": {
+        "t.md": "100644 4a012a0de72eb83163dc8cf64eaffd5b74516a44"
+      }
+    },
+    "0e848803fb26de0067374a94cb76960702182edb": {
+      "parents": [
+        "897e89cd7f70417a6575826e6118b59483c85a5f"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "theirs\n",
+      "files": {
+        "other.txt": "100644 f2ad6c76f0115a6ba5b00456a849810e7ec0af20",
+        "t.md": "100644 f71cefbd715aff7c57e02502f9eea029d6ff00d8"
+      }
+    },
+    "10b9d6f16fc521a47466de00b170498419cc1a92": {
+      "parents": [
+        "0e1ecd27220719a8d961131cbe9bcc9e855965ea"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "theirs\n",
+      "files": {
+        "t.md": "100644 09d3fccd5a07910396fda1c8cd0095e435bbee6a"
+      }
+    },
+    "122c059e3edd3cc89d99c03b96d758596e2f48e1": {
+      "parents": [
+        "9257846b4cc242562c73306353ecf19393d48758"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "theirs\n",
+      "files": {
+        "t.md": "100644 f9608edc8429381b191e0652576dfa62f22b871f"
+      }
+    },
+    "1af225bfffbbf9c9236b94d445af81b9afcc4aae": {
+      "parents": [
+        "1e7adfce6e01b634c522cf2aab1fb1ddb899e7f2"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "ours\n",
+      "files": {
+        "t.md": "100644 bcb4cfb8f832a40611696ec98eb638b88c942b3b"
+      }
+    },
+    "1e7adfce6e01b634c522cf2aab1fb1ddb899e7f2": {
+      "parents": [],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "base\n",
+      "files": {
+        "t.md": "100644 8288b8328bb50f84c5913b75cc1bf3b06469b874"
+      }
+    },
+    "21aa34820675e9377f7b852366f78181ba6cf6ed": {
+      "parents": [],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "base\n",
+      "files": {
+        "t.md": "100644 ea2228fec81fd0759f8f481fa0077775598e4a1d"
+      }
+    },
+    "21e91db4d9ab501f99484ebe8db4e2cf18264a6e": {
+      "parents": [
+        "9257846b4cc242562c73306353ecf19393d48758"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "ours\n",
+      "files": {
+        "t.md": "100644 b2e9182d64fb28848b69f8a20368c7b831aad530"
+      }
+    },
+    "270ef9f84c3c2471e34b8be8f95b775800923cda": {
+      "parents": [
+        "70e0808522176c1e44bd17fbbc02f0a8fa6837f6"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "ours\n",
+      "files": {
+        "t.md": "100644 231f46402534458d6caa667c68679e4db7356130"
+      }
+    },
+    "2a9304d6e331a5b7ad69f257dca54997b57bc1e9": {
+      "parents": [],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "base\n",
+      "files": {
+        "t.md": "100644 33129c9c8f8af5ce244b191c9adf57a9b05c6c1a"
+      }
+    },
+    "314cf057e744e27d013cc10e9600db2d7fb66efd": {
+      "parents": [
+        "d09e57cba917db4d129bb017cc8729cd1e6898db"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "theirs\n",
+      "files": {
+        "t.md": "100644 dd4c87a62715fba3b1a4e9bed6fef71844014efc"
+      }
+    },
+    "31ed4b100eabe22df6ec2a98debf0baa74d44d94": {
+      "parents": [
+        "a774ca439de4313f8ab95a4cda24745b4606cec1"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "theirs\n",
+      "files": {
+        " ": "100644 f2ad6c76f0115a6ba5b00456a849810e7ec0af20",
+        "t.md": "100644 f71cefbd715aff7c57e02502f9eea029d6ff00d8"
+      }
+    },
+    "31f916f2094a8278b7a6d32469be0918f2c2a9cd": {
+      "parents": [
+        "ea9aa38820d4d9f2665e803d8a65b87515bcef4c"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "theirs\n",
+      "files": {
+        "-": "100644 f2ad6c76f0115a6ba5b00456a849810e7ec0af20",
+        "a b.md": "100644 f71cefbd715aff7c57e02502f9eea029d6ff00d8"
+      }
+    },
+    "414339518fab519bfe4b5b129f9747ea23a540bc": {
+      "parents": [
+        "4c03cfeca7677b7af60255452d1c2961ca9a97d6"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "theirs\n",
+      "files": {
+        "t.md": "100644 e71561d7b85821a5e4efae062a91cfcd674f3750"
+      }
+    },
+    "421f973e7b070924fbe80b4e6382cce01cb5aae9": {
+      "parents": [
+        "c83ffbe7efb0a961861f0ad5aca0b2dea8379746"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "theirs\n",
+      "files": {
+        "t.md": "100644 05539d436301ef378ae68b75ec923d85ea886e0b"
+      }
+    },
+    "4584ff23a6c93ed8b2c8a634971446b4718fe1e6": {
+      "parents": [
+        "9257846b4cc242562c73306353ecf19393d48758"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "theirs\n",
+      "files": {
+        "t.md": "100644 02ab3fd7eee2ee46f7afc9447901d43f31265e52"
+      }
+    },
+    "4c03cfeca7677b7af60255452d1c2961ca9a97d6": {
+      "parents": [],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "base\n",
+      "files": {
+        "t.md": "100644 b631d70fabf2ffa150ce011ca54c20006c608003"
+      }
+    },
+    "4c77d033cb4b53b9ff9bbbd8d8c2dd16141421d5": {
+      "parents": [
+        "948e3dbcd66b9e3220547dcfe29b5f2482606f95"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "theirs\n",
+      "files": {
+        "t.md": "100644 04a99c77e2ae9e94a4fb2130c841f33302959238"
+      }
+    },
+    "4db80fa1747ba044630fcdfd284f5f2b6a9812a6": {
+      "parents": [
+        "9257846b4cc242562c73306353ecf19393d48758"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "ours\n",
+      "files": {
+        "t.md": "100644 59119bfe49191ec92b618d62f5ca673c1bc86a26"
+      }
+    },
+    "516aace88d67d1644518b1643402c37361f16bf4": {
+      "parents": [
+        "5e85dcce3c60f58ab334c5a465579978b1cbef34"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "ours\n",
+      "files": {
+        "t.md": "100644 280cd6d2c86d94a0025f130c6d597de1da677051",
+        "x.txt": "100644 587be6b4c3f93f93c489c0111bba5596147a26cb"
+      }
+    },
+    "5298f96091e1e53bcf91b2ef5b68608b66eae4df": {
+      "parents": [
+        "9257846b4cc242562c73306353ecf19393d48758"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "ours\n",
+      "files": {
+        "t.md": "100644 f2002ecc270e1534835959af4a7c7413575f4159"
+      }
+    },
+    "5302112287fdb99b63ccb9e2052411630e3df4c1": {
+      "parents": [],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "base\n",
+      "files": {
+        "t.md": "100644 cc018b9fa374605afb9ac79ebf2d800cd603668a"
+      }
+    },
+    "5350a70d1f05ab95bbffd1b9277231b54afbfeab": {
+      "parents": [
+        "9257846b4cc242562c73306353ecf19393d48758"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "ours\n",
+      "files": {
+        "t.md": "100644 bb031a6aa4966e00fa1dd765c93277b4326e7796"
+      }
+    },
+    "581724ca2e4f6039d71df0894fb52d2f13ebf191": {
+      "parents": [
+        "9257846b4cc242562c73306353ecf19393d48758"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "theirs\n",
+      "files": {
+        "t.md": "100644 5dfdf4f8b873a336c2a268e79c79174ec2777aa2"
+      }
+    },
+    "584dabf1691c11247d8a10ae12f4702872c2c3ef": {
+      "parents": [
+        "930579fff21cfee8b73e7b5d2c03c1bbdd31458d"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "ours\n",
+      "files": {
+        "other.txt": "100644 61780798228d17af2d34fce4cfbdf35556832472"
+      }
+    },
+    "586fd208258cac704e3f2e6f8d65072c585db5a3": {
+      "parents": [],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "base\n",
+      "files": {
+        "t.md": "100644 0743be0f50d02ce3c33624c3ec07da4a1fa3159b"
+      }
+    },
+    "5a09505c79878ef4b6d1c6ce8c9db3b33e9b9d68": {
+      "parents": [
+        "e2f58ea217d796ee00f1a4346a01e1c0350e2dad"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "ours\n",
+      "files": {
+        "t.md": "100644 ca6dda112bf887c2a25f80be2ee20498cce08044"
+      }
+    },
+    "5b30dedd0b6d356c3bf0464cf6a051d7159a9d84": {
+      "parents": [
+        "856f90fea2891a467c4836034ba41a7c8e64b88d"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "theirs\n",
+      "files": {
+        "t.md": "100644 ca1d14314fe92d1a4f4cf83b729fbad8e53804fb"
+      }
+    },
+    "5cde364d1e6fa90532d0db7e8615d4484e5b9b72": {
+      "parents": [],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "base\n",
+      "files": {
+        "t.md": "100644 ae397d0b2784f2fc1710d73e7b744e8964a9228d"
+      }
+    },
+    "5e85dcce3c60f58ab334c5a465579978b1cbef34": {
+      "parents": [],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "base\n",
+      "files": {
+        "x.txt": "100644 587be6b4c3f93f93c489c0111bba5596147a26cb"
+      }
+    },
+    "6164426c9e3278a94a237552b2a232ceb2e1f28d": {
+      "parents": [
+        "c83ffbe7efb0a961861f0ad5aca0b2dea8379746"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "ours\n",
+      "files": {
+        "t.md": "100644 43fd425c3a237a1a4330e9d147fed612f28b6ddb"
+      }
+    },
+    "67f23ef736c8e57e4619f7caaf819567058d0f6c": {
+      "parents": [
+        "930579fff21cfee8b73e7b5d2c03c1bbdd31458d"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "theirs\n",
+      "files": {
+        "other.txt": "100644 f2ad6c76f0115a6ba5b00456a849810e7ec0af20"
+      }
+    },
+    "6823c9aa17c338e55309bcedd4718e35ec16fde6": {
+      "parents": [
+        "9257846b4cc242562c73306353ecf19393d48758"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "theirs\n",
+      "files": {
+        "t.md": "100644 de4012116455f45e05fefe19ebefd147ac84ae28"
+      }
+    },
+    "70e0808522176c1e44bd17fbbc02f0a8fa6837f6": {
+      "parents": [],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "base\n",
+      "files": {
+        "t.md": "100644 da1d0ba126dce0c791d9987c0f8010261e4d77f9"
+      }
+    },
+    "7361649fdfd869c645e421fe5b738f37329db3b4": {
+      "parents": [
+        "70e0808522176c1e44bd17fbbc02f0a8fa6837f6"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "theirs\n",
+      "files": {
+        "t.md": "100644 09a72ad767fdca8f6bf28d6737b5d7a8057d8940"
+      }
+    },
+    "7f5b583b69e52d523d1e8911816cf83b2524bccb": {
+      "parents": [
+        "d028ef8ba38a83c6543b13720276547d57661820"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "ours\n",
+      "files": {
+        "t.md": "100644 5116240b5866be86404859478a8f3faa00105c1e"
+      }
+    },
+    "8501d682ca0cb1c953424ce417a3d7368b1de2de": {
+      "parents": [
+        "5302112287fdb99b63ccb9e2052411630e3df4c1"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "theirs\n",
+      "files": {
+        "t.md": "100644 9ca8cfa979b4a90fcfe618f2dddb418e2171b1e5"
+      }
+    },
+    "856f90fea2891a467c4836034ba41a7c8e64b88d": {
+      "parents": [],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "base\n",
+      "files": {
+        "t.md": "100644 13f78ef879ac36e8785f6b7bb61a9fd2cc691441"
+      }
+    },
+    "85ebfd157a104ff5516ff12d203870e9d593f225": {
+      "parents": [
+        "9257846b4cc242562c73306353ecf19393d48758"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "theirs\n",
+      "files": {
+        "t.md": "100644 912134d6b90a448fcbacaebda1f20c512e8cda13"
+      }
+    },
+    "897e89cd7f70417a6575826e6118b59483c85a5f": {
+      "parents": [],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "base\n",
+      "files": {
+        "other.txt": "100644 78981922613b2afb6025042ff6bd878ac1994e85",
+        "t.md": "100644 eec1b85da29217e4702e6304659ba65a93862476"
+      }
+    },
+    "8d2ecbd93ac3aad394495bc700e3bb79777576fe": {
+      "parents": [
+        "ea9aa38820d4d9f2665e803d8a65b87515bcef4c"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "ours\n",
+      "files": {
+        "-": "100644 61780798228d17af2d34fce4cfbdf35556832472",
+        "a b.md": "100644 280cd6d2c86d94a0025f130c6d597de1da677051"
+      }
+    },
+    "9257846b4cc242562c73306353ecf19393d48758": {
+      "parents": [],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "base\n",
+      "files": {
+        "t.md": "100644 eec1b85da29217e4702e6304659ba65a93862476"
+      }
+    },
+    "930579fff21cfee8b73e7b5d2c03c1bbdd31458d": {
+      "parents": [],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "base\n",
+      "files": {
+        "other.txt": "100644 78981922613b2afb6025042ff6bd878ac1994e85"
+      }
+    },
+    "948e3dbcd66b9e3220547dcfe29b5f2482606f95": {
+      "parents": [],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "base\n",
+      "files": {
+        "t.md": "100644 83db9d7310598055458b28314cc81474c8ed371e"
+      }
+    },
+    "97315b3808c05d1234100946a4590d13a37f3f56": {
+      "parents": [
+        "1e7adfce6e01b634c522cf2aab1fb1ddb899e7f2"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "theirs\n",
+      "files": {
+        "t.md": "100644 2543c97e63420ac54c89e976352c223fe9f4c665"
+      }
+    },
+    "98f15ba6b117e5a9abc91f36d6de5b12adb34c90": {
+      "parents": [
+        "d028ef8ba38a83c6543b13720276547d57661820"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "theirs\n",
+      "files": {
+        "t.md": "100644 809a08ed57ed285da6ea9c1e35d8d7ce955d0fbe"
+      }
+    },
+    "9c3833ca138ff5495ed2a1cdf017753efa4e28e8": {
+      "parents": [
+        "ed0f16dd1b611cec2b9ea75ac85796ce2256e74f"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "theirs\n",
+      "files": {
+        "t.md": "100644 33bd9792058c4ca0a41ad454b5a64ff57bdf8ffb"
+      }
+    },
+    "9f1ce3cfc7af2f2a079d9018fdd00b84c9fb5852": {
+      "parents": [],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "base\n",
+      "files": {
+        "o.md": "100644 587be6b4c3f93f93c489c0111bba5596147a26cb",
+        "t.md": "100644 55a848d89842cbc62a04226febce21742acb5e5d"
+      }
+    },
+    "a2dd3ec718e15e84cb55fe4e2e9a7f6efeec87e8": {
+      "parents": [
+        "9257846b4cc242562c73306353ecf19393d48758"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "theirs\n",
+      "files": {
+        "t.md": "100644 78d334bbe74aea7018b6c74c2e3d84f01f5b9a40"
+      }
+    },
+    "a4d8c6ddb353082313571ca59ab680126e4de3cc": {
+      "parents": [
+        "9f1ce3cfc7af2f2a079d9018fdd00b84c9fb5852"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "theirs\n",
+      "files": {
+        "o.md": "100644 587be6b4c3f93f93c489c0111bba5596147a26cb",
+        "t.md": "100644 7730539eccdb2685519b4357807f7f4d1a3c4d89"
+      }
+    },
+    "a774ca439de4313f8ab95a4cda24745b4606cec1": {
+      "parents": [],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "base\n",
+      "files": {
+        " ": "100644 78981922613b2afb6025042ff6bd878ac1994e85",
+        "t.md": "100644 eec1b85da29217e4702e6304659ba65a93862476"
+      }
+    },
+    "a83cf8986daa0a4c0972ed78b1e77e982ca09c6b": {
+      "parents": [],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "base\n",
+      "files": {
+        "t.md": "100644 db61ca3882c206608129f5d95f571718e34e1fe8"
+      }
+    },
+    "aa20345b82ef5591c434f2b6b81dadb48e338321": {
+      "parents": [
+        "9257846b4cc242562c73306353ecf19393d48758"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "ours\n",
+      "files": {
+        "t.md": "100644 439b42e7a3358fd9f3a25875a273056950e89e9b"
+      }
+    },
+    "aa65f97a678bd3fb64e50967d96356e708625a25": {
+      "parents": [
+        "a83cf8986daa0a4c0972ed78b1e77e982ca09c6b"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "theirs\n",
+      "files": {
+        "t.md": "100644 fd21de0ea8c0c7b213682951d58f91d38470d37b"
+      }
+    },
+    "abd969eb97e3aeda2ffc2e2f918e7dd614486b3e": {
+      "parents": [
+        "9257846b4cc242562c73306353ecf19393d48758"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "ours\n",
+      "files": {
+        "t.md": "100644 b17f9abc2df39fd863d29e7446a89b393fb9b21a"
+      }
+    },
+    "b11325cd30cf105f11023cb31abbe6c8ec8926fd": {
+      "parents": [
+        "856f90fea2891a467c4836034ba41a7c8e64b88d"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "ours\n",
+      "files": {
+        "t.md": "100644 6a8bb3995b5640378ff7cad2a8177efd3f0bb0dd"
+      }
+    },
+    "b1e808995c80ea1cdd58d5ad89a0ac55d9eed21f": {
+      "parents": [
+        "0e1ecd27220719a8d961131cbe9bcc9e855965ea"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "ours\n",
+      "files": {
+        "t.md": "100644 2da728c8ce66b5aabc0c3736b0b491f8b9066e87"
+      }
+    },
+    "b364c46c40c1072fa11588b14aeaad2c079eafb2": {
+      "parents": [
+        "a83cf8986daa0a4c0972ed78b1e77e982ca09c6b"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "ours\n",
+      "files": {
+        "t.md": "100644 1acd671c5426514efaa2ed67dfd9c8cc97ede3ee"
+      }
+    },
+    "b3a912c5468bb1221565e9ec4bf3f0e9122ec125": {
+      "parents": [
+        "ed0f16dd1b611cec2b9ea75ac85796ce2256e74f"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "ours\n",
+      "files": {
+        "t.md": "100644 34f41a0fcbd96f5a48cc1c4a089ee3f16c5ec1c3"
+      }
+    },
+    "bac751a56dc53e0b9ce6413b95f304f6d4e5b3c6": {
+      "parents": [
+        "586fd208258cac704e3f2e6f8d65072c585db5a3"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "ours\n",
+      "files": {
+        "t.md": "100644 2e1e6f54067cf52532c7101a6493664b0fc85ce9"
+      }
+    },
+    "bd78ee63b9f1586a697b394403fd2294607c9f5a": {
+      "parents": [
+        "9257846b4cc242562c73306353ecf19393d48758"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "ours\n",
+      "files": {
+        "t.md": "100644 025545eb806e32f06791aa9109fdcdff94e8f7d3"
+      }
+    },
+    "bf117a408ad762a56b2f8cd7ca7fe3ba0eccff5f": {
+      "parents": [
+        "5302112287fdb99b63ccb9e2052411630e3df4c1"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "ours\n",
+      "files": {
+        "t.md": "100644 0effaf75d2fce4dd7e35a6ada9e7df1ea6a99b62"
+      }
+    },
+    "bf2a3b5c67c4617c210e91cdc7cbf8657c5da59c": {
+      "parents": [
+        "e2f58ea217d796ee00f1a4346a01e1c0350e2dad"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "theirs\n",
+      "files": {
+        "t.md": "100644 ca21b456ba4ce838fd907e04ee6020638e1d1d9a"
+      }
+    },
+    "bfe19d8f56c83e2f8fb9c2ddef103830699e35cc": {
+      "parents": [
+        "2a9304d6e331a5b7ad69f257dca54997b57bc1e9"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "theirs\n",
+      "files": {
+        "t.md": "100644 7195f8ee2cc59b8244d5f47f498672444a096a1f"
+      }
+    },
+    "c83ffbe7efb0a961861f0ad5aca0b2dea8379746": {
+      "parents": [],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "base\n",
+      "files": {
+        "t.md": "100644 4d3fb04ef75c19fe076985806580e7b6ed40e6eb"
+      }
+    },
+    "cf73e5a7f26482689e16dbe62af4ee1dbb06eaec": {
+      "parents": [
+        "948e3dbcd66b9e3220547dcfe29b5f2482606f95"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "ours\n",
+      "files": {
+        "t.md": "100644 bd34f8f114190e01ae00e95f93d08c05daec8696"
+      }
+    },
+    "cfa3f1281f5fde216bff1bff8793f868b5a03ca7": {
+      "parents": [
+        "21aa34820675e9377f7b852366f78181ba6cf6ed"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "theirs\n",
+      "files": {
+        "t.md": "100644 f66362519a5db5557fe18ab4a9012ec8c6b1c8a9"
+      }
+    },
+    "d028ef8ba38a83c6543b13720276547d57661820": {
+      "parents": [],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "base\n",
+      "files": {
+        "t.md": "100644 456a5f5a867584f3034d4b6a7ca5137591cb35ba"
+      }
+    },
+    "d09e57cba917db4d129bb017cc8729cd1e6898db": {
+      "parents": [],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "base\n",
+      "files": {
+        "t.md": "100644 26004b71b6326fc09f2a983f38d98b5d3431fd21"
+      }
+    },
+    "d398f9d493858709e344cc439a2982462c07d045": {
+      "parents": [
+        "5cde364d1e6fa90532d0db7e8615d4484e5b9b72"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "ours\n",
+      "files": {
+        "t.md": "100644 ebe6a4f62af5d14e713a6756bed8614f2ae2015d"
+      }
+    },
+    "d688cea91299cca3a793528ea20ae120accc2f35": {
+      "parents": [
+        "a774ca439de4313f8ab95a4cda24745b4606cec1"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "ours\n",
+      "files": {
+        " ": "100644 61780798228d17af2d34fce4cfbdf35556832472",
+        "t.md": "100644 280cd6d2c86d94a0025f130c6d597de1da677051"
+      }
+    },
+    "dbb18c8faac8d9a2383f062715c9c3e59a9200cd": {
+      "parents": [
+        "9257846b4cc242562c73306353ecf19393d48758"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "ours\n",
+      "files": {
+        "t.md": "100644 3df482595aeed2cc1d960951c931deb89557e1b6"
+      }
+    },
+    "dc5912bbc8de47468906fd6074b8fe39315360fe": {
+      "parents": [
+        "586fd208258cac704e3f2e6f8d65072c585db5a3"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "theirs\n",
+      "files": {
+        "t.md": "100644 754caf16519231d849a62154cbfb5aa9ec819817"
+      }
+    },
+    "dfa70bc7346adf48a50641c59b782aeb281cb955": {
+      "parents": [
+        "9257846b4cc242562c73306353ecf19393d48758"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "theirs\n",
+      "files": {
+        "t.md": "100644 025545eb806e32f06791aa9109fdcdff94e8f7d3"
+      }
+    },
+    "e2e7fd2a1435dc4aaca7e18e275ac491bc928869": {
+      "parents": [
+        "9257846b4cc242562c73306353ecf19393d48758"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "ours\n",
+      "files": {
+        "t.md": "100644 5675c84a03393220ab957fd0afc5d783f0cab4db"
+      }
+    },
+    "e2f58ea217d796ee00f1a4346a01e1c0350e2dad": {
+      "parents": [],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "base\n",
+      "files": {
+        "t.md": "100644 aeb0589be62d2703200443afca5d2bc85b0101a4"
+      }
+    },
+    "ea9aa38820d4d9f2665e803d8a65b87515bcef4c": {
+      "parents": [],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "base\n",
+      "files": {
+        "-": "100644 78981922613b2afb6025042ff6bd878ac1994e85",
+        "a b.md": "100644 eec1b85da29217e4702e6304659ba65a93862476"
+      }
+    },
+    "ed0f16dd1b611cec2b9ea75ac85796ce2256e74f": {
+      "parents": [],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "base\n",
+      "files": {
+        "t.md": "100644 12302fc16df6aeb1bc04478d8e5f63616e5d75b6"
+      }
+    },
+    "f32ff59165452aea502634bac57e3d4c075fce77": {
+      "parents": [
+        "2a9304d6e331a5b7ad69f257dca54997b57bc1e9"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "ours\n",
+      "files": {
+        "t.md": "100644 2561faaa05bd7dcce29e942519443e72edad2a28"
+      }
+    },
+    "f54849786745540131a0b5402bd0c51d20d46ace": {
+      "parents": [
+        "21aa34820675e9377f7b852366f78181ba6cf6ed"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "ours\n",
+      "files": {
+        "t.md": "100644 56dbed15c200419afb00c90fdfdcecff5a797a8b"
+      }
+    },
+    "f5ff4c5b855ae89d2ddf58d05b879bc21302f423": {
+      "parents": [
+        "897e89cd7f70417a6575826e6118b59483c85a5f"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "ours\n",
+      "files": {
+        "other.txt": "100644 61780798228d17af2d34fce4cfbdf35556832472",
+        "t.md": "100644 280cd6d2c86d94a0025f130c6d597de1da677051"
+      }
+    },
+    "f7776667c331824c6e7fb0f1f0a48e2468793a2b": {
+      "parents": [
+        "9257846b4cc242562c73306353ecf19393d48758"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "ours\n",
+      "files": {
+        "t.md": "100644 9eccfaab27c8444881acef76d0839750f6a08dcf"
+      }
+    },
+    "f7cbac8be48d48f9dd19eb332b4ade07a90a909e": {
+      "parents": [
+        "9257846b4cc242562c73306353ecf19393d48758"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "ours\n",
+      "files": {
+        "t.md": "100644 587be6b4c3f93f93c489c0111bba5596147a26cb"
+      }
+    },
+    "f9cd7bb544032ce107cabb0d5e6f8f74af15371f": {
+      "parents": [
+        "9257846b4cc242562c73306353ecf19393d48758"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "theirs\n",
+      "files": {
+        "t.md": "100644 f71cefbd715aff7c57e02502f9eea029d6ff00d8"
+      }
+    },
+    "fc5bd64b20e0ef9f49ed14ccfd6e5416fee8184f": {
+      "parents": [
+        "d09e57cba917db4d129bb017cc8729cd1e6898db"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "ours\n",
+      "files": {
+        "t.md": "100644 f7d02f76eafa52f82695acb1353076bd783bd3e6"
+      }
+    },
+    "ff7c89e3ba95c3f182d040126c3c22c3d6b84f87": {
+      "parents": [
+        "4c03cfeca7677b7af60255452d1c2961ca9a97d6"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "ours\n",
+      "files": {
+        "t.md": "100644 8fe0b07fca0ce878f8e87512bfb10bed148de57f"
+      }
+    },
+    "ff9cb277e4aee1563030498493bdd00503b71d6b": {
+      "parents": [
+        "5cde364d1e6fa90532d0db7e8615d4484e5b9b72"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "theirs\n",
+      "files": {
+        "t.md": "100644 70e2aaf7e41405b770998f542ced10386f404ebe"
+      }
+    }
+  },
+  "blobs": {
+    "025545eb806e32f06791aa9109fdcdff94e8f7d3": "# T\n\n| key | value |\n| --- | --- |\n| a | 1 |\n| b | 3 |\n",
+    "02ab3fd7eee2ee46f7afc9447901d43f31265e52": "# T\n\n| key | value |\n| --- | --- |\n| a | 1 |\n| b | 9 |\n",
+    "04a99c77e2ae9e94a4fb2130c841f33302959238": "| key | value |\n| --- | --- |\n| a \\| x | 2 |\n",
+    "05539d436301ef378ae68b75ec923d85ea886e0b": "| k | v |\n| --- | --- |\n| a | 1 |\n| b | 20 |\n| c | 3 |\n",
+    "0743be0f50d02ce3c33624c3ec07da4a1fa3159b": "x\u0000\n",
+    "09a72ad767fdca8f6bf28d6737b5d7a8057d8940": "```\n| x | y |\n```\n\n# T\n\n| key | value |\n| --- | --- |\n| a | 1 |\n| b | 2 |\n| d | 4 |\n",
+    "09d3fccd5a07910396fda1c8cd0095e435bbee6a": "| key | value |\n| --- | --- |\n| a | 1 |\n| a | 9 |\n",
+    "0effaf75d2fce4dd7e35a6ada9e7df1ea6a99b62": "| key | v | w |\n| --- | --- | --- |\n| a | 2 | y |\n",
+    "12302fc16df6aeb1bc04478d8e5f63616e5d75b6": "```\n# T\n\n| key | value |\n| --- | --- |\n| a | 1 |\n| b | 2 |\n```\n",
+    "13f78ef879ac36e8785f6b7bb61a9fd2cc691441": "|k|v|w|\n|-|-|-|\n|a\\|x|one|two|\n",
+    "1acd671c5426514efaa2ed67dfd9c8cc97ede3ee": "    ```\n\n# T\n\n| key | value |\n| --- | --- |\n| a | 1 |\n| b | 2 |\n| c | 3 |\n",
+    "231f46402534458d6caa667c68679e4db7356130": "```\n| x | y |\n```\n\n# T\n\n| key | value |\n| --- | --- |\n| a | 1 |\n| b | 2 |\n| c | 3 |\n",
+    "2543c97e63420ac54c89e976352c223fe9f4c665": "```\r\ncode\r\n```\r\n\r\n| k | v | w |\r\n| --- | --- | --- |\r\n| a | 1 | X |\r\n| b | 2 | y |\r\n| d | 4 | q |\r\n",
+    "2561faaa05bd7dcce29e942519443e72edad2a28": "| key | value |\n| --- | --- |\n| a | one X two |\n",
+    "26004b71b6326fc09f2a983f38d98b5d3431fd21": "| k | v | w | x |\n| --- | --- | --- | --- |\n| a | 1 | 2 | 3 |\n",
+    "280cd6d2c86d94a0025f130c6d597de1da677051": "# T\n\n| key | value |\n| --- | --- |\n| a | 1 |\n| b | 2 |\n| c | 3 |\n",
+    "2da728c8ce66b5aabc0c3736b0b491f8b9066e87": "| key | value |\n| --- | --- |\n| a | 9 |\n| a | 2 |\n",
+    "2e1e6f54067cf52532c7101a6493664b0fc85ce9": "y\u0000\n",
+    "30cc232941d499885727102c010c52dbf1a7dec7": "|\n \na\n \n|\n \n1\n \n|\n \nx\n \n|\n\r\n",
+    "33129c9c8f8af5ce244b191c9adf57a9b05c6c1a": "| key | value |\n| --- | --- |\n| a | one two |\n",
+    "33af99541c47a9f1bb18215983a06c43e7f409f4": "|\n \na\n \n|\n \none\n \nX\n \ntwo\n \n|\n",
+    "33bd9792058c4ca0a41ad454b5a64ff57bdf8ffb": "```\n# T\n\n| key | value |\n| --- | --- |\n| a | 1 |\n| b | 2 |\n| d | 4 |\n```\n",
+    "34f41a0fcbd96f5a48cc1c4a089ee3f16c5ec1c3": "```\n# T\n\n| key | value |\n| --- | --- |\n| a | 1 |\n| b | 2 |\n| c | 3 |\n```\n",
+    "3a31112b00126ce8d7c268b69e7d6032a4d30ef4": "|\n \na\n \n|\n \n1\n \n|\n \n2\n \n|\n \n3\n \n|\n",
+    "3df482595aeed2cc1d960951c931deb89557e1b6": "# T\n\n| key | value |\n| --- | --- |\n| a | 1 |\n| b | 2 |\n| c | 3 |\n| d | 4 |\n",
+    "439b42e7a3358fd9f3a25875a273056950e89e9b": "# T\n\n| key | value |\n| --- | --- |\n| a | 1 |\n| b | 2 |\n| c | 3 |\n| --- | --- |\n",
+    "43fd425c3a237a1a4330e9d147fed612f28b6ddb": "| k | v |\n| --- | --- |\n| a | 10 |\n| b | 2 |\n| c | 30 |\n",
+    "456a5f5a867584f3034d4b6a7ca5137591cb35ba": "# T\n\n| key | value |\n| --- | --- |\n| a | 1 |\n| b | 2 |",
+    "4671a707f321fde36e917f1a31847b291460da1c": "INTRO\n\n# T\n\n| key | value |\n| --- | --- |\n| a | 1 |\n| b | 2 |\n| c | 3 |\n| e | 5 |\n\nmiddle\n\n# T\n\n| key | value |\n| --- | --- |\n| a | 1 |\n| b | 2 |\n| f | 6 |\n",
+    "4a012a0de72eb83163dc8cf64eaffd5b74516a44": "| key | value |\n| --- | --- |\n| a | 1 |\n| a | 2 |\n",
+    "4d3fb04ef75c19fe076985806580e7b6ed40e6eb": "| k | v |\n| --- | --- |\n| a | 1 |\n| b | 2 |\n| c | 3 |\n",
+    "5116240b5866be86404859478a8f3faa00105c1e": "# T\n\n| key | value |\n| --- | --- |\n| a | 1 |\n| b | 2 |\n| c | 3 |",
+    "537534ced5562cb2f3a639dbbee0a2f44e205f2c": "|\n \nb\n \n|\n \n3\n \n|\n",
+    "55a848d89842cbc62a04226febce21742acb5e5d": "intro\n\n# T\n\n| key | value |\n| --- | --- |\n| a | 1 |\n| b | 2 |\n\nmiddle\n\n# T\n\n| key | value |\n| --- | --- |\n| a | 1 |\n| b | 2 |\n",
+    "5675c84a03393220ab957fd0afc5d783f0cab4db": "# T\n\n| key | value |\n| --- | --- |\n| a | 10 |\n| b | 2 |\n",
+    "56dbed15c200419afb00c90fdfdcecff5a797a8b": "````\n```\n# T\n\n| key | value |\n| --- | --- |\n| a | 1 |\n| b | 2 |\n| c | 3 |\n```\n````\n",
+    "587be6b4c3f93f93c489c0111bba5596147a26cb": "x\n",
+    "59119bfe49191ec92b618d62f5ca673c1bc86a26": "# T\n\n| key | value |\n| --- | --- |\n| a | 1 |\n| b | 2 |\nours\n",
+    "59ef0c3e317123dc2c5bdbd1fb79c00917d45cc6": "|\n \nb\n \n|\n \n4\n \n|\n",
+    "5a236fed52d20f98e1982e0ff2d2032b77e636ee": "|\n \na\n \n|\n \n10\n \n|\n \nx\n \n|\n\r\n",
+    "5d84f9cd754f24608fe53571150d03a0f62cd7eb": "|\n \na\n \n|\n \n1\n \n|\n \nZ\n \n|\n \n3\n \n|\n",
+    "5dfdf4f8b873a336c2a268e79c79174ec2777aa2": "# T\n\n| key | value |\n| --- | --- |\n| a | 1 |\n| b | 2 |\n| c | 3 |\n| e | 5 |\n",
+    "61780798228d17af2d34fce4cfbdf35556832472": "b\n",
+    "66741a17c32849a0ecbd6160b15464c4e663f8bf": "|\na\\|x\n|\none\n|\ntwo\n|\n",
+    "6a8bb3995b5640378ff7cad2a8177efd3f0bb0dd": "|k|v|w|\n|-|-|-|\n|a\\|x|ONE|two|\n",
+    "70e2aaf7e41405b770998f542ced10386f404ebe": "x\n1.0\ny\n",
+    "70e806a14a0413e9e682ef18b40a9db4761d4816": "|\n \na\n \n|\n \n1\n \n|\n \nX\n \n|\n\r\n",
+    "7195f8ee2cc59b8244d5f47f498672444a096a1f": "| key | value |\n| --- | --- |\n| a | one Y two |\n",
+    "754caf16519231d849a62154cbfb5aa9ec819817": "z\u0000\n",
+    "7730539eccdb2685519b4357807f7f4d1a3c4d89": "intro\n\n# T\n\n| key | value |\n| --- | --- |\n| a | 1 |\n| b | 2 |\n| d | 4 |\n\nmiddle\n\n# T\n\n| key | value |\n| --- | --- |\n| a | 1 |\n| b | 2 |\n| g | 7 |\n| h | 8 |\n",
+    "78981922613b2afb6025042ff6bd878ac1994e85": "a\n",
+    "78d334bbe74aea7018b6c74c2e3d84f01f5b9a40": "# T\n\n| key | value |\n| --- | --- |\n| a | 1 |\n| b | 2 |\ntheirs\n",
+    "7ba43c4ada5b9778217e4e78729029f3827a37b1": "|\n \na\n \n|\n \nX\n \n|\n \n2\n \n|\n \nY\n \n|\n",
+    "809a08ed57ed285da6ea9c1e35d8d7ce955d0fbe": "# T\n\n| key | value |\n| --- | --- |\n| a | 1 |\n| b | 2 |\n| d | 4 |",
+    "8288b8328bb50f84c5913b75cc1bf3b06469b874": "```\r\ncode\r\n```\r\n\r\n| k | v | w |\r\n| --- | --- | --- |\r\n| a | 1 | x |\r\n| b | 2 | y |\r\n",
+    "83db9d7310598055458b28314cc81474c8ed371e": "| key | value |\n| --- | --- |\n| a \\| x | 1 |\n",
+    "858cbeafc10206adab5b1e76e2bbb91ae9fcd4ae": "|\na\\|x\n|\nONE\n|\ntwo\n|\n",
+    "8fe0b07fca0ce878f8e87512bfb10bed148de57f": "| a | b |\n| c | d |\n| e | f |\n",
+    "912134d6b90a448fcbacaebda1f20c512e8cda13": "# T\n\n| key | value |\n| --- | --- |\n| a | 1 |\n| b | 4 |\n",
+    "9129f9795d97aa49c885bd931d73e70b4c0815bc": "|\n \na\n \n|\n \n2\n \n|\n \ny\n \n|\n",
+    "9ca8cfa979b4a90fcfe618f2dddb418e2171b1e5": "| key | v | w |\n| --- | --- | --- |\n| a | 2 | z |\n",
+    "9e60febaffe34971bc9750e87544dea5a6c9e8a8": "|\n \na\n \n|\n \n1\n \n|\n \nx\n \n|\n",
+    "9eccfaab27c8444881acef76d0839750f6a08dcf": "# T\n\n| key | value |\n| --- | --- |\n| a | 1 |\n",
+    "a3e92b4be4e9850e0d664bf1a6289d2b32a68793": "|\n \nb\n \n|\n \n2\n \n|\n \nextra\n \n|\n",
+    "ae397d0b2784f2fc1710d73e7b744e8964a9228d": "x\n1\ny\n",
+    "aeb0589be62d2703200443afca5d2bc85b0101a4": "| key | value |\n| --- |\n| a | 1 |\n",
+    "b17f9abc2df39fd863d29e7446a89b393fb9b21a": "# T\n\n| key | value |\n| --- | --- |\n| a | 1 |\nb is 2\n",
+    "b2e9182d64fb28848b69f8a20368c7b831aad530": "# T\n\n| key | value |\n| --- | --- |\n| a | 1 |\n| b | 2 |\n| c | first half\nsecond half |\n",
+    "b631d70fabf2ffa150ce011ca54c20006c608003": "| a | b |\n| c | d |\n",
+    "bb031a6aa4966e00fa1dd765c93277b4326e7796": "# T\n\n| key | value |\n| --- | --- |\n| a | 1 |\n| z | 2 |\n",
+    "bcb4cfb8f832a40611696ec98eb638b88c942b3b": "```\r\ncode\r\n```\r\n\r\n| k | v | w |\r\n| --- | --- | --- |\r\n| a | 10 | x |\r\n| b | 2 | y |\r\n| c | 3 | z |\r\n",
+    "bd34f8f114190e01ae00e95f93d08c05daec8696": "| key | value |\n| --- | --- |\n| a \\| y | 1 |\n",
+    "bfd1efa6fe26a9760042b77fdfa36b06d5fe0fe0": "|\na\\|x\n|\none\n|\nTWO\n|\n",
+    "c2c98de4a05384abf9e7c2226cf92728d913b667": "|\n \nb\n \n|\n \n2\n \n|\n",
+    "c3605bd906ec4299903e619c1f7d86ccaa271664": "|\n \na\n \n|\n \n2\n \n|\n \nz\n \n|\n",
+    "ca1d14314fe92d1a4f4cf83b729fbad8e53804fb": "|k|v|w|\n|-|-|-|\n|a\\|x|one|TWO|\n",
+    "ca21b456ba4ce838fd907e04ee6020638e1d1d9a": "| key | value |\n| --- |\n| a | 1 |\n| c | 3 |\n",
+    "ca6dda112bf887c2a25f80be2ee20498cce08044": "| key | value |\n| --- |\n| a | 1 |\n| b | 2 |\n",
+    "cc018b9fa374605afb9ac79ebf2d800cd603668a": "| key | v | w |\n| --- | --- | --- |\n| a | 1 | x |\n",
+    "da1d0ba126dce0c791d9987c0f8010261e4d77f9": "```\n| x | y |\n```\n\n# T\n\n| key | value |\n| --- | --- |\n| a | 1 |\n| b | 2 |\n",
+    "db61ca3882c206608129f5d95f571718e34e1fe8": "    ```\n\n# T\n\n| key | value |\n| --- | --- |\n| a | 1 |\n| b | 2 |\n",
+    "dd4c87a62715fba3b1a4e9bed6fef71844014efc": "| k | v | w | x |\n| --- | --- | --- | --- |\n| a | 1 | Z | 3 |\n",
+    "de4012116455f45e05fefe19ebefd147ac84ae28": "# T\n\n| key | value |\n| --- | --- |\n| a | 1 |\n| b | 3 |\n| c | 5 |\n",
+    "e0497b98a5debb91437a4c5fcf144adb87330a65": "|\n \na\n \n|\n \none\n \ntwo\n \n|\n",
+    "e71561d7b85821a5e4efae062a91cfcd674f3750": "| a | b |\n| c | d |\n| g | h |\n",
+    "ea2228fec81fd0759f8f481fa0077775598e4a1d": "````\n```\n# T\n\n| key | value |\n| --- | --- |\n| a | 1 |\n| b | 2 |\n```\n````\n",
+    "ebe6a4f62af5d14e713a6756bed8614f2ae2015d": "x\n01\ny\n",
+    "eec1b85da29217e4702e6304659ba65a93862476": "# T\n\n| key | value |\n| --- | --- |\n| a | 1 |\n| b | 2 |\n",
+    "efe3ef224f82eea291187c21007a48b37e8af853": "|\n \na\n \n|\n \none\n \nY\n \ntwo\n \n|\n",
+    "f2002ecc270e1534835959af4a7c7413575f4159": "# T\n\n| key | value |\n| --- | --- |\n| a | 1 |\n| b | 2 | extra |\n",
+    "f2ad6c76f0115a6ba5b00456a849810e7ec0af20": "c\n",
+    "f66362519a5db5557fe18ab4a9012ec8c6b1c8a9": "````\n```\n# T\n\n| key | value |\n| --- | --- |\n| a | 1 |\n| b | 2 |\n| d | 4 |\n```\n````\n",
+    "f71cefbd715aff7c57e02502f9eea029d6ff00d8": "# T\n\n| key | value |\n| --- | --- |\n| a | 1 |\n| b | 2 |\n| d | 4 |\n",
+    "f7d02f76eafa52f82695acb1353076bd783bd3e6": "| k | v | w | x |\n| --- | --- | --- | --- |\n| a | X | 2 | Y |\n",
+    "f9608edc8429381b191e0652576dfa62f22b871f": "# T\n\n| key | value |\n| --- | --- |\n| a | 1 |\n| b | 20 |\n",
+    "fd21de0ea8c0c7b213682951d58f91d38470d37b": "    ```\n\n# T\n\n| key | value |\n| --- | --- |\n| a | 1 |\n| b | 2 |\n| d | 4 |\n"
+  }
+}

@@ -22,15 +22,14 @@ use super::{
     CleanArgs, Outcome, Run, Verb,
     attempts::newest_landing,
     binding::with_forge,
+    bindings,
     clone::{Git, changed_names, failed, git_ref},
     fixing, ledger,
     leftover::{self, Item},
     removing::{Entry, Opened},
     replying, reviewing, round_inputs,
 };
-use larch_adapters::{
-    GitLsRemoteTarget, GitRemote, GixRepository, LsRemoteRequest, probe_working_directories,
-};
+use larch_adapters::{GitLsRemoteTarget, GitRemote, GixRepository, LsRemoteRequest};
 use larch_core::{
     Head, HeldFile, ObjectId, ReferenceTarget, RepositoryError, RepositoryRead as _, Revision,
     StatusOptions,
@@ -983,7 +982,8 @@ impl<'a> Pass<'a> {
     /// working directories.
     fn worked_in(clone: &Path) -> Option<bool> {
         let real = fs::canonicalize(clone).ok()?;
-        probe_working_directories().map(|paths| paths.iter().any(|path| path.starts_with(&real)))
+        bindings::working_directories()
+            .map(|paths| paths.iter().any(|path| path.starts_with(&real)))
     }
 
     /// Refuse to start on `entry` past the time given.

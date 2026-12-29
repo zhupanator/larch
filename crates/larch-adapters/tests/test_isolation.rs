@@ -443,7 +443,7 @@ fn the_folders_of_ended_processes_are_removed_in_the_background() {
         }
         fs::set_permissions(&folders, fs::Permissions::from_mode(0o700)).expect("mode");
         runs(&[argument]);
-        // A validation waits for this one, so that no test runs beside it.
+        // This one ends when they are gone.
         if argument == "--clean-folders" {
             assert!(ended.iter().all(|folder| !folder.exists()));
         }

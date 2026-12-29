@@ -7,12 +7,15 @@
 
 use std::path::Path;
 
-use crate::host::Step;
+use crate::host::{Kind, Step};
 use crate::pins::{COVERAGE_IGNORE, MIN_LINES};
-use crate::suite::RUNNER;
+use crate::suite::{self, RUNNER};
 
-/// This program, where the Makefile builds it. It runs the tests as a step.
-const DRIVER: &str = "target/validate/larch-validate";
+/// What Cargo said about the build, in the request's directory.
+pub const BUILT: &str = "built.json";
+
+/// The step that stands for all test programs and the doctests.
+pub const TESTS: &str = "tests-and-doctests";
 
 /// Where a run keeps what it makes besides build output.
 pub struct Places<'a> {
@@ -159,7 +162,7 @@ fn coverage_settings(root: &Path) -> [(String, String); 5] {
 /// A program that builds or runs with coverage and counts for the figure, in
 /// the environment that `cargo llvm-cov show-env` prints for a shell. Its
 /// marker is taken out, since it tells cargo-llvm-cov to run nothing itself.
-fn counted(name: &str, root: &Path, argv: &[&str]) -> Step {
+pub fn counted(name: &str, root: &Path, argv: &[&str]) -> Step {
     let script = "settings=\"$(cargo llvm-cov show-env --sh)\"; eval \"$settings\"; \
          unset CARGO_LLVM_COV_SHOW_ENV; test -n \"$LLVM_PROFILE_FILE\"; exec \"$@\"";
     let mut whole = vec!["sh", "-ec", script, "coverage"];
@@ -213,7 +216,7 @@ fn below(directory: &str) -> String {
 /// starts, also when nothing has changed. So whatever runs larch beside the
 /// tests gets a copy of its own. The copy replaces an old one by a new file,
 /// since macOS ends a program whose file was written over.
-fn instrumented(places: &Places, threads: u32) -> Vec<Step> {
+fn instrumented(places: &Places) -> Vec<Step> {
     let root = places.root;
     let larch = root.join("target/validate/built/larch");
     let larch = larch.display().to_string();
@@ -224,16 +227,13 @@ fn instrumented(places: &Places, threads: u32) -> Vec<Step> {
          mkdir -p \"${1%/*}\"; rm -f \"$1\"; built=target/llvm-cov-target/debug/larch
          cp -c \"$built\" \"$1\" 2>/dev/null || cp \"$built\" \"$1\"";
     let plugin = places.request.join("plugin").display().to_string();
-    let programs = places.request.join("built.json").display().to_string();
+    let programs = places.request.join(BUILT).display().to_string();
     let report = places.request.join("lcov.info").display().to_string();
     let counted_only = root.join("target/validate/counted").display().to_string();
     // By itself the report leaves out only what lies in its own directory, not
     // the sources that a build made in the build's.
     let target = root.join("target/llvm-cov-target").display().to_string();
     let ignore = format!("{COVERAGE_IGNORE}|{}", below(&target));
-    let threads = threads.to_string();
-    let tests = places.request.join("tests").display().to_string();
-    let driver = root.join(DRIVER).display().to_string();
     let profiles = &coverage_settings(root)[..1];
     let runtime = [
         pair("CLAUDE_PLUGIN_ROOT", root.display().to_string()),
@@ -256,8 +256,8 @@ fn instrumented(places: &Places, threads: u32) -> Vec<Step> {
             .after(&["build"])
     };
     vec![
-        // Thousands of folders of ended test runs, which take over a minute to
-        // delete: beside the build, not beside the tests. Nobody waits for it.
+        // Thousands of folders of ended test runs can take over a minute to
+        // delete. It starts beside the build, and no test waits for it.
         Step::new("old-test-folders", root, &[RUNNER, "--clean-folders"]).after(&SCANS),
         // Profiles are this run's alone. The build is kept, with the programs
         // of earlier ones: `REPORT_OF_ONE_BUILD` leaves those out.
@@ -292,11 +292,8 @@ fn instrumented(places: &Places, threads: u32) -> Vec<Step> {
             "shell-harnesses",
             "through_make -k test-harnesses HARNESS_LARCH=\"$LARCH_BINARY\"",
         ),
-        counted(
-            "tests-and-doctests",
-            root,
-            &[&driver, "tests", &programs, &tests, &threads],
-        )
+        // It names the test programs, which then run in its place.
+        counted(TESTS, root, &suite::LIST).of_kind(Kind::Lists)
         // Some tests depend on time, so nothing compiles beside them.
         .after(&["clippy", "build"]),
         Step::new(
@@ -320,12 +317,12 @@ fn instrumented(places: &Places, threads: u32) -> Vec<Step> {
 }
 
 /// Everything, from cheap to dear.
-pub fn all(places: &Places, base: &str, threads: u32) -> Vec<Step> {
+pub fn all(places: &Places, base: &str) -> Vec<Step> {
     let mut steps = secret_scans(places, base);
     steps.push(linters(places, false).after(&SCANS));
     steps.extend(dependencies(places));
     steps.extend(uninstrumented(places));
-    steps.extend(instrumented(places, threads));
+    steps.extend(instrumented(places));
     steps
 }
 
@@ -449,7 +446,7 @@ esac
         let path = std::env::var("PATH").expect("a path");
         let path = format!("{}:{path}", tools.display());
         let run = |name: &str, build: &str| {
-            let mut steps = instrumented(&places, 1).into_iter();
+            let mut steps = instrumented(&places).into_iter();
             let step = steps.find(|step| step.name == name).expect("a step");
             ended(&step.with_env(&[pair("PATH", &path), pair("BUILD", build)]))
         };
@@ -498,7 +495,7 @@ esac
             root: Path::new("/clone"),
             request: Path::new("/request"),
         };
-        all(&places, "base", 8)
+        all(&places, "base")
     }
 
     /// All that a step waits for, directly or not.

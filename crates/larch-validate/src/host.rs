@@ -28,6 +28,30 @@ pub struct Step {
     pub cwd: PathBuf,
     /// The steps that must have passed before this one starts.
     pub needs: Vec<String>,
+    pub kind: Kind,
+}
+
+/// What a step is besides a program.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Kind {
+    #[default]
+    Program,
+    /// It names test programs, which run in its place, see `suite.rs`. It has
+    /// passed once they have.
+    Lists,
+    /// A test program, which runs this many tests at a time. If `counted`, its
+    /// output says how many tests it has and how each ended.
+    Tests { threads: u32, counted: bool },
+}
+
+impl Kind {
+    /// How many tests it runs at a time.
+    pub const fn threads(&self) -> u32 {
+        match self {
+            Self::Tests { threads, .. } => *threads,
+            Self::Program | Self::Lists => 0,
+        }
+    }
 }
 
 impl Step {
@@ -38,7 +62,13 @@ impl Step {
             env: Vec::new(),
             cwd: cwd.to_owned(),
             needs: Vec::new(),
+            kind: Kind::Program,
         }
+    }
+
+    pub const fn of_kind(mut self, kind: Kind) -> Self {
+        self.kind = kind;
+        self
     }
 
     pub fn after(mut self, needs: &[&str]) -> Self {

@@ -76,7 +76,6 @@ fn dispatch(arguments: &[String]) -> Result<(), String> {
         }
         "watch-worker" => watch::work(&machine, &open_queue()?, &root)?,
         "worker" => work(&root, rest)?,
-        "tests" => tests(&root, rest)?,
         "record" => suite::record(rest)?,
         _ => return Err(format!("unknown command {verb}")),
     }
@@ -237,7 +236,10 @@ fn spawn(root: &Path, request: &Request, alive: File, options: &Options) -> Resu
     let log = File::create(request.path("worker.log")).map_err(|error| error.to_string())?;
     let errors = log.try_clone().map_err(|error| error.to_string())?;
     let myself = std::env::current_exe().map_err(|error| error.to_string())?;
-    let threads = options.threads.unwrap_or(pins::TEST_THREADS).to_string();
+    let threads = options
+        .threads
+        .unwrap_or(pins::ALL_TEST_THREADS)
+        .to_string();
     let mut command = Command::new(myself); // lint-subprocess-via-runner: ok the worker outlives its parent, in a crate without dependencies
     command
         .arg("worker")
@@ -251,29 +253,6 @@ fn spawn(root: &Path, request: &Request, alive: File, options: &Options) -> Resu
         .process_group(0);
     command.spawn().map_err(|error| error.to_string())?;
     Ok(())
-}
-
-/// The test programs of a build, for the step of that name.
-fn tests(root: &Path, arguments: &[String]) -> Result<(), String> {
-    let [built, directory, threads] = arguments else {
-        return Err("the tests are started by a worker alone".to_owned());
-    };
-    let host = Machine {
-        own_groups: true,
-        answer_within: host::CALL,
-    };
-    let env = std::env::vars_os()
-        .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)));
-    suite::Suite {
-        host: &host,
-        root,
-        built: Path::new(built),
-        directory: Path::new(directory),
-        threads: threads.parse().map_err(|_| "no number of threads")?,
-        recorder: &std::env::current_exe().map_err(|error| error.to_string())?,
-        env: env.collect(),
-    }
-    .run()
 }
 
 fn work(root: &Path, arguments: &[String]) -> Result<(), String> {

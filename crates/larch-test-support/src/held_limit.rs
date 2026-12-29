@@ -104,9 +104,10 @@ fn on_moved_clock<F: Future>(
     })
 }
 
-/// Run `call` while the clock of its runtime stands still. No time limit, grace
-/// or pause of that clock passes, so a call that ends waited for none of them,
-/// however long the machine takes to run its processes.
+/// Run `call` while the clock of its runtime stands still.
+///
+/// No time limit, grace or pause of that clock passes, so a call that ends
+/// waited for none of them, however long the machine takes to run its processes.
 ///
 /// It doesn't see a wait that blocks the thread.
 ///

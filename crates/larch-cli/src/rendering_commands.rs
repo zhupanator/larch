@@ -2710,7 +2710,7 @@ fn topology_text(root: &Path, tracked: &BTreeSet<Vec<u8>>) -> Result<String, Str
         ));
     }
     let header = format!(
-        "# Topology Projection\n\n<!-- AUTO-GENERATED: Derived from skills/shared/topology.tsv. Do not edit. Regenerate via: {} -->\n\nThis document is a consumer-doc projection of runtime authorities. The runtime authority listed for each row remains the source of truth; the projection exists so consumer docs can link to stable row anchors instead of repeating drift-prone counts.\n\n`/implement` Step 5 public phrases are pinned by `scripts/test-quick-mode-docs-sync.sh`; the review-panel shape is also projected here from `skills/shared/topology.tsv` so the topology row and public-doc harness stay aligned.\n\n| Key | Value | Composition | Runtime Authority |\n|---|---:|---|---|\n",
+        "# Topology Projection\n\n<!-- AUTO-GENERATED: Derived from skills/shared/topology.tsv. Do not edit. Regenerate via: {} -->\n\nThis document is a consumer-doc projection of runtime authorities. The runtime authority listed for each row remains the source of truth; the projection exists so consumer docs can link to stable row anchors instead of repeating drift-prone counts.\n\n`/implement` Step 5 public phrases are pinned by `crates/larch-lint/config/skill-structure-pins.jsonl`; the review-panel shape is also projected here from `skills/shared/topology.tsv` so the topology row and public-doc pins stay aligned.\n\n| Key | Value | Composition | Runtime Authority |\n|---|---:|---|---|\n",
         generator_invocation("topology-docs")
     );
     let mut output = header;

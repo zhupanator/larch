@@ -10,4 +10,4 @@ When `review-round-summary.md` exists but neither `.review-boundary-passed` nor 
 
 The retired post-`/design` and post-`/release` gates remain unenforced. Missing or malformed payloads, resolver errors, stale candidates, and cleaned runs fail open. Rust tests in `crates/larch-cli/src/hook_commands.rs` cover the exact envelope and boundary states.
 
-Edit in sync with `hooks/hooks.json`, `skills/implement/SKILL.md` Steps 6 and 8, `crates/larch-cli/src/session_lifecycle_commands.rs`, and `scripts/test-implement-anti-halt.sh`.
+Edit in sync with `hooks/hooks.json`, `skills/implement/SKILL.md` Steps 6 and 8, `crates/larch-cli/src/session_lifecycle_commands.rs`, and `crates/larch-lint/config/skill-structure-pins.jsonl`.

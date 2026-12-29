@@ -188,8 +188,6 @@ jobs:
         env:
           SKIP: agnix,shellcheck,gitleaks,markdownlint,jsonlint,agent-lint,actionlint,cargo-fmt,cargo-clippy,larch-lint,check-topology-rule-paths
         run: make lint-only
-      - name: Pipe SIGPIPE safety lint
-        run: bash scripts/test-pipe-sigpipe-safety.sh
 
   # Dedicated shellcheck job — installs the pinned shellcheck-py==0.11.0.1
   # binary directly (no pre-commit overhead), compiles the dependency-free

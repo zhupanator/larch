@@ -285,6 +285,10 @@ mod scripted_session_tests {
         }
 
         /// The owner writes its hand-back file, as its brief says.
+        ///
+        /// A successor starts in a later second than this file, by the machine's
+        /// clock and the file system's, so a test that starts one waits up to a
+        /// second for it on each forge.
         fn hand_back(&self, step: &str, text: &str) {
             fs::write(self.dir(step).join("handback.md"), text).expect("handback");
         }

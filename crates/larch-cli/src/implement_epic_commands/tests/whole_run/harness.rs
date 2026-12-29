@@ -71,9 +71,11 @@ const DRIVER_SESSION: &str = "0b6fd1c2-aaaa";
 /// Rule 4: every wait, poll and watchdog shortened, so a whole run takes
 /// seconds and nothing sleeps on wall time beyond these. The probe's and a
 /// CLI call's watchdogs are ceilings no call that answers waits out, so they
-/// are far past what the fake panel takes on a loaded machine.
+/// are far past what the fake panel takes on a loaded machine. `AWAIT_SECONDS`
+/// is the least the setting allows, which scenario g waits out on both forges:
+/// its job is a real process, so the wait for it is on the machine's clock.
 pub const SHORT_SETTINGS: [(&str, &str); 9] = [
-    ("AWAIT_SECONDS", "2"),
+    ("AWAIT_SECONDS", "1"),
     ("AWAIT_POLL", "1"),
     ("WATCH_SECONDS", "1"),
     ("WAKE_SECONDS", "1"),
@@ -427,7 +429,7 @@ impl Harness {
             set_test_var(&format!("LARCH_IMPLEMENT_EPIC_{name}"), value);
         }
         // A job left running that ignores TERM is killed after this grace.
-        set_test_var("LARCH_TEST_IMPLEMENT_EPIC_STOP_GRACE_S", "0.2");
+        set_test_var("LARCH_TEST_IMPLEMENT_EPIC_STOP_GRACE_S", "0.05");
         let transcript = world.claude_session(DRIVER_SESSION);
         Self {
             world,

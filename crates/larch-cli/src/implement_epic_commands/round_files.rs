@@ -590,6 +590,9 @@ fn run_test_before(who: &str) {
     }
 }
 
+/// Between two tries at a round lock; shorter in the tests, which race many.
+const ROUND_LOCK_POLL: Duration = Duration::from_millis(if cfg!(test) { 2 } else { 50 });
+
 impl RoundLock {
     /// Take `dir`'s round lock, waiting up to `seconds` while a live process
     /// holds it and taking over a dead holder's ([`locks::take_over`]).
@@ -630,7 +633,7 @@ impl RoundLock {
                     holder::shown(&holder)
                 ));
             }
-            std::thread::sleep(left.min(Duration::from_millis(50)));
+            std::thread::sleep(left.min(ROUND_LOCK_POLL));
         }
     }
 }

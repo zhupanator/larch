@@ -1535,41 +1535,16 @@ mod cleanup_tests {
         assert!(!dir.join("leftover").exists());
     }
 
-    /// A clone with no index in which nothing was ever checked out holds no
-    /// work, so it goes (#10116). One that shows anything else stays.
+    /// A clone with no index in which no work was done since it was made goes
+    /// (#10116), also one that lost its files. One that shows anything else
+    /// stays.
     #[test]
-    fn a_clone_never_checked_out_is_deleted() {
+    fn a_clone_untouched_since_it_was_made_is_deleted() {
         let (world, dir) = merged_world();
         let source = pushed_in(&world.scratch().join("source"), "s1");
-        let source = source.to_str().expect("path");
-        let clones = dir.join("clones");
-        fs::create_dir_all(&clones).expect("clones");
-        let bare = |name: &str| {
-            git(&clones, &["clone", "-q", "--no-checkout", source, name]);
-            let clone = clones.join(name);
-            assert!(!clone.join(".git/index").exists());
-            clone
-        };
-        let (untouched, filed, moved, unlogged, ahead) = (
-            bare("seed"),
-            bare("filed"),
-            bare("moved"),
-            bare("unlogged"),
-            bare("ahead"),
-        );
-        fs::write(filed.join("notes.md"), "mine\n").expect("file");
-        // It was checked out, and its files and index were lost.
-        git(&moved, &["checkout", "-q", "-b", "work"]);
-        fs::remove_file(moved.join(".git/index")).expect("index");
-        for name in leftover::names_in(&moved).expect("names") {
-            if name != ".git" {
-                fs::remove_file(moved.join(name)).expect("file");
-            }
-        }
-        fs::remove_file(unlogged.join(".git/logs/HEAD")).expect("log");
-        // A commit on another branch leaves HEAD's log alone.
+        // On no branch, but each clone gets its object.
         let made = told(
-            &ahead,
+            &source,
             &[
                 "-c",
                 "user.name=t",
@@ -1581,11 +1556,54 @@ mod cleanup_tests {
                 "HEAD^{tree}",
             ],
         );
+        let source = source.to_str().expect("path");
+        let clones = dir.join("clones");
+        fs::create_dir_all(&clones).expect("clones");
+        let bare = |name: &str| {
+            git(&clones, &["clone", "-q", "--no-checkout", source, name]);
+            let clone = clones.join(name);
+            assert!(!clone.join(".git/index").exists());
+            clone
+        };
+        let lose_files = |clone: &Path| {
+            fs::remove_file(clone.join(".git/index")).expect("index");
+            for name in leftover::names_in(clone).expect("names") {
+                if name != ".git" {
+                    fs::remove_file(clone.join(name)).expect("file");
+                }
+            }
+        };
+        let checked_out = |name: &str| {
+            git(&clones, &["clone", "-q", source, name]);
+            clones.join(name)
+        };
+        let (lost, staged) = (checked_out("lost"), checked_out("staged"));
+        // The source renews an object that its clones hold as well.
+        told(Path::new(source), &["hash-object", "-w", ".gitignore"]);
+        lose_files(&lost);
+        fs::write(staged.join("new.md"), "mine\n").expect("file");
+        git(&staged, &["add", "new.md"]);
+        lose_files(&staged);
+        let (untouched, filed, moved, unlogged, ahead) = (
+            bare("seed"),
+            bare("filed"),
+            bare("moved"),
+            bare("unlogged"),
+            bare("ahead"),
+        );
+        fs::write(filed.join("notes.md"), "mine\n").expect("file");
+        // It was checked out, and its files and index were lost.
+        git(&moved, &["checkout", "-q", "-b", "work"]);
+        lose_files(&moved);
+        fs::remove_file(unlogged.join(".git/logs/HEAD")).expect("log");
+        // A commit on another branch leaves HEAD's log alone.
         git(&ahead, &["update-ref", "refs/heads/other", made.trim()]);
         let cleaned = lines(cleaning::clean(&args(&world)));
-        assert_removed(&cleaned, &untouched);
-        assert!(!dir.join("leftover/seed").exists(), "{cleaned:?}");
-        for clone in [&filed, &moved, &unlogged] {
+        for (clone, name) in [(&untouched, "seed"), (&lost, "lost")] {
+            assert_removed(&cleaned, clone);
+            assert!(!dir.join("leftover").join(name).exists(), "{cleaned:?}");
+        }
+        for clone in [&filed, &moved, &unlogged, &staged] {
             let kept = format!(
                 "kept {} its git state can't be read: its index is missing",
                 clone.display()

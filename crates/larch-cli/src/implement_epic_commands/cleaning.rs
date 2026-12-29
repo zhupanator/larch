@@ -47,9 +47,9 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     ffi::OsStr,
     fs, io,
-    os::unix::ffi::OsStrExt as _,
+    os::unix::{ffi::OsStrExt as _, fs::MetadataExt as _},
     path::{Path, PathBuf},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 /// Why a cleaning stops the jobs a settled step left running in its clones.
@@ -554,15 +554,38 @@ fn may_exist(path: &Path) -> bool {
     leftover::kind_at(path).map_or(true, |kind| kind.is_some())
 }
 
-/// Whether nothing was ever checked out in a clone without an index, as in one
-/// made only to lend its objects or cut off before its checkout (#10116): it
-/// has no file but its `.git`, and all that its HEAD's log tells is that it was
-/// cloned. A commit, a checkout and a reset each add a line there.
-fn never_checked_out(clone: &Path) -> io::Result<bool> {
+/// Whether a file under `dir` was written at `since` or later and is found
+/// nowhere else. One with another hard link is held by another repository too,
+/// whose own writes can renew its time.
+fn written_since(dir: &Path, since: SystemTime) -> io::Result<bool> {
+    for name in leftover::names_in(dir)? {
+        let path = dir.join(name);
+        let meta = fs::symlink_metadata(&path)?;
+        let written = if meta.is_dir() {
+            written_since(&path, since)?
+        } else {
+            meta.nlink() == 1 && meta.modified()? >= since
+        };
+        if written {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Whether no work was done in a clone without an index since it was made, as
+/// in one made only to lend its objects (#10116): it has no file but its
+/// `.git`, all that its HEAD's log tells is that it was cloned, and no object
+/// was written since. A commit, a checkout and a reset each add a line to that
+/// log, but `git clone`'s own checkout adds none, so the log can't tell whether
+/// there was one. Staging a file writes an object, or renews the time of one
+/// already there.
+fn untouched_since_cloned(clone: &Path) -> io::Result<bool> {
     if leftover::names_in(clone)? != [".git"] {
         return Ok(false);
     }
-    let log = match fs::read(clone.join(".git/logs/HEAD")) {
+    let log_path = clone.join(".git/logs/HEAD");
+    let log = match fs::read(&log_path) {
         Ok(log) => log,
         // A clone may keep no log, which shows nothing.
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
@@ -570,10 +593,13 @@ fn never_checked_out(clone: &Path) -> io::Result<bool> {
     };
     let log = String::from_utf8_lossy(&log);
     let mut entries = log.lines().map(|line| line.split_once('\t'));
-    Ok(
-        matches!(entries.next(), Some(Some((_, what))) if what.starts_with("clone: "))
-            && entries.next().is_none(),
-    )
+    let only_cloned = matches!(entries.next(), Some(Some((_, what))) if what.starts_with("clone: "))
+        && entries.next().is_none();
+    if !only_cloned {
+        return Ok(false);
+    }
+    let cloned = fs::symlink_metadata(&log_path)?.modified()?;
+    Ok(!written_since(&clone.join(".git/objects"), cloned)?)
 }
 
 /// Whether the clone holds a change not committed. Git itself compares the
@@ -606,7 +632,7 @@ async fn uncommitted(entry: &Entry) -> Result<Option<&'static str>, String> {
         .and_then(|repository| repository.known_local_status(&options))
         .map_err(|error| unread(&error))?;
     let Some(status) = status else {
-        return if never_checked_out(clone).map_err(|error| unread(&error))? {
+        return if untouched_since_cloned(clone).map_err(|error| unread(&error))? {
             Ok(None)
         } else {
             Err(unread(&INDEX_GONE))

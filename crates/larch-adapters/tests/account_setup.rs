@@ -19,6 +19,7 @@ use larch_core::{
     },
 };
 use larch_test_support::{Invented, run_to_limit, run_with_time_while};
+use sha2::{Digest as _, Sha256};
 use std::{
     ffi::OsString,
     fs, io,
@@ -770,6 +771,78 @@ fn the_launchers_start_the_account_and_the_installed_larch() {
         "#!/bin/sh\n[ \"$*\" != 'plugin list --json' ] || { cat \"$HOME/list.json\"; exit 1; }\n",
     );
     refused("claude plugin list failed");
+}
+
+/// #10229: Claude Code counts the default account's settings as a project's
+/// there, so nothing of an account with its own configuration starts.
+#[test]
+fn an_account_with_its_own_configuration_does_not_start_in_the_home_directory() {
+    let world = set_up(Interface::Terminal);
+    world.script("bin/claude", "#!/bin/sh\necho \"started $*\"\n");
+    let linked = world.home.join("linked");
+    symlink(&world.home, &linked).expect("link");
+    let elsewhere = tempfile::tempdir().expect("another folder");
+    let below = world.home.join("below");
+    fs::create_dir_all(&below).expect("folder");
+    let start = |label: &str, home: &Path, directory: &Path, arguments: &[&str]| {
+        let launcher = world.home.join(format!(".local/bin/claude-{label}"));
+        let output = Command::new(launcher) // lint-subprocess-via-runner: ok test-only launcher to run
+            .args(arguments)
+            .current_dir(directory)
+            .env_clear()
+            .env("HOME", home)
+            .env("PATH", format!("{}:/usr/bin:/bin", world.home.join("bin").display()))
+            .output()
+            .expect("run");
+        let said = String::from_utf8([output.stdout, output.stderr].concat()).expect("text");
+        (output.status.success(), said)
+    };
+    let real = world.home.as_path();
+    for arguments in [&[][..], &["-p", "a b"], &["plugin", "disable", "x"]] {
+        let started = (true, format!("started {}\n", arguments.join(" ")));
+        for (home, directory) in [(real, real), (linked.as_path(), real), (real, linked.as_path())] {
+            let (success, said) = start("corporate", home, directory, arguments);
+            assert!(!success && !said.contains("started"), "{said}");
+            assert!(said.contains("doesn't start in your home directory"), "{said}");
+            assert!(said.contains("Start it in another folder"), "{said}");
+            assert_eq!(start("private", home, directory, arguments), started);
+        }
+        for directory in [below.as_path(), elsewhere.path()] {
+            assert_eq!(start("corporate", real, directory, arguments), started);
+        }
+    }
+}
+
+/// An upgrade replaces what an earlier larch wrote, also with the edit made by
+/// hand until then, and nothing else.
+#[test]
+fn an_upgrade_brings_the_launchers_that_are_there_up_to_date() {
+    let world = set_up(Interface::Terminal);
+    let (corporate, private) = (".local/bin/claude-corporate", ".local/bin/claude-private");
+    let written = [corporate, private].map(|name| world.read(name));
+    let refresh = || world.with(Interface::Session, |engine| engine.refresh_launchers().expect("refreshed"));
+    assert_eq!(refresh(), Vec::<String>::new());
+    let (before, rest) = written[0].split_once("if [ . -ef").expect("the refusal");
+    let last = rest.split_once("fi\n").expect("its end").1;
+    let by_hand = "# Edited by hand until larch#10229 is fixed: in the home directory, the default\n# account's settings would count as a project's and install larch a second time.\nif [ \"$(pwd -P)\" = \"$(cd \"$HOME\" && pwd -P)\" ]; then\n  set -- --setting-sources user \"$@\"\nfi\n";
+    let record = ".local/state/larch/account-launchers.json";
+    let digest = |text: &str| larch_core::hex_lower(&Sha256::digest(text));
+    let earlier = format!("{before}{last}");
+    let recorded = world.read(record).replace(&digest(&written[0]), &digest(&earlier));
+    for found in [earlier, format!("{before}{by_hand}{last}")] {
+        world.write(record, &recorded);
+        world.write(corporate, &found);
+        assert_eq!(refresh(), ["~/.local/bin/claude-corporate was updated"]);
+        assert_eq!(world.read(corporate), written[0]);
+        assert_eq!(refresh(), Vec::<String>::new());
+    }
+    // Another edit stays, and a launcher that is gone is not put back.
+    world.write(corporate, &format!("{before}# mine\n{last}"));
+    fs::remove_file(world.home.join(private)).expect("removed");
+    let notes = refresh();
+    assert!(matches!(&notes[..], [note] if note.starts_with("Warning: ") && note.contains("claude-corporate")), "{notes:?}");
+    assert!(world.read(corporate).contains("# mine"));
+    assert_eq!(world.read(private), "");
 }
 
 /// Codex and Cursor go through what differs in them: the proof of Cursor's

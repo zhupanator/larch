@@ -1417,6 +1417,7 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
     CleanInstallCase::new("clean-install-accounts-remove", "accounts", "remove"),
     CleanInstallCase::new("clean-install-accounts-wizard", "accounts", "wizard"),
     CleanInstallCase::new("clean-install-accounts-install-launcher", "accounts", "install-launcher"),
+    CleanInstallCase::new("clean-install-accounts-refresh-launchers", "accounts", "refresh-launchers"),
     CleanInstallCase::new("clean-install-plan-block-read", "plan-block", "read"),
     CleanInstallCase::new(
         "clean-install-plan-block-strip-body",
@@ -5027,13 +5028,21 @@ esac
 "#,
     );
 
+    let plugins = fixture.home.join(".claude/plugins");
+    fs::create_dir_all(&plugins).expect("plugins");
+    let row = serde_json::json!({"scope": "project", "projectPath": fixture.home});
+    let registry = serde_json::json!({"plugins": {"larch@larch-local": [row]}});
+    fs::write(plugins.join("installed_plugins.json"), registry.to_string()).expect("registry");
+
     let output = Command::new(&fixture.binary)
         .arg("status")
+        .env("HOME", &fixture.home)
         .env("CLAUDE_PLUGIN_ROOT", &fixture.root)
         .output()
         .expect("run status");
     let explicit = Command::new(&fixture.binary)
         .args(["status", "check"])
+        .env("HOME", &fixture.home)
         .env("CLAUDE_PLUGIN_ROOT", &fixture.root)
         .output()
         .expect("run explicit status check");
@@ -5046,6 +5055,7 @@ esac
         format!(
             concat!(
                 "LARCH_PLUGIN_VERSION={}\n",
+                "LARCH_HOME_INSTALL_REPAIR=cd ~ && claude plugin uninstall larch@larch-local --scope project && env -u CLAUDE_CONFIG_DIR claude plugin enable larch@larch-local --scope user\n",
                 "CODEX_BINARY_FOUND=true\n",
                 "CURSOR_BINARY_FOUND=true\n",
                 "CODEX_PRESENT=false\n",

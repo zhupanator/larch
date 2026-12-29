@@ -1764,6 +1764,11 @@ main() {
     esac
     [ -d "$stage_dir" ] && [ ! -L "$stage_dir" ] || die "bootstrap staging path is unsafe"
     install_release_binary "$version" "$target"
+    # An upgrade is made by the earlier release, which doesn't know this one's
+    # account launchers.
+    if [ "$plugin_root" -ef "${HOME:-}/.claude/plugins/cache/larch-local/larch/$version" ]; then
+        "$binary_path" accounts refresh-launchers >/dev/null 2>&1 </dev/null || true
+    fi
     run_binary "$binary_path" "$@"
 }
 

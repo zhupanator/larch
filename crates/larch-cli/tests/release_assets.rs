@@ -690,7 +690,7 @@ impl SignedRelease {
         script(
             &binary,
             &format!(
-                "#!/bin/sh\ncase \"$1\" in --version) echo 'larch {VERSION}' ;; *) echo '{identity}' ;; esac\n"
+                "#!/bin/sh\ncase \"$1\" in --version) echo 'larch {VERSION}' ;; accounts) echo \"$*\" >> \"$HOME/accounts\" ;; *) echo '{identity}' ;; esac\n"
             ),
         );
         let license = write_license(&root);
@@ -752,6 +752,7 @@ esac
             .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/larch.sh"))
             .args(arguments)
             .env("PATH", path)
+            .env("HOME", &self.root)
             .env("PUBLISHED", published)
             .env("BUILT", built)
             .env("CLAUDE_PLUGIN_ROOT", self.root.join("plugin"))
@@ -795,6 +796,27 @@ fn the_bootstrap_installs_only_releases_of_the_trusted_repository() {
     assert!(install.status.success(), "{install:?}");
     assert_eq!(String::from_utf8_lossy(&install.stdout), format!("larch {VERSION}\n"));
     assert!(installed.is_file());
+    assert!(!release.root.join("accounts").exists(), "the plugin isn't in Claude's cache");
+}
+
+/// The release before it makes the upgrade, and doesn't know this one's
+/// launchers (#10229).
+#[cfg(unix)]
+#[test]
+fn an_installed_release_brings_the_account_launchers_up_to_date_once() {
+    let release = SignedRelease::new();
+    let cache = release.root.join(".claude/plugins/cache/larch-local/larch");
+    fs::create_dir_all(&cache).expect("cache");
+    std::os::unix::fs::symlink(release.root.join("plugin"), cache.join(VERSION))
+        .expect("installed there");
+    for _ in 0..2 {
+        let trusted = "zhupanator/larch";
+        let output = release.bootstrap(trusted, trusted, &["--version"]);
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(String::from_utf8_lossy(&output.stdout), format!("larch {VERSION}\n"));
+    }
+    let calls = fs::read_to_string(release.root.join("accounts")).expect("called");
+    assert_eq!(calls, "accounts refresh-launchers\n");
 }
 
 fn candidate_args(root: &Path, tag: &str, source_commit: &str) -> Vec<String> {

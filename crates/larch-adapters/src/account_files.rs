@@ -201,6 +201,27 @@ pub fn launcher_name(host: &dyn AccountVendor, label: &str) -> String {
     format!("{}-{label}", host.key())
 }
 
+/// Starts nothing in the operator's home directory, for an account with its own
+/// configuration (#10229).
+///
+/// `~/.claude` is there also the configuration of a project. So such a session
+/// installs the default account's plugins once more, for that project, and
+/// saves permissions and plugin changes in the default account's settings.
+const NOT_AT_HOME: &str = r#"if [ . -ef "$HOME" ]; then
+  echo "larch: this account doesn't start in your home directory, where Claude Code would change the default account's settings and plugins. Start it in another folder." >&2
+  exit 1
+fi
+"#;
+
+/// What was put by hand before the launcher's last line until [`NOT_AT_HOME`]
+/// was there. A launcher with it is larch's own.
+const NOT_AT_HOME_BY_HAND: &str = r#"# Edited by hand until larch#10229 is fixed: in the home directory, the default
+# account's settings would count as a project's and install larch a second time.
+if [ "$(pwd -P)" = "$(cd "$HOME" && pwd -P)" ]; then
+  set -- --setting-sources user "$@"
+fi
+"#;
+
 /// The launcher that starts `host` under `home`.
 #[must_use]
 pub fn account_launcher(
@@ -210,14 +231,15 @@ pub fn account_launcher(
     user_home: &Path,
 ) -> String {
     // The host reads its default directory differently when it is named.
-    let selected = host
+    let (selected, not_at_home) = host
         .home_variable()
         .filter(|_| home != host.default_home(user_home))
-        .map_or_else(String::new, |name| {
-            format!("export {name}={}\n", quoted(&home.to_string_lossy()))
+        .map_or_else(Default::default, |name| {
+            let home = quoted(&home.to_string_lossy());
+            (format!("export {name}={home}\n"), NOT_AT_HOME)
         });
     format!(
-        "#!/bin/sh\n# Written by larch. Change accounts with {ACCOUNTS_LAUNCHER}.\n{}{selected}export CLAUDE_CODE_PLUGIN_CACHE_DIR=\"$HOME/{PLUGINS}\"\nexec {} \"$@\"\n",
+        "#!/bin/sh\n# Written by larch. Change accounts with {ACCOUNTS_LAUNCHER}.\n{}{selected}export CLAUDE_CODE_PLUGIN_CACHE_DIR=\"$HOME/{PLUGINS}\"\n{not_at_home}exec {} \"$@\"\n",
         unset(vendors),
         host.executables()[0]
     )
@@ -261,10 +283,16 @@ exec "$root/scripts/larch.sh" accounts wizard "$@"
     )
 }
 
-/// Whether the launcher `found` is one of those `recorded`.
+/// Whether the launcher `found` is one of those `recorded`, also with the edit
+/// that larch replaces.
 fn is_own(recorded: Option<&String>, found: &str) -> bool {
-    let found = identity(Some(found));
-    recorded.is_some_and(|recorded| recorded.split(' ').any(|own| own == found))
+    let unedited = found.replacen(NOT_AT_HOME_BY_HAND, "", 1);
+    let found = [identity(Some(found)), identity(Some(&unedited))];
+    recorded.is_some_and(|recorded| {
+        recorded
+            .split(' ')
+            .any(|own| found.iter().any(|it| it == own))
+    })
 }
 
 /// The launchers larch wrote, by a record beside its account evidence.
@@ -331,6 +359,16 @@ impl Launchers<'_> {
         record.insert(name.to_owned(), new);
         self.keep(&record)?;
         Ok(None)
+    }
+
+    /// Write the launcher `name` anew where an earlier larch wrote it. Returns
+    /// whether it changed, or why it was left alone.
+    pub(crate) fn refresh(&self, name: &str, text: &str) -> Result<bool, String> {
+        match self.found(name) {
+            Ok(None) => Ok(false),
+            Ok(Some(found)) if found == text => Ok(false),
+            _ => self.write(name, text)?.map_or(Ok(true), Err),
+        }
     }
 
     /// Delete the launcher `name`, unless it was changed.

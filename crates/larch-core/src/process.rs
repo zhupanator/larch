@@ -578,6 +578,8 @@ pub enum ChildEnvironment {
     NoOpenBrowser,
     ClaudePluginRoot,
     ClaudePluginData,
+    /// The Claude configuration whose own plugin registry an upgrade changes.
+    ClaudeConfigDir,
     /// Plugin-provided fallback for the Codex effort setting.
     ClaudePluginOptionCodexEffort,
     /// Plugin-provided fallback for the Codex model setting.
@@ -783,6 +785,7 @@ impl ChildEnvironment {
             Self::NoOpenBrowser => env::NO_OPEN_BROWSER,
             Self::ClaudePluginRoot => env::CLAUDE_PLUGIN_ROOT,
             Self::ClaudePluginData => env::CLAUDE_PLUGIN_DATA,
+            Self::ClaudeConfigDir => crate::accounts::CLAUDE_CONFIG_DIR_ENV,
             Self::ClaudePluginOptionCodexEffort => env::CLAUDE_PLUGIN_OPTION_CODEX_EFFORT,
             Self::ClaudePluginOptionCodexModel => env::CLAUDE_PLUGIN_OPTION_CODEX_MODEL,
             Self::ClaudePluginOptionCursorModel => env::CLAUDE_PLUGIN_OPTION_CURSOR_MODEL,

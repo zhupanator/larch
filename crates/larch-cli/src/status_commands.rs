@@ -70,6 +70,12 @@ pub fn check(arguments: &[OsString]) -> ExitCode {
         Ok(Some(copy)) => emit("LARCH_PATCH_ID", &copy.id),
         Err(error) => eprintln!("local patched copy: {error}"),
     }
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    if let Some(repair) =
+        home.and_then(|home| larch_adapters::upgrade_larch::home_entry_repair(&home))
+    {
+        emit("LARCH_HOME_INSTALL_REPAIR", &repair);
+    }
     emit("CODEX_BINARY_FOUND", &codex_binary);
     emit("CURSOR_BINARY_FOUND", &cursor_binary);
     emit("CODEX_PRESENT", &codex_present);

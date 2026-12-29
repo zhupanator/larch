@@ -4228,7 +4228,10 @@ fn run(
                     arguments.plugin_root.as_deref(),
                     scope.cancellation(),
                 )
-                .map(|()| ExitCode::SUCCESS)
+                .map(|()| {
+                    accounts_commands::refresh_launchers();
+                    ExitCode::SUCCESS
+                })
             }
             UpgradeLarchCommand::SparseDirs => {
                 larch_adapters::upgrade_larch::sparse_dirs();

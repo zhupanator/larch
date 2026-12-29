@@ -351,29 +351,58 @@ fn the_cleanup_follows_no_symlinked_root() {
     assert_eq!(fs::read_to_string(&homes).expect("the file"), "kept");
 }
 
-/// An interrupted run leaves its folder, which the next run or `--clean` removes.
+/// An ended process leaves its home, which the next run or `--clean` removes.
 #[test]
-fn the_cleanup_removes_only_the_folders_of_ended_runs() {
+fn the_cleanup_removes_only_the_homes_of_ended_processes() {
     for argument in ["/usr/bin/true", "--clean"] {
         let (_checkout, runner, homes) = checkout_with_runner();
-        let ended = homes.join(ENDED);
-        let left = ended.join(ENDED_TEST);
+        // The mark of a run, and the home of a test.
+        let ended = [ENDED.to_owned(), format!("{ENDED_TEST}-7")].map(|name| homes.join(name));
         // This process stands for a test that outlived its run.
-        let orphaned = homes.join("999999997").join(std::process::id().to_string());
-        let kept = [homes.join("notes"), homes.join("999999996x"), orphaned];
-        for directory in kept.iter().chain([&left]) {
+        let orphaned = format!("{}-7", std::process::id());
+        let kept = ["notes", "999999996x", "999999997-7-8", &orphaned].map(|name| homes.join(name));
+        for directory in kept.iter().chain(&ended) {
             fs::create_dir_all(directory).expect("directory");
         }
         let file = homes.join("999999995");
         fs::write(&file, "kept").expect("file");
         let output = runs(&runner, &[argument]);
         assert!(output.status.success(), "{}", text(&output));
-        assert!(!ended.exists(), "{argument}");
+        for directory in ended {
+            assert!(!directory.exists(), "{argument}: {}", directory.display());
+        }
         assert!(file.exists());
         for directory in kept {
             assert!(directory.exists(), "{}", directory.display());
         }
     }
+}
+
+/// A pid can come again once the clean-up found its process ended. What the new
+/// process makes then stays: no home has an old one's name, or lies in a folder
+/// that goes (#10179).
+#[test]
+fn the_cleanup_removes_no_home_made_since_it_looked() {
+    let (checkout, runner, homes) = checkout_with_runner();
+    let [mark, old, new] = ["", "-7", "-8"].map(|end| homes.join(format!("{ENDED}{end}")));
+    for directory in [&mark, &old] {
+        fs::create_dir_all(directory).expect("directory");
+    }
+    // The clean-up has looked when it starts `rm`.
+    let bin = checkout.path().join("bin");
+    fs::create_dir(&bin).expect("directory");
+    let script = format!("#!/bin/sh\nmkdir -p '{}'\nexec /bin/rm \"$@\"\n", new.display());
+    larch_test_support::write_program(&bin.join("rm"), &script);
+    let path = format!("{}:/usr/bin:/bin", bin.display());
+    let output = Command::new(&runner)
+        .args(["/bin/sh", "-c", "printf %s \"${HOME%/*}\""])
+        .env("PATH", path)
+        .output()
+        .expect("a run");
+    assert!(output.status.success(), "{}", text(&output));
+    assert!(new.exists() && !old.exists() && !mark.exists());
+    let homes = fs::canonicalize(homes).expect("the homes");
+    assert_eq!(output.stdout, homes.as_os_str().as_encoded_bytes());
 }
 
 /// The folders of tests go once their process has ended, and nobody waits.
@@ -458,15 +487,19 @@ fn a_later_process_of_a_run_removes_nothing() {
     let (_checkout, runner, homes) = checkout_with_runner();
     let first = runs(&runner, &["/usr/bin/true"]);
     assert!(first.status.success(), "{}", text(&first));
-    let run = homes.join(std::process::id().to_string());
-    let homes_of_run = || fs::read_dir(&run).expect("the run's folder").count();
-    assert_eq!(homes_of_run(), 1);
+    assert!(homes.join(std::process::id().to_string()).is_dir());
+    let made = || {
+        let entries = fs::read_dir(&homes).expect("the homes");
+        let names = entries.map(|entry| entry.expect("entry").file_name());
+        names.filter(|name| name.to_string_lossy().contains('-')).count()
+    };
+    assert_eq!(made(), 1);
     let ended = homes.join(ENDED);
     fs::create_dir(&ended).expect("directory");
     let second = runs(&runner, &["/usr/bin/true"]);
     assert!(second.status.success(), "{}", text(&second));
     assert!(ended.exists());
-    assert_eq!(homes_of_run(), 2);
+    assert_eq!(made(), 2);
 }
 
 #[test]

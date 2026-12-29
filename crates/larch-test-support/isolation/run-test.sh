@@ -29,10 +29,11 @@ case " $* " in
     ;;
 esac
 
-# One folder a run, by the pid of the Cargo process that started this, and in it
-# one home a process, by its pid, which `exec` below keeps. Nothing runs after a
-# test, so the first process of a run removes the folders of ended runs, and
-# `run-test.sh --clean` does the same after the last.
+# One home a process, `<pid>-<random>`: `exec` below keeps the pid. Nothing runs
+# after a test, so the first process of a run removes the homes of ended
+# processes, and `run-test.sh --clean` does the same after the last. The empty
+# folder `<pid>`, by the pid of the Cargo process that started this, says that
+# the run has cleaned.
 homes="${here%/crates/*}/target/test-home"
 if [ -L "$homes" ] || { [ -e "$homes" ] && [ ! -d "$homes" ]; }; then
     echo "$homes must be a directory, not a symlink or a file. Remove it." >&2
@@ -52,48 +53,17 @@ if [ -L "$folders" ] || [ ! -d "$folders" ] || [ ! -O "$folders" ]; then
     exit 1
 fi
 
-# Whether the directory $1 is named by a pid. Nothing else here is the runner's.
-named_by_pid() {
-    case "${1##*/}" in
-    *[!0-9]*) return 1 ;;
-    esac
-    [ ! -L "$1" ] && [ -d "$1" ]
-}
-
-# Whether the run $1, or a process it left behind, still runs.
-in_use() {
-    local home
-    if kill -0 "${1##*/}" 2>/dev/null; then
-        return 0
-    fi
-    for home in "$1"/*; do
-        if named_by_pid "$home" && kill -0 "${home##*/}" 2>/dev/null; then
-            return 0
-        fi
-    done
-    return 1
-}
-
-remove_ended_runs_in() {
-    local run
-    for run in "$1"/*; do
-        if named_by_pid "$run" && ! in_use "$run"; then
-            rm -rf "$run" || true
-        fi
-    done
-}
-
-# Remove the folders `<pid>-<time>` of ended processes. A name never comes again,
-# so a folder whose process has ended is never one that another process uses. It
-# goes on from inside the directory, which must be the user's alone: then nobody
-# can put another in its place.
-remove_ended_folders() {
+# Remove the folders of ended processes in this directory: `<pid>-<number>`, and
+# with $1 `marks` also `<pid>`. The first name never comes again, so a folder
+# whose process has ended is never one that another process uses. The second is
+# a mark alone: without it a run only cleans twice.
+remove_ended() {
     local folder ended=()
-    cd -P "$folders"
-    [ -O . ] && [ -n "$(find . -maxdepth 0 -perm 0700)" ] || return 0
-    for folder in [0-9]*-[0-9]*; do
+    for folder in [0-9]*; do
         case "$folder" in
-        *[!0-9-]* | *-*-*) continue ;;
+        *[!0-9-]* | *- | *-*-*) continue ;;
+        *-*) ;;
+        *) [ "$1" = marks ] || continue ;;
         esac
         if [ -d "$folder" ] && [ ! -L "$folder" ] && ! kill -0 "${folder%-*}" 2>/dev/null; then
             ended+=("$folder")
@@ -106,9 +76,19 @@ remove_ended_folders() {
     done
 }
 
+# It goes on from inside the directory, which must be the user's alone: then
+# nobody can put another in its place.
+remove_ended_folders() {
+    cd -P "$folders"
+    [ -O . ] && [ -n "$(find . -maxdepth 0 -perm 0700)" ] || return 0
+    remove_ended folders
+}
+
 # The folders go in a process that is no child of the test.
 remove_ended_runs() {
-    remove_ended_runs_in "$homes"
+    if [ -d "$homes" ]; then
+        (cd -P "$homes" && remove_ended marks)
+    fi
     (remove_ended_folders </dev/null >/dev/null 2>&1 &)
 }
 
@@ -117,18 +97,14 @@ if [ "$1" = --clean ]; then
     exit 0
 fi
 
-run="$homes/$PPID"
-if [ ! -d "$run" ]; then
+cleaned="$homes/$PPID"
+if [ ! -d "$cleaned" ]; then
     mkdir -p "$homes"
-    if mkdir "$run" 2>/dev/null; then
+    if mkdir "$cleaned" 2>/dev/null; then
         remove_ended_runs
     fi
 fi
-home="$run/$$"
-# An ended process of this run may have had the same pid.
-if [ -d "$home" ]; then
-    rm -rf "$home"
-fi
+home="$homes/$$-$RANDOM$RANDOM"
 # The tests of one process share this home, so none may write to it: a test that
 # needs a home makes its own.
 mkdir -m 500 "$home"

@@ -53,6 +53,7 @@ mod plan_scope;
 mod process;
 mod process_identity;
 mod progress;
+pub mod publish;
 mod rebalance_tests;
 mod redaction;
 /// Rejected-finding corpus and verdict-wire domain contract shared by migration leaves.

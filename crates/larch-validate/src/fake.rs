@@ -153,6 +153,7 @@ impl FakeHost {
         self.asked.borrow_mut().push(line.clone());
         self.env.borrow_mut().clone_from(&step.env);
         self.signs_in.set(step.signs_in);
+        assert!(!step.signs_in || step.argv[0] != "make", "{line}");
         self.answer
             .borrow()
             .as_ref()

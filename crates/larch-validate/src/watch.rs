@@ -97,7 +97,7 @@ pub fn supervise(host: &Machine, queue: &Queue, url: &str) -> Result<(), String>
         });
         let ended = main.and_then(|main| {
             let argv = ["make", "--no-print-directory", "validate-watch-worker"];
-            let step = Step::new("worker", &main, &argv).that_signs_in();
+            let step = Step::new("worker", &main, &argv);
             Machine::follow(&step, &home.join("worker.log"))
         });
         println!("{} the worker ended: {ended:?}", host.now());
@@ -430,7 +430,7 @@ impl Watch<'_> {
         let deadline = self.first(&open.head, SEEN)? + DEADLINE_S;
         let arguments = format!("ARGS=--automatic --deadline {deadline}");
         let argv = ["make", "--no-print-directory", "validate", &arguments];
-        let (code, text) = self.call(&Step::new("start", &self.heads.root, &argv).that_signs_in());
+        let (code, text) = self.call(&Step::new("start", &self.heads.root, &argv));
         if code != Some(0) {
             if let Some(held) = text.lines().find(|line| line.starts_with(HELD)) {
                 // The guard holds the machine: no try.

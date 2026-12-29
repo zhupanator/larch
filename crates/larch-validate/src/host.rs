@@ -30,7 +30,7 @@ pub struct Step {
     pub cwd: PathBuf,
     /// The steps that must have passed before this one starts.
     pub needs: Vec<String>,
-    /// It asks GitHub, or starts what does, so it keeps `SIGN_IN`.
+    /// It asks GitHub, so it keeps `SIGN_IN`.
     pub signs_in: bool,
     /// How long a call may take, where it is less than for others.
     pub within: Option<Duration>,
@@ -47,11 +47,6 @@ impl Step {
             signs_in: false,
             within: None,
         }
-    }
-
-    pub const fn that_signs_in(mut self) -> Self {
-        self.signs_in = true;
-        self
     }
 
     pub fn after(mut self, needs: &[&str]) -> Self {
@@ -530,7 +525,7 @@ mod tests {
             answer_within: CALL,
         };
         let shows = "echo ${ODD_TOKEN+odd} ${GH_TOKEN+gh} ${GITHUB_TOKEN+github} ${PLAIN+plain}";
-        let step = Step::new("shows", Path::new("/"), &["sh", "-c", shows]);
+        let mut step = Step::new("shows", Path::new("/"), &["sh", "-c", shows]);
         let home = tempfile::tempdir().expect("home");
         let log = home.path().join("log");
         let mut check = host.start(&step, &log).expect("a start");
@@ -538,7 +533,8 @@ mod tests {
             host.sleep(Duration::from_millis(2));
         }
         println!("check: {}", fs::read_to_string(log).expect("log"));
-        let (_, signs_in) = host.capture(&step.that_signs_in()).expect("an answer");
+        step.signs_in = true;
+        let (_, signs_in) = host.capture(&step).expect("an answer");
         println!("signs in: {signs_in}");
     }
 

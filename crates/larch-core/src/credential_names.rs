@@ -20,7 +20,7 @@ pub fn is_credential(name: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::is_credential;
+    use super::{ENTRY, NAMES, is_credential};
 
     #[test]
     fn a_credential_is_known_by_its_name() {
@@ -45,6 +45,18 @@ mod tests {
             "TOKEN",
         ] {
             assert!(is_credential(name), "{name}");
+        }
+    }
+
+    /// Make reads more spellings than this module does.
+    #[test]
+    fn every_line_of_the_list_is_read_by_both() {
+        let lines = NAMES.lines().filter(|line| !line.starts_with('#'));
+        for line in lines.skip_while(|line| *line == "override CREDENTIAL_NAMES :=") {
+            let name = line.strip_prefix(ENTRY).expect(line);
+            let ending = name.strip_prefix('%').unwrap_or(name);
+            let plain = |one: char| one.is_ascii_uppercase() || one == '_';
+            assert!(!ending.is_empty() && ending.chars().all(plain), "{line}");
         }
     }
 

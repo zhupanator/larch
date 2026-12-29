@@ -83,10 +83,11 @@ versions and limits, which a test compares with CI's.
 Nor do they get a credential. `crates/larch-core/data/credential-names.mk` lists
 the variables that hold one. `make` gives none of them to any recipe, whatever
 the goal, and stops if one is on its command line. So `gh` needs its own login:
-run `gh auth login` once if you have only a `GH_TOKEN`. The driver gives them to
-no check, test, build or installer either. Started directly, as the receipt check
-on GitHub does, it leaves `GH_TOKEN` and `GITHUB_TOKEN` to `gh` and to the calls
-of `git` that ask the remote.
+if you have only a variable, `unset GH_TOKEN GITHUB_TOKEN` and run
+`gh auth login` once. The driver gives them to no check, test, build or installer
+either. Started directly, as the receipt check on GitHub does, it leaves
+`GH_TOKEN` and `GITHUB_TOKEN` to `gh` and to the calls of `git` that ask the
+remote.
 
 ## The receipt
 

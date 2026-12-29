@@ -48,6 +48,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
+          # Later steps fetch from the remote, so the checkout keeps its token.
           fetch-depth: 0
           filter: blob:none
       - name: Check the receipt and report it

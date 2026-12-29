@@ -91,6 +91,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
+          persist-credentials: false
           sparse-checkout: |
             /*
             !/larch-logs/
@@ -156,6 +157,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
+          persist-credentials: false
           sparse-checkout: |
             /*
             !/larch-logs/
@@ -202,6 +204,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
+          persist-credentials: false
           sparse-checkout: |
             /*
             !/larch-logs/
@@ -252,6 +255,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
+          persist-credentials: false
           sparse-checkout: |
             /*
             !/larch-logs/
@@ -322,6 +326,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
+          persist-credentials: false
           sparse-checkout: |
             /*
             !/larch-logs/
@@ -380,6 +385,7 @@ jobs:
     steps:
       - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
         with:
+          persist-credentials: false
           # The typed selector proves ancestry and reads the candidate diff.
           # Supplying full history through the checkout action means the
           # workflow never mutates Git history itself; unavailable proof still
@@ -654,6 +660,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
+          persist-credentials: false
           sparse-checkout: |
             /*
             !/larch-logs/
@@ -800,6 +807,7 @@ jobs:
     steps:
       - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
         with:
+          persist-credentials: false
           sparse-checkout: |
             /*
             !/larch-logs/
@@ -986,6 +994,7 @@ jobs:
           printf 'COVERAGE_JOB_TIMING_STARTED=%s\n' "$(date +%s)" >> "$GITHUB_ENV"
       - uses: actions/checkout@v6
         with:
+          persist-credentials: false
           sparse-checkout: |
             /*
             !/larch-logs/
@@ -1099,6 +1108,7 @@ jobs:
           printf 'COVERAGE_JOB_TIMING_STARTED=%s\n' "$(date +%s)" >> "$GITHUB_ENV"
       - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
         with:
+          persist-credentials: false
           sparse-checkout: |
             /*
             !/larch-logs/
@@ -1134,6 +1144,7 @@ jobs:
     steps:
       - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
         with:
+          persist-credentials: false
           sparse-checkout: |
             /*
             !/larch-logs/
@@ -1225,6 +1236,7 @@ jobs:
     steps:
       - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
         with:
+          persist-credentials: false
           sparse-checkout: |
             /*
             !/larch-logs/
@@ -1513,6 +1525,7 @@ jobs:
           printf 'COVERAGE_JOB_TIMING_STARTED=%s\n' "$(date +%s)" >> "$GITHUB_ENV"
       - uses: actions/checkout@v6
         with:
+          persist-credentials: false
           sparse-checkout: |
             /*
             !/larch-logs/
@@ -1582,6 +1595,7 @@ jobs:
           printf 'COVERAGE_JOB_TIMING_STARTED=%s\n' "$(date +%s)" >> "$GITHUB_ENV"
       - uses: actions/checkout@v6
         with:
+          persist-credentials: false
           sparse-checkout: |
             /*
             !/larch-logs/
@@ -1666,6 +1680,7 @@ jobs:
           printf 'COVERAGE_JOB_TIMING_STARTED=%s\n' "$(date +%s)" >> "$GITHUB_ENV"
       - uses: actions/checkout@v6
         with:
+          persist-credentials: false
           sparse-checkout: |
             /*
             !/larch-logs/
@@ -1729,6 +1744,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
+          persist-credentials: false
           sparse-checkout: |
             /*
             !/larch-logs/
@@ -1777,6 +1793,7 @@ jobs:
         id: gitleaks-checkout
         uses: actions/checkout@v6
         with:
+          # Later steps fetch from the remote, so the checkout keeps its token.
           fetch-depth: ${{ github.event_name == 'pull_request' && 1 || 0 }}
       - name: Fetch what the pull request adds
         id: history
@@ -1892,6 +1909,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
+          persist-credentials: false
           sparse-checkout: |
             /*
             !/larch-logs/
@@ -1940,6 +1958,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
+          # Later steps fetch from the remote, so the checkout keeps its token.
           fetch-depth: ${{ github.event_name == 'pull_request' && 1 || 0 }}
       - name: Fetch what the pull request adds
         uses: ./.github/actions/pull-request-history

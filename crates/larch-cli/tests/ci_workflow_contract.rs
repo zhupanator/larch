@@ -1364,3 +1364,33 @@ fn the_after_merge_secret_scans_read_the_full_history() {
     assert_eq!(full.len(), 2);
     assert_eq!(full, scans(".github/workflows/ci.yaml", "Scan git history"));
 }
+
+/// `actions/checkout` stores the job's token in the checkout unless it is told
+/// not to, and every later step of the job can read it there.
+#[test]
+fn a_checkout_keeps_the_token_only_for_a_job_that_fetches() {
+    let mut keeping = Vec::new();
+    for entry in fs::read_dir(repository_root().join(".github/workflows")).expect("workflows") {
+        let path = entry.expect("workflow").path();
+        if path.extension().is_none_or(|kind| kind != "yaml") {
+            continue;
+        }
+        let name = path.file_name().expect("name").to_string_lossy().into_owned();
+        for (job, text) in jobs(&fs::read_to_string(&path).expect("read workflow")) {
+            let checkouts = text.matches("uses: actions/checkout@").count();
+            if checkouts != text.matches("persist-credentials: false").count() {
+                keeping.push(format!("{name} {job}"));
+            }
+        }
+    }
+    keeping.sort();
+    // The scans fetch history, and the check of receipts reads a partial clone.
+    assert_eq!(
+        keeping,
+        [
+            "ci.yaml gitleaks",
+            "ci.yaml trufflehog",
+            "receipt-check.yaml receipt-check"
+        ]
+    );
+}

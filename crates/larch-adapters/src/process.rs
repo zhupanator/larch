@@ -1050,10 +1050,16 @@ fn darwin_read_listed<T>(
     if !found.contains_key(&std::process::id()) {
         return None;
     }
+    // Those that start from here on don't count, so this list only gets shorter.
+    let mut unread = mine()?;
     for pause in [0, 1, 2, 5, 10, 20, 50] {
         std::thread::sleep(Duration::from_millis(pause));
-        let mut unread = false;
-        for id in mine()? {
+        if pause > 0 {
+            let listed = mine()?;
+            unread.retain(|id| listed.contains(id));
+        }
+        let mut still = Vec::new();
+        for id in unread {
             if found.contains_key(&id) {
                 continue;
             }
@@ -1061,12 +1067,13 @@ fn darwin_read_listed<T>(
             if let Some(value) = read(pid) {
                 found.insert(id, value);
             } else if getpgid(Some(Pid::from_raw(pid))) != Err(Errno::ESRCH) {
-                unread = true;
+                still.push(id);
             }
         }
-        if !unread {
+        if still.is_empty() {
             return Some(found.into_iter().collect());
         }
+        unread = still;
     }
     None
 }
@@ -2451,6 +2458,19 @@ mod tests {
             },
             |pid| (u32::try_from(pid) == Ok(own)).then_some(pid),
         );
+        // Another one that starts meanwhile and can't be read, for which this
+        // one's parent stands, holds nothing up.
+        let parent = std::os::unix::process::parent_id();
+        calls.set(0);
+        let started = darwin_read_listed(
+            vec![own, other],
+            || match nth() {
+                1 => Some(vec![own, other]),
+                2 => Some(vec![own, other, parent]),
+                _ => Some(vec![own, parent]),
+            },
+            |pid| (u32::try_from(pid) == Ok(own)).then_some(pid),
+        );
         child.kill().expect("kill");
         child.wait().expect("wait");
         let pids = |found: Option<Vec<(u32, i32)>>| -> std::collections::BTreeSet<u32> {
@@ -2461,6 +2481,7 @@ mod tests {
                 .collect()
         };
         assert_eq!(pids(later), [own, other].into());
+        assert_eq!(pids(started), [own].into());
         assert_eq!(
             pids(left),
             [own].into(),

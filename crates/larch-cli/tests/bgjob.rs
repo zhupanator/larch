@@ -606,6 +606,25 @@ fn write_merge_result_env_rejects_unsafe_paths() {
     assert!(!real_parent.join("merge.env").exists());
 }
 
+/// Wait until the daemon of `step` stands at the barrier that writes `reached`.
+/// A daemon that ended before it never gets there, and its log says why.
+fn wait_for_phase(reached: &Path, tmpdir: &Path, step: &str) {
+    let job = tmpdir.join("bgjob");
+    let status = job.join(format!("{step}.daemon-status.env"));
+    let deadline = Instant::now() + HANGS;
+    while !reached.is_file() {
+        let ended = fs::read_to_string(&status).is_ok_and(|text| text.contains("=TERMINATED\n"));
+        assert!(
+            !ended || reached.is_file(),
+            "the daemon ended before {}: {:?}",
+            reached.display(),
+            fs::read_to_string(job.join(format!("{step}.stderr.log")))
+        );
+        assert!(Instant::now() < deadline, "never reached {}", reached.display());
+        sleep(QUICK_POLL);
+    }
+}
+
 fn phase_process_pid(path: &Path) -> i32 {
     fs::read_to_string(path)
         .expect("phase barrier payload")
@@ -1038,7 +1057,7 @@ fn completion_publication_crashes_recover_to_whole_output_sets() {
         assert!(started.status.success(), "{phase}: {started:?}");
         let row = registry_row(&sandbox, &step);
         let reached = phases.join(format!("{phase}.reached"));
-        wait_for_file(&reached, phase);
+        wait_for_phase(&reached, &tmpdir, &step);
         let daemon = phase_process_pid(&reached);
         nix::sys::signal::kill(
             nix::unistd::Pid::from_raw(daemon),

@@ -19,7 +19,7 @@ pub struct Checkout {
 
 /// Whether `text` is one full object id, and so nothing that git reads as an
 /// option or a range.
-fn is_id(text: &str) -> bool {
+pub fn is_id(text: &str) -> bool {
     matches!(text.len(), 40 | 64) && text.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
@@ -35,13 +35,13 @@ impl<'a> Git<'a> {
         }
     }
 
-    fn ask(&self, program: &str, arguments: &[&str]) -> Result<(Option<i32>, String), String> {
+    pub fn ask(&self, program: &str, arguments: &[&str]) -> Result<(Option<i32>, String), String> {
         let mut argv = vec![program];
         argv.extend_from_slice(arguments);
         let mut step = Step::new(program, &self.root, &argv);
         step.env
             .push(("GIT_TERMINAL_PROMPT".to_owned(), "0".to_owned()));
-        if program == "git" && ["fetch", "ls-remote", "push"].contains(&arguments[0]) {
+        if program == "git" && ["clone", "fetch", "ls-remote", "push"].contains(&arguments[0]) {
             // The variable would replace the ssh that git is configured to use.
             let configured = self.search(&["config", "--get", "core.sshCommand"])?;
             if configured.trim().is_empty() {
@@ -81,6 +81,79 @@ impl<'a> Git<'a> {
         } else {
             Err(format!("git gave no object id for {name}: {id}"))
         }
+    }
+
+    pub fn commit(&self, name: &str) -> Result<String, String> {
+        self.id(&format!("{name}^{{commit}}"))
+    }
+
+    pub fn clone_from(&self, url: &str, name: &str) -> Result<(), String> {
+        self.git(&["clone", "--quiet", "--no-checkout", "--", url, name])
+            .map(drop)
+    }
+
+    /// Bring a private checkout to a commit. Ignored build output stays.
+    pub fn switch(&self, commit: &str) -> Result<(), String> {
+        self.git(&["checkout", "--quiet", "--force", "--detach", commit])?;
+        self.git(&["clean", "--quiet", "--force", "-d"]).map(drop)
+    }
+
+    /// Whether a commit has a file or directory.
+    pub fn has(&self, commit: &str, path: &str) -> Result<bool, String> {
+        Ok(!self.git(&["ls-tree", commit, "--", path])?.is_empty())
+    }
+
+    pub fn tree(&self, commit: &str) -> Result<String, String> {
+        self.id(&format!("{commit}^{{tree}}"))
+    }
+
+    /// The tree that git makes of merging two commits, none on a conflict.
+    pub fn merged(&self, ours: &str, theirs: &str) -> Result<Option<String>, String> {
+        let (code, text) = self.ask(
+            "git",
+            &["merge-tree", "--write-tree", "--no-messages", ours, theirs],
+        )?;
+        let tree = text.lines().next().unwrap_or_default();
+        match code {
+            Some(0) if is_id(tree) => Ok(Some(tree.to_owned())),
+            Some(1) if is_id(tree) => Ok(None),
+            _ => Err(format!("git merge-tree failed: {}", text.trim())),
+        }
+    }
+
+    pub fn parents(&self, commit: &str) -> Result<Vec<String>, String> {
+        let text = self.git(&["show", "--no-patch", "--format=%P", commit])?;
+        Ok(text.split_whitespace().map(ToOwned::to_owned).collect())
+    }
+
+    /// Whether `commit` is `tip` or one that its first parents lead back to.
+    pub fn is_on_line_of(&self, commit: &str, tip: &str) -> Result<bool, String> {
+        let line = self.git(&["rev-list", "--first-parent", tip])?;
+        Ok(line.lines().any(|one| one == commit))
+    }
+
+    /// Whether two commits or trees differ in one of the paths.
+    pub fn differs(&self, one: &str, other: &str, paths: &[&str]) -> Result<bool, String> {
+        let mut arguments = vec!["diff", "--quiet", one, other, "--"];
+        arguments.extend_from_slice(paths);
+        match self.ask("git", &arguments)? {
+            (Some(0), _) => Ok(false),
+            (Some(1), _) => Ok(true),
+            (_, text) => Err(format!("git diff failed: {}", text.trim())),
+        }
+    }
+
+    pub fn fetch(&self, what: &[&str]) -> Result<(), String> {
+        let mut arguments = vec!["fetch", "--quiet", "--no-tags", "--no-write-fetch-head"];
+        arguments.push(REMOTE);
+        arguments.extend_from_slice(what);
+        self.git(&arguments).map(drop)
+    }
+
+    /// The commit that a ref of the remote names now, if there is one.
+    pub fn remote_ref(&self, name: &str) -> Result<Option<String>, String> {
+        let found = self.listed(name)?.into_iter().find(|(_, one)| one == name);
+        Ok(found.map(|(commit, _)| commit))
     }
 
     pub fn head(&self) -> Result<String, String> {
@@ -161,7 +234,7 @@ impl<'a> Git<'a> {
     /// The commit whose receipt covers this tree, once its tree was compared.
     pub fn receipt(&self, tree: &str) -> Result<Option<String>, String> {
         let name = receipt_of(tree);
-        let Some((commit, _)) = self.listed(&name)?.into_iter().next() else {
+        let Some(commit) = self.remote_ref(&name)? else {
             return Ok(None);
         };
         let of_commit = format!("{commit}^{{tree}}");
@@ -318,21 +391,45 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_receipt_of_a_commit_with_another_tree_is_refused() {
+    /// A remote that lists commit 1 as the receipt of `tree`, and a commit 1
+    /// that has the tree 3.
+    fn lists(tree: char) -> FakeHost {
         let host = FakeHost::default();
-        host.answers(|line| {
+        host.answers(move |line| {
             let text = if line.starts_with("git ls-remote") {
-                format!("{}\t{}\n", id('1'), receipt_of(&id('2')))
+                format!("{}\t{}\n", id('1'), receipt_of(&id(tree)))
             } else {
                 id('3')
             };
             Some((Some(0), text))
         });
+        host
+    }
+
+    #[test]
+    fn a_receipt_counts_only_under_its_own_name_and_with_its_tree() {
+        let host = lists('3');
+        let git = Git::new(&host, Path::new("/clone"));
+        assert_eq!(git.receipt(&id('3')), Ok(Some(id('1'))));
+
+        let host = lists('2');
         let git = Git::new(&host, Path::new("/clone"));
         let why = git.receipt(&id('2')).expect_err("another tree");
         assert!(why.contains("with another tree"), "{why}");
-        assert_eq!(git.receipt(&id('3')), Ok(Some(id('1'))));
+        assert_eq!(git.receipt(&id('3')), Ok(None), "another tree's name");
+    }
+
+    #[test]
+    fn a_branch_whose_name_ends_like_a_receipt_is_none() {
+        let host = FakeHost::default();
+        host.answers(|line| {
+            let branch = format!("refs/heads/{}", receipt_of(&id('3')));
+            let listed = format!("{}\t{branch}\n", id('1'));
+            line.starts_with("git ls-remote")
+                .then_some((Some(0), listed))
+        });
+        let git = Git::new(&host, Path::new("/clone"));
+        assert_eq!(git.receipt(&id('3')), Ok(None));
     }
 
     #[test]

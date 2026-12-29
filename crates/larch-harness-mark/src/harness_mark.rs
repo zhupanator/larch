@@ -4,6 +4,7 @@ use std::{
     env,
     ffi::OsString,
     io,
+    os::unix::process::ExitStatusExt as _,
     process::{Command, ExitCode},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -94,7 +95,11 @@ fn launch_child(command: &[String]) -> u8 {
         .env_remove(HARNESS_BOOTSTRAP_KIND_ENV)
         .status();
     match launch {
-        Ok(status) => u8::try_from(status.code().unwrap_or(1)).unwrap_or(1),
+        Ok(status) => {
+            // As a shell does, so that a caller can tell an end by a signal.
+            let code = status.code().or_else(|| Some(128 + status.signal()?));
+            u8::try_from(code.unwrap_or(1)).unwrap_or(1)
+        }
         Err(error) => {
             eprintln!("timing harness-mark: {error}");
             match error.kind() {

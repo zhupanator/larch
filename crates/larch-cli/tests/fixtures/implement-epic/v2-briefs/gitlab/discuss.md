@@ -8,7 +8,7 @@
 
 You vote in discussion 1 of the findings of review 1 of 3 (round 1), of step s1 of epic g&1. The PRs implement issue g/app#5 of g/app (<https://forge.test/g/app#5>):
 
-- g/app!11: branch `s1-upper` into `s1-lower` at 2222222222222222222222222222222222222222
+- g/app!11: branch `s1-upper` into `s1-lower` at its head in `heads`
 
 **The step's note**: reformat paths: src/a.rs
 

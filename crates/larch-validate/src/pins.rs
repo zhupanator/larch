@@ -16,6 +16,56 @@ pub const MIN_LINES: &str = "88.000";
 pub const COVERAGE_IGNORE: &str =
     r"(^|/)(crates/larch-test-support|tests|fixtures)(/|$)|/build\.rs$";
 
+/// What decides how a commit is validated, with the scripts that a step starts
+/// to judge it. A merge of `main` that changes one of these needs a validation
+/// of its own.
+///
+/// `Cargo.toml`, `crates/larch-lint` and all else under validation are left out:
+/// a changed rule in them counts as code, and the run after the merge finds
+/// where it clashes with a branch.
+pub const VALIDATION: &[&str] = &[
+    ".agnix.toml",
+    ".cargo",
+    ".github",
+    ".gitleaks.toml",
+    ".gitleaksignore",
+    ".markdownlint.json",
+    ".markdownlintignore",
+    ".pre-commit-config.yaml",
+    "Makefile",
+    "agent-lint.toml",
+    "crates/larch-test-support/isolation",
+    "crates/larch-validate",
+    "deny.toml",
+    "rust-toolchain.toml",
+    "scripts/larch.sh",
+    "scripts/pre-commit-bash-syntax.sh",
+    "scripts/pre-commit-shellcheck.sh",
+    "scripts/test-pipe-sigpipe-safety.sh",
+    "scripts/test-rust-integration-consumer.sh",
+    "scripts/validate-changed-files.sh",
+];
+/// How many merges of `main` a receipt may lie behind a head.
+pub const MERGES: usize = 50;
+
+/// The required checks that a receipt answers: all but the two secret scans.
+pub const REPORTED: [&str; 9] = [
+    "agent-lint",
+    "agent-sync",
+    "contains-pins",
+    "lint",
+    "lint-local",
+    "rust-coverage",
+    "rust-gate",
+    "shellcheck",
+    "test-harnesses-gate",
+];
+/// The one that a confirmed failure is reported on.
+pub const FAILED: &str = "rust-coverage";
+/// Heads whose names begin so get the checks. Pull request CI still gives them
+/// to every other head, where the answer is only recorded. #10070 empties it.
+pub const REPORTED_HEADS: &str = "receipt-proof/";
+
 pub const TEST_THREADS: u32 = 8;
 
 /// `fseventsd` past this many KiB stops a validation, and one below
@@ -100,6 +150,7 @@ pub const REQUIREMENTS: [&str; 2] = [
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
 
     const WORKFLOW: &str = include_str!("../../../.github/workflows/ci.yaml");
     const AGENT_TOOLS: &str =
@@ -132,6 +183,44 @@ mod tests {
         }
         let deny = format!("CARGO_DENY_VERSION ?= {}\n", version("cargo-deny"));
         assert!(MAKEFILE.contains(&deny), "the Makefile lacks {deny}");
+    }
+
+    #[test]
+    fn every_script_that_a_step_starts_decides_the_validation() {
+        let (_, targets) = MAKEFILE
+            .split_once("# Validation of a commit on the Mac")
+            .expect("the targets of the validation");
+        let (targets, _) = targets
+            .split_once("# Bash regression-harness")
+            .expect("their end");
+        let checks = include_str!("checks.rs");
+        let hooks = include_str!("../../../.pre-commit-config.yaml");
+        let hooks = hooks
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix("entry: scripts/"))
+            .map(|script| format!("scripts/{script}"));
+        let scripts: Vec<String> = [checks, targets]
+            .iter()
+            .flat_map(|text| {
+                text.split(|one: char| !one.is_alphanumeric() && !"/._-".contains(one))
+            })
+            .filter(|word| Path::new(word).extension().is_some_and(|end| end == "sh"))
+            .map(ToOwned::to_owned)
+            .chain(hooks)
+            .collect();
+        for known in ["scripts/larch.sh", "scripts/test-pipe-sigpipe-safety.sh"] {
+            assert!(scripts.iter().any(|script| script == known), "{scripts:?}");
+        }
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        for script in &scripts {
+            assert!(root.join(script).exists(), "there is no {script}");
+            assert!(
+                VALIDATION
+                    .iter()
+                    .any(|path| Path::new(script).starts_with(path)),
+                "{script} is not in VALIDATION"
+            );
+        }
     }
 
     #[test]

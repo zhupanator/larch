@@ -9,7 +9,7 @@
 You check the fixes of review 1 of 3 (round 1) of step s1 of epic a/app#1, in review 2 of 3 (round 2). The PRs implement issue a/app#5 of a/app (<https://forge.test/a/app#5>):
 
 - a/app#10: branch `s1-lower` into `main` at -, merged
-- a/app#11: branch `s1-upper` into `s1-lower` at 2222222222222222222222222222222222222222
+- a/app#11: branch `s1-upper` into `s1-lower` at its head in `heads`
 
 **The step's note**: commits kept. main moved. The job lint is slow.
 

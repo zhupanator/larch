@@ -27,6 +27,8 @@ pub struct FakeHost {
     pub memory: RefCell<Vec<u64>>,
     /// Every look at the processes fails.
     pub blind: Cell<bool>,
+    /// Calls that contain this don't end in time.
+    pub hanging: Cell<Option<&'static str>>,
 }
 
 pub fn process(pid: u32, parent: u32, group: u32, program: &str) -> Process {
@@ -108,7 +110,13 @@ impl FakeHost {
 
 impl Host for FakeHost {
     fn capture(&self, step: &Step) -> Result<(Option<i32>, String), String> {
-        Ok(self.reply(step))
+        let reply = self.reply(step);
+        match self.hanging.get() {
+            Some(part) if step.argv.join(" ").contains(part) => {
+                Err(format!("`{part}` did not end within 300 s and was stopped"))
+            }
+            _ => Ok(reply),
+        }
     }
 
     fn run(
@@ -125,7 +133,7 @@ impl Host for FakeHost {
         Ok(if code == Some(0) {
             Ended::Passed
         } else {
-            Ended::Failed
+            Ended::Failed(code)
         })
     }
 

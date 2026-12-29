@@ -4,7 +4,8 @@
 //! decision, what they read again, and the type, model and effort asked for
 //! them and observed. The tables hold counts, times, ids and fixed words, and
 //! the names a launch gave or the host wrote of a type, a model and an effort.
-//! What isn't known is `-`, never 0.
+//! What isn't known is `-`, never 0, and so is each figure that a gap in a
+//! transcript's usage touches.
 
 use super::{
     Found,
@@ -19,7 +20,9 @@ use crate::{
         costs::cell,
         shell::{Program, programs_of},
     },
-    implement_epic::cost::{Pricing, dollars4, prices::PriceTable},
+    implement_epic::cost::{
+        Pricing, dollars4, driver::millis, prices::PriceTable, read_transcript,
+    },
 };
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -82,6 +85,10 @@ pub const READ_COLUMNS: [&str; 12] = [
     "part",
     "again",
 ];
+
+/// What stands for an operation, a moment and a source in the row of an agent
+/// whose transcript may leave one out.
+pub const UNREAD: &str = "unread";
 
 /// What a request did; the first that applies names it.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -328,6 +335,43 @@ impl Did {
     }
 }
 
+/// What a transcript doesn't tell of its requests, by the reader the costs are
+/// priced with.
+struct Gaps {
+    /// The ids of the counted requests whose usage is incomplete.
+    incomplete: HashSet<String>,
+    /// Whether a request may be left out: one with no usage or no id, or a
+    /// malformed line.
+    leaves_out: bool,
+    /// Whether one may be left out before the first that is counted.
+    opens: bool,
+    /// Whether a line is malformed: it may be of anything.
+    malformed: bool,
+    /// A tier or a speed that the prices aren't for.
+    fault: Option<String>,
+}
+
+impl Gaps {
+    fn of(text: &str) -> Self {
+        let read = read_transcript(text, 2);
+        let first = read.requests.first().and_then(|sent| millis(&sent.time));
+        let left_out = || read.gaps.iter().filter(|gap| gap.request.is_none());
+        Self {
+            leaves_out: left_out().next().is_some(),
+            opens: left_out().any(|gap| {
+                first.is_none_or(|first| gap.between.1.is_some_and(|until| until <= first))
+            }),
+            malformed: read.gaps.iter().any(|gap| gap.what.is_none()),
+            fault: read.fault,
+            incomplete: read
+                .gaps
+                .into_iter()
+                .filter_map(|gap| gap.request)
+                .collect(),
+        }
+    }
+}
+
 /// What the requests of one operation took.
 #[derive(Default)]
 struct Taken {
@@ -337,6 +381,8 @@ struct Taken {
     output: u64,
     read: u64,
     written: u64,
+    /// Whether a request's usage is incomplete.
+    is_incomplete: bool,
     /// In picodollars; `None` once a request has no price.
     cost: Option<u128>,
 }
@@ -368,8 +414,10 @@ fn unnumbered(line: &str) -> &str {
 
 /// The rows of `agent-reads.tsv`. Text is read again when a run of [`RUN`]
 /// lines was printed before, by any command, since the last compaction: a
-/// line that changed breaks the run, so no revision needs to be known.
-fn read_rows(transcript: &Transcript) -> Vec<Vec<String>> {
+/// line that changed breaks the run, so no revision needs to be known. A
+/// malformed line may be a read, or hold what a later one read again, so it
+/// leaves every count unknown.
+fn read_rows(transcript: &Transcript, gaps: &Gaps) -> Vec<Vec<String>> {
     let mut seen: HashSet<String> = HashSet::new();
     let mut sources: BTreeMap<Printed, Printing> = BTreeMap::new();
     for line in &transcript.lines {
@@ -419,24 +467,40 @@ fn read_rows(transcript: &Transcript) -> Vec<Vec<String>> {
                     printing.part,
                     printing.again,
                 ]
-                .map(|count| count.to_string()),
+                .map(|count| {
+                    if gaps.malformed {
+                        dash()
+                    } else {
+                        count.to_string()
+                    }
+                }),
             );
             row
         })
+        .chain(gaps.malformed.then(|| unread_row(6)))
         .collect()
+}
+
+/// The end of a row for what may be left out, with `count` unknown cells.
+fn unread_row(count: usize) -> Vec<String> {
+    [vec![UNREAD.to_owned()], dashes(count)].concat()
 }
 
 /// What the requests of a transcript tell.
 struct Work {
     operations: BTreeMap<Operation, Taken>,
+    /// Whether a request may be left out, of any operation.
+    leaves_out: bool,
     /// `time moment context` of each push and repair decision.
     moments: Vec<Vec<String>>,
 }
 
 impl Work {
-    fn of(transcript: &Transcript, pricing: Option<&Pricing>) -> Self {
+    fn of(transcript: &Transcript, gaps: &Gaps, pricing: Option<&Pricing>) -> Self {
+        let pricing = pricing.filter(|_| gaps.fault.is_none());
         let mut work = Self {
             operations: BTreeMap::new(),
+            leaves_out: gaps.leaves_out,
             moments: Vec::new(),
         };
         for (at, sent) in transcript.requests.iter().enumerate() {
@@ -452,7 +516,10 @@ impl Work {
                 .map(|did| did.operation)
                 .min()
                 .unwrap_or(Operation::Text);
-            let cost = pricing.and_then(|pricing| sent.usage.priced(pricing).ok());
+            let is_incomplete = gaps.incomplete.contains(&sent.usage.id);
+            let cost = pricing
+                .filter(|_| !is_incomplete)
+                .and_then(|pricing| sent.usage.priced(pricing).ok());
             let taken = work.operations.entry(operation).or_insert_with(|| Taken {
                 cost: Some(0),
                 ..Taken::default()
@@ -463,51 +530,78 @@ impl Work {
             taken.output += sent.usage.output;
             taken.read += sent.usage.cache_read;
             taken.written += sent.usage.written();
+            taken.is_incomplete |= is_incomplete;
             taken.cost = taken.cost.zip(cost).map(|(sum, cost)| sum + cost);
             work.moments
                 .extend(calls.iter().filter_map(|did| did.moment).map(|moment| {
                     vec![
                         utc(transcript.lines[sent.first].time),
                         moment.to_owned(),
-                        sent.usage.context().to_string(),
+                        if is_incomplete {
+                            dash()
+                        } else {
+                            sent.usage.context().to_string()
+                        },
                     ]
                 }));
+        }
+        if gaps.leaves_out {
+            work.moments.push(vec![dash(), UNREAD.to_owned(), dash()]);
         }
         work
     }
 
     /// Whether the agent changed code: an owner that only reviewed, waited and
-    /// landed did not.
+    /// landed did not. One whose transcript leaves a request out may have.
     fn kind(&self) -> &'static str {
-        if self.operations.is_empty() {
-            "-"
-        } else if [Operation::Edit, Operation::Push]
+        if [Operation::Edit, Operation::Push]
             .iter()
             .any(|operation| self.operations.contains_key(operation))
         {
             "engineering"
+        } else if self.operations.is_empty() || self.leaves_out {
+            "-"
         } else {
             "procedural"
         }
     }
 
     fn sum(&self, of: impl Fn(&Taken) -> usize) -> String {
-        self.operations.values().map(of).sum::<usize>().to_string()
+        self.told(&self.operations.values().map(of).sum::<usize>())
+    }
+
+    /// `count`, unless a request may be left out of it.
+    fn told(&self, count: &impl ToString) -> String {
+        if self.leaves_out {
+            dash()
+        } else {
+            count.to_string()
+        }
     }
 
     fn operation_rows(&self) -> impl Iterator<Item = Vec<String>> {
-        self.operations.iter().map(|(operation, taken)| {
-            vec![
-                operation.as_str().to_owned(),
-                taken.requests.to_string(),
-                taken.calls.to_string(),
-                taken.commands.to_string(),
-                taken.output.to_string(),
-                taken.read.to_string(),
-                taken.written.to_string(),
-                taken.cost.map_or_else(dash, dollars4),
-            ]
-        })
+        self.operations
+            .iter()
+            .map(|(operation, taken)| {
+                let tokens = |count: u64| {
+                    if taken.is_incomplete {
+                        dash()
+                    } else {
+                        self.told(&count)
+                    }
+                };
+                vec![
+                    operation.as_str().to_owned(),
+                    self.told(&taken.requests),
+                    self.told(&taken.calls),
+                    self.told(&taken.commands),
+                    tokens(taken.output),
+                    tokens(taken.read),
+                    tokens(taken.written),
+                    self.told(&taken.cost.map_or_else(dash, dollars4)),
+                ]
+            })
+            .chain(self.leaves_out.then(|| unread_row(7)))
     }
 }
 
@@ -549,7 +643,7 @@ fn observed(transcript: &Transcript, pointer: &str) -> String {
     let names: BTreeSet<String> = transcript
         .lines
         .iter()
-        .filter(|line| line.request.is_some())
+        .filter(|line| line.entry.get("type").and_then(Value::as_str) == Some("assistant"))
         .filter_map(|line| line.entry.pointer(pointer).and_then(Value::as_str))
         .map(name_cell)
         .filter(|name| name != "-")
@@ -577,13 +671,16 @@ impl WorkTables {
     pub fn read(session: &Session, found: &Found) -> Self {
         let mut tables = Self::default();
         let pricing = PriceTable::shipped().ok().map(Pricing::Table);
-        let transcripts: BTreeMap<&str, Transcript> = found
+        let transcripts: BTreeMap<&str, (Transcript, Gaps)> = found
             .agents
             .iter()
-            .filter_map(|(id, text)| Some((id.as_str(), Transcript::read(text)?)))
+            .filter_map(|(id, text)| Some((id.as_str(), (Transcript::read(text)?, Gaps::of(text)))))
             .collect();
         let session_agent = found.session_agent.as_deref().and_then(Transcript::read);
-        let starters: Vec<&Transcript> = session_agent.iter().chain(transcripts.values()).collect();
+        let starters: Vec<&Transcript> = session_agent
+            .iter()
+            .chain(transcripts.values().map(|(transcript, _)| transcript))
+            .collect();
         let asked = asked(&starters);
         for role in [OWNER, FIXER] {
             for row in rows_of(session, role) {
@@ -602,7 +699,7 @@ impl WorkTables {
                     .get(id)
                     .cloned()
                     .unwrap_or_else(|| [dash(), dash(), dash()]);
-                let Some(transcript) = transcript else {
+                let Some((transcript, gaps)) = transcript else {
                     let mut rest = vec!["no".to_owned()];
                     rest.extend(dashes(5));
                     rest.extend([
@@ -616,15 +713,16 @@ impl WorkTables {
                     tables.work.push(after_lead(rest));
                     continue;
                 };
-                let work = Work::of(transcript, pricing.as_ref());
+                let work = Work::of(transcript, gaps, pricing.as_ref());
                 tables.work.push(after_lead(vec![
                     "yes".to_owned(),
                     work.kind().to_owned(),
                     transcript
                         .requests
                         .first()
+                        .filter(|sent| !gaps.opens && !gaps.incomplete.contains(&sent.usage.id))
                         .map_or_else(dash, |sent| sent.usage.context().to_string()),
-                    transcript.requests.len().to_string(),
+                    work.told(&transcript.requests.len()),
                     work.sum(|taken| taken.calls),
                     work.sum(|taken| taken.commands),
                     asked_type,
@@ -642,7 +740,7 @@ impl WorkTables {
                     .extend(work.moments.iter().cloned().map(after_lead));
                 tables
                     .reads
-                    .extend(read_rows(transcript).into_iter().map(after_lead));
+                    .extend(read_rows(transcript, gaps).into_iter().map(after_lead));
             }
         }
         tables

@@ -5,14 +5,14 @@
 
 use super::{
     super::{
-        cost::{evidence, paid, requests},
-        helpers::{UNKNOWN, count, float, known, mean, pct, sum_count},
+        cost::{evidence, paid},
+        helpers::{UNKNOWN, count, float, known, mean, pct},
         page::{Cell, Page, TableRow},
-        run::{Row, Run, cell},
+        run::{Row, cell},
     },
-    columns, most_first,
+    Owners, columns, most_first,
 };
-use crate::audit_epic_run::read::AGENTS_FILE;
+use crate::audit_epic_run::read::{AGENTS_FILE, transcripts::work::UNREAD};
 use std::collections::BTreeMap;
 
 const WORK_FILE: &str = "agent-work.tsv";
@@ -28,18 +28,18 @@ const ASSIGNED: &str = "Asked and observed assignments";
 /// The headings of the sections.
 pub(super) const TABLES: [&str; 5] = [BY_KIND, BY_OPERATION, AT_MOMENTS, READ_AGAIN, ASSIGNED];
 
-const KINDS_ARE: &str = "Owners and fixers. A *procedural* owner's requests neither edited, committed nor pushed anything; an owner whose transcript wasn't read is of neither kind. *Dollars* are the recorded costs of every agent of the row. *Opening*, the mean context of an agent's first request, and the counts are of the transcripts read alone.";
-const OPERATIONS_ARE: &str = "Each request is counted once, by the first that applies to its calls: *wait*, *agent*, *push*, *check*, *edit* (a commit too), *forge*, *larch*, *read*, *other*, and *text* for one with no call. A command is one program a Bash call ran. *Dollars* price the requests at the prices shipped with the larch that read the epic, so they can differ from the recorded costs.";
-const MOMENTS_ARE: &str = "The context of the request that pushed, settled a triage, read a red pipeline's findings or started a fixer, in tokens.";
-const READS_ARE: &str = "What the calls that print files or `--help` brought in. A line counts as read again within a run of 5 lines the agent had printed before, since its last compaction: a changed line breaks the run, so the text is unchanged. It doesn't tell whether the read was needed. *Mixed* is one call that printed several of the sources.";
+const KINDS_ARE: &str = "Owners and fixers. A *procedural* owner's requests neither edited, committed nor pushed anything; an owner whose transcript wasn't read, or has a gap that may be such a request, is of neither kind. *First* and *successor* are told by the first requests of the step's owners in every session, not by the owner's name; *place unknown* is an owner whose own first request, or that of another owner of its step that may have come before it, isn't recorded. *Dollars* are the recorded costs of every agent of the row. *Opening*, the mean context of an agent's first request, and the counts are of the transcripts read alone. A count is - when one of those transcripts leaves out a request, and the mean is of the openings known.";
+const OPERATIONS_ARE: &str = "Each request is counted once, by the first that applies to its calls: *wait*, *agent*, *push*, *check*, *edit* (a commit too), *forge*, *larch*, *read*, *other*, and *text* for one with no call. A command is one program a Bash call ran. *Dollars* price the requests at the prices shipped with the larch that read the epic, so they can differ from the recorded costs. *Unread* stands for the requests that a transcript with a gap may leave out, of any operation: that agent's counts are unknown, and so is each sum it belongs in.";
+const MOMENTS_ARE: &str = "The context of the request that pushed, settled a triage, read a red pipeline's findings or started a fixer, in tokens. The mean is of the contexts known. *Unread* is an agent whose transcript may leave such a request out.";
+const READS_ARE: &str = "What the calls that print files or `--help` brought in. A line counts as read again within a run of 5 lines the agent had printed before, since its last compaction: a changed line breaks the run, so the text is unchanged. It doesn't tell whether the read was needed. *Mixed* is one call that printed several of the sources. *Unread* is an agent whose transcript has a malformed line, which may be of a read: its counts are unknown.";
 const ASSIGNED_ARE: &str = "The type, model and effort the launch asked for, and those the host wrote on the agent's own lines. - was not asked for, or not observed.";
 const NOT_READ: &str = "The audit run was read before its reader took in what the owners and fixers did: these figures are unknown.";
 const NO_AGENT: &str = "None: no owner or fixer in the sessions covered.";
 
-pub(super) fn write(run: &Run, page: &mut Page<'_>) {
-    let agents = run.table(WORK_FILE).map(told);
+pub(super) fn write(owners: &Owners<'_>, page: &mut Page<'_>) {
+    let agents = owners.run.table(WORK_FILE).map(told);
     for (name, section) in [
-        (BY_KIND, by_kind as fn(&Run, &[&Row], &mut Page<'_>)),
+        (BY_KIND, by_kind as fn(&Owners<'_>, &[&Row], &mut Page<'_>)),
         (BY_OPERATION, by_operation),
         (AT_MOMENTS, at_moments),
         (READ_AGAIN, read_again),
@@ -53,7 +53,7 @@ pub(super) fn write(run: &Run, page: &mut Page<'_>) {
                 "Unknown: no owner's or fixer's transcript was found on the machine that read the epic ({} agents).",
                 agents.len()
             )),
-            Some(agents) => section(run, agents, page),
+            Some(agents) => section(owners, agents, page),
         }
     }
 }
@@ -77,21 +77,45 @@ fn role(row: &Row) -> &'static str {
     }
 }
 
-/// The kind of an agent: a step's first owner is `<step> own`, a successor
-/// `<step> own <n>`.
-fn kind(row: &Row) -> &'static str {
+/// Whether two rows are of one agent.
+fn same(a: &Row, b: &Row) -> bool {
+    ["session", "agent", "description"]
+        .iter()
+        .all(|column| cell(a, column) == cell(b, column))
+}
+
+/// Whether an owner was its step's first, by the first requests of the step's
+/// owners in every session: each session may count them from the start again.
+fn place(owners: &Owners<'_>, successors: &[&Row], row: &Row) -> &'static str {
+    if successors.iter().any(|owner| same(owner, row)) {
+        return "successor";
+    }
+    let own = owners.all.iter().find(|owner| same(owner.row, row));
+    let is_told = own.is_some_and(|own| {
+        own.first.is_some()
+            && owners
+                .all
+                .iter()
+                .filter(|other| other.step == own.step)
+                .all(|other| other.first.is_some())
+    });
+    if is_told {
+        "first owner"
+    } else {
+        "owner, place unknown"
+    }
+}
+
+/// The kind of an agent.
+fn kind(owners: &Owners<'_>, successors: &[&Row], row: &Row) -> String {
     if role(row) == "fixer" {
-        return "fixer";
+        return "fixer".to_owned();
     }
-    let is_first = cell(row, "description").ends_with(" own");
-    match (cell(row, "work"), is_first) {
-        ("engineering", true) => "first owner, engineering",
-        ("engineering", false) => "successor, engineering",
-        ("procedural", true) => "first owner, procedural",
-        ("procedural", false) => "successor, procedural",
-        (_, true) => "first owner, work unknown",
-        (_, false) => "successor, work unknown",
-    }
+    let work = match cell(row, "work") {
+        known @ ("engineering" | "procedural") => known,
+        _ => "work unknown",
+    };
+    format!("{}, {work}", place(owners, successors, row))
 }
 
 /// `rows` by what `of` tells of each, in its order.
@@ -103,11 +127,16 @@ fn grouped<'a, K: Ord>(rows: &[&'a Row], of: impl Fn(&'a Row) -> K) -> BTreeMap<
     groups
 }
 
-/// The sum of `column`; `-` when no row tells it.
+/// The sum of `column`; `None` with no row, or when one doesn't tell its own.
+fn sum(rows: &[&Row], column: &str) -> Option<u64> {
+    (!rows.is_empty())
+        .then(|| rows.iter().map(|row| count(row, column)).sum())
+        .flatten()
+}
+
+/// [`sum`], `-` when it isn't known.
 fn total(rows: &[&Row], column: &str) -> Cell {
-    Cell::text(known(sum_count(rows.iter().copied(), column), |sum| {
-        sum.to_string()
-    }))
+    Cell::text(known(sum(rows, column), |sum| sum.to_string()))
 }
 
 /// The mean of the known cells of `column`; `-` with none.
@@ -130,15 +159,16 @@ fn share(part: Option<u64>, whole: Option<u64>) -> Cell {
     }))
 }
 
-fn by_kind(run: &Run, agents: &[&Row], page: &mut Page<'_>) {
-    let same = |a: &Row, b: &Row| {
-        ["session", "agent", "description"]
-            .iter()
-            .all(|column| cell(a, column) == cell(b, column))
-    };
+fn by_kind(owners: &Owners<'_>, agents: &[&Row], page: &mut Page<'_>) {
+    let run = owners.run;
+    let successors: Vec<&Row> = owners
+        .successors()
+        .into_iter()
+        .map(|(owner, _)| owner.row)
+        .collect();
     let costs = run.rows(AGENTS_FILE);
     let operations = run.rows(OPERATIONS_FILE);
-    let table: Vec<TableRow> = grouped(agents, kind)
+    let table: Vec<TableRow> = grouped(agents, |row| kind(owners, &successors, row))
         .into_iter()
         .map(|(kind, rows)| {
             let of = |others: &'_ [Row]| -> Vec<usize> {
@@ -153,9 +183,11 @@ fn by_kind(run: &Run, agents: &[&Row], page: &mut Page<'_>) {
                 .filter(|row| cell(row, "operation") == "wait")
                 .collect();
             let read: Vec<&Row> = rows.iter().copied().filter(|row| is_read(row)).collect();
-            // An agent that was read and never waited waited 0 times.
+            let sent = total(&read, "requests");
+            // An agent that was read and never waited waited 0 times, unless
+            // its transcript leaves out a request.
             let or_none = |figure: String, none: &str| {
-                Cell::text(match (read.is_empty(), waits.is_empty()) {
+                Cell::text(match (sent.value() == UNKNOWN, waits.is_empty()) {
                     (true, _) => UNKNOWN.to_owned(),
                     (false, true) => none.to_owned(),
                     (false, false) => figure,
@@ -168,10 +200,10 @@ fn by_kind(run: &Run, agents: &[&Row], page: &mut Page<'_>) {
                     Cell::text(read.len().to_string()),
                     Cell::text(paid(&paid_for)),
                     average(&read, "opening"),
-                    requests(&read),
+                    sent.clone(),
                     total(&read, "calls"),
                     total(&read, "commands"),
-                    or_none(requests(&waits).value().to_owned(), "0"),
+                    or_none(total(&waits, "requests").value().to_owned(), "0"),
                     or_none(paid(&waits), "0.00"),
                 ],
                 evidence: evidence(run, &rows),
@@ -198,12 +230,12 @@ fn by_kind(run: &Run, agents: &[&Row], page: &mut Page<'_>) {
     );
 }
 
-fn by_operation(run: &Run, _: &[&Row], page: &mut Page<'_>) {
+fn by_operation(Owners { run, .. }: &Owners<'_>, _: &[&Row], page: &mut Page<'_>) {
     let rows = told(run.rows(OPERATIONS_FILE));
     let all = grouped(&rows, role);
     let mut groups: Vec<_> = grouped(&rows, |row| (role(row), cell(row, "operation")))
         .into_iter()
-        .map(|(name, rows)| (name, sum_count(rows.iter().copied(), "requests"), rows))
+        .map(|(name, rows)| (name, sum(&rows, "requests"), rows))
         .collect();
     most_first(
         &mut groups,
@@ -217,8 +249,8 @@ fn by_operation(run: &Run, _: &[&Row], page: &mut Page<'_>) {
                 Cell::text(*role),
                 Cell::text(*operation),
                 agents_of(rows),
-                requests(rows),
-                share(*sent, sum_count(all[role].iter().copied(), "requests")),
+                total(rows, "requests"),
+                share(*sent, sum(&all[role], "requests")),
                 total(rows, "calls"),
                 total(rows, "commands"),
                 total(rows, "read"),
@@ -247,7 +279,7 @@ fn by_operation(run: &Run, _: &[&Row], page: &mut Page<'_>) {
     );
 }
 
-fn at_moments(run: &Run, _: &[&Row], page: &mut Page<'_>) {
+fn at_moments(Owners { run, .. }: &Owners<'_>, _: &[&Row], page: &mut Page<'_>) {
     let rows = told(run.rows(MOMENTS_FILE));
     if rows.is_empty() {
         page.text("None: no transcript read holds a push or a repair decision.");
@@ -256,13 +288,15 @@ fn at_moments(run: &Run, _: &[&Row], page: &mut Page<'_>) {
     let table: Vec<TableRow> = grouped(&rows, |row| (role(row), cell(row, "moment")))
         .into_iter()
         .map(|((role, moment), rows)| {
-            let highest = rows.iter().filter_map(|row| count(row, "context")).max();
+            let contexts: Option<Vec<u64>> = rows.iter().map(|row| count(row, "context")).collect();
+            let highest = contexts.and_then(|contexts| contexts.into_iter().max());
+            let times = (moment != UNREAD).then_some(rows.len());
             TableRow {
                 cells: vec![
                     Cell::text(role),
                     Cell::text(moment),
                     agents_of(&rows),
-                    Cell::text(rows.len().to_string()),
+                    Cell::text(known(times, |times| times.to_string())),
                     average(&rows, "context"),
                     Cell::text(known(highest, |tokens| tokens.to_string())),
                 ],
@@ -280,7 +314,7 @@ fn at_moments(run: &Run, _: &[&Row], page: &mut Page<'_>) {
     );
 }
 
-fn read_again(run: &Run, _: &[&Row], page: &mut Page<'_>) {
+fn read_again(Owners { run, .. }: &Owners<'_>, _: &[&Row], page: &mut Page<'_>) {
     let rows = told(run.rows(READS_FILE));
     if rows.is_empty() {
         page.text("None: no transcript read holds a call that printed a file.");
@@ -288,22 +322,19 @@ fn read_again(run: &Run, _: &[&Row], page: &mut Page<'_>) {
     }
     let table: Vec<TableRow> = grouped(&rows, |row| (role(row), cell(row, "source")))
         .into_iter()
-        .map(|((role, source), rows)| {
-            let sum = |column| sum_count(rows.iter().copied(), column);
-            TableRow {
-                cells: vec![
-                    Cell::text(role),
-                    Cell::text(source),
-                    agents_of(&rows),
-                    total(&rows, "reads"),
-                    total(&rows, "characters"),
-                    total(&rows, "whole"),
-                    total(&rows, "part"),
-                    total(&rows, "again"),
-                    share(sum("again"), sum("characters")),
-                ],
-                evidence: evidence(run, &rows),
-            }
+        .map(|((role, source), rows)| TableRow {
+            cells: vec![
+                Cell::text(role),
+                Cell::text(source),
+                agents_of(&rows),
+                total(&rows, "reads"),
+                total(&rows, "characters"),
+                total(&rows, "whole"),
+                total(&rows, "part"),
+                total(&rows, "again"),
+                share(sum(&rows, "again"), sum(&rows, "characters")),
+            ],
+            evidence: evidence(run, &rows),
         })
         .collect();
     page.text(READS_ARE);
@@ -324,7 +355,7 @@ fn read_again(run: &Run, _: &[&Row], page: &mut Page<'_>) {
     );
 }
 
-fn assigned(run: &Run, agents: &[&Row], page: &mut Page<'_>) {
+fn assigned(Owners { run, .. }: &Owners<'_>, agents: &[&Row], page: &mut Page<'_>) {
     const NAMES: [&str; 6] = [
         "asked_type",
         "type",

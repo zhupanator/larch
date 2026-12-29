@@ -81,7 +81,7 @@ pub fn write(run: &Run, page: &mut Page<'_>) {
     owners.limited(page);
     owners.shared(page);
     transcripts::write(run, page);
-    work::write(run, page);
+    work::write(&owners, page);
 }
 
 /// `text`'s first word, which a colon can end.

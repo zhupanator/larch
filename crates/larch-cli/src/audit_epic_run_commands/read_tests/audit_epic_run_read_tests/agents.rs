@@ -14,7 +14,7 @@ mod agent_transcript_tests {
     };
     use larch_core::implement_epic::bindings::Binding;
     use serde_json::{Value, json};
-    use std::{fmt::Write as _, fs};
+    use std::{fmt::Write as _, fs, path::PathBuf};
 
     const TABLES: [&str; 4] = [
         "owner-contexts.tsv",
@@ -60,12 +60,21 @@ mod agent_transcript_tests {
             keep(&self.loop_transcript(), &plain_loop());
         }
 
-        fn lay(&self, agent: &str, lines: &[Value]) {
+        fn agent_file(&self, agent: &str) -> PathBuf {
             let directory = self.loop_transcript().with_extension("");
-            keep(
-                &directory.join(format!("subagents/agent-{agent}.jsonl")),
-                lines,
-            );
+            directory.join(format!("subagents/agent-{agent}.jsonl"))
+        }
+
+        fn lay(&self, agent: &str, lines: &[Value]) {
+            keep(&self.agent_file(agent), lines);
+        }
+
+        /// [`Self::lay`] with no line cut off: a transcript with no gap.
+        fn lay_whole(&self, agent: &str, lines: &[Value]) {
+            let path = self.agent_file(agent);
+            fs::create_dir_all(path.parent().expect("a parent")).expect("directory");
+            let text: String = lines.iter().map(|line| format!("{line}\n")).collect();
+            fs::write(path, text).expect("a transcript");
         }
 
         /// `read`'s two lines that count agents.
@@ -403,8 +412,8 @@ mod agent_transcript_tests {
                 ("fix1", "s1", "fix"),
                 ("fix2", "s2", "fix"),
             ]);
-            world.lay("own1", &working_owner());
-            world.lay(
+            world.lay_whole("own1", &working_owner());
+            world.lay_whole(
                 "own2",
                 &[
                     sent(
@@ -421,7 +430,7 @@ mod agent_transcript_tests {
                     ),
                 ],
             );
-            world.lay("fix1", &[sent("03:08:00", "r1", 700, &text("done"))]);
+            world.lay_whole("fix1", &[sent("03:08:00", "r1", 700, &text("done"))]);
             assert!(world.read().contains(&"fixers 1 of 2".to_owned()));
             assert_eq!(
                 world.cells("agent-work.tsv", ""),
@@ -468,13 +477,146 @@ mod agent_transcript_tests {
         });
     }
 
+    /// What the first owner did: its kind, opening, requests, calls and
+    /// commands, and its model.
+    fn did(world: &World) -> String {
+        let row = world.cells("agent-work.tsv", "own1").remove(0);
+        let cells: Vec<&str> = row.split(' ').skip(6).collect();
+        format!("{} {}", cells[..5].join(" "), cells[8])
+    }
+
+    /// The first owner's rows of `table`, past the columns that name it.
+    fn rest(world: &World, table: &str) -> Vec<String> {
+        world
+            .cells(table, "own1")
+            .iter()
+            .map(|row| row.splitn(6, ' ').skip(5).collect())
+            .collect()
+    }
+
+    /// What `read` tells of an owner whose transcript is `lines`.
+    fn on_owner(lines: &[Value], check: impl Fn(&World)) {
+        on_each_forge(&body(&state_text()), |world| {
+            world.bind_agents(&AGENTS[..1]);
+            world.lay_whole("own1", lines);
+            world.read();
+            check(world);
+        });
+    }
+
+    /// `entry`, its usage short of `key`, or without any for `usage`.
+    fn without(mut entry: Value, key: &str) -> Value {
+        let message = entry["message"].as_object_mut().expect("a message");
+        if key == "usage" {
+            message.remove(key);
+        } else {
+            message["usage"].as_object_mut().expect("usage").remove(key);
+        }
+        entry
+    }
+
+    fn pushed() -> Value {
+        sent("03:06:00", "r1", 100, &bash("a1", "git push"))
+    }
+
+    fn done() -> Value {
+        sent("03:07:00", "r2", 200, &text("done"))
+    }
+
+    #[test]
+    fn a_request_with_no_usage_leaves_each_count_unknown() {
+        let unread = "unread - - - - - - -";
+        // The only one.
+        on_owner(&[without(pushed(), "usage")], |world| {
+            assert_eq!(did(world), "- - - - - claude-opus-5-6");
+            assert_eq!(rest(world, "agent-operations.tsv"), [unread]);
+            assert_eq!(rest(world, "agent-moments.tsv"), ["- unread -"]);
+        });
+        // Before a complete one, which is not the opening then. The push it
+        // made leaves the kind unknown.
+        on_owner(&[without(pushed(), "usage"), done()], |world| {
+            assert_eq!(did(world), "- - - - - claude-opus-5-6");
+            assert_eq!(
+                rest(world, "agent-operations.tsv"),
+                ["text - - - - - - -", unread]
+            );
+        });
+        // After one, which stays the opening and an engineering request.
+        on_owner(&[pushed(), without(done(), "usage")], |world| {
+            assert_eq!(did(world), "engineering 100 - - - claude-opus-5-6");
+            assert_eq!(
+                rest(world, "agent-moments.tsv"),
+                ["2026-01-02T03:06:00Z push 100", "- unread -"]
+            );
+        });
+    }
+
+    #[test]
+    fn a_usage_short_of_a_count_leaves_its_tokens_and_dollars_unknown() {
+        for key in ["input_tokens", "output_tokens"] {
+            on_owner(&[without(pushed(), key), done()], |world| {
+                assert_eq!(did(world), "engineering - 2 1 1 claude-opus-5-6");
+                let rows = rest(world, "agent-operations.tsv");
+                assert_eq!(rows.len(), 2);
+                assert_eq!(rows[0], "push 1 1 1 - - - -");
+                assert!(rows[1].starts_with("text 1 0 0 7 169 30 0."), "{rows:?}");
+                assert_eq!(
+                    rest(world, "agent-moments.tsv"),
+                    ["2026-01-02T03:06:00Z push -"]
+                );
+            });
+        }
+    }
+
+    #[test]
+    fn a_tier_the_prices_are_not_for_leaves_the_dollars_unknown() {
+        let mut fast = pushed();
+        fast["message"]["usage"]["service_tier"] = json!("priority");
+        on_owner(&[fast], |world| {
+            assert_eq!(did(world), "engineering 100 1 1 1 claude-opus-5-6");
+            assert_eq!(
+                rest(world, "agent-operations.tsv"),
+                ["push 1 1 1 7 69 30 -"]
+            );
+        });
+    }
+
+    #[test]
+    fn a_malformed_line_may_be_a_request_or_a_read() {
+        let lines = [
+            sent("03:06:00", "r1", 100, &file("a1", "/r/a.rs")),
+            result("03:06:01", "a1", "a line"),
+        ];
+        for (is_first, opening) in [(true, "-"), (false, "100")] {
+            on_each_forge(&body(&state_text()), |world| {
+                world.bind_agents(&AGENTS[..1]);
+                world.lay_whole("own1", &lines);
+                let path = world.agent_file("own1");
+                let text = fs::read_to_string(&path).expect("a transcript");
+                let half = "{\"type\":\"assis\n";
+                let text = if is_first {
+                    format!("{half}{text}")
+                } else {
+                    format!("{text}{half}")
+                };
+                fs::write(&path, text).expect("a transcript");
+                world.read();
+                assert_eq!(did(world), format!("- {opening} - - - claude-opus-5-6"));
+                assert_eq!(
+                    rest(world, "agent-reads.tsv"),
+                    ["source - - - - - -", "unread - - - - - -"]
+                );
+            });
+        }
+    }
+
     #[test]
     fn an_unpriced_request_leaves_its_operation_unpriced() {
         on_each_forge(&body(&state_text()), |world| {
             world.bind_agents(&AGENTS[..1]);
             let mut other = sent("03:06:01", "r2", 100, &text("b"));
             other["message"]["model"] = json!("some-model");
-            world.lay(
+            world.lay_whole(
                 "own1",
                 &[
                     sent("03:06:00", "r1", 100, &bash("a1", "make")),

@@ -305,7 +305,7 @@ pub fn parse_transcript_as(text: &str, protocol: u8) -> Result<Transcript, Strin
 }
 
 /// [`parse_transcript_as`], a non-standard tier or speed kept as its fault.
-fn read_transcript(text: &str, protocol: u8) -> Transcript {
+pub(crate) fn read_transcript(text: &str, protocol: u8) -> Transcript {
     let mut transcript = Transcript::default();
     let mut read = Read::default();
     let two = protocol == 2;

@@ -443,28 +443,11 @@ pub fn semver(value: &str) -> Option<(u64, u64, u64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::process::Command;
-
-    fn git(directory: &Path, arguments: &[&str]) -> String {
-        let output = Command::new("git") // lint-subprocess-via-runner: ok test-only Git fixture builds a remote and its clone
-            .arg("-C")
-            .arg(directory)
-            .args(["-c", "user.name=Larch Test"])
-            .args(["-c", "user.email=test@example.invalid"])
-            .args(arguments)
-            .output()
-            .expect("run git");
-        assert!(
-            output.status.success(),
-            "git {arguments:?}: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        String::from_utf8_lossy(&output.stdout).trim().to_owned()
-    }
+    use larch_test_support::{AnsweringRunner, ProcessOutputBuilder, RunFolder, git};
 
     #[test]
     fn a_remote_commit_absent_locally_is_fetched_before_its_ancestry_is_judged() {
-        let directory = tempfile::tempdir().expect("directory");
+        let directory = RunFolder::new();
         let remote = directory.path().join("remote");
         let clone = directory.path().join("clone");
         std::fs::create_dir(&remote).expect("remote directory");
@@ -476,6 +459,31 @@ mod tests {
         git(&remote, &["checkout", "--quiet", "-b", "stable"]);
         git(&remote, &commit);
         let newer = git(&remote, &["rev-parse", "HEAD"]);
+
+        // `tests/fetch_by_id_git.rs` has `git` fetch by an id, and refuse one that
+        // isn't there. `stable` is at the only one that is.
+        let served = newer.clone();
+        let absent = "1".repeat(40);
+        let nowhere = absent.clone();
+        crate::programs::set_test_programs(std::sync::Arc::new(AnsweringRunner::new(
+            move |asked| {
+                let line = asked.line();
+                let [fetch @ .., oid] = line.strip_prefix(&["git"])? else {
+                    return None;
+                };
+                (fetch == ["fetch", "--no-tags", "--quiet", "origin"]).then_some(())?;
+                if *oid == nowhere {
+                    return Some(ProcessOutputBuilder::failure(128).build());
+                }
+                assert_eq!(*oid, served);
+                Some(asked.git(&[
+                    "fetch",
+                    "-q",
+                    "origin",
+                    "+refs/heads/stable:refs/larch/stable",
+                ]))
+            },
+        )));
 
         // Opened before the fetch, as the release commands open theirs.
         let repository = GixRepository::discover(&clone).expect("clone");
@@ -490,7 +498,7 @@ mod tests {
         fetch(&newer).expect("fetch the commit");
         assert_eq!(is_ancestor(&repository, &newer, &released), Ok(false));
         assert_eq!(is_ancestor(&repository, &released, &newer), Ok(true));
-        assert!(fetch(&"1".repeat(40)).is_err());
+        assert!(fetch(&absent).is_err());
     }
 
     #[test]

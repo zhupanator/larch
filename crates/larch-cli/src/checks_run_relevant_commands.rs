@@ -747,11 +747,8 @@ fn epoch_now() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{
-        process::Command,
-        sync::atomic::{AtomicUsize, Ordering},
-    };
-    use tempfile::TempDir;
+    use larch_test_support::{RunFolder, git, prepared};
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     static COUNTER: AtomicUsize = AtomicUsize::new(0);
 
@@ -780,25 +777,12 @@ mod tests {
         }
     }
 
-    fn git(repo: &Path, args: &[&str]) {
-        let status = Command::new("git") // lint-subprocess-via-runner: ok test fixture builds a throwaway repo
-            .args(args)
-            .current_dir(repo)
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_SYSTEM", "/dev/null")
-            .status()
-            .expect("git runs");
-        assert!(status.success(), "git {args:?} failed");
-    }
-
-    fn init_repo() -> TempDir {
-        let repo = TempDir::new().expect("repo");
-        let path = repo.path();
-        git(path, &["init", "-q", "-b", "main"]);
-        git(path, &["config", "user.email", "t@example.invalid"]);
-        git(path, &["config", "user.name", "Test"]);
-        git(path, &["commit", "-q", "--allow-empty", "-m", "init"]);
-        repo
+    fn init_repo() -> RunFolder {
+        let build = |root: &Path| {
+            git(root, &["init", "-q", "-b", "main"]);
+            git(root, &["commit", "-q", "--allow-empty", "-m", "init"]);
+        };
+        prepared("", build).0
     }
 
     #[test]
@@ -838,7 +822,7 @@ mod tests {
 
     #[test]
     fn existing_regular_files_filters_to_present_files() {
-        let repo = TempDir::new().expect("repo");
+        let repo = RunFolder::new();
         fs::write(repo.path().join("present.txt"), "x").expect("write");
         let changed = vec!["present.txt".to_owned(), "absent.txt".to_owned()];
         assert_eq!(
@@ -861,7 +845,7 @@ mod tests {
 
     #[test]
     fn allocate_and_mode_helpers_operate() {
-        let dir = TempDir::new().expect("dir");
+        let dir = RunFolder::new();
         let log_dir = dir.path().join("relevant-checks");
         make_log_dir(&log_dir).expect("make dir");
         make_log_dir(&log_dir).expect("idempotent");
@@ -917,19 +901,19 @@ mod tests {
 
     /// A clean checkout of `branch` whose last commit deletes a file, so that
     /// a run that sees the change needs no pre-commit.
-    fn repo_with_a_committed_deletion(branch: &str) -> TempDir {
-        let repo = TempDir::new().expect("repo");
-        let root = repo.path();
+    fn repo_with_a_committed_deletion(branch: &str) -> RunFolder {
+        prepared(branch, |root| commit_a_deletion(root, branch)).0
+    }
+
+    fn commit_a_deletion(root: &Path, branch: &str) {
         git(root, &["init", "-q", "-b", branch]);
-        git(root, &["config", "user.email", "t@example.invalid"]);
-        git(root, &["config", "user.name", "Test"]);
         fs::write(root.join("gone.txt"), "x\n").expect("write");
         git(root, &["add", "-A"]);
         git(root, &["commit", "-q", "-m", "base"]);
         git(root, &["checkout", "-q", "-b", "feature"]);
-        git(root, &["rm", "-q", "gone.txt"]);
+        fs::remove_file(root.join("gone.txt")).expect("remove");
+        git(root, &["add", "-A"]);
         git(root, &["commit", "-q", "-m", "delete"]);
-        repo
     }
 
     fn assert_unknown(result: &ChecksResult, log: &str, reason: &str, remedy: &str) {
@@ -963,14 +947,9 @@ mod tests {
         assert!(log.contains("No existing regular files"), "{log}");
 
         git(root, &["update-ref", "refs/remotes/origin/trunk", "trunk"]);
-        git(
-            root,
-            &[
-                "symbolic-ref",
-                "refs/remotes/origin/HEAD",
-                "refs/remotes/origin/trunk",
-            ],
-        );
+        let record = root.join(".git/refs/remotes/origin/HEAD");
+        fs::create_dir_all(record.parent().expect("folder")).expect("folder");
+        fs::write(record, "ref: refs/remotes/origin/trunk\n").expect("record");
         // A `main` that already holds the change must not hide it.
         git(root, &["branch", "main"]);
         let (result, log) = run_checks(root, None);
@@ -998,15 +977,12 @@ mod tests {
 
     #[test]
     fn run_relevant_checks_fails_when_the_trees_cannot_be_compared() {
-        let repo = repo_with_a_committed_deletion("main");
+        // A prepared copy has no loose tree to lose.
+        let repo = RunFolder::new();
         let root = repo.path();
-        let output = Command::new("git") // lint-subprocess-via-runner: ok test fixture reads a throwaway repo
-            .args(["rev-parse", "main:"])
-            .current_dir(root)
-            .output()
-            .expect("git runs");
-        let tree = String::from_utf8(output.stdout).expect("hex");
-        let (fanout, rest) = tree.trim().split_at(2);
+        commit_a_deletion(root, "main");
+        let tree = git(root, &["rev-parse", "main:"]);
+        let (fanout, rest) = tree.split_at(2);
         fs::remove_file(root.join(".git/objects").join(fanout).join(rest)).expect("loose tree");
         let (result, log) = run_checks(root, None);
         assert_unknown(
@@ -1090,7 +1066,7 @@ mod tests {
 
     #[test]
     fn contains_pins_reads_a_changed_files_scope() {
-        let repo = TempDir::new().expect("repo");
+        let repo = RunFolder::new();
         let root = fs::canonicalize(repo.path()).expect("canonical");
         let scripts = root.join("scripts");
         fs::create_dir_all(&scripts).expect("scripts");
@@ -1211,7 +1187,7 @@ mod tests {
             ExitCode::from(2)
         );
         // A repo whose harness pins an absent literal reports one defect.
-        let repo = TempDir::new().expect("repo");
+        let repo = RunFolder::new();
         let root = fs::canonicalize(repo.path()).expect("canonical");
         let scripts = root.join("scripts");
         fs::create_dir_all(&scripts).expect("scripts");

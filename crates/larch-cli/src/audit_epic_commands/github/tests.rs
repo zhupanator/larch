@@ -13,6 +13,7 @@ mod audit_epic_github_tests {
         persist_proposal, snapshot,
     };
     use super::super::on_github;
+    use crate::audit_epic_commands::tests::own_origin;
     use crate::github_service::with_test_github_service;
     use larch_adapters::github::OctocrabGitHubService;
     use larch_core::{
@@ -23,8 +24,7 @@ mod audit_epic_github_tests {
         forge::EpicRef, parse_audit_proposal, parse_audit_snapshot, render_audit_ledger,
     };
     use larch_test_support::{
-        GitFixture, GitFixtureError, GitRepository, IssueTracker, ServedTracker, TRACKER_USER,
-        TrackedIssue, serve_github,
+        IssueTracker, ServedTracker, TRACKER_USER, TrackedIssue, serve_github,
     };
     use std::{fs, sync::Arc};
 
@@ -332,37 +332,9 @@ mod audit_epic_github_tests {
     #[allow(clippy::too_many_lines)] // One end-to-end verb run proves the whole GitHub path.
     #[test]
     fn github_verbs_apply_a_corrective_batch_through_the_shared_engine() {
-        let Some(fixture) = GitRepository::builder(GitFixture::Refs)
-            .build()
-            .map(Some)
-            .or_else(|error| match error {
-                GitFixtureError::Skip(skip) => {
-                    use std::io::Write;
-                    let _ = writeln!(std::io::stderr(), "explicit capability skip: {skip}");
-                    Ok(None)
-                }
-                error => Err(error),
-            })
-            .expect("git fixture")
-        else {
-            return;
-        };
+        let fixture = own_origin();
         let repo_root = fixture.root().to_path_buf();
-        let root_text = repo_root.to_str().expect("utf-8 root").to_owned();
-        assert!(
-            fixture
-                .git(["remote", "add", "origin", &root_text])
-                .expect("add origin")
-                .success()
-        );
-        let branch = String::from_utf8_lossy(
-            &fixture
-                .git(["symbolic-ref", "--short", "HEAD"])
-                .expect("branch")
-                .stdout,
-        )
-        .trim()
-        .to_owned();
+        let branch = "main".to_owned();
         // A leaf whose text discusses security work is still rewired.
         let mut tracker = tracker(
             "[LEAF OF 10] Preserve secret-scrub guarantees",

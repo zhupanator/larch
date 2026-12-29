@@ -782,12 +782,12 @@ mod tests {
         resume_decision, run_git, sentinel_adopts, short_branch_name, write_caller_env,
     };
     use crate::argparse_compat::parse;
+    use crate::programs::set_test_programs;
     use larch_core::{DESIGNED_PREFIX, MANAGED_PREFIXES, RefName, RepositoryRead};
     use larch_test_support::{
-        GitFixture, GitFixtureError, GitRepository as GitRepositoryFixture, GitRepositoryBuilder,
-        TestWorkspace,
+        AnsweringRunner, GitFixture, GitRepository, ProcessOutputBuilder, TestWorkspace,
     };
-    use std::{ffi::OsString, process::ExitCode};
+    use std::{ffi::OsString, process::ExitCode, sync::Arc};
 
     /// Compose a title from a shared prefix constant, never an inline literal.
     fn titled(prefix: &str) -> String {
@@ -914,25 +914,16 @@ mod tests {
         assert_eq!(mode, 0o700, "mkdtemp published a private directory");
     }
 
-    /// A seeded repository on `main`, or `None` when installed Git is absent.
-    ///
-    /// The fixture reports its own skip reason; these cases then pass vacuously
-    /// rather than failing an environment that cannot host a real repository.
-    fn repository() -> Option<(GitRepositoryFixture, GixRepository)> {
-        let fixture = match GitRepositoryBuilder::new(GitFixture::Refs).build() {
-            Ok(fixture) => fixture,
-            Err(GitFixtureError::Skip(_reason)) => return None,
-            Err(error) => panic!("git fixture failed: {error}"),
-        };
+    /// A seeded repository on `main`.
+    fn repository() -> (GitRepository, GixRepository) {
+        let fixture = GitRepository::in_process(GitFixture::Refs);
         let opened = GixRepository::discover(fixture.root()).expect("open fixture");
-        Some((fixture, opened))
+        (fixture, opened)
     }
 
     #[test]
     fn preflight_rules_read_one_repository() {
-        let Some((fixture, opened)) = repository() else {
-            return;
-        };
+        let (fixture, opened) = repository();
         assert_eq!(current_branch_name(Some(&opened)), "main");
         assert_eq!(
             current_branch_name(None),
@@ -954,7 +945,10 @@ mod tests {
         );
 
         // Stashed work refuses even once the tree itself reads clean again.
-        fixture.git(["stash", "push", "-u"]).expect("stash");
+        std::fs::remove_file(fixture.root().join("stray.txt")).expect("stashed");
+        fixture
+            .git(["update-ref", "refs/stash", "HEAD"])
+            .expect("stash");
         assert_eq!(
             clean_tree_refusal(Some(&opened)).map(|result| result.exit_code()),
             Some(2)
@@ -963,9 +957,7 @@ mod tests {
 
     #[test]
     fn the_stalled_sentinel_survives_only_a_dirty_skip_clean_entry() {
-        let Some((fixture, opened)) = repository() else {
-            return;
-        };
+        let (fixture, opened) = repository();
         let sentinel = PathBuf::from(
             String::from_utf8_lossy(opened.location().git_dir.as_bytes()).into_owned(),
         )
@@ -996,9 +988,7 @@ mod tests {
 
     #[test]
     fn fork_env_publishes_only_from_a_fork_configured_clone() {
-        let Some((fixture, opened)) = repository() else {
-            return;
-        };
+        let (fixture, opened) = repository();
         let bootstrap = fixture.workspace_root().join("bootstrap");
 
         // No `upstream` remote: the clone is not configured for fork PRs.
@@ -1050,10 +1040,24 @@ mod tests {
 
     #[test]
     fn preflight_git_mutations_report_a_non_transient_local_failure() {
-        let Some((fixture, _opened)) = repository() else {
-            return;
-        };
+        let (fixture, _opened) = repository();
         let root = fixture.root();
+
+        // `git`'s answers, which `tests/recorded_git.rs` has it give.
+        set_test_programs(Arc::new(AnsweringRunner::new(|asked| {
+            let output = match asked.line()[..] {
+                ["git", "fetch", "--quiet", "origin", "main"] => ProcessOutputBuilder::failure(128)
+                    .stderr("fatal: 'origin' does not appear to be a git repository\n"),
+                ["git", "rebase", "origin/main"] => {
+                    ProcessOutputBuilder::success().stdout("Current branch main is up to date.\n")
+                }
+                ["git", "rebase", "--abort"] => {
+                    ProcessOutputBuilder::failure(128).stderr("fatal: no rebase in progress\n")
+                }
+                _ => return None,
+            };
+            Some(output.build())
+        })));
 
         // The fixture configures no `origin` remote, so the fetch fails at once:
         // a missing remote is not a transient network condition, so the retry

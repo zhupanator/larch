@@ -999,9 +999,7 @@ mod tests {
             record_one_live_verdict();
             return;
         }
-        let fixture = GitRepository::builder(GitFixture::Unborn)
-            .build()
-            .expect("repository");
+        let fixture = GitRepository::in_process(GitFixture::Unborn);
         let origin = "https://github.com/acme/widget.git";
         assert!(
             fixture
@@ -1235,9 +1233,7 @@ mod tests {
 
     #[test]
     fn history_probe_tracks_recent_file_changes_without_false_positives() {
-        let fixture = GitRepository::builder(GitFixture::Refs)
-            .build()
-            .expect("fixture repository");
+        let fixture = GitRepository::in_process(GitFixture::Refs);
         let repository = fixture.root();
 
         assert!(file_touched_after(

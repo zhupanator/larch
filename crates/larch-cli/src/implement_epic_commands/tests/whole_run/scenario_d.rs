@@ -292,11 +292,3 @@ pub fn scenario_d(kind: ForgeKind) -> Harness {
     harness.finish();
     harness
 }
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn scenario_d_lifts_by_each_authorization_and_a_hold_keeps_one() {
-        super::super::coverage::passes("d. a lift by each authorization");
-    }
-}

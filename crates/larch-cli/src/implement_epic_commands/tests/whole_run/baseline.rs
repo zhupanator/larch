@@ -374,15 +374,28 @@ mod baseline_tests {
         asked: usize,
         judged: usize,
         given: Vec<String>,
+        /// The step's state, PR, rounds and blocking findings, and how many
+        /// rows wait and were found.
+        end: String,
+        /// How many of its calls were made by handle.
+        by_handle: usize,
     }
 
     fn seen(kind: ForgeKind, course: Course) -> Seen {
-        let harness = step(kind, course);
+        seen_in(&step(kind, course))
+    }
+
+    fn seen_in(harness: &Harness) -> Seen {
+        let (table, waiting, found) = harness.synced().expect("a sync");
+        let row = table.get("s1").expect("s1");
+        let end = (&row.state, &row.mr, &row.rounds, &row.blocking);
         Seen {
             calls: tally(&harness.host_calls()),
             asked: harness.panel.reads().len(),
-            judged: judgments(&harness),
-            given: given(&harness),
+            judged: judgments(harness),
+            given: given(harness),
+            end: format!("{end:?} {} {}", waiting.len(), found.len()),
+            by_handle: harness.talk.get()[0].calls,
         }
     }
 
@@ -407,6 +420,9 @@ mod baseline_tests {
     static CLEAN: Runs = Runs::of(clean);
     static FINDING: Runs = Runs::of(finding);
     static INTERRUPTED: Runs = Runs::of(interrupted);
+    static CLEAN_FIRST: Runs = Runs::of(clean_first);
+    static FINDING_FIRST: Runs = Runs::of(finding_first);
+    static INTERRUPTED_FIRST: Runs = Runs::of(interrupted_first);
 
     /// `test` on both forges, side by side.
     fn on_both(test: impl Fn(ForgeKind) + Sync) {
@@ -432,9 +448,9 @@ mod baseline_tests {
 
     /// #9799: what `review-first` changes in a case is its calls alone. The
     /// panel, the judgments and the instructions given stay the same.
-    fn review_first(before: &Runs, after: Course, listing: &str) {
+    fn review_first(before: &Runs, after: &Runs, listing: &str) {
         on_both(|kind| {
-            let (before, after) = (before.on(kind), seen(kind, after));
+            let (before, after) = (before.on(kind), after.on(kind));
             let changed = difference(&before.calls, &after.calls);
             assert_eq!(changed.join("\n") + "\n", listed(listing));
             assert_eq!(before.asked, after.asked);
@@ -498,19 +514,19 @@ mod baseline_tests {
     #[test]
     fn review_first_changes_the_listed_calls_of_a_clean_review_on_both_forges() {
         let listing = include_str!("fixtures/review-first/clean.txt");
-        review_first(&CLEAN, clean_first, listing);
+        review_first(&CLEAN, &CLEAN_FIRST, listing);
     }
 
     #[test]
     fn review_first_changes_the_listed_calls_of_a_finding_on_both_forges() {
         let listing = include_str!("fixtures/review-first/finding.txt");
-        review_first(&FINDING, finding_first, listing);
+        review_first(&FINDING, &FINDING_FIRST, listing);
     }
 
     #[test]
     fn review_first_changes_the_listed_calls_of_an_interrupted_review_on_both_forges() {
         let listing = include_str!("fixtures/review-first/interrupted.txt");
-        review_first(&INTERRUPTED, interrupted_first, listing);
+        review_first(&INTERRUPTED, &INTERRUPTED_FIRST, listing);
     }
 
     /// #10050, acceptance 1: by handle, the clean, disputed and interrupted
@@ -518,49 +534,47 @@ mod baseline_tests {
     /// state as with the explicit arguments. Run with `--nocapture` to read
     /// what the calls took each way, and what the waits for the owner's jobs
     /// did before `wait` answered with their output.
+    fn by_handle_ends_as_the_explicit(explicit: &Runs) {
+        on_both(|kind| {
+            let short = step_by(kind, explicit.0, true);
+            let (plain, seen) = (explicit.on(kind), seen_in(&short));
+            assert_eq!(table(&plain.calls), table(&seen.calls));
+            assert_eq!(plain.asked, seen.asked);
+            assert_eq!(plain.judged, seen.judged);
+            assert_eq!(plain.given, seen.given);
+            assert_eq!(plain.end, seen.end);
+            let [before, after] = short.talk.get();
+            eprintln!("explicit {before:?}\nby handle {after:?}");
+            assert!(after.typed < before.typed && after.answered <= before.answered);
+            assert_eq!(plain.by_handle, 0);
+            let [before, after] = short.waits.get();
+            eprintln!("wait and read {before:?}\nanswered wait {after:?}");
+            // Before, the owner read what its brief let it read, no more.
+            let calls = short.host_calls();
+            let reads = calls
+                .iter()
+                .filter(|call| (call.caller, call.form) == (Caller::Owner, Form::Read))
+                .count();
+            assert!(reads > 0 && before.calls == after.calls + reads);
+            // Characters answered may rise: the wait for `review-first`'s
+            // job gives its output, which the owner never read before.
+            assert!(after.typed < before.typed);
+        });
+    }
+
     #[test]
-    fn calls_by_handle_end_as_the_explicit_ones_on_both_forges() {
-        for kind in FORGES {
-            for course in [clean_first, finding_first, interrupted_first] as [Course; 3] {
-                let (plain, short) = (step(kind, course), step_by(kind, course, true));
-                assert_eq!(
-                    table(&tally(&plain.host_calls())),
-                    table(&tally(&short.host_calls()))
-                );
-                assert_eq!(plain.panel.reads().len(), short.panel.reads().len());
-                assert_eq!(judgments(&plain), judgments(&short));
-                assert_eq!(given(&plain), given(&short));
-                let row = |harness: &Harness| {
-                    let (table, waiting, found) = harness.synced().expect("a sync");
-                    let row = table.get("s1").expect("s1").clone();
-                    (
-                        row.state,
-                        row.mr,
-                        row.rounds,
-                        row.blocking,
-                        waiting.len(),
-                        found.len(),
-                    )
-                };
-                assert_eq!(row(&plain), row(&short));
-                let [before, after] = short.talk.get();
-                eprintln!("explicit {before:?}\nby handle {after:?}");
-                assert!(after.typed < before.typed && after.answered <= before.answered);
-                assert_eq!(plain.talk.get()[0].calls, 0);
-                let [before, after] = short.waits.get();
-                eprintln!("wait and read {before:?}\nanswered wait {after:?}");
-                // Before, the owner read what its brief let it read, no more.
-                let calls = short.host_calls();
-                let reads = calls
-                    .iter()
-                    .filter(|call| (call.caller, call.form) == (Caller::Owner, Form::Read))
-                    .count();
-                assert!(reads > 0 && before.calls == after.calls + reads);
-                // Characters answered may rise: the wait for `review-first`'s
-                // job gives its output, which the owner never read before.
-                assert!(after.typed < before.typed);
-            }
-        }
+    fn calls_by_handle_end_a_clean_review_as_the_explicit_ones_on_both_forges() {
+        by_handle_ends_as_the_explicit(&CLEAN_FIRST);
+    }
+
+    #[test]
+    fn calls_by_handle_end_a_finding_as_the_explicit_ones_on_both_forges() {
+        by_handle_ends_as_the_explicit(&FINDING_FIRST);
+    }
+
+    #[test]
+    fn calls_by_handle_end_an_interrupted_review_as_the_explicit_ones_on_both_forges() {
+        by_handle_ends_as_the_explicit(&INTERRUPTED_FIRST);
     }
 
     /// Acceptance 3: one more owner command shows, with what it was for,

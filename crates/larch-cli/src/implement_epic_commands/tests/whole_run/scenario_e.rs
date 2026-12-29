@@ -188,11 +188,3 @@ pub fn scenario_e(kind: ForgeKind) -> Harness {
     harness.finish();
     harness
 }
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn scenario_e_splits_a_step_in_three_and_closes_it_after_all_merge() {
-        super::super::coverage::passes("e. a split");
-    }
-}

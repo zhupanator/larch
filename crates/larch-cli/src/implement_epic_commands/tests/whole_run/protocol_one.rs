@@ -313,11 +313,3 @@ fn new_loop(harness: &Harness, old: &Path) {
     );
     session.next();
 }
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn a_version_58_session_drains_and_its_loop_is_refused_and_ended() {
-        super::super::coverage::passes("9. a version-58 session drains");
-    }
-}

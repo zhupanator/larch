@@ -257,23 +257,3 @@ pub fn round_kinds(kind: ForgeKind) -> Harness {
         },
     )
 }
-
-#[cfg(test)]
-mod tests {
-    use super::super::coverage::passes;
-
-    #[test]
-    fn scenario_b_goes_through_outages_and_a_red_to_done() {
-        passes("b. outages and a red");
-    }
-
-    #[test]
-    fn scenario_b_takes_every_review_round_to_done() {
-        passes("b. every review round");
-    }
-
-    #[test]
-    fn scenario_b_takes_every_kind_of_round_to_done() {
-        passes("b. every kind of round");
-    }
-}

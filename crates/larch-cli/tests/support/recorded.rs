@@ -352,7 +352,7 @@ fn run_program(
     }
     let stdin = program.stdin.as_deref();
     let output = match program.called {
-        Some(called) => called(&command, stdin.unwrap_or_default()),
+        Some(called) => call_with_timeout(called, command, stdin, program.timeout)?,
         None => output_with_timeout(command, &program.executable, stdin, program.timeout)?,
     };
     let (files, side_effects) = capture_tree(sandbox.root(), record_paths)?;
@@ -363,6 +363,21 @@ fn run_program(
         files,
         side_effects,
     })
+}
+
+/// Call in a thread of its own, so that a command that never ends fails its test.
+fn call_with_timeout(
+    called: Called,
+    command: Command,
+    stdin: Option<&[u8]>,
+    timeout: Duration,
+) -> Result<Output, String> {
+    let input = stdin.unwrap_or_default().to_vec();
+    let (send, receive) = std::sync::mpsc::channel();
+    thread::spawn(move || send.send(called(&command, &input)));
+    receive
+        .recv_timeout(timeout)
+        .map_err(|error| format!("recorded command in this process: {error}"))
 }
 
 fn output_with_timeout(

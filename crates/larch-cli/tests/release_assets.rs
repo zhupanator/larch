@@ -704,7 +704,7 @@ impl SignedRelease {
         fs::create_dir(&bin).expect("bin");
         script(
             &bin.join("uname"),
-            "#!/bin/sh\ncase \"$1\" in -s) echo Darwin ;; *) echo arm64 ;; esac\n",
+            "#!/bin/sh\ncase \"$1\" in -sm) echo Darwin arm64 ;; *) exit 64 ;; esac\n",
         );
         script(
             &bin.join("gh"),

@@ -1,5 +1,5 @@
 //! The `render specialist` case whose relative path only the program's own
-//! folder resolves. The rest run in `in_process/rendering_recorded.rs`.
+//! folder resolves. The rest run in `src/in_process_tests/rendering_recorded.rs`.
 
 use std::{fs, path::Path, process::Command};
 

@@ -113,7 +113,6 @@ mod implement_step2_commands;
 mod implement_step2_post_commands;
 mod implement_terminal_commands;
 #[cfg(test)]
-#[path = "../tests/in_process/mod.rs"]
 mod in_process_tests;
 mod issue_batch_create_commands;
 mod issue_commands;

@@ -113,7 +113,10 @@ read_plugin_version() {
     local count=0
     [ -f "$manifest" ] && [ ! -L "$manifest" ] || die "plugin manifest is missing or unsafe: $manifest"
     # Bash reads it itself: this runs before every command, and awk would be one
-    # more program to start.
+    # more program to start. Newer versions of Bash drop a NUL, so refuse it first.
+    if IFS= read -r -d '' _ < "$manifest"; then
+        die "plugin manifest holds a NUL byte"
+    fi
     while IFS='"' read -r _ name _ value _ || [ -n "$name" ]; do
         [ "$name" = version ] || continue
         count=$((count + 1))

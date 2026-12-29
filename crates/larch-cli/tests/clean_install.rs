@@ -3874,6 +3874,41 @@ fn hook_no_install_mode_never_bootstraps_and_still_uses_verified_binaries() {
     );
 }
 
+/// Bash reads the manifest itself, and its versions differ in what they drop.
+#[cfg(unix)]
+#[test]
+fn the_launcher_refuses_a_manifest_without_one_clean_version() {
+    let temporary = tempfile::tempdir().expect("plugin root");
+    let root = temporary.path().canonicalize().expect("plugin root");
+    fs::create_dir(root.join(".claude-plugin")).expect("manifest folder");
+    let one = "plugin manifest must contain exactly one version string";
+    for (manifest, refusal) in [
+        ("{\n  \"version\": \"1.2.\x003\"\n}\n", "plugin manifest holds a NUL byte"),
+        ("{\n  \"name\": \"larch\"\n}\n", one),
+        ("{\n  \"version\": \"1.2.3\",\n  \"version\": \"1.2.3\"\n}\n", one),
+        (
+            "{\n  \"version\": \"1.2\"\n}",
+            "plugin manifest version is not a release semantic version",
+        ),
+    ] {
+        fs::write(root.join(".claude-plugin/plugin.json"), manifest).expect("manifest");
+        let output = Command::new("/bin/bash")
+            .arg(repo_root().join("scripts/larch.sh"))
+            .arg("--version")
+            .env("CLAUDE_PLUGIN_ROOT", &root)
+            .env("CLAUDE_PLUGIN_DATA", root.join("data"))
+            .env("LARCH_BOOTSTRAP_NO_INSTALL", "1")
+            .env_remove("LARCH_BINARY")
+            .output()
+            .expect("run the launcher");
+        assert!(!output.status.success(), "{manifest:?}: {output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains(refusal),
+            "{manifest:?}: {output:?}"
+        );
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn hook_shims_emit_static_denies_when_no_verified_binary_is_available() {

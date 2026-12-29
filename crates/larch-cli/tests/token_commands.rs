@@ -1,5 +1,5 @@
 //! The `token` verbs that find the login's folder in the process's own home.
-//! The rest run in `in_process/token.rs`.
+//! The rest run in `src/in_process_tests/token.rs`.
 
 use std::{
     ffi::OsString,

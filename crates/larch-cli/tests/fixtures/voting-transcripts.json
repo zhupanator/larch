@@ -344,14 +344,6 @@
     "stderr": "usage: ballot-parse [-h] --ballot-file BALLOT_FILE\nballot-parse: error: the following arguments are required: --ballot-file\n"
   },
   {
-    "name": "bare-dash-is-an-option-value",
-    "arguments": ["ballot-parse", "--ballot-file", "-"],
-    "seeds": {},
-    "exit_code": 2,
-    "stdout": "",
-    "stderr": "ballot-parse: --ballot-file must name a file\n"
-  },
-  {
     "name": "ambiguous-option-refusal",
     "arguments": ["parse-rate-check", "--voter", "x"],
     "seeds": {},

@@ -11,6 +11,7 @@ mod covered;
 mod fake;
 mod fsevents;
 mod git;
+mod heavy;
 mod host;
 mod pins;
 mod publish;
@@ -64,6 +65,15 @@ fn dispatch(arguments: &[String]) -> Result<(), String> {
         "quick" => {
             look_after_pull_requests(&machine, &root);
             quick::run(&machine, &root, memory_limit_kib()?)?;
+        }
+        "heavy" => {
+            let [name, limit_s, argv @ ..] = rest else {
+                return Err("usage: larch-validate heavy NAME SECONDS PROGRAM...".to_owned());
+            };
+            let limit_s = limit_s.parse().map_err(|_| "LIMIT needs whole seconds")?;
+            let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
+            let told = heavy::run(&machine, &open_queue()?, &root, name, limit_s, &argv)?;
+            println!("{told}");
         }
         "tools" => tools::install(&machine, &tools::directory()?, &root)?,
         "check" => report::check(&machine, &root, rest)?,

@@ -26,8 +26,6 @@ pub const CANCEL: &str = "cancel";
 /// What failed besides the check that `status` names, for who waits here. No
 /// second run has confirmed it, so it is in no text that is published.
 pub const FAILED_TOO: &str = "failed-too";
-/// The line of each run about `fseventsd`, since old requests are removed.
-const HISTORY: &str = "fseventsd.log";
 const SIGN_OF_LIFE_S: u64 = 300;
 
 pub struct Settings {
@@ -100,7 +98,11 @@ impl Worker<'_> {
         self.progress(status.lines().next().unwrap_or_default());
         let line = found.map_or_else(String::new, |line| format!("{line}\n"));
         self.request.end(&format!("{status}{line}"))?;
-        self.keep(line.trim_end());
+        if !line.is_empty()
+            && let Err(why) = fsevents::keep(self.host, self.queue, &self.request, line.trim_end())
+        {
+            self.progress(&why);
+        }
         self.start_checks(&status);
         if status.starts_with("PASS") {
             match self.git().prune(&self.wanted) {
@@ -110,17 +112,6 @@ impl Worker<'_> {
             }
         }
         Ok(())
-    }
-
-    fn keep(&self, found: &str) {
-        if found.is_empty() {
-            return;
-        }
-        let name = self.request.directory.file_name().unwrap_or_default();
-        let line = format!("{} {} {found}", self.host.now(), name.to_string_lossy());
-        if let Err(why) = append(&self.queue.root.join(HISTORY), &line) {
-            self.progress(&format!("{HISTORY}: {why}"));
-        }
     }
 
     /// Start the check of each pull request that an asker named, once the code
@@ -480,7 +471,7 @@ fn ended_by_another(status: &str) -> Stop {
 }
 
 /// The end of a failed check's log, whole lines only.
-fn last_lines(log: &Path) -> String {
+pub fn last_lines(log: &Path) -> String {
     const LINES: usize = 200;
     let bytes = fs::read(log).unwrap_or_default();
     let text = String::from_utf8_lossy(&bytes);
@@ -917,7 +908,8 @@ mod tests {
         let progress = fs::read_to_string(scene.request.path("progress")).expect("progress");
         assert!(progress.contains("80000007 context switches. Restart the Mac"));
         assert!(progress.contains(told), "{progress}");
-        let history = fs::read_to_string(scene.queue.root.join(HISTORY)).expect("a history");
+        let history =
+            fs::read_to_string(scene.queue.root.join(fsevents::HISTORY)).expect("a history");
         assert_eq!(history, format!("0 000000000001-x {told}\n"));
     }
 
@@ -942,7 +934,7 @@ mod tests {
         fs::write(scene.request.path(CANCEL), "").expect("a cancel");
         assert_eq!(result(&scene, false), "FAIL cancelled before it began\n");
         assert!(!scene.host.was_asked("top"));
-        assert!(!scene.queue.root.join(HISTORY).exists());
+        assert!(!scene.queue.root.join(fsevents::HISTORY).exists());
     }
 
     #[test]

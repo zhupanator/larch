@@ -1,0 +1,260 @@
+//! `make heavy`: one heavy run of a developer, a whole test binary say, that
+//! spares `fseventsd` (#10213). See `docs/heavy-runs.md`.
+//!
+//! It takes its turn in the queue of the validations, so one heavy thing runs on
+//! the Mac at a time, and who comes after a dead run stops what that left.
+
+use std::path::Path;
+use std::time::Duration;
+
+use crate::children;
+use crate::fsevents::{self, HEAVY_LIMIT_KIB, HEAVY_SWITCHES, Look};
+use crate::host::{Host, Step};
+use crate::queue::Queue;
+use crate::run::{End, Run, memory_kib};
+use crate::worker::last_lines;
+
+/// What the service still has to do for a run that has ended.
+const AFTER: Duration = Duration::from_secs(5);
+
+/// A look at `fseventsd`, or the reason to start nothing heavy.
+fn fit(host: &dyn Host) -> Result<Look, String> {
+    let megabytes = memory_kib(&host.processes()?) / 1024;
+    if megabytes >= HEAVY_LIMIT_KIB / 1024 {
+        return Err(format!(
+            "nothing was started: fseventsd has {megabytes} MB and is not well. Waiting has not helped so far: restart the Mac, and do only light work until then"
+        ));
+    }
+    let look = fsevents::look(host)
+        .map_err(|why| format!("nothing was started: fseventsd could not be read: {why}"))?;
+    if look.switches >= HEAVY_SWITCHES {
+        return Err(format!(
+            "nothing was started: fseventsd has made {} context switches, and heavy runs end at {HEAVY_SWITCHES}. Restart the Mac at the next convenient moment; light work can go on",
+            look.switches
+        ));
+    }
+    Ok(look)
+}
+
+/// Run `argv` once it is its turn, for at most `limit_s` seconds unless that is
+/// 0. The text tells how it went and what it cost.
+pub fn run(
+    host: &dyn Host,
+    queue: &Queue,
+    root: &Path,
+    name: &str,
+    limit_s: u64,
+    argv: &[&str],
+) -> Result<String, String> {
+    let plain = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-';
+    if name.is_empty() || name.len() > 40 || !name.chars().all(plain) || argv.is_empty() {
+        return Err("needs a NAME of a-z, 0-9 and -, and what to RUN".to_owned());
+    }
+    // Who can't start anyway needs no turn.
+    fit(host)?;
+    let adding = queue.lock()?;
+    let (request, _alive) = queue.add(&format!("heavy-{name}"))?;
+    drop(adding);
+    let mut told = false;
+    loop {
+        if let Some(status) = request.status() {
+            return Err(format!("nothing was started: {}", status.trim_end()));
+        }
+        let (mine, dead) = queue.turn(&request)?;
+        for one in dead {
+            children::stop(host, &one.directory)?;
+        }
+        if mine {
+            break;
+        }
+        if !told {
+            println!("waiting for the validations and heavy runs asked before");
+            told = true;
+        }
+        host.sleep(Duration::from_secs(2));
+    }
+    let before = match fit(host) {
+        Ok(look) => look,
+        Err(why) => {
+            request.end(&format!("MACHINE {why}\n"))?;
+            return Err(why);
+        }
+    };
+    let logs = request.path("logs");
+    let log = logs.join(format!("{name}.log"));
+    println!("{name} runs, its output goes to {}", log.display());
+    let began = host.now();
+    let report = Run {
+        host,
+        directory: &request.directory,
+        logs,
+        memory_limit_kib: HEAVY_LIMIT_KIB,
+        say: &|_| {},
+        goes_on: &|_| limit_s == 0 || host.now() < began + limit_s,
+    }
+    .all(&[Step::new(name, root, argv)]);
+    let seconds = host.now().saturating_sub(began);
+
+    let mut wrong: Vec<String> = Vec::new();
+    wrong.extend(report.failures.first().map(|failure| {
+        let code = failure.code.map_or_else(
+            || "was ended by a signal".to_owned(),
+            |code| format!("ended with {code}"),
+        );
+        format!("{name} {code}")
+    }));
+    wrong.extend(report.end.map(|end| match end {
+        End::Memory { megabytes, .. } => format!(
+            "{name} was stopped: fseventsd grew to {megabytes} MB. Start nothing heavy any more and restart the Mac at the next chance"
+        ),
+        End::Cancelled { .. } => format!("{name} was stopped at its limit of {limit_s} s"),
+        End::Trouble(why) => why,
+    }));
+    wrong.extend(report.left);
+    let ended = if wrong.is_empty() {
+        format!("PASS {name}")
+    } else {
+        format!("FAIL {}", wrong.join("; "))
+    };
+    host.sleep(AFTER);
+    let cost = fsevents::line(Some(&before), &fsevents::look(host));
+    let told = format!("{ended}, {seconds} s. {cost}");
+    let kept = fsevents::keep(host, queue, &request, &told);
+    request.end(&format!("{told}\n"))?;
+    kept?;
+    if wrong.is_empty() {
+        return Ok(told);
+    }
+    let told = told.trim_start_matches("FAIL ");
+    Err(format!("{told}\n{}", last_lines(&log)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fake::{FakeHost, Home, process};
+    use std::cell::Cell;
+    use std::fs;
+
+    const MB: u64 = 1024;
+
+    fn queue() -> (Home, Queue) {
+        let home = Home::new(tempfile::tempdir().expect("home"));
+        let queue = Queue::open(home.path().join("state")).expect("queue");
+        (home, queue)
+    }
+
+    /// A service with so many switches, of which each look finds 7 more, and a
+    /// `load` that runs 60 s and ends with `code`.
+    fn mac(switches: u64, code: i32) -> FakeHost {
+        let host = FakeHost::default();
+        host.memory.replace(vec![17 * MB]);
+        host.lasting.replace(vec![("load", 60)]);
+        let count = Cell::new(switches);
+        host.answers(move |line| {
+            if !line.starts_with("top ") {
+                return Some((Some(code), "it said so\n".to_owned()));
+            }
+            count.set(count.get() + 7);
+            Some((Some(0), format!("5 {} 17M fseventsd\n", count.get())))
+        });
+        host
+    }
+
+    fn go(host: &FakeHost, queue: &Queue, limit_s: u64) -> Result<String, String> {
+        run(host, queue, Path::new("/"), "unit", limit_s, &["load"])
+    }
+
+    fn history(queue: &Queue) -> String {
+        fs::read_to_string(queue.root.join(fsevents::HISTORY)).unwrap_or_default()
+    }
+
+    #[test]
+    fn a_run_tells_its_cost_and_keeps_it() {
+        let (_home, queue) = queue();
+        let told = go(&mac(100, 0), &queue, 0).expect("a pass");
+        let cost = "fseventsd of this Mac: 17M footprint, 121 context switches (7 during this run)";
+        assert!(told.starts_with("PASS unit, 6"), "{told}");
+        assert!(told.ends_with(cost), "{told}");
+        assert!(history(&queue).contains(&format!("000000000001-heavy-unit {told}\n")));
+    }
+
+    #[test]
+    fn a_failure_shows_its_code_and_output() {
+        let (_home, queue) = queue();
+        let why = go(&mac(100, 3), &queue, 0).expect_err("it failed");
+        assert!(why.starts_with("unit ended with 3, 6"), "{why}");
+        assert!(why.ends_with("it said so"), "{why}");
+        assert!(history(&queue).contains("FAIL unit ended with 3"));
+    }
+
+    #[test]
+    fn nothing_starts_when_the_service_is_unwell_or_worn_or_not_read() {
+        let (_home, queue) = queue();
+        let unwell = mac(100, 0);
+        unwell.memory.replace(vec![200 * MB]);
+        let silent = mac(100, 0);
+        silent.hanging.set(Some("top"));
+        for (host, reason) in [
+            (unwell, "fseventsd has 200 MB and is not well"),
+            (mac(HEAVY_SWITCHES, 0), "and heavy runs end at 80000000"),
+            (silent, "fseventsd could not be read"),
+        ] {
+            let why = go(&host, &queue, 0).expect_err("a refusal");
+            assert!(why.starts_with("nothing was started: "), "{why}");
+            assert!(why.contains(reason), "{why}");
+            assert!(!host.was_asked("load"));
+        }
+        assert_eq!(queue.requests().expect("requests").len(), 0);
+    }
+
+    #[test]
+    fn it_is_stopped_at_200_megabytes_and_at_its_time_with_nothing_else() {
+        for (grows, limit_s, reason) in [
+            (true, 0, "fseventsd grew to 200 MB"),
+            (false, 20, "was stopped at its limit of 20 s"),
+        ] {
+            let (_home, queue) = queue();
+            let host = mac(100, 0);
+            host.show(&[process(9, 1, 9, "of another")]);
+            if grows {
+                host.grows_at.set(Some((20, 200 * MB + 1)));
+            }
+            let why = go(&host, &queue, limit_s).expect_err("a stop");
+            assert!(why.contains(reason), "{why}");
+            assert_eq!(host.signalled(), [100]);
+            assert!(host.clock.get() < 40, "{}", host.clock.get());
+            assert!(history(&queue).contains(reason));
+        }
+    }
+
+    #[test]
+    fn it_waits_for_what_was_asked_before_and_looks_again_then() {
+        let (_home, queue) = queue();
+        let (validation, _alive) = queue.add("a-validation").expect("a request");
+        let host = mac(100, 0);
+        host.appears.replace(Some((30, validation.path("status"))));
+        go(&host, &queue, 0).expect("a pass");
+        assert!(host.clock.get() >= 90, "{}", host.clock.get());
+
+        // The service got worn while the run waited.
+        let (validation, _alive) = queue.add("another").expect("a request");
+        let worn = mac(HEAVY_SWITCHES - 8, 0);
+        worn.appears.replace(Some((30, validation.path("status"))));
+        assert!(go(&worn, &queue, 0).is_err());
+        assert!(!worn.was_asked("load"));
+        let last = queue.requests().expect("requests").pop();
+        let status = last.and_then(|last| last.status()).expect("a status");
+        assert!(status.starts_with("MACHINE "), "{status}");
+    }
+
+    #[test]
+    fn a_name_that_is_no_plain_word_is_refused() {
+        let (_home, queue) = queue();
+        for name in ["", "a/b", "A", "a b"] {
+            let host = mac(100, 0);
+            assert!(run(&host, &queue, Path::new("/"), name, 0, &["load"]).is_err());
+            assert!(!host.was_asked("load"));
+        }
+    }
+}

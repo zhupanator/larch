@@ -5,10 +5,13 @@
 //! context switches are a rough hint (#10207). They are only told: no validation
 //! fails or waits because of them.
 
+use std::fs::OpenOptions;
+use std::io::Write;
 use std::path::Path;
 use std::time::Duration;
 
 use crate::host::{Host, Step, TOP};
+use crate::queue::{Queue, Request};
 
 /// Begins the line. No program writes this, so the line is told from a log.
 const NAME: &str = "fseventsd of this Mac: ";
@@ -17,10 +20,18 @@ const WITHIN: Duration = Duration::from_secs(5);
 /// From this many context switches on, a restart is advised: about half of what
 /// others saw when the growth began.
 pub const RESTART_SWITCHES: u64 = 80_000_000;
+/// `make heavy` starts nothing from here on. Like the limit above it is a guess
+/// until the cost of our loads is measured.
+pub const HEAVY_SWITCHES: u64 = RESTART_SWITCHES;
+/// `make heavy` starts nothing, and stops its run, when `fseventsd` has this
+/// much. A guess too: a healthy one was seen with 5 to 20 MB.
+pub const HEAVY_LIMIT_KIB: u64 = 200 * 1024;
+/// A line for each run, since old requests are removed.
+pub const HISTORY: &str = "fseventsd.log";
 
 pub struct Look {
     pid: u32,
-    switches: u64,
+    pub switches: u64,
     /// As `top` writes it, such as `17M`. Not the resident size that the memory
     /// guard takes from `ps`, so the two can differ.
     footprint: String,
@@ -76,6 +87,18 @@ pub fn line(before: Option<&Look>, now: &Result<Look, String>) -> String {
     };
     let (footprint, switches) = (&seen.footprint, seen.switches);
     format!("{NAME}{footprint} footprint, {switches} context switches{note}{advice}")
+}
+
+/// Add what a run told to the history.
+pub fn keep(host: &dyn Host, queue: &Queue, request: &Request, told: &str) -> Result<(), String> {
+    let name = request.directory.file_name().unwrap_or_default();
+    let line = format!("{} {} {told}\n", host.now(), name.to_string_lossy());
+    OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(queue.root.join(HISTORY))
+        .and_then(|mut file| file.write_all(line.as_bytes()))
+        .map_err(|error| format!("{HISTORY}: {error}"))
 }
 
 /// A status without the line above, for what is published about the code.

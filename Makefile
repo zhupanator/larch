@@ -137,7 +137,7 @@ lint-only:
 # Validation of a commit on the Mac (docs/validate.md). For larch development
 # only. The driver uses the standard library alone, so rustc builds it in
 # seconds, and the linters wait for no Cargo build.
-.PHONY: validate validate-watch validate-watch-worker validate-wait validate-quick validate-tools validate-linters
+.PHONY: validate validate-watch validate-watch-worker validate-wait validate-quick validate-tools validate-linters heavy
 VALIDATE_DRIVER := target/validate/larch-validate
 VALIDATE_PINS := crates/larch-validate/src/pins.rs .github/workflows/requirements-lint.txt .github/workflows/requirements-agent-linters.txt
 # One directory for each set of versions, so that no version replaces another.
@@ -170,6 +170,18 @@ validate-tools: $(VALIDATE_DRIVER)
 # For use while working. It gives no receipt.
 validate-quick: $(VALIDATE_DRIVER)
 	@$(VALIDATE_RUN) quick
+
+# THE way to start a whole test binary, a suite or a loop of runs on a Mac
+# (docs/heavy-runs.md): NAME=unit RUN='cargo test ...', and LIMIT=<seconds> to
+# stop it. Only macOS has the service that this spares, so Linux just runs it.
+# Make gives the settings of its command line to the shell, which reads them here.
+ifeq ($(shell uname),Darwin)
+heavy: $(VALIDATE_DRIVER)
+	@$(VALIDATE_DRIVER) heavy "$$NAME" "$${LIMIT:-0}" sh -c "$${RUN:?names the command to run}"
+else
+heavy:
+	@sh -c "$${RUN:?names the command to run}"
+endif
 
 # Every linter that CI runs, at CI's versions. Each prints its output whole, and
 # `make -k` runs the others after one fails. VALIDATE_CHANGED=1 gives the

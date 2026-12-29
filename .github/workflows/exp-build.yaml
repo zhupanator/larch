@@ -7,19 +7,92 @@ permissions:
 concurrency:
   group: exp-build-${{ github.event.pull_request.number }}
   cancel-in-progress: true
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  CARGO_PROFILE_TEST_OPT_LEVEL: "0"
 jobs:
-  # What stat and open+close cost on the two systems.
-  files:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-26, ubuntu-24.04]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 10
+  # The tests of the workspace against those of three builds in 16 shards.
+  names:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v6
-        with: {persist-credentials: false, sparse-checkout: .github}
+        with: {persist-credentials: false}
+      - uses: ./.github/actions/exp-setup
       - run: |
-          uname -srm
-          if [ "$(uname)" = Darwin ]; then sysctl -n machdep.cpu.brand_string hw.ncpu; sw_vers -productVersion; else lscpu | sed -n 's/^Model name: *//p'; nproc; fi
-          for n in 1 2 3; do echo "RESULT repeat $n"; python3 .github/exp-price.py; done
+          set -euo pipefail
+          T=$GITHUB_WORKSPACE/target/llvm-cov-target
+          eval "$(cargo llvm-cov show-env --sh)"; unset CARGO_LLVM_COV_SHOW_ENV
+          list() { cargo nextest list "$@" --all-features --locked --target-dir "$T" --message-format json; }
+          names='."rust-suites" | to_entries[] | .key as $p | .value.testcases | to_entries[] | select(.value."filter-match".status == "matches") | "\($p) \(.key)"'
+          list --workspace > a.json; jq -r "$names" a.json | sort > a
+          list --package larch-cli --bin larch > unit.json
+          list --package larch-cli --lib --test integration > integ.json
+          list --workspace --exclude larch-cli > other.json
+          jq -r "$names" unit.json integ.json other.json | sort > b
+          for n in $(seq 1 16); do list --workspace --partition "hash:$n/16" | jq -r "$names"; done | sort > c
+          wc -l a b c; echo "RESULT doubled: builds $(uniq -d b | wc -l), shards $(uniq -d c | wc -l)"
+          cmp a b && echo 'RESULT the three builds have the tests of the workspace'
+          cmp a c && echo 'RESULT the 16 shards have the tests of the workspace'
+          sha256sum a b c
+  base:
+    name: base ${{ matrix.part }} ${{ matrix.pair }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix: &inc
+        part: [unit, integ, rest]
+        pair: [f3cb184e54-6f3169b794, 1ce202ccbe-e89f02bb4d, e89f02bb4d-f3cb184e54]
+    steps:
+      - uses: actions/checkout@v6
+        with: {persist-credentials: false, fetch-depth: 200}
+      - &setup
+        run: |
+          set -euo pipefail
+          pair=${{ matrix.pair }}; at=${pair%-*}; case $GITHUB_JOB in head) at=${pair#*-} ;; esac
+          mv .github/actions/exp-setup "$RUNNER_TEMP/s"; git checkout -q --detach "$at"; mv "$RUNNER_TEMP/s" .github/actions/exp-setup; git log -1 --oneline
+          echo "RESULT processor $(lscpu | sed -n 's/^Model name: *//p')"
+      - uses: ./.github/actions/exp-setup
+      - env: {CARGO_INCREMENTAL: "1", LABEL: "cold-incremental ${{ matrix.pair }}"}
+        run: bash "$RUNNER_TEMP/part.sh" ${{ matrix.part }}
+      - run: |
+          set -euo pipefail
+          cd target/llvm-cov-target/debug; du -sm incremental/* | sort -n | tail -12
+          s=$(date +%s%3N); tar -cf - incremental | zstd -q -T0 -1 > "$RUNNER_TEMP/inc.tzst"
+          echo "RESULT pack-incremental ms=$(($(date +%s%3N) - s)) bytes=$(stat -c %s "$RUNNER_TEMP/inc.tzst")"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: inc-${{ matrix.part }}-${{ matrix.pair }}
+          path: ${{ runner.temp }}/inc.tzst
+          compression-level: 0
+          retention-days: 1
+  head:
+    name: head ${{ matrix.part }} from ${{ matrix.pair }}
+    needs: base
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix: *inc
+    steps:
+      - uses: actions/checkout@v6
+        with: {persist-credentials: false, fetch-depth: 200}
+      - *setup
+      - uses: ./.github/actions/exp-setup
+      # The same machine without the state first, so the processor cancels out.
+      - env: {LABEL: "control ${{ matrix.pair }}"}
+        run: |
+          bash "$RUNNER_TEMP/part.sh" ${{ matrix.part }}
+          cargo clean --workspace --target-dir target/llvm-cov-target
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with: {name: "inc-${{ matrix.part }}-${{ matrix.pair }}", path: "${{ runner.temp }}"}
+      - run: |
+          set -euo pipefail
+          mkdir -p target/llvm-cov-target/debug; s=$(date +%s%3N)
+          zstd -dc "$RUNNER_TEMP/inc.tzst" | tar -xf - -C target/llvm-cov-target/debug
+          echo "RESULT unpack-incremental ms=$(($(date +%s%3N) - s))"
+      - env: {CARGO_INCREMENTAL: "1", LABEL: "from ${{ matrix.pair }}"}
+        run: bash "$RUNNER_TEMP/part.sh" ${{ matrix.part }}

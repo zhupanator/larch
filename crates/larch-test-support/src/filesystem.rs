@@ -124,15 +124,36 @@ exec(code)
 pub fn write_program(path: &Path, script: &str) {
     let (interpreter, _) = script.split_once('\n').expect("script with a `#!` line");
     assert!(interpreter.starts_with("#!"), "{interpreter}");
-    let shared = shared_program(interpreter);
     write_text(path, script);
+    install_shared(path, &format!("{interpreter}\n{}", shared_body(interpreter)));
+}
+
+/// Install a script like [`write_program`], but with its own text in the file.
+///
+/// It is for a file that a test compares, or that Git keeps. The name is a hard
+/// link to one shared file with this text, so macOS checks a text without the
+/// test's own paths once. A script finds the test's folder by its `$0`.
+///
+/// Never write or `chmod` through the link: the shared file is read-only, for
+/// every test. Installing another script removes the link first.
+///
+/// # Panics
+/// When it can't be written.
+#[cfg(unix)]
+pub fn install_script(path: &Path, script: &str) {
+    install_shared(path, script);
+}
+
+#[cfg(unix)]
+fn install_shared(path: &Path, script: &str) {
+    let shared = shared_script(script);
     if file_id(path).is_some_and(|id| Some(id) == file_id(&shared)) {
         return;
     }
     remove_program(path);
     if fs::hard_link(shared, path).is_err() {
         // Another file system.
-        copy_program(path, script, 0o755);
+        copy_program(path, script, 0o555);
     }
 }
 
@@ -207,18 +228,21 @@ fn text_path(program: &Path) -> PathBuf {
     text.into()
 }
 
-/// Return the shared script of an interpreter, in the build's own directory.
-/// Its name tells its text, since the directory outlives a change of it.
 #[cfg(unix)]
-fn shared_program(interpreter: &str) -> PathBuf {
-    use std::hash::{DefaultHasher, Hash as _, Hasher as _};
-
-    let body = if interpreter.contains("python") {
+fn shared_body(interpreter: &str) -> &'static str {
+    if interpreter.contains("python") {
         SHARED_PYTHON_PROGRAM
     } else {
         SHARED_PROGRAM
-    };
-    let script = format!("{interpreter}\n{body}");
+    }
+}
+
+/// Return the shared file with the text `script`, in the build's own directory.
+/// Its name tells its text, since the directory outlives a change of it.
+#[cfg(unix)]
+fn shared_script(script: &str) -> PathBuf {
+    use std::hash::{DefaultHasher, Hash as _, Hasher as _};
+
     let mut hasher = DefaultHasher::new();
     script.hash(&mut hasher);
     let tests = std::env::current_exe().expect("test executable");
@@ -226,7 +250,7 @@ fn shared_program(interpreter: &str) -> PathBuf {
     if !shared.exists() {
         let own = tempfile::tempdir_in(tests.parent().expect("test directory")).expect("folder");
         let own = own.path().join("program");
-        copy_program(&own, &script, 0o555);
+        copy_program(&own, script, 0o555);
         // Another test may have made it first. Its text is the same.
         let _ = fs::hard_link(&own, &shared);
     }
@@ -279,7 +303,7 @@ mod tests {
 
     use super::TestWorkspace;
     #[cfg(unix)]
-    use super::{program_text, rename_program, replace_program, write_program};
+    use super::{install_script, program_text, rename_program, replace_program, write_program};
 
     #[test]
     fn workspace_builds_files_without_changing_process_state() {
@@ -366,6 +390,43 @@ mod tests {
         write_program(&path, "#!/bin/sh\nexit 7\n");
         let shared = std::fs::read_to_string(&path).expect("shared script");
         write_program(&path, &format!("#!/bin/sh\nenv\n{shared}"));
+    }
+
+    /// A script with its own text is one file for all its places. Another one in
+    /// its place, or in the place of a link to a built program, changes neither.
+    #[cfg(unix)]
+    #[test]
+    fn an_installed_script_is_shared_and_replaced_without_writing_through_a_link() {
+        use std::{fs, os::unix::fs::MetadataExt as _, process::Command};
+
+        let root = tempfile::tempdir().expect("root");
+        let [built, one, two] = ["built", "one", "two"].map(|name| root.path().join(name));
+        let script = "#!/bin/sh\necho \"${0##*/}\"\n";
+        write_program(&built, script);
+        crate::link_program(&built, &one).expect("link");
+        let state = |path: &Path| {
+            let file = fs::symlink_metadata(path).expect("file");
+            (file.ino(), fs::read_to_string(path).expect("text"))
+        };
+        let before = state(&built);
+        for path in [&one, &two] {
+            install_script(path, script);
+        }
+        assert_eq!(state(&built), before);
+        assert_eq!(state(&one), state(&two));
+        assert_eq!(state(&one).1, script);
+        assert!(!root.path().join("one.text").exists());
+        let output = Command::new(&one) // lint-subprocess-via-runner: ok test-only script under test
+            .output()
+            .expect("start");
+        assert_eq!(output.stdout, b"one\n");
+
+        let kept = state(&two);
+        install_script(&one, "#!/bin/sh\nexit 3\n");
+        assert_eq!(state(&one).1, "#!/bin/sh\nexit 3\n");
+        assert_eq!(state(&two), kept);
+        assert!(fs::write(&two, "through the link").is_err());
+        assert_eq!(state(&two), kept);
     }
 
     #[test]

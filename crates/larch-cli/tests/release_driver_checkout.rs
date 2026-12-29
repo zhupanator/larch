@@ -13,7 +13,7 @@ use std::{
     process::{Command, Output},
 };
 
-use larch_test_support::write_program;
+use larch_test_support::{install_script, write_program};
 use tempfile::TempDir;
 
 const OLD: &str = env!("CARGO_PKG_VERSION");
@@ -122,22 +122,25 @@ case "$1 $2" in
   *) exec "$CLAUDE_PLUGIN_ROOT/scripts/real-larch.sh" "$@" ;;
 esac
 "#;
-/// Puts the driver below `--target-dir`, as the real build does. It reports the
-/// version of the source it was built from.
+/// Puts [`DRIVER_STUB`] below `--target-dir`, as the real build puts the driver,
+/// and tells it the version of the source it was built from.
 const CARGO_STUB: &str = r#"#!/usr/bin/env bash
 printf 'cargo %s head=%s\n' "$*" "$(git rev-parse HEAD)" >> "$CALLS"
 while [ "$#" -gt 1 ] && [ "$1" != --target-dir ]; do shift; done
 version="$(sed -n 's/.*"version": "\(.*\)".*/\1/p' .claude-plugin/plugin.json)"
-cat > "$2/release/larch" <<EOF
-#!/bin/sh
-case "\$*" in
-  --version) echo "larch $version" ;;
-  "bootstrap self-check") "$BUILT_LARCH" "\$@" | sed 's/"version":"[^"]*"/"version":"$version"/' ;;
-  *) exec "$BUILT_LARCH" "\$@" ;;
-esac
-EOF
-chmod +x "$2/release/larch"
+ln -f "$DRIVER_STUB" "$2/release/larch"
+printf '%s\n' "$version" "$BUILT_LARCH" > "$2/release/larch.build"
 git rev-parse HEAD > "$2/release/larch.built-at"
+"#;
+/// The driver, which is this build's larch but for the version it reports. Every
+/// build links the same file, which macOS checks once.
+const DRIVER_STUB: &str = r#"#!/bin/sh
+{ read -r version && read -r larch; } < "$0.build" || exit 1
+case "$*" in
+  --version) echo "larch $version" ;;
+  "bootstrap self-check") "$larch" "$@" | sed 's/"version":"[^"]*"/"version":"'"$version"'"/' ;;
+  *) exec "$larch" "$@" ;;
+esac
 "#;
 /// An installed pre-commit hook, reduced to its one compiling check.
 const COMMIT_HOOK: &str = r#"#!/usr/bin/env bash
@@ -235,6 +238,9 @@ impl Fixture {
             ("user.name", "Larch CI"),
             ("commit.gpgsign", "false"),
             ("core.hooksPath", hooks.to_str().expect("path")),
+            // A link that another test makes to one of the shared scripts
+            // changes the time of its inode, and nothing of the checkout.
+            ("core.trustctime", "false"),
         ] {
             git(&checkout, &["config", key, value]);
         }
@@ -253,8 +259,9 @@ impl Fixture {
         }
         let bootstrap =
             fs::read_to_string(source.join("scripts/larch.sh")).expect("bootstrap script");
-        write(&checkout.join("scripts/real-larch.sh"), &bootstrap, 0o755);
-        write(&checkout.join("scripts/larch.sh"), LARCH_STUB, 0o755);
+        fs::create_dir(checkout.join("scripts")).expect("scripts");
+        install_script(&checkout.join("scripts/real-larch.sh"), &bootstrap);
+        install_script(&checkout.join("scripts/larch.sh"), LARCH_STUB);
         write(
             &checkout.join(".gitignore"),
             "/target/\n*.local.rs\n",
@@ -281,6 +288,7 @@ impl Fixture {
         write(&checkout.join("target/release/larch"), stale, 0o755);
         fs::create_dir(root.join("bin")).expect("bin");
         write_program(&root.join("bin/cargo"), CARGO_STUB);
+        install_script(&root.join("driver"), DRIVER_STUB);
         write(&root.join("notes/notes.redacted.md"), "notes\n", 0o644);
         write(&root.join("notes/prs.tsv"), "1\tone\n", 0o644);
         Self {
@@ -314,6 +322,7 @@ impl Fixture {
             .env("DRIVER_SOURCE", driver_source)
             .env("CHECKOUT_ROOT", &self.checkout)
             .env("BUILT_LARCH", env!("CARGO_BIN_EXE_larch"))
+            .env("DRIVER_STUB", self.root.join("driver"))
             .env("CARGO_TARGET_DIR", self.root.join("elsewhere"))
             .env("XDG_CACHE_HOME", self.root.join("cache"))
             .env("REAL_PATH", env::var_os("PATH").expect("PATH"))
@@ -687,6 +696,8 @@ fn a_resumed_release_rebuilds_the_driver_at_the_chosen_source() {
     let _cut = release.calls();
 
     for (source, expected) in [(&release.release_sha, OLD), (&merged, NEW)] {
+        // A new file: the driver is a link to a shared one.
+        let _absent = fs::remove_file(release.driver());
         write(&release.driver(), "replaced\n", 0o755);
         let output = release.run(&fence(DRIVER), source);
         assert!(output.status.success(), "{output:?}");

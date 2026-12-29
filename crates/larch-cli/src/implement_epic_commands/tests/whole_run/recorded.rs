@@ -14,7 +14,7 @@ use larch_core::{
     ExternalProcessRunner, ExternalProgram, ProcessCancellation, ProcessFuture, ProcessOutput,
     ProcessRequest, ProcessStatus,
 };
-use larch_test_support::packed_objects;
+use larch_test_support::{FORMATTER, ProcessOutputBuilder, packed_objects};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
@@ -712,12 +712,22 @@ pub fn git_in(scratch: &Path, directory: &Path, arguments: &[String]) -> Said {
     said
 }
 
-/// What starts a whole run's programs: `git` is answered here, the panel's by
-/// `panel`.
+/// What starts a whole run's programs: `git` and the formatter are answered here,
+/// the panel's by `panel`.
 pub struct Started {
     pub scratch: PathBuf,
     pub panel: Arc<Programs>,
-    pub real: larch_adapters::TokioProcessRunner,
+}
+
+/// `make fmt` in a clone of the served project: what its recipe does.
+/// `tests/formatter.rs` of `larch-adapters` starts the real one.
+fn formatted(clone: &Path) -> ProcessOutput {
+    let makefile = fs::read_to_string(clone.join("Makefile")).expect("Makefile");
+    assert_eq!(makefile, FORMATTER);
+    fs::write(clone.join("README.md"), "Formatted.\n").expect("README.md");
+    ProcessOutputBuilder::success()
+        .stdout("printf 'Formatted.\\n' > README.md\n")
+        .build()
 }
 
 impl ExternalProcessRunner for Started {
@@ -729,7 +739,13 @@ impl ExternalProcessRunner for Started {
         match request.program() {
             ExternalProgram::Vendor(_) => return self.panel.run(request, cancellation),
             ExternalProgram::Git(_) => {}
-            _ => return self.real.run(request, cancellation),
+            ExternalProgram::Formatter(program) => {
+                let asked = (program.executable(), request.arguments());
+                assert_eq!(asked, ("make", &["fmt".into()][..]));
+                let output = formatted(request.working_directory());
+                return Box::pin(async move { Ok(output) });
+            }
+            other => panic!("{:?} is no program of a whole run", other.executable()),
         }
         let directory = request.working_directory();
         let mut words = Vec::new();

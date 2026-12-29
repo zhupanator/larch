@@ -362,7 +362,6 @@ fn terminal_log_publish_reads_the_run_below_the_selected_state_root() {
 /// commands reported and the credential path they received. Return the outer
 /// stderr and that record.
 fn nested_lifecycle_failure(settings: &[(&str, &str)]) -> (String, String) {
-    
 
     let temp = TempDir::new().expect("tempdir");
     let consumer = temp.path().join("consumer");

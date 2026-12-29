@@ -130,10 +130,17 @@ pub fn write_program(path: &Path, script: &str) {
         return;
     }
     remove_program(path);
-    if fs::hard_link(shared, path).is_err() {
-        // Another file system.
-        copy_program(path, script, 0o755);
+    if fs::hard_link(&shared, path).is_err() {
+        copy_shared(&shared, path);
     }
+}
+
+/// Copy the shared script to another file system, where no link reaches it. The
+/// copy reads the text beside it as well.
+#[cfg(unix)]
+fn copy_shared(shared: &Path, path: &Path) {
+    let script = fs::read_to_string(shared).expect("shared script");
+    copy_program(path, &script, 0o555);
 }
 
 /// Install a script like [`write_program`], but as a new file of its own, as an
@@ -279,7 +286,7 @@ mod tests {
 
     use super::TestWorkspace;
     #[cfg(unix)]
-    use super::{program_text, rename_program, replace_program, write_program};
+    use super::{copy_shared, program_text, rename_program, replace_program, write_program};
 
     #[test]
     fn workspace_builds_files_without_changing_process_state() {
@@ -310,7 +317,9 @@ mod tests {
             process::{Command, Stdio},
         };
 
-        let root = tempfile::tempdir().expect("root");
+        // Where links to the shared script work, wherever `TMPDIR` is.
+        let tests = std::env::current_exe().expect("test executable");
+        let root = tempfile::tempdir_in(tests.parent().expect("folder")).expect("root");
         let run = |path: &Path| {
             let mut child = Command::new(path) // lint-subprocess-via-runner: ok test-only script under test
                 .args(["a b", "c"])
@@ -353,6 +362,14 @@ mod tests {
             replace_program(&one, &script.replace('7', "9"));
             assert_ne!(inode(&one), inode(&two));
             assert_eq!((run(&one).0, run(&two).0), (Some(9), Some(7)));
+
+            // A copy for another file system reads its text too.
+            fs::remove_file(&one).expect("remove");
+            copy_shared(&two, &one);
+            assert_ne!(inode(&one), inode(&two));
+            assert_eq!(run(&one).0, Some(9));
+            write_program(&one, &changed);
+            assert_eq!(run(&one).0, Some(8));
             fs::remove_file(&two).expect("remove");
         }
     }

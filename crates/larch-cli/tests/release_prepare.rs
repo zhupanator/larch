@@ -247,7 +247,6 @@ fn release_prepare_accepts_local_main_behind_origin_tip() {
 #[cfg(unix)]
 #[test]
 fn release_prepare_no_fetch_leaves_git_refs_and_fetch_head_untouched() {
-    
 
     let repository = repository();
     git(

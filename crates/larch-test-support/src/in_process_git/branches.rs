@@ -1,5 +1,5 @@
-//! `HEAD`, branches, tags and other refs: `branch`, `checkout`, `reset`,
-//! `symbolic-ref`, `tag` and `update-ref`.
+//! `HEAD`, branches, tags and other refs: `branch`, `checkout`, `reset`, `tag`
+//! and `update-ref`.
 
 use git2::{BranchType, Oid, Repository, ResetType, build::CheckoutBuilder};
 
@@ -37,17 +37,9 @@ pub fn switch_files(repository: &Repository, commit: &git2::Commit<'_>) -> Resul
 
 impl Call<'_> {
     pub fn branch(&self, rest: &[&str]) -> Answer {
-        let parsed = parse(
-            "branch",
-            rest,
-            &["-q", "-f", "-d", "-D", "--show-current"],
-            &["--set-upstream-to"],
-        );
+        let parsed = parse("branch", rest, &["-q", "-f", "-D"], &["--set-upstream-to"]);
         let repository = self.open()?;
         let names = parsed.all();
-        if parsed.has("--show-current") {
-            return Ok(current_branch(&repository)?.unwrap_or_default());
-        }
         if let Some(upstream) = parsed.value("--set-upstream-to") {
             let name = match names[..] {
                 [] => current_branch(&repository)?.ok_or("HEAD is detached")?,
@@ -57,10 +49,7 @@ impl Call<'_> {
             follow(&repository, &name, upstream)?;
             return Ok(String::new());
         }
-        if parsed.has("-D") || parsed.has("-d") {
-            if parsed.has("-d") {
-                unsupported("branch -d, which asks what is merged");
-            }
+        if parsed.has("-D") {
             for name in names {
                 repository
                     .find_branch(name, BranchType::Local)
@@ -217,46 +206,10 @@ impl Call<'_> {
         Ok(String::new())
     }
 
-    pub fn symbolic_ref(&self, rest: &[&str]) -> Answer {
-        let parsed = parse("symbolic-ref", rest, &["--short"], &[]);
-        let repository = self.open()?;
-        match parsed.all()[..] {
-            [name] => {
-                let reference = repository.find_reference(name).map_err(said)?;
-                let target = reference
-                    .symbolic_target()
-                    .map_err(said)?
-                    .ok_or_else(|| format!("ref {name} is not a symbolic ref"))?;
-                Ok(if parsed.has("--short") {
-                    target
-                        .trim_start_matches("refs/")
-                        .trim_start_matches("heads/")
-                        .trim_start_matches("remotes/")
-                        .to_owned()
-                } else {
-                    target.to_owned()
-                })
-            }
-            [name, target] if !parsed.has("--short") => {
-                repository
-                    .reference_symbolic(name, target, true, "")
-                    .map_err(said)?;
-                Ok(String::new())
-            }
-            _ => unsupported("symbolic-ref with these arguments"),
-        }
-    }
-
     pub fn tag(&self, rest: &[&str]) -> Answer {
-        let parsed = parse("tag", rest, &["-a", "-f", "-d"], &["-m"]);
+        let parsed = parse("tag", rest, &["-a", "-f"], &["-m"]);
         let repository = self.open()?;
         let names = parsed.all();
-        if parsed.has("-d") {
-            for name in names {
-                repository.tag_delete(name).map_err(said)?;
-            }
-            return Ok(String::new());
-        }
         let (name, start) = match names[..] {
             [name] => (name, "HEAD"),
             [name, start] => (name, start),
@@ -319,10 +272,13 @@ impl Call<'_> {
             unsupported("update-ref with these arguments");
         };
         expected(old.first(), name)?;
-        let target = repository.revparse_single(value).map_err(said)?.id();
+        let target = repository.revparse_single(value).map_err(said)?;
         let name = named_by(&repository, name)?;
+        if target.as_commit().is_none() && (name == "HEAD" || name.starts_with("refs/heads/")) {
+            return Err(format!("cannot update '{name}' to what is no commit"));
+        }
         repository
-            .reference(&name, target, true, "")
+            .reference(&name, target.id(), true, "")
             .map_err(said)?;
         Ok(String::new())
     }
@@ -334,13 +290,17 @@ fn named_by(repository: &Repository, name: &str) -> Result<String, String> {
     if name != "HEAD" && !name.starts_with("refs/") {
         unsupported("update-ref of a short name");
     }
-    while let Ok(reference) = repository.find_reference(&name) {
+    // As many as `git` follows.
+    for _ in 0..5 {
+        let Ok(reference) = repository.find_reference(&name) else {
+            return Ok(name);
+        };
         match reference.symbolic_target().map_err(said)? {
             Some(target) => target.clone_into(&mut name),
-            None => break,
+            None => return Ok(name),
         }
     }
-    Ok(name)
+    Err(format!("{name}: too many symbolic refs"))
 }
 
 /// Point `HEAD` itself at `commit`, which `name` named.
@@ -357,7 +317,7 @@ fn detach(repository: &Repository, commit: &git2::Commit<'_>, name: &str) -> Res
 }
 
 /// Reset to `commit`, which `name` named, and log it as `git` does.
-pub fn reset_to(
+fn reset_to(
     repository: &Repository,
     commit: &git2::Commit<'_>,
     kind: ResetType,

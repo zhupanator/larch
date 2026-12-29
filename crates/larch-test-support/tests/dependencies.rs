@@ -26,17 +26,19 @@ fn dependents(lock: &str, name: &str) -> BTreeSet<String> {
     found
 }
 
-/// The sections of `manifest` that name the dependency `name`.
-fn sections(manifest: &str, name: &str) -> Vec<String> {
-    let mut section = String::new();
+/// The tables of `manifest`, also those of a target, that name `name`.
+fn tables(manifest: &toml::Table, name: &str) -> Vec<String> {
     let mut found = Vec::new();
-    for line in manifest.lines().map(str::trim) {
-        if line.starts_with('[') {
-            line.trim_matches(['[', ']']).clone_into(&mut section);
-        }
-        let key = line.split(['.', '=', ' ']).next().unwrap_or_default();
-        if key == name || section.ends_with(&format!("dependencies.{name}")) {
-            found.push(section.clone());
+    for (key, value) in manifest {
+        let Some(table) = value.as_table() else {
+            continue;
+        };
+        if key.ends_with("dependencies") {
+            if table.contains_key(name) {
+                found.push(key.clone());
+            }
+        } else {
+            found.extend(tables(table, name));
         }
     }
     found
@@ -54,13 +56,14 @@ fn only_tests_depend_on_the_native_git() {
     for user in users {
         let manifest = root.join("crates").join(&user).join("Cargo.toml");
         let manifest = fs::read_to_string(manifest).expect("a crate of larch");
-        let found = sections(&manifest, "larch-test-support");
+        let manifest = manifest.parse().expect("a manifest");
+        let found = tables(&manifest, "larch-test-support");
         // None under its name means that it goes by another.
         assert!(!found.is_empty(), "{user}");
-        for section in found {
-            let tests = section == "dev-dependencies" || section.ends_with(".dev-dependencies");
-            assert!(tests, "{user}: {section}");
-        }
+        assert!(
+            found.iter().all(|table| table == "dev-dependencies"),
+            "{user}: {found:?}"
+        );
     }
 }
 
@@ -72,4 +75,12 @@ fn an_edge_through_another_crate_is_found() {
         dependents(lock, "git2"),
         BTreeSet::from(["between".to_owned()])
     );
+}
+
+#[test]
+fn an_edge_for_one_target_is_found() {
+    let manifest = "[dev-dependencies]\nx.workspace = true\n\
+                    [target.'cfg(unix)'.dependencies]\n\"x\".workspace = true\n";
+    let found = tables(&manifest.parse().expect("a manifest"), "x");
+    assert_eq!(found, ["dev-dependencies", "dependencies"]);
 }

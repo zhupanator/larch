@@ -264,9 +264,9 @@ async fn merge_rows<P: AsyncFn(u64)>(
         row.extend(cells.map(str::to_owned));
         row
     };
-    let asked = present_name(forge.kind() == ForgeKind::GitHub, project);
+    let present = present_name(forge.kind() == ForgeKind::GitHub, project);
     let branch = asker
-        .ask(|| forge.settings(&asked))
+        .ask(|| forge.settings(&present))
         .await
         .map(|settings| settings.default_branch)
         .filter(|branch| !branch.is_empty());
@@ -275,7 +275,7 @@ async fn merge_rows<P: AsyncFn(u64)>(
     };
     let (since, until) = (merged.since, merged.until);
     let commits = asker
-        .ask(|| forge.first_parent_commits(&asked, &branch, since, until, pages))
+        .ask(|| forge.first_parent_commits(&present, &branch, since, until, pages))
         .await;
     let Some(commits) = commits else {
         return vec![row(["?"; 4])];
@@ -336,10 +336,10 @@ impl ForgePart {
                     .table
                     .get(found_in)
                     .is_some_and(|step| step.kind == StepKind::Skill);
-                let asked = present_name(part.on_github, issue);
-                let kind = kinds.get(&asked).filter(|_| of_skill);
+                let present = present_name(part.on_github, issue);
+                let kind = kinds.get(&present).filter(|_| of_skill);
                 let mut row = vec![issue.clone(), found_in.clone()];
-                row.extend(found_cells(&mut asker, &mut archived, &asked, kind).await);
+                row.extend(found_cells(&mut asker, &mut archived, &present, kind).await);
                 if of_skill {
                     part.followups.push(row);
                 } else {

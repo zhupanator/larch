@@ -16,7 +16,7 @@ const REPOSITORY_BEFORE: &str = "zhupanov/larch";
 /// The GitHub repository `recorded` in a record of larch's, by its present name
 /// when it is larch's own from before the move (#10185).
 #[must_use]
-pub fn present_repository(recorded: &str) -> &str {
+pub const fn present_repository(recorded: &str) -> &str {
     if recorded.eq_ignore_ascii_case(REPOSITORY_BEFORE) {
         RELEASE_REPOSITORY
     } else {

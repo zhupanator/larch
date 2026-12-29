@@ -842,6 +842,41 @@ impl Records {
         ]
     }
 
+    /// What the bindings and transcripts of the sessions gave.
+    fn transcript_counts(&self) -> Vec<String> {
+        let mut lines = vec![
+            format!(
+                "bindings {} of {}",
+                self.sessions
+                    .iter()
+                    .filter(|session| session.transcripts.is_bound)
+                    .count(),
+                self.sessions.len()
+            ),
+            format!(
+                "transcripts {} of {}",
+                self.sessions
+                    .iter()
+                    .map(|session| session.transcripts.read)
+                    .sum::<usize>(),
+                self.sessions
+                    .iter()
+                    .map(|session| session.transcripts.bound)
+                    .sum::<usize>()
+            ),
+        ];
+        lines.extend(self.agent_counts());
+        let earlier = self
+            .sessions
+            .iter()
+            .filter(|session| session.transcripts.is_earlier)
+            .count();
+        if earlier > 0 {
+            lines.push(format!("earlier-name {earlier}"));
+        }
+        lines
+    }
+
     /// The lines between `epic` and the forge part's, in order.
     #[must_use]
     pub fn counts(&self) -> Vec<String> {
@@ -872,11 +907,6 @@ impl Records {
                 .iter()
                 .filter_map(|session| session.skill_steps.as_ref())
         };
-        let earlier = self
-            .sessions
-            .iter()
-            .filter(|session| session.transcripts.is_earlier)
-            .count();
         let mut lines = vec![
             format!("sessions {}", self.sessions.len()),
             format!(
@@ -927,30 +957,8 @@ impl Records {
                     handbacks().map(|[handbacks, _]| handbacks.len()).sum()
                 )
             ),
-            format!(
-                "bindings {} of {}",
-                self.sessions
-                    .iter()
-                    .filter(|session| session.transcripts.is_bound)
-                    .count(),
-                self.sessions.len()
-            ),
-            format!(
-                "transcripts {} of {}",
-                self.sessions
-                    .iter()
-                    .map(|session| session.transcripts.read)
-                    .sum::<usize>(),
-                self.sessions
-                    .iter()
-                    .map(|session| session.transcripts.bound)
-                    .sum::<usize>()
-            ),
         ];
-        lines.extend(self.agent_counts());
-        if earlier > 0 {
-            lines.push(format!("earlier-name {earlier}"));
-        }
+        lines.extend(self.transcript_counts());
         lines
     }
 

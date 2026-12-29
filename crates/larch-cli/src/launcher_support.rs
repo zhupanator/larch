@@ -8,9 +8,9 @@
 //! launcher never re-derives one.
 
 use crate::child_process::ShutdownScope;
+use crate::process_scope::env;
 use crate::programs::programs;
 use std::{
-    env,
     ffi::OsString,
     fs,
     io::Read as _,

@@ -1,6 +1,7 @@
 //! Rust-owned redaction command boundaries.
 
 use crate::argparse_compat::{absolute_path, python_io_error, read_stdin, write_stdout};
+use crate::process_scope::{env, eprintln, println};
 use crate::programs::programs;
 use larch_adapters::{
     FileIoErrorKind, GitCli, GitCliPolicy, GitPath as GitCliPath, GitToken, PathIntent,
@@ -14,7 +15,6 @@ use larch_core::{
 };
 use std::{
     collections::BTreeSet,
-    env,
     ffi::{OsStr, OsString},
     fs, io,
     os::unix::{

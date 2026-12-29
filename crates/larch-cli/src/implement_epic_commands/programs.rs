@@ -44,11 +44,13 @@ mod given {
     use super::{Arc, NoopProcessObserver, TokioProcessRunner};
     use larch_adapters::{
         ConfinedPath, ProcessFileRouting, ProcessOutputRouting, ProcessStdinRouting,
+        open_confined_read,
     };
     use larch_core::{
         ExternalProcessRunner, ProcessCancellation, ProcessError, ProcessErrorKind, ProcessFuture,
         ProcessOutput, ProcessRequest,
     };
+    use std::io::Read as _;
     use std::{
         cell::RefCell,
         future::Future,
@@ -121,7 +123,12 @@ mod given {
     /// Write what a given runner answered where `routing` leads.
     fn route(routing: &ProcessFileRouting, output: &ProcessOutput) -> std::io::Result<()> {
         let write = |path: Option<&ConfinedPath>, bytes: &[u8]| {
-            path.map_or(Ok(()), |path| std::fs::write(path.path(), bytes))
+            let Some(path) = path else { return Ok(()) };
+            path.revalidate().map_err(std::io::Error::other)?;
+            if path.path().is_symlink() {
+                return Err(std::io::Error::other("the output file is a link"));
+            }
+            std::fs::write(path.path(), bytes)
         };
         match routing.output() {
             ProcessOutputRouting::Combined(path) => {
@@ -152,20 +159,25 @@ mod given {
             cancellation: &'a dyn ProcessCancellation,
             routing: ProcessFileRouting,
         ) -> ProcessFuture<'a> {
-            let Some(runner) = &self.runner else {
+            if self.runner.is_none() {
                 return self.shared.run_with_files(request, cancellation, routing);
-            };
+            }
             Box::pin(async move {
                 let failed = |error: std::io::Error| {
                     ProcessError::new(ProcessErrorKind::Spawn, error.to_string(), None)
                 };
                 let request = match routing.stdin() {
                     ProcessStdinRouting::File(path) => {
-                        request.with_stdin(std::fs::read(path.path()).map_err(failed)?)
+                        let mut text = Vec::new();
+                        open_confined_read(path)
+                            .map_err(std::io::Error::other)
+                            .and_then(|mut file| file.read_to_end(&mut text))
+                            .map_err(failed)?;
+                        request.with_stdin(text)
                     }
                     _ => request,
                 };
-                let output = runner.run(request, cancellation).await?;
+                let output = self.run(request, cancellation).await?;
                 route(&routing, &output).map_err(failed)?;
                 let nothing = Vec::new;
                 Ok(ProcessOutput::new(

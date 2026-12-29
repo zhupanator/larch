@@ -7,9 +7,10 @@
 //! `token_measurement_commands`; remaining analytical verb cutovers stay with
 //! their own leaves.
 
+use crate::process_scope::{env, eprintln, print, println};
 use std::{
     collections::BTreeMap,
-    env, fs,
+    fs,
     io::Write as _,
     path::{Path, PathBuf},
     process::ExitCode,

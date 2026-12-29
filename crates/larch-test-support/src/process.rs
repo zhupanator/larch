@@ -144,8 +144,8 @@ impl ExternalProcessRunner for FakeProcessRunner {
 /// A command that larch asked an [`AnsweringRunner`] to run.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AskedCommand {
-    /// The program's name and all its arguments; bytes that aren't UTF-8 are
-    /// written as `\xff`.
+    /// The program's name and all its arguments. One that isn't UTF-8 has its
+    /// bytes escaped after a zero byte, which no argument has.
     pub words: Vec<String>,
     pub directory: PathBuf,
     /// What larch set besides the environment that each program gets.
@@ -217,7 +217,7 @@ impl ExternalProcessRunner for AnsweringRunner {
                     .iter()
                     .map(|word| {
                         word.to_str().map_or_else(
-                            || word.as_encoded_bytes().escape_ascii().to_string(),
+                            || format!("\0{}", word.as_encoded_bytes().escape_ascii()),
                             str::to_owned,
                         )
                     })

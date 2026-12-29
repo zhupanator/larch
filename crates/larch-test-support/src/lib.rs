@@ -21,6 +21,7 @@ mod http;
 mod issue;
 mod issue_forge;
 mod lift_section;
+mod linked_program;
 mod process;
 mod process_identity;
 mod run_forge;
@@ -61,6 +62,7 @@ pub use issue_forge::{
     serve_gitlab,
 };
 pub use lift_section::legacy_lift_section;
+pub use linked_program::link_program;
 pub use process::{
     AnsweringRunner, AskedCommand, FakeProcessRunner, NeverCancelled, ProcessOutputBuilder,
 };

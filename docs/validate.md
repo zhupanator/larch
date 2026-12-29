@@ -59,9 +59,9 @@ at the same time:
 5. With that build, all at once: the policy scan, `agent-sync`, `contains-pins`,
    plugin and bootstrap validation, the shell harnesses, and all tests with the
    doctests.
-6. After the policy scan and the tests, the 88% limit with CI's exclusions. It
-   counts the programs of this run's build alone. Those of earlier builds stay in
-   the directory, where Cargo uses again what still fits a commit.
+6. After the policy scan and the tests, the 88% limit with CI's exclusions. The
+   report counts only programs from this build. Cargo keeps earlier build
+   artifacts and reuses them when their inputs match.
 
 The list goes from cheap to dear. A failure stands in `progress` at once. It ends
 the steps that come after it in the list, and starts none of them. Those before

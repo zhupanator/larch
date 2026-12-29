@@ -171,17 +171,22 @@ fn counted(name: &str, root: &Path, argv: &[&str]) -> Step {
 /// links to the right ones. An incomplete list or a missing program ends the
 /// step, since the unused lines of a program left out would not count.
 const REPORT_OF_ONE_BUILD: &str = r#"counted="$1" built="$2"; shift 2
-    fail() { echo "coverage: $1"; exit 1; }
     rm -rf "$counted"; mkdir -p "$counted/debug"
-    grep -q '^{"reason":"build-finished","success":true}$' "$built" || fail "$built has no end"
-    ! grep '"reason":"compiler-artifact"' "$built" |
-        grep -qvE '"executable":(null|"[^"\\]+")[,}]' || fail "$built names a program unclearly"
-    sed -n 's/.*"executable":"\([^"]*\)".*/\1/p' "$built" > "$counted/programs"
-    test -s "$counted/programs" || fail "$built names no program"
+    awk '
+        $0 == "{\"reason\":\"build-finished\",\"success\":true}" { ended = 1 }
+        /"reason":"compiler-artifact"/ && !/"executable":null/ {
+            if (!match($0, /"executable":"[^"\\]+"/)) { unclear = 1; exit }
+            print substr($0, RSTART + 14, RLENGTH - 15); named = 1
+        }
+        END { if (unclear || !ended || !named) exit 1; print "end" }
+    ' "$built" > "$counted/programs" || { echo "$built is no whole list of programs"; exit 1; }
+    ended=
     while IFS= read -r program; do
-        test -f "$program" && test -x "$program" || fail "$program is gone"
+        case "$program" in end) ended=1; continue ;; esac
+        test -f "$program" && test -x "$program" || { echo "$program is gone"; exit 1; }
         ln -s "$program" "$counted/debug/"
     done < "$counted/programs"
+    test -n "$ended"
     ln -s "$PWD"/target/llvm-cov-target/*.profraw "$counted/"
     CARGO_TARGET_DIR="$counted" CARGO_LLVM_COV_TARGET_DIR="$counted" exec "$@"
 "#;
@@ -198,8 +203,7 @@ fn below(directory: &str) -> String {
     all + "/"
 }
 
-/// Everything that uses the one coverage build, with that build. `clean` and
-/// `report` get the name of the profiles alone: they find the directory.
+/// Everything that uses the one coverage build, with that build.
 ///
 /// On a Mac, Cargo removes `debug/larch` and copies it there again whenever it
 /// starts, also when nothing has changed. So whatever runs larch beside the

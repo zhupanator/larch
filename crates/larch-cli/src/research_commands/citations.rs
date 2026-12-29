@@ -6,7 +6,7 @@
 
 use std::{
     collections::BTreeMap, ffi::OsString, fmt::Write as _, path::Path, process::ExitCode,
-    sync::LazyLock,
+    sync::LazyLock, time::Duration,
 };
 
 use larch_core::split_text_lines;
@@ -177,7 +177,8 @@ fn run_fetches(
     let per_fetch = request.per_fetch_timeout;
     let real = move |target: &str| fetch_url(target, per_fetch, &FetchSeams::default());
     let fetcher: &(dyn Fn(&str) -> FetchResult + Sync) = fetcher.unwrap_or(&real);
-    parallel_fetch_results(&targets, request.budget_seconds, per_fetch, fetcher)
+    let budget = Duration::from_secs(request.budget_seconds.max(1));
+    parallel_fetch_results(&targets, budget, per_fetch, fetcher)
 }
 
 /// The classified rows and the credibility hosts gathered while building them.

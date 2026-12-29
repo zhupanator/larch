@@ -1308,7 +1308,7 @@ mod tests {
             files += 1;
             let text = std::fs::read(&path).expect("a file");
             let text = String::from_utf8_lossy(&text).to_ascii_lowercase();
-            let shipped = if name.ends_with(".rs") {
+            let shipped = if path.extension().is_some_and(|kind| kind == "rs") {
                 without_tests(&text)
             } else {
                 text

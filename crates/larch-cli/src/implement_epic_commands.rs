@@ -2085,10 +2085,10 @@ impl Run {
         self.dir.join(name)
     }
 
-    /// A file's text, or empty when it is missing.
+    /// A file's text, or empty when it is missing. No lock: see [`read_unchanged`].
     #[must_use]
     pub fn read(&self, name: &str) -> String {
-        fs::read_to_string(self.path(name)).unwrap_or_default()
+        read_unchanged(&self.path(name)).unwrap_or_default()
     }
 
     /// A file that writes build on: its text, empty when it is missing.
@@ -2403,4 +2403,4 @@ pub fn read_file(path: &Path) -> Result<String, String> {
     fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))
 }
 
-pub use larch_core::implement_epic::read_optional_file;
+pub use larch_core::implement_epic::{read_optional_file, reread::read_unchanged};

@@ -27,7 +27,7 @@ use larch_core::implement_epic::{
     landing::{Outcome as Landing, SentMerge},
     last_line,
     lift::{disk, lift_settings},
-    read_dir_optional, read_evidence, read_optional,
+    read_dir_optional, read_optional, read_regular,
     rounds::round_of_any,
     table::{Step, StepState, WaitingKind, one_line},
     timeline::{Holder, is_full_sha},
@@ -92,7 +92,7 @@ fn stale(dir: &Path, number: u32, findings: &str) -> Result<Option<String>, Stri
         full.then_some((heads.len(), rest))
     }
     let own = parts(findings);
-    let there = read_evidence(&dir.join(format!("findings-{number}.md")))?;
+    let there = read_regular(&dir.join(format!("findings-{number}.md")))?;
     Ok(there
         .filter(|text| text != findings && own.is_some() && parts(text) == own)
         .map(|text| digest(text.as_bytes())))
@@ -332,7 +332,7 @@ fn locks_told(run: &Run, dir: &Path) -> Result<(), String> {
         }
     }
     for path in locks {
-        if let Some(line) = read_evidence(&path)?
+        if let Some(line) = read_regular(&path)?
             && (holder::pid(&line).is_none() || Holder::of_lock_line(&line).is_none())
         {
             return Err(format!("{} names no holder", path.display()));

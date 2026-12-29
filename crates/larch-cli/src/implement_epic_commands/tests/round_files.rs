@@ -19,8 +19,9 @@ mod round_files_tests {
         posting,
         publishing::establish,
         round_files::{
-            RoundLock, post_and_adopt, read_carried, round, round_adopt, round_count, round_fetch,
-            round_post, round_review, set_test_before_lock, trusted_files, write_carried,
+            RoundLock, evidence_files, post_and_adopt, read_carried, round, round_adopt,
+            round_count, round_fetch, round_post, round_review, set_test_before_lock, trusted_by,
+            trusted_files, write_carried, write_verified,
         },
         steps::{settle, waiting_add},
         waitlist::ask_once,
@@ -30,6 +31,7 @@ mod round_files_tests {
         forge::{Account, Comment, FailureKind, ForgeKind, RunForge},
         inputs::{Inputs, PrInput},
         panel_pins::Role,
+        read_evidence,
         rounds::{compose_comment, compose_protocol_two_comment, parse_comment},
         table::{StateTable, Step, StepKind, StepState},
     };
@@ -1742,6 +1744,50 @@ mod round_files_tests {
         .expect("files");
         assert_eq!(files.get(copy).map(String::as_str), Some("posted"));
         assert_eq!(reads, 3);
+    }
+
+    /// The gate's files are read again only when `lstat` shows a change (#10169):
+    /// it still sees each text larch or another program wrote, of the same size
+    /// too, and a posted text that took a copy's place between its two reads of
+    /// the list.
+    #[test]
+    fn the_gate_sees_each_change_of_the_evidence() {
+        let (world, _, _) = world(ForgeKind::GitHub);
+        let (dir, file) = (dir(&world), "findings-1-codex.md");
+        let gate = || evidence_files(&dir).expect("files").remove(file);
+        for text in ["first.", "second", "third.", "fourth"] {
+            write_verified(&dir, file, text).expect("written by larch");
+            assert_eq!(
+                [gate(), gate()],
+                [Some(text.to_owned()), Some(text.to_owned())]
+            );
+            let other = text.to_uppercase();
+            fs::write(dir.join(file), &other).expect("written by another");
+            assert_eq!(gate(), Some(other));
+        }
+        fs::remove_file(dir.join(file)).expect("removed");
+        assert_eq!(gate(), None);
+
+        write_carried(&dir, &[]).expect("empty list");
+        fs::write(dir.join(file), "copied").expect("copy");
+        assert_eq!(gate().as_deref(), Some("copied"));
+        let mut reads = 0;
+        let list = || {
+            reads += 1;
+            if reads == 2 {
+                write_verified(&dir, file, "posted").expect("posted");
+                write_carried(&dir, &[]).expect("verified");
+            }
+            read_carried(&dir)
+        };
+        let files = trusted_by(&dir, list, read_evidence).expect("files");
+        assert_eq!(files.get(file).map(String::as_str), Some("posted"));
+        assert_eq!(reads, 3);
+
+        for state in ["one", "two", "six"] {
+            world.run.write("anomalies.md", state).expect("write");
+            assert_eq!([(); 2].map(|()| world.run.read("anomalies.md")), [state; 2]);
+        }
     }
 
     #[test]

@@ -26,7 +26,7 @@ use larch_core::implement_epic::{
     holder, inputs,
     preparation::{Mark, Reservation},
     publishing::Kind,
-    read_evidence, read_optional, reviewed, rounds,
+    read_evidence, read_optional, read_regular, reviewed, rounds,
     settings::round_lock_seconds_setting,
     table::reference_parts,
     utc_now,
@@ -331,7 +331,11 @@ pub(super) fn renamed_file(dir: &Path) -> Option<PathBuf> {
     Some(dir.parent()?.parent()?.join(inputs::RENAMED_FILE))
 }
 
-fn trusted_by(
+/// [`trusted_files`], each file by `read`.
+///
+/// # Errors
+/// As [`trusted_files`], and `read`'s.
+pub(super) fn trusted_by(
     dir: &Path,
     mut list: impl FnMut() -> Result<Carried, String>,
     read: fn(&Path) -> Result<Option<String>, String>,
@@ -755,7 +759,7 @@ fn another_of(dir: &Path, number: u32, own: &[String]) -> Result<Option<String>,
         if rounds::round_of_any(&file) != Some(number) || file.starts_with("round-") {
             continue;
         }
-        let there = read_evidence(&dir.join(&file))?.map(|text| digest(text.as_bytes()));
+        let there = read_regular(&dir.join(&file))?.map(|text| digest(text.as_bytes()));
         if file != findings || there.is_none_or(|there| !own.contains(&there)) {
             return Ok(Some(file));
         }

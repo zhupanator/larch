@@ -20,7 +20,7 @@ use larch_core::implement_epic::{
         v2::{OwnerHandbackV2, parse_owner_v2, prepare},
     },
     ops::RunLists,
-    read_evidence, read_optional_file,
+    read_optional_file, read_regular,
     table::{StateTable, Step, StepKind, WaitingKind, one_line},
     timeline::{Answer, Ask, Form as _},
     waiting::question_number,
@@ -544,7 +544,8 @@ pub(super) fn landed_output(dir: &Path, receipt: &RecordLine) -> Result<Option<S
         return Ok(None);
     }
     let path = dir.join(landed_file(&receipt.digest));
-    let why = match read_evidence(&path)? {
+    // The proof that the landing was recorded.
+    let why = match read_regular(&path)? {
         Some(text) if digest(text.as_bytes()) == receipt.digest => return Ok(Some(text)),
         Some(_) => "is not the output recorded",
         None => "is gone",

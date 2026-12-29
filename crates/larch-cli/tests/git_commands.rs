@@ -217,12 +217,14 @@ fn push_network_failures_preserve_the_command_contracts() {
     fs::remove_file(repo.join("dirty.txt")).expect("remove dirty file");
 
     larch()
+        .env("LARCH_TEST_PUSH_WITHOUT_PAUSE", "1")
         .args(["push", "branch"])
         .current_dir(&repo)
         .assert()
         .code(128)
         .stdout("BRANCH=main\n");
     larch()
+        .env("LARCH_TEST_PUSH_WITHOUT_PAUSE", "1")
         .args(["push", "force"])
         .current_dir(&repo)
         .assert()

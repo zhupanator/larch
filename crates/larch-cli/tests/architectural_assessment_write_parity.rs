@@ -5,15 +5,16 @@
 
 #![cfg(unix)]
 
-use std::{
-    fs,
-    path::{Path, PathBuf},
-    process::Command as StdCommand,
-};
+use std::{fs, path::Path};
 
 use assert_cmd::Command as AssertCommand;
 use sha2::{Digest as _, Sha256};
+use larch_test_support::git;
 use tempfile::TempDir;
+
+#[path = "support/based_repository.rs"]
+mod based_repository;
+use based_repository::based_repository;
 
 struct KindCase {
     domain: &'static str,
@@ -75,34 +76,6 @@ fn stdout(assertion: &assert_cmd::assert::Assert) -> String {
 
 fn stderr(assertion: &assert_cmd::assert::Assert) -> String {
     String::from_utf8_lossy(&assertion.get_output().stderr).into_owned()
-}
-
-fn git(cwd: &Path, arguments: &[&str]) -> String {
-    let completed = StdCommand::new("/usr/bin/git")
-        .args(arguments)
-        .current_dir(cwd)
-        .output()
-        .expect("git");
-    assert!(
-        completed.status.success(),
-        "git {arguments:?} failed: {}",
-        String::from_utf8_lossy(&completed.stderr)
-    );
-    String::from_utf8_lossy(&completed.stdout).trim().to_owned()
-}
-
-fn repository(tmp: &Path) -> PathBuf {
-    let repo = tmp.join("repo");
-    fs::create_dir_all(&repo).expect("repo");
-    git(&repo, &["init"]);
-    git(&repo, &["config", "user.name", "Larch Test"]);
-    git(&repo, &["config", "user.email", "larch@example.invalid"]);
-    fs::write(repo.join("README.md"), "base\n").expect("readme");
-    git(&repo, &["add", "README.md"]);
-    git(&repo, &["commit", "-m", "base"]);
-    git(&repo, &["branch", "-M", "main"]);
-    git(&repo, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
-    repo.canonicalize().expect("canonical repo")
 }
 
 fn fingerprint(text: &str) -> String {
@@ -329,8 +302,7 @@ fn persist_design_assessment_help_matches_retired_argparse() {
 
 #[test]
 fn persist_design_assessment_preserves_clean_exception_and_empty_contracts() {
-    let root = TempDir::new().expect("temp");
-    let repo = repository(root.path());
+    let (root, repo) = based_repository();
     let design = root.path().join("design-session");
     fs::create_dir(&design).expect("design tmpdir");
     fs::write(
@@ -437,8 +409,7 @@ fn persist_design_assessment_preserves_clean_exception_and_empty_contracts() {
 fn persist_design_assessment_refuses_target_and_temp_symlinks() {
     use std::os::unix::fs::symlink;
 
-    let root = TempDir::new().expect("temp");
-    let repo = repository(root.path());
+    let (root, repo) = based_repository();
     let design = root.path().join("design-session");
     fs::create_dir(&design).expect("design tmpdir");
     fs::write(
@@ -491,8 +462,7 @@ fn persist_design_assessment_refuses_target_and_temp_symlinks() {
 fn persist_design_assessment_resolves_missing_tail_before_directory_creation() {
     use std::os::unix::fs::symlink;
 
-    let root = TempDir::new().expect("temp");
-    let repo = repository(root.path());
+    let (root, repo) = based_repository();
     fs::write(
         repo.join("ARCHITECTURAL_GUIDELINES.md"),
         "### G-Test-1: Assess the design\n- Why: parity\n",
@@ -532,8 +502,7 @@ fn persist_design_assessment_resolves_missing_tail_before_directory_creation() {
 fn persist_design_assessment_rejects_bad_source_combinations_and_cleans_stale() {
     use std::os::unix::fs::symlink;
 
-    let root = TempDir::new().expect("temp");
-    let repo = repository(root.path());
+    let (root, repo) = based_repository();
     let design = root.path().join("design-session");
     fs::create_dir(&design).expect("design tmpdir");
     let knowledge = repo.join("ARCHITECTURAL_GUIDELINES.md");
@@ -820,8 +789,7 @@ fn staged_pin_and_invalidate_preserve_artifact_wire_for_both_kinds() {
 
 #[test]
 fn compose_write_binds_frozen_head_and_normalizes_note() {
-    let root = TempDir::new().expect("temp");
-    let repo = repository(root.path());
+    let (root, repo) = based_repository();
     for case in CASES {
         fs::write(
             repo.join(case.knowledge),
@@ -976,7 +944,7 @@ fn append_and_live_pin_fail_closed_with_legacy_statuses() {
         "ARCHITECTURAL_INVARIANTS_APPEND_STATUS=failed\nARCHITECTURAL_INVARIANTS_WARNING=note-file: content must not be empty\n"
     );
 
-    let repo = repository(root.path());
+    let (_based, repo) = based_repository();
     fs::write(repo.join("README.md"), "base\nlive change\n").expect("change");
     git(&repo, &["add", "README.md"]);
     git(&repo, &["commit", "-m", "live change"]);

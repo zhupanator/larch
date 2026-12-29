@@ -5,14 +5,15 @@
 
 #![cfg(unix)]
 
-use std::{
-    fs,
-    path::{Path, PathBuf},
-    process::Command as StdCommand,
-};
+use std::{fs, path::Path};
 
 use assert_cmd::Command as AssertCommand;
+use larch_test_support::git;
 use tempfile::TempDir;
+
+#[path = "support/based_repository.rs"]
+mod based_repository;
+use based_repository::based_repository;
 
 fn larch(root: &Path) -> AssertCommand {
     let mut command = AssertCommand::cargo_bin("larch").expect("larch binary should build");
@@ -20,41 +21,6 @@ fn larch(root: &Path) -> AssertCommand {
     command.env_remove("REPO");
     command.env_remove("IMPLEMENT_TMPDIR");
     command
-}
-
-fn git(cwd: &Path, args: &[&str]) {
-    let completed = StdCommand::new("/usr/bin/git")
-        .args(args)
-        .current_dir(cwd)
-        .output()
-        .expect("git");
-    assert!(
-        completed.status.success(),
-        "git {:?} failed: {}",
-        args,
-        String::from_utf8_lossy(&completed.stderr)
-    );
-}
-
-fn real_repo_with_origin_main(tmp: &Path) -> (PathBuf, String) {
-    let repo = tmp.join("repo");
-    fs::create_dir_all(&repo).expect("repo");
-    git(&repo, &["init"]);
-    git(&repo, &["config", "user.name", "Larch Test"]);
-    git(&repo, &["config", "user.email", "larch@example.invalid"]);
-    fs::write(repo.join("README.md"), "base\n").expect("readme");
-    git(&repo, &["add", "README.md"]);
-    git(&repo, &["commit", "-m", "base"]);
-    git(&repo, &["branch", "-M", "main"]);
-    git(&repo, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
-    let head = StdCommand::new("/usr/bin/git")
-        .args(["rev-parse", "HEAD"])
-        .current_dir(&repo)
-        .output()
-        .expect("rev-parse");
-    assert!(head.status.success());
-    let sha = String::from_utf8_lossy(&head.stdout).trim().to_owned();
-    (repo, sha)
 }
 
 fn stdout_of(assert: &assert_cmd::assert::Assert) -> String {
@@ -137,8 +103,7 @@ fn materialize_fails_or_usage_on_fake_dirs() {
 
 #[test]
 fn materialize_docs_only_diff_is_deterministic_clean() {
-    let root = TempDir::new().expect("temp");
-    let (repo, _head) = real_repo_with_origin_main(root.path());
+    let (root, repo) = based_repository();
     fs::write(
         repo.join("ARCHITECTURAL_GUIDELINES.md"),
         "### G-Py-4: Fail loudly\n",
@@ -181,8 +146,7 @@ fn materialize_docs_only_diff_is_deterministic_clean() {
 
 #[test]
 fn materialize_code_diff_is_pending() {
-    let root = TempDir::new().expect("temp");
-    let (repo, _head) = real_repo_with_origin_main(root.path());
+    let (root, repo) = based_repository();
     fs::write(repo.join("app.py"), "print('hi')\n").expect("code");
     fs::write(
         repo.join("ARCHITECTURAL_GUIDELINES.md"),
@@ -282,8 +246,7 @@ fn submit_usage_error_when_required_missing() {
 
 #[test]
 fn submit_rejects_documented_exception_without_allow_flag() {
-    let root = TempDir::new().expect("temp");
-    let (repo, _head) = real_repo_with_origin_main(root.path());
+    let (root, repo) = based_repository();
     fs::write(repo.join("app.py"), "print('hi')\n").expect("code");
     fs::write(
         repo.join("ARCHITECTURAL_GUIDELINES.md"),
@@ -360,8 +323,7 @@ fn final_report_sections_empty_when_notes_missing() {
 
 #[test]
 fn final_report_sections_renders_after_deterministic_clean_materialize() {
-    let root = TempDir::new().expect("temp");
-    let (repo, _initial_head) = real_repo_with_origin_main(root.path());
+    let (root, repo) = based_repository();
     fs::write(
         repo.join("ARCHITECTURAL_GUIDELINES.md"),
         "### G-Py-4: Fail loudly\n",
@@ -408,8 +370,7 @@ fn final_report_sections_renders_after_deterministic_clean_materialize() {
 
 #[test]
 fn submit_rejects_empty_note_file() {
-    let root = TempDir::new().expect("temp");
-    let (repo, _head) = real_repo_with_origin_main(root.path());
+    let (root, repo) = based_repository();
     fs::write(repo.join("app.py"), "print('hi')\n").expect("code");
     fs::write(
         repo.join("ARCHITECTURAL_GUIDELINES.md"),

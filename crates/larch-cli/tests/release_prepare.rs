@@ -3,7 +3,7 @@
 use std::{fs, path::Path, process::Command};
 
 use assert_cmd::Command as AssertCommand;
-use tempfile::TempDir;
+use larch_test_support::{RunFolder, installed_git as git, prepared};
 
 #[test]
 fn read_version_preserves_best_effort_machine_output() {
@@ -155,7 +155,7 @@ fn classify_bump_preserves_noop_idempotency() {
     let base = head(no_op.path());
     git(
         no_op.path(),
-        ["update-ref", "refs/remotes/origin/main", &base],
+        &["update-ref", "refs/remotes/origin/main", &base],
     );
     fs::write(
         no_op.path().join(".claude-plugin/plugin.json"),
@@ -176,11 +176,7 @@ fn release_prepare_rejects_dirty_main_before_network_access() {
     let repository = repository();
     git(
         repository.path(),
-        ["remote", "add", "origin", "https://github.com/o/r.git"],
-    );
-    git(
-        repository.path(),
-        ["update-ref", "refs/remotes/origin/main", "HEAD"],
+        &["update-ref", "refs/remotes/origin/main", "HEAD"],
     );
     let out_dir = tempfile::tempdir().expect("output directory");
     fs::write(repository.path().join("untracked"), "dirty\n").expect("dirty file");
@@ -202,22 +198,18 @@ fn release_prepare_rejects_dirty_main_before_network_access() {
 #[test]
 fn release_prepare_accepts_local_main_behind_origin_tip() {
     let repository = repository();
-    git(
-        repository.path(),
-        ["remote", "add", "origin", "https://github.com/o/r.git"],
-    );
     let behind = head(repository.path());
     fs::write(repository.path().join("README.md"), "ahead\n").expect("ahead change");
     commit_all(repository.path(), "ahead");
     git(
         repository.path(),
-        [
+        &[
             "update-ref",
             "refs/remotes/origin/main",
             &head(repository.path()),
         ],
     );
-    git(repository.path(), ["reset", "--hard", "--quiet", &behind]);
+    git(repository.path(), &["reset", "--hard", "--quiet", &behind]);
     let out_dir = tempfile::tempdir().expect("output directory");
     // Local main may lag the pinned tip; prepare still fetches and reaches the
     // GitHub planning calls (which fail offline with a non-stale error).
@@ -251,11 +243,7 @@ fn release_prepare_no_fetch_leaves_git_refs_and_fetch_head_untouched() {
     let repository = repository();
     git(
         repository.path(),
-        ["remote", "add", "origin", "https://github.com/o/r.git"],
-    );
-    git(
-        repository.path(),
-        ["update-ref", "refs/remotes/origin/main", "HEAD"],
+        &["update-ref", "refs/remotes/origin/main", "HEAD"],
     );
     let tools = tempfile::tempdir().expect("isolated tools");
     let gh = tools.path().join("gh");
@@ -327,10 +315,6 @@ fn release_prepare_no_fetch_leaves_git_refs_and_fetch_head_untouched() {
 #[test]
 fn release_prepare_finds_its_repository_and_makes_its_directory() {
     let repository = repository();
-    git(
-        repository.path(),
-        ["remote", "add", "origin", "https://github.com/o/r.git"],
-    );
     let prepare = |extra: &[&str]| {
         let output = offline(repository.path())
             .args(["release", "prepare", "--no-fetch"])
@@ -370,10 +354,6 @@ fn release_prepare_finds_its_repository_and_makes_its_directory() {
 #[test]
 fn a_release_command_without_its_commit_needs_the_local_tag() {
     let repository = repository();
-    git(
-        repository.path(),
-        ["remote", "add", "origin", "https://github.com/o/r.git"],
-    );
     for command in ["validate-draft", "finish"] {
         let run = |extra: &[&str]| {
             let output = offline(repository.path())
@@ -395,7 +375,7 @@ fn a_release_command_without_its_commit_needs_the_local_tag() {
         assert!(run(&[]).contains(missing), "{command}");
         let empty = run(&["--source-commit", ""]);
         assert!(!empty.contains(missing), "{command}: {empty}");
-        git(repository.path(), ["tag", "v9.8.7"]);
+        git(repository.path(), &["tag", "v9.8.7"]);
         assert!(!run(&[]).contains(missing), "{command}");
     }
 }
@@ -405,11 +385,7 @@ fn release_prepare_accepts_clean_main_with_conversion_attributes() {
     let repository = repository();
     git(
         repository.path(),
-        ["remote", "add", "origin", "https://github.com/o/r.git"],
-    );
-    git(
-        repository.path(),
-        ["update-ref", "refs/remotes/origin/main", "HEAD"],
+        &["update-ref", "refs/remotes/origin/main", "HEAD"],
     );
     let out_dir = tempfile::tempdir().expect("output directory");
 
@@ -445,57 +421,44 @@ fn assert_bump(repository: &Path, base: &str, expected: &str) {
         .stdout(predicates::str::contains(format!("BUMP_TYPE={expected}\n")));
 }
 
-fn repository() -> TempDir {
-    let repository = tempfile::tempdir().expect("repository");
-    git(repository.path(), ["init", "--quiet"]);
-    git(repository.path(), ["branch", "-M", "main"]);
-    git(
-        repository.path(),
-        ["config", "user.email", "test@example.com"],
-    );
-    git(repository.path(), ["config", "user.name", "Test"]);
-    fs::create_dir_all(repository.path().join(".claude-plugin")).expect("manifest parent");
-    fs::create_dir_all(repository.path().join("skills/base")).expect("skill parent");
-    fs::write(
-        repository.path().join(".claude-plugin/plugin.json"),
-        r#"{"version":"1.2.3"}"#,
-    )
-    .expect("manifest");
-    fs::write(
-        repository.path().join("skills/base/SKILL.md"),
-        "---\nname: base\nargument-hint: [--old]\n---\n",
-    )
-    .expect("base skill");
-    fs::write(
-        repository.path().join(".gitattributes"),
-        "* text=auto eol=lf\n",
-    )
-    .expect("conversion attributes");
-    fs::write(repository.path().join("README.md"), "base\n").expect("readme");
-    commit_all(repository.path(), "base");
-    repository
+/// `main` with one commit, and `origin` on GitHub, from which nothing is fetched.
+/// The conversion attributes are why the installed `git` commits here.
+fn repository() -> RunFolder {
+    let (folder, ()) = prepared("", |repository| {
+        git(repository, &["init", "--quiet", "-b", "main"]);
+        git(repository, &["config", "user.email", "test@example.com"]);
+        git(repository, &["config", "user.name", "Test"]);
+        fs::create_dir_all(repository.join(".claude-plugin")).expect("manifest parent");
+        fs::create_dir_all(repository.join("skills/base")).expect("skill parent");
+        fs::write(
+            repository.join(".claude-plugin/plugin.json"),
+            r#"{"version":"1.2.3"}"#,
+        )
+        .expect("manifest");
+        fs::write(
+            repository.join("skills/base/SKILL.md"),
+            "---\nname: base\nargument-hint: [--old]\n---\n",
+        )
+        .expect("base skill");
+        fs::write(repository.join(".gitattributes"), "* text=auto eol=lf\n")
+            .expect("conversion attributes");
+        fs::write(repository.join("README.md"), "base\n").expect("readme");
+        commit_all(repository, "base");
+        git(
+            repository,
+            &["remote", "add", "origin", "https://github.com/o/r.git"],
+        );
+    });
+    folder
 }
 
 fn commit_all(repository: &Path, subject: &str) {
-    git(repository, ["add", "-A"]);
-    git(repository, ["commit", "--quiet", "-m", subject]);
+    git(repository, &["add", "-A"]);
+    git(repository, &["commit", "--quiet", "-m", subject]);
 }
 
 fn head(repository: &Path) -> String {
-    let output = git_output(repository, ["rev-parse", "HEAD"]);
-    String::from_utf8(output.stdout)
-        .expect("UTF-8 object id")
-        .trim()
-        .to_owned()
-}
-
-fn git<const N: usize>(repository: &Path, arguments: [&str; N]) {
-    let output = git_output(repository, arguments);
-    assert!(
-        output.status.success(),
-        "git failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    git(repository, &["rev-parse", "HEAD"])
 }
 
 fn git_output<const N: usize>(repository: &Path, arguments: [&str; N]) -> std::process::Output {

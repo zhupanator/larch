@@ -23,7 +23,12 @@ fn larch(arguments: &[&str]) -> (Option<i32>, String, String) {
 #[test]
 fn the_stored_metadata_is_what_cargo_says() {
     let folder = RunFolder::new();
-    let root = folder.path().canonicalize().expect("real path");
+    // A temporary folder may have any name.
+    let root = folder
+        .path()
+        .join("O'Brien #1 50% ^\\z \"é\"/the/workspace");
+    fs::create_dir_all(&root).expect("workspace");
+    let root = root.canonicalize().expect("real path");
     write_cargo_workspace(&root);
     // The one that larch's own calls take.
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());

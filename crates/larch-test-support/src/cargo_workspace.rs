@@ -68,18 +68,36 @@ pub fn write_cargo_workspace(root: &Path) {
 #[must_use]
 pub fn stored_cargo_metadata(root: &Path) -> String {
     let root = root.to_str().expect("text");
-    let url = |root: &str| format!("path+file://{root}/");
     let mut encoded = String::new();
     for byte in root.bytes() {
         match byte {
-            b' ' | b'"' | b'#' | b'<' | b'>' | b'?' | b'`' | b'{' | b'}' | ..=0x1f | 0x7f.. => {
+            ..=b' '
+            | b'"'
+            | b'#'
+            | b'%'
+            | b'<'
+            | b'>'
+            | b'?'
+            | b'\\'
+            | b'`'
+            | b'{'
+            | b'}'
+            | 0x7f.. => {
                 let _ = write!(encoded, "%{byte:02X}");
             }
             _ => encoded.push(char::from(byte)),
         }
     }
-    let text = serde_json::Value::from(root).to_string();
-    include_str!("../fixtures/cargo-metadata.json")
-        .replace(&url(PLACE), &url(&encoded))
-        .replace(PLACE, text.trim_matches('"'))
+    // As JSON has it, without its quotes.
+    let place = serde_json::Value::from(root).to_string();
+    let place = &place[1..place.len() - 1];
+    let stored = include_str!("../fixtures/cargo-metadata.json");
+    let mut parts = stored.split(PLACE);
+    let mut said = parts.next().expect("a part").to_owned();
+    for part in parts {
+        let url = said.ends_with("file://");
+        said.push_str(if url { &encoded } else { place });
+        said.push_str(part);
+    }
+    said
 }

@@ -1338,7 +1338,7 @@ pub fn patience(usual: Duration) -> Duration {
 fn confirmation_deadline(host: &dyn ProcessIdentityHost, until: Option<Duration>) -> Duration {
     let usual = host
         .monotonic_now()
-        .saturating_add(patience(TERMINATE_CONFIRM_TIMEOUT));
+        .saturating_add(TERMINATE_CONFIRM_TIMEOUT);
     until.map_or(usual, |until| until.min(usual))
 }
 

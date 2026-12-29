@@ -248,6 +248,19 @@ fn wait_until_settled(sandbox: &Sandbox, step: &str, tmpdir: &Path) -> String {
     panic!("bgjob wait never settled for {step}: {last:?}");
 }
 
+/// Wait until a running `bgjob wait` has written its `lease` twice.
+fn wait_for_second_poll(lease: &Path) {
+    wait_for_file(lease, "the running wait");
+    // Its second lease shows that the first poll, which saw the row, is over.
+    let modified = || fs::metadata(lease).and_then(|metadata| metadata.modified());
+    let first = modified().expect("first lease");
+    let deadline = Instant::now() + DEADLINE;
+    while modified().is_ok_and(|now| now == first) {
+        assert!(Instant::now() < deadline, "the wait never polled again");
+        sleep(QUICK_POLL);
+    }
+}
+
 /// Observe terminal publication without creating the foreground wait lease.
 fn wait_until_settled_without_lease(sandbox: &Sandbox, step: &str, tmpdir: &Path) -> String {
     let result = result_env_path(tmpdir, step).expect("result path");
@@ -256,7 +269,7 @@ fn wait_until_settled_without_lease(sandbox: &Sandbox, step: &str, tmpdir: &Path
         if result.is_file() {
             return wait_once(sandbox, step, tmpdir, "1");
         }
-        sleep(POLL);
+        sleep(QUICK_POLL);
     }
     panic!("bgjob result never appeared for {step}");
 }
@@ -2842,7 +2855,7 @@ fn a_cancelled_wait_leaves_the_daemon_and_its_result_intact() {
         .stderr(Stdio::null())
         .spawn()
         .expect("wait process");
-    sleep(QUICK_POLL);
+    wait_for_second_poll(&tmpdir.join("bgjob/cancel-wait.wait-lease.env"));
     waiter.kill().expect("cancel the wait");
     waiter.wait().expect("reap the cancelled wait");
     fs::write(&end, "").expect("end the job");
@@ -3004,8 +3017,10 @@ fn stop_signals_no_process_that_is_not_the_recorded_one() {
         .env(ENV_TEST_PATIENCE_S, "1")
         .output()
         .expect("stop");
-    assert!(
-        !String::from_utf8_lossy(&output.stdout).contains("STOPPED"),
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "BGJOB_ERROR=job-unverifiable\n",
         "{output:?}"
     );
     assert!(group_is_live(pgid) && pid_is_live(nested), "it was signaled");
@@ -3149,15 +3164,7 @@ fn a_wait_that_slept_through_a_stop_and_a_new_start_ends_as_replaced() {
         .spawn()
         .expect("running wait");
     let lease = tmpdir.join("bgjob/replaced.wait-lease.env");
-    wait_for_file(&lease, "the running wait");
-    // Its second lease shows that the first poll, which saw the row, is over.
-    let modified = || fs::metadata(&lease).and_then(|metadata| metadata.modified());
-    let first = modified().expect("first lease");
-    let deadline = Instant::now() + DEADLINE;
-    while modified().is_ok_and(|now| now == first) {
-        assert!(Instant::now() < deadline, "the wait never polled again");
-        sleep(QUICK_POLL);
-    }
+    wait_for_second_poll(&lease);
     let waiter = nix::unistd::Pid::from_raw(waiting.id().try_into().expect("pid"));
     let signal = |signal| nix::sys::signal::kill(waiter, signal).expect("signal the wait");
     signal(nix::sys::signal::Signal::SIGSTOP);

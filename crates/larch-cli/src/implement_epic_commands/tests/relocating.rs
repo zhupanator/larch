@@ -268,7 +268,8 @@ mod relocating_tests {
                     .err();
                 // After the last write only the answer was lost.
                 if let Some(refused) = refused {
-                    assert!(refused.contains("loop-relocate"), "{refused}");
+                    let told = refused.contains("loop-relocate");
+                    assert!(told, "no `loop-relocate` after {writes} writes");
                 } else {
                     continue;
                 }

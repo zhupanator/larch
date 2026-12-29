@@ -13,6 +13,10 @@ crate-local tests where the dependency graph permits it.
   the program's own text beside it, in `<path>.text`. A shell harness sources
   `crates/larch-test-support/isolation/write-program.sh` for the same. A test
   whose subject is an updated executable calls `replace_program`.
+- `install_script` installs a script with its own text in the file, for one that a
+  test compares or that Git keeps. It is a hard link to one read-only file for
+  each text, so keep the test's own paths out of the text and let the script find
+  them by its `$0`. Never write or `chmod` through the link.
 - `link_program` installs a program that Cargo built, `larch` above all, as a
   symbolic link. No test copies one, unless a regular file is its subject:
   macOS checks each new or changed executable file when it first runs, which

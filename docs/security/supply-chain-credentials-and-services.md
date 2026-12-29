@@ -1013,10 +1013,13 @@ diagnostics pass through that redactor. The Octocrab build excludes its tracing
 feature.
 
 The adapter constructs one private Octocrab client inside the larch Tokio
-runtime. A command that reads or changes releases constructs two more before it
-changes anything: one for asset downloads and one for asset uploads.
-Octocrab is pinned with default features disabled and only its rustls
-AWS-LC client, timeout, and required JWT support enabled. Octocrab 0.54 requires
+runtime (`OctocrabGitHubService`). The commands that stage, publish or roll back a
+release, and `merge pr` and `merge wait`, which share their setup, construct two
+more at their start: one for asset downloads and one for asset uploads
+(`OctocrabReleaseService`).
+
+Octocrab is pinned with default features disabled and only its rustls AWS-LC
+client, timeout, and required JWT support enabled. Octocrab 0.54 requires
 a JWT backend even though this adapter exposes token authentication only. Larch
 selects AWS-LC because the alternative RustCrypto RSA graph carries an unpatched
 advisory. `aws-lc-sys` builds its bundled C and assembly with CMake and a

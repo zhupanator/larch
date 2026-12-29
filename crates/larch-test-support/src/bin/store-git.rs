@@ -84,7 +84,9 @@ fn whole_run(check: bool, collected: &Path) -> Result<ExitCode, String> {
         .join(PATH);
     let new = StoredAnswers::collected(&read(collected)?).and_then(whole)?;
     if !check {
-        fs::write(&path, new.text()).map_err(|error| format!("{PATH}: {error}"))?;
+        let text = new.text();
+        StoredAnswers::stored(&text)?;
+        fs::write(&path, text).map_err(|error| format!("{PATH}: {error}"))?;
         return Ok(ExitCode::SUCCESS);
     }
     let again = "run `make store-whole-run-git`";

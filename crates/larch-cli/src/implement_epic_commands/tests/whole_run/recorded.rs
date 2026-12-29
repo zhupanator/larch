@@ -197,10 +197,37 @@ fn no_rules(name: &str, file: &[u8]) -> bool {
             .all(|line| line.is_empty() || line.starts_with('#'))
 }
 
-/// The refs a forge keeps of its PRs, by one name for both forges. Only the
-/// tests write them, so no record does.
-fn pr_refs(path: &str) -> String {
-    path.replace("refs/merge-requests", "refs/pull")
+/// Where each forge keeps the refs of its PRs. Only the tests write them, so no
+/// answer does.
+const PR_REFS: [&str; 2] = ["refs/pull", "refs/merge-requests"];
+
+/// What the words of a command read of the PRs' refs in the served repository
+/// `tree`: by the forge's name if they name one, by one name for both forges if
+/// they name another ref or push, and else none.
+fn with_pr_refs(tree: &Tree, words: &[String], command: &str) -> Tree {
+    let names = |part: &str| words.iter().any(|word| word.contains(part));
+    let tree = tree.iter().map(|(path, file)| (path.clone(), file.clone()));
+    let [ours, theirs] = PR_REFS;
+    if names(ours) || names(theirs) {
+        tree.collect()
+    } else if command == "push" || names("refs/") {
+        tree.map(|(path, file)| (path.replace(theirs, ours), file))
+            .collect()
+    } else {
+        tree.filter(|(path, _)| !PR_REFS.iter().any(|refs| path.starts_with(refs)))
+            .collect()
+    }
+}
+
+/// The mode of a file as `git` keeps it, whatever the host's mask leaves.
+fn mode_of(path: &str, mode: u32) -> u32 {
+    if is_object(path) {
+        0o444
+    } else if mode & 0o100 != 0 {
+        0o755
+    } else {
+        0o644
+    }
 }
 
 /// The part of `tree` that `command` reads, whose record then serves every
@@ -223,11 +250,17 @@ fn read_by(command: &str, words: &[String], tree: &Tree, bare: bool) -> Tree {
     let head = text("HEAD").unwrap_or_default();
     // The branch that `HEAD` is on; with none, every ref counts.
     let on = head.trim().strip_prefix("ref: ");
+    // A new branch can't have the name of a folder of refs, nor be in one that is
+    // a ref.
     let names = |name: &str| {
         on.is_none_or(|on| on == name)
             || words.iter().any(|word| {
                 name.strip_suffix(word.as_str())
                     .is_some_and(|rest| rest.ends_with('/'))
+                    || name.contains(&format!("/{word}/"))
+                    || name
+                        .strip_prefix("refs/heads/")
+                        .is_some_and(|name| word.starts_with(&format!("{name}/")))
             })
     };
     let mut part = Tree::new();
@@ -242,6 +275,8 @@ fn read_by(command: &str, words: &[String], tree: &Tree, bare: bool) -> Tree {
         let mut bytes = bytes.clone();
         let reads = match in_git(path, bare) {
             Some("config" | "shallow" | "objects/info/alternates") => true,
+            // Another git may be writing, and this one then refuses to.
+            Some(name) if name.strip_suffix(".lock").is_some() => true,
             Some(name) if name.starts_with("objects/") => false,
             _ if matches!(command, "config" | "remote") => false,
             None if command == "diff" && commits => path.ends_with(".gitattributes"),
@@ -292,15 +327,14 @@ fn read(root: &Path, bare: bool, places: &Places) -> Option<Tree> {
             }
             let kind = entry.file_type().ok()?;
             if kind.is_dir() {
-                let named = if bare { pr_refs(&path) } else { path.clone() };
-                tree.insert(named, None);
+                tree.insert(path.clone(), None);
                 pending.push(path);
                 continue;
             }
             if !kind.is_file() {
                 return None;
             }
-            let mode = entry.metadata().ok()?.permissions().mode() & 0o777;
+            let mode = mode_of(&path, entry.metadata().ok()?.permissions().mode());
             let bytes = match in_git(&path, bare) {
                 Some(_) if is_object(&path) => Vec::new(),
                 Some("index") => undated(fs::read(entry.path()).ok()?)?,
@@ -312,7 +346,6 @@ fn read(root: &Path, bare: bool, places: &Places) -> Option<Tree> {
             if in_git(&path, bare).is_some_and(|name| no_rules(name, &bytes)) {
                 continue;
             }
-            let path = if bare { pr_refs(&path) } else { path };
             tree.insert(path, Some((mode, bytes)));
         }
     }
@@ -322,7 +355,13 @@ fn read(root: &Path, bare: bool, places: &Places) -> Option<Tree> {
 /// The name of every object that git finds in the `store`, an `objects` folder:
 /// its loose ones, those of its packs, and those of the stores it borrows from.
 /// Which file holds an object changes no answer.
-fn objects_in(store: &Path, found: &mut BTreeSet<String>) {
+fn objects_in(store: &Path, seen: &mut BTreeSet<PathBuf>, found: &mut BTreeSet<String>) {
+    let Ok(real) = fs::canonicalize(store) else {
+        return;
+    };
+    if !seen.insert(real) {
+        return;
+    }
     for name in file_names(store) {
         if name.len() == 2 {
             let rest = file_names(&store.join(&name)).into_iter();
@@ -338,8 +377,8 @@ fn objects_in(store: &Path, found: &mut BTreeSet<String>) {
         }
     }
     let borrowed = fs::read_to_string(store.join("info/alternates")).unwrap_or_default();
-    for other in borrowed.lines() {
-        objects_in(&store.join(other), found);
+    for other in borrowed.lines().filter(|line| !line.is_empty()) {
+        objects_in(&store.join(other), seen, found);
     }
 }
 
@@ -424,6 +463,7 @@ fn start(directory: &Path, arguments: &[String]) -> Said {
     for (name, value) in [
         ("GIT_AUTHOR_DATE", "2001-02-03T04:05:06Z"),
         ("GIT_COMMITTER_DATE", "2001-02-03T04:05:06Z"),
+        ("LC_ALL", "C"),
         ("GIT_TERMINAL_PROMPT", "0"),
         ("GIT_EDITOR", "true"),
         ("GIT_CONFIG_NOSYSTEM", "1"),
@@ -553,7 +593,7 @@ impl Site {
             .map(|(path, bare)| {
                 let mut found = BTreeSet::new();
                 let store = if bare { "objects" } else { ".git/objects" };
-                objects_in(&path.join(store), &mut found);
+                objects_in(&path.join(store), &mut BTreeSet::new(), &mut found);
                 found
             })
             .collect()
@@ -625,12 +665,10 @@ pub fn git_in(scratch: &Path, directory: &Path, arguments: &[String]) -> Said {
         .trees()
         .unwrap_or_else(|| panic!("git {arguments:?}: a link, or an index not known here"));
     let words: Vec<String> = asked.iter().map(|word| site.places.hide(word)).collect();
-    let mut others = before.1.clone();
-    if command != "push" && !words.iter().any(|word| word.contains("refs/")) {
-        for tree in &mut others {
-            tree.retain(|path, _| !path.starts_with("refs/pull"));
-        }
-    }
+    let others = before.1.iter();
+    let others = others
+        .map(|tree| with_pr_refs(tree, &words, command))
+        .collect();
     let request = Request {
         // A setting is read and written without a look at any object.
         objects: if matches!(command, "config" | "remote") {
@@ -702,7 +740,66 @@ impl ExternalProcessRunner for Started {
 
 #[cfg(test)]
 mod tests {
-    use super::{Tree, read_by};
+    use super::{Tree, objects_in, read_by, with_pr_refs};
+    use std::{collections::BTreeSet, fs};
+
+    fn tree(paths: &[&str]) -> Tree {
+        let file = |path: &&str| ((*path).to_owned(), Some((0o644, Vec::new())));
+        paths.iter().map(file).collect()
+    }
+
+    fn words(line: &str) -> Vec<String> {
+        line.split(' ').map(str::to_owned).collect()
+    }
+
+    #[test]
+    fn a_new_branch_is_asked_with_the_refs_that_its_name_conflicts_with() {
+        let mut repository = tree(&[".git/refs/heads/a/b", ".git/refs/heads/c", ".git/HEAD"]);
+        repository.insert(
+            ".git/HEAD".to_owned(),
+            Some((0o644, b"ref: refs/heads/main\n".to_vec())),
+        );
+        let kept = |line: &str, path: &str| {
+            read_by("checkout", &words(line), &repository, false).contains_key(path)
+        };
+        assert!(kept("-b a", ".git/refs/heads/a/b"));
+        assert!(kept("-b c/d", ".git/refs/heads/c"));
+        assert!(!kept("-b d", ".git/refs/heads/c"));
+    }
+
+    #[test]
+    fn a_lock_is_part_of_every_request() {
+        let repository = tree(&[".git/config.lock"]);
+        for command in ["config", "checkout", "branch"] {
+            assert_eq!(read_by(command, &[], &repository, false), repository);
+        }
+    }
+
+    #[test]
+    fn a_forges_own_refs_count_by_their_name_where_a_request_names_them() {
+        let served = tree(&["refs/heads/main", "refs/merge-requests/28/head"]);
+        let read = |line: &str| with_pr_refs(&served, &words(line), "fetch");
+        assert_eq!(read("fetch origin refs/pull/28/head"), served);
+        let named_one = tree(&["refs/heads/main", "refs/pull/28/head"]);
+        assert_eq!(read("fetch origin +refs/heads/main:refs/x"), named_one);
+        assert_eq!(read("fetch origin main"), tree(&["refs/heads/main"]));
+    }
+
+    #[test]
+    fn stores_that_borrow_from_each_other_are_read_once() {
+        let folder = tempfile::tempdir().expect("folder");
+        for (own, other, object) in [("a", "b", "11/11"), ("b", "a", "22/22")] {
+            let store = folder.path().join(own);
+            fs::create_dir_all(store.join("info")).expect("store");
+            fs::create_dir(store.join(&object[..2])).expect("store");
+            fs::write(store.join(object), "").expect("object");
+            let other = format!("\n{}\n", folder.path().join(other).display());
+            fs::write(store.join("info/alternates"), other).expect("alternates");
+        }
+        let mut found = BTreeSet::new();
+        objects_in(&folder.path().join("a"), &mut BTreeSet::new(), &mut found);
+        assert_eq!(found.into_iter().collect::<Vec<_>>(), ["1111", "2222"]);
+    }
 
     #[test]
     fn only_a_diff_of_two_commits_is_kept_without_the_index_and_the_files() {

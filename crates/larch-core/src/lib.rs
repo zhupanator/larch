@@ -14,6 +14,7 @@ mod ci_monitor;
 mod ci_timing;
 mod config;
 mod context;
+pub mod credential_names;
 /// Debate-domain protocol vocabulary, ledger grammar, and fingerprints (#8597).
 pub mod debate;
 /// Design-domain plan grammar and plan-quality analysis core (#8575).

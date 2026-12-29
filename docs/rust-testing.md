@@ -51,6 +51,13 @@ crate-local tests where the dependency graph permits it.
   test matches each whole command line and gives its output. A command without an
   answer fails the test with its line. A thread that starts programs runs a
   `programs::handed_on`, and `programs::joined` takes its panic on to the test.
+- `commands::answering` does the same for the few programs that larch starts without
+  its runner, such as the operator's editor: its closure gets the command and gives
+  what the program prints. Outside tests, `commands::output` and `commands::status`
+  are those of the command itself.
+- `locks::stand_ins::StandIn` is a live process that only tests have, for a lock, a
+  ticket or an account in use. Its number is above any of the machine's, and
+  `gone_pid` is one that has ended.
 - `FakeProcessRunner` records typed requests and returns queued outcomes.
   `ProcessOutputBuilder` creates byte-exact success and failure results.
 - `VendorProcessHarness` links the Cargo-built fake `claude`, `codex`, and

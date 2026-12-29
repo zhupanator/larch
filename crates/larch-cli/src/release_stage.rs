@@ -2281,7 +2281,6 @@ mod tests {
 
     #[test]
     fn validate_draft_rejects_merge_commit_drift_incomplete_assets_and_digest_failure() {
-        let _starts = larch_unit_test_starts::starting_programs();
         let drift = FakeServices {
             pr: ReleaseCandidatePullRequest {
                 state: ReleaseCandidatePullRequestState::Merged,
@@ -2344,7 +2343,11 @@ mod tests {
             .contains("digest mismatch")
         );
 
-        let (assets, downloads) = complete_assets();
+        let version = |_: &std::process::Command| crate::commands::printed(0, "larch 1.2.3\n");
+        let ((assets, downloads), asked) = crate::commands::answering(version, complete_assets);
+        assert_eq!(asked.len(), 1, "{asked:?}");
+        assert!(asked[0][0].ends_with("/larch"), "{asked:?}");
+        assert_eq!(asked[0][1..], ["--version"]);
         let verified: Vec<_> = assets
             .iter()
             .map(|asset| {
@@ -2357,17 +2360,15 @@ mod tests {
             downloads,
             ..FakeServices::default()
         };
-        assert!(
-            validate_candidate_with(
-                &complete,
-                "1.2.3",
-                "character-ai/larch",
-                "7",
-                PROJECTION,
-                true,
-            )
-            .is_ok()
+        let validated = validate_candidate_with(
+            &complete,
+            "1.2.3",
+            "character-ai/larch",
+            "7",
+            PROJECTION,
+            true,
         );
+        assert!(validated.is_ok());
         assert_eq!(*complete.events.borrow(), verified);
     }
 

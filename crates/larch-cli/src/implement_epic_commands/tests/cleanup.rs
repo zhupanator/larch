@@ -4,7 +4,7 @@
 mod cleanup_tests {
     use super::super::{
         FakeWorkspace, World, block_on, check,
-        left_jobs::left_jobs_tests::{leave_in, leave_running},
+        left_jobs::left_jobs_tests::{leave_in, leave_running, processes},
         lines,
         loop_ledger::loop_ledger_tests::{Loop, finished, value},
         names,
@@ -886,7 +886,8 @@ mod cleanup_tests {
             lines(steps::brief_at(&brief, Some("/tmp/x/larch/58.1.0")));
             let path = dir.join("clones").join(clone);
             assert!(path.is_dir(), "{clone}");
-            let filled = fs::read_to_string(dir.join(file)).expect("brief");
+            let filled =
+                super::super::expanded(&fs::read_to_string(dir.join(file)).expect("brief"));
             assert_eq!(filled, format!("Clone into {}.\n", path.display()));
         }
     }
@@ -1172,7 +1173,6 @@ mod cleanup_tests {
     /// session's run directory, and names what stays.
     #[test]
     fn the_loops_end_cleans_finished_steps_and_names_what_stays() {
-        let _starts = larch_unit_test_starts::starting_programs();
         for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
             let (world, pr) = world(kind, StepState::Merged);
             merge(&world, &pr);
@@ -1208,16 +1208,12 @@ mod cleanup_tests {
             }
             let open = clone_in(&world.run.step_dir("s4").expect("dir"), "s4");
             let busy = earlier.join("steps/s2/clones/s2-1");
-            let mut child = std::process::Command::new("sleep") // lint-subprocess-via-runner: ok test-only stand-in for a process working in a clone
-                .arg("60")
-                .current_dir(&busy)
-                .spawn()
-                .expect("sleep");
+            let processes = processes();
+            let place = fs::canonicalize(&busy).expect("the clone");
+            let pid = processes.start(&place, OnTerm::Ends);
             let left = ended();
-            let alive = child.try_wait().expect("sleep").is_none();
-            let _ = child.kill();
-            let _ = child.wait();
-            assert!(alive, "a process of another was stopped");
+            assert_eq!(processes.directories(), [place], "it was stopped");
+            processes.end(pid);
             assert_eq!(left.len(), 3, "{left:?}");
             assert!(left[0].starts_with("left 2 "), "{left:?}");
             for (clone, why) in [(&busy, "busy process"), (&open, "its step s4 is doing")] {

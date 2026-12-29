@@ -436,19 +436,30 @@ impl Transcript {
 
     /// Read a transcript; `None` when no line of it is a JSON object. What
     /// Claude Code writes in the agent's place, an API error say, is skipped.
+    /// A request starts at its first line, though a later one gives its usage.
     #[must_use]
     pub fn read(text: &str) -> Option<Self> {
         let mut read = Self::default();
-        let mut found = false;
+        let entries: Vec<Value> = text
+            .lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .filter(Value::is_object)
+            .collect();
+        // The first usage each request's lines give, as the costs take it.
+        let mut usages = HashMap::new();
+        for entry in &entries {
+            if text_of(entry, "/type") == "assistant"
+                && let Some(usage) = read_request(entry, true)
+            {
+                usages.entry(usage.id.clone()).or_insert(usage);
+            }
+        }
+        let found = !entries.is_empty();
         let mut uuids = HashSet::new();
         let mut known = HashSet::new();
         // The request whose lines are being read.
         let mut open: Option<usize> = None;
-        for line in text.lines() {
-            let Ok(entry @ Value::Object(_)) = serde_json::from_str::<Value>(line) else {
-                continue;
-            };
-            found = true;
+        for entry in entries {
             if text_of(&entry, "/message/model") == SYNTHETIC {
                 continue;
             }
@@ -477,7 +488,7 @@ impl Transcript {
                         };
                         read.requests[request].last = at;
                         line.request = Some(request);
-                    } else if let Some(usage) = read_request(&line.entry, true) {
+                    } else if let Some(usage) = usages.remove(id) {
                         known.insert(id.to_owned());
                         open = Some(read.requests.len());
                         line.request = open;

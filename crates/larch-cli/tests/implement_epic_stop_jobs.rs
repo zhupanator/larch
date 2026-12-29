@@ -24,12 +24,12 @@ const GRACE_S: u64 = 2;
 
 /// A protocol-2 run with steps `s4` in review at PR 51 and `s5` todo, and a
 /// private bgjob registry.
-struct Sandbox {
+pub struct Sandbox {
     root: TempDir,
 }
 
 impl Sandbox {
-    fn new() -> Self {
+    pub fn new() -> Self {
         let sandbox = Self {
             root: TempDir::new().expect("sandbox"),
         };
@@ -65,20 +65,20 @@ impl Sandbox {
         fs::write(file, pairs).expect("run.tsv");
     }
 
-    fn path(&self, name: &str) -> PathBuf {
+    pub fn path(&self, name: &str) -> PathBuf {
         self.root.path().join(name)
     }
 
-    fn run(&self) -> PathBuf {
+    pub fn run(&self) -> PathBuf {
         self.path("run")
     }
 
     /// A step directory, resolved as `bgjob start` needs it.
-    fn step(&self, name: &str) -> PathBuf {
+    pub fn step(&self, name: &str) -> PathBuf {
         fs::canonicalize(self.run().join("steps").join(name)).expect("step dir")
     }
 
-    fn larch(&self) -> AssertCommand {
+    pub fn larch(&self) -> AssertCommand {
         let mut command = AssertCommand::cargo_bin("larch").expect("larch binary");
         let path = env::var("PATH").expect("PATH");
         command
@@ -205,6 +205,14 @@ impl Sandbox {
             file("stderr.log")
         );
         file("stdout.log").lines().map(str::to_owned).collect()
+    }
+
+    /// Drop the step `s5`, which needs no merge then, so that its cleaning asks
+    /// the forge nothing.
+    pub fn drop_s5(&self) {
+        let state = self.run().join("state.tsv");
+        let text = fs::read_to_string(&state).expect("state");
+        fs::write(&state, text.replace("\ttodo\t", "\tdropped\t")).expect("state");
     }
 
     fn step_log(&self, step: &str) -> String {
@@ -398,10 +406,7 @@ fn a_record_and_a_clean_run_as_jobs_of_the_step_stop_the_others_alone() {
     );
     wait_until("the sleeper's end", || !group_alive(sleeper));
 
-    // A dropped step needs no merge, so its cleaning asks the forge nothing.
-    let state = sandbox.run().join("state.tsv");
-    let text = fs::read_to_string(&state).expect("state");
-    fs::write(&state, text.replace("\ttodo\t", "\tdropped\t")).expect("state");
+    sandbox.drop_s5();
     let clone = sandbox.step("s5").join("clones/s5-1");
     fs::create_dir_all(&clone).expect("clone");
     let worker = sandbox.start(

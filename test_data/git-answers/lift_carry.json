@@ -1,0 +1,460 @@
+{
+  "answers": [
+    {
+      "arguments": [
+        "merge",
+        "--no-ff",
+        "--no-edit",
+        "-m",
+        "Replay 12483c9f9c02c4fbff86b04ee5425b2c5c5b4dc8 into c61e67c8e23c5de284c33d4a1327369a1f7e9249",
+        "12483c9f9c02c4fbff86b04ee5425b2c5c5b4dc8"
+      ],
+      "head": "c61e67c8e23c5de284c33d4a1327369a1f7e9249",
+      "code": 1,
+      "stdout": "Auto-merging f\nCONFLICT (content): Merge conflict in f\nAutomatic merge failed; fix conflicts and then commit the result.\n",
+      "left": "tree f8f00d3f8491564415aa627f79de675b0d794c3a\nparents abef0e5f5099574e3fdd4bc54da01078c8cc02c0\nchanged f\n100644 b00a0f1b675b8fc8b8aff62e13f2139842d025eb 1 f\n100644 866afc15362eaf9d895cf47da5c343bff188a148 2 f\n100644 51458bb506360f3466dade0c550468840fdbb491 3 f\n100644 ac8d4addb63da2c9fef2c3b24e7159a6d7b4c3b2 0 g\nfile f\n<<<<<<< HEAD\nONE\n=======\nuno\n>>>>>>> 12483c9f9c02c4fbff86b04ee5425b2c5c5b4dc8\ntwo\nthree\nfour\nfive\nsix\nseven\neight\n\nMERGE_HEAD\n12483c9f9c02c4fbff86b04ee5425b2c5c5b4dc8\nMERGE_MSG\nReplay 12483c9f9c02c4fbff86b04ee5425b2c5c5b4dc8 into c61e67c8e23c5de284c33d4a1327369a1f7e9249\n\n# Conflicts:\n#\tf\n"
+    },
+    {
+      "arguments": [
+        "merge",
+        "--no-ff",
+        "--no-edit",
+        "-m",
+        "Replay 49dde2547e42502de6463115ccada58f462989b6 into c61e67c8e23c5de284c33d4a1327369a1f7e9249",
+        "49dde2547e42502de6463115ccada58f462989b6"
+      ],
+      "head": "c61e67c8e23c5de284c33d4a1327369a1f7e9249",
+      "code": 0,
+      "stdout": "Merge made by the 'ort' strategy.\n g | 2 +-\n 1 file changed, 1 insertion(+), 1 deletion(-)\n",
+      "left": "tree 45fdaf98c6adf02b889d7369db2cf12be935af88\nparents c61e67c8e23c5de284c33d4a1327369a1f7e9249 49dde2547e42502de6463115ccada58f462989b6\n"
+    },
+    {
+      "arguments": [
+        "merge",
+        "-q",
+        "--no-edit",
+        "main"
+      ],
+      "head": "c61e67c8e23c5de284c33d4a1327369a1f7e9249",
+      "branch": "topic",
+      "refs": {
+        "refs/heads/main": "12483c9f9c02c4fbff86b04ee5425b2c5c5b4dc8"
+      },
+      "code": 1,
+      "stdout": "Auto-merging f\nCONFLICT (content): Merge conflict in f\nAutomatic merge failed; fix conflicts and then commit the result.\n",
+      "left": "tree f8f00d3f8491564415aa627f79de675b0d794c3a\nparents abef0e5f5099574e3fdd4bc54da01078c8cc02c0\nchanged f\n100644 b00a0f1b675b8fc8b8aff62e13f2139842d025eb 1 f\n100644 866afc15362eaf9d895cf47da5c343bff188a148 2 f\n100644 51458bb506360f3466dade0c550468840fdbb491 3 f\n100644 ac8d4addb63da2c9fef2c3b24e7159a6d7b4c3b2 0 g\nfile f\n<<<<<<< HEAD\nONE\n=======\nuno\n>>>>>>> main\ntwo\nthree\nfour\nfive\nsix\nseven\neight\n\nMERGE_HEAD\n12483c9f9c02c4fbff86b04ee5425b2c5c5b4dc8\nMERGE_MSG\nMerge branch 'main' into topic\n\n# Conflicts:\n#\tf\n"
+    },
+    {
+      "arguments": [
+        "merge-tree",
+        "--write-tree",
+        "--name-only",
+        "--no-messages",
+        "-z",
+        "c61e67c8e23c5de284c33d4a1327369a1f7e9249",
+        "12483c9f9c02c4fbff86b04ee5425b2c5c5b4dc8"
+      ],
+      "code": 1,
+      "stdout": "a5167dbd3c3210de2446491c373d7e252f9d8fcf\u0000f\u0000"
+    },
+    {
+      "arguments": [
+        "merge-tree",
+        "--write-tree",
+        "--name-only",
+        "--no-messages",
+        "-z",
+        "c61e67c8e23c5de284c33d4a1327369a1f7e9249",
+        "49dde2547e42502de6463115ccada58f462989b6"
+      ],
+      "code": 0,
+      "stdout": "45fdaf98c6adf02b889d7369db2cf12be935af88\u0000"
+    },
+    {
+      "arguments": [
+        "range-diff",
+        "--no-color",
+        "--no-notes",
+        "abef0e5f5099574e3fdd4bc54da01078c8cc02c0..a40fb446dd7aced5858a1ddb507b1cb23bc00398",
+        "49dde2547e42502de6463115ccada58f462989b6..9f7a2d4c1a263701f41910ae88f1422984802a13"
+      ],
+      "code": 0,
+      "stdout": " 1:  c61e67c =  1:  c61e67c pr\n 2:  00feaa0 =  2:  00feaa0 pr 2\n 3:  cb94dbf =  3:  cb94dbf pr 3\n 4:  1787544 =  4:  1787544 pr 4\n 5:  2878ec0 =  5:  2878ec0 pr 5\n 6:  b1ec4c9 =  6:  b1ec4c9 pr 6\n 7:  60e757b =  7:  60e757b pr 7\n 8:  9b419b2 =  8:  9b419b2 pr 8\n 9:  a40fb44 =  9:  a40fb44 pr 9\n -:  ------- > 10:  9f7a2d4 extra\n"
+    },
+    {
+      "arguments": [
+        "range-diff",
+        "--no-color",
+        "--no-notes",
+        "abef0e5f5099574e3fdd4bc54da01078c8cc02c0..c61e67c8e23c5de284c33d4a1327369a1f7e9249",
+        "12483c9f9c02c4fbff86b04ee5425b2c5c5b4dc8..eac8fa02805fdeefe056a7590b82374258f07bba"
+      ],
+      "code": 0,
+      "stdout": "1:  c61e67c = 1:  c61e67c pr\n"
+    },
+    {
+      "arguments": [
+        "range-diff",
+        "--no-color",
+        "--no-notes",
+        "abef0e5f5099574e3fdd4bc54da01078c8cc02c0..c61e67c8e23c5de284c33d4a1327369a1f7e9249",
+        "49dde2547e42502de6463115ccada58f462989b6..3872b44d51d1ac11e41809a25a4be041b337e2df"
+      ],
+      "code": 0,
+      "stdout": "1:  c61e67c ! 1:  6b88f75 pr\n    @@ Metadata\n     Author: Larch Fixture <fixture@example.invalid>\n     \n      ## Commit message ##\n    -    pr\n    +    pr, reworded\n     \n      ## f ##\n     @@\n"
+    },
+    {
+      "arguments": [
+        "range-diff",
+        "--no-color",
+        "--no-notes",
+        "abef0e5f5099574e3fdd4bc54da01078c8cc02c0..c61e67c8e23c5de284c33d4a1327369a1f7e9249",
+        "49dde2547e42502de6463115ccada58f462989b6..bf6660cc8fb69ecc2701bb6023c5213a72a9b132"
+      ],
+      "code": 0,
+      "stdout": "1:  c61e67c = 1:  c61e67c pr\n"
+    },
+    {
+      "arguments": [
+        "range-diff",
+        "--no-color",
+        "--no-notes",
+        "abef0e5f5099574e3fdd4bc54da01078c8cc02c0..c61e67c8e23c5de284c33d4a1327369a1f7e9249",
+        "49dde2547e42502de6463115ccada58f462989b6..c99bdef4157d3a3de94e5929d6348ae2235e1d09"
+      ],
+      "code": 0,
+      "stdout": "1:  c61e67c = 1:  c61e67c pr\n"
+    },
+    {
+      "arguments": [
+        "range-diff",
+        "--no-color",
+        "--no-notes",
+        "abef0e5f5099574e3fdd4bc54da01078c8cc02c0..c61e67c8e23c5de284c33d4a1327369a1f7e9249",
+        "49dde2547e42502de6463115ccada58f462989b6..eacd99819abfac276f675da0f1bbdc79f2370549"
+      ],
+      "code": 0,
+      "stdout": "1:  c61e67c = 1:  c61e67c pr\n"
+    }
+  ],
+  "commits": {
+    "00feaa0949f9a82c8f06b945809e9dfb65576a10": {
+      "parents": [
+        "c61e67c8e23c5de284c33d4a1327369a1f7e9249"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "pr 2\n",
+      "files": {
+        "f": "100644 866afc15362eaf9d895cf47da5c343bff188a148",
+        "g": "100644 b00a0f1b675b8fc8b8aff62e13f2139842d025eb",
+        "h2": "100644 b00a0f1b675b8fc8b8aff62e13f2139842d025eb"
+      }
+    },
+    "12483c9f9c02c4fbff86b04ee5425b2c5c5b4dc8": {
+      "parents": [
+        "49dde2547e42502de6463115ccada58f462989b6"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "clash\n",
+      "files": {
+        "f": "100644 51458bb506360f3466dade0c550468840fdbb491",
+        "g": "100644 ac8d4addb63da2c9fef2c3b24e7159a6d7b4c3b2"
+      }
+    },
+    "17875440ffbaba3a0d39d311432650d40adb2821": {
+      "parents": [
+        "cb94dbf9235b220c8e1e58b1a37d8fb400646b56"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "pr 4\n",
+      "files": {
+        "f": "100644 866afc15362eaf9d895cf47da5c343bff188a148",
+        "g": "100644 b00a0f1b675b8fc8b8aff62e13f2139842d025eb",
+        "h2": "100644 b00a0f1b675b8fc8b8aff62e13f2139842d025eb",
+        "h3": "100644 b00a0f1b675b8fc8b8aff62e13f2139842d025eb",
+        "h4": "100644 b00a0f1b675b8fc8b8aff62e13f2139842d025eb"
+      }
+    },
+    "2878ec09779d7bffb793ab5be173ac83844d12f1": {
+      "parents": [
+        "17875440ffbaba3a0d39d311432650d40adb2821"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "pr 5\n",
+      "files": {
+        "f": "100644 866afc15362eaf9d895cf47da5c343bff188a148",
+        "g": "100644 b00a0f1b675b8fc8b8aff62e13f2139842d025eb",
+        "h2": "100644 b00a0f1b675b8fc8b8aff62e13f2139842d025eb",
+        "h3": "100644 b00a0f1b675b8fc8b8aff62e13f2139842d025eb",
+        "h4": "100644 b00a0f1b675b8fc8b8aff62e13f2139842d025eb",
+        "h5": "100644 b00a0f1b675b8fc8b8aff62e13f2139842d025eb"
+      }
+    },
+    "3872b44d51d1ac11e41809a25a4be041b337e2df": {
+      "parents": [
+        "6b88f754cd5dd5a95cacb4415d412af9f49cdc18",
+        "49dde2547e42502de6463115ccada58f462989b6"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "Merge branch 'main' into topic\n",
+      "files": {
+        "f": "100644 866afc15362eaf9d895cf47da5c343bff188a148",
+        "g": "100644 ac8d4addb63da2c9fef2c3b24e7159a6d7b4c3b2"
+      }
+    },
+    "49dde2547e42502de6463115ccada58f462989b6": {
+      "parents": [
+        "abef0e5f5099574e3fdd4bc54da01078c8cc02c0"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "target\n",
+      "files": {
+        "f": "100644 b00a0f1b675b8fc8b8aff62e13f2139842d025eb",
+        "g": "100644 ac8d4addb63da2c9fef2c3b24e7159a6d7b4c3b2"
+      }
+    },
+    "60e757bd3819f828eb6a9ce7e50659492cd098b5": {
+      "parents": [
+        "b1ec4c9774f52ba98c9ef96f1dd2d2e7023c3865"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "pr 7\n",
+      "files": {
+        "f": "100644 866afc15362eaf9d895cf47da5c343bff188a148",
+        "g": "100644 b00a0f1b675b8fc8b8aff62e13f2139842d025eb",
+        "h2": "100644 b00a0f1b675b8fc8b8aff62e13f2139842d025eb",
+        "h3": "100644 b00a0f1b675b8fc8b8aff62e13f2139842d025eb",
+        "h4": "100644 b00a0f1b675b8fc8b8aff62e13f2139842d025eb",
+        "h5": "100644 b00a0f1b675b8fc8b8aff62e13f2139842d025eb",
+        "h6": "100644 b00a0f1b675b8fc8b8aff62e13f2139842d025eb",
+        "h7": "100644 b00a0f1b675b8fc8b8aff62e13f2139842d025eb"
+      }
+    },
+    "6b88f754cd5dd5a95cacb4415d412af9f49cdc18": {
+      "parents": [
+        "abef0e5f5099574e3fdd4bc54da01078c8cc02c0"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "pr, reworded\n",
+      "files": {
+        "f": "100644 866afc15362eaf9d895cf47da5c343bff188a148",
+        "g": "100644 b00a0f1b675b8fc8b8aff62e13f2139842d025eb"
+      }
+    },
+    "9b419b2d13313cf6b6d62e9858595948e5320467": {
+      "parents": [
+        "60e757bd3819f828eb6a9ce7e50659492cd098b5"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "pr 8\n",
+      "files": {
+        "f": "100644 866afc15362eaf9d895cf47da5c343bff188a148",
+        "g": "100644 b00a0f1b675b8fc8b8aff62e13f2139842d025eb",
+        "h2": "100644 b00a0f1b675b8fc8b8aff62e13f2139842d025eb",
+        "h3": "100644 b00a0f1b675b8fc8b8aff62e13f2139842d025eb",
+        "h4": "100644 b00a0f1b675b8fc8b8aff62e13f2139842d025eb",
+        "h5": "100644 b00a0f1b675b8fc8b8aff62e13f2139842d025eb",
+        "h6": "100644 b00a0f1b675b8fc8b8aff62e13f2139842d025eb",
+        "h7": "100644 b00a0f1b675b8fc8b8aff62e13f2139842d025eb",
+        "h8": "100644 b00a0f1b675b8fc8b8aff62e13f2139842d025eb"
+      }
+    },
+    "9f7a2d4c1a263701f41910ae88f1422984802a13": {
+      "parents": [
+        "eb56506bb9624ae0e629f8842c507675a0fcdc1f"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "extra\n",
+      "files": {
+        "f": "100644 866afc15362eaf9d895cf47da5c343bff188a148",
+        "g": "100644 ac8d4addb63da2c9fef2c3b24e7159a6d7b4c3b2",
+        "h10": "100644 b00a0f1b675b8fc8b8aff62e13f2139842d025eb",
+        "h2": "100644 b00a0f1b675b8fc8b8aff62e13f2139842d025eb",
+        "h3": "100644 b00a0f1b675b8fc8b8aff62e13f2139842d025eb",
+        "h4": "100644 b00a0f1b675b8fc8b8aff62e13f2139842d025eb",
+        "h5": "100644 b00a0f1b675b8fc8b8aff62e13f2139842d025eb",
+        "h6": "100644 b00a0f1b675b8fc8b8aff62e13f2139842d025eb",
+        "h7": "100644 b00a0f1b675b8fc8b8aff62e13f2139842d025eb",
+        "h8": "100644 b00a0f1b675b8fc8b8aff62e13f2139842d025eb",
+        "h9": "100644 b00a0f1b675b8fc8b8aff62e13f2139842d025eb"
+      }
+    },
+    "a40fb446dd7aced5858a1ddb507b1cb23bc00398": {
+      "parents": [
+        "9b419b2d13313cf6b6d62e9858595948e5320467"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "pr 9\n",
+      "files": {
+        "f": "100644 866afc15362eaf9d895cf47da5c343bff188a148",
+        "g": "100644 b00a0f1b675b8fc8b8aff62e13f2139842d025eb",
+        "h2": "100644 b00a0f1b675b8fc8b8aff62e13f2139842d025eb",
+        "h3": "100644 b00a0f1b675b8fc8b8aff62e13f2139842d025eb",
+        "h4": "100644 b00a0f1b675b8fc8b8aff62e13f2139842d025eb",
+        "h5": "100644 b00a0f1b675b8fc8b8aff62e13f2139842d025eb",
+        "h6": "100644 b00a0f1b675b8fc8b8aff62e13f2139842d025eb",
+        "h7": "100644 b00a0f1b675b8fc8b8aff62e13f2139842d025eb",
+        "h8": "100644 b00a0f1b675b8fc8b8aff62e13f2139842d025eb",
+        "h9": "100644 b00a0f1b675b8fc8b8aff62e13f2139842d025eb"
+      }
+    },
+    "abef0e5f5099574e3fdd4bc54da01078c8cc02c0": {
+      "parents": [],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "base\n",
+      "files": {
+        "f": "100644 b00a0f1b675b8fc8b8aff62e13f2139842d025eb",
+        "g": "100644 b00a0f1b675b8fc8b8aff62e13f2139842d025eb"
+      }
+    },
+    "b1ec4c9774f52ba98c9ef96f1dd2d2e7023c3865": {
+      "parents": [
+        "2878ec09779d7bffb793ab5be173ac83844d12f1"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "pr 6\n",
+      "files": {
+        "f": "100644 866afc15362eaf9d895cf47da5c343bff188a148",
+        "g": "100644 b00a0f1b675b8fc8b8aff62e13f2139842d025eb",
+        "h2": "100644 b00a0f1b675b8fc8b8aff62e13f2139842d025eb",
+        "h3": "100644 b00a0f1b675b8fc8b8aff62e13f2139842d025eb",
+        "h4": "100644 b00a0f1b675b8fc8b8aff62e13f2139842d025eb",
+        "h5": "100644 b00a0f1b675b8fc8b8aff62e13f2139842d025eb",
+        "h6": "100644 b00a0f1b675b8fc8b8aff62e13f2139842d025eb"
+      }
+    },
+    "bf6660cc8fb69ecc2701bb6023c5213a72a9b132": {
+      "parents": [
+        "c61e67c8e23c5de284c33d4a1327369a1f7e9249",
+        "49dde2547e42502de6463115ccada58f462989b6"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "Merge branch 'main' into topic\n",
+      "files": {
+        "f": "100644 866afc15362eaf9d895cf47da5c343bff188a148",
+        "g": "100644 e66459dd200be6380bf3d713e43527fceeb631c7"
+      }
+    },
+    "c61e67c8e23c5de284c33d4a1327369a1f7e9249": {
+      "parents": [
+        "abef0e5f5099574e3fdd4bc54da01078c8cc02c0"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "pr\n",
+      "files": {
+        "f": "100644 866afc15362eaf9d895cf47da5c343bff188a148",
+        "g": "100644 b00a0f1b675b8fc8b8aff62e13f2139842d025eb"
+      }
+    },
+    "c99bdef4157d3a3de94e5929d6348ae2235e1d09": {
+      "parents": [
+        "c61e67c8e23c5de284c33d4a1327369a1f7e9249",
+        "49dde2547e42502de6463115ccada58f462989b6"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "Merge branch 'main' into topic\n",
+      "files": {
+        "f": "100644 866afc15362eaf9d895cf47da5c343bff188a148",
+        "g": "100644 ac8d4addb63da2c9fef2c3b24e7159a6d7b4c3b2"
+      }
+    },
+    "cb94dbf9235b220c8e1e58b1a37d8fb400646b56": {
+      "parents": [
+        "00feaa0949f9a82c8f06b945809e9dfb65576a10"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "pr 3\n",
+      "files": {
+        "f": "100644 866afc15362eaf9d895cf47da5c343bff188a148",
+        "g": "100644 b00a0f1b675b8fc8b8aff62e13f2139842d025eb",
+        "h2": "100644 b00a0f1b675b8fc8b8aff62e13f2139842d025eb",
+        "h3": "100644 b00a0f1b675b8fc8b8aff62e13f2139842d025eb"
+      }
+    },
+    "ce59894998b8ac21026dbc8e99891f580c2447e0": {
+      "parents": [
+        "abef0e5f5099574e3fdd4bc54da01078c8cc02c0",
+        "49dde2547e42502de6463115ccada58f462989b6"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "Merge branch 'main' into side\n",
+      "files": {
+        "f": "100644 b00a0f1b675b8fc8b8aff62e13f2139842d025eb",
+        "g": "100644 b00a0f1b675b8fc8b8aff62e13f2139842d025eb"
+      }
+    },
+    "eac8fa02805fdeefe056a7590b82374258f07bba": {
+      "parents": [
+        "c61e67c8e23c5de284c33d4a1327369a1f7e9249",
+        "12483c9f9c02c4fbff86b04ee5425b2c5c5b4dc8"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "Merge branch 'main' into topic\n\n# Conflicts:\n#\tf\n",
+      "files": {
+        "f": "100644 619f1f7add55681e10cd2f080cde6cd79df9079d",
+        "g": "100644 ac8d4addb63da2c9fef2c3b24e7159a6d7b4c3b2"
+      }
+    },
+    "eacd99819abfac276f675da0f1bbdc79f2370549": {
+      "parents": [
+        "c61e67c8e23c5de284c33d4a1327369a1f7e9249",
+        "ce59894998b8ac21026dbc8e99891f580c2447e0"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "Merge branch 'side' into topic\n",
+      "files": {
+        "f": "100644 866afc15362eaf9d895cf47da5c343bff188a148",
+        "g": "100644 b00a0f1b675b8fc8b8aff62e13f2139842d025eb"
+      }
+    },
+    "eb56506bb9624ae0e629f8842c507675a0fcdc1f": {
+      "parents": [
+        "a40fb446dd7aced5858a1ddb507b1cb23bc00398",
+        "49dde2547e42502de6463115ccada58f462989b6"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "Merge branch 'main' into topic\n",
+      "files": {
+        "f": "100644 866afc15362eaf9d895cf47da5c343bff188a148",
+        "g": "100644 ac8d4addb63da2c9fef2c3b24e7159a6d7b4c3b2",
+        "h2": "100644 b00a0f1b675b8fc8b8aff62e13f2139842d025eb",
+        "h3": "100644 b00a0f1b675b8fc8b8aff62e13f2139842d025eb",
+        "h4": "100644 b00a0f1b675b8fc8b8aff62e13f2139842d025eb",
+        "h5": "100644 b00a0f1b675b8fc8b8aff62e13f2139842d025eb",
+        "h6": "100644 b00a0f1b675b8fc8b8aff62e13f2139842d025eb",
+        "h7": "100644 b00a0f1b675b8fc8b8aff62e13f2139842d025eb",
+        "h8": "100644 b00a0f1b675b8fc8b8aff62e13f2139842d025eb",
+        "h9": "100644 b00a0f1b675b8fc8b8aff62e13f2139842d025eb"
+      }
+    }
+  },
+  "blobs": {
+    "51458bb506360f3466dade0c550468840fdbb491": "uno\ntwo\nthree\nfour\nfive\nsix\nseven\neight\n",
+    "619f1f7add55681e10cd2f080cde6cd79df9079d": "ONE\nuno\ntwo\nthree\nfour\nfive\nsix\nseven\neight\n",
+    "866afc15362eaf9d895cf47da5c343bff188a148": "ONE\ntwo\nthree\nfour\nfive\nsix\nseven\neight\n",
+    "ac8d4addb63da2c9fef2c3b24e7159a6d7b4c3b2": "one\ntwo\nthree\nfour\nfive\nsix\nseven\nEIGHT\n",
+    "b00a0f1b675b8fc8b8aff62e13f2139842d025eb": "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\n",
+    "e66459dd200be6380bf3d713e43527fceeb631c7": "slipped in\n"
+  }
+}

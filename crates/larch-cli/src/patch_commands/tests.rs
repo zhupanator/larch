@@ -3,10 +3,13 @@
 #[cfg(test)]
 pub mod patch_commands_tests {
     use super::super::*;
-    use crate::programs::Programs;
-    use crate::release_plugin_runtime::write_runtime_inputs;
-    use larch_adapters::TokioProcessRunner;
-    use larch_test_support::git;
+    use crate::{
+        programs::Programs, release_plugin_runtime::write_runtime_inputs,
+        release_worktree::tests::of_worktrees,
+    };
+    use larch_test_support::{
+        AnsweringRunner, ProcessOutputBuilder, RunFolder, git, git_try, prepared,
+    };
     use std::{
         cell::{Cell, RefCell},
         os::unix::fs::symlink,
@@ -118,13 +121,14 @@ pub mod patch_commands_tests {
             match arguments {
                 ["--version"] => Ok(format!("larch {VERSION}")),
                 ["bootstrap", "self-check"] => {
-                    let printed = self.self_check.clone().unwrap_or_else(|| {
-                        Ok(self_check(larch_adapters::build_metadata().target()))
-                    })?;
+                    let Some(printed) = self.self_check.clone() else {
+                        return Ok(self_check(larch_adapters::build_metadata().target()));
+                    };
+                    // How a wrong answer is read is part of its test.
                     let program = executable.with_file_name("self-check");
                     larch_test_support::write_program(
                         &program,
-                        &format!("#!/bin/sh\necho '{printed}'\n"),
+                        &format!("#!/bin/sh\necho '{}'\n", printed?),
                     );
                     release_build::reported(&program, arguments)
                 }
@@ -139,7 +143,7 @@ pub mod patch_commands_tests {
 
     /// A clone with a release, two merged fixes and the installed release.
     pub struct Fixture {
-        directory: tempfile::TempDir,
+        directory: RunFolder,
         /// The patches directory by a path with a link in it.
         linked: Option<PathBuf>,
         base: Base,
@@ -172,50 +176,9 @@ pub mod patch_commands_tests {
         }
 
         fn with(skill: Option<&Path>) -> Self {
-            let directory = tempfile::tempdir().expect("directory");
-            let repo = directory.path().join("repo");
-            fs::create_dir(&repo).expect("repository");
-            git(&repo, &["init", "--quiet", "--initial-branch=main"]);
-            git(&repo, &["config", "user.email", "test@example.invalid"]);
-            git(&repo, &["config", "user.name", "Larch Test"]);
-            write_runtime_inputs(&repo);
-            if let Some(skill) = skill {
-                copy_tree(skill, &repo.join("skills/implement-epic"));
-            }
-            fs::write(
-                repo.join(".claude-plugin/plugin.json"),
-                format!("{{\n  \"name\": \"larch\",\n  \"version\": \"{VERSION}\"\n}}\n"),
-            )
-            .expect("manifest");
-            write_program(&repo.join("scripts/larch.sh"), LAUNCHER);
-            fs::write(repo.join(".gitignore"), "/target/\n/plugin/\n").expect("ignore file");
-            fs::write(repo.join(BUG), "division by zero\n").expect("bug");
-            git(&repo, &["add", "--all"]);
-            git(&repo, &["commit", "--quiet", "-m", "release"]);
-            let source = git(&repo, &["rev-parse", "HEAD"]);
-            let mut fixes = Vec::new();
-            for number in 1..=2 {
-                fs::write(repo.join(format!("later-{number}")), "later\n").expect("later");
-                git(&repo, &["add", "--all"]);
-                git(&repo, &["commit", "--quiet", "-m", "a merged fix"]);
-                fixes.push(git(&repo, &["rev-parse", "HEAD"]));
-            }
-            git(&repo, &["remote", "add", "origin", LARCH_URL]);
-            git(&repo, &["checkout", "--quiet", "--detach", &source]);
-            let root = RepositoryRoot::resolve(Some(&repo)).expect("root");
-            release_plugin_runtime::generate_projection(&root, &root.path().join("plugin"))
-                .expect("projection");
-            git(&repo, &["add", "--force", "plugin"]);
-            git(&repo, &["commit", "--quiet", "-m", "projection"]);
-            let base = Base {
-                version: VERSION.to_owned(),
-                projection: git(&repo, &["rev-parse", "HEAD"]),
-                source,
-            };
-            let installed = directory.path().join("installed");
-            release_plugin_runtime::generate_projection(&root, &installed)
-                .expect("installed release");
-            write_program(&installed.join(EXECUTABLE), &executable("division by zero"));
+            let key = if skill.is_some() { "with a skill" } else { "" };
+            let (directory, (base, fixes)) =
+                prepared(key, |directory| build_release(directory, skill));
             Self {
                 directory,
                 linked: None,
@@ -223,8 +186,7 @@ pub mod patch_commands_tests {
                 fixes,
                 runtime: LarchRuntime::new().expect("runtime"),
                 cancellation: Cancellation::new(),
-                // A whole run that takes the fixture has its own answers.
-                runner: Programs::asking(Arc::new(TokioProcessRunner::default())),
+                runner: Programs::asking(Arc::new(AnsweringRunner::git_in_process(of_worktrees))),
             }
         }
 
@@ -300,7 +262,7 @@ pub mod patch_commands_tests {
                 .map(|(name, _)| name)
                 .collect();
             assert_eq!(left, Vec::<String>::new());
-            let worktrees = installed_git(&self.repo(), &["worktree", "list", "--porcelain"]);
+            let worktrees = git(&self.repo(), &["worktree", "list", "--porcelain"]);
             assert_eq!(worktrees.matches("worktree ").count(), 1, "{worktrees}");
         }
 
@@ -343,20 +305,49 @@ pub mod patch_commands_tests {
         }
     }
 
-    /// The installed `git`: what it keeps of a build's worktree is the subject.
-    fn installed_git(directory: &Path, arguments: &[&str]) -> String {
-        let output = Command::new("git") // lint-subprocess-via-runner: ok test-only Git fixture
-            .arg("-C")
-            .arg(directory)
-            .args(arguments)
-            .output()
-            .expect("run git");
-        assert!(
-            output.status.success(),
-            "git {arguments:?}: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        String::from_utf8_lossy(&output.stdout).trim().to_owned()
+    /// What a [`Fixture`] begins with in `directory`: its base and the merged fixes.
+    fn build_release(directory: &Path, skill: Option<&Path>) -> (Base, Vec<String>) {
+        let repo = directory.join("repo");
+        fs::create_dir(&repo).expect("repository");
+        git(&repo, &["init", "--quiet"]);
+        write_runtime_inputs(&repo);
+        if let Some(skill) = skill {
+            copy_tree(skill, &repo.join("skills/implement-epic"));
+        }
+        fs::write(
+            repo.join(".claude-plugin/plugin.json"),
+            format!("{{\n  \"name\": \"larch\",\n  \"version\": \"{VERSION}\"\n}}\n"),
+        )
+        .expect("manifest");
+        write_program(&repo.join("scripts/larch.sh"), LAUNCHER);
+        fs::write(repo.join(".gitignore"), "/target/\n/plugin/\n").expect("ignore file");
+        fs::write(repo.join(BUG), "division by zero\n").expect("bug");
+        git(&repo, &["add", "--all"]);
+        git(&repo, &["commit", "--quiet", "-m", "release"]);
+        let source = git(&repo, &["rev-parse", "HEAD"]);
+        let mut fixes = Vec::new();
+        for number in 1..=2 {
+            fs::write(repo.join(format!("later-{number}")), "later\n").expect("later");
+            git(&repo, &["add", "--all"]);
+            git(&repo, &["commit", "--quiet", "-m", "a merged fix"]);
+            fixes.push(git(&repo, &["rev-parse", "HEAD"]));
+        }
+        git(&repo, &["remote", "add", "origin", LARCH_URL]);
+        git(&repo, &["checkout", "--quiet", "--detach", &source]);
+        let root = RepositoryRoot::resolve(Some(&repo)).expect("root");
+        release_plugin_runtime::generate_projection(&root, &root.path().join("plugin"))
+            .expect("projection");
+        git(&repo, &["add", "--force", "plugin"]);
+        git(&repo, &["commit", "--quiet", "-m", "projection"]);
+        let base = Base {
+            version: VERSION.to_owned(),
+            projection: git(&repo, &["rev-parse", "HEAD"]),
+            source,
+        };
+        let installed = directory.join("installed");
+        release_plugin_runtime::generate_projection(&root, &installed).expect("installed release");
+        write_program(&installed.join(EXECUTABLE), &executable("division by zero"));
+        (base, fixes)
     }
 
     fn stdout(command: &mut Command) -> String {
@@ -537,10 +528,10 @@ pub mod patch_commands_tests {
 
     #[test]
     fn files_that_are_not_in_the_source_commit_never_reach_a_copy() {
-        let fixture = Fixture::new();
+        let mut fixture = Fixture::new();
         let repo = fixture.repo();
         fixture.adapt(&fixture.fixes[0], "one half\n");
-        let one = &fixture.fixes[..1];
+        let one = &fixture.fixes[..1].to_vec();
         let changing = Scripted {
             changes: Some("LICENSE"),
             ..Scripted::default()
@@ -549,14 +540,20 @@ pub mod patch_commands_tests {
         assert_eq!(changing.compiled.get(), 1);
 
         let host = Scripted::default();
-        let hooks = repo.join(".git/hooks");
-        fs::create_dir(&hooks).expect("hooks");
-        larch_test_support::write_program(
-            &hooks.join("post-checkout"),
-            "#!/bin/sh\necho changed >LICENSE\n",
-        );
+        // As a hook of the checkout may do (`tests/release_worktree_git.rs`).
+        let git_with_a_hook = Programs::asking(Arc::new(AnsweringRunner::new(|asked| {
+            let line = asked.line();
+            let arguments = line.strip_prefix(&["git"])?;
+            of_worktrees(arguments).then_some(())?;
+            git_try(&asked.directory, arguments).expect("git");
+            if let ["worktree", "add", _, path, _] = arguments {
+                fs::write(Path::new(path).join("LICENSE"), "changed\n").expect("the hook");
+            }
+            Some(ProcessOutputBuilder::success().build())
+        })));
+        let git_alone = std::mem::replace(&mut fixture.runner, git_with_a_hook);
         fixture.refused(one, &host, "changed at its checkout");
-        fs::remove_dir_all(&hooks).expect("remove");
+        fixture.runner = git_alone;
         for (set, unset) in [
             ("--assume-unchanged", "--no-assume-unchanged"),
             ("--skip-worktree", "--no-skip-worktree"),
@@ -606,6 +603,11 @@ pub mod patch_commands_tests {
             fixture.refused(&fixture.fixes[..1], &host, why);
             assert_eq!(host.compiled.get(), 1);
         }
+        let right = Scripted {
+            self_check: Some(Ok(self_check(larch_adapters::build_metadata().target()))),
+            ..Scripted::default()
+        };
+        fixture.build(&fixture.fixes[..1], &right).expect("a copy");
     }
 
     #[test]

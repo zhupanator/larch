@@ -1121,9 +1121,7 @@ mod tests {
 
     /// Build a repository whose declared upstream base scope is readable.
     fn upstream_repository() -> GitRepository {
-        let repository = GitRepository::builder(GitFixture::Refs)
-            .build()
-            .expect("git refs fixture");
+        let repository = GitRepository::in_process(GitFixture::Refs);
         let updated = repository
             .git(["update-ref", "refs/remotes/upstream/main", "HEAD"])
             .expect("update upstream ref");

@@ -3,11 +3,11 @@
 use std::{
     fs,
     path::{Path, PathBuf},
-    process::{Command as ProcessCommand, Output},
+    process::Output,
 };
 
 use assert_cmd::Command;
-use tempfile::TempDir;
+use larch_test_support::{RunFolder, git, installed_git, prepared};
 
 fn larch(tmpdir: &Path) -> Command {
     let mut command = Command::cargo_bin("larch").expect("larch binary");
@@ -121,29 +121,24 @@ fn set_stub_mode(plugin: &Path, mode: &str) {
     .expect("stub mode");
 }
 
-fn init_repo(root: &Path) {
-    for args in [
-        vec!["init", "-q", "-b", "feature/pre-fix"],
-        vec!["config", "user.email", "test@example.com"],
-        vec!["config", "user.name", "Test"],
-        vec!["config", "commit.gpgsign", "false"],
-    ] {
-        git(root, &args);
-    }
-    fs::write(root.join("tracked.txt"), "tracked\n").expect("tracked");
-    git(root, &["add", "tracked.txt"]);
-    git(root, &["commit", "-qm", "initial"]);
-}
-
-fn git(root: &Path, arguments: &[&str]) {
-    assert!(
-        ProcessCommand::new("git")
-            .args(arguments)
-            .current_dir(root)
-            .status()
-            .expect("git")
-            .success()
-    );
+/// A folder with a repository in `place`, on the branch `feature/pre-fix`.
+fn repository(place: &str) -> RunFolder {
+    let (folder, ()) = prepared(place, |root| {
+        let repo = root.join(place);
+        fs::create_dir_all(&repo).expect("repo");
+        for args in [
+            &["init", "-q", "-b", "feature/pre-fix"][..],
+            &["config", "user.email", "test@example.com"],
+            &["config", "user.name", "Test"],
+            &["config", "commit.gpgsign", "false"],
+        ] {
+            installed_git(&repo, args);
+        }
+        fs::write(repo.join("tracked.txt"), "tracked\n").expect("tracked");
+        installed_git(&repo, &["add", "tracked.txt"]);
+        installed_git(&repo, &["commit", "-qm", "initial"]);
+    });
+    folder
 }
 
 fn pre_fix(root: &Path, tmpdir: &Path, plugin: &Path) -> Output {
@@ -168,28 +163,20 @@ fn pre_fix_with_mode(root: &Path, tmpdir: &Path, plugin: &Path, mode: &str) -> O
 }
 
 struct DriverFixture {
-    root: TempDir,
+    root: RunFolder,
     repo: PathBuf,
     tmpdir: PathBuf,
     plugin: PathBuf,
 }
 
 fn driver_fixture(plan: Option<&str>) -> DriverFixture {
-    let root = TempDir::new().expect("root");
+    let root = repository("repo");
     let repo = root.path().join("repo");
     let tmpdir = root.path().join("tmp");
-    fs::create_dir_all(&repo).expect("repo");
     fs::create_dir_all(&tmpdir).expect("tmpdir");
-    init_repo(&repo);
-    let head = ProcessCommand::new("git")
-        .args(["rev-parse", "HEAD"])
-        .current_dir(&repo)
-        .output()
-        .expect("head");
-    assert!(head.status.success());
-    fs::write(
+        fs::write(
         tmpdir.join("step2-baseline.txt"),
-        output_text(&head.stdout).trim(),
+        git(&repo, &["rev-parse", "HEAD"]),
     )
     .expect("baseline");
     fs::write(tmpdir.join("session-id"), "ship-pre-driver-contract\n").expect("session id");
@@ -222,7 +209,7 @@ fn pre_driver(fixture: &DriverFixture, mode: &str) -> Output {
 
 #[test]
 fn help_matches_the_frozen_argparse_contracts() {
-    let tmp = TempDir::new().expect("tmp");
+    let tmp = RunFolder::new();
     for (verb, expected) in [
         (
             "route-exit",
@@ -273,7 +260,7 @@ fn ship_commands_fail_closed_without_a_tmpdir() {
 
 #[test]
 fn route_exit_classifies_success_and_writes_the_handoff() {
-    let tmp = TempDir::new().expect("tmp");
+    let tmp = RunFolder::new();
     write_result(tmp.path(), "BGJOB_RC=0\noutcome=OK\n");
     let output = ship(tmp.path(), &["ship", "route-exit"]);
     assert!(output.status.success());
@@ -286,7 +273,7 @@ fn route_exit_classifies_success_and_writes_the_handoff() {
 
 #[test]
 fn route_exit_preserves_ci_fix_evidence_and_scope() {
-    let tmp = TempDir::new().expect("tmp");
+    let tmp = RunFolder::new();
     write_result(
         tmp.path(),
         "BGJOB_RC=3\noutcome=NEEDS_USER_INPUT\nNEEDS_USER_REASON=main-ci-fail\nFAILED_RUN_ID=77\nFAILED_JOBS_COUNT=2\nCI_ERRORS_FILE=/tmp/errors.md\n",
@@ -350,7 +337,7 @@ fn route_exit_preserves_the_full_frozen_classification_table() {
         (3, "NEEDS_USER_INPUT", "operator-decision", "operator-bail"),
         (4, "STALLED", "", "stall"),
     ] {
-        let tmp = TempDir::new().expect("tmp");
+        let tmp = RunFolder::new();
         let reason_row = if reason.is_empty() {
             String::new()
         } else {
@@ -387,7 +374,7 @@ fn route_exit_rejects_incomplete_or_inconsistent_results() {
         "STEP=implement-step8-ship\r\nBGJOB_RC=0\r\noutcome=OK\r\n",
         "STEP=implement-step8-ship\n\nBGJOB_RC=0\noutcome=OK\n",
     ] {
-        let tmp = TempDir::new().expect("tmp");
+        let tmp = RunFolder::new();
         let bgjob = tmp.path().join("bgjob");
         fs::create_dir(&bgjob).expect("bgjob");
         fs::write(bgjob.join("implement-step8-ship.result.env"), body).expect("result");
@@ -397,7 +384,7 @@ fn route_exit_rejects_incomplete_or_inconsistent_results() {
         assert!(!tmp.path().join(".ship-route-exit-handoff.env").exists());
     }
 
-    let tmp = TempDir::new().expect("tmp");
+    let tmp = RunFolder::new();
     let output = ship(tmp.path(), &["ship", "route-exit"]);
     assert_eq!(output.status.code(), Some(2));
     assert!(output_text(&output.stderr).contains("invalid bgjob result env"));
@@ -405,7 +392,7 @@ fn route_exit_rejects_incomplete_or_inconsistent_results() {
 
 #[test]
 fn route_exit_writes_long_detail_distill_ledger_and_health_evidence() {
-    let tmp = TempDir::new().expect("tmp");
+    let tmp = RunFolder::new();
     let detail = "x".repeat(301);
     fs::write(tmp.path().join(".ship-pre-fix-rebase-ok"), "stale\n").expect("sentinel");
     write_result(
@@ -443,7 +430,7 @@ fn route_exit_writes_long_detail_distill_ledger_and_health_evidence() {
 
 #[test]
 fn route_exit_retries_no_checks_after_phase14_and_fails_on_unsafe_outputs() {
-    let tmp = TempDir::new().expect("tmp");
+    let tmp = RunFolder::new();
     write_result(
         tmp.path(),
         "BGJOB_RC=4\noutcome=STALLED\nDETAIL=no-ci-checks-observed\n",
@@ -453,14 +440,14 @@ fn route_exit_retries_no_checks_after_phase14_and_fails_on_unsafe_outputs() {
     assert!(output.status.success(), "{}", output_text(&output.stderr));
     assert_eq!(output_text(&output.stdout), "NEXT_ACTION=reship\n");
 
-    let retry_tmp = TempDir::new().expect("retry tmp");
+    let retry_tmp = RunFolder::new();
     fs::create_dir(retry_tmp.path().join("ship-pr-net-retries-python.count")).expect("count dir");
     write_result(retry_tmp.path(), "BGJOB_RC=6\noutcome=TRANSIENT_NETWORK\n");
     let retry = ship(retry_tmp.path(), &["ship", "route-exit"]);
     assert_eq!(retry.status.code(), Some(2));
     assert!(output_text(&retry.stderr).contains("transient retry counter"));
 
-    let handoff_tmp = TempDir::new().expect("handoff tmp");
+    let handoff_tmp = RunFolder::new();
     fs::create_dir(handoff_tmp.path().join(".ship-route-exit-handoff.env")).expect("handoff dir");
     write_result(handoff_tmp.path(), "BGJOB_RC=0\noutcome=OK\n");
     let handoff = ship(handoff_tmp.path(), &["ship", "route-exit"]);
@@ -470,7 +457,7 @@ fn route_exit_retries_no_checks_after_phase14_and_fails_on_unsafe_outputs() {
 
 #[test]
 fn route_exit_prefers_the_persisted_conflict_handoff() {
-    let tmp = TempDir::new().expect("tmp");
+    let tmp = RunFolder::new();
     write_result(tmp.path(), "BGJOB_RC=4\noutcome=STALLED\n");
     fs::write(
         tmp.path().join("ship-pr-state.sh"),
@@ -490,7 +477,7 @@ fn route_exit_prefers_the_persisted_conflict_handoff() {
 
 #[test]
 fn route_exit_fails_closed_and_clears_a_stale_handoff() {
-    let tmp = TempDir::new().expect("tmp");
+    let tmp = RunFolder::new();
     fs::write(tmp.path().join(".ship-route-exit-handoff.env"), "stale\n").expect("stale");
     write_result(tmp.path(), "BGJOB_RC=0\noutcome=OK\noutcome=forged\n");
     let output = ship(tmp.path(), &["ship", "route-exit"]);
@@ -502,7 +489,7 @@ fn route_exit_fails_closed_and_clears_a_stale_handoff() {
 
 #[test]
 fn fourth_transient_attempt_seeds_stall_without_sleeping() {
-    let tmp = TempDir::new().expect("tmp");
+    let tmp = RunFolder::new();
     let plugin = install_larch_stub(tmp.path());
     fs::write(tmp.path().join("ship-pr-net-retries-python.count"), "3\n").expect("count");
     write_result(tmp.path(), "BGJOB_RC=6\noutcome=TRANSIENT_NETWORK\n");
@@ -521,7 +508,7 @@ fn fourth_transient_attempt_seeds_stall_without_sleeping() {
 
 #[test]
 fn assessment_normalization_canonicalizes_order_and_strips_terminal_reason() {
-    let tmp = TempDir::new().expect("tmp");
+    let tmp = RunFolder::new();
     fs::write(
         tmp.path().join(".ship-route-exit-handoff.env"),
         "FAILED_RUN_ID=77\nNEEDS_USER_REASON=architectural-assessments\nNEXT_ACTION=assessments\nDETAIL=guidelines,invariants\n",
@@ -541,7 +528,7 @@ fn assessment_normalization_canonicalizes_order_and_strips_terminal_reason() {
 
 #[test]
 fn assessment_normalization_preserves_non_kv_lines_and_rejects_duplicates() {
-    let tmp = TempDir::new().expect("tmp");
+    let tmp = RunFolder::new();
     let handoff = tmp.path().join(".ship-route-exit-handoff.env");
     fs::write(
         &handoff,
@@ -567,8 +554,8 @@ fn assessment_normalization_preserves_non_kv_lines_and_rejects_duplicates() {
 
 #[test]
 fn assessment_normalization_rejects_unsafe_or_noncanonical_detail_files() {
-    let tmp = TempDir::new().expect("tmp");
-    let outside = TempDir::new().expect("outside");
+    let tmp = RunFolder::new();
+    let outside = RunFolder::new();
     let outside_detail = outside.path().join("detail.txt");
     fs::write(&outside_detail, "invariants").expect("outside detail");
     fs::write(
@@ -616,7 +603,7 @@ fn assessment_normalization_rejects_every_ambiguous_kind_shape() {
             "unsupported assessment kind",
         ),
     ] {
-        let tmp = TempDir::new().expect("tmp");
+        let tmp = RunFolder::new();
         fs::write(tmp.path().join(".ship-route-exit-handoff.env"), body).expect("handoff");
         let output = ship(tmp.path(), &["ship", "normalize-assessment-handoff"]);
         assert_eq!(output.status.code(), Some(2), "{body:?}");
@@ -630,10 +617,9 @@ fn assessment_normalization_rejects_every_ambiguous_kind_shape() {
 
 #[test]
 fn pre_fix_closed_pr_skips_every_git_mutation_but_writes_proof() {
-    let root = TempDir::new().expect("root");
+    let root = repository("");
     let tmpdir = root.path().join("tmp");
     fs::create_dir(&tmpdir).expect("tmpdir");
-    init_repo(root.path());
     let plugin = install_larch_stub(root.path());
     fs::write(
         tmpdir.join("ship-pr-state.sh"),
@@ -654,10 +640,9 @@ fn pre_fix_closed_pr_skips_every_git_mutation_but_writes_proof() {
 
 #[test]
 fn pre_fix_conflict_handoff_precedes_the_closed_pr_skip() {
-    let root = TempDir::new().expect("root");
+    let root = repository("");
     let tmpdir = root.path().join("tmp");
     fs::create_dir(&tmpdir).expect("tmpdir");
-    init_repo(root.path());
     let plugin = install_larch_stub(root.path());
     fs::write(
         tmpdir.join("ship-pr-state.sh"),
@@ -705,10 +690,9 @@ fn pre_fix_conflict_handoff_precedes_the_closed_pr_skip() {
 #[test]
 fn pre_fix_rebases_with_the_fork_aware_remote_pushes_and_increments_state() {
     for (forked, remote) in [("false", "origin"), ("true", "upstream")] {
-        let root = TempDir::new().expect("root");
+        let root = repository("");
         let tmpdir = root.path().join("tmp");
         fs::create_dir(&tmpdir).expect("tmpdir");
-        init_repo(root.path());
         let plugin = install_larch_stub(root.path());
         let events = root.path().join("events.log");
         fs::write(
@@ -741,7 +725,7 @@ fn pre_fix_rebases_with_the_fork_aware_remote_pushes_and_increments_state() {
 
 #[test]
 fn pre_fix_validates_tmpdir_state_branch_and_repository_before_rebasing() {
-    let outer = TempDir::new().expect("outer");
+    let outer = RunFolder::new();
     let missing = outer.path().join("missing");
     let missing_output = Command::cargo_bin("larch")
         .expect("larch binary")
@@ -757,10 +741,9 @@ fn pre_fix_validates_tmpdir_state_branch_and_repository_before_rebasing() {
     assert_eq!(missing_output.status.code(), Some(2));
     assert!(output_text(&missing_output.stderr).contains("existing directory"));
 
-    let root = TempDir::new().expect("root");
+    let root = repository("");
     let tmpdir = root.path().join("tmp");
     fs::create_dir(&tmpdir).expect("tmpdir");
-    init_repo(root.path());
     let plugin = install_larch_stub(root.path());
     let missing_state = pre_fix(root.path(), &tmpdir, &plugin);
     assert_eq!(missing_state.status.code(), Some(2));
@@ -794,7 +777,7 @@ fn pre_fix_validates_tmpdir_state_branch_and_repository_before_rebasing() {
         );
     }
 
-    git(root.path(), &["branch", "-m", "main"]);
+    installed_git(root.path(), &["branch", "-m", "main"]);
     fs::write(
         tmpdir.join("ship-pr-state.sh"),
         "BRANCH_NAME=main\nRUN_ID=run-8\nREPO=owner/repo\nFORKED_TARGET=false\n",
@@ -807,10 +790,9 @@ fn pre_fix_validates_tmpdir_state_branch_and_repository_before_rebasing() {
 
 #[test]
 fn pre_fix_resolves_the_checkout_from_the_session_when_cwd_is_omitted() {
-    let root = TempDir::new().expect("root");
+    let root = repository("");
     let tmpdir = root.path().join("tmp");
     fs::create_dir(&tmpdir).expect("tmpdir");
-    init_repo(root.path());
     let plugin = install_larch_stub(root.path());
     fs::write(
         tmpdir.join("session-env.sh"),
@@ -844,10 +826,9 @@ fn pre_fix_resolves_the_checkout_from_the_session_when_cwd_is_omitted() {
 
 #[test]
 fn pre_fix_handles_active_rebases_phase14_proof_and_unsafe_conflicts() {
-    let active = TempDir::new().expect("active");
+    let active = repository("");
     let active_tmp = active.path().join("tmp");
     fs::create_dir(&active_tmp).expect("tmpdir");
-    init_repo(active.path());
     let plugin = install_larch_stub(active.path());
     fs::write(
         active_tmp.join("ship-pr-state.sh"),
@@ -862,10 +843,9 @@ fn pre_fix_handles_active_rebases_phase14_proof_and_unsafe_conflicts() {
         "PRE_FIX_REBASE_STATUS=stall\nNEXT_ACTION=stall\n"
     );
 
-    let phase = TempDir::new().expect("phase");
+    let phase = repository("");
     let phase_tmp = phase.path().join("tmp");
     fs::create_dir(&phase_tmp).expect("tmpdir");
-    init_repo(phase.path());
     let plugin = install_larch_stub(phase.path());
     fs::write(
         phase_tmp.join("ship-pr-state.sh"),
@@ -910,10 +890,9 @@ fn pre_fix_maps_rebase_failures_and_conflicts_without_losing_detail() {
         ("push-conflict", "conflict", "conflict-fix", ""),
         ("push-fail", "stall", "stall", "push rebase failed"),
     ] {
-        let root = TempDir::new().expect("root");
+        let root = repository("");
         let tmpdir = root.path().join("tmp");
         fs::create_dir(&tmpdir).expect("tmpdir");
-        init_repo(root.path());
         let plugin = install_larch_stub(root.path());
         fs::write(
             tmpdir.join("ship-pr-state.sh"),
@@ -949,10 +928,9 @@ fn pre_fix_maps_rebase_failures_and_conflicts_without_losing_detail() {
 
 #[test]
 fn pre_fix_fails_closed_when_the_plugin_or_success_sentinel_disappears() {
-    let root = TempDir::new().expect("root");
+    let root = repository("");
     let tmpdir = root.path().join("tmp");
     fs::create_dir(&tmpdir).expect("tmpdir");
-    init_repo(root.path());
     let plugin = install_larch_stub(root.path());
     fs::write(
         tmpdir.join("ship-pr-state.sh"),
@@ -963,10 +941,9 @@ fn pre_fix_fails_closed_when_the_plugin_or_success_sentinel_disappears() {
     assert_eq!(output.status.code(), Some(2));
     assert!(output_text(&output.stderr).contains("handoff setup failed"));
 
-    let root = TempDir::new().expect("root");
+    let root = repository("");
     let tmpdir = root.path().join("tmp");
     fs::create_dir(&tmpdir).expect("tmpdir");
-    init_repo(root.path());
     let plugin = install_larch_stub(root.path());
     fs::write(
         tmpdir.join("ship-pr-state.sh"),
@@ -1091,7 +1068,7 @@ fn pre_driver_maps_seed_and_oos_failures_to_their_frozen_actions() {
 
 #[test]
 fn pre_driver_fails_closed_for_missing_repo_and_invalid_scope_state() {
-    let missing_root = TempDir::new().expect("tmp");
+    let missing_root = RunFolder::new();
     let plugin = install_larch_stub(missing_root.path());
     let output = larch(missing_root.path())
         .env("CLAUDE_PLUGIN_ROOT", plugin)
@@ -1129,12 +1106,7 @@ struct GovernanceFixture {
 
 fn governance_fixture() -> GovernanceFixture {
     let driver = driver_fixture(None);
-    let head = ProcessCommand::new("git")
-        .args(["rev-parse", "HEAD"])
-        .current_dir(&driver.repo)
-        .output()
-        .expect("head");
-    let target_base = output_text(&head.stdout).trim().to_owned();
+    let target_base = git(&driver.repo, &["rev-parse", "HEAD"]);
     git(
         &driver.repo,
         &["update-ref", "refs/remotes/origin/main", &target_base],
@@ -1245,7 +1217,7 @@ fn route_exit_routes_a_sole_stale_scope_to_a_bounded_governance_refresh() {
 
 #[test]
 fn route_exit_passes_a_named_governance_stall_detail_through() {
-    let tmp = TempDir::new().expect("tmp");
+    let tmp = RunFolder::new();
     write_result(
         tmp.path(),
         "BGJOB_RC=4\noutcome=STALLED\nDETAIL=migration governance blocked: stale-plan-body\n",

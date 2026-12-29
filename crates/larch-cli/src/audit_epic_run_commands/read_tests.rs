@@ -27,7 +27,7 @@ pub(super) mod audit_epic_run_read_tests {
             parse_utc,
         },
     };
-    use larch_test_support::FakeRunForge;
+    use larch_test_support::{FakeRunForge, RunFolder};
     use std::{
         fmt::Write as _,
         fs,
@@ -52,7 +52,7 @@ pub(super) mod audit_epic_run_read_tests {
     pub struct World {
         pub forge: Arc<FakeRunForge>,
         pub kind: ForgeKind,
-        run: tempfile::TempDir,
+        run: PathBuf,
     }
 
     impl Drop for World {
@@ -65,9 +65,18 @@ pub(super) mod audit_epic_run_read_tests {
 
     impl World {
         pub fn new(kind: ForgeKind, body: &str) -> Self {
-            let forge = Arc::new(FakeRunForge::new(kind));
-            let run = tempfile::tempdir().expect("run"); // lint-tempfile-dir: ok a disposable run directory per test
-            let world = Self { forge, kind, run };
+            let world = Self::on(kind, body, RunFolder::new().path().to_owned());
+            world.fresh_run();
+            world
+        }
+
+        /// A world whose run directory is `run`, as it is there.
+        pub fn on(kind: ForgeKind, body: &str, run: PathBuf) -> Self {
+            let world = Self {
+                forge: Arc::new(FakeRunForge::new(kind)),
+                kind,
+                run,
+            };
             world
                 .forge
                 .add_issue(world.epic(), "[EPIC] Ship", &world.own(body));
@@ -78,7 +87,6 @@ pub(super) mod audit_epic_run_read_tests {
             // No binding of this machine's own is found.
             let home = world.path().join("home").display().to_string();
             set_test_env(Some([("HOME".to_owned(), home)].into()));
-            world.fresh_run();
             world
         }
 
@@ -127,13 +135,13 @@ pub(super) mod audit_epic_run_read_tests {
         }
 
         /// Give the audit an unread run directory.
-        fn fresh_run(&self) {
+        pub fn fresh_run(&self) {
             self.fresh_run_on("forge.test");
         }
 
         /// [`Self::fresh_run`] for an audit that started on `host`.
         fn fresh_run_on(&self, host: &str) {
-            for entry in fs::read_dir(self.run.path()).expect("run").flatten() {
+            for entry in fs::read_dir(&self.run).expect("run").flatten() {
                 if entry.path().is_dir() {
                     fs::remove_dir_all(entry.path()).expect("remove");
                 } else {
@@ -157,7 +165,7 @@ pub(super) mod audit_epic_run_read_tests {
                 },
                 read: None,
             };
-            fs::write(self.run.path().join(RUN_FILE), facts.render()).expect("run.tsv");
+            fs::write(self.run.join(RUN_FILE), facts.render()).expect("run.tsv");
         }
 
         fn set_body(&self, body: &str) {
@@ -218,11 +226,11 @@ pub(super) mod audit_epic_run_read_tests {
         }
 
         pub fn path(&self) -> PathBuf {
-            self.run.path().to_path_buf()
+            self.run.clone()
         }
 
         pub fn file(&self, name: &str) -> String {
-            fs::read_to_string(self.run.path().join(name))
+            fs::read_to_string(self.run.join(name))
                 .unwrap_or_else(|error| panic!("{name}: {error}"))
         }
 
@@ -348,7 +356,7 @@ Instead: nothing
     fn dump(world: &World, lines: &[String]) -> String {
         let base = world.path().display().to_string();
         let mut text = lines.join("\n") + "\n";
-        let mut names: Vec<String> = fs::read_dir(world.run.path())
+        let mut names: Vec<String> = fs::read_dir(&world.run)
             .expect("run")
             .flatten()
             .map(|entry| entry.file_name().to_string_lossy().into_owned())

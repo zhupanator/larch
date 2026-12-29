@@ -92,6 +92,11 @@ fn spellings(folder: &Path) -> io::Result<Vec<String>> {
         ways.push(given);
         ways.sort_by_key(|way| std::cmp::Reverse(way.len()));
     }
+    // Git escapes these in its settings, so no search would find the path there.
+    let escaped = |letter: char| letter.is_control() || matches!(letter, '"' | '\\');
+    if let Some(way) = ways.iter().find(|way| way.contains(escaped)) {
+        return Err(other(format!("git would escape a setup's path: {way:?}")));
+    }
     Ok(ways)
 }
 
@@ -464,6 +469,16 @@ mod tests {
             file.set_modified(date).expect("date");
         });
         assert_eq!(git(copy.path(), &["status", "--porcelain"]), "AM a");
+    }
+
+    #[test]
+    fn a_path_that_git_would_escape_is_refused() {
+        let folder = RunFolder::new();
+        for name in ["a\"b", "a\\b", "a\nb", "a\tb", "a\u{8}b"] {
+            let odd = folder.path().join(name);
+            fs::create_dir(&odd).expect("folder");
+            assert!(super::spellings(&odd).is_err(), "{name:?}");
+        }
     }
 
     #[test]

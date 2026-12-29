@@ -11,8 +11,8 @@
 
 use super::{GitHubCompletionError, OctocrabGitHubService, collect_bounded_response};
 use larch_core::{
-    ArtifactAttestationRequest, ImmutableReleaseAttestationRequest, ProcessCancellation, SafeText,
-    VerifiedArtifactAttestation, VerifiedReleaseAttestation,
+    ArtifactAttestationRequest, ImmutableReleaseAttestationRequest, ProcessCancellation,
+    RELEASE_REPOSITORY, SafeText, VerifiedArtifactAttestation, VerifiedReleaseAttestation,
 };
 use serde::Deserialize;
 use sigstore_trust_root::{SigstoreInstance, TrustedRoot, TufConfig};
@@ -31,8 +31,6 @@ use tokio::sync::OnceCell;
 use url::Url;
 use x509_cert::{Certificate, der::Decode};
 
-const REPOSITORY: &str = "zhupanov/larch";
-const REPOSITORY_URL: &str = "https://github.com/zhupanov/larch";
 const WORKFLOW_PATH: &str = ".github/workflows/rust-release-assets.yaml";
 const OIDC_ISSUER: &str = "https://token.actions.githubusercontent.com";
 const GITHUB_HOSTED: &str = "github-hosted";
@@ -202,6 +200,26 @@ impl TrustDomain {
 type FixedRoots<'a> =
     Box<dyn Fn(TrustDomain) -> Result<TrustedRoot, AttestationServiceError> + Send + Sync + 'a>;
 
+/// The repository that must have built and published what is verified.
+///
+/// Production always requires [`RELEASE_REPOSITORY`]. Only tests can require
+/// another one, to check the signatures of bundles that an earlier repository
+/// published.
+#[derive(Clone, Copy)]
+struct SourceRepository(&'static str);
+
+impl SourceRepository {
+    const TRUSTED: Self = Self(RELEASE_REPOSITORY);
+
+    fn url(self) -> String {
+        format!("https://github.com/{}", self.0)
+    }
+
+    fn workflow_identity(self, source_ref: &str) -> String {
+        format!("{}/{WORKFLOW_PATH}@{source_ref}", self.url())
+    }
+}
+
 /// Where trust roots come from. Production always uses TUF; only tests can
 /// inject frozen roots, so callers cannot replace the trust root.
 enum RootSource<'a> {
@@ -220,6 +238,7 @@ enum RootSource<'a> {
 /// one per verification batch.
 pub struct AttestationOperations<'a, T: AttestationTransport> {
     transport: &'a T,
+    repository: SourceRepository,
     roots: RootSource<'a>,
     public_good: OnceCell<Verifier>,
     github: OnceCell<Verifier>,
@@ -244,6 +263,7 @@ impl<'a, T: AttestationTransport> AttestationOperations<'a, T> {
     fn with_roots(transport: &'a T, roots: RootSource<'a>) -> Self {
         Self {
             transport,
+            repository: SourceRepository::TRUSTED,
             roots,
             public_good: OnceCell::new(),
             github: OnceCell::new(),
@@ -256,6 +276,13 @@ impl<'a, T: AttestationTransport> AttestationOperations<'a, T> {
         roots: impl Fn(TrustDomain) -> Result<TrustedRoot, AttestationServiceError> + Send + Sync + 'a,
     ) -> Self {
         Self::with_roots(transport, RootSource::Fixed(Box::new(roots)))
+    }
+
+    /// Require `repository` in place of the trusted one.
+    #[cfg(test)]
+    const fn of_repository(mut self, repository: &'static str) -> Self {
+        self.repository = SourceRepository(repository);
+        self
     }
 
     /// Verify one artifact's build provenance against larch's fixed policy.
@@ -273,7 +300,7 @@ impl<'a, T: AttestationTransport> AttestationOperations<'a, T> {
         let verifier = self.verifier(TrustDomain::PublicGood).await?;
         let mut matches = 0_usize;
         for raw in bundles {
-            if verify_artifact_bundle(verifier, &raw, request).is_ok() {
+            if verify_artifact_bundle(verifier, &raw, request, self.repository).is_ok() {
                 matches += 1;
             }
         }
@@ -301,7 +328,7 @@ impl<'a, T: AttestationTransport> AttestationOperations<'a, T> {
         let verifier = self.verifier(TrustDomain::GitHub).await?;
         let mut matches = 0_usize;
         for raw in bundles {
-            if verify_release_bundle(verifier, &raw, request).is_ok() {
+            if verify_release_bundle(verifier, &raw, request, self.repository).is_ok() {
                 matches += 1;
             }
         }
@@ -435,9 +462,10 @@ fn verify_artifact_bundle(
     verifier: &Verifier,
     raw: &[u8],
     request: &ArtifactAttestationRequest,
+    repository: SourceRepository,
 ) -> Result<(), AttestationServiceError> {
     let bundle = parse_bundle(raw)?;
-    let identity = workflow_identity(&request.tag().source_ref());
+    let identity = repository.workflow_identity(&request.tag().source_ref());
     let policy = VerificationPolicy::new(identity.clone(), OIDC_ISSUER);
     let digest =
         Sha256Hash::from_hex(request.subject().digest_hex()).map_err(|_| verification_failure())?;
@@ -446,18 +474,20 @@ fn verify_artifact_bundle(
         .map_err(|_| verification_failure())?;
     validate_certificate_extensions(
         &bundle,
+        repository,
         &identity,
         request.source_commit().as_str(),
         &request.tag().source_ref(),
     )?;
     let statement = statement(&bundle)?;
-    validate_artifact_statement(&statement, request)
+    validate_artifact_statement(&statement, request, repository)
 }
 
 fn verify_release_bundle(
     verifier: &Verifier,
     raw: &[u8],
     request: &ImmutableReleaseAttestationRequest,
+    repository: SourceRepository,
 ) -> Result<(), AttestationServiceError> {
     let bundle = parse_bundle(raw)?;
     let digest = Sha256Hash::from_hex(request.assets()[0].digest_hex())
@@ -470,7 +500,7 @@ fn verify_release_bundle(
         .verify(digest, &bundle, &policy)
         .map_err(|_| verification_failure())?;
     let statement = statement(&bundle)?;
-    validate_release_statement(&statement, request)
+    validate_release_statement(&statement, request, repository)
 }
 
 fn parse_bundle(raw: &[u8]) -> Result<Bundle, AttestationServiceError> {
@@ -510,6 +540,7 @@ fn statement(bundle: &Bundle) -> Result<Statement, AttestationServiceError> {
 fn validate_artifact_statement(
     statement: &Statement,
     request: &ArtifactAttestationRequest,
+    repository: SourceRepository,
 ) -> Result<(), AttestationServiceError> {
     require_statement_header(statement, PROVENANCE_TYPE)?;
     require_unique_subjects(&statement.subject)?;
@@ -526,7 +557,7 @@ fn validate_artifact_statement(
         &statement.predicate,
         &["buildDefinition", "externalParameters", "workflow"],
     )?;
-    require_json_string(workflow, "repository", REPOSITORY_URL)?;
+    require_json_string(workflow, "repository", &repository.url())?;
     require_json_string(workflow, "path", WORKFLOW_PATH)?;
     require_json_string(workflow, "ref", &request.tag().source_ref())?;
     require_json_string(
@@ -543,7 +574,7 @@ fn validate_artifact_statement(
     require_json_string(
         builder,
         "id",
-        &workflow_identity(&request.tag().source_ref()),
+        &repository.workflow_identity(&request.tag().source_ref()),
     )?;
     let dependencies = json_path(
         &statement.predicate,
@@ -551,7 +582,7 @@ fn validate_artifact_statement(
     )?
     .as_array()
     .ok_or_else(verification_failure)?;
-    let expected_uri = format!("git+{REPOSITORY_URL}@{}", request.tag().source_ref());
+    let expected_uri = format!("git+{}@{}", repository.url(), request.tag().source_ref());
     let matching_dependencies = dependencies
         .iter()
         .filter(|dependency| {
@@ -572,12 +603,13 @@ fn validate_artifact_statement(
 fn validate_release_statement(
     statement: &Statement,
     request: &ImmutableReleaseAttestationRequest,
+    repository: SourceRepository,
 ) -> Result<(), AttestationServiceError> {
     require_statement_header(statement, RELEASE_TYPE)?;
     require_unique_subjects(&statement.subject)?;
-    require_json_string(&statement.predicate, "repository", REPOSITORY)?;
+    require_json_string(&statement.predicate, "repository", repository.0)?;
     require_json_string(&statement.predicate, "tag", request.tag().as_str())?;
-    let purl = format!("pkg:github/{REPOSITORY}@{}", request.tag().as_str());
+    let purl = format!("pkg:github/{}@{}", repository.0, request.tag().as_str());
     require_json_string(&statement.predicate, "purl", &purl)?;
 
     let commit_algorithm = if request.source_commit().as_str().len() == 40 {
@@ -683,12 +715,9 @@ fn require_json_string(
     }
 }
 
-fn workflow_identity(source_ref: &str) -> String {
-    format!("{REPOSITORY_URL}/{WORKFLOW_PATH}@{source_ref}")
-}
-
 fn validate_certificate_extensions(
     bundle: &Bundle,
+    repository: SourceRepository,
     identity: &str,
     commit: &str,
     source_ref: &str,
@@ -698,11 +727,12 @@ fn validate_certificate_extensions(
         .ok_or_else(verification_failure)?;
     let certificate =
         Certificate::from_der(certificate.as_bytes()).map_err(|_| verification_failure())?;
+    let repository_url = repository.url();
     let expected = [
         ("1.3.6.1.4.1.57264.1.9", identity),
         ("1.3.6.1.4.1.57264.1.10", commit),
         ("1.3.6.1.4.1.57264.1.11", GITHUB_HOSTED),
-        ("1.3.6.1.4.1.57264.1.12", REPOSITORY_URL),
+        ("1.3.6.1.4.1.57264.1.12", repository_url.as_str()),
         ("1.3.6.1.4.1.57264.1.13", commit),
         ("1.3.6.1.4.1.57264.1.14", source_ref),
     ];
@@ -813,7 +843,7 @@ impl<'a> OctocrabAttestationTransport<'a> {
         query: &AttestationQuery,
     ) -> Result<Vec<Vec<u8>>, AttestationServiceError> {
         let url = format!(
-            "https://api.github.com/repos/{REPOSITORY}/attestations/{}?predicate_type={}&per_page={MAX_BUNDLES}",
+            "https://api.github.com/repos/{RELEASE_REPOSITORY}/attestations/{}?predicate_type={}&per_page={MAX_BUNDLES}",
             query.digest(),
             query.predicate()
         );
@@ -1040,12 +1070,14 @@ mod tests {
     fn provenance_statement() -> Statement {
         let mut value = statement(&parse_bundle(PROVENANCE).expect("bundle")).expect("statement");
         let source_ref = artifact_request().tag().source_ref();
+        let repository = SourceRepository::TRUSTED;
         // Exercise destination statement policy without rewriting a signed fixture.
         value.predicate["buildDefinition"]["externalParameters"]["workflow"]["repository"] =
-            REPOSITORY_URL.into();
-        value.predicate["runDetails"]["builder"]["id"] = workflow_identity(&source_ref).into();
+            repository.url().into();
+        value.predicate["runDetails"]["builder"]["id"] =
+            repository.workflow_identity(&source_ref).into();
         value.predicate["buildDefinition"]["resolvedDependencies"][0]["uri"] =
-            format!("git+{REPOSITORY_URL}@{source_ref}").into();
+            format!("git+{}@{source_ref}", repository.url()).into();
         value
     }
 
@@ -1053,7 +1085,7 @@ mod tests {
     fn upstream_provenance_is_not_destination_provenance() {
         let upstream = statement(&parse_bundle(PROVENANCE).expect("bundle")).expect("statement");
         assert_eq!(
-            validate_artifact_statement(&upstream, &artifact_request())
+            validate_artifact_statement(&upstream, &artifact_request(), SourceRepository::TRUSTED)
                 .expect_err("upstream repository is outside destination policy")
                 .kind(),
             AttestationServiceErrorKind::Verification
@@ -1063,7 +1095,7 @@ mod tests {
     #[test]
     fn provenance_policy_rejects_every_identity_and_hosted_runner_mismatch() {
         let request = artifact_request();
-        validate_artifact_statement(&provenance_statement(), &request)
+        validate_artifact_statement(&provenance_statement(), &request, SourceRepository::TRUSTED)
             .expect("valid destination statement policy");
 
         let mut variants = Vec::new();
@@ -1109,7 +1141,7 @@ mod tests {
 
         for variant in variants {
             assert_eq!(
-                validate_artifact_statement(&variant, &request)
+                validate_artifact_statement(&variant, &request, SourceRepository::TRUSTED)
                     .expect_err("policy mismatch")
                     .kind(),
                 AttestationServiceErrorKind::Verification

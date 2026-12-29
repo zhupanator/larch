@@ -182,7 +182,7 @@ work:
   `gitlab::GitLabIssueMutationOwner`. The GitLab owner also writes lifecycle
   state, which GitLab keeps in a work item status or labels named by
   `larch-core::gitlab::GitLabLifecycleConfig`, never in a title prefix.
-- Attestation domain inputs fix the repository to `zhupanov/larch`, the
+- Attestation domain inputs fix the repository to `zhupanator/larch`, the
   release workflow to `.github/workflows/rust-release-assets.yaml`, GitHub's
   OIDC issuer and signer identities, and the trust roots. Callers provide only
   a validated release tag, source commit, and expected asset subjects. The

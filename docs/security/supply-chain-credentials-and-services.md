@@ -390,7 +390,7 @@ emits the schema-v1 manifest and checksum file, attests all three files,
 verifies those attestations through the typed Rust GitHub attestation capability, and
 revalidates the final three-file allowlist before upload.
 
-The attestation service verifies only `zhupanov/larch` artifact provenance
+The attestation service verifies only `zhupanator/larch` artifact provenance
 and immutable-release attestations. Domain callers cannot set a repository,
 workflow, issuer, signer identity, trust root, API path, or absolute URL.
 Artifact verification requires a valid Sigstore chain, SCT and Rekor evidence,
@@ -435,10 +435,22 @@ vendored root. A stale root cannot verify bundles signed after a rotation, and
 it might still trust a retired key. Offline tests inject frozen roots through a
 test-only constructor. Production code cannot.
 
-Assets copied from the former `character-ai/larch` repository retain their
-upstream build identity. Copying a release does not make those assets a
-destination build. Installation and upgrade verification require artifacts
-built and attested by `zhupanov/larch`.
+One repository identity is trusted at a time. Assets of the earlier
+repositories, `character-ai/larch` and `zhupanov/larch`, keep the identity they
+were built under. Neither a copied release nor GitHub's redirect after a
+transfer changes what was signed. Installation and upgrade verification require
+artifacts built and attested by `zhupanator/larch`, so they refuse every release
+up to 61.2.0. For those, GitHub also answers a request for the moved
+repository's attestations with none.
+
+An executable that is already installed is checked by its version and self-check
+only, so it goes on working. What verifies an earlier release again refuses it:
+installing its executable anew, and going on with an epic run of a larch that
+kept no installation record. A rollback after a failed upgrade returns to the
+installed executable and verifies no release. The way out of an old installation
+is the documented move, never a second trusted name.
+[Moving from zhupanov/larch](../installation-and-setup.md#moving-from-zhupanovlarch)
+has the steps.
 
 API bodies, bundle counts, compressed and decompressed bundle bytes, redirects,
 and deadlines are bounded. A response-supplied bundle URL is accepted only on

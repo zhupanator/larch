@@ -1187,6 +1187,48 @@ mod tests {
             source["ref"], RELEASE_PIN_REF,
             "the descriptor must pin installed plugin content to the release branch"
         );
+        assert_eq!(
+            source["url"],
+            format!("https://github.com/{}.git", larch_core::RELEASE_REPOSITORY)
+        );
+    }
+
+    /// The files that can't read `RELEASE_REPOSITORY` name the same repository,
+    /// so a release, an installation and an upgrade trust one identity.
+    #[test]
+    fn every_file_of_an_installation_names_the_trusted_repository() {
+        let trusted = larch_core::RELEASE_REPOSITORY;
+        let read = |path: &str| {
+            let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+            std::fs::read_to_string(root.join(path)).expect(path)
+        };
+        let bootstrap = read("scripts/larch.sh");
+        for line in [
+            format!("readonly RELEASE_REPO=\"{trusted}\""),
+            format!(
+                "readonly RELEASE_WORKFLOW=\"{trusted}/.github/workflows/rust-release-assets.yaml\""
+            ),
+        ] {
+            assert!(bootstrap.lines().any(|found| found == line), "{line}");
+        }
+        let source = larch_adapters::upgrade_larch::MARKETPLACE_SOURCE;
+        assert_eq!(
+            source,
+            format!(
+                "https://raw.githubusercontent.com/{trusted}/main/.claude-plugin/marketplace.json"
+            )
+        );
+        let install = format!("claude plugin marketplace add {source}\n");
+        assert!(read("docs/installation-and-setup.md").contains(&install));
+        let plugin: serde_json::Value =
+            serde_json::from_str(&read(".claude-plugin/plugin.json")).expect("plugin manifest");
+        for key in ["repository", "homepage"] {
+            assert_eq!(
+                plugin[key],
+                format!("https://github.com/{trusted}"),
+                "{key}"
+            );
+        }
     }
 
     #[test]

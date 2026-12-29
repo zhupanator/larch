@@ -1680,6 +1680,7 @@ mod tests {
 
     #[test]
     fn rust_diffs_select_policy_consumer_and_reverse_dependents() {
+        let _starts = larch_unit_test_starts::starting_programs();
         let repository = workspace_fixture();
         let base = git(repository.path(), &["rev-parse", "HEAD"]);
         commit_file(
@@ -1730,6 +1731,7 @@ mod tests {
 
     #[test]
     fn rust_diffs_outside_the_policy_consumer_choose_the_full_lane() {
+        let _starts = larch_unit_test_starts::starting_programs();
         let repository = workspace_fixture();
         let base = git(repository.path(), &["rev-parse", "HEAD"]);
         commit_file(

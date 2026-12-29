@@ -274,6 +274,7 @@ pub mod snapshot_tests {
     /// repository: they pass only if no read of the snapshot turns to it.
     #[test]
     fn the_repository_the_callers_environment_names_is_never_read() {
+        let _starts = larch_unit_test_starts::starting_programs();
         const NAME: &str = "the_repository_the_callers_environment_names_is_never_read";
         let other = RunFolder::new();
         git(other.path(), &["init", "-q", "-b", "main"]);
@@ -289,7 +290,8 @@ pub mod snapshot_tests {
             .env("GIT_WORK_TREE", other.path())
             .env("GIT_INDEX_FILE", git_dir.join("index"));
         let output = command.output().expect("the tests above");
-        let text = String::from_utf8_lossy(&output.stdout);
+        let both = [output.stdout, output.stderr].concat();
+        let text = String::from_utf8_lossy(&both);
         assert!(output.status.success(), "{text}");
         assert!(!text.contains(" 0 passed"), "{text}");
     }

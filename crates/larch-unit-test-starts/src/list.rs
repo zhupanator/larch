@@ -10,13 +10,13 @@ pub struct Row<'a> {
     pub most: u16,
 }
 
-/// The rows of the list `text`: sorted, each with its five columns.
+/// The rows of `list`: sorted, each with its five columns.
 ///
 /// # Errors
 /// The first line that isn't right, by its number.
-pub fn rows(text: &str) -> Result<Vec<Row<'_>>, String> {
+pub fn rows(list: &str) -> Result<Vec<Row<'_>>, String> {
     let mut rows: Vec<Row<'_>> = Vec::new();
-    for (index, line) in text.lines().enumerate() {
+    for (index, line) in list.lines().enumerate() {
         if line.starts_with('#') {
             continue;
         }

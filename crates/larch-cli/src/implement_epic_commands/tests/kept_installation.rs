@@ -1242,6 +1242,7 @@ mod kept_installation_tests {
 
     #[test]
     fn work_that_goes_on_and_an_outstanding_lift_hold_the_run() {
+        let _starts = larch_unit_test_starts::starting_programs();
         let kept = Kept::new(ForgeKind::GitHub);
         let cache = kept.root.parent().and_then(Path::parent).expect("cache");
         let target = install(&cache.join("private"), "60.0.0", "patched build");
@@ -1881,6 +1882,7 @@ mod kept_installation_tests {
     /// A job of a session that ended `next` still holds the run.
     #[test]
     fn work_an_earlier_concluded_session_left_holds_the_run() {
+        let _starts = larch_unit_test_starts::starting_programs();
         let kept = Kept::new(ForgeKind::GitHub);
         let target = beside(&kept, "private");
         let one = stopped(&kept, None);

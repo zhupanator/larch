@@ -205,6 +205,12 @@ mod real_trees_tests {
     /// whose subject is what the installed `git` does.
     const WITH_GIT: &str = "LARCH_TEST_REAL_TREES_WITH_GIT";
 
+    /// The allowance of a test that this child process runs with `git`.
+    fn with_git() -> Option<larch_unit_test_starts::Starts> {
+        env::var_os(WITH_GIT)?;
+        Some(larch_unit_test_starts::starting_programs_when("with-git"))
+    }
+
     impl Stored {
         fn new() -> Self {
             if env::var_os(WITH_GIT).is_none() {
@@ -1040,6 +1046,7 @@ mod real_trees_tests {
 
     #[test]
     fn a_conflict_of_table_rows_alone_is_the_same_change() {
+        let _starts = with_git();
         let case = Case("rows");
         let [reviewed, head] = case.ids(["reviewed", "head"]);
         let stored = Stored::new();
@@ -1055,6 +1062,7 @@ mod real_trees_tests {
     /// them.
     #[test]
     fn the_users_hooks_and_the_callers_environment_reach_no_temporary_repository() {
+        let _starts = larch_unit_test_starts::starting_programs();
         let other = tempfile::tempdir().expect("home");
         let home = other.path();
         let unpacked = StoredGit::Refs.unpack("repo", &home.join("other"), home);
@@ -1082,7 +1090,8 @@ mod real_trees_tests {
             .env("GIT_OBJECT_DIRECTORY", home.join("other/.git/objects"))
             .output()
             .expect("the tests above");
-        let text = String::from_utf8_lossy(&output.stdout);
+        let both = [output.stdout, output.stderr].concat();
+        let text = String::from_utf8_lossy(&both);
         assert!(output.status.success(), "{text}");
         assert!(text.contains(" 2 passed"), "{text}");
         assert!(!home.join("ran").exists(), "a hook ran");
@@ -1176,6 +1185,7 @@ mod real_trees_tests {
     /// now, and the temporary clone goes with its reader.
     #[test]
     fn a_merged_prs_recorded_base_serves_and_the_clone_is_removed() {
+        let _starts = with_git();
         let case = Case("merged-pr");
         let [reviewed, base, head] = case.ids(["reviewed", "base", "head"]);
         let stored = Stored::new();

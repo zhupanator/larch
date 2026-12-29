@@ -14,7 +14,7 @@ use larch_unit_test_starts::starting_programs;
 const GUARD: &str = "larch-unit-test-starts: ";
 
 /// The probe, whether it ends well, and what the guard says.
-const PROBES: [(&str, bool, &[&str]); 14] = [
+const PROBES: [(&str, bool, &[&str]); 15] = [
     ("probe_nothing", true, &[]),
     ("probe_listed", true, &[]),
     ("probe_failed_launches", true, &[]),
@@ -44,6 +44,11 @@ const PROBES: [(&str, bool, &[&str]); 14] = [
         "probe_budget",
         false,
         &["probe_budget started true 3 times, at most 1 are on its list"],
+    ),
+    (
+        "probe_ended",
+        false,
+        &["started true, which isn't on its list"],
     ),
     (
         "probe_reopened",
@@ -78,7 +83,8 @@ fn fork_and_start(program: &str) -> std::io::Result<std::process::ExitStatus> {
 
 #[test]
 fn each_probe_ends_as_it_should() {
-    let ends = starting_programs(|| PROBES.map(|(name, ..)| probe(name)));
+    let _starts = starting_programs();
+    let ends = PROBES.map(|(name, ..)| probe(name));
     for ((name, well, says), end) in PROBES.iter().zip(ends) {
         let said = String::from_utf8_lossy(&end.stderr).into_owned()
             + &String::from_utf8_lossy(&end.stdout);
@@ -106,34 +112,32 @@ fn probe_nothing() {}
 #[test]
 #[ignore = "a probe"]
 fn probe_listed() {
-    starting_programs(|| {
-        start("true");
-        assert!(fork_and_start("true").is_ok());
-        let own = std::env::current_exe().expect("this executable");
-        assert!(Command::new(own).arg("--list").output().is_ok());
-    });
+    let _starts = starting_programs();
+    start("true");
+    assert!(fork_and_start("true").is_ok());
+    let own = std::env::current_exe().expect("this executable");
+    assert!(Command::new(own).arg("--list").output().is_ok());
 }
 
 #[test]
 #[ignore = "a probe"]
 fn probe_failed_launches() {
-    starting_programs(|| {
-        for _ in 0..3 {
-            let error = Command::new("no-such-program")
-                .status()
-                .expect_err("no program");
-            assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
+    let _starts = starting_programs();
+    for _ in 0..3 {
+        let error = Command::new("no-such-program")
+            .status()
+            .expect_err("no program");
+        assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
+    }
+    // At the same time: none of those that fail takes the place of the one that starts.
+    thread::scope(|scope| {
+        for _ in 0..8 {
+            scope.spawn(|| {
+                let error = fork_and_start("/no/such/folder/true").expect_err("no program");
+                assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
+            });
         }
-        // At the same time: none of those that fail takes the place of the one that starts.
-        thread::scope(|scope| {
-            for _ in 0..8 {
-                scope.spawn(|| {
-                    let error = fork_and_start("/no/such/folder/true").expect_err("no program");
-                    assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
-                });
-            }
-            scope.spawn(|| assert!(fork_and_start("true").is_ok()));
-        });
+        scope.spawn(|| assert!(fork_and_start("true").is_ok()));
     });
 }
 
@@ -153,18 +157,16 @@ fn probe_missing_unlisted() {
 #[test]
 #[ignore = "a probe"]
 fn probe_inherited() {
-    starting_programs(|| {
-        thread::spawn(|| thread::spawn(|| start("true")).join())
-            .join()
-            .expect("a thread")
-            .expect("a thread");
-        // The name of a thread doesn't matter below one with an allowance.
-        for name in ["starts:1", "tests::other"] {
-            let named = thread::Builder::new().name(name.to_owned());
-            let made = named.spawn(|| start("true")).expect("a thread");
-            made.join().expect("a thread");
-        }
-    });
+    let _starts = starting_programs();
+    thread::spawn(|| thread::spawn(|| start("true")).join())
+        .join()
+        .expect("a thread")
+        .expect("a thread");
+    for name in ["another", "tests::other"] {
+        let named = thread::Builder::new().name(name.to_owned());
+        let made = named.spawn(|| start("true")).expect("a thread");
+        made.join().expect("a thread");
+    }
 }
 
 #[test]
@@ -189,19 +191,29 @@ fn probe_descendant() {
 #[test]
 #[ignore = "a probe"]
 fn probe_budget() {
-    starting_programs(|| start("true"));
-    starting_programs(|| {
-        thread::scope(|scope| {
-            scope.spawn(|| start("true"));
-            scope.spawn(|| assert!(fork_and_start("true").is_ok()));
-        });
+    let first = starting_programs();
+    start("true");
+    drop(first);
+    let _starts = starting_programs();
+    thread::scope(|scope| {
+        scope.spawn(|| start("true"));
+        scope.spawn(|| assert!(fork_and_start("true").is_ok()));
     });
 }
 
 #[test]
 #[ignore = "a probe"]
 fn probe_other_program() {
-    starting_programs(|| start("false"));
+    let _starts = starting_programs();
+    start("false");
+}
+
+/// The test goes on after its allowance.
+#[test]
+#[ignore = "a probe"]
+fn probe_ended() {
+    drop(starting_programs());
+    start("true");
 }
 
 /// A worker of the first allowance starts a program during the second.
@@ -209,16 +221,15 @@ fn probe_other_program() {
 #[ignore = "a probe"]
 fn probe_reopened() {
     let (go, wait) = mpsc::channel::<()>();
-    let worker = starting_programs(|| {
-        thread::spawn(move || {
-            wait.recv().expect("the second allowance");
-            start("true");
-        })
+    let first = starting_programs();
+    let worker = thread::spawn(move || {
+        wait.recv().expect("the second allowance");
+        start("true");
     });
-    starting_programs(move || {
-        go.send(()).expect("the worker");
-        worker.join().expect("the worker");
-    });
+    drop(first);
+    let _second = starting_programs();
+    go.send(()).expect("the worker");
+    worker.join().expect("the worker");
 }
 
 #[test]
@@ -231,7 +242,7 @@ fn probe_replaced() {
 #[test]
 #[ignore = "a probe"]
 fn probe_many() {
-    for _ in 0..260 {
+    for _ in 0..68 {
         start("true");
     }
 }
@@ -239,8 +250,7 @@ fn probe_many() {
 #[test]
 #[ignore = "a probe"]
 fn probe_panics() {
-    starting_programs(|| {
-        start("true");
-        panic!("the test's own words");
-    });
+    let _starts = starting_programs();
+    start("true");
+    panic!("the test's own words");
 }

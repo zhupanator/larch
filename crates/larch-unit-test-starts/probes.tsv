@@ -1,6 +1,7 @@
 # test	mode	program	most	reason
 each_probe_ends_as_it_should	-	self	40	starts the probes
 probe_budget	-	true	1	a probe: one start is allowed, two follow at a time
+probe_ended	-	true	1	a probe: an allowance ends
 probe_failed_launches	-	no-such-program	1	a probe: launches that fail don't count
 probe_failed_launches	-	true	1	a probe: launches that fail don't count
 probe_inherited	-	true	3	a probe: threads have the allowance of their maker

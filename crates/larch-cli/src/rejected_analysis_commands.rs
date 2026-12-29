@@ -994,6 +994,7 @@ mod tests {
 
     #[test]
     fn a_live_run_stores_its_ledger_and_verdicts_where_calibration_reads_them() {
+        let _starts = larch_unit_test_starts::starting_programs();
         const CHILD: &str = "LARCH_REJECTED_ANALYSIS_TEST_CHILD";
         if std::env::var_os(CHILD).is_some() {
             record_one_live_verdict();
@@ -1021,7 +1022,8 @@ mod tests {
             .env("LARCH_STORAGE_BASE_URI", "s3://fixture-bucket/larch-tests")
             .output()
             .expect("the test");
-        let said = String::from_utf8_lossy(&output.stdout);
+        let both = [output.stdout, output.stderr].concat();
+        let said = String::from_utf8_lossy(&both);
         assert!(
             output.status.success() && said.contains(" 1 passed"),
             "{said}"

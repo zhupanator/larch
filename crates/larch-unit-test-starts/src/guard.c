@@ -30,15 +30,16 @@
 // rows[ROWS]` and `const char *const groups[GROUPS]`.
 #include "table.h"
 
-#define VIOLATIONS 256
+#define VIOLATIONS 64
 #define NAME 64
+#define TEST 256
 #define SAY(text) (void)!write(STDERR_FILENO, text, sizeof text - 1)
 
 enum { FREE, TENTATIVE, DONE };
 
 struct violation {
   atomic_int state;
-  char program[NAME], thread[NAME];
+  char program[NAME], thread[TEST];
 };
 
 // Shared with forked children, which count an exec before it.
@@ -53,7 +54,8 @@ static struct {
   atomic_uint generation;
 } opened[GROUPS + 1];
 
-// The allowance of a thread: that of the thread which made it, or its own.
+// The allowance of a thread: that of the thread which made it, or one that
+// `starting_programs` gave it.
 struct allowance {
   int group;  // from 1, 0 for none
   unsigned generation;
@@ -84,30 +86,37 @@ static const char *listed(const char *file) {
   return base(file);
 }
 
-static void copy(char to[NAME], const char *from) {
+static void copy(char *to, size_t size, const char *from) {
   size_t n = 0;
-  for (; from[n] && n < NAME - 1; n++) to[n] = from[n];
+  for (; from[n] && n < size - 1; n++) to[n] = from[n];
   to[n] = 0;
 }
 
-// Take the allowance that `starting_programs` announces by the thread's name. A
-// thread made by one with an allowance has that one, whatever its name.
+// Remember the name of this thread for a report. The name of a test holds its module.
+// Linux cuts it short, so there a worker keeps its maker's.
 static void know_thread(void) {
   char name[NAME] = "";
-  if (mine.group || pthread_getname_np(pthread_self(), name, sizeof name)) return;
-  if (strncmp(name, "starts:", 7)) {
-    // The name of a test holds its module. Linux cuts it short, so there a worker keeps its maker's.
-    if (strstr(name, "::") || !*mine.by) copy(mine.by, name);
-    return;
-  }
-  int group = atoi(name + 7);
+  if (pthread_getname_np(pthread_self(), name, sizeof name)) return;
+  if (strstr(name, "::") || !*mine.by) copy(mine.by, NAME, name);
+}
+
+// `starting_programs` tells its thread's allowance by a thread that it makes and
+// waits for: safe Rust has no other way to call C. `starts:<n>` gives the thread's
+// maker the allowance of group n, `stops:<n>` ends it.
+static void obey(const char *name, struct allowance *maker) {
+  int start = !strncmp(name, "starts:", 7), stop = !strncmp(name, "stops:", 6);
+  if (!start && !stop) return;
+  int group = atoi(strchr(name, ':') + 1);
   if (group < 1 || group > GROUPS) return;
-  if (atomic_exchange(&opened[group].open, 1)) {
+  if (stop) {
+    atomic_store(&opened[group].open, 0);
+    maker->group = 0;
+  } else if (maker->group || atomic_exchange(&opened[group].open, 1)) {
     atomic_fetch_add(&shared->twice, 1);
-    return;
+  } else {
+    maker->group = group;
+    maker->generation = atomic_fetch_add(&opened[group].generation, 1) + 1;
   }
-  mine.group = group;
-  mine.generation = atomic_fetch_add(&opened[group].generation, 1) + 1;
 }
 
 // The row that allows this thread to start `program`, or -1.
@@ -139,8 +148,8 @@ static struct counted count(const char *program, int state) {
     struct violation *v = &shared->violations[i];
     int none = FREE;
     if (atomic_load(&v->state) != FREE || !atomic_compare_exchange_strong(&v->state, &none, TENTATIVE)) continue;
-    copy(v->program, program);
-    copy(v->thread, asker());
+    copy(v->program, NAME, program);
+    copy(v->thread, TEST, asker());
     atomic_store(&v->state, state);
     return (struct counted){NULL, v};
   }
@@ -153,17 +162,13 @@ static void take_back(struct counted it) {
   if (it.violation) atomic_store(&it.violation->state, FREE);
 }
 
-static void say(const char *asker, const char *program) {
-  fprintf(stderr, "larch-unit-test-starts: %s started %s, which isn't on its list\n", asker, program);
-}
-
 static void settle(void) {
   if (getpid() != process) return;
   int bad = 0;
   for (int i = 0; i < VIOLATIONS; i++)
     // A tentative one is an exec that didn't return, since its child is gone or runs the program.
     if (atomic_load(&shared->violations[i].state) != FREE) {
-      say(shared->violations[i].thread, shared->violations[i].program);
+      fprintf(stderr, "larch-unit-test-starts: %s started %s, which isn't on its list\n", shared->violations[i].thread, shared->violations[i].program);
       bad = 1;
     }
   for (int i = 0; i < ROWS; i++) {
@@ -217,9 +222,7 @@ static void set_up(void) {
 __attribute__((constructor)) static void start(void) { set_up(); }
 
 static int spawned(int result, const char *file) {
-  if (result) return result;
-  const char *program = listed(file);
-  if (count(program, DONE).violation) say(asker(), program);
+  if (!result) count(listed(file), DONE);
   return result;
 }
 
@@ -277,7 +280,7 @@ int execvp(const char *file, char *const v[]) {
 struct thread {
   void *(*run)(void *);
   void *argument;
-  struct allowance given;
+  struct allowance given, *maker;
 };
 
 static void *begin(void *given) {
@@ -285,8 +288,9 @@ static void *begin(void *given) {
   free(given);
   mine = thread.given;
   void *result = thread.run(thread.argument);
-  // The thread that opened its group closes it, after all that it did.
-  if (!thread.given.group && mine.group) atomic_store(&opened[mine.group].open, 0);
+  char name[NAME] = "";
+  // Its maker waits for a thread of these names, so `maker` is still there.
+  if (!pthread_getname_np(pthread_self(), name, sizeof name)) obey(name, thread.maker);
   return result;
 }
 
@@ -295,7 +299,7 @@ int pthread_create(pthread_t *restrict id, const pthread_attr_t *restrict attrib
   know_thread();
   struct thread *thread = malloc(sizeof *thread);
   if (!thread) return EAGAIN;
-  *thread = (struct thread){run, argument, mine};
+  *thread = (struct thread){run, argument, mine, &mine};
   int result = real_thread(id, attributes, begin, thread);
   if (result) free(thread);
   return result;

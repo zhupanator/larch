@@ -815,6 +815,7 @@ mod scripted_session_tests {
 
     #[test]
     fn two_owners_of_a_broken_session_are_recovered_on_both_forges() {
+        let _starts = larch_unit_test_starts::starting_programs();
         for kind in KINDS {
             broken_while_two_owners_wait(kind);
         }
@@ -1057,6 +1058,7 @@ mod scripted_session_tests {
 
     #[test]
     fn a_successor_waits_for_every_agent_and_job_of_a_late_owner_on_both_forges() {
+        let _starts = larch_unit_test_starts::starting_programs();
         for kind in KINDS {
             handed_back_over_a_fixer(kind);
             stopped_with_a_job_left(kind);
@@ -1238,6 +1240,7 @@ mod scripted_session_tests {
     /// `set` through a shell as one word.
     #[test]
     fn the_note_append_form_passes_a_rule_note_through_a_shell_whole() {
+        let _starts = larch_unit_test_starts::starting_programs();
         let rules = bullet("- `set` replaces the whole note");
         let form = rules
             .split('`')

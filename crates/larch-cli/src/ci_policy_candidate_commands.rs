@@ -674,6 +674,7 @@ mod tests {
 
     #[test]
     fn read_binary_version_reads_and_rejects_the_child_output() {
+        let _starts = larch_unit_test_starts::starting_programs();
         let root = TempDir::new().expect("root");
         let ok = root.path().join("ok");
         executable_script(&ok, "#!/bin/sh\necho 'larch 9.9.9'\n");
@@ -706,6 +707,7 @@ mod tests {
 
     #[test]
     fn cli_wrappers_return_zero_on_success_and_one_on_failure() {
+        let _starts = larch_unit_test_starts::starting_programs();
         let root = TempDir::new().expect("root");
         let larch = root.path().join("larch-bin");
         executable_script(&larch, "#!/bin/sh\necho 'larch 1.0.0'\n");

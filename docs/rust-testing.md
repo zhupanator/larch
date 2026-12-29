@@ -504,6 +504,49 @@ Tests that need vendor process timing use `VendorProcessHarness` with
 `TokioProcessRunner`. Never append the ambient `PATH`; a missing fake must fail
 with `ProcessErrorKind::Spawn` even when a real vendor executable is installed.
 
+### Programs in unit tests
+
+A unit test of `larch-cli` starts no program. It answers larch's calls through
+`set_test_programs` (`crates/larch-cli/src/programs.rs`). Where what a program
+does is the subject, write an integration test.
+
+`crates/larch-unit-test-starts` holds that. It counts each start in the unit test
+executable, by larch's own runner, by `std::process::Command` or by anything else in it
+that calls the system's functions. It stops no start, but the whole run ends
+with status 101 when a program was started that isn't allowed, and says which:
+
+```text
+larch-unit-test-starts: <test or thread> started git, which isn't on its list
+```
+
+`starts.tsv` there lists the exceptions: the test, its mode, the program, the most
+starts and the reason. `self` is the test executable. A listed test begins with
+
+```rust
+let _starts = larch_unit_test_starts::starting_programs();
+```
+
+and may start its programs until that value is dropped, also from threads it
+makes. A test that starts programs only at times names that mode, as in
+`starting_programs_when("collect")`; `-` in the list means no mode. Lower a number
+when a test starts fewer. Before you add a line, try to answer the program.
+
+The guard protects from accidents, not from intent. It doesn't see:
+
+- what an allowed program starts itself;
+- a start inside another shared library, such as `system()` or `popen()` of the
+  C library;
+- the unit tests of other crates;
+- the full name of a test that isn't on the list, when many tests share a
+  process: Linux keeps 15 bytes of a thread's name and macOS 63. The program's
+  name is always whole. Run the tests with `cargo nextest`, or one alone, for the
+  test's name.
+
+`larch lint rule subprocess-via-runner` covers the source of every crate: each
+start there needs the runner or a reason on its line. It doesn't see a start
+that a dependency makes, or a constructor hidden in a macro's own syntax.
+[The count of starts](test-program-starts.md) sees integration tests too.
+
 ### One process for many tests
 
 `make rust-test` runs every test of the workspace with plain `cargo test`: one

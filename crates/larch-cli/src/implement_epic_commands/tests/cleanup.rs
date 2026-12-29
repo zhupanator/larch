@@ -1172,6 +1172,7 @@ mod cleanup_tests {
     /// session's run directory, and names what stays.
     #[test]
     fn the_loops_end_cleans_finished_steps_and_names_what_stays() {
+        let _starts = larch_unit_test_starts::starting_programs();
         for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
             let (world, pr) = world(kind, StepState::Merged);
             merge(&world, &pr);
@@ -1251,6 +1252,7 @@ mod cleanup_tests {
     /// once that job is stopped. A dropped step's too.
     #[test]
     fn a_finished_steps_own_leftover_job_is_stopped_and_its_clone_goes() {
+        let _starts = larch_unit_test_starts::starting_programs();
         for state in [StepState::Merged, StepState::Dropped] {
             let (world, pr) = world(ForgeKind::GitHub, state);
             merge(&world, &pr);
@@ -1657,6 +1659,7 @@ mod cleanup_tests {
     /// build output and job stay while it may be at work, landed step or not.
     #[test]
     fn a_landed_step_an_agent_may_work_on_keeps_its_clones_and_jobs() {
+        let _starts = larch_unit_test_starts::starting_programs();
         let (world, dir) = merged_world();
         let registry = world.scratch().join("registry");
         set_test_var("LARCH_BGJOB_REGISTRY_ROOT", &registry.display().to_string());
@@ -1684,6 +1687,7 @@ mod cleanup_tests {
     /// What a job writes until it ends is judged with the rest.
     #[test]
     fn what_a_stopped_job_writes_last_is_saved() {
+        let _starts = larch_unit_test_starts::starting_programs();
         let (world, dir) = merged_world();
         let registry = world.scratch().join("registry");
         set_test_var("LARCH_BGJOB_REGISTRY_ROOT", &registry.display().to_string());
@@ -1811,6 +1815,7 @@ mod cleanup_tests {
     /// output and the job in it.
     #[test]
     fn past_its_time_a_cleaning_stops_no_job() {
+        let _starts = larch_unit_test_starts::starting_programs();
         let (world, dir) = merged_world();
         let registry = world.scratch().join("registry");
         set_test_var("LARCH_BGJOB_REGISTRY_ROOT", &registry.display().to_string());

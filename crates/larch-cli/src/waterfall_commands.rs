@@ -2333,6 +2333,7 @@ while :; do sleep 0.1; done
     /// starts, and nothing else answers the signal: it waits for the launch.
     #[test]
     fn a_shutdown_after_a_bounded_child_waits_for_a_launch() {
+        let _starts = larch_unit_test_starts::starting_programs();
         if let Some(root) = env::var_os(SHUTDOWN_FIXTURE) {
             let root = Path::new(&root);
             run_host_utility(

@@ -55,6 +55,7 @@ mod private_file_tests {
     /// signal waits. The redactor here never ends, and the watcher's time is short.
     #[test]
     fn a_signal_while_the_logs_are_read_keeps_the_status_of_the_check() {
+        let _starts = larch_unit_test_starts::starting_programs();
         if let Some(home) = std::env::var_os(SIGNALLED) {
             let home = PathBuf::from(home);
             let check = prepared(&home, "fails").expect("prepared");
@@ -169,6 +170,7 @@ mod private_file_tests {
 
     #[test]
     fn a_failed_redaction_shows_no_output_and_is_no_pass() {
+        let _starts = larch_unit_test_starts::starting_programs();
         let home = tempfile::tempdir().expect("home");
         let failing: &Redact = &|_, _| Err("the redactor broke".to_owned());
         for (target, status, verdict) in [
@@ -205,6 +207,7 @@ mod private_file_tests {
 
     #[test]
     fn an_equal_check_under_way_is_refused_and_a_lost_one_is_settled() {
+        let _starts = larch_unit_test_starts::starting_programs();
         let home = tempfile::tempdir().expect("home");
         let first = prepared(home.path(), "says").expect("prepared");
         let refused = prepared(home.path(), "says").expect_err("refused");
@@ -240,6 +243,7 @@ mod private_file_tests {
     /// between the two steps of one that looks for lost checks.
     #[test]
     fn a_result_written_before_the_lock_was_free_is_left_as_it_is() {
+        let _starts = larch_unit_test_starts::starting_programs();
         let home = tempfile::tempdir().expect("home");
         let check = prepared(home.path(), "fails").expect("prepared");
         let (directory, start) = (check.directory.clone(), check.start.clone());

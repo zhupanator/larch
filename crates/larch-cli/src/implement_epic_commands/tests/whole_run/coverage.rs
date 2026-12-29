@@ -20,6 +20,7 @@ use super::{
     scenario_h::scenario_h,
     scenario_i::scenario_i,
     scenario_j::scenario_j,
+    stored_answers::collecting,
     switch::across_the_switch,
 };
 use larch_core::implement_epic::{brief::verbs_named, forge::ForgeKind};
@@ -188,6 +189,12 @@ fn passes(name: &str) {
         .iter()
         .find(|(listed, _)| *listed == name)
         .unwrap_or_else(|| panic!("no scenario `{name}`"));
+    let mode = if collecting().is_some() {
+        "collect"
+    } else {
+        "-"
+    };
+    let _starts = larch_unit_test_starts::starting_programs_if_listed(mode);
     let kinds = [ForgeKind::GitHub, ForgeKind::GitLab];
     let [on_github, on_gitlab] = thread::scope(|scope| {
         kinds

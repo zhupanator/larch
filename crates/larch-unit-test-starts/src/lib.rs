@@ -5,13 +5,15 @@
 
 mod list;
 
-use std::{panic::resume_unwind, sync::LazyLock, thread};
+use std::{cell::Cell, marker::PhantomData, sync::LazyLock, thread};
 
 /// Which tests may start what, and why.
 pub const STARTS: &str = include_str!("../starts.tsv");
 const PROBES: &str = include_str!("../probes.tsv");
-/// The name of a thread with an allowance, before the number of its group.
-const NAME: &str = "starts:";
+
+thread_local! {
+    static ALLOWED: Cell<bool> = const { Cell::new(false) };
+}
 
 pub use list::Row;
 
@@ -24,21 +26,43 @@ pub fn rows() -> Vec<Row<'static>> {
     list::rows(STARTS).expect("build.rs read it")
 }
 
-/// Run `work`, a part of a test that is on the list, with its allowance to start
-/// programs. It runs on a thread of its own, so what the test set for its thread
-/// before isn't there.
+/// The allowance of a test to start programs, until it is dropped.
+#[derive(Debug)]
+#[must_use = "the allowance ends when this is dropped"]
+pub struct Starts {
+    group: usize,
+    /// It is of its thread, which must end it too.
+    _thread: PhantomData<*const ()>,
+}
+
+/// Allow the test that runs on this thread, and the threads that it makes from now
+/// on, what `starts.tsv` lists for it.
 ///
 /// # Panics
-/// When the test isn't on the list, and as `work` does.
-pub fn starting_programs<T: Send>(work: impl FnOnce() -> T + Send) -> T {
-    starting_programs_when("-", work)
+/// When the test isn't on the list, or has its allowance already.
+pub fn starting_programs() -> Starts {
+    starting_programs_when("-")
 }
 
 /// As [`starting_programs`], for a test that starts programs only in `mode`.
 ///
 /// # Panics
-/// When the test isn't on the list with this mode, and as `work` does.
-pub fn starting_programs_when<T: Send>(mode: &str, work: impl FnOnce() -> T + Send) -> T {
+/// When the test isn't on the list with this mode, or has an allowance already.
+pub fn starting_programs_when(mode: &str) -> Starts {
+    starting_programs_if_listed(mode).unwrap_or_else(|| {
+        let test = thread::current();
+        let test = test.name().unwrap_or("a thread without a name");
+        panic!("crates/larch-unit-test-starts/starts.tsv doesn't list {test}, mode {mode}")
+    })
+}
+
+/// As [`starting_programs_when`], for code that several tests share: `None` in one
+/// that isn't on the list.
+///
+/// # Panics
+/// When the test has an allowance already.
+#[must_use]
+pub fn starting_programs_if_listed(mode: &str) -> Option<Starts> {
     static GROUPS: LazyLock<Vec<(&str, &str)>> = LazyLock::new(|| {
         [STARTS, PROBES]
             .iter()
@@ -46,19 +70,29 @@ pub fn starting_programs_when<T: Send>(mode: &str, work: impl FnOnce() -> T + Se
             .collect()
     });
     let test = thread::current();
-    let test = test.name().unwrap_or("a thread without a name");
-    let group = GROUPS
-        .iter()
-        .position(|group| *group == (test, mode))
-        .unwrap_or_else(|| {
-            panic!("crates/larch-unit-test-starts/starts.tsv doesn't list {test}, mode {mode}")
-        });
-    let ended = thread::scope(|scope| {
-        thread::Builder::new()
-            .name(format!("{NAME}{}", group + 1))
-            .spawn_scoped(scope, work)
-            .expect("a thread")
-            .join()
-    });
-    ended.unwrap_or_else(|panic| resume_unwind(panic))
+    let listed = (test.name()?, mode);
+    let group = GROUPS.iter().position(|group| *group == listed)? + 1;
+    assert!(
+        !ALLOWED.replace(true),
+        "{} has an allowance already",
+        listed.0
+    );
+    tell(&format!("starts:{group}"));
+    Some(Starts {
+        group,
+        _thread: PhantomData,
+    })
+}
+
+impl Drop for Starts {
+    fn drop(&mut self) {
+        tell(&format!("stops:{}", self.group));
+        ALLOWED.set(false);
+    }
+}
+
+/// Tell `guard.c`, which reads the names of threads: safe Rust can't call it.
+fn tell(name: &str) {
+    let told = thread::Builder::new().name(name.to_owned()).spawn(|| ());
+    told.expect("a thread").join().expect("it does nothing");
 }

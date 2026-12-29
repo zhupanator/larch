@@ -1660,6 +1660,7 @@ invocation_no_flags\t11\tscripts/demo.sh\t\t\t\tu2\n",
 
     #[test]
     fn validate_plan_command_rows_covers_skip_defect_and_tier3() {
+        let _starts = larch_unit_test_starts::starting_programs();
         let root = unique_root("validate-rows");
         write_exec(
             &root.join("scripts/demo.sh"),
@@ -1966,6 +1967,7 @@ invocation_no_flags\t11\tscripts/demo.sh\t\t\t\tu2\n",
 
     #[test]
     fn parse_validate_and_compose_entrypoints() {
+        let _starts = larch_unit_test_starts::starting_programs();
         let root = unique_root("entry");
         let plan = root.join("plan.txt");
         let body = format!(

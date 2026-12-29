@@ -231,6 +231,7 @@ pub(in crate::implement_epic_commands::tests) mod left_jobs_tests {
     /// with the thread's grace, not the minute a real run waits.
     #[test]
     fn stop_jobs_stops_a_job_in_the_registry_the_test_names_after_its_grace() {
+        let _starts = larch_unit_test_starts::starting_programs();
         let (world, registry) = world();
         let dir = world.run.step_dir("s4").expect("dir");
         let _left = leave(&dir, &registry, "ci");
@@ -261,6 +262,7 @@ pub(in crate::implement_epic_commands::tests) mod left_jobs_tests {
     /// its own reason, neither the hand-back's nor the session end's (#9409).
     #[test]
     fn stop_jobs_for_one_step_logs_the_give_up_reason() {
+        let _starts = larch_unit_test_starts::starting_programs();
         let (world, registry) = world();
         let dir = world.run.step_dir("s4").expect("dir");
         let _left = leave(&dir, &registry, "ci");
@@ -282,6 +284,7 @@ pub(in crate::implement_epic_commands::tests) mod left_jobs_tests {
     /// the owner's job with its own reason: no hand-back came (#9409).
     #[test]
     fn a_reply_out_of_form_logs_the_no_hand_back_reason() {
+        let _starts = larch_unit_test_starts::starting_programs();
         let (world, registry) = world();
         let dir = world.run.step_dir("s4").expect("dir");
         fs::write(dir.join("brief-own.md"), "# Step owner\n").expect("brief");

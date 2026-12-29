@@ -861,6 +861,7 @@ mod tests {
 
     #[test]
     fn prepare_selects_squash_merges_from_a_history_without_merge_commits() {
+        let _starts = larch_unit_test_starts::starting_programs();
         if env::var_os(CHILD).is_some() {
             prepare_in_the_fixture_repository();
             return;
@@ -893,7 +894,8 @@ mod tests {
             .env("LARCH_STORAGE_BASE_URI", "s3://fixture-bucket/larch-tests")
             .output()
             .expect("the test");
-        let said = String::from_utf8_lossy(&output.stdout);
+        let both = [output.stdout, output.stderr].concat();
+        let said = String::from_utf8_lossy(&both);
         assert!(
             output.status.success() && said.contains(" 1 passed"),
             "{said}"

@@ -2197,6 +2197,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn dispatch_panel_covers_orchestration() {
+        let _starts = larch_unit_test_starts::starting_programs();
         let (dir, root) = design_dir();
         fs::write(root.join("plan.txt"), "## Plan\n").expect("plan");
         let stub = waterfall_stub(dir.path());
@@ -2221,6 +2222,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn dispatch_generic_claude_covers_both_absent_branch() {
+        let _starts = larch_unit_test_starts::starting_programs();
         let (dir, root) = design_dir();
         fs::write(root.join("plan.txt"), "## Plan\n").expect("plan");
         let claude = dir.path().join("claude.sh");
@@ -2249,6 +2251,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn aggregate_partition_covers_merge() {
+        let _starts = larch_unit_test_starts::starting_programs();
         let (dir, root) = design_dir();
         let panel = root.join("panel.ndjson");
         let source = root.join("panel-source.txt");

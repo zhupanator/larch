@@ -16,6 +16,7 @@ mod with_real_programs_tests {
     /// and the clean-up fit together.
     #[test]
     fn a_scripted_owner_lands_its_step_on_github() {
+        let _starts = larch_unit_test_starts::starting_programs();
         a_step_to_its_landing(Owner::real(ForgeKind::GitHub));
     }
 
@@ -23,6 +24,7 @@ mod with_real_programs_tests {
     /// that a judge finds its claims by its prompt.
     #[test]
     fn a_failed_call_is_made_again_on_gitlab() {
+        let _starts = larch_unit_test_starts::starting_programs();
         a_failing_panel(&ready_by(Owner::real(ForgeKind::GitLab)), RETRIED);
     }
 }

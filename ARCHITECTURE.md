@@ -15,6 +15,7 @@ each runtime behavior.
 | `larch-harness-mark` | Dependency-free developer/CI bootstrap helpers. Its library preserves the `timing harness-mark` child-row contract and owns residual-Bash manifest validation shared with `larch residual-bash paths`. Its standard-library-only binaries avoid Cargo workspace setup and compiling the released CLI before a harness child or shellcheck begins. Neither binary is a release artifact. | None. |
 | `larch-lint` | Library-only repository policy tooling exposed through `larch lint`. | None of the product crates. |
 | `larch-test-support` | Workspace-only fixture builders for files, environments, clocks, processes, HTTP responses, Git repositories, run-log corpora, and reporting parity snapshots. Product crates may use it only as a dev-dependency. | `larch-core`. |
+| `larch-unit-test-starts` | The guard of larch-cli's unit tests: a test that starts a program fails unless `starts.tsv` lists it. It is linked into the unit test executable alone. `larch-cli` uses it as a dev-dependency, and it is no release artifact. | None. |
 | `larch-validate` | The driver of `make validate`: the queue, the checks, the receipt and the protection of the Mac. It uses the standard library alone, so that `rustc` builds it without Cargo. It is no release artifact and no plugin runtime entrypoint. | None. |
 
 The product dependency direction is:
@@ -30,7 +31,8 @@ Dependency direction applies to normal and build dependencies. Tests may use
 dev-dependencies across layers when an integration test needs them. Only the
 `larch-cli` composition root may depend on `larch-lint`, solely to serve the
 `lint` domain. `larch-lint` must not depend on a product crate.
-`larch-test-support` also stays outside the product graph and release binary.
+`larch-test-support` and `larch-unit-test-starts` also stay outside the product
+graph and release binary.
 
 Add modules inside these crates. A new crate needs an independent ownership
 boundary, dependency set, and test surface, plus updates to this file and the

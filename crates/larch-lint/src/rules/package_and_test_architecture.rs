@@ -273,6 +273,7 @@ fn known_workspace_package(name: &str) -> bool {
             | "larch-harness-mark"
             | "larch-lint"
             | "larch-test-support"
+            | "larch-unit-test-starts"
             | "larch-validate"
     )
 }

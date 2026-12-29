@@ -3,7 +3,10 @@
 use std::collections::BTreeMap;
 
 use regex::Regex;
-use syn::{Expr, ExprCall, ItemUse, visit::Visit};
+use syn::{
+    Expr, ExprCall, ExprMethodCall, ExprPath, ItemMod, ItemUse, LitStr, Macro, Token,
+    punctuated::Punctuated, spanned::Spanned as _, visit::Visit,
+};
 
 use crate::{
     Finding, LintError, PathSelector, Repository, Rule, RuleMetadata, RuleOutput,
@@ -18,6 +21,19 @@ const PROCESS_DESCRIPTION: &str = "Require process Command ownership by the shar
 const GITHUB_NAME: &str = "gh-argv-literal";
 const GITHUB_DESCRIPTION: &str = "Require raw gh command ownership by the GitHub wrapper";
 const PROCESS_OWNER: &str = "crates/larch-adapters/src/process.rs";
+// Its thread names give a test its allowance to start programs.
+const START_GUARD_OWNER: &str = "crates/larch-unit-test-starts/src/lib.rs";
+// Functions of libc, and of nix by the same names, that start a program.
+const STARTING_FUNCTIONS: [&str; 8] = [
+    "execv",
+    "execve",
+    "execveat",
+    "execvp",
+    "execvpe",
+    "fexecve",
+    "posix_spawn",
+    "posix_spawnp",
+];
 // Repository-only lint bootstrap cannot depend on product crates.
 const PROCESS_BOOTSTRAP_OWNER: &str = "crates/larch-lint/src/repository.rs";
 const GITHUB_OWNER: &str = "crates/larch-lint/src/git/gh.rs";
@@ -128,14 +144,30 @@ fn check_repository(
     let suppression_token = format!("lint-{token}");
     let mut findings = Vec::new();
     for path in selector.select(repository) {
-        if path.as_str() == owner
-            || (kind == FindingKind::Process && path.as_str() == PROCESS_BOOTSTRAP_OWNER)
-        {
+        let owned = path.as_str() == owner
+            || (kind == FindingKind::Process && path.as_str() == PROCESS_BOOTSTRAP_OWNER);
+        if owned && kind == FindingKind::GitHub {
             continue;
         }
         let source = repository.read_utf8(path)?;
-        for call in calls_from_source(&source, path.as_str())? {
-            if !kind.matches(&call) {
+        let (calls, others) = starts_from_source(&source, path.as_str())?;
+        if kind == FindingKind::Process {
+            for other in others {
+                if (owned && !other.in_test)
+                    || (other.message == NAME_MESSAGE && path.as_str() == START_GUARD_OWNER)
+                {
+                    continue;
+                }
+                let line = source.lines().nth(other.line - 1).unwrap_or_default();
+                if suppression::reason(line, &suppression_token)?.is_none() {
+                    let line = u32::try_from(other.line).unwrap_or(u32::MAX);
+                    findings.push(Finding::new(path.as_str(), line, other.message));
+                }
+            }
+        }
+        for call in calls {
+            // The runner's own file starts programs, and its tests need a reason.
+            if !kind.matches(&call) || (owned && !call.in_test) {
                 continue;
             }
             let line = line_for_call(&source, &call)?;
@@ -158,19 +190,28 @@ fn line_for_call<'source>(source: &'source str, call: &DetectedCall) -> Result<&
     Ok(line)
 }
 
+#[cfg(test)]
 fn calls_from_source(source: &str, path: &str) -> Result<Vec<DetectedCall>, LintError> {
+    starts_from_source(source, path).map(|(calls, _)| calls)
+}
+
+fn starts_from_source(
+    source: &str,
+    path: &str,
+) -> Result<(Vec<DetectedCall>, Vec<OtherStart>), LintError> {
     let syntax = RustSyntax::parse(path, source)?;
     let mut visitor = CommandVisitor::default();
     // Module imports are visible regardless of their textual order. Collect
     // them before scanning calls so a later `use` cannot hide a constructor.
     visitor.visit_file(syntax.file());
     visitor.calls.clear();
+    visitor.others.clear();
     visitor.visit_file(syntax.file());
     for call in &mut visitor.calls {
         path.clone_into(&mut call.path);
     }
     visitor.assign_lines(source, path)?;
-    Ok(visitor.calls)
+    Ok((visitor.calls, visitor.others))
 }
 
 #[derive(Debug)]
@@ -180,15 +221,39 @@ struct DetectedCall {
     occurrence: usize,
     program: Option<String>,
     line: u32,
+    in_test: bool,
+}
+
+const REFERENCE_MESSAGE: &str = "hands on process Command::new; route through the shared runner";
+const EXEC_MESSAGE: &str = "calls exec() of a command; route through the shared runner";
+const FUNCTION_MESSAGE: &str = "starts a program by a function of the system; route through the shared runner";
+const NAME_MESSAGE: &str = "names a thread as only larch-unit-test-starts may";
+
+/// A start of a program in another way than a call of `Command::new`.
+#[derive(Debug)]
+struct OtherStart {
+    line: usize,
+    message: &'static str,
+    in_test: bool,
 }
 
 #[derive(Default)]
 struct CommandVisitor {
     aliases: syn_helpers::ProcessCommandAliases,
     calls: Vec<DetectedCall>,
+    others: Vec<OtherStart>,
+    in_test: bool,
 }
 
 impl CommandVisitor {
+    fn other(&mut self, span: proc_macro2::Span, message: &'static str) {
+        self.others.push(OtherStart {
+            line: span.start().line,
+            message,
+            in_test: self.in_test,
+        });
+    }
+
     fn is_command_constructor(&self, call: &ExprCall) -> Option<String> {
         let Expr::Path(function) = &*call.func else {
             return None;
@@ -235,9 +300,61 @@ impl<'ast> Visit<'ast> for CommandVisitor {
                 occurrence: 0,
                 program,
                 line: 0,
+                in_test: self.in_test,
             });
+            // The path of the constructor is counted already.
+            for argument in &call.args {
+                self.visit_expr(argument);
+            }
+            return;
+        }
+        if let Expr::Path(function) = &*call.func
+            && let Some(name) = function.path.segments.last()
+            && STARTING_FUNCTIONS.iter().any(|start| name.ident == start)
+        {
+            self.other(name.ident.span(), FUNCTION_MESSAGE);
         }
         syn::visit::visit_expr_call(self, call);
+    }
+
+    fn visit_expr_path(&mut self, path: &'ast ExprPath) {
+        if self.aliases.is_constructor_path(&path.path) {
+            self.other(path.span(), REFERENCE_MESSAGE);
+        }
+        syn::visit::visit_expr_path(self, path);
+    }
+
+    /// `CommandExt::exec` and `cargo_metadata::MetadataCommand::exec`: the only
+    /// methods of this name without an argument that larch has.
+    fn visit_expr_method_call(&mut self, call: &'ast ExprMethodCall) {
+        if call.method == "exec" && call.args.is_empty() {
+            self.other(call.method.span(), EXEC_MESSAGE);
+        }
+        syn::visit::visit_expr_method_call(self, call);
+    }
+
+    fn visit_item_mod(&mut self, module: &'ast ItemMod) {
+        let before = self.in_test;
+        self.in_test |= syn_helpers::has_cfg_test(&module.attrs);
+        syn::visit::visit_item_mod(self, module);
+        self.in_test = before;
+    }
+
+    fn visit_lit_str(&mut self, text: &'ast LitStr) {
+        let name = text.value();
+        if name.starts_with("starts:") || name.starts_with("stops:") {
+            self.other(text.span(), NAME_MESSAGE);
+        }
+    }
+
+    /// The arguments of a macro that takes expressions, such as `assert!`.
+    fn visit_macro(&mut self, call: &'ast Macro) {
+        let parser = Punctuated::<Expr, Token![,]>::parse_terminated;
+        if let Ok(arguments) = call.parse_body_with(parser) {
+            for argument in &arguments {
+                Visit::visit_expr(self, argument);
+            }
+        }
     }
 }
 
@@ -446,6 +563,43 @@ mod tests {
         "#;
         let calls = calls_from_source(source, "src/example.rs").expect("valid source");
         assert_eq!(calls.iter().filter(|call| FindingKind::GitHub.matches(call)).count(), 1);
+    }
+
+    #[test]
+    fn detects_starts_in_macros_and_other_forms_and_knows_test_modules() {
+        let source = r#"
+            use std::{os::unix::process::CommandExt as _, process::Command};
+            fn run() {
+                assert!(Command::new("true").status().is_ok());
+                let make = Some("true").map(Command::new);
+                make.unwrap().exec();
+                nix::unistd::execvp(name, arguments);
+            }
+            #[cfg(test)]
+            mod tests {
+                fn run() {
+                    Command::new("git");
+                    std::thread::Builder::new().name(format!("starts:{}", 1));
+                    query.exec(statement);
+                }
+            }
+        "#;
+        let (calls, others) = super::starts_from_source(source, "src/example.rs").expect("source");
+        let calls: Vec<_> = calls.iter().map(|call| (call.line, call.in_test)).collect();
+        assert_eq!(calls, [(4, false), (12, true)]);
+        let others: Vec<_> = others
+            .iter()
+            .map(|other| (other.line, other.message, other.in_test))
+            .collect();
+        assert_eq!(
+            others,
+            [
+                (5, super::REFERENCE_MESSAGE, false),
+                (6, super::EXEC_MESSAGE, false),
+                (7, super::FUNCTION_MESSAGE, false),
+                (13, super::NAME_MESSAGE, true),
+            ]
+        );
     }
 
     #[test]

@@ -1013,7 +1013,9 @@ diagnostics pass through that redactor. The Octocrab build excludes its tracing
 feature.
 
 The adapter constructs one private Octocrab client inside the larch Tokio
-runtime. Octocrab is pinned with default features disabled and only its rustls
+runtime. A command that reads or changes releases constructs two more before it
+changes anything: one for asset downloads and one for asset uploads.
+Octocrab is pinned with default features disabled and only its rustls
 AWS-LC client, timeout, and required JWT support enabled. Octocrab 0.54 requires
 a JWT backend even though this adapter exposes token authentication only. Larch
 selects AWS-LC because the alternative RustCrypto RSA graph carries an unpatched
@@ -1044,7 +1046,8 @@ runtime credential fallback.
 
 Redirects and retries are disabled. Larch sets `User-Agent` and `Accept`.
 Pinned Octocrab supplies one API-version header. Both bases are pinned to
-`https://api.github.com/`. Response-supplied continuations must remain HTTPS on
+`https://api.github.com/`, except that the upload client's upload base is
+`https://uploads.github.com/`. Response-supplied continuations must remain HTTPS on
 the same approved origin. The host policy also recognizes
 `https://github.com` for typed download boundaries, but does not permit a
 continuation to cross between the two origins.

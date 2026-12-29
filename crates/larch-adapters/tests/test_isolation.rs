@@ -1,7 +1,9 @@
 //! No test reaches the accounts, the settings or the vendor CLIs of the person
 //! who runs it. `.cargo/config.toml` names the runner that ensures it.
 
-use larch_adapters::accounts::process_account_decision;
+use larch_adapters::{
+    accounts::process_account_decision, github::PublicReleaseDownloader, runtime::LarchRuntime,
+};
 use larch_core::{VendorProgram, account_vendor};
 use std::{
     env, fs,
@@ -114,6 +116,8 @@ impl Developer {
             .env("CODEX_HOME", self.home.path().join("codex"))
             .env("OPENAI_API_KEY", "own")
             .env("LARCH_GH_TOKEN", "own")
+            .env("SSL_CERT_FILE", "own")
+            .env("SSL_CERT_DIR", "own")
             .output()
             .expect("a run")
     }
@@ -151,6 +155,40 @@ fn a_test_gets_no_setting_of_the_developer() {
         assert!(!line.ends_with("=own"), "{line}");
         assert!(line != home && !line.starts_with("CODEX_HOME="), "{line}");
     }
+}
+
+/// Loading the system's certificates takes long on a Mac, and each client of
+/// GitHub that a test makes would do it.
+#[test]
+fn a_test_is_given_one_certificate_in_place_of_the_systems() {
+    let trusted = PathBuf::from(env::var_os("SSL_CERT_FILE").expect("SSL_CERT_FILE"));
+    let own = repository().join("crates/larch-test-support/isolation/no-authority.pem");
+    assert_eq!(
+        fs::canonicalize(&trusted).expect("the runner's file"),
+        fs::canonicalize(own).expect("the checkout's file")
+    );
+    let trusted = fs::read_to_string(trusted).expect("certificates");
+    assert_eq!(trusted.matches("-----BEGIN ").count(), 1);
+    assert!(trusted.starts_with("-----BEGIN CERTIFICATE-----"));
+}
+
+/// Only here does a client of GitHub load the system's certificates, as in the
+/// shipped larch: in a process of its own, without the runner's one.
+#[test]
+fn a_client_of_github_finds_the_systems_certificates() {
+    if env::var_os("SSL_CERT_FILE").is_some() {
+        let output = Command::new(env::current_exe().expect("test"))
+            .args(["--exact", "test_isolation::a_client_of_github_finds_the_systems_certificates"])
+            .env_remove("SSL_CERT_FILE")
+            .output()
+            .expect("a run");
+        assert!(output.status.success(), "{}", text(&output));
+        assert!(text(&output).contains(" 1 passed"), "{}", text(&output));
+        return;
+    }
+    let runtime = LarchRuntime::new().expect("runtime");
+    let client = runtime.block_on(async { PublicReleaseDownloader::new() });
+    assert!(client.is_ok(), "no certificate of the system was found");
 }
 
 /// A live test needs the developer's login, so it alone keeps the terminal's settings.

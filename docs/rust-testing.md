@@ -470,6 +470,11 @@ it starts, gets:
   settings aren't among them. A new switch for tests must be added there;
 - a `USER` and `LOGNAME` of its own process, since larch names locks and caches
   in `/tmp` by the user;
+- an `SSL_CERT_FILE` with one authority that no server has a certificate of.
+  Octocrab's default connector reads it in place of the system's certificates.
+  On a Mac those take over a tenth of a second to load for each client, even one
+  that only reaches a local server without TLS. The clients of `reqwest` don't
+  read it on a Mac, and load nothing when they are built;
 - a `PATH` on which refusing stand-ins for `claude`, `codex` and Cursor's
   executables come first. They exit with 97.
 

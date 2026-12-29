@@ -1067,6 +1067,22 @@ restoring_root() {
     [ -z "$found" ] || printf '%s\n' "$found"
 }
 
+# The epics of the loops that the epic argument of a `loop-start` matched, or
+# $1 when none is read.
+epics_matched() {
+    local how="" loop="" file="" epic="" all=""
+    while IFS="$TAB" read -r how loop file; do
+        # One that ended at its limit has a continuation in place of `-`.
+        [ "$file" = - ] || { [ -n "$file" ] && [ -z "$epic_continuation" ]; } || continue
+        epic="$(first_line "$loop/epic")"
+        case ", $all, " in *", $epic, "*) continue ;; esac
+        all="${all:+$all, }$epic"
+    done <<EOF_MATCHED
+$(loops_going_on "$epic_scratch" "$epic_epic")
+EOF_MATCHED
+    printf '%s\n' "${all:-$1}"
+}
+
 # Refuse a command whose pin in the directory $1, of the loop $2, the
 # executable $3 does not meet; $5 is whether that executable is itself wrong.
 # The commands it gives name their installation, whatever the environment.
@@ -1077,7 +1093,7 @@ refuse_pinned() {
     local why="$4"
     local rejected="${5:-true}"
     local pin="${moved_pin:-$dir/installation.tsv}"
-    local root="" epic="" start="" resume="" restore="" session="" matched="" file="$epic_continuation" limit="$epic_limit"
+    local root="" epic="" start="" resume="" restore="" session="" asked="" matched="" file="$epic_continuation" limit="$epic_limit"
     root="$(tab_value "$pin" root)"
     epic="$(first_line "$dir/epic")"
     epic="${epic:-<epic>}"
@@ -1102,13 +1118,15 @@ refuse_pinned() {
         resume="$resume and \`$start\`"
     fi
     if [ "$held_how" = unsure ]; then
-        matched=" \`$epic_epic\` alone does not say whose epic it is, and it matched $epic: give the full reference or the URL of the epic you mean."
+        # The commands below hold for the loop's own epic alone, which may be
+        # another repository's, or have another name since a move (#10130).
+        asked="\`$epic_epic\` alone does not say whose epic it is. Give the full reference, \`<owner>/<repo>#<number>\`, or the URL of the epic you mean, under its repository's present name. It matched the stopped run of $(epics_matched "$epic"). If its repository has moved, the operator goes on with that run by \`implement-epic loop-relocate --loop $2 --to <owner>/<repo>\`. The rest holds only if you mean $epic, and its repository has not moved: "
     fi
     if [ -n "$moved_pin" ]; then
         matched="$matched Or cancel the move to it with \`larch patch use $move_cancel --epic $epic\`."
     fi
-    printf 'refused the run of %s keeps the installation it started with: it needs larch %s (executable %s) at %s, as %s records; found %s (%s). First, in case an approval restoration is outstanding, %s. Restore the required installation, unchanged, then %s.%s Nothing was run, installed or changed.\n' \
-        "$epic" "$(tab_value "$pin" version)" "$(tab_value "$pin" executable)" "$root" "$pin" \
+    printf 'refused %sthe run of %s keeps the installation it started with: it needs larch %s (executable %s) at %s, as %s records; found %s (%s). First, in case an approval restoration is outstanding, %s. Restore the required installation, unchanged, then %s.%s Nothing was run, installed or changed.\n' \
+        "$asked" "$epic" "$(tab_value "$pin" version)" "$(tab_value "$pin" executable)" "$root" "$pin" \
         "$candidate" "$why" "$restore" "$resume" "$matched" >&2
     exit 1
 }
@@ -1468,7 +1486,7 @@ check_run_pins() {
     [ "${1:-}" = implement-epic ] && [ "$#" -ge 2 ] || return 0
     shift
     # These verbs work with any installed larch.
-    case "$1" in stop-jobs|loop-hold) return 0 ;; esac
+    case "$1" in stop-jobs|loop-hold|loop-relocate) return 0 ;; esac
     if [ "$1" = approvals ] && [ "${2:-}" = restore ]; then
         return 0
     fi

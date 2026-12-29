@@ -343,6 +343,66 @@ impl Inputs {
     }
 }
 
+/// The run's file of the repositories that moved (#10130).
+///
+/// A `<old>\t<new>\t<number>` line is there for each name proved, by the
+/// repository's number, to be that of `<new>`. Among a step's trusted files it has this name too.
+pub const RENAMED_FILE: &str = "renamed.tsv";
+
+/// The present name of `project` by the proved names among `files`, itself
+/// when none tells another. A repository may have moved more than once.
+fn present<'a>(files: &'a Files, project: &'a str) -> &'a str {
+    let lines = files.get(RENAMED_FILE).map_or("", String::as_str);
+    let mut name = project;
+    // Each line is used once at most, so names that lead back end too.
+    for _ in lines.lines() {
+        let next = lines.lines().find_map(|line| {
+            let mut cells = line.split('\t');
+            (cells.next() == Some(name)).then(|| cells.next()).flatten()
+        });
+        match next {
+            Some(next) => name = next,
+            None => break,
+        }
+    }
+    name
+}
+
+/// `text`, the proved names, with `from` as that of repository `id`, now `to`.
+#[must_use]
+pub fn with_renamed(text: &str, from: &str, to: &str, id: u64) -> String {
+    // A name that `to` had before is its present one again.
+    let mut lines: Vec<&str> = text
+        .lines()
+        .filter(|line| !matches!(line.split('\t').next(), Some(old) if old == from || old == to))
+        .collect();
+    let line = format!("{from}\t{to}\t{id}");
+    lines.push(&line);
+    lines.join("\n") + "\n"
+}
+
+/// A PR reference under its repository's present name.
+#[must_use]
+pub fn present_reference(files: &Files, reference: &str) -> String {
+    super::table::project_of(reference).map_or_else(
+        || reference.to_owned(),
+        |project| format!("{}{}", present(files, project), &reference[project.len()..]),
+    )
+}
+
+/// The record of `text`, its PRs and source projects under their present names
+/// by the proved ones among `files`. The text itself is never rewritten: the
+/// additions to a record hold its digest.
+#[must_use]
+pub fn read_record(files: &Files, text: &str) -> Option<Inputs> {
+    let mut inputs = Inputs::parse(text)?;
+    for pr in &mut inputs.prs {
+        pr.reference = present_reference(files, &pr.reference);
+        pr.source_project = present(files, &pr.source_project).to_owned();
+    }
+    Some(inputs)
+}
+
 /// The record of round `round` among a step's trusted files.
 ///
 /// # Errors
@@ -352,7 +412,7 @@ pub fn of_round(files: &Files, round: u32) -> Result<Option<Inputs>, String> {
     files
         .get(&name)
         .map(|text| {
-            Inputs::parse(text)
+            read_record(files, text)
                 .filter(|inputs| inputs.round == round)
                 .ok_or_else(|| format!("{name} is no record of round {round}"))
         })
@@ -923,7 +983,7 @@ pub fn records(step: &str, files: &Files) -> impl Iterator<Item = Inputs> {
     files.iter().filter_map(move |(name, text)| {
         let (_, words) = named(name)?;
         (words.is_empty() && fault(step, name, text, files).is_none())
-            .then(|| Inputs::parse(text))?
+            .then(|| read_record(files, text))?
     })
 }
 

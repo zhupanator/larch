@@ -17,6 +17,17 @@ pub enum Answer {
     Outdated(String),
 }
 
+const UPDATE: &str = "main has another validation or workflow; update the branch";
+
+/// Why `head` needs the validation of `main` at `base` before it merges, if it
+/// does. One that conflicts can't merge.
+pub fn outdated(git: &Git, head: &str, base: &str) -> Result<Option<&'static str>, String> {
+    let Some(merged) = git.merged(base, head)? else {
+        return Ok(None);
+    };
+    Ok(git.differs(head, &merged, VALIDATION)?.then_some(UPDATE))
+}
+
 /// Judge `head`, whose pull request goes to `main` at `base`. A draft is judged
 /// like any other, since the checks that it gets stay when it becomes ready.
 pub fn covered(git: &Git, head: &str, base: &str) -> Result<Answer, String> {
@@ -24,9 +35,7 @@ pub fn covered(git: &Git, head: &str, base: &str) -> Result<Answer, String> {
         return Ok(Answer::Conflict);
     };
     if git.differs(head, &merged, VALIDATION)? {
-        return Ok(Answer::Outdated(
-            "main has another validation or workflow; update the branch".to_owned(),
-        ));
+        return Ok(Answer::Outdated(UPDATE.to_owned()));
     }
     let mut commit = head.to_owned();
     for merges in 0..=MERGES {

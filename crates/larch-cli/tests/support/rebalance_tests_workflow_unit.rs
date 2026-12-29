@@ -1,9 +1,12 @@
 use super::*;
-use larch_test_support::{HttpResponseBuilder, IssueServiceExchange, IssueServiceStub};
+use larch_test_support::{
+    AnsweringRunner, HttpResponseBuilder, IssueServiceExchange, IssueServiceStub,
+    ProcessOutputBuilder, RunFolder, git, git_try, prepared,
+};
 use std::{
     fs,
-    path::Path,
-    process::{Command, Output},
+    path::{Path, PathBuf},
+    sync::Arc,
 };
 
 #[derive(Clone, Copy)]
@@ -113,25 +116,24 @@ impl WorkflowPort for FixtureWorkflow {
 }
 
 struct GitFixture {
-    root: tempfile::TempDir,
-    remote: tempfile::TempDir,
+    /// `work`, and `origin.git` that it pushes to.
+    directory: RunFolder,
+    root: PathBuf,
 }
 
-impl GitFixture {
-    fn new() -> Self {
-        let root = tempfile::tempdir().expect("temporary repository root");
-        let remote = tempfile::tempdir().expect("temporary origin");
-        fs::write(
-            root.path().join(MAKEFILE),
-            "test-harnesses-1: test-harness-shards-coverage alpha\n\
-             test-harnesses-2: beta\n",
-        )
-        .expect("write fixture Makefile");
-        fs::create_dir_all(root.path().join(".github/workflows"))
-            .expect("create workflow directory");
-        fs::write(
-            root.path().join(CI_WORKFLOW),
-            r#"jobs:
+/// `work` with the files of a rebalance on `main`, which `origin.git` has too.
+fn build(directory: &Path) {
+    let (root, remote) = (directory.join("work"), directory.join("origin.git"));
+    fs::create_dir_all(root.join(".github/workflows")).expect("create workflow directory");
+    fs::write(
+        root.join(MAKEFILE),
+        "test-harnesses-1: test-harness-shards-coverage alpha\n\
+         test-harnesses-2: beta\n",
+    )
+    .expect("write fixture Makefile");
+    fs::write(
+        root.join(CI_WORKFLOW),
+        r#"jobs:
   rust-full-shards:
     strategy:
       matrix:
@@ -146,39 +148,79 @@ impl GitFixture {
       RUST_COVERAGE_SHARD_COUNT: "1"
   # Manual profile sweeps
 "#,
-        )
-        .expect("write fixture CI workflow");
-        git(root.path(), &["init", "--quiet", "--initial-branch=main"]);
-        git(
-            root.path(),
-            &["config", "user.email", "rebalance@example.invalid"],
-        );
-        git(root.path(), &["config", "user.name", "Rebalance fixture"]);
-        git(root.path(), &["add", "--all"]);
-        git(root.path(), &["commit", "--quiet", "-m", "base"]);
-        git_bare(remote.path(), &["init", "--bare", "--quiet"]);
-        git(
-            root.path(),
-            &[
-                "remote",
-                "add",
+    )
+    .expect("write fixture CI workflow");
+    git(&root, &["init", "--quiet"]);
+    git(&root, &["add", "--all"]);
+    git(&root, &["commit", "--quiet", "-m", "base"]);
+    let remote = remote.to_str().expect("UTF-8 remote path");
+    git(directory, &["init", "--bare", "--quiet", remote]);
+    git(&root, &["remote", "add", "origin", remote]);
+    git(
+        &root,
+        &["push", "--quiet", "--set-upstream", "origin", MAIN],
+    );
+}
+
+/// Does what `git` does for the commands of a run whose branch is new. A fetch
+/// finds `main` as it was, and nothing is staged when files are restored.
+fn answers() -> AnsweringRunner {
+    AnsweringRunner::new(|asked| {
+        match asked.line().strip_prefix(&["git"])? {
+            [
+                "fetch",
+                "--no-tags",
+                "--quiet",
                 "origin",
-                remote.path().to_str().expect("UTF-8 remote path"),
-            ],
-        );
-        git(
-            root.path(),
-            &["push", "--quiet", "--set-upstream", "origin", MAIN],
-        );
-        Self { root, remote }
+                "refs/heads/main:refs/remotes/origin/main",
+            ] => Some(ProcessOutputBuilder::success().build()),
+            ["restore", "--staged", "--", path @ (MAKEFILE | CI_WORKFLOW)] => {
+                let status = git(&asked.directory, &["status", "--porcelain"]);
+                let staged = |line: &str| line.ends_with(path) && !line.starts_with([' ', '?']);
+                assert!(!status.lines().any(staged), "{path} is staged: {status}");
+                Some(ProcessOutputBuilder::success().build())
+            }
+            arguments @ (["branch", _, "HEAD"]
+            | ["checkout", _]
+            | ["checkout", "--", MAKEFILE | CI_WORKFLOW]
+            | ["add", "--", MAKEFILE]
+            | ["commit", "-m", _]
+            | ["branch", "-D", _]) => Some(asked.git(arguments)),
+            // The lease on a branch that isn't there holds.
+            ["push", "--set-upstream", lease, "origin", spec] => {
+                let (_, to) = spec.split_once(':')?;
+                assert_eq!(*lease, format!("--force-with-lease={to}:"));
+                let origin = git(&asked.directory, &["remote", "get-url", "origin"]);
+                let branch = to.strip_prefix("refs/heads/").expect("a branch");
+                assert!(!has_branch(Path::new(&origin), branch), "{branch} is there");
+                Some(asked.git(&["push", "--set-upstream", "origin", spec]))
+            }
+            _ => None,
+        }
+    })
+}
+
+impl GitFixture {
+    fn new() -> Self {
+        let (directory, ()) = prepared("", build);
+        let root = directory.path().join("work");
+        Self { directory, root }
+    }
+
+    fn remote(&self) -> PathBuf {
+        self.directory.path().join("origin.git")
     }
 
     fn workflow(&self) -> ProductionWorkflow {
-        let root = RepositoryRoot::resolve(Some(self.root.path())).expect("fixture root");
+        self.workflow_with(answers())
+    }
+
+    fn workflow_with(&self, answers: AnsweringRunner) -> ProductionWorkflow {
+        let root = RepositoryRoot::resolve(Some(&self.root)).expect("fixture root");
         let repository = GixRepository::discover(root.path()).expect("fixture repository");
         let runtime = LarchRuntime::new().expect("fixture runtime");
         let cancellation = Cancellation::new();
-        let runner = programs();
+        let runner = Programs::asking(Arc::new(answers));
         let git_policy = GitCliPolicy::new(root.path().to_path_buf()).expect("fixture Git policy");
         ProductionWorkflow {
             root,
@@ -194,27 +236,27 @@ impl GitFixture {
     }
 
     fn branch(&self) -> String {
-        String::from_utf8(git_output(self.root.path(), &["branch", "--show-current"]).stdout)
-            .expect("UTF-8 branch name")
-            .trim()
-            .to_owned()
+        let head = fs::read_to_string(self.root.join(".git/HEAD")).expect("HEAD");
+        let name = head.trim_end().strip_prefix("ref: refs/heads/");
+        name.expect("a branch").to_owned()
     }
 
     fn local_branch_exists(&self, branch: &str) -> bool {
-        !git_output(self.root.path(), &["branch", "--list", branch])
-            .stdout
-            .is_empty()
+        has_branch(&self.root, branch)
     }
 
     fn remote_branch_exists(&self, branch: &str) -> bool {
-        Command::new("git") // lint-subprocess-via-runner: ok test-only Git fixture inspects its isolated bare origin
-            .arg("--git-dir")
-            .arg(self.remote.path())
-            .args(["show-ref", "--verify", "--quiet"])
-            .arg(format!("refs/heads/{branch}"))
-            .status()
-            .expect("inspect fixture origin")
-            .success()
+        has_branch(&self.remote(), branch)
+    }
+}
+
+fn has_branch(repository: &Path, branch: &str) -> bool {
+    let name = format!("refs/heads/{branch}");
+    match git_try(repository, &["rev-parse", "--verify", &name]) {
+        Ok(_) => true,
+        // What it says of a name that isn't there, and of nothing else.
+        Err(why) if why.contains(&format!("revspec '{name}' not found")) => false,
+        Err(why) => panic!("{name}: {why}"),
     }
 }
 
@@ -252,43 +294,6 @@ fn no_content_exchange() -> IssueServiceExchange {
 
 fn created_pull_request() -> &'static str {
     r#"{"number":42,"state":"open","title":"rebalance","head":{"ref":"rebalance-publish"},"base":{"ref":"main"},"draft":false,"merged":false}"#
-}
-
-fn git(root: &Path, arguments: &[&str]) {
-    let status = Command::new("git") // lint-subprocess-via-runner: ok test-only Git fixture creates typed repository states
-        .arg("-C")
-        .arg(root)
-        .args(arguments)
-        .status()
-        .expect("run fixture git");
-    assert!(status.success(), "fixture git command failed: {status}");
-}
-
-fn git_bare(root: &Path, arguments: &[&str]) {
-    let status = Command::new("git") // lint-subprocess-via-runner: ok test-only Git fixture creates its isolated bare origin
-        .args(arguments)
-        .arg(root)
-        .status()
-        .expect("run bare fixture git");
-    assert!(
-        status.success(),
-        "bare fixture git command failed: {status}"
-    );
-}
-
-fn git_output(root: &Path, arguments: &[&str]) -> Output {
-    let output = Command::new("git") // lint-subprocess-via-runner: ok test-only Git fixture reads its isolated repository state
-        .arg("-C")
-        .arg(root)
-        .args(arguments)
-        .output()
-        .expect("read fixture git state");
-    assert!(
-        output.status.success(),
-        "fixture git read failed: {}",
-        output.status
-    );
-    output
 }
 
 fn arguments() -> RebalanceRunArguments {
@@ -434,8 +439,7 @@ fn timing_reports() -> (
 #[test]
 fn rust_workflow_shard_count_rewrite_updates_the_three_lockstep_fields() {
     let fixture = GitFixture::new();
-    let source =
-        fs::read_to_string(fixture.root.path().join(CI_WORKFLOW)).expect("read fixture workflow");
+    let source = fs::read_to_string(fixture.root.join(CI_WORKFLOW)).expect("read fixture workflow");
 
     assert_eq!(rust_workflow_shard_count(&source), Ok(1));
     let rewritten = rewrite_rust_workflow_shard_count(&source, 4).expect("rewrite workflow");
@@ -448,8 +452,7 @@ fn rust_workflow_shard_count_rewrite_updates_the_three_lockstep_fields() {
 #[test]
 fn rust_workflow_shard_count_refuses_inconsistent_or_ambiguous_fields() {
     let fixture = GitFixture::new();
-    let source =
-        fs::read_to_string(fixture.root.path().join(CI_WORKFLOW)).expect("read fixture workflow");
+    let source = fs::read_to_string(fixture.root.join(CI_WORKFLOW)).expect("read fixture workflow");
     let inconsistent = source.replace(
         "RUST_COVERAGE_SHARD_COUNT: \"1\"",
         "RUST_COVERAGE_SHARD_COUNT: \"2\"",
@@ -483,13 +486,13 @@ fn production_workflow_writes_a_rust_matrix_resize_as_one_artifact() {
 
     assert_eq!(artifacts, [Artifact::CiWorkflow]);
     let workflow_text =
-        fs::read_to_string(fixture.root.path().join(CI_WORKFLOW)).expect("read rewritten workflow");
+        fs::read_to_string(fixture.root.join(CI_WORKFLOW)).expect("read rewritten workflow");
     assert_eq!(rust_workflow_shard_count(&workflow_text), Ok(4));
     workflow
         .restore_artifacts(&artifacts)
         .expect("restore Rust coverage rebalance artifact");
     let restored =
-        fs::read_to_string(fixture.root.path().join(CI_WORKFLOW)).expect("read restored workflow");
+        fs::read_to_string(fixture.root.join(CI_WORKFLOW)).expect("read restored workflow");
     assert_eq!(rust_workflow_shard_count(&restored), Ok(1));
 }
 
@@ -501,7 +504,7 @@ fn production_workflow_writes_pushes_and_recovers_with_an_isolated_origin() {
     let mut publish_arguments = arguments();
     publish_arguments.kind = RebalanceKind::All;
     let original_makefile =
-        fs::read_to_string(fixture.root.path().join(MAKEFILE)).expect("read fixture Makefile");
+        fs::read_to_string(fixture.root.join(MAKEFILE)).expect("read fixture Makefile");
 
     workflow
         .fetch_and_require_immutable_main()
@@ -511,7 +514,7 @@ fn production_workflow_writes_pushes_and_recovers_with_an_isolated_origin() {
         .expect("write candidate artifacts");
     assert_eq!(artifacts, [Artifact::Makefile]);
     assert_ne!(
-        fs::read_to_string(fixture.root.path().join(MAKEFILE)).expect("read candidate Makefile"),
+        fs::read_to_string(fixture.root.join(MAKEFILE)).expect("read candidate Makefile"),
         original_makefile
     );
 
@@ -530,7 +533,7 @@ fn production_workflow_writes_pushes_and_recovers_with_an_isolated_origin() {
     assert!(recovery.contains("remote branch rebalance-fixture may exist"));
     assert!(!fixture.local_branch_exists(branch));
     assert_eq!(
-        fs::read_to_string(fixture.root.path().join(MAKEFILE)).expect("read restored Makefile"),
+        fs::read_to_string(fixture.root.join(MAKEFILE)).expect("read restored Makefile"),
         original_makefile
     );
 }
@@ -730,17 +733,14 @@ fn immutable_main_validation_rejects_other_branches_and_dirty_files() {
         .workflow()
         .fetch_and_require_immutable_main()
         .expect("fixture main is accepted");
-    git(
-        fixture.root.path(),
-        &["switch", "--quiet", "--create", "topic"],
-    );
+    git(&fixture.root, &["checkout", "--quiet", "-b", "topic"]);
     let error = fixture
         .workflow()
         .fetch_and_require_immutable_main()
         .expect_err("non-main checkout is rejected");
     assert!(error.contains("local main branch"), "{error}");
-    git(fixture.root.path(), &["switch", "--quiet", MAIN]);
-    fs::write(fixture.root.path().join("untracked"), "dirty\n").expect("dirty fixture");
+    git(&fixture.root, &["checkout", "--quiet", MAIN]);
+    fs::write(fixture.root.join("untracked"), "dirty\n").expect("dirty fixture");
     assert!(
         fixture
             .workflow()
@@ -754,12 +754,9 @@ fn immutable_main_validation_rejects_other_branches_and_dirty_files() {
 fn push_branch_refuses_a_remote_branch_that_already_exists() {
     let fixture = GitFixture::new();
     let branch = "existing-rebalance";
+    git(&fixture.root, &["checkout", "--quiet", "-b", branch]);
     git(
-        fixture.root.path(),
-        &["switch", "--quiet", "--create", branch],
-    );
-    git(
-        fixture.root.path(),
+        &fixture.root,
         &[
             "commit",
             "--quiet",
@@ -768,14 +765,25 @@ fn push_branch_refuses_a_remote_branch_that_already_exists() {
             "existing branch",
         ],
     );
-    git(fixture.root.path(), &["push", "--quiet", "origin", branch]);
+    git(&fixture.root, &["push", "--quiet", "origin", branch]);
     git(
-        fixture.root.path(),
+        &fixture.root,
         &["commit", "--quiet", "--allow-empty", "-m", "local advance"],
     );
-    git(fixture.root.path(), &["switch", "--quiet", MAIN]);
+    git(&fixture.root, &["checkout", "--quiet", MAIN]);
 
-    let mut workflow = fixture.workflow();
+    // What `git` answers is in `tests/push_lease_git.rs`.
+    let remote = fixture.remote();
+    let mut workflow = fixture.workflow_with(AnsweringRunner::new(move |asked| {
+        let spec = format!("refs/heads/{branch}:refs/heads/{branch}");
+        let lease = format!("--force-with-lease=refs/heads/{branch}:");
+        let line = ["git", "push", "--set-upstream", &lease, "origin", &spec];
+        (asked.line() == line).then(|| {
+            assert!(has_branch(&remote, branch), "nothing refuses it");
+            let why = " ! [rejected] existing-rebalance (stale info)\n";
+            ProcessOutputBuilder::failure(1).stderr(why).build()
+        })
+    }));
     assert!(
         workflow
             .push_branch(branch)

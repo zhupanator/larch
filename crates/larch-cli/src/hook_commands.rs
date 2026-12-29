@@ -1699,7 +1699,7 @@ mod tests {
         stalled_run_advisory, state_basename, stop_envelope, stop_reason, write_state_row,
     };
     use larch_adapters::GixRepository;
-    use larch_test_support::{GitFixture, GitRepository};
+    use larch_test_support::{GitFixture, GitRepository, git};
     #[cfg(unix)]
     use nix::{sys::stat::Mode, unistd::mkfifo};
     use serde_json::{Value, json};
@@ -1743,9 +1743,7 @@ mod tests {
     fn submodule_guard_preserves_nested_repo_and_symlink_contracts() {
         use std::os::unix::fs::symlink;
 
-        let repository = GitRepository::builder(GitFixture::Submodule)
-            .build()
-            .expect("submodule fixture");
+        let repository = GitRepository::in_process(GitFixture::Submodule);
         let root = repository.root();
         let submodule = root.join("submodule");
 
@@ -2279,57 +2277,46 @@ mod tests {
         assert!(!implement_session_dir_exists(&roots, ""));
     }
 
+    /// The ref and its log, as `git stash push -m <message>` leaves them;
+    /// `tests/stash_git.rs` compares.
+    fn stash_as(repository: &Path, message: &str) {
+        let head = git(repository, &["rev-parse", "HEAD"]);
+        git(repository, &["update-ref", "refs/stash", &head]);
+        let none = "0".repeat(40);
+        let who = "Larch Fixture <fixture@example.invalid> 981173106 +0000";
+        fs::write(
+            repository.join(".git/logs/refs/stash"),
+            format!("{none} {head} {who}\tOn main: {message}\n"),
+        )
+        .expect("stash log");
+    }
+
     #[test]
     fn sessionstart_repository_probes_cover_dirty_stash_and_interrupted_state() {
-        let dirty = GitRepository::builder(GitFixture::Changes)
-            .build()
-            .expect("changes fixture");
+        let dirty = GitRepository::in_process(GitFixture::Changes);
         assert!(
             repository_health_advisories(dirty.root())
                 .iter()
                 .any(|message| message == SESSIONSTART_DIRTY)
         );
 
-        let stash = GitRepository::builder(GitFixture::Refs)
-            .build()
-            .expect("stash fixture");
-        fs::write(stash.root().join("tracked.txt"), "stash me\n").expect("stash change");
-        let output = stash
-            .git(["stash", "push", "-m", "larch-managed"])
-            .expect("create stash");
-        assert!(
-            output.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+        let stash = GitRepository::in_process(GitFixture::Refs);
+        stash_as(stash.root(), "larch-managed");
         assert!(
             repository_health_advisories(stash.root())
                 .iter()
                 .any(|message| message == SESSIONSTART_STASH)
         );
 
-        let ordinary_stash = GitRepository::builder(GitFixture::Refs)
-            .build()
-            .expect("ordinary stash fixture");
-        fs::write(ordinary_stash.root().join("tracked.txt"), "stash me\n")
-            .expect("ordinary stash change");
-        let output = ordinary_stash
-            .git(["stash", "push", "-m", "operator-work"])
-            .expect("create ordinary stash");
-        assert!(
-            output.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+        let ordinary_stash = GitRepository::in_process(GitFixture::Refs);
+        stash_as(ordinary_stash.root(), "operator-work");
         assert!(
             !repository_health_advisories(ordinary_stash.root())
                 .iter()
                 .any(|message| message == SESSIONSTART_STASH)
         );
 
-        let interrupted = GitRepository::builder(GitFixture::Refs)
-            .build()
-            .expect("interrupted fixture");
+        let interrupted = GitRepository::in_process(GitFixture::Refs);
         fs::write(interrupted.root().join(".git/MERGE_HEAD"), "pending\n").expect("merge marker");
         assert!(
             repository_health_advisories(interrupted.root())
@@ -2354,9 +2341,7 @@ mod tests {
 
     #[test]
     fn sessionstart_repository_probes_cover_unmerged_branches_and_stall_sentinel() {
-        let repository = GitRepository::builder(GitFixture::Refs)
-            .build()
-            .expect("refs fixture");
+        let repository = GitRepository::in_process(GitFixture::Refs);
         for arguments in [
             vec!["checkout", "--quiet", "topic"],
             vec!["commit", "--quiet", "--allow-empty", "-m", "topic work"],
@@ -2397,17 +2382,9 @@ mod tests {
         assert!(advisory.contains("No working-tree edits were stashed"));
         assert!(!advisory.contains("git stash apply"));
 
-        let no_main = GitRepository::builder(GitFixture::Refs)
-            .build()
-            .expect("no-main fixture");
-        let output = no_main
-            .git(["branch", "-m", "master"])
-            .expect("rename main");
-        assert!(
-            output.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+        let no_main = GitRepository::in_process(GitFixture::Refs);
+        git(no_main.root(), &["checkout", "--quiet", "-b", "master"]);
+        git(no_main.root(), &["branch", "-D", "main"]);
         assert!(
             !repository_health_advisories(no_main.root())
                 .iter()
@@ -2417,18 +2394,14 @@ mod tests {
 
     #[test]
     fn sessionstart_sparse_checkout_probe_reads_the_configured_cone() {
-        let repository = GitRepository::builder(GitFixture::SparseCheckout)
-            .build()
-            .expect("sparse fixture");
+        let repository = GitRepository::in_process(GitFixture::SparseCheckout);
         let repository = GixRepository::open(repository.root()).expect("open sparse fixture");
         assert_eq!(
             sparse_checkout_dirs(&repository),
             Some(vec!["keep".to_owned()])
         );
 
-        let ordinary = GitRepository::builder(GitFixture::Refs)
-            .build()
-            .expect("ordinary fixture");
+        let ordinary = GitRepository::in_process(GitFixture::Refs);
         let ordinary = GixRepository::open(ordinary.root()).expect("open ordinary fixture");
         assert_eq!(sparse_checkout_dirs(&ordinary), None);
     }
@@ -2447,9 +2420,7 @@ mod tests {
         assert!(!marketplace_sparse_cone_drift(Some(home.path())));
         fs::remove_dir(&marketplace).expect("remove non-git marketplace");
 
-        let repository = GitRepository::builder(GitFixture::SparseCheckout)
-            .build()
-            .expect("sparse fixture");
+        let repository = GitRepository::in_process(GitFixture::SparseCheckout);
         symlink(repository.root(), &marketplace).expect("marketplace clone link");
         assert!(marketplace_sparse_cone_drift(Some(home.path())));
 

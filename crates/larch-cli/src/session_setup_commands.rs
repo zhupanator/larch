@@ -1371,7 +1371,6 @@ mod tests {
         fs,
         io::{self, Write},
         path::Path,
-        process::Command,
     };
 
     fn result() -> SetupResult {
@@ -1500,13 +1499,7 @@ mod tests {
     fn the_stale_plugin_notice_follows_the_shared_rule() {
         let installed = tempfile::tempdir().expect("installed"); // lint-tempfile-dir: ok a disposable plugin root
         let tree = tempfile::tempdir().expect("tree"); // lint-tempfile-dir: ok a disposable dev clone
-        let status = Command::new("git") // lint-subprocess-via-runner: ok test-only Git fixture
-            .arg("-C")
-            .arg(tree.path())
-            .args(["init", "--quiet"])
-            .status()
-            .expect("run git fixture");
-        assert!(status.success(), "git init failed");
+        larch_test_support::git(tree.path(), &["init", "--quiet"]);
         fs::create_dir_all(tree.path().join("skills/implement")).expect("skills");
         fs::write(tree.path().join("skills/implement/SKILL.md"), "x\n").expect("skill");
         let work = tree.path().join("work");

@@ -109,11 +109,3 @@ pub fn admission(kind: ForgeKind) -> Harness {
     harness.finish();
     harness
 }
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn a_run_needs_codex_or_sonnet_and_goes_on_with_one() {
-        super::super::coverage::passes("admission");
-    }
-}

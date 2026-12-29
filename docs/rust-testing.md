@@ -40,6 +40,11 @@ crate-local tests where the dependency graph permits it.
 - A test waits for an event, not for a time: `until_another_waits` holds a
   review call until another one waits for it. A test that still spends a second
   or more on the machine's clock says why, at the wait.
+- `run_to_limit` lets a call's time limit pass once a fake is up, and
+  `run_past_limit` does so for a call that itself needs time before that.
+  `run_without_time` shows that a call ends without waiting for a time of its
+  runtime. How busy the machine is changes nothing in such a test. A limit in
+  real time only ends a test that hangs.
 - `programs::set_test_programs` gives a runner to all commands of larch on the
   test's thread, `git` included. `AnsweringRunner` is one that starts nothing: a
   test matches each whole command line and gives its output. A command without an
@@ -195,10 +200,10 @@ repositories, which larch and the installed `git` read.
 - It is for the simple commands of a setup, and no second `git`. A test whose
   subject is what `git` does runs the real one, as an integration test.
 - It carries out a closed list of forms, and panics on any other: `init`, `config`
-  to set a value, `add`, `commit`, `checkout`, `branch`, `tag`, `reset`, `merge`,
+  to set, add or unset a value, `add`, `commit`, `checkout`, `branch`, `tag`, `reset`, `merge`,
   `clone`, `fetch`, `push`, `remote`, `update-ref`, `symbolic-ref` to
-  set one, `update-index`, `rev-parse`, `ls-files` and `status --porcelain`, each
-  with the switches that its code in
+  set one, `update-index`, `rev-parse`, `ls-files`, `status --porcelain`, and
+  `worktree` to add, list and remove a detached one, each with the switches that its code in
   `crates/larch-test-support/src/in_process_git/` names.
 - A new form needs a contract in `crates/larch-test-support/tests/in_process_git.rs`,
   which runs it with the installed `git` (2.38 or later) too and compares refs,
@@ -206,15 +211,28 @@ repositories, which larch and the installed `git` read.
   log aren't those of `git`.
 - Every commit has one identity, unless the repository's settings or `-c` name
   another, and one date, so the same commands give the same ids each time.
+  `commit_now` commits as of now, for a test of how old a commit is.
 - It refuses a command under a setting of the repository that it doesn't know, and
   under attributes, except `* text=auto eol=lf` where nothing has a carriage return.
-- Conflicts, hooks, filters, signing, linked worktrees, locks, SHA-256, partial and
+- Conflicts, hooks, filters, signing, locks, SHA-256, partial and
   shallow clones and networks stay with the real `git` in an integration test, or
   with a stored repository. `merge_conflicts` only tells whether two commits
   conflict. A test that needs a merge that somebody resolved runs
   `merge -s ours --no-commit <commit>`, writes the files and commits them.
 - `init` and `clone` leave out the samples of `git`: hooks, a description and an
   empty `info/exclude`.
+
+`index_info` puts entries into the index as `git update-index --index-info` does.
+`GitRepository::in_process(fixture)` gives a `GitFixture` that every later command
+of the test changes in process too; `GitRepository::builder` gives one for the
+installed `git`.
+
+A unit test also answers the `git` calls of larch itself. `AskedCommand::git`
+carries out what a command would have changed. An answer is for one whole command
+line, or hands the line that larch gave to the in-process `git`, so that a wrong
+command has its wrong effect. What such an answer relies on in `git` is held by a
+test of the installed one, in the `*_git.rs` files of `crates/larch-cli/tests/`:
+`recorded_git.rs` has it give the answers that only print.
 
 `prepared(key, build)` builds a setup once in a process and gives each test a
 private copy, on macOS as one `clonefile` of the whole folder. Give the key all
@@ -223,6 +241,12 @@ the repositories' settings and logs lead into the copy, its index knows its file
 and all objects are in one pack. Return ids from `build`, never paths. A file outside the repositories' own that names the
 folder is refused. Don't prepare what a test asks of loose objects or of the dates
 of a repository's files, since a copy has others.
+
+An integration test may build its setup with the real `git`: call
+`installed_git(directory, arguments)` inside `build`, so it runs once a process.
+It reads no settings but the repository's. Write what names the test's own folder,
+such as an environment file, after `prepared` returned, and install a program there
+with `write_program`.
 
 `RunFolder` is a folder of a test in place of `tempfile::TempDir`. On a managed Mac
 each deleted file costs as much as a new one, up to a millisecond, so dropping it
@@ -243,7 +267,7 @@ then run in process:
   `git(…)`. The forms that larch alone uses are in `in_process_git/larchs.rs`, with
   contracts like the others.
 - What larch judges by (`merge`, `merge-tree`, `merge-file`, `range-diff` and `diff`
-  of two files) is answered with what the installed `git` gave:
+  of two files, commits or trees) is answered with what the installed `git` gave:
   `test_data/git-answers/<group>.json` holds each command with the ids of all that
   `git` reads for it, its exit code and its output. After a merge, the whole index,
   the files with conflicts, `MERGE_HEAD`, `MERGE_MSG`, the tree and the parents must
@@ -273,8 +297,9 @@ does, not what larch should do with it.
 
 The `whole_run` tests of `/implement-epic` give each verb's thread a process
 runner (`programs.rs`) that answers Codex and Claude in the test's process and
-`git` through `whole_run/recorded.rs`. No scenario starts `git`, except for the
-patched copy that scenario j builds with the fixture of `larch patch`:
+`git` through `whole_run/recorded.rs`. No scenario starts `git`. The patched copy
+that scenario j builds has the fixture of `larch patch`, whose worktrees are made
+in process:
 
 - `test_data/git/whole-run.txt` holds what the installed `git` said and wrote
   for each request (#10146). The key of a request is its arguments, the
@@ -508,6 +533,14 @@ it starts, gets:
   settings aren't among them. A new switch for tests must be added there;
 - a `USER` and `LOGNAME` of its own process, since larch names locks and caches
   in `/tmp` by the user;
+- an empty `GIT_TEMPLATE_DIR`, so `git init` and `git clone` make no `hooks` and
+  no `info` folder. The 16 samples took a third of the processor time of
+  `git init`. A test that writes a hook or an exclude file makes its folder;
+- `maintenance.auto=false` in `GIT_CONFIG_COUNT` and the two variables beside it,
+  so a commit, fetch or merge starts no upkeep. A test that sets
+  `GIT_CONFIG_COUNT` itself replaces this, and a test of the upkeep must. Git reads
+  it since 2.31. It has no effect on the receiving side of a local push, where
+  Git clears `GIT_CONFIG_COUNT`, nor on the Git that larch's own commands start;
 - an `SSL_CERT_FILE` with one authority that no server has a certificate of.
   Octocrab's default connector reads it in place of the system's certificates.
   On a Mac those take over a tenth of a second to load for each client, even one

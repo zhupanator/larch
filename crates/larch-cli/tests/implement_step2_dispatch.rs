@@ -12,9 +12,7 @@ use std::{fs, path::PathBuf};
 use assert_cmd::Command as AssertCommand;
 use larch_test_support::RunFolder;
 
-#[path = "support/implement_repository.rs"]
-mod implement_repository;
-use implement_repository::{ImplementRepository, implement_repository};
+use crate::implement_repository::{ImplementRepository, implement_repository};
 
 struct Fixture {
     _root: RunFolder,

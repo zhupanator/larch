@@ -7,7 +7,7 @@
 use larch_core::audit_epic_run::RunFacts;
 use larch_test_support::{
     AuditPanelClis, CLAUDE_SESSION, CODEX_THREAD as THREAD, RunFolder, codex_answers,
-    git, installed_git, prepared,
+    installed_git, prepared,
 };
 use std::{
     fs,

@@ -11,9 +11,7 @@ use assert_cmd::Command as AssertCommand;
 use larch_test_support::git;
 use tempfile::TempDir;
 
-#[path = "support/based_repository.rs"]
-mod based_repository;
-use based_repository::based_repository;
+use crate::based_repository::based_repository;
 
 fn larch(root: &Path) -> AssertCommand {
     let mut command = AssertCommand::cargo_bin("larch").expect("larch binary should build");

@@ -12,9 +12,7 @@ use sha2::{Digest as _, Sha256};
 use larch_test_support::git;
 use tempfile::TempDir;
 
-#[path = "support/based_repository.rs"]
-mod based_repository;
-use based_repository::based_repository;
+use crate::based_repository::based_repository;
 
 struct KindCase {
     domain: &'static str,

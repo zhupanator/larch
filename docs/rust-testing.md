@@ -476,7 +476,8 @@ it starts, gets:
   `git init`. A test that writes a hook or an exclude file makes its folder;
 - `maintenance.auto=false` by `GIT_CONFIG_COUNT`, since `git` starts its
   maintenance after each commit, merge, fetch and push otherwise. That was every
-  eighth `git` of the tests;
+  eighth `git` of the tests. The `git` that larch's process runner starts has neither
+  this nor the empty template: it passes on only the variables it knows;
 - an `SSL_CERT_FILE` with one authority that no server has a certificate of.
   Octocrab's default connector reads it in place of the system's certificates.
   On a Mac those take over a tenth of a second to load for each client, even one

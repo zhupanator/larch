@@ -358,8 +358,11 @@ impl Harness {
         ]
         .map(Into::into)
         .into();
-        let (said, code) =
-            crate::bgjob_commands::wait_output_at(&waited, Some(&bindings::bgjob_registry_root()));
+        let (said, code) = crate::bgjob_commands::wait_output_at(
+            &bindings::process_host,
+            &waited,
+            Some(&bindings::bgjob_registry_root()),
+        );
         assert!(said.starts_with("BGJOB_STATUS=DONE\n"), "{said}");
         let answer = job_answer::answer(&dir, job, (&said, code));
         let run = run.display().to_string();

@@ -160,7 +160,9 @@ fn auxiliary_commands_preserve_their_machine_output() {
 fn no_op_repairs_and_verifies_the_binary_without_python() {
     let harness = Harness::new();
     harness.set_installed("2.0.0");
-    fs::remove_file(harness.new_root.join("bin/larch")).expect("remove broken binary");
+    for part in ["bin/larch", "bin/larch.text"] {
+        fs::remove_file(harness.new_root.join(part)).expect("remove broken binary");
+    }
     harness
         .command()
         .env("CLAUDE_PLUGIN_ROOT", &harness.new_root)

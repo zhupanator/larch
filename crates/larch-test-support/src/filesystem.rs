@@ -434,12 +434,20 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn an_installed_script_is_shared_and_replaced_without_writing_through_a_link() {
-        use std::{fs, os::unix::fs::MetadataExt as _, process::Command};
+        use std::{
+            fs,
+            os::unix::fs::{MetadataExt as _, PermissionsExt as _},
+            process::Command,
+        };
 
-        let root = tempfile::tempdir().expect("root");
+        // Where links to the shared script work, wherever `TMPDIR` is.
+        let tests = std::env::current_exe().expect("test executable");
+        let root = tempfile::tempdir_in(tests.parent().expect("folder")).expect("root");
         let [built, one, two] = ["built", "one", "two"].map(|name| root.path().join(name));
         let script = "#!/bin/sh\necho \"${0##*/}\"\n";
-        write_program(&built, script);
+        // Writable, so that a write through the link would show.
+        fs::write(&built, "built").expect("built program");
+        fs::set_permissions(&built, fs::Permissions::from_mode(0o755)).expect("mode");
         crate::link_program(&built, &one).expect("link");
         let state = |path: &Path| {
             let file = fs::symlink_metadata(path).expect("file");
@@ -462,8 +470,8 @@ mod tests {
         install_script(&one, "#!/bin/sh\nexit 3\n");
         assert_eq!(state(&one).1, "#!/bin/sh\nexit 3\n");
         assert_eq!(state(&two), kept);
-        assert!(fs::write(&two, "through the link").is_err());
-        assert_eq!(state(&two), kept);
+        let mode = fs::metadata(&two).expect("shared script").permissions();
+        assert_eq!(mode.mode() & 0o777, 0o555);
     }
 
     #[test]

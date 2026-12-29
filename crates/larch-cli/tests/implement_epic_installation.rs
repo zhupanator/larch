@@ -196,9 +196,11 @@ fn an_upgrade_runs_the_original_and_a_changed_one_stops() {
 /// The version this build's executable reports.
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// The shell's line that sets `at` to the sandbox, by the script's own path in a
-/// plugin cache or in a patched copy. So the same script serves every test.
-const SANDBOX: &str = "at=${0%%/cache/*}; at=${at%%/.local/*}";
+/// The shell's lines that set `at` to the sandbox, by the script's own path:
+/// `cache/<version>/<folder>/<name>` or a patched copy's below `.local`. So the
+/// same script serves every test, whatever the folders above the sandbox are.
+const SANDBOX: &str = r#"at=${0%/*/*/*}
+case "$at" in */cache) at=${at%/cache} ;; *) at=${0%/.local/*} ;; esac"#;
 
 /// A script that notes in the sandbox's `replacement` that it ran, and goes on
 /// with `rest`.

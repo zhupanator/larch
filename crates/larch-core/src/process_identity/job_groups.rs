@@ -700,11 +700,13 @@ impl<'a> JobGroups<'a> {
     ) -> BTreeSet<i32> {
         loop {
             let before = work.len();
-            for parent in rows {
-                for row in rows.iter().filter(|row| row.ppid == parent.pid) {
-                    if work.contains(&parent.pid) && is_child(row, parent) {
-                        work.insert(row.pid);
-                    }
+            for row in rows {
+                if work.contains(&row.ppid)
+                    && !work.contains(&row.pid)
+                    && let Some(parent) = rows.iter().find(|parent| parent.pid == row.ppid)
+                    && is_child(row, parent)
+                {
+                    work.insert(row.pid);
                 }
             }
             if work.len() == before {
@@ -1861,13 +1863,14 @@ mod tests {
             }
         }
         let (table, worker, daemon) = one_left();
-        table.before_table(1, next(31));
+        table.remove(&[31]);
+        table.start(process(60, 1, 60, SESSION, None));
+        table.before_table(1, next(60));
         let reason = table.stop(&worker, &daemon);
         assert!(reason.starts_with("process-group-unverified:"), "{reason}");
         assert_eq!(table.signaled(), []);
         table.next_change.take();
-        table
-            .end(|process| process.row.pid >= 31 && process.row.pid != 40 && process.row.pid != 50);
+        table.end(|process| process.row.pid >= 60);
         assert_eq!(table.stop(&worker, &daemon), "terminated");
     }
 

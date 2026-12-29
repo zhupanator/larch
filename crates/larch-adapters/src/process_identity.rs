@@ -830,7 +830,7 @@ enum Reading {
     Alive(ProcessRow),
     /// It ended and waits to be reaped. It started at this time.
     Ended(i64),
-    /// It is gone or just being created, or it changed between two questions.
+    /// It is gone or just being created.
     Unsettled,
 }
 
@@ -852,7 +852,8 @@ enum Reading {
 /// a table can name somebody who has just ended, and the next one won't.
 ///
 /// Other processes that come and go hold this up only when they are new and end, or
-/// lead a session, in the moment between a list and their reading, each time.
+/// lead a session, in the moment between a list and their reading, and that in at
+/// least every other list.
 ///
 /// `/proc` gives a list in the order of the numbers and not of one moment: a new
 /// process is still to come in it unless the numbers have just started again from
@@ -952,7 +953,8 @@ fn read_process(process_id: i32) -> Option<Reading> {
             };
             Some(Reading::Alive(row))
         }
-        (_, Ok(_)) => Some(Reading::Unsettled),
+        // It made one meanwhile, which a process can do only once.
+        (_, Ok(_)) => read_process(process_id),
         (_, Err(_)) => None,
     }
 }
@@ -1578,7 +1580,8 @@ mod tests {
     }
 
     /// Processes that start and end all the time, as on a busy machine, hold a
-    /// table up only when each list has a new one that ends before its reading.
+    /// table up only when at least every other list has a new one that ends before
+    /// its reading.
     #[test]
     fn others_that_come_and_go_do_not_hold_the_table_up() {
         let init = alive(1, 1);

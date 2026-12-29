@@ -350,7 +350,8 @@ pub trait ProcessIdentityHost {
     /// Parent of `pid`, when available.
     fn parent_of(&self, pid: i32) -> Option<i32>;
     /// Every live process with its parent, group and session, or `None` when
-    /// the table cannot be read. An exited, unreaped process has no row.
+    /// the table cannot be read. One that had ended before it was read has no
+    /// row, unreaped or not, and no two rows have the same PID.
     ///
     /// The default fails closed: a host that cannot answer proves no absence.
     fn process_table(&self) -> Option<Vec<ProcessRow>> {

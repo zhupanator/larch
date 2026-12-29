@@ -72,7 +72,8 @@ ended so is not named as failed.
 Two steps that run at the same time write no file of the other, but for coverage
 profiles, which LLVM locks. Clippy and the coverage build have a build directory
 each, and both compile incrementally. The compiler state of the coverage build
-takes about 5 GB. Before each build the oldest of it beyond 10 GB is removed.
+takes about 5 GB. Before each build, what was written last is kept up to 10,000 MiB,
+and the rest is removed. The build then adds its own.
 The tests wait for both, since some depend on time. The programs that run beside
 the tests use a copy of larch in `target/validate/built/`, since Cargo replaces its own when
 the tests start.

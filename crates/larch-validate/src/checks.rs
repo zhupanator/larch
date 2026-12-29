@@ -154,24 +154,29 @@ fn coverage_settings(root: &Path) -> [(String, String); 5] {
     ]
 }
 
-/// How much compiler state of the coverage build is kept, in MB. One build of
-/// larch leaves 4,800.
-const COMPILER_STATE_MB: u64 = 10_000;
+/// How much compiler state of the coverage build is kept, in MiB, before a build
+/// adds its own. One build of larch has 4,800.
+const COMPILER_STATE_MIB: u64 = 10_000;
 
-/// Removes the compiler state that was used longest ago, beyond `megabytes`.
-/// The compiler replaces the state of a crate at each build, but a new version of
-/// larch or of a dependency gives crates new names, and the old ones stay.
-fn old_compiler_state(root: &Path, megabytes: u64) -> Step {
-    let script = "cd target/llvm-cov-target/debug/incremental 2>/dev/null || exit 0
-         ls -t | { kept=0; while IFS= read -r one; do
-             size=\"$(du -sk \"$one\")\"; kept=$((kept + ${size%%[!0-9]*}))
-             [ \"$kept\" -le \"$1\" ] || rm -rf \"$one\"
+/// Removes compiler state beyond `mebibytes`. What was written last is kept. The
+/// compiler replaces the state of a crate when it compiles it again, but a new
+/// version of larch or of a dependency gives crates new names, and the old ones
+/// stay. Trouble says nothing about the code, so it ends with 126.
+fn old_compiler_state(root: &Path, mebibytes: u64) -> Step {
+    let script = "state=./target/llvm-cov-target/debug/incremental
+         [ -d \"$state\" ] || exit 0
+         cd \"$state\" && crates=\"$(ls -t)\" || exit 126
+         printf '%s\\n' \"$crates\" | { kept=0; while IFS= read -r one; do
+             [ -n \"$one\" ] || continue
+             size=\"$(du -sk \"./$one\")\" || exit 126
+             kept=$((kept + ${size%%[!0-9]*}))
+             [ \"$kept\" -le \"$1\" ] || rm -rf \"./$one\" || exit 126
          done; }";
-    let kilobytes = (megabytes * 1024).to_string();
+    let kibibytes = (mebibytes * 1024).to_string();
     Step::new(
         "old-compiler-state",
         root,
-        &["sh", "-ec", script, "state", &kilobytes],
+        &["sh", "-ec", script, "state", &kibibytes],
     )
 }
 
@@ -280,7 +285,7 @@ fn instrumented(places: &Places, threads: u32) -> Vec<Step> {
             // Whatever build directory the caller's Cargo is set to.
             .with_env(&[pair("CARGO_LLVM_COV_TARGET_DIR", &target)])
             .after(&FETCHES[1..]),
-        old_compiler_state(root, COMPILER_STATE_MB).after(&FETCHES[1..]),
+        old_compiler_state(root, COMPILER_STATE_MIB).after(&FETCHES[1..]),
         counted("build", root, &["sh", "-ec", build, "build", &larch, &programs])
             .after(&["old-profiles", "old-compiler-state"]),
         counted("policy-scan", root, &["scripts/larch.sh", "lint", "all"])
@@ -508,39 +513,59 @@ esac
     }
 
     #[test]
-    fn the_compiler_state_used_longest_ago_goes_beyond_the_limit() {
+    fn the_compiler_state_written_longest_ago_goes_beyond_the_limit() {
         let _alone = starts();
         let home = tempfile::tempdir().expect("home");
-        let step = |megabytes| ended(&old_compiler_state(home.path(), megabytes));
-        assert_eq!(step(2), Some(0), "no build yet");
-
-        let state = home.path().join("target/llvm-cov-target/debug/incremental");
-        let left = || {
-            let mut names: Vec<_> = fs::read_dir(&state)
-                .expect("the state")
-                .map(|one| {
-                    one.expect("a crate")
-                        .file_name()
-                        .into_string()
-                        .expect("name")
-                })
-                .collect();
-            names.sort();
-            names
+        // A setting of the shell that sends `cd` to another checkout.
+        let other = home.path().join("other");
+        let keep = |mebibytes| {
+            let other = pair("CDPATH", other.display().to_string());
+            ended(&old_compiler_state(home.path(), mebibytes).with_env(&[other]))
         };
-        // Named so that neither order of the names is the order of the times.
-        for (name, age) in [("b-new", 0), ("c-old", 200), ("a-next", 100)] {
-            let one = state.join(name);
-            fs::create_dir_all(&one).expect("directory");
-            fs::write(one.join("query-cache.bin"), vec![1; 900 << 10]).expect("state");
-            let used = std::time::SystemTime::now() - std::time::Duration::from_secs(age);
-            let one = fs::File::open(&one).expect("directory");
-            one.set_modified(used).expect("a time");
-        }
-        assert_eq!(step(3), Some(0));
-        assert_eq!(left(), ["a-next", "b-new", "c-old"]);
-        assert_eq!(step(2), Some(0));
-        assert_eq!(left(), ["a-next", "b-new"]);
+        let below = "target/llvm-cov-target/debug/incremental";
+        let state = home.path().join(below);
+        let crates = |state: &Path| {
+            let left = |name: &&str| state.join(name).exists();
+            ["a", "b", "c", "d"]
+                .into_iter()
+                .filter(left)
+                .collect::<String>()
+        };
+        let make = |state: &Path| {
+            // The order of the names is not that of the times.
+            for (name, age, kibibytes) in [
+                ("a", 100, 900),
+                ("b", 300, 900),
+                ("c", 0, 900),
+                ("d", 200, 0),
+            ] {
+                let one = state.join(name);
+                fs::create_dir_all(&one).expect("directory");
+                if kibibytes > 0 {
+                    fs::write(one.join("dep-graph.bin"), vec![1; kibibytes << 10]).expect("state");
+                }
+                let written = std::time::SystemTime::now() - std::time::Duration::from_secs(age);
+                let one = fs::File::open(&one).expect("directory");
+                one.set_modified(written).expect("a time");
+            }
+        };
+
+        make(&other.join(below));
+        assert_eq!(keep(1), Some(0), "no build yet");
+        make(&state);
+        assert_eq!(keep(3), Some(0));
+        assert_eq!(crates(&state), "abcd");
+        // `d` is what an ended removal left: it takes no space.
+        assert_eq!(keep(2), Some(0));
+        assert_eq!(crates(&state), "acd");
+        assert_eq!(crates(&other.join(below)), "abcd");
+
+        let closed = state.join("a");
+        let allow = |mode| fs::set_permissions(&closed, fs::Permissions::from_mode(mode));
+        allow(0o000).expect("mode");
+        let code = keep(1);
+        allow(0o755).expect("mode");
+        assert_eq!(code, Some(126), "no failure of the code");
     }
 
     #[test]

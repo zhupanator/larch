@@ -78,9 +78,13 @@ remove_ended_runs_in() {
     local run
     for run in "$1"/*; do
         if named_by_pid "$run" && ! in_use "$run"; then
-            rm -rf "$run" || true
+            # Under another name first: a new run may get the same pid while
+            # this deletes, and its folder must not go with the old one.
+            mv "$run" "$1/ended-$$-${run##*/}" 2>/dev/null || true
         fi
     done
+    # Nobody uses these, those of a cleanup that was killed among them.
+    rm -rf "$1"/ended-* || true
 }
 
 # The folders go in a process that is no child of the test.

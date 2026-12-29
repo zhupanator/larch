@@ -84,10 +84,11 @@ those of the build, each once, and each must report that all its tests passed.
 They start through the usual runner, in a process group each, and the worker
 looks after them as after any step.
 
-A failed test is told at once, once for each program: the worker looks at what
-the programs have said every few seconds, writes `failed already: <test>` into
-`progress`, and `make validate-wait` says it. It is a hint to begin the repair.
-Only the end of the run is its result.
+A failed test is told before the end: every few seconds the worker looks at what
+the programs have said, and writes `failed already: <test>` into `progress`, once
+for each program. The first of these lines ends one `make validate-wait` at once,
+once for each request in a clone, unless the result is there already. It is a hint
+to begin the repair. Only the end of the run is its result.
 
 A failed program ends no other. Together they are one step, `tests-and-doctests`,
 which fails with the last of them. Its log names the programs that passed, shows

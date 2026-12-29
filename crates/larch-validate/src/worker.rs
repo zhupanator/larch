@@ -634,8 +634,33 @@ mod tests {
             "{status}"
         );
         assert!(status.contains("it broke"), "{status}");
-        assert!(!scene.host.was_asked("rust-clippy"));
+        assert!(!scene.host.was_asked("--all-features fetch"));
+        assert!(!scene.host.was_asked("--no-run"));
         assert!(!scene.host.was_asked("git push"));
+    }
+
+    /// Clippy runs beside the fetch of the advisories and needs none of them, so
+    /// its failure is one of the code, whatever comes of the fetch.
+    #[test]
+    fn a_failed_fetch_of_the_advisories_hides_no_failure_of_clippy() {
+        for (clippy_fails, clippy_s, fetch_s) in [(true, 1, 9), (true, 9, 9), (false, 1, 9)] {
+            let scene = scene_where(false, move |line| {
+                let fails = line.contains("--all-features fetch")
+                    || clippy_fails && line.contains("rust-clippy");
+                fails.then_some(Some(1))
+            });
+            let lasting = vec![("rust-clippy", clippy_s), ("--all-features fetch", fetch_s)];
+            scene.host.lasting.replace(lasting);
+            let status = result(&scene, false);
+            let word = if clippy_fails {
+                "FAIL clippy failed"
+            } else {
+                "MACHINE advisories failed"
+            };
+            assert!(status.starts_with(word), "{status}");
+            let named = scene.request.path(FAILED_CHECK).exists();
+            assert_eq!(named, clippy_fails);
+        }
     }
 
     /// A compile error fails Clippy and the build, in any order. The worker for

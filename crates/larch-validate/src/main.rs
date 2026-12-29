@@ -372,10 +372,11 @@ fn wait(host: &dyn Host, root: &Path) -> Result<String, String> {
             ));
         }
         let progress = fs::read_to_string(request.path("progress")).unwrap_or_default();
-        if let Some(failed) = progress.lines().find(|line| line.contains(run::ALREADY))
+        // Without the note every call would say it at once, so it is left out then.
+        if let Some(failed) = already_failed(&progress)
             && fs::read_to_string(root.join(TOLD)).ok().as_ref() != Some(&directory)
+            && write_whole(&root.join(TOLD), &directory).is_ok()
         {
-            write_whole(&root.join(TOLD), &directory)?;
             return Ok(format!("WAIT {failed}; the other tests go on"));
         }
         if host.now() >= began + pins::WAIT_S {
@@ -384,6 +385,15 @@ fn wait(host: &dyn Host, root: &Path) -> Result<String, String> {
         }
         host.sleep(Duration::from_secs(1));
     }
+}
+
+/// The first line on a failed test, once it is written whole.
+fn already_failed(progress: &str) -> Option<&str> {
+    let (whole, _) = progress.rsplit_once('\n')?;
+    whole.lines().find(|line| {
+        line.split_once(' ')
+            .is_some_and(|(_time, said)| said.starts_with(run::ALREADY))
+    })
 }
 
 /// What a waiter is told of a result, unless the checkout is another by now.
@@ -456,8 +466,15 @@ mod tests {
         assert_eq!(host.clock.get(), 0, "it says so at once");
         assert_eq!(wait(&host, clone.path()), Ok("WAIT 3 e passed".to_owned()));
         assert_eq!(host.clock.get(), pins::WAIT_S);
+        // Who can't note it waits as before, and is told no end.
+        fs::remove_file(clone.path().join(TOLD)).expect("told");
+        fs::create_dir(clone.path().join(TOLD)).expect("in the way");
+        assert_eq!(wait(&host, clone.path()), Ok("WAIT 3 e passed".to_owned()));
+        fs::remove_dir(clone.path().join(TOLD)).expect("away");
+        for other in ["2 failed already: a::", "2 x said failed already: a\n", ""] {
+            assert_eq!(already_failed(other), None, "{other}");
+        }
         // An end is told in place of it.
-        fs::remove_file(clone.path().join(TOLD)).expect("not told yet");
         request.end("FAIL tests failed\n").expect("end");
         assert_eq!(wait(&host, clone.path()), Err("tests failed".to_owned()));
     }

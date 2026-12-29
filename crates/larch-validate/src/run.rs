@@ -388,10 +388,10 @@ impl Run<'_> {
     /// Say, once for each test program, which test has failed by now. The step
     /// itself fails only with the last of its programs.
     fn tell_failed(&self, one: &mut Active, output: &str) {
-        let failed = suite::failed_tests(output);
-        let Some(first) = failed.first().filter(|_| !one.told) else {
+        let Some(first) = suite::failed_tests(output).next().filter(|_| !one.told) else {
             return;
         };
+        let failed: BTreeSet<&str> = suite::failed_tests(output).collect();
         one.told = true;
         let more = match failed.len() - 1 {
             0 => String::new(),
@@ -902,7 +902,8 @@ mod tests {
     fn a_failed_test_is_told_at_once_and_once_while_the_others_go_on() {
         let suite = Suite::new(&[("long", 60), ("short", 2), ("killed", 3)]);
         suite.host.answers(|line| {
-            let failed = "test a::b ... FAILED\ntest a::c ... FAILED\n".to_owned();
+            // The one that failed first, not the first by name.
+            let failed = "test a::c ... FAILED\ntest a::b ... FAILED\n".to_owned();
             Some(match line {
                 "tests" => (Some(0), "the list".to_owned()),
                 "long" | "short" => (Some(101), failed),
@@ -919,9 +920,9 @@ mod tests {
         assert_eq!(
             told,
             [
-                "0 failed already: a::b and 1 more of short",
-                "0 failed already: a::b and 1 more of killed",
-                "0 failed already: a::b and 1 more of long",
+                "0 failed already: a::c and 1 more of short",
+                "0 failed already: a::c and 1 more of killed",
+                "0 failed already: a::c and 1 more of long",
             ]
         );
         assert!(said.iter().any(|line| line.starts_with("60 tests failed")));

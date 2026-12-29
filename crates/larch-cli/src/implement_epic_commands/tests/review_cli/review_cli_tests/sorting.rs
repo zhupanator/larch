@@ -45,7 +45,11 @@ mod sorting_tests {
         os::unix::fs::{PermissionsExt as _, symlink},
         panic::{AssertUnwindSafe, catch_unwind},
         path::{Path, PathBuf},
-        sync::{Arc, Barrier, Mutex},
+        sync::{
+            Arc, Condvar, Mutex,
+            atomic::{AtomicU32, Ordering},
+        },
+        time::Duration,
     };
 
     /// The usage rows' role, CLI, attempt and status, in order.
@@ -2157,13 +2161,21 @@ mod sorting_tests {
             1,
             &[("codex", &clones[0]), ("sonnet", &clones[1])],
         );
-        let both = Barrier::new(2);
+        let (begun, more, met) = (Mutex::new(0), Condvar::new(), AtomicU32::new(0));
         let outcome = review_panel(
             &args,
             |args, dir, parts| {
                 at_once(
                     |_| {
-                        both.wait();
+                        *begun.lock().expect("begun") += 1;
+                        more.notify_all();
+                        let limit = Duration::from_mins(1);
+                        let two = more
+                            .wait_timeout_while(begun.lock().expect("begun"), limit, |calls| {
+                                *calls < 2
+                            })
+                            .is_ok_and(|(calls, _)| *calls == 2);
+                        met.fetch_add(u32::from(two), Ordering::Relaxed);
                         Ok(Outcome::with_code(Vec::new(), 143))
                     },
                     args,
@@ -2174,6 +2186,8 @@ mod sorting_tests {
             |_| panic!("nothing to sort"),
         )
         .expect("a round");
+        // Here, since a panic in a call only fails that call.
+        assert_eq!(met.into_inner(), 2, "calls that met another");
         assert_eq!(outcome.lines, ["stopped"]);
     }
 

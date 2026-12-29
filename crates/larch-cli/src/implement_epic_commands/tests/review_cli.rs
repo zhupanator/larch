@@ -58,7 +58,7 @@ pub(super) mod review_cli_tests {
         CallHook, FakeRunForge, GitRepository, HttpResponse, HttpResponseBuilder, IssueServiceStub,
         StoredGit, StubRequest, sorted_config,
     };
-    use programs::{Called, Programs, Reply, until, until_another_waits, until_seen};
+    use programs::{Called, Programs, Reply, until_another_waits, until_seen};
     use serde_json::{Value, json};
     use std::{
         collections::BTreeMap,
@@ -3711,13 +3711,13 @@ fi
                     (stage.starts_with(&held), answered.clone(), starts.clone());
                 async move {
                     if newer {
-                        until(|| answered.exists()).await;
+                        until_seen("older answer", || answered.exists()).await;
                         let second = || jiff::Timestamp::now().as_second();
                         let there = second();
-                        until(|| second() > there).await;
+                        until_seen("later second", || second() > there).await;
                         return Some(Reply::killed(""));
                     }
-                    until(|| lines_in(&starts) >= 2).await;
+                    until_seen("newer start", || lines_in(&starts) >= 2).await;
                     None
                 }
             });
@@ -3741,12 +3741,15 @@ fi
                 let forge = setup.world.dyn_forge();
                 review_cli(forge, &setup.run, args, &with, std::future::pending())
             };
-            let (answered, failed) = block_on(async {
-                tokio::join!(call(&older), async {
-                    stop_when(started.clone()).await;
-                    call(&newer).await
-                })
-            });
+            let (answered, failed) = block_on(begun_first(
+                call(&older),
+                stop_when(started.clone()),
+                async {
+                    let ended = call(&newer).await;
+                    assert!(lines_in(&started) >= 2, "it ran no CLI: {ended:?}");
+                    ended
+                },
+            ));
             let (answered, failed) = (answered.expect("older"), failed.expect("newer"));
             assert_eq!(last(&answered), "wrote findings-1-codex.md");
             assert_eq!(failed.code, 2, "{:?}", failed.lines);
@@ -6132,6 +6135,36 @@ fi
         stop_once(move || path.exists()).await;
     }
 
+    /// Both calls' ends, `newer` begun once `older` has `begun`. Fails if the
+    /// older call ends before its start is seen: the newer one would wait for
+    /// that start for ever.
+    async fn begun_first<T: std::fmt::Debug>(
+        older: impl Future<Output = T>,
+        begun: impl Future<Output = ()>,
+        newer: impl Future<Output = T>,
+    ) -> (T, T) {
+        let mut older = std::pin::pin!(older);
+        tokio::select! {
+            biased;
+            ended = &mut older => panic!("the older call ended before it began: {ended:?}"),
+            () = begun => {}
+        }
+        tokio::join!(older, newer)
+    }
+
+    #[test]
+    #[should_panic(expected = "the older call ended before it began: 1")]
+    fn a_call_that_ends_before_it_begins_keeps_no_other_waiting() {
+        let ends = std::pin::pin!(begun_first(
+            std::future::ready(1),
+            std::future::pending(),
+            std::future::ready(2),
+        ));
+        // Asked once, so a helper that waits here fails the test.
+        let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+        assert!(ends.poll(&mut context).is_ready(), "it waits");
+    }
+
     /// A stop that arrives once `ready` holds, looked for every 10 ms.
     async fn stop_once(ready: impl Fn() -> bool) {
         std::future::poll_fn(move |context| {
@@ -7103,7 +7136,7 @@ fi
                 let (busy, other) = (busy.clone(), other.clone());
                 async move {
                     until_another_waits(before).await;
-                    until(|| other.exists()).await;
+                    until_seen("Cursor call", || other.exists()).await;
                     fs::remove_dir(&busy).expect("free");
                     None
                 }
@@ -7117,7 +7150,7 @@ fi
             setup.programs.first("cursor", move || {
                 let (mark, other) = (seen.clone(), other.clone());
                 async move {
-                    until(|| mark.exists()).await;
+                    until_seen("Codex call", || mark.exists()).await;
                     fs::write(&other, "").expect("other");
                 }
             });
@@ -7552,10 +7585,10 @@ fi
                 let (started, refused) = (started.clone(), refused.clone());
                 async move {
                     if first {
-                        until(|| lines_in(&started) >= 2).await;
+                        until_seen("second start", || lines_in(&started) >= 2).await;
                         return None;
                     }
-                    until(|| refused.exists()).await;
+                    until_seen("refused answer", || refused.exists()).await;
                     Some(Reply::killed("connection reset by peer"))
                 }
             });

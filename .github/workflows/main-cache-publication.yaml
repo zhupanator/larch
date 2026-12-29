@@ -34,10 +34,8 @@ jobs:
               ;;
           esac
 
-  # Whether main has a merge queue decides who produces the Rust caches. This
-  # query sees a queue from a ruleset and one from classic branch protection,
-  # which this token can't read itself. An unknown answer fails the job, and then
-  # no Rust cache is produced.
+  # Whether main has a merge queue decides who produces the Rust caches. An
+  # unknown answer fails the job, and then no Rust cache is produced.
   main-cache-production-path:
     name: main-cache-production-path
     needs: [main-cache-admission]
@@ -48,31 +46,14 @@ jobs:
     outputs:
       merge-queue: ${{ steps.lookup.outputs.merge-queue }}
     steps:
-      - name: Look up the merge queue of main
-        id: lookup
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          query='query($owner:String!,$name:String!){repository(owner:$owner,name:$name){ref(qualifiedName:"refs/heads/main"){id} mergeQueue(branch:"main"){id}}}'
-          for attempt in 1 2 3; do
-            if answer="$(gh api graphql -f query="$query" -f owner="${GITHUB_REPOSITORY%/*}" -f name="${GITHUB_REPOSITORY#*/}")" &&
-              merge_queue="$(jq -er '.data.repository |
-                if (.ref.id | type) != "string" then error("the answer does not show main")
-                elif has("mergeQueue") | not then error("the answer says nothing of a merge queue")
-                elif .mergeQueue == null then "false"
-                elif (.mergeQueue.id | type) == "string" then "true"
-                else error("the merge queue has no id") end' <<< "$answer")"; then
-              printf 'merge-queue=%s\n' "$merge_queue" >> "$GITHUB_OUTPUT"
-              printf 'main has a merge queue: %s\n' "$merge_queue"
-              exit 0
-            fi
-            printf 'merge queue lookup %s of 3 failed\n' "$attempt" >&2
-            [ "$attempt" = 3 ] || sleep 5
-          done
-          printf '::error::Cannot tell whether main has a merge queue, so no Rust cache is produced or promoted\n'
-          exit 1
+      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/actions/main-merge-queue
+      - id: lookup
+        uses: ./.github/actions/main-merge-queue
+        with:
+          token: ${{ github.token }}
 
   main-cache-lint:
     name: main-cache-lint

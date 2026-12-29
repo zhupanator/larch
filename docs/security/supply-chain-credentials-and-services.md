@@ -142,7 +142,7 @@ tools before saving them.
 The publisher takes one of two paths for the Rust classes, by whether `main` has
 a merge queue. The owner's type doesn't tell: an organization's repository may
 have none. `main-cache-production-path` asks GitHub once, with `contents: read`,
-through the GraphQL field `mergeQueue(branch: "main")`. That field shows a queue
+through `.github/actions/main-merge-queue` and the GraphQL field `mergeQueue(branch: "main")`. That field shows a queue
 from a ruleset and one from classic branch protection. The REST endpoint for
 branch rules leaves out the classic one, whose own endpoint refuses the workflow's
 token. The same query has to show `main` itself, since a missing branch also

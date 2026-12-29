@@ -892,6 +892,7 @@ fn a_pull_request_checkout_shows_the_scanners_what_the_full_history_shows() {
 }
 
 const PUBLISHER: &str = ".github/workflows/main-cache-publication.yaml";
+const MERGE_QUEUE_LOOKUP: &str = ".github/actions/main-merge-queue/action.yaml";
 
 /// Runs the publisher's merge queue lookup against a `gh` that gives `answer`
 /// after failing `failures` times. Returns the output and the number of calls.
@@ -924,7 +925,7 @@ fn merge_queue_lookup(answer: &str, failures: usize) -> (Option<String>, usize) 
     path.push(":");
     path.push(std::env::var_os("PATH").expect("PATH"));
     let result = isolated("bash", root)
-        .args(["-c", &step_script(PUBLISHER, "Look up the merge queue of main")])
+        .args(["-c", &step_script(MERGE_QUEUE_LOOKUP, "Look up the merge queue")])
         .env("PATH", path)
         .env("GITHUB_REPOSITORY", "acme/tool")
         .env("GITHUB_OUTPUT", root.join("output"))
@@ -1113,10 +1114,18 @@ fn the_merge_queue_alone_picks_who_produces_rust_caches() {
             "needs: [main-cache-admission]",
             "    permissions:\n      contents: read\n    ",
             "      merge-queue: ${{ steps.lookup.outputs.merge-queue }}\n",
-            "- name: Look up the merge queue of main\n        id: lookup\n",
+            "- id: lookup\n        uses: ./.github/actions/main-merge-queue\n",
         ],
     );
-    assert!(!lookup.contains("cargo") && !lookup.contains("uses:"));
+    let action = read(MERGE_QUEUE_LOOKUP);
+    assert_contains_all(
+        &action,
+        &[
+            "    value: ${{ steps.lookup.outputs.merge-queue }}\n",
+            "    - name: Look up the merge queue\n      id: lookup\n",
+        ],
+    );
+    assert!(!lookup.contains("cargo") && !action.contains("cargo"));
     assert_contains_all(
         &publisher,
         &[

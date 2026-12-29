@@ -220,7 +220,7 @@ fn instrumented(places: &Places, threads: u32) -> Vec<Step> {
          mkdir -p \"${1%/*}\"; rm -f \"$1\"; built=target/llvm-cov-target/debug/larch
          cp -c \"$built\" \"$1\" 2>/dev/null || cp \"$built\" \"$1\"";
     let plugin = places.request.join("plugin").display().to_string();
-    let built = places.request.join("built.json").display().to_string();
+    let programs = places.request.join("built.json").display().to_string();
     let report = places.request.join("lcov.info").display().to_string();
     let counted_only = root.join("target/validate/counted").display().to_string();
     // By itself the report leaves out only what lies in its own directory, not
@@ -257,7 +257,7 @@ fn instrumented(places: &Places, threads: u32) -> Vec<Step> {
             // Whatever build directory the caller's Cargo is set to.
             .with_env(&[pair("CARGO_LLVM_COV_TARGET_DIR", &target)])
             .after(&FETCHES[1..]),
-        counted("build", root, &["sh", "-ec", build, "build", &larch, &built]).after(&["old-profiles"]),
+        counted("build", root, &["sh", "-ec", build, "build", &larch, &programs]).after(&["old-profiles"]),
         counted("policy-scan", root, &["scripts/larch.sh", "lint", "all"])
             .with_env(&runtime)
             .after(&["build"]),
@@ -297,7 +297,7 @@ fn instrumented(places: &Places, threads: u32) -> Vec<Step> {
             "coverage",
             root,
             &[
-                "sh", "-ec", REPORT_OF_ONE_BUILD, "report", &counted_only, &built,
+                "sh", "-ec", REPORT_OF_ONE_BUILD, "report", &counted_only, &programs,
                 "cargo", "llvm-cov", "report", "--ignore-filename-regex", &ignore,
                 "--fail-under-lines", MIN_LINES, "--lcov", "--output-path", &report,
             ],

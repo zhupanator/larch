@@ -362,7 +362,7 @@ fn terminal_log_publish_reads_the_run_below_the_selected_state_root() {
 /// commands reported and the credential path they received. Return the outer
 /// stderr and that record.
 fn nested_lifecycle_failure(settings: &[(&str, &str)]) -> (String, String) {
-    use std::os::unix::fs::PermissionsExt as _;
+    
 
     let temp = TempDir::new().expect("tempdir");
     let consumer = temp.path().join("consumer");
@@ -382,12 +382,7 @@ fn nested_lifecycle_failure(settings: &[(&str, &str)]) -> (String, String) {
         ],
     );
     let entrypoint = plugin.join("scripts/larch.sh");
-    fs::write(
-        &entrypoint,
-        "#!/bin/sh\nprintf 'credentials=%s\\n' \"$GOOGLE_APPLICATION_CREDENTIALS\" >>\"$(dirname \"$0\")/../nested.log\"\nexec \"$LARCH_BINARY\" \"$@\" 2>>\"$(dirname \"$0\")/../nested.log\"\n",
-    )
-    .expect("entrypoint");
-    fs::set_permissions(&entrypoint, fs::Permissions::from_mode(0o755)).expect("entrypoint mode");
+    larch_test_support::write_program(&entrypoint, "#!/bin/sh\nprintf 'credentials=%s\\n' \"$GOOGLE_APPLICATION_CREDENTIALS\" >>\"$(dirname \"$0\")/../nested.log\"\nexec \"$LARCH_BINARY\" \"$@\" 2>>\"$(dirname \"$0\")/../nested.log\"\n");
     let mut command = Command::new(env!("CARGO_BIN_EXE_larch"));
     for name in [
         "XDG_STATE_HOME",

@@ -180,7 +180,7 @@ fn malformed_manifest_messages_are_frozen() {
 #[test]
 #[rustfmt::skip]
 fn live_replay_uses_verified_dispatch_and_shared_ledger() {
-    use std::os::unix::fs::PermissionsExt as _;
+    
     let temp = TempDir::new().unwrap(); let root_buf = fs::canonicalize(temp.path()).unwrap(); let root = root_buf.as_path(); seed(root);
     let run = "66A96EAD-3088-4750-AE3A-64A0E11EABBD"; let run_root = root.join(format!("larch-logs/implement/{run}")); fs::create_dir_all(run_root.join("round-1")).unwrap();
     fs::write(run_root.join("round-1/findings-classification.tsv"), "finding_id\tv2_vote\tv1_vote\tv3_vote\tvoting_result\tscope\nFINDING_ALPHA\tYES\tYES\tNO\taccepted\tin_scope\n").unwrap();
@@ -190,8 +190,7 @@ fn live_replay_uses_verified_dispatch_and_shared_ledger() {
         fs::write(root.join(format!("{name}-one.tsv")), format!("{}\n", source.lines().take(2).collect::<Vec<_>>().join("\n"))).unwrap();
     }
     let plugin = root.join("plugin"); fs::create_dir_all(plugin.join("scripts")).unwrap(); let script = plugin.join("scripts/larch.sh");
-    fs::write(&script, "#!/bin/sh\n[ \"${LARCH_VOTER_CALIBRATION_FEEDBACK:-}\" = 0 ] || exit 9\nreview=\nwhile [ $# -gt 0 ]; do case $1 in --review-tmpdir) review=$2; shift 2;; *) shift;; esac; done\nprintf 'FINDING_10: YES CORRECTNESS=true SEVERITY=major QUALITY=good UNCERTAIN=false\\n' >\"$review/codex-plan-fidelity-vote-output.txt\"\nprintf 'VOTER_2_STATUS=launched\\nVOTER_2_PARSE_RATE_STATUS=OK\\nVOTER_2_TOOL=cursor-plan-fidelity\\nVOTER_2_PATH=codex-plan-fidelity-vote-output.txt\\n'\n").unwrap();
-    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    larch_test_support::write_program(&script, "#!/bin/sh\n[ \"${LARCH_VOTER_CALIBRATION_FEEDBACK:-}\" = 0 ] || exit 9\nreview=\nwhile [ $# -gt 0 ]; do case $1 in --review-tmpdir) review=$2; shift 2;; *) shift;; esac; done\nprintf 'FINDING_10: YES CORRECTNESS=true SEVERITY=major QUALITY=good UNCERTAIN=false\\n' >\"$review/codex-plan-fidelity-vote-output.txt\"\nprintf 'VOTER_2_STATUS=launched\\nVOTER_2_PARSE_RATE_STATUS=OK\\nVOTER_2_TOOL=cursor-plan-fidelity\\nVOTER_2_PATH=codex-plan-fidelity-vote-output.txt\\n'\n");
     let output = Command::new(env!("CARGO_BIN_EXE_larch")).current_dir(root).env("CLAUDE_PLUGIN_ROOT", &plugin).args(["calibration-replay", "run-replay", "--manifest", "manifest-one.tsv", "--cohort", "cohort-one.tsv", "--work-dir", "work"]).output().unwrap();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stdout)); assert!(String::from_utf8_lossy(&output.stdout).contains("ROW_1_AFTER_VOTE=YES"));
     assert_eq!(fs::read(root.join(format!("work/{run}_FINDING_10/findings-ledger.tsv"))).unwrap(), include_bytes!("../../../fixtures/rust-calibration/replay-ledger.golden.tsv"));

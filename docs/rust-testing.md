@@ -9,9 +9,10 @@ crate-local tests where the dependency graph permits it.
 - `TestWorkspace` owns a temporary root. It rejects absolute paths and dot
   segments, rejects symlink traversal, creates parents, and removes the root
   on drop.
-- `write_program` writes an executable script by way of another process, so no
-  child that a parallel test forks can hold it open and make Linux refuse to run
-  it (`Text file busy`).
+- `write_program` installs a fake program: a hard link to one shared script, with
+  the program's own text beside it, in `<path>.text`. A shell harness sources
+  `crates/larch-test-support/isolation/write-program.sh` for the same. A test
+  whose subject is an updated executable calls `replace_program`.
 - `link_program` installs a program that Cargo built, `larch` above all, as a
   symbolic link. No test copies one, unless a regular file is its subject:
   macOS checks each new or changed executable file when it first runs, which

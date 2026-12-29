@@ -956,7 +956,7 @@ fn zero_byte_index_lock_is_removed_and_the_stage_retries_once() {
 #[test]
 #[cfg(target_os = "macos")]
 fn a_stale_index_lock_is_removed_without_lsof() {
-    use std::os::unix::fs::PermissionsExt as _;
+    
 
     let temp = TempDir::new().expect("tempdir");
     let repo = init_repo(temp.path());
@@ -966,8 +966,7 @@ fn a_stale_index_lock_is_removed_without_lsof() {
     let bin = temp.path().join("bin");
     fs::create_dir(&bin).expect("bin");
     let lsof = bin.join("lsof");
-    fs::write(&lsof, "#!/bin/sh\necho 'no answer' >&2\nexit 1\n").expect("lsof");
-    fs::set_permissions(&lsof, fs::Permissions::from_mode(0o755)).expect("mode");
+    larch_test_support::write_program(&lsof, "#!/bin/sh\necho 'no answer' >&2\nexit 1\n");
     let path = std::env::var("PATH").expect("PATH");
 
     larch()
@@ -1055,14 +1054,13 @@ fn protected_original_branch_refuses_staging() {
 #[test]
 #[cfg(unix)]
 fn rejected_pre_commit_hook_preserves_git_stderr_and_exit() {
-    use std::os::unix::fs::PermissionsExt as _;
+    
 
     let temp = TempDir::new().expect("tempdir");
     let repo = init_repo(temp.path());
     fs::write(repo.join("file.txt"), "changed\n").expect("write");
     let hook = repo.join(".git/hooks/pre-commit");
-    fs::write(&hook, "#!/bin/sh\necho hook-rejected >&2\nexit 1\n").expect("hook");
-    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).expect("chmod");
+    larch_test_support::write_program(&hook, "#!/bin/sh\necho hook-rejected >&2\nexit 1\n");
 
     larch()
         .args(["git", "commit", "-m", "blocked", "file.txt"])
@@ -1077,7 +1075,7 @@ fn rejected_pre_commit_hook_preserves_git_stderr_and_exit() {
 #[test]
 #[cfg(unix)]
 fn interrupted_commit_cleans_up_children_and_temporary_message() {
-    use std::os::unix::fs::PermissionsExt as _;
+    
 
     let temp = TempDir::new().expect("tempdir");
     let repo = init_repo(temp.path());
@@ -1086,12 +1084,7 @@ fn interrupted_commit_cleans_up_children_and_temporary_message() {
     fs::create_dir(&messages).expect("message directory");
     let marker = repo.join(".git/hook-started");
     let hook = repo.join(".git/hooks/pre-commit");
-    fs::write(
-        &hook,
-        "#!/bin/sh\nprintf started > .git/hook-started\nkill -STOP $$\n",
-    )
-    .expect("hook");
-    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).expect("chmod");
+    larch_test_support::write_program(&hook, "#!/bin/sh\nprintf started > .git/hook-started\nkill -STOP $$\n");
 
     let mut child = StdCommand::new(assert_cmd::cargo::cargo_bin!("larch"))
         .args(["git", "commit", "-m", "interrupted", "file.txt"])
@@ -1172,13 +1165,12 @@ fn stage_preserves_non_utf8_path_bytes() {
 #[test]
 #[cfg(unix)]
 fn signing_failure_preserves_git_failure_and_repository_state() {
-    use std::os::unix::fs::PermissionsExt as _;
+    
 
     let temp = TempDir::new().expect("tempdir");
     let repo = init_repo(temp.path());
     let signer = temp.path().join("reject-signing");
-    fs::write(&signer, "#!/bin/sh\necho signing-rejected >&2\nexit 1\n").expect("signer");
-    fs::set_permissions(&signer, fs::Permissions::from_mode(0o755)).expect("chmod");
+    larch_test_support::write_program(&signer, "#!/bin/sh\necho signing-rejected >&2\nexit 1\n");
     git(&repo, &["config", "commit.gpgSign", "true"]);
     git(
         &repo,

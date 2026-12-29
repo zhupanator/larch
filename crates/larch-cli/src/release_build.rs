@@ -749,8 +749,7 @@ mod tests {
 
     fn fake_tool(directory: &Path, name: &str, script: &str) {
         let tool = directory.join(name);
-        fs::write(&tool, format!("#!/bin/bash\n{script}\n")).expect("tool");
-        fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).expect("mode");
+        larch_test_support::write_program(&tool, &format!("#!/bin/bash\n{script}\n"));
     }
 
     /// Make a `cargo` of this script and return an environment that finds it.
@@ -935,8 +934,7 @@ mod tests {
         let directory = tempfile::tempdir().expect("directory");
         let root = directory.path().join("cache");
         let binary = directory.path().join("larch");
-        fs::write(&binary, "#!/bin/sh\nprintf 'larch 1.2.3\\n'\n").expect("binary");
-        fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)).expect("mode");
+        larch_test_support::write_program(&binary, "#!/bin/sh\nprintf 'larch 1.2.3\\n'\n");
         fs::write(directory.path().join("LICENSE"), "license\n").expect("license");
         let builds = Cell::new(0);
         let get = |identity: &BuildIdentity<'_>| {

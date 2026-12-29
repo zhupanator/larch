@@ -9,7 +9,7 @@
 
 use assert_cmd::Command;
 use larch_test_support::{GitFixture, GitRepository, GitRepositoryBuilder};
-use std::{fs, os::unix::fs::PermissionsExt, path::Path};
+use std::{fs, path::Path};
 use tempfile::TempDir;
 
 const GITLAB_ORIGIN: &str = "git@gitlab.example.com:group/project.git";
@@ -99,8 +99,7 @@ fn tools(glab_login: bool) -> TempDir {
 }
 
 fn write_tool(path: &Path, script: &str) {
-    fs::write(path, script).expect("write tool");
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).expect("tool mode");
+    larch_test_support::write_program(path, script);
 }
 
 fn run(

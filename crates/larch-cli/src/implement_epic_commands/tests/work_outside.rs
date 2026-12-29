@@ -31,7 +31,6 @@ mod work_outside_tests {
         ffi::OsString,
         fmt::Write as _,
         fs,
-        os::unix::fs::PermissionsExt,
         path::{Path, PathBuf},
     };
 
@@ -128,8 +127,7 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
             .replace("RECORD", &self.record.display().to_string())
             .replace("THREAD", THREAD);
             let path = self.bin.join("codex");
-            fs::write(&path, script).expect("fake codex");
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod");
+            larch_test_support::write_program(&path, &script);
             self.codex_says("result: agreed");
         }
 
@@ -153,8 +151,7 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
                 json.display()
             );
             let path = self.bin.join("cursor");
-            fs::write(&path, script).expect("fake cursor");
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod");
+            larch_test_support::write_program(&path, &script);
         }
 
         /// An agent `agent-<id>` described `description` with one Opus
@@ -695,11 +692,10 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
         for kind in KINDS {
             let setup = setup(kind, 2);
             setup.answered("codex", 1);
-            fs::write(
-                setup.bin.join("codex"),
+            larch_test_support::write_program(
+                &setup.bin.join("codex"),
                 "#!/bin/sh\ncat >/dev/null\necho 'Error: no conversation found' >&2\nexit 1\n",
-            )
-            .expect("lost codex");
+            );
             let outcome = setup.call(&setup.args("codex", 2, 1)).expect("a call");
             assert_eq!(outcome.code, 2, "{:?}", outcome.lines);
             assert!(
@@ -761,11 +757,10 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
         let refused = setup.call(&setup.args("codex", 1, 1)).expect("a call");
         assert_eq!(refused.code, 2, "{:?}", refused.lines);
         setup.checkpoint();
-        fs::write(
-            setup.bin.join("codex"),
+        larch_test_support::write_program(
+            &setup.bin.join("codex"),
             "#!/bin/sh\ncat >/dev/null\necho 'connection reset by peer' >&2\nexit 1\n",
-        )
-        .expect("failing codex");
+        );
         let at_the_row = std::future::poll_fn(|_| {
             if setup.statuses().len() == 2 {
                 std::task::Poll::Ready(())
@@ -991,12 +986,12 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
         );
         let total = cli::total_file_name(Role::Review, "1", 1, None, &line);
         let codex = setup.bin.join("codex");
-        let script = fs::read_to_string(&codex).expect("codex");
+        let script = larch_test_support::program_text(&codex);
         let blocked = format!(
             "#!/bin/sh\nmkdir '{}'\n",
             setup.dir().join(&total).display()
         );
-        fs::write(&codex, script.replacen("#!/bin/sh\n", &blocked, 1)).expect("blocked codex");
+        larch_test_support::write_program(&codex, &script.replacen("#!/bin/sh\n", &blocked, 1));
         let outcome = setup.call(&setup.args("codex", 1, 1)).expect("a call");
         assert_eq!(last(&outcome), "wrote answer-1-codex.md");
         let unrecorded = format!("unrecorded the Codex total {total} could not be written: ");

@@ -444,10 +444,10 @@ up to 61.2.0. For those, GitHub also answers a request for the moved
 repository's attestations with none.
 
 An executable that is already installed is checked by its version and self-check
-only, so it goes on working. What verifies an earlier release again refuses it:
-installing its executable anew, and going on with an epic run of a larch that
-kept no installation record. A rollback after a failed upgrade returns to the
-installed executable and verifies no release. The way out of an old installation
+only, so it goes on working, also after the rollback of a failed upgrade. What
+must verify an earlier release again refuses it: installing an executable that
+is missing or damaged, also in a rollback, and finding the release of an epic run
+that kept no installation record when another build is running. The way out of an old installation
 is the documented move, never a second trusted name.
 [Moving from zhupanov/larch](../installation-and-setup.md#moving-from-zhupanovlarch)
 has the steps.

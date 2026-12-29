@@ -86,10 +86,12 @@ an old one. Before `/release`, in the checkout:
    git fetch origin && git checkout main && git merge --ff-only origin/main
    ```
 
-2. Run the user's block of the move. The registration then already has the new
-   name, so Step 7 is an ordinary upgrade with its rollback. Without this, Step 7
-   removes the registration and adds it again, which also drops larch's saved
-   plugin options and the entries of projects.
+2. Run the user's block of the move without its last command, `claude plugin
+   update`. The registration then already has the new name, so Step 7 is an
+   ordinary upgrade with its rollback. Without this, Step 7 removes the
+   registration and adds it again, which also drops larch's saved plugin options
+   and the entries of projects. `claude plugin marketplace list` must show the
+   new URL.
 
 Then run `/release`. These things show only now, in this order:
 
@@ -105,11 +107,16 @@ If verification fails in Step 5, nobody can see the version. The workflow runs
 the source of the tag, so a corrected driver isn't enough. Fix the policy in a
 pull request and merge it. Roll the draft back as the
 [runbook](../../.claude/skills/release/references/first-projection-release-runbook.md#rollback-before-publication)
-says. Then resume Step 5 from its stage fence with the same version. As
+says. Then run the `## Driver source` fence with the merge commit of the fix as
+`DRIVER_SOURCE`, and resume Step 5 from its stage fence with the same version. As
 `PR_NUMBER` give the pull request of the fix, there and in all later commands:
-its merge commit has the same version and holds the fix.
+its merge commit has the same version and holds the fix. Reconciliation leaves
+that pull request out and lists the release's own one, so add the fix to the
+notes yourself and skip the other.
 
-If verification fails in Step 6, the release is published, but Latest and
+If verification fails in Step 6, first ask whether the release is still a draft
+(`gh release view "v${NEW_VERSION}" --repo "$REPO" --json isDraft`). A draft goes
+the way of Step 5. A published release can't be staged again, but Latest and
 `stable` still name the previous one, so no installation gets it. Merge the fix,
 use that commit as `DRIVER_SOURCE`, and repeat Step 6 with the same version, pull
 request and source commit. Never promote by hand.

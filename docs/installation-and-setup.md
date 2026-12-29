@@ -524,8 +524,8 @@ installation of 61.2.0 or earlier trusts only the old name, so its
 `/upgrade-larch` refuses every later release. It says `stable release preflight
 failed` and changes nothing. The installation itself goes on working.
 
-Move it once, after a release above 61.2.0 is published. Until then keep it as it
-is: don't uninstall it and don't delete its cached version. GitHub no longer
+Move it once, when GitHub shows a release above 61.2.0 as Latest. Until then keep
+it as it is: don't uninstall it and don't delete its cached version. GitHub no longer
 gives out the attestations of 61.2.0 and earlier releases for the moved
 repository, so their executable can't be installed again.
 
@@ -571,7 +571,8 @@ leave that cached version in place until the run ends.
 
 An installation from `character-ai/larch` still checks that repository for
 releases. Move the user-scope marketplace registration once from a terminal
-outside Claude Code, after a release above 61.2.0 is published:
+outside Claude Code, when GitHub shows a release above 61.2.0 as Latest. This
+also deletes larch's saved plugin options:
 
 ```bash
 claude plugin marketplace remove larch-local --scope user
@@ -579,8 +580,9 @@ claude plugin marketplace add https://raw.githubusercontent.com/zhupanator/larch
 claude plugin install larch@larch-local --scope user
 ```
 
-Restart Claude Code, then run `/status` to verify the installed version and
-repository. Project-scope registrations remain under each project's control;
+Then run the procedure under [Install](#install) again, which installs and
+verifies the executable. Restart Claude Code, and run `/status` to verify the
+installed version. Project-scope registrations remain under each project's control;
 update their marketplace URL and plugin pin separately when ready. Subsequent
 user-scope upgrades use `/upgrade-larch` as usual.
 

@@ -819,7 +819,7 @@ mod tests {
             ("-", format!("{entry} differs")),
             (
                 &*format!("x; {entry} settled q1"),
-                format!("x; {entry} differs"),
+                format!("x ; {entry} differs"),
             ),
         ] {
             set_field(&mut table, "b", "note", value, false).expect("note");

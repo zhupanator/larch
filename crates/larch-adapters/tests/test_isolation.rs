@@ -415,7 +415,7 @@ fn the_cleanup_removes_no_home_made_since_it_looked() {
 fn the_folders_of_ended_processes_are_removed_in_the_background() {
     use std::os::unix::fs::PermissionsExt as _;
 
-    for argument in ["/usr/bin/true", "--clean"] {
+    for argument in ["/usr/bin/true", "--clean", "--clean-folders"] {
         let (checkout, runner, _homes) = checkout_with_runner();
         let runs = |arguments: &[&str]| {
             let output = Command::new(&runner)
@@ -443,6 +443,10 @@ fn the_folders_of_ended_processes_are_removed_in_the_background() {
         }
         fs::set_permissions(&folders, fs::Permissions::from_mode(0o700)).expect("mode");
         runs(&[argument]);
+        // A validation waits for this one, so that no test runs beside it.
+        if argument == "--clean-folders" {
+            assert!(ended.iter().all(|folder| !folder.exists()));
+        }
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
         while ended.iter().any(|folder| folder.exists()) {
             assert!(std::time::Instant::now() < deadline, "{argument}");
@@ -466,7 +470,7 @@ fn a_symlink_in_place_of_the_folders_is_refused() {
         .path()
         .join(format!("larch-test-runs-{}", nix::unistd::Uid::current()));
     std::os::unix::fs::symlink(&elsewhere, folders).expect("symlink");
-    for argument in ["/usr/bin/true", "--clean"] {
+    for argument in ["/usr/bin/true", "--clean", "--clean-folders"] {
         let output = Command::new(&runner)
             .arg(argument)
             .env("TMPDIR", checkout.path())

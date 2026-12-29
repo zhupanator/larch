@@ -112,6 +112,12 @@ if [ "$1" = --clean ]; then
     remove_ended_runs
     exit 0
 fi
+# Before the tests of a validation, which has other work meanwhile: here somebody
+# waits, so that no test runs beside it.
+if [ "$1" = --clean-folders ]; then
+    remove_ended_folders
+    exit 0
+fi
 
 cleaned="$homes/$PPID"
 if [ ! -d "$cleaned" ]; then

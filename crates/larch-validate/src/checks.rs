@@ -9,6 +9,10 @@ use std::path::Path;
 
 use crate::host::Step;
 use crate::pins::{COVERAGE_IGNORE, MIN_LINES};
+use crate::suite::RUNNER;
+
+/// This program, where the Makefile builds it. It runs the tests as a step.
+const DRIVER: &str = "target/validate/larch-validate";
 
 /// Where a run keeps what it makes besides build output.
 pub struct Places<'a> {
@@ -228,6 +232,8 @@ fn instrumented(places: &Places, threads: u32) -> Vec<Step> {
     let target = root.join("target/llvm-cov-target").display().to_string();
     let ignore = format!("{COVERAGE_IGNORE}|{}", below(&target));
     let threads = threads.to_string();
+    let tests = places.request.join("tests").display().to_string();
+    let driver = root.join(DRIVER).display().to_string();
     let profiles = &coverage_settings(root)[..1];
     let runtime = [
         pair("CLAUDE_PLUGIN_ROOT", root.display().to_string()),
@@ -250,6 +256,9 @@ fn instrumented(places: &Places, threads: u32) -> Vec<Step> {
             .after(&["build"])
     };
     vec![
+        // Thousands of folders of ended test runs, which take over a minute to
+        // delete: beside the build, not beside the tests. Nobody waits for it.
+        Step::new("old-test-folders", root, &[RUNNER, "--clean-folders"]).after(&SCANS),
         // Profiles are this run's alone. The build is kept, with the programs
         // of earlier ones: `REPORT_OF_ONE_BUILD` leaves those out.
         Step::new("old-profiles", root, &["cargo", "llvm-cov", "clean", "--profraw-only"])
@@ -286,10 +295,7 @@ fn instrumented(places: &Places, threads: u32) -> Vec<Step> {
         counted(
             "tests-and-doctests",
             root,
-            &[
-                "cargo", "test", "--workspace", "--all-features", "--locked", "--no-fail-fast",
-                "--", "--test-threads", &threads,
-            ],
+            &[&driver, "tests", &programs, &tests, &threads],
         )
         // Some tests depend on time, so nothing compiles beside them.
         .after(&["clippy", "build"]),
@@ -307,7 +313,7 @@ fn instrumented(places: &Places, threads: u32) -> Vec<Step> {
         Step::new(
             "test-homes",
             root,
-            &["crates/larch-test-support/isolation/run-test.sh", "--clean"],
+            &[RUNNER, "--clean"],
         )
         .after(&["shell-harnesses", "tests-and-doctests"]),
     ]

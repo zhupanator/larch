@@ -42,7 +42,7 @@ mistake in `deny.toml` are failures of the code.
 | `--deadline EPOCH` | When the asker needs the result, in seconds since 1970. Without it, 7,200 s after the request, which is how long installed larch versions wait for CI. |
 | `--automatic` | For a caller with nobody there. Refused while the machine is not fit. |
 | `--measure` | Run in full whatever receipt there is, and share the run with nobody. |
-| `--threads N` | Run `N` tests at a time in place of 8. |
+| `--threads N` | Let one test program run `N` tests at a time in place of 8, and all of them together twice as many. |
 
 ## What it checks
 
@@ -74,6 +74,16 @@ profiles, which LLVM locks. Clippy and the coverage build have a build directory
 each. The tests wait for both, since some depend on time. The programs that run beside the tests
 use a copy of larch in `target/validate/built/`, since Cargo replaces its own when
 the tests start.
+
+The test programs run side by side, the longest first and the small ones in the
+gaps, so that the longest decides how long the tests take. Cargo says which
+programs there are, and with which arguments and settings: it runs `cargo test`
+with a runner that writes the start down and starts nothing. Of the settings it
+writes only what Cargo sets itself. The programs must be those of the build, each
+once, and each must report all tests it has. They start through the usual runner,
+in a process group each. The log of `tests-and-doctests` holds the output of each
+program as a whole and ends with what failed; a program that still runs writes to
+its own log in `tests/` of the request. A failure ends no other program.
 
 The checks don't see the caller's `LARCH_*`, `CARGO_*`, `RUST*`, `GIT_*`,
 `LLVM_*`, `MAKE*`, `VALIDATE_*`, `HARNESS_*`, `SKIP` and `PRE_COMMIT*` settings.

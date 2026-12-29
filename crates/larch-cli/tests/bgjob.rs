@@ -33,7 +33,15 @@ mod claims;
 const POLL: Duration = Duration::from_millis(100);
 /// Between two looks at a file or a PID, which start nothing.
 const QUICK_POLL: Duration = Duration::from_millis(20);
+/// How long a process that larch ends may take to be gone. With more time, its
+/// own end could be taken for larch's.
 const DEADLINE: Duration = Duration::from_secs(20);
+/// How long something that larch makes may take to be there. It only ends a test
+/// that hangs: on a busy machine a job took over twenty seconds to come to its end.
+const HANGS: Duration = Duration::from_mins(5);
+/// The budget, in seconds, of a job that must come to its own end. It is longer
+/// than [`HANGS`], so it never ends one.
+const AMPLE_BUDGET_S: &str = "600";
 
 struct Sandbox {
     root: TempDir,
@@ -235,9 +243,19 @@ fn wait_with_run_id(sandbox: &Sandbox, step: &str, tmpdir: &Path, run_id: &str) 
     String::from_utf8(output).expect("utf8 retryable wait stdout")
 }
 
-/// Poll `bgjob wait` until it stops reporting `WAIT`.
+/// Poll `bgjob wait` until it stops reporting `WAIT`. The time is short, since many a job's program
+/// would end by itself a little later.
 fn wait_until_settled(sandbox: &Sandbox, step: &str, tmpdir: &Path) -> String {
-    let deadline = Instant::now() + DEADLINE;
+    wait_until_settled_within(DEADLINE, sandbox, step, tmpdir)
+}
+
+fn wait_until_settled_within(
+    limit: Duration,
+    sandbox: &Sandbox,
+    step: &str,
+    tmpdir: &Path,
+) -> String {
+    let deadline = Instant::now() + limit;
     let mut last = String::new();
     while Instant::now() < deadline {
         last = wait_once(sandbox, step, tmpdir, "1");
@@ -246,6 +264,16 @@ fn wait_until_settled(sandbox: &Sandbox, step: &str, tmpdir: &Path) -> String {
         }
     }
     panic!("bgjob wait never settled for {step}: {last:?}");
+}
+
+/// Wait for a settled job's daemon to remove its `row`, which it does after its
+/// result is there.
+fn assert_row_goes(row: &Path, otherwise: &str) {
+    let deadline = Instant::now() + DEADLINE;
+    while row.exists() && Instant::now() < deadline {
+        sleep(QUICK_POLL);
+    }
+    assert!(!row.exists(), "{otherwise}");
 }
 
 /// Wait until a running `bgjob wait` has written its `lease` twice.
@@ -257,7 +285,7 @@ fn wait_for_second_poll(lease: &Path) {
         lease.modified().expect("time of the wait lease")
     };
     let first = modified();
-    let deadline = Instant::now() + DEADLINE;
+    let deadline = Instant::now() + HANGS;
     while modified() == first {
         assert!(Instant::now() < deadline, "the wait never polled again");
         sleep(QUICK_POLL);
@@ -278,7 +306,7 @@ fn wait_until_settled_without_lease(sandbox: &Sandbox, step: &str, tmpdir: &Path
 }
 
 fn registry_row(sandbox: &Sandbox, step: &str) -> PathBuf {
-    let deadline = Instant::now() + DEADLINE;
+    let deadline = Instant::now() + HANGS;
     while Instant::now() < deadline {
         let found = fs::read_dir(sandbox.registry())
             .expect("registry root")
@@ -360,7 +388,7 @@ fn assert_group_gone(pgid: i32, context: &str) {
 }
 
 fn wait_for_file(path: &Path, context: &str) {
-    let deadline = Instant::now() + DEADLINE;
+    let deadline = Instant::now() + HANGS;
     while Instant::now() < deadline {
         if fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file()) {
             return;
@@ -578,6 +606,25 @@ fn write_merge_result_env_rejects_unsafe_paths() {
     assert!(!real_parent.join("merge.env").exists());
 }
 
+/// Wait until the daemon of `step` stands at the barrier that writes `reached`.
+/// A daemon that ended before it never gets there, and its log says why.
+fn wait_for_phase(reached: &Path, tmpdir: &Path, step: &str) {
+    let job = tmpdir.join("bgjob");
+    let status = job.join(format!("{step}.daemon-status.env"));
+    let deadline = Instant::now() + HANGS;
+    while !reached.is_file() {
+        let ended = fs::read_to_string(&status).is_ok_and(|text| text.contains("=TERMINATED\n"));
+        assert!(
+            !ended || reached.is_file(),
+            "the daemon ended before {}: {:?}",
+            reached.display(),
+            fs::read_to_string(job.join(format!("{step}.stderr.log")))
+        );
+        assert!(Instant::now() < deadline, "never reached {}", reached.display());
+        sleep(QUICK_POLL);
+    }
+}
+
 fn phase_process_pid(path: &Path) -> i32 {
     fs::read_to_string(path)
         .expect("phase barrier payload")
@@ -588,7 +635,7 @@ fn phase_process_pid(path: &Path) -> i32 {
 }
 
 fn direct_child_pid(parent: i32, context: &str) -> i32 {
-    let deadline = Instant::now() + DEADLINE;
+    let deadline = Instant::now() + HANGS;
     let host = SystemProcessIdentityHost::new();
     while Instant::now() < deadline {
         if let Some(pid) = host.pgrep_children(parent).into_iter().next() {
@@ -999,7 +1046,7 @@ fn completion_publication_crashes_recover_to_whole_output_sets() {
             .args(["bgjob", "start", "--step", &step])
             .arg("--tmpdir")
             .arg(&tmpdir)
-            .args(["--budget-s", "20", "--owner-pid", &owner_pid, "--sentinel"])
+            .args(["--budget-s", AMPLE_BUDGET_S, "--owner-pid", &owner_pid, "--sentinel"])
             .arg(&first)
             .arg("--sentinel")
             .arg(&second)
@@ -1010,7 +1057,7 @@ fn completion_publication_crashes_recover_to_whole_output_sets() {
         assert!(started.status.success(), "{phase}: {started:?}");
         let row = registry_row(&sandbox, &step);
         let reached = phases.join(format!("{phase}.reached"));
-        wait_for_file(&reached, phase);
+        wait_for_phase(&reached, &tmpdir, &step);
         let daemon = phase_process_pid(&reached);
         nix::sys::signal::kill(
             nix::unistd::Pid::from_raw(daemon),
@@ -1018,7 +1065,8 @@ fn completion_publication_crashes_recover_to_whole_output_sets() {
         )
         .expect("kill completion daemon");
 
-        let settled = wait_until_settled(&sandbox, &step, &tmpdir);
+        // The worker has ended by now, and its budget outlasts this wait.
+        let settled = wait_until_settled_within(HANGS, &sandbox, &step, &tmpdir);
         let result = tmpdir.join("bgjob").join(format!("{step}.result.env"));
         assert!(
             settled.contains("BGJOB_STATUS=DONE"),
@@ -1076,7 +1124,7 @@ fn sentinel_publication_failure_retains_a_recoverable_transaction() {
         .args(["bgjob", "start", "--step", "sentinel-retry"])
         .arg("--tmpdir")
         .arg(&tmpdir)
-        .args(["--budget-s", "20", "--owner-pid", &owner_pid, "--sentinel"])
+        .args(["--budget-s", AMPLE_BUDGET_S, "--owner-pid", &owner_pid, "--sentinel"])
         .arg(&first)
         .arg("--sentinel")
         .arg(&blocked)
@@ -1085,7 +1133,7 @@ fn sentinel_publication_failure_retains_a_recoverable_transaction() {
         .expect("start blocked sentinel job");
     assert!(started.status.success(), "{started:?}");
     let row = registry_row(&sandbox, "sentinel-retry");
-    let deadline = Instant::now() + DEADLINE;
+    let deadline = Instant::now() + HANGS;
     let retryable = loop {
         let output = wait_once(&sandbox, "sentinel-retry", &tmpdir, "1");
         if output.contains("BGJOB_RECOVERY=retryable") {
@@ -1148,7 +1196,7 @@ fn result_publication_failure_retains_a_recoverable_transaction() {
         .args(["bgjob", "start", "--step", "result-retry"])
         .arg("--tmpdir")
         .arg(&tmpdir)
-        .args(["--budget-s", "20", "--owner-pid", &owner_pid, "--sentinel"])
+        .args(["--budget-s", AMPLE_BUDGET_S, "--owner-pid", &owner_pid, "--sentinel"])
         .arg(&sentinel)
         .args(["--", "/bin/sh", "-c", "exit 0"])
         .env(ENV_TEST_BGJOB_PHASE_BARRIER_DIR, &phases)
@@ -1165,7 +1213,7 @@ fn result_publication_failure_retains_a_recoverable_transaction() {
     fs::write(phases.join("before-result-publication.release"), "")
         .expect("release result barrier");
 
-    let deadline = Instant::now() + DEADLINE;
+    let deadline = Instant::now() + HANGS;
     let retryable = loop {
         let output = wait_once(&sandbox, "result-retry", &tmpdir, "1");
         if output.contains("BGJOB_RECOVERY=retryable") {
@@ -1263,6 +1311,7 @@ fn budget_expiry_kills_a_child_that_execs_a_different_program() {
     sandbox.hold_budget();
     let tmpdir = sandbox.session("budget-exec");
     let file = tmpdir.join("written");
+    let recorded = tmpdir.join("recorded");
     let stdout = start(
         &sandbox,
         "budget-exec",
@@ -1272,8 +1321,9 @@ fn budget_expiry_kills_a_child_that_execs_a_different_program() {
         &[
             "/bin/sh",
             "-c",
-            "sleep 1; echo $$ > \"$0\"; exec sleep 60",
+            "while [ ! -e \"$1\" ]; do sleep 0.05; done; echo $$ > \"$0\"; exec sleep 60",
             file.to_str().expect("path"),
+            recorded.to_str().expect("path"),
         ],
     );
     let pgid = started_pgid(&stdout, "budget-exec");
@@ -1292,6 +1342,8 @@ fn budget_expiry_kills_a_child_that_execs_a_different_program() {
         "the persistent worker must remain an exact identity"
     );
     let child_pid = child.pid;
+    // The command changes its program only once the row has been read.
+    fs::write(&recorded, "").expect("let the command go on");
     let command_pid = written_pid(&file);
     wait_for_program(command_pid, "sleep");
     sandbox.release_budget();
@@ -1305,7 +1357,7 @@ fn budget_expiry_kills_a_child_that_execs_a_different_program() {
     );
     assert_group_gone(pgid, "timeout after exec");
     assert!(!pid_is_live(command_pid), "timeout left the command alive");
-    assert!(!row.exists(), "timeout retained the registry row");
+    assert_row_goes(&row, "timeout retained the registry row");
 }
 
 #[test]
@@ -1347,7 +1399,7 @@ fn a_target_leader_can_exit_while_a_term_resistant_descendant_remains_owned() {
     assert!(settled.contains("BGJOB_RC=timeout"), "{settled:?}");
     assert_group_gone(pgid, "leaderless target descendant");
     assert!(!pid_is_live(descendant), "timeout left the descendant alive");
-    assert!(!row.exists(), "leaderless target retained the registry row");
+    assert_row_goes(&row, "leaderless target retained the registry row");
 }
 
 /// A script's child in a process group of its own that ignores TERM, as a
@@ -1388,7 +1440,7 @@ fn start_landing(
 }
 
 fn written_pid(path: &Path) -> i32 {
-    let deadline = Instant::now() + DEADLINE;
+    let deadline = Instant::now() + HANGS;
     while Instant::now() < deadline {
         if let Ok(text) = fs::read_to_string(path)
             && let Some(pid) = text.strip_suffix('\n').and_then(|pid| pid.parse().ok())
@@ -1441,9 +1493,9 @@ fn an_epic_jobs_timeout_waits_for_a_separately_grouped_child() {
     let owner = std::process::id().try_into().expect("pid");
     // The wrapper ends at the TERM and leaves the child behind.
     let script = format!("{NESTED} wait");
-    let (row, file) = start_landing(&sandbox, step, "3", "2", owner, &script);
+    let (row, file) = start_landing(&sandbox, step, "1", "2", owner, &script);
     let entry = read_entry(&row).expect("registry entry");
-    assert_eq!(entry.teardown_grace_ms, Some(3000));
+    assert_eq!(entry.teardown_grace_ms, Some(1000));
     let nested = written_pid(&file);
     assert_ne!(nested, entry.child.pgid);
     assert_eq!(
@@ -1457,7 +1509,7 @@ fn an_epic_jobs_timeout_waits_for_a_separately_grouped_child() {
     let settled = wait_until_settled(&sandbox, step, &tmpdir);
     assert!(settled.contains("BGJOB_RC=timeout"), "{settled:?}");
     assert_group_gone(entry.child.pgid, "epic timeout");
-    assert!(!row.exists(), "a proven end retained the registry row");
+    assert_row_goes(&row, "a proven end retained the registry row");
 }
 
 #[test]
@@ -1485,7 +1537,7 @@ fn an_orphaned_epic_job_ends_a_child_whose_wrapper_was_killed_first() {
     assert_no_result_before_the_end_of(&tmpdir, step, nested);
     let settled = wait_until_settled(&sandbox, step, &tmpdir);
     assert!(settled.contains("BGJOB_RC=orphaned"), "{settled:?}");
-    assert!(!row.exists(), "a proven end retained the registry row");
+    assert_row_goes(&row, "a proven end retained the registry row");
 }
 
 fn kill_daemon(entry: &RegistryEntry) {
@@ -2371,7 +2423,7 @@ fn dead_daemon_retains_a_completed_worker_when_the_terminal_marker_is_missing() 
     )
     .expect("kill paused daemon");
 
-    let deadline = Instant::now() + DEADLINE;
+    let deadline = Instant::now() + HANGS;
     let retryable = loop {
         let output = wait_once(&sandbox, "terminal-marker-missing", &tmpdir, "1");
         if output.contains("BGJOB_RECOVERY=retryable") {
@@ -2870,15 +2922,7 @@ fn a_cancelled_wait_leaves_the_daemon_and_its_result_intact() {
     let result =
         fs::read_to_string(tmpdir.join("bgjob/cancel-wait.result.env")).expect("result env");
     assert!(result.ends_with("STEP=cancel-wait\n"), "{result:?}");
-    // The row goes after the result is there.
-    let deadline = Instant::now() + DEADLINE;
-    while row.exists() && Instant::now() < deadline {
-        sleep(QUICK_POLL);
-    }
-    assert!(
-        !row.exists(),
-        "the finished daemon left its registry row behind"
-    );
+    assert_row_goes(&row, "the finished daemon left its registry row behind");
 }
 
 fn stop(sandbox: &Sandbox, step: &str, tmpdir: &Path) -> AssertCommand {

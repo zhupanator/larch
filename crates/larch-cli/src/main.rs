@@ -78,6 +78,9 @@ mod diagram_commands;
 mod difficulty_calibration_commands;
 mod difficulty_commands;
 mod dirty_tree_commands;
+// Naming it links the guard that fails a unit test which starts a program.
+#[cfg(test)]
+use larch_unit_test_starts as _;
 #[cfg(test)]
 mod dispatch_tests;
 mod drafter_commands;
@@ -169,6 +172,8 @@ mod run_log_publication_commands;
 mod runtime_entrypoint;
 mod scout_commands;
 mod session_artifact_support;
+#[cfg(test)]
+mod unit_test_starts;
 mod validate_merged_commands;
 #[rustfmt::skip]
 mod run_log_flush_commands;

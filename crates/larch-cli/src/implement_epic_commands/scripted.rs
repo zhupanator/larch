@@ -1722,6 +1722,7 @@ mod tests {
 
     #[test]
     fn a_failed_clone_shows_all_that_git_printed() {
+        let _starts = larch_unit_test_starts::starting_programs();
         let folder = private_folder().expect("folder");
         let url = format!("file://{}/gone", folder.path().display());
         let error = block_on(Clone::new(&url)).err().expect("refused");

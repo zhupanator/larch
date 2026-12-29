@@ -2412,6 +2412,7 @@ mod tests {
 
     #[test]
     fn enrichment_writes_and_degrades_summaries() {
+        let _starts = larch_unit_test_starts::starting_programs();
         let dir = tempfile::tempdir().expect("tmp");
         let out = dir.path().join("final-summary.md");
         fs::write(&out, "BODY\n").expect("write");

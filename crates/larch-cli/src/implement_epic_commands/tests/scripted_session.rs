@@ -1238,6 +1238,7 @@ mod scripted_session_tests {
     /// `set` through a shell as one word.
     #[test]
     fn the_note_append_form_passes_a_rule_note_through_a_shell_whole() {
+        let _starts = larch_unit_test_starts::starting_programs();
         let rules = bullet("- `set` replaces the whole note");
         let form = rules
             .split('`')

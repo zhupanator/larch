@@ -9,6 +9,9 @@
 Starting a program is the slowest thing a test does on a managed Mac, so the
 number of starts is the main measure of the tests (#10056).
 
+Unit tests of `larch-cli` may start only
+[the programs on a list](rust-testing.md#programs-in-unit-tests).
+
 ## Count them
 
 On macOS, with nothing else running:

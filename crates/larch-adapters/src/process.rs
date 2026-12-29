@@ -768,8 +768,8 @@ pub async fn probe_open_file_holder<R: ExternalProcessRunner>(
 /// `None` where only [`probe_open_file_holder`] can tell. On macOS the answer
 /// is final: `lsof` reads all that each process has open, and on a loaded host
 /// took over a minute for one file, far past its time limit. As with `lsof`, a
-/// process of another account is left out, and a cancelled search or one past
-/// the time limit is `Unverifiable`.
+/// process of another account is left out. A file of another account is
+/// `Unverifiable`, and so is a cancelled search or one past the time limit.
 pub async fn probe_open_file_holder_in_kernel(
     path: &Path,
     cancellation: &Cancellation,
@@ -791,7 +791,10 @@ async fn darwin_holder_within(
     cancellation: &Cancellation,
 ) -> OpenFileHolderStatus {
     let path = path.to_path_buf();
-    bounded_holder_search(cancellation, limit, move || darwin_open_file_holder(&path)).await
+    let (started, cancelled) = (std::time::Instant::now(), cancellation.clone());
+    let given_up = move || cancelled.is_cancelled() || started.elapsed() >= limit;
+    let search = move || darwin_open_file_holder(&path, given_up);
+    bounded_holder_search(cancellation, limit, search).await
 }
 
 /// Run `search` off the runtime thread, so that a signal is seen meanwhile.
@@ -814,8 +817,14 @@ async fn bounded_holder_search(
 /// This process holds the file open during the search, so a search that did not
 /// find this process is no search. What replaced the file is not followed or
 /// waited for.
+///
+/// The kernel's own search by path passes over a whole process when one of its
+/// files is closed meanwhile, so it can miss the holder and proves nothing. It
+/// comes second, to find a process that only maps the file.
 #[cfg(target_os = "macos")]
-fn darwin_open_file_holder(path: &Path) -> OpenFileHolderStatus {
+fn darwin_open_file_holder(path: &Path, given_up: impl Fn() -> bool) -> OpenFileHolderStatus {
+    use std::os::unix::fs::MetadataExt as _;
+
     let Ok(open) = std::fs::OpenOptions::new()
         .read(true)
         .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK)
@@ -823,20 +832,121 @@ fn darwin_open_file_holder(path: &Path) -> OpenFileHolderStatus {
     else {
         return OpenFileHolderStatus::Unverifiable;
     };
-    if !open.metadata().is_ok_and(|metadata| metadata.is_file()) {
+    let Ok(file) = open.metadata() else {
+        return OpenFileHolderStatus::Unverifiable;
+    };
+    // The kernel tells nothing of another account's processes, and a file of that
+    // account is most likely held by one.
+    if !file.is_file() || file.uid() != nix::unistd::geteuid().as_raw() {
         return OpenFileHolderStatus::Unverifiable;
     }
-    let Ok(holders) = libproc::processes::pids_by_path(path, false, false) else {
+    let holds = |pid| {
+        darwin_open_vnodes(pid).map(|vnodes| {
+            let is_file = |vnode: &OpenVnode| {
+                // The kernel gives the device in 32 bits, `stat` with its sign.
+                u64::from(vnode.stat.vst_dev) == file.dev() & u64::from(u32::MAX)
+                    && vnode.stat.vst_ino == file.ino()
+            };
+            vnodes.iter().any(is_file)
+        })
+    };
+    let Some(processes) = darwin_read_processes(holds) else {
         return OpenFileHolderStatus::Unverifiable;
     };
     let own = std::process::id();
-    if holders.iter().any(|pid| *pid != own) {
-        OpenFileHolderStatus::Held
-    } else if holders.contains(&own) {
-        OpenFileHolderStatus::Absent
-    } else {
-        OpenFileHolderStatus::Unverifiable
+    let holds = |other: bool| {
+        let mut processes = processes.iter();
+        processes.any(|(pid, holds)| *holds && (*pid != own) == other)
+    };
+    if holds(true) {
+        return OpenFileHolderStatus::Held;
     }
+    if !holds(false) {
+        return OpenFileHolderStatus::Unverifiable;
+    }
+    // A search that lacks this process passed over it, or could not be made.
+    for _ in 0..6 {
+        if given_up() {
+            break;
+        }
+        let holders = libproc::processes::pids_by_path(path, false, false).unwrap_or_default();
+        if holders.iter().any(|pid| *pid != own) {
+            return OpenFileHolderStatus::Held;
+        }
+        if holders.contains(&own) {
+            return OpenFileHolderStatus::Absent;
+        }
+    }
+    OpenFileHolderStatus::Unverifiable
+}
+
+/// What `proc_pidfdinfo` answers for `PROC_PIDFDVNODEINFO`: a file that a process
+/// has open.
+#[cfg(target_os = "macos")]
+#[repr(C)]
+#[derive(Default)]
+struct OpenVnode {
+    _file: libproc::net_info::ProcFileInfo,
+    stat: libproc::net_info::VInfoStat,
+    /// Type, padding and file system.
+    _more: [i32; 4],
+}
+
+#[cfg(target_os = "macos")]
+impl libproc::file_info::PIDFDInfo for OpenVnode {
+    fn flavor() -> libproc::file_info::PIDFDInfoFlavor {
+        libproc::file_info::PIDFDInfoFlavor::VNodeInfo
+    }
+}
+
+/// The descriptors of `pid`, or `None` when the kernel doesn't list them.
+#[cfg(target_os = "macos")]
+fn darwin_descriptors(pid: i32) -> Option<Vec<libproc::file_info::ProcFDInfo>> {
+    use libproc::{
+        bsd_info::BSDInfo,
+        file_info::ListFDs,
+        proc_pid::{listpidinfo, pidinfo},
+    };
+    use nix::errno::Errno;
+
+    let table = pidinfo::<BSDInfo>(pid, 0).ok()?.pbi_nfiles;
+    let mut room = usize::try_from(table).ok()? + 32;
+    loop {
+        Errno::clear();
+        match listpidinfo::<ListFDs>(pid, room) {
+            // A full list may be a cut one.
+            Ok(listed) if listed.len() >= room => room *= 2,
+            Ok(listed) => return Some(listed),
+            // `libproc` takes an empty list for an error.
+            Err(_) if Errno::last_raw() == 0 => return Some(Vec::new()),
+            Err(_) => return None,
+        }
+    }
+}
+
+/// The files `pid` has open, or `None` when the kernel doesn't tell them all.
+///
+/// One that was closed after it was listed is left out. So is one that macOS
+/// protects from every other program, as the stores of some system services: the
+/// kernel never tells which file that is.
+#[cfg(target_os = "macos")]
+fn darwin_open_vnodes(pid: i32) -> Option<Vec<OpenVnode>> {
+    use libproc::file_info::{ProcFDType, pidfdinfo};
+    use nix::errno::Errno;
+
+    let mut vnodes = Vec::new();
+    for file in darwin_descriptors(pid)? {
+        if matches!(ProcFDType::from(file.proc_fdtype), ProcFDType::VNode) {
+            match pidfdinfo(pid, file.proc_fd) {
+                Ok(vnode) => vnodes.push(vnode),
+                Err(_) => match Errno::last() {
+                    Errno::EBADF | Errno::EPERM => {}
+                    _ => return None,
+                },
+            }
+        }
+    }
+    Some(vnodes)
 }
 
 /// The working directory of every other process this account can see.
@@ -887,50 +997,102 @@ fn darwin_working_directory(pid: i32) -> Option<std::path::PathBuf> {
 ///
 /// `lsof -d cwd` gives the same list, but reads all that each process has open:
 /// it took seconds, and several at once slowed each other past any useful time
-/// limit. As with `lsof`, a process that ended or belongs to another account is
-/// left out. This process can always be read, so a scan that did not read it is
-/// no scan.
-///
-/// A live process of this account can fail to be read for a moment, as while it
-/// becomes a setuid program. So each one that failed and that a fresh list of
-/// this account's processes still holds is read once more, and one that fails
-/// again and still runs makes the scan `None`.
+/// limit.
 #[cfg(target_os = "macos")]
 fn darwin_working_directories(
     read: impl Fn(i32) -> Option<std::path::PathBuf>,
 ) -> Option<Vec<std::path::PathBuf>> {
+    let own = std::process::id();
+    let others = darwin_read_processes(read)?.into_iter();
+    let paths = others.filter(|(pid, path)| *pid != own && !path.as_os_str().is_empty());
+    Some(paths.map(|(_, path)| path).collect())
+}
+
+/// What `read` gives for each process, by its PID.
+///
+/// As with `lsof`, a process that ended or belongs to another account is left
+/// out. This process can always be read, so a scan that did not read it is no
+/// scan.
+///
+/// A live process of this account can fail to be read for a moment, as while it
+/// becomes another program, or be missing from the list. So what a fresh list of
+/// this account's processes holds and was not read is read again, and the list is
+/// asked for anew, since one that becomes a setuid program then belongs to another
+/// account. One that stays in the list and unread makes the scan `None`.
+#[cfg(target_os = "macos")]
+fn darwin_read_processes<T>(read: impl Fn(i32) -> Option<T>) -> Option<Vec<(u32, T)>> {
     use libproc::processes::{ProcFilter, pids_by_type};
+    use nix::unistd::geteuid;
+
+    let uid = geteuid().as_raw();
+    let all = darwin_whole_list(|| pids_by_type(ProcFilter::All).ok())?;
+    let mine = || darwin_whole_list(|| pids_by_type(ProcFilter::ByUID { uid }).ok());
+    darwin_read_listed(all, mine, read)
+}
+
+#[cfg(target_os = "macos")]
+fn darwin_read_listed<T>(
+    all: Vec<u32>,
+    mine: impl Fn() -> Option<Vec<u32>>,
+    read: impl Fn(i32) -> Option<T>,
+) -> Option<Vec<(u32, T)>> {
     use nix::{
         errno::Errno,
-        unistd::{Pid, geteuid, getpgid},
+        unistd::{Pid, getpgid},
     };
 
-    let own = std::process::id();
-    let mut read_own = false;
-    let mut paths = Vec::new();
-    let mut failed = Vec::new();
-    for pid in pids_by_type(ProcFilter::All).ok()? {
-        match read(i32::try_from(pid).ok()?) {
-            Some(_) if pid == own => read_own = true,
-            Some(path) => paths.push(path),
-            None => failed.push(pid),
+    let mut found = std::collections::BTreeMap::new();
+    for id in all {
+        if let Some(value) = read(i32::try_from(id).ok()?) {
+            found.insert(id, value);
         }
     }
-    if !read_own {
+    if !found.contains_key(&std::process::id()) {
         return None;
     }
-    let uid = geteuid().as_raw();
-    let mine = pids_by_type(ProcFilter::ByUID { uid }).ok()?;
-    for pid in failed.into_iter().filter(|pid| mine.contains(pid)) {
-        let pid = i32::try_from(pid).ok()?;
-        if let Some(path) = read(pid) {
-            paths.push(path);
-        } else if getpgid(Some(Pid::from_raw(pid))) != Err(Errno::ESRCH) {
-            return None;
+    // Those that start from here on don't count, so this list only gets shorter.
+    let mut unread = mine()?;
+    for pause in [0, 1, 2, 5, 10, 20, 50] {
+        std::thread::sleep(Duration::from_millis(pause));
+        if pause > 0 {
+            let listed = mine()?;
+            unread.retain(|id| listed.contains(id));
+        }
+        let mut still = Vec::new();
+        for id in unread {
+            if found.contains_key(&id) {
+                continue;
+            }
+            let pid = i32::try_from(id).ok()?;
+            if let Some(value) = read(pid) {
+                found.insert(id, value);
+            } else if getpgid(Some(Pid::from_raw(pid))) != Err(Errno::ESRCH) {
+                still.push(id);
+            }
+        }
+        if still.is_empty() {
+            return Some(found.into_iter().collect());
+        }
+        unread = still;
+    }
+    None
+}
+
+/// A list of processes from `list` that isn't cut.
+///
+/// `libproc` asks the kernel first how much room the list needs, which has 20
+/// processes to spare, and then for the list. The kernel fills the room and drops
+/// the rest without a word when more have started meanwhile. So a list without
+/// room left may be a cut one, and is asked for again.
+#[cfg(target_os = "macos")]
+fn darwin_whole_list(list: impl Fn() -> Option<Vec<u32>>) -> Option<Vec<u32>> {
+    for _ in 0..10 {
+        let pids = list()?;
+        if pids.len() < pids.capacity() {
+            return Some(pids);
         }
     }
-    paths.retain(|path| !path.as_os_str().is_empty());
-    Some(paths)
+    None
 }
 
 /// Read `<procfs>/<pid>/cwd` of every other process with `read`. A process that
@@ -2128,9 +2290,26 @@ mod tests {
         assert_eq!(requests[0].arguments()[..2], ["-t", "--"]);
     }
 
+    /// It runs in a process of its own. A program that another test starts beside
+    /// it holds copies of all open files for a moment, before it becomes that
+    /// program, and is then rightly found.
     #[cfg(target_os = "macos")]
     #[test]
     fn the_kernel_tells_whether_another_process_has_a_file_open() {
+        const ALONE: &str = "LARCH_TEST_HOLDER_ALONE";
+        let Some(ran) = std::env::var_os(ALONE) else {
+            let temp = tempfile::tempdir().expect("temp");
+            let ran = temp.path().join("ran");
+            let name = std::thread::current().name().expect("name").to_owned();
+            let status = std::process::Command::new(std::env::current_exe().expect("test binary")) // lint-subprocess-via-runner: ok test-only child, in which no other test starts a program
+                .args(["--exact", &name, "--nocapture"])
+                .env(ALONE, &ran)
+                .status()
+                .expect("a process of its own");
+            assert!(status.success(), "{status}");
+            assert!(ran.exists(), "no test {name} ran");
+            return;
+        };
         let temp = tempfile::tempdir().expect("temp");
         let path = temp.path().join("index.lock");
         let runtime = LarchRuntime::new().expect("runtime");
@@ -2147,7 +2326,7 @@ mod tests {
         );
         let file = std::fs::File::create(&path).expect("file");
         assert_eq!(probe(), OpenFileHolderStatus::Absent);
-        let mut child = std::process::Command::new("/bin/sleep")
+        let mut child = std::process::Command::new("/bin/sleep") // lint-subprocess-via-runner: ok the test needs a real process that holds a file or a folder
             .arg("600")
             .stdin(file)
             .spawn()
@@ -2165,6 +2344,201 @@ mod tests {
         std::fs::remove_file(&path).expect("remove");
         nix::unistd::mkfifo(&path, nix::sys::stat::Mode::S_IRWXU).expect("fifo");
         assert_eq!(probe(), OpenFileHolderStatus::Unverifiable);
+        // A file of another account, unless this one is root.
+        let others = Path::new("/private/etc/hosts");
+        if !nix::unistd::geteuid().is_root() {
+            let status = runtime.block_on(probe_open_file_holder_in_kernel(others, &cancellation));
+            assert_eq!(status, Some(OpenFileHolderStatus::Unverifiable));
+        }
+        std::fs::write(ran, "").expect("ran");
+    }
+
+    /// The kernel's search by path misses a process that closes a file while it
+    /// is looked at: about every fifth search on the first Mac that showed it.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_holder_that_closes_other_files_meanwhile_is_found() {
+        struct Ended(std::process::Child);
+        impl Drop for Ended {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        let temp = tempfile::tempdir().expect("temp");
+        let path = temp.path().join("index.lock");
+        let file = std::fs::File::create(&path).expect("file");
+        // Its lock is file 9, and the files it opens and closes come before it.
+        // It ends by itself after a while, should this test be killed.
+        let script =
+            "exec 9<&0 0</dev/null; echo up; while [ $SECONDS -lt 600 ]; do : < /dev/null; done";
+        let mut child = Ended(
+            std::process::Command::new("/bin/bash") // lint-subprocess-via-runner: ok the test needs a real process that holds a file or a folder
+                .args(["-c", script])
+                .stdin(file)
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+                .expect("bash"),
+        );
+        let mut up = [0; 3];
+        std::io::Read::read_exact(child.0.stdout.as_mut().expect("stdout"), &mut up).expect("up");
+        let held: Vec<_> = (0..40)
+            .map(|_| darwin_open_file_holder(&path, || false))
+            .collect();
+        assert_eq!(held, [OpenFileHolderStatus::Held; 40]);
+        drop(child);
+
+        // The same for this process, which must find itself.
+        let (over, is_over) = std::sync::mpsc::channel::<()>();
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                while is_over.try_recv() == Err(std::sync::mpsc::TryRecvError::Empty) {
+                    let files = [(); 8].map(|()| std::fs::File::open("/dev/null"));
+                    drop(files);
+                }
+            });
+            // Its end, a panic too, ends the thread.
+            let _over = over;
+            for _ in 0..10 {
+                // A program that another test starts may hold a copy for a moment.
+                let status = darwin_open_file_holder(&path, || false);
+                assert_ne!(status, OpenFileHolderStatus::Unverifiable);
+            }
+        });
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_list_of_processes_without_room_left_is_asked_for_again() {
+        let lists = std::cell::Cell::new(0);
+        let list = |room| {
+            lists.set(lists.get() + 1);
+            let mut pids = Vec::with_capacity(room);
+            pids.extend([1, 2, 3]);
+            Some(pids)
+        };
+        let whole = darwin_whole_list(|| list(if lists.get() < 2 { 3 } else { 4 }));
+        assert_eq!((whole, lists.get()), (Some(vec![1, 2, 3]), 3));
+        assert_eq!(darwin_whole_list(|| list(3)), None);
+        // `libproc` hands on the room it asked for.
+        let filter = libproc::processes::ProcFilter::All;
+        let pids = darwin_whole_list(|| libproc::processes::pids_by_type(filter).ok());
+        assert!(pids.expect("a list").contains(&std::process::id()));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_unread_process_is_read_again_until_it_leaves_the_accounts_list() {
+        let own = std::process::id();
+        let mut child = std::process::Command::new("/bin/sleep") // lint-subprocess-via-runner: ok the test asks the kernel about a real process
+            .arg("600")
+            .spawn()
+            .expect("sleep");
+        let other = child.id();
+        let calls = std::cell::Cell::new(0);
+        let nth = || {
+            calls.set(calls.get() + 1);
+            calls.get()
+        };
+        // Unread in the first list, and in two of the account's own.
+        let later = darwin_read_listed(
+            vec![own, other],
+            || Some(vec![own, other]),
+            |pid| (u32::try_from(pid) == Ok(own) || nth() > 3).then_some(pid),
+        );
+        calls.set(0);
+        let left = darwin_read_listed(
+            vec![own, other],
+            || {
+                Some(if nth() > 2 {
+                    vec![own]
+                } else {
+                    vec![own, other]
+                })
+            },
+            |pid| (u32::try_from(pid) == Ok(own)).then_some(pid),
+        );
+        // Another one that starts meanwhile and can't be read, for which this
+        // one's parent stands, holds nothing up.
+        let parent = std::os::unix::process::parent_id();
+        calls.set(0);
+        let started = darwin_read_listed(
+            vec![own, other],
+            || match nth() {
+                1 => Some(vec![own, other]),
+                2 => Some(vec![own, other, parent]),
+                _ => Some(vec![own, parent]),
+            },
+            |pid| (u32::try_from(pid) == Ok(own)).then_some(pid),
+        );
+        child.kill().expect("kill");
+        child.wait().expect("wait");
+        let pids = |found: Option<Vec<(u32, i32)>>| -> std::collections::BTreeSet<u32> {
+            found
+                .expect("a scan")
+                .into_iter()
+                .map(|(pid, _)| pid)
+                .collect()
+        };
+        assert_eq!(pids(later), [own, other].into());
+        assert_eq!(pids(started), [own].into());
+        assert_eq!(
+            pids(left),
+            [own].into(),
+            "one that became another account's"
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_process_missing_from_the_first_list_is_read() {
+        let own = std::process::id();
+        let mut child = std::process::Command::new("/bin/sleep") // lint-subprocess-via-runner: ok the test asks the kernel about a real process
+            .arg("600")
+            .spawn()
+            .expect("sleep");
+        let other = child.id();
+        let read = darwin_read_listed(vec![own], || Some(vec![own, other]), Some);
+        let unread = darwin_read_listed(
+            vec![own],
+            || Some(vec![own, other]),
+            |pid| (u32::try_from(pid) == Ok(own)).then_some(pid),
+        );
+        child.kill().expect("kill");
+        child.wait().expect("wait");
+        let pids: Vec<_> = read
+            .expect("a scan")
+            .into_iter()
+            .map(|(pid, _)| pid)
+            .collect();
+        assert!(pids.len() == 2 && pids.contains(&other), "{pids:?}");
+        assert_eq!(unread, None, "one that runs and can't be read");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_process_without_open_files_can_be_read() {
+        let mut child = std::process::Command::new("/bin/bash") // lint-subprocess-via-runner: ok the test asks the kernel about a real process
+            .args([
+                "-c",
+                "i=3; while [ $i -lt 256 ]; do eval \"exec $i>&-\"; i=$((i + 1)); done; exec 0<&- 1>&- 2>&- /bin/sleep 600",
+            ])
+            .spawn()
+            .expect("bash");
+        let pid = i32::try_from(child.id()).expect("pid");
+        let start = std::time::Instant::now();
+        let mut open = None;
+        // Only ends a test that hangs: the shell has files open at first.
+        while start.elapsed() < Duration::from_mins(5) {
+            open = darwin_descriptors(pid).map(|files| files.len());
+            if open == Some(0) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        child.kill().expect("kill");
+        child.wait().expect("wait");
+        assert_eq!(open, Some(0));
     }
 
     #[test]
@@ -2208,7 +2582,7 @@ mod tests {
                 .map(|paths| paths.iter().filter(|path| **path == dir).count())
         };
         assert_eq!(works_in(), Some(0));
-        let mut child = std::process::Command::new("/bin/sleep")
+        let mut child = std::process::Command::new("/bin/sleep") // lint-subprocess-via-runner: ok the test needs a real process that holds a file or a folder
             .arg("600")
             .current_dir(&dir)
             .spawn()
@@ -2225,7 +2599,7 @@ mod tests {
     fn a_live_process_that_stays_unreadable_leaves_no_working_directories() {
         let temp = tempfile::tempdir().expect("temp");
         let dir = temp.path().canonicalize().expect("real path");
-        let mut child = std::process::Command::new("/bin/sleep")
+        let mut child = std::process::Command::new("/bin/sleep") // lint-subprocess-via-runner: ok the test needs a real process that holds a file or a folder
             .arg("600")
             .current_dir(&dir)
             .spawn()

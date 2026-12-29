@@ -158,7 +158,8 @@ pub fn again_with_ambient(module: &str, test: &str) {
         .envs(AMBIENT)
         .output()
         .expect("the test");
-    let said = String::from_utf8_lossy(&output.stdout);
+    let both = [output.stdout, output.stderr].concat();
+    let said = String::from_utf8_lossy(&both);
     assert!(output.status.success(), "{said}");
     assert!(said.contains(" 1 passed"), "{said}");
 }

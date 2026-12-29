@@ -923,7 +923,10 @@ fn emit_failure(key: &str, error: &str) {
 mod tests {
     use std::cell::{Cell, RefCell};
 
+    use crate::programs::set_test_programs;
     use larch_core::{DESIGN_PAUSE_END as END, DESIGN_PAUSE_START as START};
+    use larch_test_support::{AnsweringRunner, ProcessOutputBuilder};
+    use std::sync::Arc;
 
     use super::*;
 
@@ -1327,6 +1330,13 @@ mod tests {
         assert!(manifest_matches(&manifest, "42", "run-42"));
         let design = temp.path().join("design");
         fs::create_dir(&design).expect("design");
+        // Nobody is signed in, so the checkout's own remote names the repository.
+        set_test_programs(Arc::new(AnsweringRunner::new(|asked| {
+            asked
+                .line()
+                .starts_with(&["gh", "auth", "token"])
+                .then(|| ProcessOutputBuilder::failure(1).build())
+        })));
         let live = LiveEffects;
         assert_eq!(live.resolve_repo("", "c/d"), "c/d");
         assert_ne!(live.resolve_repo("", ""), "");

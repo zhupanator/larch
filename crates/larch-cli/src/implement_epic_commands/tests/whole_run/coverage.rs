@@ -188,6 +188,7 @@ fn passes(name: &str) {
         .iter()
         .find(|(listed, _)| *listed == name)
         .unwrap_or_else(|| panic!("no scenario `{name}`"));
+    let _starts = larch_unit_test_starts::starting_programs_if_listed("-");
     let kinds = [ForgeKind::GitHub, ForgeKind::GitLab];
     let [on_github, on_gitlab] = thread::scope(|scope| {
         kinds

@@ -224,6 +224,7 @@ mod checks_tests {
 
     #[test]
     fn checks_through_larch_cost_what_is_listed_and_repeat_nothing() {
+        let _starts = larch_unit_test_starts::starting_programs();
         let rows: String = CASES.iter().map(row).collect();
         let listed: String = include_str!("fixtures/checks-run.txt")
             .lines()

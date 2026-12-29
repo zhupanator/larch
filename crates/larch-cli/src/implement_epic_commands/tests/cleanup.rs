@@ -1172,6 +1172,7 @@ mod cleanup_tests {
     /// session's run directory, and names what stays.
     #[test]
     fn the_loops_end_cleans_finished_steps_and_names_what_stays() {
+        let _starts = larch_unit_test_starts::starting_programs();
         for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
             let (world, pr) = world(kind, StepState::Merged);
             merge(&world, &pr);

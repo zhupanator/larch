@@ -1660,6 +1660,7 @@ invocation_no_flags\t11\tscripts/demo.sh\t\t\t\tu2\n",
 
     #[test]
     fn validate_plan_command_rows_covers_skip_defect_and_tier3() {
+        let _starts = larch_unit_test_starts::starting_programs();
         let root = unique_root("validate-rows");
         write_exec(
             &root.join("scripts/demo.sh"),
@@ -1966,6 +1967,7 @@ invocation_no_flags\t11\tscripts/demo.sh\t\t\t\tu2\n",
 
     #[test]
     fn parse_validate_and_compose_entrypoints() {
+        let _starts = larch_unit_test_starts::starting_programs();
         let root = unique_root("entry");
         let plan = root.join("plan.txt");
         let body = format!(
@@ -2048,7 +2050,7 @@ invocation_no_flags\t11\tscripts/demo.sh\t\t\t\tu2\n",
             ExitCode::from(RC2)
         );
         assert_eq!(
-            captured_process_text(&Command::new("true").output().expect("true")).0,
+            captured_process_text(&Command::new("true").output().expect("true")).0, // lint-subprocess-via-runner: ok the test reads what a real process printed
             0
         );
         assert_eq!(plugin_root_for_commands(), plugin_root());

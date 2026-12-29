@@ -2527,6 +2527,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn cleanup_sessionstart_reaps_before_detached_cleanup() {
+        let _starts = larch_unit_test_starts::starting_programs();
         let temporary = TempDir::new().expect("temporary root");
         let scripts = temporary.path().join("scripts");
         fs::create_dir(&scripts).expect("scripts directory");

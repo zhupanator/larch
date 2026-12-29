@@ -1151,7 +1151,7 @@ pub fn hand_over(root: &Path) -> String {
         .args(std::env::args_os().skip(1))
         .env("CLAUDE_PLUGIN_ROOT", root)
         .env_remove("LARCH_BINARY")
-        .exec();
+        .exec(); // lint-subprocess-via-runner: ok the start above, whose program becomes this process
     format!("the run's own larch at {}: {error}", root.display())
 }
 

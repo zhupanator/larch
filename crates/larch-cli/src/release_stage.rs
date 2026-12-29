@@ -2281,6 +2281,7 @@ mod tests {
 
     #[test]
     fn validate_draft_rejects_merge_commit_drift_incomplete_assets_and_digest_failure() {
+        let _starts = larch_unit_test_starts::starting_programs();
         let drift = FakeServices {
             pr: ReleaseCandidatePullRequest {
                 state: ReleaseCandidatePullRequestState::Merged,

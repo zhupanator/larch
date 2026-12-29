@@ -968,7 +968,7 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
         fs::write(owner.bin.join("opus.json"), judged.to_string()).expect("the judge's answer");
 
         let round = owner.s1("round-review", &["--prs", &owner.pr]);
-        assert!(round.contains(&"round 3".to_owned()), "{round:?}");
+        assert!(round.contains(&"round 3".to_owned()), "not round 3");
         let brief = owner.at("later-brief");
         fs::write(&brief, "Review the PR.\n").expect("brief");
         let (one, two) = (owner.reviewer_clone(), owner.reviewer_clone());
@@ -979,10 +979,9 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
                 &one, "--call", "sonnet", &brief, &two,
             ],
         );
-        assert_eq!(
-            last(&lines),
-            "answered 3 ran codex,sonnet failed -",
-            "{lines:?}"
+        assert!(
+            last(&lines) == "answered 3 ran codex,sonnet failed -",
+            "the panel did not answer round 3 in full"
         );
         for name in ["triage-3.md", "findings-3.md"] {
             assert_eq!(Path::new(&owner.at(name)).is_file(), clean, "{name}");
@@ -999,7 +998,7 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
             &head,
         ]);
         let word = if clean { "merged" } else { "blocked" };
-        assert!(last(&landed.lines).starts_with(word), "{:?}", landed.lines);
+        assert!(last(&landed.lines).starts_with(word), "land: not {word}");
         if clean {
             owner.every_round_file_posted();
         }

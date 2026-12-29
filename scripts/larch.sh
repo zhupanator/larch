@@ -768,7 +768,10 @@ parent_of() {
 lower() {
     local text="$1" letter=""
     for letter in Aa Bb Cc Dd Ee Ff Gg Hh Ii Jj Kk Ll Mm Nn Oo Pp Qq Rr Ss Tt Uu Vv Ww Xx Yy Zz; do
-        text="${text//${letter%?}/${letter#?}}"
+        while :; do
+            case "$text" in *"${letter%?}"*) ;; *) break ;; esac
+            text="${text%%"${letter%?}"*}${letter#?}${text#*"${letter%?}"}"
+        done
     done
     printf '%s\n' "$text"
 }

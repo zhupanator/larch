@@ -1011,40 +1011,53 @@ fn darwin_working_directories(
 /// scan.
 ///
 /// A live process of this account can fail to be read for a moment, as while it
-/// becomes a setuid program. So each one that failed and that a fresh list of
-/// this account's processes still holds is read once more, and one that fails
-/// again and still runs makes the scan `None`.
+/// becomes a setuid program, or be missing from the list. So each one that was not
+/// read and that a fresh list of this account's processes holds is read again, and
+/// one that fails again and still runs makes the scan `None`.
 #[cfg(target_os = "macos")]
 fn darwin_read_processes<T>(read: impl Fn(i32) -> Option<T>) -> Option<Vec<(u32, T)>> {
     use libproc::processes::{ProcFilter, pids_by_type};
+    use nix::unistd::geteuid;
+
+    let uid = geteuid().as_raw();
+    let all = darwin_whole_list(|| pids_by_type(ProcFilter::All).ok())?;
+    let mine = || darwin_whole_list(|| pids_by_type(ProcFilter::ByUID { uid }).ok());
+    darwin_read_listed(all, mine, read)
+}
+
+#[cfg(target_os = "macos")]
+fn darwin_read_listed<T>(
+    all: Vec<u32>,
+    mine: impl FnOnce() -> Option<Vec<u32>>,
+    read: impl Fn(i32) -> Option<T>,
+) -> Option<Vec<(u32, T)>> {
     use nix::{
         errno::Errno,
-        unistd::{Pid, geteuid, getpgid},
+        unistd::{Pid, getpgid},
     };
 
-    let own = std::process::id();
-    let mut found = Vec::new();
-    let mut failed = Vec::new();
-    for pid in darwin_whole_list(|| pids_by_type(ProcFilter::All).ok())? {
-        match read(i32::try_from(pid).ok()?) {
-            Some(value) => found.push((pid, value)),
-            None => failed.push(pid),
+    let mut found = std::collections::BTreeMap::new();
+    for id in all {
+        if let Some(value) = read(i32::try_from(id).ok()?) {
+            found.insert(id, value);
         }
     }
-    if !found.iter().any(|(pid, _)| *pid == own) {
+    if !found.contains_key(&std::process::id()) {
         return None;
     }
-    let uid = geteuid().as_raw();
-    let mine = darwin_whole_list(|| pids_by_type(ProcFilter::ByUID { uid }).ok())?;
-    for id in failed.into_iter().filter(|pid| mine.contains(pid)) {
+    for id in mine()? {
+        if found.contains_key(&id) {
+            continue;
+        }
         let pid = i32::try_from(id).ok()?;
-        if let Some(value) = read(pid) {
-            found.push((id, value));
+        // Twice, for one that has just started and becomes another program.
+        if let Some(value) = read(pid).or_else(|| read(pid)) {
+            found.insert(id, value);
         } else if getpgid(Some(Pid::from_raw(pid))) != Err(Errno::ESRCH) {
             return None;
         }
     }
-    Some(found)
+    Some(found.into_iter().collect())
 }
 
 /// A list of processes from `list` that isn't cut.
@@ -2365,15 +2378,44 @@ mod tests {
         assert_eq!(darwin_whole_list(|| list(3)), None);
         // `libproc` hands on the room it asked for.
         let filter = libproc::processes::ProcFilter::All;
-        let pids = libproc::processes::pids_by_type(filter).expect("a list");
-        assert!(pids.capacity() > pids.len());
+        let pids = darwin_whole_list(|| libproc::processes::pids_by_type(filter).ok());
+        assert!(pids.expect("a list").contains(&std::process::id()));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_process_missing_from_the_first_list_is_read() {
+        let own = std::process::id();
+        let mut child = std::process::Command::new("/bin/sleep")
+            .arg("600")
+            .spawn()
+            .expect("sleep");
+        let other = child.id();
+        let read = darwin_read_listed(vec![own], || Some(vec![own, other]), Some);
+        let unread = darwin_read_listed(
+            vec![own],
+            || Some(vec![own, other]),
+            |pid| (u32::try_from(pid) == Ok(own)).then_some(pid),
+        );
+        child.kill().expect("kill");
+        child.wait().expect("wait");
+        let pids: Vec<_> = read
+            .expect("a scan")
+            .into_iter()
+            .map(|(pid, _)| pid)
+            .collect();
+        assert!(pids.len() == 2 && pids.contains(&other), "{pids:?}");
+        assert_eq!(unread, None, "one that runs and can't be read");
     }
 
     #[cfg(target_os = "macos")]
     #[test]
     fn a_process_without_open_files_can_be_read() {
         let mut child = std::process::Command::new("/bin/bash")
-            .args(["-c", "exec 0<&- 1>&- 2>&- /bin/sleep 600"])
+            .args([
+                "-c",
+                "i=3; while [ $i -lt 256 ]; do eval \"exec $i>&-\"; i=$((i + 1)); done; exec 0<&- 1>&- 2>&- /bin/sleep 600",
+            ])
             .spawn()
             .expect("bash");
         let pid = i32::try_from(child.id()).expect("pid");

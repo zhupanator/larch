@@ -39,7 +39,7 @@ use crate::implement_epic_commands::{
     watching::watch_once,
 };
 use clap::{Parser, Subcommand as _, parser::ValueSource};
-use larch_adapters::{NoopProcessObserver, TokioProcessRunner, forge::GitLabOrigin};
+use larch_adapters::forge::GitLabOrigin;
 use larch_core::gitlab::{GitLabHost, GitLabProjectPath};
 use larch_core::implement_epic::{
     blocks::{self, DurableState},
@@ -423,7 +423,6 @@ impl Harness {
         set_test_programs(Arc::new(Started {
             scratch: world.scratch().to_owned(),
             panel: panel.programs(),
-            real: TokioProcessRunner::new(Arc::new(NoopProcessObserver)),
         }));
         // No process of a scenario works in a clone. The tests of the cleaning
         // have ones that do, and ask the kernel (#10146).

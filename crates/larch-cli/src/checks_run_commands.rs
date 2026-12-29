@@ -22,10 +22,10 @@ use std::{
 };
 
 use clap::Args;
-use larch_adapters::{GixRepository, ProcessSinks, TokioProcessRunner, runtime::LarchRuntime};
+use larch_adapters::{GixRepository, ProcessSinks, runtime::LarchRuntime};
 use larch_core::{
-    ChildEnvironment, ExternalProgram, Head, ProcessError, ProcessErrorKind, ProcessFuture,
-    ProcessOutput, ProcessRequest, RepositoryRead as _,
+    ChildEnvironment, ExternalProgram, Head, ProcessError, ProcessErrorKind, ProcessOutput,
+    ProcessRequest, RepositoryRead as _,
     checked_run::{
         CHECK_SCHEMA_VERSION, CheckCommand, CheckEnd, CheckProgram, CheckRecord, CheckStart,
         CheckState, EXIT_REFUSED, EXIT_UNPROVEN, EXIT_UNSUPPORTED, LineSource, Reader, Reading,
@@ -36,7 +36,10 @@ use larch_core::{
 };
 use nix::fcntl::{FcntlArg, FdFlag, OFlag, fcntl};
 
-use crate::child_process::{ShutdownScope, keep_exit_code, shutdown_exit_code};
+use crate::{
+    child_process::{ShutdownScope, keep_exit_code, shutdown_exit_code},
+    programs::programs,
+};
 
 mod find;
 
@@ -688,19 +691,6 @@ fn end_of(result: ChildEnd) -> Ended {
 
 impl Prepared {
     fn run(&self, redact: &Redact) -> (String, u8) {
-        self.run_by(redact, |call| {
-            let runtime = LarchRuntime::current_thread().map_err(|error| error.to_string())?;
-            Ok(runtime.block_on(call))
-        })
-    }
-
-    /// [`Self::run`] with `drive` to wait for the child, so a test can hold the
-    /// clock of its time limit.
-    fn run_by(
-        &self,
-        redact: &Redact,
-        drive: impl FnOnce(ProcessFuture<'_>) -> Result<ChildEnd, String>,
-    ) -> (String, u8) {
         let clock = Instant::now();
         // Held to the end: a signal then waits until the result is written.
         let scope = ShutdownScope::enter();
@@ -708,7 +698,7 @@ impl Prepared {
             Arc::new(Mutex::new(Written::default())),
             Arc::new(Mutex::new(Written::default())),
         ];
-        let ended = match self.start_child(&scope, &written, drive) {
+        let ended = match self.start_child(&scope, &written) {
             Ok(result) => end_of(result),
             Err(why) => Ended {
                 end: CheckEnd::NotStarted(why),
@@ -804,7 +794,6 @@ impl Prepared {
         &self,
         scope: &ShutdownScope,
         written: &[Arc<Mutex<Written>>; 2],
-        drive: impl FnOnce(ProcessFuture<'_>) -> Result<ChildEnd, String>,
     ) -> Result<ChildEnd, String> {
         let sink = |name: &str, written: &Arc<Mutex<Written>>| {
             create_file(&self.directory.join(name))
@@ -836,8 +825,9 @@ impl Prepared {
                 request = request.with_environment(key, value);
             }
         }
-        let runner = TokioProcessRunner::default();
-        drive(runner.run_with_sinks(request, scope.cancellation(), sinks))
+        let runtime = LarchRuntime::current_thread().map_err(|error| error.to_string())?;
+        let runner = programs();
+        Ok(runtime.block_on(runner.run_with_sinks(request, scope.cancellation(), sinks)))
     }
 
     /// Write the redacted view of both logs and read it. A failure leaves no

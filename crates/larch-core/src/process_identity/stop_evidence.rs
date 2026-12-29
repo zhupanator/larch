@@ -32,6 +32,9 @@ pub(super) enum StopRecord {
         sid: i32,
         identity: Option<RecordedProcessIdentity>,
     },
+    /// Somebody who may have been the job's was seen, who started at this time of
+    /// the host. It may have made a session, and never authorizes a signal.
+    Seen { pid: i32, started: i64 },
     /// A group is about to have its TERM. Alone it does not show that the
     /// group had it.
     Asking { pgid: i32 },
@@ -154,8 +157,12 @@ mod tests {
         text.push_str(&text.clone()[..20]);
         fs::write(&path, text).expect("a line cut short");
         let asking = StopRecord::Asking { pgid: 7 };
-        assert!(evidence.store(&asking) && evidence.store(&term));
-        assert_eq!(evidence.load(), Ok(vec![member, asking, term]));
+        let seen = StopRecord::Seen { pid: 8, started: 4 };
+        assert_eq!(
+            [&asking, &term, &seen].map(|record| evidence.store(record)),
+            [true; 3]
+        );
+        assert_eq!(evidence.load(), Ok(vec![member, asking, term, seen]));
         // A later job with the same row path.
         assert_eq!(StopEvidence::new(path, &identity(2)).load(), Ok(Vec::new()));
     }

@@ -350,7 +350,8 @@ pub trait ProcessIdentityHost {
     /// Parent of `pid`, when available.
     fn parent_of(&self, pid: i32) -> Option<i32>;
     /// Every live process with its parent, group and session, or `None` when
-    /// the table cannot be read. An exited, unreaped process has no row.
+    /// the table cannot be read. One that had ended before it was read has no
+    /// row, unreaped or not, and no two rows have the same PID.
     ///
     /// The default fails closed: a host that cannot answer proves no absence.
     fn process_table(&self) -> Option<Vec<ProcessRow>> {
@@ -600,7 +601,8 @@ pub fn read_live_process_identity(
 
 /// Whether an identity probe's `reason` says that the probe itself failed, not
 /// that the process is gone or changed.
-fn is_failed_probe(reason: &str) -> bool {
+#[must_use]
+pub fn is_failed_probe(reason: &str) -> bool {
     matches!(
         reason,
         "identity-probe-error" | "identity-probe-timeout" | "process-birth-identity-probe-error"

@@ -6,7 +6,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::checks::{self, Places};
+use crate::checks::{self, BUILT, Places};
 use crate::children;
 use crate::fsevents::{self, Look};
 use crate::git::{Checkout, Git};
@@ -15,16 +15,12 @@ use crate::pins::{DEADLINE_S, EXPECTED_RUN_S, MACHINE_RETRIES, MACHINE_WAIT_S, R
 use crate::publish::closed;
 use crate::queue::{Queue, Request, write_whole};
 use crate::report;
-use crate::run::{End, Failure, Report, Run, memory_kib};
+use crate::run::{End, Failure, Report, Run, is_its_own, memory_kib};
+use crate::suite::{Suite, Unlisted};
 
 /// Exists while the machine is not fit for a validation, with the reason.
 const HOLD: &str = "hold";
-/// Names the check that the code failed. Any other failure says nothing of it.
-pub const FAILED_CHECK: &str = "failed-check";
-/// Asks the worker to stop, since nobody needs the result any more.
-pub const CANCEL: &str = "cancel";
-/// What failed besides the check that `status` names, for who waits here. No
-/// second run has confirmed it, so it is in no text that is published.
+/// What failed besides the check that `status` names, for who waits here.
 pub const FAILED_TOO: &str = "failed-too";
 const SIGN_OF_LIFE_S: u64 = 300;
 
@@ -64,7 +60,7 @@ impl From<String> for Stop {
 }
 
 /// The reason to start nothing, unless the memory has fallen since.
-pub fn hold(host: &dyn Host, queue: &Queue, limit_kib: u64) -> Result<Option<String>, String> {
+fn hold(host: &dyn Host, queue: &Queue, limit_kib: u64) -> Result<Option<String>, String> {
     let path = queue.root.join(HOLD);
     let Ok(why) = fs::read_to_string(&path) else {
         return Ok(None);
@@ -115,7 +111,7 @@ impl Worker<'_> {
     }
 
     /// Start the check of each pull request that an asker named, once the code
-    /// has passed. The worker for open pull requests confirms a failure first.
+    /// has passed. A failure is told only to who asked.
     fn start_checks(&self, status: &str) {
         for entry in fs::read_dir(self.request.path("prs"))
             .into_iter()
@@ -130,21 +126,15 @@ impl Worker<'_> {
                 continue;
             };
             if !status.starts_with("PASS") {
-                self.progress(&format!(
-                    "no check of #{number}: the worker for open pull requests confirms a failure first"
-                ));
+                self.progress(&format!("no check of #{number}, since there is no pass"));
                 continue;
             }
-            let started = report::start(&self.git(), number, &self.wanted.commit, "", None);
+            let started = report::start(&self.git(), number, &self.wanted.commit);
             self.progress(&started.map_or_else(
                 |why| format!("the check of #{number} was not started: {why}"),
                 |()| format!("started the check of #{number}"),
             ));
         }
-    }
-
-    fn cancelled(&self) -> bool {
-        self.request.path(CANCEL).exists()
     }
 
     fn git(&self) -> Git<'_> {
@@ -192,10 +182,6 @@ impl Worker<'_> {
         let started = self.host.now();
         self.all_checks()?;
         self.unchanged()?;
-        // The run asks for it only every few seconds.
-        if self.cancelled() {
-            return Err(Stop::Failed("cancelled after its last check".to_owned()));
-        }
         let seconds = self.host.now().saturating_sub(started);
         write_whole(
             &self.queue.root.join("last-run-seconds"),
@@ -225,9 +211,6 @@ impl Worker<'_> {
         loop {
             if let Some(status) = self.request.status() {
                 return Err(ended_by_another(&status));
-            }
-            if self.cancelled() {
-                return Err(Stop::Failed("cancelled before it began".to_owned()));
             }
             let (mine, dead) = self.queue.turn(&self.request)?;
             for request in dead {
@@ -306,7 +289,7 @@ impl Worker<'_> {
             }
         }
         Ok(Stop::Machine(format!(
-            "{why}. The code was not judged and there is no receipt. Restart the Mac: this memory was not seen to fall by itself. Until it has fallen no automatic request is accepted"
+            "{why}. The code was not judged and there is no receipt. Restart the Mac: this memory was not seen to fall by itself"
         )))
     }
 
@@ -323,45 +306,51 @@ impl Worker<'_> {
             root: &self.root,
             request: &self.request.directory,
         };
-        self.steps(&checks::all(
-            &places,
-            &self.git().base()?,
-            self.settings.threads,
-        ))
+        self.steps(&checks::all(&places, &self.git().base()?))
     }
 
     fn steps(&self, steps: &[Step]) -> Result<(), Stop> {
-        let closed: Result<Vec<Step>, String> = steps.iter().map(closed).collect();
+        let steps: Result<Vec<Step>, String> = steps.iter().map(closed).collect();
         let run = Run {
             host: self.host,
             directory: &self.request.directory,
             logs: self.request.path("logs"),
             memory_limit_kib: self.settings.memory_limit_kib,
             say: &|line| self.progress(line),
+            // Each is kept from the logins, as any other step.
+            programs: &|list| {
+                Suite {
+                    root: &self.root,
+                    built: &self.request.path(BUILT),
+                    threads: self.settings.threads,
+                }
+                .programs(list)?
+                .iter()
+                .map(|program| closed(program).map_err(Unlisted::from))
+                .collect()
+            },
+            threads: self.settings.threads,
             goes_on: &|running| {
                 self.sign_of_life(&format!("still running: {running}"));
-                !self.cancelled()
+                true
             },
         };
         let Report {
             failures,
             end,
             left,
-        } = run.all(&closed.map_err(Stop::Broken)?);
+        } = run.all(&steps.map_err(Stop::Broken)?);
         let stop = match end {
             None => None,
-            // The cancel can come while the programs are stopped. Then nobody
-            // waits for the memory, and no other request ends by it.
-            Some(End::Memory { during, .. }) if self.cancelled() => {
-                Some(Stop::Failed(format!("cancelled during {during}")))
-            }
             Some(End::Memory { megabytes, during }) => Some(Stop::Machine(format!(
                 "fseventsd grew to {megabytes} MB during {during}"
             ))),
             Some(End::Cancelled { during }) => {
                 Some(Stop::Failed(format!("cancelled during {during}")))
             }
-            Some(End::Trouble(why)) => Some(Stop::Failed(why)),
+            // A program that can't be started or looked after says nothing
+            // of the code.
+            Some(End::Trouble(why)) => Some(Stop::Broken(why)),
         };
         if failures.is_empty() && left.is_none() {
             return stop.map_or(Ok(()), Err);
@@ -392,10 +381,7 @@ impl Worker<'_> {
     /// names the check: it is the same one whenever the same code fails.
     fn failed(&self, failures: &[Failure]) -> Result<Stop, String> {
         let of_the_code = |failure: &&Failure| {
-            // A shell gives 126 and 127 for a program that it can't start, and
-            // 128 and above for one that a signal ended.
-            !checks::FETCHES.contains(&failure.step.as_str())
-                && failure.code.is_some_and(|code| code < 126)
+            !checks::FETCHES.contains(&failure.step.as_str()) && is_its_own(failure.code)
         };
         let found = failures.iter().find(of_the_code);
         let first = found.or_else(|| failures.first());
@@ -416,9 +402,6 @@ impl Worker<'_> {
                 format!("{kind}{}", tell(one))
             })
             .collect();
-        if found.is_some() {
-            write_whole(&self.request.path(FAILED_CHECK), &first.step)?;
-        }
         if !others.is_empty()
             && let Err(why) = write_whole(&self.request.path(FAILED_TOO), &others.join("\n"))
         {
@@ -527,6 +510,10 @@ mod tests {
         let home = Home::new(tempfile::tempdir().expect("home"));
         let queue = Queue::open(home.path().join("state")).expect("queue");
         let (request, alive) = queue.add("x").expect("request");
+        // One test program was built, and passes.
+        let built = "{\"profile\":{\"test\":true},\"executable\":\"/a-1\"}\n\
+                     {\"reason\":\"build-finished\",\"success\":true}\n";
+        fs::write(request.path(BUILT), built).expect("the build's messages");
         let host = FakeHost::default();
         let pushed = Cell::new(has_receipt);
         host.answers(move |line| {
@@ -537,6 +524,12 @@ mod tests {
                 pushed.set(true);
             }
             let text = match line {
+                _ if line.contains(" --tests ") => {
+                    "/a\x001\0/a-1\x001\0CARGO_PKG_NAME\0a\0".to_owned()
+                }
+                _ if line.contains(" /a-1 ") => "running 1 test\ntest result: ok. 1 passed; \
+                     0 failed; 0 ignored; 0 measured; 0 filtered out\n"
+                    .to_owned(),
                 _ if line.contains("refs/heads/main") => format!("{COMMIT}\trefs/heads/main"),
                 _ if line.starts_with("git ls-remote") && pushed.get() => {
                     format!("{COMMIT}\trefs/larch-validated/v1/{TREE}\n")
@@ -619,8 +612,8 @@ mod tests {
         assert!(!scene.host.was_asked("git push"));
     }
 
-    /// A compile error fails Clippy and the build, in any order. The worker for
-    /// pull requests confirms a failure only if the same step fails again.
+    /// A compile error fails Clippy and the build, in any order. The same
+    /// code always fails with the same step.
     #[test]
     fn whatever_fails_first_the_first_step_of_the_list_is_named() {
         for (clippy_s, build_s) in [(9, 3), (3, 9), (5, 5)] {
@@ -641,14 +634,39 @@ mod tests {
                 others.starts_with("build failed, see "),
                 build_s <= clippy_s
             );
-            let check = fs::read_to_string(scene.request.path(FAILED_CHECK));
-            assert_eq!(check.expect("a failed check"), "clippy");
             let progress = fs::read_to_string(scene.request.path("progress")).expect("progress");
             assert_eq!(
                 progress.contains("stopped build, since clippy failed"),
                 build_s > clippy_s
             );
-            assert!(!scene.host.was_asked("test-threads"));
+            assert!(!scene.host.was_asked("--tests"));
+        }
+    }
+
+    #[test]
+    fn a_program_that_cannot_be_started_is_a_problem_of_the_machine() {
+        let scene = scene(false, "");
+        scene.host.unstartable.set(Some("a/a-1"));
+        let status = result(&scene, false);
+        assert!(
+            status.starts_with("MACHINE a/a-1 can't start\n"),
+            "{status}"
+        );
+        assert!(!scene.host.was_asked("git push"));
+    }
+
+    /// The step keeps its name, whichever program fails. A program that a signal ended, or that
+    /// can't start, tells nothing of the code.
+    #[test]
+    fn a_failed_test_program_is_judged_by_how_it_ended() {
+        for (code, of_the_code) in [(Some(101), true), (Some(127), false), (None, false)] {
+            let scene = scene_with(false, " /a-1 ", code);
+            let status = result(&scene, false);
+            assert!(status.contains("a/a-1 failed after 0 s"), "{status}");
+            let named = format!("FAIL {} failed", checks::TESTS);
+            assert_eq!(status.starts_with(&named), of_the_code, "{status}");
+            assert_eq!(status.starts_with("MACHINE "), !of_the_code, "{status}");
+            assert!(!scene.host.was_asked("git push"));
         }
     }
 
@@ -680,8 +698,6 @@ mod tests {
             }
             let status = result(&scene, false);
             assert!(status.starts_with("FAIL build failed"), "{status}");
-            let check = fs::read_to_string(scene.request.path(FAILED_CHECK));
-            assert_eq!(check.expect("a failed check"), "build");
             assert_eq!(path.is_file(), !in_the_way);
         }
     }
@@ -704,22 +720,6 @@ mod tests {
     }
 
     #[test]
-    fn a_cancelled_request_ends_no_other_for_the_memory() {
-        // With the growth, and while the programs are stopped for it.
-        for at in [20, 21] {
-            let scene = scene(false, "");
-            let (waiting, _alive) = scene.queue.add("y").expect("another request");
-            scene.host.lasting.replace(vec![("rust-clippy", 90)]);
-            scene.host.grows_at.set(Some((20, MEMORY_LIMIT_KIB + 1)));
-            let cancel = scene.request.path(CANCEL);
-            scene.host.appears.replace(Some((at, cancel)));
-            let status = result(&scene, false);
-            assert!(status.starts_with("FAIL cancelled during"), "{status}");
-            assert_eq!(waiting.status(), None);
-        }
-    }
-
-    #[test]
     fn a_report_that_cannot_be_written_hides_no_finding() {
         let scene = scene_where(false, |line| {
             let fails = line.contains("cargo fetch") || line.contains("validate-linters");
@@ -729,33 +729,6 @@ mod tests {
         fs::create_dir(scene.request.path(FAILED_TOO)).expect("in the way");
         let status = result(&scene, false);
         assert!(status.starts_with("FAIL linters failed"), "{status}");
-        assert!(scene.request.path(FAILED_CHECK).exists());
-    }
-
-    #[test]
-    fn a_cancel_after_the_last_look_leaves_no_receipt() {
-        let scene = scene(false, "");
-        scene.host.lasting.replace(vec![("--clean", 2)]);
-        let cancel = scene.request.path(CANCEL);
-        scene.host.appears.replace(Some((2, cancel)));
-        let status = result(&scene, false);
-        let mut lines = status.lines();
-        assert_eq!(lines.next(), Some("FAIL cancelled after its last check"));
-        assert!(lines.all(|line| line.starts_with("fseventsd of this Mac: ")));
-        assert!(!scene.host.was_asked("git push"));
-    }
-
-    #[test]
-    fn a_cancelled_run_stops_all_that_runs() {
-        let scene = scene(false, "");
-        let cancel = scene.request.path(CANCEL);
-        let both = vec![("rust-clippy", 90), ("--no-run", 90)];
-        scene.host.lasting.replace(both);
-        scene.host.appears.replace(Some((20, cancel)));
-        let status = result(&scene, false);
-        assert!(status.starts_with("FAIL cancelled during clippy, build\nfseventsd of this Mac: "));
-        assert_eq!(scene.host.signalled().len(), 2);
-        assert!(!scene.request.path("children").exists());
     }
 
     #[test]
@@ -779,7 +752,6 @@ mod tests {
             let word = if of_the_code { "FAIL " } else { "MACHINE " };
             assert!(status.starts_with(word), "{failing} {code:?}: {status}");
             assert!(status.contains("it broke"), "{status}");
-            assert_eq!(scene.request.path(FAILED_CHECK).exists(), of_the_code);
             assert_eq!(waiting.status(), None, "no other request ends by it");
             assert!(!scene.queue.root.join(HOLD).exists());
         }
@@ -793,7 +765,7 @@ mod tests {
             result(&scene, false);
             assert_eq!(scene.host.was_asked("gh workflow run"), started);
             let progress = fs::read_to_string(scene.request.path("progress")).expect("progress");
-            assert_eq!(progress.contains("confirms a failure first"), !started);
+            assert_eq!(progress.contains("no check of #7"), !started);
         }
     }
 
@@ -931,8 +903,9 @@ mod tests {
     #[test]
     fn a_request_that_never_gets_its_turn_looks_at_nothing() {
         let scene = scene(false, "");
-        fs::write(scene.request.path(CANCEL), "").expect("a cancel");
-        assert_eq!(result(&scene, false), "FAIL cancelled before it began\n");
+        let ended = "MACHINE reported by another\n";
+        scene.request.end(ended).expect("an end");
+        assert_eq!(result(&scene, false), ended);
         assert!(!scene.host.was_asked("top"));
         assert!(!scene.queue.root.join(fsevents::HISTORY).exists());
     }

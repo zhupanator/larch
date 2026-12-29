@@ -123,7 +123,7 @@ impl Worker<'_> {
                 ));
                 continue;
             }
-            let started = report::start(&self.git(), number, &self.wanted.commit, "");
+            let started = report::start(&self.git(), number, &self.wanted.commit, "", None);
             self.progress(&started.map_or_else(
                 |why| format!("the check of #{number} was not started: {why}"),
                 |()| format!("started the check of #{number}"),

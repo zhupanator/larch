@@ -311,12 +311,13 @@ impl Watch<'_> {
             "check"
         };
         let reported = open.branch.starts_with(REPORTED_HEADS);
+        let runs = report::runs_of_ci(&self.heads, open.number, &open.head, &open.branch)?;
+        // Before CI runs there is no suite in which the checks would count, and
+        // nothing to compare with.
+        let Some(newest) = report::newest(&runs) else {
+            return Ok(());
+        };
         let kind = if reported {
-            let runs = report::runs_of_ci(&self.heads, open.number, &open.head, &open.branch)?;
-            // Before CI runs there is no suite in which the checks would count.
-            let Some(newest) = report::newest(&runs) else {
-                return Ok(());
-            };
             let suites = report::suites_with_checks(&self.heads, &open.head, failure.is_some())?;
             if suites.contains(&newest.suite) {
                 return failure.map_or(Ok(()), |_| self.event(&open.head, "final"));
@@ -326,11 +327,16 @@ impl Watch<'_> {
             }
             format!("{what} for CI run {}", newest.id)
         } else {
-            let kind = format!("{what} to record");
-            // It compares itself with CI, so it waits for CI's own answer.
-            if self.count(&open.head, &kind)? > 0
-                || report::answer_of_ci(&self.heads, open.number, &open.head, &open.branch)?
-                    .is_none()
+            // Each run that CI ends for the pull request gets one comparison.
+            // One that is queued after the start gets its own later.
+            let kind = format!(
+                "{what} to record for CI run {}, attempt {}",
+                newest.id, newest.attempt
+            );
+            // While a run goes on, its suite can still show the attempt before.
+            if !newest.ended
+                || self.count(&open.head, &kind)? > 0
+                || report::answer_of_ci(&self.heads, &open.head, newest.suite)?.is_none()
             {
                 return Ok(());
             }
@@ -355,6 +361,7 @@ impl Watch<'_> {
             open.number,
             &open.head,
             failure.unwrap_or_default(),
+            Some(newest.suite),
         );
         if let Err(why) = started {
             self.event(&open.head, &refused)?;
@@ -367,11 +374,7 @@ impl Watch<'_> {
                 &why,
             );
         }
-        self.event(&open.head, &kind)?;
-        if failure.is_some() && !reported {
-            return self.event(&open.head, "final");
-        }
-        Ok(())
+        self.event(&open.head, &kind)
     }
 
     /// GitHub gives reported checks to the oldest CI run of a head, and only
@@ -704,8 +707,13 @@ mod tests {
         /// The CI runs of every head, with their events. The suite of a run has
         /// its number.
         runs: RefCell<Vec<(u64, &'static str)>>,
-        /// The checks that stand in a suite: the suite, the name and its end.
-        checks: RefCell<Vec<(u64, &'static str, &'static str)>>,
+        /// The newest run goes on.
+        going_on: Cell<bool>,
+        /// How often each run was started.
+        attempt: Cell<u64>,
+        /// The checks that stand in a suite: the suite, whether they were
+        /// reported and are no jobs of CI, the name and its end.
+        checks: RefCell<Vec<(u64, bool, &'static str, &'static str)>>,
         other_validation: Cell<bool>,
         /// The head has the driver of today.
         driver: Cell<bool>,
@@ -729,8 +737,15 @@ mod tests {
     }
 
     impl Facts {
+        /// The nine as `receipt-check` reports them.
         fn nine(&self, suite: u64, how: &'static str) {
-            let nine = REPORTED.map(|name| (suite, name, how));
+            let nine = REPORTED.map(|name| (suite, true, name, how));
+            self.checks.borrow_mut().extend(nine);
+        }
+
+        /// The nine as CI's own jobs give them.
+        fn nine_of_ci(&self, suite: u64, how: &'static str) {
+            let nine = REPORTED.map(|name| (suite, false, name, how));
             self.checks.borrow_mut().extend(nine);
         }
 
@@ -778,15 +793,19 @@ mod tests {
                 _ if line.contains("/ci.yaml/runs?") => {
                     let runs = self.runs.borrow();
                     let (_, _, _, branch) = self.pulls.borrow()[0];
-                    let rows = runs
-                        .iter()
-                        .map(|(run, event)| format!("{run}\t{run}\t{event}\ttrue\t\t{branch}\n"));
+                    let attempt = self.attempt.get();
+                    let rows = runs.iter().enumerate().map(|(at, (run, event))| {
+                        let goes_on = self.going_on.get() && at + 1 == runs.len();
+                        let status = if goes_on { "in_progress" } else { "completed" };
+                        format!("{run}\t{run}\t{attempt}\t{status}\t{event}\ttrue\t\t{branch}\n")
+                    });
                     rows.collect()
                 }
                 _ if line.contains("/check-runs?") => {
                     let checks = self.checks.borrow();
-                    let rows = checks.iter().enumerate().map(|(id, (suite, name, how))| {
-                        format!("{id}\t{suite}\tcompleted\t{how}\t{name}\n")
+                    let rows = checks.iter().enumerate();
+                    let rows = rows.map(|(id, (suite, reported, name, how))| {
+                        format!("{id}\t{suite}\t{reported}\tcompleted\t{how}\t{name}\n")
                     });
                     rows.collect()
                 }
@@ -856,6 +875,8 @@ mod tests {
                 pulls: RefCell::new(vec![(false, 7, HEAD, PROOF)]),
                 receipts: RefCell::default(),
                 runs: RefCell::new(vec![(1, "pull_request")]),
+                going_on: Cell::new(false),
+                attempt: Cell::new(1),
                 checks: RefCell::default(),
                 other_validation: Cell::new(false),
                 driver: Cell::new(true),
@@ -938,7 +959,7 @@ mod tests {
         assert_eq!(scene.asked("gh workflow run"), TRIES);
         assert_eq!(scene.asked("gh pr comment"), 1);
         assert!(scene.comment().contains("did not arrive"));
-        assert_eq!(scene.asked("make"), 0);
+        assert_eq!(scene.asked("make --no-print-directory"), 0);
     }
 
     #[test]
@@ -1002,30 +1023,68 @@ mod tests {
     }
 
     #[test]
-    fn a_queued_run_of_ci_is_waited_for_before_the_one_comparison() {
+    fn a_run_whose_own_jobs_passed_all_nine_is_not_named_for_deletion() {
         let scene = Scene::new();
         scene.facts.receipts.borrow_mut().push(HEAD);
-        *scene.facts.pulls.borrow_mut() = vec![(false, 7, HEAD, "7-feature")];
-        scene.facts.nine(1, "success");
-        scene.facts.runs.borrow_mut().push((2, "pull_request"));
-        scene.rounds(3);
-        assert_eq!(scene.asked("gh workflow run"), 0, "the newest is queued");
-        scene.facts.nine(2, "success");
+        *scene.facts.runs.borrow_mut() = vec![(2, "workflow_dispatch"), (3, "pull_request")];
+        scene.facts.nine_of_ci(2, "success");
+        scene.rounds(1);
+        assert_eq!(scene.asked("gh workflow run"), 1);
+        assert_eq!(scene.asked("gh pr comment"), 0);
+        scene.facts.nine(3, "success");
         scene.rounds(3);
         assert_eq!(scene.asked("gh workflow run"), 1);
+        assert_eq!(scene.asked("gh pr comment"), 0);
+
+        // The same for a failure, which also a job of CI can give.
+        let scene = Scene::failed();
+        *scene.facts.runs.borrow_mut() = vec![(2, "workflow_dispatch"), (3, "pull_request")];
+        scene.facts.nine_of_ci(2, "failure");
+        scene.rounds(1);
+        assert_eq!(scene.asked("gh workflow run"), 1);
+        assert_eq!(scene.asked("gh pr comment"), 0);
     }
 
     #[test]
-    fn a_head_that_ci_still_checks_is_recorded_once_ci_has_ended() {
-        let scene = Scene::new();
-        scene.facts.receipts.borrow_mut().push(HEAD);
-        *scene.facts.pulls.borrow_mut() = vec![(false, 7, HEAD, "7-feature")];
-        scene.rounds(3);
-        assert_eq!(scene.asked("gh workflow run"), 0, "CI runs");
-        scene.facts.nine(1, "success");
-        scene.rounds(5);
-        assert_eq!(scene.asked("gh workflow run"), 1);
-        assert_eq!(scene.asked("gh pr comment"), 0);
+    fn each_run_that_ci_ends_gets_one_comparison_with_its_own_suite() {
+        let passed = || {
+            let scene = Scene::new();
+            scene.facts.receipts.borrow_mut().push(HEAD);
+            (scene, "success")
+        };
+        for (scene, how) in [passed(), (Scene::failed(), "failure")] {
+            *scene.facts.pulls.borrow_mut() = vec![(false, 7, HEAD, "7-feature")];
+            scene.facts.going_on.set(true);
+            scene.rounds(3);
+            assert_eq!(scene.asked("gh workflow run"), 0, "CI runs");
+            scene.facts.going_on.set(false);
+            scene.facts.nine_of_ci(1, how);
+            scene.rounds(3);
+            assert_eq!(scene.asked("gh workflow run"), 1);
+            assert_eq!(scene.asked("-f suite=1"), 1);
+
+            // Another run is queued before the workflow has looked.
+            scene.facts.runs.borrow_mut().push((2, "pull_request"));
+            scene.facts.going_on.set(true);
+            scene.rounds(3);
+            assert_eq!(scene.asked("gh workflow run"), 1, "the newest is queued");
+            scene.facts.nine_of_ci(2, how);
+            scene.facts.going_on.set(false);
+            scene.rounds(3);
+            assert_eq!(scene.asked("gh workflow run"), 2);
+            assert_eq!(scene.asked("-f suite=2"), 1);
+
+            // The same run is started again, and shows its old jobs meanwhile.
+            scene.facts.attempt.set(2);
+            scene.facts.going_on.set(true);
+            scene.rounds(3);
+            assert_eq!(scene.asked("gh workflow run"), 2);
+            scene.facts.going_on.set(false);
+            scene.rounds(3);
+            assert_eq!(scene.asked("gh workflow run"), 3);
+            assert_eq!(scene.asked("-f suite=2"), 2);
+            assert_eq!(scene.asked("gh pr comment"), 0);
+        }
     }
 
     #[test]
@@ -1057,7 +1116,7 @@ mod tests {
         let scene = Scene::new();
         scene.facts.driver.set(false);
         scene.rounds(3);
-        assert_eq!(scene.asked("make"), 0);
+        assert_eq!(scene.asked("make --no-print-directory"), 0);
         assert_eq!(scene.asked("gh pr comment"), 1);
         assert!(scene.comment().contains("Merge main into it"));
     }
@@ -1068,7 +1127,11 @@ mod tests {
         scene.rounds(1);
         assert_eq!(scene.asked("failure=tests failed"), 1);
         assert_eq!(scene.asked("/Users/a"), 0);
-        scene.facts.checks.borrow_mut().push((1, FAILED, "failure"));
+        scene
+            .facts
+            .checks
+            .borrow_mut()
+            .push((1, true, FAILED, "failure"));
         scene.rounds(5);
         assert_eq!(scene.asked("gh workflow run"), 1);
         assert_eq!(scene.asked("gh pr comment"), 0);
@@ -1095,7 +1158,11 @@ mod tests {
         let scene = Scene::failed();
         scene.rounds(2);
         assert_eq!(scene.asked("gh workflow run"), 2);
-        scene.facts.checks.borrow_mut().push((1, FAILED, "failure"));
+        scene
+            .facts
+            .checks
+            .borrow_mut()
+            .push((1, true, FAILED, "failure"));
         scene.rounds(3);
         assert_eq!(scene.asked("gh workflow run"), 2);
 
@@ -1126,7 +1193,7 @@ mod tests {
     fn a_confirmed_failure_that_is_only_recorded_needs_one_start() {
         let scene = Scene::failed();
         *scene.facts.pulls.borrow_mut() = vec![(false, 7, HEAD, "7-feature")];
-        scene.facts.nine(1, "failure");
+        scene.facts.nine_of_ci(1, "failure");
         *scene.facts.failing.borrow_mut() = Some(("gh workflow run", 1, "HTTP 502"));
         scene.rounds(1);
         *scene.facts.failing.borrow_mut() = None;
@@ -1332,7 +1399,7 @@ mod tests {
         scene.rounds(3);
         assert_eq!(scene.asked("pulls/7/update-branch"), 1);
         assert_eq!(scene.asked(&format!("expected_head_sha={HEAD}")), 1);
-        assert_eq!(scene.asked("make"), 0);
+        assert_eq!(scene.asked("make --no-print-directory"), 0);
         assert_eq!(scene.asked("gh pr comment"), 1);
     }
 

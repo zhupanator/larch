@@ -110,18 +110,22 @@ rule that a branch be up to date covers it once it is ready.
 
 While pull request CI still gives these checks itself, the answer is only
 recorded in the workflow's run, except for branches that start with
-`receipt-proof/`. The run also says whether CI's newest run for the pull request
-agrees, and names each check that differs. Runs started by hand or for another
-pull request don't count. A failure is compared on `rust-coverage` alone, since
-it gives no answer on the others, whatever step failed. The worker starts the
-workflow once CI's newest run has ended the nine, so each head gets one
-comparison. `REPORTED_HEADS` in `pins.rs` is the switch.
+`receipt-proof/`. The run also says whether CI agrees, and names each check that
+differs. A failure is compared on `rust-coverage` alone, since it gives no answer
+on the others, whatever step failed. `REPORTED_HEADS` in `pins.rs` is the switch.
+
+The worker starts the workflow for a comparison once CI's newest run for the pull
+request has ended, and names the check suite of that run. Runs started by hand or
+for another pull request don't count. A later run, or the same one started again,
+gets a comparison of its own. `make validate PR=<number>` names no run, so that
+start only records the answer.
 
 GitHub gives reported checks to the oldest CI run of a head, and only those in
 the newest run count. CI runs again at the same head after a new label or a
 reopened pull request. Until #10070, that needs a person: once the worker sees
 the checks in another run than the pull request's newest, it names that run on
-the pull request (`gh run delete`), waits, and then starts the check again.
+the pull request (`gh run delete`), waits, and then starts the check again. It
+knows them by their title, so a run whose own jobs passed is never named.
 
 ### Before the switch
 

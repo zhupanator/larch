@@ -25,10 +25,13 @@ on:
         required: false
         default: ""
         type: string
+      suite:
+        description: The check suite of the CI run to compare a recorded answer with
+        required: false
+        default: ""
+        type: string
 
 permissions:
-  # To find the newest CI run of the pull request.
-  actions: read
   contents: read
   pull-requests: read
   checks: write
@@ -54,6 +57,7 @@ jobs:
           HEAD: ${{ inputs.head }}
           BASE: ${{ inputs.base }}
           RECEIPT_FAILURE: ${{ inputs.failure }}
+          RECEIPT_SUITE: ${{ inputs.suite }}
         run: |
           set -euo pipefail
           make --no-print-directory target/validate/larch-validate

@@ -60,7 +60,8 @@ termination, and reap path.
 The `subprocess-via-runner` lint rejects direct Rust process construction
 outside the shared adapter unless the call carries a reason-bearing
 `lint-subprocess-via-runner` approval. Each withholds the caller's credentials but
-for those that the program needs. The remaining production approvals are:
+for those that the program needs. `timing harness-mark` alone passes everything on: it
+runs the caller's own command in the caller's place, as `env` does. The remaining production approvals are:
 
 | Executable class | Bounded use | Owner |
 | --- | --- | --- |

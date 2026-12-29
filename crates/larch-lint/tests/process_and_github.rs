@@ -119,6 +119,53 @@ mod tests { fn bare() { Command::new(\"git\").status(); } } // lint-subprocess-v
         .stderr("");
 }
 
+/// Each line of `accepted` and `refused` is a function's body.
+#[test]
+fn process_rule_wants_a_command_cleared_in_every_case_and_before_its_start() {
+    let accepted = [
+        "let mut one = Command::new(\"git\"); if long { one.arg(\"-l\"); } one.env_clear().status();",
+        "let mut one = Command::new(\"git\"); let done = one.arg(\"-l\").env_clear().status()?;",
+        "let mut one = Metadata::default(); for name in withheld() { one.env_remove(&name); } one.exec();",
+        "let one = { let two = 2; without_credentials(Command::new(\"git\")) };",
+        "config::vars(); crate::env::vars();",
+    ];
+    let refused = [
+        "let mut one = Command::new(\"git\"); if safe { one.env_clear(); } one.status();",
+        "let mut one = Command::new(\"git\"); one.status(); one.env_clear();",
+        "let mut one = Command::new(\"git\"); if early { one.status(); } one.env_clear();",
+        "let mut one = Command::new(\"git\"); start(&mut one); withhold_credentials(&mut one);",
+        "let mut one = Command::new(\"git\"); log!(one.status()); one.env_clear();",
+        "let mut one = Command::new(\"git\"); let two = one.arg(\"-l\"); two.status(); one.env_clear();",
+        "let mut one = Command::new(\"git\"); while more { one.env_clear(); } one.status();",
+        "let mut one = Command::new(\"git\"); for name in withheld() { one.env_remove(\"A\"); }",
+        "let mut one = Command::new(\"git\"); for name in some() { one.env_remove(name); }",
+        "Command::new(\"git\").env_clear().arg(Command::new(\"date\").output());",
+        "without_credentials(Command::new(\"git\").arg(Command::new(\"date\").output()));",
+        "Metadata::default().exec();",
+    ];
+    let mut source = "use std::process::Command; use cargo_metadata::MetadataCommand as Metadata; use std::env::*;\n".to_owned();
+    for body in accepted.iter().chain(&refused) {
+        writeln!(source, "fn one() {{ {body} }} // lint-subprocess-via-runner: ok a reason").expect("text");
+    }
+    let repository = TempRepo::new();
+    prepare_repository(&repository);
+    repository.write("crates/larch-cli/src/starts.rs", source.as_bytes());
+    repository.commit_all();
+
+    let output = TempRepo::command_from(repository.path())
+        .args(["rule", "subprocess-via-runner"])
+        .assert()
+        .code(1);
+    let said = String::from_utf8_lossy(&output.get_output().stdout).into_owned();
+    let lines: Vec<usize> = said
+        .lines()
+        .map(|line| line.split(':').nth(1).expect("a line").parse().expect("a number"))
+        .collect();
+    let first = accepted.len() + 2;
+    let expected: Vec<_> = std::iter::once(1).chain(first..first + refused.len()).collect();
+    assert_eq!(lines, expected, "{said}");
+}
+
 #[test]
 fn process_rule_rejects_direct_tokio_process_construction() {
     let repository = TempRepo::new();

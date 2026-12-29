@@ -225,10 +225,13 @@ fn the_bootstrap_gives_every_credential_to_larch_alone() {
         .map(|name| name.replace('%', "odd"))
         .collect();
     assert!(names.len() > 20, "{names:?}");
-    // Names alone, of the variables with the value that the test gives.
+    // Two that Bash has no variable for. Larch reads none such.
+    let odd = ["1ST_TOKEN", "APP-X_TOKEN"];
+    // The names alone. The test looks for those that it gives.
     let note = |who: &str| {
         let file = sandbox.root.join(who);
-        format!("env | sed -n 's/=made-up$//p' | sort > '{}'", file.display())
+        let names = "awk 'BEGIN { for (name in ENVIRON) print name }'";
+        format!("{names} > '{}'", file.display())
     };
     let system = match std::env::consts::OS {
         "macos" => "apple-darwin",
@@ -241,7 +244,7 @@ fn the_bootstrap_gives_every_credential_to_larch_alone() {
     write_program(
         &larch,
         &format!(
-            "#!/bin/sh\ncase \"$1\" in\n--version) {}; echo 'larch {version}' ;;\nbootstrap) {}; echo '{checked}' ;;\n*) {} ;;\nesac\n",
+            "#!/bin/sh\ncase \"$1\" in\n--version) {}; echo 'larch {version}' ;;\nbootstrap) {}; echo '{checked}' ;;\n*) {}; echo \"$1,$2\" ;;\nesac\n",
             note("version"),
             note("self-check"),
             note("larch-itself"),
@@ -254,11 +257,11 @@ fn the_bootstrap_gives_every_credential_to_larch_alone() {
     write_program(&sandbox.root.join("bin/uname"), &uname);
 
     let mut command = Command::new(&script);
-    for name in &names {
+    for name in names.iter().map(String::as_str).chain(odd) {
         command.env(name, "made-up");
     }
     let output = command
-        .arg("status")
+        .args(["status", "two words"])
         .env("PLAIN", "made-up")
         .env("LARCH_BINARY", &larch)
         .env("CLAUDE_PLUGIN_ROOT", sandbox.root.join("plugin"))
@@ -270,17 +273,21 @@ fn the_bootstrap_gives_every_credential_to_larch_alone() {
     assert!(output.status.success(), "{said}");
     let saw = |who: &str| -> Vec<String> {
         let seen = fs::read_to_string(sandbox.root.join(who)).expect(who);
-        seen.lines().map(str::to_owned).collect()
+        let given = |name: &&str| {
+            *name == "PLAIN" || odd.contains(name) || names.iter().any(|one| one == name)
+        };
+        let mut seen: Vec<_> = seen.lines().filter(given).map(str::to_owned).collect();
+        seen.sort();
+        seen
     };
     for who in ["uname", "version", "self-check"] {
         assert_eq!(saw(who), ["PLAIN"], "{who}");
     }
-    let mut all = names;
+    let mut all = names.clone();
     all.push("PLAIN".to_owned());
     all.sort();
-    let mut larch_saw = saw("larch-itself");
-    larch_saw.sort();
-    assert_eq!(larch_saw, all);
+    assert_eq!(saw("larch-itself"), all);
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "status,two words\n");
 }
 
 #[test]
@@ -370,4 +377,51 @@ fn cargo_keeps_the_tokens_of_its_registries() {
     let (clippy, _) = clippy.expect("Cargo was started");
     assert!(clippy.starts_with("clippy "), "{clippy}");
     sandbox.assert_seen(&["metadata --format-version", clippy], CARGO, &output);
+}
+
+/// The files that start a program which keeps some of the caller's credentials: how
+/// often as another larch, how often as Cargo, and which program it is. Every other
+/// start keeps none.
+const KEEPING: [(&str, usize, usize, &str); 11] = [
+    ("bgjob_commands.rs", 4, 0, "its daemon, monitor and worker, and the job"),
+    ("checks_rust_clippy_commands.rs", 0, 2, "Cargo"),
+    ("ci_selection.rs", 0, 1, "Cargo"),
+    ("design_step0_commands.rs", 2, 0, "larch"),
+    ("design_step1_commands.rs", 3, 0, "larch"),
+    ("design_step2b_commands.rs", 2, 0, "larch"),
+    ("design_step3_commands.rs", 1, 0, "larch"),
+    ("hook_commands.rs", 2, 0, "larch"),
+    ("implement_epic_commands/installation.rs", 3, 0, "larch"),
+    ("plan_quality_revise_commands.rs", 1, 0, "larch"),
+    ("release_steps.rs", 1, 0, "larch"),
+];
+
+/// The policy at each place, for the starts that have no test of their own.
+#[test]
+fn only_the_known_places_let_a_program_keep_credentials() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut folders = vec![root.clone()];
+    let mut found = Vec::new();
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(folder).expect("folder") {
+            let path = entry.expect("entry").path();
+            if path.is_dir() {
+                folders.push(path);
+                continue;
+            }
+            let file = text(path.strip_prefix(&root).expect("a file of larch")).to_owned();
+            if file == "child_credentials.rs" || path.extension().is_none_or(|end| end != "rs") {
+                continue;
+            }
+            let code = fs::read_to_string(&path).expect("code");
+            let count = |needs: &str| code.matches(needs).count();
+            let (larch, cargo) = (count("NestedLarch"), count("Needs::Cargo"));
+            if larch + cargo > 0 {
+                found.push((file, larch, cargo));
+            }
+        }
+    }
+    found.sort();
+    let known = KEEPING.map(|(file, larch, cargo, _)| (file.to_owned(), larch, cargo));
+    assert_eq!(found, known);
 }

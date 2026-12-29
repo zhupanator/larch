@@ -236,6 +236,7 @@ fn environment_findings(path: &str, source: &str) -> Result<Vec<Finding>, LintEr
     let syntax = RustSyntax::parse(path, source)?;
     let mut visitor = EnvironmentVisitor::default();
     visitor.commands.visit_file(syntax.file());
+    visitor.modules.visit_file(syntax.file());
     visitor.visit_file(syntax.file());
     let passes_on = PASSING_ON.iter().any(|(prefix, _reason)| path.starts_with(prefix));
     let starts = visitor.starts.iter().filter(|_| !passes_on);
@@ -258,78 +259,189 @@ struct EnvironmentVisitor {
     commands: CommandVisitor,
     starts: Vec<usize>,
     reads: Vec<usize>,
-    /// Whether what is visited loses the caller's credentials: an argument of
-    /// [`WRAPPER`], a command that `env_clear` is called on, or one with a name
-    /// that [`Cleared`] finds.
+    modules: Modules,
+    /// Whether the value of what is visited loses the caller's credentials: the
+    /// command that [`WRAPPER`] takes, one that `env_clear` is called on, or one
+    /// with a name that [`is_cleared`].
     withheld: bool,
 }
 
 impl EnvironmentVisitor {
     fn withholding(&mut self, withheld: bool, visit: impl FnOnce(&mut Self)) {
-        let before = self.withheld;
-        self.withheld |= withheld;
+        let before = std::mem::replace(&mut self.withheld, withheld);
         visit(self);
         self.withheld = before;
     }
 }
 
-/// Whether something takes the credentials from the command of this name, before
-/// another one gets the name.
-struct Cleared<'a> {
+/// What changes a command and gives it back, and starts nothing.
+const BUILDING: [&str; 16] = [
+    "arg",
+    "arg0",
+    "args",
+    "current_dir",
+    "env",
+    "env_clear",
+    "env_remove",
+    "envs",
+    "features",
+    "manifest_path",
+    "no_deps",
+    "other_options",
+    "process_group",
+    "stderr",
+    "stdin",
+    "stdout",
+];
+
+/// Whether the credentials are taken from the command of this name in every case,
+/// and before anything but [`BUILDING`] is done with it.
+fn is_cleared(command: &syn::Ident, statements: &[Stmt]) -> bool {
+    for statement in statements {
+        let clears = match statement {
+            Stmt::Expr(expression, _) => clears(command, expression),
+            Stmt::Local(local) => local.init.as_ref().is_some_and(|init| clears(command, &init.expr)),
+            _ => false,
+        };
+        if clears {
+            return true;
+        }
+        let mut used = Used {
+            command,
+            found: local_name(statement) == Some(command),
+        };
+        used.visit_stmt(statement);
+        if used.found {
+            return false;
+        }
+    }
+    false
+}
+
+/// Whether the expression is this command, perhaps with changes.
+fn is_command(command: &syn::Ident, expression: &Expr) -> bool {
+    match expression {
+        Expr::Path(path) => path.path.is_ident(command),
+        Expr::Reference(reference) => is_command(command, &reference.expr),
+        Expr::MethodCall(call) => is_building(call) && is_command(command, &call.receiver),
+        _ => false,
+    }
+}
+
+fn is_building(call: &ExprMethodCall) -> bool {
+    BUILDING.iter().any(|name| call.method == name)
+}
+
+fn clears(command: &syn::Ident, expression: &Expr) -> bool {
+    match expression {
+        Expr::MethodCall(call) => {
+            call.method == "env_clear" && is_command(command, &call.receiver)
+                || clears(command, &call.receiver)
+        }
+        Expr::Try(tried) => clears(command, &tried.expr),
+        Expr::Call(call) => {
+            calls(call, WITHHOLDING) && call.args.first().is_some_and(|one| is_command(command, one))
+        }
+        // `for name in withheld(…) { command.env_remove(name); }`
+        Expr::ForLoop(each) => {
+            let syn::Pat::Ident(name) = &*each.pat else {
+                return false;
+            };
+            matches!(&*each.expr, Expr::Call(call) if calls(call, WITHHELD))
+                && matches!(each.body.stmts.as_slice(), [Stmt::Expr(Expr::MethodCall(call), _)]
+                    if call.method == "env_remove"
+                        && is_command(command, &call.receiver)
+                        && call.args.first().is_some_and(|one| is_command(&name.ident, one)))
+        }
+        _ => false,
+    }
+}
+
+/// Whether something else than [`BUILDING`] is done with the command of this name.
+struct Used<'a> {
     command: &'a syn::Ident,
     found: bool,
 }
 
-impl Cleared<'_> {
-    fn within(command: &syn::Ident, statements: &[Stmt]) -> bool {
-        let mut cleared = Cleared {
-            command,
-            found: false,
-        };
-        cleared.visit_statements(statements);
-        cleared.found
-    }
-
-    fn visit_statements(&mut self, statements: &[Stmt]) {
-        for statement in statements {
-            self.visit_stmt(statement);
-            if local_name(statement) == Some(self.command) {
-                return;
+impl<'ast> Visit<'ast> for Used<'_> {
+    fn visit_stmt(&mut self, statement: &'ast Stmt) {
+        if let Stmt::Expr(expression, Some(_)) = statement
+            && is_command(self.command, expression)
+        {
+            let mut rest = expression;
+            while let Expr::MethodCall(call) = rest {
+                call.args.iter().for_each(|one| self.visit_expr(one));
+                rest = &call.receiver;
             }
+            return;
         }
+        syn::visit::visit_stmt(self, statement);
     }
 
-    fn is_command(&self, expression: &Expr) -> bool {
-        match expression {
-            Expr::Path(path) => path.path.is_ident(self.command),
-            Expr::Reference(reference) => self.is_command(&reference.expr),
-            Expr::MethodCall(call) => self.is_command(&call.receiver),
-            _ => false,
-        }
+    fn visit_expr_path(&mut self, path: &'ast ExprPath) {
+        self.found |= path.path.is_ident(self.command);
+    }
+
+    fn visit_macro(&mut self, call: &'ast Macro) {
+        let name = self.command.to_string();
+        let code = call.tokens.to_string();
+        let mut words = code.split(|one: char| !one.is_alphanumeric() && one != '_');
+        self.found |= words.any(|word| word == name);
     }
 }
 
-impl<'ast> Visit<'ast> for Cleared<'_> {
-    fn visit_block(&mut self, block: &'ast syn::Block) {
-        self.visit_statements(&block.stmts);
+/// The names that a `use` gives, each with what it stands for and its line.
+fn imports(tree: &UseTree, prefix: &[String], found: &mut Vec<(Vec<String>, String, usize)>) {
+    let mut import = |name: &syn::Ident, local: &syn::Ident| {
+        let mut path = prefix.to_vec();
+        if name != "self" {
+            path.push(name.to_string());
+        }
+        let local = if local == "self" { path.last().cloned() } else { Some(local.to_string()) };
+        found.push((path, local.unwrap_or_default(), name.span().start().line));
+    };
+    match tree {
+        UseTree::Name(name) => import(&name.ident, &name.ident),
+        UseTree::Rename(name) => import(&name.ident, &name.rename),
+        UseTree::Glob(glob) => {
+            let mut path = prefix.to_vec();
+            path.push("*".to_owned());
+            found.push((path, "*".to_owned(), glob.span().start().line));
+        }
+        UseTree::Path(path) => {
+            let mut prefix = prefix.to_vec();
+            prefix.push(path.ident.to_string());
+            imports(&path.tree, &prefix, found);
+        }
+        UseTree::Group(group) => group.items.iter().for_each(|one| imports(one, prefix, found)),
     }
+}
 
-    fn visit_expr_call(&mut self, call: &'ast ExprCall) {
-        self.found |= calls(call, WITHHOLDING) && call.args.iter().any(|one| self.is_command(one));
-        syn::visit::visit_expr_call(self, call);
+/// The names that a file gives to modules, each with what it stands for.
+#[derive(Default)]
+struct Modules(BTreeMap<String, Vec<String>>);
+
+impl Modules {
+    /// Whether the path is `std::env` and one of these names. What the file
+    /// doesn't import as `env` is taken for the standard library's.
+    fn is_of_env(&self, path: &[String], names: &[&str]) -> bool {
+        let Some((name, module)) = path.split_last() else {
+            return false;
+        };
+        let inner = module.iter().position(|one| one != "self" && one != "super");
+        let module = &module[inner.unwrap_or(module.len())..];
+        let env = |path: &[String]| path == ["std", "env"];
+        names.iter().any(|one| name == one)
+            && (env(module)
+                || matches!(module, [one] if self.0.get(one).map_or(one == "env", |path| env(path))))
     }
+}
 
-    fn visit_expr_method_call(&mut self, call: &'ast ExprMethodCall) {
-        self.found |= call.method == "env_clear" && self.is_command(&call.receiver);
-        syn::visit::visit_expr_method_call(self, call);
-    }
-
-    /// `for name in withheld(…) { command.env_remove(name); }`
-    fn visit_expr_for_loop(&mut self, each: &'ast syn::ExprForLoop) {
-        self.found |= matches!(&*each.expr, Expr::Call(call) if calls(call, WITHHELD))
-            && matches!(each.body.stmts.as_slice(), [Stmt::Expr(Expr::MethodCall(call), _)]
-                if call.method == "env_remove" && self.is_command(&call.receiver));
-        syn::visit::visit_expr_for_loop(self, each);
+impl<'ast> Visit<'ast> for Modules {
+    fn visit_item_use(&mut self, item: &'ast ItemUse) {
+        let mut found = Vec::new();
+        imports(&item.tree, &[], &mut found);
+        self.0.extend(found.into_iter().map(|(path, local, _)| (local, path)));
     }
 }
 
@@ -376,44 +488,40 @@ impl<'ast> Visit<'ast> for EnvironmentVisitor {
 
     fn visit_block(&mut self, block: &'ast syn::Block) {
         for (index, statement) in block.stmts.iter().enumerate() {
-            let cleared = local_name(statement)
-                .is_some_and(|name| Cleared::within(name, &block.stmts[index + 1..]));
-            self.withholding(cleared, |visitor| visitor.visit_stmt(statement));
+            let withheld = match statement {
+                Stmt::Expr(_, None) => self.withheld,
+                _ => local_name(statement)
+                    .is_some_and(|name| is_cleared(name, &block.stmts[index + 1..])),
+            };
+            self.withholding(withheld, |visitor| visitor.visit_stmt(statement));
         }
     }
 
     fn visit_expr_call(&mut self, call: &'ast ExprCall) {
-        self.withholding(calls(call, WRAPPER), |visitor| {
-            syn::visit::visit_expr_call(visitor, call);
-        });
+        self.visit_expr(&call.func);
+        for (index, argument) in call.args.iter().enumerate() {
+            let withheld = index == 0 && calls(call, WRAPPER);
+            self.withholding(withheld, |visitor| visitor.visit_expr(argument));
+        }
     }
 
     fn visit_expr_method_call(&mut self, call: &'ast ExprMethodCall) {
-        self.withholding(call.method == "env_clear", |visitor| {
-            visitor.visit_expr(&call.receiver);
-        });
+        let withheld = call.method == "env_clear" || self.withheld && is_building(call);
+        self.withholding(withheld, |visitor| visitor.visit_expr(&call.receiver));
         for argument in &call.args {
-            self.visit_expr(argument);
+            self.withholding(false, |visitor| visitor.visit_expr(argument));
         }
     }
 
     /// An import of the functions that read the whole environment.
-    fn visit_use_path(&mut self, path: &'ast syn::UsePath) {
-        if path.ident == "env" {
-            let mut names = vec![&*path.tree];
-            while let Some(tree) = names.pop() {
-                match tree {
-                    UseTree::Group(group) => names.extend(&group.items),
-                    UseTree::Name(syn::UseName { ident }) | UseTree::Rename(syn::UseRename { ident, .. })
-                        if ident == "vars" || ident == "vars_os" =>
-                    {
-                        self.reads.push(ident.span().start().line);
-                    }
-                    _ => {}
-                }
+    fn visit_item_use(&mut self, item: &'ast ItemUse) {
+        let mut found = Vec::new();
+        imports(&item.tree, &[], &mut found);
+        for (path, _, line) in found {
+            if self.modules.is_of_env(&path, &["vars", "vars_os", "*"]) {
+                self.reads.push(line);
             }
         }
-        syn::visit::visit_use_path(self, path);
     }
 
     fn visit_expr_path(&mut self, path: &'ast ExprPath) {
@@ -424,12 +532,12 @@ impl<'ast> Visit<'ast> for EnvironmentVisitor {
             .map(|segment| segment.ident.to_string())
             .collect();
         let line = path.span().start().line;
-        let metadata = matches!(names.as_slice(), [.., owner, new] if new == "new"
+        let metadata = matches!(names.as_slice(), [.., owner, new] if (new == "new" || new == "default")
             && self.commands.execs.get(owner).copied().or_else(|| Exec::of(owner)) == Some(Exec::Returns));
         if (metadata || self.commands.aliases.is_constructor_path(&path.path)) && !self.withheld {
             self.starts.push(line);
         }
-        if matches!(names.as_slice(), [.., _, name] if name == "vars" || name == "vars_os") {
+        if self.modules.is_of_env(&names, &["vars", "vars_os"]) {
             self.reads.push(line);
         }
         syn::visit::visit_expr_path(self, path);
@@ -437,7 +545,7 @@ impl<'ast> Visit<'ast> for EnvironmentVisitor {
 
     fn visit_macro(&mut self, call: &'ast Macro) {
         for argument in &arguments(call) {
-            Visit::visit_expr(self, argument);
+            self.withholding(false, |visitor| visitor.visit_expr(argument));
         }
     }
 }

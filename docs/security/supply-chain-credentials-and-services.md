@@ -800,15 +800,16 @@ typed override. What larch starts without the runner goes through
   [Object storage credentials and transport](#object-storage-credentials-and-transport)).
   So a job sees no `GH_TOKEN`, `GITHUB_TOKEN` or `NPM_TOKEN` of the caller, whatever
   its command is. `gh` and `glab` use their own logins there.
-- Cargo keeps `CARGO_REGISTRY_TOKEN` and the variables that begin with
-  `CARGO_REGISTRIES_`.
+- Cargo keeps the tokens of its registries: `CARGO_REGISTRY_TOKEN` and
+  `CARGO_REGISTRIES_<name>_TOKEN`.
 - Every other program gets none: a repository script that is asked for `--help`,
   an override for tests, the operator's editor, `make`, `bash`, `which`, and a program asked
   for its version.
 
 `scripts/larch.sh` withholds the same variables from the tools and the version checks
 that it starts. `gh` keeps `GH_TOKEN` and `GITHUB_TOKEN`, by which it may sign in, and
-larch gets what the caller gave. `timing harness-mark` passes everything on: it runs
+larch gets what the caller gave, but for a credential whose name isn't one of a shell
+variable, such as `APP-X_TOKEN`. `timing harness-mark` passes everything on: it runs
 the caller's own command in the caller's place, as `env` does. All this guards against a program that prints its settings, not against malice: another process of
 the user can still read them.
 

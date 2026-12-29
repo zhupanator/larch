@@ -41,22 +41,35 @@ patched=false
 credentials=""
 
 withhold_credentials() {
-    local name=""
-    for name in ${!A*} ${!B*} ${!C*} ${!D*} ${!E*} ${!F*} ${!G*} ${!H*} ${!I*} ${!J*} ${!K*} ${!L*} ${!M*} ${!N*} \
-        ${!O*} ${!P*} ${!Q*} ${!R*} ${!S*} ${!T*} ${!U*} ${!V*} ${!W*} ${!X*} ${!Y*} ${!Z*} ${!a*} ${!b*} \
-        ${!c*} ${!d*} ${!e*} ${!f*} ${!g*} ${!h*} ${!i*} ${!j*} ${!k*} ${!l*} ${!m*} ${!n*} ${!o*} ${!p*} \
-        ${!q*} ${!r*} ${!s*} ${!t*} ${!u*} ${!v*} ${!w*} ${!x*} ${!y*} ${!z*} ${!_*}; do
+    local name="" names=""
+    local odd=()
+    # The system's awk tells the names alone, and also those that Bash has no
+    # variable for, such as `APP-X_TOKEN`: `export -n` can't withhold those.
+    names="$(PATH="/usr/bin:/bin:$PATH" LC_ALL=C awk 'BEGIN {
+        for (name in ENVIRON) {
+            if (name ~ /\n/) continue
+            if (name ~ /_(ACCESS_KEY|ACCESS_KEY_ID|API_KEY|API_KEY_FILE|AUTHTOKEN|CREDENTIALS|CREDENTIALS_FILE)$/ \
+                || name ~ /_(PASSPHRASE|PASSWORD|PRIVATE_KEY|SECRET|SECRET_KEY|TOKEN|TOKEN_FILE)$/ \
+                || name ~ /^(API_KEY|AUTHORIZATION|AWS_CONFIG_FILE|CLOUDSDK_CONFIG|LARCH_SLACK_WEBHOOK_URL)$/ \
+                || name ~ /^(PASSWORD|PRIVATE_KEY|SECRET|TOKEN)$/)
+                print (name ~ /^[A-Za-z_][A-Za-z0-9_]*$/ ? "" : "odd ") name
+        }
+    }')" || die "the names of the environment could not be read"
+    while IFS= read -r name; do
         case "$name" in
-            *_ACCESS_KEY|*_ACCESS_KEY_ID|*_API_KEY|*_API_KEY_FILE|*_AUTHTOKEN \
-                |*_CREDENTIALS|*_CREDENTIALS_FILE|*_PASSPHRASE|*_PASSWORD|*_PRIVATE_KEY \
-                |*_SECRET|*_SECRET_KEY|*_TOKEN|*_TOKEN_FILE|API_KEY|AUTHORIZATION \
-                |AWS_CONFIG_FILE|CLOUDSDK_CONFIG|LARCH_SLACK_WEBHOOK_URL|PASSWORD \
-                |PRIVATE_KEY|SECRET|TOKEN)
+            "") ;;
+            "odd "*) odd[${#odd[@]}]="-u"; odd[${#odd[@]}]="${name#odd }" ;;
+            *)
                 export -n "${name?}"
                 credentials="$credentials $name"
                 ;;
         esac
-    done
+    done <<< "$names"
+    # No larch reads a variable of such a name: this script starts again without.
+    if [ "${#odd[@]}" -gt 0 ]; then
+        return_credentials
+        exec /usr/bin/env "${odd[@]}" "$BASH" "${BASH_SOURCE[0]}" "$@"
+    fi
 }
 
 return_credentials() {
@@ -1694,7 +1707,7 @@ main() {
     local override="${LARCH_BINARY:-}"
     local no_install="${LARCH_BOOTSTRAP_NO_INSTALL:-}"
 
-    withhold_credentials
+    withhold_credentials "$@"
     if [ "${1:-}" = "--preflight-release" ]; then
         [ "$#" -eq 2 ] || die "--preflight-release requires exactly one version"
         preflight_release "$2" true

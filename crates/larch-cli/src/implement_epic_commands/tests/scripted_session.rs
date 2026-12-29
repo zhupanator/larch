@@ -1233,38 +1233,6 @@ mod scripted_session_tests {
         }
     }
 
-    /// Finding 17 of #9391's review: the brief's note-append form, filled
-    /// in with a rule note that holds double quotes and a `'`, reaches
-    /// `set` through a shell as one word.
-    #[test]
-    fn the_note_append_form_passes_a_rule_note_through_a_shell_whole() {
-        let _starts = larch_unit_test_starts::starting_programs();
-        let rules = bullet("- `set` replaces the whole note");
-        let form = rules
-            .split('`')
-            .find(|span| span.starts_with("set --handle $HANDLE <step> '"))
-            .expect("the note-append form");
-        assert!(
-            rules.contains("each `'` in the note written `'\\''`"),
-            "{rules}"
-        );
-        let note =
-            "\"merge acme/widgets#12 by hand, it's urgent\" (2026-01-02, step s4, answering q3)";
-        let line = form
-            .replace("set --handle $HANDLE <step> ", "")
-            .replace("<its note>", &note.replace('\'', "'\\''"))
-            .replace("<what you add>", "left: the docs");
-        let printed = std::process::Command::new("/bin/sh") // lint-subprocess-via-runner: ok test-only shell oracle for the brief's quoting
-            .arg("-c")
-            .arg(format!("printf '%s\\n' {line}"))
-            .output()
-            .expect("sh");
-        assert_eq!(
-            String::from_utf8_lossy(&printed.stdout),
-            format!("note={note} ; left: the docs\n")
-        );
-    }
-
     /// Finding 1 of #9391's review: `review <step>` gets an owner at its
     /// round with no `step start`, which refuses a step in review.
     fn review_round(kind: ForgeKind) {
@@ -1307,6 +1275,11 @@ mod scripted_session_tests {
             rule.contains("Wind the session down `blocked`") && rule.contains("land nothing more"),
             "{rule}"
         );
+        // So does one that met a repository that moved (#10130).
+        assert!(rule.contains("`landing blocked moved: …`"), "{rule}");
+        let moved = bullet("- `blocked <step> left-lifted <why>`");
+        assert!(moved.contains("`blocked <step> moved: …`"), "{moved}");
+        assert!(moved.contains("never run `loop-relocate`"), "{moved}");
         let session = Session::new(kind, &[("s4", 4)]);
         let pr = session.in_review("s4", 51);
         session.review_owner("s4", "other");

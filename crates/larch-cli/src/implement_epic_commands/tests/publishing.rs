@@ -6,12 +6,13 @@ pub mod publishing_tests {
     use crate::implement_epic_commands::{
         DecideArgs, Outcome, RoundAdoptArgs, RoundArgs, RoundFetchArgs, RoundPostArgs,
         deciding::decide,
-        round_files::{round, round_adopt, round_fetch, round_post},
+        round_files::{round, round_adopt, round_count, round_fetch, round_post},
+        round_inputs::trusted,
     };
     use larch_core::implement_epic::{
         cost::cli::total_file_name,
-        forge::{Comment, ForgeKind},
-        inputs::{Inputs, PrInput},
+        forge::{Comment, ForgeKind, Moved},
+        inputs::{Inputs, PrInput, of_round},
         panel_pins::{Cli, Role},
         rounds::compose_protocol_two_comment,
         table::{StateTable, Step, StepKind, StepState},
@@ -285,6 +286,150 @@ pub mod publishing_tests {
         }
     }
 
+    /// A record posted under the repository's old name is the step's once the
+    /// repository's number proves both names one, its text unchanged. One of
+    /// another repository is skipped, and an unknown place stops the fetch
+    /// with nothing written (#10130).
+    #[test]
+    fn a_record_under_a_moved_repositorys_old_name_is_fetched() {
+        for (to, taken) in [
+            (Some("a/lib"), true),
+            (Some("a/other"), false),
+            (None, false),
+        ] {
+            let (world, prs) = world(ForgeKind::GitHub);
+            record(&world, "s1", &prs[..1]);
+            let (project, number) = prs[0].split_once('#').expect("reference");
+            let to = to.map(|to| if to == "a/lib" { project } else { to });
+            let old = format!("old/lib#{number}");
+            let mut had = inputs(1, std::slice::from_ref(&old));
+            had.prs[0].source_project = "old/lib".to_owned();
+            let had = had.text();
+            let post = |name: &str, text: &str| {
+                let body = compose_protocol_two_comment("s1", name, "x", text);
+                place(&world, &prs[0], &body.expect("body"));
+            };
+            post("inputs-1.md", &had);
+            world.forge.state().moved_projects.insert(
+                "old/lib".to_owned(),
+                Moved {
+                    from: "old/lib".to_owned(),
+                    id: Some(7),
+                    to: to.map(str::to_owned),
+                },
+            );
+            let path = dir(&world).join("inputs-1.md");
+            let fetched = fetch(&world, &[]);
+            if to.is_none() {
+                let why = fetched.expect_err("an unknown place");
+                assert!(why.contains("has moved"), "{why}");
+                assert!(!path.exists());
+                continue;
+            }
+            let fetched = lines(fetched);
+            assert_eq!(path.exists(), taken, "{fetched:?}");
+            if !taken {
+                assert!(fetched[0].contains("which is not shown"), "{fetched:?}");
+                continue;
+            }
+            assert_eq!(fs::read_to_string(&path).expect("fetched"), had);
+            let files = trusted(&dir(&world)).expect("files");
+            let read = of_round(&files, 1).expect("record").expect("there");
+            assert_eq!(read.asked_of(&prs[..1]), Ok(()));
+            assert_eq!(read.prs[0].source_project, project);
+            // A second fetch keeps it, and asks the old name nothing.
+            world.forge.state().calls.clear();
+            assert_eq!(lines(fetch(&world, &[])), ["kept inputs-1.md"]);
+            let calls = world.forge.state().calls.clone();
+            assert!(
+                !calls.iter().any(|call| call.contains("old/lib")),
+                "{calls:?}"
+            );
+        }
+    }
+
+    /// After the fetch of a whole step's files, posted under the old name of
+    /// its PR's repository and of its fork's, its rounds are counted, and the
+    /// next one starts. One failed read is no move, and an old name that
+    /// answers for itself is another repository's (#10130).
+    #[test]
+    fn a_moved_steps_files_are_fetched_and_its_rounds_counted() {
+        for old_name in ["moved", "in use", "outage"] {
+            let (world, prs) = world(ForgeKind::GitHub);
+            record(&world, "s1", &prs[..1]);
+            let (project, number) = prs[0].split_once('#').expect("reference");
+            let old = format!("old/lib#{number}");
+            let mut had = inputs(6, std::slice::from_ref(&old));
+            had.prs[0].source_project = "old/fork".to_owned();
+            let mut files = every_file(&old);
+            files.last_mut().expect("inputs").1 = had.text();
+            for (file, text) in &files {
+                let body = compose_protocol_two_comment("s1", file, "x", text);
+                place(&world, &prs[0], &body.expect("body"));
+            }
+            match old_name {
+                "moved" => {
+                    let moves = &mut world.forge.state().moved_projects;
+                    for (from, to, id) in [("old/lib", project, 7), ("old/fork", "new/fork", 8)] {
+                        let place = Moved {
+                            from: from.to_owned(),
+                            id: Some(id),
+                            to: Some(to.to_owned()),
+                        };
+                        moves.insert(from.to_owned(), place);
+                    }
+                }
+                // The same number, branch, head and author.
+                "in use" => {
+                    world.forge.add_project("old/lib");
+                    world.forge.add_change(&old, "2-lower", HEAD);
+                }
+                _ => {
+                    let failing = &mut world.forge.state().failing;
+                    failing.insert("read_change".to_owned());
+                }
+            }
+            let fetched = fetch(&world, &[]);
+            let path = dir(&world).join("inputs-6.md");
+            if old_name == "outage" {
+                let why = fetched.expect_err("an outage");
+                assert!(!why.contains("moved"), "{why}");
+                assert!(!path.exists());
+                continue;
+            }
+            let fetched = lines(fetched);
+            assert_eq!(path.exists(), old_name == "moved", "{fetched:?}");
+            assert!(dir(&world).join("triage-1.md").exists(), "{fetched:?}");
+            if old_name == "in use" {
+                assert!(fetched[0].contains("which is not shown"), "{fetched:?}");
+                continue;
+            }
+            for (file, text) in &files {
+                let read = fs::read_to_string(dir(&world).join(file)).expect(file);
+                assert_eq!(&read, text, "{file}");
+            }
+            let trusted = trusted(&dir(&world)).expect("files");
+            let read = of_round(&trusted, 6).expect("record").expect("there");
+            assert_eq!(read.asked_of(&prs[..1]), Ok(()));
+            assert_eq!(read.prs[0].source_project, "new/fork");
+            let counted = round_count(&RoundFetchArgs {
+                run: world.run.dir.clone(),
+                step: "s1".to_owned(),
+                prs: Vec::new(),
+            });
+            let counted = lines(counted);
+            assert!(
+                counted.iter().any(|line| line.starts_with("reviews ")),
+                "{counted:?}"
+            );
+            let next = lines(reserve(&world, &prs[..1]));
+            assert!(next.iter().any(|line| line.contains('7')), "{next:?}");
+            let calls = world.forge.state().calls.clone();
+            let wrote = |call: &&String| !call.starts_with("read") && call.contains("old/");
+            assert_eq!(calls.iter().find(wrote), None);
+        }
+    }
+
     /// Acceptance 2: a call that names a foreign PR throughout reserves no
     /// round, and a reservation an earlier larch made with it shows nothing.
     #[test]
@@ -367,7 +512,7 @@ pub mod publishing_tests {
     }
 
     /// Place `body` on `pr` as the run's account's comment.
-    fn place(world: &World, pr: &str, body: &str) {
+    pub fn place(world: &World, pr: &str, body: &str) {
         let mut state = world.forge.state();
         state.next_number += 1;
         let id = state.next_number.to_string();

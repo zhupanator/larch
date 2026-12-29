@@ -1641,9 +1641,9 @@ fn run_larch_inherit(plugin_root: &Path, args: &[String], env: &[(&str, &str)]) 
         return seam.larch_inherit(args);
     }
     let mut command = without_credentials(
-        Command::new(crate::design_step0_commands::entrypoint(plugin_root)),
+        Command::new(crate::design_step0_commands::entrypoint(plugin_root)), // lint-subprocess-via-runner: ok the drafter launch mirrors the Python subprocess.run inherited-stdio contract
         Needs::NestedLarch,
-    ); // lint-subprocess-via-runner: ok the drafter launch mirrors the Python subprocess.run inherited-stdio contract
+    );
     command.args(args);
     command.env("CLAUDE_PLUGIN_ROOT", plugin_root);
     for (key, value) in env {
@@ -2001,9 +2001,9 @@ fn append_codex_token_sidecars(design_tmpdir: &Path, plugin_root: &Path) {
         eprintln!("**⚠ 2b: codex drafter token-report append failed; continuing.**");
     }
     let mut command = without_credentials(
-        Command::new(crate::design_step0_commands::entrypoint(plugin_root)),
+        Command::new(crate::design_step0_commands::entrypoint(plugin_root)), // lint-subprocess-via-runner: ok codex sidecar mirrors the Python subprocess.run env-scrubbed contract
         Needs::NestedLarch,
-    ); // lint-subprocess-via-runner: ok codex sidecar mirrors the Python subprocess.run env-scrubbed contract
+    );
     command.args([
         "token",
         "record-vendor-sidecar",

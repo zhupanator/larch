@@ -56,13 +56,13 @@ The `CI` workflow handles pull requests, merge groups, and manual diagnosis,
 and checks each push to `main` once more through
 `.github/workflows/after-merge.yaml`. It is read-only for production caches. A
 push to `main` also runs
-`.github/workflows/macos-tests.yaml`, which uses no cache, and
 `.github/workflows/main-cache-publication.yaml`, whose admission job refuses
 any event or ref other than `push` or `workflow_dispatch` on
 `refs/heads/main`.
 
-The publisher has only `actions: read` and `contents: read` permissions and a
-newest-wins `main-cache-publication` concurrency group. Lightweight classes
+The publisher has only the `contents: read` permission, and `actions: read` in
+the two jobs that read the merge-group run, and a newest-wins
+`main-cache-publication` concurrency group. Lightweight classes
 (pre-commit packages, agent tools, and gitleaks) are populated
 directly on exact misses. Those jobs install or verify their pinned inputs and
 save the matching cache, but deliberately do not run a lint, test, or secret
@@ -328,12 +328,11 @@ embeds a local path. It packages only `larch` and `LICENSE` with normalized
 archive metadata and uploads the archive to the draft Release.
 
 The release runs no test itself. CI tests the release PR on Linux, and the
-ruleset of `main` requires those checks on a branch that is up to date, with no
-bypass, so the merged tree is the tested one. After the merge, the
-`.github/workflows/macos-tests.yaml` workflow tests the commit on a Mac.
-That run is informational: `/release` neither waits for it nor reads its
-result. The workflow has only `contents: read`, and uses no secret and no
-cache.
+ruleset of `main` requires those checks, with no bypass. It doesn't ask that the
+branch is up to date, so the merged tree can differ from the tested one. The CI
+run after the merge tests that tree, also on Linux. No CI job tests on a Mac:
+`make validate` does so before a merge, and `/release` doesn't check that it ran.
+See "What covers macOS" in `docs/validate.md`.
 
 `larch release prebuild` can compile the release branch commit earlier, while
 its PR is in CI. It uses the same fixed environment and publishes
@@ -628,7 +627,7 @@ The copy's identifier derives from that manifest.
   and each name, with `git cherry-pick -x`, a commit merged into larch's default
   branch that a `--fix` gives. It proves that mapping. It can't prove that an
   adapted commit does what the merged one does, so an independent reviewer judges
-  a substantive difference first. The clone's `origin` must be `zhupanov/larch`
+  a substantive difference first. The clone's `origin` must be `zhupanator/larch`
   on GitHub, and GitHub's own history of that repository, not a ref of the clone,
   proves that a fix is merged. No answer is a refusal. A file that Git is told not
   to check, or a local commit that changes the generated `plugin/`, is refused.
@@ -1047,6 +1046,11 @@ process receives only that configuration-directory path, never `GH_TOKEN` or
 `GITHUB_TOKEN`; this CI-only bootstrap does not call `gh api` and is not a
 runtime credential fallback.
 
+`actions/checkout` stores the job's token for later steps unless a workflow
+sets `persist-credentials: false`. Every checkout sets it, but for the jobs that
+fetch again: `receipt-check`, and on pull requests `gitleaks` and `trufflehog`.
+A test in `crates/larch-cli/tests/ci_workflow_contract.rs` names these three.
+
 Redirects and retries are disabled. Larch sets `User-Agent` and `Accept`.
 Pinned Octocrab supplies one API-version header. Both bases are pinned to
 `https://api.github.com/`, except that the upload client's upload base is
@@ -1401,6 +1405,12 @@ library diagnostics.
 
 Status and typed tree changes follow the same reopen rule. Status uses the full
 configured `gix` iterator and never writes its optional index-stat refreshes.
+It compares recorded file times to the nanosecond where the index holds them, so
+that a change of the same length in the second of its index entry counts even
+after another program wrote the index without marking that entry. The settings
+`gitoxide.core.useNsec`, `core.checkStat` and `core.trustctime` can narrow this.
+The status inside a submodule compares whole seconds unless its own configuration
+sets `gitoxide.core.useNsec`.
 The strict `RepositoryRead::status` operation returns `UnsupportedSemantics`
 before iteration for repository and worktree clean or process filter config. It
 also rejects repository attributes that select conversion or configured filter

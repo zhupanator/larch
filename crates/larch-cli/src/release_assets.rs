@@ -825,14 +825,12 @@ fn check_binary_version(binary: &Path, version: &str) -> Result<(), AssetError> 
     if metadata.mode() & 0o111 == 0 {
         return Err(AssetError::new("release executable is not executable"));
     }
-    let output = without_credentials(Command::new(binary), Needs::Nothing) // lint-subprocess-via-runner: ok release packaging smokes the staged target binary --version contract
-        .arg("--version")
-        .output()
-        .map_err(|error| {
-            AssetError::new(format!(
-                "release executable did not report the requested version: {error}"
-            ))
-        })?;
+    let mut command = without_credentials(Command::new(binary), Needs::Nothing); // lint-subprocess-via-runner: ok release packaging smokes the staged target binary --version contract
+    let output = crate::commands::output(command.arg("--version")).map_err(|error| {
+        AssetError::new(format!(
+            "release executable did not report the requested version: {error}"
+        ))
+    })?;
     let expected = format!("larch {version}\n");
     if !output.status.success() || output.stdout != expected.as_bytes() || !output.stderr.is_empty()
     {

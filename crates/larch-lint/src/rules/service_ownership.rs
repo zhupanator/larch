@@ -1098,10 +1098,13 @@ fn collect_shell_hits(node: Node<'_>, source: &str, hits: &mut Vec<(usize, Strin
                 }
             }
         }
+        "declaration_command" if PRINTING.contains(&node_text(node, source)) => {
+            hits.push((node.start_position().row, PRINTS_MESSAGE.to_owned()));
+        }
         "variable_assignment" => {
             if let Some(name) = node.child_by_field_name("name") {
                 let variable = node_text(name, source);
-                if is_child_credential(variable) {
+                if is_credential(variable) {
                     hits.push((name.start_position().row, credential_message(variable)));
                 }
             }
@@ -1114,6 +1117,16 @@ fn collect_shell_hits(node: Node<'_>, source: &str, hits: &mut Vec<(usize, Strin
     }
 }
 
+/// Declarations that print the values of all variables.
+const PRINTING: [&str; 6] = [
+    "declare",
+    "declare -p",
+    "declare -x",
+    "export",
+    "export -p",
+    "typeset",
+];
+
 /// Whether a command prints the values of all variables, credentials included.
 fn prints_environment(command: Node<'_>, program: &str, source: &str) -> bool {
     let mut cursor = command.walk();
@@ -1123,7 +1136,7 @@ fn prints_environment(command: Node<'_>, program: &str, source: &str) -> bool {
         .collect();
     match program {
         "env" => arguments.is_empty() || arguments == ["-0"],
-        "printenv" => arguments.is_empty(),
+        "printenv" | "set" => arguments.is_empty(),
         _ => false,
     }
 }
@@ -1140,11 +1153,7 @@ fn forbidden_cli(program: &str) -> Option<&'static str> {
 fn credential_in_assignment(word: &str) -> Option<String> {
     let equals = word.find('=')?;
     let name = &word[..equals];
-    is_child_credential(name).then(|| name.to_owned())
-}
-
-fn is_child_credential(name: &str) -> bool {
-    is_credential(name)
+    is_credential(name).then(|| name.to_owned())
 }
 
 /// Process launchers whose real executable is the first non-option argument, so

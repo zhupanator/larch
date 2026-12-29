@@ -17,9 +17,9 @@ Use `scripts/larch.sh ship pr` for the live driver and `scripts/larch.sh report-
 
 - Respect `scripts/block-submodule-edit.sh`; if blocked, investigate. The guard ships through `hooks/hooks.json`, and contributors need larch loaded as a plugin to receive it.
 - Lint/test only changed files. CI runs the full sweep on push.
-- On a Mac, run `make validate` before a branch's first push and after each later change to its code, then `make validate-wait` until it says `PASS` or `FAIL`. While working, run `make validate-quick` after each change. `make validate PR=<number>` also starts the receipt check of that pull request, and `make validate-watch` starts the worker that does it for every open one; run it once in each session. See `docs/validate.md`.
-- Update the canonical document named by `docs/security/README.md` when
-  security-relevant behavior changes.
+- On a Mac, run `make validate` before a branch's first push and after each later change to its code, then `make validate-wait` until it says `PASS` or `FAIL`. While working, run `make validate-quick` after each change. `make validate PR=<number>` also starts the receipt check of that pull request, and `make validate-watch` starts the worker that does it for every open one; run it once in each session. See `docs/validate.md`. Start a whole test binary, a suite, a benchmark or a loop of runs on a Mac only with `make heavy NAME=<name> RUN='<command>'`. See `docs/heavy-runs.md`.
+- Update the canonical document named by `docs/security/README.md` when security-relevant behavior changes.
+- List environment variables by name only, never with values (`env`, `printenv`, `export -p`, or `set` without arguments, also through `grep`): any of them can hold a credential, and what a command prints goes to the model's provider. For the command, see rule 6 of `skills/shared/orchestrator-never.md`.
 
 ## Common editing tasks
 
@@ -69,14 +69,6 @@ Use `scripts/larch.sh ship pr` for the live driver and `scripts/larch.sh report-
 - **`/design` is inline-only** in the invoking agent, with two operator-approved carve-outs. First (2026-07-12): Gate C (Step 4b) architectural invariant/guideline assessment-note authoring runs in the read-only `larch:arch-assessor` Agent-tool subagent, mirroring `/implement` Step 8. Second (2026-07-14): a Gate C adverse-outcome tier-1 plan revision runs in the `larch:claude-implementer` subagent with `MODE=plan-revise`, which edits only `plan.txt` for the one named `violation` or `deviation`. Assessment authoring stays exclusive to `larch:arch-assessor`, and the reviser never judges its own revision: a fresh `larch:arch-assessor` re-judges every revision. The main agent authors no assessment prose; every other `/design` step stays inline. Follow `skills/design/SKILL.md` and `skills/design/references/flags.md`.
 - **NEVER improvise ScheduleWakeup outside skill-script direction.** End every one-shot skill after its terminal `✅`. Schedule another turn only when that skill's script explicitly directs it; otherwise, do not call `ScheduleWakeup`, narrate loop-sleep prose, or schedule another turn. See `skills/shared/orchestrator-never.md`.
 - **NEVER write `$IMPLEMENT_TMPDIR/session-env.sh` from prompt-side orchestrator code.** Treat it read-only like `finalize-state.sh`; use the guarded `scripts/larch.sh session write-*` verbs or `scripts/larch.sh session setup`. If plan materialization drops keys, fix the upstream writer.
-
-## Environment variables
-
-Never print the value of an environment variable that you did not set yourself, in a command, log, file, issue, or prompt. A shell can hold a credential under any name, `LARCH_*` included, and what a command prints goes to the model's provider. `env`, `printenv`, `set`, and `export -p` print values, also through `grep`. List names only:
-
-```bash
-awk 'BEGIN { for (name in ENVIRON) print name }' | grep '^LARCH' | sort
-```
 
 ## Honesty
 

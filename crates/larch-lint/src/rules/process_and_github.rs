@@ -13,7 +13,7 @@ use crate::{
     syntax::RustSyntax,
 };
 
-use super::syn_helpers;
+use super::{path_discovery::is_test_path, syn_helpers};
 
 const PROCESS_NAME: &str = "subprocess-via-runner";
 const PROCESS_DESCRIPTION: &str = "Require process Command ownership by the shared runner";
@@ -34,13 +34,11 @@ const STARTING_FUNCTIONS: [&str; 8] = [
 // Repository-only lint bootstrap cannot depend on product crates.
 const PROCESS_BOOTSTRAP_OWNER: &str = "crates/larch-lint/src/repository.rs";
 const GITHUB_OWNER: &str = "crates/larch-lint/src/git/gh.rs";
-/// What takes the caller's credentials from a command, or all of its environment.
-const WITHHOLDING: [&str; 4] = [
-    "env_clear",
-    "withheld",
-    "withhold_credentials",
-    "without_credentials",
-];
+/// The function that takes a new command and gives it back without the caller's
+/// credentials.
+const WRAPPER: &str = "without_credentials";
+/// What takes them, or the whole environment, from a command that has a name.
+const WITHHOLDING: [&str; 3] = ["env_clear", "withheld", "withhold_credentials"];
 /// The files whose starts may pass on everything, and why.
 const PASSING_ON: [(&str, &str); 3] = [
     (
@@ -229,6 +227,9 @@ const READS_ALL_MESSAGE: &str = "reads the whole environment, which can hold cre
 /// Where production code hands the caller's whole environment to a program, or
 /// reads all of it.
 fn environment_findings(path: &str, source: &str) -> Result<Vec<Finding>, LintError> {
+    if is_test_path(path) {
+        return Ok(Vec::new());
+    }
     let syntax = RustSyntax::parse(path, source)?;
     let mut visitor = EnvironmentVisitor::default();
     visitor.commands.visit_file(syntax.file());
@@ -246,15 +247,15 @@ fn environment_findings(path: &str, source: &str) -> Result<Vec<Finding>, LintEr
         .collect())
 }
 
-/// Production starts of programs in functions that withhold nothing, and reads
-/// of the whole environment.
+/// Production starts of programs that get the caller's credentials, and reads of
+/// the whole environment.
 #[derive(Default)]
 struct EnvironmentVisitor {
     commands: CommandVisitor,
     starts: Vec<usize>,
     reads: Vec<usize>,
-    /// Whether the start in question is inside a call that withholds, or in a
-    /// function that has one.
+    /// Whether the start in question is an argument of [`WRAPPER`], or in a
+    /// function that names one of [`WITHHOLDING`].
     withheld: bool,
 }
 
@@ -303,6 +304,14 @@ impl<'ast> Visit<'ast> for EnvironmentVisitor {
         self.within(&function.attrs, &function.block, |visitor| {
             syn::visit::visit_impl_item_fn(visitor, function);
         });
+    }
+
+    fn visit_expr_call(&mut self, call: &'ast ExprCall) {
+        let before = self.withheld;
+        self.withheld |= matches!(&*call.func, Expr::Path(function)
+            if function.path.segments.last().is_some_and(|name| name.ident == WRAPPER));
+        syn::visit::visit_expr_call(self, call);
+        self.withheld = before;
     }
 
     fn visit_expr_path(&mut self, path: &'ast ExprPath) {

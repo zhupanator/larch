@@ -130,7 +130,7 @@ pub fn brief_part(
     let text = fs::read_to_string(&path).map_err(|error| format!("{}: {error}", path.display()))?;
     Ok(format!(
         "\n{}",
-        text.replace("${CLAUDE_PLUGIN_ROOT}", root)
+        larch_core::implement_epic::brief::fill_root(&text, root)?
             .replace("{{run}}", &run.dir.display().to_string())
             .replace("{{step}}", step)
             .replace("{{by}}", by)

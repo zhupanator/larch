@@ -12,6 +12,7 @@ skill-steps 1
 bindings 0 of 2
 transcripts 0 of 0
 owners 0 of 0
+fixers 0 of 0
 skill-agents 0 of 0
 merges none
 followups 0
@@ -23,6 +24,14 @@ verdict audit
 == accounts.tsv
 account
 runner
+== agent-moments.tsv
+session	agent	item	role	description	time	moment	context
+== agent-operations.tsv
+session	agent	item	role	description	operation	requests	calls	commands	output	read	written	cost
+== agent-reads.tsv
+session	agent	item	role	description	source	reads	lines	characters	whole	part	again
+== agent-work.tsv
+session	agent	item	role	description	transcript	work	opening	requests	calls	commands	asked_type	type	asked_model	model	asked_effort	effort
 == agents.tsv
 session	agent	item	role	model	requests	over200k	peak	input	output	read	write5m	write1h	rewrites	rewritten	starts	first	last	cost	description	notices	to150k	to200k	to250k	past250k	opening	written_at	first_id	last_id	billing
 20260102T030405Z-9f3a	loop	-	loop	claude-opus-5-6	2	0	40000	1	2	3	4	5	0	0	1	2026-01-02T03:04:05Z	2026-01-02T04:01:00Z	0.1000	loop driver	0	2	0	0	0	-	-	req_l1	req_l2	-

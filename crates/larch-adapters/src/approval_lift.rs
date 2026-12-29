@@ -87,25 +87,35 @@ pub fn process_start(pid: u32) -> Option<String> {
 /// shown to be another program than larch.
 #[must_use]
 pub fn lift_holder(line: &str) -> bool {
-    holder::held(line, &process_start, &larch_lives)
+    lift_holder_by(line, &process_start, &alive, &program)
 }
 
-/// Whether `pid` lives and may be larch: a process whose program can't be
-/// read may be.
-fn larch_lives(pid: u32) -> bool {
-    alive(pid)
-        && i32::try_from(pid).is_ok_and(|pid| {
-            // The host's probe runs on a runtime of its own, which a caller
-            // inside one can't start.
-            std::thread::scope(|scope| {
-                scope
-                    .spawn(|| SystemProcessIdentityHost::new().program(pid))
-                    .join()
-                    .ok()
-                    .flatten()
-            })
-            .is_none_or(|program| may_be_larch(&program))
-        })
+/// [`lift_holder`] by what `start_of`, `alive` and `program_of` tell of a
+/// process: a live one whose program can't be read may be larch.
+#[must_use]
+pub fn lift_holder_by(
+    line: &str,
+    start_of: &dyn Fn(u32) -> Option<String>,
+    alive: &dyn Fn(u32) -> bool,
+    program_of: &dyn Fn(u32) -> Option<String>,
+) -> bool {
+    holder::held(line, start_of, &|pid| {
+        alive(pid) && program_of(pid).is_none_or(|program| may_be_larch(&program))
+    })
+}
+
+/// The program of `pid`, if it can be read.
+fn program(pid: u32) -> Option<String> {
+    let pid = i32::try_from(pid).ok()?;
+    // The host's probe runs on a runtime of its own, which a caller
+    // inside one can't start.
+    std::thread::scope(|scope| {
+        scope
+            .spawn(|| SystemProcessIdentityHost::new().program(pid))
+            .join()
+            .ok()
+            .flatten()
+    })
 }
 
 /// Whether the program `ps` names may be larch. `ps` gives its path on macOS,

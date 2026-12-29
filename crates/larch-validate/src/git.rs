@@ -38,10 +38,13 @@ impl<'a> Git<'a> {
     pub fn ask(&self, program: &str, arguments: &[&str]) -> Result<(Option<i32>, String), String> {
         let mut argv = vec![program];
         argv.extend_from_slice(arguments);
-        let mut step = Step::new(program, &self.root, &argv).that_signs_in();
+        let mut step = Step::new(program, &self.root, &argv);
+        let asks_remote =
+            program == "git" && ["clone", "fetch", "ls-remote", "push"].contains(&arguments[0]);
+        step.signs_in = asks_remote || program == "gh";
         step.env
             .push(("GIT_TERMINAL_PROMPT".to_owned(), "0".to_owned()));
-        if program == "git" && ["clone", "fetch", "ls-remote", "push"].contains(&arguments[0]) {
+        if asks_remote {
             // The variable would replace the ssh that git is configured to use.
             let configured = self.search(&["config", "--get", "core.sshCommand"])?;
             if configured.trim().is_empty() {
@@ -379,6 +382,24 @@ impl<'a> Git<'a> {
 mod tests {
     use super::*;
     use crate::fake::FakeHost;
+
+    #[test]
+    fn only_gh_and_calls_of_the_remote_sign_in() {
+        let host = FakeHost::default();
+        let git = Git::new(&host, Path::new("/"));
+        for (program, argument, signs_in) in [
+            ("gh", "api", true),
+            ("git", "clone", true),
+            ("git", "fetch", true),
+            ("git", "ls-remote", true),
+            ("git", "push", true),
+            ("git", "status", false),
+            ("git", "checkout", false),
+        ] {
+            git.ask(program, &[argument]).expect("an answer");
+            assert_eq!(host.signs_in.get(), signs_in, "{program} {argument}");
+        }
+    }
 
     fn id(digit: char) -> String {
         digit.to_string().repeat(40)

@@ -116,6 +116,7 @@ pub use attestation::{
     ArtifactAttestationRequest, AttestationInputError, AttestationInputErrorKind,
     ImmutableReleaseAttestationRequest, RELEASE_REPOSITORY, ReleaseAssetSubject,
     ReleaseSourceCommit, ReleaseTag, VerifiedArtifactAttestation, VerifiedReleaseAttestation,
+    present_repository,
 };
 pub use audit_epic::{
     AUDIT_LEDGER_VERSION, AUDIT_PROPOSAL_VERSION, AUDIT_SNAPSHOT_VERSION, AuditDependency,

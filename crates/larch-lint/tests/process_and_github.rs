@@ -63,9 +63,17 @@ fn process_rule_rejects_a_start_that_passes_on_credentials_whatever_its_reason()
 fn bare() { Command::new(\"git\").status(); } // lint-subprocess-via-runner: ok a reason
 fn cleared() { Command::new(\"git\").env_clear().status(); } // lint-subprocess-via-runner: ok a reason
 fn all() { for one in std::env::vars() { log(one); } }
+fn one_of_two() { without_credentials(Command::new(\"git\")).status(); // lint-subprocess-via-runner: ok a reason
+Command::new(\"git\").status(); } // lint-subprocess-via-runner: ok a reason
+fn cargo() { cargo_metadata::MetadataCommand::new(); }
 #[cfg(test)]
 mod tests { fn bare() { Command::new(\"git\").status(); } } // lint-subprocess-via-runner: ok a reason
 ",
+    );
+    // A file of tests, whose `cfg(test)` stands in the file that names it.
+    repository.write(
+        "crates/larch-cli/src/starts/tests.rs",
+        b"fn bare() { std::process::Command::new(\"git\"); } // lint-subprocess-via-runner: ok a reason\n",
     );
     repository.commit_all();
 
@@ -73,7 +81,7 @@ mod tests { fn bare() { Command::new(\"git\").status(); } } // lint-subprocess-v
         .args(["rule", "subprocess-via-runner"])
         .assert()
         .code(1)
-        .stdout("crates/larch-cli/src/starts.rs:2: gives a program the caller's credentials; withhold them (without_credentials)\ncrates/larch-cli/src/starts.rs:4: reads the whole environment, which can hold credentials; read settings by name, or list the file in READING_ALL\n")
+        .stdout("crates/larch-cli/src/starts.rs:2: gives a program the caller's credentials; withhold them (without_credentials)\ncrates/larch-cli/src/starts.rs:4: reads the whole environment, which can hold credentials; read settings by name, or list the file in READING_ALL\ncrates/larch-cli/src/starts.rs:6: gives a program the caller's credentials; withhold them (without_credentials)\ncrates/larch-cli/src/starts.rs:7: gives a program the caller's credentials; withhold them (without_credentials)\n")
         .stderr("");
 }
 

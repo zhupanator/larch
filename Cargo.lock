@@ -3237,7 +3237,7 @@ dependencies = [
 
 [[package]]
 name = "larch-adapters"
-version = "61.2.1"
+version = "61.3.0"
 dependencies = [
  "automod",
  "aws-config",
@@ -3283,7 +3283,7 @@ dependencies = [
 
 [[package]]
 name = "larch-cli"
-version = "61.2.1"
+version = "61.3.0"
 dependencies = [
  "assert_cmd",
  "automod",
@@ -3318,7 +3318,7 @@ dependencies = [
 
 [[package]]
 name = "larch-core"
-version = "61.2.1"
+version = "61.3.0"
 dependencies = [
  "automod",
  "csv",
@@ -3345,11 +3345,11 @@ dependencies = [
 
 [[package]]
 name = "larch-harness-mark"
-version = "61.2.1"
+version = "61.3.0"
 
 [[package]]
 name = "larch-lint"
-version = "61.2.1"
+version = "61.3.0"
 dependencies = [
  "assert_cmd",
  "automod",
@@ -3374,7 +3374,7 @@ dependencies = [
 
 [[package]]
 name = "larch-test-support"
-version = "61.2.1"
+version = "61.3.0"
 dependencies = [
  "flate2",
  "git2",
@@ -3392,7 +3392,7 @@ dependencies = [
 
 [[package]]
 name = "larch-unit-test-starts"
-version = "61.2.1"
+version = "61.3.0"
 dependencies = [
  "cc",
  "larch-test-support",
@@ -3401,7 +3401,7 @@ dependencies = [
 
 [[package]]
 name = "larch-validate"
-version = "61.2.1"
+version = "61.3.0"
 dependencies = [
  "tempfile",
 ]

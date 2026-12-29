@@ -1146,11 +1146,9 @@ fn run_waterfall_child(
 }
 
 fn run_override_capture(program: &OsStr, args: &[OsString]) -> (i32, String) {
-    match without_credentials(std::process::Command::new(program), Needs::Nothing) // lint-subprocess-via-runner: ok test-only deterministic waterfall override has no typed executable owner
-        .args(args)
-        .stderr(std::process::Stdio::piped())
-        .output()
-    {
+    let mut command = without_credentials(std::process::Command::new(program), Needs::Nothing); // lint-subprocess-via-runner: ok test-only deterministic waterfall override has no typed executable owner
+    command.args(args).stderr(std::process::Stdio::piped());
+    match crate::commands::output(&mut command) {
         Ok(output) => (
             output.status.code().unwrap_or(1),
             String::from_utf8_lossy(&output.stdout).into_owned(),
@@ -2180,29 +2178,64 @@ mod tests {
         .expect("decompose-prompts dir")
     }
 
-    #[cfg(unix)]
-    fn write_executable(path: &Path, body: &str) {
-        larch_test_support::write_program(path, body);
+    /// The word after `option`.
+    fn after<'a>(words: &'a [String], option: &str) -> &'a str {
+        let at = words.iter().position(|word| word == option);
+        &words[at.unwrap_or_else(|| panic!("{option} in {words:?}")) + 1]
     }
 
-    #[cfg(unix)]
-    fn waterfall_stub(dir: &Path) -> PathBuf {
-        let stub = dir.join("waterfall.sh");
-        write_executable(
-            &stub,
-            "#!/usr/bin/env bash\nset -euo pipefail\nslots=\"\"\nwhile [[ $# -gt 0 ]]; do if [[ $1 == --slots-file ]]; then slots=$2; shift 2; else shift; fi; done\npaths=$(mktemp)\nwhile IFS= read -r row; do\n  [[ -z \"$row\" ]] && continue\n  out=$(printf '%s' \"$row\" | sed -n 's/.*\"output\":\"\\([^\"]*\\)\".*/\\1/p')\n  printf '## Recommendation\\nsplit\\n' > \"$out\"\n  printf '%s\\n' \"$out\" >> \"$paths\"\ndone < \"$slots\"\nprintf 'DISPATCH_OK=true\\nFALLBACK_COUNT=0\\nCOMBINED_FALLBACK_COUNT=0\\nSTATIC_DISPATCH_OK=true\\nALL_OUTPUT_FILES_PATH=%s\\n' \"$paths\"\n",
-        );
-        stub
+    /// A waterfall that writes each slot's output.
+    fn waterfall(command: &std::process::Command) -> std::io::Result<std::process::Output> {
+        let words = crate::commands::words(command);
+        let slots = PathBuf::from(after(&words, "--slots-file"));
+        let mut paths = String::new();
+        for slot in fs::read_to_string(&slots).expect("slots").lines() {
+            let slot: Value = serde_json::from_str(slot).expect("a slot");
+            let output = slot["output"].as_str().expect("its output");
+            fs::write(output, "## Recommendation\nsplit\n").expect("output");
+            paths.push_str(output);
+            paths.push('\n');
+        }
+        let all = slots.with_extension("paths");
+        fs::write(&all, paths).expect("paths");
+        crate::commands::printed(
+            0,
+            &format!(
+                "DISPATCH_OK=true\nFALLBACK_COUNT=0\nCOMBINED_FALLBACK_COUNT=0\nSTATIC_DISPATCH_OK=true\nALL_OUTPUT_FILES_PATH={}\n",
+                all.display()
+            ),
+        )
+    }
+
+    /// The one Claude slot, which writes its output and that it is done.
+    fn claude(command: &std::process::Command) -> std::io::Result<std::process::Output> {
+        let words = crate::commands::words(command);
+        let output = after(&words, "--output");
+        fs::write(output, "## Recommendation\nGeneric\n").expect("output");
+        fs::write(format!("{output}.done"), "0\n").expect("its end");
+        crate::commands::printed(0, "")
+    }
+
+    /// `call`, whose waterfall or CLI is `stub`, asked for once.
+    fn stubbed<T>(
+        name: &str,
+        stub: fn(&std::process::Command) -> std::io::Result<std::process::Output>,
+        call: impl FnOnce() -> T,
+    ) -> T {
+        let (result, asked) = crate::commands::answering(stub, || {
+            with_test_overrides(repo_prompts_dir(), Some(PathBuf::from(name)), call)
+        });
+        assert_eq!(asked.len(), 1, "{asked:?}");
+        assert_eq!(asked[0][0], name);
+        result
     }
 
     #[cfg(unix)]
     #[test]
     fn dispatch_panel_covers_orchestration() {
-        let _starts = larch_unit_test_starts::starting_programs();
-        let (dir, root) = design_dir();
+        let (_dir, root) = design_dir();
         fs::write(root.join("plan.txt"), "## Plan\n").expect("plan");
-        let stub = waterfall_stub(dir.path());
-        let outcome = with_test_overrides(repo_prompts_dir(), Some(stub), || {
+        let outcome = stubbed("/stub/waterfall", waterfall, || {
             dispatch_panel(
                 &root,
                 true,
@@ -2223,15 +2256,9 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn dispatch_generic_claude_covers_both_absent_branch() {
-        let _starts = larch_unit_test_starts::starting_programs();
-        let (dir, root) = design_dir();
+        let (_dir, root) = design_dir();
         fs::write(root.join("plan.txt"), "## Plan\n").expect("plan");
-        let claude = dir.path().join("claude.sh");
-        write_executable(
-            &claude,
-            "#!/usr/bin/env bash\nset -euo pipefail\nout=\"\"\nwhile [[ $# -gt 0 ]]; do if [[ $1 == --output ]]; then out=$2; shift 2; else shift; fi; done\nprintf '## Recommendation\\nGeneric\\n' > \"$out\"\nprintf '0\\n' > \"${out}.done\"\n",
-        );
-        let outcome = with_test_overrides(repo_prompts_dir(), Some(claude), || {
+        let outcome = stubbed("/stub/claude", claude, || {
             dispatch_panel(
                 &root,
                 false,
@@ -2252,8 +2279,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn aggregate_partition_covers_merge() {
-        let _starts = larch_unit_test_starts::starting_programs();
-        let (dir, root) = design_dir();
+        let (_dir, root) = design_dir();
         let panel = root.join("panel.ndjson");
         let source = root.join("panel-source.txt");
         fs::write(&source, "## Recommendation\nsplit\n").expect("source");
@@ -2265,9 +2291,8 @@ mod tests {
             ),
         )
         .expect("panel");
-        let stub = waterfall_stub(dir.path());
         let output = root.join("merged.md");
-        let status = with_test_overrides(repo_prompts_dir(), Some(stub), || {
+        let status = stubbed("/stub/waterfall", waterfall, || {
             aggregate_partition(&root, &panel, true, true, &output, 30)
         });
         assert_eq!(status, Ok("ok".to_owned()));

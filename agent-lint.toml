@@ -484,6 +484,8 @@ files = [
   "agents/claude-implementer.md",
   "agents/claude-self-reviewer.md",
   "agents/debater.md",
+  "agents/epic-fixer.md",
+  "agents/epic-owner.md",
   "agents/code-reviewer.md",
   "skills/implement/prompts/codex-implementer.md",
   "skills/implement/prompts/cursor-implementer.md",
@@ -531,6 +533,8 @@ files = [
   "agents/claude-implementer.md",
   "agents/claude-self-reviewer.md",
   "agents/debater.md",
+  "agents/epic-fixer.md",
+  "agents/epic-owner.md",
   "skills/implement/prompts/codex-implementer.md",
   "skills/implement/prompts/cursor-implementer.md",
   "agents/issue-dedup.md",
@@ -847,12 +851,12 @@ roots = [
   "skills/shared/readability-style.md",
   "skills/shared/run-lifecycle.md",
 ]
-root-max-lines = 363
-root-max-tokens = 7110
-root-max-content-tokens = 7081
-closure-max-lines = 363
-closure-max-tokens = 7110
-closure-max-content-tokens = 7081
+root-max-lines = 365
+root-max-tokens = 7163
+root-max-content-tokens = 7133
+closure-max-lines = 365
+closure-max-tokens = 7163
+closure-max-content-tokens = 7133
 
 [[lint.prompt-source-budgets]]
 name = "epic-session"
@@ -862,39 +866,48 @@ conditional-sources = [
   "skills/implement-epic/references/v2/debugged.md",
 ]
 root-max-lines = 232
-root-max-tokens = 13569
-root-max-content-tokens = 13554
+root-max-tokens = 13632
+root-max-content-tokens = 13616
 closure-max-lines = 232
-closure-max-tokens = 13569
-closure-max-content-tokens = 13554
+closure-max-tokens = 13632
+closure-max-content-tokens = 13616
 conditional-max-lines = 163
 conditional-max-tokens = 3664
 conditional-max-content-tokens = 3654
 
 [[lint.prompt-source-budgets]]
 name = "epic-owner"
-roots = ["skills/implement-epic/references/v2/owner.md"]
-conditional-sources = ["skills/implement-epic/references/v2/bug-report.md"]
-root-max-lines = 137
+roots = [
+  "agents/epic-owner.md",
+  "skills/implement-epic/references/v2/owner.md",
+]
+conditional-sources = [
+  "skills/implement-epic/references/v2/bug-report.md",
+  "skills/implement-epic/references/v2/owner-cases.md",
+]
+root-max-lines = 168
 root-max-tokens = 8349
 root-max-content-tokens = 8343
-closure-max-lines = 137
+closure-max-lines = 168
 closure-max-tokens = 8349
 closure-max-content-tokens = 8343
-conditional-max-lines = 19
-conditional-max-tokens = 449
-conditional-max-content-tokens = 447
+conditional-max-lines = 45
+conditional-max-tokens = 1258
+conditional-max-content-tokens = 1254
 
 [[lint.prompt-source-budgets]]
 name = "epic-fixer"
-roots = ["skills/implement-epic/references/v2/fix.md"]
+roots = [
+  "agents/epic-fixer.md",
+  "skills/implement-epic/references/v2/fix.md",
+]
 conditional-sources = ["skills/implement-epic/references/v2/bug-report.md"]
-root-max-lines = 64
-root-max-tokens = 2602
-root-max-content-tokens = 2596
-closure-max-lines = 64
-closure-max-tokens = 2602
-closure-max-content-tokens = 2596
+root-max-lines = 94
+root-max-tokens = 3074
+root-max-content-tokens = 3067
+closure-max-lines = 94
+closure-max-tokens = 3074
+closure-max-content-tokens = 3067
 conditional-max-lines = 19
 conditional-max-tokens = 449
 conditional-max-content-tokens = 447

@@ -9,7 +9,7 @@ use crate::implement_epic_commands::{Outcome, Verb, bindings, emit};
 use clap::{Args, Subcommand};
 use larch_adapters::GixRepository;
 use larch_core::{
-    GitPath,
+    GitPath, RELEASE_REPOSITORY,
     run_and_debug::resolve::{Places, resolve},
 };
 use std::{
@@ -84,7 +84,7 @@ fn resolved(args: &ResolveArgs) -> Verb {
         format!(
             "repository: {}",
             if target.larch {
-                "zhupanov/larch"
+                RELEASE_REPOSITORY
             } else {
                 "this checkout's origin"
             }
@@ -110,4 +110,33 @@ fn tracked(root: &Path, file: &Path) -> Result<bool, String> {
         .and_then(|repository| repository.tracked_paths())
         .map(|paths| paths.contains(&file))
         .map_err(|error| format!("{}: {error}", root.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ResolveArgs, bindings::set_test_var, resolved};
+    use std::fs;
+
+    #[test]
+    fn a_shipped_skill_belongs_to_larchs_present_repository() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let place = |name: &str| temp.path().join(name);
+        for dir in ["plugin/skills/deploy", "home", "checkout/.git"] {
+            fs::create_dir_all(place(dir)).expect("directory");
+        }
+        let skill = "---\nname: deploy\ndescription: d\n---\n";
+        fs::write(place("plugin/skills/deploy/SKILL.md"), skill).expect("skill");
+        for (name, dir) in [
+            ("CLAUDE_PLUGIN_ROOT", "plugin"),
+            ("CLAUDE_CONFIG_DIR", "home"),
+        ] {
+            set_test_var(name, &place(dir).display().to_string());
+        }
+        let said = resolved(&ResolveArgs {
+            skill: "/larch:deploy".to_owned(),
+            project_dir: place("checkout"),
+        });
+        let lines = said.expect("resolved").lines;
+        assert_eq!(lines[2], "repository: zhupanator/larch", "{lines:?}");
+    }
 }

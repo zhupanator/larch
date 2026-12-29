@@ -57,6 +57,7 @@ mod clarify_orchestrator;
 pub(crate) mod claude_commands;
 mod cleanup_commands;
 mod collector_commands;
+mod commands;
 mod debate_commands;
 mod debate_publication_commands;
 mod decompose_commands;

@@ -383,9 +383,9 @@ fn emit_plan_gate(design_tmpdir: &Path, plugin: &Path, revise_dir: &Path) -> Res
         command
     } else {
         let mut command = without_credentials(
-            Command::new(plugin.join("scripts/larch.sh")),
+            Command::new(plugin.join("scripts/larch.sh")), // lint-subprocess-via-runner: ok the verified larch bootstrap owns recursive design-driver dispatch
             Needs::NestedLarch,
-        ); // lint-subprocess-via-runner: ok the verified larch bootstrap owns recursive design-driver dispatch
+        );
         command.arg("design").arg("driver");
         command
     };

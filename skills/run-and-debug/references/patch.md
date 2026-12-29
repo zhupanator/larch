@@ -13,7 +13,7 @@
 
 ## Build
 
-1. In a clone of its own, check out the installed release's tag, `v<version>`. That is its projection commit. `origin` must be `zhupanov/larch` itself, never a fork. Fetch it.
+1. In a clone of its own, check out the installed release's tag, `v<version>`. That is its projection commit. `origin` must be `zhupanator/larch` itself, never a fork. Fetch it.
 2. Have a repair agent adapt each fix there with `git cherry-pick -x <merged commit>`, and nothing else. Leave `plugin/` as the release has it: the build generates it. Include every earlier fix the current copy has and still needs. Each local commit keeps its line `(cherry picked from commit <merged commit>)`. Each fix also needs a line `Regression-test: <what to run>` in one of its commits.
 3. Have it run those tests. Where the adaptation differs in substance from the merged change, get Codex's independent agreement as for a repair.
 4. Build as a background job, and wait for it as `${CLAUDE_PLUGIN_ROOT}/skills/shared/bgjob-wait.md` says. It compiles larch from scratch:

@@ -511,7 +511,8 @@ fn run_kind(words: &[&str], stdout: &str, stderr: &str, end: &str) -> (Sandbox, 
     } else {
         sandbox.program(words[0], &format!("{script}\n"));
     }
-    let mut line = vec!["--timeout-s", if end.contains("sleep") { "3" } else { "3600" }];
+    // Nothing hangs on where the check is when the limit passes.
+    let mut line = vec!["--timeout-s", if end.contains("sleep") { "1" } else { "3600" }];
     line.extend(words);
     let (code, answer) = sandbox.run(&line);
     (sandbox, code, answer)
@@ -559,12 +560,19 @@ fn each_kind_tells_every_end_apart() {
                     assert_eq!((record.end, record.verdict), (end, verdict), "{words:?}");
                     let first = format!("check {}: {}: ", verdict.words(), words.join(" "));
                     assert!(answer.starts_with(&first), "{answer}");
-                    // The limit may pass before a busy machine starts the program,
-                    // and a stopped `make` says so last.
+                    if verdict == Verdict::TimedOut {
+                        // The limit may pass before a busy machine starts the program,
+                        // so what is kept is asked in the unit tests, which hold the
+                        // clock. Both logs are there all the same.
+                        for name in ["stdout.log", "stderr.log"] {
+                            sandbox.bytes(name);
+                        }
+                        continue;
+                    }
+                    // A `make` that ends may say so last.
                     for (name, whole) in [("stdout.log", stdout), ("stderr.log", stderr)] {
-                        let (kept, whole) = (sandbox.bytes(name), whole.as_bytes());
-                        let cut = verdict == Verdict::TimedOut && whole.starts_with(&kept);
-                        assert!(cut || kept.starts_with(whole), "{words:?} {name}");
+                        let kept = sandbox.bytes(name);
+                        assert!(kept.starts_with(whole.as_bytes()), "{words:?} {name}");
                     }
                 }
                 let sandbox = Sandbox::new("");
@@ -727,5 +735,62 @@ fn make_rust_check_passes_only_on_its_evidence() {
         let (code, answer) = sandbox.run(&["make", target]);
         assert_eq!(code, Some(status), "{answer}");
         assert_eq!(sandbox.record().verdict, verdict, "{answer}");
+    }
+}
+
+/// #9827: the line of `checks run` in an owner's and in a fixer's brief, run
+/// as they give it, tells each end that a short answer could hide.
+#[test]
+fn the_line_of_each_brief_hides_no_end() {
+    for brief in ["owner.md", "fix.md"] {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../skills/implement-epic/references/v2")
+            .join(brief);
+        let text = fs::read_to_string(path).expect(brief);
+        let (_, line) = text.split_once("/scripts/larch.sh\" checks run ").expect("the line");
+        let (line, _) = line.split_once(" -- <the check's words>`").expect("its end");
+        let line = line.replace("<name>", "a-check");
+        let words: Vec<&str> = line.split(' ').collect();
+        let given = words.iter().position(|word| *word == "--launch").expect("--launch");
+        let options = &words[given..];
+        // The rest names the checkout and the step directory, as `run` does.
+        assert_eq!((words[0], options.len()), ("--repo-root", 4), "{line}");
+        let run = |script: &str| {
+            let sandbox = Sandbox::new(script);
+            let (code, answer) = sandbox.run(&[options, &["--", "cargo", "test"]].concat());
+            (sandbox, code, answer)
+        };
+
+        let none = PASS.replace("running 1 test\\ntest a ... ok", "running 0 tests");
+        let none = none.replace("1 passed; 0 failed", "0 passed; 0 failed");
+        let (_, _, answer) = run(&none.replace("0 filtered out", "5 filtered out"));
+        assert!(!answer.starts_with("check passed: cargo test; 1"), "{answer}");
+        assert!(answer.contains("0 passed"), "{answer}");
+
+        let warned = format!(
+            "cat >&2 <<'END'\n    Checking x v0.1.0 (/x)\n{WARNING}warning: `x` (lib) generated 1 warning\nEND\n{PASS}"
+        );
+        let (_, code, answer) = run(&warned);
+        assert_eq!(code, Some(0), "{answer}");
+        assert!(answer.starts_with("check passed with warnings: "), "{answer}");
+        assert!(answer.contains("unused variable: `a`"), "{answer}");
+
+        let (_, code, answer) = run("echo 'error: no such thing' >&2\nexit 101\n");
+        assert_eq!(code, Some(101), "{answer}");
+        assert!(answer.starts_with("check failed: "), "{answer}");
+        assert!(answer.contains("error: no such thing"), "{answer}");
+
+        let (_, code, answer) = run(&format!("{PASS}kill -9 $$\n"));
+        assert_eq!(code, Some(82), "{answer}");
+        assert!(!answer.contains("check passed"), "{answer}");
+
+        let noise = "noise ".repeat(30);
+        let (sandbox, code, answer) = run(&format!(
+            "yes '{noise}' | head -c 60000 >&2\necho 'error: last' >&2\nexit 9\n"
+        ));
+        assert_eq!(code, Some(9), "{answer}");
+        assert!(answer.contains("error: last") && answer.len() <= 8_000, "{answer}");
+        assert!(answer.contains("not shown"), "{answer}");
+        assert_eq!(sandbox.bytes("stderr.log").len(), 60_000 + "error: last\n".len());
     }
 }

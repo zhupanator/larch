@@ -366,9 +366,6 @@ impl<'a> Checker<'a> {
                     self.review(pr, &head, review, &change, &mut absence).await
                 }
                 Mergeability::Conflict => Ok(blocked("conflict")),
-                Mergeability::Behind if !change.queue && change.stale_base => {
-                    Ok(blocked("stale_base"))
-                }
                 Mergeability::Behind if !change.queue => Ok(blocked("behind")),
                 mergeable => {
                     let line = self.ci_line((pr, &head), &change, false, &mut absence);

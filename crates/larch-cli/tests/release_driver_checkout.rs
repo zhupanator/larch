@@ -274,6 +274,7 @@ impl Prepared {
             0o644,
         );
         copy("Makefile");
+        copy("crates/larch-core/data/credential-names.mk");
         git(&checkout, &["add", "."]);
         git(&checkout, &["commit", "-qm", "base"]);
         let lagging = git(&checkout, &["rev-parse", "HEAD"]);

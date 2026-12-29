@@ -99,9 +99,9 @@ impl Checkout {
         environment: &[(&str, &Path)],
     ) -> Result<Output, String> {
         let output = without_credentials(
-            Command::new(self.root.join("scripts/larch.sh")),
+            Command::new(self.root.join("scripts/larch.sh")), // lint-subprocess-via-runner: ok the verified larch bootstrap checks the driver before each command of a step
             Needs::NestedLarch,
-        ) // lint-subprocess-via-runner: ok the verified larch bootstrap checks the driver before each command of a step
+        )
         .args(arguments)
         .current_dir(directory)
         .env("CLAUDE_PLUGIN_ROOT", &self.root)

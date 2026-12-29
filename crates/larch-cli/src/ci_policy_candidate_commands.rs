@@ -479,11 +479,18 @@ fn sha256_file(path: &Path) -> CandidateResult<String> {
 }
 
 fn read_binary_version(binary: &Path) -> CandidateResult<String> {
-    let mut child = without_credentials(Command::new(binary), Needs::Nothing) // lint-subprocess-via-runner: ok reads a caller-supplied bundle executable's own --version, mirroring the retired Python _read_binary_version; not a plugin-root larch program
+    let mut command = without_credentials(Command::new(binary), Needs::Nothing); // lint-subprocess-via-runner: ok reads a caller-supplied bundle executable's own --version, mirroring the retired Python _read_binary_version; not a plugin-root larch program
+    command
         .arg("--version")
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    if let Some(answer) = crate::commands::answered(&command) {
+        let output =
+            answer.map_err(|_| CandidateError::new("could not read bundle executable version"))?;
+        return version_text(output.status, &output.stdout);
+    }
+    let mut child = command
         .spawn()
         .map_err(|_| CandidateError::new("could not read bundle executable version"))?;
     let Some(status) = child
@@ -503,7 +510,11 @@ fn read_binary_version(binary: &Path) -> CandidateResult<String> {
             .read_to_end(&mut stdout)
             .map_err(|_| CandidateError::new("could not read bundle executable version"))?;
     }
-    let stdout = String::from_utf8_lossy(&stdout).into_owned();
+    version_text(status, &stdout)
+}
+
+fn version_text(status: std::process::ExitStatus, stdout: &[u8]) -> CandidateResult<String> {
+    let stdout = String::from_utf8_lossy(stdout).into_owned();
     if !status.success() || stdout.trim().is_empty() {
         return Err(CandidateError::new(
             "bundle executable version command failed",
@@ -520,6 +531,7 @@ mod tests {
         candidate_producer_ref, prepare_integration_artifact, promote_policy_candidate,
         stage_policy_candidate,
     };
+    use crate::commands::{answering, printed};
     use std::{fs, os::unix::fs::PermissionsExt as _, path::Path};
     use tempfile::TempDir;
 
@@ -675,44 +687,61 @@ mod tests {
 
     #[test]
     fn read_binary_version_reads_and_rejects_the_child_output() {
-        let _starts = larch_unit_test_starts::starting_programs();
-        let root = TempDir::new().expect("root");
-        let ok = root.path().join("ok");
-        executable_script(&ok, "#!/bin/sh\necho 'larch 9.9.9'\n");
+        let read = |answer: fn() -> std::io::Result<std::process::Output>| {
+            let (version, asked) = answering(
+                move |_| answer(),
+                || super::read_binary_version(Path::new("/bundle/larch")),
+            );
+            assert_eq!(asked, [["/bundle/larch", "--version"]]);
+            version
+        };
         assert_eq!(
-            super::read_binary_version(&ok).expect("version"),
+            read(|| printed(0, "larch 9.9.9\n")).expect("version"),
             "larch 9.9.9\n"
         );
-
-        let failing = root.path().join("bad");
-        executable_script(&failing, "#!/bin/sh\nexit 3\n");
         assert_eq!(
-            super::read_binary_version(&failing).expect_err("nonzero").0,
+            read(|| printed(3, "")).expect_err("nonzero").0,
             "bundle executable version command failed"
         );
-
-        let missing = root.path().join("missing");
         assert_eq!(
-            super::read_binary_version(&missing).expect_err("spawn").0,
+            read(|| Err(std::io::ErrorKind::NotFound.into()))
+                .expect_err("spawn")
+                .0,
             "could not read bundle executable version"
         );
-
         // Exit 0 but empty stdout is still a failed version read.
-        let empty = root.path().join("empty");
-        executable_script(&empty, "#!/bin/sh\nexit 0\n");
         assert_eq!(
-            super::read_binary_version(&empty).expect_err("empty").0,
+            read(|| printed(0, "")).expect_err("empty").0,
             "bundle executable version command failed"
         );
     }
 
     #[test]
     fn cli_wrappers_return_zero_on_success_and_one_on_failure() {
-        let _starts = larch_unit_test_starts::starting_programs();
         let root = TempDir::new().expect("root");
-        let larch = root.path().join("larch-bin");
+        let ((), asked) = answering(
+            |_| printed(0, "larch 1.0.0\n"),
+            || cli_wrappers(root.path()),
+        );
+        // The coverage build, the artifact made of it, and at the stage that artifact
+        // and the policy's copy.
+        let asks = [
+            "larch-bin",
+            "artifact/larch",
+            "artifact/larch",
+            "policy/larch",
+        ]
+        .map(|path| {
+            let path = root.path().join(path).display().to_string();
+            [path, "--version".to_owned()]
+        });
+        assert_eq!(asked, asks);
+    }
+
+    fn cli_wrappers(root: &Path) {
+        let larch = root.join("larch-bin");
         executable_script(&larch, "#!/bin/sh\necho 'larch 1.0.0'\n");
-        let artifact_dir = root.path().join("artifact");
+        let artifact_dir = root.join("artifact");
         let ok = PrepareRustIntegrationArtifactArgs {
             coverage_larch: larch,
             artifact_dir: artifact_dir.clone(),
@@ -723,8 +752,8 @@ mod tests {
         assert!(artifact_dir.join("larch").is_file());
 
         let bad = PrepareRustIntegrationArtifactArgs {
-            coverage_larch: root.path().join("absent"),
-            artifact_dir: root.path().join("artifact2"),
+            coverage_larch: root.join("absent"),
+            artifact_dir: root.join("artifact2"),
             source_sha: SOURCE_SHA.to_owned(),
             rust_inputs_sha256: INPUTS_SHA.to_owned(),
         };
@@ -732,7 +761,7 @@ mod tests {
 
         let stage = StageRustPolicyCandidateArgs {
             artifact_dir: artifact_dir.clone(),
-            policy_dir: root.path().join("policy"),
+            policy_dir: root.join("policy"),
             event_name: "push".to_owned(),
             ref_value: "refs/heads/main".to_owned(),
             source_sha: SOURCE_SHA.to_owned(),
@@ -740,13 +769,13 @@ mod tests {
         };
         assert_eq!(super::stage_rust_policy_candidate(&stage), 0);
         assert_eq!(
-            fs::read_to_string(root.path().join("policy/producer-ref")).expect("provenance"),
+            fs::read_to_string(root.join("policy/producer-ref")).expect("provenance"),
             format!("{TRUSTED_MAIN_PROVENANCE}\n")
         );
 
         let bad_stage = StageRustPolicyCandidateArgs {
             artifact_dir,
-            policy_dir: root.path().join("policy2"),
+            policy_dir: root.join("policy2"),
             event_name: "push".to_owned(),
             ref_value: "refs/heads/main".to_owned(),
             source_sha: "short".to_owned(),
@@ -755,8 +784,8 @@ mod tests {
         assert_eq!(super::stage_rust_policy_candidate(&bad_stage), 1);
 
         let bad_promote = PromoteRustPolicyCandidateArgs {
-            artifact_dir: root.path().join("policy"),
-            policy_dir: root.path().join("trusted"),
+            artifact_dir: root.join("policy"),
+            policy_dir: root.join("trusted"),
             source_sha: SOURCE_SHA.to_owned(),
             rust_inputs_sha256: INPUTS_SHA.to_owned(),
         };

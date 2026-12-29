@@ -2705,7 +2705,7 @@ fn extract_pending_archive(
             return Err(LifecycleError::new("archive member is truncated"));
         }
         output_file.flush().map_err(io_error)?;
-        output_file.sync_all().map_err(io_error)?;
+        larch_core::durable::flush(&output_file).map_err(io_error)?;
     }
     if expanded_bytes
         > compressed_size
@@ -2925,7 +2925,7 @@ fn create_archive(
     let gzip = archive.into_inner().map_err(io_error)?;
     let mut file = gzip.finish().map_err(io_error)?;
     file.flush().map_err(io_error)?;
-    file.sync_all().map_err(io_error)?;
+    larch_core::durable::flush(&file).map_err(io_error)?;
     let (archive_sha256, archive_size) = sha256_file(destination)?;
     Ok(ArchiveResult {
         archive_sha256,
@@ -3451,10 +3451,7 @@ fn remove_tree_strict(path: &Path) -> Result<(), LifecycleError> {
 
 #[cfg(unix)]
 fn sync_directory(path: &Path) -> Result<(), LifecycleError> {
-    File::open(path)
-        .map_err(io_error)?
-        .sync_all()
-        .map_err(io_error)
+    larch_core::durable::flush_directory(path).map_err(io_error)
 }
 
 #[cfg(not(unix))]
@@ -3498,7 +3495,7 @@ fn copy_tree(source: &Path, destination: &Path) -> Result<(), LifecycleError> {
             set_mode(&output, normalized_mode_from_metadata(&stable_metadata))?;
             output.write_all(&bytes).map_err(io_error)?;
             output.flush().map_err(io_error)?;
-            output.sync_all().map_err(io_error)?;
+            larch_core::durable::flush(&output).map_err(io_error)?;
         } else {
             return Err(LifecycleError::new("cache source contains an unsafe entry"));
         }

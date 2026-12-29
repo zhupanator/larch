@@ -1099,9 +1099,7 @@ fn clear_state_is_complete(text: &str) -> bool {
 
 fn sync_clear_parent(path: &Path) -> Result<(), StateMutationError> {
     let parent = path.parent().ok_or(StateMutationError::Failed)?;
-    File::open(parent)
-        .and_then(|directory| directory.sync_all())
-        .map_err(|_| StateMutationError::Failed)
+    larch_core::durable::flush_directory(parent).map_err(|_| StateMutationError::Failed)
 }
 
 /// Seed terminal state, returning the legacy `rewrite` or `seed` mode.
@@ -1520,7 +1518,7 @@ fn write_verified_unlinked_fd(
         || file.seek(SeekFrom::Start(0)).is_err()
         || file.write_all(payload.as_bytes()).is_err()
         || file.flush().is_err()
-        || file.sync_all().is_err()
+        || larch_core::durable::flush(&file).is_err()
         || file.seek(SeekFrom::Start(0)).is_err()
     {
         return false;

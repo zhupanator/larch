@@ -111,7 +111,7 @@ impl StopEvidence {
             .open(&self.path)
             .and_then(|mut file| {
                 file.write_all(format!("\n{json}\n").as_bytes())?;
-                file.sync_data()
+                crate::durable::flush_data(&file)
             })
             .is_ok()
     }

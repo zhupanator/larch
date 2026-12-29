@@ -1283,6 +1283,10 @@ fn atomic_write(root: &Path, relative: &str, content: &[u8]) -> Result<(), LintE
             .map_err(|error| {
                 LintError::new(format!("{relative}: cannot create temporary file: {error}"))
             })?;
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "this crate has no larch-core, and a developer's command writes the registry"
+        )]
         file.write_all(content)
             .and_then(|()| file.sync_all())
             .map_err(|error| {

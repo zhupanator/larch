@@ -2043,7 +2043,7 @@ pub fn write_payload_bytes_sidecar(path: &str, payload_bytes: u64) {
         return;
     };
     if writeln!(temporary, "{payload_bytes}").is_err()
-        || temporary.as_file().sync_all().is_err()
+        || larch_core::durable::flush(temporary.as_file()).is_err()
         || temporary.persist(target).is_err()
     {
         let _ignored = fs::remove_file(target);
@@ -2666,7 +2666,7 @@ fn write_text_atomic(target: &Path, text: &str) -> Result<(), String> {
     })?;
     temporary
         .write_all(text.as_bytes())
-        .and_then(|()| temporary.as_file().sync_all())
+        .and_then(|()| larch_core::durable::flush(temporary.as_file()))
         .map_err(|error| format!("cannot write {}: {error}", target.display()))?;
     temporary
         .persist(target)

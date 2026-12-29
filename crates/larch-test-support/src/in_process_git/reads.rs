@@ -58,6 +58,7 @@ impl Call<'_> {
             unsupported("status without --porcelain or of some paths");
         }
         let repository = self.open()?;
+        super::check_skipped(&repository)?;
         let mut options = StatusOptions::new();
         options.include_untracked(true).renames_head_to_index(true);
         let mut tracked = String::new();

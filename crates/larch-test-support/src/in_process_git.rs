@@ -28,6 +28,9 @@ const EMAIL: &str = "fixture@example.invalid";
 /// so the same setup gives the same ids each time.
 const DATE: i64 = 981_173_106;
 
+/// The bit of an index entry for `update-index --skip-worktree`.
+const SKIP_WORKTREE: u16 = 0x4000;
+
 /// What a command prints, or why `git` would refuse it.
 type Answer = Result<String, String>;
 
@@ -197,6 +200,7 @@ impl<'a> Call<'a> {
     /// would run a program of the repository is refused.
     fn open_to_change(&self) -> Result<Repository, String> {
         let repository = self.open()?;
+        check_skipped(&repository)?;
         if let Ok(hooks) = repository.commondir().join("hooks").read_dir() {
             for hook in hooks {
                 let name = hook.map_err(failed)?.file_name();
@@ -251,7 +255,12 @@ fn check_settings(config: &Config) -> Result<(), String> {
             | ("remote", false, "url" | "fetch")
             | ("branch", false, "remote" | "merge")
             // What a server allows a client to ask for, and larch's own.
-            | ("uploadpack" | "larch", ..) => true,
+            | (
+                "uploadpack",
+                true,
+                "allowanysha1inwant" | "allowreachablesha1inwant" | "allowtipsha1inwant" | "allowfilter",
+            )
+            | ("larch", ..) => true,
             _ => false,
         };
         if !known {
@@ -279,6 +288,22 @@ fn check_attributes(repository: &Repository) -> Result<(), String> {
     }
     if there {
         unsupported("a command under attributes");
+    }
+    Ok(())
+}
+
+/// Refuse to look for changes where a file is missing that the index says to skip:
+/// libgit2 takes it for deleted, and `git` doesn't.
+#[track_caller]
+fn check_skipped(repository: &Repository) -> Result<(), String> {
+    let Some(top) = repository.workdir() else {
+        return Ok(());
+    };
+    for entry in repository.index().map_err(said)?.iter() {
+        let path = top.join(String::from_utf8_lossy(&entry.path).as_ref());
+        if entry.flags_extended & SKIP_WORKTREE != 0 && path.symlink_metadata().is_err() {
+            unsupported("a look for changes where a skipped file is missing");
+        }
     }
     Ok(())
 }

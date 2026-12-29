@@ -16,7 +16,7 @@ use serde::Deserialize;
 use super::larch_runtime_entrypoint::{LAUNCHER_PATH, runs_program};
 use crate::{
     Finding, LintError, RepoPath, Repository, Rule, RuleMetadata, RuleOutput,
-    syntax::{executable_index, markdown_shell_commands},
+    syntax::{FenceState, MarkdownDocument, executable_index, markdown_shell_commands},
 };
 
 const NAME: &str = "skill-structure";
@@ -57,6 +57,11 @@ enum PinKind {
     PathNotDir,
     LineStartsWith,
     LineNotStartsWith,
+    /// No tracked file under `path` matches the regex, except those in `allow`.
+    TreeAbsent,
+    /// Git's index has nothing at or below `path`, though a sparse checkout may
+    /// leave it out of the folder. Files that Git doesn't track are allowed.
+    IndexAbsent,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize)]
@@ -97,6 +102,13 @@ struct Pin {
     count_unit: CountUnit,
     #[serde(default)]
     match_mode: MatchMode,
+    /// Read only the text below this heading line, up to the next `## `
+    /// heading. A line in a fenced code block is no heading.
+    #[serde(default)]
+    section: String,
+    /// Files, and directories with all below them, that a `tree_absent` pin skips.
+    #[serde(default)]
+    allow: Vec<String>,
 }
 
 impl Rule for SkillStructureRule {
@@ -205,7 +217,20 @@ fn validate_pin(pin: &Pin, line_number: usize) -> Result<(), LintError> {
     if pin.id.is_empty() {
         return Err(invalid("has an empty id"));
     }
-    RepoPath::parse(&pin.path).map_err(|_| invalid("has an unsafe path"))?;
+    if !(matches!(pin.kind, PinKind::TreeAbsent) && pin.path == ".") {
+        RepoPath::parse(&pin.path).map_err(|_| invalid("has an unsafe path"))?;
+    }
+    if !pin.allow.is_empty() && !matches!(pin.kind, PinKind::TreeAbsent) {
+        return Err(invalid("may use allow only with tree_absent"));
+    }
+    if !pin.section.is_empty()
+        && !matches!(
+            pin.kind,
+            PinKind::Contains | PinKind::Absent | PinKind::RegexContains | PinKind::RegexAbsent
+        )
+    {
+        return Err(invalid("may use section only with a text or regex predicate"));
+    }
     match pin.kind {
         PinKind::SameLine if pin.tokens.is_empty() => {
             return Err(invalid("requires non-empty tokens"));
@@ -214,6 +239,7 @@ fn validate_pin(pin: &Pin, line_number: usize) -> Result<(), LintError> {
         | PinKind::PathAbsent
         | PinKind::PathIsDir
         | PinKind::PathNotDir
+        | PinKind::IndexAbsent
         | PinKind::SameLine => {}
         PinKind::Ordered | PinKind::AdjacentPairCountAtLeast => {
             if pin.needle.is_empty() || pin.needle2.is_empty() {
@@ -264,6 +290,17 @@ fn evaluate(
     pin: &Pin,
     findings: &mut Vec<Finding>,
 ) -> Result<(), LintError> {
+    if matches!(pin.kind, PinKind::TreeAbsent) {
+        return evaluate_tree_absent(repository, pin, findings);
+    }
+    if matches!(pin.kind, PinKind::IndexAbsent) {
+        let below = format!("{}/", pin.path);
+        let mut indexed = repository.committed_paths().iter().map(RepoPath::as_str);
+        if indexed.any(|path| path == pin.path || path.starts_with(&below)) {
+            findings.push(finding(pin, 1, "retired path is tracked"));
+        }
+        return Ok(());
+    }
     let path = RepoPath::parse(&pin.path)?;
     let exists = repository.paths().binary_search(&path).is_ok();
     let directory = is_directory(repository, &pin.path);
@@ -275,7 +312,69 @@ fn evaluate(
         return Ok(());
     }
     let source = repository.read_utf8(&path)?;
-    evaluate_text_contract(repository, pin, &source, findings)
+    if pin.section.is_empty() {
+        return evaluate_text_contract(repository, pin, &source, findings);
+    }
+    let Some(body) = section(&source, &pin.section) else {
+        findings.push(finding(pin, 1, "required section is missing"));
+        return Ok(());
+    };
+    evaluate_text_contract(repository, pin, body, findings)
+}
+
+/// Return the text between a heading and the next `## ` heading.
+fn section<'source>(source: &'source str, heading: &str) -> Option<&'source str> {
+    let mut start = None;
+    let mut offset = 0;
+    let document = MarkdownDocument::new(source);
+    for (line, parsed) in source.split_inclusive('\n').zip(document.lines()) {
+        match start {
+            _ if parsed.fence_state() != FenceState::Outside => {}
+            None if line.trim_end() == heading => start = Some(offset + line.len()),
+            Some(start) if line.starts_with("## ") => return Some(&source[start..offset]),
+            _ => {}
+        }
+        offset += line.len();
+    }
+    start.map(|start| &source[start..])
+}
+
+fn evaluate_tree_absent(
+    repository: &Repository,
+    pin: &Pin,
+    findings: &mut Vec<Finding>,
+) -> Result<(), LintError> {
+    let expression = pin_regex(pin)?;
+    let below = |path: &str, root: &str| {
+        path.strip_prefix(root)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+    };
+    for path in repository.paths() {
+        let raw = path.as_str();
+        // The manifest spells every retired token.
+        if raw == MANIFEST_PATH
+            || !repository.is_committed(path)
+            || (pin.path != "." && !below(raw, &pin.path))
+            || pin.allow.iter().any(|allowed| below(raw, allowed))
+        {
+            continue;
+        }
+        let bytes = repository.read_bytes(path)?;
+        let source = String::from_utf8_lossy(&bytes);
+        if let Some(found) = expression.find(&source) {
+            findings.push(Finding::new(
+                raw,
+                offset_line_number(&source, found.start()),
+                format!("{}: forbidden regex matches", pin.id),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn pin_regex(pin: &Pin) -> Result<Regex, LintError> {
+    Regex::new(&pin.needle)
+        .map_err(|error| LintError::new(format!("pin {:?} has an invalid regex: {error}", pin.id)))
 }
 
 fn evaluate_path_contract(
@@ -373,14 +472,15 @@ fn evaluate_text_contract(
         PinKind::PathExists
         | PinKind::PathAbsent
         | PinKind::PathIsDir
-        | PinKind::PathNotDir => unreachable!("path predicates return before source loading"),
+        | PinKind::PathNotDir
+        | PinKind::IndexAbsent
+        | PinKind::TreeAbsent => unreachable!("path predicates return before source loading"),
     }
     Ok(())
 }
 
 fn evaluate_regex(pin: &Pin, source: &str, findings: &mut Vec<Finding>) -> Result<(), LintError> {
-    let expression = Regex::new(&pin.needle)
-        .map_err(|error| LintError::new(format!("pin {:?} has an invalid regex: {error}", pin.id)))?;
+    let expression = pin_regex(pin)?;
     let matched = expression.find(source);
     if matches!(pin.kind, PinKind::RegexContains) && matched.is_none() {
         findings.push(finding(pin, 1, "required regex does not match"));

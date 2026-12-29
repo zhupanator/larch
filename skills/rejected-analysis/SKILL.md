@@ -239,7 +239,7 @@ Report success counters only when all conditions are clear and `record` reports 
 
 ## Implementation files
 
-- `scripts/test-rejected-analysis.sh` (contract: `scripts/test-rejected-analysis.md`) is the offline structural harness for this skill.
+- `crates/larch-lint/config/skill-structure-pins.jsonl` pins the text of this skill.
 
 ## NEVER
 

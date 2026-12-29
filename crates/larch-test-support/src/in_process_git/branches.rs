@@ -233,7 +233,11 @@ impl Call<'_> {
         let [name, target] = parsed.only_names() else {
             unsupported("symbolic-ref but to set one");
         };
-        self.open()?
+        let repository = self.open()?;
+        if name.starts_with("refs/heads/") || named_by(&repository, target)? != *target {
+            unsupported("a branch that is a symbolic ref");
+        }
+        repository
             .reference_symbolic(name, target, true, "")
             .map_err(said)?;
         Ok(String::new())

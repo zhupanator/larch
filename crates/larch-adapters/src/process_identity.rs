@@ -12,14 +12,6 @@ use larch_core::{
 };
 
 const SYSTEM_HOST_UTILITY_PATH: &str = "/usr/bin:/bin";
-/// How much one utility may print.
-const ANSWER_LIMIT: NonZeroUsize = NonZeroUsize::new(1024 * 1024).unwrap();
-/// How much `ps` may print of every process with its arguments.
-///
-/// One process alone may have 1 MiB of them. On a Mac with several builds the
-/// list passed half of that, and a list that is cut counts as none. Only what is
-/// printed takes memory.
-const PROCESS_LIST_LIMIT: NonZeroUsize = NonZeroUsize::new(64 * 1024 * 1024).unwrap();
 #[cfg(target_os = "macos")]
 use nix::errno::Errno;
 use nix::{
@@ -36,6 +28,15 @@ use std::{
     sync::Arc,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+
+/// How much one utility may print.
+const ANSWER_LIMIT: NonZeroUsize = NonZeroUsize::new(1024 * 1024).unwrap();
+/// How much `ps` may print of every process with its arguments.
+///
+/// One process alone may have 1 MiB of them. On a Mac with several builds the
+/// list passed half of that, and a list that is cut counts as none. The buffer
+/// grows on demand.
+const PROCESS_LIST_LIMIT: NonZeroUsize = NonZeroUsize::new(64 * 1024 * 1024).unwrap();
 
 #[cfg(unix)]
 use std::collections::{BTreeMap, BTreeSet};

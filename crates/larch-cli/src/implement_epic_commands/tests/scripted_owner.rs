@@ -39,6 +39,7 @@ mod scripted_owner_tests {
     mod clean_first;
     mod first_job;
     mod programs;
+    mod with_real_programs;
     use first_job::Jobs;
 
     use larch_core::{
@@ -944,13 +945,7 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
 
     // Acceptance 4: the whole step, landed by its owner, every round file
     // on the PR.
-    fn a_step_to_its_landing(kind: ForgeKind) {
-        // On GitHub with real programs: no fake proves that larch's clones, a
-        // reviewer's checkouts, the pushed fix and the clean-up fit together.
-        let owner = match kind {
-            ForgeKind::GitHub => Owner::real(kind),
-            ForgeKind::GitLab => Owner::new(kind),
-        };
+    fn a_step_to_its_landing(owner: Owner) {
         let (owner, head) = a_checked_step(owner);
         land_and_hand_back(&owner, &head);
         owner.every_round_file_posted();
@@ -1030,13 +1025,8 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
     }
 
     #[test]
-    fn a_scripted_owner_lands_its_step_on_github() {
-        a_step_to_its_landing(ForgeKind::GitHub);
-    }
-
-    #[test]
     fn a_scripted_owner_lands_its_step_on_gitlab() {
-        a_step_to_its_landing(ForgeKind::GitLab);
+        a_step_to_its_landing(Owner::new(ForgeKind::GitLab));
     }
 
     /// Past the fixer limit at round 1's fix: the decisions posted, the

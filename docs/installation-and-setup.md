@@ -486,7 +486,7 @@ When a larch bug blocks your work, its fix is merged and no release has it yet, 
 
 You need an Apple Silicon Mac, Rust, the Xcode command line tools and 4 GiB of free disk for the build. A copy takes about 130 MB, and each larch command run from it starts about 0.15 seconds later, because its executable is checked first.
 
-**Build.** In a separate clone of `zhupanov/larch`, not of a fork, check out the installed release's tag and adapt each merged fix to it. Every commit needs both lines below in its message. `-x` writes the second. Leave `plugin/` unchanged, because the build generates it. For a later fix, start from the source of the earlier copy, and name every fix the new copy holds.
+**Build.** In a separate clone of `zhupanator/larch`, not of a fork, check out the installed release's tag and adapt each merged fix to it. Every commit needs both lines below in its message. `-x` writes the second. Leave `plugin/` unchanged, because the build generates it. For a later fix, start from the source of the earlier copy, and name every fix the new copy holds.
 
 ```text
 Regression-test: <what to run>

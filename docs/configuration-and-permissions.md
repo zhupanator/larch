@@ -426,6 +426,17 @@ them.
 See the [Google ADC security contract](security/supply-chain-credentials-and-services.md#google-application-default-credentials)
 for the canonical trust boundary.
 
+### List settings by name only
+
+A shell can hold a credential under any name, `LARCH_*` included, and in an
+agent's session what a command prints goes to the model's provider. `env`,
+`printenv`, `export -p`, and `set` without arguments print every value, also
+through `grep`. List names only:
+
+```bash
+awk 'BEGIN { for (name in ENVIRON) print name }' | grep '^LARCH' | sort
+```
+
 ### GitHub CLI authentication
 
 Rust GitHub service calls acquire their credential by invoking the fixed

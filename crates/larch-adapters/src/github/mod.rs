@@ -443,6 +443,15 @@ impl OctocrabGitHubService {
         self
     }
 
+    /// Whether `url` is on the origin this service asks: GitHub's API.
+    pub(crate) fn is_api_origin(&self, url: &Url) -> bool {
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(base) = &self.test_continuation_base {
+            return base.origin() == url.origin();
+        }
+        self.api_base.origin() == url.origin()
+    }
+
     /// Resolve a response-supplied pagination or redirect continuation and
     /// require it to stay on the approved starting origin.
     ///

@@ -35,6 +35,8 @@ pub const VALIDATION: &[&str] = &[
     "Makefile",
     "agent-lint.toml",
     "clippy.toml",
+    "crates/larch-core/data/credential-names.mk",
+    "crates/larch-core/src/credential_names.rs",
     "crates/larch-test-support/isolation",
     "crates/larch-validate",
     "deny.toml",
@@ -208,6 +210,17 @@ mod tests {
             .map(ToOwned::to_owned)
             .chain(hooks)
             .collect();
+        // What `rustc` compiles into the driver from beside it.
+        let main = include_str!("main.rs");
+        let beside = main
+            .lines()
+            .filter_map(|line| line.strip_prefix("#[path = \"../../")?.strip_suffix("\"]"));
+        for path in beside {
+            let path = format!("crates/{path}");
+            assert!(VALIDATION.contains(&path.as_str()), "{path}");
+        }
+        assert!(VALIDATION.contains(&"crates/larch-core/src/credential_names.rs"));
+        assert!(VALIDATION.contains(&"crates/larch-core/data/credential-names.mk"));
         for known in ["scripts/larch.sh", "scripts/validate-changed-files.sh"] {
             assert!(scripts.iter().any(|script| script == known), "{scripts:?}");
         }

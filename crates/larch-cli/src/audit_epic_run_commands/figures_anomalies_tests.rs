@@ -50,12 +50,12 @@ mod audit_epic_run_anomalies_tests {
                 ],
             );
             let (_, url, _) = epic_names(kind);
-            github.add_issue("zhupanov/larch#40", "The queue", "Stood still");
-            github.add_issue("zhupanov/larch#41", "The lock", "Fixes #40");
-            github.add_issue("zhupanov/larch#42", "Relays", &format!("Seen in {url}."));
-            github.add_issue("zhupanov/larch#43", "The reviewer", "Said nothing");
+            github.add_issue("zhupanator/larch#40", "The queue", "Stood still");
+            github.add_issue("zhupanator/larch#41", "The lock", "Fixes #40");
+            github.add_issue("zhupanator/larch#42", "Relays", &format!("Seen in {url}."));
+            github.add_issue("zhupanator/larch#43", "The reviewer", "Said nothing");
             let mut state = github.state();
-            for issue in ["zhupanov/larch#41", "zhupanov/larch#43"] {
+            for issue in ["zhupanator/larch#41", "zhupanator/larch#43"] {
                 state.issues.get_mut(issue).expect("an issue").open = false;
             }
         })
@@ -109,7 +109,7 @@ mod audit_epic_run_anomalies_tests {
                 last(ONE),
                 [
                     "worth a look".to_owned(),
-                    format!("names zhupanov/larch#40: {ONE} A3"),
+                    format!("names zhupanator/larch#40: {ONE} A3"),
                     format!("`anomalies:{ONE}#A3`"),
                 ]
             );
@@ -131,7 +131,7 @@ mod audit_epic_run_anomalies_tests {
                 last(TWO),
                 [
                     "explicit fix".to_owned(),
-                    format!("zhupanov/larch#43: {TWO} A3"),
+                    format!("zhupanator/larch#43: {TWO} A3"),
                     format!("`anomalies:{TWO}#A3`"),
                 ]
             );

@@ -14,7 +14,7 @@ resolver = "3"
 [workspace.package]
 edition = "2024"
 license = "MIT"
-repository = "https://github.com/zhupanov/larch"
+repository = "https://github.com/zhupanator/larch"
 rust-version = "1.100.1"
 version = "61.2.1"
 

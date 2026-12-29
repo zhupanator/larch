@@ -9,12 +9,25 @@
 use crate::{
     forge::{EpicRef, Forge},
     gitlab::{GitLabHost, GitLabReference},
+    present_repository,
 };
 use regex::Regex;
 use std::sync::LazyLock;
 
 /// The host of every GitHub reference.
 pub const GITHUB_HOST: &str = "github.com";
+
+/// `name`, a repository or something in it, under larch's present name where
+/// it is `on_github` and has the one from before the move.
+#[must_use]
+pub fn present_name(on_github: bool, name: &str) -> String {
+    let (project, rest) = name.split_at(name.find(['#', '!']).unwrap_or(name.len()));
+    if on_github {
+        format!("{}{rest}", present_repository(project))
+    } else {
+        name.to_owned()
+    }
+}
 
 /// A URL, or a reference's path, sigil and number. A comma ends a URL, since
 /// one may separate it from the next reference with no space.
@@ -107,7 +120,8 @@ fn reference_named(
     }
 }
 
-/// Everything `text`, of the GitHub repository `home`, names, in its order.
+/// Everything `text`, of the GitHub repository `home`, names, in its order,
+/// what is larch's own under its present name.
 #[must_use]
 pub fn mentions(text: &str, home: &str) -> Vec<Mention> {
     let mut found: Vec<Mention> = Vec::new();
@@ -145,6 +159,7 @@ pub fn mentions(text: &str, home: &str) -> Vec<Mention> {
         let Some((host, reference)) = named else {
             continue;
         };
+        let reference = present_name(host.as_deref() == Some(GITHUB_HOST), &reference);
         let mut mention = Mention {
             host,
             reference,
@@ -226,6 +241,22 @@ mod tests {
             let (closed, named) = read(text);
             assert_eq!(closed, closes, "{text}");
             assert_eq!(named, refers, "{text}");
+        }
+    }
+
+    #[test]
+    fn what_is_larchs_own_has_its_present_name() {
+        for (text, named) in [
+            (
+                "zhupanov/larch#7, https://github.com/Zhupanov/larch/issues/8",
+                &["zhupanator/larch#7", "zhupanator/larch#8"][..],
+            ),
+            (
+                "zhupanov/larch-x#7 https://gl.example.com/zhupanov/larch/-/issues/7",
+                &["zhupanov/larch-x#7", "gl.example.com zhupanov/larch#7"],
+            ),
+        ] {
+            assert_eq!(read(text).1, named, "{text}");
         }
     }
 

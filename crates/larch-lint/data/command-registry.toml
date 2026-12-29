@@ -7418,6 +7418,15 @@ clean_install_test = "clean-install-implement-epic-loop-hold"
 
 [[commands]]
 domain = "implement-epic"
+verb = "loop-relocate"
+machine_stdout = false
+owner = "rust"
+planning_issue = 10130
+migration_issue = 10130
+clean_install_test = "clean-install-implement-epic-loop-relocate"
+
+[[commands]]
+domain = "implement-epic"
 verb = "merge-target"
 machine_stdout = false
 owner = "rust"

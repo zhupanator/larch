@@ -16,7 +16,7 @@ use std::{
 use std::os::unix::fs::PermissionsExt as _;
 
 use jiff::Timestamp;
-use larch_core::private_atomic_write;
+use larch_core::{present_repository, private_atomic_write};
 use serde_json::{Map, Value, json};
 use sha2::{Digest as _, Sha256};
 
@@ -494,7 +494,7 @@ fn load_state(path: &Path, repo: &str) -> Result<Option<ValidateMergedState>, St
     let stored_repo = object.get("repo").and_then(Value::as_str).ok_or_else(|| {
         "committed state marker has an unsupported schema or foreign repository".to_owned()
     })?;
-    if schema_version != STATE_SCHEMA_VERSION || stored_repo != repo {
+    if schema_version != STATE_SCHEMA_VERSION || present_repository(stored_repo) != repo {
         return Err(
             "committed state marker has an unsupported schema or foreign repository".to_owned(),
         );

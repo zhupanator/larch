@@ -2263,7 +2263,7 @@ mod gitlab_tests {
     #[test]
     // One scripted conversation keeps the request order readable end to end.
     #[allow(clippy::too_many_lines)]
-    fn the_run_forge_reads_no_resolution_on_a_failed_lookup_and_flags_a_stale_base() {
+    fn the_run_forge_reads_no_resolution_on_a_failed_lookup_and_a_base_gitlab_insists_on() {
         use larch_core::implement_epic::forge::{Mergeability, ReviewKind, RunForge};
         let approvals = format!("{P}/merge_requests/7/approvals");
         let issue = r#"{"id":1003,"iid":3,"project_id":42,"title":"Issue 3","description":"b",
@@ -2351,10 +2351,10 @@ mod gitlab_tests {
             .expect("change");
         assert_eq!(
             change.mergeable,
-            Mergeability::Behind,
-            "the base moved past the head"
+            Mergeability::Clean,
+            "GitLab merges it though the base moved past the head"
         );
-        assert!(change.stale_base, "behind for a stale base alone");
+        assert!(!change.behind, "a merge commit needs no rebase");
         let owed = harness
             .run(forge.read_change("group/sub/project!7"))
             .expect("owed");
@@ -2363,8 +2363,10 @@ mod gitlab_tests {
         };
         assert_eq!(review.kind, ReviewKind::Approval);
         assert_eq!(review.approvals_left, Some(1));
-        assert!(owed.behind, "an owed approval hides no stale base");
-        assert!(!owed.stale_base, "the project's method insists on it");
+        assert!(
+            owed.behind,
+            "the project's method insists on it, whatever the owed approval hides"
+        );
         assert!(
             harness
                 .run(forge.read_change("group/sub/project!7"))

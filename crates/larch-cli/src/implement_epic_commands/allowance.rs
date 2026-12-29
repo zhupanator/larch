@@ -669,6 +669,8 @@ pub enum Left {
     Steps(usize),
     Exhausted(usize),
     Unknown(String),
+    /// The epic's repository has moved, so its steps done can't be read.
+    Uncounted,
 }
 
 /// What is left of the limit of the loop in `dir`, `body` the epic's
@@ -698,7 +700,7 @@ impl Left {
         match self {
             Self::Unlimited => String::new(),
             Self::Steps(left) => format!(" --limit {left}"),
-            Self::Exhausted(_) | Self::Unknown(_) => NEW_LIMIT.to_owned(),
+            Self::Exhausted(_) | Self::Unknown(_) | Self::Uncounted => NEW_LIMIT.to_owned(),
         }
     }
 
@@ -716,6 +718,9 @@ impl Left {
                     "exhausted\tthe allowance of {n} steps is exhausted: {next}\tcontinuation{named}"
                 )
             }
+            Self::Uncounted => format!(
+                "unknown\tthe epic's repository has moved, so what is left of the limit can't be counted: {next}\tcontinuation{named}"
+            ),
             Self::Unknown(why) => format!(
                 "unknown\t{why}: restore that record and run `loop-end` again, or {next}\tcontinuation{named}"
             ),

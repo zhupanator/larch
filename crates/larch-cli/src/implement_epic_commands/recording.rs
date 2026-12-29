@@ -207,9 +207,7 @@ pub(super) fn record_beside(run: &Run, step: &str, dir: &Path, beside: &mut Vec<
     // read leaves the whole record to be made again.
     let fixers = fixer_lines(dir, step)?;
     let dirs = step_dirs(run, step)?;
-    let recorded = fs::read_to_string(dir.join(RECORDED)).unwrap_or_default();
-    if let Some(last) = recording::last_record(&recorded)
-        && last.replays(&digest, modified(&file)?)
+    if let Some(last) = last_receipt(dir, &digest, modified(&file)?)
         // Refused when another hand-back's recording is unfinished.
         && unfinished::resumed(run, step, dir, &digest)?.is_none()
     {
@@ -611,6 +609,28 @@ pub(super) fn read_handback(dir: &Path) -> Result<(PathBuf, Vec<u8>), String> {
     let file = dir.join("handback.md");
     let bytes = fs::read(&file).map_err(|error| format!("{}: {error}", file.display()))?;
     Ok((file, bytes))
+}
+
+/// The last receipt in the step directory `dir`, when it is that of the
+/// hand-back of `digest`, last written at `written`, and not written since.
+fn last_receipt(dir: &Path, digest: &str, written: jiff::Timestamp) -> Option<RecordLine> {
+    let recorded = fs::read_to_string(dir.join(RECORDED)).unwrap_or_default();
+    recording::last_record(&recorded).filter(|last| last.replays(digest, written))
+}
+
+/// Whether the hand-back in `dir` was recorded whole and not written since, by
+/// the receipts in the step directories `receipts`, each some run's of the step.
+///
+/// # Errors
+/// Names a file that can't be read.
+pub(super) fn is_recorded(dir: &Path, receipts: &[PathBuf]) -> Result<bool, String> {
+    let (file, bytes) = read_handback(dir)?;
+    let (digest, written) = (recording::digest(&bytes), modified(&file)?);
+    let begun = unfinished::read(dir)?.is_some_and(|kept| kept.digest == digest);
+    Ok(!begun
+        && receipts
+            .iter()
+            .any(|dir| last_receipt(dir, &digest, written).is_some()))
 }
 
 /// The line for a hand-back at `resolved` recorded whole as `last` and not

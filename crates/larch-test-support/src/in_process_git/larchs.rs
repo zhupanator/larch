@@ -1,6 +1,8 @@
 //! The forms that larch itself starts and no setup of a test needs.
 
-use std::{fmt::Write as _, fs, io::Write as _, path::Path};
+use std::{
+    ffi::OsStr, fmt::Write as _, fs, io::Write as _, os::unix::ffi::OsStrExt as _, path::Path,
+};
 
 use git2::{Delta, Direction, FetchOptions, Oid, Remote, Repository};
 
@@ -86,12 +88,12 @@ impl Call<'_> {
         let mut printed = String::new();
         for change in changes.deltas() {
             let path = change.old_file().path_bytes().unwrap_or_default();
-            let path = String::from_utf8_lossy(path).into_owned();
             // `git` skips a file that the index says to skip, there or not.
-            let entry = index.get_path(Path::new(&path), 0);
+            let entry = index.get_path(Path::new(OsStr::from_bytes(path)), 0);
             if entry.is_some_and(|entry| entry.flags_extended & SKIP_WORKTREE != 0) {
                 continue;
             }
+            let path = String::from_utf8_lossy(path).into_owned();
             if path.contains(|character: char| character != ' ' && !character.is_ascii_graphic())
                 || path.contains(['"', '\\'])
             {

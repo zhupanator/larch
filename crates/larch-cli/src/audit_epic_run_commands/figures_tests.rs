@@ -18,6 +18,7 @@ pub(super) mod audit_epic_run_figures_tests {
         audit_epic_run::figures::run::{Run, cell},
         implement_epic::{cost::prices::PriceTable, forge::ForgeKind},
     };
+    use larch_test_support::prepared;
     use std::{collections::BTreeMap, ffi::OsString, fs};
 
     /// A fixture's input and expected files.
@@ -75,9 +76,16 @@ composer-3\tsubscription\t0\t0\t0\t0\t0\t-\t-
         PriceTable::parse(PRICES).expect("prices")
     }
 
-    /// The fixture's epic on one fake forge, read into a run directory.
+    /// The fixture's epic on one fake forge, read into a run directory. The first
+    /// test of a fixture reads it, and the others have a copy.
     pub fn world(kind: ForgeKind, fixture: Fixture) -> World {
-        world_with(kind, fixture, |_| {})
+        let key = format!("{kind:?} {}", fixture[0]);
+        let (run, ()) = prepared(&key, |run| {
+            let world = filled(fixture, |body| World::on(kind, body, run.to_owned()));
+            world.fresh_run();
+            world.read();
+        });
+        filled(fixture, |body| World::on(kind, body, run.path().to_owned()))
     }
 
     /// [`world`], whose forge `prepare` filled before it was read.
@@ -89,7 +97,12 @@ composer-3\tsubscription\t0\t0\t0\t0\t0\t-\t-
     }
 
     /// The fixture's epic on one fake forge, not read yet.
-    pub fn unread(kind: ForgeKind, [input, ..]: Fixture) -> World {
+    pub fn unread(kind: ForgeKind, fixture: Fixture) -> World {
+        filled(fixture, |body| World::new(kind, body))
+    }
+
+    /// The world that `new` makes of the fixture's body, with its comments.
+    fn filled([input, ..]: Fixture, new: impl FnOnce(&str) -> World) -> World {
         let mut parts = input
             .strip_prefix("=== ")
             .expect("a first mark")
@@ -97,7 +110,7 @@ composer-3\tsubscription\t0\t0\t0\t0\t0\t-\t-
             .map(|part| part.split_once('\n').expect("a mark's text"));
         let (mark, body) = parts.next().expect("a body");
         assert_eq!(mark, "body");
-        let world = World::new(kind, body);
+        let world = new(body);
         for (id, (mark, text)) in (1..).zip(parts) {
             world.post(
                 &id.to_string(),

@@ -397,6 +397,36 @@ fn the_claude_reviewers_are_claude_with_read_only_tools_and_their_own_pins() {
     }
 }
 
+/// A git hook names its repository in the environment.
+#[test]
+fn the_repository_the_callers_environment_names_is_never_read() {
+    let world = World::on("github");
+    let other = world.path("other");
+    fs::create_dir(&other).expect("other");
+    let at = other.to_str().expect("path");
+    world.git(&["init", "-q", "-b", "main", at]);
+    world.write("other/other.txt", "other\n");
+    world.git(&["-C", at, "add", "-A"]);
+    world.git(&["-C", at, "commit", "-qm", "other"]);
+    let git_dir = format!("{at}/.git");
+    let index = format!("{git_dir}/index");
+    let hook = [
+        ("GIT_DIR", git_dir.as_str()),
+        ("GIT_WORK_TREE", at),
+        ("GIT_INDEX_FILE", index.as_str()),
+    ];
+    let (code, stdout, stderr) = world.run(&CODEX, &hook);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert_eq!(
+        world.read("run/panel/snapshot"),
+        format!("snapshot commit {} checkout\n", world.head)
+    );
+    assert_eq!(world.clone_head("codex"), world.head);
+    let clone = world.clone_of("codex");
+    assert!(clone.join("skills/implement-epic/SKILL.md").is_file());
+    assert!(!clone.join("other.txt").exists());
+}
+
 #[test]
 fn four_first_calls_at_once_share_one_snapshot() {
     for forge in ["github", "gitlab"] {

@@ -593,11 +593,13 @@ fn require_pristine(worktree: &Path) -> Result<(), String> {
 #[cfg(test)]
 pub mod tests {
     use super::*;
-    use crate::programs::programs;
+    use larch_test_support::{
+        AnsweringRunner, ProcessOutputBuilder, RunFolder, git, git_try, prepared,
+    };
     use std::{
         cell::Cell,
         os::unix::fs::{PermissionsExt as _, symlink},
-        process::Command,
+        sync::Arc,
         time::SystemTime,
     };
 
@@ -617,7 +619,7 @@ pub mod tests {
     const LIBRARY: &str = "target/release/library";
 
     pub struct Fixture {
-        pub directory: tempfile::TempDir,
+        pub directory: RunFolder,
         runtime: LarchRuntime,
         pub cancellation: Cancellation,
         runner: Programs,
@@ -632,31 +634,17 @@ pub mod tests {
 
     impl Fixture {
         pub fn new() -> Self {
-            let directory = tempfile::tempdir().expect("directory");
-            let repo = directory.path().join("repo");
-            fs::create_dir(&repo).expect("repository directory");
-            git(&repo, &["init", "--quiet", "--initial-branch=main"]);
-            git(&repo, &["config", "user.email", "test@example.invalid"]);
-            git(&repo, &["config", "user.name", "Larch Test"]);
-            fs::write(repo.join(".gitignore"), "/target/\n/plugin/\n").expect("ignore file");
-            fs::write(repo.join("same.rs"), "same\n").expect("source");
-            fs::write(repo.join("LICENSE"), "license\n").expect("license");
-            git(&repo, &["add", "--all"]);
-            git(&repo, &["commit", "--quiet", "-m", "release"]);
-            let early = git(&repo, &["rev-parse", "HEAD"]);
-            let empty = ["commit", "--quiet", "--allow-empty", "-m", "squash merge"];
-            git(&repo, &empty);
-            let merged = git(&repo, &["rev-parse", "HEAD"]);
-            fs::create_dir(repo.join("plugin")).expect("plugin directory");
-            fs::write(repo.join("plugin/plugin.json"), "{}\n").expect("projection");
-            git(&repo, &["add", "--all", "--force"]);
-            git(&repo, &["commit", "--quiet", "-m", "projection"]);
-            let tagged = git(&repo, &["rev-parse", "HEAD"]);
+            Self::with(git_in_process())
+        }
+
+        /// One whose `git` commands `answers` carries out.
+        fn with(answers: AnsweringRunner) -> Self {
+            let (directory, (early, merged, tagged)) = prepared("", build);
             Self {
                 directory,
                 runtime: LarchRuntime::new().expect("runtime"),
                 cancellation: Cancellation::new(),
-                runner: programs(),
+                runner: Programs::asking(Arc::new(answers)),
                 early,
                 merged,
                 tagged,
@@ -712,19 +700,40 @@ pub mod tests {
         }
     }
 
-    fn git(directory: &Path, arguments: &[&str]) -> String {
-        let output = Command::new("git") // lint-subprocess-via-runner: ok test-only Git fixture builds and inspects release worktrees
-            .arg("-C")
-            .arg(directory)
-            .args(arguments)
-            .output()
-            .expect("run git");
-        assert!(
-            output.status.success(),
-            "git {arguments:?}: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        String::from_utf8_lossy(&output.stdout).trim().to_owned()
+    /// Whether these are the arguments of one of the three commands that
+    /// [`Worktrees`] gives `git`.
+    pub fn of_worktrees(arguments: &[&str]) -> bool {
+        matches!(
+            arguments,
+            ["worktree", "add", "--detach", _, _]
+                | ["worktree", "remove", "--force", _]
+                | ["checkout", "--detach", _]
+        )
+    }
+
+    fn git_in_process() -> AnsweringRunner {
+        AnsweringRunner::git_in_process(of_worktrees)
+    }
+
+    /// `repo` with the commits of a [`Fixture`]: early, merged and tagged.
+    fn build(directory: &Path) -> (String, String, String) {
+        let repo = directory.join("repo");
+        fs::create_dir(&repo).expect("repository directory");
+        git(&repo, &["init", "--quiet"]);
+        fs::write(repo.join(".gitignore"), "/target/\n/plugin/\n").expect("ignore file");
+        fs::write(repo.join("same.rs"), "same\n").expect("source");
+        fs::write(repo.join("LICENSE"), "license\n").expect("license");
+        git(&repo, &["add", "--all"]);
+        git(&repo, &["commit", "--quiet", "-m", "release"]);
+        let early = git(&repo, &["rev-parse", "HEAD"]);
+        let empty = ["commit", "--quiet", "--allow-empty", "-m", "squash merge"];
+        git(&repo, &empty);
+        let merged = git(&repo, &["rev-parse", "HEAD"]);
+        fs::create_dir(repo.join("plugin")).expect("plugin directory");
+        fs::write(repo.join("plugin/plugin.json"), "{}\n").expect("projection");
+        git(&repo, &["add", "--all", "--force"]);
+        git(&repo, &["commit", "--quiet", "-m", "projection"]);
+        (early, merged, git(&repo, &["rev-parse", "HEAD"]))
     }
 
     fn compile(worktree: &Path) -> Result<(), BuildFailure> {
@@ -1081,10 +1090,8 @@ pub mod tests {
 
         // Another clone's early build is replaced too.
         let other = fixture.directory.path().join("other");
-        git(
-            fixture.directory.path(),
-            &["clone", "--quiet", "repo", "other"],
-        );
+        let addresses = [&repo, &other].map(|path| path.to_string_lossy());
+        git(&repo, &["clone", "--quiet", &addresses[0], &addresses[1]]);
         let others = fixture.worktrees(&other);
         KeptWorktree::create(&root, &others, &fixture.early, compile).expect("other clone");
         let claimed = KeptWorktree::claim(&root, &others, fixture.commits(), compile, no_wait)
@@ -1096,23 +1103,26 @@ pub mod tests {
 
     #[test]
     fn a_failed_checkout_leaves_no_worktree_behind() {
-        let fixture = Fixture::new();
+        // As with a hook that fails: `git` has made and recorded the worktree. The
+        // test in `tests/release_worktree_git.rs` has the real one.
+        let fixture = Fixture::with(AnsweringRunner::new(|asked| {
+            let line = asked.line();
+            let arguments = line.strip_prefix(&["git"])?;
+            of_worktrees(arguments).then_some(())?;
+            git_try(&asked.directory, arguments).expect("git");
+            Some(match arguments[1] {
+                "add" => ProcessOutputBuilder::failure(1).build(),
+                _ => ProcessOutputBuilder::success().build(),
+            })
+        }));
         let repo = fixture.repo();
-        // Git has made and recorded the worktree when this hook fails.
-        let hooks = repo.join(".git/hooks");
-        git(
-            &repo,
-            &["config", "core.hooksPath", &hooks.to_string_lossy()],
-        );
-        let hook = hooks.join("post-checkout");
-        fs::create_dir_all(&hooks).expect("hooks");
-        larch_test_support::write_program(&hook, "#!/bin/sh\nexit 1\n");
         let unused = |_: &Path| -> Result<(), String> { panic!("no checkout") };
         fixture
             .worktrees(&repo)
             .with_temporary(&fixture.tagged, "larch-test-", unused)
             .expect_err("failed hook");
-        assert_eq!(git(&repo, &["worktree", "list"]).lines().count(), 1);
+        let list = git(&repo, &["worktree", "list", "--porcelain"]);
+        assert_eq!(list.matches("worktree ").count(), 1, "{list}");
     }
 
     #[test]

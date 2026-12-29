@@ -1490,9 +1490,7 @@ mod tests {
 
     #[test]
     fn the_walk_keeps_only_the_single_parent_commits_that_the_lookup_confirms() {
-        let fixture = GitRepository::builder(GitFixture::Unborn)
-            .build()
-            .expect("repository");
+        let fixture = GitRepository::in_process(GitFixture::Unborn);
         let commit = |arguments: &[&str]| {
             assert!(fixture.git(arguments).expect("git").success());
             let head = fixture.git(["rev-parse", "HEAD"]).expect("head");

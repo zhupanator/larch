@@ -1796,6 +1796,7 @@ pub fn eval_research_command(arguments: &[OsString]) -> ExitCode {
 #[allow(clippy::items_after_statements)]
 mod tests {
     use super::*;
+    use larch_test_support::{RunFolder, git};
     use std::fmt::Write as _;
     use tempfile::tempdir;
 
@@ -2071,25 +2072,9 @@ mod tests {
         dir
     }
 
-    fn git_repo_with(files: &[(&str, &str)]) -> tempfile::TempDir {
-        let dir = tempdir().expect("tempdir");
-        let run = |args: &[&str]| {
-            let output = std::process::Command::new("git") // lint-subprocess-via-runner: ok test-only helper builds a throwaway git repo; the shared runner is product-only
-                .args(args)
-                .current_dir(dir.path())
-                .env("GIT_AUTHOR_NAME", "test")
-                .env("GIT_AUTHOR_EMAIL", "test@example.com")
-                .env("GIT_COMMITTER_NAME", "test")
-                .env("GIT_COMMITTER_EMAIL", "test@example.com")
-                .output()
-                .expect("git command");
-            assert!(
-                output.status.success(),
-                "git {args:?}: {}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-        };
-        run(&["init", "-q"]);
+    fn git_repo_with(files: &[(&str, &str)]) -> RunFolder {
+        let dir = RunFolder::new();
+        git(dir.path(), &["init", "-q"]);
         for (relative, body) in files {
             let path = dir.path().join(relative);
             if let Some(parent) = path.parent() {
@@ -2097,8 +2082,8 @@ mod tests {
             }
             fs::write(&path, body).expect("repo file");
         }
-        run(&["add", "-A"]);
-        run(&["commit", "-q", "-m", "init"]);
+        git(dir.path(), &["add", "-A"]);
+        git(dir.path(), &["commit", "-q", "-m", "init"]);
         dir
     }
 

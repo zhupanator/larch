@@ -1,4 +1,6 @@
-use std::{collections::VecDeque, ffi::OsString, future, path::PathBuf, sync::Mutex};
+use std::{
+    collections::VecDeque, ffi::OsString, future, path::PathBuf, sync::Mutex, time::Duration,
+};
 
 use larch_core::{
     ChildEnvironment, ExternalProcessRunner, ProcessCancellation, ProcessError, ProcessErrorKind,
@@ -154,6 +156,17 @@ pub struct AskedCommand {
 }
 
 impl AskedCommand {
+    /// What `git` ends with when [`crate::git_try`] carries out `arguments` in the
+    /// command's folder.
+    #[must_use]
+    pub fn git(&self, arguments: &[&str]) -> ProcessOutput {
+        match crate::git_try(&self.directory, arguments) {
+            Ok(said) => ProcessOutputBuilder::success().stdout(said),
+            Err(why) => ProcessOutputBuilder::failure(128).stderr(why),
+        }
+        .build()
+    }
+
     /// The words, to match a whole command line.
     #[must_use]
     pub fn line(&self) -> Vec<&str> {
@@ -162,6 +175,7 @@ impl AskedCommand {
 }
 
 type Answers = dyn Fn(&AskedCommand) -> Option<ProcessOutput> + Send + Sync;
+type Picks = dyn Fn(&AskedCommand) -> bool + Send + Sync;
 
 /// A runner that starts no program: a test gives the output of each command that
 /// it expects, and does what the command would have done.
@@ -170,6 +184,7 @@ type Answers = dyn Fn(&AskedCommand) -> Option<ProcessOutput> + Send + Sync;
 /// no answer fails the test with its line.
 pub struct AnsweringRunner {
     answers: Box<Answers>,
+    endless: Box<Picks>,
     asked: Mutex<Vec<AskedCommand>>,
 }
 
@@ -180,8 +195,35 @@ impl AnsweringRunner {
     ) -> Self {
         Self {
             answers: Box::new(answers),
+            endless: Box::new(|_| false),
             asked: Mutex::default(),
         }
+    }
+
+    /// A command that `picks` takes never ends by itself: whoever started it has to
+    /// stop it. The test fails when nobody does within a minute.
+    #[must_use]
+    pub fn endless(
+        mut self,
+        picks: impl Fn(&AskedCommand) -> bool + Send + Sync + 'static,
+    ) -> Self {
+        self.endless = Box::new(picks);
+        self
+    }
+
+    /// A runner for a command that goes on from what `git` did: each line that a
+    /// test lists is done by [`crate::git`], and no other line has an answer.
+    ///
+    /// `listed` gets the arguments without `git`. A failure exits with 128, as one
+    /// of `git` does.
+    #[must_use]
+    pub fn git_in_process(listed: impl Fn(&[&str]) -> bool + Send + Sync + 'static) -> Self {
+        Self::new(move |asked| {
+            let ["git", arguments @ ..] = &asked.line()[..] else {
+                return None;
+            };
+            listed(arguments).then(|| asked.git(arguments))
+        })
     }
 
     /// All commands so far, in order.
@@ -201,12 +243,12 @@ impl ExternalProcessRunner for AnsweringRunner {
         cancellation: &'a dyn ProcessCancellation,
     ) -> ProcessFuture<'a> {
         Box::pin(async move {
+            let cancelled = || {
+                let kind = ProcessErrorKind::Cancelled;
+                Err(ProcessError::new(kind, "answered process cancelled", None))
+            };
             if cancellation.is_cancelled() {
-                return Err(ProcessError::new(
-                    ProcessErrorKind::Cancelled,
-                    "answered process cancelled",
-                    None,
-                ));
+                return cancelled();
             }
             let program = request.program();
             let mut words = request.arguments().to_vec();
@@ -230,6 +272,16 @@ impl ExternalProcessRunner for AnsweringRunner {
                 .lock()
                 .expect("asked commands")
                 .push(asked.clone());
+            if (self.endless)(&asked) {
+                let minute = Duration::from_mins(1);
+                let stopped = tokio::time::timeout(minute, cancellation.cancelled()).await;
+                assert!(
+                    stopped.is_ok(),
+                    "nobody stopped `{}`",
+                    asked.words.join(" ")
+                );
+                return cancelled();
+            }
             Ok((self.answers)(&asked).unwrap_or_else(|| {
                 panic!(
                     "no answer for `{}` in {}",

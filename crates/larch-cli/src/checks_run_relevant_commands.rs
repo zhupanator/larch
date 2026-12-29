@@ -747,8 +747,12 @@ fn epoch_now() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use larch_test_support::{RunFolder, git, prepared};
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use crate::programs::set_test_programs;
+    use larch_test_support::{AnsweringRunner, ProcessOutputBuilder, RunFolder, git, prepared};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
 
     static COUNTER: AtomicUsize = AtomicUsize::new(0);
 
@@ -1042,6 +1046,10 @@ mod tests {
         // missing config), the run fails and captures a redacted log and digest.
         fs::write(root.join("changed.py"), "print('x')\n").expect("write");
         git(root, &["add", "changed.py"]);
+        answer_pre_commit(
+            &["changed.py"],
+            "InvalidConfigError: .pre-commit-config.yaml\n",
+        );
         let session = SessionDir::new();
         let result = run_relevant_checks(
             "step3",
@@ -1058,6 +1066,17 @@ mod tests {
         if let Some(redacted) = &result.redacted_log_path {
             assert!(Path::new(redacted).is_file());
         }
+    }
+
+    /// `pre-commit run` of `files` fails and says `text`.
+    fn answer_pre_commit(files: &[&str], text: &'static str) {
+        let mut line = vec!["pre-commit", "run", "--files"];
+        line.extend(files);
+        let line: Vec<String> = line.into_iter().map(str::to_owned).collect();
+        set_test_programs(Arc::new(AnsweringRunner::new(move |asked| {
+            let failed = ProcessOutputBuilder::failure(1).stdout(text);
+            (asked.words == line).then(|| failed.build())
+        })));
     }
 
     fn precommit_on_path() -> bool {
@@ -1126,6 +1145,8 @@ mod tests {
         .expect("config");
         fs::write(root.join("changed.py"), "print('x')\n").expect("py");
         git(root, &["add", "-A"]);
+        let changed = [".pre-commit-config.yaml", "changed.py"];
+        answer_pre_commit(&changed, "fail...Failed\n\nboom\n");
         let session = SessionDir::new();
         let result = run_relevant_checks(
             "step3",

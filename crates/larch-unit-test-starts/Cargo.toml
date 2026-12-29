@@ -1,0 +1,15 @@
+[package]
+name = "larch-unit-test-starts"
+version.workspace = true
+description = "Fails the unit tests of larch-cli when one starts a program that isn't on its list"
+publish = false
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[build-dependencies]
+cc.workspace = true
+
+[lints]
+workspace = true

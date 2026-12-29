@@ -78,6 +78,9 @@ mod diagram_commands;
 mod difficulty_calibration_commands;
 mod difficulty_commands;
 mod dirty_tree_commands;
+// Naming it links the guard that fails a unit test which starts a program.
+#[cfg(test)]
+use larch_unit_test_starts as _;
 #[cfg(test)]
 mod dispatch_tests;
 mod drafter_commands;

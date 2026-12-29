@@ -1,0 +1,11 @@
+# test	mode	program	most	reason
+each_probe_ends_as_it_should	-	self	40	starts the probes
+probe_budget	-	true	1	a probe: one start is allowed, two follow at a time
+probe_failed_launches	-	no-such-program	1	a probe: launches that fail don't count
+probe_failed_launches	-	true	1	a probe: launches that fail don't count
+probe_inherited	-	true	3	a probe: threads have the allowance of their maker
+probe_listed	-	self	1	a probe: the executable itself
+probe_listed	-	true	2	a probe: both ways to start
+probe_other_program	-	true	1	a probe: a program beside the listed one
+probe_panics	-	true	1	a probe: the panic of the work is that of the test
+probe_reopened	-	true	1	a probe: a worker outlives its allowance

@@ -3298,6 +3298,7 @@ dependencies = [
  "larch-harness-mark",
  "larch-lint",
  "larch-test-support",
+ "larch-unit-test-starts",
  "nix",
  "num-bigint 0.5.1",
  "octocrab",
@@ -3386,6 +3387,13 @@ dependencies = [
  "tempfile",
  "tokio",
  "toml",
+]
+
+[[package]]
+name = "larch-unit-test-starts"
+version = "61.2.1"
+dependencies = [
+ "cc",
 ]
 
 [[package]]

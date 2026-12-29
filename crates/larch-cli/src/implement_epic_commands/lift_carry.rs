@@ -94,11 +94,13 @@ impl Lender {
         &self.git
     }
 
-    /// The first clone of `url` in a step of a run beneath `runs` that no
-    /// cleaning holds. A clone that lacks objects of its own lends none.
+    /// The first clone of `url`, by the names of the run and the step, in a step
+    /// of a run beneath `runs` that no cleaning holds. A clone that lacks objects of its own lends none.
     pub(super) fn find(runs: &Path, url: &str) -> Option<Self> {
         let below = |dir: &Path| {
-            let names = super::file_names(dir).into_iter();
+            let mut names = super::file_names(dir);
+            names.sort();
+            let names = names.into_iter();
             names.map(|name| dir.join(name)).collect::<Vec<_>>()
         };
         let steps = below(runs)
@@ -522,14 +524,14 @@ pub(super) async fn carry(
     let target = target_of(forge, pr).await?;
     // The Git work runs runtimes of its own, so it runs on a thread apart
     // from the landing's.
-    let ended = std::thread::scope(|scope| {
+    let result = std::thread::scope(|scope| {
         scope
             .spawn(programs::handed_on(|| {
                 carry_to(run, step, pr, &target, from, to)
             }))
             .join()
     });
-    programs::joined(ended, "lift-carry's Git work")?
+    programs::joined(result, "lift-carry's Git work")?
 }
 
 /// Decide whether a lift at `from` carries to `to`, writing the record when

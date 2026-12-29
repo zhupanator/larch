@@ -295,7 +295,7 @@ pub(super) fn first_same(
     }
     // The Git work runs runtimes of its own, so it runs on a thread apart
     // from the forge call's.
-    let ended = std::thread::scope(|scope| {
+    let result = std::thread::scope(|scope| {
         scope
             .spawn(programs::handed_on(|| {
                 let bare = Bare::fetch(source)?;
@@ -318,5 +318,5 @@ pub(super) fn first_same(
             }))
             .join()
     });
-    programs::joined(ended, "the tree comparison's Git work")?
+    programs::joined(result, "the tree comparison's Git work")?
 }

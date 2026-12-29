@@ -73,8 +73,8 @@ mod agent_transcript_tests {
         fn lay_whole(&self, agent: &str, lines: &[Value]) {
             let path = self.agent_file(agent);
             fs::create_dir_all(path.parent().expect("a parent")).expect("directory");
-            let text: String = lines.iter().map(|line| format!("{line}\n")).collect();
-            fs::write(path, text).expect("a transcript");
+            let lines: Vec<String> = lines.iter().map(Value::to_string).collect();
+            fs::write(path, lines.join("\n") + "\n").expect("a transcript");
         }
 
         /// `read`'s two lines that count agents.

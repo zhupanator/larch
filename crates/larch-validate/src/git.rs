@@ -156,33 +156,50 @@ impl<'a> Git<'a> {
         self.id("HEAD^{commit}")
     }
 
+    /// What the checkout has that no commit holds.
+    pub fn changes(&self) -> Result<String, String> {
+        self.git(&["status", "--porcelain", "--untracked-files=normal"])
+    }
+
     /// The commit and tree, refused unless they are all that the checkout has.
     pub fn checkout(&self) -> Result<Checkout, String> {
-        let changes = self.git(&["status", "--porcelain", "--untracked-files=normal"])?;
+        let changes = self.changes()?;
         if !changes.is_empty() {
             return Err(format!(
                 "the checkout has changes that no commit holds; commit or remove them:\n{changes}"
             ));
         }
+        self.at()
+    }
+
+    /// The commit and tree that the checkout is at, whatever else it has.
+    pub fn at(&self) -> Result<Checkout, String> {
         Ok(Checkout {
             commit: self.head()?,
             tree: self.id("HEAD^{tree}")?,
         })
     }
 
+    /// The files that git follows here.
+    pub fn files(&self) -> Result<Vec<String>, String> {
+        let files = self.git(&["ls-files", "-z"])?;
+        let names = files.split_terminator('\0');
+        Ok(names.map(ToOwned::to_owned).collect())
+    }
+
     pub fn remote_url(&self) -> Result<String, String> {
         self.git(&["remote", "get-url", REMOTE])
     }
 
-    /// Where the commits that a push would add begin. It needs no fetch: an
+    /// Where the commits that a push of `head` would add begin. It needs no fetch: an
     /// old `origin/main` only makes the range longer.
-    pub fn base(&self) -> Result<String, String> {
-        self.git(&["merge-base", MAIN, "HEAD"])
+    pub fn base(&self, head: &str) -> Result<String, String> {
+        self.git(&["merge-base", MAIN, head])
     }
 
     /// The files that differ from the base, with those in no commit yet.
     pub fn changed(&self) -> Result<Vec<String>, String> {
-        let base = self.base()?;
+        let base = self.base("HEAD")?;
         let changed = self.git(&["diff", "--name-only", "--no-renames", &base])?;
         let new = self.git(&["ls-files", "--others", "--exclude-standard"])?;
         Ok(changed

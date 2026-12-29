@@ -339,6 +339,16 @@
         "diff",
         "--no-ext-diff",
         "a9e3e9b5bcfc9c64d488eec8cbd75f071108840d",
+        "2c65b91e1db2ae6818524abe1fbdcbcc0502be9e"
+      ],
+      "code": 0,
+      "stdout": "diff --git a/mine.txt b/mine.txt\nnew file mode 100644\nindex 0000000..351be5b\n--- /dev/null\n+++ b/mine.txt\n@@ -0,0 +1 @@\n+mine\ndiff --git a/other.txt b/other.txt\nnew file mode 100644\nindex 0000000..7a70394\n--- /dev/null\n+++ b/other.txt\n@@ -0,0 +1 @@\n+other.txt\ndiff --git a/up.txt b/up.txt\nnew file mode 100644\nindex 0000000..8836ad8\n--- /dev/null\n+++ b/up.txt\n@@ -0,0 +1 @@\n+up.txt\n"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "a9e3e9b5bcfc9c64d488eec8cbd75f071108840d",
         "55cb2fce9e62ed57b61e57df4b318b1411b16eab"
       ],
       "code": 0,
@@ -650,6 +660,21 @@
       "files": {
         "late.txt": "100644 75a065f2ecd06b7ce583333da591c0895a5d7aa1",
         "low.txt": "100644 44c3c3824624046b34f3d260d11ec16ccdcf73be",
+        "other.txt": "100644 7a7039401d7b84322494713b03bc1334f16c7150",
+        "tracked.txt": "100644 df967b96a579e45a18b8251732d16804b2e56a55",
+        "up.txt": "100644 8836ad8aa44eebd8d5a1ec629ddedbfc752e9126"
+      }
+    },
+    "2c65b91e1db2ae6818524abe1fbdcbcc0502be9e": {
+      "parents": [
+        "1b92dd762d06ecb669b10af52410032d57c5fc55"
+      ],
+      "author": "Owner <owner@test> 981173106 +0000",
+      "committer": "Owner <owner@test> 981173106 +0000",
+      "message": "Mine\n",
+      "files": {
+        "low.txt": "100644 44c3c3824624046b34f3d260d11ec16ccdcf73be",
+        "mine.txt": "100644 351be5bf6e17c59ea560546d69654115ecb2fd8d",
         "other.txt": "100644 7a7039401d7b84322494713b03bc1334f16c7150",
         "tracked.txt": "100644 df967b96a579e45a18b8251732d16804b2e56a55",
         "up.txt": "100644 8836ad8aa44eebd8d5a1ec629ddedbfc752e9126"
@@ -1099,6 +1124,7 @@
     "262c086f7147f02f87d908d51525bdd01cbfabf0": "low-fix.txt\n",
     "2ac8f7e772afc5fc5a390575cd56eaf7147a86b1": "up.txt\nfixed\n",
     "304919f768ce7888a297d82098c4ab7c8dfbd434": "by hand\n",
+    "351be5bf6e17c59ea560546d69654115ecb2fd8d": "mine\n",
     "36e270e54519e0ac4ce1d3e3a3f3cf3f7002ca02": "repair.txt\n",
     "3880c85b1e5623ae9955c2c4b1e14bb58249ed09": "tracked",
     "44c3c3824624046b34f3d260d11ec16ccdcf73be": "low.txt\n",

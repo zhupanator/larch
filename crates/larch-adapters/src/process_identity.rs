@@ -13,10 +13,10 @@ use larch_core::{
 
 const SYSTEM_HOST_UTILITY_PATH: &str = "/usr/bin:/bin";
 #[cfg(target_os = "macos")]
-use nix::errno::Errno;
+use nix::{errno::Errno, unistd::getsid};
 use nix::{
     sys::signal::{Signal, kill, killpg},
-    unistd::{Pid, getpgid, getppid, getsid},
+    unistd::{Pid, getpgid, getppid},
 };
 use std::{
     cell::Cell,
@@ -44,7 +44,8 @@ use std::collections::{BTreeMap, BTreeSet};
 #[cfg(target_os = "macos")]
 use libproc::{
     bsd_info::BSDInfo,
-    proc_pid::pidinfo,
+    kinfo::KinfoProc,
+    proc_pid::{kproc_info_raw, pidinfo},
     processes::{ProcFilter, pids_by_type},
 };
 
@@ -91,7 +92,6 @@ impl SystemProcessIdentityHost {
     }
 
     /// Whether the bound of the probes leaves any time.
-    #[cfg(target_os = "macos")]
     fn in_time(&self) -> bool {
         self.probes_until
             .get()
@@ -211,7 +211,7 @@ impl ProcessIdentityHost for SystemProcessIdentityHost {
     fn process_is_zombie(&self, process_id: i32) -> bool {
         #[cfg(target_os = "linux")]
         {
-            linux_process_state(process_id).is_some_and(|state| state == 'Z')
+            matches!(read_process(process_id), Some(Reading::Ended(_)))
         }
         #[cfg(not(target_os = "linux"))]
         {
@@ -298,16 +298,9 @@ impl ProcessIdentityHost for SystemProcessIdentityHost {
     }
 
     fn process_table(&self) -> Option<Vec<ProcessRow>> {
-        let answer = self.host_utility_output(
-            HostUtilityProgram::Ps,
-            &[
-                "-A", "-o", "pid=", "-o", "ppid=", "-o", "pgid=", "-o", "stat=",
-            ],
-            PROCESS_IDENTITY_PS_TIMEOUT,
-            ANSWER_LIMIT,
-        );
-        parse_process_table(&whole_stdout(&answer.ok()?)?, |process_id| {
-            getsid(Some(Pid::from_raw(process_id))).map(Pid::as_raw)
+        let end = self.monotonic_now() + PROCESS_IDENTITY_PS_TIMEOUT;
+        settled_table(every_process_id, read_process, &|| {
+            self.in_time() && self.monotonic_now() < end
         })
     }
 
@@ -831,36 +824,204 @@ fn read_process_list(
     Some(rows)
 }
 
-/// Read `ps` rows of pid, ppid, pgid and state, with each session from
-/// `session_of`. An exited, unreaped process and one that went since have no
-/// row. A row out of form or a session that cannot be read leaves no table.
-fn parse_process_table(
-    stdout: &str,
-    session_of: impl Fn(i32) -> nix::Result<i32>,
+/// What the kernel says of one listed process.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Reading {
+    Alive(ProcessRow),
+    /// It ended and waits to be reaped. It started at this time.
+    Ended(i64),
+    /// It is gone or just being created.
+    Unsettled,
+}
+
+/// Every living process, or `None` when somebody may be missing.
+///
+/// A process may start another one and end before it is read, and the new one is
+/// then in no list yet (#10202). So the processes are listed again, and the new
+/// ones read, until a list has no new one that is gone, has ended or leads a
+/// session. Then whoever lived when that list was made has a row, and was read
+/// where it was then or before that:
+///
+/// - It was new in an earlier list. If it was read alive, it has a row. If it was
+///   gone when it was read, it didn't live to be in the last one.
+/// - It was new in the last list, and was read alive. It can have left its session
+///   since only to lead one of its own, which asks for another list.
+///
+/// A row stays as it was first read, also when its process has moved or ended
+/// since. It is what ties that one, and whoever it has started since, to others. So
+/// a table can name somebody who has just ended, and the next one won't.
+///
+/// Other processes that come and go hold this up only when they are new and end, or
+/// lead a session, in the moment between a list and their reading, and that in at
+/// least every other list.
+///
+/// `/proc` gives a list in the order of the numbers and not of one moment: a new
+/// process is still to come in it unless the numbers have just started again from
+/// the lowest. Two lists in a row have to be as said, on the assumption that this
+/// doesn't happen in both: a machine with hardly a free number is not covered.
+///
+/// A number may have passed to another process between two lists. So everybody is
+/// read once more, and when another one has a number by then, as its start time
+/// tells, all starts over. Not covered is that this other one is gone again by then.
+/// For that its number has to be the next one to be handed out just when it gets
+/// free.
+///
+/// `in_time` tells whether the reading may go on.
+fn settled_table(
+    list: impl Fn() -> Option<Vec<i32>>,
+    read: impl Fn(i32) -> Option<Reading>,
+    in_time: &dyn Fn() -> bool,
 ) -> Option<Vec<ProcessRow>> {
-    let mut rows = Vec::new();
-    for line in stdout.lines() {
-        let fields: Vec<&str> = line.split_whitespace().collect();
-        let [process, parent, group, state] = fields[..] else {
-            return None;
-        };
-        if state.starts_with('Z') {
-            continue;
+    let read = |process_id| in_time().then(|| read(process_id)).flatten();
+    'table: loop {
+        let mut known: BTreeMap<i32, Reading> = BTreeMap::new();
+        let mut quiet = 0;
+        while quiet < 2 {
+            quiet += 1;
+            for process_id in in_time().then(&list).flatten()? {
+                if known.contains_key(&process_id) {
+                    continue;
+                }
+                let reading = read(process_id)?;
+                if !matches!(reading, Reading::Alive(row) if row.sid != row.pid) {
+                    quiet = 0;
+                }
+                if reading != Reading::Unsettled {
+                    known.insert(process_id, reading);
+                }
+            }
         }
-        let pid = process.parse().ok()?;
-        let sid = match session_of(pid) {
-            Ok(sid) => sid,
-            Err(nix::errno::Errno::ESRCH) => continue,
-            Err(_) => return None,
-        };
-        rows.push(ProcessRow {
-            pid,
-            ppid: parent.parse().ok()?,
-            pgid: group.parse().ok()?,
-            sid,
-        });
+        let mut rows = Vec::new();
+        for (process_id, first) in known {
+            let started = match first {
+                Reading::Alive(row) => {
+                    rows.push(row);
+                    row.started
+                }
+                Reading::Ended(started) => started,
+                Reading::Unsettled => continue,
+            };
+            match read(process_id)? {
+                Reading::Alive(ProcessRow { started: now, .. }) | Reading::Ended(now)
+                    if now != started =>
+                {
+                    continue 'table;
+                }
+                _ => {}
+            }
+        }
+        return Some(rows).filter(|rows| !rows.is_empty());
     }
-    (!rows.is_empty()).then_some(rows)
+}
+
+/// One process, or `None` when the kernel doesn't tell.
+#[cfg(target_os = "macos")]
+fn read_process(process_id: i32) -> Option<Reading> {
+    const BEING_CREATED: i8 = 1;
+    const ENDED: i8 = 5;
+    // `libproc` writes the layout of `<sys/sysctl.h>` down once more.
+    const {
+        assert!(size_of::<KinfoProc>() == 648);
+        assert!(std::mem::offset_of!(KinfoProc, kp_proc.p_stat) == 36);
+        assert!(std::mem::offset_of!(KinfoProc, kp_proc.p_pid) == 40);
+        assert!(std::mem::offset_of!(KinfoProc, kp_eproc.e_ppid) == 560);
+        assert!(std::mem::offset_of!(KinfoProc, kp_eproc.e_pgid) == 564);
+    }
+    let process = Some(Pid::from_raw(process_id));
+    let session = getsid(process);
+    let Ok(info) = kproc_info_raw(process_id) else {
+        // `libproc` has one error for a process that is gone and for a refusal.
+        return (getpgid(process) == Err(Errno::ESRCH)).then_some(Reading::Unsettled);
+    };
+    if info.kp_proc.p_pid != process_id {
+        return None;
+    }
+    // In microseconds.
+    let started = info.kp_proc.p_un;
+    let started = started.tv_sec * 1_000_000 + i64::from(started.tv_usec);
+    match (info.kp_proc.p_stat, session) {
+        (ENDED, _) => Some(Reading::Ended(started)),
+        (BEING_CREATED, _) | (_, Err(Errno::ESRCH)) => Some(Reading::Unsettled),
+        // The same session before and after, so the group is one of it.
+        (_, Ok(sid)) if getsid(process) == Ok(sid) => {
+            let row = ProcessRow {
+                pid: process_id,
+                ppid: info.kp_eproc.e_ppid,
+                pgid: info.kp_eproc.e_pgid,
+                sid: sid.as_raw(),
+                started,
+            };
+            Some(Reading::Alive(row))
+        }
+        // It made one meanwhile, which a process can do only once.
+        (_, Ok(_)) => read_process(process_id),
+        (_, Err(_)) => None,
+    }
+}
+
+/// One process, or `None` when the kernel doesn't tell.
+#[cfg(not(target_os = "macos"))]
+fn read_process(process_id: i32) -> Option<Reading> {
+    // The program's name can be any bytes, also half a character.
+    match fs::read(format!("/proc/{process_id}/stat")) {
+        Ok(stat) => reading_in_stat(process_id, &String::from_utf8_lossy(&stat)),
+        // A process that ends between the open and the read gives `ESRCH`.
+        Err(error)
+            if error.kind() == io::ErrorKind::NotFound
+                || error.raw_os_error() == Some(nix::libc::ESRCH) =>
+        {
+            Some(Reading::Unsettled)
+        }
+        Err(_) => None,
+    }
+}
+
+/// [`read_process`] from the text of `/proc/<pid>/stat`. The program's name may
+/// itself contain `)`. A process whose first thread alone has ended is alive.
+#[cfg(any(test, not(target_os = "macos")))]
+fn reading_in_stat(process_id: i32, stat: &str) -> Option<Reading> {
+    let (_, fields) = stat.rsplit_once(") ")?;
+    let fields: Vec<&str> = fields.split_whitespace().collect();
+    let number = |index: usize| fields.get(index)?.parse::<i32>().ok();
+    let started = fields.get(19)?.parse().ok()?;
+    let row = ProcessRow {
+        pid: process_id,
+        ppid: number(1)?,
+        pgid: number(2)?,
+        sid: number(3)?,
+        started,
+    };
+    Some(match fields[0] {
+        "Z" if number(17)? <= 1 => Reading::Ended(started),
+        "X" | "x" => Reading::Ended(started),
+        // The kernel no longer finds the group of one that is going.
+        _ if row.sid < 0 => Reading::Unsettled,
+        _ => Reading::Alive(row),
+    })
+}
+
+/// The number of every process, or `None` when the list may be wrong.
+#[cfg(target_os = "macos")]
+fn every_process_id() -> Option<Vec<i32>> {
+    let mut listed = listed_process_ids(ProcFilter::All)?;
+    // The kernel itself has the number 0 and is last in its own list, so a list
+    // without it was cut. For `getsid`, 0 is the asking process.
+    let whole = listed.contains(&0);
+    listed.retain(|process_id| *process_id != 0);
+    whole.then_some(listed)
+}
+
+/// The number of every process, or `None` when the list may be wrong.
+#[cfg(not(target_os = "macos"))]
+fn every_process_id() -> Option<Vec<i32>> {
+    let mut listed = Vec::new();
+    for entry in fs::read_dir("/proc").ok()? {
+        let name = entry.ok()?.file_name();
+        listed.extend(name.to_str().and_then(|name| name.parse::<i32>().ok()));
+    }
+    // A list that doesn't even name the asking process is no list of them.
+    let own = i32::try_from(process::id()).ok()?;
+    listed.contains(&own).then_some(listed)
 }
 
 fn parse_pid_list(stdout: &str) -> Vec<i32> {
@@ -1112,17 +1273,6 @@ fn linux_process_birth_identity(process_id: i32) -> ProcessBirthIdentityProbeOut
     ProcessBirthIdentityProbeOutput::Identity(identity)
 }
 
-/// Read Linux `/proc/<pid>/stat` state after its final `) ` delimiter.
-#[cfg(target_os = "linux")]
-fn linux_process_state(process_id: i32) -> Option<char> {
-    if process_id <= 0 {
-        return None;
-    }
-    let stat = fs::read_to_string(format!("/proc/{process_id}/stat")).ok()?;
-    let (_, fields) = stat.rsplit_once(") ")?;
-    fields.chars().next()
-}
-
 #[cfg(test)]
 #[cfg(target_os = "macos")]
 mod group_member_tests {
@@ -1263,12 +1413,12 @@ mod group_member_tests {
 
 #[cfg(test)]
 mod tests {
-    use super::{SystemProcessIdentityHost, exit_code_and_stdout, ps_probe_output};
+    use super::{Reading, SystemProcessIdentityHost, exit_code_and_stdout, ps_probe_output};
     use larch_core::{
         IdentityProbeOutput, ProcessBirthIdentity, ProcessBirthIdentityProbeOutput,
         ProcessErrorKind, ProcessIdentityHost as _, ProcessOutput, ProcessStatus,
     };
-    use std::time::Duration;
+    use std::{cell::Cell, time::Duration};
 
     #[test]
     fn a_failed_search_is_not_taken_for_a_refused_signal() {
@@ -1303,26 +1453,230 @@ mod tests {
         );
     }
 
+    /// A living process `pid` in session `sid`.
+    fn alive(pid: i32, sid: i32) -> (i32, Reading) {
+        let row = larch_core::ProcessRow {
+            pid,
+            ppid: 1,
+            pgid: sid,
+            sid,
+            started: 5,
+        };
+        (pid, Reading::Alive(row))
+    }
+
+    /// The same number, of a process that started later.
+    fn later(pid: i32, sid: i32) -> (i32, Reading) {
+        let row = larch_core::ProcessRow {
+            pid,
+            ppid: 1,
+            pgid: sid,
+            sid,
+            started: 6,
+        };
+        (pid, Reading::Alive(row))
+    }
+
+    const fn gone(pid: i32) -> (i32, Reading) {
+        (pid, Reading::Unsettled)
+    }
+
+    const fn ended(pid: i32) -> (i32, Reading) {
+        (pid, Reading::Ended(5))
+    }
+
+    type Round<'a> = &'a [(i32, Reading)];
+
+    /// The PIDs of the table when what the kernel lists and says is as in one of
+    /// `rounds` after each list, the last one again and again, and the number of
+    /// lists, at most 50. Whoever is in no list is gone.
+    fn table(rounds: &[Round<'_>]) -> (Option<Vec<i32>>, usize) {
+        let (rows, lists) = rows(rounds);
+        let pids = rows.map(|rows| rows.iter().map(|row| row.pid).collect());
+        (pids, lists)
+    }
+
+    /// The sessions in the rows of [`table`].
+    fn sessions(rounds: &[Round<'_>]) -> Vec<i32> {
+        let rows = rows(rounds).0.expect("table");
+        rows.iter().map(|row| row.sid).collect()
+    }
+
+    fn rows(rounds: &[Round<'_>]) -> (Option<Vec<larch_core::ProcessRow>>, usize) {
+        let made = Cell::new(0);
+        let round = || rounds[(made.get() - 1).min(rounds.len() - 1)];
+        let rows = super::settled_table(
+            || {
+                made.set(made.get() + 1);
+                Some(round().iter().map(|(pid, _)| *pid).collect())
+            },
+            |pid| {
+                let listed = round().iter().find(|(listed, _)| *listed == pid);
+                Some(listed.map_or(Reading::Unsettled, |(_, reading)| *reading))
+            },
+            &|| made.get() < 50,
+        );
+        (rows, made.get())
+    }
+
+    /// The supervisor leads session 10 and lives on, whatever its work does.
     #[test]
-    fn a_process_table_drops_the_exited_and_refuses_what_it_cannot_read() {
-        let session = |pid: i32| match pid {
-            7 => Err(nix::errno::Errno::ESRCH),
-            8 => Err(nix::errno::Errno::EPERM),
-            _ => Ok(5),
+    fn whoever_lives_at_the_last_list_is_in_the_table() {
+        let leader = alive(10, 10);
+        // The first list has a new leader in any case.
+        assert_eq!(table(&[&[leader, alive(20, 10)]]), (Some(vec![10, 20]), 3));
+        // Each of a chain has started the next one and ended when it is read, or
+        // waits for its reaper, until one is met alive (#10202).
+        let last: Round<'_> = &[leader, alive(23, 10)];
+        for (first, second) in [(gone(21), gone(22)), (ended(21), ended(22))] {
+            let chain: [Round<'_>; 3] = [&[leader, first], &[leader, second], last];
+            assert_eq!(table(&chain), (Some(vec![10, 23]), 4));
+        }
+        // One that was read alive is gone at the last list, or after it. It may
+        // have started another one, so it is not dropped.
+        for end in [&[leader][..], &[leader, gone(21)], &[leader, ended(21)]] {
+            let chain: [Round<'_>; 2] = [&[leader, alive(21, 10)], end];
+            assert_eq!(table(&chain), (Some(vec![10, 21]), 3));
+        }
+        // One made a session of its own after it had started the next one. The row
+        // that names its first session stays, and is enough.
+        let chain: [Round<'_>; 2] = [
+            &[leader, alive(21, 10)],
+            &[leader, alive(21, 21), alive(23, 10)],
+        ];
+        assert_eq!(table(&chain), (Some(vec![10, 21, 23]), 3));
+        assert_eq!(sessions(&chain), [10, 10, 10]);
+        // A new one that did so asks for another list.
+        let chain: [Round<'_>; 3] = [
+            &[leader],
+            &[leader, alive(21, 21)],
+            &[leader, alive(21, 21), alive(23, 10)],
+        ];
+        assert_eq!(table(&chain), (Some(vec![10, 21, 23]), 4));
+        // Its number was another process's, alive or ended, in the first list. All
+        // starts over, so that no number has two rows.
+        for (old, new) in [(alive(23, 1), later(23, 10)), (ended(23), later(23, 10))] {
+            let chain: [Round<'_>; 2] = [&[leader, old], &[leader, new]];
+            assert_eq!(table(&chain), (Some(vec![10, 23]), 6));
+            assert_eq!(sessions(&chain), [10, 10]);
+        }
+        // Or that one has ended by then.
+        let chain: [Round<'_>; 4] = [
+            &[leader, alive(23, 1)],
+            &[leader],
+            &[leader, (23, Reading::Ended(6))],
+            &[leader, alive(24, 10)],
+        ];
+        assert_eq!(table(&chain), (Some(vec![10, 24]), 6));
+        // A list missed the next one, as the numbers started again.
+        let chain: [Round<'_>; 2] = [&[leader], &[leader, alive(2, 10)]];
+        assert_eq!(table(&chain), (Some(vec![2, 10]), 3));
+        // Also when one that is gone had started the chain that it missed.
+        let chain: [Round<'_>; 3] = [&[leader, gone(31)], &[leader], &[leader, alive(2, 10)]];
+        assert_eq!(table(&chain), (Some(vec![2, 10]), 3));
+        // Also when no leader of a session can be seen.
+        let chain: [Round<'_>; 2] = [&[alive(20, 1)], &[alive(20, 1), alive(2, 10)]];
+        assert_eq!(table(&chain), (Some(vec![2, 20]), 2));
+    }
+
+    /// Processes that start and end all the time, as on a busy machine, hold a
+    /// table up only when at least every other list has a new one that ends before
+    /// its reading.
+    #[test]
+    fn others_that_come_and_go_do_not_hold_the_table_up() {
+        let init = alive(1, 1);
+        let busy = |per_round: &dyn Fn(i32) -> Vec<(i32, Reading)>| {
+            let rounds: Vec<Vec<(i32, Reading)>> = (0..50)
+                .map(|round| [vec![init], per_round(100 + 10 * round)].concat())
+                .collect();
+            table(&rounds.iter().map(Vec::as_slice).collect::<Vec<_>>())
+        };
+        let settles = |others: &dyn Fn(i32) -> Vec<(i32, Reading)>| busy(others).1;
+        // New ones at each list, while those of the list before are gone.
+        assert_eq!(settles(&|own| vec![gone(own - 10), alive(own, 1)]), 3);
+        assert_eq!(settles(&|own| vec![ended(own - 10), alive(own, 1)]), 3);
+        // New sessions, and new ones that end at once, in all lists up to the
+        // seventh.
+        let until = |own: i32, other: (i32, Reading)| {
+            let calm = own > 160;
+            if calm { vec![] } else { vec![other] }
+        };
+        assert_eq!(settles(&|own| until(own, alive(own, own))), 9);
+        assert_eq!(settles(&|own| until(own, gone(own))), 9);
+        // Without an end to it, nothing is proven.
+        assert_eq!(busy(&|own| vec![gone(own)]), (None, 50));
+    }
+
+    #[test]
+    fn a_table_that_cannot_be_read_whole_and_in_time_is_none() {
+        let (_, reading) = alive(20, 10);
+        let given = |list: Option<Vec<i32>>, reading| {
+            super::settled_table(|| list.clone(), |_| reading, &|| true)
+        };
+        assert_eq!(given(None, Some(reading)), None);
+        assert_eq!(given(Some(vec![20]), None), None);
+        assert_eq!(given(Some(vec![]), None), None);
+        // The time is asked for before both lists and both readings.
+        for (asked, whole) in [(0, false), (1, false), (3, false), (4, true)] {
+            let left = Cell::new(asked);
+            let in_time = || left.replace(left.get() - 1) > 0;
+            let rows = super::settled_table(|| Some(vec![20]), |_| Some(reading), &in_time);
+            assert_eq!(rows.is_some(), whole, "{asked}");
+        }
+    }
+
+    #[test]
+    fn a_stat_line_of_linux_tells_the_living_from_the_ended() {
+        let line = |state: &str, session: i32, threads: u32| {
+            let line = format!(
+                "20 (a) Z (b) {state} 7 9 {session} 0 -1 0 0 0 0 0 0 0 0 0 20 0 {threads} 0 5 0"
+            );
+            super::reading_in_stat(20, &line)
         };
         let row = larch_core::ProcessRow {
-            pid: 6,
-            ppid: 5,
-            pgid: 6,
-            sid: 5,
+            pid: 20,
+            ppid: 7,
+            pgid: 9,
+            sid: 10,
+            started: 5,
         };
-        assert_eq!(
-            super::parse_process_table("  6  5  6 Ss\n 9 5 9 Z+\n 7 5 7 S\n", session),
-            Some(vec![row])
-        );
-        for unreadable in ["", "6 5 6 S\n8 5 8 S\n", "6 5 6\n", "6 x 6 S\n"] {
-            assert_eq!(super::parse_process_table(unreadable, session), None);
+        let living = Some(Reading::Alive(row));
+        assert_eq!(line("S", 10, 1), living);
+        // Its first thread alone has ended.
+        assert_eq!(line("Z", 10, 2), living);
+        assert_eq!(line("Z", 10, 1), Some(Reading::Ended(5)));
+        assert_eq!(line("X", -1, 0), Some(Reading::Ended(5)));
+        assert_eq!(line("R", -1, 0), Some(Reading::Unsettled));
+        assert_eq!(super::reading_in_stat(20, "20 (a) S 7 9"), None);
+    }
+
+    /// The kernel's own answers: this process, and a child that ended and that
+    /// nobody has reaped yet.
+    #[test]
+    fn the_table_of_this_machine_has_the_living_and_not_the_unreaped() {
+        let own = i32::try_from(std::process::id()).expect("pid");
+        let mut child = std::process::Command::new("/bin/sleep") // lint-subprocess-via-runner: ok the fixture needs a child that nothing collects
+            .arg("60")
+            .spawn()
+            .expect("child");
+        let pid = i32::try_from(child.id()).expect("pid");
+        let host = SystemProcessIdentityHost::new();
+        let find = |pid: i32| {
+            let rows = host.process_table().expect("table");
+            rows.into_iter().find(|row| row.pid == pid)
+        };
+        let row = find(pid).expect("child");
+        assert_eq!(row.ppid, own);
+        let itself = find(own).expect("itself");
+        assert_eq!((itself.pgid, itself.sid), (row.pgid, row.sid));
+        assert_eq!(itself.ppid, host.parent_pid());
+        child.kill().expect("kill");
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        while find(pid).is_some() {
+            assert!(std::time::Instant::now() < deadline, "still in the table");
         }
+        assert!(matches!(super::read_process(pid), Some(Reading::Ended(_))));
+        child.wait().expect("collect");
     }
 
     #[cfg(target_os = "macos")]

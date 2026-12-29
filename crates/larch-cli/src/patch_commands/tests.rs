@@ -65,6 +65,19 @@ pub mod patch_commands_tests {
         )
     }
 
+    /// What the scripted executable of the installation `root` answers to a call, read
+    /// from its text. The tests of the launcher run it.
+    pub fn answer_at(root: &Path) -> String {
+        let path = root.join(EXECUTABLE);
+        let mode = fs::metadata(&path).expect("the tool").permissions().mode();
+        assert_ne!(mode & 0o100, 0, "no program");
+        let text = fs::read_to_string(&path).expect("the tool");
+        let (_, answer) = text.rsplit_once("*) echo '").expect("an answer");
+        let (answer, _) = answer.split_once('\'').expect("its end");
+        assert_eq!(text, executable(answer));
+        answer.to_owned()
+    }
+
     fn write_program(path: &Path, text: &str) {
         fs::create_dir_all(path.parent().expect("parent")).expect("directory");
         fs::write(path, text).expect("program");

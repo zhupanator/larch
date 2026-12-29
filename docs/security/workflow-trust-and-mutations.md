@@ -792,10 +792,14 @@ its groups are the job's, even after the wrapper that started one has exited. A
 descendant that left the session is found through its live parent. Before each
 signal to a group, larch revalidates the recorded birth identity of one of its
 members. A group in the session with no recorded process left to prove it is
-reported as unverified and never signaled. An unreadable process table proves
-nothing, and one cut short by the output limit counts as unreadable. In each
-case the teardown fails as below. A descendant that left the session and whose
-parent exited before any look is not found.
+reported as unverified and never signaled. larch reads the process table from
+the kernel, and lists the processes again until nobody who was alive can be
+missing (#10202). A table that does not get there within five seconds or the
+caller's limit, or that cannot be read, proves nothing. In each case the teardown fails as below. Whoever is in a session that a
+process of the job made, or may have made since a look saw it, is reported as
+unverified too. A descendant that left the session and whose parent exited before
+a look read the two of them is not found, and neither is a process that Linux hides from the user,
+with `/proc` mounted `hidepid`. The supervisor's group never gets a signal.
 
 An identity captured during a stop is kept only when a second process table,
 read after the capture, still proves that process to be the job's, so a PID
@@ -805,7 +809,8 @@ and unverified, even when only another member of it is left. Before the first
 TERM the stop appends these identities to an owner-only file beside the
 registry row, `.<row>.stop.jsonl`, bound to the job by its daemon's PID, start
 time and birth identity. While any of them could not be stored, nothing is
-signaled. The file also holds each TERM twice: the intent before the signal and
+signaled. Whoever may be the job's without such a proof is stored apart, with its
+start time: it may make a session, and authorizes no signal. The file also holds each TERM twice: the intent before the signal and
 the time after its delivery. Only the second counts as a TERM to a later stop. A later
 stop loads the file and revalidates each identity before it signals. A file
 that is there but unreadable, or a symlink, proves nothing. The file goes with
@@ -1046,23 +1051,28 @@ reader may treat it as such.
 - `gitleaks` reads the commits that a push would add before any ref is pushed,
   also when the tree has a receipt already.
 - The checkout must be clean, and its commit and tree the same before the run,
-  after waiting and before the receipt is pushed. A file written while the checks
-  ran leaves no receipt, also when its text is the same again. The receipt is read back, and
+  after waiting and before the receipt is pushed. A followed file
+  changed while the checks ran leaves no receipt, also when the edit was taken
+  back, and neither does a new file beside one. In the top directory, where builds
+  write, a new file is seen only while it is there. The receipt is read back, and
   counts only if its commit has the tree in its name.
 - Old receipts are removed under a lease on the commit they name, and only after
   a complete list of open pull requests was read. The command changes no other
   ref.
 - `receipt-check` runs `main`'s copy of the check, never code of the pull
   request. Its token may read contents and pull requests and write checks, and
-  nothing else: the worker names the CI run to compare with. It refuses forks, and
-  compares its merge of head and base with GitHub's.
-- The worker takes only the operator's own pull requests from this repository.
-  It runs the `make validate` of each head, with the developer's logins in reach
-  of its Makefile and driver. What it publishes of a log has no local paths, and
-  `gitleaks` must pass it.
+  nothing else. It refuses forks, and compares its merge of head and base with
+  GitHub's.
+- `receipt-recall` runs `main`'s own code after a push to `main`, with a token of
+  the same rights. It gives no good check: it only sets one back to waiting.
+- `main`'s copy of `.github/pull-request-checks`, or a branch name that starts
+  with `receipt-proof/`, decides that a receipt gives the checks. Both need the
+  receipt of the tree. No other branch can ask for that way.
 - Tools are downloaded over HTTPS and used only with the pinned checksum. The
   Python linters have exact versions without checksums, as in CI.
-- It signals only processes that it recorded, each by pid and start time.
+- It signals only processes that it recorded, each by pid and start time. The one
+  exception is the target `validate-watch-worker`, which ends the program that
+  called it if that is the supervisor of a removed watcher (`docs/validate.md`).
 
 ### Design
 

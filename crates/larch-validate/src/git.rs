@@ -86,24 +86,17 @@ impl<'a> Git<'a> {
         }
     }
 
-    pub fn commit(&self, name: &str) -> Result<String, String> {
-        self.id(&format!("{name}^{{commit}}"))
-    }
-
-    pub fn clone_from(&self, url: &str, name: &str) -> Result<(), String> {
-        self.git(&["clone", "--quiet", "--no-checkout", "--", url, name])
-            .map(drop)
-    }
-
-    /// Bring a private checkout to a commit. Ignored build output stays.
-    pub fn switch(&self, commit: &str) -> Result<(), String> {
-        self.git(&["checkout", "--quiet", "--force", "--detach", commit])?;
-        self.git(&["clean", "--quiet", "--force", "-d"]).map(drop)
-    }
-
     /// Whether a commit has a file or directory.
     pub fn has(&self, commit: &str, path: &str) -> Result<bool, String> {
         Ok(!self.git(&["ls-tree", commit, "--", path])?.is_empty())
+    }
+
+    /// What a file of a commit or tree holds, if it is there.
+    pub fn file(&self, tree: &str, path: &str) -> Result<Option<String>, String> {
+        if !self.has(tree, path)? {
+            return Ok(None);
+        }
+        self.git(&["show", &format!("{tree}:{path}")]).map(Some)
     }
 
     pub fn tree(&self, commit: &str) -> Result<String, String> {
@@ -198,15 +191,15 @@ impl<'a> Git<'a> {
         self.git(&["remote", "get-url", REMOTE])
     }
 
-    /// Where the commits that a push would add begin. It needs no fetch: an
+    /// Where the commits that a push of `head` would add begin. It needs no fetch: an
     /// old `origin/main` only makes the range longer.
-    pub fn base(&self) -> Result<String, String> {
-        self.git(&["merge-base", MAIN, "HEAD"])
+    pub fn base(&self, head: &str) -> Result<String, String> {
+        self.git(&["merge-base", MAIN, head])
     }
 
     /// The files that differ from the base, with those in no commit yet.
     pub fn changed(&self) -> Result<Vec<String>, String> {
-        let base = self.base()?;
+        let base = self.base("HEAD")?;
         let changed = self.git(&["diff", "--name-only", "--no-renames", &base])?;
         let new = self.git(&["ls-files", "--others", "--exclude-standard"])?;
         Ok(changed

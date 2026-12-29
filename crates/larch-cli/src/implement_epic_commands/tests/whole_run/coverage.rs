@@ -27,8 +27,11 @@ use std::{
     collections::BTreeSet,
     fs,
     panic::{self, AssertUnwindSafe},
-    sync::{LazyLock, OnceLock},
-    thread,
+    sync::{
+        LazyLock, OnceLock,
+        atomic::{AtomicUsize, Ordering},
+    },
+    thread::{self, Builder, Scope, ScopedJoinHandle},
 };
 
 /// A scenario: its name and its script on one forge.
@@ -134,11 +137,40 @@ fn ran(index: usize, kind: ForgeKind) -> &'static Ran {
     })
 }
 
-/// Every scenario on the fake GitHub forge, each on a thread of its own.
+/// Start `work` on a thread of the running test, by its name: a panic, a sample
+/// and a count of programs then say whose thread it is (#10146).
+pub fn spawn_in_test<'scope, T: Send + 'scope>(
+    scope: &'scope Scope<'scope, '_>,
+    work: impl FnOnce() -> T + Send + 'scope,
+) -> ScopedJoinHandle<'scope, T> {
+    let name = thread::current().name().unwrap_or("whole_run").to_owned();
+    Builder::new()
+        .name(name)
+        .spawn_scoped(scope, work)
+        .expect("a thread")
+}
+
+/// How many scenarios the gate runs at once. The runner counts it as one test,
+/// beside which others run.
+const AT_ONCE: usize = 4;
+
+/// Every scenario on the fake GitHub forge, each on a thread of its own, which
+/// keeps its forge, settings and programs.
 fn run_on_github() {
+    let next = AtomicUsize::new(0);
     thread::scope(|scope| {
-        for index in 0..SCENARIOS.len() {
-            scope.spawn(move || ran(index, ForgeKind::GitHub));
+        for _ in 0..AT_ONCE {
+            spawn_in_test(scope, || {
+                loop {
+                    let index = next.fetch_add(1, Ordering::Relaxed);
+                    if index >= SCENARIOS.len() {
+                        return;
+                    }
+                    thread::scope(|scope| {
+                        spawn_in_test(scope, move || ran(index, ForgeKind::GitHub));
+                    });
+                }
+            });
         }
     });
 }
@@ -161,7 +193,7 @@ pub fn passes(name: &str) {
     let kinds = [ForgeKind::GitHub, ForgeKind::GitLab];
     thread::scope(|scope| {
         for kind in kinds {
-            scope.spawn(move || ran(index, kind));
+            spawn_in_test(scope, move || ran(index, kind));
         }
     });
     for kind in kinds {

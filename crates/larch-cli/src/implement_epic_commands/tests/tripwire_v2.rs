@@ -7,7 +7,7 @@ mod tripwire_v2_tests {
     use super::super::{World, block_on, names};
     use crate::implement_epic_commands::{
         Outcome, Run, StartRunArgs, TripwireArgs, WaitingAddArgs,
-        bindings::{env, from_process, set_test_var},
+        bindings::{env, from_process, set_test_env, set_test_var, temp_dir},
         checkpoint::{carry_costs, checkpoint, start_run},
         cost_table::table_lines,
         ledger::{RUN_TSV, render_pairs},
@@ -1056,5 +1056,15 @@ mod tripwire_v2_tests {
             Run::settings().map(|settings| settings.tripwire_cents),
             Ok(None)
         );
+    }
+
+    /// A test looked for a clone to borrow from in the operator's runs, and
+    /// locked it (#10146).
+    #[test]
+    fn a_test_never_looks_for_runs_in_the_machines_temporary_directory() {
+        set_test_env(None);
+        assert!(!temp_dir().is_dir());
+        set_test_var("TMPDIR", "/own");
+        assert_eq!(temp_dir(), Path::new("/own"));
     }
 }

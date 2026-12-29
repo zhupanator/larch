@@ -656,6 +656,38 @@ runs:
           "$((finished - started))" "$outcome" "$result" "$coverage_larch" \
           >> "$COVERAGE_TIMING_FILE"
         exit "$result"
+    # The whole runs of /implement-epic answer git from stored answers. This runs
+    # them once with the installed git and compares what it says and writes.
+    - name: Compare the stored git answers of the whole runs
+      if: success() && steps.coverage-init.outputs.primary == 'true' && steps.coverage-init.outputs.run-tests == 'true'
+      env:
+        LARCH_COLLECT_GIT: ${{ runner.temp }}/whole-run-git.txt
+      shell: bash
+      run: |
+        set -euo pipefail
+        unset PKG_CONFIG_PATH
+        started="$(date +%s)"
+        coverage_target_dir="$GITHUB_WORKSPACE/target/llvm-cov-target"
+        collect_answers() (
+          eval "$(CARGO_TARGET_DIR="$coverage_target_dir" cargo llvm-cov show-env --sh)" &&
+          unset CARGO_LLVM_COV_SHOW_ENV &&
+          export LLVM_PROFILE_FILE="$RUNNER_TEMP/larch-whole-run-git-%4m.profraw" &&
+          cargo nextest run --workspace --all-features --locked \
+            --target-dir "$coverage_target_dir" --status-level slow \
+            -E 'package(larch-cli) & kind(bin) & test(/::whole_run::/)' &&
+          "$coverage_target_dir/debug/store-git" whole-run check "$LARCH_COLLECT_GIT"
+        )
+        if collect_answers; then
+          result=0
+          outcome=success
+        else
+          result=$?
+          outcome=failure
+        fi
+        finished="$(date +%s)"
+        printf 'whole-run-git\t%s\t%s\texit=%s\n' \
+          "$((finished - started))" "$outcome" "$result" >> "$COVERAGE_TIMING_FILE"
+        exit "$result"
     - name: Run bootstrap integration with coverage executable
       if: success() && steps.coverage-init.outputs.primary == 'true' && env.COVERAGE_RUN_BOOTSTRAP_INTEGRATION == 'true'
       env:

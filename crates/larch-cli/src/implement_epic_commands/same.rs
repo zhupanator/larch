@@ -11,6 +11,7 @@ use super::{
     Outcome, Verb,
     clone::printed,
     lift_carry::Bare,
+    programs,
     rows::{self, Git},
 };
 use clap::Args;
@@ -296,7 +297,7 @@ pub(super) fn first_same(
     // from the forge call's.
     std::thread::scope(|scope| {
         scope
-            .spawn(|| {
+            .spawn(programs::handed_on(|| {
                 let bare = Bare::fetch(source)?;
                 let read = |commit: &str| {
                     bare.read(commit)
@@ -314,7 +315,7 @@ pub(super) fn first_same(
                     }
                 }
                 Ok(None)
-            })
+            }))
             .join()
             .map_err(|_| "the tree comparison's Git work panicked".to_owned())?
     })

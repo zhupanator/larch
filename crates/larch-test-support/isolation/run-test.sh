@@ -108,7 +108,7 @@ for name in $(compgen -e); do
     HOME | PATH | CARGO_HOME | RUSTUP_HOME | *_TOKEN) ;;
     CARGO* | RUST* | LLVM_* | NEXTEST* | __* | PROPTEST_* | LC_* | \
         LANG | TZ | TERM | SHELL | TMPDIR | TMP | TEMP | CI | \
-        LARCH_UPDATE_RECORDED_GOLDENS | LARCH_WRITE_V2_BRIEFS)
+        LARCH_COLLECT_GIT | LARCH_UPDATE_RECORDED_GOLDENS | LARCH_WRITE_V2_BRIEFS)
         kept+=("$name=${!name}")
         ;;
     esac

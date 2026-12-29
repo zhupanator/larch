@@ -6,11 +6,14 @@
 //! diff through larch's git runner with no system or user configuration,
 //! writes and stages each path that passes, and says what is left.
 
-use super::{Outcome, Run, Verb};
+use super::{
+    Outcome, Run, Verb,
+    programs::{Programs, programs},
+};
 use clap::Args;
 use larch_adapters::{
     AddRequest, ConfigMutationRequest, GitCli, GitCliError, GitCliPolicy, GitConfigKey, GitPath,
-    GixRepository, MergeFileRequest, NoopProcessObserver, TokioProcessRunner, WordDiffRequest,
+    GixRepository, MergeFileRequest, WordDiffRequest,
     runtime::{Cancellation, LarchRuntime},
 };
 use larch_core::{
@@ -25,7 +28,6 @@ use std::{
     fs,
     num::NonZeroUsize,
     path::{Path, PathBuf},
-    sync::Arc,
 };
 
 /// `rows`' arguments.
@@ -51,7 +53,7 @@ const OUTPUT_LIMIT: usize = 64 * 1024 * 1024;
 /// same` (#9190) runs on it too.
 pub(super) struct Git {
     pub(super) runtime: LarchRuntime,
-    runner: TokioProcessRunner,
+    runner: Programs,
     pub(super) cancellation: Cancellation,
     /// The empty `HOME` every call runs with.
     home: tempfile::TempDir,
@@ -61,7 +63,7 @@ impl Git {
     pub(super) fn new() -> Result<Self, String> {
         Ok(Self {
             runtime: LarchRuntime::new().map_err(|error| error.to_string())?,
-            runner: TokioProcessRunner::new(Arc::new(NoopProcessObserver)),
+            runner: programs(),
             cancellation: Cancellation::new(),
             home: tempfile::Builder::new()
                 .prefix("implement-epic-git-home-")
@@ -82,7 +84,7 @@ impl Git {
             .map_err(|error| format!("{key} could not be set: {error}"))
     }
 
-    pub(super) fn cli(&self, dir: &Path) -> Result<GitCli<'_, TokioProcessRunner>, String> {
+    pub(super) fn cli(&self, dir: &Path) -> Result<GitCli<'_, Programs>, String> {
         Ok(GitCli::new(&self.runner, policy(dir, self.home.path())?))
     }
 }

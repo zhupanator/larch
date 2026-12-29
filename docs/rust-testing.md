@@ -165,21 +165,27 @@ a merge or a rebase. Only the replay or the fetch under test starts it. A new
 behavior of the comparison gets a case in `stored_git/changes.rs` and one such
 test; a new caller of it gets the recorded answers.
 
-### Recorded git in a whole run
+### Stored answers of git in a whole run
 
 The `whole_run` tests of `/implement-epic` give each verb's thread a process
 runner (`programs.rs`) that answers Codex and Claude in the test's process and
-runs `git` through `whole_run/recorded.rs`:
+`git` through `whole_run/recorded.rs`. No scenario starts `git`, except for the
+patched copy that scenario j builds with the fixture of `larch patch`:
 
-- The installed `git` runs a command the first time that the test process meets
-  it. The key is its arguments and the part of the repositories that it reads
-  (`read_by`). What it printed and wrote is then written out for the next
-  repository with the same key, and nothing starts.
-- So a record is what `git` did in this run of the tests, never a decision of the
-  tests. No record outlives the process.
-- A merge, a linked worktree and every command that `RECORDED` doesn't list always
-  start `git`. Before you add a command, or narrow what `read_by` keeps, run
-  `git` beside each record once and compare both repositories.
+- `test_data/git/whole-run.txt` holds what the installed `git` said and wrote
+  for each request (#10146). The key of a request is its arguments and the
+  repositories, or the part of them that the command reads (`read_by`). Paths of
+  the run are tokens there, and commits have a fixed date.
+- A request without a stored answer fails the test with the `git` command. If a
+  scenario or larch asks something new on purpose, run
+  `make store-whole-run-git`. It runs the scenarios with the installed `git` and
+  writes the file.
+- `make check-whole-run-git` runs them so too, and compares: an answer that
+  differs, is missing or is no longer asked for fails. CI runs the comparison in
+  `rust-coverage`. The bytes of git's objects and the names of packs depend on
+  the version of `git`, so they are not compared.
+- The lines are sorted by their keys. After a merge conflict in the file, keep
+  the lines of both sides, and then store the answers anew.
 - The tests' own reads of commits go through `GixRepository`.
 
 ## Run-log fixtures and reporting parity

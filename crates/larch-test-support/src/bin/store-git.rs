@@ -1,9 +1,10 @@
 //! Writes the prepared git repositories of `test_data/git/` with the installed
-//! `git`, or compares them with new ones. See `docs/rust-testing.md`.
+//! `git`, or compares them with new ones, and does the same with the answers
+//! of `git` that the whole runs collected. See `docs/rust-testing.md`.
 
 use std::{env, fs, path::Path, process::ExitCode};
 
-use larch_test_support::{StoredGit, archive_differences};
+use larch_test_support::{StoredGit, answer_differences, archive_differences, settled_answers};
 
 fn main() -> ExitCode {
     let arguments: Vec<String> = env::args().skip(1).collect();
@@ -15,8 +16,16 @@ fn main() -> ExitCode {
     {
         ["write"] => false,
         ["check"] => true,
+        ["whole-run", action @ ("write" | "check"), collected] => {
+            return whole_run(*action == "check", Path::new(collected)).unwrap_or_else(|why| {
+                eprintln!("{why}");
+                ExitCode::FAILURE
+            });
+        }
         _ => {
-            eprintln!("usage: store-git write|check");
+            eprintln!(
+                "usage: store-git write|check\n       store-git whole-run write|check <collected answers>"
+            );
             return ExitCode::from(2);
         }
     };
@@ -58,4 +67,25 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
     ExitCode::SUCCESS
+}
+
+/// Store the `collected` answers of the whole runs, or compare them.
+fn whole_run(check: bool, collected: &Path) -> Result<ExitCode, String> {
+    let read = |path: &Path| {
+        fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))
+    };
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test_data/git/whole-run.txt");
+    let new = settled_answers(&read(collected)?)?;
+    if !check {
+        fs::write(&path, new).map_err(|error| format!("{}: {error}", path.display()))?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    let lines = answer_differences(&read(&path)?, &new);
+    for line in &lines {
+        println!("{line}");
+    }
+    if lines.is_empty() {
+        return Ok(ExitCode::SUCCESS);
+    }
+    Err("test_data/git/whole-run.txt differs: run `make store-whole-run-git`".to_owned())
 }

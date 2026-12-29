@@ -18,7 +18,7 @@ HARNESS_MARK ?= sh -c 'timer=target/harness-mark/larch-harness-mark; LARCH_HARNE
 
 .PHONY: test-findings-classification test-review-findings-classification test-review-and-fix-step5-starting-round test-file-bug-structure test-learn-from-bugs-structure
 .PHONY: test-prompt-template-invariants
-.PHONY: store-git check-stored-git
+.PHONY: store-git check-stored-git store-whole-run-git check-whole-run-git
 .PHONY: test-larch-log-write-round
 .PHONY: test-scout-dynamic-archetypes
 .PHONY: test-plan-review test-plan-review-panel
@@ -111,6 +111,17 @@ store-git:
 
 check-stored-git:
 	cargo run --quiet --locked --package larch-test-support --bin store-git -- check
+
+# What git answers in the whole runs of /implement-epic: run them with the
+# installed git, and store its answers, or compare the stored ones with them.
+WHOLE_RUN_GIT := $(CURDIR)/target/whole-run-git.txt
+
+store-whole-run-git check-whole-run-git:
+	mkdir -p target
+	rm -f "$(WHOLE_RUN_GIT)"
+	LARCH_COLLECT_GIT="$(WHOLE_RUN_GIT)" cargo test --quiet --locked --package larch-cli --bin larch whole_run
+	cargo run --quiet --locked --package larch-test-support --bin store-git -- \
+		whole-run $(if $(filter store%,$@),write,check) "$(WHOLE_RUN_GIT)"
 
 rust-lint:
 	cargo run --quiet --locked --package larch-cli -- lint all

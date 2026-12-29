@@ -12,8 +12,15 @@ pub fn programs() -> Programs {
     TokioProcessRunner::new(Arc::new(NoopProcessObserver))
 }
 
+/// `work` for another thread, which starts its programs as this one does:
+/// outside a test every thread has the shared runner.
+#[cfg(not(test))]
+pub fn handed_on<T>(work: impl FnOnce() -> T) -> impl FnOnce() -> T {
+    work
+}
+
 #[cfg(test)]
-pub use given::{Programs, programs, set_test_programs, set_test_watchdog};
+pub use given::{Programs, handed_on, programs, set_test_programs, set_test_watchdog};
 
 #[cfg(test)]
 mod given {
@@ -48,6 +55,17 @@ mod given {
         static WATCHDOG: RefCell<Option<Watchdog>> = const { RefCell::new(None) };
         static GIVEN: RefCell<Option<Arc<dyn ExternalProcessRunner>>> =
             const { RefCell::new(None) };
+    }
+
+    /// `work` for another thread, which starts its programs as this one does.
+    pub fn handed_on<T>(work: impl FnOnce() -> T) -> impl FnOnce() -> T {
+        let runner = GIVEN.with_borrow(Clone::clone);
+        let watchdog = WATCHDOG.with_borrow(Clone::clone);
+        move || {
+            GIVEN.set(runner);
+            WATCHDOG.set(watchdog);
+            work()
+        }
     }
 
     /// This thread's verbs start their programs through `runner`.

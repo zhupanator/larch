@@ -848,11 +848,11 @@ roots = [
   "skills/shared/run-lifecycle.md",
 ]
 root-max-lines = 363
-root-max-tokens = 7067
-root-max-content-tokens = 7038
+root-max-tokens = 7110
+root-max-content-tokens = 7081
 closure-max-lines = 363
-closure-max-tokens = 7067
-closure-max-content-tokens = 7038
+closure-max-tokens = 7110
+closure-max-content-tokens = 7081
 
 [[lint.prompt-source-budgets]]
 name = "epic-session"
@@ -861,12 +861,12 @@ conditional-sources = [
   "skills/shared/bgjob-wait.md",
   "skills/implement-epic/references/v2/debugged.md",
 ]
-root-max-lines = 230
-root-max-tokens = 13387
-root-max-content-tokens = 13371
-closure-max-lines = 230
-closure-max-tokens = 13387
-closure-max-content-tokens = 13371
+root-max-lines = 232
+root-max-tokens = 13569
+root-max-content-tokens = 13554
+closure-max-lines = 232
+closure-max-tokens = 13569
+closure-max-content-tokens = 13554
 conditional-max-lines = 163
 conditional-max-tokens = 3664
 conditional-max-content-tokens = 3654
@@ -876,11 +876,11 @@ name = "epic-owner"
 roots = ["skills/implement-epic/references/v2/owner.md"]
 conditional-sources = ["skills/implement-epic/references/v2/bug-report.md"]
 root-max-lines = 134
-root-max-tokens = 7844
-root-max-content-tokens = 7838
+root-max-tokens = 7865
+root-max-content-tokens = 7859
 closure-max-lines = 134
-closure-max-tokens = 7844
-closure-max-content-tokens = 7838
+closure-max-tokens = 7865
+closure-max-content-tokens = 7859
 conditional-max-lines = 19
 conditional-max-tokens = 449
 conditional-max-content-tokens = 447
@@ -923,12 +923,12 @@ conditional-sources = [
   "skills/shared/review/search.md",
   "skills/implement-epic/references/v2/bug-report-cli.md",
 ]
-root-max-lines = 84
-root-max-tokens = 1452
-root-max-content-tokens = 1445
-closure-max-lines = 84
-closure-max-tokens = 1452
-closure-max-content-tokens = 1445
+root-max-lines = 87
+root-max-tokens = 1535
+root-max-content-tokens = 1527
+closure-max-lines = 87
+closure-max-tokens = 1535
+closure-max-content-tokens = 1527
 conditional-max-lines = 34
 conditional-max-tokens = 780
 conditional-max-content-tokens = 776
@@ -938,11 +938,11 @@ name = "epic-discuss"
 roots = ["skills/implement-epic/references/v2/discuss.md"]
 conditional-sources = ["skills/implement-epic/references/v2/bug-report-cli.md"]
 root-max-lines = 52
-root-max-tokens = 693
-root-max-content-tokens = 689
+root-max-tokens = 752
+root-max-content-tokens = 748
 closure-max-lines = 52
-closure-max-tokens = 693
-closure-max-content-tokens = 689
+closure-max-tokens = 752
+closure-max-content-tokens = 748
 conditional-max-lines = 17
 conditional-max-tokens = 307
 conditional-max-content-tokens = 305
@@ -951,12 +951,12 @@ conditional-max-content-tokens = 305
 name = "epic-check"
 roots = ["skills/implement-epic/references/v2/check.md"]
 conditional-sources = ["skills/implement-epic/references/v2/bug-report-cli.md"]
-root-max-lines = 68
-root-max-tokens = 1013
-root-max-content-tokens = 1007
-closure-max-lines = 68
-closure-max-tokens = 1013
-closure-max-content-tokens = 1007
+root-max-lines = 69
+root-max-tokens = 1066
+root-max-content-tokens = 1061
+closure-max-lines = 69
+closure-max-tokens = 1066
+closure-max-content-tokens = 1061
 conditional-max-lines = 17
 conditional-max-tokens = 307
 conditional-max-content-tokens = 305

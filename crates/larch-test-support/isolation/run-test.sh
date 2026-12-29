@@ -151,6 +151,10 @@ kept=(
     "GIT_CONFIG_COUNT=1"
     "GIT_CONFIG_KEY_0=maintenance.auto"
     "GIT_CONFIG_VALUE_0=false"
+    # One authority that no server has a certificate of; its key is gone. Octocrab
+    # loads the system's certificates for each client, which takes long on a Mac,
+    # unless this names others.
+    "SSL_CERT_FILE=$here/no-authority.pem"
     # Tests that run Cargo need the toolchain, which rustup finds by the home.
     "CARGO_HOME=${CARGO_HOME:-${HOME:-}/.cargo}"
     "RUSTUP_HOME=${RUSTUP_HOME:-${HOME:-}/.rustup}"
@@ -160,7 +164,7 @@ for name in $(compgen -e); do
     HOME | PATH | CARGO_HOME | RUSTUP_HOME | *_TOKEN) ;;
     CARGO* | RUST* | LLVM_* | NEXTEST* | __* | PROPTEST_* | LC_* | \
         LANG | TZ | TERM | SHELL | TMPDIR | TMP | TEMP | CI | \
-        LARCH_UPDATE_RECORDED_GOLDENS | LARCH_WRITE_V2_BRIEFS)
+        LARCH_COLLECT_GIT | LARCH_UPDATE_RECORDED_GOLDENS | LARCH_WRITE_V2_BRIEFS)
         kept+=("$name=${!name}")
         ;;
     esac

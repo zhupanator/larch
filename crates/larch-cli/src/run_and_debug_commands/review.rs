@@ -5,6 +5,7 @@
 //! asked of something else before its end sets its files aside and starts
 //! again, so nothing saved is used for inputs it does not answer.
 
+use crate::programs::programs;
 use crate::{
     audit_epic_run_commands::panel::{
         alone::{self, judged, signed_in},
@@ -244,7 +245,7 @@ pub fn review(args: &ReviewArgs) -> Verb {
     } else if args.answers.is_some() {
         return Err("round 1 has no findings to answer".to_owned());
     }
-    let runner = larch_adapters::TokioProcessRunner::default();
+    let runner = programs();
     let read_clone = ReviewClone::new(&clone, &runner);
     let (base, head) = revisions(&read_clone, &args.base)?;
     let bound = inputs(args.round, (&base, &head), &report, &answers);

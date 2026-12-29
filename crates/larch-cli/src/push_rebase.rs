@@ -16,7 +16,6 @@ use std::{
 use larch_adapters::{
     FetchRequest, ForceWithLease, GitCli, GitCliError, GitCliPolicy, GitCliResult, GitPath, GitRef,
     GitRefspec, GitRemote, GixRepository, LsRemoteRequest, PushRequest, RebaseRequest, RmRequest,
-    TokioProcessRunner,
     runtime::{Cancellation, LarchRuntime},
 };
 use larch_core::{
@@ -25,6 +24,7 @@ use larch_core::{
 
 use crate::git_command_runtime::is_git_ref_label;
 use crate::git_commands::is_transient_net;
+use crate::programs::{Programs, programs};
 use crate::push_network::current_branch;
 
 const DEFAULT_REMOTE: &str = "origin";
@@ -700,7 +700,7 @@ fn outcome_of(result: Result<GitCliResult, GitCliError>) -> GitOutcome {
 
 struct Git {
     runtime: LarchRuntime,
-    runner: TokioProcessRunner,
+    runner: Programs,
     policy: GitCliPolicy,
 }
 
@@ -711,12 +711,12 @@ impl Git {
         let runtime = LarchRuntime::new().map_err(|error| error.to_string())?;
         Ok(Self {
             runtime,
-            runner: TokioProcessRunner::default(),
+            runner: programs(),
             policy,
         })
     }
 
-    fn cli(&self) -> GitCli<'_, TokioProcessRunner> {
+    fn cli(&self) -> GitCli<'_, Programs> {
         GitCli::new(&self.runner, self.policy.clone())
     }
 

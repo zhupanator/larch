@@ -1399,6 +1399,12 @@ library diagnostics.
 
 Status and typed tree changes follow the same reopen rule. Status uses the full
 configured `gix` iterator and never writes its optional index-stat refreshes.
+It compares recorded file times to the nanosecond where the index holds them, so
+that a change of the same length in the second of its index entry counts even
+after another program wrote the index without marking that entry. The settings
+`gitoxide.core.useNsec`, `core.checkStat` and `core.trustctime` can narrow this.
+The status inside a submodule compares whole seconds unless its own configuration
+sets `gitoxide.core.useNsec`.
 The strict `RepositoryRead::status` operation returns `UnsupportedSemantics`
 before iteration for repository and worktree clean or process filter config. It
 also rejects repository attributes that select conversion or configured filter

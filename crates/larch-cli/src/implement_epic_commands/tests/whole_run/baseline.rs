@@ -21,19 +21,14 @@ mod baseline_tests {
         play::{Counts, Owner, Session},
         rounds::{check, compile, context_at, fix, reserve, settle},
         scenario_a::at_context,
-        scenario_g::late,
+        scenario_g::{late, progressed},
         served::serve,
     };
     use larch_core::implement_epic::{
         forge::ForgeKind,
         table::{Step, StepKind},
     };
-    use std::{
-        fs,
-        sync::OnceLock,
-        thread,
-        time::{Duration, SystemTime},
-    };
+    use std::{fs, sync::OnceLock, thread};
 
     const FORGES: [ForgeKind; 2] = [ForgeKind::GitHub, ForgeKind::GitLab];
 
@@ -299,14 +294,7 @@ mod baseline_tests {
     fn succeeded(owner: &Owner, head: &str, job: &str) {
         let (session, harness) = (owner.session, owner.session.harness);
         let _left = leave(&session.step_dir("s1"), &bgjob_registry_root(), job);
-        // The watcher compares whole seconds, and all of the owner's work can
-        // fall in the one its deadline was set in, which is no progress. Its
-        // last log line is therefore a minute on.
-        fs::File::options()
-            .append(true)
-            .open(session.step_dir("s1").join("log.md"))
-            .and_then(|log| log.set_modified(SystemTime::now() + Duration::from_mins(1)))
-            .expect("the owner's progress");
+        progressed(session, "s1");
         harness.recovering(true);
         harness.acting(Caller::Session);
         // Two watches: the owner's last progress renews its deadline in the

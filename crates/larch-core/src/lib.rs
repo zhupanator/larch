@@ -110,8 +110,8 @@ pub use architectural_guidelines::{
 };
 pub use attestation::{
     ArtifactAttestationRequest, AttestationInputError, AttestationInputErrorKind,
-    ImmutableReleaseAttestationRequest, ReleaseAssetSubject, ReleaseSourceCommit, ReleaseTag,
-    VerifiedArtifactAttestation, VerifiedReleaseAttestation,
+    ImmutableReleaseAttestationRequest, RELEASE_REPOSITORY, ReleaseAssetSubject,
+    ReleaseSourceCommit, ReleaseTag, VerifiedArtifactAttestation, VerifiedReleaseAttestation,
 };
 pub use audit_epic::{
     AUDIT_LEDGER_VERSION, AUDIT_PROPOSAL_VERSION, AUDIT_SNAPSHOT_VERSION, AuditDependency,

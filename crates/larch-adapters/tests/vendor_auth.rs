@@ -10,7 +10,7 @@ use larch_adapters::{
     vendor_lifecycle::StartupLockConfig,
 };
 use larch_core::{
-    CURSOR_PREFLIGHT_AUTH_RC, ChildEnvironment, CodexGateDetail, ProbeTtl, ProcessOutput,
+    CURSOR_PREFLIGHT_AUTH_RC, ChildEnvironment, CodexGateDetail, ExternalProcessRunner, ProbeTtl, ProcessCancellation, ProcessFuture, ProcessOutput, ProcessRequest,
     VendorProgram, codex_probe_identity, cursor_preflight_failure_message, detect_codex_cli_gate,
     env,
 };
@@ -491,4 +491,68 @@ fn a_credential_shaped_probe_value_never_reaches_a_cache_artifact() {
         inspected += 1;
     }
     assert!(inspected >= 2, "expected the stamp and the gate detail");
+}
+
+/// Fails every Keychain read, and notes whether the startup lock was held at its
+/// end. The pause is for a release that doesn't wait for the read.
+struct LockWatchingKeychain {
+    lock: std::path::PathBuf,
+    held: std::sync::Mutex<Vec<bool>>,
+}
+
+impl ExternalProcessRunner for LockWatchingKeychain {
+    fn run<'a>(
+        &'a self,
+        _request: ProcessRequest,
+        _cancellation: &'a dyn ProcessCancellation,
+    ) -> ProcessFuture<'a> {
+        Box::pin(async move {
+            thread::sleep(Duration::from_millis(20));
+            self.held.lock().expect("held").push(self.lock.exists());
+            Ok(keychain_miss())
+        })
+    }
+}
+
+#[test]
+fn the_startup_lock_is_held_until_the_last_keychain_read_and_no_longer() {
+    let temp = tempfile::tempdir().expect("temp");
+    let root = temporary_root(temp.path());
+    let runtime = LarchRuntime::current_thread().expect("runtime");
+    let config = CursorPreflightConfig::from_values("Darwin", None, "agent cursor-auth-preflight")
+        .with_retry_delay(Duration::ZERO);
+    // A launch's delay, short or long, says nothing about a read.
+    for delay in ["0", "3600"] {
+        let startup_lock = StartupLockConfig::from_values(
+            VendorProgram::Cursor,
+            "Darwin",
+            Some("ada"),
+            None,
+            None,
+            Some(delay),
+        )
+        .expect("startup lock config");
+        let runner = LockWatchingKeychain {
+            lock: root.path().join("larch-external-startup-ada.lock"),
+            held: std::sync::Mutex::default(),
+        };
+        let context = VendorAuthContext {
+            temporary_root: &root,
+            startup_lock: &startup_lock,
+            working_directory: temp.path(),
+        };
+        let verdict =
+            runtime.block_on(cursor_auth_preflight(&runner, &config, context, &NeverCancelled));
+        assert!(!verdict.ok);
+        assert!(!runner.lock.exists(), "after the preflight");
+        let preread = runtime.block_on(cursor_preread_service_token(
+            &runner,
+            &config,
+            context,
+            &NeverCancelled,
+        ));
+        assert_eq!(preread, CursorTokenPreread::Unreadable);
+        assert!(!runner.lock.exists(), "after the preread");
+        assert_eq!(*runner.held.lock().expect("held"), [true; 4], "delay {delay}");
+    }
 }

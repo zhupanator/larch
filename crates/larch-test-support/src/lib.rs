@@ -20,6 +20,7 @@ mod held_limit;
 mod http;
 mod in_process_git;
 mod index_stat;
+mod installed_git;
 mod issue;
 mod issue_forge;
 mod lift_section;
@@ -65,6 +66,7 @@ pub use in_process_git::{
         git_of_larch, recorded_groups, recorded_merge,
     },
 };
+pub use installed_git::installed_git;
 pub use issue::{
     IssueEdge, IssueFixture, IssueGraph, IssueGraphBuilder, IssueGraphSnapshot, IssueGraphState,
     IssueNodeSnapshot, IssueParityOracle, IssueRecord, IssueServiceExchange, IssueServiceRequest,

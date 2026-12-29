@@ -143,6 +143,14 @@ kept=(
     # larch names locks and caches in the shared /tmp by the user.
     "USER=larch-test-$$"
     "LOGNAME=larch-test-$$"
+    # `git init` and `git clone` copy nothing into a new repository: the template's
+    # 16 files, above all samples of hooks, take a third of its processor time.
+    "GIT_TEMPLATE_DIR="
+    # A commit, fetch or merge starts `git maintenance run --auto` after it, for
+    # nothing in a repository as small as a test's.
+    "GIT_CONFIG_COUNT=1"
+    "GIT_CONFIG_KEY_0=maintenance.auto"
+    "GIT_CONFIG_VALUE_0=false"
     # One authority that no server has a certificate of; its key is gone. Octocrab
     # loads the system's certificates for each client, which takes long on a Mac,
     # unless this names others.

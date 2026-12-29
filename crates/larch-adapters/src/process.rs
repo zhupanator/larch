@@ -775,17 +775,23 @@ pub async fn probe_open_file_holder_in_kernel(
     cancellation: &Cancellation,
 ) -> Option<OpenFileHolderStatus> {
     #[cfg(target_os = "macos")]
-    let status = {
-        let path = path.to_path_buf();
-        let search = move || darwin_open_file_holder(&path);
-        Some(bounded_holder_search(cancellation, OPEN_FILE_PROBE_LIMIT, search).await)
-    };
+    let status = Some(darwin_holder_within(OPEN_FILE_PROBE_LIMIT, path, cancellation).await);
     #[cfg(not(target_os = "macos"))]
     let status = {
         let _ = (path, cancellation);
         None
     };
     status
+}
+
+#[cfg(target_os = "macos")]
+async fn darwin_holder_within(
+    limit: Duration,
+    path: &Path,
+    cancellation: &Cancellation,
+) -> OpenFileHolderStatus {
+    let path = path.to_path_buf();
+    bounded_holder_search(cancellation, limit, move || darwin_open_file_holder(&path)).await
 }
 
 /// Run `search` off the runtime thread, so that a signal is seen meanwhile.
@@ -1727,7 +1733,9 @@ mod tests {
         ExternalProgram, GitCliOperation, GitHubCliOperation, GitLabCliOperation,
         HostUtilityProgram, ProcessRequest, ProcessRequestError, ScannerProgram, VendorProgram,
     };
-    use larch_test_support::{FakeProcessRunner, NeverCancelled, ProcessOutputBuilder, TestClock};
+    use larch_test_support::{
+        FakeProcessRunner, NeverCancelled, ProcessOutputBuilder, TestClock, run_past_limit,
+    };
     use std::{
         num::NonZeroUsize,
         sync::Mutex,
@@ -1977,7 +1985,7 @@ mod tests {
 
     /// Run `recipe` by `make` in `place`, its output going to sinks.
     #[cfg(unix)]
-    fn sunk(place: &Path, recipe: &str, timeout: Duration) -> ProcessError {
+    fn sunk(place: &Path, recipe: &str, timeout: Duration) -> impl Future<Output = ProcessError> {
         std::fs::write(place.join("Makefile"), format!("all:\n\t@{recipe}\n")).expect("makefile");
         let request = ProcessRequest::new(
             ExternalProgram::Check(larch_core::checked_run::CheckProgram::Make),
@@ -1992,14 +2000,12 @@ mod tests {
             stdout: Box::new(io::sink()),
             stderr: Box::new(io::sink()),
         };
-        LarchRuntime::new()
-            .expect("runtime")
-            .block_on(TokioProcessRunner::default().run_with_sinks(
-                request,
-                &Cancellation::new(),
-                sinks,
-            ))
-            .expect_err("no whole output")
+        async move {
+            TokioProcessRunner::default()
+                .run_with_sinks(request, &Cancellation::new(), sinks)
+                .await
+                .expect_err("no whole output")
+        }
     }
 
     /// A deadline that stops the child is a time-out. One that only ends the
@@ -2009,10 +2015,21 @@ mod tests {
     fn a_deadline_past_the_childs_own_end_is_a_capture_failure_with_its_status() {
         let place = tempfile::tempdir().expect("place"); // lint-tempfile-dir: ok a test's own directory
         // In a session of its own, the holder of the pipes outlives its group.
-        let recipe = "perl -MPOSIX -e 'POSIX::setsid(); open(F, \">pid\"); print F $$$$; close F; sleep 60' & while ! test -s pid; do sleep 0.02; done";
-        // The runner's clock is the machine's: this has to outlast the start of
-        // `make` and `perl` on a busy machine.
-        let error = sunk(place.path(), recipe, Duration::from_secs(4));
+        let recipe = "echo $$PPID >child; perl -MPOSIX -e 'POSIX::setsid(); open(F, \">pid\"); print F $$$$; close F; sleep 60' & while ! test -s pid; do sleep 0.02; done";
+        // The deadline passes once the runner has reaped `make`, and so has its
+        // status: until then the process ID exists, at least as a zombie's.
+        let child = place.path().join("child");
+        let reaped = move || {
+            std::fs::read_to_string(&child)
+                .ok()
+                .and_then(|text| text.strip_suffix('\n')?.parse().ok())
+                .is_some_and(|pid| {
+                    let make = nix::unistd::Pid::from_raw(pid);
+                    nix::sys::signal::kill(make, None) == Err(nix::errno::Errno::ESRCH)
+                })
+        };
+        let deadline = Duration::from_mins(10);
+        let error = run_past_limit(deadline, reaped, sunk(place.path(), recipe, deadline));
         let pid = std::fs::read_to_string(place.path().join("pid")).expect("pid");
         let pid = nix::unistd::Pid::from_raw(pid.parse().expect("pid"));
         nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGKILL).expect("holder");
@@ -2020,7 +2037,8 @@ mod tests {
         let output = error.output().expect("the status");
         assert_eq!(output.status().code(), Some(0));
         assert!(output.stdout_truncated() && output.stderr_truncated());
-        let error = sunk(place.path(), "exec sleep 60", Duration::from_millis(500));
+        let stopped = sunk(place.path(), "exec sleep 60", Duration::from_millis(500));
+        let error = LarchRuntime::new().expect("runtime").block_on(stopped);
         assert_eq!(error.kind(), ProcessErrorKind::TimedOut, "{error:?}");
     }
 
@@ -2117,10 +2135,18 @@ mod tests {
         let path = temp.path().join("index.lock");
         let runtime = LarchRuntime::new().expect("runtime");
         let cancellation = Cancellation::new();
-        let probe = || runtime.block_on(probe_open_file_holder_in_kernel(&path, &cancellation));
-        assert_eq!(probe(), Some(OpenFileHolderStatus::Unverifiable));
+        // Only ends a test that hangs. The kernel looks at every process, which
+        // took over a second on a busy machine: larch's own limit of three
+        // could pass. What a passed limit means is the next test's subject.
+        let hangs = Duration::from_mins(5);
+        let probe = || runtime.block_on(darwin_holder_within(hangs, &path, &cancellation));
+        // No file, so there is no search that could take long.
+        assert_eq!(
+            runtime.block_on(probe_open_file_holder_in_kernel(&path, &cancellation)),
+            Some(OpenFileHolderStatus::Unverifiable)
+        );
         let file = std::fs::File::create(&path).expect("file");
-        assert_eq!(probe(), Some(OpenFileHolderStatus::Absent));
+        assert_eq!(probe(), OpenFileHolderStatus::Absent);
         let mut child = std::process::Command::new("/bin/sleep")
             .arg("600")
             .stdin(file)
@@ -2129,16 +2155,16 @@ mod tests {
         let held = probe();
         child.kill().expect("kill");
         child.wait().expect("wait");
-        assert_eq!(held, Some(OpenFileHolderStatus::Held));
-        assert_eq!(probe(), Some(OpenFileHolderStatus::Absent));
+        assert_eq!(held, OpenFileHolderStatus::Held);
+        assert_eq!(probe(), OpenFileHolderStatus::Absent);
 
         let target = temp.path().join("target");
         std::fs::rename(&path, &target).expect("rename");
         std::os::unix::fs::symlink(&target, &path).expect("symlink");
-        assert_eq!(probe(), Some(OpenFileHolderStatus::Unverifiable));
+        assert_eq!(probe(), OpenFileHolderStatus::Unverifiable);
         std::fs::remove_file(&path).expect("remove");
         nix::unistd::mkfifo(&path, nix::sys::stat::Mode::S_IRWXU).expect("fifo");
-        assert_eq!(probe(), Some(OpenFileHolderStatus::Unverifiable));
+        assert_eq!(probe(), OpenFileHolderStatus::Unverifiable);
     }
 
     #[test]

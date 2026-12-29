@@ -18,8 +18,8 @@ use std::{
 };
 
 use larch_adapters::{
-    runtime::{Cancellation, ChildProcess as _, LarchRuntime, shutdown_child},
-    spawn_release_cargo,
+    ReleaseCargoEnd, run_release_cargo,
+    runtime::{Cancellation, LarchRuntime},
 };
 use nix::sys::signal::Signal;
 
@@ -643,27 +643,43 @@ fn cargo(
     say(&format!("{label}: started"));
     let runtime = LarchRuntime::current_thread().map_err(|error| error.to_string())?;
     timed(label, || {
-        runtime.block_on(async {
-            let mut child = spawn_release_cargo(worktree, arguments, environment)
-                .map_err(|error| format!("{label} could not start: {error}"))?;
-            let (message, reusable) = tokio::select! {
-                biased;
-                status = child.wait() => match status {
-                    Ok(status) if status.success() => return Ok(()),
-                    Ok(status) => {
-                        (format!("{label} failed: {status}"), status.code().is_some())
-                    }
-                    Err(error) => (format!("{label} failed: {error}"), false),
-                },
-                () = cancellation.cancelled() => ("the build was cancelled".to_owned(), true),
-            };
-            Err(match shutdown_child(&mut child, STOP_GRACE).await {
-                Ok(_) => BuildFailure { message, reusable },
-                Err(error) => BuildFailure::unusable(format!(
-                    "{message}; {label} may still be running: {error}"
-                )),
+        let answered =
+            crate::commands::answered(&command(worktree, "cargo", arguments, environment));
+        let call = || {
+            runtime.block_on(run_release_cargo(
+                worktree,
+                arguments,
+                environment,
+                STOP_GRACE,
+                cancellation,
+            ))
+        };
+        let end = answered.map_or_else(call, |answer| {
+            answer.map(|output| ReleaseCargoEnd {
+                status: Ok(Some(output.status)),
+                stopped: Ok(()),
             })
-        })
+        });
+        judged(
+            label,
+            end.map_err(|error| format!("{label} could not start: {error}"))?,
+        )
+    })
+}
+
+/// What the end of a `cargo` call says of its work.
+fn judged(label: &str, end: ReleaseCargoEnd) -> Result<(), BuildFailure> {
+    let (message, reusable) = match end.status {
+        Ok(Some(status)) if status.success() => return Ok(()),
+        Ok(Some(status)) => (format!("{label} failed: {status}"), status.code().is_some()),
+        Ok(None) => ("the build was cancelled".to_owned(), true),
+        Err(error) => (format!("{label} failed: {error}"), false),
+    };
+    Err(match end.stopped {
+        Ok(()) => BuildFailure { message, reusable },
+        Err(error) => {
+            BuildFailure::unusable(format!("{message}; {label} may still be running: {error}"))
+        }
     })
 }
 
@@ -676,9 +692,8 @@ fn run(
 ) -> Result<(), String> {
     let label = format!("{program} {}", arguments[0]);
     eprintln!("release build: {label}");
-    let status = command(worktree, program, arguments, environment)
-        .stdout(std::io::stderr())
-        .status()
+    let mut command = command(worktree, program, arguments, environment);
+    let status = crate::commands::status(command.stdout(std::io::stderr()))
         .map_err(|error| format!("{label} could not start: {error}"))?;
     if status.success() {
         Ok(())
@@ -725,11 +740,16 @@ fn capture(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::release_worktree::tests::{Fixture, short_lock_waits};
+    use crate::{
+        commands::{answering, printed, words},
+        release_worktree::tests::{Fixture, short_lock_waits},
+    };
     use larch_core::HeldFile;
     use std::{
-        cell::Cell,
+        cell::{Cell, RefCell},
         os::unix::fs::{PermissionsExt as _, symlink},
+        process::Output,
+        rc::Rc,
     };
 
     const IDENTITY: BuildIdentity<'static> = BuildIdentity {
@@ -746,121 +766,94 @@ mod tests {
             .and_then(|(_, value)| value.to_str())
     }
 
-    fn fake_tool(directory: &Path, name: &str, script: &str) {
-        let tool = directory.join(name);
-        larch_test_support::write_program(&tool, &format!("#!/bin/bash\n{script}\n"));
-    }
-
-    /// Make a `cargo` of this script and return an environment that finds it.
-    fn fake_cargo(directory: &Path, script: &str) -> Vec<(OsString, OsString)> {
-        fake_tool(directory, "cargo", script);
-        let mut path = directory.as_os_str().to_owned();
-        path.push(":/usr/bin:/bin");
-        vec![("PATH".into(), path)]
+    /// The folder of a call of `program`.
+    fn place(command: &Command) -> &Path {
+        command.get_current_dir().expect("a folder")
     }
 
     #[test]
-    fn a_cargo_call_sees_only_its_own_environment_and_never_starts_after_a_cancellation() {
-        let _starts = larch_unit_test_starts::starting_programs();
-        let directory = tempfile::tempdir().expect("directory");
-        let seen = directory.path().join("seen");
-        let environment = fake_cargo(directory.path(), "/usr/bin/env > seen; exit $(cat code)");
+    fn a_cargo_call_never_starts_after_a_cancellation() {
         let cancellation = Cancellation::new();
-        let call = || {
-            cargo(
-                "compile",
-                directory.path(),
-                &[],
-                &environment,
-                &cancellation,
-            )
-            .map_err(|failure| failure.message)
-        };
-        fs::write(directory.path().join("code"), "0").expect("code");
-        assert_eq!(call(), Ok(()));
-        let names = fs::read_to_string(&seen).expect("environment");
-        assert!(names.contains("PATH=") && !names.contains("HOME="));
-
-        fs::write(directory.path().join("code"), "3").expect("code");
-        assert_eq!(call(), Err("compile failed: exit status: 3".to_owned()));
-
-        fs::remove_file(&seen).expect("remove");
         cancellation.cancel();
-        assert_eq!(call(), Err("the build was cancelled".to_owned()));
-        assert!(!seen.exists());
+        let (result, asked) = answering(
+            |_| printed(0, ""),
+            || cargo("compile", Path::new("/"), &[], &[], &cancellation),
+        );
+        assert_eq!(result, Err("the build was cancelled".to_owned().into()));
+        assert_eq!(asked, Vec::<Vec<String>>::new());
+    }
+
+    /// `tests/release_cargo.rs` of `larch-adapters` has real calls that end so.
+    #[test]
+    fn only_a_call_that_ended_its_compilers_leaves_work_for_the_next_one() {
+        let ended = |status, stopped| judged("compile", ReleaseCargoEnd { status, stopped });
+        let status = |raw| Ok(Some(ExitStatus::from_raw(raw)));
+        let failed = || std::io::Error::other("no such process");
+        assert_eq!(ended(status(0), Ok(())), Ok(()));
+        for (end, stopped, message, reusable) in [
+            (
+                status(3 << 8),
+                Ok(()),
+                "compile failed: exit status: 3",
+                true,
+            ),
+            (
+                status(101 << 8),
+                Ok(()),
+                "compile failed: exit status: 101",
+                true,
+            ),
+            (
+                status(9),
+                Ok(()),
+                "compile failed: signal: 9 (SIGKILL)",
+                false,
+            ),
+            (
+                Err(failed()),
+                Ok(()),
+                "compile failed: no such process",
+                false,
+            ),
+            (Ok(None), Ok(()), "the build was cancelled", true),
+            (
+                Ok(None),
+                Err(failed()),
+                "the build was cancelled; compile may still be running: no such process",
+                false,
+            ),
+        ] {
+            let message = message.to_owned();
+            assert_eq!(ended(end, stopped), Err(BuildFailure { message, reusable }));
+        }
     }
 
     #[test]
     fn a_release_compiles_the_executable_and_starts_no_test() {
-        let _starts = larch_unit_test_starts::starting_programs();
         let directory = tempfile::tempdir().expect("directory");
-        let environment = fake_cargo(directory.path(), "echo \"$*\" >> ran");
         let roots = [("/Users/someone".to_owned(), "/build/home")];
         // The early build has no identity yet; the build of the tag has one.
         for identity in [None, Some(&IDENTITY)] {
-            compile_release(
-                "release compile",
-                directory.path(),
-                identity,
-                &environment,
-                &roots,
-                &Cancellation::new(),
-            )
-            .expect("compile");
-        }
-        assert_eq!(
-            fs::read_to_string(directory.path().join("ran")).expect("ran"),
-            format!(
-                "build --locked --release --package larch-cli --target {TARGET} {}\n",
+            let (result, asked) = answering(
+                |_| printed(0, ""),
+                || {
+                    compile_release(
+                        "release compile",
+                        directory.path(),
+                        identity,
+                        &[],
+                        &roots,
+                        &Cancellation::new(),
+                    )
+                },
+            );
+            result.expect("compile");
+            let wanted = format!(
+                "cargo build --locked --release --package larch-cli --target {TARGET} {}",
                 larch_core::durable::RELEASE_ARGUMENTS.join(" ")
-            )
-            .repeat(2)
-        );
-    }
-
-    #[test]
-    fn a_cancelled_cargo_call_stops_with_every_process_below_it() {
-        let _starts = larch_unit_test_starts::starting_programs();
-        let directory = tempfile::tempdir().expect("directory");
-        let children = directory.path().join("children");
-        // One child in the call's process group and one in its own group. Both
-        // end by themselves, so a failed test leaves nothing behind for long.
-        let environment = fake_cargo(
-            directory.path(),
-            "sleep 120 & a=$!; set -m; sleep 120 & \
-             ps -o pgid= -p $a > groups; ps -o pgid= -p $! >> groups; \
-             echo \"$a $!\" > new; mv new children; wait",
-        );
-        let cancellation = Cancellation::new();
-        let result = std::thread::scope(|scope| {
-            scope.spawn(|| {
-                let deadline = Instant::now() + Duration::from_secs(60);
-                while !children.exists() && Instant::now() < deadline {
-                    std::thread::sleep(Duration::from_millis(20));
-                }
-                cancellation.cancel();
-            });
-            cargo(
-                "compile",
-                directory.path(),
-                &[],
-                &environment,
-                &cancellation,
-            )
-        });
-        assert_eq!(result, Err("the build was cancelled".to_owned().into()));
-        let groups = fs::read_to_string(directory.path().join("groups")).expect("groups");
-        let groups: Vec<_> = groups.split_whitespace().collect();
-        assert!(groups.len() == 2 && groups[0] != groups[1], "{groups:?}");
-        let children = fs::read_to_string(&children).expect("children");
-        assert_eq!(children.split_whitespace().count(), 2);
-        for child in children.split_whitespace() {
-            let child = nix::unistd::Pid::from_raw(child.parse().expect("process id"));
-            let deadline = Instant::now() + Duration::from_secs(20);
-            while nix::sys::signal::kill(child, None).is_ok() {
-                assert!(Instant::now() < deadline, "{child} outlived its call");
-                std::thread::sleep(Duration::from_millis(20));
-            }
+            );
+            assert_eq!(asked.len(), 1);
+            assert_eq!(asked[0].join(" "), wanted);
         }
     }
 
@@ -933,18 +926,20 @@ mod tests {
 
     #[test]
     fn a_finished_archive_is_reused_only_for_its_own_commit_and_unchanged() {
-        let _starts = larch_unit_test_starts::starting_programs();
         let directory = tempfile::tempdir().expect("directory");
         let root = directory.path().join("cache");
         let binary = directory.path().join("larch");
-        // The archive holds the file alone, so it can't be a link that needs its text.
-        larch_test_support::replace_program(&binary, "#!/bin/sh\nprintf 'larch 1.2.3\\n'\n");
+        larch_test_support::replace_program(&binary, "an executable");
         fs::write(directory.path().join("LICENSE"), "license\n").expect("license");
         let builds = Cell::new(0);
         let get = |identity: &BuildIdentity<'_>| {
             let built = kept_or_built(&root, identity, b"license\n", || {
                 builds.set(builds.get() + 1);
-                package(directory.path(), &binary, identity)
+                let packaged = || package(directory.path(), &binary, identity);
+                let (built, asked) = answering(|_| printed(0, "larch 1.2.3\n"), packaged);
+                let binary = binary.canonicalize().expect("executable");
+                assert_eq!(asked, [[binary.to_str().expect("text"), "--version"]]);
+                built
             })
             .expect("archive")
             .0;
@@ -986,7 +981,6 @@ mod tests {
 
     #[test]
     fn a_build_that_fails_after_the_compile_is_continued_by_the_next_call() {
-        let _starts = larch_unit_test_starts::starting_programs();
         let fixture = Fixture::new();
         let (repo, root) = (fixture.repo(), fixture.root());
         let worktrees = fixture.worktrees(&repo);
@@ -996,47 +990,61 @@ mod tests {
             ..IDENTITY
         };
         // This `cargo` compiles only what is not there, as the real one does.
-        let environment = fake_cargo(
-            fixture.directory.path(),
-            "test -e target/larch && exit; mkdir -p target && \
-             printf '#!/bin/sh\\nprintf \"larch 1.2.3\\\\n\"\\n' > target/larch && \
-             chmod 755 target/larch && pwd -P >> \"$(dirname \"$0\")/compiled\"",
-        );
+        let log = fixture.directory.path().join("compiled");
+        let at = log.clone();
+        let tools = move |command: &Command| {
+            if command.get_program() != "cargo" {
+                assert!(words(command)[0].ends_with("/target/larch"));
+                return printed(0, "larch 1.2.3\n");
+            }
+            let worktree = place(command).canonicalize().expect("worktree");
+            let binary = worktree.join("target/larch");
+            if !binary.exists() {
+                fs::create_dir_all(worktree.join("target")).expect("target");
+                larch_test_support::replace_program(&binary, "an executable");
+                let before = fs::read_to_string(&at).unwrap_or_default();
+                fs::write(&at, format!("{before}{}\n", worktree.display())).expect("compiled");
+            }
+            printed(0, "")
+        };
         let cargo = |worktree: &Path| {
             compile_release(
                 "release compile",
                 worktree,
                 Some(&identity),
-                &environment,
+                &[],
                 &[],
                 &fixture.cancellation,
             )
         };
         let compiled = || {
-            fs::read_to_string(fixture.directory.path().join("compiled"))
+            fs::read_to_string(&log)
                 .expect("compiled")
                 .lines()
                 .map(PathBuf::from)
                 .collect::<Vec<_>>()
         };
         let call = |check: Result<(), String>| {
-            archive(
-                &root,
-                &worktrees,
-                &identity,
-                b"license\n",
-                cargo,
-                |worktree| {
-                    cargo(worktree)?;
-                    check?;
-                    Ok(package(
-                        worktree,
-                        &worktree.join("target/larch"),
-                        &identity,
-                    )?)
-                },
-                |_| Err("nothing else builds".to_owned()),
-            )
+            let made = || {
+                archive(
+                    &root,
+                    &worktrees,
+                    &identity,
+                    b"license\n",
+                    cargo,
+                    |worktree| {
+                        cargo(worktree)?;
+                        check?;
+                        Ok(package(
+                            worktree,
+                            &worktree.join("target/larch"),
+                            &identity,
+                        )?)
+                    },
+                    |_| Err("nothing else builds".to_owned()),
+                )
+            };
+            answering(tools.clone(), made).0
         };
 
         let failure = || Err("codesign failed".to_owned());
@@ -1078,9 +1086,48 @@ mod tests {
         fixture.assert_nothing_left();
     }
 
+    /// A `cargo` that compiles `executable`, whose lines are its architecture and
+    /// oldest macOS, and tools that read it, of which `signal` ends `otool`.
+    /// Nothing can be signed.
+    fn scripted_tools(
+        executable: Rc<RefCell<&'static str>>,
+        signal: Rc<Cell<Option<Signal>>>,
+    ) -> impl Fn(&Command) -> io::Result<Output> + Clone {
+        move |command| {
+            let words = words(command);
+            let built = |path: &str| fs::read_to_string(path).expect("the executable");
+            match words.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+                // It succeeds without replacing an executable that is there.
+                ["cargo", ..] => {
+                    let folder = place(command).join("target").join(TARGET).join("release");
+                    fs::create_dir_all(&folder).expect("folder");
+                    if !folder.join("larch").exists() {
+                        fs::write(folder.join("larch"), *executable.borrow()).expect("larch");
+                    }
+                    printed(0, "")
+                }
+                ["lipo", "-archs", path] => match built(path).lines().next() {
+                    Some("damaged") => printed(1, ""),
+                    kind => printed(0, &format!("{}\n", kind.expect("a line"))),
+                },
+                ["otool", "-l", path] => {
+                    let text = built(path);
+                    let oldest = text.lines().nth(1).expect("a line");
+                    let mut output =
+                        printed(0, &format!("cmd LC_BUILD_VERSION\nminos {oldest}\n"))?;
+                    if let Some(signal) = signal.get() {
+                        output.status = ExitStatus::from_raw(signal as i32);
+                    }
+                    Ok(output)
+                }
+                ["codesign", ..] => printed(1, ""),
+                _ => panic!("no answer to {words:?}"),
+            }
+        }
+    }
+
     #[test]
     fn only_a_failure_that_says_nothing_against_the_executable_keeps_the_work() {
-        let _starts = larch_unit_test_starts::starting_programs();
         let fixture = Fixture::new();
         let (repo, root) = (fixture.repo(), fixture.root());
         let worktrees = fixture.worktrees(&repo);
@@ -1089,85 +1136,66 @@ mod tests {
             merged_commit: &fixture.merged,
             ..IDENTITY
         };
-        let tools = fixture.directory.path();
-        // This `cargo` succeeds without replacing an executable that is there.
-        let environment = fake_cargo(
-            tools,
-            &format!(
-                "mkdir -p target/{TARGET}/release && cd target/{TARGET}/release && \
-                 test -e larch || cp \"$(dirname \"$0\")/executable\" larch"
-            ),
-        );
-        fake_tool(
-            tools,
-            "lipo",
-            "read -r kind < \"$2\"; test \"$kind\" != damaged && echo \"$kind\"",
-        );
-        fake_tool(
-            tools,
-            "otool",
-            "signal=\"$(dirname \"$0\")/signal\"; test -e \"$signal\" && kill -s \"$(cat \"$signal\")\" $$; \
-             echo cmd LC_BUILD_VERSION; echo minos $(sed -n 2p \"$2\")",
-        );
-        fake_tool(tools, "codesign", "exit 1");
+        let executable = Rc::new(RefCell::new(""));
+        let signal = Rc::new(Cell::new(None));
+        let tools = scripted_tools(executable.clone(), signal.clone());
         let roots = [("/Users/someone".to_owned(), "/build/home")];
         let compile = |worktree: &Path| {
             compile_release(
                 "release compile",
                 worktree,
                 Some(&identity),
-                &environment,
+                &[],
                 &roots,
                 &fixture.cancellation,
             )
         };
         let call = || {
-            archive(
-                &root,
-                &worktrees,
-                &identity,
-                b"license\n",
-                compile,
-                |worktree| {
-                    compile(worktree)?;
-                    check_and_package(worktree, &identity, &environment, &roots)
-                },
-                |_| Err("nothing else builds".to_owned()),
-            )
-            .err()
-            .expect("failure")
+            let made = || {
+                archive(
+                    &root,
+                    &worktrees,
+                    &identity,
+                    b"license\n",
+                    compile,
+                    |worktree| {
+                        compile(worktree)?;
+                        check_and_package(worktree, &identity, &[], &roots)
+                    },
+                    |_| Err("nothing else builds".to_owned()),
+                )
+            };
+            answering(tools.clone(), made).0.err().expect("failure")
         };
-        for (executable, failure) in [
+        for (text, failure) in [
             ("damaged\n11.0\n", "lipo failed"),
             ("x86_64\n11.0\n", "architecture is x86_64"),
             ("arm64\n12.0\n", "does not target macOS"),
             ("arm64\n11.0\n/Users/someone/src\n", "embeds the local path"),
         ] {
-            fs::write(tools.join("executable"), executable).expect("executable");
+            executable.replace(text);
             let message = call();
             assert!(message.contains(failure), "{message}");
             fixture.assert_nothing_left();
         }
 
         // A tool that crashed on the executable counts as a refusal.
-        fs::write(tools.join("executable"), "arm64\n11.0\n").expect("executable");
-        fs::write(tools.join("signal"), "SEGV").expect("signal");
+        executable.replace("arm64\n11.0\n");
+        signal.set(Some(Signal::SIGSEGV));
         let message = call();
         assert!(message.contains("otool failed: signal"), "{message}");
         fixture.assert_nothing_left();
 
         // A tool that was stopped does not, and a retry uses the same work.
-        // The tests may run with an interrupt ignored, so none is sent here.
-        assert!(was_stopped(ExitStatus::from_raw(Signal::SIGINT as i32)));
         let mut stopped = None;
-        for signal in ["TERM", "KILL"] {
-            fs::write(tools.join("signal"), signal).expect("signal");
+        for stop in [Signal::SIGTERM, Signal::SIGKILL, Signal::SIGINT] {
+            signal.set(Some(stop));
             let message = call();
             assert!(message.contains("otool failed: signal"), "{message}");
             let worktree = fixture.worktree();
             assert_eq!(*stopped.get_or_insert_with(|| worktree.clone()), worktree);
         }
-        fs::remove_file(tools.join("signal")).expect("remove");
+        signal.set(None);
         let message = call();
         assert!(message.contains("codesign --force failed"), "{message}");
         let worktree = fixture.worktree();
@@ -1175,30 +1203,13 @@ mod tests {
         assert!(worktree.with_file_name("ready").is_file());
 
         // A tool that cannot start says nothing about the executable either.
-        let no_tools = [("PATH".into(), worktree.join("target").into())];
-        let failure = check_and_package(&worktree, &identity, &no_tools, &roots)
-            .err()
-            .expect("failure");
+        let (result, _) = answering(
+            |_| Err(io::ErrorKind::NotFound.into()),
+            || check_and_package(&worktree, &identity, &[], &roots),
+        );
+        let failure = result.err().expect("failure");
         assert!(failure.message.contains("lipo could not start"));
         assert!(failure.reusable);
-    }
-
-    #[test]
-    fn a_cargo_call_that_kills_itself_leaves_no_work_for_the_next_call() {
-        let _starts = larch_unit_test_starts::starting_programs();
-        let directory = tempfile::tempdir().expect("directory");
-        for (script, reusable) in [("kill -KILL $$", false), ("exit 101", true)] {
-            let environment = fake_cargo(directory.path(), script);
-            let failure = cargo(
-                "compile",
-                directory.path(),
-                &[],
-                &environment,
-                &Cancellation::new(),
-            )
-            .expect_err("failure");
-            assert_eq!(failure.reusable, reusable, "{script}: {}", failure.message);
-        }
     }
 
     #[test]

@@ -847,9 +847,6 @@ jobs:
           set -euo pipefail
           printf '%s\n' 'Dependency policy is unchanged by the selected non-full diff.' >> "$GITHUB_STEP_SUMMARY"
 
-  # Prepare the exact LCOV runtime while the full producers are still running.
-  # The aggregate verifies and extracts this same-run artifact instead of
-  # installing LCOV on the post-shard critical path.
   # Every merge-group and manual run takes the full path. Pull requests enter it
   # whenever selection is full or selection infrastructure cannot prove a
   # narrower path.
@@ -898,8 +895,8 @@ jobs:
 
   # A merge-group run stages what the trusted publication workflow, the sole
   # cache writer, may take for main. That needs the whole workspace in one target
-  # directory, so this job compiles it, and runs no test. The publisher asks for its
-  # success; the gates don't.
+  # directory, so this job compiles it, and runs no test. In a merge group
+  # rust-coverage waits for it, so main doesn't move before it is done.
   rust-full-cache-candidates:
     name: rust-full cache candidates
     if: github.event_name == 'merge_group'
@@ -1349,7 +1346,7 @@ jobs:
   # shard and of the policy scan, and applies the 88% line gate to it.
   rust-coverage:
     name: rust-coverage
-    needs: [rust-selection, rust-full-unit-programs, rust-full-integration-programs, rust-full-other-programs, rust-full-doctests, rust-full-shards, rust-full-policy, rust-full-whole-run-git, rust-partial, rust-skip]
+    needs: [rust-selection, rust-full-unit-programs, rust-full-integration-programs, rust-full-other-programs, rust-full-doctests, rust-full-shards, rust-full-policy, rust-full-whole-run-git, rust-full-cache-candidates, rust-partial, rust-skip]
     if: always() && github.event_name != 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -1371,6 +1368,7 @@ jobs:
           FULL_OTHER_RESULT: ${{ needs.rust-full-other-programs.result }}
           FULL_DOCTESTS_RESULT: ${{ needs.rust-full-doctests.result }}
           FULL_WHOLE_RUN_GIT_RESULT: ${{ needs.rust-full-whole-run-git.result }}
+          CACHE_CANDIDATES_RESULT: ${{ needs.rust-full-cache-candidates.result }}
           PARTIAL_RESULT: ${{ needs.rust-partial.result }}
           SELECTION_MODE: ${{ needs.rust-selection.outputs.mode }}
           SELECTION_RESULT: ${{ needs.rust-selection.result }}
@@ -1386,6 +1384,9 @@ jobs:
           test "$FULL_UNIT_RESULT" = success || { printf '::error::rust-full unit programs result=%s\n' "$FULL_UNIT_RESULT"; exit 1; }
           test "$FULL_INTEGRATION_RESULT" = success || { printf '::error::rust-full integration programs result=%s\n' "$FULL_INTEGRATION_RESULT"; exit 1; }
           test "$FULL_OTHER_RESULT" = success || { printf '::error::rust-full other programs result=%s\n' "$FULL_OTHER_RESULT"; exit 1; }
+          candidates=skipped
+          if [ "$EVENT_NAME" = merge_group ]; then candidates=success; fi
+          test "$CACHE_CANDIDATES_RESULT" = "$candidates" || { printf '::error::rust-full cache candidates result=%s\n' "$CACHE_CANDIDATES_RESULT"; exit 1; }
           case "$mode" in
             full)
               test "$FULL_SHARDS_RESULT" = success || { printf '::error::rust-full shard result=%s\n' "$FULL_SHARDS_RESULT"; exit 1; }

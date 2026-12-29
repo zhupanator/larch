@@ -174,6 +174,7 @@ fn gate_answer(gate: &str, mode: &str, result: &dyn Fn(&str) -> String) -> (bool
         for part in parts {
             let (expression, rest) = part.split_once(" }}").expect("expression");
             let value = match expression {
+                "github.event_name" if mode == "merge group" => "merge_group".to_owned(),
                 "github.event_name" => "pull_request".to_owned(),
                 "needs.rust-selection.outputs.mode" => mode.to_owned(),
                 _ => result(
@@ -238,10 +239,13 @@ fn a_required_rust_check_refuses_each_job_that_did_not_do_its_work() {
     let workflow = read(".github/workflows/ci.yaml");
     let own = |gate| match gate {
         "rust-gate" => &[("rust-lint", "rust-lint"), ("rust-deny", "rust-deny")][..],
-        _ => &[],
+        _ => &[("rust-full-cache-candidates", "rust-full cache candidates")],
     };
     for gate in ["rust-gate", "rust-coverage"] {
-        let jobs = [own(gate), &BUILDS, &FULL, &OTHER].concat();
+        let jobs = match gate {
+            "rust-gate" => [own(gate), &BUILDS, &FULL, &OTHER].concat(),
+            _ => [&BUILDS, &FULL, own(gate), &OTHER].concat(),
+        };
         let section = section(&workflow, &format!("\n  {gate}:"));
         let (_, list) = section.split_once("    needs: [").expect("needs");
         let (list, _) = list.split_once(']').expect("needs");
@@ -254,12 +258,13 @@ fn a_required_rust_check_refuses_each_job_that_did_not_do_its_work() {
             jobs.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
             "{gate}"
         );
-        for mode in ["full", "partial", "skip"] {
+        for mode in ["full", "partial", "skip", "merge group"] {
             let expected = |job: &str| {
                 let runs = match job {
                     "rust-partial" => mode == "partial",
                     "rust-skip" => mode == "skip",
-                    _ => mode == "full" || !FULL.iter().any(|(id, _)| *id == job),
+                    "rust-full-cache-candidates" => mode == "merge group",
+                    _ => ["full", "merge group"].contains(&mode) || !FULL.iter().any(|(id, _)| *id == job),
                 };
                 if runs { "success" } else { "skipped" }.to_owned()
             };
@@ -470,9 +475,38 @@ const AFTER_MERGE: &str = ".github/workflows/after-merge.yaml";
 const COVERAGE_BUILD: &str = ".github/workflows/rust-coverage-build.yaml";
 const COVERAGE_CACHE_LIMIT: &str = "COVERAGE_TARGET_CACHE_MAX_BYTES: \"2000000000\"";
 
+/// The job that stages the caches prunes the workspace's programs in between, so
+/// what it needs of them has to be taken before.
+#[test]
+fn the_cache_candidates_are_staged_with_an_executable_that_the_prune_leaves() {
+    let action = read(".github/actions/rust-coverage/action.yaml");
+    let steps = action.split("\n    - ").collect::<Vec<_>>();
+    let at = |text: &str| {
+        steps
+            .iter()
+            .position(|step| step.contains(text))
+            .unwrap_or_else(|| panic!("missing {text}"))
+    };
+    let prune = at("name: Prune coverage workspace products");
+    let bundle = at("name: Prepare coverage-built Rust policy bundle");
+    assert!(bundle < prune);
+    assert!(steps[bundle].contains("env.RUST_COVERAGE_EXECUTION_ROLE == 'candidates'"));
+    assert!(!steps[prune].contains("candidates"));
+    let staged = steps
+        .iter()
+        .enumerate()
+        .filter(|(_, step)| step.contains("ci stage-main-cache-candidate"))
+        .collect::<Vec<_>>();
+    assert_eq!(staged.len(), 3);
+    for (index, step) in staged {
+        assert!(index > prune);
+        assert!(step.contains("LARCH_BINARY=\"$RUNNER_TEMP/coverage-larch-preserved\""));
+    }
+}
+
 #[test]
 fn only_the_main_publisher_saves_rust_dependency_caches() {
-    let ci = read(".github/workflows/ci.yaml") + &read(AFTER_MERGE);
+    let ci = read(".github/workflows/ci.yaml") + &read(AFTER_MERGE) + &read(COVERAGE_BUILD);
     let publisher = read(".github/workflows/main-cache-publication.yaml");
     let coverage_action = read(".github/actions/rust-coverage/action.yaml");
 

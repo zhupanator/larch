@@ -829,8 +829,8 @@ The Bash-harness matrix deliberately excludes Cargo-backed Make targets, except
 `test-prompt-text`: it checks the text of skills and documents, and
 `rust-full-shards` does not run for a pull request that changes only those. The
 following focused local targets are covered by the stronger full-workspace
-`cargo llvm-cov nextest --no-report --no-fail-fast --workspace --all-features --locked`
-execution in `rust-full-shards`:
+execution in `rust-full-shards`, whose programs the three builds compile with
+`--all-features --locked`:
 
 Each listed Make recipe is the shared `$(HARNESS_MARK) --label $@ --` prefix
 followed by its table command; it has no other recipe lines.
@@ -1250,8 +1250,9 @@ and a GitHub step summary. The dedicated policy job and combined benchmark jobs
 also publish a `rust-repository-policy-rule-timings-*` artifact. The coverage
 TSV records cache restore, tool setup, profile cleanup, compilation, doctests,
 tests, repository policy, report, plugin validation, each end-to-end total, and
-cache-candidate staging. A role records explicit skip rows for phases owned by
-another producer. The policy artifact has one deterministically ordered
+cache-candidate staging. A job that only compiles records the phases it has; the
+shards and `rust-coverage` run no such action, and their times are those of
+their steps. The policy artifact has one deterministically ordered
 `rule\tmilliseconds` table per policy path; it is written by the covered
 `larch lint all` invocation before its report. Cache
 candidate staging records an explicit validation-read-only skip outside an

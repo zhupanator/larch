@@ -461,7 +461,9 @@ runs:
         run_timed profile-cleanup cargo llvm-cov clean --workspace
         coverage_target_dir="$GITHUB_WORKSPACE/target/llvm-cov-target"
         compile_test_coverage() (
-          eval "$(cargo llvm-cov show-env --sh)" &&
+          # A failed command inside `eval` would leave a build without counters.
+          environment="$(cargo llvm-cov show-env --sh)" &&
+          eval "$environment" &&
           unset CARGO_LLVM_COV_SHOW_ENV &&
           cargo nextest run --workspace --all-features --locked \
             --target-dir "$coverage_target_dir" --no-run &&

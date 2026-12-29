@@ -133,7 +133,7 @@ Cache data is never an artifact-provenance substitute and a cache hit never
 skips correctness checks or artifact handoff.
 
 Before staging the coverage target candidate, the validation workflow uploads
-the coverage report and verified Linux executable, removes profile data,
+the verified Linux executable, removes profile data,
 reports, timing output, and workspace products, verifies that no workspace
 binary or test executable remains, and uploads its directory inventory. The
 publisher repeats executable digest and version checks for the pinned Cargo

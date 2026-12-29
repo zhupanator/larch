@@ -94,11 +94,13 @@ impl Lender {
         &self.git
     }
 
-    /// The first clone of `url` in a step of a run beneath `runs` that no
-    /// cleaning holds. A clone that lacks objects of its own lends none.
+    /// The first clone of `url`, by the names of the run and the step, in a step
+    /// of a run beneath `runs` that no cleaning holds. A clone that lacks objects of its own lends none.
     pub(super) fn find(runs: &Path, url: &str) -> Option<Self> {
         let below = |dir: &Path| {
-            let names = super::file_names(dir).into_iter();
+            let mut names = super::file_names(dir);
+            names.sort();
+            let names = names.into_iter();
             names.map(|name| dir.join(name)).collect::<Vec<_>>()
         };
         let steps = below(runs)

@@ -1528,7 +1528,6 @@ pub fn compose_goals_test(arguments: &[OsString]) -> ExitCode {
 mod tests {
     use super::*;
     use std::{
-        os::unix::fs::PermissionsExt,
         sync::atomic::{AtomicU64, Ordering},
         time::{SystemTime, UNIX_EPOCH},
     };
@@ -1550,13 +1549,8 @@ mod tests {
     }
 
     fn write_exec(path: &Path, body: &str) {
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).expect("mkdir");
-        }
-        fs::write(path, body).expect("write");
-        let mut perms = fs::metadata(path).expect("meta").permissions();
-        perms.set_mode(0o755);
-        fs::set_permissions(path, perms).expect("chmod");
+        fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+        larch_test_support::write_program(path, body);
     }
 
     fn mini_plan() -> &'static str {

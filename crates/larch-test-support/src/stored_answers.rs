@@ -83,21 +83,31 @@ impl StoredAnswers {
                 .or_insert_with(|| value.to_owned());
         }
         let packs = read.packs()?;
-        let mut used = BTreeSet::new();
+        let (mut used, mut kept_objects) = (BTreeSet::new(), BTreeSet::new());
         for (key, value) in said {
             let answer: Value =
                 serde_json::from_str(value).map_err(|error| format!("{key}: {error}"))?;
             read.note_objects(&answer, &mut used)?;
-            let answer = with_packs(&answer, &packs);
-            if let Some(kept) = read.answers.insert(key.to_owned(), answer.clone())
-                && kept != answer
-            {
-                return Err(format!("two answers to one request:\n{kept}\n{answer}"));
+            let named = with_packs(&answer, &packs);
+            match read.answers.get(key) {
+                // Its line is the one that is kept, with its own packs.
+                None => {
+                    read.note_objects(&answer, &mut kept_objects)?;
+                    read.answers.insert(key.to_owned(), named);
+                }
+                Some(kept) if *kept == named => {}
+                Some(kept) => {
+                    return Err(format!("two answers to one request:\n{kept}\n{named}"));
+                }
             }
         }
         if let Some(name) = read.objects.keys().find(|name| !used.contains(*name)) {
             return Err(format!("no answer wrote {name}"));
         }
+        read.objects.retain(|name, _| kept_objects.contains(name));
+        let (objects, answers) = (&read.objects, &read.answers);
+        read.lines
+            .retain(|name, _| objects.contains_key(name) || answers.contains_key(name));
         Ok(read)
     }
 
@@ -379,6 +389,20 @@ mod tests {
                 ["another content: the object 01/ab"]
             );
         }
+    }
+
+    #[test]
+    fn of_two_packs_of_the_same_objects_the_first_is_kept() {
+        let clone = |pack: &str| answer("clone", 0, &format!("pack/pack-{pack}.idx"));
+        let index = hex(&index(7));
+        let (one, two) = (clone("1a"), clone("2b"));
+        let collected =
+            format!("pack/pack-1a.idx {index}\naa {one}\npack/pack-2b.idx {index}\naa {two}\n");
+        let text = StoredAnswers::collected(&collected)
+            .expect("collected")
+            .text();
+        assert_eq!(text, format!("aa {one}\npack/pack-1a.idx {index}\n"));
+        StoredAnswers::stored(&text).expect("a file that can be read again");
     }
 
     #[test]

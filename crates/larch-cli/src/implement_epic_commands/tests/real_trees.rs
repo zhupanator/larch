@@ -44,7 +44,6 @@ mod real_trees_tests {
     use std::{
         collections::BTreeMap,
         env, fs,
-        os::unix::fs::PermissionsExt as _,
         path::{Path, PathBuf},
         process::Command,
         sync::LazyLock,
@@ -1052,8 +1051,7 @@ mod real_trees_tests {
         unpacked.expect("another repository");
         let hook = home.join("hooks/reference-transaction");
         fs::create_dir(home.join("hooks")).expect("hooks");
-        fs::write(&hook, "#!/bin/sh\n: >\"$HOME/ran\"\nexit 1\n").expect("hook");
-        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).expect("mode");
+        larch_test_support::write_program(&hook, "#!/bin/sh\n: >\"$HOME/ran\"\nexit 1\n");
         let config = format!(
             "[core]\n\thooksPath = {}\n[safe]\n\tbareRepository = explicit\n",
             home.join("hooks").display()

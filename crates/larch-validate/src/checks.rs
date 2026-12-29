@@ -163,8 +163,47 @@ fn counted(name: &str, root: &Path, argv: &[&str]) -> Step {
     Step::new(name, root, &whole).with_env(&coverage_settings(root))
 }
 
-/// Everything that uses the one coverage build, with that build. `clean` and
-/// `report` get the name of the profiles alone: they find the directory.
+/// Runs a report on the programs that Cargo named in `$2`, and on this run's
+/// profiles. `cargo llvm-cov report` counts every program of the workspace that
+/// it finds in its directory. A change of a dependency can give programs new
+/// names, and the old ones stay: their lines counted beside the new ones, and
+/// took a figure of 90% down to 74%. So the report gets a directory, `$1`, with
+/// links to the right ones. An incomplete list or a missing program ends the
+/// step, since the unused lines of a program left out would not count.
+const REPORT_OF_ONE_BUILD: &str = r#"counted="$1" built="$2"; shift 2
+    rm -rf "$counted"; mkdir -p "$counted/debug"
+    awk '
+        $0 == "{\"reason\":\"build-finished\",\"success\":true}" { ended = 1 }
+        /"reason":"compiler-artifact"/ && !/"executable":null/ {
+            if (!match($0, /"executable":"[^"\\]+"/)) { unclear = 1; exit }
+            print substr($0, RSTART + 14, RLENGTH - 15); named = 1
+        }
+        END { if (unclear || !ended || !named) exit 1; print "end" }
+    ' "$built" > "$counted/programs" || { echo "$built is no whole list of programs"; exit 1; }
+    ended=
+    while IFS= read -r program; do
+        case "$program" in end) ended=1; continue ;; esac
+        test -f "$program" && test -x "$program" || { echo "$program is gone"; exit 1; }
+        ln -s "$program" "$counted/debug/"
+    done < "$counted/programs"
+    test -n "$ended"
+    ln -s "$PWD"/target/llvm-cov-target/*.profraw "$counted/"
+    CARGO_TARGET_DIR="$counted" CARGO_LLVM_COV_TARGET_DIR="$counted" exec "$@"
+"#;
+
+/// A regular expression for what lies below a directory.
+fn below(directory: &str) -> String {
+    let mut all = String::from("^");
+    for letter in directory.chars() {
+        if letter.is_ascii_punctuation() && !matches!(letter, '/' | '_' | '-') {
+            all.push('\\');
+        }
+        all.push(letter);
+    }
+    all + "/"
+}
+
+/// Everything that uses the one coverage build, with that build.
 ///
 /// On a Mac, Cargo removes `debug/larch` and copies it there again whenever it
 /// starts, also when nothing has changed. So whatever runs larch beside the
@@ -175,11 +214,19 @@ fn instrumented(places: &Places, threads: u32) -> Vec<Step> {
     let larch = root.join("target/validate/built/larch");
     let larch = larch.display().to_string();
     // The new file shares its blocks with the old one where the disk can do so.
-    let build = "cargo test --workspace --all-features --locked --no-run
+    // Cargo names the programs of this build in `$2`, for the coverage report.
+    let build = "cargo test --workspace --all-features --locked --no-run \
+             --message-format=json-render-diagnostics > \"$2\"
          mkdir -p \"${1%/*}\"; rm -f \"$1\"; built=target/llvm-cov-target/debug/larch
          cp -c \"$built\" \"$1\" 2>/dev/null || cp \"$built\" \"$1\"";
     let plugin = places.request.join("plugin").display().to_string();
+    let programs = places.request.join("built.json").display().to_string();
     let report = places.request.join("lcov.info").display().to_string();
+    let counted_only = root.join("target/validate/counted").display().to_string();
+    // By itself the report leaves out only what lies in its own directory, not
+    // the sources that a build made in the build's.
+    let target = root.join("target/llvm-cov-target").display().to_string();
+    let ignore = format!("{COVERAGE_IGNORE}|{}", below(&target));
     let threads = threads.to_string();
     let profiles = &coverage_settings(root)[..1];
     let runtime = [
@@ -203,12 +250,14 @@ fn instrumented(places: &Places, threads: u32) -> Vec<Step> {
             .after(&["build"])
     };
     vec![
-        // Old executables in the directory can only lower the figure, so the
-        // build is kept; profiles are this run's alone.
+        // Profiles are this run's alone. The build is kept, with the programs
+        // of earlier ones: `REPORT_OF_ONE_BUILD` leaves those out.
         Step::new("old-profiles", root, &["cargo", "llvm-cov", "clean", "--profraw-only"])
             .with_env(profiles)
+            // Whatever build directory the caller's Cargo is set to.
+            .with_env(&[pair("CARGO_LLVM_COV_TARGET_DIR", &target)])
             .after(&FETCHES[1..]),
-        counted("build", root, &["sh", "-ec", build, "build", &larch]).after(&["old-profiles"]),
+        counted("build", root, &["sh", "-ec", build, "build", &larch, &programs]).after(&["old-profiles"]),
         counted("policy-scan", root, &["scripts/larch.sh", "lint", "all"])
             .with_env(&runtime)
             .after(&["build"]),
@@ -248,7 +297,8 @@ fn instrumented(places: &Places, threads: u32) -> Vec<Step> {
             "coverage",
             root,
             &[
-                "cargo", "llvm-cov", "report", "--ignore-filename-regex", COVERAGE_IGNORE,
+                "sh", "-ec", REPORT_OF_ONE_BUILD, "report", &counted_only, &programs,
+                "cargo", "llvm-cov", "report", "--ignore-filename-regex", &ignore,
                 "--fail-under-lines", MIN_LINES, "--lcov", "--output-path", &report,
             ],
         )
@@ -339,6 +389,102 @@ mod tests {
             }
             assert_eq!(ended(&step), Some(code), "{agnix}");
         }
+    }
+
+    /// A `cargo` that builds one program, named after `$BUILD`, unless it is
+    /// there. As with the real one, a report counts every program below `debug`
+    /// but those in an `out` without a `fingerprint` beside it.
+    const CARGO: &str = r#"#!/bin/sh
+target="$PWD/target/llvm-cov-target"
+case "$*" in
+*show-env*) echo "export LLVM_PROFILE_FILE='$target/larch.profraw'" ;;
+test*)
+    unit="$target/debug/build/larch-cli/$BUILD"; new="$unit/out/larch-$BUILD"
+    [ -e "$new" ] || {
+        mkdir -p "$unit/out" "$unit/fingerprint"
+        echo > "$new"; echo > "$target/debug/larch"; chmod +x "$new" "$target/debug/larch"
+        echo "$BUILD" >> compiled
+    }
+    echo > "$target/larch.profraw"
+    case "$*" in *--message-format=json*)
+        echo '{"reason":"compiler-artifact","filenames":["/libx.rlib"],"executable":null,"fresh":true}'
+        for one in "$new" "$target/debug/larch"; do
+            echo "{\"reason\":\"compiler-artifact\",\"executable\":\"$one\",\"fresh\":true}"
+        done
+        echo '{"reason":"build-finished","success":true}' ;;
+    esac ;;
+*report*)
+    for last; do :; done
+    cd "${CARGO_LLVM_COV_TARGET_DIR:-$target}"
+    { ls ./*.profraw; find debug ! -type d -exec test -x {} ';' -print | while read -r one; do
+        case "$one" in */out/*) [ -d "${one%/out/*}/fingerprint" ] || continue ;; esac
+        echo "$one"
+    done; } | sed 's,.*/,,' | sort > "$last" ;;
+esac
+"#;
+
+    /// It needs real programs, for what it tests is the scripts of two steps.
+    #[test]
+    fn the_coverage_counts_the_programs_of_this_build_alone() {
+        let _alone = starts();
+        let home = tempfile::tempdir().expect("home");
+        let request = home.path().join("request");
+        let places = Places {
+            root: home.path(),
+            request: &request,
+        };
+        let tools = home.path().join("tools");
+        for new in [&request, &tools] {
+            fs::create_dir(new).expect("directory");
+        }
+        let cargo = tools.join("cargo");
+        fs::write(&cargo, CARGO).expect("a cargo");
+        fs::set_permissions(&cargo, fs::Permissions::from_mode(0o755)).expect("mode");
+        let path = std::env::var("PATH").expect("a path");
+        let path = format!("{}:{path}", tools.display());
+        let run = |name: &str, build: &str| {
+            let mut steps = instrumented(&places, 1).into_iter();
+            let step = steps.find(|step| step.name == name).expect("a step");
+            ended(&step.with_env(&[pair("PATH", &path), pair("BUILD", build)]))
+        };
+        let report = || fs::read_to_string(request.join("lcov.info")).expect("a report");
+
+        assert_eq!(run("build", "a1"), Some(0));
+        assert_eq!(run("coverage", ""), Some(0));
+        assert_eq!(report(), "larch\nlarch-a1\nlarch.profraw\n");
+        // A dependency has changed, and the directory is used again.
+        assert_eq!(run("build", "b2"), Some(0));
+        assert_eq!(run("coverage", ""), Some(0));
+        assert_eq!(report(), "larch\nlarch-b2\nlarch.profraw\n");
+        // Back to the first: its build is still there and counts again.
+        assert_eq!(run("build", "a1"), Some(0));
+        assert_eq!(run("coverage", ""), Some(0));
+        assert_eq!(report(), "larch\nlarch-a1\nlarch.profraw\n");
+
+        let compiled = fs::read_to_string(home.path().join("compiled"));
+        assert_eq!(compiled.expect("the builds"), "a1\nb2\n");
+
+        // Lines that nobody can count don't pass for covered ones.
+        let list = request.join("built.json");
+        let whole = fs::read_to_string(&list).expect("the programs");
+        let end = "{\"reason\":\"build-finished\",\"success\":true}\n";
+        let unclear = "{\"reason\":\"compiler-artifact\",\"executable\":\"/a\\\"b\"}\n";
+        for (broken, why) in [
+            (whole.replace(end, ""), "cut off"),
+            (format!("{unclear}{whole}"), "a name with an escape"),
+            (end.to_owned(), "no program"),
+            (whole.replace("larch-a1", "larch-c3"), "a missing program"),
+        ] {
+            fs::write(&list, broken).expect("a list");
+            assert_eq!(run("coverage", ""), Some(1), "{why}");
+        }
+        fs::write(&list, whole).expect("a list");
+        assert_eq!(run("coverage", ""), Some(0));
+    }
+
+    #[test]
+    fn what_lies_below_a_directory_is_named_from_its_start() {
+        assert_eq!(below("/a b/c.d+/x-y_z"), r"^/a b/c\.d\+/x-y_z/");
     }
 
     fn every_step() -> Vec<Step> {

@@ -146,6 +146,11 @@ kept=(
     # `git init` and `git clone` copy nothing into a new repository: the template's
     # 16 files, above all samples of hooks, take a third of its processor time.
     "GIT_TEMPLATE_DIR="
+    # Each commit, merge and push would start `git maintenance` besides, for
+    # repositories that end with their test.
+    "GIT_CONFIG_COUNT=1"
+    "GIT_CONFIG_KEY_0=maintenance.auto"
+    "GIT_CONFIG_VALUE_0=false"
     # Tests that run Cargo need the toolchain, which rustup finds by the home.
     "CARGO_HOME=${CARGO_HOME:-${HOME:-}/.cargo}"
     "RUSTUP_HOME=${RUSTUP_HOME:-${HOME:-}/.rustup}"

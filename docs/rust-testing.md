@@ -458,6 +458,9 @@ it starts, gets:
 - an empty `GIT_TEMPLATE_DIR`, so `git init` and `git clone` make no `hooks` and
   no `info` folder. The 16 samples took a third of the processor time of
   `git init`. A test that writes a hook or an exclude file makes its folder;
+- `maintenance.auto=false` by `GIT_CONFIG_COUNT`, since `git` starts its
+  maintenance after each commit, merge, fetch and push otherwise. It was one of eight
+  programs `git` in the tests;
 - a `PATH` on which refusing stand-ins for `claude`, `codex` and Cursor's
   executables come first. They exit with 97.
 

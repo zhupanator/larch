@@ -8,9 +8,9 @@ use crate::in_process_git::DATE;
 /// last line ends, as the in-process [`git`](crate::git) does.
 ///
 /// It is for what [`prepared`](crate::prepared) builds once, and for a step that
-/// the in-process `git` doesn't have. Only the settings of the repository count,
-/// every commit has the one date of the in-process `git`, and no maintenance starts.
-/// The rest of its environment is the test's, which `isolation/run-test.sh` cleared.
+/// the in-process `git` doesn't have. No settings of the user or the system count,
+/// and every commit has the one date of the in-process `git`. The rest of its
+/// environment is the test's, from `isolation/run-test.sh`.
 ///
 /// # Panics
 /// When `git` fails or prints anything but UTF-8.
@@ -29,11 +29,6 @@ pub fn installed_git(directory: &Path, arguments: &[&str]) -> String {
             ("GIT_CONFIG_SYSTEM", "/dev/null"),
             ("GIT_AUTHOR_DATE", date.as_str()),
             ("GIT_COMMITTER_DATE", date.as_str()),
-            ("GIT_CONFIG_COUNT", "2"),
-            ("GIT_CONFIG_KEY_0", "gc.auto"),
-            ("GIT_CONFIG_VALUE_0", "0"),
-            ("GIT_CONFIG_KEY_1", "maintenance.auto"),
-            ("GIT_CONFIG_VALUE_1", "false"),
         ])
         .output()
         .expect("start git");

@@ -125,7 +125,10 @@ pub fn write_program(path: &Path, script: &str) {
     let (interpreter, _) = script.split_once('\n').expect("script with a `#!` line");
     assert!(interpreter.starts_with("#!"), "{interpreter}");
     write_text(path, script);
-    install_shared(path, &format!("{interpreter}\n{}", shared_body(interpreter)));
+    install_shared(
+        path,
+        &format!("{interpreter}\n{}", shared_body(interpreter)),
+    );
 }
 
 /// Install a script like [`write_program`], but with its own text in the file.

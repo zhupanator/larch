@@ -346,7 +346,7 @@ fn a_heartbeat_writes_nothing_into_a_registry_that_replaced_its_own() {
     let tmpdir = sandbox.session(step);
     let barriers = sandbox.session("barriers");
     fs::write(barriers.join("heartbeat-checked.armed"), "").expect("arm barrier");
-    let mut start = start_script(&sandbox, step, &tmpdir, "60", own_pid(), "sleep 60");
+    let mut start = start_script(&sandbox, step, &tmpdir, "600", own_pid(), "sleep 600");
     start.env(ENV_TEST_BGJOB_PHASE_BARRIER_DIR, &barriers);
     assert_started(start);
     let row = registry_row(&sandbox, step);

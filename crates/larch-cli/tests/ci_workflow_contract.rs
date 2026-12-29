@@ -897,8 +897,6 @@ const MERGE_QUEUE_LOOKUP: &str = ".github/actions/main-merge-queue/action.yaml";
 /// Runs the publisher's merge queue lookup against a `gh` that gives `answer`
 /// after failing `failures` times. Returns the output and the number of calls.
 fn merge_queue_lookup(answer: &str, failures: usize) -> (Option<String>, usize) {
-    use std::os::unix::fs::PermissionsExt as _;
-
     let directory = tempfile::tempdir().expect("directory");
     let root = directory.path();
     fs::create_dir(root.join("bin")).expect("bin");
@@ -915,9 +913,10 @@ fn merge_queue_lookup(answer: &str, failures: usize) -> (Option<String>, usize) 
             ),
         ),
     ] {
-        let path = root.join("bin").join(name);
-        fs::write(&path, format!("#!/bin/sh\n{body}")).expect("write program");
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("make executable");
+        larch_test_support::write_program(
+            &root.join("bin").join(name),
+            &format!("#!/bin/sh\n{body}"),
+        );
     }
     fs::write(root.join("answer"), answer).expect("answer");
     fs::write(root.join("output"), "").expect("output");

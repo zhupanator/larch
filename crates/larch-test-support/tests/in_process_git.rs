@@ -720,6 +720,8 @@ fn what_libgit2_does_otherwise_with_a_remote_is_refused() {
         "remote.origin.fetch",
         "+refs/heads/*:refs/remotes/origin/*",
     ];
+    let again: &[&str] = &["config", "--add", "remote.origin.url", "/one.git"];
+    let pushed: &[&str] = &["config", "--add", "remote.origin.pushurl", "/one.git"];
     let odd: &[&str] = &["remote", "add", "origin", "/one\\two.git"];
     let second: &[&str] = &["config", "--add", "remote.origin.url", "/two.git"];
     let elsewhere: &[&str] = &[
@@ -736,6 +738,8 @@ fn what_libgit2_does_otherwise_with_a_remote_is_refused() {
         not_carried_out(&[origin, beside, without_address], change);
         not_carried_out(&[origin, around], change);
         not_carried_out(&[origin, twice], change);
+        not_carried_out(&[origin, again], change);
+        not_carried_out(&[origin, pushed, pushed], change);
     }
     not_carried_out(&[odd], &["remote", "rename", "origin", "upstream"]);
     for use_of in [

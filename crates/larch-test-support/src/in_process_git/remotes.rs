@@ -1,6 +1,12 @@
 //! `clone`, `fetch`, `push` and `remote`, between folders of this machine.
 
-use std::{cell::RefCell, collections::BTreeMap, fmt::Write as _, fs, path::Path};
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, BTreeSet},
+    fmt::Write as _,
+    fs,
+    path::Path,
+};
 
 use git2::{
     AutotagOption, BranchType, FetchOptions, ObjectType, PushOptions, Remote, RemoteCallbacks,
@@ -53,6 +59,7 @@ fn usual(repository: &Repository, name: &str, renamed: bool) -> Result<(), Strin
     }
     let config = repository.config().map_err(said)?;
     let mut settings = config.entries(None).map_err(said)?;
+    let mut seen = BTreeSet::new();
     while let Some(setting) = settings.next() {
         let setting = setting.map_err(said)?;
         let key = setting.name().map_err(said)?;
@@ -60,6 +67,9 @@ fn usual(repository: &Repository, name: &str, renamed: bool) -> Result<(), Strin
         let section = format!("remote.{name}.");
         if !key.contains(&section) {
             continue;
+        }
+        if !seen.insert(key.to_owned()) {
+            unsupported("a change of a remote with a repeated setting");
         }
         if key
             .strip_prefix(&section)

@@ -191,7 +191,7 @@ pub struct Advance {
 
 impl Advance {
     #[must_use]
-    pub fn new(id: String, job: String, transfer: Transfer) -> Self {
+    pub const fn new(id: String, job: String, transfer: Transfer) -> Self {
         Self {
             version: VERSION,
             id,
@@ -226,23 +226,104 @@ pub enum Standing {
     Unrecorded,
 }
 
-/// The standing of a step: `transfer` when it is the newest owner's and its
-/// `more` hand-back is recorded, `kept` the step's last operation, whether a
-/// live process holds the step, and whether `kept`'s hand-back is recorded.
+/// What is known of an ended operation's hand-back.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Filed {
+    /// The operation ended and the file isn't there.
+    Missing,
+    There,
+    Recorded,
+}
+
+/// Where a step's operation stands.
+///
+/// `transfer` is the newest owner's when its `more` hand-back is recorded,
+/// `kept` the step's last operation, `live` whether a live process holds the
+/// step, and `filed` what became of `kept`'s hand-back.
 #[must_use]
 pub fn standing(
     transfer: Option<&Transfer>,
     kept: Option<&Advance>,
     live: bool,
-    recorded: bool,
+    filed: Filed,
 ) -> Option<Standing> {
     let kept = kept.filter(|kept| transfer.is_none_or(|new| *new == kept.transfer));
     match kept {
-        _ if live => Some(Standing::Live),
-        Some(Advance { end: Some(_), .. }) => (!recorded).then_some(Standing::Unrecorded),
-        Some(_) => Some(Standing::Due),
-        None => transfer.map(|_| Standing::Due),
+        _ if live && (kept.is_some() || transfer.is_some()) => Some(Standing::Live),
+        Some(Advance { end: Some(_), .. }) => match filed {
+            Filed::Recorded => None,
+            Filed::There => Some(Standing::Unrecorded),
+            Filed::Missing => Some(Standing::Due),
+        },
+        // One cut off whose transfer is no longer the step's is an earlier
+        // owner's: a later push or owner took its place.
+        _ => transfer.map(|_| Standing::Due),
     }
+}
+
+/// What an operation came to.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Ending {
+    /// The review is clean: its `handback <key>: <value>` lines.
+    Agreed(Vec<String>),
+    /// An owner goes on, at this `next:`.
+    More(String),
+    /// An escalation's kind and text.
+    Escalate(String),
+}
+
+/// The hand-back of `ending`, in the fixed grammar, for the step of
+/// `transfer`, of which `rounds` review rounds ran.
+///
+/// # Errors
+/// A text that the grammar refuses.
+pub fn handback(transfer: &Transfer, ending: &Ending, rounds: usize) -> Result<String, String> {
+    let given = |key: &str, other: &str| {
+        let prefix = format!("handback {key}: ");
+        let lines = if let Ending::Agreed(lines) = ending {
+            lines.as_slice()
+        } else {
+            &[]
+        };
+        let found = lines.iter().find_map(|line| line.strip_prefix(&prefix));
+        found.unwrap_or(other).to_owned()
+    };
+    let none = || "none".to_owned();
+    let dash = || "-".to_owned();
+    let (verdict, next, escalate, left) = match ending {
+        Ending::Agreed(_) => ("agreed", dash(), none(), transfer.left()),
+        Ending::More(next) => ("more", super::table::one_line(next), none(), none()),
+        Ending::Escalate(what) => ("escalate", dash(), super::table::one_line(what), none()),
+    };
+    let rows = [
+        ("step", transfer.step.clone()),
+        ("verdict", verdict.to_owned()),
+        ("mr", transfer.prs.join(", ")),
+        ("head", transfer.heads.join(", ")),
+        ("merged", dash()),
+        ("landing", dash()),
+        ("approvals", none()),
+        ("done_by", dash()),
+        ("red_after", "0".to_owned()),
+        ("risk", dash()),
+        ("reviewers", given("reviewers", "-")),
+        ("contested", given("contested", "0")),
+        ("settled", given("settled", "-")),
+        ("rounds", given("rounds", &rounds.to_string())),
+        ("blocking", given("blocking", "-")),
+        ("other", given("other", "-")),
+        ("capped", given("capped", "0")),
+        ("decided_alone", given("decided_alone", "0")),
+        ("escalate", escalate),
+        ("found", none()),
+        ("next", next),
+        ("left", left),
+    ];
+    let text = rows
+        .map(|(key, value)| format!("{key}: {value}\n"))
+        .concat();
+    super::handback::v2::parse_owner_v2(&text, &transfer.step)?;
+    Ok(text)
 }
 
 #[cfg(test)]
@@ -292,31 +373,64 @@ mod tests {
     #[test]
     fn an_operation_holds_its_step_until_its_hand_back_is_recorded() {
         let first = transfer("a");
-        assert_eq!(standing(None, None, false, false), None);
+        assert_eq!(standing(None, None, true, Filed::Missing), None);
         assert_eq!(
-            standing(Some(&first), None, false, false),
+            standing(Some(&first), None, false, Filed::Missing),
             Some(Standing::Due)
         );
         let mut kept = Advance::new("1".to_owned(), "advance-1".to_owned(), first.clone());
-        let of =
-            |kept: &Advance, live, recorded| standing(Some(&first), Some(kept), live, recorded);
-        assert_eq!(of(&kept, true, false), Some(Standing::Live));
-        assert_eq!(of(&kept, false, false), Some(Standing::Due));
+        let of = |kept: &Advance, live, filed| standing(Some(&first), Some(kept), live, filed);
+        assert_eq!(of(&kept, true, Filed::Missing), Some(Standing::Live));
+        assert_eq!(of(&kept, false, Filed::Missing), Some(Standing::Due));
+        assert_eq!(standing(None, Some(&kept), false, Filed::Missing), None);
         kept.end = Some(End {
             handback: "x".to_owned(),
             digest: "y".to_owned(),
         });
-        assert_eq!(of(&kept, false, false), Some(Standing::Unrecorded));
-        // The state has a next owner's push: the transfer no longer counts.
+        // Cut between the record and the file: the call writes the file again.
+        assert_eq!(of(&kept, false, Filed::Missing), Some(Standing::Due));
+        assert_eq!(of(&kept, false, Filed::There), Some(Standing::Unrecorded));
         assert_eq!(
-            standing(None, Some(&kept), false, false),
+            standing(None, Some(&kept), false, Filed::There),
             Some(Standing::Unrecorded)
         );
-        assert_eq!(of(&kept, false, true), None);
+        assert_eq!(of(&kept, false, Filed::Recorded), None);
         // A later owner's transfer is an operation of its own.
+        let second = transfer("b");
         assert_eq!(
-            standing(Some(&transfer("b")), Some(&kept), false, true),
+            standing(Some(&second), Some(&kept), false, Filed::Recorded),
             Some(Standing::Due)
         );
+    }
+
+    #[test]
+    fn each_ending_is_a_hand_back_of_the_fixed_grammar() {
+        use super::super::handback::v2::parse_owner_v2;
+        let made = transfer("a");
+        let clean = [
+            "reviewers: review 1 of 3 (round 1) codex sonnet",
+            "contested: 0",
+            "settled: accepted 0 agreed 0 majority 0 tie 0 dropped 0",
+            "rounds: 1",
+            "blocking: 0",
+            "other: 0",
+        ]
+        .map(|line| format!("handback {line}"));
+        let text = handback(&made, &Ending::Agreed(clean.to_vec()), 1).expect("agreed");
+        let read = parse_owner_v2(&text, "s1").expect("read");
+        assert_eq!(read.owner.blocking, Some(0));
+        assert_eq!(read.left.as_deref(), Some("the docs, of part 2"));
+        for next in [
+            "round 2 fix",
+            "round 1 triage",
+            "first review: a head\nmoved",
+        ] {
+            let text = handback(&made, &Ending::More(next.to_owned()), 0).expect(next);
+            assert!(parse_owner_v2(&text, "s1").expect(next).next.is_some());
+        }
+        let infra = Ending::Escalate("infra https://ci/1".to_owned());
+        assert!(handback(&made, &infra, 0).is_ok());
+        let odd = Ending::Escalate("disputed x".to_owned());
+        assert!(handback(&made, &odd, 0).is_err());
     }
 }

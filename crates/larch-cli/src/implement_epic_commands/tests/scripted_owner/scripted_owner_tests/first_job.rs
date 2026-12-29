@@ -108,6 +108,11 @@ pub(super) fn restore(from: &Path, dir: &Path) {
 impl Owner {
     /// `review-first` with its job run inline and its panel by the fakes.
     pub(super) fn review_first(&self, args: &ReviewFirstArgs) -> Verb {
+        self.with_effects(|effects, root| review_first_at(args, Some(root), effects))
+    }
+
+    /// `run` with the job run inline and the panel by the fakes.
+    pub(super) fn with_effects(&self, run: impl FnOnce(&Effects<'_>, &str) -> Verb) -> Verb {
         let start = |dir: &Path, name: &str, words: &[String]| {
             self.run_job(dir, name, words);
             Ok(format!("BGJOB_STATUS=STARTED\nBGJOB_STEP={name}\n"))
@@ -130,7 +135,9 @@ impl Owner {
             clone: &clone,
             panel: &panel,
         };
-        review_first_at(args, Some(&references("../../..")), &effects)
+        crate::implement_epic_commands::programs::with_test_programs(self.programs.clone(), || {
+            run(&effects, &references("../../.."))
+        })
     }
 
     /// Run the job `name` by its command's words, and leave the files a job

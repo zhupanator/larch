@@ -118,7 +118,7 @@ impl Hold {
 }
 
 /// The loop directory of `run`, when it is a loop's.
-fn loop_of(run: &Run) -> Option<PathBuf> {
+pub(super) fn loop_of(run: &Run) -> Option<PathBuf> {
     read_pairs(&run.dir.join(RUN_TSV))
         .get("loop")
         .map(PathBuf::from)
@@ -975,6 +975,7 @@ pub(super) fn acting(command: &super::ImplementEpicCommand) -> Option<(&PathBuf,
         C::Brief(args) if args.work.is_none() => Some((&args.run, &args.step)),
         C::Land(args) if !args.check => Some((&args.run, &args.step)),
         C::Clean(args) => Some((&args.run, &args.step)),
+        C::Advance(args) => Some((&args.run, &args.step)),
         C::Chore(args) | C::ReformatDo(args) | C::SkillRecord(args) => {
             Some((&args.run, &args.step))
         }

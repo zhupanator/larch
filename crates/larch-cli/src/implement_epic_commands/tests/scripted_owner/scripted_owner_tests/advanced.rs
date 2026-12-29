@@ -1,0 +1,237 @@
+//! A step that goes on without its owner (#9828) on both fake forges: from the
+//! recorded push through CI and the first review to the hand-back that
+//! `record` takes, and from wherever a call was cut off.
+
+use super::{
+    Owner, check,
+    first_job::{clean_panel, ready},
+    names,
+};
+use crate::implement_epic_commands::{
+    AdvanceArgs, Outcome, Run, Verb,
+    advancing::{Ports, advance_at, refuse_owner},
+};
+use larch_core::implement_epic::{
+    advance::{ADVANCE_FILE, TRANSFER_FILE, Transfer},
+    ci::Conclusion,
+    forge::{ForgeKind, Mergeability},
+};
+use std::{fs, path::PathBuf};
+
+const EVIDENCE: &str = "## intended\nx\n## decisions\nx\n## rejected\nnone\n## weak spots\nnone\n## unchecked\nnone\n## evidence\nx\n## left\nthe docs\n";
+
+fn head(owner: &Owner) -> String {
+    owner.world.forge.state().changes[&owner.pr].head.clone()
+}
+
+/// The owner's hand-back at `next`, recorded, with its transfer.
+fn transferred(owner: &Owner) {
+    let head = head(owner);
+    let base = owner.world.forge.state().changes[&owner.pr].base.clone();
+    let prs = vec![(owner.pr.clone(), head.clone(), base)];
+    let made = Transfer::new(("run", "s1", "s1 own"), prs, Vec::new(), EVIDENCE).expect("made");
+    owner.write(TRANSFER_FILE, &serde_json::to_string(&made).expect("text"));
+    let more = format!(
+        "step: s1\nverdict: more\nmr: {}\nhead: {head}\nmerged: -\nlanding: -\napprovals: none\ndone_by: -\nred_after: 0\nrisk: -\nreviewers: -\ncontested: 0\nsettled: -\nrounds: 0\nblocking: -\nother: -\ncapped: 0\ndecided_alone: 0\nescalate: none\nfound: none\nnext: first review\nleft: none\n",
+        owner.pr
+    );
+    owner.write("handback.md", &more);
+    owner.s1("record", &[]);
+}
+
+fn call(owner: &Owner, drop: Option<&str>, acting: &[&str]) -> Verb {
+    let acting = |_: &Run, _: &str| Ok(acting.iter().map(|who| (*who).to_owned()).collect());
+    owner.with_effects(|effects, root| {
+        advance_at(
+            &AdvanceArgs {
+                run: PathBuf::from(&owner.run),
+                step: "s1".to_owned(),
+                job: "advance-1".to_owned(),
+                drop: drop.map(str::to_owned),
+            },
+            &Ports {
+                root: Some(root),
+                effects,
+                acting: &acting,
+            },
+        )
+    })
+}
+
+fn advance(owner: &Owner) -> Outcome {
+    call(owner, None, &[]).expect("advance")
+}
+
+fn next(owner: &Owner) -> Vec<String> {
+    owner.ok(&["next", "--run", &owner.run])
+}
+
+fn handback(owner: &Owner, key: &str) -> String {
+    let text = owner.read("handback.md");
+    let mark = format!("{key}: ");
+    let found = text.lines().find_map(|line| line.strip_prefix(&mark));
+    found
+        .unwrap_or_else(|| panic!("no {key}: {text}"))
+        .to_owned()
+}
+
+/// Acceptance 1 and 5: a clean step is agreed with no other owner, and holds
+/// its place until that is recorded.
+fn a_clean_step_is_agreed(kind: ForgeKind) {
+    let owner = clean_panel(kind);
+    transferred(&owner);
+    assert!(next(&owner).contains(&"advance s1".to_owned()));
+    let refused = call_start(&owner);
+    assert!(refused.contains("goes on without an owner"), "{refused}");
+
+    let done = advance(&owner);
+    assert_eq!((done.code, done.lines.len()), (0, 1), "{:?}", done.lines);
+    assert_eq!(handback(&owner, "verdict"), "agreed");
+    assert_eq!(handback(&owner, "left"), "the docs");
+    assert!(next(&owner).contains(&"record s1".to_owned()));
+    // A second call makes nothing again.
+    let calls = owner.cli_calls();
+    assert_eq!(advance(&owner).lines, done.lines);
+    assert_eq!(owner.cli_calls(), calls);
+
+    owner.s1("record", &[]);
+    let after = next(&owner);
+    assert!(after.contains(&"land s1".to_owned()), "{after:?}");
+}
+
+/// Why no owner starts.
+fn call_start(owner: &Owner) -> String {
+    let run = Run::open(&PathBuf::from(&owner.run)).expect("run");
+    let table = run.table().expect("table");
+    refuse_owner(&run, table.get("s1").expect("s1")).expect_err("refused")
+}
+
+/// Acceptance 1: findings start an owner at their triage.
+fn findings_are_an_owners(kind: ForgeKind) {
+    let owner = ready(kind);
+    transferred(&owner);
+    advance(&owner);
+    assert_eq!(handback(&owner, "verdict"), "more");
+    assert_eq!(handback(&owner, "next"), "round 1 triage");
+    owner.s1("record", &[]);
+    let after = next(&owner);
+    assert!(
+        !after.iter().any(|line| line.starts_with("advance ")),
+        "{after:?}"
+    );
+}
+
+/// Acceptance 1: a red and a conflict take a round of their own, once.
+fn a_red_and_a_conflict_are_fixed(kind: ForgeKind) {
+    let owner = clean_panel(kind);
+    transferred(&owner);
+    let red = vec![vec![check("test", Conclusion::Failure)]];
+    owner
+        .world
+        .forge
+        .script_checks(names(kind).app, &head(&owner), red);
+    advance(&owner);
+    assert_eq!(handback(&owner, "next"), "round 1 fix");
+    assert!(owner.read("findings-1.md").contains("test"));
+    assert_eq!(owner.cli_calls(), [0; 4]);
+
+    let owner = clean_panel(kind);
+    transferred(&owner);
+    (owner.world.forge.state().changes)
+        .get_mut(&owner.pr)
+        .expect("pr")
+        .mergeable = Mergeability::Conflict;
+    advance(&owner);
+    let said = handback(&owner, "next");
+    assert!(said.starts_with("round 1 fix: "), "{said}");
+}
+
+/// Acceptance 3 and 7: nothing starts beside an owner, over a hand-back that
+/// changed, or in a drain, and what is left stays there.
+fn nothing_starts_over_a_hold(kind: ForgeKind) {
+    let owner = clean_panel(kind);
+    transferred(&owner);
+    let held = |done: Verb, why: &str| {
+        let done = done.expect("held");
+        assert_eq!(done.code, 8, "{:?}", done.lines);
+        assert!(done.lines[0].contains(why), "{:?}", done.lines);
+        assert!(!owner.dir.join(ADVANCE_FILE).exists());
+    };
+    held(call(&owner, None, &["s1 own"]), "may still act: s1 own");
+    let draining = PathBuf::from(&owner.run).join("draining");
+    fs::write(&draining, "\n").expect("draining");
+    held(call(&owner, None, &[]), "drains");
+    fs::remove_file(&draining).expect("draining");
+    let recorded = owner.read("handback.md");
+    owner.write("handback.md", &recorded.replace("found: none", "found: x"));
+    held(call(&owner, None, &[]), "changed after its record");
+    fs::remove_file(owner.dir.join("handback.md")).expect("moved aside");
+    advance(&owner);
+    assert_eq!(handback(&owner, "verdict"), "agreed");
+}
+
+/// Acceptance 6: a head that moved is no longer what the owner left.
+fn a_moved_head_is_an_owners(kind: ForgeKind) {
+    let owner = clean_panel(kind);
+    transferred(&owner);
+    (owner.world.forge.state().changes)
+        .get_mut(&owner.pr)
+        .expect("pr")
+        .head = "f".repeat(40);
+    advance(&owner);
+    let said = handback(&owner, "next");
+    assert!(said.starts_with("first review: "), "{said}");
+    assert_eq!(owner.cli_calls(), [0; 4]);
+}
+
+/// Acceptance 4: a cut before the file loses nothing, and one before the end
+/// goes on in the same round.
+fn a_cut_operation_goes_on(kind: ForgeKind) {
+    let owner = clean_panel(kind);
+    transferred(&owner);
+    advance(&owner);
+    let (text, calls) = (owner.read("handback.md"), owner.cli_calls());
+    fs::remove_file(owner.dir.join("handback.md")).expect("cut");
+    assert!(next(&owner).contains(&"advance s1".to_owned()));
+    advance(&owner);
+    assert_eq!(owner.read("handback.md"), text);
+
+    let mut kept: serde_json::Value =
+        serde_json::from_str(&owner.read(ADVANCE_FILE)).expect("record");
+    kept["end"] = serde_json::Value::Null;
+    owner.write(ADVANCE_FILE, &kept.to_string());
+    fs::remove_file(owner.dir.join("handback.md")).expect("cut");
+    advance(&owner);
+    assert_eq!(owner.read("handback.md"), text);
+    assert_eq!(owner.cli_calls(), calls);
+}
+
+/// Acceptance 9: a damaged record holds the step, `view` names it, and
+/// `--drop` gives the step back to an owner.
+fn a_damaged_record_is_named(kind: ForgeKind) {
+    let owner = clean_panel(kind);
+    transferred(&owner);
+    let seen = owner.s1("view", &[]);
+    for want in ["next first review", "operation due"] {
+        assert!(seen.iter().any(|line| line == want), "{want}: {seen:?}");
+    }
+    owner.write(TRANSFER_FILE, "{");
+    let said = next(&owner);
+    let unsure = |line: &String| line.starts_with("uncertain s1 ");
+    assert!(said.iter().any(unsure), "{said:?}");
+    let seen = owner.s1("view", &[]);
+    let damaged = |line: &String| line.starts_with("damaged transfer.json");
+    assert!(seen.iter().any(damaged), "{seen:?}");
+    call(&owner, Some("damaged"), &[]).expect("dropped");
+    assert!(next(&owner).contains(&"start s1 issue".to_owned()));
+}
+
+on_both! {
+    clean_on_github clean_on_gitlab a_clean_step_is_agreed;
+    findings_on_github findings_on_gitlab findings_are_an_owners;
+    red_on_github red_on_gitlab a_red_and_a_conflict_are_fixed;
+    holds_on_github holds_on_gitlab nothing_starts_over_a_hold;
+    moved_on_github moved_on_gitlab a_moved_head_is_an_owners;
+    cut_on_github cut_on_gitlab a_cut_operation_goes_on;
+    damaged_on_github damaged_on_gitlab a_damaged_record_is_named;
+}

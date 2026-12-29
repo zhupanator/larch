@@ -332,6 +332,19 @@ fn with_recovering<'a>(
     (held, unasked + inputs.unfinished.len())
 }
 
+/// Refuse a skill step in a run marked as having none.
+fn refuse_skill_steps(inputs: Inputs<'_>) -> Result<(), String> {
+    let mut steps = inputs.table.steps.iter();
+    steps
+        .find(|step| inputs.no_skill_steps && step.kind == StepKind::Skill)
+        .map_or(Ok(()), |step| {
+            Err(format!(
+                "step `{}` is a skill step in a run with none",
+                step.name
+            ))
+        })
+}
+
 /// Run the scheduler.
 ///
 /// # Errors
@@ -356,16 +369,7 @@ pub fn next(inputs: Inputs<'_>) -> Result<Vec<String>, String> {
     let mut drain_held = false;
     let mut lines = Vec::new();
     let mut acted = false;
-    if let Some(step) = table
-        .steps
-        .iter()
-        .find(|step| inputs.no_skill_steps && step.kind == StepKind::Skill)
-    {
-        return Err(format!(
-            "step `{}` is a skill step in a run with none",
-            step.name
-        ));
-    }
+    refuse_skill_steps(inputs)?;
     let mut order: Vec<usize> = (0..table.steps.len()).collect();
     if v2 {
         order.sort_by_key(|&index| slot_rank(table.steps[index].state));
@@ -377,15 +381,10 @@ pub fn next(inputs: Inputs<'_>) -> Result<Vec<String>, String> {
             continue;
         }
         if let Some(standing) = inputs.operations.get(name) {
-            match operation_line(step, *standing, held.contains(name), inputs.draining) {
-                Some(line) => {
-                    acted = true;
-                    lines.push((index, line));
-                }
-                None => {
-                    drain_held |= inputs.draining && *standing == Standing::Due;
-                }
-            }
+            let line = operation_line(step, *standing, held.contains(name), inputs.draining);
+            drain_held |= line.is_none() && inputs.draining && *standing == Standing::Due;
+            acted |= line.is_some();
+            lines.extend(line.map(|line| (index, line)));
             continue;
         }
         let blockers_free = if v2 {

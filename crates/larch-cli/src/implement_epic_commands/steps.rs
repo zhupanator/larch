@@ -321,6 +321,9 @@ pub(super) fn step_local(
     op: &Op,
 ) -> Result<(String, Effect), String> {
     let mut table = run.table()?;
+    if *op == Op::Start {
+        super::advancing::refuse_owner(run, named_step(&table, name)?)?;
+    }
     let mut lists = run.lists();
     let counted = if *op == Op::Start {
         count_start(run, &table, &lists.running, name)?
@@ -1016,7 +1019,7 @@ fn step_brief(run: &Run, args: &BriefArgs, root: Option<&str>) -> Verb {
     let root = Some(root);
     let template = template_text(&args.template, role, root)?;
     let table = run.table()?;
-    let step = named_step(&table, &args.step)?;
+    let step = super::advancing::ownable(run, named_step(&table, &args.step)?, role)?;
     let dir = run.step_dir(&args.step)?;
     let mut values: BTreeMap<String, String> = BTreeMap::new();
     for text in &args.values {

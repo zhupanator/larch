@@ -13,6 +13,7 @@ use std::{
     process::{Command, Output},
 };
 
+use larch_test_support::write_program;
 use tempfile::TempDir;
 
 const OLD: &str = env!("CARGO_PKG_VERSION");
@@ -275,10 +276,11 @@ impl Fixture {
         git(&checkout, &["push", "-q", "-u", "origin", "main"]);
         git(&checkout, &["reset", "-q", "--hard", &lagging]);
 
-        write(&hooks.join("pre-commit"), COMMIT_HOOK, 0o755);
+        write_program(&hooks.join("pre-commit"), COMMIT_HOOK);
         let stale = "#!/bin/sh\necho stale\n";
         write(&checkout.join("target/release/larch"), stale, 0o755);
-        write(&root.join("bin/cargo"), CARGO_STUB, 0o755);
+        fs::create_dir(root.join("bin")).expect("bin");
+        write_program(&root.join("bin/cargo"), CARGO_STUB);
         write(&root.join("notes/notes.redacted.md"), "notes\n", 0o644);
         write(&root.join("notes/prs.tsv"), "1\tone\n", 0o644);
         Self {
@@ -649,16 +651,15 @@ fn the_driver_is_never_built_from_uncommitted_or_unmerged_source() {
 
     // A hook of the checkout can add source too.
     let hook = release.root.join("hooks/post-checkout");
-    write(&hook, "#!/bin/sh\ntouch generated.rs\n", 0o755);
+    write_program(&hook, "#!/bin/sh\ntouch generated.rs\n");
     refuse(&release.release_sha, "uncommitted changes");
     fs::remove_file(hook).expect("remove");
     fs::remove_file(release.checkout.join("generated.rs")).expect("remove");
 
     // A checkout that fails moves nothing, so nothing is built.
-    write(
+    write_program(
         &release.root.join("bin/git"),
         "#!/usr/bin/env bash\ncase \" $* \" in *\" checkout \"*) exit 1 ;; esac\nPATH=\"$REAL_PATH\" exec git \"$@\"\n",
-        0o755,
     );
     refuse(&release.release_sha, "");
 }
@@ -666,10 +667,9 @@ fn the_driver_is_never_built_from_uncommitted_or_unmerged_source() {
 #[test]
 fn a_failed_build_leaves_no_driver_to_run() {
     let release = Fixture::new();
-    write(
+    write_program(
         &release.root.join("bin/cargo"),
         "#!/usr/bin/env bash\nexit 1\n",
-        0o755,
     );
 
     let output = release.run(&fence(DRIVER), &release.release_sha);

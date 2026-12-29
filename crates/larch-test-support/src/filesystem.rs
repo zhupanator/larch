@@ -95,13 +95,10 @@ pub fn validate_relative(path: &Path) -> io::Result<()> {
 
 /// The text of the shared script that stands for a program, after its `#!`
 /// line. It runs the program's own text in the same shell, so `$0`, the
-/// arguments, the input, the exit status and signals are the program's.
+/// arguments, the input, the exit status and signals are the program's. The shell
+/// harnesses use it too, by `isolation/write-program.sh`.
 #[cfg(unix)]
-const SHARED_PROGRAM: &str = r#"case $0 in
-*/*) . "$0.text" ;;
-*) . "./$0.text" ;;
-esac
-"#;
+const SHARED_PROGRAM: &str = include_str!("../isolation/shared-program.txt");
 
 /// The same for a Python program.
 #[cfg(unix)]

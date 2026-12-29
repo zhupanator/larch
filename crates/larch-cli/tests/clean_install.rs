@@ -10,6 +10,8 @@ use std::{
 use std::os::unix::fs::PermissionsExt as _;
 
 use larch_core::shell_quote;
+#[cfg(unix)]
+use larch_test_support::write_program;
 use sha2::{Digest as _, Sha256};
 use tempfile::TempDir;
 
@@ -3853,7 +3855,7 @@ fn the_installed_launcher_refuses_retired_operations_before_any_outside_program(
         shell_quote(path_text(&fixture.events))
     );
     for program in ["aws", "codex", "curl", "cursor-agent", "gh", "git", "glab"] {
-        write_test_executable(&outside.join(program), &stand_in);
+        write_program(&outside.join(program), &stand_in);
     }
     let started = Command::new(outside.join("git"))
         .env_clear()
@@ -4258,14 +4260,10 @@ fn no_install_mode_does_not_intercept_bootstrap_metadata_actions() {
     let bin = fixture.root.join("metadata-bin");
     fs::create_dir(&bin).expect("create metadata bin");
     let gh = bin.join("gh");
-    fs::write(
+    write_program(
         &gh,
         "#!/bin/sh\nif [ \"$1\" = api ] && [ \"$2\" = --help ]; then exit 0; fi\nif [ \"$1\" = api ]; then printf 'v9.8.7\\n'; exit 0; fi\nexit 1\n",
-    )
-    .expect("write gh stub");
-    let mut permissions = fs::metadata(&gh).expect("gh metadata").permissions();
-    permissions.set_mode(0o755);
-    fs::set_permissions(&gh, permissions).expect("make gh stub executable");
+    );
     let mut path_entries = vec![bin];
     path_entries.extend(env::split_paths(&env::var_os("PATH").unwrap_or_default()));
     let path = env::join_paths(path_entries).expect("metadata PATH");
@@ -4889,7 +4887,7 @@ fn tracking_bootstrap_fixture() -> TrackingBootstrapFixture {
     let fake_bin = fixture.root.join("tracking-bin");
     fs::create_dir_all(&fake_bin).expect("create fake gh directory");
     let fake_gh = fake_bin.join("gh");
-    write_test_executable(
+    write_program(
         &fake_gh,
         concat!(
             "#!/bin/sh\n",
@@ -4900,7 +4898,7 @@ fn tracking_bootstrap_fixture() -> TrackingBootstrapFixture {
             "esac\n",
         ),
     );
-    write_test_executable(
+    write_program(
         &fake_bin.join("python3"),
         "#!/bin/sh\nprintf '%s\\n' 'unexpected Python invocation' >&2\nexit 99\n",
     );
@@ -4993,16 +4991,6 @@ fn invoke_tracking_bootstrap_mode(
         .env("LARCH_TEST_CACHE_HOME", &tracking.fixture.root)
         .env("LARCH_STATUSLINE_DISABLE", "1");
     command.output().expect("run tracking bootstrap invoke")
-}
-
-#[cfg(unix)]
-fn write_test_executable(path: &Path, contents: &str) {
-    fs::write(path, contents).expect("write test executable");
-    let mut permissions = fs::metadata(path)
-        .expect("read test executable metadata")
-        .permissions();
-    permissions.set_mode(0o755);
-    fs::set_permissions(path, permissions).expect("make test executable");
 }
 
 #[cfg(unix)]
@@ -5120,7 +5108,7 @@ fn cleanup_run_preserves_live_session_directory() {
 fn status_check_preserves_the_health_envelope() {
     let fixture = clean_install_fixture();
     let entrypoint = fixture.root.join("scripts/larch.sh");
-    fs::write(
+    write_program(
         &entrypoint,
         r#"#!/bin/sh
 case "${1:-}:${2:-}" in
@@ -5136,13 +5124,7 @@ case "${1:-}:${2:-}" in
   *) exit 1 ;;
 esac
 "#,
-    )
-    .expect("write fake larch entrypoint");
-    let mut permissions = fs::metadata(&entrypoint)
-        .expect("read entrypoint permissions")
-        .permissions();
-    permissions.set_mode(0o755);
-    fs::set_permissions(&entrypoint, permissions).expect("make entrypoint executable");
+    );
 
     let output = Command::new(&fixture.binary)
         .arg("status")

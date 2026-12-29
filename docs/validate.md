@@ -9,7 +9,7 @@ larch versions don't know it. The driver is `crates/larch-validate`.
 | Command | What it does |
 |---|---|
 | `make validate-tools` | Installs the pinned tools. Needed once, and again when a pin changes. |
-| `make validate-quick` | For use while working. Runs the linters on the changed files and prints their results before anything is compiled, then Clippy and the tests of the affected packages. Gives no receipt. |
+| `make validate-quick` | For use while working. Runs the linters on the changed files, and at the same time Clippy and the build of the tests of the affected packages, then these tests. A failed linter ends the rest. One at a time in a clone. Gives no receipt. |
 | `make validate` | Starts the full validation of `HEAD` in the background, or joins an equal one, and returns. |
 | `make validate PR=<number>` | The same, and starts the receipt check of that pull request once the code passed. A failure is left to the worker below, which confirms it before anything is reported. |
 | `make validate-watch` | Starts the worker that does this for every open pull request, unless it runs. `make validate` and `make validate-quick` do so too. |
@@ -23,7 +23,10 @@ outside `crates/` that its Rust files name, and by the packages it is built on.
 `fixtures/`, `test_data/` and the workspace's own files affect every package. It
 names the changed files for which it ran no test.
 
-`FAIL` names the first check that failed and prints the end of its log.
+`FAIL` names the first check of the list below that the code failed and prints the
+end of its log. `make validate-wait` then does the same for any other that failed
+in that run. A pull request is told only of the first, since no second run has
+confirmed the others.
 `FAIL machine problem, no failed test` says that the Mac was the reason, and
 nothing about the code. That is also said when a check was ended by a signal,
 when a program could not be started (exit code 126, 127, or 128 and above), also
@@ -43,16 +46,32 @@ mistake in `deny.toml` are failures of the code.
 
 ## What it checks
 
-It stops at the first failure, with what is cheap first:
+Each step starts as soon as the steps it needs have passed, so most of them run
+at the same time:
 
-1. Every linter of CI, at CI's versions, with formatting. All of them run, so
+1. `gitleaks` over the commits that a push would add, and over the files.
+   Nothing else starts before it has passed.
+2. Every linter of CI, at CI's versions, with formatting. All of them run, so
    every lint problem shows at once.
-2. `gitleaks` over the commits that a push would add, and over the files.
-3. That `Cargo.lock` is up to date, dependency policy, once the crates and
-   advisories were fetched, and Clippy.
-4. One build for coverage, which serves the policy scan, `agent-sync`,
-   `contains-pins`, plugin and bootstrap validation, the shell harnesses, all
-   tests with the doctests, and the 88% limit with CI's exclusions.
+3. The fetch of the crates, that `Cargo.lock` is up to date, and the fetch of the
+   advisories.
+4. Once these are there, dependency policy, Clippy, and one build for coverage.
+5. With that build, all at once: the policy scan, `agent-sync`, `contains-pins`,
+   plugin and bootstrap validation, the shell harnesses, and all tests with the
+   doctests.
+6. After the policy scan and the tests, the 88% limit with CI's exclusions.
+
+The list goes from cheap to dear. A failure stands in `progress` at once. It ends
+the steps that come after it in the list, and starts none of them. Those before
+it go on, since the first failed step of the list is the one that counts: so the
+same code fails in the same step each time, whatever ends first. A step that was
+ended so is not named as failed.
+
+Two steps that run at the same time write no file of the other, but for coverage
+profiles, which LLVM locks. Clippy and the coverage build have a build directory
+each. The tests wait for both, since some depend on time. The programs that run beside the tests
+use a copy of larch in `target/validate/built/`, since Cargo replaces its own when
+the tests start.
 
 The checks don't see the caller's `LARCH_*`, `CARGO_*`, `RUST*`, `GIT_*`,
 `LLVM_*`, `MAKE*`, `VALIDATE_*`, `HARNESS_*`, `SKIP` and `PRE_COMMIT*` settings.

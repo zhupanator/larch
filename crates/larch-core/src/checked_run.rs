@@ -11,7 +11,7 @@ mod reading;
 #[cfg(test)]
 mod tests;
 
-pub use answer::{ANSWER_BYTES, LineSource, one_line, page, render};
+pub use answer::{ANSWER_BYTES, LineSource, about, one_line, page, render};
 pub use command::{CheckCommand, CheckKind, CheckProgram};
 pub use reading::{Block, BlockClass, HookCounts, Reader, Reading, Stream, TestCounts};
 
@@ -122,6 +122,8 @@ pub struct CheckStart {
     pub schema_version: u32,
     pub command: Vec<String>,
     pub repo_root: String,
+    /// Where in the checkout the check runs.
+    pub working_directory: String,
     /// The commit checked out when the check started, `-` when unread. It says
     /// nothing of uncommitted changes.
     pub head: String,
@@ -149,6 +151,16 @@ pub struct CheckRecord {
     #[serde(default)]
     pub hooks: Option<HookCounts>,
     pub warnings: u64,
+}
+
+/// What a check's private files tell of it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum CheckState {
+    Ended(Box<CheckRecord>),
+    /// It has no result, and it or something it started still runs.
+    Running(CheckStart),
+    /// It has no result, and nothing of it runs any more.
+    Unfinished(CheckStart),
 }
 
 /// Judge one ended check. `log` and `view` say why the raw log or the redacted

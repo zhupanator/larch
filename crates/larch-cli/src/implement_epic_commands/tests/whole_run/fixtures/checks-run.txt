@@ -5,4 +5,4 @@ a pass: 1 -> 1 calls, 2361 -> 210 characters, 0 -> 0 repeats; every line 1 calls
 a pass, piped: 2 -> 1 calls, 2637 -> 210 characters, 1 -> 0 repeats; every line 1 calls, 210 characters
 one failure: 1 -> 1 calls, 586 -> 902 characters, 0 -> 0 repeats; every line 1 calls, 902 characters
 one failure, piped: 2 -> 1 calls, 736 -> 902 characters, 1 -> 0 repeats; every line 1 calls, 902 characters
-300 failures: 2 -> 1 calls, 20000 -> 4855 characters, 1 -> 0 repeats; every line 6 calls, 38723 characters
+300 failures: 2 -> 1 calls, 20000 -> 4855 characters, 1 -> 0 repeats; every line 6 calls, 40508 characters

@@ -718,6 +718,16 @@ pub enum ChildEnvironment {
     CargoProfileDevDebug,
     /// Debug-info suppression for the test profile of the bounded Rust Clippy hook.
     CargoProfileTestDebug,
+    /// Where the caller's Cargo keeps its registry and configuration.
+    CargoHome,
+    /// Where the caller's rustup keeps its toolchains.
+    RustupHome,
+    /// The toolchain the caller chose over the checkout's own.
+    RustupToolchain,
+    /// Where the caller has Cargo build.
+    CargoTargetDir,
+    /// Where the caller's pre-commit keeps its hooks.
+    PreCommitHome,
 }
 
 impl ChildEnvironment {
@@ -846,6 +856,11 @@ impl ChildEnvironment {
             Self::CargoIncremental => "CARGO_INCREMENTAL",
             Self::CargoProfileDevDebug => "CARGO_PROFILE_DEV_DEBUG",
             Self::CargoProfileTestDebug => "CARGO_PROFILE_TEST_DEBUG",
+            Self::CargoHome => "CARGO_HOME",
+            Self::RustupHome => "RUSTUP_HOME",
+            Self::RustupToolchain => "RUSTUP_TOOLCHAIN",
+            Self::CargoTargetDir => "CARGO_TARGET_DIR",
+            Self::PreCommitHome => "PRE_COMMIT_HOME",
         }
     }
 

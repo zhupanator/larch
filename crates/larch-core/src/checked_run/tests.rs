@@ -53,15 +53,14 @@ mod checked_run_tests {
         (reader.finish(), text)
     }
 
-    /// Run a check on paper: the verdict, larch's status and the answer.
-    fn check(words: &str, end: CheckEnd, stdout: &str, stderr: &str) -> (Verdict, u8, String) {
-        let (reading, text) = read(words, stdout, stderr);
-        let (verdict, why, exit) = judge(&end, &reading, None, None, None);
-        let record = CheckRecord {
+    fn record(words: &str, end: CheckEnd, reading: &Reading) -> CheckRecord {
+        let (verdict, why, exit) = judge(&end, reading, None, None, None);
+        CheckRecord {
             start: CheckStart {
                 schema_version: CHECK_SCHEMA_VERSION,
                 command: command(words).words().to_vec(),
                 repo_root: "/repo".to_owned(),
+                working_directory: "/repo".to_owned(),
                 head: "-".to_owned(),
                 started_at: 0,
             },
@@ -76,10 +75,16 @@ mod checked_run_tests {
             tests: reading.tests,
             hooks: reading.hooks,
             warnings: reading.warnings,
-        };
+        }
+    }
+
+    /// Run a check on paper: the verdict, larch's status and the answer.
+    fn check(words: &str, end: CheckEnd, stdout: &str, stderr: &str) -> (Verdict, u8, String) {
+        let (reading, text) = read(words, stdout, stderr);
+        let record = record(words, end, &reading);
         let answer = render(&record, &reading, "/run/checks/1", Some(&text));
         assert!(answer.len() <= ANSWER_BYTES, "{} bytes", answer.len());
-        (verdict, exit, answer)
+        (record.verdict, record.exit, answer)
     }
 
     const BUILT: &str = "   Compiling x v0.1.0 (/repo)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.50s\n     Running unittests src/lib.rs (target/debug/deps/x-0123456789abcdef)\n";
@@ -97,6 +102,10 @@ mod checked_run_tests {
         }
         text.push_str(&format!("\ntest result: ok. {passed} passed; 0 failed; {ignored} ignored; 0 measured; {filtered} filtered out; finished in 0.00s\n\n"));
         text
+    }
+
+    fn many(count: usize, text: impl Fn(usize) -> String) -> String {
+        (0..count).map(text).collect()
     }
 
     fn failing(tests: usize, lines: usize) -> String {
@@ -343,11 +352,13 @@ mod checked_run_tests {
                 }
             );
             if !expected.is_success() {
-                assert!(
-                    answer.contains("the check itself exited 0; larch exits 80"),
-                    "{answer}"
-                );
-                assert!(answer.contains("\nwhy: "), "{answer}");
+                // The first line alone tells both ends and the reason.
+                let first = answer.lines().next().expect("a line");
+                let (_, why) = first
+                    .split_once("the check itself exited 0; larch exits 80, because ")
+                    .expect(first);
+                assert!(!why.starts_with(';'), "{answer}");
+                assert!(!answer.contains("\nwhy: "), "{answer}");
             }
             if expected == warned {
                 assert!(answer.contains("warning"), "{answer}");
@@ -459,6 +470,116 @@ mod checked_run_tests {
     }
 
     #[test]
+    fn the_first_line_says_why_an_exit_0_is_no_proof() {
+        let (_, _, answer) = check("make lint", CheckEnd::Exited(0), "fine\n", "");
+        assert_eq!(
+            answer.lines().next(),
+            Some(
+                "check unverified: make lint: the check itself exited 0; larch exits 80, because larch doesn't know its output from line 1 on; 4 s"
+            )
+        );
+        // The bound of a long reason leaves both ends in place.
+        let (reading, text) = read("make lint", "fine\n", "");
+        let record = CheckRecord {
+            why: "é".repeat(9_000),
+            ..record("make lint", CheckEnd::Exited(0), &reading)
+        };
+        let answer = render(&record, &reading, "/run/checks/1", Some(&text));
+        assert!(answer.len() <= ANSWER_BYTES);
+        assert!(answer.lines().next().expect("a line").ends_with("; 4 s"));
+    }
+
+    /// Neither warnings nor other failures push the first or the final error
+    /// out, nor does the progress after them.
+    #[test]
+    fn the_first_and_the_final_error_outlive_any_number_of_diagnostics() {
+        let progress: String = many(3_000, |n| {
+            format!("   Compiling package-{n} v0.1.0 (/repo)\n")
+        });
+        let warnings: String = many(2_500, |n| {
+            format!("warning: odd thing {n}\n --> a.rs:{n}:1\n\n")
+        });
+        for (before, failures) in [
+            ("", 2_500),
+            (warnings.as_str(), 1),
+            (&warnings, 3),
+            (&warnings, 2_500),
+        ] {
+            let errors: String = many(failures, |n| {
+                format!("error[E0308]: bad type {n}.\n --> b.rs:{n}:1\n\n")
+            });
+            let output = format!("{before}{errors}{progress}");
+            let (_, _, answer) = check("cargo build", CheckEnd::Exited(101), "", &output);
+            for n in [0, failures - 1] {
+                assert!(
+                    answer.contains(&format!("bad type {n}.\n --> b.rs:{n}:1\n")),
+                    "{n} of {failures}\n{answer}"
+                );
+            }
+            let shown = answer.matches("error[E0308]: ").count();
+            let left = format!("failures not shown: {},", failures - shown);
+            assert!(answer.contains(&left), "{left}\n{answer}");
+        }
+    }
+
+    #[test]
+    fn lines_left_out_for_a_key_are_counted_and_no_proof() {
+        for (open, why) in [(false, "from line 1 on"), (true, "never ends")] {
+            let mut reader = Reader::new(&command("cargo check"));
+            let marker = "[7 lines left out]";
+            reader.left_out(7, 1, marker.len() + 1, open);
+            for (at, line) in (2..).zip(CHECKED.lines()) {
+                reader.line(Stream::Stderr, line, at, at, line.len() + 1);
+            }
+            let reading = reader.finish();
+            assert_eq!((reading.left_out, reading.failures()), (7, None));
+            let record = record("cargo check", CheckEnd::Exited(0), &reading);
+            assert_eq!(record.verdict, Verdict::Unverified);
+            assert!(record.why.contains(why), "{}", record.why);
+            let text = Text {
+                lines: std::iter::once(marker)
+                    .chain(CHECKED.lines())
+                    .map(str::to_owned)
+                    .collect(),
+                stdout: 1,
+            };
+            let answer = render(&record, &reading, "/run/checks/1", Some(&text));
+            assert!(
+                answer.contains("\nnot shown: 7 lines that may be a private key's"),
+                "{answer}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_checks_state_names_it_first_and_how_it_ended() {
+        let (reading, _) = read("cargo test", &failing(1, 1), BUILT);
+        let ended = record("cargo test", CheckEnd::Exited(101), &reading);
+        let start = ended.start.clone();
+        for (state, first) in [
+            (
+                CheckState::Ended(Box::new(ended)),
+                "check failed: cargo test: the check itself exited 101; larch exits 101; 1 failed",
+            ),
+            (
+                CheckState::Running(start.clone()),
+                "check still running: cargo test; it has no result yet",
+            ),
+            (
+                CheckState::Unfinished(start),
+                "check without a result: cargo test; nothing of it runs any more",
+            ),
+        ] {
+            let text = about(&state, "/run/checks/1");
+            assert!(text.starts_with(first), "{text}");
+            assert!(
+                text.ends_with("log: /run/checks/1\nstarted 1970-01-01T00:00:00Z in /repo\n"),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
     fn unknown_output_shows_its_start_and_end_and_an_unknown_count() {
         let mut output = "first words\n".to_owned();
         for line in 0..5_000 {
@@ -486,7 +607,8 @@ mod checked_run_tests {
         );
         let (mut from, mut seen) = (1, Vec::new());
         while from <= 2_000 {
-            let page = page(&text, from, "/run/checks/1").expect("a page");
+            let page = page(&text, from, "check failed\n", "/run/checks/1").expect("a page");
+            assert!(page.starts_with("check failed\nlines "), "{page}");
             assert!(page.len() <= ANSWER_BYTES);
             let lines: Vec<String> = page
                 .lines()
@@ -499,7 +621,7 @@ mod checked_run_tests {
         }
         assert_eq!(seen, output);
         assert!(
-            page(&text, 2_001, "/x")
+            page(&text, 2_001, "", "/x")
                 .expect("a page")
                 .contains("the output has 2000")
         );

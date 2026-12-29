@@ -1,7 +1,9 @@
 //! The answer an agent reads: one line for proven success, else both outcomes,
 //! the log and as much of the redacted output as the limit holds.
 
-use super::{Block, BlockClass, CheckEnd, CheckRecord, Reading, Verdict};
+use super::{Block, BlockClass, CheckEnd, CheckRecord, CheckStart, CheckState, Reading, Verdict};
+use crate::timestamp::utc_seconds_z;
+use jiff::Timestamp;
 use std::{collections::BTreeMap, fmt::Write as _, io};
 
 /// Most bytes of an answer, so at most as many characters. It stays under what
@@ -202,21 +204,65 @@ fn hooks_words(record: &CheckRecord) -> String {
     })
 }
 
+fn command_words(start: &CheckStart) -> String {
+    one_line(&start.command.join(" "), NAME_CHARS)
+}
+
 fn heading(record: &CheckRecord, directory: &str) -> String {
-    let command = one_line(&record.start.command.join(" "), NAME_CHARS);
+    let why = one_line(&record.why, WHY_CHARS);
+    // The first line alone has to say why an exit 0 is no proof.
+    let unproven = record.end == CheckEnd::Exited(0) && !record.verdict.is_success();
+    let because = if unproven && !why.is_empty() {
+        format!(", because {why}")
+    } else {
+        String::new()
+    };
     let mut text = format!(
-        "check {}: {command}: {}; larch exits {}{}{}; {} s\n",
+        "check {}: {}: {}; larch exits {}{because}{}{}; {} s\n",
         record.verdict.words(),
+        command_words(&record.start),
         end_words(&record.end),
         record.exit,
         tests_words(record),
         hooks_words(record),
         record.seconds,
     );
-    if !record.why.is_empty() {
-        let _ = writeln!(text, "why: {}", one_line(&record.why, WHY_CHARS));
+    if because.is_empty() && !why.is_empty() {
+        let _ = writeln!(text, "why: {why}");
     }
     let _ = writeln!(text, "log: {directory}");
+    text
+}
+
+/// Which check `state` is of and what became of it.
+#[must_use]
+pub fn about(state: &CheckState, directory: &str) -> String {
+    let (mut text, start) = match state {
+        CheckState::Ended(record) => (heading(record, directory), &record.start),
+        CheckState::Running(start) => (
+            format!(
+                "check still running: {}; it has no result yet\nlog: {directory}\n",
+                command_words(start)
+            ),
+            start,
+        ),
+        CheckState::Unfinished(start) => (
+            format!(
+                "check without a result: {}; nothing of it runs any more, and how it ended is unknown\nlog: {directory}\n",
+                command_words(start)
+            ),
+            start,
+        ),
+    };
+    let started = i64::try_from(start.started_at)
+        .ok()
+        .and_then(|seconds| Timestamp::from_second(seconds).ok())
+        .map_or_else(|| "at an unknown time".to_owned(), utc_seconds_z);
+    let _ = writeln!(
+        text,
+        "started {started} in {}",
+        one_line(&start.working_directory, NAME_CHARS)
+    );
     text
 }
 
@@ -237,7 +283,7 @@ pub fn render(
         return format!(
             "check {}: {}{}{}{why}; {} s; log {directory}\n",
             record.verdict.words(),
-            one_line(&record.start.command.join(" "), NAME_CHARS),
+            command_words(&record.start),
             tests_words(record),
             hooks_words(record),
             record.seconds,
@@ -253,8 +299,12 @@ pub fn render(
         text.push_str("not shown: nothing; the check printed no output\n");
         return text;
     }
+    let hidden = match reading.left_out {
+        0 => String::new(),
+        lines => format!("{lines} lines that may be a private key's, only in the raw log"),
+    };
     // The line of what isn't shown takes at most this much.
-    let left_words = 200 + directory.len();
+    let left_words = 200 + directory.len() + hidden.len();
     let room = ANSWER_BYTES.saturating_sub(text.len() + left_words);
     let mut shown = Shown {
         view,
@@ -276,8 +326,10 @@ pub fn render(
         return text;
     }
     let left = total - shown.lines.len() as u64;
-    if left == 0 {
+    if left == 0 && hidden.is_empty() {
         text.push_str("not shown: nothing\n");
+    } else if left == 0 {
+        let _ = writeln!(text, "not shown: {hidden}");
     } else {
         let missing = |class, all: u64| {
             let held = reading
@@ -287,13 +339,18 @@ pub fn render(
                 .count() as u64;
             all.saturating_sub(held)
         };
+        let hidden = if hidden.is_empty() {
+            hidden
+        } else {
+            hidden + ", "
+        };
         let failures = reading.failures().map_or_else(
             || "unknown".to_owned(),
             |all| missing(BlockClass::Failure, all).to_string(),
         );
         let _ = writeln!(
             text,
-            "not shown: {left} of {total} lines, failures not shown: {failures}, warnings not shown: {}; read on: checks show --check {directory} --from <line>",
+            "not shown: {left} of {total} lines, {hidden}failures not shown: {failures}, warnings not shown: {}; read on: checks show --check {directory} --from <line>",
             missing(BlockClass::Warning, reading.warnings),
         );
     }
@@ -302,20 +359,20 @@ pub fn render(
 }
 
 /// One page of the redacted output of the check at `directory`, from line
-/// `from` on.
+/// `from` on, after `about`, which says what check it is.
 ///
 /// # Errors
 /// The view can't be read.
-pub fn page(view: &dyn LineSource, from: u64, directory: &str) -> io::Result<String> {
+pub fn page(view: &dyn LineSource, from: u64, about: &str, directory: &str) -> io::Result<String> {
     let total = view.total_lines();
     let mut shown = Shown {
         view,
         lines: BTreeMap::new(),
-        room: ANSWER_BYTES.saturating_sub(200 + directory.len()),
+        room: ANSWER_BYTES.saturating_sub(200 + directory.len() + about.len()),
     };
     shown.take(from.max(1), total, usize::MAX, false)?;
     let last = shown.lines.keys().next_back().copied();
-    let mut text = match last {
+    let lines = match last {
         None => format!("no lines from {from} on: the output has {total}\n"),
         Some(last) if last < total => format!(
             "lines {from}-{last} of {total}; read on: checks show --check {directory} --from {}\n",
@@ -323,6 +380,7 @@ pub fn page(view: &dyn LineSource, from: u64, directory: &str) -> io::Result<Str
         ),
         Some(last) => format!("lines {from}-{last} of {total}, the end\n"),
     };
+    let mut text = format!("{about}{lines}");
     text.push_str(&shown.text());
     Ok(text)
 }

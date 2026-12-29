@@ -38,11 +38,14 @@ struct Shutdown {
     children: Vec<Arc<Cancellation>>,
     /// The exit code of the signal that ends this process, once one does.
     exit_code: Option<u8>,
+    /// The exit code this process ends with even then.
+    kept: Option<u8>,
 }
 
 static SHUTDOWN: Mutex<Shutdown> = Mutex::new(Shutdown {
     children: Vec::new(),
     exit_code: None,
+    kept: None,
 });
 
 /// The cancellation of one child, which a signal to this process also cancels.
@@ -93,6 +96,19 @@ pub fn shutdown_exit_code() -> Option<u8> {
     shutdown().exit_code
 }
 
+/// End this process with `exit_code` also when a shutdown signal comes: the
+/// status of its one child, which the signal's own must not hide. Call it
+/// before the child's [`ShutdownScope`] is dropped.
+pub fn keep_exit_code(exit_code: u8) {
+    shutdown().kept = Some(exit_code);
+}
+
+/// What this process exits with once a shutdown signal is ending it, if any.
+pub fn final_exit_code() -> Option<u8> {
+    let shutdown = shutdown();
+    shutdown.exit_code.map(|code| shutdown.kept.unwrap_or(code))
+}
+
 fn shutdown() -> MutexGuard<'static, Shutdown> {
     SHUTDOWN.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -130,7 +146,7 @@ fn exit_on_shutdown_signal(ready: &std::sync::mpsc::SyncSender<()>) {
         drop(shutdown);
         thread::sleep(SHUTDOWN_POLL);
     }
-    process::exit(i32::from(exit_code));
+    process::exit(i32::from(final_exit_code().unwrap_or(exit_code)));
 }
 
 /// Create a detached session, or accept a process group the shared runner

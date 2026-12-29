@@ -879,8 +879,11 @@ secrets, in `<tmpdir>/checks/<k>/`. The directory has mode 0700 and its logs
 private session state and follows the retention of the directory that holds it.
 
 An agent reads only `redacted.log`, by the command's answer and `checks show`.
-Each line goes through the shared redactor, with private keys followed across
-lines, and a changed line is redacted once more to show that nothing is left.
+Each line goes through the shared redactor, and a changed line is redacted once
+more to show that nothing is left. A private key is left out from its BEGIN mark
+to its END mark, wherever in a line they stand and across lines. The view and
+the answer say how many whole lines that took. A key still open at the end of a
+stream may hide anything, so such a check is not reported as a pass.
 Invalid bytes, control characters and terminal escapes don't reach the agent as
 such. Of a line past 8 MiB the rest stays in the raw log alone, and the view
 says so. When redaction fails, no redacted file is kept, no output is shown, and a

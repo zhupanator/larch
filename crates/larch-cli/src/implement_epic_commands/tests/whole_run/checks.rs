@@ -189,7 +189,7 @@ mod checks_tests {
                 pages += 1;
                 from = page
                     .lines()
-                    .next()
+                    .find(|line| line.starts_with("lines "))
                     .and_then(|head| head.split_once(" --from "))
                     .map(|(_, next)| next.parse().expect("a line"));
                 all.push_str(&page);

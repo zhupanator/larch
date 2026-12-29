@@ -5308,5 +5308,5 @@ fn main() -> ExitCode {
     };
     // A command whose child a shutdown signal ended may return before the
     // watcher exits, with a code that names only the lost child.
-    child_process::shutdown_exit_code().map_or(exit_code, ExitCode::from)
+    child_process::final_exit_code().map_or(exit_code, ExitCode::from)
 }

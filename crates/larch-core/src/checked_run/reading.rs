@@ -6,7 +6,8 @@ use super::{CheckCommand, CheckKind, Verdict};
 use crate::env_file::{ParseOptions, parse_single_kv_row};
 use serde::{Deserialize, Serialize};
 
-/// Most blocks whose place is kept. Later ones are still counted.
+/// Most blocks whose place is kept, beside the first and the latest failure.
+/// The others are still counted.
 const BLOCKS: usize = 2_000;
 
 /// Which stream of the check a line came from.
@@ -56,7 +57,12 @@ pub struct HookCounts {
 pub struct Reading {
     /// The first line no rule knows.
     pub unknown: Option<u64>,
+    /// In order: the first [`BLOCKS`], and past them the first and the latest
+    /// failure.
     pub blocks: Vec<Block>,
+    /// Lines of output that the view leaves out, since they may be a private
+    /// key's.
+    pub left_out: u64,
     /// Failures counted, exact only without an unknown line.
     failures: u64,
     pub warnings: u64,
@@ -116,6 +122,13 @@ pub struct Reader {
     rust_check: bool,
     reading: Reading,
     open: Option<Block>,
+    /// Whether a kept block is a failure.
+    failure_kept: bool,
+    /// The first failure, if no kept block is one, and the latest, both past
+    /// the bound of the kept blocks.
+    late: [Option<Block>; 2],
+    /// A stream ended inside a private key.
+    key_open: bool,
     stream: Stream,
     lines: u64,
     suite: Option<Suite>,
@@ -221,6 +234,9 @@ impl Reader {
             rust_check: command.is_rust_check(),
             reading: Reading::default(),
             open: None,
+            failure_kept: false,
+            late: [None; 2],
+            key_open: false,
             stream: Stream::Stdout,
             lines: 0,
             suite: None,
@@ -271,11 +287,31 @@ impl Reader {
     }
 
     fn close(&mut self) {
-        if let Some(block) = self.open.take()
-            && self.reading.blocks.len() < BLOCKS
-        {
+        let Some(block) = self.open.take() else {
+            return;
+        };
+        let failure = block.class == BlockClass::Failure;
+        if self.reading.blocks.len() < BLOCKS {
+            self.failure_kept |= failure;
             self.reading.blocks.push(block);
+        } else if failure {
+            let latest = self.failure_kept || self.late[0].is_some();
+            self.late[usize::from(latest)] = Some(block);
         }
+    }
+
+    /// Take note of `lines` lines that the view leaves out for a private key,
+    /// told by its line `marker` of `bytes` bytes. `open` when the stream ended
+    /// before the key did. What those lines said is unknown.
+    pub fn left_out(&mut self, lines: u64, marker: u64, bytes: usize, open: bool) {
+        self.reading.left_out += lines;
+        self.key_open |= open;
+        self.reading.unknown.get_or_insert(marker);
+        self.extend(Place {
+            first: marker,
+            last: marker,
+            bytes,
+        });
     }
 
     fn start(&mut self, class: BlockClass, at: Place) {
@@ -573,6 +609,7 @@ impl Reader {
     #[must_use]
     pub fn finish(mut self) -> Reading {
         self.close();
+        self.reading.blocks.extend(self.late.iter().flatten());
         if self.kind == CheckKind::CargoTest && self.tests.suites > 0 {
             self.reading.tests = Some(self.tests);
         }
@@ -587,6 +624,12 @@ impl Reader {
     }
 
     fn verdict(&self) -> (Verdict, String) {
+        if self.key_open {
+            return (
+                Verdict::Unverified,
+                "a private key that never ends hides the rest of its output".to_owned(),
+            );
+        }
         if let Some(line) = self.reading.unknown {
             return (
                 Verdict::Unverified,

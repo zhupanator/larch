@@ -2573,27 +2573,30 @@ Exit code 1 is a refused call, as for every verb. For a job that no longer runs,
 Owners and fixers of protocol 2 run each supported local check through `checks run` (#10053). It starts the check itself, so no pipe or later command hides how it ended.
 
 ```text
-larch.sh checks run --repo-root <clone> --tmpdir <step dir> [--timeout-s <n>] -- <the check's words>
+larch.sh checks run --repo-root <clone> [--directory <dir>] --tmpdir <step dir> [--timeout-s <n>] -- <the check's words>
 larch.sh checks show --check <the log> [--from <line>]
 ```
 
 - **What it takes**: `cargo test`, `cargo clippy`, `cargo check`, `cargo build`, `cargo fmt --check`, `pre-commit run`, `agent-lint` and `make` with one plain target name, each with a closed list of arguments. A shell string, another program, a configuration override, a path outside the checkout and any other argument are `unsupported`, exit 2, and nothing is started. Such a required check is run as the repo names it, never left out. A supported check is `refused`, exit 86, while its equal still runs in the same clone, or when the checkout or the log's place is unfit. Running it by hand then would go past that guard. A `make` target larch can't judge still runs, so name only one that the repo requires as a check.
+- **Where it runs**: in the clone's top directory, or in the one `--directory` names, a path from there or an absolute one. Its real path has to be inside the clone, else the check is `refused`. Equal words in two directories are two checks.
+- **Its environment**: larch's shared list for child programs, and of the caller's variables `XDG_CACHE_HOME`, `XDG_CONFIG_HOME`, `CARGO_HOME`, `CARGO_TARGET_DIR`, `CARGO_INCREMENTAL`, `CARGO_PROFILE_DEV_DEBUG`, `CARGO_PROFILE_TEST_DEBUG`, `RUSTUP_HOME`, `RUSTUP_TOOLCHAIN` and `PRE_COMMIT_HOME`, so that it uses the toolchain and caches of the same check by hand. Any other is dropped, `RUSTC_WRAPPER` and `MAKEFLAGS` among them.
 - **The log**: `<step dir>/checks/<k>/`, `k` the first free number. `stdout.log` and `stderr.log` hold every byte, `redacted.log` is what an agent may read, `start.json` and `result.json` are for code. It is outside the clone, so it survives the clone's cleanup.
-- **The answer**: at most 8,000 characters. A pass is one line. Any other result names the check's own end and larch's status first, then why, the log and what isn't shown, then the diagnostics. `checks show` prints further lines and runs nothing.
+- **The answer**: at most 8,000 characters. A pass is one line. The first line of any other names the check's own end and larch's status, and for an exit 0 without proof the reason too. Then come any other reason, the log and what isn't shown, then the diagnostics, the first and the final error among them however many there are. Lines left out for a private key are counted.
+- **Afterwards**: `checks show` runs nothing and changes nothing. It first tells which check it is, with its command, start and directory, and how it ended, or that it has no result and whether anything of it still runs. Further lines follow where there is a redacted view. An agent that can't tell how its check ended finds the record by that command and start, since the last number may be another check's.
 - **What passes**: exit 0, with the kind's whole known output, counts that add up (Cargo's warnings and a test run's suites among them) and, for tests, at least one executed. `make rust-check` is the one `make` target whose result larch knows. With no Rust change it is `not applicable`. Every other target that exits 0 is `unverified`.
 - **Never repeated for being inconclusive**: larch retries nothing, and the briefs forbid running a check again only since it was `unverified`, or before the end of an earlier one is told.
 
 | Exit | Meaning |
 |---|---|
 | 0 | proven: passed, passed with warnings, or not applicable |
-| the check's own | the check failed, also when it gave that status on being stopped |
+| the check's own | the check failed, also when it gave that status on being stopped by its time limit or by a signal to larch |
 | 2 | unsupported, nothing was started |
 | 86 | refused, nothing was started |
 | 80 | the check exited 0 without proof: unverified, contradictory, incompletely recorded, or nothing ran |
 | 81 | not started |
 | 82 | ended by a signal |
 | 83 | stopped at `--timeout-s` |
-| 84 | stopped from outside; 128 and the signal's number when the signal came to larch |
+| 84 | stopped from outside, with no failing status of its own; 128 and the signal's number when the signal came to larch |
 | 85 | how it ended is unknown |
 
 A failed check may itself exit 2 or 80 to 86. The answer's first line tells the two apart for an agent, and `verdict` and `end` in `result.json` for code. A check not started for 2 or 86 has no `check` line and no log.

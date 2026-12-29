@@ -4,6 +4,7 @@
 #[cfg(test)]
 mod private_file_tests {
     use super::super::*;
+    use larch_core::ProcessStatus;
     use std::process::Command;
 
     struct Full;
@@ -32,6 +33,7 @@ mod private_file_tests {
         .expect("makefile");
         prepare(&RunArguments {
             repo_root: repo,
+            directory: None,
             tmpdir: run,
             timeout_s: 60,
             check: vec!["make".to_owned(), target.to_owned()],
@@ -105,6 +107,79 @@ mod private_file_tests {
             (record.verdict, record.log_complete),
             (Verdict::Lost, false)
         );
+    }
+
+    /// The larch that runs a check writes its result and lets the lock go
+    /// between the two steps of one that looks for lost checks.
+    #[test]
+    fn a_result_written_before_the_lock_was_free_is_left_as_it_is() {
+        let home = tempfile::tempdir().expect("home");
+        let check = prepared(home.path(), "fails").expect("prepared");
+        let (directory, start) = (check.directory.clone(), check.start.clone());
+        let lock = open_file(&directory.join(LOCK_FILE)).expect("lock");
+        check.run(&redact);
+        drop(check);
+        let result = fs::read(directory.join(RESULT_FILE)).expect("result");
+        settle_with(&lock, &directory, &start).expect("settled");
+        assert_eq!(
+            fs::read(directory.join(RESULT_FILE)).expect("result"),
+            result
+        );
+    }
+
+    #[test]
+    fn a_lost_output_keeps_the_status_of_the_check() {
+        let lost = |code| {
+            let output = ProcessOutput::new(
+                ProcessStatus::new(code == 0, Some(code)),
+                Vec::new(),
+                Vec::new(),
+                true,
+                true,
+            );
+            end_of(Err(ProcessError::new(
+                ProcessErrorKind::Capture,
+                "a pipe broke",
+                Some(output),
+            )))
+        };
+        let home = tempfile::tempdir().expect("home");
+        for (code, status, verdict, first) in [
+            (
+                0,
+                80,
+                Verdict::Incomplete,
+                "check incompletely recorded: make says: the check itself exited 0; larch exits 80, because the log is incomplete: a pipe broke; ",
+            ),
+            (
+                7,
+                7,
+                Verdict::Failed,
+                "check failed: make says: the check itself exited 7; larch exits 7; ",
+            ),
+        ] {
+            let ended = lost(code);
+            assert_eq!(ended.end, CheckEnd::Exited(code));
+            let check = prepared(home.path(), "says").expect("prepared");
+            for name in [STDOUT_FILE, STDERR_FILE] {
+                create_file(&check.directory.join(name)).expect("log");
+            }
+            let (answer, exit) = check.conclude(
+                ended,
+                [Written::default(), Written::default()],
+                Instant::now(),
+                &ShutdownScope::enter(),
+                &redact,
+            );
+            assert_eq!(exit, status, "{answer}");
+            assert!(answer.starts_with(first), "{answer}");
+            assert!(answer.contains("a pipe broke"), "{answer}");
+            let record = result_of(&check.directory).expect("read").expect("result");
+            assert_eq!(
+                (record.end, record.verdict, record.log_complete),
+                (CheckEnd::Exited(code), verdict, false)
+            );
+        }
     }
 
     #[test]

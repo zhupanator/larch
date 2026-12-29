@@ -280,6 +280,31 @@ fn a_test_makes_repositories_without_the_samples_of_git() {
     }
 }
 
+/// Otherwise each commit, fetch and merge of a test starts it. Git reads the
+/// setting from these variables since 2.31.
+#[test]
+fn a_test_commits_without_the_upkeep_of_git() {
+    let folder = tempfile::tempdir().expect("folder");
+    let commit = "GIT_CONFIG_NOSYSTEM=1 GIT_TRACE=1 git -c user.name=t \
+        -c user.email=t@example.test commit --quiet --allow-empty --message made";
+    let commits = |script: &str| {
+        let output = Developer::new().runs(
+            as_cargo_starts(Path::new("/bin/sh"))
+                .args(["-c", script])
+                .current_dir(folder.path()),
+        );
+        let said = text(&output);
+        assert!(output.status.success(), "{said}");
+        let upkeep = said.contains("maintenance run") || said.contains("gc --auto");
+        (upkeep, said)
+    };
+    // Git would start it here but for the runner's setting.
+    let (upkeep, said) = commits(&format!("git init --quiet . && GIT_CONFIG_COUNT=0 {commit}"));
+    assert!(upkeep, "{said}");
+    let (upkeep, said) = commits(commit);
+    assert!(!upkeep, "{said}");
+}
+
 /// A checkout with the runner alone, and the root of its homes.
 fn checkout_with_runner() -> (tempfile::TempDir, PathBuf, PathBuf) {
     let checkout = tempfile::tempdir().expect("checkout");

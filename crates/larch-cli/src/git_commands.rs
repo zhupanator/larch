@@ -766,7 +766,8 @@ async fn try_remove_stale_index_lock(
         }
         HolderState::Unverifiable => {
             return LockRemoval::NotRemoved(format!(
-                "larch: stale .git/index.lock not removed: holder probe failed; {label}"
+                "larch: stale .git/index.lock not removed: can't tell whether a process uses it, \
+                 if none does, remove it by hand; {label}"
             ));
         }
         HolderState::Absent => {}
@@ -817,7 +818,8 @@ fn native_path(bytes: &[u8]) -> PathBuf {
 
 fn lock_held_by_procfs(lock_path: &Path) -> Option<bool> {
     let proc_root = Path::new("/proc");
-    if !proc_root.is_dir() {
+    // macOS has none of its own, so one there proves nothing.
+    if cfg!(target_os = "macos") || !proc_root.is_dir() {
         return None;
     }
     let wanted = lock_path

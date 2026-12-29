@@ -7,6 +7,7 @@ use larch_core::{
     ExternalProcessRunner, ExternalProgram, ProcessCancellation, ProcessError, ProcessErrorKind,
     ProcessFuture, ProcessOutput, ProcessRequest, ProcessStatus, VendorProgram,
 };
+use larch_test_support::RecordedGit;
 use std::{
     collections::BTreeMap,
     future::Future,
@@ -18,10 +19,6 @@ use std::{
     },
     time::Duration,
 };
-
-/// What `git diff` said of the stored stack's `main` and `low`. No test that
-/// is given it reads it: a test of what is staged runs the real git.
-const DIFF: &str = "diff --git a/low.txt b/low.txt\nnew file mode 100644\n--- /dev/null\n+++ b/low.txt\n@@ -0,0 +1 @@\n+low.txt\n";
 
 /// How a call of a program ended.
 #[derive(Clone, Default)]
@@ -80,7 +77,9 @@ pub type Answering = Pin<Box<dyn Future<Output = Reply> + Send>>;
 type Vendor = Arc<dyn Fn(Called) -> Answering + Send + Sync>;
 type AnsweringGit = Box<dyn Fn(&Path, &str, &[String]) -> Reply + Send + Sync>;
 
-/// A runner that starts nothing, but for what a test asks to be real.
+/// A runner that starts nothing, but for what a test asks to be real. Git is
+/// answered by what is asked, and moves the clone as it does ([`RecordedGit`]),
+/// unless [`Programs::answer_git`] says otherwise.
 #[derive(Default)]
 pub struct Programs {
     vendors: Mutex<BTreeMap<&'static str, Vendor>>,
@@ -165,16 +164,6 @@ impl Programs {
     }
 }
 
-/// What git answered to a command of a call. Checking out answers nothing, and
-/// moves nothing here.
-fn recorded(subcommand: &str, arguments: &[String]) -> Reply {
-    match subcommand {
-        "diff" if !arguments.iter().any(|argument| argument == "--numstat") => Reply::says(DIFF),
-        "checkout" => Reply::says(""),
-        _ => Reply::exits(128, &format!("fatal: no recorded answer: {arguments:?}")),
-    }
-}
-
 impl ExternalProcessRunner for Programs {
     fn run<'a>(
         &'a self,
@@ -209,7 +198,13 @@ impl ExternalProcessRunner for Programs {
             directory: request.working_directory().to_path_buf(),
         };
         let name = match request.program() {
-            ExternalProgram::Git(operation) => Err(operation.subcommand()),
+            ExternalProgram::Git(operation) => {
+                let Some(git) = self.git.get() else {
+                    let git = RecordedGit::new("review_cli");
+                    return Box::pin(async move { git.run(request, cancellation).await });
+                };
+                Err((git, operation.subcommand()))
+            }
             ExternalProgram::Vendor(VendorProgram::Codex) => Ok("codex"),
             ExternalProgram::Vendor(VendorProgram::Claude) => Ok("claude"),
             ExternalProgram::Vendor(VendorProgram::Cursor) => Ok("cursor"),
@@ -223,10 +218,7 @@ impl ExternalProcessRunner for Programs {
                 return Err(ProcessError::new(kind, "cancelled", None));
             }
             let reply = match vendor {
-                Err(subcommand) => match self.git.get() {
-                    Some(git) => git(&called.directory, subcommand, &called.arguments),
-                    None => recorded(subcommand, &called.arguments),
-                },
+                Err((git, subcommand)) => git(&called.directory, subcommand, &called.arguments),
                 Ok(None) => {
                     let kind = ProcessErrorKind::Spawn;
                     return Err(ProcessError::new(kind, "no such program", None));

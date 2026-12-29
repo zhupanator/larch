@@ -14,6 +14,7 @@
 //! KV contract. `/implement` Step 7a and both CLI selectors reach this
 //! in-process owner, satisfying I-Cutover-1 with no bridge.
 
+use crate::child_credentials::{Needs, without_credentials};
 use std::{
     collections::BTreeSet,
     env,
@@ -901,7 +902,7 @@ fn launch_once(model: &str, prompt_path: &Path, raw: &Path) -> LaunchOutcome {
     if let Some(launcher) =
         env::var_os("LARCH_TEST_LAUNCH_CLAUDE_SUBPROCESS").filter(|value| !value.is_empty())
     {
-        let output = Command::new(&launcher) // lint-subprocess-via-runner: ok the override names an operator-supplied launcher double, which has no typed first-party program
+        let output = without_credentials(Command::new(&launcher), Needs::Nothing) // lint-subprocess-via-runner: ok the override names an operator-supplied launcher double, which has no typed first-party program
             .args(&tail)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

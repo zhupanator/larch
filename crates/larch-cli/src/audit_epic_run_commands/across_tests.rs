@@ -127,7 +127,7 @@ pub(super) mod audit_epic_run_across_tests {
         for (id, (mark, text)) in (1..).zip(comments) {
             world.post(&id.to_string(), mark, text);
         }
-        world.read();
+        world.lay_out();
         world
     }
 

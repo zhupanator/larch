@@ -12,6 +12,7 @@
 //! bundle filenames, the same `"{checksum}  larch\n"` checksum grammar, the same
 //! fixed provenance strings, and the same stable failure messages.
 
+use crate::child_credentials::{Needs, without_credentials};
 use std::{
     fs,
     io::Write as _,
@@ -478,7 +479,7 @@ fn sha256_file(path: &Path) -> CandidateResult<String> {
 }
 
 fn read_binary_version(binary: &Path) -> CandidateResult<String> {
-    let mut command = Command::new(binary); // lint-subprocess-via-runner: ok reads a caller-supplied bundle executable's own --version, mirroring the retired Python _read_binary_version; not a plugin-root larch program
+    let mut command = without_credentials(Command::new(binary), Needs::Nothing); // lint-subprocess-via-runner: ok reads a caller-supplied bundle executable's own --version, mirroring the retired Python _read_binary_version; not a plugin-root larch program
     command
         .arg("--version")
         .stdin(std::process::Stdio::null())

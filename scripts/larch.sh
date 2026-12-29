@@ -35,6 +35,63 @@ move_stage="" move_ran="" move_loop="" move_root="" move_sha="" move_cancel=""
 # that nothing is installed.
 patched=false
 
+# The caller's variables that hold a credential, by the names that
+# crates/larch-core/data/credential-names.mk lists. No program gets them but `gh`,
+# two of them, larch, which withholds them from what it starts itself, and the
+# system's `awk` and `env`, by which they are withheld here.
+credentials=""
+
+withhold_credentials() {
+    local name="" names=""
+    local odd=()
+    # The system's awk tells the names alone, and also those that Bash has no
+    # variable for, such as `APP-X_TOKEN`: `export -n` can't withhold those.
+    names="$(PATH="/usr/bin:/bin:$PATH" LC_ALL=C awk 'BEGIN {
+        for (name in ENVIRON) {
+            if (name ~ /_(ACCESS_KEY|ACCESS_KEY_ID|API_KEY|API_KEY_FILE|AUTHTOKEN|CREDENTIALS|CREDENTIALS_FILE)$/ \
+                || name ~ /_(PASSPHRASE|PASSWORD|PRIVATE_KEY|SECRET|SECRET_KEY|TOKEN|TOKEN_FILE)$/ \
+                || name ~ /^(API_KEY|AUTHORIZATION|AWS_CONFIG_FILE|CLOUDSDK_CONFIG|LARCH_SLACK_WEBHOOK_URL)$/ \
+                || name ~ /^(PASSWORD|PRIVATE_KEY|SECRET|TOKEN)$/)
+                print (name ~ /\n/ ? "broken " : name ~ /^[A-Za-z_][A-Za-z0-9_]*$/ ? "" : "odd ") name
+        }
+    }')" || die "the names of the environment could not be read"
+    # No here-string: Bash 3.2 goes on without it where it can write no file.
+    local IFS=$'\n'
+    set -f
+    for name in $names; do
+        case "$name" in
+            "broken "*) die "an environment variable that looks like a credential has a line break in its name; unset it" ;;
+            "odd "*) odd[${#odd[@]}]="-u"; odd[${#odd[@]}]="${name#odd }" ;;
+            *)
+                export -n "${name?}"
+                credentials="$credentials $name"
+                ;;
+        esac
+    done
+    set +f
+    IFS=$' \t\n'
+    # No larch reads a variable of such a name: this script starts again without.
+    if [ "${#odd[@]}" -gt 0 ]; then
+        return_credentials
+        exec /usr/bin/env "${odd[@]}" "$BASH" "${BASH_SOURCE[0]}" "$@"
+    fi
+}
+
+return_credentials() {
+    local name=""
+    for name in $credentials; do
+        export "${name?}"
+    done
+}
+
+# `gh` may sign in by one of these.
+signed_in_gh() (
+    for name in $credentials; do
+        case "$name" in GH_TOKEN|GITHUB_TOKEN) export "${name?}" ;; esac
+    done
+    exec gh "$@"
+)
+
 retry_hint() {
     printf '%s\n' "Retry the command after correcting the reported problem. No existing larch binary was changed before verified installation." >&2
 }
@@ -200,13 +257,13 @@ find_sha_command() {
 
 require_commands() {
     local command_name=""
-    for command_name in awk chmod cmp dd gh gzip kill ln mkdir mktemp mv rm rmdir sed sleep sort tar tr uname wc; do
+    for command_name in awk chmod cmp dd env gh gzip kill ln mkdir mktemp mv rm rmdir sed sleep sort tar tr uname wc; do
         command -v "$command_name" >/dev/null 2>&1 || die "required tool is missing: $command_name"
     done
     find_sha_command
-    gh release verify --help >/dev/null 2>&1 || die "GitHub CLI is too old: gh release verify is required"
-    gh attestation verify --help >/dev/null 2>&1 || die "GitHub CLI is too old: gh attestation verify is required"
-    gh release view --help 2>/dev/null | awk '/isImmutable/ { found = 1 } END { exit(found ? 0 : 1) }' || die "GitHub CLI is too old: immutable release metadata is required"
+    signed_in_gh release verify --help >/dev/null 2>&1 || die "GitHub CLI is too old: gh release verify is required"
+    signed_in_gh attestation verify --help >/dev/null 2>&1 || die "GitHub CLI is too old: gh attestation verify is required"
+    signed_in_gh release view --help 2>/dev/null | awk '/isImmutable/ { found = 1 } END { exit(found ? 0 : 1) }' || die "GitHub CLI is too old: immutable release metadata is required"
 }
 
 sha256_file() {
@@ -291,7 +348,7 @@ verify_release_pin() {
     local tag="$1"
     local tag_commit="$2"
     local pin_commit=""
-    pin_commit="$(gh api "repos/$RELEASE_REPO/git/ref/heads/$RELEASE_PIN_REF" --jq '.object.sha' 2>/dev/null || true)"
+    pin_commit="$(signed_in_gh api "repos/$RELEASE_REPO/git/ref/heads/$RELEASE_PIN_REF" --jq '.object.sha' 2>/dev/null || true)"
     [ -n "$pin_commit" ] || die "release pin branch refs/heads/$RELEASE_PIN_REF could not be read; the marketplace descriptor pins installed plugin content to it"
     require_commit_sha "release pin commit" "$pin_commit"
     if [ "$pin_commit" != "$tag_commit" ]; then
@@ -306,8 +363,8 @@ verify_release_surface() {
     local release_info="$stage_dir/release-info.txt"
     local actual_assets="$stage_dir/release-assets.txt"
     local expected_assets="$stage_dir/expected-assets.txt"
-    gh release verify "$tag" --repo "$RELEASE_REPO" >/dev/null
-    gh release view "$tag" --repo "$RELEASE_REPO" \
+    signed_in_gh release verify "$tag" --repo "$RELEASE_REPO" >/dev/null
+    signed_in_gh release view "$tag" --repo "$RELEASE_REPO" \
         --json tagName,isImmutable,isDraft,isPrerelease,assets \
         --jq '.tagName, (.isImmutable | tostring), (.isDraft | tostring), (.isPrerelease | tostring), (.assets[].name)' > "$release_info"
     [ "$(sed -n '1p' "$release_info")" = "$tag" ] || die "release tag identity mismatch"
@@ -515,7 +572,7 @@ install_release_binary() {
 
     require_release_install_target "$target"
     verify_release_surface "$version" "$tag"
-    source_commit="$(gh api "repos/$RELEASE_REPO/commits/$tag" --jq '.sha')"
+    source_commit="$(signed_in_gh api "repos/$RELEASE_REPO/commits/$tag" --jq '.sha')"
     require_commit_sha "release source commit" "$source_commit"
     if [ "$verify_pin" = true ]; then
         verify_release_pin "$tag" "$source_commit"
@@ -523,18 +580,18 @@ install_release_binary() {
 
     download_dir="$stage_dir/download"
     mkdir "$download_dir"
-    gh release download "$tag" --repo "$RELEASE_REPO" --dir "$download_dir" \
+    signed_in_gh release download "$tag" --repo "$RELEASE_REPO" --dir "$download_dir" \
         --pattern "$manifest_name" --pattern "$checksums_name" --pattern "$archive_name"
     verify_download_set "$download_dir" "$manifest_name" "$checksums_name" "$archive_name"
     manifest_path="$download_dir/$manifest_name"
     checksums_path="$download_dir/$checksums_name"
     archive_path="$download_dir/$archive_name"
 
-    gh attestation verify "$manifest_path" --repo "$RELEASE_REPO" --signer-workflow "$RELEASE_WORKFLOW" \
+    signed_in_gh attestation verify "$manifest_path" --repo "$RELEASE_REPO" --signer-workflow "$RELEASE_WORKFLOW" \
         --source-ref "refs/tags/$tag" --source-digest "$source_commit" --deny-self-hosted-runners >/dev/null
-    gh attestation verify "$checksums_path" --repo "$RELEASE_REPO" --signer-workflow "$RELEASE_WORKFLOW" \
+    signed_in_gh attestation verify "$checksums_path" --repo "$RELEASE_REPO" --signer-workflow "$RELEASE_WORKFLOW" \
         --source-ref "refs/tags/$tag" --source-digest "$source_commit" --deny-self-hosted-runners >/dev/null
-    gh attestation verify "$archive_path" --repo "$RELEASE_REPO" --signer-workflow "$RELEASE_WORKFLOW" \
+    signed_in_gh attestation verify "$archive_path" --repo "$RELEASE_REPO" --signer-workflow "$RELEASE_WORKFLOW" \
         --source-ref "refs/tags/$tag" --source-digest "$source_commit" --deny-self-hosted-runners >/dev/null
 
     if ! checksum_record="$(validate_checksums "$checksums_path" "$version" "$target")"; then
@@ -626,11 +683,11 @@ preflight_release() {
 latest_stable_version() {
     local version=""
     command -v gh >/dev/null 2>&1 || die "required tool is missing: gh"
-    gh api --help >/dev/null 2>&1 || die "GitHub CLI is too old: gh api is required"
+    signed_in_gh api --help >/dev/null 2>&1 || die "GitHub CLI is too old: gh api is required"
     # This repository exceeds GitHub's 1,000-result pagination ceiling. The
     # dedicated endpoint is bounded and excludes drafts and prereleases.
     version="$(
-        gh api "repos/$RELEASE_REPO/releases/latest" --jq '.tag_name' |
+        signed_in_gh api "repos/$RELEASE_REPO/releases/latest" --jq '.tag_name' |
             awk '{ sub(/^v/, ""); if (found == "" && $0 ~ /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/) found = $0 } END { if (found != "") print found }'
     )"
     [ -n "$version" ] || die "GitHub returned no valid stable larch release tags"
@@ -647,6 +704,7 @@ run_binary() {
         && [ "$(real_directory "$CLAUDE_PLUGIN_ROOT")" != "$(resolve_plugin_root_from_script)" ]; then
         run_loop_end "$candidate" "$@"
     fi
+    return_credentials
     exec "$candidate" "$@"
     die "verified larch executable could not be started"
 }
@@ -660,7 +718,7 @@ run_loop_end() {
     if [ "$(last_verdict "$epic_loop")" = - ]; then
         rm -f -- "$file" 2>/dev/null || true
     fi
-    if output="$(if "$@"; then status=0; else status=$?; fi; printf x; exit "$status")"; then
+    if output="$(return_credentials; if "$@"; then status=0; else status=$?; fi; printf x; exit "$status")"; then
         status=0
     else
         status=$?
@@ -1654,6 +1712,7 @@ main() {
     local override="${LARCH_BINARY:-}"
     local no_install="${LARCH_BOOTSTRAP_NO_INSTALL:-}"
 
+    withhold_credentials "$@"
     if [ "${1:-}" = "--preflight-release" ]; then
         [ "$#" -eq 2 ] || die "--preflight-release requires exactly one version"
         preflight_release "$2" true

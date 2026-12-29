@@ -448,8 +448,10 @@ authentication guidance.
 Larch does not read `LARCH_GH_TOKEN`, `GH_TOKEN`, or `GITHUB_TOKEN`. The
 credential returned by `gh` stays in a non-`Debug` secret wrapper, is registered
 exactly with the runtime redactor, and is excluded from child process
-environments. The initial transport supports only GitHub.com over HTTPS;
-GitHub Enterprise needs a separate reviewed host policy.
+environments. A background job of larch gets none of the three variables either,
+so `gh` in it needs its own login, and `git` a credential helper or SSH. The initial transport supports
+only GitHub.com over HTTPS; GitHub Enterprise needs a separate reviewed host
+policy.
 
 `/release` requires repository Administration read permission on the active
 `gh` credential to verify immutable-release policy. It never changes

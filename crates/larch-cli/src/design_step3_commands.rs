@@ -4,6 +4,7 @@
 //! verbs (`plan-review`, `plan-block`, `scope-anchor`, `design driver`,
 //! `bgjob`, `timing`) stay behind the verified `scripts/larch.sh` entrypoint.
 
+use crate::child_credentials::{Needs, without_credentials};
 use std::{
     ffi::OsString,
     fs,
@@ -146,7 +147,8 @@ fn run_larch_stdin(
     if let Some(seam) = current_seam() {
         return seam.larch(&owned, &owned_env);
     }
-    let mut command = Command::new(entrypoint(plugin_root)); // lint-subprocess-via-runner: ok design Step 4 FINALIZE stdin is the same LiveStep0Runner larch.sh seam
+    let mut command =
+        without_credentials(Command::new(entrypoint(plugin_root)), Needs::NestedLarch); // lint-subprocess-via-runner: ok design Step 4 FINALIZE stdin is the same LiveStep0Runner larch.sh seam
     command.args(&owned);
     command.env("CLAUDE_PLUGIN_ROOT", plugin_root);
     for (key, value) in &owned_env {

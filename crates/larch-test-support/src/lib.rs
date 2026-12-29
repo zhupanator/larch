@@ -64,8 +64,8 @@ pub use http::{HttpResponse, HttpResponseBuilder, HttpResponseError};
 pub use in_process_git::{
     commit_now, git, git_try, index_info, merge_conflicts,
     recorded::{
-        CLONE_FROM_A_BROKEN_LENDER, CLONE_OF_BROKEN_SETTINGS, RecordedGit, check_recorded_git,
-        git_of_larch, recorded_groups, recorded_merge,
+        CLONE_FROM_A_BROKEN_LENDER, CLONE_OF_BROKEN_SETTINGS, CLONE_OF_NOTHING, RecordedGit,
+        check_recorded_git, git_of_larch, recorded_groups, recorded_merge,
     },
 };
 pub use installed_git::installed_git;

@@ -8,6 +8,8 @@
 
 mod cli;
 mod command_registry;
+#[path = "../../larch-core/src/credential_names.rs"]
+mod credential_names;
 mod metadata;
 mod repository;
 mod runner;

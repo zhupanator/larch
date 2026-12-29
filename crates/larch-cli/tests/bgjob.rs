@@ -722,6 +722,31 @@ fn start_prints_one_line_and_wait_reports_the_child_result() {
 }
 
 #[test]
+fn a_job_gets_only_the_credentials_that_a_nested_larch_needs() {
+    let sandbox = Sandbox::new();
+    let step = "credentials";
+    let tmpdir = sandbox.session(step);
+    let shows = "echo gets ${ODD_TOKEN+odd} ${GH_TOKEN+gh} ${OPENAI_API_KEY+openai} ${PLAIN+plain}";
+    let mut command = sandbox.larch();
+    for name in ["ODD_TOKEN", "GH_TOKEN", "OPENAI_API_KEY", "PLAIN"] {
+        command.env(name, "made-up");
+    }
+    // Not `assert`, which prints the variables of a command that fails.
+    let started = command
+        .args(["bgjob", "start", "--step", step, "--tmpdir"])
+        .arg(&tmpdir)
+        .args(["--budget-s", "20", "--owner-pid"])
+        .arg(std::process::id().to_string())
+        .args(["--", "/bin/sh", "-c", shows])
+        .output()
+        .expect("larch");
+    assert!(started.status.success());
+    wait_until_settled(&sandbox, step, &tmpdir);
+    let log = fs::read_to_string(tmpdir.join("bgjob/credentials.stdout.log")).expect("log");
+    assert_eq!(log, "gets openai plain\n");
+}
+
+#[test]
 fn start_and_adapt_reject_an_unresolved_bare_worker_program() {
     let sandbox = Sandbox::new();
     let tmpdir = sandbox.session("missing-bare-program");

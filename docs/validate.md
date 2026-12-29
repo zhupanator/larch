@@ -12,7 +12,7 @@ larch versions don't know it. The driver is `crates/larch-validate`.
 | `make validate-quick` | For use while working. Runs the linters on the changed files, and at the same time Clippy and the build of the tests of the affected packages, then these tests. A failed linter ends the rest. One at a time in a clone. Gives no receipt. |
 | `make validate` | Starts the full validation of `HEAD` in the background, or joins an equal one, and returns. |
 | `make validate PR=<number>` | The same, and starts the receipt check of that pull request once the code passed. A failure is told only by `make validate-wait`. |
-| `make validate-wait` | Waits at most 150 s and says `WAIT`, `PASS` or `FAIL`. Call it again on `WAIT`. |
+| `make validate-wait` | Waits at most 150 s and says `WAIT`, `PASS` or `FAIL`. Call it again on `WAIT`. The first test that fails ends one wait at once: `WAIT ... failed already: <test>`. |
 
 Run `make validate` before a branch's first push and after each later change to
 its code. The checkout must be clean, since the receipt is for a commit. Leave it
@@ -56,7 +56,8 @@ at the same time:
    every lint problem shows at once.
 3. The fetch of the crates, that `Cargo.lock` is up to date, and the fetch of the
    advisories.
-4. Once these are there, dependency policy, Clippy, and one build for coverage.
+4. Once the crates are there, Clippy and one build for coverage. Once the
+   advisories are too, the dependency policy.
 5. With that build, all at once: the policy scan, `agent-sync`, `contains-pins`,
    plugin and bootstrap validation, the shell harnesses, and all tests with the
    doctests.
@@ -86,6 +87,12 @@ with a runner that prints each start and starts nothing. The programs must be
 those of the build, each once, and each must report that all its tests passed.
 They start through the usual runner, in a process group each, and the worker
 looks after them as after any step.
+
+A failed test is told before the end: every few seconds the worker looks at what
+the programs have said, and writes `failed already: <test>` into `progress`, once
+for each program. The first of these lines ends one `make validate-wait` at once,
+once for each request in a clone, unless the result is there already. It is a hint
+to begin the repair. Only the end of the run is its result.
 
 A failed program ends no other. Together they are one step, `tests-and-doctests`,
 which fails with the last of them. Its log names the programs that passed, shows
@@ -188,13 +195,12 @@ it names it and fails, so the `CI` run of `main` is red, and the next push tries
 again. One can be left when CI ran more than once at the head, see below. A
 branch update helps too, since the new head has no checks.
 
-Until that job is done, such a pull request can still merge. The check on a pull
-request, which builds the same program, takes about half a minute once it has a
-runner; the job itself has not been measured yet. The check looks at `main` again
-right before it gives the last of the nine, `rust-coverage`, and right after. If
-its runner dies between these two, an outdated check can stay until the next push. The result is then the same as
-if it had merged just before the push. The full run after the merge covers it, on
-Linux.
+Until that job is done, such a pull request can still merge. The job took 22 s
+in its first run, once it had a runner. The check looks at `main` again right
+before it gives the last of the nine, `rust-coverage`, and right after. If its
+runner dies between these two, an outdated check can stay until the next push.
+The result is then the same as if it had merged just before the push. The full
+run after the merge covers it, on Linux.
 
 `.github/pull-request-checks` on `main` says who gives the nine checks: `ci`, its
 own jobs, or `receipt`, this check. Only `main`'s copy counts, so no branch can

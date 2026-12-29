@@ -1253,23 +1253,51 @@ fn spawn_child_with_files(
     OwnedChild::new(child)
 }
 
-/// Spawn one `cargo` call of the release build, as the leader of its own
-/// process group.
+/// How one `cargo` call of the release build ended.
+#[derive(Debug)]
+pub struct ReleaseCargoEnd {
+    /// Its status, and none after a cancellation.
+    pub status: io::Result<Option<ExitStatus>>,
+    /// Whether every process of a failed or cancelled call was stopped.
+    pub stopped: io::Result<()>,
+}
+
+/// Run one `cargo` call of the release build, as the leader of its own process
+/// group. A failure or `cancellation` stops the call with every process below it,
+/// which gets `grace` to end.
 ///
 /// [`ProcessRequest`] cannot carry it: it takes only typed
 /// [`ChildEnvironment`] names and closed programs, while this build passes
 /// free-form names and sends its output to stderr.
-/// [`crate::runtime::shutdown_child`] stops the returned child with every
-/// process below it.
 ///
 /// # Errors
 ///
 /// Returns an operating-system error when `cargo` cannot start.
-pub fn spawn_release_cargo(
+pub async fn run_release_cargo(
     directory: &Path,
     arguments: &[&str],
     environment: &[(OsString, OsString)],
-) -> io::Result<impl ChildProcess<Exit = ExitStatus> + 'static> {
+    grace: Duration,
+    cancellation: &Cancellation,
+) -> io::Result<ReleaseCargoEnd> {
+    let mut child = spawn_release_cargo(directory, arguments, environment)?;
+    let status = tokio::select! {
+        biased;
+        status = child.wait() => status.map(Some),
+        () = cancellation.cancelled() => Ok(None),
+    };
+    let stopped = match &status {
+        Ok(Some(status)) if status.success() => Ok(()),
+        _ => shutdown_child(&mut child, grace).await.map(|_| ()),
+    };
+    Ok(ReleaseCargoEnd { status, stopped })
+}
+
+fn spawn_release_cargo(
+    directory: &Path,
+    arguments: &[&str],
+    environment: &[(OsString, OsString)],
+) -> io::Result<OwnedChild> {
     let mut command = Command::new("cargo");
     command
         .args(arguments)

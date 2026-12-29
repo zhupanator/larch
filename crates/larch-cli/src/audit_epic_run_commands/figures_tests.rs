@@ -83,7 +83,7 @@ composer-3\tsubscription\t0\t0\t0\t0\t0\t-\t-
         let (run, ()) = prepared(&key, |run| {
             let world = filled(fixture, |body| World::on(kind, body, run.to_owned()));
             world.fresh_run();
-            world.read();
+            world.lay_out();
         });
         filled(fixture, |body| World::on(kind, body, run.path().to_owned()))
     }
@@ -92,7 +92,7 @@ composer-3\tsubscription\t0\t0\t0\t0\t0\t-\t-
     pub fn world_with(kind: ForgeKind, fixture: Fixture, prepare: impl FnOnce(&World)) -> World {
         let world = unread(kind, fixture);
         prepare(&world);
-        world.read();
+        world.lay_out();
         world
     }
 
@@ -655,7 +655,7 @@ acme/app#7\ts1\t-\topened\t-\t-\tno\nacme/app#8\ts2\t-\topened\t-\t-\tno\n";
     #[test]
     fn an_epic_with_no_session_says_so() {
         let world = World::new(ForgeKind::GitHub, "The epic.\n");
-        world.read();
+        world.lay_out();
         let shown = printed(&args(&world));
         assert!(
             shown.contains("Covers every session of the epic: none."),

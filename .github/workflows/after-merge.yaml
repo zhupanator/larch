@@ -250,6 +250,9 @@ jobs:
       - name: Run Clippy with warnings denied
         if: ${{ !cancelled() }}
         run: make rust-clippy
+      - name: Compare the stored git repositories with new ones
+        if: ${{ !cancelled() }}
+        run: make check-stored-git
       - name: Check Rust dependency policy
         if: ${{ !cancelled() }}
         uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa

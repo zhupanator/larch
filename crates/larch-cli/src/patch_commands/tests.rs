@@ -1,4 +1,5 @@
-//! `larch patch` on a real repository and launcher, with a scripted compiler.
+//! `larch patch` on a real repository, with a scripted compiler.
+//! `tests/patch_launcher.rs` runs the launcher of a copy.
 
 #[cfg(test)]
 pub mod patch_commands_tests {
@@ -15,7 +16,6 @@ pub mod patch_commands_tests {
     use std::{
         cell::{Cell, RefCell},
         os::unix::fs::symlink,
-        process::{Command, Output},
         sync::Arc,
     };
 
@@ -66,12 +66,18 @@ pub mod patch_commands_tests {
     }
 
     /// What the scripted executable of the installation `root` answers to a call, read
-    /// from its text. The tests of the launcher run it.
+    /// from its text. Its launcher is larch's own, which `tests/patch_launcher.rs`
+    /// runs.
     pub fn answer_at(root: &Path) -> String {
-        let path = root.join(EXECUTABLE);
-        let mode = fs::metadata(&path).expect("the tool").permissions().mode();
-        assert_ne!(mode & 0o100, 0, "no program");
-        let text = fs::read_to_string(&path).expect("the tool");
+        let [text, launcher] = [EXECUTABLE, "scripts/larch.sh"].map(|name| {
+            let path = root.join(name);
+            let mode = fs::metadata(&path).expect(name).permissions().mode();
+            assert_ne!(mode & 0o100, 0, "{name}");
+            // larch sets the mode of the executable alone; the other is the checkout's.
+            assert!(name != EXECUTABLE || mode & 0o777 == 0o755, "{mode:o}");
+            fs::read_to_string(&path).expect(name)
+        });
+        assert_eq!(launcher, LAUNCHER);
         let (_, answer) = text.rsplit_once("*) echo '").expect("an answer");
         let (answer, _) = answer.split_once('\'').expect("its end");
         assert_eq!(text, executable(answer));
@@ -282,44 +288,6 @@ pub mod patch_commands_tests {
             let worktrees = git(&self.repo(), &["worktree", "list", "--porcelain"]);
             assert_eq!(worktrees.matches("worktree ").count(), 1, "{worktrees}");
         }
-
-        /// The calls of any executable since the last time, by a launcher too.
-        fn calls(&self) -> String {
-            let path = self.directory.path().join("calls");
-            let calls = fs::read_to_string(&path).unwrap_or_default();
-            let _ = fs::remove_file(&path);
-            calls
-        }
-
-        /// `command` is refused for `why`, and no executable ran at all.
-        fn refuses(&self, command: &mut Command, why: &str) {
-            self.calls();
-            let Output {
-                status,
-                stdout,
-                stderr,
-            } = command.output().expect("run");
-            let stderr = String::from_utf8_lossy(&stderr);
-            assert_eq!(status.code(), Some(1), "{stderr}");
-            assert!(stderr.contains(why), "{stderr}");
-            assert!(stdout.is_empty(), "the candidate ran");
-            assert_eq!(self.calls(), "", "the candidate ran");
-        }
-
-        /// Run `root`'s own launcher, with nothing in its environment that could
-        /// install a release.
-        fn launch(&self, root: &Path) -> Command {
-            let mut command = Command::new("/bin/bash"); // lint-subprocess-via-runner: ok test runs the tracked launcher against a fixture copy
-            command
-                .arg(root.join("scripts/larch.sh"))
-                .arg("anything")
-                .env_clear()
-                .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
-                .env("HOME", self.directory.path())
-                .env("XDG_STATE_HOME", self.state())
-                .env("CLAUDE_PLUGIN_ROOT", root);
-            command
-        }
     }
 
     /// What a [`Fixture`] begins with in `directory`: its base and the merged fixes.
@@ -367,33 +335,20 @@ pub mod patch_commands_tests {
         (base, fixes)
     }
 
-    fn stdout(command: &mut Command) -> String {
-        let output = command.output().expect("run");
-        assert!(output.status.success(), "{output:?}");
-        String::from_utf8_lossy(&output.stdout).trim().to_owned()
-    }
-
     #[test]
-    fn a_copy_runs_through_its_own_launcher_beside_an_unchanged_release() {
-        let _starts = larch_unit_test_starts::starting_programs();
+    fn a_copy_is_made_beside_an_unchanged_release() {
         let fixture = Fixture::new();
         let before = copy::inventory(&fixture.installed()).expect("release");
         let first = fixture.one_fix();
-        assert_eq!(stdout(&mut fixture.launch(&first.folder)), "one half");
-        assert_eq!(
-            stdout(&mut fixture.launch(&fixture.installed())),
-            "division by zero"
-        );
+        assert_eq!(answer_at(&first.folder), "one half");
+        assert_eq!(answer_at(&fixture.installed()), "division by zero");
 
         fixture.adapt(&fixture.fixes[1], "one half, rounded\n");
         let second = fixture
             .build(&fixture.fixes, &Scripted::default())
             .expect("a second copy");
-        assert_eq!(
-            stdout(&mut fixture.launch(&second.folder)),
-            "one half, rounded"
-        );
-        assert_eq!(stdout(&mut fixture.launch(&first.folder)), "one half");
+        assert_eq!(answer_at(&second.folder), "one half, rounded");
+        assert_eq!(answer_at(&first.folder), "one half");
         let merged: Vec<_> = second
             .manifest
             .fixes
@@ -408,35 +363,7 @@ pub mod patch_commands_tests {
     }
 
     #[test]
-    fn sessions_on_a_copy_and_on_the_release_run_side_by_side_under_two_accounts() {
-        let _starts = larch_unit_test_starts::starting_programs();
-        let fixture = Fixture::new();
-        let copy = fixture.one_fix();
-        let release = fixture.installed();
-        let mut running = Vec::new();
-        for account in ["claude-private", "claude-corporate"] {
-            for (root, answer) in [(&copy.folder, "one half"), (&release, "division by zero")] {
-                for _ in 0..4 {
-                    let child = fixture
-                        .launch(root)
-                        .env("CLAUDE_CONFIG_DIR", fixture.directory.path().join(account))
-                        .stdout(std::process::Stdio::piped())
-                        .spawn()
-                        .expect("start");
-                    running.push((child, answer));
-                }
-            }
-        }
-        for (child, answer) in running {
-            let output = child.wait_with_output().expect("run");
-            assert!(output.status.success(), "{output:?}");
-            assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), answer);
-        }
-    }
-
-    #[test]
     fn use_prints_the_exact_call_and_what_to_read_or_restart_for() {
-        let _starts = larch_unit_test_starts::starting_programs();
         let fixture = Fixture::new();
         let repo = fixture.repo();
         let skill = repo.join("skills/new/SKILL.md");
@@ -456,22 +383,13 @@ pub mod patch_commands_tests {
         for line in [
             format!("base\t{VERSION}\t{}", fixture.base.projection),
             format!("folder\t{folder}"),
-            run.clone(),
+            run,
             format!("read\t{folder}/LICENSE"),
             format!("loaded-at-start\t{folder}/skills/new/SKILL.md"),
             format!("restart\tclaude --plugin-dir '{folder}'"),
         ] {
             assert!(lines.contains(&line), "{line}: {lines:?}");
         }
-        let call = run.strip_prefix("run\t").expect("call");
-        let mut shell = fixture.launch(&fixture.installed());
-        let mut printed = Command::new("/bin/bash"); // lint-subprocess-via-runner: ok test runs the printed launcher call
-        printed.args(["-c", call]).env_clear();
-        for (name, value) in shell.env("LARCH_BINARY", "/nowhere").get_envs() {
-            printed.env(name, value.expect("value"));
-        }
-        assert_eq!(stdout(&mut printed), "one half");
-
         let elsewhere = in_place(&fixture.installed(), &fixture.patches()).expect_err("no copy");
         assert!(elsewhere.contains("is no copy in"), "{elsewhere}");
     }
@@ -680,7 +598,6 @@ pub mod patch_commands_tests {
 
     #[test]
     fn a_copy_below_a_linked_state_directory_is_built_used_and_listed() {
-        let _starts = larch_unit_test_starts::starting_programs();
         let mut fixture = Fixture::new();
         let linked = fixture.directory.path().join("linked");
         symlink(fixture.state(), &linked).expect("link");
@@ -690,10 +607,7 @@ pub mod patch_commands_tests {
         assert_eq!(found.manifest, copy.manifest);
         let lines = list_lines(&fixture.patches(), &|_| None).expect("list");
         assert!(lines[0].starts_with("patch\t"), "{lines:?}");
-        assert_eq!(
-            stdout(fixture.launch(&copy.folder).env("XDG_STATE_HOME", &linked)),
-            "one half"
-        );
+        assert_eq!(answer_at(&copy.folder), "one half");
         fixture.linked = Some(linked.join("none"));
         let none = list_lines(&fixture.patches(), &|_| None).expect("list");
         assert_eq!(none, Vec::<String>::new());
@@ -772,122 +686,6 @@ pub mod patch_commands_tests {
             whole(),
             Err("empty is no directory of this copy".to_owned())
         );
-    }
-
-    #[test]
-    fn the_launcher_refuses_changed_evidence_before_it_runs_the_copy() {
-        let _starts = larch_unit_test_starts::starting_programs();
-        let fixture = Fixture::new();
-        let copy = fixture.one_fix();
-        let folder = &copy.folder;
-        for file in [
-            folder.with_file_name(RECEIPT),
-            folder.join(MANIFEST),
-            folder.join(EXECUTABLE),
-        ] {
-            let kept = file.with_extension("kept");
-            fs::copy(&file, &kept).expect("keep");
-            fs::remove_file(&file).expect("remove");
-            fixture.refuses(&mut fixture.launch(folder), "is missing");
-            let mut text = fs::read(&kept).expect("text");
-            text.extend(b"# altered\n");
-            fs::write(&file, text).expect("alter");
-            fs::set_permissions(&file, fs::metadata(&kept).expect("mode").permissions())
-                .expect("mode");
-            fixture.refuses(&mut fixture.launch(folder), "has changed");
-            fs::rename(&kept, &file).expect("restore");
-        }
-        let receipt = folder.with_file_name(RECEIPT);
-        let text = fs::read_to_string(&receipt).expect("receipt");
-        for altered in [
-            text.trim_end().to_owned(),
-            format!("{text}\n"),
-            format!("{text}\n\n"),
-        ] {
-            fs::write(&receipt, altered).expect("alter");
-            fixture.refuses(&mut fixture.launch(folder), "has changed");
-        }
-        fs::write(&receipt, &text).expect("restore");
-        for mode in [0o644, 0o400, 0o700] {
-            fs::set_permissions(&receipt, fs::Permissions::from_mode(mode)).expect("mode");
-            fixture.refuses(&mut fixture.launch(folder), "is not private");
-        }
-        fs::set_permissions(&receipt, fs::Permissions::from_mode(0o600)).expect("mode");
-        assert_eq!(fixture.calls(), "");
-        assert_eq!(stdout(&mut fixture.launch(folder)), "one half");
-        assert_eq!(
-            fixture.calls(),
-            "--version\nbootstrap self-check\nanything\n"
-        );
-    }
-
-    #[test]
-    fn the_launcher_refuses_an_override_and_a_foreign_root() {
-        let _starts = larch_unit_test_starts::starting_programs();
-        let fixture = Fixture::new();
-        let copy = fixture.one_fix();
-        let folder = &copy.folder;
-        let release = fixture.installed();
-        fixture.refuses(
-            fixture
-                .launch(folder)
-                .env("LARCH_BINARY", release.join(EXECUTABLE)),
-            "LARCH_BINARY must be unset",
-        );
-        fixture.refuses(
-            fixture.launch(folder).env("CLAUDE_PLUGIN_ROOT", &release),
-            "must be of the same copy",
-        );
-        fixture.refuses(
-            fixture.launch(&release).env("CLAUDE_PLUGIN_ROOT", folder),
-            "must be of the same copy",
-        );
-        fixture.refuses(
-            fixture.launch(folder).env("XDG_STATE_HOME", &release),
-            "not in this machine's own patches directory",
-        );
-        // From a release, also when the copy has lost its evidence.
-        let mut from_release = fixture.launch(&release);
-        from_release.env("LARCH_BINARY", folder.join(EXECUTABLE));
-        fixture.refuses(&mut from_release, "LARCH_BINARY must be unset");
-        for file in [folder.with_file_name(RECEIPT), folder.join(MANIFEST)] {
-            let kept = file.with_extension("kept");
-            fs::rename(&file, &kept).expect("lose");
-            fixture.refuses(&mut from_release, "LARCH_BINARY must be unset");
-            fs::rename(&kept, &file).expect("restore");
-        }
-        for (directory, script) in [
-            (folder.clone(), "scripts/larch.sh"),
-            (folder.join("scripts"), "./larch.sh"),
-            (folder.join("scripts"), "larch.sh"),
-        ] {
-            let launch = |root: &Path| {
-                let mut command = Command::new("/bin/bash"); // lint-subprocess-via-runner: ok test runs the copy's launcher by a relative path
-                command.args([script, "anything"]).current_dir(&directory);
-                for (name, value) in fixture.launch(root).get_envs() {
-                    command.env(name, value.expect("value"));
-                }
-                command.env_remove("LARCH_BINARY");
-                command
-            };
-            fixture.refuses(&mut launch(&release), "must be of the same copy");
-            assert_eq!(stdout(&mut launch(folder)), "one half");
-        }
-        let foreign = fixture.state().join("foreign");
-        fs::rename(folder, &foreign).expect("move the copy");
-        fixture.refuses(
-            &mut fixture.launch(&foreign),
-            "not in this machine's own patches directory",
-        );
-        fixture.calls();
-        let hook = fixture
-            .launch(&foreign)
-            .env("LARCH_BOOTSTRAP_NO_INSTALL", "1")
-            .output()
-            .expect("run");
-        assert_eq!(hook.status.code(), Some(97));
-        assert!(hook.stdout.is_empty() && hook.stderr.is_empty());
-        assert_eq!(fixture.calls(), "");
     }
 
     #[test]

@@ -465,6 +465,40 @@ fn rejects_gcloud_and_credential_child_environments_in_production_shell() {
 }
 
 #[test]
+fn rejects_shell_code_that_writes_the_whole_environment_out() {
+    let repository = TempRepo::new();
+    repository.write(
+        "scripts/show.sh",
+        b"#!/usr/bin/env bash
+env | grep LARCH
+printenv
+export -p > settings
+set | sort
+env -u ONE ./child
+env -u ONE TWO=2
+/usr/bin/env -0
+command env
+printenv HOME
+export HOME
+command -v env
+env TWO=2 ./child
+set -e
+",
+    );
+    repository.commit_all();
+
+    let expected = [2, 3, 4, 5, 7, 8, 9].map(|line| {
+        format!("scripts/show.sh:{line}: prints the values of the whole environment, which can hold credentials; list names only\n")
+    });
+    TempRepo::command_from(repository.path())
+        .args(["rule", "service-ownership"])
+        .assert()
+        .code(1)
+        .stdout(expected.concat())
+        .stderr("");
+}
+
+#[test]
 fn honors_reasoned_suppressions_across_rust_and_shell() {
     let repository = TempRepo::new();
     repository.write(

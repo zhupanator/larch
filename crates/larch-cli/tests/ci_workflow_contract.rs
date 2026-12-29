@@ -1213,6 +1213,7 @@ fn the_after_merge_checks_leave_nothing_out() {
             "uses: ./.github/actions/rust-coverage\n",
             "make rust-fmt\n",
             "make rust-clippy\n",
+            "make check-stored-git\n",
             "uses: EmbarkStudios/cargo-deny-action@",
             "make lint-only\n",
             "shellcheck -x --exclude=SC2329 --\n",

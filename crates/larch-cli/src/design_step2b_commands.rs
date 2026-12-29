@@ -15,6 +15,7 @@
 //! `plan validate`, `agent launch-*-drafter`, `run-log`, `token`, `timing`) are
 //! reached through the verified `scripts/larch.sh` entrypoint.
 
+use crate::child_credentials::{Needs, without_credentials};
 use std::{
     collections::BTreeMap,
     ffi::OsString,
@@ -1639,7 +1640,10 @@ fn run_larch_inherit(plugin_root: &Path, args: &[String], env: &[(&str, &str)]) 
     if let Some(seam) = current_seam() {
         return seam.larch_inherit(args);
     }
-    let mut command = Command::new(crate::design_step0_commands::entrypoint(plugin_root)); // lint-subprocess-via-runner: ok the drafter launch mirrors the Python subprocess.run inherited-stdio contract
+    let mut command = without_credentials(
+        Command::new(crate::design_step0_commands::entrypoint(plugin_root)), // lint-subprocess-via-runner: ok the drafter launch mirrors the Python subprocess.run inherited-stdio contract
+        Needs::NestedLarch,
+    );
     command.args(args);
     command.env("CLAUDE_PLUGIN_ROOT", plugin_root);
     for (key, value) in env {
@@ -1996,7 +2000,10 @@ fn append_codex_token_sidecars(design_tmpdir: &Path, plugin_root: &Path) {
     if append.code != 0 {
         eprintln!("**⚠ 2b: codex drafter token-report append failed; continuing.**");
     }
-    let mut command = Command::new(crate::design_step0_commands::entrypoint(plugin_root)); // lint-subprocess-via-runner: ok codex sidecar mirrors the Python subprocess.run env-scrubbed contract
+    let mut command = without_credentials(
+        Command::new(crate::design_step0_commands::entrypoint(plugin_root)), // lint-subprocess-via-runner: ok codex sidecar mirrors the Python subprocess.run env-scrubbed contract
+        Needs::NestedLarch,
+    );
     command.args([
         "token",
         "record-vendor-sidecar",

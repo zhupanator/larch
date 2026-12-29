@@ -79,7 +79,10 @@ mod agent_transcript_tests {
 
         /// `read`'s two lines that count agents.
         fn counted(&self) -> Vec<String> {
-            let mut lines = self.read();
+            Self::counts(self.read())
+        }
+
+        fn counts(mut lines: Vec<String>) -> Vec<String> {
             lines.retain(|line| line.starts_with("owners") || line.starts_with("skill-agents"));
             lines
         }
@@ -273,7 +276,7 @@ mod agent_transcript_tests {
             world.lay("own2", &second_owner());
             world.lay("skill1", &skill_agent());
             lay_children(world);
-            let mut got = world.counted().join("\n") + "\n";
+            let mut got = World::counts(world.run_read()).join("\n") + "\n";
             for name in TABLES {
                 write!(got, "== {name}\n{}", world.file(name)).expect("write to a string");
             }
@@ -449,7 +452,7 @@ mod agent_transcript_tests {
                 ],
             );
             world.lay_whole("fix1", &[sent("03:08:00", "r1", 700, &text("done"))]);
-            assert!(world.read().contains(&"fixers 1 of 2".to_owned()));
+            assert!(world.run_read().contains(&"fixers 1 of 2".to_owned()));
             assert_eq!(
                 world.cells("agent-work.tsv", ""),
                 [

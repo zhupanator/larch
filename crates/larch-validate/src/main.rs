@@ -345,14 +345,23 @@ fn wait(host: &dyn Host, root: &Path) -> Result<String, String> {
     }
 }
 
-/// What a waiter is told of a result, unless the checkout is another by now.
+/// What a waiter is told of a result. When the checkout is another by now, it
+/// is no answer for it, but a failure is still told, as the other commit's.
 fn tell(git: &Git, request: &Request, status: &str) -> Result<String, String> {
     let head = git.head()?;
-    if !request.identity.starts_with(&head) {
-        return Err(format!(
-            "this result is not of {head}; run `make validate` again"
-        ));
+    let told = told(request, status);
+    if request.identity.starts_with(&head) {
+        return told;
     }
+    let other = format!("this result is not of {head}; run `make validate` again");
+    let commit = request.identity.split('-').next().unwrap_or_default();
+    Err(match told {
+        Ok(_) => other,
+        Err(why) => format!("{other}\n\n== The validation of {commit} ended with:\n{why}"),
+    })
+}
+
+fn told(request: &Request, status: &str) -> Result<String, String> {
     let status = status.trim_end();
     if status.starts_with("PASS") {
         return Ok(status.to_owned());
@@ -437,5 +446,14 @@ mod tests {
         let why = wait(&host, clone.path()).expect_err("another commit");
         assert!(why.contains("this result is not of 2222"), "{why}");
         assert!(!why.contains("build failed"), "{why}");
+
+        let (clone, request, _alive, host) = asked();
+        request.end("FAIL clippy failed\n").expect("end");
+        fs::write(request.path(worker::FAILED_TOO), "build failed\n").expect("another");
+        host.answers(|_| Some((Some(0), HEAD.replace('1', "2"))));
+        let why = wait(&host, clone.path()).expect_err("another commit");
+        assert!(why.starts_with("this result is not of 2222"), "{why}");
+        let of = format!("== The validation of {HEAD} ended with:\nclippy failed\n");
+        assert!(why.contains(&of) && why.contains("build failed"), "{why}");
     }
 }

@@ -670,6 +670,16 @@ mod tests {
         assert!(at("--remerge-diff").expect("a scan") < push);
         assert!(at("llvm-cov report").expect("a coverage report") < push);
         assert!(at("validate-linters").expect("linters") < at("clippy").expect("clippy"));
+        // Each of them reads the commit that was asked for, and not HEAD.
+        assert!(at(&format!("merge-base origin/main {COMMIT}")).is_some());
+        let of = |part: &str, commit: &str| {
+            let found = asked.iter().filter(|line| line.contains(part));
+            found
+                .filter(|line| line.trim_end().ends_with(commit))
+                .count()
+        };
+        assert_eq!(of("gitleaks detect --source .", &format!("..{COMMIT}")), 2);
+        assert_eq!(of("git archive \"$2\"", COMMIT), 2);
     }
 
     #[test]

@@ -16,6 +16,7 @@ mod publish;
 mod queue;
 mod quick;
 mod report;
+mod run;
 mod tools;
 mod watch;
 mod worker;

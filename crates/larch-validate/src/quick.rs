@@ -1,15 +1,17 @@
-//! `make validate-quick`: Clippy and tests of what a change affects. The
-//! Makefile has run the linters by now, and this gives no receipt.
+//! `make validate-quick`: the linters on the changed files, and Clippy and the
+//! tests of what a change affects, all at the same time. It gives no receipt.
 
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 
+use crate::checks::{self, Places};
 use crate::children;
 use crate::git::Git;
-use crate::host::{Ended, Host, Step};
+use crate::host::{Host, Step};
 use crate::pins::TEST_THREADS;
-use crate::worker::{last_lines, memory_kib};
+use crate::run::{Outcome, Run};
+use crate::worker::tell_failures;
 
 /// Files that every package is built or tested with.
 fn is_for_all(path: &str) -> bool {
@@ -110,16 +112,49 @@ pub fn run(host: &dyn Host, root: &Path, memory_limit_kib: u64) -> Result<(), St
             untested.join(", ")
         );
     }
-    if affected.is_empty() {
-        println!("PASS: no changed file affects a package, so there is nothing to compile");
-        return Ok(());
-    }
-    let list: Vec<&str> = affected.iter().map(String::as_str).collect();
-    println!("affected packages: {}", list.join(", "));
     let directory = root.join("target/validate/quick");
     fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
     // What a quick run that was killed has left would hold the build directory.
     children::stop(host, &directory)?;
+    let places = Places {
+        root,
+        request: &directory,
+    };
+    let mut steps = vec![checks::linters(&places, true)];
+    if affected.is_empty() {
+        println!("no changed file affects a package, so there is nothing to compile");
+    } else {
+        let list: Vec<&str> = affected.iter().map(String::as_str).collect();
+        println!("affected packages: {}", list.join(", "));
+        steps.extend(compiled(root, &affected));
+    }
+    let run = Run {
+        host,
+        directory: &directory,
+        logs: directory.clone(),
+        memory_limit_kib,
+        say: &|line| println!("{line}"),
+        goes_on: &|_| true,
+    };
+    match run.all(&steps)? {
+        Outcome::Passed => {}
+        Outcome::Failed(failures) => {
+            let first = failures.first().ok_or("a failure without a failed step")?;
+            return Err(tell_failures(first, &failures));
+        }
+        Outcome::Memory { during, .. } | Outcome::Cancelled { during } => {
+            return Err(format!(
+                "{during} was stopped to protect the machine, not for a fault of the code"
+            ));
+        }
+    }
+    println!("PASS: this is no full validation and gives no receipt; run `make validate`");
+    Ok(())
+}
+
+/// Clippy and the tests of the affected packages. Cargo lets one program at a
+/// time into a build directory, so Clippy has one of its own.
+fn compiled(root: &Path, affected: &BTreeSet<String>) -> [Step; 2] {
     let threads = TEST_THREADS.to_string();
     let selected: Vec<&str> = affected
         .iter()
@@ -131,7 +166,8 @@ pub fn run(host: &dyn Host, root: &Path, memory_limit_kib: u64) -> Result<(), St
         argv.extend(end.iter().copied());
         Step::new(name, root, &argv)
     };
-    let steps = [
+    let clippy = root.join("target/validate/clippy").display().to_string();
+    [
         step(
             "clippy",
             "clippy",
@@ -143,7 +179,8 @@ pub fn run(host: &dyn Host, root: &Path, memory_limit_kib: u64) -> Result<(), St
                 "-D",
                 "warnings",
             ],
-        ),
+        )
+        .with_env(&[("CARGO_TARGET_DIR".to_owned(), clippy)]),
         step(
             "tests",
             "test",
@@ -156,35 +193,7 @@ pub fn run(host: &dyn Host, root: &Path, memory_limit_kib: u64) -> Result<(), St
                 &threads,
             ],
         ),
-    ];
-    for step in &steps {
-        let log = directory.join(format!("{}.log", step.name));
-        println!("{} started, log {}", step.name, log.display());
-        let ended = host.run(step, &log, &mut |root, processes| {
-            let running = children::family(root, processes);
-            if memory_kib(processes) <= memory_limit_kib {
-                return children::record(&directory, &running).is_ok();
-            }
-            host.signal(
-                "-KILL",
-                &running.iter().map(|process| process.pid).collect(),
-            );
-            false
-        });
-        children::stop(host, &directory)?;
-        match ended? {
-            Ended::Passed => println!("{} passed", step.name),
-            Ended::Failed(_) => return Err(format!("{} failed\n{}", step.name, last_lines(&log))),
-            Ended::Stopped => {
-                return Err(format!(
-                    "{} was stopped to protect the machine, not for a fault of the code",
-                    step.name
-                ));
-            }
-        }
-    }
-    println!("PASS: this is no full validation and gives no receipt; run `make validate`");
-    Ok(())
+    ]
 }
 
 #[cfg(test)]
@@ -253,6 +262,32 @@ mod tests {
         run(&host, root.path(), 1).expect("a pass");
         assert!(host.was_asked("cargo test --package larch-a --all-features"));
         assert!(!host.was_asked("larch-b"));
+        assert!(host.was_asked("validate-linters VALIDATE_CHANGED=1"));
+    }
+
+    #[test]
+    fn a_failed_linter_ends_what_is_compiled_and_is_shown_whole() {
+        let root = tempfile::tempdir().expect("root");
+        let directory = root.path().join("crates/larch-a");
+        fs::create_dir_all(&directory).expect("directory");
+        fs::write(directory.join("Cargo.toml"), "").expect("manifest");
+        let host = FakeHost::default();
+        host.answers(|line| match line {
+            _ if line.starts_with("git diff") => {
+                Some((Some(0), "crates/larch-a/src/lib.rs\n".to_owned()))
+            }
+            _ if line.contains("validate-linters") => {
+                Some((Some(2), "FAIL one\nFAIL two".to_owned()))
+            }
+            _ => None,
+        });
+        let compiled = vec![("cargo clippy", 60), ("cargo test", 60)];
+        host.lasting.replace(compiled);
+        let why = run(&host, root.path(), 1).expect_err("a failure");
+        assert!(why.starts_with("linters failed, see "), "{why}");
+        assert!(why.ends_with("FAIL one\nFAIL two"), "{why}");
+        assert_eq!(host.signalled().len(), 2);
+        assert!(host.clock.get() < 60);
     }
 
     #[test]

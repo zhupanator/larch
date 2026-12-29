@@ -189,8 +189,8 @@ trusted Cargo-input and lint-dependency caches, then runs `make agent-sync`.
 ## Validation on the Mac
 
 `make validate` runs every check of this page and all tests on one commit, and
-publishes a receipt. `make validate-quick` runs the linters on the changed files
-before it compiles anything. See [Validation on the Mac](validate.md).
+publishes a receipt. `make validate-quick` runs the linters on the changed files,
+Clippy and the tests of the affected packages. See [Validation on the Mac](validate.md).
 
 ## Shellcheck Engine
 

@@ -21,8 +21,9 @@ pub const RESTART_SWITCHES: u64 = 80_000_000;
 pub struct Look {
     pid: u32,
     switches: u64,
-    /// As `top` writes it, such as `17M`.
-    memory: String,
+    /// As `top` writes it, such as `17M`. Not the resident size that the memory
+    /// guard takes from `ps`, so the two can differ.
+    footprint: String,
 }
 
 /// macOS gives the context switches without root rights through `top` alone.
@@ -42,7 +43,7 @@ pub fn look(host: &dyn Host) -> Result<Look, String> {
 
 fn parse(row: &str) -> Option<Look> {
     let words: Vec<&str> = row.split_whitespace().collect();
-    let [pid, switches, memory, "fseventsd"] = words[..] else {
+    let [pid, switches, footprint, "fseventsd"] = words[..] else {
         return None;
     };
     // `top` marks what has changed since its last sample.
@@ -50,27 +51,31 @@ fn parse(row: &str) -> Option<Look> {
     Some(Look {
         pid: pid.parse().ok()?,
         switches: plain(switches).parse().ok()?,
-        memory: plain(memory),
+        footprint: plain(footprint),
     })
 }
 
-/// What a look says, with what was added since an earlier one.
+/// What a look says, with what was added since an earlier one. When only the
+/// earlier one succeeded, its numbers and its advice are told again.
 pub fn line(before: Option<&Look>, now: &Result<Look, String>) -> String {
-    let now = match now {
-        Ok(now) => now,
-        Err(why) => return format!("{NAME}not read: {why}"),
+    let (seen, note) = match (now, before) {
+        (Ok(now), before) => {
+            let added = before
+                .filter(|before| before.pid == now.pid)
+                .and_then(|before| now.switches.checked_sub(before.switches));
+            let note = added.map(|added| format!(" ({added} during this run)"));
+            (now, note.unwrap_or_default())
+        }
+        (Err(why), Some(before)) => (before, format!(" before the run; not read after it: {why}")),
+        (Err(why), None) => return format!("{NAME}not read: {why}"),
     };
-    let added = before
-        .filter(|before| before.pid == now.pid)
-        .and_then(|before| now.switches.checked_sub(before.switches))
-        .map_or_else(String::new, |added| format!(" ({added} during this run)"));
-    let advice = if now.switches >= RESTART_SWITCHES {
+    let advice = if seen.switches >= RESTART_SWITCHES {
         ". Restart the Mac at your next convenient moment: by a rough estimate it may soon grow without end"
     } else {
         ""
     };
-    let (memory, switches) = (&now.memory, now.switches);
-    format!("{NAME}{memory} memory, {switches} context switches{added}{advice}")
+    let (footprint, switches) = (&seen.footprint, seen.switches);
+    format!("{NAME}{footprint} footprint, {switches} context switches{note}{advice}")
 }
 
 /// A status without the line above, for what is published about the code.
@@ -103,12 +108,12 @@ mod tests {
         let top = "Processes: 5 total\n\nPID CSW MEM COMMAND\n\
             4 9 9M fseventsd-x\n5 79999999+ 17M+ fseventsd  \n";
         let now = seen(Some(0), top);
-        let plain = "fseventsd of this Mac: 17M memory, 79999999 context switches";
+        let plain = "fseventsd of this Mac: 17M footprint, 79999999 context switches";
         assert_eq!(line(None, &now), plain);
         let before = |pid, switches| Look {
             pid,
             switches,
-            memory: String::new(),
+            footprint: String::new(),
         };
         let added = format!("{plain} (9 during this run)");
         assert_eq!(line(Some(&before(5, 79_999_990)), &now), added);
@@ -116,6 +121,15 @@ mod tests {
         for other in [before(6, 1), before(5, 80_000_000)] {
             assert_eq!(line(Some(&other), &now), plain);
         }
+    }
+
+    #[test]
+    fn a_failed_second_look_keeps_the_first_and_its_advice() {
+        let before = seen(Some(0), "5 80000000 17M fseventsd").expect("a look");
+        let line = line(Some(&before), &seen(Some(1), ""));
+        let wanted = "fseventsd of this Mac: 17M footprint, 80000000 context switches before \
+            the run; not read after it: `top` did not show it. Restart the Mac at your next";
+        assert!(line.starts_with(wanted), "{line}");
     }
 
     #[test]
@@ -157,7 +171,7 @@ mod tests {
 
     #[test]
     fn only_its_own_last_line_is_taken_from_a_status() {
-        let own = "fseventsd of this Mac: 1M memory";
+        let own = "fseventsd of this Mac: 1M footprint";
         for (status, rest) in [
             (format!("FAIL a\nb\n{own}\n"), "FAIL a\nb\n".to_owned()),
             (format!("FAIL a\n{own}\nc\n"), format!("FAIL a\n{own}\nc\n")),

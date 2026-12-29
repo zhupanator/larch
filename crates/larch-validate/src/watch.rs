@@ -1039,7 +1039,6 @@ mod tests {
 
         // The same for a failure, which also a job of CI can give.
         let scene = Scene::failed();
-        assert_eq!(scene.asked("of this Mac"), 0, "it says nothing of the code");
         *scene.facts.runs.borrow_mut() = vec![(2, "workflow_dispatch"), (3, "pull_request")];
         scene.facts.nine_of_ci(2, "failure");
         scene.rounds(1);
@@ -1129,6 +1128,7 @@ mod tests {
         scene.rounds(1);
         assert_eq!(scene.asked("failure=tests failed"), 1);
         assert_eq!(scene.asked("/Users/a"), 0);
+        assert_eq!(scene.asked("of this Mac"), 0);
         scene
             .facts
             .checks

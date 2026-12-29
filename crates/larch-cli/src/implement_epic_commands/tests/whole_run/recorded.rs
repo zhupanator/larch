@@ -220,8 +220,8 @@ fn with_pr_refs(tree: &Tree, words: &[String], command: &str) -> Tree {
 }
 
 /// The mode of a file as `git` keeps it, whatever the host's mask leaves.
-fn mode_of(path: &str, mode: u32) -> u32 {
-    if is_object(path) {
+fn mode_of(object: bool, mode: u32) -> u32 {
+    if object {
         0o444
     } else if mode & 0o100 != 0 {
         0o755
@@ -334,9 +334,10 @@ fn read(root: &Path, bare: bool, places: &Places) -> Option<Tree> {
             if !kind.is_file() {
                 return None;
             }
-            let mode = mode_of(&path, entry.metadata().ok()?.permissions().mode());
+            let object = in_git(&path, bare).is_some() && is_object(&path);
+            let mode = mode_of(object, entry.metadata().ok()?.permissions().mode());
             let bytes = match in_git(&path, bare) {
-                Some(_) if is_object(&path) => Vec::new(),
+                Some(_) if object => Vec::new(),
                 Some("index") => undated(fs::read(entry.path()).ok()?)?,
                 Some(name) if names_paths(name) => places
                     .hide(&fs::read_to_string(entry.path()).ok()?)
@@ -740,7 +741,7 @@ impl ExternalProcessRunner for Started {
 
 #[cfg(test)]
 mod tests {
-    use super::{Tree, objects_in, read_by, with_pr_refs};
+    use super::{Tree, mode_of, objects_in, read_by, with_pr_refs};
     use std::{collections::BTreeSet, fs};
 
     fn tree(paths: &[&str]) -> Tree {
@@ -765,6 +766,13 @@ mod tests {
         assert!(kept("-b a", ".git/refs/heads/a/b"));
         assert!(kept("-b c/d", ".git/refs/heads/c"));
         assert!(!kept("-b d", ".git/refs/heads/c"));
+    }
+
+    #[test]
+    fn a_file_keeps_only_the_mode_that_git_keeps() {
+        let modes = [(true, 0o400), (true, 0o755), (false, 0o700), (false, 0o600)];
+        let kept = modes.map(|(object, mode)| mode_of(object, mode));
+        assert_eq!(kept, [0o444, 0o444, 0o755, 0o644]);
     }
 
     #[test]

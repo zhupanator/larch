@@ -25,8 +25,8 @@ pub const EXIT_UNPROVEN: u8 = 80;
 pub const EXIT_NOT_STARTED: u8 = 81;
 /// A signal ended the check.
 pub const EXIT_SIGNAL: u8 = 82;
-/// The check ran past its limit and larch stopped it, whatever status it then
-/// gave.
+/// The check had not ended at its limit and larch stopped it, whatever status it
+/// gave from then on.
 pub const EXIT_TIMED_OUT: u8 = 83;
 /// The check was stopped from outside.
 pub const EXIT_CANCELLED: u8 = 84;

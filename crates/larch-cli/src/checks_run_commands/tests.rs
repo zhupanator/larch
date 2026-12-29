@@ -90,6 +90,11 @@ mod private_file_tests {
     /// Set in the process of a test below that finds its `cargo` on `PATH`.
     const APART: &str = "LARCH_TEST_CHECK_APART";
     const PASS: &str = "printf '\\nrunning 1 test\\ntest a ... ok\\n\\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\\n\\n'\nprintf '    Finished `test` profile [unoptimized] target(s) in 0.50s\\n     Running unittests src/lib.rs (x)\\n' >&2\n";
+    /// What [`PASS`] prints on stdout and on stderr.
+    const SAID: (&str, &str) = (
+        "\nrunning 1 test\ntest a ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n",
+        "    Finished `test` profile [unoptimized] target(s) in 0.50s\n     Running unittests src/lib.rs (x)\n",
+    );
 
     /// Run `test` in a process of its own, whose `PATH` begins with the `bin` of
     /// a private directory, and give it that directory. It is the calling test,
@@ -145,14 +150,10 @@ mod private_file_tests {
             assert!(answer.starts_with("check timed out: "), "{answer}");
             assert_eq!(record.verdict, Verdict::TimedOut);
             // What it said before the limit is kept whole.
-            let kept = fs::read_to_string(home.join("run/checks/1").join(STDOUT_FILE));
-            let kept = kept.expect("stdout");
-            assert!(kept.starts_with("\nrunning 1 test\n"), "{kept}");
-            assert!(kept.ends_with("finished in 0.00s\n\n"), "{kept}");
-            let kept = fs::read_to_string(home.join("run/checks/1").join(STDERR_FILE));
-            let kept = kept.expect("stderr");
-            assert!(kept.starts_with("    Finished `test` profile"), "{kept}");
-            assert!(kept.ends_with("src/lib.rs (x)\n"), "{kept}");
+            for (name, said) in [(STDOUT_FILE, SAID.0), (STDERR_FILE, SAID.1)] {
+                let kept = fs::read_to_string(home.join("run/checks/1").join(name));
+                assert_eq!(kept.expect(name), said, "{name}");
+            }
             assert!(record.log_complete);
             let pids = fs::read_to_string(home.join("repo/pids")).expect("pids");
             let pids: Vec<i32> = pids.lines().filter_map(|line| line.parse().ok()).collect();
@@ -196,7 +197,7 @@ mod private_file_tests {
                 );
                 assert!(answer.starts_with("check timed out: "), "{answer}");
                 assert!(answer.contains("building"), "{answer}");
-                let told = answer.contains("\nwhy: it exited 2 on being stopped\n");
+                let told = answer.contains("\nwhy: the check exited 2 during the stop\n");
                 assert_eq!(told, own, "{answer}");
             }
         });

@@ -488,7 +488,7 @@ impl TokioProcessRunner {
                 );
             }
         };
-        let wait = wait_for_child(&mut child, &request, cancellation).await;
+        let wait = wait_for_child(&mut child, &request, cancellation, keeps_status).await;
         let (status, mut interrupted) = match wait {
             Ok(result) => result,
             Err(error) => {
@@ -584,13 +584,14 @@ impl TokioProcessRunner {
                 ));
             }
         };
-        let (status, interrupted) = match wait_for_child(&mut child, &request, cancellation).await {
-            Ok(result) => result,
-            Err(error) => {
-                self.observe(ProcessEventKind::Failed, &request, None);
-                return Err(error);
-            }
-        };
+        let (status, interrupted) =
+            match wait_for_child(&mut child, &request, cancellation, false).await {
+                Ok(result) => result,
+                Err(error) => {
+                    self.observe(ProcessEventKind::Failed, &request, None);
+                    return Err(error);
+                }
+            };
         if interrupted.is_none() && request.reaps_group_on_exit() {
             reap_left_behind(&mut child, request.shutdown_grace()).await;
         }
@@ -1524,10 +1525,14 @@ impl ChildProcess for OwnedChild {
     }
 }
 
+/// Wait for the child's end, its limit or its cancellation. A caller that
+/// `keeps_status` gets that of a child found ended at its limit; for any other
+/// the limit counts.
 async fn wait_for_child(
     child: &mut OwnedChild,
     request: &ProcessRequest,
     cancellation: &dyn ProcessCancellation,
+    keeps_status: bool,
 ) -> Result<(ExitStatus, Option<ProcessErrorKind>), ProcessError> {
     enum WaitResult {
         Exited(io::Result<ExitStatus>),
@@ -1557,10 +1562,10 @@ async fn wait_for_child(
                 &wait_error,
             ))
         }
-        // A child that ended by itself was stopped by nobody, though the limit
-        // had passed too when the runner came to look.
+        // Such a child has ended by itself, though the limit had passed too when
+        // the runner came to look: nobody stopped it.
         WaitResult::Interrupted(ProcessErrorKind::TimedOut)
-            if let Ok(Some(status)) = child.child.try_wait() =>
+            if keeps_status && let Ok(Some(status)) = child.child.try_wait() =>
         {
             Ok((status, None))
         }
@@ -2181,9 +2186,9 @@ mod tests {
         }
     }
 
-    /// Never cancels. Asked again once `limit` is over, it lets `make` end and
-    /// returns when it has, so the runner finds both its deadline passed and an
-    /// ended child.
+    /// Never cancels. Asked again once `limit` is over on the runtime's clock, it
+    /// lets `make` end and returns when it has, so the runner finds both its
+    /// deadline passed and an ended child.
     #[cfg(unix)]
     struct EndsAtTheLimit {
         place: std::path::PathBuf,
@@ -2212,10 +2217,10 @@ mod tests {
         }
 
         fn cancelled(&self) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send + '_>> {
-            let begun = std::time::Instant::now();
+            let begun = time::Instant::now();
             let mut ended = false;
             Box::pin(std::future::poll_fn(move |_| {
-                if !ended && begun.elapsed() > self.limit {
+                if !ended && begun.elapsed() >= self.limit {
                     std::fs::write(self.place.join("go"), "").expect("go");
                     let asked = std::time::Instant::now();
                     while !self.has_ended() {
@@ -2243,13 +2248,19 @@ mod tests {
             if fails {
                 std::fs::write(place.path().join("fails"), "").expect("fails");
             }
-            let limit = Duration::from_millis(200);
+            let limit = Duration::from_mins(1);
             let at_the_limit = EndsAtTheLimit {
                 place: place.path().to_path_buf(),
                 limit,
             };
             let call = sunk(place.path(), recipe, limit, at_the_limit);
-            let end = LarchRuntime::new().expect("runtime").block_on(call);
+            // This clock stands still, and moves to the deadline once the runner
+            // has nothing left to do but wait for `make`.
+            let runtime = LarchRuntime::current_thread().expect("runtime");
+            let end = runtime.block_on(async {
+                time::pause();
+                call.await
+            });
             // The deadline may leave no time to read the last of the output.
             let (kind, output) = match &end {
                 Ok(output) => (None, Some(output)),

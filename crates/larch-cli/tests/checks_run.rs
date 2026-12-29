@@ -561,8 +561,12 @@ fn each_kind_tells_every_end_apart() {
                     let first = format!("check {}: {}: ", verdict.words(), words.join(" "));
                     assert!(answer.starts_with(&first), "{answer}");
                     if verdict == Verdict::TimedOut {
-                        // The limit may pass before a busy machine starts the program.
-                        // The unit tests hold the clock, and look at the output then.
+                        // The limit may pass before a busy machine starts the program,
+                        // so what is kept is asked in the unit tests, which hold the
+                        // clock. Both logs are there all the same.
+                        for name in ["stdout.log", "stderr.log"] {
+                            sandbox.bytes(name);
+                        }
                         continue;
                     }
                     // A `make` that ends may say so last.

@@ -1,3 +1,4 @@
+use crate::process_scope::{env, eprint, eprintln, println, stdin};
 use crate::{
     argparse_compat::{
         ParsedCommandLine, choice_error, finish_parse, looks_like_option, missing,
@@ -24,7 +25,6 @@ use regex::Regex;
 use sha2::{Digest as _, Sha256};
 use std::{
     collections::{BTreeSet, HashSet},
-    env,
     ffi::OsString,
     fs,
     io::{self, Read as _, Write as _},
@@ -716,7 +716,7 @@ pub fn ballot_parse(arguments: &[OsString]) -> ExitCode {
 pub fn effective_judges(arguments: &[OsString]) -> ExitCode {
     let records: Vec<String> = if arguments.is_empty() {
         let mut input = String::new();
-        if let Err(error) = io::stdin().read_to_string(&mut input) {
+        if let Err(error) = stdin().read_to_string(&mut input) {
             eprintln!("{error}");
             return ExitCode::FAILURE;
         }

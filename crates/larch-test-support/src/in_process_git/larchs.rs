@@ -4,7 +4,11 @@ use std::{fmt::Write as _, fs, io::Write as _, path::Path};
 
 use git2::{Delta, Direction, FetchOptions, Oid, Remote, Repository};
 
-use super::{Answer, Call, commit_of, failed, parse, remotes::check_served, said, unsupported};
+use super::{
+    Answer, Call, SKIP_WORKTREE, commit_of, failed, parse,
+    remotes::{bring, open_other},
+    said, unsupported,
+};
 use crate::index_stat::holds;
 
 impl Call<'_> {
@@ -56,7 +60,8 @@ impl Call<'_> {
             let id = Oid::from_str(id).map_err(said)?;
             fetch_commit(&repository, &remote, id, into)?;
         } else if spec.starts_with("refs/") {
-            check_served(&mut remote, spec)?;
+            let served = open_other(remote.url().map_err(said)?)?;
+            bring(&served, &repository, &[spec.to_owned()], false)?;
             let mut options = FetchOptions::new();
             options.download_tags(git2::AutotagOption::None);
             remote
@@ -73,7 +78,7 @@ impl Call<'_> {
         let ["--no-ext-diff", "--name-only"] = rest else {
             unsupported("diff of something else than the files, or with their lines");
         };
-        let repository = self.open_to_change()?;
+        let repository = self.open()?;
         let index = repository.index().map_err(said)?;
         let changes = repository
             .diff_index_to_workdir(Some(&index), None)
@@ -82,6 +87,11 @@ impl Call<'_> {
         for change in changes.deltas() {
             let path = change.old_file().path_bytes().unwrap_or_default();
             let path = String::from_utf8_lossy(path).into_owned();
+            // `git` skips a file that the index says to skip, there or not.
+            let entry = index.get_path(Path::new(&path), 0);
+            if entry.is_some_and(|entry| entry.flags_extended & SKIP_WORKTREE != 0) {
+                continue;
+            }
             if path.contains(|character: char| character != ' ' && !character.is_ascii_graphic())
                 || path.contains(['"', '\\'])
             {
@@ -139,7 +149,7 @@ fn fetch_commit(
     id: Oid,
     into: &str,
 ) -> Result<(), String> {
-    let served = Repository::open(remote.url().map_err(said)?).map_err(said)?;
+    let served = open_other(remote.url().map_err(said)?)?;
     let id_text = id.to_string();
     if commit_of(&served, &id_text).is_err() {
         return Err(format!("remote error: upload-pack: not our ref {id}"));

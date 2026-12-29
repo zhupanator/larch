@@ -23,6 +23,7 @@ mod index_stat;
 mod issue;
 mod issue_forge;
 mod lift_section;
+mod linked_program;
 mod prepared;
 mod process;
 mod process_identity;
@@ -72,6 +73,7 @@ pub use issue_forge::{
     serve_gitlab,
 };
 pub use lift_section::legacy_lift_section;
+pub use linked_program::link_program;
 pub use prepared::prepared;
 pub use process::{FakeProcessRunner, NeverCancelled, ProcessOutputBuilder};
 pub use process_identity::{

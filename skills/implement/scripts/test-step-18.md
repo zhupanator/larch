@@ -24,4 +24,4 @@ ordering nodes).
 
 ## Edit in sync
 
-Update the Step 18 tests in `crates/larch-cli/src/implement_terminal_commands.rs` with `step-18.sh`, `step-18.md`, `skills/implement/SKILL.md`, `make test-implement-structure`, `scripts/test-implement-timing-rehydration.sh`, and `scripts/test-render-cost-line-callsites.sh`.
+Update the Step 18 tests in `crates/larch-cli/src/implement_terminal_commands.rs` with `step-18.sh`, `step-18.md`, `skills/implement/SKILL.md`, `make test-implement-structure`, and `crates/larch-lint/config/skill-structure-pins.jsonl`.

@@ -38,8 +38,8 @@ Do not rewrite those items for style. Prose inside templates still follows this 
 
 When `/design` Step 2b drafts a plan that adds, removes, or converts Bash fences in `skills/implement/SKILL.md`:
 
-- List `### UPDATED: scripts/test-implement-fence-shape.sh` in **Files to modify/create**.
-- Note that `EXPECTED_OLD` / `EXPECTED_NEW` may need updates.
+- List `### UPDATED: crates/larch-lint/tests/implement_fences.rs` in **Files to modify/create**.
+- Note that its `EXPECTED_*` counts may need updates.
 
 This is a discoverability reminder only. Do not add plan grammar.
 

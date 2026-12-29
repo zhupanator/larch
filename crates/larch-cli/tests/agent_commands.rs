@@ -228,7 +228,7 @@ fn run_external_agent_rejects_invalid_arguments_before_creating_sidecars() {
             "--output",
         ])
         .arg(&unsafe_output)
-        .args(["--timeout", HANGS, "--", "claude"])
+        .args(["--timeout", "5", "--", "claude"])
         .assert()
         .code(1)
         .stderr(predicate::str::contains(
@@ -373,7 +373,7 @@ fn launch_review_preserves_usage_and_early_error_exit_contracts() {
     larch()
         .args(["agent", "launch-review", "--tool", "codex", "--output"])
         .arg(fixture.path().join("missing/review.txt"))
-        .args(["--timeout", HANGS, "--prompt", "review this"])
+        .args(["--timeout", "5", "--prompt", "review this"])
         .assert()
         .code(2)
         .stderr(predicate::str::contains(
@@ -382,7 +382,7 @@ fn launch_review_preserves_usage_and_early_error_exit_contracts() {
     larch()
         .args(["agent", "launch-review", "--tool", "codex", "--output"])
         .arg(&output)
-        .args(["--timeout", HANGS, "--prompt-file"])
+        .args(["--timeout", "5", "--prompt-file"])
         .arg(fixture.path().join("missing-prompt.txt"))
         .assert()
         .code(1)
@@ -490,7 +490,7 @@ fn launch_review_codex_auth_preflight_writes_terminal_artifacts() {
         .env("LARCH_EXTERNAL_STARTUP_LOCK_DELAY", "0")
         .args(["agent", "launch-review", "--tool", "codex", "--output"])
         .arg(&output)
-        .args(["--timeout", HANGS, "--prompt", "review this"])
+        .args(["--timeout", "5", "--prompt", "review this"])
         .assert()
         .success();
     let diagnostic = fs::read_to_string(format!("{}.diag", output.display())).expect("diagnostic");
@@ -825,7 +825,10 @@ fn run_external_agent_fast_fails_a_codex_policy_rejection() {
         .arg(&output)
         .args(["--timeout", HANGS, "--capture-stdout-only", "--", "codex"])
         .assert()
-        .code(1);
+        .code(1)
+        // Said only while the vendor still runs. At the time limit the exit code
+        // would be the same.
+        .stderr(predicate::str::contains("policy rejection detected, killing"));
     let diag = fs::read_to_string(format!("{}.diag", output.display())).expect("policy diag");
     assert!(diag.contains("FAILURE_CLASS=policy-rejection"));
     assert!(diag.contains("POLICY_REJECTION=true"));

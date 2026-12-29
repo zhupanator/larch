@@ -907,7 +907,7 @@ fn merge_queue_lookup(answer: &str, failures: usize) -> (Option<String>, usize) 
             "gh",
             format!(
                 "[ \"$1 $2\" = 'api graphql' ] || exit 2\n\
-                 case \"$*\" in *'mergeQueue(branch:\"main\")'*' owner=acme '*' name=tool'*) ;; *) exit 2 ;; esac\n\
+                 case \"$*\" in *'{{ref(qualifiedName:\"refs/heads/main\"){{id}} mergeQueue(branch:\"main\"){{id}}}}'*' owner=acme '*' name=tool'*) ;; *) exit 2 ;; esac\n\
                  echo call >> calls\n\
                  [ \"$(grep -c call calls)\" -gt {failures} ] || {{ echo refused >&2; exit 1; }}\n\
                  cat answer\n"

@@ -126,12 +126,14 @@ pub(in crate::implement_epic_commands::tests) mod left_jobs_tests {
             .expect("job");
         let pid = i32::try_from(child.id()).expect("pid");
         let left = Left(pid);
-        thread::spawn(move || child.wait());
-        let started = Instant::now();
+        // On a loaded machine a shell can take longer to start than any limit
+        // here would allow, so only its end is a failure (#10146).
         while !ready.exists() {
-            assert!(started.elapsed() < Duration::from_secs(10), "job not ready");
+            let ended = child.try_wait().expect("the job's state");
+            assert!(ended.is_none(), "the job ended early: {ended:?}");
             thread::sleep(Duration::from_millis(20));
         }
+        thread::spawn(move || child.wait());
         let identity =
             read_process_identity(&SystemProcessIdentityHost::new(), pid, "").expect("identity");
         let clone = env::current_dir().expect("cwd");

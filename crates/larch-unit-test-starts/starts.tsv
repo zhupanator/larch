@@ -122,7 +122,7 @@ implement_epic_commands::tests::whole_run::coverage::scenarios::the_live_version
 implement_epic_commands::tests::work_outside::work_outside_tests::a_works_call_has_only_its_own_clis_key	-	codex	2	the call of a panel's CLI: its start, streams and end
 implement_epic_commands::tests::work_outside::work_outside_tests::a_works_call_has_only_its_own_clis_key	-	cursor	4	the call of a panel's CLI: its start, streams and end
 implement_epic_commands::tests::work_outside::work_outside_tests::no_works_call_has_the_operators_agent_or_forge_credentials	-	self	1	runs itself again in a process with an environment of its own
-implement_leg_commands::tests::a_stale_record_whose_group_is_gone_is_refused_and_left_in_place	-	pgrep	1	asks the system about a real process
+implement_leg_commands::tests::a_stale_record_whose_group_is_gone_is_refused_and_left_in_place	-	pgrep	0-1	asks for the processes of a group: by pgrep on Linux, of the kernel on macOS
 patch_commands::tests::patch_commands_tests::a_copy_below_a_linked_state_directory_is_built_used_and_listed	-	bash	1	what larch.sh and the printed commands do in bash
 patch_commands::tests::patch_commands_tests::a_copy_runs_through_its_own_launcher_beside_an_unchanged_release	-	bash	4	what larch.sh and the printed commands do in bash
 patch_commands::tests::patch_commands_tests::an_executable_that_fails_its_self_check_is_not_published	-	self-check	3	the executable that a patch installs checks itself

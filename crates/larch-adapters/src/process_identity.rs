@@ -921,7 +921,8 @@ fn kernel_group_members(group: i32, in_time: &dyn Fn() -> bool) -> Option<Vec<i3
 /// apart.
 ///
 /// A member may end right after it was looked at, so the answer can name one that
-/// has just gone, but it leaves nobody out.
+/// has just gone. The two lists and the second look are there to leave nobody out;
+/// that nobody is left is for the caller to prove.
 #[cfg(target_os = "macos")]
 fn settled_members(
     list: impl Fn() -> Option<Vec<i32>>,
@@ -949,7 +950,7 @@ fn settled_members(
         let after = listed()?;
         let ended = missing
             .into_iter()
-            .all(|process_id| group_of(process_id) == Err(Errno::ESRCH));
+            .all(|process_id| in_time() && group_of(process_id) == Err(Errno::ESRCH));
         if after == before && !left && ended {
             return Some(members);
         }

@@ -9,7 +9,6 @@
 
 use std::{
     env, fs,
-    os::unix::fs::PermissionsExt as _,
     path::{Path, PathBuf},
 };
 
@@ -26,9 +25,7 @@ fn vendor_fixture(root: &Path, name: &str, body: &str) {
     let bin = root.join("bin");
     fs::create_dir_all(&bin).expect("fixture bin");
     let executable = bin.join(name);
-    write(&executable, body);
-    fs::set_permissions(&executable, fs::Permissions::from_mode(0o755))
-        .expect("fixture executable permissions");
+    larch_test_support::write_program(&executable, body);
 }
 
 /// A launcher invocation whose `PATH` starts with this fixture's `bin`.

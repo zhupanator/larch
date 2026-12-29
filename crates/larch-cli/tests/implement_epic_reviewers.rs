@@ -7,7 +7,6 @@ use nix::{errno::Errno, sys::signal::kill, unistd::Pid};
 use std::{
     fmt::Write as _,
     fs,
-    os::unix::fs::PermissionsExt as _,
     path::{Path, PathBuf},
     process::{Command, Stdio},
     time::{Duration, Instant},
@@ -86,8 +85,7 @@ impl Panel {
         }
         body.push_str("*) echo \"unexpected $*\" >&2; exit 64;;\nesac\n");
         let path = self.path("bin").join(name);
-        fs::write(&path, body).expect("fake");
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("fake mode");
+        larch_test_support::write_program(&path, &body);
     }
 
     fn codex(&self, status: &str, models: &str) {

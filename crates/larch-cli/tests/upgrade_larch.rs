@@ -1,6 +1,7 @@
 #![cfg(unix)]
 
 use assert_cmd::Command;
+use larch_test_support::write_program;
 use predicates::prelude::*;
 use std::{
     fs,
@@ -50,7 +51,7 @@ impl Harness {
         let new_root = cache.join("2.0.0");
         install_root(&old_root, "1.0.0", &state, &registry, &log);
         install_root(&new_root, "2.0.0", &state, &registry, &log);
-        write_executable(
+        write_program(
             &fake_bin.join("claude"),
             &claude_script(&state, &registry, &log, &old_root, &new_root),
         );

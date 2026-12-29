@@ -57,7 +57,7 @@ pub(super) mod review_cli_tests {
         CallHook, FakeRunForge, GitRepository, HttpResponse, HttpResponseBuilder, IssueServiceStub,
         StoredGit, StubRequest, sorted_config,
     };
-    use programs::{Called, Programs, Reply, until, until_another_waits, until_seen};
+    use programs::{Called, Programs, Reply, until_another_waits, until_seen};
     use serde_json::{Value, json};
     use std::{
         collections::BTreeMap,
@@ -452,8 +452,7 @@ fi
             .replace("RECORD", &self.record.display().to_string())
             .replace("THREAD", THREAD);
             let path = self.bin.join("codex");
-            fs::write(&path, script).expect("fake codex");
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod");
+            larch_test_support::write_program(&path, &script);
         }
 
         fn started(&self) -> bool {
@@ -1748,8 +1747,7 @@ fi
                 json.display()
             );
             let path = self.bin.join(name);
-            fs::write(&path, script).expect("fake CLI");
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod");
+            larch_test_support::write_program(&path, &script);
         }
 
         fn outcome(&self, args: &ReviewCliArgs) -> Outcome {
@@ -3626,13 +3624,13 @@ fi
                     (stage.starts_with(&held), answered.clone(), starts.clone());
                 async move {
                     if newer {
-                        until(|| answered.exists()).await;
+                        until_seen("older answer", || answered.exists()).await;
                         let second = || jiff::Timestamp::now().as_second();
                         let there = second();
-                        until(|| second() > there).await;
+                        until_seen("later second", || second() > there).await;
                         return Some(Reply::killed(""));
                     }
-                    until(|| lines_in(&starts) >= 2).await;
+                    until_seen("newer start", || lines_in(&starts) >= 2).await;
                     None
                 }
             });
@@ -3656,12 +3654,15 @@ fi
                 let forge = setup.world.dyn_forge();
                 review_cli(forge, &setup.run, args, &with, std::future::pending())
             };
-            let (answered, failed) = block_on(async {
-                tokio::join!(call(&older), async {
-                    stop_when(started.clone()).await;
-                    call(&newer).await
-                })
-            });
+            let (answered, failed) = block_on(begun_first(
+                call(&older),
+                stop_when(started.clone()),
+                async {
+                    let ended = call(&newer).await;
+                    assert!(lines_in(&started) >= 2, "it ran no CLI: {ended:?}");
+                    ended
+                },
+            ));
             let (answered, failed) = (answered.expect("older"), failed.expect("newer"));
             assert_eq!(last(&answered), "wrote findings-1-codex.md");
             assert_eq!(failed.code, 2, "{:?}", failed.lines);
@@ -6047,6 +6048,36 @@ fi
         stop_once(move || path.exists()).await;
     }
 
+    /// Both calls' ends, `newer` begun once `older` has `begun`. Fails if the
+    /// older call ends before its start is seen: the newer one would wait for
+    /// that start for ever.
+    async fn begun_first<T: std::fmt::Debug>(
+        older: impl Future<Output = T>,
+        begun: impl Future<Output = ()>,
+        newer: impl Future<Output = T>,
+    ) -> (T, T) {
+        let mut older = std::pin::pin!(older);
+        tokio::select! {
+            biased;
+            ended = &mut older => panic!("the older call ended before it began: {ended:?}"),
+            () = begun => {}
+        }
+        tokio::join!(older, newer)
+    }
+
+    #[test]
+    #[should_panic(expected = "the older call ended before it began: 1")]
+    fn a_call_that_ends_before_it_begins_keeps_no_other_waiting() {
+        let ends = std::pin::pin!(begun_first(
+            std::future::ready(1),
+            std::future::pending(),
+            std::future::ready(2),
+        ));
+        // Asked once, so a helper that waits here fails the test.
+        let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+        assert!(ends.poll(&mut context).is_ready(), "it waits");
+    }
+
     /// A stop that arrives once `ready` holds, looked for every 10 ms.
     async fn stop_once(ready: impl Fn() -> bool) {
         std::future::poll_fn(move |context| {
@@ -7018,7 +7049,7 @@ fi
                 let (busy, other) = (busy.clone(), other.clone());
                 async move {
                     until_another_waits(before).await;
-                    until(|| other.exists()).await;
+                    until_seen("Cursor call", || other.exists()).await;
                     fs::remove_dir(&busy).expect("free");
                     None
                 }
@@ -7032,7 +7063,7 @@ fi
             setup.programs.first("cursor", move || {
                 let (mark, other) = (seen.clone(), other.clone());
                 async move {
-                    until(|| mark.exists()).await;
+                    until_seen("Codex call", || mark.exists()).await;
                     fs::write(&other, "").expect("other");
                 }
             });
@@ -7467,10 +7498,10 @@ fi
                 let (started, refused) = (started.clone(), refused.clone());
                 async move {
                     if first {
-                        until(|| lines_in(&started) >= 2).await;
+                        until_seen("second start", || lines_in(&started) >= 2).await;
                         return None;
                     }
-                    until(|| refused.exists()).await;
+                    until_seen("refused answer", || refused.exists()).await;
                     Some(Reply::killed("connection reset by peer"))
                 }
             });
@@ -7769,7 +7800,7 @@ fi
             assert_eq!(state(), before);
 
             let real = setup.bin.join("codex-real");
-            let working = fs::read_to_string(&real).expect("fake codex");
+            let working = larch_test_support::program_text(&real);
             let out = "Not logged in";
             for (error, key, why) in [
                 (out, OPENAI, "not logged in (codex): OPENAI_API_KEY"),
@@ -7777,12 +7808,12 @@ fi
                 ("no conversation found", OPENAI, "session-lost (codex)"),
             ] {
                 let script = format!("#!/bin/sh\ncat >/dev/null\necho '{error}' >&2\nexit 1\n");
-                fs::write(&real, script).expect("failing codex");
+                larch_test_support::write_program(&real, &script);
                 let ended = run(key, &args);
                 assert!(ended.starts_with(&format!("failed {why}")), "{ended}");
                 spied(&setup.bin, (!key.is_empty()).then_some(openai));
             }
-            fs::write(&real, working).expect("fake codex");
+            larch_test_support::write_program(&real, &working);
             args.attempt = Some("2".to_owned());
             assert_eq!(run(OPENAI, &args), "wrote findings-3-codex.md");
             let calls = spied(&setup.bin, Some(openai));
@@ -7902,10 +7933,10 @@ fi
             return;
         };
         let real = signed.setup.bin.join("codex");
-        let working = fs::read_to_string(&real).expect("fake codex");
-        fs::write(
+        let working = larch_test_support::program_text(&real);
+        larch_test_support::write_program(
             &real,
-            format!(
+            &format!(
                 r#"#!/bin/sh
 cat >/dev/null
 echo '{{"type":"thread.started","thread_id":"{THREAD}"}}'
@@ -7914,8 +7945,7 @@ echo 'Not logged in' >&2
 exit 1
 "#
             ),
-        )
-        .expect("a login that ends midway");
+        );
         let stopped = signed.call("1", None).expect("a stop");
         let why = last(&stopped);
         assert!(
@@ -7932,7 +7962,7 @@ exit 1
         );
 
         // Nothing changed but who is signed in: the evidence was dropped.
-        fs::write(&real, working).expect("fake codex");
+        larch_test_support::write_program(&real, &working);
         fs::write(signed.home.join("who"), "bob@example.com").expect("another");
         let why = signed.call("1", None).expect_err("another user");
         assert!(why.contains("identity-mismatch"), "{why}");
@@ -7953,10 +7983,10 @@ exit 1
         };
         let setup = &signed.setup;
         let real = setup.bin.join("codex");
-        let working = fs::read_to_string(&real).expect("fake codex");
+        let working = larch_test_support::program_text(&real);
         let says = |error: &str| {
             let script = format!("#!/bin/sh\ncat >/dev/null\necho '{error}' >&2\nexit 1\n");
-            fs::write(&real, script).expect("failing codex");
+            larch_test_support::write_program(&real, &script);
         };
         says("connection reset by peer");
         assert_eq!(signed.attempt("1", "1", None).expect("a call").code, 2);
@@ -7982,7 +8012,7 @@ exit 1
         };
         assert_eq!(failed(), [false, false]);
 
-        fs::write(&real, working).expect("fake codex");
+        larch_test_support::write_program(&real, &working);
         let answered = signed.attempt("1", "2", None).expect("a call");
         assert_eq!(last(&answered), "wrote findings-1-codex.md");
         assert_eq!(setup.statuses(), ["failed", "stopped", "ok"]);
@@ -8095,7 +8125,7 @@ exit 1
         fs::write(home.join("claude/who"), "bob").expect("who");
         let why = start("work", &[]).expect_err("another user");
         assert!(why.contains("account claude identity-mismatch"), "{why}");
-        fs::write(home.join("bin/claude"), "#!/bin/sh\nexit 1\n").expect("claude");
+        larch_test_support::write_program(&home.join("bin/claude"), "#!/bin/sh\nexit 1\n");
         let why = start("work", &[]).expect_err("no answer");
         assert!(why.contains("account claude"), "{why}");
         assert!(!looped.dir().join("session-2-brief.md").exists());
@@ -8244,8 +8274,7 @@ exit 1
 who=$(cat "$CLAUDE_CONFIG_DIR/who" 2>/dev/null || echo ada)
 echo '{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","email":"'"$who"'","orgId":"o"}'
 "#;
-        fs::write(&claude, script).expect("claude");
-        fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).expect("mode");
+        larch_test_support::write_program(&claude, script);
         (looped, account)
     }
 
@@ -8297,8 +8326,10 @@ echo '{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","emai
         let script = r#"#!/bin/sh
 echo '{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","email":"'"$(cat 'ROOT/who')"'","orgId":"o"}'
 "#;
-        fs::write(&claude, script.replace("ROOT", &home.display().to_string())).expect("claude");
-        fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).expect("mode");
+        larch_test_support::write_program(
+            &claude,
+            &script.replace("ROOT", &home.display().to_string()),
+        );
         let accounts = call_environment().accounts;
         let account = EpicAccount::at(home.join("epics/one"));
         account.bind(&accounts).expect("bound");
@@ -8484,8 +8515,7 @@ exec "$(cat 'ROOT/real')/codex" "$@"
 "#
         .replace("ROOT", &root.display().to_string());
         let codex = root.join("bin/codex");
-        fs::write(&codex, script).expect("codex");
-        fs::set_permissions(&codex, fs::Permissions::from_mode(0o755)).expect("mode");
+        larch_test_support::write_program(&codex, &script);
         let (_, module) = module_path!().split_once("::").expect("a crate's module");
         let mut command = std::process::Command::new(env::current_exe().expect("test")); // lint-subprocess-via-runner: ok test-only child with an environment of its own
         for name in [

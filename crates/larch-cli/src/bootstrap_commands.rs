@@ -1330,7 +1330,6 @@ mod tests {
         parse_routing_envelope, shell_assignments, valid_claude_pid, write_larch_run_sh,
     };
     #[cfg(unix)]
-    use std::os::unix::fs::PermissionsExt;
     #[cfg(unix)]
     use std::process::Command;
     use std::{ffi::OsString, fs, process::ExitCode};
@@ -1462,16 +1461,10 @@ esac
         )
         .expect("plugin root sidecar");
         let shell_target = plugin.join("scripts/echo-argv.sh");
-        fs::write(
+        larch_test_support::write_program(
             &shell_target,
             "#!/usr/bin/env bash\nprintf 'SH_ARGV=%s|%s\\n' \"$1\" \"$2\"\n",
-        )
-        .expect("shell target");
-        let mut permissions = fs::metadata(&shell_target)
-            .expect("shell target metadata")
-            .permissions();
-        permissions.set_mode(0o755);
-        fs::set_permissions(&shell_target, permissions).expect("shell target executable");
+        );
         write_larch_run_sh(session.to_str().expect("utf8 session path")).expect("write launcher");
         let launcher = session.join("larch-run.sh");
         let run = |arguments: &[&str]| {

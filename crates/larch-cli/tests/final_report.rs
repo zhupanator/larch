@@ -431,18 +431,12 @@ fn step18b_emits_the_contract_and_refreshes_the_summary() {
 #[cfg(unix)]
 #[test]
 fn step18b_composes_a_missing_step16_through_the_verified_rust_entrypoint() {
-    use std::os::unix::fs::PermissionsExt as _;
 
     let run = shipped_run();
     let plugin = run.tmpdir.join("plugin");
     let launcher = plugin.join("scripts/larch.sh");
     fs::create_dir_all(launcher.parent().expect("launcher parent")).expect("plugin scripts");
-    fs::write(
-        &launcher,
-        "#!/bin/sh\nset -eu\nprintf '%s\\n' \"$*\" > \"$IMPLEMENT_TMPDIR/delegated-step16.argv\"\nprintf '%s\\n' \"$CLAUDE_PLUGIN_ROOT\" > \"$IMPLEMENT_TMPDIR/delegated-plugin-root\"\n",
-    )
-    .expect("launcher");
-    fs::set_permissions(&launcher, fs::Permissions::from_mode(0o755)).expect("launcher mode");
+    larch_test_support::write_program(&launcher, "#!/bin/sh\nset -eu\nprintf '%s\\n' \"$*\" > \"$IMPLEMENT_TMPDIR/delegated-step16.argv\"\nprintf '%s\\n' \"$CLAUDE_PLUGIN_ROOT\" > \"$IMPLEMENT_TMPDIR/delegated-plugin-root\"\n");
 
     let output = run
         .command("step18b")
@@ -499,7 +493,6 @@ fn step18b_suppresses_the_body_when_step17_already_emitted_an_identical_one() {
 #[cfg(unix)]
 #[test]
 fn step18_composite_forwards_effort_metadata_to_the_nested_final_report() {
-    use std::os::unix::fs::PermissionsExt as _;
 
     let run = Run::create();
     run.write(
@@ -509,9 +502,7 @@ fn step18_composite_forwards_effort_metadata_to_the_nested_final_report() {
     let plugin = run.tmpdir.join("plugin");
     let launcher = plugin.join("scripts/larch.sh");
     fs::create_dir_all(launcher.parent().expect("launcher parent")).expect("plugin scripts");
-    fs::write(
-        &launcher,
-        r#"#!/bin/sh
+    larch_test_support::write_program(&launcher, r#"#!/bin/sh
 set -eu
 case "$1:$2" in
   final-report:step18b)
@@ -532,10 +523,7 @@ case "$1:$2" in
     exit 64
     ;;
 esac
-"#,
-    )
-    .expect("launcher");
-    fs::set_permissions(&launcher, fs::Permissions::from_mode(0o755)).expect("launcher mode");
+"#);
 
     let output = Command::new(env!("CARGO_BIN_EXE_larch"))
         .current_dir(&run.tmpdir)

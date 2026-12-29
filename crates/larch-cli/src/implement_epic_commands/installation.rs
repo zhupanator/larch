@@ -218,6 +218,27 @@ fn put_line(epic: &str, key: &str, line: Option<&str>) -> Result<(), String> {
     write_atomic(&path, &(lines.join("\n") + end))
 }
 
+/// Put this machine's record of `epic` under `now`, its reference since its
+/// repository has another name, and that of its loop in `dirs.0` under
+/// `dirs.1`. Broken off, it is done again whole.
+///
+/// # Errors
+/// Fails when a record can't be read or written.
+pub fn relocate(epic: &str, now: &str, dirs: (&str, &str)) -> Result<(), String> {
+    for line in recorded_text(epic)?.lines() {
+        // A move's evidence is written with the move's own record.
+        let Some((key, sha)) = line
+            .split_once('\t')
+            .filter(|(key, _)| !key.starts_with(MOVED))
+        else {
+            continue;
+        };
+        let key = if key == dirs.0 { dirs.1 } else { key };
+        put_line(now, key, Some(&format!("{key}\t{sha}")))?;
+    }
+    super::ledger::remove_file(&record_of(epic)?)
+}
+
 /// How the line starts that says that `epic`, as the loop directory named
 /// after it has it, was moved: evidence apart from the move's own record. Its
 /// value is the epic, for `scripts/larch.sh`.
@@ -977,8 +998,9 @@ fn place(command: &ImplementEpicCommand) -> Result<Option<Place>, String> {
     };
     let run = match command {
         // What ends a run's processes or withdraws an authority works with
-        // any larch, as the restoration of approvals does.
-        C::StopJobs(_) | C::LoopHold(_) => return Ok(None),
+        // any larch, as the restoration of approvals does. An older larch has
+        // no `loop-relocate`, so its runs need another one's.
+        C::StopJobs(_) | C::LoopHold(_) | C::LoopRelocate(_) => return Ok(None),
         C::StartRun(args) => {
             // A `--limit` of another form is the verb's to refuse.
             if super::checkpoint::run_limit(args).is_err() {

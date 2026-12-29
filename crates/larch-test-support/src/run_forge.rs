@@ -335,8 +335,8 @@ pub struct FakeState {
     /// Where the repository went: once set, every operation is refused as
     /// moved there.
     pub moved: Option<Moved>,
-    /// Where each old name's repository went: a read of a change of that
-    /// project is refused as moved there, and no other call is.
+    /// Where each old name's repository went: a read of an epic or a
+    /// change of that project is refused as moved there, and no other call is.
     pub moved_projects: BTreeMap<String, Moved>,
     /// Operation names that fail as a 502 this many more times.
     pub fail_times: BTreeMap<String, u32>,
@@ -1373,6 +1373,10 @@ impl RunForge for FakeRunForge {
             return boxed(Err(failure));
         }
         let mut state = self.state();
+        let project = epic.split('#').next().unwrap_or(epic);
+        if let Some(place) = state.moved_projects.get(project) {
+            return boxed(Err(Failure::moved(place.clone())));
+        }
         if let Some(path) = state.watch.clone() {
             state.watched.push(format!("read {}", path.exists()));
         }

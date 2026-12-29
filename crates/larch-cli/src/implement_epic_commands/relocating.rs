@@ -1,0 +1,512 @@
+//! `loop-relocate` (#10130): a stopped loop whose epic's repository has
+//! another name now goes on under it. The forge's own answer proves that both
+//! names are one repository. The loop's `epic` file is written last, so until
+//! then no larch starts a session of the loop. Broken off, the same command
+//! does it all again: every part of it done twice changes nothing more.
+
+use super::{
+    LoopRelocateArgs, Outcome, Run, Verb, all_file_names,
+    binding::{Pace, epic_host, normalize_epic, with_forge},
+    cleaning::{self, CLONES},
+    clone::{Git, failed},
+    granting, installation,
+    landing::MERGE_SENT,
+    ledger::{self, LEDGER, Unread, ledger},
+    migrating::write_body,
+    moving, posting, real_path,
+    recording::RECORDED,
+    recovering, write_atomic,
+};
+use larch_adapters::{
+    GitRemote, GitUrl, GixRepository, RemoteMutationRequest, runtime::LarchRuntime,
+};
+use larch_core::{
+    RepositoryRead as _,
+    implement_epic::{
+        blocks::{self, parts},
+        inputs,
+        ledger::{loop_key, loop_name},
+        lift::{disk, lift_settings},
+        read_optional,
+        relocation::{RELOCATIONS, Relocation, rename_project},
+        table::project_of,
+    },
+};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+
+#[cfg(test)]
+thread_local! {
+    /// How many more writes a `loop-relocate` of this thread makes before it
+    /// breaks off.
+    static WRITES_LEFT: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+}
+
+/// Break this thread's `loop-relocate` off after `writes` writes.
+#[cfg(test)]
+pub fn set_test_break(writes: Option<u32>) {
+    WRITES_LEFT.set(writes);
+}
+
+/// Called after each write, where a test breaks off.
+#[cfg_attr(
+    not(test),
+    expect(
+        clippy::unnecessary_wraps,
+        clippy::missing_const_for_fn,
+        reason = "only a test breaks off here"
+    )
+)]
+fn wrote() -> Result<(), String> {
+    #[cfg(test)]
+    if let Some(left) = WRITES_LEFT.get() {
+        if left <= 1 {
+            return Err("broken off".to_owned());
+        }
+        WRITES_LEFT.set(Some(left - 1));
+    }
+    Ok(())
+}
+
+/// The names in `dir`, in order; none in one that is not there.
+///
+/// # Errors
+/// Names a directory that can't be read: what it holds would keep the old name.
+fn names_in(dir: &Path) -> Result<Vec<String>, String> {
+    if !dir.is_dir() {
+        return Ok(Vec::new());
+    }
+    let mut names = all_file_names(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+    names.sort();
+    Ok(names)
+}
+
+/// The files of a loop or a run that stay as they are: what the operator
+/// wrote, what was posted, and logs.
+fn is_history(name: &str) -> bool {
+    [RELOCATIONS, "words.tsv", "transcript", inputs::RENAMED_FILE].contains(&name)
+        || Path::new(name)
+            .extension()
+            .is_some_and(|end| end == "log" || end == "lock")
+        || name.starts_with("carried-log-")
+        || name.ends_with("-brief.md")
+}
+
+/// The changes of name that the loop in `dir` records.
+fn relocations(dir: &Path) -> Result<Vec<Relocation>, String> {
+    read_optional(&dir.join(RELOCATIONS))?.map_or_else(
+        || Ok(Vec::new()),
+        |text| Relocation::parse_all(&text).map_err(|why| format!("{}: {why}", dir.display())),
+    )
+}
+
+/// Refuse the loop in `dir` while its last `loop-relocate` is not done.
+///
+/// # Errors
+/// Names the command that finishes it.
+pub fn settled(dir: &Path) -> Result<(), String> {
+    match relocations(dir)?.last() {
+        Some(last) if !last.done => Err(format!(
+            "the change of {} to {} broke off: the operator finishes it with `implement-epic loop-relocate --loop {} --to {}`",
+            last.from,
+            last.to,
+            dir.display(),
+            last.to
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// The loop `given` names: that directory, or the one beside it that it became.
+fn found(given: &Path) -> Result<PathBuf, String> {
+    if given.is_dir() {
+        return real_path(given);
+    }
+    let none = || format!("{} is no loop directory", given.display());
+    let parent = real_path(given.parent().ok_or_else(none)?)?;
+    let was = parent.join(given.file_name().ok_or_else(none)?);
+    let was = was.display().to_string();
+    let beside = fs::read_dir(&parent).map_err(|error| format!("{}: {error}", parent.display()))?;
+    for entry in beside {
+        let dir = entry.map_err(|error| error.to_string())?.path();
+        if dir.join(RELOCATIONS).is_file() && relocations(&dir)?.iter().any(|one| one.dir == was) {
+            return Ok(dir);
+        }
+    }
+    Err(none())
+}
+
+/// Ask the forge for `epic` by its old name, and have the answer show that its
+/// repository is `to` now.
+fn proved(epic: &str, to: &str) -> Result<u64, String> {
+    let place = match ledger::read_epic(epic) {
+        Err(Unread::Moved(place)) => place,
+        Err(Unread::Failed(why)) => {
+            return Err(format!(
+                "nothing shows that the repository of {epic} is {to} now: {why}"
+            ));
+        }
+        Ok(_) => {
+            return Err(format!(
+                "the forge still answers for {epic}: its repository has not moved, or its old name is another repository's by now, and then nothing shows that the run is {to}'s"
+            ));
+        }
+    };
+    match (&place.to, place.id) {
+        (Some(now), Some(id)) if now == to => Ok(id),
+        (Some(now), Some(id)) => Err(format!(
+            "{} is {now} now (repository {id}), not {to}",
+            place.from
+        )),
+        _ => Err(format!("{place}")),
+    }
+}
+
+/// Refuse a loop in `dir` of `epic` that is not at rest: a session that is not
+/// concluded, a job or an agent of its runs that may still act, or approvals
+/// that a landing lifted. Its run directories.
+fn at_rest(dir: &Path, epic: &str) -> Result<Vec<PathBuf>, String> {
+    let rows = ledger(dir)?;
+    if !granting::protocol_two(dir) || rows.is_empty() {
+        return Err(format!("{} holds no loop of protocol 2", dir.display()));
+    }
+    if rows.last().is_some_and(|row| row.verdict == "-") {
+        return Err(format!(
+            "the last session of the loop is not concluded: run `implement-epic loop-end --loop {}` first",
+            dir.display()
+        ));
+    }
+    let (mut roots, unread) = cleaning::roots_in(dir.parent().unwrap_or(dir), epic);
+    if let Some(place) = unread.first() {
+        return Err(format!(
+            "larch cannot tell whether a run of {epic} still works: {place}"
+        ));
+    }
+    // A loop of the epic is no run, whatever it is of.
+    roots.retain(|root| !root.join(LEDGER).exists());
+    for root in &roots {
+        let run = Run { dir: root.clone() };
+        let (_, key) = run.session();
+        let own: Vec<_> = rows.iter().filter(|row| row.id == key).cloned().collect();
+        let acting = recovering::still_acting(&run, dir, &own)?;
+        if !acting.is_empty() {
+            return Err(format!(
+                "the run in {} is not at rest: {}. Wait for each, or stop the jobs with `implement-epic stop-jobs --run {}`",
+                root.display(),
+                acting.join("; "),
+                root.display()
+            ));
+        }
+    }
+    let lifted = lift_settings(super::bindings::env)
+        .and_then(|settings| disk::unrestored(&settings.state_dir, None))
+        .map_err(|why| format!("larch cannot tell whether an approval restoration is outstanding ({why}): run `implement-epic approvals restore`"))?;
+    if !lifted.is_empty() {
+        return Err(
+            "an approval restoration is outstanding: run `implement-epic approvals restore` first"
+                .to_owned(),
+        );
+    }
+    Ok(roots)
+}
+
+/// One `loop-relocate`: what it changes, and whether it does.
+struct Change {
+    one: Relocation,
+    /// The loop's directory from now on.
+    dir: PathBuf,
+    write: bool,
+    lines: Vec<String>,
+}
+
+impl Change {
+    fn renamed(&self, text: &str) -> String {
+        // The directory first: its name spells the project another way.
+        let text = text.replace(&self.one.dir, &self.dir.display().to_string());
+        rename_project(&text, &self.one.from, &self.one.to)
+    }
+
+    /// Put `change` of the file at `path` in its place, when it differs. A file
+    /// that is no text names no project.
+    fn file(&mut self, path: &Path, change: impl Fn(&Self, &str) -> String) -> Result<(), String> {
+        let failed = |error: std::io::Error| format!("{}: {error}", path.display());
+        if !fs::symlink_metadata(path).map_err(failed)?.is_file() {
+            return Ok(());
+        }
+        let Ok(text) = String::from_utf8(fs::read(path).map_err(failed)?) else {
+            return Ok(());
+        };
+        let now = change(self, &text);
+        if now != text {
+            self.lines.push(format!("file\t{}", path.display()));
+            if self.write {
+                write_atomic(path, &now)?;
+                wrote()?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The files in `dir` itself that are no history. Its `epic` file is left
+    /// for the caller's last write.
+    fn files_in(&mut self, dir: &Path) -> Result<(), String> {
+        for name in names_in(dir)? {
+            if name != "epic" && !is_history(&name) {
+                self.file(&dir.join(name), Self::text)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// `text` of a loop's or a run's own file. Of an epic's description only
+    /// the blocks change, as on the forge.
+    fn text(&self, text: &str) -> String {
+        if blocks::read_block(text, "state").is_some() {
+            self.body(text).unwrap_or_else(|_| self.renamed(text))
+        } else {
+            self.renamed(text)
+        }
+    }
+
+    /// An epic's description with its blocks changed, and its prose not.
+    fn body(&self, body: &str) -> Result<String, String> {
+        let mut body = body.to_owned();
+        for name in ["plan", "state", "continuation"] {
+            if let Some(content) = blocks::read_block(&body, name) {
+                body = blocks::write_block(&body, name, Some(&self.renamed(&content)))?;
+            }
+        }
+        Ok(body)
+    }
+
+    /// The run in `root`: its own files, and of each step what the next
+    /// session acts on. Round records, posted text and logs stay as they are.
+    fn run(&mut self, root: &Path) -> Result<(), String> {
+        let names = root.join(inputs::RENAMED_FILE);
+        let text = read_optional(&names)?.unwrap_or_default();
+        let one = &self.one;
+        let now = inputs::with_renamed(&text, &one.from, &one.to, one.id);
+        if now != text && self.write {
+            write_atomic(&names, &now)?;
+            wrote()?;
+        }
+        let steps = root.join("steps");
+        for step in names_in(&steps)? {
+            let step = steps.join(step);
+            for name in names_in(&step)? {
+                let path = step.join(&name);
+                // A recorded hand-back is known by its digest.
+                let unrecorded = name == "handback.md" && !step.join(RECORDED).exists();
+                if name == MERGE_SENT || name.starts_with("round-") || unrecorded {
+                    self.file(&path, Self::renamed)?;
+                }
+            }
+            for post in names_in(&step.join(posting::DIR))? {
+                let record = step.join(posting::DIR).join(post).join("record.json");
+                if record.is_file() {
+                    self.file(&record, Self::posted_to)?;
+                }
+            }
+            for clone in names_in(&step.join(CLONES))? {
+                self.origin(&step.join(CLONES).join(clone))?;
+            }
+        }
+        // Its `epic` file last: until then it is still found by the old name.
+        self.files_in(root)?;
+        self.file(&root.join("epic"), Self::renamed)
+    }
+
+    /// A post's record with its PR under the new name, its text as it was.
+    fn posted_to(&self, record: &str) -> String {
+        let pr = |project: &str| format!("\"pr\": \"{project}#");
+        record.replace(&pr(&self.one.from), &pr(&self.one.to))
+    }
+
+    /// `origin` of the clone in `dir`.
+    fn origin(&mut self, dir: &Path) -> Result<(), String> {
+        if fs::symlink_metadata(dir).map_or(true, |meta| !meta.is_dir()) {
+            return Ok(());
+        }
+        // What is no whole repository is never gone on with.
+        let Ok(repository) = GixRepository::open(dir) else {
+            return Ok(());
+        };
+        let remotes = repository
+            .remotes()
+            .map_err(|error| format!("{}: {error}", dir.display()))?;
+        let url = remotes
+            .into_iter()
+            .find(|remote| remote.name == b"origin")
+            .and_then(|remote| remote.fetch_url)
+            .and_then(|url| String::from_utf8(url).ok());
+        let Some(url) = url else { return Ok(()) };
+        let now = rename_project(&url, &self.one.from, &self.one.to);
+        if now == url {
+            return Ok(());
+        }
+        self.lines.push(format!("origin\t{}", dir.display()));
+        if !self.write {
+            return Ok(());
+        }
+        let request = RemoteMutationRequest::SetUrl {
+            name: GitRemote::new("origin").map_err(|error| error.to_string())?,
+            url: GitUrl::new(&now).map_err(|error| error.to_string())?,
+        };
+        let git = Git::new(dir);
+        let runtime = LarchRuntime::current_thread().map_err(|error| error.to_string())?;
+        runtime.block_on(async {
+            git.cli()?
+                .remote_mutation(request, &git.cancellation)
+                .await
+                .map(|_| ())
+                .map_err(|error| failed("set the clone's origin", &error))
+        })
+    }
+
+    /// Whether the description of `epic`, its present reference, still has the
+    /// old name in a block; with `write` it is changed there.
+    fn epic(&self, epic: &str, write: bool) -> Result<bool, String> {
+        with_forge(epic, async |forge, _| {
+            let view = forge.read_epic(epic).await.map_err(|why| why.to_string())?;
+            let whole = parts::unfold(forge, epic, &view.body).await?;
+            let now = self.body(&whole)?;
+            let differs = now != whole;
+            if differs && write {
+                let now = blocks::public_body(&now)?;
+                write_body(forge, epic, &view.body, &now).await?;
+            }
+            Ok(differs)
+        })
+    }
+
+    /// Record `self.one` as the last relocation of the loop in `dir`.
+    fn record(&self, dir: &Path) -> Result<(), String> {
+        let mut all = relocations(dir)?;
+        if all.last().is_some_and(|last| !last.done) {
+            all.pop();
+        }
+        all.push(self.one.clone());
+        let text: String = all.iter().map(Relocation::line).collect();
+        write_atomic(&dir.join(RELOCATIONS), &text)?;
+        wrote()
+    }
+}
+
+/// `loop-relocate --loop <dir> --to <owner/repo>`.
+///
+/// # Errors
+/// Refuses a repository that is not proved to be the epic's, a loop that is
+/// not at rest, and a loop there already under the new name.
+pub fn relocate(args: &LoopRelocateArgs, pace: &Pace) -> Verb {
+    let dir = found(&args.dir)?;
+    let to = args.to.as_str();
+    let last = relocations(&dir)?.pop();
+    let open = last.filter(|one| !one.done);
+    if let Some(one) = open.as_ref().filter(|one| one.to != to) {
+        return Err(format!(
+            "a change of {} to {} broke off: finish it first with `--to {}`",
+            one.from, one.to, one.to
+        ));
+    }
+    let named = fs::read_to_string(dir.join("epic")).unwrap_or_default();
+    let named = named.trim();
+    let (project, number) = project_of(named)
+        .map(|project| (project, &named[project.len()..]))
+        .ok_or_else(|| format!("{} names no epic", dir.join("epic").display()))?;
+    let now = normalize_epic(&format!("{to}{number}"))?;
+    if project == to && open.is_none() {
+        return Ok(Outcome::ok(vec![format!("relocated already\t{now}")]));
+    }
+    let from = open.as_ref().map_or(project, |one| one.from.as_str());
+    let epic = format!("{from}{number}");
+    let target = dir.with_file_name(loop_name(&loop_key(&epic_host(&now)?, &now)));
+    if target != dir && target.exists() {
+        return Err(format!(
+            "{} is a loop of {now} already: a run goes on in one loop only. Nothing was changed.",
+            target.display()
+        ));
+    }
+    let lines = moving::locked(&epic, &dir, false, pace, || {
+        moving::locked(&now, &dir, false, pace, || {
+            let one = match &open {
+                // Proved before anything was changed.
+                Some(one) => one.clone(),
+                None => Relocation {
+                    dir: dir.display().to_string(),
+                    from: from.to_owned(),
+                    to: to.to_owned(),
+                    id: proved(&epic, to)?,
+                    done: false,
+                },
+            };
+            let mut roots = at_rest(&dir, &epic)?;
+            if open.is_some() {
+                roots.extend(at_rest(&dir, &now)?);
+            }
+            let mut change = Change {
+                one,
+                dir: target.clone(),
+                write: !args.dry_run,
+                lines: vec![format!("relocate\t{epic}\t{now}")],
+            };
+            change.all(&dir, (&epic, &now), &roots)?;
+            Ok(change.lines)
+        })
+    })?;
+    Ok(Outcome::ok(lines))
+}
+
+impl Change {
+    /// All of it, for the loop now in `dir`: `epic`, its old reference, is `now`.
+    fn all(
+        &mut self,
+        dir: &Path,
+        (epic, now): (&str, &str),
+        roots: &[PathBuf],
+    ) -> Result<(), String> {
+        // Read before the first write, as every refusal is.
+        if self.epic(now, false)? {
+            self.lines.push(format!("epic\t{now}"));
+        }
+        self.lines.push(format!("loop\t{}", self.dir.display()));
+        let mut place = dir.to_path_buf();
+        if self.write {
+            self.record(dir)?;
+            if *dir != self.dir {
+                fs::rename(dir, &self.dir)
+                    .map_err(|error| format!("{}: {error}", dir.display()))?;
+                wrote()?;
+            }
+            place.clone_from(&self.dir);
+        }
+        for root in roots {
+            self.run(root)?;
+        }
+        self.files_in(&place)?;
+        if !self.write {
+            self.lines.push("nothing was changed".to_owned());
+            return Ok(());
+        }
+        let own = self.dir.display().to_string();
+        let dirs = (self.one.dir.as_str(), own.as_str());
+        moving::relocate(epic, now, dirs)?;
+        wrote()?;
+        installation::relocate(epic, now, dirs)?;
+        wrote()?;
+        self.epic(now, true)?;
+        wrote()?;
+        self.file(&place.join("epic"), Self::renamed)?;
+        self.one.done = true;
+        self.record(&place)?;
+        let resume = read_optional(&place.join("resume"))?.unwrap_or_default();
+        let resume = resume.trim();
+        self.lines.push(if resume.is_empty() {
+            format!("resume\t/implement-epic {now}")
+        } else {
+            format!("resume\t{resume}")
+        });
+        Ok(())
+    }
+}

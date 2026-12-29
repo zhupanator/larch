@@ -32,7 +32,7 @@ use sha2::{Digest as _, Sha256};
 use std::{collections::BTreeSet, fmt, fs, io::ErrorKind, path::Path, time::Duration};
 
 /// The step's directory of the records, one directory a file.
-const DIR: &str = "posting";
+pub(super) const DIR: &str = "posting";
 const RECORD: &str = "record.json";
 /// The start of the name of the file beside a reviewer's answer that says it
 /// is still to be posted. Where the answer can be written, it can be too.

@@ -91,6 +91,8 @@ When the operator cancels the invocation, run `loop-end --loop "$LOOP" --cancel`
 
 A `resume` line that ends with `--limit <left>` (after a `stop`, an `ask`, or a second break of a limited run) is relayed whole: the operator resumes the limited run with what is left of it.
 
+A `moved` line means that the epic's repository has another name now: relay it whole, before the `resume` line. The operator runs its `loop-relocate` command before the run is resumed; never run it yourself.
+
 In its place a limited run's stop may print one of two lines. Relay it whole, name the continuation file it gives, and offer no command without `--limit`:
 
 - `exhausted <why> continuation <file|epic>`: the run has started all its steps. Only the operator can allow more.

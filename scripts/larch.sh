@@ -1485,7 +1485,7 @@ check_run_pins() {
     [ "${1:-}" = implement-epic ] && [ "$#" -ge 2 ] || return 0
     shift
     # These verbs work with any installed larch.
-    case "$1" in stop-jobs|loop-hold) return 0 ;; esac
+    case "$1" in stop-jobs|loop-hold|loop-relocate) return 0 ;; esac
     if [ "$1" = approvals ] && [ "${2:-}" = restore ]; then
         return 0
     fi

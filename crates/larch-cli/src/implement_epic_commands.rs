@@ -56,6 +56,7 @@ mod publishing;
 mod record_session;
 mod recording;
 mod recovering;
+mod relocating;
 mod removing;
 mod replying;
 mod reports;
@@ -390,6 +391,11 @@ pub enum ImplementEpicCommand {
     /// Prints `ended <g>` for each, or `ended none`.
     #[command(name = "loop-hold")]
     LoopHold(LoopHoldArgs),
+    /// Go on with a stopped loop whose epic's repository has another name now:
+    /// put the new name in the loop, its runs and the epic (#10130). Only the
+    /// operator runs it.
+    #[command(name = "loop-relocate")]
+    LoopRelocate(LoopRelocateArgs),
     /// Whether this larch can go on with a stopped run, for `patch use --epic`.
     MoveCheck(MoveCheckArgs),
     /// Protocol 2: record a message of the operator's for the session
@@ -1708,6 +1714,19 @@ pub struct LoopHoldArgs {
 }
 
 #[derive(Args)]
+pub struct LoopRelocateArgs {
+    /// The loop's directory, as `loop-end` named it.
+    #[arg(long = "loop")]
+    dir: PathBuf,
+    /// The repository's present name, `<owner>/<repo>`.
+    #[arg(long)]
+    to: String,
+    /// Check everything and say what would change, without changing it.
+    #[arg(long)]
+    dry_run: bool,
+}
+
+#[derive(Args)]
 pub struct LoopWordArgs {
     #[arg(long = "loop")]
     dir: PathBuf,
@@ -1929,6 +1948,7 @@ fn named_run(command: &ImplementEpicCommand) -> Option<&Path> {
         | C::LoopAnswer(_)
         | C::LoopGrant(_)
         | C::LoopHold(_)
+        | C::LoopRelocate(_)
         | C::MoveCheck(_)
         | C::LoopWord(_)
         | C::LoopReport(_)
@@ -2013,6 +2033,7 @@ fn dispatch_verb(command: ImplementEpicCommand) -> Verb {
         C::LoopAnswer(args) => looping::answer(&args),
         C::LoopGrant(args) => granting::grant(&args),
         C::LoopHold(args) => granting::hold(&args),
+        C::LoopRelocate(args) => relocating::relocate(&args, &binding::Pace::real()),
         C::MoveCheck(args) => moving::check(&args),
         C::LoopWord(args) => origins::word(&args),
         C::LoopReport(args) => origins::report(&args),

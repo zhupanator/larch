@@ -298,6 +298,7 @@ pub fn locate(scratch: &Path, host: &str, epic: &str) -> Result<Located, String>
     }
     let dir = v2_loop_dir(scratch, host, epic);
     if dir.exists() {
+        super::relocating::settled(&dir)?;
         let named = read(&dir, "epic").trim().to_owned();
         if !named.is_empty() && named != epic {
             return Err(format!(

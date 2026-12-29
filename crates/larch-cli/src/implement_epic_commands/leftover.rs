@@ -207,9 +207,7 @@ fn write_archive(clone: &Path, name: &OsStr, items: &[Item], file: &Path) -> io:
         tar.append_path_with_name(clone.join(&item.path), Path::new(name).join(&item.path))?;
     }
     let out = tar.into_inner()?.finish()?;
-    out.into_inner()
-        .map_err(io::IntoInnerError::into_error)?
-        .sync_all()
+    larch_core::durable::flush(&out.into_inner().map_err(io::IntoInnerError::into_error)?)
 }
 
 /// Whether both readers give the same bytes to their ends.
@@ -322,7 +320,7 @@ impl Saved {
     /// Names a place that can't be taken.
     pub(super) fn keep(&self) -> Result<PathBuf, String> {
         let dir = self.partial.parent().unwrap_or(&self.partial);
-        let sync = |path: &Path| fs::File::open(path).and_then(|open| open.sync_all());
+        let sync = larch_core::durable::flush_directory;
         sync(&self.partial).map_err(at(&self.partial))?;
         for number in 1_u32.. {
             let mut name = self.name.clone();

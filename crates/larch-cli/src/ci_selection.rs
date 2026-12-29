@@ -760,6 +760,7 @@ fn global_input_trigger(path: &str) -> Option<&'static str> {
     match path {
         "Cargo.lock" => Some("global-input:cargo-lock"),
         "rust-toolchain.toml" => Some("global-input:rust-toolchain"),
+        "clippy.toml" => Some("global-input:lint-policy"),
         "deny.toml" => Some("global-input:dependency-policy"),
         ".github/workflows/ci.yaml"
         | ".github/actions/rust-coverage/action.yaml"

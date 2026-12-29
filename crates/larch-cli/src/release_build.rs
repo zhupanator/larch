@@ -468,15 +468,13 @@ fn package(
 }
 
 fn build_arguments() -> Vec<&'static str> {
-    vec![
-        "build",
-        "--locked",
-        "--release",
-        "--package",
-        "larch-cli",
-        "--target",
-        TARGET,
+    let build = ["build", "--locked", "--release", "--package", "larch-cli"];
+    [
+        &build[..],
+        &["--target", TARGET],
+        &larch_core::durable::RELEASE_ARGUMENTS,
     ]
+    .concat()
 }
 
 fn base_environment(ambient: impl Fn(&str) -> Option<OsString>) -> Vec<(OsString, OsString)> {
@@ -812,7 +810,11 @@ mod tests {
         }
         assert_eq!(
             fs::read_to_string(directory.path().join("ran")).expect("ran"),
-            format!("build --locked --release --package larch-cli --target {TARGET}\n").repeat(2)
+            format!(
+                "build --locked --release --package larch-cli --target {TARGET} {}\n",
+                larch_core::durable::RELEASE_ARGUMENTS.join(" ")
+            )
+            .repeat(2)
         );
     }
 

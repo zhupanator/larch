@@ -74,7 +74,7 @@ impl Started {
         // Locked before it can be seen, so it never looks ended.
         let written = HeldFile::lock(file).and_then(|held| {
             (&*held).write_all(format!("open\n{lost}\n{assignment}\n").as_bytes())?;
-            held.sync_all()?;
+            larch_core::durable::flush(&held)?;
             let path = (1_u32..)
                 .map(|k| dir.join(format!("{PREFIX}{call}-{k}")))
                 .find_map(|path| match fs::hard_link(&temporary, &path) {
@@ -509,13 +509,13 @@ fn put(
             write_durable(dir, name, text.as_bytes(), None).map_err(std::io::Error::other)?;
         }
         usage.write_all(missing)?;
-        usage.sync_all()
+        larch_core::durable::flush(usage)
     };
     write().map_err(|error| format!("{}: {error}", dir.join(USAGE_FILE).display()))
 }
 
 fn sync(dir: &Path) -> std::io::Result<()> {
-    File::open(dir)?.sync_all()
+    larch_core::durable::flush_directory(dir)
 }
 
 fn file_name(path: &Path) -> String {

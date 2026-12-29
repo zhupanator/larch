@@ -2091,8 +2091,7 @@ pub fn private_atomic_write(path: &Path, text: &str, root: &Path) -> Result<(), 
             .map_err(|error| BgjobError::Io(error.to_string()))?;
         file.write_all(text.as_bytes())
             .map_err(|error| BgjobError::Io(error.to_string()))?;
-        file.sync_all()
-            .map_err(|error| BgjobError::Io(error.to_string()))?;
+        crate::durable::flush(&file).map_err(|error| BgjobError::Io(error.to_string()))?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt as _;
@@ -2185,7 +2184,7 @@ fn write_recovery_lease(path: &Path, claimant: &RecordedProcessIdentity) -> std:
         file.write_all(identity_to_json(claimant, None).as_bytes())?;
         #[cfg(test)]
         inject_recovery_lease_fault(RecoveryLeaseFaultPhase::PayloadWritten)?;
-        file.sync_all()?;
+        crate::durable::flush(&file)?;
         #[cfg(test)]
         inject_recovery_lease_fault(RecoveryLeaseFaultPhase::PayloadSynced)?;
         drop(file);

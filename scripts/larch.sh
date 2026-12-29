@@ -13,6 +13,9 @@ readonly RELEASE_WORKFLOW="zhupanator/larch/.github/workflows/rust-release-asset
 readonly RELEASE_PIN_REF="stable"
 readonly LOCK_WAIT_SECONDS=120
 readonly LARCH_NO_INSTALL_EXIT=97
+readonly TAB=$'\t'
+# An inherited option must not make two names equal that differ in case.
+shopt -u nocasematch
 
 plugin_root=""
 plugin_data=""
@@ -190,10 +193,11 @@ sha256_file() {
     local path="$1"
     local digest=""
     if [ "$sha_command" = "sha256sum" ]; then
-        digest="$(sha256sum "$path" | awk '{ print $1 }')"
+        digest="$(sha256sum "$path")"
     else
-        digest="$(shasum -a 256 "$path" | awk '{ print $1 }')"
+        digest="$(shasum -a 256 "$path")"
     fi
+    digest="${digest%%[[:space:]]*}"
     case "$digest" in
         *[!0-9a-f]*|'') die "SHA-256 tool returned an invalid digest for ${path##*/}" ;;
     esac
@@ -657,18 +661,83 @@ run_loop_end() {
     exit 0
 }
 
+# These read the small files of a run in Bash itself. A command of a run reads
+# dozens of them, and each program started for one costs more than the reading.
+# A file that Bash may read otherwise than `awk` and `head` is left to those: one
+# that is no plain file, can't be read, or has a NUL byte.
+is_plain_text() {
+    [ -f "$1" ] && [ -r "$1" ] && ! IFS= read -r -d '' _ < "$1"
+}
+
 # The value of the first `key<TAB>value` line of a file; empty without one.
 tab_value() {
-    awk -F '\t' -v key="$2" '$1 == key { print $2; exit }' "$1" 2>/dev/null || true
+    local line=""
+    [ -e "$1" ] || return 0
+    if ! is_plain_text "$1"; then
+        awk -F '\t' -v key="$2" '$1 == key { print $2; exit }' "$1" 2>/dev/null || true
+        return 0
+    fi
+    while IFS= read -r line || [ -n "$line" ]; do
+        case "$line" in
+            "$2$TAB"*)
+                line="${line#*"$TAB"}"
+                printf '%s\n' "${line%%"$TAB"*}"
+                return 0
+                ;;
+            "$2") return 0 ;;
+        esac
+    done < "$1"
 }
 
 first_line() {
-    head -n 1 "$1" 2>/dev/null || true
+    local line=""
+    [ -e "$1" ] || return 0
+    if ! is_plain_text "$1"; then
+        head -n 1 "$1" 2>/dev/null || true
+        return 0
+    fi
+    IFS= read -r line < "$1" || true
+    printf '%s\n' "$line"
 }
 
-# The verdict of the last session in the ledger of the loop directory $1.
+# The verdict of the last session in the ledger of the loop directory $1: the
+# sixth cell of its last line.
 last_verdict() {
-    awk -F '\t' 'END { print $6 }' "$1/sessions.tsv" 2>/dev/null || true
+    local line="" last="" cell=""
+    [ -e "$1/sessions.tsv" ] || return 0
+    if ! is_plain_text "$1/sessions.tsv"; then
+        awk -F '\t' 'END { print $6 }' "$1/sessions.tsv" 2>/dev/null || true
+        return 0
+    fi
+    while IFS= read -r line || [ -n "$line" ]; do
+        last="$line"
+    done < "$1/sessions.tsv"
+    for cell in 1 2 3 4 5; do
+        case "$last" in *"$TAB"*) last="${last#*"$TAB"}" ;; *) last="" ;; esac
+    done
+    printf '%s\n' "${last%%"$TAB"*}"
+}
+
+# What `dirname` prints for the path $1.
+parent_of() {
+    local path="$1"
+    while [ "${path%/}" != "$path" ]; do path="${path%/}"; done
+    case "$path" in
+        */*) path="${path%/*}" ;;
+        '') [ -n "$1" ] || path=. ;;
+        *) path=. ;;
+    esac
+    while [ "${path%/}" != "$path" ]; do path="${path%/}"; done
+    printf '%s\n' "${path:-/}"
+}
+
+# $1 in lower case, its ASCII letters alone, for Bash 3.2.
+lower() {
+    local text="$1" letter=""
+    for letter in Aa Bb Cc Dd Ee Ff Gg Hh Ii Jj Kk Ll Mm Nn Oo Pp Qq Rr Ss Tt Uu Vv Ww Xx Yy Zz; do
+        text="${text//${letter%?}/${letter#?}}"
+    done
+    printf '%s\n' "$text"
 }
 
 # The real path of a directory; empty when it cannot be entered.
@@ -699,14 +768,17 @@ resumed() {
 # `<group>&<n>`, whose project or host larch alone resolves; nothing when it
 # names another. An empty $3 leaves the host out.
 epic_match() {
-    local epic="" named="" number="" host="" sign=""
-    epic="$(printf '%s' "$1" | LC_ALL=C tr '[:upper:]' '[:lower:]' | LC_ALL=C sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')"
-    named="$(printf '%s' "$2" | LC_ALL=C tr '[:upper:]' '[:lower:]')"
+    local epic="" named="" number="" host="" sign="" blank=$' \t\v\f\r\n'
+    epic="$(lower "$1")"
+    epic="${epic#"${epic%%[!$blank]*}"}"
+    epic="${epic%"${epic##*[!$blank]}"}"
+    named="$(lower "$2")"
     [ -n "$named" ] || return 0
     case "$epic" in
         https://*/*)
             epic="${epic#https://}"
-            epic="$(printf '%s' "${epic%%[?#]*}" | LC_ALL=C sed -E 's,/+$,,')"
+            epic="${epic%%[?#]*}"
+            while [ "${epic%/}" != "$epic" ]; do epic="${epic%/}"; done
             host="${epic%%/*}"
             host="${host%:443}"
             epic="${epic#*/}"
@@ -721,15 +793,23 @@ epic_match() {
             ;;
         ?*"#"*) host="github.com" ;;
     esac
-    epic="$(printf '%s' "$epic" | LC_ALL=C sed -E 's,(^|[#&])0+([0-9]+)$,\1\2,')"
+    # A number that begins with zeros is the one without them.
+    number="${epic##*[!0123456789]}"
+    case "${epic%"$number"}" in
+        ''|*[#\&])
+            epic="${epic%"$number"}"
+            while [ "${number#0?}" != "$number" ]; do number="${number#0}"; done
+            epic="$epic$number"
+            ;;
+    esac
     if [ -n "$host" ]; then
         [ "$epic" = "$named" ] || return 0
         case "$3" in
-            ''|*/"loop-$(printf '%s' "$host" | sed 's/:/_3a/')_2f"*) printf 'sure\n' ;;
+            ''|*/"loop-${host/:/_3a}_2f"*) printf 'sure\n' ;;
         esac
         return 0
     fi
-    number="${named##*[!0-9]}"
+    number="${named##*[!0123456789]}"
     sign="${named%"$number"}"
     sign="${sign##*[!#&]}"
     case "$epic" in "$named"|"$number"|"$sign$number") printf 'unsure\n' ;; esac
@@ -771,7 +851,7 @@ loops_going_on() {
 run_of_continuation() {
     local base="" held=""
     base="$(real_directory "$1/implement-epic")"
-    held="$(real_directory "$(dirname -- "$2")")"
+    held="$(real_directory "$(parent_of "$2")")"
     [ -n "$base" ] || return 0
     case "$held" in
         "$base"/*) held="${held#"$base"/}"; printf '%s\n' "$base/${held%%/*}" ;;
@@ -784,7 +864,7 @@ run_of_continuation() {
 owner_of_continuation() {
     local record="" match="" loop="" run=""
     run="$(run_of_continuation "$epic_scratch" "$1")"
-    while [ -z "$run" ] && IFS="$(printf '\t')" read -r record match; do
+    while [ -z "$run" ] && IFS="$TAB" read -r record match; do
         [ -f "$record" ] && [ -n "$(epic_match "$epic_epic" "$match" "$record")" ] || continue
         while [ -z "$run" ] && IFS= read -r loop; do
             [ -z "$loop" ] || run="$(run_of_continuation "${loop%/*/*}" "$1")"
@@ -868,7 +948,8 @@ pins_of_loop() {
 
 # Each line of stdin with the cell $1 added.
 matched_as() {
-    awk -v how="$1" '{ print $0 "\t" how }'
+    local line=""
+    while IFS= read -r line || [ -n "$line" ]; do printf '%s\t%s\n' "$line" "$1"; done
 }
 
 # The options of an `implement-epic` command this script reads, each into the
@@ -909,7 +990,7 @@ pins_of_command() {
     fi
     [ -n "$epic_scratch" ] && [ -n "$epic_epic" ] || return 0
     loops="$(loops_going_on "$epic_scratch" "$epic_epic")"
-    while IFS="$(printf '\t')" read -r how loop file; do
+    while IFS="$TAB" read -r how loop file; do
         if [ "$file" = - ]; then
             pins_of_loop "$loop" "$how"
         elif [ -n "$file" ] && [ -z "$epic_continuation" ]; then
@@ -940,7 +1021,7 @@ restoring_root() {
     local rejected="$2"
     local dir="" found=""
     # The last one that can is taken.
-    for dir in "$(dirname -- "$plugin_root")"/* "$(resolve_plugin_root_from_script)" "$plugin_root"; do
+    for dir in "${plugin_root%/*}"/* "$(resolve_plugin_root_from_script)" "$plugin_root"; do
         [ "$dir" = "$plugin_root" ] || [ "$(real_directory "$dir")" != "$3" ] || continue
         if [ "$rejected" = true ] && [ "$candidate" -ef "$dir/bin/larch" ]; then
             continue
@@ -1005,11 +1086,20 @@ state_directory() {
 }
 
 # Whether `loop-start` recorded, on this machine, the pin $3 for the loop or
-# the loop id $2 of the epic $1.
+# the loop id $2 of the epic $1. As in larch, a backslash in a name is itself.
 is_recorded() {
-    awk -F '\t' -v key="$2" -v sha="$(sha256_file "$3")" \
-        '$1 == key && $2 == sha { found = 1 } END { exit !found }' \
-        "$(state_directory)/implement-epic/installations/$(printf '%s' "$1" | sha256_file /dev/stdin)" 2>/dev/null
+    local line="" sha="" record=""
+    sha="$(sha256_file "$3")"
+    record="$(state_directory)/implement-epic/installations/$(printf '%s' "$1" | sha256_file /dev/stdin)"
+    [ -n "$sha" ] && [ -e "$record" ] || return 1
+    if ! is_plain_text "$record"; then
+        awk -F '\t' -v key="$2" -v sha="$sha" '$1 == key && $2 == sha { found = 1 } END { exit !found }' "$record" 2>/dev/null
+        return
+    fi
+    while IFS= read -r line || [ -n "$line" ]; do
+        case "$line$TAB" in "$2$TAB$sha$TAB"*) return 0 ;; esac
+    done < "$record"
+    return 1
 }
 
 # Every record of an epic's moves, one `<file> <epic>` line each, and each one
@@ -1021,10 +1111,20 @@ move_records() {
     for record in "$state"/moves/loop-*; do
         [ ! -f "$record" ] || printf '%s\t%s\n' "$record" "$(tab_value "$record" epic)"
     done
-    { awk -F '\t' 'index($1, "moved:") == 1 { print substr($1, 7) "\t" $2 }' "$state"/installations/* 2>/dev/null || true; } \
-        | while IFS="$(printf '\t')" read -r name epic; do
-            [ "$(tab_value "$state/moves/$name" epic)" = "$epic" ] || printf '%s\t%s\n' "$state/moves/$name" "$epic"
-        done
+    for record in "$state"/installations/*; do
+        [ -e "$record" ] || continue
+        if ! is_plain_text "$record"; then
+            awk -F '\t' 'index($1, "moved:") == 1 { print substr($1, 7) "\t" $2 }' "$record" 2>/dev/null || true
+            continue
+        fi
+        while IFS= read -r name || [ -n "$name" ]; do
+            case "$name" in moved:*) name="${name#moved:}" ;; *) continue ;; esac
+            case "$name" in *"$TAB"*) epic="${name#*"$TAB"}" ;; *) epic="" ;; esac
+            printf '%s\t%s\n' "${name%%"$TAB"*}" "${epic%%"$TAB"*}"
+        done < "$record"
+    done | while IFS="$TAB" read -r name epic; do
+        [ "$(tab_value "$state/moves/$name" epic)" = "$epic" ] || printf '%s\t%s\n' "$state/moves/$name" "$epic"
+    done
 }
 
 # The newest move the record $1 holds, one value a line: where it stands by its
@@ -1118,7 +1218,7 @@ records_of_command() {
     elif [ -z "$epic_epic" ]; then
         return 0
     fi
-    while IFS="$(printf '\t')" read -r record match; do
+    while IFS="$TAB" read -r record match; do
         [ -n "$record" ] || continue
         if [ -n "$epic$loop" ]; then
             [ "$match" = "$epic" ] || continue
@@ -1138,7 +1238,7 @@ EOF_RECORDS
 continued_run() {
     local how="" loop="" file="$epic_continuation"
     if [ -z "$file" ]; then
-        while IFS="$(printf '\t')" read -r how loop file; do
+        while IFS="$TAB" read -r how loop file; do
             case "$file" in ''|-) file="" ;; *) break ;; esac
         done <<EOF_LOOPS
 $(loops_going_on "$epic_scratch" "$epic_epic")
@@ -1176,7 +1276,7 @@ check_moves() {
             *) bound="$(state_directory)/implement-epic/bindings/$epic_key" ;;
         esac
     fi
-    while IFS="$(printf '\t')" read -r record epic loop; do
+    while IFS="$TAB" read -r record epic loop; do
         [ -f "$record" ] || refuse_moved "the run of $epic: larch cannot tell which installation it moved to. $record is missing: put it back as it was"
         if [ -n "$bound" ] && [ "$(tab_value "$bound" epic)" = "$epic" ]; then
             of_loop="$(tab_value "$bound" loop_id)"
@@ -1222,7 +1322,7 @@ root_of_move() {
     elif [ "$1" = loop-start ]; then
         # A number does not say whose epic it is. The root is still one that a
         # move names, and larch judges the epic once it has resolved it.
-        records="$(move_records | while IFS="$(printf '\t')" read -r record epic; do
+        records="$(move_records | while IFS="$TAB" read -r record epic; do
             [ -z "$(epic_match "$epic_epic" "$epic" "$record")" ] || printf '%s\t%s\n' "$record" "$epic"
         done)"
     else
@@ -1235,7 +1335,7 @@ root_of_move() {
                 ;;
         esac
     fi
-    while IFS="$(printf '\t')" read -r record rest; do
+    while IFS="$TAB" read -r record rest; do
         [ -f "$record" ] || continue
         while IFS= read -r sha; do
             pin="$kept/$sha"
@@ -1344,7 +1444,7 @@ check_run_pins() {
     [ -n "$pins" ] || return 0
     here="$(real_directory "$plugin_root")"
     find_sha_command
-    while IFS="$(printf '\t')" read -r dir key loop held_how; do
+    while IFS="$TAB" read -r dir key loop held_how; do
         pin="$dir/installation.tsv"
         if [ "$key" = moved ]; then
             load_move "$(state_directory)/implement-epic/moves/${dir##*/}" "" "" ""
@@ -1396,7 +1496,7 @@ check_run_pins() {
         if [ "$held_how" = unsure ]; then
             refuse_pinned "$dir" "$loop" "$candidate" "it is another installation" false
         fi
-        if [ "$(dirname -- "$root")" != "$(dirname -- "$here")" ]; then
+        if [ "$(parent_of "$root")" != "$(parent_of "$here")" ]; then
             named_by_move "$epic" "$loop" "$root" "$pin" \
                 || refuse_pinned "$dir" "$loop" "$candidate" "it is installed at another place" false
         fi
@@ -1420,7 +1520,7 @@ resolve_plugin_root_from_script() {
     local scripts_dir=""
     local candidate=""
     script_path="${BASH_SOURCE[0]:-$0}"
-    scripts_dir="$(CDPATH='' cd -- "$(dirname -- "$script_path")" && pwd -P)" || die "unable to resolve scripts directory from bootstrap script path"
+    scripts_dir="$(CDPATH='' cd -- "$(parent_of "$script_path")" && pwd -P)" || die "unable to resolve scripts directory from bootstrap script path"
     candidate="$(CDPATH='' cd -- "$scripts_dir/.." && pwd -P)" || die "unable to derive CLAUDE_PLUGIN_ROOT from script location"
     printf '%s\n' "$candidate"
 }

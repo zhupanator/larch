@@ -861,7 +861,17 @@ fn darwin_open_file_holder(path: &Path) -> OpenFileHolderStatus {
     }
     match libproc::processes::pids_by_path(path, false, false) {
         Ok(holders) if holders.iter().any(|pid| *pid != own) => OpenFileHolderStatus::Held,
-        // It gives an error too when it found none after passing one over.
+        // The search could not be made, or the file is gone.
+        Err(error)
+            if matches!(
+                error.raw_os_error(),
+                Some(nix::libc::ENOMEM | nix::libc::ENOENT)
+            ) =>
+        {
+            OpenFileHolderStatus::Unverifiable
+        }
+        // One that finds nothing shows the error of the last process it passed
+        // over.
         Ok(_) | Err(_) => OpenFileHolderStatus::Absent,
     }
 }
@@ -885,6 +895,31 @@ impl libproc::file_info::PIDFDInfo for OpenVnode {
     }
 }
 
+/// The descriptors of `pid`, or `None` when the kernel doesn't list them.
+#[cfg(target_os = "macos")]
+fn darwin_descriptors(pid: i32) -> Option<Vec<libproc::file_info::ProcFDInfo>> {
+    use libproc::{
+        bsd_info::BSDInfo,
+        file_info::ListFDs,
+        proc_pid::{listpidinfo, pidinfo},
+    };
+    use nix::errno::Errno;
+
+    let table = pidinfo::<BSDInfo>(pid, 0).ok()?.pbi_nfiles;
+    let mut room = usize::try_from(table).ok()? + 32;
+    loop {
+        Errno::clear();
+        match listpidinfo::<ListFDs>(pid, room) {
+            // A full list may be a cut one.
+            Ok(listed) if listed.len() >= room => room *= 2,
+            Ok(listed) => return Some(listed),
+            // `libproc` takes an empty list for an error.
+            Err(_) if Errno::last_raw() == 0 => return Some(Vec::new()),
+            Err(_) => return None,
+        }
+    }
+}
+
 /// The files `pid` has open, or `None` when the kernel doesn't tell them all.
 ///
 /// One that was closed after it was listed is left out. So is one that macOS
@@ -892,28 +927,11 @@ impl libproc::file_info::PIDFDInfo for OpenVnode {
 /// kernel never tells which file that is.
 #[cfg(target_os = "macos")]
 fn darwin_open_vnodes(pid: i32) -> Option<Vec<OpenVnode>> {
-    use libproc::{
-        bsd_info::BSDInfo,
-        file_info::{ListFDs, ProcFDType, pidfdinfo},
-        proc_pid::{listpidinfo, pidinfo},
-    };
+    use libproc::file_info::{ProcFDType, pidfdinfo};
     use nix::errno::Errno;
 
-    let table = pidinfo::<BSDInfo>(pid, 0).ok()?.pbi_nfiles;
-    let mut room = usize::try_from(table).ok()? + 32;
-    let listed = loop {
-        Errno::clear();
-        match listpidinfo::<ListFDs>(pid, room) {
-            // A full list may be a cut one.
-            Ok(listed) if listed.len() >= room => room *= 2,
-            Ok(listed) => break listed,
-            // No file is open: `libproc` takes the empty list for an error.
-            Err(_) if Errno::last_raw() == 0 => break Vec::new(),
-            Err(_) => return None,
-        }
-    };
     let mut vnodes = Vec::new();
-    for file in listed {
+    for file in darwin_descriptors(pid)? {
         if matches!(ProcFDType::from(file.proc_fdtype), ProcFDType::VNode) {
             match pidfdinfo(pid, file.proc_fd) {
                 Ok(vnode) => vnodes.push(vnode),
@@ -998,43 +1016,26 @@ fn darwin_working_directories(
 /// again and still runs makes the scan `None`.
 #[cfg(target_os = "macos")]
 fn darwin_read_processes<T>(read: impl Fn(i32) -> Option<T>) -> Option<Vec<(u32, T)>> {
-    darwin_read_listed(|filter| libproc::processes::pids_by_type(filter).ok(), read)
-}
-
-/// [`darwin_read_processes`] with `list` for the kernel's list of processes. The
-/// kernel cuts it without a word when many start at that moment, so a second one
-/// adds what the first one lacks.
-#[cfg(target_os = "macos")]
-fn darwin_read_listed<T>(
-    list: impl Fn(libproc::processes::ProcFilter) -> Option<Vec<u32>>,
-    read: impl Fn(i32) -> Option<T>,
-) -> Option<Vec<(u32, T)>> {
-    use libproc::processes::ProcFilter;
+    use libproc::processes::{ProcFilter, pids_by_type};
     use nix::{
         errno::Errno,
         unistd::{Pid, geteuid, getpgid},
     };
 
     let own = std::process::id();
-    let mut seen = std::collections::HashSet::new();
     let mut found = Vec::new();
     let mut failed = Vec::new();
-    for _ in 0..2 {
-        for pid in list(ProcFilter::All)? {
-            if !seen.insert(pid) {
-                continue;
-            }
-            match read(i32::try_from(pid).ok()?) {
-                Some(value) => found.push((pid, value)),
-                None => failed.push(pid),
-            }
+    for pid in darwin_whole_list(|| pids_by_type(ProcFilter::All).ok())? {
+        match read(i32::try_from(pid).ok()?) {
+            Some(value) => found.push((pid, value)),
+            None => failed.push(pid),
         }
     }
     if !found.iter().any(|(pid, _)| *pid == own) {
         return None;
     }
     let uid = geteuid().as_raw();
-    let mine = list(ProcFilter::ByUID { uid })?;
+    let mine = darwin_whole_list(|| pids_by_type(ProcFilter::ByUID { uid }).ok())?;
     for id in failed.into_iter().filter(|pid| mine.contains(pid)) {
         let pid = i32::try_from(id).ok()?;
         if let Some(value) = read(pid) {
@@ -1044,6 +1045,23 @@ fn darwin_read_listed<T>(
         }
     }
     Some(found)
+}
+
+/// A list of processes from `list` that isn't cut.
+///
+/// `libproc` asks the kernel first how much room the list needs, which has 20
+/// processes to spare, and then for the list. The kernel fills the room and drops
+/// the rest without a word when more have started meanwhile. So a list without
+/// room left may be a cut one, and is asked for again.
+#[cfg(target_os = "macos")]
+fn darwin_whole_list(list: impl Fn() -> Option<Vec<u32>>) -> Option<Vec<u32>> {
+    for _ in 0..10 {
+        let pids = list()?;
+        if pids.len() < pids.capacity() {
+            return Some(pids);
+        }
+    }
+    None
 }
 
 /// Read `<procfs>/<pid>/cwd` of every other process with `read`. A process that
@@ -2334,17 +2352,21 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
-    fn a_process_missing_from_a_cut_list_is_read_from_the_next() {
+    fn a_list_of_processes_without_room_left_is_asked_for_again() {
         let lists = std::cell::Cell::new(0);
-        let list = |filter| {
-            let whole = libproc::processes::pids_by_type(filter).ok()?;
+        let list = |room| {
             lists.set(lists.get() + 1);
-            let cut = |pid: &u32| lists.get() > 1 || *pid != std::process::id();
-            Some(whole.into_iter().filter(cut).collect())
+            let mut pids = Vec::with_capacity(room);
+            pids.extend([1, 2, 3]);
+            Some(pids)
         };
-        let read = darwin_read_listed(list, Some).expect("a scan");
-        let own = std::process::id();
-        assert_eq!(read.iter().filter(|(pid, _)| *pid == own).count(), 1);
+        let whole = darwin_whole_list(|| list(if lists.get() < 2 { 3 } else { 4 }));
+        assert_eq!((whole, lists.get()), (Some(vec![1, 2, 3]), 3));
+        assert_eq!(darwin_whole_list(|| list(3)), None);
+        // `libproc` hands on the room it asked for.
+        let filter = libproc::processes::ProcFilter::All;
+        let pids = libproc::processes::pids_by_type(filter).expect("a list");
+        assert!(pids.capacity() > pids.len());
     }
 
     #[cfg(target_os = "macos")]
@@ -2359,7 +2381,7 @@ mod tests {
         let mut open = None;
         // Only ends a test that hangs: the shell has files open at first.
         while start.elapsed() < Duration::from_mins(5) {
-            open = darwin_open_vnodes(pid).map(|vnodes| vnodes.len());
+            open = darwin_descriptors(pid).map(|files| files.len());
             if open == Some(0) {
                 break;
             }

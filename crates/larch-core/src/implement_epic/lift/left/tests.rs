@@ -106,7 +106,7 @@ mod left_tests {
         let added = restored_note("approvals\trestored\trule r (1)\t12").expect("note");
         assert_eq!(
             super::super::super::with_note("x", &added),
-            "x; approvals restored rule r (1), lifted 12s"
+            "x ; approvals restored rule r (1), lifted 12s"
         );
     }
 

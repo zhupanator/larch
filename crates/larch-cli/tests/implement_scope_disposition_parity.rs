@@ -11,7 +11,11 @@ use std::{
 };
 
 use assert_cmd::Command as AssertCommand;
-use larch_test_support::{RunFolder, git, installed_git, prepared};
+use larch_test_support::{RunFolder, git};
+
+#[path = "support/implement_repository.rs"]
+mod implement_repository;
+use implement_repository::{ImplementRepository, implement_repository};
 
 struct Fixture {
     root: RunFolder,
@@ -21,22 +25,12 @@ struct Fixture {
 
 /// Seed a committed repository plus the frozen-baseline session artifacts.
 fn fixture(plan_paths: &[&str], existing: &[&str]) -> Fixture {
-    let (root, head) = prepared("", |root| {
-        let repo = root.join("repo");
-        fs::create_dir_all(&repo).expect("repo");
-        fs::create_dir_all(root.join("tmp")).expect("tmpdir");
-        installed_git(&repo, &["init", "--quiet", "-b", "main"]);
-        installed_git(&repo, &["config", "user.email", "larch@example.invalid"]);
-        installed_git(&repo, &["config", "user.name", "larch"]);
-        installed_git(&repo, &["config", "commit.gpgsign", "false"]);
-        fs::write(repo.join("README.md"), "base\n").expect("readme");
-        installed_git(&repo, &["add", "README.md"]);
-        installed_git(&repo, &["commit", "--quiet", "-m", "base"]);
-        installed_git(&repo, &["rev-parse", "HEAD"])
-    });
-
-    let repo = fs::canonicalize(root.path().join("repo")).expect("canonical repo");
-    let tmpdir = fs::canonicalize(root.path().join("tmp")).expect("canonical tmpdir");
+    let ImplementRepository {
+        root,
+        repo,
+        tmpdir,
+        head
+    } = implement_repository("main");
     fs::write(tmpdir.join("step2-baseline.txt"), head).expect("baseline");
     fs::write(tmpdir.join("session-id"), "scope-parity-session\n").expect("session id");
 

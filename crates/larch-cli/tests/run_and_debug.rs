@@ -775,8 +775,9 @@ fn a_seeded_bug_is_repaired_and_its_skill_ends_with_one_outside_effect() {
     // The checkout still has the bug until the merge is brought in.
     let resume = ["--resume", "ledger", "numbers"];
     assert!(!world.average(&resume).0, "the merge alone repairs no checkout");
-    installed_git(&world.path("checkout"), &["pull", "-q", "--ff-only"]);
-    assert_eq!(world.git_in("checkout", &["rev-parse", "HEAD"]), head);
+    let checkout = world.path("checkout");
+    installed_git(&checkout, &["pull", "-q", "--ff-only"]);
+    assert_eq!(installed_git(&checkout, &["rev-parse", "HEAD"]), head);
     assert_eq!(world.average(&resume), (true, "no numbers\n".to_owned()));
     assert_eq!(world.read("ledger"), "announced numbers\n", "made once");
     world.write("numbers", "4\n");

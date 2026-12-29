@@ -173,7 +173,7 @@ fn classify_bump_preserves_noop_idempotency() {
 
 #[test]
 fn release_prepare_rejects_dirty_main_before_network_access() {
-    let repository = repository();
+    let repository = repository_with_origin();
     git(
         repository.path(),
         &["update-ref", "refs/remotes/origin/main", "HEAD"],
@@ -197,7 +197,7 @@ fn release_prepare_rejects_dirty_main_before_network_access() {
 
 #[test]
 fn release_prepare_accepts_local_main_behind_origin_tip() {
-    let repository = repository();
+    let repository = repository_with_origin();
     let behind = head(repository.path());
     fs::write(repository.path().join("README.md"), "ahead\n").expect("ahead change");
     commit_all(repository.path(), "ahead");
@@ -240,7 +240,7 @@ fn release_prepare_accepts_local_main_behind_origin_tip() {
 #[test]
 fn release_prepare_no_fetch_leaves_git_refs_and_fetch_head_untouched() {
 
-    let repository = repository();
+    let repository = repository_with_origin();
     git(
         repository.path(),
         &["update-ref", "refs/remotes/origin/main", "HEAD"],
@@ -314,7 +314,7 @@ fn release_prepare_no_fetch_leaves_git_refs_and_fetch_head_untouched() {
 /// get a new directory. Both are printed for the later steps.
 #[test]
 fn release_prepare_finds_its_repository_and_makes_its_directory() {
-    let repository = repository();
+    let repository = repository_with_origin();
     let prepare = |extra: &[&str]| {
         let output = offline(repository.path())
             .args(["release", "prepare", "--no-fetch"])
@@ -353,7 +353,7 @@ fn release_prepare_finds_its_repository_and_makes_its_directory() {
 /// can't be read. An empty commit is refused and never means the tag.
 #[test]
 fn a_release_command_without_its_commit_needs_the_local_tag() {
-    let repository = repository();
+    let repository = repository_with_origin();
     for command in ["validate-draft", "finish"] {
         let run = |extra: &[&str]| {
             let output = offline(repository.path())
@@ -382,7 +382,7 @@ fn a_release_command_without_its_commit_needs_the_local_tag() {
 
 #[test]
 fn release_prepare_accepts_clean_main_with_conversion_attributes() {
-    let repository = repository();
+    let repository = repository_with_origin();
     git(
         repository.path(),
         &["update-ref", "refs/remotes/origin/main", "HEAD"],
@@ -421,7 +421,7 @@ fn assert_bump(repository: &Path, base: &str, expected: &str) {
         .stdout(predicates::str::contains(format!("BUMP_TYPE={expected}\n")));
 }
 
-/// `main` with one commit, and `origin` on GitHub, from which nothing is fetched.
+/// `main` with one commit, and no remote.
 /// The conversion attributes are why the installed `git` commits here.
 fn repository() -> RunFolder {
     let (folder, ()) = prepared("", |repository| {
@@ -444,11 +444,17 @@ fn repository() -> RunFolder {
             .expect("conversion attributes");
         fs::write(repository.join("README.md"), "base\n").expect("readme");
         commit_all(repository, "base");
-        git(
-            repository,
-            &["remote", "add", "origin", "https://github.com/o/r.git"],
-        );
     });
+    folder
+}
+
+/// The same with `origin` on GitHub, from which nothing is fetched.
+fn repository_with_origin() -> RunFolder {
+    let folder = repository();
+    git(
+        folder.path(),
+        &["remote", "add", "origin", "https://github.com/o/r.git"],
+    );
     folder
 }
 

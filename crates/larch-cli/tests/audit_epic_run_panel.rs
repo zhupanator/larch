@@ -202,7 +202,7 @@ impl World {
 
     fn clone_head(&self, reviewer: &str) -> String {
         let clone = self.clone_of(reviewer);
-        git(&clone, &["rev-parse", "HEAD"])
+        installed_git(&clone, &["rev-parse", "HEAD"])
     }
 
     /// The one-line prompt a review of `reviewer` gets.

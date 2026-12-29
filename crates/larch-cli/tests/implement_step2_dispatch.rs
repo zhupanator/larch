@@ -10,7 +10,11 @@
 use std::{fs, path::PathBuf};
 
 use assert_cmd::Command as AssertCommand;
-use larch_test_support::{RunFolder, installed_git, prepared};
+use larch_test_support::RunFolder;
+
+#[path = "support/implement_repository.rs"]
+mod implement_repository;
+use implement_repository::{ImplementRepository, implement_repository};
 
 struct Fixture {
     _root: RunFolder,
@@ -20,21 +24,12 @@ struct Fixture {
 
 /// Seed a committed repository plus the session artifacts Step 2 requires.
 fn fixture(branch: &str) -> Fixture {
-    let (root, ()) = prepared(branch, |root| {
-        let repo = root.join("repo");
-        fs::create_dir_all(&repo).expect("repo");
-        fs::create_dir_all(root.join("tmp")).expect("tmpdir");
-        installed_git(&repo, &["init", "--quiet", "-b", branch]);
-        installed_git(&repo, &["config", "user.email", "larch@example.invalid"]);
-        installed_git(&repo, &["config", "user.name", "larch"]);
-        installed_git(&repo, &["config", "commit.gpgsign", "false"]);
-        fs::write(repo.join("README.md"), "base\n").expect("readme");
-        installed_git(&repo, &["add", "README.md"]);
-        installed_git(&repo, &["commit", "--quiet", "-m", "base"]);
-    });
-
-    let repo = fs::canonicalize(root.path().join("repo")).expect("canonical repo");
-    let tmpdir = fs::canonicalize(root.path().join("tmp")).expect("canonical tmpdir");
+    let ImplementRepository {
+        root,
+        repo,
+        tmpdir,
+        ..
+    } = implement_repository(branch);
     fs::write(tmpdir.join("plan.txt"), "## Files to modify\n").expect("plan");
     fs::write(tmpdir.join("feature-description.txt"), "feature\n").expect("feature");
     fs::write(

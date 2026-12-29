@@ -92,6 +92,7 @@ impl TempRepo {
             // writes only what the test changed. There is no commit yet.
             commit_all(root);
             git(root, &["update-ref", "-d", "refs/heads/main"]);
+            fs::remove_dir_all(root.join(".git/logs")).expect("logs");
         });
         Self { folder }
     }

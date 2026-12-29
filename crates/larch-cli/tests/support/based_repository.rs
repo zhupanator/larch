@@ -4,8 +4,8 @@ use std::{fs, path::PathBuf};
 
 use larch_test_support::{RunFolder, git, prepared};
 
-/// A folder with `repo` in it: one commit on `main`, which `origin` and
-/// `upstream` have too. No remote is set up.
+/// A folder with `repo` in it: one commit on `main`, which `origin/main` names
+/// too. No remote is set up.
 pub fn based_repository() -> (RunFolder, PathBuf) {
     let (folder, ()) = prepared("", |folder| {
         let repo = folder.join("repo");
@@ -16,10 +16,7 @@ pub fn based_repository() -> (RunFolder, PathBuf) {
         fs::write(repo.join("README.md"), "base\n").expect("readme");
         git(&repo, &["add", "README.md"]);
         git(&repo, &["commit", "-m", "base"]);
-        for remote in ["origin", "upstream"] {
-            let base = format!("refs/remotes/{remote}/main");
-            git(&repo, &["update-ref", &base, "HEAD"]);
-        }
+        git(&repo, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
     });
     let repo = folder.path().join("repo");
     let repo = repo.canonicalize().expect("canonical repo");

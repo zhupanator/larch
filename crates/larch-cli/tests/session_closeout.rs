@@ -89,7 +89,7 @@ fn local_cleanup_fast_forwards_main_and_removes_the_feature_branch() {
 
     assert_eq!(installed_git(&repository, &["rev-parse", "HEAD"]), ahead);
     assert!(repository.join("operator-note.txt").is_file());
-    assert_eq!(installed_git(&repository, &["branch", "--list", "feature"]), "");
+    assert_eq!(installed_git(&repository, &["branch", "--list", "--format=%(refname:short)", "feature"]), "");
 }
 
 #[test]
@@ -129,7 +129,7 @@ fn local_cleanup_preserves_an_ahead_main_when_origin_has_diverged() {
         "main"
     );
     assert_eq!(
-        installed_git(&repository, &["branch", "--list", "feature"]),
+        installed_git(&repository, &["branch", "--list", "--format=%(refname:short)", "feature"]),
         "feature"
     );
 }

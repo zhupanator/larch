@@ -283,6 +283,7 @@ mod tests {
 
     #[test]
     fn a_stale_record_whose_group_is_gone_is_refused_and_left_in_place() {
+        let _starts = larch_unit_test_starts::starting_programs();
         let temporary = tempfile::tempdir().expect("temporary dir");
         let record = temporary.path().join(ACTIVE_LEG_IDENTITY_FILE);
         // PID 2^31-1 cannot be live on any supported host, so validation reports

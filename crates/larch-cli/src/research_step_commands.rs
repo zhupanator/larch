@@ -646,6 +646,7 @@ mod tests {
 
     #[test]
     fn an_operator_confirms_edits_or_aborts() {
+        let _starts = larch_unit_test_starts::starting_programs();
         let root = tempfile::tempdir().expect("root");
         let ask = |editor: &str, typed: &str| {
             ask_about_subquestions(root.path(), editor, &mut typed.as_bytes())

@@ -2945,6 +2945,7 @@ mod tests {
     /// the first one takes the child and none is left to clean up (#9936).
     #[test]
     fn a_failed_startup_can_clean_up_its_worker_only_once() {
+        let _starts = larch_unit_test_starts::starting_programs();
         let clean_up: fn(Child) = kill_and_reap;
         let worker = Command::new("/bin/sleep") // lint-subprocess-via-runner: ok the worker that the cleanup under test takes
             .arg("60")

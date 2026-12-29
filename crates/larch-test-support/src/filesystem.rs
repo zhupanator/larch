@@ -284,21 +284,28 @@ fn shared_script(script: &str) -> PathBuf {
     shared
 }
 
-/// Another process, `cp`, writes the file: a child that a parallel test forks
-/// can hold this process's open files until it execs, and Linux refuses to run
-/// a file that is open for writing (`Text file busy`).
+/// Write the program `path`. On Linux another process, `cp`, does it: a child that a
+/// parallel test forks can hold this process's open files until it execs, and Linux
+/// refuses to run a file that is open for writing (`Text file busy`). The guard of the
+/// unit tests' starts lets this one through, by its path and its own name for itself.
+/// macOS runs such a file.
 #[cfg(unix)]
 fn copy_program(path: &Path, script: &str, mode: u32) {
-    use std::os::unix::fs::PermissionsExt as _;
+    use std::os::unix::{fs::PermissionsExt as _, process::CommandExt as _};
 
-    let source = tempfile::NamedTempFile::new().expect("script source");
-    fs::write(source.path(), script).expect("script source");
-    let copied = std::process::Command::new("/bin/cp") // lint-subprocess-via-runner: ok test-only script written by another process
-        .arg(source.path())
-        .arg(path)
-        .status()
-        .expect("cp");
-    assert!(copied.success(), "cp to {}: {copied}", path.display());
+    if cfg!(target_os = "linux") {
+        let source = tempfile::NamedTempFile::new().expect("script source");
+        fs::write(source.path(), script).expect("script source");
+        let copied = std::process::Command::new("/bin/cp") // lint-subprocess-via-runner: ok test-only script written by another process
+            .arg0("larch-test-support/cp")
+            .arg(source.path())
+            .arg(path)
+            .status()
+            .expect("cp");
+        assert!(copied.success(), "cp: {copied}");
+    } else {
+        fs::write(path, script).expect("program");
+    }
     fs::set_permissions(path, fs::Permissions::from_mode(mode)).expect("script mode");
 }
 

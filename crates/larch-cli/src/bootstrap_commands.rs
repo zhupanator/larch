@@ -1450,6 +1450,7 @@ esac
     #[cfg(unix)]
     #[test]
     fn session_launcher_executes_only_supported_relative_targets() {
+        let _starts = larch_unit_test_starts::starting_programs();
         let temporary = tempfile::tempdir().expect("temporary plugin fixture");
         let session = temporary.path().join("session");
         let plugin = temporary.path().join("plugin");

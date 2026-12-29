@@ -1,5 +1,6 @@
 //! No release may contain `larch-test-support`, nor the native code of `git2`,
-//! which only it uses (ARCHITECTURE.md, "Dependency policy"). `Cargo.lock` holds
+//! which only it uses (ARCHITECTURE.md, "Dependency policy"), nor the native code of
+//! `larch-unit-test-starts`, which stands in for functions of libc. `Cargo.lock` holds
 //! every edge of the graph, also those between crates that aren't larch's; the
 //! manifests of larch's crates tell which edges are for tests alone.
 
@@ -51,13 +52,26 @@ fn only_tests_depend_on_the_native_git() {
     let only = |name: &str| BTreeSet::from([name.to_owned()]);
     assert_eq!(dependents(&lock, "libgit2-sys"), only("git2"));
     assert_eq!(dependents(&lock, "git2"), only("larch-test-support"));
-    let users = dependents(&lock, "larch-test-support");
-    assert!(users.contains("larch-cli"), "{users:?}");
-    for user in users {
+    assert!(dependents(&lock, "larch-test-support").contains("larch-cli"));
+    only_for_tests(&root, &lock, "larch-test-support");
+}
+
+#[test]
+fn only_the_tests_of_larch_cli_have_the_guard_of_starts() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let lock = fs::read_to_string(root.join("Cargo.lock")).expect("Cargo.lock");
+    let users = dependents(&lock, "larch-unit-test-starts");
+    assert_eq!(users, BTreeSet::from(["larch-cli".to_owned()]));
+    only_for_tests(&root, &lock, "larch-unit-test-starts");
+}
+
+/// Each crate that depends on `name` does so for its tests alone.
+fn only_for_tests(root: &Path, lock: &str, name: &str) {
+    for user in dependents(lock, name) {
         let manifest = root.join("crates").join(&user).join("Cargo.toml");
         let manifest = fs::read_to_string(manifest).expect("a crate of larch");
         let manifest = manifest.parse().expect("a manifest");
-        let found = tables(&manifest, "larch-test-support");
+        let found = tables(&manifest, name);
         // None under its name means that it goes by another.
         assert!(!found.is_empty(), "{user}");
         assert!(

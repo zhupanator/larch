@@ -474,11 +474,13 @@ mod epic_locks_tests {
 
     #[test]
     fn protocol_two_checkpoints_on_github() {
+        let _starts = larch_unit_test_starts::starting_programs();
         checkpoints(ForgeKind::GitHub);
     }
 
     #[test]
     fn protocol_two_checkpoints_on_gitlab() {
+        let _starts = larch_unit_test_starts::starting_programs();
         checkpoints(ForgeKind::GitLab);
     }
 
@@ -865,12 +867,14 @@ mod epic_locks_tests {
 
     #[test]
     fn one_loop_per_epic_on_github() {
+        let _starts = larch_unit_test_starts::starting_programs();
         one_loop(ForgeKind::GitHub);
         put_back(ForgeKind::GitHub);
     }
 
     #[test]
     fn one_loop_per_epic_on_gitlab() {
+        let _starts = larch_unit_test_starts::starting_programs();
         one_loop(ForgeKind::GitLab);
         put_back(ForgeKind::GitLab);
     }
@@ -879,6 +883,7 @@ mod epic_locks_tests {
     /// malformed setting is refused.
     #[test]
     fn the_loops_process_is_found_past_the_shells() {
+        let _starts = larch_unit_test_starts::starting_programs();
         let scripts = tempfile::tempdir().expect("scripts"); // lint-tempfile-dir: ok disposable shell scripts
         let path = |name: &str| scripts.path().join(name);
         fs::write(path("leaf.sh"), "echo $$ > \"$1\"\nexec sleep 120\n").expect("leaf");
@@ -1024,6 +1029,7 @@ mod epic_locks_tests {
 
     #[test]
     fn protocol_one_is_unchanged_on_both_forges() {
+        let _starts = larch_unit_test_starts::starting_programs();
         protocol_one_unchanged(ForgeKind::GitHub);
         protocol_one_unchanged(ForgeKind::GitLab);
     }

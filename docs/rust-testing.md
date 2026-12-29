@@ -577,7 +577,9 @@ It protects from accidents, not from intent. It doesn't see:
 start there needs the runner or a reason on its line. It also refuses the names
 of threads that the guard takes for its orders. It doesn't see a start that a
 dependency makes, one hidden in a macro's own syntax, or `exec()` in a file that names
-neither `CommandExt` nor `MetadataCommand`.
+neither `CommandExt` nor `MetadataCommand`. In a file that names both, each
+`.exec()` counts as `CommandExt`'s, which no test may call; write
+`MetadataCommand::exec(&command)` for the other one.
 [The count of starts](test-program-starts.md) sees integration tests too.
 
 ### One process for many tests

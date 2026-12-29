@@ -424,10 +424,11 @@ fn probe_no_room() {
 #[test]
 #[ignore = "a probe"]
 fn probe_writes_a_script() {
-    let script = std::env::temp_dir().join(format!("larch-probe-{}", std::process::id()));
-    larch_test_support::write_program(&script, "#!/bin/sh\nexit 7\n");
+    let folder = larch_test_support::TestWorkspace::new().expect("a folder");
+    let script = folder.path("script").expect("a path");
+    // A new file each time, unlike `write_program`.
+    larch_test_support::replace_program(&script, "#!/bin/sh\nexit 7\n");
     assert!(script.is_file());
-    std::fs::remove_file(script).expect("removed");
 }
 
 /// The same program for anything else.

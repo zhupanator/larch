@@ -2,23 +2,11 @@
 //! executable is a unit test of `larch-cli` (`unit_test_starts.rs`).
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeSet,
     fs,
     path::{Path, PathBuf},
 };
 use syn::visit::{self, Visit};
-
-/// The Rust files in `folder` and below.
-fn sources(folder: &Path, found: &mut Vec<PathBuf>) {
-    for entry in fs::read_dir(folder).expect("a folder") {
-        let path = entry.expect("an entry").path();
-        if path.is_dir() {
-            sources(&path, found);
-        } else if path.extension().is_some_and(|extension| extension == "rs") {
-            found.push(path);
-        }
-    }
-}
 
 /// The functions called in some code: `path::of::it`.
 #[derive(Default)]
@@ -38,31 +26,100 @@ impl<'ast> Visit<'ast> for Calls {
     }
 }
 
-/// The `#[test]` functions of a file by their names in it, with the calls in their own
-/// bodies.
-#[derive(Default)]
-struct Tests {
-    modules: Vec<String>,
-    /// The modules whose file `#[path]` names, with that file.
-    placed: Vec<(String, String)>,
-    found: Vec<(String, BTreeSet<String>)>,
+/// A file of the executable, with its module's path, its `#[test]` functions by their
+/// names in it, and the calls in their own bodies.
+struct Source {
+    module: Vec<String>,
+    text: String,
+    tests: Vec<(String, BTreeSet<String>)>,
 }
 
-impl<'ast> Visit<'ast> for Tests {
-    fn visit_item_mod(&mut self, module: &'ast syn::ItemMod) {
-        for attribute in &module.attrs {
-            if let syn::Meta::NameValue(pair) = &attribute.meta
-                && pair.path.is_ident("path")
-                && let syn::Expr::Lit(value) = &pair.value
-                && let syn::Lit::Str(file) = &value.lit
-            {
-                let name = module.ident.to_string();
-                self.placed.push((name, file.value()));
-            }
+/// Reads a file and those of the modules that it declares, as the compiler does.
+struct Reader {
+    file: PathBuf,
+    /// Where the files of its modules are.
+    folder: PathBuf,
+    /// The path of its module, then those of the modules in it on the way.
+    module: Vec<String>,
+    own: usize,
+    tests: Vec<(String, BTreeSet<String>)>,
+    found: Vec<Source>,
+}
+
+impl Reader {
+    fn read(file: PathBuf, folder: PathBuf, module: Vec<String>) -> Vec<Source> {
+        let text = fs::read_to_string(&file).expect("a source");
+        let mut reader = Self {
+            file,
+            folder,
+            own: module.len(),
+            module,
+            tests: Vec::new(),
+            found: Vec::new(),
+        };
+        reader.visit_file(&syn::parse_file(&text).expect("Rust"));
+        reader.found.push(Source {
+            module: reader.module,
+            text,
+            tests: reader.tests,
+        });
+        reader.found
+    }
+
+    /// The folder for the files of modules declared here.
+    fn here(&self) -> PathBuf {
+        let inside = self.module[self.own..].iter();
+        inside.fold(self.folder.clone(), |folder, name| folder.join(name))
+    }
+}
+
+/// What `#[path = "…"]` says.
+fn given_path(module: &syn::ItemMod) -> Option<String> {
+    module.attrs.iter().find_map(|attribute| {
+        if let syn::Meta::NameValue(pair) = &attribute.meta
+            && pair.path.is_ident("path")
+            && let syn::Expr::Lit(value) = &pair.value
+            && let syn::Lit::Str(file) = &value.lit
+        {
+            return Some(file.value());
         }
-        self.modules.push(module.ident.to_string());
-        visit::visit_item_mod(self, module);
-        self.modules.pop();
+        None
+    })
+}
+
+impl<'ast> Visit<'ast> for Reader {
+    fn visit_item_mod(&mut self, module: &'ast syn::ItemMod) {
+        let name = module.ident.to_string();
+        self.module.push(name.clone());
+        if module.content.is_some() {
+            visit::visit_item_mod(self, module);
+            self.module.pop();
+            return;
+        }
+        let path = self.module.clone();
+        self.module.pop();
+        let here = self.here();
+        let (file, folder) = if let Some(given) = given_path(module) {
+            // In a module of this file it counts from that one's folder.
+            let from = if self.module.len() == self.own {
+                self.file.parent().expect("a folder").to_owned()
+            } else {
+                here
+            };
+            let file = from.join(given);
+            let folder = file.parent().expect("a folder").to_owned();
+            (file, folder)
+        } else {
+            let folder = here.join(&name);
+            let own = here.join(format!("{name}.rs"));
+            let file = if own.exists() {
+                own
+            } else {
+                folder.join("mod.rs")
+            };
+            (file, folder)
+        };
+        self.found.extend(Self::read(file, folder, path));
     }
 
     fn visit_item_fn(&mut self, function: &'ast syn::ItemFn) {
@@ -73,25 +130,18 @@ impl<'ast> Visit<'ast> for Tests {
         if function.attrs.iter().any(is_test) {
             let mut calls = Calls::default();
             calls.visit_block(&function.block);
-            let mut name = self.modules.clone();
+            let mut name = self.module[self.own..].to_vec();
             name.push(function.sig.ident.to_string());
-            self.found.push((name.join("::"), calls.0));
+            self.tests.push((name.join("::"), calls.0));
         }
     }
-}
-
-/// A file in the source, with the module that its place tells.
-struct Source {
-    module: String,
-    text: String,
-    tests: Vec<(String, BTreeSet<String>)>,
 }
 
 /// Whether `source` has the listed `test` with the allowance of `mode`.
 fn has(source: &Source, test: &str, mode: &str) -> bool {
     const STARTS: &str = "larch_unit_test_starts::starting_programs";
     // The test's name in the file.
-    let Some(name) = test.strip_prefix(&format!("{}::", source.module)) else {
+    let Some(name) = test.strip_prefix(&format!("{}::", source.module.join("::"))) else {
         return false;
     };
     let here_or_in_child = format!("{STARTS}_here_or_in_child");
@@ -115,47 +165,7 @@ fn has(source: &Source, test: &str, mode: &str) -> bool {
 #[test]
 fn each_listed_test_is_in_the_source_with_its_allowance() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../larch-cli/src");
-    let mut files = Vec::new();
-    sources(&root, &mut files);
-    // Where `#[path]` puts a module's file, which its folders then don't tell.
-    let mut placed = BTreeMap::new();
-    let mut found = Vec::new();
-    for file in files {
-        let place = file
-            .strip_prefix(&root)
-            .expect("below it")
-            .with_extension("");
-        let mut module: Vec<_> = place
-            .iter()
-            .map(|part| part.to_string_lossy().into_owned())
-            .collect();
-        module.pop_if(|last| last == "mod");
-        let module = module.join("::");
-        let text = fs::read_to_string(&file).expect("a source");
-        let mut tests = Tests::default();
-        tests.visit_file(&syn::parse_file(&text).expect("Rust"));
-        for (name, other) in tests.placed {
-            placed.insert(file.with_file_name(other), format!("{module}::{name}"));
-        }
-        let tests = tests.found;
-        found.push((
-            file,
-            Source {
-                module,
-                text,
-                tests,
-            },
-        ));
-    }
-    let files: Vec<_> = found
-        .into_iter()
-        .map(|(file, mut source)| {
-            if let Some(module) = placed.remove(&file) {
-                source.module = module;
-            }
-            source
-        })
-        .collect();
+    let files = Reader::read(root.join("main.rs"), root, Vec::new());
     let rows = larch_unit_test_starts::rows();
     assert_ne!(rows.len(), 0);
     let mut wrong: Vec<_> = rows

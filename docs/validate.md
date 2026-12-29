@@ -19,8 +19,8 @@ its code. The checkout must be clean, since the receipt is for a commit. Leave i
 alone until the answer is there: the checks read its files. When one was written
 meanwhile, also if the edit was taken back, the answer is `FAIL the checkout was
 edited during the validation`, with what the checks found, and says nothing about
-the commit. A new file in the top directory is seen only while it is there, since
-builds write to that directory.
+the commit. A new file is seen only while it is there, since the checks write
+files that git ignores.
 
 For `make validate-quick`, a package is affected by its own files, by a file
 outside `crates/` that its Rust files name, and by the packages it is built on.

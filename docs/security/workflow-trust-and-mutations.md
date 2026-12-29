@@ -1053,8 +1053,8 @@ reader may treat it as such.
 - The checkout must be clean, and its commit and tree the same before the run,
   after waiting and before the receipt is pushed. A followed file
   changed while the checks ran leaves no receipt, also when the edit was taken
-  back, and neither does a new file beside one. In the top directory, where builds
-  write, a new file is seen only while it is there. The receipt is read back, and
+  back. A new file is seen only while it is there, since the checks write files that
+  git ignores. The receipt is read back, and
   counts only if its commit has the tree in its name.
 - Old receipts are removed under a lease on the commit they name, and only after
   a complete list of open pull requests was read. The command changes no other

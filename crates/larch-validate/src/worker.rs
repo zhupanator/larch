@@ -1,7 +1,7 @@
 //! One request, from its place in the queue to its result.
 
 use std::cell::Cell;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::os::unix::fs::MetadataExt as _;
@@ -210,22 +210,11 @@ impl Worker<'_> {
         )))
     }
 
-    /// Which file each name of the checkout stands for, and when it was last
-    /// changed or renamed, with the directories of these files, where a new file
-    /// would show. No check changes one, so another value is an edit, also one
-    /// that was taken back since. The top directory is left out: builds write
-    /// there.
+    /// Which file each name that git follows stands for, and when it was last
+    /// changed or renamed. No check changes one, so another value is an edit, also
+    /// one that was taken back since. The directories are left out: tests leave
+    /// coverage profiles beside the followed files.
     fn stamps(&self) -> Result<Stamps, String> {
-        let mut names = BTreeSet::new();
-        for file in self.git().files()? {
-            let parents = Path::new(&file).ancestors().skip(1);
-            names.extend(
-                parents
-                    .filter(|directory| !directory.as_os_str().is_empty())
-                    .map(Path::to_owned),
-            );
-            names.insert(PathBuf::from(file));
-        }
         let stamp = |name: PathBuf| match fs::symlink_metadata(self.root.join(&name)) {
             Ok(found) => {
                 let stamp = (found.ino(), found.ctime(), found.ctime_nsec());
@@ -234,7 +223,8 @@ impl Worker<'_> {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok((name, None)),
             Err(error) => Err(format!("{}: {error}", name.display())),
         };
-        names.into_iter().map(stamp).collect()
+        let names = self.git().files()?.into_iter().map(PathBuf::from);
+        names.map(stamp).collect()
     }
 
     /// How the checkout was edited since `before`, if it was.
@@ -829,11 +819,7 @@ mod tests {
                 fs::write(&file, "other").expect("another");
                 fs::rename(&aside, &file).expect("back");
             }
-            "a file for a while" => {
-                fs::write(root.join("src/c.rs"), "").expect("a file");
-                fs::remove_file(root.join("src/c.rs")).expect("gone");
-            }
-            "a build" => fs::write(root.join("built"), "").expect("no edit"),
+            "a profile" => fs::write(root.join("src/x.profraw"), "").expect("no edit"),
             "none" => {}
             _ => {
                 fs::write(&file, "other").expect("an edit");
@@ -851,8 +837,7 @@ mod tests {
             "is committed",
             "is taken back",
             "a swap",
-            "a file for a while",
-            "a build",
+            "a profile",
             "none",
         ];
         for (edit, fails, receipt) in edits.iter().flat_map(|edit| {
@@ -890,7 +875,7 @@ mod tests {
             root.replace(scene.root.clone());
             let status = result(&scene, false);
             let case = format!("{edit}, {fails}, {receipt}: {status}");
-            let same = ["a build", "none"].contains(&edit);
+            let same = ["a profile", "none"].contains(&edit);
             let told = "FAIL the checkout was edited during the validation";
             assert_eq!(status.starts_with(told), !same, "{case}");
             assert_eq!(status.starts_with("PASS"), same && !fails, "{case}");

@@ -12,6 +12,7 @@ rust-version.workspace = true
 cc.workspace = true
 
 [dev-dependencies]
+larch-test-support.workspace = true
 syn.workspace = true
 
 [lints]

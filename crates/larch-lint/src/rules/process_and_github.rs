@@ -1,6 +1,6 @@
 //! Enforce the Rust process and GitHub-command ownership seams.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use syn::{
     Expr, ExprCall, ExprMethodCall, ExprPath, ItemFn, ItemMod, ItemUse, LitStr, Macro, Token, UseTree,
@@ -230,6 +230,25 @@ struct OtherStart {
     replaces_test: bool,
 }
 
+/// Whose method `exec` it is.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Exec {
+    /// `CommandExt`'s, which replaces the process.
+    Replaces,
+    /// `cargo_metadata`'s, which starts Cargo and returns.
+    Returns,
+}
+
+impl Exec {
+    fn of(name: &str) -> Option<Self> {
+        match name {
+            "CommandExt" => Some(Self::Replaces),
+            "MetadataCommand" => Some(Self::Returns),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Default)]
 struct CommandVisitor {
     aliases: syn_helpers::ProcessCommandAliases,
@@ -238,10 +257,8 @@ struct CommandVisitor {
     path: String,
     /// The functions that start a program, by their local names.
     starting: BTreeMap<String, String>,
-    /// The local names of what has a method `exec` that starts one.
-    execs: BTreeSet<String>,
-    /// Whether one of them is `cargo_metadata`'s.
-    metadata: bool,
+    /// What has a method `exec` that starts one, by its local names.
+    execs: BTreeMap<String, Exec>,
     in_test: bool,
 }
 
@@ -278,27 +295,23 @@ fn arguments(call: &Macro) -> Punctuated<Expr, Token![,]> {
 
 impl CommandVisitor {
     fn know_exec(&mut self, name: &str, local: &str) {
-        if ["CommandExt", "MetadataCommand"].contains(&name) {
-            self.execs.insert(local.to_owned());
-            self.metadata |= name == "MetadataCommand";
+        if let Some(exec) = Exec::of(name) {
+            self.execs.insert(local.to_owned(), exec);
         }
     }
 
-    /// The names that `tree` gives to what starts a program.
-    fn collect_starts(&mut self, tree: &UseTree) {
+    /// The names that `tree`, inside `module`, gives to what starts a program.
+    fn collect_starts(&mut self, module: &str, tree: &UseTree) {
         let (name, local) = match tree {
             UseTree::Path(path) => {
-                if matches!(*path.tree, UseTree::Glob(_)) {
-                    self.collect_all_of(&path.ident.to_string());
-                }
-                return self.collect_starts(&path.tree);
+                return self.collect_starts(&path.ident.to_string(), &path.tree);
             }
             UseTree::Group(group) => {
-                return group.items.iter().for_each(|item| self.collect_starts(item));
+                return group.items.iter().for_each(|item| self.collect_starts(module, item));
             }
             UseTree::Name(name) => (name.ident.to_string(), name.ident.to_string()),
             UseTree::Rename(rename) => (rename.ident.to_string(), rename.rename.to_string()),
-            UseTree::Glob(_) => return,
+            UseTree::Glob(_) => return self.collect_all_of(module),
         };
         if STARTING_FUNCTIONS.contains(&name.as_str()) {
             self.starting.insert(local.clone(), name.clone());
@@ -337,12 +350,10 @@ impl CommandVisitor {
         }
     }
 
-    /// `exec` of a command, or of `cargo_metadata`'s, which starts Cargo and returns.
-    fn exec(&mut self, span: proc_macro2::Span) {
-        if self.metadata {
-            self.other(span, EXEC_MESSAGE);
-        } else {
-            self.replacement(span, EXEC_MESSAGE);
+    fn exec(&mut self, span: proc_macro2::Span, exec: Exec) {
+        match exec {
+            Exec::Returns => self.other(span, EXEC_MESSAGE),
+            Exec::Replaces => self.replacement(span, EXEC_MESSAGE),
         }
     }
 
@@ -358,7 +369,7 @@ impl CommandVisitor {
 impl<'ast> Visit<'ast> for CommandVisitor {
     fn visit_item_use(&mut self, item: &'ast ItemUse) {
         self.aliases.collect_use(&item.tree);
-        self.collect_starts(&item.tree);
+        self.collect_starts("", &item.tree);
         syn::visit::visit_item_use(self, item);
     }
 
@@ -402,8 +413,10 @@ impl<'ast> Visit<'ast> for CommandVisitor {
             [.., name] if segments.len() > 1 && STARTING_FUNCTIONS.contains(&name.as_str()) => {
                 self.function(path.span(), name);
             }
-            [.., owner, name] if name == "exec" && self.execs.contains(owner) => {
-                self.exec(path.span());
+            [.., owner, name] if name == "exec" => {
+                if let Some(exec) = self.execs.get(owner).copied().or_else(|| Exec::of(owner)) {
+                    self.exec(path.span(), exec);
+                }
             }
             _ => {}
         }
@@ -411,10 +424,15 @@ impl<'ast> Visit<'ast> for CommandVisitor {
     }
 
     /// `CommandExt::exec` and `cargo_metadata::MetadataCommand::exec`: a method of this
-    /// name without an argument, in a file that names one of the two.
+    /// name without an argument, in a file that names one of the two. In one that names
+    /// both it counts as the first.
     fn visit_expr_method_call(&mut self, call: &'ast ExprMethodCall) {
-        if call.method == "exec" && call.args.is_empty() && !self.execs.is_empty() {
-            self.exec(call.method.span());
+        if call.method == "exec" && call.args.is_empty() {
+            let known = |exec| self.execs.values().any(|known| *known == exec);
+            let exec = [Exec::Replaces, Exec::Returns].into_iter().find(|exec| known(*exec));
+            if let Some(exec) = exec {
+                self.exec(call.method.span(), exec);
+            }
         }
         if call.method == "name" {
             let mut words = NameWords::default();
@@ -634,7 +652,7 @@ mod tests {
         );
         // By a glob, and in a test, where no reason makes it right.
         let source = r"
-            use nix::unistd::*;
+            use nix::unistd::{self, *};
             use std::os::unix::process::*;
             #[test]
             fn replaced() {
@@ -656,6 +674,26 @@ mod tests {
                 (8, super::FUNCTION_MESSAGE, false),
             ]
         );
+        // `cargo_metadata`'s returns, and makes no other one right.
+        let source = r"
+            use cargo_metadata::MetadataCommand;
+            #[test]
+            fn both() {
+                MetadataCommand::new().exec();
+            }
+        ";
+        let replaced = |source: &str| -> Vec<_> {
+            let (_, others) = super::starts_from_source(source, "src/example.rs").expect("source");
+            others.iter().map(|other| (other.line, other.replaces_test)).collect()
+        };
+        assert_eq!(replaced(source), [(5, false)]);
+        let by_path = source.replace(
+            ".exec();\n",
+            ".exec();\n std::os::unix::process::CommandExt::exec(&mut command);\n",
+        );
+        assert_eq!(replaced(&by_path), [(5, true), (6, true)]);
+        let imported = source.replace("MetadataCommand;", "MetadataCommand; use std::os::unix::process::CommandExt as _;");
+        assert_eq!(replaced(&imported), [(5, true)]);
         // A query's `exec()` starts nothing.
         let query = "fn run() { query.exec(); }";
         let (_, others) = super::starts_from_source(query, "src/example.rs").expect("source");

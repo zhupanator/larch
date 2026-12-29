@@ -181,13 +181,23 @@ static void let_go(struct made *made) {
 }
 
 static struct order order_here(void) {
-  char name[sizeof mine.by] = "", word[7] = "", more = 0;
-  struct order order = {0};
-  if (pthread_getname_np(pthread_self(), name, sizeof name)) return order;
-  if (sscanf(name, "%6[a-z]:%d%c", word, &order.group, &more) != 2 || order.group < 1 || order.group > GROUPS) return order;
-  if (strcmp(word, "starts") && strcmp(word, "stops") && strcmp(word, "fails")) return order;
-  order.word = word[2];  // it tells the words apart
-  return order;
+  static const char *const words[] = {"starts:", "stops:", "fails:"};
+  const struct order none = {0};
+  char name[sizeof mine.by] = "";
+  if (pthread_getname_np(pthread_self(), name, sizeof name)) return none;
+  for (int i = 0; i < 3; i++) {
+    size_t length = strlen(words[i]);
+    if (strncmp(name, words[i], length)) continue;
+    // Digits alone, as the lint knows such a name.
+    int group = 0;
+    for (const char *digit = name + length; *digit; digit++) {
+      if (*digit < '0' || *digit > '9') return none;
+      group = group * 10 + *digit - '0';
+      if (group > GROUPS) return none;
+    }
+    return group ? (struct order){words[i][2], group} : none;
+  }
+  return none;
 }
 
 static void obey(struct order order) {
@@ -217,7 +227,8 @@ static int gone(pid_t pid) {
 }
 
 // What became of a start: STARTED or FAILED, or UNKNOWN when it is still under way at the
-// time `until`. An exec that didn't say within a second that it failed has started.
+// time `until`. An exec that didn't say within a second that it failed counts as started:
+// one that fails later still, while its test no longer waits for it, is told by mistake.
 static int outcome(struct start *start, long until) {
   for (;; usleep(500)) {
     int state = atomic_load(&start->state);
@@ -323,12 +334,13 @@ __attribute__((constructor)) static void start(void) { set_up(); }
 
 // `larch-test-support` writes the scripts of tests on Linux by another process, whichever
 // test comes first: the forked child of another thread may hold a file of this process
-// open, and Linux runs no file that is open for writing.
-static int writes_scripts(const char *file) {
+// open, and Linux runs no file that is open for writing. That one is known by its path and
+// by the name that it is given for itself.
+static int writes_scripts(const char *file, char *const v[]) {
 #ifdef __linux__
-  return !strcmp(file, "/bin/cp");
+  return !strcmp(file, "/bin/cp") && v && v[0] && !strcmp(v[0], "larch-test-support/cp");
 #else
-  (void)file;
+  (void)file, (void)v;
   return 0;
 #endif
 }
@@ -350,14 +362,14 @@ static int launched(struct start *start, int result) {
 
 int posix_spawn(pid_t *restrict pid, const char *restrict file, const posix_spawn_file_actions_t *actions, const posix_spawnattr_t *restrict attributes, char *const v[restrict], char *const env[restrict]) {
   set_up();
-  if (writes_scripts(file)) return real_spawn(pid, file, actions, attributes, v, env);
+  if (writes_scripts(file, v)) return real_spawn(pid, file, actions, attributes, v, env);
   struct start *start = launch(file);
   return launched(start, real_spawn(pid, file, actions, attributes, v, env));
 }
 
 int posix_spawnp(pid_t *restrict pid, const char *restrict file, const posix_spawn_file_actions_t *actions, const posix_spawnattr_t *restrict attributes, char *const v[restrict], char *const env[restrict]) {
   set_up();
-  if (writes_scripts(file)) return real_spawnp(pid, file, actions, attributes, v, env);
+  if (writes_scripts(file, v)) return real_spawnp(pid, file, actions, attributes, v, env);
   struct start *start = launch(file);
   return launched(start, real_spawnp(pid, file, actions, attributes, v, env));
 }
@@ -379,14 +391,14 @@ pid_t fork(void) {
   return pid;
 }
 
-static void before_exec(const char *file) {
+static void before_exec(const char *file, char *const v[]) {
   if (getpid() == process) {
     SAY("larch-unit-test-starts: FAILED: a test replaces its own process by ");
     (void)!write(STDERR_FILENO, file, strlen(file));
     SAY("\n");
     _exit(101);
   }
-  if (writes_scripts(file)) {
+  if (writes_scripts(file, v)) {
     now_is(forked, FAILED);
     return;
   }
@@ -399,17 +411,17 @@ static void before_exec(const char *file) {
   now_is(forked, EXECUTING);
 }
 
-static int after_exec(const char *file, int result) {
+static int after_exec(const char *file, char *const v[], int result) {
   int error = errno;
-  if (!forked && !writes_scripts(file)) atomic_fetch_sub(&shared->lost, 1);
+  if (!forked && !writes_scripts(file, v)) atomic_fetch_sub(&shared->lost, 1);
   now_is(forked, FAILED);
   errno = error;
   return result;
 }
 
 int execve(const char *file, char *const v[], char *const env[]) {
-  before_exec(file);
-  return after_exec(file, real_execve(file, v, env));
+  before_exec(file, v);
+  return after_exec(file, v, real_execve(file, v, env));
 }
 
 int execv(const char *file, char *const v[]) {
@@ -418,25 +430,25 @@ int execv(const char *file, char *const v[]) {
 }
 
 int execvp(const char *file, char *const v[]) {
-  before_exec(file);
-  return after_exec(file, real_execvp(file, v));
+  before_exec(file, v);
+  return after_exec(file, v, real_execvp(file, v));
 }
 
 #ifdef __linux__
 int execvpe(const char *file, char *const v[], char *const env[]) {
-  before_exec(file);
-  return after_exec(file, real_execvpe(file, v, env));
+  before_exec(file, v);
+  return after_exec(file, v, real_execvpe(file, v, env));
 }
 
 int fexecve(int file, char *const v[], char *const env[]) {
-  before_exec("a file that is open");
-  return after_exec("", real_fexecve(file, v, env));
+  before_exec("a file that is open", v);
+  return after_exec("", v, real_fexecve(file, v, env));
 }
 
 int execveat(int directory, const char *file, char *const v[], char *const env[], int flags) {
-  before_exec(*file ? file : "a file that is open");
+  before_exec(*file ? file : "a file that is open", v);
   if (!real_execveat) errno = ENOSYS;
-  return after_exec(file, real_execveat ? real_execveat(directory, file, v, env, flags) : -1);
+  return after_exec(file, v, real_execveat ? real_execveat(directory, file, v, env, flags) : -1);
 }
 #endif
 

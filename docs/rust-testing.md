@@ -562,8 +562,11 @@ It protects from accidents, not from intent. It doesn't see:
   that another test asks of this thread counts for it, and passes if it is listed;
 - the program of `fexecve`, and of `execveat` without a name, on Linux: the line says
   `a file that is open`;
-- `/bin/cp` on Linux, by which `larch-test-support` writes the scripts of tests,
-  whichever test comes first. Linux runs no file that is open for writing, and
+- an `exec` that fails more than a second after its call, while nobody waits for it
+  any more: it counts as a start;
+- the `/bin/cp` that `larch-test-support` starts on Linux to write the scripts of
+  tests, whichever test comes first. It gets a name of its own as argument zero,
+  and any other `cp` counts. Linux runs no file that is open for writing, and
   the forked child of another thread can hold one open that the test wrote itself;
 - the full name of a test that isn't on the list, when many tests share a
   process: Linux keeps 15 bytes of a thread's name and macOS 63. The program's

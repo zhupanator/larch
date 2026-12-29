@@ -17,7 +17,7 @@ use larch_unit_test_starts::starting_programs;
 const GUARD: &str = "larch-unit-test-starts: ";
 
 /// The probe, whether it ends well, and what the guard says.
-const PROBES: [(&str, bool, &[&str]); 23] = [
+const PROBES: [(&str, bool, &[&str]); 25] = [
     ("probe_nothing", true, &[]),
     ("probe_listed", true, &[]),
     ("probe_failed_launches", true, &[]),
@@ -99,6 +99,12 @@ const PROBES: [(&str, bool, &[&str]); 23] = [
         &["there was no room for 2 more starts"],
     ),
     ("probe_reused_threads", true, &[]),
+    ("probe_writes_a_script", true, &[]),
+    (
+        "probe_copies",
+        false,
+        &["started cp, which isn't on its list"],
+    ),
     ("probe_panics", false, &["the test's own words"]),
 ];
 
@@ -414,13 +420,38 @@ fn probe_no_room() {
     assert!(fork_and_start("true").is_ok());
 }
 
+/// Written by another process on Linux, which the guard knows.
+#[test]
+#[ignore = "a probe"]
+fn probe_writes_a_script() {
+    let script = std::env::temp_dir().join(format!("larch-probe-{}", std::process::id()));
+    larch_test_support::write_program(&script, "#!/bin/sh\nexit 7\n");
+    assert!(script.is_file());
+    std::fs::remove_file(script).expect("removed");
+}
+
+/// The same program for anything else.
+#[test]
+#[ignore = "a probe"]
+fn probe_copies() {
+    start("/bin/cp");
+}
+
 /// The number of a joined thread comes again at once in another one, while the
 /// allowance opens and closes.
 #[test]
 #[ignore = "a probe"]
 fn probe_reused_threads() {
+    /// Ends the others whatever fails here.
+    struct End<'a>(&'a AtomicBool);
+    impl Drop for End<'_> {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Relaxed);
+        }
+    }
     let ended = AtomicBool::new(false);
     thread::scope(|scope| {
+        let _end = End(&ended);
         for _ in 0..4 {
             scope.spawn(|| {
                 while !ended.load(Ordering::Relaxed) {
@@ -429,7 +460,6 @@ fn probe_reused_threads() {
                 }
             });
         }
-        // Whatever fails here ends the others too.
         let open_and_close = thread::Builder::new().name("probe_reused_threads".to_owned());
         let done = open_and_close.spawn(|| {
             for _ in 0..2_000 {
@@ -439,7 +469,6 @@ fn probe_reused_threads() {
             start("true");
         });
         let done = done.expect("a thread").join();
-        ended.store(true, Ordering::Relaxed);
         done.expect("the allowances");
     });
 }

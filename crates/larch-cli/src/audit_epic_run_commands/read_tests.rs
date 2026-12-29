@@ -238,7 +238,11 @@ pub(super) mod audit_epic_run_read_tests {
         /// there. The files are written plainly: that the verb `read` writes
         /// the same ones has a test of its own.
         pub fn lay_out(&self) {
-            for (name, text) in self.collect(|_| None).expect("read").files {
+            self.collected.borrow_mut().clear();
+            let files = self.collect(|_| None).expect("read").files;
+            // As the verb does, also for an epic with no session.
+            fs::create_dir(self.run.join("sessions")).expect("directory");
+            for (name, text) in files {
                 let path = self.run.join(&name);
                 if name.contains('/') {
                     fs::create_dir_all(path.parent().expect("a parent")).expect("directory");
@@ -249,6 +253,7 @@ pub(super) mod audit_epic_run_read_tests {
 
         /// The verb `read` itself, with its writing.
         fn run_read(&self) -> Vec<String> {
+            self.collected.borrow_mut().clear();
             read(&ReadArgs { run: self.path() }).expect("read").lines
         }
 
@@ -463,7 +468,7 @@ Instead: nothing
         });
     }
 
-    /// Every other test takes the collected files for the written ones.
+    /// The tests that use [`World::read`] or [`World::lay_out`] rest on this.
     #[test]
     fn read_writes_what_it_collected_and_nothing_else() {
         on_each_forge(&body(&state_text()), |world| {

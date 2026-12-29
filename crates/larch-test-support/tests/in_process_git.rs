@@ -106,7 +106,7 @@ impl Side {
     }
 
     /// A command that both sides must refuse.
-    fn refuses(&mut self, at: &str, line: &str) {
+    fn refuses(&self, at: &str, line: &str) {
         assert!(self.runs(at, line).is_err(), "git {line} in {at} works");
     }
 
@@ -136,7 +136,7 @@ impl Side {
         let config = fs::read_to_string(repository.path().join("config")).expect("config");
         let config = self.without_folder(&sorted_config(&config));
         let mut state = read("HEAD") + &read("MERGE_HEAD") + &read("MERGE_MSG");
-        let _ = write!(state, "## config\n{config}## refs\n");
+        let _ = writeln!(state, "## config\n{config}## refs");
         let mut refs: Vec<String> = repository
             .references()
             .expect("refs")
@@ -164,7 +164,7 @@ impl Side {
             for entry in repository.index().expect("index").iter() {
                 let path = String::from_utf8_lossy(&entry.path).into_owned();
                 let flags = (entry.flags & 0xf000, entry.flags_extended);
-                let _ = write!(state, "{:o} {} {flags:x?} {path}\n", entry.mode, entry.id);
+                let _ = writeln!(state, "{:o} {} {flags:x?} {path}", entry.mode, entry.id);
             }
             // Before `status`, which would write the dates of unchanged files.
             commands.push(&["diff-files", "--name-status"]);
@@ -173,7 +173,7 @@ impl Side {
         for arguments in commands {
             let printed = installed(&directory, arguments).unwrap_or_else(|error| error);
             let printed = self.without_folder(&printed);
-            let _ = write!(state, "## {}\n{printed}\n", arguments.join(" "));
+            let _ = writeln!(state, "## {}\n{printed}", arguments.join(" "));
         }
         if !repository.is_bare() {
             state += "## files\n";
@@ -196,23 +196,18 @@ fn files(top: &Path, at: &Path, state: &mut String) {
         let full = top.join(&path);
         let found = full.symlink_metadata().expect("metadata");
         if found.is_dir() {
-            let _ = write!(state, "{}/\n", path.display());
+            let _ = writeln!(state, "{}/", path.display());
             files(top, &path, state);
         } else if found.is_symlink() {
             let target = fs::read_link(&full).expect("symlink");
-            let _ = write!(state, "{} -> {}\n", path.display(), target.display());
+            let _ = writeln!(state, "{} -> {}", path.display(), target.display());
         } else {
             #[cfg(unix)]
             let mode = std::os::unix::fs::PermissionsExt::mode(&found.permissions()) & 0o777;
             #[cfg(not(unix))]
             let mode = 0;
             let text = fs::read(&full).expect("file");
-            let _ = write!(
-                state,
-                "{} {mode:o} {}\n",
-                path.display(),
-                text.escape_ascii()
-            );
+            let _ = writeln!(state, "{} {mode:o} {}", path.display(), text.escape_ascii());
         }
     }
 }

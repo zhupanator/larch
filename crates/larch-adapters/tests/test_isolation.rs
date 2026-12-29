@@ -299,6 +299,65 @@ fn the_cleanup_removes_only_the_folders_of_ended_runs() {
     }
 }
 
+/// The folders of tests go after their run, and nobody waits for that.
+#[test]
+fn the_folders_of_ended_runs_are_removed_in_the_background() {
+    for argument in ["/usr/bin/true", "--clean"] {
+        let (checkout, runner, _homes) = checkout_with_runner();
+        let runs = |script: &str| {
+            let output = Command::new(&runner)
+                .args(if argument == "--clean" && script.is_empty() {
+                    vec!["--clean"]
+                } else {
+                    vec!["/bin/sh", "-c", script]
+                })
+                .env("TMPDIR", checkout.path())
+                .output()
+                .expect("a run");
+            assert!(output.status.success(), "{}", text(&output));
+            String::from_utf8(output.stdout).expect("text")
+        };
+        let folders = checkout
+            .path()
+            .join(format!("larch-test-runs-{}", nix::unistd::Uid::current()));
+        let ended = folders.join(ENDED);
+        fs::create_dir_all(ended.join(ENDED_TEST).join("0")).expect("directory");
+        // This process stands for a test that outlived its run.
+        let orphaned = folders.join("999999997").join(std::process::id().to_string());
+        fs::create_dir_all(&orphaned).expect("directory");
+        runs("");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while ended.exists() {
+            assert!(std::time::Instant::now() < deadline, "{argument}");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(orphaned.exists());
+        let given = runs("printf %s \"$LARCH_TEST_RUN_FOLDER\"");
+        assert_eq!(given, folders.join(std::process::id().to_string()).display().to_string());
+    }
+}
+
+/// The folders are never made or removed through what another user could place.
+#[test]
+fn a_symlink_in_place_of_the_folders_is_refused() {
+    let (checkout, runner, _homes) = checkout_with_runner();
+    let elsewhere = checkout.path().join("elsewhere");
+    fs::create_dir_all(elsewhere.join(ENDED)).expect("directory");
+    let folders = checkout
+        .path()
+        .join(format!("larch-test-runs-{}", nix::unistd::Uid::current()));
+    std::os::unix::fs::symlink(&elsewhere, folders).expect("symlink");
+    for argument in ["/usr/bin/true", "--clean"] {
+        let output = Command::new(&runner)
+            .arg(argument)
+            .env("TMPDIR", checkout.path())
+            .output()
+            .expect("a run");
+        assert!(!output.status.success(), "{}", text(&output));
+        assert!(elsewhere.join(ENDED).exists());
+    }
+}
+
 /// The tests of one process share its home, so a test makes one to write to.
 #[test]
 fn no_test_can_write_to_the_home_of_its_process() {

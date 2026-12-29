@@ -165,6 +165,48 @@ a merge or a rebase. Only the replay or the fetch under test starts it. A new
 behavior of the comparison gets a case in `stored_git/changes.rs` and one such
 test; a new caller of it gets the recorded answers.
 
+### Repositories built in process
+
+`larch_test_support::git(directory, arguments)` carries out a `git` command in the
+test's process through libgit2, so a unit test builds its repositories without a
+program (#10145). It takes the arguments of the command line, returns what `git`
+prints and panics when the command fails; `git_try` returns a `Result`. It writes
+real repositories, which larch and the installed `git` read.
+
+- It carries out a closed list of forms, and panics on any other: `init`, `config`,
+  `add`, `rm`, `mv`, `commit`, `checkout`, `branch`, `tag`, `reset`, `merge`,
+  `clone`, `fetch`, `push`, `remote`, `update-ref`, `symbolic-ref`,
+  `update-index`, `read-tree`, `stash`, `rev-parse`, `rev-list`, `log`, `show`,
+  `ls-files` and `status --porcelain`, each with the switches that its code in
+  `crates/larch-test-support/src/in_process_git/` names.
+- A new form needs a contract in `crates/larch-test-support/tests/in_process_git.rs`,
+  which runs it with the installed `git` too and compares refs, ids, index,
+  settings, the log of `HEAD` and files.
+- Every commit has one identity, unless the repository's settings or `-c` name
+  another, and one date, so the same commands give the same ids each time.
+- It reads no settings of the host or the user.
+- Conflicts, hooks, filters, signing, linked worktrees, locks, SHA-256, partial and
+  shallow clones and networks stay with the real `git` in an integration test, or
+  with a stored repository. `merge_conflicts` only tells whether two commits
+  conflict. A test that needs a merge that somebody resolved runs
+  `merge -s ours --no-commit <commit>`, writes the files and commits them.
+- `init` and `clone` leave out the samples of `git`: hooks, a description and an
+  empty `info/exclude`.
+
+`prepared(key, build)` builds a setup once in a process and gives each test a
+private copy, on macOS as one `clonefile` of the whole folder. Give the key all
+that `build` uses. In a copy, addresses in the repositories' settings and logs lead
+into the copy, its index knows its files, and all objects are in one pack. Return
+ids from `build`, never paths. A file outside the repositories' own that names the
+folder is refused.
+
+`RunFolder` is a folder of a test in place of `tempfile::TempDir`. On a managed Mac
+each deleted file costs as much as a new one, up to a millisecond, so it stays
+until the run has ended. `run-test.sh --clean` and the first process of the next
+run then remove the folders of all ended runs, killed ones too, without anybody
+waiting for it. They are in `larch-test-runs-<uid>` of the temporary folder, outside
+the checkout. A test whose subject is deletion deletes its own.
+
 ### Recorded git in a whole run
 
 The `whole_run` tests of `/implement-epic` give each verb's thread a process

@@ -226,11 +226,3 @@ pub fn scenario_h(kind: ForgeKind) -> Harness {
     harness.finish();
     harness
 }
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn scenario_h_puts_the_operators_questions_to_the_panel() {
-        super::super::coverage::passes("h. work outside steps");
-    }
-}

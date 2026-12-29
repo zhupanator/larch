@@ -307,7 +307,8 @@ fn is_commit(word: &str) -> bool {
 }
 
 /// The tree at `root`, empty when there is none; `None` for one that isn't
-/// recorded: it holds a link, or an index of another version.
+/// recorded: it holds a link, an index of another version, or a working tree with
+/// a folder `objects`, whose files would pass for git's own.
 fn read(root: &Path, bare: bool, places: &Places) -> Option<Tree> {
     let mut tree = Tree::new();
     let mut pending = vec![String::new()];
@@ -325,6 +326,9 @@ fn read(root: &Path, bare: bool, places: &Places) -> Option<Tree> {
             if left_out(&path, bare) {
                 continue;
             }
+            if !bare && path == "objects" {
+                return None;
+            }
             let kind = entry.file_type().ok()?;
             if kind.is_dir() {
                 tree.insert(path.clone(), None);
@@ -334,7 +338,7 @@ fn read(root: &Path, bare: bool, places: &Places) -> Option<Tree> {
             if !kind.is_file() {
                 return None;
             }
-            let object = in_git(&path, bare).is_some() && is_object(&path);
+            let object = is_object(&path);
             let mode = mode_of(object, entry.metadata().ok()?.permissions().mode());
             let bytes = match in_git(&path, bare) {
                 Some(_) if object => Vec::new(),

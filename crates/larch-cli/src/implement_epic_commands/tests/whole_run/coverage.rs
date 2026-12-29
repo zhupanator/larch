@@ -32,30 +32,66 @@ use std::{
 /// A scenario: its name and its script on one forge.
 type Scenario = (&'static str, fn(ForgeKind) -> Harness);
 
-/// Every scenario the gate counts.
-const SCENARIOS: &[Scenario] = &[
-    ("admission", admission),
-    ("review calls", review_calls),
-    ("plan to done", plan_to_done),
-    ("a. plan to done", scenario_a),
-    ("b. outages and a red", scenario_b::outages),
-    ("b. every review round", scenario_b::rounds),
-    ("b. every kind of round", scenario_b::round_kinds),
-    ("c. a conflict round", scenario_c),
-    ("d. a lift by each authorization", scenario_d),
-    ("e. a split", scenario_e),
-    ("f. a limited run", scenario_f),
-    ("g. owners in trouble", scenario_g),
-    ("h. work outside steps", scenario_h),
-    ("i. under the debugger", scenario_i),
-    ("j. a move to a patched copy", scenario_j),
-    ("child issues", children),
-    ("6. the body cap's worst case", body_cap),
-    ("7. the finished v58 epic", finished),
-    ("7. the live v58 epic", live),
-    ("8. across the switch", across_the_switch),
-    ("9. a version-58 session drains", drains),
-];
+/// Every scenario the gate counts, each with its test: the gate reads what that
+/// test holds to be right, so neither is there without the other (#10146).
+macro_rules! scenarios {
+    ($($test:ident: $name:literal, $script:path;)*) => {
+        const SCENARIOS: &[Scenario] = &[$(($name, $script)),*];
+
+        #[cfg(test)]
+        mod scenarios {
+            $(#[test]
+            fn $test() {
+                super::passes($name);
+            })*
+        }
+    };
+}
+
+scenarios! {
+    a_run_needs_codex_or_sonnet_and_goes_on_with_one:
+        "admission", admission;
+    the_fake_panel_answers_fails_times_out_and_loses_its_session:
+        "review calls", review_calls;
+    an_epic_of_one_step_runs_from_its_plan_to_done:
+        "plan to done", plan_to_done;
+    scenario_a_runs_an_epic_from_its_plan_to_done:
+        "a. plan to done", scenario_a;
+    scenario_b_goes_through_outages_and_a_red_to_done:
+        "b. outages and a red", scenario_b::outages;
+    scenario_b_takes_every_review_round_to_done:
+        "b. every review round", scenario_b::rounds;
+    scenario_b_takes_every_kind_of_round_to_done:
+        "b. every kind of round", scenario_b::round_kinds;
+    scenario_c_lands_two_steps_through_their_conflict_rounds:
+        "c. a conflict round", scenario_c;
+    scenario_d_lifts_by_each_authorization_and_a_hold_keeps_one:
+        "d. a lift by each authorization", scenario_d;
+    scenario_e_splits_a_step_in_three_and_closes_it_after_all_merge:
+        "e. a split", scenario_e;
+    scenario_f_runs_two_limited_loops_to_done:
+        "f. a limited run", scenario_f;
+    scenario_g_stops_a_late_owner_and_records_a_reply:
+        "g. owners in trouble", scenario_g;
+    scenario_h_puts_the_operators_questions_to_the_panel:
+        "h. work outside steps", scenario_h;
+    scenario_i_tells_the_debugger_while_the_run_goes_on:
+        "i. under the debugger", scenario_i;
+    scenario_j_moves_a_stopped_run_and_finishes_it_on_the_copy:
+        "j. a move to a patched copy", scenario_j;
+    child_issues_follow_the_operators_word:
+        "child issues", children;
+    the_worst_case_folds_on_github_and_fits_on_gitlab:
+        "6. the body cap's worst case", body_cap;
+    the_finished_version_58_epic_migrates_and_reads_done:
+        "7. the finished v58 epic", finished;
+    the_live_version_58_epic_migrates_and_resumes_to_done:
+        "7. the live v58 epic", live;
+    a_version_58_loop_crosses_the_switch_into_a_new_protocol_2_loop:
+        "8. across the switch", across_the_switch;
+    a_version_58_session_drains_and_its_loop_is_refused_and_ended:
+        "9. a version-58 session drains", drains;
+}
 
 /// The verbs the v2 briefs name that no scenario calls yet, each owed by a
 /// scenario still to be written (#9210). The gate fails when a verb outside
@@ -147,7 +183,7 @@ pub fn spawn_in_test<'scope, T: Send + 'scope>(
 /// A scenario's test: the scenario `name` passes on the fake GitHub forge
 /// and on the fake GitLab forge, the two runs side by side, and did on GitHub
 /// what [`LISTED`] says.
-pub fn passes(name: &str) {
+fn passes(name: &str) {
     let (_, scenario) = SCENARIOS
         .iter()
         .find(|(listed, _)| *listed == name)
@@ -195,8 +231,8 @@ fn gate(
 
 #[cfg(test)]
 mod tests {
-    use super::{Done, NOT_YET_CALLED, ONE_RUN_WORK, SCENARIOS, gate, named, plugin_root};
-    use std::{collections::BTreeSet, fs};
+    use super::{Done, NOT_YET_CALLED, ONE_RUN_WORK, SCENARIOS, gate, named};
+    use std::collections::BTreeSet;
 
     /// The verbs that `done` called, without those of the scenario `left_out`.
     fn called(done: &[Done], left_out: Option<&str>) -> BTreeSet<String> {
@@ -206,26 +242,14 @@ mod tests {
             .collect()
     }
 
-    /// The gate reads what each scenario's own test checks, so each must have
-    /// one.
+    /// The gate counts a line for a scenario that a test runs, and no scenario
+    /// under the name of another.
     #[test]
-    fn every_scenario_is_listed_and_has_its_test() {
+    fn each_scenario_has_a_name_and_a_line_of_its_own() {
         let names: Vec<&str> = SCENARIOS.iter().map(|(name, _)| *name).collect();
         let listed: Vec<&str> = Done::listed().iter().map(|done| done.name).collect();
         assert_eq!(listed, names);
-        let folder = plugin_root().join(file!()).with_file_name("");
-        let sources: String = fs::read_dir(folder)
-            .expect("scenarios")
-            .map(|entry| entry.expect("entry").path())
-            .filter(|path| path.extension().is_some_and(|kind| kind == "rs"))
-            .map(|path| fs::read_to_string(path).expect("scenario"))
-            .collect();
-        for name in names {
-            assert!(
-                sources.contains(&format!("passes(\"{name}\");")),
-                "{name} has no test"
-            );
-        }
+        assert_eq!(names.iter().collect::<BTreeSet<_>>().len(), names.len());
     }
 
     /// Rule 11 and acceptances 4 and 5: the gate passes within its work, and

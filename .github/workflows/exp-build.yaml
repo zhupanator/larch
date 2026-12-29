@@ -14,8 +14,30 @@ env:
 jobs:
   # The proposed way: three builds, each handed to shards of its own.
   build-unit:
+    # Hands on the copy that is ready first; every consumer in this run takes that one.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    permissions: {actions: read}
+    outputs: {name: "${{ steps.w.outputs.name }}"}
+    steps:
+      - id: w
+        env: {GH_TOKEN: "${{ github.token }}"}
+        run: |
+          sleep 60
+          while :; do
+            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100" --jq '[.artifacts[]|select(.name|startswith("tests-unit-"))]|sort_by(.created_at)|.[0].name // empty') || n=
+            [ -n "$n" ] && break; sleep 3
+          done
+          echo "RESULT first unit copy $n"; echo "name=$n" >> "$GITHUB_OUTPUT"
+
+  copy-unit:
+    name: copy unit ${{ matrix.copy }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        copy: [a, b, c]
     steps:
       - uses: actions/checkout@v6
         with: {persist-credentials: false}
@@ -39,7 +61,7 @@ jobs:
           (cd "$RUNNER_TEMP"; printf '%s\n' "$GITHUB_SHA" > commit; sha256sum tests.tar.zst commit > SHA256SUMS)
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: tests-unit
+          name: tests-unit-${{ matrix.copy }}
           path: |
             ${{ runner.temp }}/tests.tar.zst
             ${{ runner.temp }}/commit
@@ -49,8 +71,30 @@ jobs:
           if-no-files-found: error
 
   build-integ:
+    # Hands on the copy that is ready first; every consumer in this run takes that one.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    permissions: {actions: read}
+    outputs: {name: "${{ steps.w.outputs.name }}"}
+    steps:
+      - id: w
+        env: {GH_TOKEN: "${{ github.token }}"}
+        run: |
+          sleep 60
+          while :; do
+            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100" --jq '[.artifacts[]|select(.name|startswith("tests-integ-"))]|sort_by(.created_at)|.[0].name // empty') || n=
+            [ -n "$n" ] && break; sleep 3
+          done
+          echo "RESULT first integ copy $n"; echo "name=$n" >> "$GITHUB_OUTPUT"
+
+  copy-integ:
+    name: copy integ ${{ matrix.copy }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        copy: [a, b]
     steps:
       - uses: actions/checkout@v6
         with: {persist-credentials: false}
@@ -74,7 +118,7 @@ jobs:
           (cd "$RUNNER_TEMP"; printf '%s\n' "$GITHUB_SHA" > commit; sha256sum tests.tar.zst commit > SHA256SUMS)
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: tests-integ
+          name: tests-integ-${{ matrix.copy }}
           path: |
             ${{ runner.temp }}/tests.tar.zst
             ${{ runner.temp }}/commit
@@ -84,8 +128,30 @@ jobs:
           if-no-files-found: error
 
   build-rest:
+    # Hands on the copy that is ready first; every consumer in this run takes that one.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    permissions: {actions: read}
+    outputs: {name: "${{ steps.w.outputs.name }}"}
+    steps:
+      - id: w
+        env: {GH_TOKEN: "${{ github.token }}"}
+        run: |
+          sleep 60
+          while :; do
+            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100" --jq '[.artifacts[]|select(.name|startswith("tests-rest-"))]|sort_by(.created_at)|.[0].name // empty') || n=
+            [ -n "$n" ] && break; sleep 3
+          done
+          echo "RESULT first rest copy $n"; echo "name=$n" >> "$GITHUB_OUTPUT"
+
+  copy-rest:
+    name: copy rest ${{ matrix.copy }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        copy: [a, b]
     steps:
       - uses: actions/checkout@v6
         with: {persist-credentials: false}
@@ -109,7 +175,7 @@ jobs:
           (cd "$RUNNER_TEMP"; printf '%s\n' "$GITHUB_SHA" > commit; sha256sum tests.tar.zst commit > SHA256SUMS)
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: tests-rest
+          name: tests-rest-${{ matrix.copy }}
           path: |
             ${{ runner.temp }}/tests.tar.zst
             ${{ runner.temp }}/commit
@@ -131,7 +197,7 @@ jobs:
       - uses: actions/checkout@v6
         with: {persist-credentials: false}
       - uses: ./.github/actions/exp-shard
-        with: {part: unit, shard: "${{ matrix.shard }}", count: "12"}
+        with: {part: unit, artifact: "${{ needs.build-unit.outputs.name }}", shard: "${{ matrix.shard }}", count: "12"}
 
   shard-integ:
     name: integ ${{ matrix.shard }}
@@ -146,7 +212,7 @@ jobs:
       - uses: actions/checkout@v6
         with: {persist-credentials: false}
       - uses: ./.github/actions/exp-shard
-        with: {part: integ, shard: "${{ matrix.shard }}", count: "8"}
+        with: {part: integ, artifact: "${{ needs.build-integ.outputs.name }}", shard: "${{ matrix.shard }}", count: "8"}
 
   shard-rest:
     name: rest ${{ matrix.shard }}
@@ -161,7 +227,7 @@ jobs:
       - uses: actions/checkout@v6
         with: {persist-credentials: false}
       - uses: ./.github/actions/exp-shard
-        with: {part: rest, shard: "${{ matrix.shard }}", count: "2"}
+        with: {part: rest, artifact: "${{ needs.build-rest.outputs.name }}", shard: "${{ matrix.shard }}", count: "2"}
 
   whole-run-git:
     needs: build-unit
@@ -175,7 +241,7 @@ jobs:
       - uses: actions/checkout@v6
         with: {persist-credentials: false}
       - uses: ./.github/actions/exp-shard
-        with: {part: unit, shard: "whole-run-${{ matrix.shard }}", count: "3"}
+        with: {part: unit, artifact: "${{ needs.build-unit.outputs.name }}", shard: "whole-run-${{ matrix.shard }}", count: "3"}
   policy:
     needs: build-integ
     runs-on: ubuntu-24.04
@@ -184,7 +250,7 @@ jobs:
       - uses: actions/checkout@v6
         with: {persist-credentials: false}
       - uses: ./.github/actions/exp-shard
-        with: {part: integ, shard: policy, count: "1"}
+        with: {part: integ, artifact: "${{ needs.build-integ.outputs.name }}", shard: policy, count: "1"}
   doctests:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -223,7 +289,7 @@ jobs:
           esac 2>&1 | tee log
           echo "RESULT ${{ matrix.what }} seconds=$(($(date +%s) - s)) compiled=$(grep -cE ' (Compiling|Checking) ' log)"
   report:
-    needs: [shard-unit, shard-integ, shard-rest, policy, whole-run-git]
+    needs: [build-unit, build-integ, build-rest, shard-unit, shard-integ, shard-rest, policy, whole-run-git]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -231,7 +297,11 @@ jobs:
       - uses: actions/checkout@v6
         with: {persist-credentials: false}
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with: {pattern: "tests-*", path: "${{ runner.temp }}/in"}
+        with: {name: "${{ needs.build-unit.outputs.name }}", path: "${{ runner.temp }}/in/unit"}
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with: {name: "${{ needs.build-integ.outputs.name }}", path: "${{ runner.temp }}/in/integ"}
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with: {name: "${{ needs.build-rest.outputs.name }}", path: "${{ runner.temp }}/in/rest"}
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with: {pattern: "prof-*", path: "${{ runner.temp }}/in"}
       - run: |
@@ -243,7 +313,7 @@ jobs:
       - run: |
           set -euo pipefail
           s=$(date +%s); T=target/llvm-cov-target; mkdir -p $T
-          for part in unit integ rest; do tar --zstd -xf "$RUNNER_TEMP/in/tests-$part/tests.tar.zst" -C $T --strip-components=1 target; done
+          for part in unit integ rest; do tar --zstd -xf "$RUNNER_TEMP/in/$part/tests.tar.zst" -C $T --strip-components=1 target; done
           for d in "$RUNNER_TEMP"/in/prof-*; do n=${d##*/prof-}; mkdir "$RUNNER_TEMP/x"; tar --zstd -xf "$d/prof.tar.zst" -C "$RUNNER_TEMP/x"; rm "$RUNNER_TEMP/x/none.profraw"; for f in "$RUNNER_TEMP"/x/*.profraw; do test -e "$f" || continue; mv "$f" "$T/$n-${f##*/}"; done; rmdir "$RUNNER_TEMP/x"; done
           ls $T/*.profraw | wc -l; du -sh $T
           for n in 1 2 3; do cat "$T/unit-whole-run-$n-whole-run-git.txt.profraw"; done > "$RUNNER_TEMP/git.txt"; rm $T/unit-whole-run-*

@@ -59,6 +59,9 @@ enum PinKind {
     LineNotStartsWith,
     /// No tracked file under `path` matches the regex, except those in `allow`.
     TreeAbsent,
+    /// Git's index has nothing at or below `path`, though a sparse checkout may
+    /// leave it out of the folder. Files that Git doesn't track are allowed.
+    IndexAbsent,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize)]
@@ -236,6 +239,7 @@ fn validate_pin(pin: &Pin, line_number: usize) -> Result<(), LintError> {
         | PinKind::PathAbsent
         | PinKind::PathIsDir
         | PinKind::PathNotDir
+        | PinKind::IndexAbsent
         | PinKind::SameLine => {}
         PinKind::Ordered | PinKind::AdjacentPairCountAtLeast => {
             if pin.needle.is_empty() || pin.needle2.is_empty() {
@@ -289,10 +293,18 @@ fn evaluate(
     if matches!(pin.kind, PinKind::TreeAbsent) {
         return evaluate_tree_absent(repository, pin, findings);
     }
+    if matches!(pin.kind, PinKind::IndexAbsent) {
+        let below = format!("{}/", pin.path);
+        let mut indexed = repository.committed_paths().iter().map(RepoPath::as_str);
+        if indexed.any(|path| path == pin.path || path.starts_with(&below)) {
+            findings.push(finding(pin, 1, "retired path is tracked"));
+        }
+        return Ok(());
+    }
     let path = RepoPath::parse(&pin.path)?;
     let exists = repository.paths().binary_search(&path).is_ok();
     let directory = is_directory(repository, &pin.path);
-    if evaluate_path_contract(repository, pin, exists, directory, findings) {
+    if evaluate_path_contract(pin, exists, directory, findings) {
         return Ok(());
     }
     if !exists {
@@ -366,7 +378,6 @@ fn pin_regex(pin: &Pin) -> Result<Regex, LintError> {
 }
 
 fn evaluate_path_contract(
-    repository: &Repository,
     pin: &Pin,
     exists: bool,
     directory: bool,
@@ -380,12 +391,7 @@ fn evaluate_path_contract(
             true
         }
         PinKind::PathAbsent => {
-            // A sparse checkout leaves files of the index out.
-            let retired = format!("{}/", pin.path);
-            let indexed = repository.committed_paths().iter().any(|path| {
-                path.as_str() == pin.path || path.as_str().starts_with(&retired)
-            });
-            if exists || directory || indexed {
+            if exists || directory {
                 findings.push(finding(pin, 1, "retired path is present"));
             }
             true
@@ -467,6 +473,7 @@ fn evaluate_text_contract(
         | PinKind::PathAbsent
         | PinKind::PathIsDir
         | PinKind::PathNotDir
+        | PinKind::IndexAbsent
         | PinKind::TreeAbsent => unreachable!("path predicates return before source loading"),
     }
     Ok(())

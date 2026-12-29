@@ -3,6 +3,7 @@
 
 use std::collections::BTreeSet;
 use std::fs;
+use std::io::ErrorKind::{NotADirectory, NotFound};
 use std::path::{Path, PathBuf};
 
 use regex::Regex;
@@ -23,9 +24,12 @@ pub fn regex(pattern: &str) -> Regex {
 }
 
 /// Return the names in a directory, sorted, with the directory before each.
+/// A directory that isn't there has none; one that can't be read fails.
 fn list(relative: &str) -> Vec<String> {
-    let Ok(entries) = fs::read_dir(root().join(relative)) else {
-        return Vec::new();
+    let entries = match fs::read_dir(root().join(relative)) {
+        Ok(entries) => entries,
+        Err(error) if matches!(error.kind(), NotFound | NotADirectory) => return Vec::new(),
+        Err(error) => panic!("{relative}: {error}"),
     };
     let mut names: Vec<_> = entries
         .map(|entry| {
@@ -393,7 +397,10 @@ fn shell_harnesses_are_safe_under_pipefail() {
     let pipefail = regex(r"(?m)^\s*(set\s+-[a-zA-Z]*o\s+pipefail|set\s+-[a-zA-Z]*eu?o)");
     let mut checked = 0;
     let mut violations = Vec::new();
-    for path in list("scripts").iter().filter(|path| is_harness(path)) {
+    for path in &list("scripts") {
+        if !is_harness(path) || !kind(path).is_file() {
+            continue;
+        }
         let source = read(path);
         if !pipefail.is_match(&source) {
             continue;

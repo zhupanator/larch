@@ -787,6 +787,34 @@ least-privilege scopes and IAM permissions. Offline tests use local fixtures.
 Live ADC tests are ignored by default, require explicit opt-in, and do not render
 credential headers.
 
+### Credentials that programs inherit
+
+A program that larch starts gets no credential of the caller unless it needs it.
+`crates/larch-core/data/credential-names.mk` lists the variables that hold one.
+The process runner clears the environment, and passes a credential only by a
+typed override. What larch starts without the runner goes through
+`crates/larch-cli/src/child_credentials.rs`, which removes the listed variables:
+
+- Another larch, and a job of `bgjob start`, keep those that the verified-larch
+  allowlist names: the vendors' API keys and the storage credentials (see
+  [Object storage credentials and transport](#object-storage-credentials-and-transport)).
+  So a job sees no `GH_TOKEN`, `GITHUB_TOKEN` or `NPM_TOKEN` of the caller, whatever
+  its command is. `gh` and `glab` use their own logins there.
+- Cargo keeps `CARGO_REGISTRY_TOKEN` and the variables that begin with
+  `CARGO_REGISTRIES_`.
+- Every other program gets none: a repository script that is asked for `--help`,
+  an override for tests, the editor, `make`, `bash`, `which`, and a program asked
+  for its version.
+
+`scripts/larch.sh` passes on what it got, since it starts only standard tools, `gh`,
+which may sign in by `GH_TOKEN`, and larch, which withholds the rest. This guards
+against a program that prints its settings, not against malice: another process of
+the user can still read them.
+
+`larch lint rule subprocess-via-runner` refuses a start that withholds nothing,
+whatever the reason on its line, and code that reads the whole environment in a
+file that isn't listed. `service-ownership` refuses shell code that prints it.
+
 ### Vendor process, descendant, and diagnostic boundary
 
 Every larch-owned Claude, Codex, and Cursor binary launch enters through

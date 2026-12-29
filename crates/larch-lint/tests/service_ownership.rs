@@ -482,18 +482,14 @@ set -e
     );
     repository.commit_all();
 
-    let expected: String = (2..=5)
-        .map(|line| {
-            format!(
-                "scripts/show.sh:{line}: prints the values of the whole environment, which can hold credentials; list names only\n"
-            )
-        })
-        .collect();
+    let expected = [2, 3, 4, 5].map(|line| {
+        format!("scripts/show.sh:{line}: prints the values of the whole environment, which can hold credentials; list names only\n")
+    });
     TempRepo::command_from(repository.path())
         .args(["rule", "service-ownership"])
         .assert()
         .code(1)
-        .stdout(expected)
+        .stdout(expected.concat())
         .stderr("");
 }
 

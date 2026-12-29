@@ -274,14 +274,16 @@ fn a_moved_target_is_an_owners(kind: ForgeKind) {
     for closed in [false, true] {
         let owner = clean_panel(kind);
         transferred(&owner);
-        {
-            let mut state = owner.world.forge.state();
-            let change = state.changes.get_mut(&owner.pr).expect("pr");
-            if closed {
-                change.state = ChangeState::Closed;
-            } else {
-                change.base = "other".to_owned();
-            }
+        if closed {
+            (owner.world.forge.state().changes)
+                .get_mut(&owner.pr)
+                .expect("pr")
+                .state = ChangeState::Closed;
+        } else {
+            (owner.world.forge.state().changes)
+                .get_mut(&owner.pr)
+                .expect("pr")
+                .base = "other".to_owned();
         }
         advance(&owner);
         let said = handback(&owner, "next");

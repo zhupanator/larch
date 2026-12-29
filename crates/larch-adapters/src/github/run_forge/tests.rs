@@ -790,14 +790,13 @@ mod github_run_forge_tests {
             .read_change("o/r#7")
             .await
             .expect("owed");
-        // GitHub says `clean` where no rule wants the PR up to date.
         assert!(
             matches!(&owed.mergeable, Mergeability::ReviewRequired(review)
                 if review.kind == ReviewKind::Approval),
             "a stale base hides no owed review: {:?}",
             owed.mergeable
         );
-        assert!(!owed.behind);
+        assert!(owed.behind, "the base branch's rules can't be read here");
     }
 
     /// GitHub says `blocked` of a PR that owes a review, and hides that it is
@@ -820,15 +819,22 @@ mod github_run_forge_tests {
             json!({"enforce_admins": {"enabled": false},
                 "required_status_checks": {"strict": strict, "contexts": []}})
         };
-        for (protection, rules, behind) in [
+        for (state, protection, rules, behind) in [
             (classic(false), checks(false), false),
             (classic(true), checks(false), true),
             (classic(false), checks(true), true),
             (classic(false), json!({"message": "no list"}), true),
-        ] {
-            let case = format!("{protection} {rules}");
+        ]
+        .into_iter()
+        .flat_map(|(protection, rules, behind)| {
+            ["blocked", "clean"].map(|state| (state, protection.clone(), rules.clone(), behind))
+        }) {
+            let case = format!("{state} {protection} {rules}");
             let mut answers = main_with(protection, rules);
             for answer in &mut answers {
+                if answer.1 == "/repos/o/r/pulls/7" {
+                    answer.3["mergeable_state"] = json!(state);
+                }
                 if answer.1 == approval_compare("main") {
                     answer.3 = json!({"behind_by": 2, "merge_base_commit": {"sha": "m"}});
                 }

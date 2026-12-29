@@ -1634,16 +1634,15 @@ impl<'a> GitHubRunForge<'a> {
         let mut mergeable = mergeability(&status, review, open_thread(&extra));
         // GitHub merges a clean PR as it is, its base stale or not. A stale
         // one still reads as owing the review it owes.
-        let clean = mergeable == Mergeability::Clean;
         if lacks_tip
-            && clean
+            && mergeable == Mergeability::Clean
             && let owed @ Mergeability::ReviewRequired(_) =
                 mergeability("behind", review, open_thread(&extra))
         {
             mergeable = owed;
         }
         // Any other state may hide that the base branch wants it up to date.
-        let behind = lacks_tip && !clean;
+        let behind = lacks_tip && mergeable != Mergeability::Clean;
         Ok((
             ChangeRequest {
                 reference: reference.to_owned(),

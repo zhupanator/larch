@@ -13,6 +13,10 @@ crate-local tests where the dependency graph permits it.
   the program's own text beside it, in `<path>.text`. A shell harness sources
   `crates/larch-test-support/isolation/write-program.sh` for the same. A test
   whose subject is an updated executable calls `replace_program`.
+- `link_program` installs a program that Cargo built, `larch` above all, as a
+  symbolic link. No test copies one, unless a regular file is its subject:
+  macOS checks each new or changed executable file when it first runs, which
+  takes seconds for `larch`, also after a hard link to it is made.
 - `TestEnvironment` builds a complete child environment without changing the
   test process. Call `env_clear` before applying its iterator to a command.
 - `TestClock` implements the core wall, monotonic, and async clock ports.
@@ -30,8 +34,8 @@ crate-local tests where the dependency graph permits it.
   or more on the machine's clock says why, at the wait.
 - `FakeProcessRunner` records typed requests and returns queued outcomes.
   `ProcessOutputBuilder` creates byte-exact success and failure results.
-- `VendorProcessHarness` installs the Cargo-built fake `claude`, `codex`, and
-  `cursor` binaries on a private complete `PATH`. `VendorScript` replays ordered
+- `VendorProcessHarness` links the Cargo-built fake `claude`, `codex`, and
+  `cursor` binaries into a private complete `PATH`. `VendorScript` replays ordered
   stdout and stderr chunks, bounded inter-chunk delays, an exit code, or a
   never-exit process. A never-exit script may spawn a chain of at most two
   descendants in separate process groups and record their PIDs so timeout tests

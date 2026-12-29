@@ -4190,12 +4190,8 @@ fn bootstrap_invoke_stdout_is_pinned_for_fresh_and_resume_paths() {
     let bin = fixture.root.join("bin");
     fs::create_dir_all(&bin).expect("create fixture binary directory");
     let fixture_binary = bin.join("larch");
-    fs::copy(&fixture.binary, &fixture_binary).expect("copy fixture binary");
-    let mut permissions = fs::metadata(&fixture_binary)
-        .expect("read fixture binary metadata")
-        .permissions();
-    permissions.set_mode(0o755);
-    fs::set_permissions(&fixture_binary, permissions).expect("make fixture binary executable");
+    larch_test_support::link_program(&fixture.binary, &fixture_binary)
+        .expect("link fixture binary");
 
     let bootstrap_session = fixture.root.join("bootstrap-session");
     let fresh = run_bootstrap_invoke(&fixture, &bootstrap_session, "initial");
@@ -4277,12 +4273,8 @@ fn bootstrap_invoke_clean_install_runs_native_plan_coder_and_tail() {
     let bin = fixture.root.join("bin");
     fs::create_dir_all(&bin).expect("create fixture binary directory");
     let fixture_binary = bin.join("larch");
-    fs::copy(&fixture.binary, &fixture_binary).expect("copy fixture binary");
-    let mut permissions = fs::metadata(&fixture_binary)
-        .expect("read fixture binary metadata")
-        .permissions();
-    permissions.set_mode(0o755);
-    fs::set_permissions(&fixture_binary, permissions).expect("make fixture binary executable");
+    larch_test_support::link_program(&fixture.binary, &fixture_binary)
+        .expect("link fixture binary");
 
     let session = fixture.root.join("bootstrap-full-session");
     fs::create_dir_all(&session).expect("create bootstrap session");

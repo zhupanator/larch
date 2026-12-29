@@ -5,13 +5,9 @@ checks_run_commands::tests::private_file_tests::a_signal_while_the_logs_are_read
 implement_epic_commands::review_first::dispatch::tests::the_start_of_the_job_needs_its_owner	-	self	2	runs itself again in a process with an environment of its own
 implement_epic_commands::review_first::dispatch::tests::the_start_of_the_job_needs_its_owner	child	daemon	0-1	runs itself again with an owner of the job and without one, which starts none
 implement_epic_commands::review_first::dispatch::tests::the_start_of_the_job_needs_its_owner	child	ps	0-1	runs itself again with an owner of the job and without one, which starts none
-implement_epic_commands::scripted::tests::a_failed_clone_shows_all_that_git_printed	-	git	1	the text of git's own error
 implement_epic_commands::tests::elsewhere::elsewhere_tests::clean_reads_the_clone_whatever_the_environment_names	-	self	1	runs itself again in a process with an environment of its own
 implement_epic_commands::tests::epic_locks::epic_locks_tests::the_loops_process_is_found_past_the_shells	-	ps	5	asks the system about a real process
 implement_epic_commands::tests::epic_locks::epic_locks_tests::the_loops_process_is_found_past_the_shells	-	sh	1	a live process of a job or a script that larch starts
-implement_epic_commands::tests::real_trees::real_trees_tests::a_conflict_of_table_rows_alone_is_the_same_change	with-git	git	27	what the installed git does under a user's hooks and environment
-implement_epic_commands::tests::real_trees::real_trees_tests::a_merged_prs_recorded_base_serves_and_the_clone_is_removed	with-git	git	32	what the installed git does under a user's hooks and environment
-implement_epic_commands::tests::real_trees::real_trees_tests::the_users_hooks_and_the_callers_environment_reach_no_temporary_repository	-	self	1	runs two tests again in a process with a user's hooks and environment
 implement_epic_commands::tests::review_cli::review_cli_tests::a_claude_login_replaced_within_a_session_stops_the_next_call	-	self	1	runs itself again in a process with an environment of its own
 implement_epic_commands::tests::review_cli::review_cli_tests::a_conversation_adopted_after_the_first_call_is_not_the_accounts	-	self	1	runs itself again in a process with an environment of its own
 implement_epic_commands::tests::review_cli::review_cli_tests::a_failed_first_start_leaves_the_epic_to_any_account	-	self	1	runs itself again in a process with an environment of its own
@@ -33,25 +29,8 @@ implement_epic_commands::tests::scripted_owner::scripted_owner_tests::with_real_
 implement_epic_commands::tests::scripted_owner::scripted_owner_tests::with_real_programs::with_real_programs_tests::a_scripted_owner_lands_its_step_on_github	-	git	37	the owner's whole way with the installed git and real programs, once a forge
 implement_epic_commands::tests::scripted_owner::scripted_owner_tests::with_real_programs::with_real_programs_tests::a_scripted_owner_lands_its_step_on_github	-	make	2	the owner's whole way with the installed git and real programs, once a forge
 implement_epic_commands::tests::scripted_owner::scripted_owner_tests::with_real_programs::with_real_programs_tests::a_scripted_owner_lands_its_step_on_github	-	sh	1	the owner's whole way with the installed git and real programs, once a forge
-patch_commands::tests::patch_commands_tests::a_copy_below_a_linked_state_directory_is_built_used_and_listed	-	bash	1	what larch.sh and the printed commands do in bash
-patch_commands::tests::patch_commands_tests::a_copy_runs_through_its_own_launcher_beside_an_unchanged_release	-	bash	4	what larch.sh and the printed commands do in bash
-patch_commands::tests::patch_commands_tests::sessions_on_a_copy_and_on_the_release_run_side_by_side_under_two_accounts	-	bash	16	what larch.sh and the printed commands do in bash
-patch_commands::tests::patch_commands_tests::the_launcher_refuses_an_override_and_a_foreign_root	-	bash	15	what larch.sh and the printed commands do in bash
-patch_commands::tests::patch_commands_tests::the_launcher_refuses_changed_evidence_before_it_runs_the_copy	-	bash	13	what larch.sh and the printed commands do in bash
-patch_commands::tests::patch_commands_tests::use_prints_the_exact_call_and_what_to_read_or_restart_for	-	bash	1	what larch.sh and the printed commands do in bash
 pr_commands::coverage_tests::compact::lifecycle_commands_cover_git_and_github_success_paths	-	self	4	runs itself again in a process with an environment of its own
 rejected_analysis_commands::tests::a_live_run_stores_its_ledger_and_verdicts_where_calibration_reads_them	-	self	1	runs itself again in a process with an environment of its own
-release_build::tests::a_build_that_fails_after_the_compile_is_continued_by_the_next_call	-	cargo	8	the build stops, retries and cleans up after stand-ins of its tools
-release_build::tests::a_build_that_fails_after_the_compile_is_continued_by_the_next_call	-	larch	2	the build stops, retries and cleans up after stand-ins of its tools
-release_build::tests::a_cancelled_cargo_call_stops_with_every_process_below_it	-	cargo	1	the build stops, retries and cleans up after stand-ins of its tools
-release_build::tests::a_cargo_call_sees_only_its_own_environment_and_never_starts_after_a_cancellation	-	cargo	2	the build stops, retries and cleans up after stand-ins of its tools
-release_build::tests::a_cargo_call_that_kills_itself_leaves_no_work_for_the_next_call	-	cargo	2	the build stops, retries and cleans up after stand-ins of its tools
-release_build::tests::a_finished_archive_is_reused_only_for_its_own_commit_and_unchanged	-	larch	4	the build stops, retries and cleans up after stand-ins of its tools
-release_build::tests::a_release_compiles_the_executable_and_starts_no_test	-	cargo	2	the build stops, retries and cleans up after stand-ins of its tools
-release_build::tests::only_a_failure_that_says_nothing_against_the_executable_keeps_the_work	-	cargo	10	the build stops, retries and cleans up after stand-ins of its tools
-release_build::tests::only_a_failure_that_says_nothing_against_the_executable_keeps_the_work	-	codesign	1	the build stops, retries and cleans up after stand-ins of its tools
-release_build::tests::only_a_failure_that_says_nothing_against_the_executable_keeps_the_work	-	lipo	8	the build stops, retries and cleans up after stand-ins of its tools
-release_build::tests::only_a_failure_that_says_nothing_against_the_executable_keeps_the_work	-	otool	6	the build stops, retries and cleans up after stand-ins of its tools
 unit_test_starts::tests::a_start_by_larchs_own_runner_fails_the_run	-	self	1	runs itself again with a start that fails the run
 unit_test_starts::tests::each_listed_test_is_one_of_this_executable	-	self	1	asks itself for its tests
 validate_merged_commands::tests::prepare_selects_squash_merges_from_a_history_without_merge_commits	-	self	1	runs itself again in a process with an environment of its own

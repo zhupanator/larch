@@ -15,7 +15,9 @@ use std::{
 
 mod job_groups;
 mod stop_evidence;
-pub use job_groups::{EVIDENCE_NOT_STORED, JobGroups, JobStopRequest, ProcessRow, STOP_TIME_LIMIT};
+pub use job_groups::{
+    EVIDENCE_NOT_STORED, JobGroups, JobStopRequest, Members, ProcessRow, STOP_TIME_LIMIT,
+};
 
 /// Field count for `ps -o lstart=` (weekday month day time year).
 pub const PS_LSTART_FIELD_COUNT: usize = 5;
@@ -354,24 +356,22 @@ pub trait ProcessIdentityHost {
     ///
     /// The table is of no single moment, so it alone proves no absence: a group
     /// can be missing that had a member all the time. [`Self::members_checked`]
-    /// misses nobody.
+    /// can prove one.
     ///
     /// The default fails closed: a host that cannot answer proves no absence.
     fn process_table(&self) -> Option<Vec<ProcessRow>> {
         None
     }
-    /// Every live process of `sessions` and of `groups`, or `None` when somebody
-    /// may be missing.
+    /// The live processes of `sessions` and of `groups`, and whether nobody can be
+    /// missing.
     ///
     /// The default is for hosts whose table is of one moment.
-    fn members_checked(
-        &self,
-        sessions: &BTreeSet<i32>,
-        groups: &BTreeSet<i32>,
-    ) -> Option<Vec<ProcessRow>> {
-        let mut rows = self.process_table()?;
+    fn members_checked(&self, sessions: &BTreeSet<i32>, groups: &BTreeSet<i32>) -> Members {
+        let Some(mut rows) = self.process_table() else {
+            return Members::default();
+        };
         rows.retain(|row| row.is_member(sessions, groups));
-        Some(rows)
+        Members { rows, whole: true }
     }
     /// Full process table as `(pid, command)` rows, or `None` when it could not
     /// be read whole.

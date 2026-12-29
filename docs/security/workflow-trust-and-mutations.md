@@ -796,10 +796,14 @@ reported as unverified and never signaled. An unreadable process table proves
 nothing, and one cut short by the output limit counts as unreadable. The table
 that `ps` prints is of no single moment: a process may start another one and end
 while it is read, and neither is in it then. So larch also asks the kernel who is
-in the job's sessions, again and again until it names nobody new, for at most half
-a second. Only a table completed that way proves an absence, and without an answer
-it counts as unreadable (#10202). In each case the teardown fails as below. A descendant that left the session and whose
-parent exited before any look is not found.
+in the job's sessions, and reads everybody again until two readings are like the
+one before, for at most half a second. Only that proves an absence; otherwise the
+table counts as unreadable (#10202). Whoever may be the job's but isn't proven to
+be, such as a new group in a session that a process of the job made, is reported
+as unverified and never signaled. In each case the teardown fails as below. A
+descendant that left the session and whose parent exited before any look is not
+found, and neither is a process that Linux hides from the user, with `/proc`
+mounted `hidepid`.
 
 An identity captured during a stop is kept only when a second process table,
 read after the capture, still proves that process to be the job's, so a PID

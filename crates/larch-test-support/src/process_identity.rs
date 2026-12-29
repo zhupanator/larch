@@ -12,7 +12,7 @@ use std::{
 };
 
 use larch_core::{
-    IdentityProbeOutput, ProcessBirthIdentity, ProcessBirthIdentityProbeOutput,
+    IdentityProbeOutput, Members, ProcessBirthIdentity, ProcessBirthIdentityProbeOutput,
     ProcessIdentityHost, RecordedProcessIdentity, RegistryEntry, TerminateSignal, epoch_now,
     result_env_path,
 };
@@ -384,14 +384,10 @@ impl ProcessIdentityHost for FakeProcessHost {
         Some(rows)
     }
 
-    fn members_checked(
-        &self,
-        sessions: &BTreeSet<i32>,
-        groups: &BTreeSet<i32>,
-    ) -> Option<Vec<larch_core::ProcessRow>> {
+    fn members_checked(&self, sessions: &BTreeSet<i32>, groups: &BTreeSet<i32>) -> Members {
         let mut rows = self.rows();
         rows.retain(|row| row.is_member(sessions, groups));
-        Some(rows)
+        Members { rows, whole: true }
     }
 
     fn signal_process(&self, pid: i32, _signal: TerminateSignal) -> bool {

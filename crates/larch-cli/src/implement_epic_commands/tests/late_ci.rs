@@ -472,7 +472,13 @@ mod late_ci_tests {
         agree(&head());
         let lines = landed(&world);
         assert_eq!(lines.last(), Some(&blocked));
-        for _ in 0..2 {
+        let asked = world.run.table().expect("table");
+        let asked = asked.get("s1").expect("s1").note.clone();
+        // A rule added since, with either separator, hides no mark (#10081).
+        for separator in ["; ", " ; "] {
+            let mut table = world.run.table().expect("table");
+            table.get_mut("s1").expect("s1").note = format!("{asked}{separator}a rule");
+            world.run.save_table(&table).expect("save");
             let again = record(&lines);
             assert_eq!(again, [recorded.clone(), "question s1 q1".to_owned()]);
         }

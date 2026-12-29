@@ -7,6 +7,7 @@
 //! question's failed add under its ref, and lets an approval row gain holds
 //! or become an author row.
 
+use super::lift::{note_parts, note_without, with_note};
 use super::table::{StateTable, StepKind, WaitingKind, WaitingRow, one_line};
 use super::timeline::{Answer, Ask};
 
@@ -33,13 +34,11 @@ pub fn question_number(reference: &str) -> Option<u32> {
 const NOTE_HOLDS: &str = "holds: ";
 
 /// The steps a person step's `note` records that it holds (#9773): its part
-/// `holds: <steps or ->`, the note's parts split at `; `. `None` when the
+/// `holds: <steps or ->`, one of [`note_parts`]. `None` when the
 /// note records nothing.
 #[must_use]
 pub fn person_holds(note: &str) -> Option<Vec<&str>> {
-    let steps = note
-        .split("; ")
-        .find_map(|part| part.strip_prefix(NOTE_HOLDS))?;
+    let steps = note_parts(note).find_map(|part| part.strip_prefix(NOTE_HOLDS))?;
     Some(
         steps
             .split(',')
@@ -53,18 +52,13 @@ pub fn person_holds(note: &str) -> Option<Vec<&str>> {
 /// none, in place of what it recorded before; its other parts stay.
 #[must_use]
 pub fn note_holding(note: &str, holds: &[String]) -> String {
-    let mut parts: Vec<String> = note
-        .split("; ")
-        .filter(|part| !part.is_empty() && !part.starts_with(NOTE_HOLDS))
-        .map(str::to_owned)
-        .collect();
+    let kept = note_without(note, |part| part.is_empty() || part.starts_with(NOTE_HOLDS));
     let steps = if holds.is_empty() {
         "-".to_owned()
     } else {
         holds.join(",")
     };
-    parts.push(format!("{NOTE_HOLDS}{steps}"));
-    parts.join("; ")
+    with_note(&kept, &format!("{NOTE_HOLDS}{steps}"))
 }
 
 /// Whether `log`, a step's timeline, says the step was held for `person`.
@@ -829,6 +823,22 @@ mod tests {
             (person.logs[0].step.as_str(), person.logs[0].line.as_str()),
             ("s2", "- t escalate: held for p1: sign")
         );
+    }
+
+    /// #10081: what a person step holds is found and replaced with either
+    /// separator before and after it.
+    #[test]
+    fn a_notes_holds_read_back_with_either_separator() {
+        assert_eq!(note_holding("", &holds(&["a"])), "holds: a");
+        for before in ["; ", " ; "] {
+            for after in ["; ", " ; "] {
+                let note = format!("ask Ann; she knows{before}holds: a,b{after}a rule");
+                assert_eq!(person_holds(&note), Some(vec!["a", "b"]), "{note}");
+                let noted = note_holding(&note, &holds(&["c"]));
+                assert_eq!(noted, "ask Ann; she knows ; a rule ; holds: c");
+                assert_eq!(person_holds(&noted), Some(vec!["c"]));
+            }
+        }
     }
 
     #[test]

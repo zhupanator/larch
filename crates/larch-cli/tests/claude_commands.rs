@@ -6,8 +6,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-#[cfg(unix)]
-use std::os::unix::fs::PermissionsExt as _;
 
 use assert_cmd::Command;
 use predicates::prelude::*;
@@ -32,9 +30,7 @@ fn claude_fixture(root: &Path, body: &str) {
     let bin = root.join("bin");
     fs::create_dir_all(&bin).expect("fixture bin");
     let executable = bin.join("claude");
-    write(&executable, body);
-    fs::set_permissions(&executable, fs::Permissions::from_mode(0o755))
-        .expect("fixture executable permissions");
+    larch_test_support::write_program(&executable, body);
 }
 
 #[cfg(unix)]

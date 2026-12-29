@@ -2,7 +2,6 @@ use std::{
     ffi::{OsStr, OsString},
     fmt::Write as _,
     fs,
-    os::unix::fs::PermissionsExt as _,
     path::{Path, PathBuf},
     process::{Command as ProcessCommand, Output},
 };
@@ -86,14 +85,9 @@ fn larch() -> Command {
 fn authenticated_gh(token: &str) -> tempfile::TempDir {
     let directory = tempfile::tempdir().expect("fake gh directory");
     let executable = directory.path().join("gh");
-    fs::write(
-        &executable,
-        format!(
+    larch_test_support::write_program(&executable, &format!(
             "#!/bin/sh\n[ -z \"${{LARCH_GH_TOKEN:-}}\" ] || exit 3\n[ -z \"${{GH_TOKEN:-}}\" ] || exit 3\n[ -z \"${{GITHUB_TOKEN:-}}\" ] || exit 3\n[ \"$1\" = auth ] && [ \"$2\" = token ] || exit 2\n[ \"$3\" = --hostname ] && [ \"$4\" = github.com ] || exit 2\nprintf '%s\\n' '{token}'\n"
-        ),
-    )
-    .expect("fake gh");
-    fs::set_permissions(&executable, fs::Permissions::from_mode(0o755)).expect("fake gh mode");
+        ));
     directory
 }
 

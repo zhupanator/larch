@@ -4,7 +4,10 @@
 //! both fake forges, with fake CLIs and fake transcripts.
 #[cfg(test)]
 mod work_outside_tests {
-    use super::super::{World, block_on, fake_clis::FakeClis, names};
+    use super::super::{
+        World, block_on, names,
+        review_cli::review_cli_tests::programs::{Called, Programs, Reply},
+    };
     use crate::implement_epic_commands::{
         BriefArgs, ContextArgs, ImplementEpicCommand, Outcome, ReviewCliArgs, WorkRoundArgs,
         checkpoint::checkpoint,
@@ -31,7 +34,6 @@ mod work_outside_tests {
         ffi::OsString,
         fmt::Write as _,
         fs,
-        os::unix::fs::PermissionsExt,
         path::{Path, PathBuf},
     };
 
@@ -47,7 +49,7 @@ mod work_outside_tests {
         world: World,
         bin: PathBuf,
         record: PathBuf,
-        clis: FakeClis,
+        clis: Programs,
         brief: PathBuf,
         inputs: Vec<PathBuf>,
         transcripts: PathBuf,
@@ -96,22 +98,52 @@ mod work_outside_tests {
             .collect();
         let setup = Setup {
             bin: scratch.join("bin"),
-            clis: FakeClis::new(scratch.join("record"), THREAD, CHAT),
+            clis: Programs::default(),
             record: scratch.join("record"),
             transcripts: scratch.join("transcripts"),
             world,
             brief,
             inputs,
         };
-        setup.codex_says("result: agreed");
+        setup.fake_codex();
         setup.fake_cursor("result: agreed");
         setup.agent("s1", "session 1", 1_000, None, Some("t-work"));
         setup
     }
 
+    /// The fake Codex: it records its arguments, directory and prompt beside
+    /// `record`, and answers `<record>.answer`, thread `THREAD`, one turn's usage.
+    fn codex(record: &Path, called: &Called) -> Reply {
+        let at = |name: &str| record.with_extension(name);
+        let calls = fs::read_to_string(at("args")).unwrap_or_default();
+        let arguments = &called.arguments;
+        fs::write(at("args"), format!("{calls}{}\n", arguments.join(" "))).expect("args");
+        let directory = fs::canonicalize(&called.directory).expect("directory");
+        fs::write(at("pwd"), format!("{}\n", directory.display())).expect("pwd");
+        fs::write(at("stdin"), &called.stdin).expect("stdin");
+        let out = arguments
+            .iter()
+            .position(|argument| argument == "--output-last-message");
+        let out = &arguments[out.expect("an answer's file") + 1];
+        fs::copy(at("answer"), out).expect("answer");
+        let started = json!({"type": "thread.started", "thread_id": THREAD});
+        let turn = json!({"type": "turn.completed",
+            "usage": {"input_tokens": 10, "cached_input_tokens": 4, "output_tokens": 3}});
+        Reply::says(format!("{started}\n{turn}\n"))
+    }
+
     impl Setup {
         fn dir(&self) -> PathBuf {
             self.world.run.dir.join("steps/@q6")
+        }
+
+        /// Codex answers that the reviewer agreed.
+        fn fake_codex(&self) {
+            let record = self.record.clone();
+            self.clis.answer("codex", move |called| {
+                std::future::ready(codex(&record, &called))
+            });
+            self.codex_says("result: agreed");
         }
 
         /// The CLIs as programs in `bin`, for a test of what their processes
@@ -133,9 +165,7 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
             .replace("RECORD", &self.record.display().to_string())
             .replace("THREAD", THREAD);
             for (name, script) in [("codex", script), ("cursor", cursor)] {
-                let path = self.bin.join(name);
-                fs::write(&path, script).expect("fake CLI");
-                fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod");
+                larch_test_support::write_program(&self.bin.join(name), &script);
             }
         }
 
@@ -153,6 +183,14 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
                 "session_id": CHAT});
             let json = self.record.with_extension("cursor.json");
             fs::write(&json, result.to_string()).expect("cursor answer");
+            self.clis.answer("cursor", move |called| {
+                let creates = called.arguments.iter().any(|name| name == "create-chat");
+                std::future::ready(Reply::says(if creates {
+                    format!("{CHAT}\n")
+                } else {
+                    result.to_string()
+                }))
+            });
         }
 
         /// An agent `agent-<id>` described `description` with one Opus
@@ -693,7 +731,9 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
         for kind in KINDS {
             let setup = setup(kind, 2);
             setup.answered("codex", 1);
-            setup.clis.codex_fails("Error: no conversation found\n");
+            setup.clis.answer("codex", |_| {
+                std::future::ready(Reply::exits(1, "Error: no conversation found"))
+            });
             let outcome = setup.call(&setup.args("codex", 2, 1)).expect("a call");
             assert_eq!(outcome.code, 2, "{:?}", outcome.lines);
             assert!(
@@ -706,8 +746,7 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
                 format!("{THREAD}\n")
             );
             setup.checkpoint();
-            setup.clis.codex_answers();
-            setup.codex_says("result: agreed");
+            setup.fake_codex();
             let outcome = setup.call(&setup.args("codex", 2, 2)).expect("the retry");
             assert_eq!(
                 last(&outcome),
@@ -756,7 +795,9 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
         let refused = setup.call(&setup.args("codex", 1, 1)).expect("a call");
         assert_eq!(refused.code, 2, "{:?}", refused.lines);
         setup.checkpoint();
-        setup.clis.codex_fails("connection reset by peer\n");
+        setup.clis.answer("codex", |_| {
+            std::future::ready(Reply::exits(1, "connection reset by peer"))
+        });
         let at_the_row = std::future::poll_fn(|_| {
             if setup.statuses().len() == 2 {
                 std::task::Poll::Ready(())
@@ -769,8 +810,7 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
         assert_eq!(stopped.code, 143, "{:?}", stopped.lines);
         assert_eq!(setup.statuses(), ["failed", "failed"]);
         setup.checkpoint();
-        setup.clis.codex_answers();
-        setup.codex_says("result: agreed");
+        setup.fake_codex();
         let outcome = setup.call(&retry).expect("the retry");
         assert_eq!(last(&outcome), "wrote answer-1-codex.md");
         let prompt = fs::read_to_string(setup.record.with_extension("stdin")).expect("prompt");
@@ -982,7 +1022,11 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
             },
         );
         let total = cli::total_file_name(Role::Review, "1", 1, None, &line);
-        setup.clis.codex_makes(setup.dir().join(&total));
+        let (record, blocking) = (setup.record.clone(), setup.dir().join(&total));
+        setup.clis.answer("codex", move |called| {
+            fs::create_dir(&blocking).expect("a directory in its place");
+            std::future::ready(codex(&record, &called))
+        });
         let outcome = setup.call(&setup.args("codex", 1, 1)).expect("a call");
         assert_eq!(last(&outcome), "wrote answer-1-codex.md");
         let unrecorded = format!("unrecorded the Codex total {total} could not be written: ");

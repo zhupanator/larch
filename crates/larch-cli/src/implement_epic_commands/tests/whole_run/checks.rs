@@ -23,9 +23,10 @@ mod checks_tests {
     const HOST_CHARS: usize = 10_000;
     /// The lines `| tail` leaves.
     const TAIL: usize = 5;
-    /// The length of the step's path. The answer names the path and shows less
-    /// output the longer it is, so it may not follow the machine's.
-    const STEP_PATH: usize = 160;
+    /// The length of the step's path and of the checkout's. The answer names the
+    /// first and shows less output the longer it is, and each page names both,
+    /// so neither may follow the machine's.
+    const PATH_LENGTH: usize = 160;
     /// What GNU make 4 names before the failed target, and make 3.81 doesn't.
     const MAKE_PLACE: &str = "Makefile:2: ";
 
@@ -107,11 +108,14 @@ mod checks_tests {
     fn row(case: &Case) -> String {
         let home = tempfile::tempdir().expect("home"); // lint-tempfile-dir: ok a test's own directory
         let place = home.path().canonicalize().expect("real path");
-        let padding = (STEP_PATH - 1)
+        let padding = (PATH_LENGTH - 1)
             .checked_sub(place.as_os_str().len())
             .filter(|left| *left > 0)
             .expect("a temporary directory of a shorter path");
-        let (repo, step) = (place.join("repo"), place.join("s".repeat(padding)));
+        let (repo, step) = (
+            place.join("r".repeat(padding)),
+            place.join("s".repeat(padding)),
+        );
         for part in ["objects", "refs"] {
             fs::create_dir_all(repo.join(".git").join(part)).expect("repo");
         }

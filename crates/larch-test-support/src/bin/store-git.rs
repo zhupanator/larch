@@ -4,7 +4,7 @@
 
 use std::{env, fs, path::Path, process::ExitCode};
 
-use larch_test_support::{StoredGit, answer_differences, archive_differences, settled_answers};
+use larch_test_support::{StoredAnswers, StoredGit, archive_differences};
 
 fn main() -> ExitCode {
     let arguments: Vec<String> = env::args().skip(1).collect();
@@ -71,21 +71,32 @@ fn main() -> ExitCode {
 
 /// Store the `collected` answers of the whole runs, or compare them.
 fn whole_run(check: bool, collected: &Path) -> Result<ExitCode, String> {
+    const PATH: &str = "test_data/git/whole-run.txt";
     let read = |path: &Path| {
         fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))
     };
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test_data/git/whole-run.txt");
-    let new = settled_answers(&read(collected)?)?;
+    let whole = |answers: StoredAnswers| {
+        let folder = tempfile::tempdir().map_err(|error| error.to_string())?;
+        answers.verify_packs(folder.path()).map(|()| answers)
+    };
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join(PATH);
+    let new = StoredAnswers::collected(&read(collected)?).and_then(whole)?;
     if !check {
-        fs::write(&path, new).map_err(|error| format!("{}: {error}", path.display()))?;
+        fs::write(&path, new.text()).map_err(|error| format!("{PATH}: {error}"))?;
         return Ok(ExitCode::SUCCESS);
     }
-    let lines = answer_differences(&read(&path)?, &new);
+    let again = "run `make store-whole-run-git`";
+    let lines = StoredAnswers::stored(&read(&path)?)
+        .and_then(whole)
+        .map_err(|why| format!("{PATH}: {why}\n{again}"))?
+        .differences(&new);
     for line in &lines {
         println!("{line}");
     }
     if lines.is_empty() {
         return Ok(ExitCode::SUCCESS);
     }
-    Err("test_data/git/whole-run.txt differs: run `make store-whole-run-git`".to_owned())
+    Err(format!("{PATH} differs: {again}"))
 }

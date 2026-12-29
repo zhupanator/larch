@@ -4,7 +4,7 @@ mod clone_tests {
     use super::super::{World, block_on, names};
     use crate::implement_epic_commands::{
         BriefArgs, CloneArgs, Run,
-        clone::{Git, clone_step, clone_verb, printed},
+        clone::{Git, clone_step, clone_verb, finished_clone, printed},
         steps,
     };
     use larch_adapters::{CloneRequest, GitUrl};
@@ -16,7 +16,9 @@ mod clone_tests {
             table::{StateTable, Step, StepKind},
         },
     };
-    use larch_test_support::{FakeProcessRunner, GitFixture, GitRepository, ProcessOutputBuilder};
+    use larch_test_support::{
+        FakeProcessRunner, GitFixture, GitRepository, ProcessOutputBuilder, StoredGit,
+    };
     use std::{
         path::{Path, PathBuf},
         sync::Arc,
@@ -729,6 +731,22 @@ mod clone_tests {
                 assert_eq!(took, moved);
             }
         }
+    }
+
+    /// Which clone lends came from the order of the directory, which differs
+    /// between file systems (#10146).
+    #[test]
+    fn of_several_finished_clones_the_first_by_name_lends() {
+        let scratch = tempfile::tempdir().expect("scratch");
+        let served = scratch.path().join("served.git").display().to_string();
+        for name in ["s1-3", "s1-1", "s1-2"] {
+            let clone = scratch.path().join("clones").join(name);
+            StoredGit::ReviewStack
+                .unpack("clone", &clone, scratch.path())
+                .expect("a clone");
+        }
+        let clones = scratch.path().join("clones");
+        assert_eq!(finished_clone(&clones, &served).as_deref(), Some("s1-1"));
     }
 
     /// A sibling that lacks an object fails the clone that borrows from it;

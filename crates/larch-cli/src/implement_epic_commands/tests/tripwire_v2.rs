@@ -11,6 +11,7 @@ mod tripwire_v2_tests {
         checkpoint::{carry_costs, checkpoint, start_run},
         cost_table::table_lines,
         ledger::{RUN_TSV, render_pairs},
+        programs::{handed_on, joined},
         steps::waiting_add,
         watching::{EXIT_TRIPWIRE, EXIT_UNPRICED, PRICINGS, keep_trip, tripwire_verb, watch_once},
     };
@@ -25,6 +26,7 @@ mod tripwire_v2_tests {
         fs,
         path::{Path, PathBuf},
         sync::{Arc, Barrier},
+        thread,
     };
 
     const KINDS: [ForgeKind; 2] = [ForgeKind::GitHub, ForgeKind::GitLab];
@@ -1066,5 +1068,16 @@ mod tripwire_v2_tests {
         assert!(!temp_dir().is_dir());
         set_test_var("TMPDIR", "/own");
         assert_eq!(temp_dir(), Path::new("/own"));
+        let worker = thread::spawn(handed_on(temp_dir)).join().expect("worker");
+        assert_eq!(worker, Path::new("/own"));
+    }
+
+    /// A stored answer that is missing panics in the thread that asked, and
+    /// was an error of the verb, which a test can expect (#10146).
+    #[test]
+    #[should_panic(expected = "no stored answer")]
+    fn a_workers_panic_ends_its_test() {
+        let worker = thread::spawn(|| panic!("no stored answer"));
+        drop(joined::<()>(worker.join(), "the work"));
     }
 }

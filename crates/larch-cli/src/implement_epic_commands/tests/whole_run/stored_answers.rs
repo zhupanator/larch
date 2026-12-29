@@ -13,7 +13,7 @@ use super::recorded::{Change, Did, Said, Tree, is_object};
 use serde_json::{Map, Value, json};
 use sha2::{Digest as _, Sha256};
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     fmt::Write as _,
     fs,
     io::Write as _,
@@ -33,17 +33,18 @@ pub fn collecting() -> Option<&'static Path> {
     FILE.as_deref()
 }
 
-/// What `git` is asked: the words, what they read of the repository, and the
-/// other repositories.
-#[derive(Eq, Hash, PartialEq)]
+/// What `git` is asked: the words, what they read of the repository, the other
+/// repositories, and the objects that git finds in each.
 pub struct Request {
     pub words: Vec<String>,
     pub repository: Tree,
     pub others: Vec<Tree>,
+    pub objects: Vec<BTreeSet<String>>,
 }
 
 impl Request {
-    /// The digest of every word and file, each after its length.
+    /// The digest of every word, file and object, each after its length. An
+    /// object counts by its name, not by the file that holds it.
     pub fn key(&self) -> String {
         fn put(digest: &mut Sha256, bytes: &[u8]) {
             digest.update((bytes.len() as u64).to_le_bytes());
@@ -55,9 +56,10 @@ impl Request {
             put(&mut digest, word.as_bytes());
         }
         for tree in std::iter::once(&self.repository).chain(&self.others) {
-            digest.update((tree.len() as u64).to_le_bytes());
-            for (path, file) in tree {
-                put(&mut digest, version_free(path).as_bytes());
+            let kept = || tree.iter().filter(|(path, _)| !in_store(path));
+            digest.update((kept().count() as u64).to_le_bytes());
+            for (path, file) in kept() {
+                put(&mut digest, path.as_bytes());
                 match file {
                     None => digest.update([0]),
                     Some((mode, bytes)) => {
@@ -68,20 +70,21 @@ impl Request {
                 }
             }
         }
+        for objects in &self.objects {
+            digest.update((objects.len() as u64).to_le_bytes());
+            for object in objects {
+                put(&mut digest, object.as_bytes());
+            }
+        }
         hex(&digest.finalize())
     }
 }
 
-/// A pack's name is a digest of its bytes, which differ between versions of
-/// `git` that packed the same objects.
-fn version_free(path: &str) -> String {
-    match path.rsplit_once("objects/pack/pack-") {
-        Some((before, name)) => {
-            let kind = name.rsplit_once('.').map_or("", |(_, kind)| kind);
-            format!("{before}objects/pack/pack.{kind}")
-        }
-        None => path.to_owned(),
-    }
+/// Whether `path` is in git's object store, but for the list of the stores it
+/// borrows from.
+fn in_store(path: &str) -> bool {
+    let name = path.strip_prefix(".git/").unwrap_or(path);
+    name.starts_with("objects/") && name != "objects/info/alternates"
 }
 
 /// The stored answer to `request`. One that isn't stored ends the test with
@@ -176,9 +179,15 @@ fn stored() -> &'static HashMap<&'static str, &'static str> {
         let text = fs::read_to_string(&path)
             .unwrap_or_else(|error| panic!("{}: {error}", path.display()))
             .leak();
-        text.lines()
-            .filter_map(|line| line.split_once(' '))
-            .collect()
+        let mut lines = HashMap::new();
+        for (name, value) in text.lines().filter_map(|line| line.split_once(' ')) {
+            let twice = lines.insert(name, value).is_some();
+            assert!(
+                !twice,
+                "{name} is stored twice: run `make store-whole-run-git`"
+            );
+        }
+        lines
     });
     &LINES
 }
@@ -229,28 +238,37 @@ fn parse(line: &str) -> Option<Did> {
 mod stored_answers_tests {
     use super::{Request, answer};
     use crate::implement_epic_commands::tests::whole_run::recorded::Tree;
+    use std::collections::BTreeSet;
 
-    fn request(path: &str, bytes: &[u8]) -> Request {
+    fn request(path: &str, bytes: &[u8], object: &str) -> Request {
         Request {
             words: vec!["fetch".to_owned(), "a new remote".to_owned()],
             repository: Tree::from([(path.to_owned(), Some((0o644, bytes.to_vec())))]),
             others: Vec::new(),
+            objects: vec![BTreeSet::from([object.to_owned()])],
         }
     }
 
     #[test]
     #[should_panic(expected = "no stored answer for `git fetch a new remote`")]
     fn a_request_without_a_stored_answer_fails_with_its_words() {
-        drop(answer(&request("HEAD", b"")));
+        drop(answer(&request("HEAD", b"", "12ab")));
     }
 
     #[test]
-    fn a_key_names_each_byte_and_path_but_no_packs_name() {
-        let key = request("HEAD", b"one").key();
-        assert_ne!(key, request("HEAD", b"two").key());
-        assert_ne!(key, request("config", b"one").key());
-        let pack = |name: &str| request(&format!(".git/objects/pack/pack-{name}"), b"").key();
-        assert_eq!(pack("12ab.pack"), pack("34cd.pack"));
-        assert_ne!(pack("12ab.pack"), pack("12ab.idx"));
+    fn a_key_names_each_file_and_object_but_not_what_holds_it() {
+        let key = request("HEAD", b"one", "12ab").key();
+        assert_ne!(key, request("HEAD", b"two", "12ab").key());
+        assert_ne!(key, request("config", b"one", "12ab").key());
+        assert_ne!(key, request("HEAD", b"one", "34cd").key());
+        let stored_in = |path: &str| request(path, b"", "12ab").key();
+        assert_eq!(
+            stored_in(".git/objects/pack/pack-56.pack"),
+            stored_in(".git/objects/12/ab")
+        );
+        assert_ne!(
+            stored_in(".git/objects/info/alternates"),
+            stored_in(".git/objects/12/ab")
+        );
     }
 }

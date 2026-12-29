@@ -3,7 +3,7 @@
 //! same request ([`super::stored_answers`]), which is written out here. A
 //! request is the words of the command and the repositories, or the part of
 //! them that it reads ([`read_by`]), so no answer is made up. While the answers
-//! are collected, `git` runs the first time that this process meets a request.
+//! are collected, `git` runs for every request, so two answers to one show.
 use super::{
     super::review_cli::review_cli_tests::programs::Programs,
     served::GIT,
@@ -14,13 +14,14 @@ use larch_core::{
     ExternalProcessRunner, ExternalProgram, ProcessCancellation, ProcessFuture, ProcessOutput,
     ProcessRequest, ProcessStatus,
 };
+use larch_test_support::packed_objects;
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet},
     fs,
     os::unix::fs::PermissionsExt as _,
     path::{Path, PathBuf},
     process::Command,
-    sync::{Arc, LazyLock, Mutex, OnceLock},
+    sync::Arc,
 };
 
 /// The commands that read only a part of a repository; every other command is
@@ -69,10 +70,6 @@ pub struct Change {
 /// clone. The second says whether it is bare.
 type Other = (PathBuf, bool);
 
-/// The answers that this process collected.
-static COLLECTED: LazyLock<Mutex<HashMap<String, Arc<OnceLock<Did>>>>> =
-    LazyLock::new(Mutex::default);
-
 /// Paths of one run, written as tokens in what is recorded.
 struct Places(Vec<(String, String)>);
 
@@ -114,15 +111,14 @@ impl Places {
                 ),
             ]);
         }
-        for (path, real, given) in [
-            (repository, "@REAL-REPOSITORY@", "@REPOSITORY@"),
-            (scratch, "@REAL-SCRATCH@", "@SCRATCH@"),
-        ] {
-            // The real path of a temporary folder on macOS ends in the given one.
-            if let Ok(resolved) = fs::canonicalize(path) {
-                places.push((resolved.display().to_string(), real.to_owned()));
+        for (path, token) in [(repository, "@REPOSITORY@"), (scratch, "@SCRATCH@")] {
+            // `git` prints the real path of a temporary folder, which on macOS
+            // isn't the given one. The folder may not be there yet.
+            let parent = path.parent().expect("a folder");
+            if let (Ok(parent), Some(name)) = (fs::canonicalize(parent), path.file_name()) {
+                places.push((parent.join(name).display().to_string(), token.to_owned()));
             }
-            places.push((path.display().to_string(), given.to_owned()));
+            places.push((path.display().to_string(), token.to_owned()));
         }
         Self(places)
     }
@@ -166,15 +162,10 @@ fn in_git(path: &str, bare: bool) -> Option<&str> {
     }
 }
 
-/// What holds a date, belongs to larch's staging, or is a sample of the
-/// installed `git`: no scenario writes an `info/exclude` of its own.
+/// What holds a date, belongs to larch's staging, or is only a sample.
 fn left_out(path: &str, bare: bool) -> bool {
-    in_git(path, bare).is_some_and(|name| {
-        matches!(
-            name,
-            "logs" | "hooks" | "scratch" | "description" | "info/exclude"
-        )
-    })
+    in_git(path, bare)
+        .is_some_and(|name| matches!(name, "logs" | "hooks" | "scratch" | "description"))
 }
 
 /// An index without the dates, sizes and inodes of its files, as `git
@@ -195,6 +186,15 @@ fn undated(mut index: Vec<u8>) -> Option<Vec<u8>> {
     let end = index.len().checked_sub(20)?;
     index[end..].fill(0);
     Some(index)
+}
+
+/// Whether `file` is an `info/exclude` that holds no rule: the installed `git`
+/// makes it with a comment of its own.
+fn no_rules(name: &str, file: &[u8]) -> bool {
+    name == "info/exclude"
+        && String::from_utf8_lossy(file)
+            .lines()
+            .all(|line| line.is_empty() || line.starts_with('#'))
 }
 
 /// The refs a forge keeps of its PRs, by one name for both forges. Only the
@@ -241,8 +241,7 @@ fn read_by(command: &str, words: &[String], tree: &Tree, bare: bool) -> Tree {
         };
         let mut bytes = bytes.clone();
         let reads = match in_git(path, bare) {
-            Some("config" | "shallow") => true,
-            Some(name) if name.starts_with("objects/info/") => true,
+            Some("config" | "shallow" | "objects/info/alternates") => true,
             Some(name) if name.starts_with("objects/") => false,
             _ if matches!(command, "config" | "remote") => false,
             None if command == "diff" && commits => path.ends_with(".gitattributes"),
@@ -310,11 +309,38 @@ fn read(root: &Path, bare: bool, places: &Places) -> Option<Tree> {
                     .into_bytes(),
                 _ => fs::read(entry.path()).ok()?,
             };
+            if in_git(&path, bare).is_some_and(|name| no_rules(name, &bytes)) {
+                continue;
+            }
             let path = if bare { pr_refs(&path) } else { path };
             tree.insert(path, Some((mode, bytes)));
         }
     }
     Some(tree)
+}
+
+/// The name of every object that git finds in the `store`, an `objects` folder:
+/// its loose ones, those of its packs, and those of the stores it borrows from.
+/// Which file holds an object changes no answer.
+fn objects_in(store: &Path, found: &mut BTreeSet<String>) {
+    for name in file_names(store) {
+        if name.len() == 2 {
+            let rest = file_names(&store.join(&name)).into_iter();
+            found.extend(rest.map(|rest| format!("{name}{rest}")));
+        }
+    }
+    for name in file_names(&store.join("pack")) {
+        let path = store.join("pack").join(&name);
+        // An index without its pack gives git nothing.
+        if name.strip_suffix(".idx").is_some() && path.with_extension("pack").is_file() {
+            let index = fs::read(&path).expect("pack index");
+            found.extend(packed_objects(&index).expect("a pack index of version 2"));
+        }
+    }
+    let borrowed = fs::read_to_string(store.join("info/alternates")).unwrap_or_default();
+    for other in borrowed.lines() {
+        objects_in(&store.join(other), found);
+    }
 }
 
 /// What `after`, now at `root`, has that `before` had not.
@@ -402,11 +428,17 @@ fn start(directory: &Path, arguments: &[String]) -> Said {
         ("GIT_EDITOR", "true"),
         ("GIT_CONFIG_NOSYSTEM", "1"),
         ("GIT_CONFIG_GLOBAL", "/dev/null"),
-        ("GIT_CONFIG_COUNT", "2"),
+        ("GIT_CONFIG_COUNT", "4"),
         ("GIT_CONFIG_KEY_0", "maintenance.auto"),
         ("GIT_CONFIG_VALUE_0", "false"),
         ("GIT_CONFIG_KEY_1", "receive.autogc"),
         ("GIT_CONFIG_VALUE_1", "false"),
+        // Without a name for the first branch, git advises to set one.
+        ("GIT_CONFIG_KEY_2", "init.defaultBranch"),
+        ("GIT_CONFIG_VALUE_2", "main"),
+        // Threads would share out the work of a pack in another way each time.
+        ("GIT_CONFIG_KEY_3", "pack.threads"),
+        ("GIT_CONFIG_VALUE_3", "1"),
     ] {
         command.env(name, value);
     }
@@ -432,12 +464,21 @@ fn served_named(repository: &Path, settings: &str, scratch: &Path, asked: &str) 
     served.map(|path| (path, true)).collect()
 }
 
-/// The local repository `source` of a clone, unless it is a served one.
-fn cloned(directory: &Path, source: &str, served: &[Other]) -> Option<Other> {
-    let path = directory.join(source);
-    let bare = path.join("HEAD").is_file();
-    let known = served.iter().any(|(other, _)| *other == path);
-    (!known && (bare || path.join(".git").is_dir())).then_some((path, bare))
+/// The local repositories that the words `asked` of a clone read beside the
+/// `served` ones: its source and what it borrows from.
+fn cloned(directory: &Path, asked: &[String], served: &[Other]) -> Vec<Other> {
+    let borrowed = asked
+        .iter()
+        .skip_while(|word| *word != "--reference-if-able")
+        .nth(1);
+    let read = borrowed.into_iter().chain(asked.iter().rev().nth(1));
+    read.map(|name| directory.join(name))
+        .filter(|path| served.iter().all(|(other, _)| other != path))
+        .filter_map(|path| {
+            let bare = path.join("HEAD").is_file();
+            (bare || path.join(".git").is_dir()).then_some((path, bare))
+        })
+        .collect()
 }
 
 /// The repositories of one command, and what stands for their paths.
@@ -473,8 +514,7 @@ impl Site {
         let (words, settings) = (asked.join("\n"), of_git("config"));
         let mut others = served_named(&repository, &settings, scratch, &words);
         if command == "clone" {
-            let source = &asked[asked.len() - 2];
-            others.extend(cloned(directory, source, &others));
+            others.extend(cloned(directory, asked, &others));
         }
         let borrowed = of_git("objects/info/alternates");
         let named = format!("{words}\n{settings}\n{borrowed}");
@@ -504,6 +544,21 @@ impl Site {
         Some((repository, others.collect::<Option<_>>()?))
     }
 
+    /// The objects that git finds in each of the repositories.
+    fn objects(&self) -> Vec<BTreeSet<String>> {
+        let own = (&self.repository, self.bare);
+        let others = self.others.iter().map(|(path, bare)| (path, *bare));
+        std::iter::once(own)
+            .chain(others)
+            .map(|(path, bare)| {
+                let mut found = BTreeSet::new();
+                let store = if bare { "objects" } else { ".git/objects" };
+                objects_in(&path.join(store), &mut found);
+                found
+            })
+            .collect()
+    }
+
     /// Run `git` here, where `before` is what the repositories hold: what it
     /// said, and what is kept of its answer.
     fn ask(
@@ -511,9 +566,12 @@ impl Site {
         directory: &Path,
         arguments: &[String],
         before: &(Tree, Vec<Tree>),
+        makes: bool,
     ) -> (Said, Did) {
         let said = start(directory, arguments);
-        plain(&self.repository, self.bare);
+        if makes {
+            plain(&self.repository, self.bare);
+        }
         let after = self.trees().expect("a repository that git left readable");
         let hide = |bytes: &[u8]| {
             let text = String::from_utf8_lossy(bytes);
@@ -574,6 +632,12 @@ pub fn git_in(scratch: &Path, directory: &Path, arguments: &[String]) -> Said {
         }
     }
     let request = Request {
+        // A setting is read and written without a look at any object.
+        objects: if matches!(command, "config" | "remote") {
+            Vec::new()
+        } else {
+            site.objects()
+        },
         repository: if PARTIAL.contains(&command) {
             read_by(command, &arguments[at + 1..], &before.0, site.bare)
         } else {
@@ -585,20 +649,10 @@ pub fn git_in(scratch: &Path, directory: &Path, arguments: &[String]) -> Said {
     let Some(file) = collecting() else {
         return site.repeat(&answer(&request));
     };
-    let known = COLLECTED
-        .lock()
-        .expect("answers")
-        .entry(request.key())
-        .or_default()
-        .clone();
-    let mut ran = None;
-    let did = known.get_or_init(|| {
-        let (said, did) = site.ask(directory, arguments, &before);
-        collect(file, &request, &did);
-        ran = Some(said);
-        did
-    });
-    ran.unwrap_or_else(|| site.repeat(did))
+    let makes = matches!(command, "clone" | "init");
+    let (said, did) = site.ask(directory, arguments, &before, makes);
+    collect(file, &request, &did);
+    said
 }
 
 /// What starts a whole run's programs: `git` is answered here, the panel's by

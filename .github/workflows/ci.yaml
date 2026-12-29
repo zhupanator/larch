@@ -1185,6 +1185,8 @@ jobs:
           fi
           cargo build --package larch-cli --bin larch --all-features --locked
           test -x "$GITHUB_WORKSPACE/target/debug/larch"
+      - name: Compare the stored git answers of the whole runs
+        run: make check-whole-run-git
       - name: Run repository and plugin validation with the partial executable
         env:
           LLVM_PROFILE_FILE: ${{ runner.temp }}/larch-partial-policy-%p.profraw

@@ -667,6 +667,7 @@ runs:
         set -euo pipefail
         unset PKG_CONFIG_PATH
         started="$(date +%s)"
+        rm -f "$LARCH_COLLECT_GIT"
         coverage_target_dir="$GITHUB_WORKSPACE/target/llvm-cov-target"
         collect_answers() (
           eval "$(CARGO_TARGET_DIR="$coverage_target_dir" cargo llvm-cov show-env --sh)" &&

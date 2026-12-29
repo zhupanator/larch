@@ -8,19 +8,19 @@
 //! launcher never re-derives one.
 
 use crate::child_process::ShutdownScope;
+use crate::programs::programs;
 use std::{
     env,
     ffi::OsString,
     fs,
     io::Read as _,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, PoisonError},
+    sync::{Mutex, PoisonError},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use larch_adapters::{
-    ConfinedPath, CursorConfigContext, NoopProcessObserver, PathIntent, TemporaryRoot,
-    TokioProcessRunner,
+    ConfinedPath, CursorConfigContext, PathIntent, TemporaryRoot,
     accounts::binary_installed,
     atomic_write_bytes_in, atomic_write_utf8_in, ensure_directory_chain, open_confined_read,
     read_optional_utf8_lossy,
@@ -855,7 +855,7 @@ pub fn cursor_launch_credential(
         larch_adapters::accounts::exported_key(larch_core::VendorProgram::Cursor).as_deref(),
         request.caller,
     );
-    let runner = TokioProcessRunner::new(Arc::new(NoopProcessObserver));
+    let runner = programs();
     let scope = ShutdownScope::enter();
     let context = VendorAuthContext {
         temporary_root: &lock_root,

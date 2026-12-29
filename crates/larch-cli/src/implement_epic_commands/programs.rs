@@ -1,12 +1,13 @@
-//! What runs the programs that `implement-epic` starts: the shared process
-//! runner, or in a test what its thread was given (#10060).
+//! What runs the programs that larch starts: the shared process runner, or in a
+//! test what its thread was given (#10060, #10149).
 use larch_adapters::{NoopProcessObserver, TokioProcessRunner};
 use std::sync::Arc;
 
 #[cfg(not(test))]
 pub type Programs = TokioProcessRunner;
 
-/// The runner of the programs a verb starts.
+/// The runner of the programs a command starts. A command that starts one on
+/// another thread takes the runner along: a test gives it to its own thread.
 #[cfg(not(test))]
 pub fn programs() -> Programs {
     TokioProcessRunner::new(Arc::new(NoopProcessObserver))
@@ -18,6 +19,7 @@ pub use given::{Programs, programs, set_test_programs, set_test_watchdog};
 #[cfg(test)]
 mod given {
     use super::{Arc, NoopProcessObserver, TokioProcessRunner};
+    use larch_adapters::ProcessFileRouting;
     use larch_core::{
         ExternalProcessRunner, ProcessCancellation, ProcessError, ProcessErrorKind, ProcessFuture,
         ProcessRequest,
@@ -33,7 +35,11 @@ mod given {
     pub type Programs = Given;
 
     /// A test's runner, or the shared one.
-    pub struct Given(Arc<dyn ExternalProcessRunner>, Option<Watchdog>);
+    pub struct Given {
+        runner: Option<Arc<dyn ExternalProcessRunner>>,
+        shared: TokioProcessRunner,
+        watchdog: Option<Watchdog>,
+    }
 
     /// The programs given exactly the time limit `limit` run out of it after
     /// `real`: a test that passes a limit need not wait it out.
@@ -50,7 +56,7 @@ mod given {
             const { RefCell::new(None) };
     }
 
-    /// This thread's verbs start their programs through `runner`.
+    /// The commands of this thread start their programs through `runner`.
     pub fn set_test_programs(runner: Arc<dyn ExternalProcessRunner>) {
         GIVEN.set(Some(runner));
     }
@@ -70,12 +76,31 @@ mod given {
     }
 
     pub fn programs() -> Programs {
-        Given(
-            GIVEN.with_borrow(Clone::clone).unwrap_or_else(|| {
-                Arc::new(TokioProcessRunner::new(Arc::new(NoopProcessObserver)))
-            }),
-            WATCHDOG.with_borrow(Clone::clone),
-        )
+        Given {
+            runner: GIVEN.with_borrow(Clone::clone),
+            shared: TokioProcessRunner::new(Arc::new(NoopProcessObserver)),
+            watchdog: WATCHDOG.with_borrow(Clone::clone),
+        }
+    }
+
+    impl Given {
+        fn runner(&self) -> &dyn ExternalProcessRunner {
+            self.runner.as_deref().unwrap_or(&self.shared)
+        }
+
+        /// A program whose streams lead to files. No runner of a test answers one.
+        pub fn run_with_files<'a>(
+            &'a self,
+            request: ProcessRequest,
+            cancellation: &'a dyn ProcessCancellation,
+            routing: ProcessFileRouting,
+        ) -> ProcessFuture<'a> {
+            assert!(
+                self.runner.is_none(),
+                "no answer for a program with its streams in files: {request:?}"
+            );
+            self.shared.run_with_files(request, cancellation, routing)
+        }
     }
 
     /// The caller's stop, or `real` gone by.
@@ -110,18 +135,18 @@ mod given {
             // needs that.
             let request = request.with_stdin_open_for(Duration::ZERO);
             let Some(watchdog) = self
-                .1
+                .watchdog
                 .as_ref()
                 .filter(|given| given.limit == request.timeout())
             else {
-                return self.0.run(request, cancellation);
+                return self.runner().run(request, cancellation);
             };
             Box::pin(async move {
                 let early = Early {
                     stop: cancellation,
                     real: watchdog.real,
                 };
-                match self.0.run(request, &early).await {
+                match self.runner().run(request, &early).await {
                     Err(error)
                         if error.kind() == ProcessErrorKind::Cancelled
                             && !cancellation.is_cancelled() =>

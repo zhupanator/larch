@@ -1,4 +1,4 @@
-use std::{collections::VecDeque, future, sync::Mutex};
+use std::{collections::VecDeque, future, path::PathBuf, sync::Mutex};
 
 use larch_core::{
     ExternalProcessRunner, ProcessCancellation, ProcessError, ProcessErrorKind, ProcessFuture,
@@ -141,6 +141,95 @@ impl ExternalProcessRunner for FakeProcessRunner {
     }
 }
 
+/// A command that larch asked an [`AnsweringRunner`] to run.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AskedCommand {
+    /// The program's name and all its arguments.
+    pub words: Vec<String>,
+    pub directory: PathBuf,
+}
+
+impl AskedCommand {
+    /// The words, to match a whole command line.
+    #[must_use]
+    pub fn line(&self) -> Vec<&str> {
+        self.words.iter().map(String::as_str).collect()
+    }
+}
+
+type Answers = dyn Fn(&AskedCommand) -> Option<ProcessOutput> + Send + Sync;
+
+/// A runner that starts no program: a test gives the output of each command that
+/// it expects, and does what the command would have done.
+///
+/// A test matches whole command lines, so a changed command is found. One that has
+/// no answer fails the test with its line.
+pub struct AnsweringRunner {
+    answers: Box<Answers>,
+    asked: Mutex<Vec<AskedCommand>>,
+}
+
+impl AnsweringRunner {
+    #[must_use]
+    pub fn new(
+        answers: impl Fn(&AskedCommand) -> Option<ProcessOutput> + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            answers: Box::new(answers),
+            asked: Mutex::default(),
+        }
+    }
+
+    /// All commands so far, in order.
+    ///
+    /// # Panics
+    /// When another test thread poisoned the lock.
+    #[must_use]
+    pub fn asked(&self) -> Vec<AskedCommand> {
+        self.asked.lock().expect("asked commands").clone()
+    }
+}
+
+impl ExternalProcessRunner for AnsweringRunner {
+    fn run<'a>(
+        &'a self,
+        request: ProcessRequest,
+        cancellation: &'a dyn ProcessCancellation,
+    ) -> ProcessFuture<'a> {
+        Box::pin(async move {
+            if cancellation.is_cancelled() {
+                return Err(ProcessError::new(
+                    ProcessErrorKind::Cancelled,
+                    "answered process cancelled",
+                    None,
+                ));
+            }
+            let program = request.program();
+            let mut words = request.arguments().to_vec();
+            program.append_fixed_arguments(&mut words);
+            words.insert(0, program.executable().to_owned());
+            let asked = AskedCommand {
+                words: words
+                    .iter()
+                    .map(|word| word.to_string_lossy().into_owned())
+                    .collect(),
+                directory: request.working_directory().to_owned(),
+            };
+            self.asked
+                .lock()
+                .expect("asked commands")
+                .push(asked.clone());
+            Ok((self.answers)(&asked).unwrap_or_else(|| {
+                panic!(
+                    "no answer for `{}` in {}",
+                    asked.words.join(" "),
+                    asked.directory.display()
+                )
+            }))
+        })
+    }
+}
+
 /// Cancellation fixture that remains pending.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct NeverCancelled;
@@ -163,7 +252,7 @@ mod tests {
         ExternalProcessRunner, ExternalProgram, ProcessErrorKind, ProcessStatus, VendorProgram,
     };
 
-    use super::{FakeProcessRunner, NeverCancelled, ProcessOutputBuilder};
+    use super::{AnsweringRunner, FakeProcessRunner, NeverCancelled, ProcessOutputBuilder};
     use crate::TestWorkspace;
 
     fn request(workspace: &TestWorkspace, vendor: VendorProgram) -> larch_core::ProcessRequest {
@@ -194,6 +283,39 @@ mod tests {
 
         assert_eq!(result.expect("fake output").stdout(), b"ok\n");
         assert_eq!(runner.requests().len(), 1);
+    }
+
+    fn ask(
+        runner: &AnsweringRunner,
+        workspace: &TestWorkspace,
+    ) -> Result<larch_core::ProcessOutput, larch_core::ProcessError> {
+        let mut future =
+            Box::pin(runner.run(request(workspace, VendorProgram::Codex), &NeverCancelled));
+        let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+        let std::task::Poll::Ready(result) = future.as_mut().poll(&mut context) else {
+            panic!("an answer should be ready");
+        };
+        result
+    }
+
+    #[test]
+    fn a_command_is_answered_by_its_whole_line() {
+        let workspace = TestWorkspace::new().expect("test workspace");
+        let runner = AnsweringRunner::new(|asked| {
+            matches!(asked.line()[..], ["codex", "exec"])
+                .then(|| ProcessOutputBuilder::success().stdout("ok\n").build())
+        });
+        assert_eq!(ask(&runner, &workspace).expect("output").stdout(), b"ok\n");
+        let asked = runner.asked();
+        assert_eq!(asked.len(), 1);
+        assert_eq!(asked[0].directory, workspace.root());
+    }
+
+    #[test]
+    #[should_panic(expected = "no answer for `codex exec` in ")]
+    fn a_command_without_an_answer_fails_with_its_line() {
+        let workspace = TestWorkspace::new().expect("test workspace");
+        let _ = ask(&AnsweringRunner::new(|_| None), &workspace);
     }
 
     #[test]

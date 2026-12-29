@@ -8,8 +8,8 @@
 //! the lifecycle status and label names from the environment.
 
 use crate::github_service::{ServiceFailure, service_setup};
+use crate::programs::programs;
 use larch_adapters::{
-    TokioProcessRunner,
     forge::{GitLabOrigin, resolve_gitlab_origin},
     gitlab::{GitLabClient, GitLabIssueMutationOwner},
     runtime::{Cancellation, LarchRuntime},
@@ -20,7 +20,7 @@ use larch_core::gitlab::{
 };
 #[cfg(test)]
 use std::cell::RefCell;
-use std::{env, path::Path, sync::Arc, thread};
+use std::{env, panic::resume_unwind, path::Path, sync::Arc, thread};
 
 #[cfg(test)]
 std::thread_local! {
@@ -79,24 +79,20 @@ pub fn with_test_gitlab<T>(origin: GitLabOrigin, base_url: &str, action: impl Fn
 /// caller inside a runtime never nests one.
 #[must_use]
 pub fn gitlab_origin(working_directory: &Path) -> Option<GitLabOrigin> {
+    let runner = programs();
     thread::scope(|scope| {
         scope
             .spawn(|| {
                 let runtime = LarchRuntime::new().ok()?;
                 runtime.block_on(async {
-                    resolve_gitlab_origin(
-                        &TokioProcessRunner::default(),
-                        working_directory,
-                        &Cancellation::new(),
-                    )
-                    .await
-                    .ok()
-                    .flatten()
+                    resolve_gitlab_origin(&runner, working_directory, &Cancellation::new())
+                        .await
+                        .ok()
+                        .flatten()
                 })
             })
             .join()
-            .ok()
-            .flatten()
+            .unwrap_or_else(|panic| resume_unwind(panic))
     })
 }
 
@@ -211,7 +207,7 @@ pub fn with_gitlab_client<T>(
                 .map_err(ServiceFailure::Operation);
         }
         let client = GitLabClient::connect_with_glab(
-            Arc::new(TokioProcessRunner::default()),
+            Arc::new(programs()),
             &working_directory,
             policy,
             &cancellation,
@@ -248,7 +244,10 @@ async fn test_client(
 #[cfg(test)]
 mod tests {
     use super::{current_gitlab_origin, gitlab_item, gitlab_origin};
+    use crate::programs::set_test_programs;
     use larch_core::gitlab::GitLabProjectPath;
+    use larch_test_support::{AnsweringRunner, ProcessOutputBuilder};
+    use std::{fs, sync::Arc};
 
     #[test]
     fn an_issue_argument_names_an_issue_or_an_epic_on_gitlab() {
@@ -262,6 +261,53 @@ mod tests {
         for refused in ["0", "", "group/project!4", "-1", "x", "group&0"] {
             assert_eq!(item(refused), Err(()), "{refused:?}");
         }
+    }
+
+    /// A repository with its `origin` at a host that only `glab` may know.
+    fn at_a_host_of_glab() -> tempfile::TempDir {
+        let directory = tempfile::tempdir().expect("directory");
+        let git = directory.path().join(".git");
+        for name in ["objects", "refs"] {
+            fs::create_dir_all(git.join(name)).expect("folder");
+        }
+        fs::write(git.join("HEAD"), "ref: refs/heads/main\n").expect("HEAD");
+        fs::write(
+            git.join("config"),
+            "[core]\n\trepositoryformatversion = 0\n[remote \"origin\"]\n\turl = https://code.example.com/group/project.git\n",
+        )
+        .expect("config");
+        directory
+    }
+
+    #[test]
+    fn the_thread_that_looks_for_an_origin_asks_the_callers_runner() {
+        let directory = at_a_host_of_glab();
+        let answers = Arc::new(AnsweringRunner::new(|asked| {
+            matches!(
+                asked.line()[..],
+                [
+                    "glab",
+                    "config",
+                    "get",
+                    "token",
+                    "--host",
+                    "code.example.com"
+                ]
+            )
+            .then(|| ProcessOutputBuilder::success().stdout("glpat-x\n").build())
+        }));
+        set_test_programs(answers.clone());
+        let origin = gitlab_origin(directory.path()).expect("origin");
+        assert_eq!(origin.identity(), "code.example.com/group/project");
+        assert_eq!(answers.asked().len(), 1);
+    }
+
+    #[test]
+    #[should_panic(expected = "no answer for `glab config get token")]
+    fn a_missing_answer_is_not_a_missing_origin() {
+        let directory = at_a_host_of_glab();
+        set_test_programs(Arc::new(AnsweringRunner::new(|_| None)));
+        let _ = gitlab_origin(directory.path());
     }
 
     #[test]

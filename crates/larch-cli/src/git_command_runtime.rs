@@ -1,17 +1,19 @@
 //! Typed Git command runtime shared by bounded CLI operations.
 
 use larch_adapters::{
-    ExactDiffRequest, GitCli, GitCliPolicy, GitRef, TokioProcessRunner,
+    ExactDiffRequest, GitCli, GitCliPolicy, GitRef,
     runtime::{Cancellation, LarchRuntime},
 };
 use std::path::Path;
+
+use crate::programs::{Programs, programs};
 
 /// Runtime-bound typed Git client components for one trusted repository root.
 pub struct GitCommandRuntime {
     pub runtime: LarchRuntime,
     pub cancellation: Cancellation,
     pub policy: GitCliPolicy,
-    pub runner: TokioProcessRunner,
+    pub runner: Programs,
 }
 
 /// Build the canonical exact, name-only diff request shared by CLI readers.
@@ -60,13 +62,40 @@ impl GitCommandRuntime {
             runtime,
             cancellation: Cancellation::new(),
             policy,
-            runner: TokioProcessRunner::default(),
+            runner: programs(),
         })
     }
 
     /// Return a typed Git CLI client bound to this runtime's repository policy.
     #[must_use]
-    pub fn git_cli(&self) -> GitCli<'_, TokioProcessRunner> {
+    pub fn git_cli(&self) -> GitCli<'_, Programs> {
         GitCli::new(&self.runner, self.policy.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::programs::set_test_programs;
+    use larch_test_support::{AnsweringRunner, ProcessOutputBuilder};
+    use std::sync::Arc;
+
+    #[test]
+    fn a_test_answers_git_on_its_thread() {
+        let answers = Arc::new(AnsweringRunner::new(|asked| {
+            matches!(asked.line()[..], ["git", "diff", "--name-only", "HEAD"])
+                .then(|| ProcessOutputBuilder::success().stdout("a.txt\n").build())
+        }));
+        set_test_programs(answers.clone());
+        let root = std::env::temp_dir();
+        let git = GitCommandRuntime::for_repository(&root).expect("runtime");
+        let head = GitRef::new("HEAD").expect("ref");
+        let request = exact_name_only_request(None, Some(head));
+        let changed = git
+            .runtime
+            .block_on(git.git_cli().exact_diff(request, &git.cancellation))
+            .expect("the answer");
+        assert_eq!(changed.output().stdout(), b"a.txt\n");
+        assert_eq!(answers.asked()[0].directory, root);
     }
 }

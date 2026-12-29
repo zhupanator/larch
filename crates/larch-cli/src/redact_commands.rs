@@ -1,10 +1,11 @@
 //! Rust-owned redaction command boundaries.
 
 use crate::argparse_compat::{absolute_path, python_io_error, read_stdin, write_stdout};
+use crate::programs::programs;
 use larch_adapters::{
     FileIoErrorKind, GitCli, GitCliPolicy, GitPath as GitCliPath, GitToken, PathIntent,
-    RepositoryRoot, SubmoduleRequest, TemporaryRoot, TokioProcessRunner, atomic_write_utf8_in,
-    ensure_directory_chain, read_utf8, read_utf8_lossy,
+    RepositoryRoot, SubmoduleRequest, TemporaryRoot, atomic_write_utf8_in, ensure_directory_chain,
+    read_utf8, read_utf8_lossy,
     runtime::{Cancellation, LarchRuntime},
 };
 use larch_core::{
@@ -345,7 +346,7 @@ fn discover_submodule_paths(cwd: &Path) -> Result<Vec<String>, RedactIoError> {
         .map_err(|error| RedactIoError::other(repository.path(), error))?;
     let command = GitToken::new("printf '%s\\n' \"$sm_path\"")
         .map_err(|error| RedactIoError::other(repository.path(), error))?;
-    let runner = TokioProcessRunner::default();
+    let runner = programs();
     let cancellation = Cancellation::new();
     if let Ok(result) = runtime.block_on(GitCli::new(&runner, policy).submodule(
         SubmoduleRequest::Foreach {

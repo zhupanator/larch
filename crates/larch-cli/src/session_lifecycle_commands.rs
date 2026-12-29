@@ -6,10 +6,10 @@
 //! adapter layer explicitly.
 
 use crate::argparse_compat::{ParsedCommandLine, parse, write_stdout};
+use crate::programs::programs;
 use larch_adapters::{
-    CLEANUP_AUDIT_LOG_NAME, ImplementTmpdirQuery, NoopProcessObserver, TokioProcessRunner,
-    append_cleanup_audit, is_allowed_session_tmpdir, parent_process_id, probe_process_command_name,
-    remove_session_tmpdir, resolve_implement_tmpdir,
+    CLEANUP_AUDIT_LOG_NAME, ImplementTmpdirQuery, append_cleanup_audit, is_allowed_session_tmpdir,
+    parent_process_id, probe_process_command_name, remove_session_tmpdir, resolve_implement_tmpdir,
     runtime::{Cancellation, LarchRuntime},
     validate_design_tmpdir, write_session_id,
 };
@@ -22,7 +22,6 @@ use std::{
     ffi::{OsStr, OsString},
     path::{Path, PathBuf},
     process::ExitCode,
-    sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -207,7 +206,7 @@ fn invoking_command_name() -> String {
     let Ok(working_directory) = env::current_dir() else {
         return UNKNOWN.to_owned();
     };
-    let runner = TokioProcessRunner::new(Arc::new(NoopProcessObserver));
+    let runner = programs();
     runtime
         .block_on(probe_process_command_name(
             &runner,

@@ -13,6 +13,7 @@
 //! process runner owns the process group, the deadline, and the teardown.
 
 use crate::child_process::{ShutdownScope, shutdown_exit_code};
+use crate::programs::programs;
 use std::{
     collections::BTreeMap,
     env,
@@ -28,8 +29,7 @@ use std::{
 };
 
 use larch_adapters::{
-    NoopProcessObserver, PathIntent, ProcessFileRouting, TemporaryRoot, TokioProcessRunner,
-    atomic_write_utf8_in,
+    PathIntent, ProcessFileRouting, TemporaryRoot, atomic_write_utf8_in,
     runtime::{Cancellation, LarchRuntime},
     vendor_diagnostics::write_failure_diag,
 };
@@ -1240,9 +1240,9 @@ fn spawn_launch_worker(
     scope: ShutdownScope,
     exit_code: Arc<Mutex<Option<i32>>>,
 ) -> JoinHandle<()> {
+    let runner = programs();
     thread::spawn(move || {
         let resolved = LarchRuntime::current_thread().map_or(127, |runtime| {
-            let runner = TokioProcessRunner::new(Arc::new(NoopProcessObserver));
             match runtime.block_on(runner.run_with_files(request, scope.cancellation(), routing)) {
                 Ok(output) => output.status().code().unwrap_or(TERMINATED_EXIT_CODE),
                 Err(error) => error

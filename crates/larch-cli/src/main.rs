@@ -16,7 +16,7 @@ use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 use larch_cli::object_store_commands::{self, GcsArguments};
 use larch_core::{ChangeKind, RepositoryStatus, StatusOptions, private_atomic_write};
 
-use crate::argparse_compat::python_io_error;
+use crate::{argparse_compat::python_io_error, implement_epic_commands::programs};
 
 mod accounts_commands;
 mod admission_commands;
@@ -4434,7 +4434,7 @@ fn run_logs(arguments: &RunLogsArguments) -> ExitCode {
     let output = match larch_adapters::runtime::LarchRuntime::new() {
         Ok(runtime) => runtime.block_on(async {
             let cancellation = larch_adapters::runtime::Cancellation::new();
-            let runner = larch_adapters::TokioProcessRunner::default();
+            let runner = programs::programs();
             let working_directory = match std::env::current_dir() {
                 Ok(path) => path,
                 Err(error) => {
@@ -4985,7 +4985,7 @@ fn run_git_control(control: GitControl) -> Result<ExitCode, String> {
     let working_directory = std::env::current_dir()
         .map_err(|error| format!("cannot resolve Git working directory: {error}"))?;
     let policy = GitCliPolicy::new(working_directory).map_err(|error| error.to_string())?;
-    let runner = larch_adapters::TokioProcessRunner::default();
+    let runner = programs::programs();
     let runtime = larch_adapters::runtime::LarchRuntime::new()
         .map_err(|error| format!("cannot initialize larch runtime: {error}"))?;
     let cancellation = larch_adapters::runtime::Cancellation::new();

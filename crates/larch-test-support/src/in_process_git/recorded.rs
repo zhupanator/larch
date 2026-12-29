@@ -20,7 +20,8 @@ use std::{
 };
 
 use git2::{
-    Commit, DiffOptions, ObjectType, Oid, Repository, RepositoryState, TreeWalkMode, TreeWalkResult,
+    Commit, DiffOptions, Index, IndexEntry, IndexTime, ObjectType, Oid, Repository,
+    RepositoryState, Tree, TreeWalkMode, TreeWalkResult,
 };
 use larch_core::{
     ChildEnvironment, ExternalProcessRunner, ExternalProgram, ProcessCancellation, ProcessError,
@@ -82,6 +83,9 @@ struct Answer {
     left: String,
 }
 
+/// The mode and the id of each file, by its path.
+type Files = BTreeMap<String, String>;
+
 /// A commit, for an installed `git` that has to make it again.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 struct History {
@@ -89,8 +93,7 @@ struct History {
     author: String,
     committer: String,
     message: String,
-    /// The mode and the id of each file.
-    files: BTreeMap<String, String>,
+    files: Files,
 }
 
 /// One file of `test_data/git-answers/`.
@@ -98,6 +101,9 @@ struct History {
 struct Facts {
     answers: Vec<Answer>,
     commits: BTreeMap<String, History>,
+    /// The mode and the id of each file of the trees that no commit has.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    trees: BTreeMap<String, Files>,
     blobs: BTreeMap<String, String>,
 }
 
@@ -106,6 +112,7 @@ struct Facts {
 struct Asked {
     question: Question,
     commits: BTreeMap<String, History>,
+    trees: BTreeMap<String, Files>,
     blobs: BTreeMap<String, String>,
 }
 
@@ -164,6 +171,7 @@ impl Asked {
         let mut asked = Self {
             question: question.clone(),
             commits: BTreeMap::new(),
+            trees: BTreeMap::new(),
             blobs: BTreeMap::new(),
         };
         for name in question.files.keys() {
@@ -179,7 +187,12 @@ impl Asked {
                 .chain(question.head)
                 .chain(question.refs.into_values());
             for id in ids {
-                asked.history(&repository, &id)?;
+                if let Some(tree) = tree_of(&repository, &id) {
+                    let files = asked.files(&repository, &tree)?;
+                    asked.trees.insert(id, files);
+                } else {
+                    asked.history(&repository, &id)?;
+                }
             }
         }
         Ok(asked)
@@ -189,6 +202,28 @@ impl Asked {
     fn blob(&mut self, bytes: &[u8], what: &str) -> Result<(), String> {
         self.blobs.insert(blob_id(bytes)?, text_of(bytes, what));
         Ok(())
+    }
+
+    /// The files of `tree`, whose bytes it keeps.
+    fn files(&mut self, repository: &Repository, tree: &Tree<'_>) -> Result<Files, String> {
+        let mut files = Files::new();
+        tree.walk(TreeWalkMode::PreOrder, |folder, entry| {
+            if entry.kind() == Some(ObjectType::Blob) {
+                let name = String::from_utf8_lossy(entry.name_bytes()).into_owned();
+                files.insert(
+                    format!("{folder}{name}"),
+                    format!("{:06o} {}", entry.filemode(), entry.id()),
+                );
+            }
+            TreeWalkResult::Ok
+        })
+        .map_err(said)?;
+        for (path, entry) in &files {
+            let id = entry.split_once(' ').unwrap_or_default().1;
+            let blob = Oid::from_str(id).and_then(|id| repository.find_blob(id));
+            self.blob(blob.map_err(said)?.content(), path)?;
+        }
+        Ok(files)
     }
 
     /// Keep the commit `id` and all before it.
@@ -201,27 +236,7 @@ impl Asked {
             let commit = commit_of(repository, &id)?;
             let parents: Vec<String> = commit.parent_ids().map(|id| id.to_string()).collect();
             waiting.extend(parents.iter().cloned());
-            let mut files = BTreeMap::new();
-            commit
-                .tree()
-                .and_then(|tree| {
-                    tree.walk(TreeWalkMode::PreOrder, |folder, entry| {
-                        if entry.kind() == Some(ObjectType::Blob) {
-                            let name = String::from_utf8_lossy(entry.name_bytes()).into_owned();
-                            files.insert(
-                                format!("{folder}{name}"),
-                                format!("{:06o} {}", entry.filemode(), entry.id()),
-                            );
-                        }
-                        TreeWalkResult::Ok
-                    })
-                })
-                .map_err(said)?;
-            for (path, entry) in &files {
-                let id = entry.split_once(' ').unwrap_or_default().1;
-                let blob = Oid::from_str(id).and_then(|id| repository.find_blob(id));
-                self.blob(blob.map_err(said)?.content(), path)?;
-            }
+            let files = self.files(repository, &commit.tree().map_err(said)?)?;
             let who = |who: &git2::Signature<'_>| {
                 let name = text_of(who.name_bytes(), "a name");
                 let email = text_of(who.email_bytes(), "an address");
@@ -258,9 +273,79 @@ fn whole_name(repository: &Repository, name: &str) -> Option<String> {
         .find(|name| repository.find_reference(name).is_ok())
 }
 
+/// The tree whose whole id `word` is.
+fn tree_of<'r>(repository: &'r Repository, word: &str) -> Option<Tree<'r>> {
+    let id = is_id(word).then(|| Oid::from_str(word).ok()).flatten()?;
+    repository.find_tree(id).ok()
+}
+
 /// Whether `word` is a whole id, which names the same content everywhere.
 fn is_id(word: &str) -> bool {
     word.len() == 40 && Oid::from_str(word).is_ok()
+}
+
+/// The two commits or trees that a `diff` with these `words` in `directory`
+/// compares, given by whole ids or `HEAD`; none for one of the index or the
+/// files. It is of all paths or of literal ones, and with no option that reads
+/// something else.
+#[track_caller]
+fn compared<'a>(directory: &Path, words: &[&'a str]) -> Option<Vec<&'a str>> {
+    let end = words.iter().position(|word| *word == "--");
+    let (before, paths) = words.split_at(end.unwrap_or(words.len()));
+    let (options, named): (Vec<_>, Vec<_>) = before
+        .iter()
+        .copied()
+        .partition(|word| word.starts_with('-'));
+    if named.is_empty() {
+        return None;
+    }
+    let formed = matches!(
+        options[..],
+        ["--no-ext-diff"] | ["--no-ext-diff", "--numstat", "-z", "-M50%"]
+    );
+    let literal = |path: &&str| path.starts_with(":(top,literal)");
+    if !formed
+        || named.len() != 2
+        || !named.iter().all(|word| *word == "HEAD" || is_id(word))
+        || !paths.iter().skip(1).all(literal)
+    {
+        unsupported("another form of a diff of two commits");
+    }
+    let is_file = |word: &&str| directory.join(word).symlink_metadata().is_ok();
+    if end.is_none() && named.iter().any(is_file) {
+        unsupported("a diff of a commit or a file of the same name");
+    }
+    Some(named)
+}
+
+/// Refuse a `diff` of `one` and `other` that something else than their files
+/// decides: attributes beside or above a file that differs, there or not, or a
+/// file whose bytes are lost.
+#[track_caller]
+fn check_compared(repository: &Repository, one: &str, other: &str) -> Result<(), String> {
+    let tree = |name: &str| {
+        let object = repository.revparse_single(name).map_err(said)?;
+        object.peel_to_tree().map_err(said)
+    };
+    let changes = repository
+        .diff_tree_to_tree(Some(&tree(one)?), Some(&tree(other)?), None)
+        .map_err(said)?;
+    for change in changes.deltas() {
+        for file in [change.old_file(), change.new_file()] {
+            if !file.id().is_zero() && repository.find_blob(file.id()).is_err() {
+                unsupported("a diff of a file whose bytes are lost");
+            }
+            let path = file.path().unwrap_or_else(|| Path::new(""));
+            let attributes = |top: &Path| {
+                let mut folders = path.ancestors().skip(1);
+                folders.any(|folder| top.join(folder).join(".gitattributes").exists())
+            };
+            if repository.workdir().is_some_and(attributes) {
+                unsupported("a diff under attributes");
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The question that `arguments` ask in `directory`; none for a command that the
@@ -291,12 +376,19 @@ fn question(directory: &Path, arguments: &[&str]) -> Result<Option<Question>, St
         ["diff", "--no-index", .., "--", one, other] => {
             return with_files(question, directory, &[one, other]);
         }
+        ["diff", words @ ..] => match compared(directory, words) {
+            Some(both) => both,
+            None => return Ok(None),
+        },
         ["merge" | "merge-tree" | "range-diff" | "merge-file", ..] => {
             unsupported("another form of a recorded command")
         }
         _ => return Ok(None),
     };
     let repository = Call::new(directory, &[]).open()?;
+    if arguments[0] == "diff" {
+        check_compared(&repository, commits[0], commits[1])?;
+    }
     if arguments[0] == "merge" {
         question.head = Some(commit_of(&repository, "HEAD")?.id().to_string());
         question.branch = current_branch(&repository)?;
@@ -306,10 +398,17 @@ fn question(directory: &Path, arguments: &[&str]) -> Result<Option<Question>, St
         }
     }
     for name in commits {
+        if arguments[0] == "diff" && tree_of(&repository, name).is_some() {
+            continue;
+        }
         if name == "FETCH_HEAD" {
             check_fetched(&repository)?;
         }
         let id = commit_of(&repository, name)?.id().to_string();
+        if name == "HEAD" {
+            question.head = Some(id);
+            continue;
+        }
         if name != id {
             let name = whole_name(&repository, name)
                 .unwrap_or_else(|| unsupported(&format!("a question about {name}")));
@@ -643,6 +742,7 @@ impl Facts {
             let text = fs::read(&file).expect("a question");
             let asked: Asked = serde_json::from_slice(&text).expect("a question");
             self.commits.extend(asked.commits);
+            self.trees.extend(asked.trees);
             self.blobs.extend(asked.blobs);
             if !self
                 .answers
@@ -663,6 +763,31 @@ impl Facts {
             .sort_by(|one, other| one.question.cmp(&other.question));
         added
     }
+}
+
+/// Write the tree of `files`, whose bytes are there: its id.
+fn written(repository: &Repository, files: &Files) -> String {
+    let mut index = Index::new().expect("an index");
+    for (path, entry) in files {
+        let (mode, id) = entry.split_once(' ').expect("a mode and an id");
+        let entry = IndexEntry {
+            ctime: IndexTime::new(0, 0),
+            mtime: IndexTime::new(0, 0),
+            dev: 0,
+            ino: 0,
+            mode: u32::from_str_radix(mode, 8).expect("a mode"),
+            uid: 0,
+            gid: 0,
+            file_size: 0,
+            id: Oid::from_str(id).expect("an id"),
+            flags: 0,
+            flags_extended: 0,
+            path: path.clone().into_bytes(),
+        };
+        index.add(&entry).expect(path);
+    }
+    let tree = index.write_tree_to(repository).expect("a tree");
+    tree.to_string()
 }
 
 fn ref_names(repository: &Repository) -> Vec<String> {
@@ -748,6 +873,9 @@ pub fn check_recorded_git(
             .find_reference(&format!("refs/recorded/{id}"))
             .map(|found| assert_eq!(found.target().expect("an id").to_string(), *id))
             .expect(id);
+    }
+    for (id, files) in &facts.trees {
+        assert_eq!(&written(&repository, files), id, "{group}.json: a tree");
     }
     let served: Vec<String> = ref_names(&repository);
     let mut differ = Vec::new();
@@ -860,4 +988,95 @@ pub fn recorded_groups() -> Vec<String> {
 pub fn git_of_larch(directory: &Path, arguments: &[&str]) -> Result<String, String> {
     let printed = Call::new(directory, arguments).run_for_larch()?;
     Ok(printed.trim_end_matches('\n').to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{super::git, question};
+    use crate::RunFolder;
+    use std::{fs, panic::catch_unwind, path::Path};
+
+    /// Two commits, the second with the file `new/file`: their ids.
+    fn two(at: &Path) -> [String; 2] {
+        git(at, &["init", "-q"]);
+        git(at, &["commit", "-q", "--allow-empty", "-m", "one"]);
+        let one = git(at, &["rev-parse", "HEAD"]);
+        fs::create_dir(at.join("new")).expect("folder");
+        fs::write(at.join("new/file"), "x\n").expect("file");
+        git(at, &["add", "new/file"]);
+        git(at, &["commit", "-q", "-m", "two"]);
+        let two = git(at, &["rev-parse", "HEAD"]);
+        git(at, &["checkout", "-q", "--detach", &one]);
+        [one, two]
+    }
+
+    fn refusal(at: &Path, words: &[&str]) -> String {
+        *catch_unwind(|| question(at, words))
+            .expect_err("a refusal")
+            .downcast::<String>()
+            .expect("text")
+    }
+
+    #[test]
+    fn a_diff_is_recorded_only_in_the_forms_that_larch_sends() {
+        let folder = RunFolder::new();
+        let at = folder.path();
+        let [one, two] = two(at);
+        let numstat = ["diff", "--no-ext-diff", "--numstat", "-z", "-M50%"];
+        let literal = ":(top,literal)new/file";
+        for words in [
+            vec!["diff", "--no-ext-diff", &one, &two],
+            vec!["diff", "--no-ext-diff", &one, &two, "--", literal],
+            [&numstat[..], &["HEAD", &two]].concat(),
+        ] {
+            assert!(question(at, &words).expect("asked").is_some(), "{words:?}");
+        }
+        for words in [
+            vec!["diff", "--no-ext-diff", "-Oorder", &one, &two],
+            vec!["diff", &one, &two],
+            vec!["diff", "--no-ext-diff", "--cached", &one, &two],
+            vec!["diff", "--no-ext-diff", &one],
+            vec!["diff", "--no-ext-diff", &one, "main"],
+            vec!["diff", "--no-ext-diff", &one, &two, "--", "new/*"],
+        ] {
+            let said = refusal(at, &words);
+            assert!(said.contains("another form of a diff"), "{words:?}: {said}");
+        }
+    }
+
+    #[test]
+    fn a_diff_under_attributes_or_of_a_lost_file_is_refused() {
+        let folder = RunFolder::new();
+        let at = folder.path();
+        let [one, two] = two(at);
+        let words = ["diff", "--no-ext-diff", &one, &two];
+        assert!(question(at, &words).expect("asked").is_some());
+        // Not in the index, nor above a file that is.
+        fs::create_dir_all(at.join("new")).expect("folder");
+        let attributes = at.join("new/.gitattributes");
+        fs::write(&attributes, "* -diff\n").expect("attributes");
+        assert!(refusal(at, &words).contains("a diff under attributes"));
+        fs::remove_file(attributes).expect("gone");
+        // Damaged, then gone.
+        let bytes = at.join(".git/objects/58/7be6b4c3f93f93c489c0111bba5596147a26cb");
+        let whole = fs::read(&bytes).expect("the file's bytes");
+        fs::remove_file(&bytes).expect("a file that may be written");
+        fs::write(&bytes, &whole[..whole.len() / 2]).expect("half of them");
+        assert!(refusal(at, &words).contains("whose bytes are lost"));
+        fs::remove_file(&bytes).expect("gone");
+        assert!(refusal(at, &words).contains("whose bytes are lost"));
+    }
+
+    #[test]
+    fn a_diff_of_a_name_that_is_a_file_too_is_refused() {
+        let folder = RunFolder::new();
+        let at = folder.path();
+        let [one, _] = two(at);
+        fs::write(at.join(".git/info/exclude"), "HEAD\n").expect("exclude");
+        fs::write(at.join("HEAD"), "").expect("a file");
+        let words = ["diff", "--no-ext-diff", "HEAD", &one];
+        assert!(refusal(at, &words).contains("a file of the same name"));
+        let words = ["diff", "--no-ext-diff", "HEAD", &one, "--"];
+        assert!(question(at, &words).expect("asked").is_some());
+    }
 }

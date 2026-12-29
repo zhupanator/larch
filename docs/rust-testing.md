@@ -262,7 +262,7 @@ then run in process:
   `git(…)`. The forms that larch alone uses are in `in_process_git/larchs.rs`, with
   contracts like the others.
 - What larch judges by (`merge`, `merge-tree`, `merge-file`, `range-diff` and `diff`
-  of two files) is answered with what the installed `git` gave:
+  of two files, commits or trees) is answered with what the installed `git` gave:
   `test_data/git-answers/<group>.json` holds each command with the ids of all that
   `git` reads for it, its exit code and its output. After a merge, the whole index,
   the files with conflicts, `MERGE_HEAD`, `MERGE_MSG`, the tree and the parents must

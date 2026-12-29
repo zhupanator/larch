@@ -7,7 +7,6 @@
 use std::{
     fs,
     io::Write as _,
-    os::unix::fs::PermissionsExt as _,
     process::{Command, Stdio},
 };
 
@@ -311,21 +310,15 @@ fn file_launches_the_combine_step_through_the_bootstrap_with_the_state_root() {
     )
     .expect("accepted records");
     let bootstrap = plugin.join("scripts/larch.sh");
-    fs::write(
-        &bootstrap,
-        r#"#!/bin/sh
+    larch_test_support::write_program(&bootstrap, r#"#!/bin/sh
 printf '%s\n' "$1 $2" "$CLAUDE_PLUGIN_ROOT" "$XDG_STATE_HOME" > "$CLAUDE_PLUGIN_ROOT/launch"
 printf '%s\n' '### OOS_1: [security] Combined' '- **Source tags**: SRC_1, SRC_2' \
     '- **Description**: private' > "$4"
-"#,
-    )
-    .expect("bootstrap");
-    fs::set_permissions(&bootstrap, fs::Permissions::from_mode(0o755)).expect("chmod");
+"#);
     let programs = root.join("bin");
     fs::create_dir(&programs).expect("program directory");
     let gh = programs.join("gh");
-    fs::write(&gh, "#!/bin/sh\nexit 1\n").expect("refusing gh");
-    fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).expect("chmod gh");
+    larch_test_support::write_program(&gh, "#!/bin/sh\nexit 1\n");
 
     let state = root.join("state");
     let output = larch()

@@ -9,8 +9,6 @@ use predicates::prelude::*;
 use std::{env, fmt::Write as _, fs, path::Path};
 use tempfile::TempDir;
 
-#[cfg(unix)]
-use std::os::unix::fs::PermissionsExt as _;
 
 fn valid_eval_set() -> String {
     let mut text = String::from(
@@ -71,8 +69,7 @@ fn plugin_root() -> TempDir {
 fn write_claude(bin: &Path, body: &str) {
     fs::create_dir_all(bin).expect("bin directory");
     let claude = bin.join("claude");
-    fs::write(&claude, body).expect("claude fixture");
-    fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).expect("claude permissions");
+    larch_test_support::write_program(&claude, body);
 }
 
 fn command_with_path(root: &Path, bin: &Path) -> Command {

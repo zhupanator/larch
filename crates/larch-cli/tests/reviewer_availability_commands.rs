@@ -8,7 +8,7 @@ use larch_core::{
     detect_codex_cli_gate,
 };
 use predicates::prelude::*;
-use std::{fs, os::unix::fs::PermissionsExt, path::Path};
+use std::{fs, path::Path};
 
 fn larch() -> AssertCommand {
     AssertCommand::cargo_bin("larch").expect("larch binary should build")
@@ -21,10 +21,7 @@ fn make_executable(dir: &Path, name: &str) {
 fn make_executable_with_body(dir: &Path, name: &str, body: &str) {
     fs::create_dir_all(dir).expect("bin dir");
     let path = dir.join(name);
-    fs::write(&path, body).expect("write binary");
-    let mut permissions = fs::metadata(&path).expect("meta").permissions();
-    permissions.set_mode(0o755);
-    fs::set_permissions(&path, permissions).expect("chmod");
+    larch_test_support::write_program(&path, body);
 }
 
 #[test]

@@ -2,11 +2,10 @@
 mod tests {
 #![allow(clippy::possible_missing_else)]
 // Contract cases remain named while their setup stays compact enough for #8445's line budget.
-use std::{ fs, os::unix::fs::PermissionsExt as _, path::{Path, PathBuf}, process::{Command, Output}, };
+use std::{ fs, path::{Path, PathBuf}, process::{Command, Output}, };
 use tempfile::TempDir;
 #[allow(clippy::literal_string_with_formatting_args, clippy::too_many_lines)] // One shell fixture models the nested legacy command surface exercised by every contract case.
-fn install_plugin(root: &Path) -> PathBuf { let plugin = root.join("plugin"); let scripts = plugin.join("scripts"); fs::create_dir_all(&scripts).expect("fixture scripts"); let bootstrap = scripts.join("larch.sh"); fs::write( &bootstrap, include_str!("../../../fixtures/rust-review/review-core-nested-larch.sh"), )
-    .expect("fixture bootstrap"); fs::set_permissions(&bootstrap, fs::Permissions::from_mode(0o755)) .expect("fixture bootstrap mode"); plugin }
+fn install_plugin(root: &Path) -> PathBuf { let plugin = root.join("plugin"); let scripts = plugin.join("scripts"); fs::create_dir_all(&scripts).expect("fixture scripts"); let bootstrap = scripts.join("larch.sh"); larch_test_support::write_program(&bootstrap, include_str!("../../../fixtures/rust-review/review-core-nested-larch.sh")); plugin }
 fn run_core_with_args( fixture: &TempDir, plugin: &Path, scenario: &str, mode: &str, extra_args: &[&str], ) -> Output { fs::write(plugin.join("scenario"), scenario).expect("scenario"); let review = fixture.path().join(format!("review-{scenario}")); let session = fixture .path()
         .join(format!("session-{scenario}/session-env.sh")); let implementation = fixture.path().join(format!("implementation-{scenario}")); let timing = fixture.path().join(format!("timing-{scenario}.tsv")); fs::create_dir_all(session.parent().expect("session parent")).expect("session parent");
     fs::create_dir_all(&implementation).expect("implementation"); fs::write(&timing, "header\n").expect("timing ledger"); let mut command = Command::new(env!("CARGO_BIN_EXE_larch")); command .env("CLAUDE_PLUGIN_ROOT", plugin) .env("IMPLEMENT_TMPDIR", &implementation) .env("LARCH_RUN_ID", "run-8445")

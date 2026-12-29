@@ -6,6 +6,8 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd -P)"
 CLI="$ROOT/target/debug/larch"
+# shellcheck source=crates/larch-test-support/isolation/write-program.sh
+source "$ROOT/crates/larch-test-support/isolation/write-program.sh"
 fail() { printf '%s\n' "$1" >&2; exit 1; }
 
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/test-design-multi-round-int.XXXXXX")"
@@ -16,7 +18,7 @@ printf '## Plan\n\nDo thing.\n\ndiff_lines: 3\n' >"$TMP/design/plan.txt"
 printf 'feat\n' >"$TMP/design/feature-description.txt"
 
 per_entry_stub="$TMP/per-entry-plan-review-loop.sh"
-cat >"$per_entry_stub" <<'EOS'
+write_program "$per_entry_stub" <<'EOS'
 #!/usr/bin/env bash
 set -euo pipefail
 design=""
@@ -43,7 +45,6 @@ VOTING_TALLY_FILE=
 ENV
 printf 'LOOP_STATUS=complete\nACCEPTED_COUNT=0\nIMPORTANT_ACCEPTED_COUNT=0\nDEGRADED_PANEL=0\nROUNDS_COMPLETED=1\nTALLY_PLAN_REVIEW_STATUS=ok\nAGGREGATOR_STATUS=ok\nVOTING_TALLY_FILE=\n'
 EOS
-chmod +x "$per_entry_stub"
 
 out=$(env -u LARCH_QUIET_PID \
     CLAUDE_PLUGIN_ROOT="$ROOT" \
@@ -76,7 +77,7 @@ EOF
 printf '## Plan\n\nDo thing better.\n\ndiff_lines: 3\n' >"$D2/plan.txt"
 printf 'feat\n' >"$D2/feature-description.txt"
 chain_stub="$TMP/chain-plan-review-loop.sh"
-cat >"$chain_stub" <<'EOS'
+write_program "$chain_stub" <<'EOS'
 #!/usr/bin/env bash
 set -euo pipefail
 round_num=""
@@ -101,10 +102,9 @@ FINDINGS
 fi
 printf 'LOOP_STATUS=complete\nACCEPTED_COUNT=1\nIMPORTANT_ACCEPTED_COUNT=1\nDEGRADED_PANEL=0\nROUNDS_COMPLETED=%s\nTALLY_PLAN_REVIEW_STATUS=ok\nAGGREGATOR_STATUS=ok\nVOTING_TALLY_FILE=\n' "$round_num"
 EOS
-chmod +x "$chain_stub"
 for helper in revise-ok.sh dedup-ok.sh postplan-ok.sh continue-true.sh; do
     case "$helper" in
-        revise-ok.sh) cat >"$D2/$helper" <<'STUB'
+        revise-ok.sh) write_program "$D2/$helper" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
 plan=""
@@ -113,13 +113,13 @@ printf '\n# revised\n' >>"$plan"
 printf 'REVISE_STATUS=ok\n'
 STUB
         ;;
-        dedup-ok.sh) cat >"$D2/$helper" <<'STUB'
+        dedup-ok.sh) write_program "$D2/$helper" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
 exit 0
 STUB
         ;;
-        postplan-ok.sh) cat >"$D2/$helper" <<'STUB'
+        postplan-ok.sh) write_program "$D2/$helper" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
 dir=""
@@ -128,7 +128,7 @@ printf 'POSTPLAN_EMIT_STATUS=ok\n' >"$dir/.design-postplan-emit-result.env"
 exit 0
 STUB
         ;;
-        continue-true.sh) cat >"$D2/$helper" <<'STUB'
+        continue-true.sh) write_program "$D2/$helper" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
 round_file="${DESIGN_TMPDIR:?}/review-round-count.txt"
@@ -142,7 +142,6 @@ fi
 STUB
         ;;
     esac
-    chmod +x "$D2/$helper"
 done
 
 run_step3_out=$(env -u LARCH_QUIET_PID \

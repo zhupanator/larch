@@ -12,6 +12,9 @@ SETTLE=("$LARCH" design step35-settle)
 SKILL_MD="$ROOT/skills/design/SKILL.md"
 APPROVAL_GATES="$ROOT/skills/design/references/approval-gates-gate-b.md"
 
+# shellcheck source=crates/larch-test-support/isolation/write-program.sh
+source "$ROOT/crates/larch-test-support/isolation/write-program.sh"
+
 # `session write-run-params` moved to the Rust owner in issue #8058, and its own
 # coverage lives in the Rust parity goldens. This harness only needs the schema v3
 # fixture the Gate B selector reads, so it writes one directly and stays hermetic.
@@ -49,7 +52,7 @@ if [[ -z "${LARCH_BINARY:-}" ]]; then
     *) fail 'unsupported harness target' ;;
   esac
   export LARCH_BINARY="$TMP/larch-fixture"
-  cat >"$LARCH_BINARY" <<EOF
+  write_program "$LARCH_BINARY" <<EOF
 #!/usr/bin/env bash
 set -u
 if [[ "\${1:-}" == --version ]]; then printf '%s\n' 'larch $PLUGIN_VERSION'; exit 0; fi
@@ -266,7 +269,6 @@ if [[ "\${1:-}" == design && "\${2:-}" == render-gate ]]; then
 fi
 exit 2
 EOF
-  chmod +x "$LARCH_BINARY"
 fi
 
 read_approve_requested() {

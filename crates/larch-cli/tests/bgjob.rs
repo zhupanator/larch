@@ -1346,8 +1346,7 @@ fn start_landing(
     let tmpdir = sandbox.session(step);
     let file = tmpdir.join("written");
     let entry_point = tmpdir.join("larch.sh");
-    fs::write(&entry_point, format!("#!/bin/sh\nshift\n{script}\n")).expect("entry point");
-    fs::set_permissions(&entry_point, fs::Permissions::from_mode(0o755)).expect("executable");
+    larch_test_support::write_program(&entry_point, &format!("#!/bin/sh\nshift\n{script}\n"));
     sandbox
         .larch()
         .env("LARCH_TEST_IMPLEMENT_EPIC_STOP_GRACE_S", grace_s)

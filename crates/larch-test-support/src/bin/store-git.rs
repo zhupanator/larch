@@ -76,7 +76,10 @@ fn whole_run(check: bool, collected: &Path) -> Result<ExitCode, String> {
         fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))
     };
     let whole = |answers: StoredAnswers| {
-        let folder = tempfile::tempdir().map_err(|error| error.to_string())?;
+        // Beside the collected answers, whose folder the caller chose.
+        let beside = collected.parent().filter(|folder| folder.is_dir());
+        let folder = tempfile::tempdir_in(beside.unwrap_or_else(|| Path::new(".")))
+            .map_err(|error| error.to_string())?;
         answers.verify_packs(folder.path()).map(|()| answers)
     };
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))

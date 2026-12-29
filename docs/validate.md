@@ -185,8 +185,8 @@ receipt gives the checks and `main` now asks for an update, it sets
 `rust-coverage` back to waiting, which blocks the merge and starts no fixer. It
 leaves every other pull request alone. The job tries three times. If one is left,
 it names it and fails, so the `CI` run of `main` is red, and the next push tries
-again. One can be left when CI ran more than once at the head, see below. A branch update helps too, since
-the new head has no checks.
+again. One can be left when CI ran more than once at the head, see below. A
+branch update helps too, since the new head has no checks.
 
 Until that job is done, such a pull request can still merge. The check on a pull
 request, which builds the same program, takes about half a minute once it has a

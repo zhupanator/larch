@@ -10,7 +10,7 @@ allowed-tools: AskUserQuestion, Bash
 
 **MANDATORY: READ ENTIRE FILE before composing user-facing prose: `$PWD/skills/shared/readability-style.md`.**
 
-Release cut for `zhupanov/larch`, started by the operator or by a skill the operator gave `/release` to. Such a skill never adds `--skip-approve` or `-s` itself. It merges the candidate through the protected merge path, builds and tags a projection commit from the merged `main` commit, then gates publication and Latest promotion on the complete asset and immutable-release verification for that projection commit. This dev-only skill lives under `.claude/skills/release/` and is not exported in the plugin package. All runtime script paths use `$PWD/.claude/skills/release/scripts/...` from the larch repo root.
+Release cut for `zhupanator/larch`, started by the operator or by a skill the operator gave `/release` to. Such a skill never adds `--skip-approve` or `-s` itself. It merges the candidate through the protected merge path, builds and tags a projection commit from the merged `main` commit, then gates publication and Latest promotion on the complete asset and immutable-release verification for that projection commit. This dev-only skill lives under `.claude/skills/release/` and is not exported in the plugin package. All runtime script paths use `$PWD/.claude/skills/release/scripts/...` from the larch repo root.
 
 ## First release after the projection cutover
 
@@ -29,7 +29,7 @@ Parse from `$ARGUMENTS` before any Bash helper runs. All boolean flags default t
 | `--dry-run` | Compute and preview only; the ignored working-tree Rust build may refresh, but no branch, PR, merge, tag, Release, promote, or `/upgrade-larch` write occurs |
 | `--skip-approve`, `-s` | Skip Step 4 approval only when `PR_COUNT>0`, acting as Confirm |
 | `--bump major\|minor\|patch` | Override the aggregate bump type from `release prepare` |
-| `--repo OWNER/REPO` | Hub repo for `gh` (default: `scripts/larch.sh gh resolve-repo`, falling back to `zhupanov/larch`) |
+| `--repo OWNER/REPO` | Hub repo for `gh` (default: `scripts/larch.sh gh resolve-repo`, falling back to `zhupanator/larch`) |
 
 ## Pre-lifecycle bootstrap
 
@@ -147,7 +147,7 @@ CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$PWD/target/release/larch" "$PWD/scripts
 Add `--repo "$REPO"` when the operator gave one, `--bump "$BUMP_OVERRIDE"` for a
 bump override, and `--no-fetch` on `--dry-run`, which must not fetch or change
 the worktree. Without `--repo` the command takes the checkout's repository, or
-`zhupanov/larch` when that has none.
+`zhupanator/larch` when that has none.
 
 Parse the prepare stdout for `REPO`, `NOTES_DIR`, `BASELINE_TAG`, `RELEASE_SHA`, `CURRENT_VERSION`, `NEW_VERSION`, `BUMP_TYPE`, `PR_COUNT`, `IGNORED_LARCHLOG_PR_COUNT`, `PR_LIST_FILE`. The notes are `$NOTES_DIR/notes.md` (`NOTES_FILE`) and
 `$NOTES_DIR/notes.redacted.md` (`REDACTED_NOTES_FILE`). `NOTES_DIR` is always the

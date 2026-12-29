@@ -359,7 +359,7 @@ impl Harness {
         .map(Into::into)
         .into();
         let (said, code) = crate::bgjob_commands::wait_output_at(
-            &*bindings::process_host(),
+            &bindings::process_host,
             &waited,
             Some(&bindings::bgjob_registry_root()),
         );

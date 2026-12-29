@@ -163,8 +163,9 @@ pub(in crate::implement_epic_commands::tests) mod left_jobs_tests {
     /// the wait moves. No process is started.
     pub fn runs_on(dir: &Path, registry: &Path, job: &str) -> Rc<FakeProcessHost> {
         let tmpdir = checked_dir(dir, "tmpdir", true).expect("tmpdir");
-        let run_id = resolve_run_id("", &tmpdir, &env::current_dir().expect("cwd"));
-        let entry = fake_registry_entry(&tmpdir, &run_id, job);
+        let run_id = resolve_run_id("", &tmpdir, &tmpdir);
+        let mut entry = fake_registry_entry(&tmpdir, &run_id, job);
+        entry.clone_path = tmpdir;
         write_entry_at(&entry, Some(registry)).expect("registry row");
         let host = Rc::new(FakeProcessHost::new(&[(
             FAKE_DAEMON_PID,

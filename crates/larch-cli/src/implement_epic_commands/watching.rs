@@ -1576,7 +1576,7 @@ pub fn job_wait(args: &JobWaitArgs) -> Verb {
     .collect();
     let registry = super::bindings::bgjob_registry_root();
     let (output, code) = crate::bgjob_commands::wait_output_at(
-        &*super::bindings::process_host(),
+        &super::bindings::process_host,
         &arguments,
         Some(&registry),
     );

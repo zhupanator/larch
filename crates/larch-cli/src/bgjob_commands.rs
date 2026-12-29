@@ -60,6 +60,7 @@ use std::{
     },
     path::{Path, PathBuf},
     process::{Child, ChildStdin, Command, ExitCode, Stdio},
+    rc::Rc,
     thread,
     time::{Duration, Instant},
 };
@@ -272,14 +273,18 @@ pub fn wait(arguments: &[OsString]) -> ExitCode {
 
 /// One `bgjob wait` as it prints: its stdout and its exit code.
 pub fn wait_output(arguments: &[OsString]) -> (String, u8) {
-    wait_output_at(&SystemProcessIdentityHost::new(), arguments, None)
+    wait_output_at(
+        &|| Rc::new(SystemProcessIdentityHost::new()),
+        arguments,
+        None,
+    )
 }
 
 /// [`wait_output`] reading the job's registry row under `registry_root`,
-/// or under the configured root when it is `None`. `host` has the processes
-/// and the clock of the wait.
+/// or under the configured root when it is `None`. `host` makes the
+/// processes and the clock of the wait, once its arguments are found good.
 pub fn wait_output_at(
-    host: &dyn ProcessIdentityHost,
+    host: &dyn Fn() -> Rc<dyn ProcessIdentityHost>,
     arguments: &[OsString],
     registry_root: Option<&Path>,
 ) -> (String, u8) {
@@ -291,7 +296,7 @@ pub fn wait_output_at(
     if parsed.max_wait_s > BGJOB_WAIT_MAX_CHUNK_S {
         return failed(&format!("max-wait-too-large MAX={BGJOB_WAIT_MAX_CHUNK_S}"));
     }
-    match wait_once(host, &parsed, registry_root) {
+    match wait_once(&*host(), &parsed, registry_root) {
         Ok(output) => (output, 0),
         Err(message) => failed(&message),
     }
@@ -2698,8 +2703,8 @@ mod tests {
         one_line, open_verified_log, owner_from_rows, owner_rows, parse_start, parse_wait,
         parse_write_merge_result_env, poll_sleep, read_completed_result, read_merge_text,
         read_result, reap_entries, remove_result_residue, stop_entry_with,
-        validate_worker_program_with_path, wait_once, wait_rows, wall_epoch, worker_command_for,
-        write_result,
+        validate_worker_program_with_path, wait_once, wait_output_at, wait_rows, wall_epoch,
+        worker_command_for, write_result,
     };
     use larch_core::{
         BGJOB_ELAPSED_KEY, BGJOB_RC_KEY, BGJOB_WAIT_DEFAULT_CHUNK_S, BGJOB_WAIT_MAX_CHUNK_S,
@@ -2799,6 +2804,23 @@ mod tests {
                 "{daemon:?}: {output}"
             );
             assert_eq!((kept, signals), (false, 1), "{daemon:?}");
+        }
+    }
+
+    #[test]
+    fn wait_refuses_its_arguments_before_it_makes_a_host() {
+        let host = || panic!("a host was made");
+        let too_long = (BGJOB_WAIT_MAX_CHUNK_S + 1).to_string();
+        for (words, why) in [
+            (vec!["--step"], "BGJOB_ERROR="),
+            (
+                vec!["--step", "s", "--max-wait-s", &too_long],
+                "BGJOB_ERROR=max-wait-too-large ",
+            ),
+        ] {
+            let (output, code) = wait_output_at(&host, &arguments(&words), None);
+            assert!(output.starts_with(why), "{output}");
+            assert_eq!(code, 2);
         }
     }
 

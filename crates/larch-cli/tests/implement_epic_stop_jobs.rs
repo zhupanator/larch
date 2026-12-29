@@ -575,8 +575,11 @@ fn the_sweep_signals_no_process_that_took_a_jobs_number() {
     assert_eq!(sandbox.verb(&["stop-jobs"]), ["stopped s4 reused"]);
     assert!(!group_alive(group));
     let signals = kill_log(&sandbox.step("s4"), "reused");
-    let names: Vec<&str> = signals.iter().map(|(name, ..)| name.as_str()).collect();
-    assert_eq!(names, ["SIGTERM", "SIGKILL"]);
+    let mut sent: Vec<_> = signals.iter().map(|(name, to, _)| (name.as_str(), *to)).collect();
+    // A signal is logged before the last look at its target, and again when that
+    // look failed and the stop is tried again.
+    sent.dedup();
+    assert_eq!(sent, [("SIGTERM", i64::from(group)), ("SIGKILL", i64::from(group))]);
 }
 
 /// A job that a session which broke off left holds its step while its process

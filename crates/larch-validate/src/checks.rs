@@ -403,36 +403,38 @@ mod tests {
     #[test]
     fn steps_that_run_at_the_same_time_have_their_own_places() {
         let steps = every_step();
-        let mut ends = BTreeSet::new();
-        for step in &steps {
-            for (name, value) in &step.env {
-                match name.as_str() {
-                    "MAKE_ENDS" => assert!(ends.insert(value), "{value} twice"),
-                    // Cargo replaces its own copy when the tests start.
-                    "LARCH_BINARY" => assert_eq!(value, "/clone/target/validate/built/larch"),
-                    _ => {}
-                }
-            }
-        }
-        assert_eq!(ends.len(), 7);
-        // Without the setting Cargo builds in `target`.
-        let directory = |name: &str| {
+        let set = |name: &str, setting: &str| {
             let step = steps.iter().find(|step| step.name == name).expect("a step");
             let mut all = step.env.iter();
-            all.find(|(name, _)| name == "CARGO_TARGET_DIR")
-                .map_or("/clone/target", |(_, value)| value)
+            all.find(|(name, _)| name == setting)
+                .map(|(_, value)| value.clone())
         };
-        assert_eq!(directory("clippy"), "/clone/target");
-        for name in ["build", "tests-and-doctests"] {
-            assert_eq!(directory(name), "/clone/target/llvm-cov-target");
+        // Cargo replaces its own copy of larch when the tests start.
+        let larch = Some("/clone/target/validate/built/larch".to_owned());
+        assert_eq!(set("policy-scan", "LARCH_BINARY"), larch);
+        let uncounted = Some("/request/uncounted-%4m.profraw".to_owned());
+        for name in [
+            "agent-sync",
+            "contains-pins",
+            "plugin",
+            "bootstrap",
+            "shell-harnesses",
+        ] {
+            assert_eq!(set(name, "LARCH_BINARY"), larch, "{name}");
+            // LLVM locks a file that programs share.
+            assert_eq!(set(name, "LLVM_PROFILE_FILE"), uncounted, "{name}");
+            let ends = Some(format!("/request/make/{name}"));
+            assert_eq!(set(name, "MAKE_ENDS"), ends);
         }
-        // Where uncounted profiles go. LLVM locks a file that programs share.
-        for step in &steps {
-            for (name, value) in &step.env {
-                if name == "LLVM_PROFILE_FILE" {
-                    assert_eq!(value, "/request/uncounted-%4m.profraw");
-                }
-            }
+        for name in ["linters", "clippy"] {
+            let ends = Some(format!("/request/make/{name}"));
+            assert_eq!(set(name, "MAKE_ENDS"), ends);
+        }
+        // Without the setting Cargo builds in `target`.
+        assert_eq!(set("clippy", "CARGO_TARGET_DIR"), None);
+        let own = Some("/clone/target/llvm-cov-target".to_owned());
+        for name in ["build", "tests-and-doctests"] {
+            assert_eq!(set(name, "CARGO_TARGET_DIR"), own);
         }
     }
 

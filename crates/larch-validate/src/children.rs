@@ -203,12 +203,14 @@ mod tests {
         let root = program.pid();
         let processes = host.processes().expect("processes");
         record(request.path(), &family(root, &processes)).expect("record");
-        while !fs::read_to_string(&nested).is_ok_and(|text| text.ends_with('\n')) {
+        let ready = (0..6_000).any(|_| {
             host.sleep(Duration::from_millis(10));
-        }
+            fs::read_to_string(&nested).is_ok_and(|text| text.ends_with('\n'))
+        });
         // The next worker knows no more than what is recorded by now.
         stop(&host, request.path()).expect("stopped");
         let ended = program.ended().expect("an end");
+        assert!(ready, "the shell started nothing");
         assert!(matches!(ended, Some(Ended::Failed(None))), "{ended:?}");
         let nested = fs::read_to_string(&nested).expect("the nested program");
         let nested: u32 = nested.trim().parse().expect("a pid");

@@ -47,17 +47,19 @@ pub enum End {
     Cancelled {
         during: String,
     },
-    /// A program could not be started, looked after or stopped.
+    /// A program could not be started or looked after.
     Trouble(String),
 }
 
-/// How a run went. It is a pass only if both are empty.
+/// How a run went. It is a pass only if all is empty.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Report {
     /// Every failure that was found, in the order of the list. They are true
     /// whatever ended the search for more.
     pub failures: Vec<Failure>,
     pub end: Option<End>,
+    /// What could not be stopped. It may still run, so nothing may start.
+    pub left: Option<String>,
 }
 
 /// A step that runs.
@@ -92,15 +94,11 @@ impl Run<'_> {
         let ended = self.go(steps, &mut active, &mut failures);
         // Both are tried, whatever comes of the other.
         let stopped = [self.stop(active), children::stop(self.host, self.directory)];
-        let trouble: Vec<String> = stopped.into_iter().filter_map(Result::err).collect();
-        let end = match ended {
-            Err(why) => Some(End::Trouble(why)),
-            Ok(None) if !trouble.is_empty() => Some(End::Trouble(trouble.join("; "))),
-            Ok(end) => end,
-        };
+        let left: Vec<String> = stopped.into_iter().filter_map(Result::err).collect();
         Report {
             failures: failures.into_values().collect(),
-            end,
+            end: ended.unwrap_or_else(|why| Some(End::Trouble(why))),
+            left: (!left.is_empty()).then(|| left.join("; ")),
         }
     }
 
@@ -131,7 +129,9 @@ impl Run<'_> {
             if active.is_empty() {
                 break;
             }
-            if self.host.now() >= looked + LOOK_AT_PROCESSES_S {
+            // The clock can be set back.
+            let now = self.host.now();
+            if now < looked || now >= looked + LOOK_AT_PROCESSES_S {
                 looked = self.host.now();
                 if let Some(end) = self.look(active)? {
                     return Ok(Some(end));
@@ -443,6 +443,7 @@ mod tests {
         let (outcome, _) = run(&host, &steps, &|_| true);
         assert_eq!(failed(&outcome), ["cheap"]);
         assert_eq!(outcome.end, Some(End::Trouble("ps failed".to_owned())));
+        assert!(outcome.left.is_some(), "nobody saw it gone");
         assert_eq!(host.signalled(), [101], "it is stopped all the same");
     }
 

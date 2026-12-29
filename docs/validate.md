@@ -23,9 +23,10 @@ outside `crates/` that its Rust files name, and by the packages it is built on.
 `fixtures/`, `test_data/` and the workspace's own files affect every package. It
 names the changed files for which it ran no test.
 
-`FAIL` names the first failed check of the list below and prints the end of its
-log, and then the same for any other that failed. A pull request is told only of
-the first, since no second run has confirmed the others.
+`FAIL` names the first check of the list below that the code failed and prints the
+end of its log. `make validate-wait` then does the same for any other that failed
+in that run. A pull request is told only of the first, since no second run has
+confirmed the others.
 `FAIL machine problem, no failed test` says that the Mac was the reason, and
 nothing about the code. That is also said when a check was ended by a signal,
 when a program could not be started (exit code 126, 127, or 128 and above), also

@@ -11,7 +11,7 @@ use crate::children;
 use crate::git::{Checkout, Git};
 use crate::host::{Host, Step};
 use crate::pins::{DEADLINE_S, EXPECTED_RUN_S, MACHINE_RETRIES, MACHINE_WAIT_S, RESUME_PERCENT};
-use crate::publish::{ALSO, closed};
+use crate::publish::closed;
 use crate::queue::{Queue, Request, write_whole};
 use crate::report;
 use crate::run::{End, Failure, Report, Run, memory_kib};
@@ -22,6 +22,9 @@ const HOLD: &str = "hold";
 pub const FAILED_CHECK: &str = "failed-check";
 /// Asks the worker to stop, since nobody needs the result any more.
 pub const CANCEL: &str = "cancel";
+/// What failed besides the check that `status` names, for who waits here. No
+/// second run has confirmed it, so it is in no text that is published.
+pub const FAILED_TOO: &str = "failed-too";
 const SIGN_OF_LIFE_S: u64 = 300;
 
 pub struct Settings {
@@ -320,7 +323,11 @@ impl Worker<'_> {
                 !self.cancelled()
             },
         };
-        let Report { failures, end } = run.all(&closed.map_err(Stop::Broken)?);
+        let Report {
+            failures,
+            end,
+            left,
+        } = run.all(&closed.map_err(Stop::Broken)?);
         let stop = match end {
             None => None,
             Some(End::Memory { megabytes, during }) => Some(Stop::Machine(format!(
@@ -331,7 +338,7 @@ impl Worker<'_> {
             }
             Some(End::Trouble(why)) => Some(Stop::Failed(why)),
         };
-        if failures.is_empty() {
+        if failures.is_empty() && left.is_none() {
             return stop.map_or(Ok(()), Err);
         }
         match stop {
@@ -343,27 +350,52 @@ impl Worker<'_> {
             Some(Stop::Failed(why) | Stop::Broken(why)) => self.progress(&why),
             None => {}
         }
+        if failures.is_empty() {
+            // Another attempt would run beside what is left of this one.
+            return Err(Stop::Failed(left.unwrap_or_default()));
+        }
+        if let Some(why) = left {
+            self.progress(&why);
+        }
         Err(self.failed(&failures)?)
     }
 
     /// Judge the failures of a run by the first that is one of the code. It
     /// names the check: it is the same one whenever the same code fails.
     fn failed(&self, failures: &[Failure]) -> Result<Stop, String> {
-        let of_the_code = failures.iter().find(|failure| {
+        let of_the_code = |failure: &&Failure| {
             // A shell gives 126 and 127 for a program that it can't start, and
             // 128 and above for one that a signal ended.
             !checks::FETCHES.contains(&failure.step.as_str())
                 && failure.code.is_some_and(|code| code < 126)
-        });
-        let Some(first) = of_the_code.or_else(|| failures.first()) else {
-            return Err("a failure without a failed step".to_owned());
         };
-        let why = tell_failures(first, failures);
-        if of_the_code.is_none() {
-            return Ok(Stop::Broken(why));
+        let found = failures.iter().find(of_the_code);
+        let first = found.or_else(|| failures.first());
+        let first = first.ok_or("a failure without a failed step")?;
+        let tell = |one: &Failure| {
+            let log = one.log.display();
+            format!("{} failed, see {log}\n{}", one.step, last_lines(&one.log))
+        };
+        let others: Vec<String> = failures
+            .iter()
+            .filter(|one| *one != first)
+            .map(|one| {
+                let kind = if of_the_code(&one) {
+                    ""
+                } else {
+                    "not judged: "
+                };
+                format!("{kind}{}", tell(one))
+            })
+            .collect();
+        if !others.is_empty() {
+            write_whole(&self.request.path(FAILED_TOO), &others.join("\n"))?;
+        }
+        if found.is_none() {
+            return Ok(Stop::Broken(tell(first)));
         }
         write_whole(&self.request.path(FAILED_CHECK), &first.step)?;
-        Ok(Stop::Failed(why))
+        Ok(Stop::Failed(tell(first)))
     }
 
     /// Add a line to the request's `progress`, and a new file to each directory
@@ -403,18 +435,6 @@ impl Worker<'_> {
 
 fn ended_by_another(status: &str) -> Stop {
     Stop::Machine(status.trim_start_matches("MACHINE").trim().to_owned())
-}
-
-/// The failures of a run with the ends of their logs. `first` comes first, and
-/// what else failed after `ALSO`.
-fn tell_failures(first: &Failure, failures: &[Failure]) -> String {
-    let tell = |one: &Failure| {
-        let log = one.log.display();
-        format!("{} failed, see {log}\n{}", one.step, last_lines(&one.log))
-    };
-    let others = failures.iter().filter(|one| *one != first);
-    let told: Vec<String> = std::iter::once(first).chain(others).map(tell).collect();
-    told.join(ALSO)
 }
 
 /// The end of a failed check's log, whole lines only.
@@ -585,9 +605,13 @@ mod tests {
                 .replace(vec![("rust-clippy", clippy_s), ("--no-run", build_s)]);
             let status = result(&scene, false);
             assert!(status.starts_with("FAIL clippy failed"), "{status}");
-            let first = status.lines().next().expect("a line");
-            assert!(!first.contains("build"), "{status}");
-            assert_eq!(status.contains("\nbuild failed, see "), build_s <= clippy_s);
+            assert!(!status.contains("build"), "{status}");
+            let others = fs::read_to_string(scene.request.path(FAILED_TOO));
+            let others = others.unwrap_or_default();
+            assert_eq!(
+                others.starts_with("build failed, see "),
+                build_s <= clippy_s
+            );
             let check = fs::read_to_string(scene.request.path(FAILED_CHECK));
             assert_eq!(check.expect("a failed check"), "clippy");
             let progress = fs::read_to_string(scene.request.path("progress")).expect("progress");
@@ -608,7 +632,11 @@ mod tests {
         scene.host.lasting.replace(vec![("validate-linters", 9)]);
         let status = result(&scene, false);
         assert!(status.starts_with("FAIL linters failed"), "{status}");
-        assert!(status.contains("\ncrates failed, see "), "{status}");
+        let others = fs::read_to_string(scene.request.path(FAILED_TOO)).expect("the other");
+        assert!(
+            others.starts_with("not judged: crates failed, see "),
+            "{others}"
+        );
     }
 
     #[test]
@@ -623,6 +651,23 @@ mod tests {
                 .expect("hold")
                 .is_some()
         );
+    }
+
+    /// Another attempt would run beside what the first one left.
+    #[test]
+    fn a_program_that_does_not_end_is_followed_by_no_other_attempt() {
+        let scene = scene(false, "");
+        scene.host.lasting.replace(vec![("rust-clippy", 90)]);
+        scene.host.grows_at.set(Some((20, MEMORY_LIMIT_KIB + 1)));
+        scene.host.immortal.set(true);
+        let status = result(&scene, false);
+        assert!(status.starts_with("FAIL "), "{status}");
+        assert!(status.contains("still run"), "{status}");
+        assert!(scene.queue.root.join(HOLD).exists());
+        assert!(scene.request.path("children").exists());
+        let asked = scene.host.asked.borrow();
+        let scans = asked.iter().filter(|line| line.contains("--remerge-diff"));
+        assert_eq!(scans.count(), 1);
     }
 
     #[test]

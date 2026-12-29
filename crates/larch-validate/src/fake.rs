@@ -38,6 +38,8 @@ pub struct FakeHost {
     pub blind: Cell<bool>,
     /// How many looks work before every later one fails.
     pub sighted: Cell<Option<u32>>,
+    /// No signal ends a program.
+    pub immortal: Cell<bool>,
     /// Calls that contain this don't end in time.
     pub hanging: Cell<Option<&'static str>>,
 }
@@ -214,6 +216,9 @@ impl Host for FakeHost {
     }
 
     fn signal(&self, _name: &str, pids: &BTreeSet<u32>) {
+        if self.immortal.get() {
+            return;
+        }
         self.signalled.borrow_mut().extend(pids);
         self.processes
             .borrow_mut()

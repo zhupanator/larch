@@ -310,7 +310,11 @@ fn wait(host: &dyn Host, root: &Path) -> Result<String, String> {
         // Look at the worker first: it writes the status before it ends.
         let alive = request.is_alive()?;
         if let Some(status) = request.status() {
-            return tell(&Git::new(host, root), &request, &status);
+            let others = fs::read_to_string(request.path(worker::FAILED_TOO));
+            return tell(&Git::new(host, root), &request, &status).map_err(|why| match others {
+                Ok(others) => format!("{why}\n\n== In the same run:\n{}", others.trim_end()),
+                Err(_) => why,
+            });
         }
         if !alive {
             children::stop(host, &request.directory)?;
@@ -395,6 +399,11 @@ mod tests {
         let (clone, request, _alive, host) = asked();
         request.end("FAIL clippy failed\n").expect("end");
         assert_eq!(wait(&host, clone.path()), Err("clippy failed".to_owned()));
+        fs::write(request.path(worker::FAILED_TOO), "build failed\n").expect("another");
+        assert_eq!(
+            wait(&host, clone.path()),
+            Err("clippy failed\n\n== In the same run:\nbuild failed".to_owned())
+        );
     }
 
     #[test]

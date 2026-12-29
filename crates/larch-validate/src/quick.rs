@@ -141,7 +141,11 @@ pub fn run(host: &dyn Host, root: &Path, memory_limit_kib: u64) -> Result<(), St
         goes_on: &|_| true,
     };
     println!("logs: {}", directory.display());
-    let Report { failures, end } = run.all(&steps);
+    let Report {
+        failures,
+        end,
+        left,
+    } = run.all(&steps);
     let mut why: Vec<String> = failures
         .iter()
         .map(|one| {
@@ -156,6 +160,7 @@ pub fn run(host: &dyn Host, root: &Path, memory_limit_kib: u64) -> Result<(), St
         }
         End::Trouble(why) => why,
     }));
+    why.extend(left);
     if !why.is_empty() {
         return Err(why.join("\n\n"));
     }
@@ -164,8 +169,9 @@ pub fn run(host: &dyn Host, root: &Path, memory_limit_kib: u64) -> Result<(), St
 }
 
 /// Clippy and the tests of the affected packages. Cargo lets one program at a
-/// time into a build directory, so Clippy has one of its own.
-fn compiled(root: &Path, affected: &BTreeSet<String>) -> [Step; 2] {
+/// time into a build directory, so Clippy has one of its own. Some tests depend
+/// on time, so they wait for all that compiles.
+fn compiled(root: &Path, affected: &BTreeSet<String>) -> [Step; 3] {
     let threads = TEST_THREADS.to_string();
     let selected: Vec<&str> = affected
         .iter()
@@ -192,6 +198,7 @@ fn compiled(root: &Path, affected: &BTreeSet<String>) -> [Step; 2] {
             ],
         )
         .with_env(&[("CARGO_TARGET_DIR".to_owned(), clippy)]),
+        step("build", "test", &["--all-features", "--locked", "--no-run"]),
         step(
             "tests",
             "test",
@@ -203,7 +210,8 @@ fn compiled(root: &Path, affected: &BTreeSet<String>) -> [Step; 2] {
                 "--test-threads",
                 &threads,
             ],
-        ),
+        )
+        .after(&["clippy", "build"]),
     ]
 }
 
@@ -316,13 +324,14 @@ mod tests {
             )),
             _ => None,
         });
-        let compiled = vec![("cargo clippy", 60), ("cargo test", 60)];
+        let compiled = vec![("cargo clippy", 60), ("--no-run", 60)];
         host.lasting.replace(compiled);
         let why = run(&host, root.path(), 1).expect_err("a failure");
         assert!(why.starts_with("linters failed\nFAIL one\n"), "{why}");
         assert!(why.ends_with("more\nFAIL two"), "{why}");
         assert_eq!(host.signalled().len(), 2);
         assert!(host.clock.get() < 60);
+        assert!(!host.was_asked("--test-threads"));
     }
 
     #[test]

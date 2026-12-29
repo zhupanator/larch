@@ -999,6 +999,8 @@ jobs:
       COVERAGE_LCOV_ARTIFACT_SUFFIX: ${{ format('-shard-{0}', matrix.shard) }}
       COVERAGE_TIMING_ARTIFACT_SUFFIX: ${{ format('-opt0-sample1-shard-{0}', matrix.shard) }}
       COVERAGE_RUN_BOOTSTRAP_INTEGRATION: "true"
+      # `rust-full whole-run-git` does it.
+      COVERAGE_COMPARE_WHOLE_RUN_GIT: "false"
       # The dependency-only inventory measured 1,701,355,520 bytes. This bound
       # leaves room for growth below the 2 GiB review threshold. The
       # target-cache benchmark dispatch keeps this full shard path cache-off
@@ -1091,6 +1093,50 @@ jobs:
           include-hidden-files: true
           if-no-files-found: error
           overwrite: false
+
+  # The whole runs of /implement-epic answer git from stored answers. This job
+  # runs them with the installed git and compares, beside the shards, since it
+  # waits for no test and adds nothing to the coverage.
+  rust-full-whole-run-git:
+    name: rust-full whole-run-git
+    needs: [rust-selection]
+    if: always() && github.event_name != 'push' && (github.event_name != 'pull_request' || needs.rust-selection.result != 'success' || needs.rust-selection.outputs.mode == 'full')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      # As the coverage shards compile, so that their cached dependencies fit.
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_PROFILE_TEST_OPT_LEVEL: "0"
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target/llvm-cov-target
+    steps:
+      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            /*
+            !/larch-logs/
+          sparse-checkout-cone-mode: false
+      - id: main-cache-keys
+        uses: ./.github/actions/main-cache-keys
+      - name: Install pinned Rust toolchain
+        run: rustc --version
+      - name: Restore Cargo inputs
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: ${{ steps.main-cache-keys.outputs.cargo-inputs }}
+      - name: Restore the compiled dependencies of the coverage build
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: target/llvm-cov-target
+          key: ${{ steps.main-cache-keys.outputs.coverage-target }}
+          restore-keys: ${{ steps.main-cache-keys.outputs.coverage-target-fallback }}
+      - name: Compare the stored git answers of the whole runs
+        run: make check-whole-run-git
 
   # Keep repository policy off the test-shard critical path. This job builds
   # only the instrumented larch binary, runs the single full policy scan, and
@@ -1326,7 +1372,7 @@ jobs:
   # the 88% line gate once to the complete workspace result.
   rust-coverage:
     name: rust-coverage
-    needs: [rust-selection, rust-full-lcov-tool, rust-full-shards, rust-full-policy, rust-partial, rust-skip]
+    needs: [rust-selection, rust-full-lcov-tool, rust-full-shards, rust-full-policy, rust-full-whole-run-git, rust-partial, rust-skip]
     if: always() && github.event_name != 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -1344,6 +1390,7 @@ jobs:
           FULL_POLICY_RESULT: ${{ needs.rust-full-policy.result }}
           FULL_SHARDS_RESULT: ${{ needs.rust-full-shards.result }}
           FULL_TOOL_RESULT: ${{ needs.rust-full-lcov-tool.result }}
+          FULL_WHOLE_RUN_GIT_RESULT: ${{ needs.rust-full-whole-run-git.result }}
           PARTIAL_RESULT: ${{ needs.rust-partial.result }}
           SELECTION_MODE: ${{ needs.rust-selection.outputs.mode }}
           SELECTION_RESULT: ${{ needs.rust-selection.result }}
@@ -1360,6 +1407,7 @@ jobs:
             full)
               test "$FULL_SHARDS_RESULT" = success || { printf '::error::rust-full shard result=%s\n' "$FULL_SHARDS_RESULT"; exit 1; }
               test "$FULL_POLICY_RESULT" = success || { printf '::error::rust-full policy result=%s\n' "$FULL_POLICY_RESULT"; exit 1; }
+              test "$FULL_WHOLE_RUN_GIT_RESULT" = success || { printf '::error::rust-full whole-run-git result=%s\n' "$FULL_WHOLE_RUN_GIT_RESULT"; exit 1; }
               test "$FULL_TOOL_RESULT" = success || { printf '::error::rust-full LCOV tool result=%s\n' "$FULL_TOOL_RESULT"; exit 1; }
               test "$PARTIAL_RESULT" = skipped || { printf '::error::rust-partial result=%s\n' "$PARTIAL_RESULT"; exit 1; }
               test "$SKIP_RESULT" = skipped || { printf '::error::rust-skip result=%s\n' "$SKIP_RESULT"; exit 1; }
@@ -1368,6 +1416,7 @@ jobs:
               test "$PARTIAL_RESULT" = success || { printf '::error::rust-partial result=%s\n' "$PARTIAL_RESULT"; exit 1; }
               test "$FULL_SHARDS_RESULT" = skipped || { printf '::error::rust-full shard result=%s\n' "$FULL_SHARDS_RESULT"; exit 1; }
               test "$FULL_POLICY_RESULT" = skipped || { printf '::error::rust-full policy result=%s\n' "$FULL_POLICY_RESULT"; exit 1; }
+              test "$FULL_WHOLE_RUN_GIT_RESULT" = skipped || { printf '::error::rust-full whole-run-git result=%s\n' "$FULL_WHOLE_RUN_GIT_RESULT"; exit 1; }
               test "$FULL_TOOL_RESULT" = skipped || { printf '::error::rust-full LCOV tool result=%s\n' "$FULL_TOOL_RESULT"; exit 1; }
               test "$SKIP_RESULT" = skipped || { printf '::error::rust-skip result=%s\n' "$SKIP_RESULT"; exit 1; }
               ;;
@@ -1375,6 +1424,7 @@ jobs:
               test "$SKIP_RESULT" = success || { printf '::error::rust-skip result=%s\n' "$SKIP_RESULT"; exit 1; }
               test "$FULL_SHARDS_RESULT" = skipped || { printf '::error::rust-full shard result=%s\n' "$FULL_SHARDS_RESULT"; exit 1; }
               test "$FULL_POLICY_RESULT" = skipped || { printf '::error::rust-full policy result=%s\n' "$FULL_POLICY_RESULT"; exit 1; }
+              test "$FULL_WHOLE_RUN_GIT_RESULT" = skipped || { printf '::error::rust-full whole-run-git result=%s\n' "$FULL_WHOLE_RUN_GIT_RESULT"; exit 1; }
               test "$FULL_TOOL_RESULT" = skipped || { printf '::error::rust-full LCOV tool result=%s\n' "$FULL_TOOL_RESULT"; exit 1; }
               test "$PARTIAL_RESULT" = skipped || { printf '::error::rust-partial result=%s\n' "$PARTIAL_RESULT"; exit 1; }
               ;;
@@ -1728,7 +1778,7 @@ jobs:
   # passing accidentally.
   rust-gate:
     name: rust-gate
-    needs: [rust-lint, rust-deny, rust-full-shards, rust-full-policy, rust-partial, rust-skip]
+    needs: [rust-lint, rust-deny, rust-full-shards, rust-full-policy, rust-full-whole-run-git, rust-partial, rust-skip]
     if: always() && github.event_name != 'push'
     runs-on: ubuntu-latest
     steps:
@@ -1739,20 +1789,21 @@ jobs:
           deny_result="${{ needs.rust-deny.result }}"
           full_shards_result="${{ needs.rust-full-shards.result }}"
           full_policy_result="${{ needs.rust-full-policy.result }}"
+          full_git_result="${{ needs.rust-full-whole-run-git.result }}"
           partial_result="${{ needs.rust-partial.result }}"
           skip_result="${{ needs.rust-skip.result }}"
           [ "$lint_result" = success ] || { echo "::error::rust-lint result=$lint_result"; exit 1; }
           [ "$deny_result" = success ] || { echo "::error::rust-deny result=$deny_result"; exit 1; }
           # `implement-epic ci-wait` reads `<display name> result=failure` as a failure of that job alone.
           for lane in "rust-full shard $full_shards_result" "rust-full policy $full_policy_result" \
-            "rust-partial $partial_result" "rust-skip $skip_result"; do
+            "rust-full whole-run-git $full_git_result" "rust-partial $partial_result" "rust-skip $skip_result"; do
             [ "${lane##* }" != failure ] || { echo "::error::${lane% *} result=failure"; exit 1; }
           done
-          case "$full_shards_result:$full_policy_result:$partial_result:$skip_result" in
-            success:success:skipped:skipped|skipped:skipped:success:skipped|skipped:skipped:skipped:success) ;;
+          case "$full_shards_result:$full_policy_result:$full_git_result:$partial_result:$skip_result" in
+            success:success:success:skipped:skipped|skipped:skipped:skipped:success:skipped|skipped:skipped:skipped:skipped:success) ;;
             *)
-              printf '::error::invalid Rust producer results: shards=%s policy=%s partial=%s skip=%s\n' \
-                "$full_shards_result" "$full_policy_result" "$partial_result" "$skip_result"
+              printf '::error::invalid Rust producer results: shards=%s policy=%s whole-run-git=%s partial=%s skip=%s\n' \
+                "$full_shards_result" "$full_policy_result" "$full_git_result" "$partial_result" "$skip_result"
               exit 1
               ;;
           esac

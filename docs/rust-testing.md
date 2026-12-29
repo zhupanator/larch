@@ -321,7 +321,8 @@ in process:
   writes the file.
 - `make check-whole-run-git` runs them so too, and compares: an answer that
   differs, is missing or is no longer asked for fails, and so do two answers to
-  one request. CI runs the comparison in `rust-coverage` and `rust-partial`. How
+  one request. CI runs the comparison in `rust-full-whole-run-git` and
+  `rust-partial`, and after each merge in the coverage job. How
   git packs and compresses objects depends on its version, so objects are
   compared by their names and contents.
 - The lines are sorted by their keys. After a merge conflict in the file, keep
@@ -689,8 +690,8 @@ follows:
 - `rust-lint` runs format and Clippy with incremental compilation and dev/test
   debug output disabled.
 - `rust-deny` runs the locked all-feature dependency policy in parallel.
-- Together, `rust-full-shards` and `rust-full-policy` are the full-mode
-  producers; `rust-partial` and `rust-skip` are the mutually exclusive
+- Together, `rust-full-shards`, `rust-full-policy` and `rust-full-whole-run-git`
+  are the full-mode producers; `rust-partial` and `rust-skip` are the mutually exclusive
   alternatives. `rust-coverage` is the stable required aggregate and
   full-mode LCOV gate. Under `if: always()`, it validates the selected mode and
   every mode result, then passes only when the selected mode succeeds and the
@@ -708,7 +709,9 @@ follows:
   cache candidates. `rust-full-policy`
   runs beside the four cells. It builds only the instrumented `larch` binary,
   runs the single `larch lint all` scan, and uploads its LCOV and per-rule
-  timing artifacts. `rust-full-lcov-tool` starts beside those producers. It
+  timing artifacts. `rust-full-whole-run-git` runs beside them too. It compares
+  [the stored answers of git](#stored-answers-of-git-in-a-whole-run) in a build
+  without coverage, and uploads nothing. `rust-full-lcov-tool` starts beside those producers. It
   installs the exact pinned Ubuntu LCOV package, archives only the package-owned
   runtime files and dependencies installed or updated by that transaction,
   verifies the extracted LCOV 2.0 runtime, and uploads a checksum-bound

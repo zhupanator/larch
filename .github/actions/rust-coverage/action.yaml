@@ -659,7 +659,7 @@ runs:
     # The whole runs of /implement-epic answer git from stored answers. This runs
     # them once with the installed git and compares what it says and writes.
     - name: Compare the stored git answers of the whole runs
-      if: success() && steps.coverage-init.outputs.primary == 'true' && steps.coverage-init.outputs.run-tests == 'true'
+      if: success() && steps.coverage-init.outputs.primary == 'true' && steps.coverage-init.outputs.run-tests == 'true' && env.COVERAGE_COMPARE_WHOLE_RUN_GIT != 'false'
       env:
         LARCH_COLLECT_GIT: ${{ runner.temp }}/whole-run-git.txt
       shell: bash

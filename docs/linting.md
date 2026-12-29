@@ -333,7 +333,8 @@ required context is source-bound to the GitHub Actions integration (`15368`):
 
 Do not require a matrix leg or a conditional implementation detail. In
 particular, `rust-selection`, `rust-lint`, `rust-deny`,
-`rust-full-lcov-tool`, `rust-full-shards`, `rust-full-policy`, `rust-partial`, and
+`rust-full-lcov-tool`, `rust-full-shards`, `rust-full-policy`,
+`rust-full-whole-run-git`, `rust-partial`, and
 `rust-skip` are inputs to the stable Rust aggregates, not proof that every
 required Rust obligation ran.
 

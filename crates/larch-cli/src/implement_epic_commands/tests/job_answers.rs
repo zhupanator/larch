@@ -2,16 +2,19 @@
 //! was stopped, still runs, lost its process or has a damaged result file.
 #[cfg(test)]
 mod job_answer_tests {
-    use super::super::{World, left_jobs::left_jobs_tests::leave, names};
+    use super::super::{World, left_jobs::left_jobs_tests::runs_on, names};
     use crate::implement_epic_commands::{
         ImplementEpicCommand, Outcome, bindings::bgjob_registry_root, dispatch,
     };
     use clap::Parser;
-    use larch_core::implement_epic::{
-        forge::ForgeKind,
-        table::{StateTable, Step, StepKind},
+    use larch_core::{
+        ProcessIdentityHost as _,
+        implement_epic::{
+            forge::ForgeKind,
+            table::{StateTable, Step, StepKind},
+        },
     };
-    use std::{collections::BTreeSet, fs, path::PathBuf};
+    use std::{collections::BTreeSet, fs, path::PathBuf, time::Duration};
 
     #[derive(Parser)]
     struct Line {
@@ -84,7 +87,7 @@ mod job_answer_tests {
         )
         .expect("another job's result");
         fs::write(logs.join("torn.result.env"), "BGJOB_R").expect("damaged");
-        let _left = leave(&dir, &bgjob_registry_root(), "ci");
+        let host = runs_on(&dir, &bgjob_registry_root(), "ci");
 
         let good = wait(&world, "good");
         let errors = format!("stderr {}", logs.join("good.stderr.log").display());
@@ -116,8 +119,11 @@ mod job_answer_tests {
             ("lost orphan rc orphaned 7 s".to_owned(), 5)
         );
         assert_eq!(first("gone"), ("lost gone".to_owned(), 5));
+        // It waits its whole limit out, by the host's clock.
+        assert_eq!(host.monotonic_now(), Duration::ZERO);
         let running = first("ci");
-        assert!(running.0.starts_with("running ci "), "{running:?}");
+        assert_eq!(running.0, "running ci 150 s");
+        assert_eq!(host.monotonic_now(), Duration::from_secs(150));
         for job in ["torn", "other"] {
             let (line, code) = first(job);
             assert!(line.starts_with(&format!("unreadable {job}")), "{line}");

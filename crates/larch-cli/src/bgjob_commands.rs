@@ -60,6 +60,7 @@ use std::{
     },
     path::{Path, PathBuf},
     process::{Child, ChildStdin, Command, ExitCode, Stdio},
+    rc::Rc,
     thread,
     time::{Duration, Instant},
 };
@@ -272,12 +273,21 @@ pub fn wait(arguments: &[OsString]) -> ExitCode {
 
 /// One `bgjob wait` as it prints: its stdout and its exit code.
 pub fn wait_output(arguments: &[OsString]) -> (String, u8) {
-    wait_output_at(arguments, None)
+    wait_output_at(
+        &|| Rc::new(SystemProcessIdentityHost::new()),
+        arguments,
+        None,
+    )
 }
 
 /// [`wait_output`] reading the job's registry row under `registry_root`,
-/// or under the configured root when it is `None`.
-pub fn wait_output_at(arguments: &[OsString], registry_root: Option<&Path>) -> (String, u8) {
+/// or under the configured root when it is `None`. `host` makes the
+/// processes and the clock of the wait, once its arguments are found good.
+pub fn wait_output_at(
+    host: &dyn Fn() -> Rc<dyn ProcessIdentityHost>,
+    arguments: &[OsString],
+    registry_root: Option<&Path>,
+) -> (String, u8) {
     let failed = |detail: &str| (format!("BGJOB_ERROR={detail}\n"), 2);
     let parsed = match parse_wait(arguments) {
         Ok(parsed) => parsed,
@@ -286,7 +296,7 @@ pub fn wait_output_at(arguments: &[OsString], registry_root: Option<&Path>) -> (
     if parsed.max_wait_s > BGJOB_WAIT_MAX_CHUNK_S {
         return failed(&format!("max-wait-too-large MAX={BGJOB_WAIT_MAX_CHUNK_S}"));
     }
-    match wait_once(&SystemProcessIdentityHost::new(), &parsed, registry_root) {
+    match wait_once(&*host(), &parsed, registry_root) {
         Ok(output) => (output, 0),
         Err(message) => failed(&message),
     }
@@ -2222,15 +2232,14 @@ fn wait_once(
     };
     let tmpdir = PathBuf::from(&parsed.tmpdir);
     let result_path = result_env_path(&tmpdir, &step).map_err(|error| one_line(&error))?;
-    let now = Instant::now();
+    // Every limit and pause is on the host's clock, which a test moves.
     let chunk = Duration::from_secs(u64::try_from(parsed.max_wait_s.max(0)).unwrap_or_default());
-    let deadline = now + chunk;
-    let hard_deadline = deadline + Duration::from_secs(BGJOB_WAIT_HARD_DEADLINE_GRACE_S);
-    let on_host_clock = |at: Instant| {
-        Some(
-            host.monotonic_now()
-                .saturating_add(at.saturating_duration_since(Instant::now())),
-        )
+    let deadline = host.monotonic_now().saturating_add(chunk);
+    let hard_deadline =
+        deadline.saturating_add(Duration::from_secs(BGJOB_WAIT_HARD_DEADLINE_GRACE_S));
+    let pause = || {
+        let left = deadline.saturating_sub(host.monotonic_now());
+        host.sleep(poll_sleep(parsed.poll_interval_s, left));
     };
     // The first look at the daemon has the hard deadline, so that a wait of no
     // seconds still sees one that is dead. Each later one ends with the wait.
@@ -2238,9 +2247,9 @@ fn wait_once(
     // The job this wait is for, once it saw its row.
     let mut joined: Option<Box<RegistryEntry>> = None;
     loop {
-        host.bound_probes(on_host_clock(probes_until));
+        host.bound_probes(Some(probes_until));
         probes_until = deadline;
-        if Instant::now() >= hard_deadline {
+        if host.monotonic_now() >= hard_deadline {
             return Err("hard-deadline".to_owned());
         }
         // Refresh before every poll so an ephemeral start-time owner cannot
@@ -2255,25 +2264,31 @@ fn wait_once(
                 // `None` means the daemon published its registry row while the
                 // startup marker was being watched, so re-read it next iteration.
                 // The sleep keeps that re-read a poll rather than a hot spin.
-                if let Some(output) =
-                    missing_registry(&tmpdir, &result_path, &registry, parsed, &step, deadline)
-                {
+                let expired = || host.monotonic_now() >= deadline;
+                if let Some(output) = missing_registry(
+                    &tmpdir,
+                    &result_path,
+                    &registry,
+                    parsed,
+                    &step,
+                    (&expired, &pause),
+                ) {
                     return Ok(output);
                 }
-                thread::sleep(poll_sleep(parsed.poll_interval_s, deadline));
+                pause();
                 continue;
             }
             // A row that can't be read may be of a job that still runs, so
             // neither a result nor a dead daemon ends the wait.
             RegistryRow::Unreadable => {
-                if Instant::now() >= deadline {
+                if host.monotonic_now() >= deadline {
                     return Ok(retryable_recovery_rows(
                         parsed.max_wait_s,
                         "registry-row-unreadable",
                         &DeadDaemonEvidence::default(),
                     ));
                 }
-                thread::sleep(poll_sleep(parsed.poll_interval_s, deadline));
+                pause();
                 continue;
             }
         };
@@ -2296,7 +2311,7 @@ fn wait_once(
         if daemon.gone {
             // A stop may be cut short: a later wait goes on with it. An
             // ordinary job's grace fits in the time past the wait.
-            let until = on_host_clock(if is_epic { deadline } else { hard_deadline });
+            let until = Some(if is_epic { deadline } else { hard_deadline });
             match recover_abandoned_entry(
                 host,
                 &registry,
@@ -2307,9 +2322,9 @@ fn wait_once(
                     until,
                 },
             ) {
-                BgjobRecoveryOutcome::Recovered => return Ok(recovered_rows(&entry)),
+                BgjobRecoveryOutcome::Recovered => return Ok(recovered_rows(host, &entry)),
                 BgjobRecoveryOutcome::Failed(reason) => {
-                    let evidence = dead_daemon_evidence(&entry);
+                    let evidence = dead_daemon_evidence(host, &entry);
                     return Ok(retryable_recovery_rows(
                         parsed.max_wait_s,
                         &recovery_diag(&reason),
@@ -2320,17 +2335,17 @@ fn wait_once(
                     // Another cleaner may have finished or a normal result
                     // may have appeared. Re-enter through the result read
                     // rather than publishing a terminal state.
-                    thread::sleep(poll_sleep(parsed.poll_interval_s, deadline));
+                    pause();
                     continue;
                 }
                 // Recovery remains unresolved, which only the deadline ends.
                 BgjobRecoveryOutcome::Busy | BgjobRecoveryOutcome::Unverified(_) => {}
             }
         }
-        if Instant::now() >= deadline {
+        if host.monotonic_now() >= deadline {
             return Ok(wait_rows(parsed.max_wait_s));
         }
-        thread::sleep(poll_sleep(parsed.poll_interval_s, deadline));
+        pause();
     }
 }
 
@@ -2340,17 +2355,17 @@ fn missing_registry(
     registry: &Path,
     parsed: &WaitArguments,
     step: &str,
-    deadline: Instant,
+    (expired, pause): (&dyn Fn() -> bool, &dyn Fn()),
 ) -> Option<String> {
     // The caller saw that there is no row, so a result shows the job's end.
     if let Some(rows) = read_completed_result(tmpdir, result_path, step) {
         return Some(done_rows(&rows));
     }
     while startup_marker_live(tmpdir, step) {
-        if Instant::now() >= deadline {
+        if expired() {
             return Some(wait_rows(parsed.max_wait_s));
         }
-        thread::sleep(poll_sleep(parsed.poll_interval_s, deadline));
+        pause();
     }
     // The daemon drops its startup marker only after a durable successor
     // exists, so re-read both before reporting an unrecoverable daemon. A row
@@ -2377,15 +2392,15 @@ fn startup_marker_live(tmpdir: &Path, step: &str) -> bool {
     startup_in_progress(&rows, step, epoch_now())
 }
 
-fn poll_sleep(poll_interval_s: f64, deadline: Instant) -> Duration {
-    let remaining = deadline
-        .saturating_duration_since(Instant::now())
-        .as_secs_f64();
-    Duration::from_secs_f64(poll_interval_s.min(remaining).max(MIN_POLL_SLEEP))
+fn poll_sleep(poll_interval_s: f64, left: Duration) -> Duration {
+    Duration::from_secs_f64(poll_interval_s.min(left.as_secs_f64()).max(MIN_POLL_SLEEP))
 }
 
-fn dead_daemon_evidence(entry: &RegistryEntry) -> DeadDaemonEvidence {
-    let (daemon_exit, daemon_signal) = daemon_termination_evidence(entry);
+fn dead_daemon_evidence(
+    host: &dyn ProcessIdentityHost,
+    entry: &RegistryEntry,
+) -> DeadDaemonEvidence {
+    let (daemon_exit, daemon_signal) = daemon_termination_evidence(host, entry);
     DeadDaemonEvidence {
         daemon_exit,
         daemon_signal,
@@ -2394,11 +2409,16 @@ fn dead_daemon_evidence(entry: &RegistryEntry) -> DeadDaemonEvidence {
     }
 }
 
-fn daemon_termination_evidence(entry: &RegistryEntry) -> (String, String) {
+fn daemon_termination_evidence(
+    host: &dyn ProcessIdentityHost,
+    entry: &RegistryEntry,
+) -> (String, String) {
     let Ok(path) = daemon_status_path(&entry.tmpdir, &entry.step) else {
         return (String::new(), String::new());
     };
-    let deadline = Instant::now() + DAEMON_STATUS_READ_GRACE;
+    let deadline = host
+        .monotonic_now()
+        .saturating_add(DAEMON_STATUS_READ_GRACE);
     loop {
         let status = read_confined_result_env(&path, &entry.tmpdir)
             .ok()
@@ -2416,9 +2436,9 @@ fn daemon_termination_evidence(entry: &RegistryEntry) -> (String, String) {
                 );
             }
             Some(DaemonStatus::Pending { pid })
-                if pid == entry.daemon.pid && Instant::now() < deadline =>
+                if pid == entry.daemon.pid && host.monotonic_now() < deadline =>
             {
-                thread::sleep(DAEMON_STATUS_READ_POLL);
+                host.sleep(DAEMON_STATUS_READ_POLL);
             }
             _ => return (String::new(), String::new()),
         }
@@ -2438,8 +2458,8 @@ fn child_log_tail(entry: &RegistryEntry, path: &Path, message: &str) -> String {
 }
 
 /// What a wait reports of a job whose daemon died, once its end is proven.
-fn recovered_rows(entry: &RegistryEntry) -> String {
-    let evidence = dead_daemon_evidence(entry);
+fn recovered_rows(host: &dyn ProcessIdentityHost, entry: &RegistryEntry) -> String {
+    let evidence = dead_daemon_evidence(host, entry);
     dead_rows(&[
         ("BGJOB_DIAG", "daemon-dead-recovered"),
         (BGJOB_STDERR_TAIL_KEY, evidence.stderr_tail.as_str()),
@@ -2683,8 +2703,8 @@ mod tests {
         one_line, open_verified_log, owner_from_rows, owner_rows, parse_start, parse_wait,
         parse_write_merge_result_env, poll_sleep, read_completed_result, read_merge_text,
         read_result, reap_entries, remove_result_residue, stop_entry_with,
-        validate_worker_program_with_path, wait_once, wait_rows, wall_epoch, worker_command_for,
-        write_result,
+        validate_worker_program_with_path, wait_once, wait_output_at, wait_rows, wall_epoch,
+        worker_command_for, write_result,
     };
     use larch_core::{
         BGJOB_ELAPSED_KEY, BGJOB_RC_KEY, BGJOB_WAIT_DEFAULT_CHUNK_S, BGJOB_WAIT_MAX_CHUNK_S,
@@ -2705,7 +2725,7 @@ mod tests {
         os::unix::process::CommandExt as _,
         path::{Path, PathBuf},
         process::{Child, Command},
-        time::{Duration, Instant},
+        time::Duration,
     };
 
     fn owner() -> RecordedProcessIdentity {
@@ -2785,6 +2805,43 @@ mod tests {
             );
             assert_eq!((kept, signals), (false, 1), "{daemon:?}");
         }
+    }
+
+    #[test]
+    fn wait_refuses_its_arguments_before_it_makes_a_host() {
+        let host = || panic!("a host was made");
+        let too_long = (BGJOB_WAIT_MAX_CHUNK_S + 1).to_string();
+        for (words, why) in [
+            (vec!["--step"], "BGJOB_ERROR="),
+            (
+                vec!["--step", "s", "--max-wait-s", &too_long],
+                "BGJOB_ERROR=invalid-max-wait",
+            ),
+        ] {
+            let (output, code) = wait_output_at(&host, &arguments(&words), None);
+            assert!(output.starts_with(why), "{output}");
+            assert_eq!(code, 2);
+        }
+    }
+
+    /// A wait polls a live job to its limit, by the host's clock, and not past
+    /// it.
+    #[test]
+    fn wait_on_a_live_job_ends_at_its_limit() {
+        let root = tempfile::tempdir().expect("job root");
+        let (host, registry, row) = job_with_daemon(root.path(), Some(Live));
+        let limit = 10;
+        let parsed = WaitArguments {
+            step: "demo-step".to_owned(),
+            tmpdir: root.path().display().to_string(),
+            run_id: "run-1".to_owned(),
+            max_wait_s: limit,
+            ..WaitArguments::default()
+        };
+        let output = wait_once(&host, &parsed, Some(&registry)).expect("wait");
+        assert_eq!(output, wait_rows(limit));
+        assert_eq!(host.monotonic_now(), Duration::from_secs(10));
+        assert!(row.exists() && host.signals().is_empty());
     }
 
     /// #10074: probes that pass their time limit under heavy load neither keep
@@ -3356,10 +3413,10 @@ mod tests {
         );
         assert_eq!(wait_rows(270), "BGJOB_STATUS=WAIT\nELAPSED_S=270\n");
         assert!(
-            (poll_sleep(1.0, Instant::now()).as_secs_f64() - MIN_POLL_SLEEP).abs() < f64::EPSILON
+            (poll_sleep(1.0, Duration::ZERO).as_secs_f64() - MIN_POLL_SLEEP).abs() < f64::EPSILON
         );
         assert_eq!(
-            poll_sleep(0.5, Instant::now() + Duration::from_secs(30)),
+            poll_sleep(0.5, Duration::from_secs(30)),
             Duration::from_secs_f64(0.5)
         );
         assert_eq!(

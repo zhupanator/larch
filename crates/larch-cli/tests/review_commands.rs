@@ -68,10 +68,8 @@ fn plugin_root() -> std::path::PathBuf {
 
 #[cfg(unix)]
 fn executable_script(path: &Path, text: &str) {
-    use std::os::unix::fs::PermissionsExt as _;
-
-    write(path, text);
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).expect("make fixture executable");
+    fs::create_dir_all(path.parent().expect("folder")).expect("folder");
+    larch_test_support::write_program(path, text);
 }
 
 #[test]

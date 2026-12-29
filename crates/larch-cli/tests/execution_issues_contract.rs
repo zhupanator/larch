@@ -1,7 +1,7 @@
 //! Process-boundary contracts for the Rust-owned execution-issue verbs.
 
 use assert_cmd::Command;
-use std::{fs, os::unix::fs::PermissionsExt, path::Path};
+use std::{fs, path::Path};
 use tempfile::TempDir;
 
 fn command() -> Command {
@@ -19,7 +19,7 @@ fn install_bootstrap_stub(root: &Path) -> std::path::PathBuf {
     )
     .expect("stub plugin version");
     let bootstrap = scripts.join("larch.sh");
-    fs::write(
+    larch_test_support::write_program(
         &bootstrap,
         r#"#!/usr/bin/env bash
 set -euo pipefail
@@ -55,13 +55,7 @@ mkdir -p "$(dirname "$batch")"
 cat "$record_file" >>"$batch"
 printf 'LOG_WRITTEN=true\n'
 "#,
-    )
-    .expect("stub bootstrap");
-    let mut permissions = fs::metadata(&bootstrap)
-        .expect("stub metadata")
-        .permissions();
-    permissions.set_mode(0o755);
-    fs::set_permissions(&bootstrap, permissions).expect("executable stub");
+    );
     plugin_root
 }
 

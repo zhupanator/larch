@@ -10,11 +10,12 @@
 #[cfg(test)]
 mod checks_tests {
     use super::super::host_calls::{Caller, Form, HostCall, of_verb};
-    use crate::checks_run_commands::{RunArguments, answer};
+    use crate::checks_run_commands::{RunArguments, answer, page_of};
     use clap::Parser;
     use std::{
         fmt::Write as _,
         fs,
+        path::Path,
         process::{Command, Stdio},
     };
 
@@ -111,7 +112,10 @@ mod checks_tests {
             .filter(|left| *left > 0)
             .expect("a temporary directory of a shorter path");
         let (repo, step) = (place.join("repo"), place.join("s".repeat(padding)));
-        fs::create_dir_all(repo.join(".git")).expect("repo");
+        for part in ["objects", "refs"] {
+            fs::create_dir_all(repo.join(".git").join(part)).expect("repo");
+        }
+        fs::write(repo.join(".git/HEAD"), "ref: refs/heads/main\n").expect("HEAD");
         fs::create_dir_all(&step).expect("step");
         fs::write(repo.join("out"), output(case)).expect("output");
         let end = if case.failures == 0 {
@@ -121,7 +125,7 @@ mod checks_tests {
         };
         fs::write(
             repo.join("Makefile"),
-            format!("rust-check:\n\t@echo RUST_CLIPPY_COMMAND=x; cat out >&2; {end}\n"),
+            format!("rust-check:\n\t@printf '%s\\n' RUST_CLIPPY_CHANGED_PATHS=a.rs RUST_CLIPPY_SELECTED_PACKAGES=x RUST_CLIPPY_SELECTED_TARGETS= 'RUST_CLIPPY_COMMAND=cargo clippy --locked'; cat out >&2; {end}\n"),
         )
         .expect("makefile");
 
@@ -175,16 +179,34 @@ mod checks_tests {
         assert!(first.len() <= 8_000, "{first}");
         // A failure is told by its first line, however the call ends.
         assert_eq!(first.starts_with("check failed: "), failed, "{first}");
+        // Then every line of an output that the answer didn't hold.
+        let mut all = first.clone();
+        let mut pages = 0;
+        if first.contains("; read on: ") {
+            let mut from = Some(1);
+            while let Some(line) = from {
+                let page = page_of(Path::new(&format!("{step}/checks/1")), line).expect("a page");
+                pages += 1;
+                from = page
+                    .lines()
+                    .next()
+                    .and_then(|head| head.split_once(" --from "))
+                    .map(|(_, next)| next.parse().expect("a line"));
+                all.push_str(&page);
+            }
+        }
         let runs = fs::read_dir(format!("{step}/checks"))
             .expect("checks")
             .filter(|entry| entry.as_ref().expect("entry").path().is_dir())
             .count();
         format!(
-            "{}: {hand_calls} -> {} calls, {hand_chars} -> {} characters, {again} -> {} repeats\n",
+            "{}: {hand_calls} -> {} calls, {hand_chars} -> {} characters, {again} -> {} repeats; every line {} calls, {} characters\n",
             case.name,
             calls("checks run", 1),
-            first.replace(&step, "<step>").replace(MAKE_PLACE, "").len(),
+            first.replace(MAKE_PLACE, "").len(),
             runs - 1,
+            calls("checks run", 1 + pages),
+            all.replace(MAKE_PLACE, "").len(),
         )
     }
 

@@ -11,9 +11,9 @@ mod reading;
 #[cfg(test)]
 mod tests;
 
-pub use answer::{ANSWER_BYTES, LineSource, page, render};
+pub use answer::{ANSWER_BYTES, LineSource, one_line, page, render};
 pub use command::{CheckCommand, CheckKind, CheckProgram};
-pub use reading::{Block, BlockClass, Reader, Reading, Stream, TestCounts};
+pub use reading::{Block, BlockClass, HookCounts, Reader, Reading, Stream, TestCounts};
 
 use serde::{Deserialize, Serialize};
 
@@ -31,6 +31,11 @@ pub const EXIT_TIMED_OUT: u8 = 83;
 pub const EXIT_CANCELLED: u8 = 84;
 /// How the check ended can't be told.
 pub const EXIT_LOST: u8 = 85;
+/// A supported check that larch refuses as things stand: an equal one still
+/// runs, or its place is unfit. Nothing was started.
+pub const EXIT_REFUSED: u8 = 86;
+/// The words are no supported check. Nothing was started.
+pub const EXIT_UNSUPPORTED: u8 = 2;
 
 /// How the check itself ended.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -141,15 +146,19 @@ pub struct CheckRecord {
     pub stdout_bytes: u64,
     pub stderr_bytes: u64,
     pub tests: Option<TestCounts>,
+    #[serde(default)]
+    pub hooks: Option<HookCounts>,
     pub warnings: u64,
 }
 
 /// Judge one ended check. `log` and `view` say why the raw log or the redacted
-/// view is not whole, if so.
+/// view is not whole, if so. `stopped` says why larch stopped a check that
+/// still gave a status of its own.
 #[must_use]
 pub fn judge(
     end: &CheckEnd,
     reading: &Reading,
+    stopped: Option<&str>,
     log: Option<&str>,
     view: Option<&str>,
 ) -> (Verdict, String, u8) {
@@ -168,7 +177,11 @@ pub fn judge(
         CheckEnd::Exited(0) => {}
         // An exit status is one byte; what isn't one is still a failure.
         CheckEnd::Exited(code) => {
-            return ended(Verdict::Failed, "", u8::try_from(*code).unwrap_or(1));
+            return ended(
+                Verdict::Failed,
+                stopped.unwrap_or(""),
+                u8::try_from(*code).unwrap_or(1),
+            );
         }
         CheckEnd::Signal => return ended(Verdict::Signal, "", EXIT_SIGNAL),
         CheckEnd::TimedOut => return ended(Verdict::TimedOut, "", EXIT_TIMED_OUT),

@@ -43,6 +43,14 @@ pub struct TestCounts {
     pub filtered_out: u64,
 }
 
+/// Hooks of a `pre-commit run`.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub struct HookCounts {
+    pub passed: u64,
+    pub failed: u64,
+    pub skipped: u64,
+}
+
 /// What a whole output says.
 #[derive(Clone, Debug, Default)]
 pub struct Reading {
@@ -53,6 +61,7 @@ pub struct Reading {
     failures: u64,
     pub warnings: u64,
     pub tests: Option<TestCounts>,
+    pub hooks: Option<HookCounts>,
     verdict: Option<(Verdict, String)>,
 }
 
@@ -94,9 +103,7 @@ struct Suite {
 
 #[derive(Default)]
 struct Hooks {
-    passed: u64,
-    failed: u64,
-    skipped: u64,
+    counts: HookCounts,
     /// The lines under a hook's own line may be its details.
     details: bool,
     /// The hook now read failed, so its lines are its diagnostic.
@@ -117,6 +124,10 @@ pub struct Reader {
     test_programs: u64,
     doc_tests: u64,
     error_summaries: u64,
+    /// The individual warnings that Cargo's summaries count as printed.
+    summed_warnings: u64,
+    /// The records of changed paths, packages and targets.
+    clippy_selection: [u64; 3],
     clippy_commands: u64,
     clippy_ran: u64,
     clippy_no_changes: u64,
@@ -147,9 +158,39 @@ const CARGO_VERBS: [&str; 15] = [
 fn cargo_verb(line: &str) -> Option<&'static str> {
     let (column, rest) = line.split_at_checked(12)?;
     let verb = column.trim_start_matches(' ');
-    (rest.is_empty() || rest.starts_with(' '))
+    let what = rest.strip_prefix(' ')?;
+    // The one line that proves a build has to be whole.
+    let complete = verb != "Finished"
+        || (what.starts_with('`')
+            && what.contains("` profile [")
+            && what
+                .split_once("] target(s) in ")
+                .is_some_and(|(_, time)| time.ends_with('s') && time.starts_with(digit)));
+    (complete && !what.trim().is_empty())
         .then(|| CARGO_VERBS.into_iter().find(|known| *known == verb))
         .flatten()
+}
+
+const fn digit(c: char) -> bool {
+    c.is_ascii_digit()
+}
+
+/// How many warnings Cargo's summary says were printed: those the crate
+/// generated without the duplicates. None for any other line.
+fn summed_warnings(line: &str) -> Option<u64> {
+    let (_, rest) = line.strip_prefix("warning: `")?.split_once(" generated ")?;
+    let (count, rest) = rest.split_once(" warning")?;
+    let duplicates = rest
+        .split_once('(')
+        .and_then(|(_, more)| more.split_once(" duplicate"))
+        .map_or(Some(0), |(count, _)| count.parse().ok())?;
+    count.parse::<u64>().ok()?.checked_sub(duplicates)
+}
+
+/// Whether `line` has the form of a diagnostic's further lines: indented, a
+/// numbered source line or a mark of one.
+fn goes_on(line: &str) -> bool {
+    line.starts_with([' ', '\t', '|', '.']) || line.starts_with(digit)
 }
 
 fn headed(line: &str, word: &str) -> bool {
@@ -188,6 +229,8 @@ impl Reader {
             test_programs: 0,
             doc_tests: 0,
             error_summaries: 0,
+            summed_warnings: 0,
+            clippy_selection: [0; 3],
             clippy_commands: 0,
             clippy_ran: 0,
             clippy_no_changes: 0,
@@ -278,8 +321,8 @@ impl Reader {
                 self.start(BlockClass::Failure, at);
             }
         } else if headed(line, "warning") {
-            let summary = line.contains(" generated ") && line.contains(" warning");
-            if summary {
+            if let Some(printed) = summed_warnings(line) {
+                self.summed_warnings += printed;
                 self.start(BlockClass::Note, at);
             } else {
                 self.reading.warnings += 1;
@@ -292,7 +335,12 @@ impl Reader {
                 self.start(BlockClass::Note, at);
             }
         } else {
-            return self.extend(at)
+            // A failure is no pass whatever follows it. After a warning or a
+            // note, a line of another form is one that larch doesn't know.
+            let failing = self
+                .open
+                .is_some_and(|block| block.class == BlockClass::Failure);
+            return ((failing || goes_on(line)) && self.extend(at))
                 || line.starts_with("For more information about ")
                 || line.starts_with("Some errors have detailed explanations: ");
         }
@@ -368,6 +416,10 @@ impl Reader {
         ) else {
             return false;
         };
+        let rest = parts.next().map(str::trim);
+        if rest.is_some_and(|rest| !rest.starts_with("finished in ")) || parts.next().is_some() {
+            return false;
+        }
         if !matches!(status, "ok" | "FAILED") || measured != 0 {
             return false;
         }
@@ -379,6 +431,7 @@ impl Reader {
         if (seen.passed, seen.failed, seen.ignored) != (passed, failed, ignored)
             || suite.announced != passed + failed + ignored
             || (status == "ok") != (failed == 0)
+            || (suite.failing && failed == 0)
         {
             self.contradict(format!(
                 "suite {} says {passed} passed, {failed} failed, {ignored} ignored of {} announced, and its lines show {} passed, {} failed, {} ignored",
@@ -412,12 +465,19 @@ impl Reader {
         let mark = parse_single_kv_row(line, ParseOptions::legacy());
         match mark.as_ref().map(|row| (row.key(), row.value())) {
             Some((
-                "RUST_CLIPPY_CHANGED_PATHS"
+                key @ ("RUST_CLIPPY_CHANGED_PATHS"
                 | "RUST_CLIPPY_SELECTED_PACKAGES"
-                | "RUST_CLIPPY_SELECTED_TARGETS",
+                | "RUST_CLIPPY_SELECTED_TARGETS"),
                 _,
-            )) => self.close(),
-            Some(("RUST_CLIPPY_COMMAND", _)) => {
+            )) => {
+                self.close();
+                self.clippy_selection[match key {
+                    "RUST_CLIPPY_CHANGED_PATHS" => 0,
+                    "RUST_CLIPPY_SELECTED_PACKAGES" => 1,
+                    _ => 2,
+                }] += 1;
+            }
+            Some(("RUST_CLIPPY_COMMAND", command)) if command.starts_with("cargo clippy ") => {
                 self.close();
                 self.clippy_commands += 1;
             }
@@ -458,10 +518,10 @@ impl Reader {
             self.hooks.details = status != "Skipped";
             self.hooks.failing = status == "Failed";
             match status {
-                "Passed" => self.hooks.passed += 1,
-                "Skipped" => self.hooks.skipped += 1,
+                "Passed" => self.hooks.counts.passed += 1,
+                "Skipped" => self.hooks.counts.skipped += 1,
                 _ => {
-                    self.hooks.failed += 1;
+                    self.hooks.counts.failed += 1;
                     self.reading.failures += 1;
                     self.start(BlockClass::Failure, at);
                 }
@@ -516,6 +576,9 @@ impl Reader {
         if self.kind == CheckKind::CargoTest && self.tests.suites > 0 {
             self.reading.tests = Some(self.tests);
         }
+        if self.kind == CheckKind::PreCommit && self.hooks.counts != HookCounts::default() {
+            self.reading.hooks = Some(self.hooks.counts);
+        }
         if self.reading.failures == 0 {
             self.reading.failures = self.error_summaries;
         }
@@ -537,6 +600,15 @@ impl Reader {
             return (
                 Verdict::Contradictory,
                 format!("its output reports {} failures", self.reading.failures),
+            );
+        }
+        if self.summed_warnings > self.reading.warnings {
+            return (
+                Verdict::Contradictory,
+                format!(
+                    "Cargo counts {} warnings and its output holds {}",
+                    self.summed_warnings, self.reading.warnings
+                ),
             );
         }
         let unverified = |why: &str| (Verdict::Unverified, why.to_owned());
@@ -586,12 +658,15 @@ impl Reader {
             // `cargo fmt --check` says nothing when every file is formatted.
             CheckKind::CargoFmt => proven,
             CheckKind::PreCommit => {
-                if self.hooks.passed > 0 {
+                if self.hooks.counts.passed > 0 {
                     proven
-                } else if self.hooks.skipped > 0 {
+                } else if self.hooks.counts.skipped > 0 {
                     (
                         Verdict::NothingRan,
-                        format!("each of its {} hooks was skipped", self.hooks.skipped),
+                        format!(
+                            "each of its {} hooks was skipped",
+                            self.hooks.counts.skipped
+                        ),
                     )
                 } else {
                     unverified("pre-commit reported no hook")
@@ -608,9 +683,19 @@ impl Reader {
 
     fn rust_check_verdict(&self, proven: (Verdict, String)) -> (Verdict, String) {
         match (self.clippy_ran, self.clippy_no_changes) {
-            (0, 1) if self.clippy_commands == 0 && self.reading.warnings == 0 => (
-                Verdict::NotApplicable,
-                "no Rust file changed, so Clippy didn't run".to_owned(),
+            (0, 1)
+                if self.clippy_commands + self.finished == 0
+                    && self.clippy_selection == [0; 3]
+                    && self.reading.warnings == 0 =>
+            {
+                (
+                    Verdict::NotApplicable,
+                    "no Rust file changed, so Clippy didn't run".to_owned(),
+                )
+            }
+            (1, 0) if self.clippy_selection != [1; 3] => (
+                Verdict::Unverified,
+                "it didn't say once each which paths, packages and targets it chose".to_owned(),
             ),
             (1, 0) if self.clippy_commands > 0 && self.finished == self.clippy_commands => proven,
             (0, 0) => (

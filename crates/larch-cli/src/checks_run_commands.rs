@@ -6,11 +6,15 @@
 //! private files under `<tmpdir>/checks/<k>/` and the exit status.
 
 use std::{
+    ffi::OsStr,
     fmt::Write as _,
     fs::{self, File, OpenOptions},
     io::{self, BufRead as _, BufReader, BufWriter, Read as _, Write},
     num::NonZeroUsize,
-    os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _},
+    os::unix::{
+        ffi::OsStrExt as _,
+        fs::{DirBuilderExt as _, OpenOptionsExt as _},
+    },
     path::{Path, PathBuf},
     process::ExitCode,
     sync::{Arc, Mutex, PoisonError},
@@ -20,25 +24,27 @@ use std::{
 use clap::Args;
 use larch_adapters::{GixRepository, ProcessSinks, TokioProcessRunner, runtime::LarchRuntime};
 use larch_core::{
-    ExternalProgram, Head, ProcessError, ProcessErrorKind, ProcessOutput, ProcessRequest,
-    RepositoryRead as _,
+    ChildEnvironment, ExternalProgram, Head, ProcessError, ProcessErrorKind, ProcessOutput,
+    ProcessRequest, RepositoryRead as _,
     checked_run::{
-        CHECK_SCHEMA_VERSION, CheckCommand, CheckEnd, CheckRecord, CheckStart, LineSource, Reader,
-        Reading, Stream, Verdict, judge, page, render,
+        CHECK_SCHEMA_VERSION, CheckCommand, CheckEnd, CheckRecord, CheckStart, EXIT_REFUSED,
+        EXIT_UNPROVEN, EXIT_UNSUPPORTED, LineSource, Reader, Reading, Stream, Verdict, judge,
+        one_line, page, render,
     },
+    durable::flush,
     redact_secrets_streaming,
 };
 use nix::fcntl::{FcntlArg, FdFlag, OFlag, fcntl};
 
-use crate::child_process::ShutdownScope;
+use crate::child_process::{ShutdownScope, shutdown_exit_code};
 
-/// The exit status of a refusal: nothing was started.
-const EXIT_REFUSED: u8 = 2;
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
-/// Longest line read whole. The rest of a longer one stays in the raw log.
-const LINE_BYTES: u64 = 1024 * 1024;
-/// Longest line of the view; a longer line of output takes several.
-const VIEW_LINE_BYTES: usize = 1_000;
+/// Longest line read whole, so that a secret is never cut in two. The rest of a
+/// longer one stays in the raw log, and the view says so.
+const LINE_BYTES: u64 = 8 * 1024 * 1024;
+/// Longest line of the view; a longer line of output takes several. The last
+/// line of each stream has to fit its share of an answer.
+const VIEW_LINE_BYTES: usize = 900;
 /// The view's index holds the place of every so many lines.
 const INDEX_LINES: u64 = 512;
 
@@ -87,12 +93,44 @@ fn emit(text: &str) -> bool {
         .is_ok()
 }
 
+/// Why a check was not started, and the status that says so.
+#[derive(Debug)]
+pub struct Refusal {
+    pub exit: u8,
+    pub why: String,
+}
+
+impl From<String> for Refusal {
+    fn from(why: String) -> Self {
+        Self {
+            exit: EXIT_REFUSED,
+            why,
+        }
+    }
+}
+
+/// `why` as a caller may read it: redacted, on one line and short.
+fn told(why: &str) -> String {
+    redact(why, false).map_or_else(
+        |_| "the reason holds a secret".to_owned(),
+        |(why, _)| one_line(&why, 1_000),
+    )
+}
+
 /// `checks run`.
 pub fn run(arguments: &RunArguments) -> ExitCode {
     match answer(arguments) {
-        Err(why) => {
-            eprintln!("checks run: refused, nothing was started: {why}");
-            ExitCode::from(EXIT_REFUSED)
+        Err(refusal) => {
+            let word = if refusal.exit == EXIT_UNSUPPORTED {
+                "unsupported"
+            } else {
+                "refused"
+            };
+            eprintln!(
+                "checks run: {word}, nothing was started: {}",
+                told(&refusal.why)
+            );
+            ExitCode::from(refusal.exit)
         }
         Ok((answer, exit)) => {
             // An answer nobody can read is no pass.
@@ -103,26 +141,31 @@ pub fn run(arguments: &RunArguments) -> ExitCode {
 }
 
 /// The answer and exit status of `checks run`, or why it refuses.
-pub fn answer(arguments: &RunArguments) -> Result<(String, u8), String> {
+pub fn answer(arguments: &RunArguments) -> Result<(String, u8), Refusal> {
     prepare(arguments).map(|prepared| prepared.run(&redact))
+}
+
+/// The redacted lines from `from` on of the check recorded in `directory`.
+pub fn page_of(directory: &Path, from: u64) -> io::Result<String> {
+    page(
+        &open_view(directory)?,
+        from,
+        &directory.display().to_string(),
+    )
 }
 
 /// `checks show`.
 pub fn show(arguments: &ShowArguments) -> ExitCode {
-    let answer = open_view(&arguments.check).and_then(|view| {
-        page(
-            &view,
-            arguments.from,
-            &arguments.check.display().to_string(),
-        )
-    });
-    match answer {
+    match page_of(&arguments.check, arguments.from) {
         Ok(text) if emit(&text) => ExitCode::SUCCESS,
         Ok(_) => ExitCode::FAILURE,
         Err(error) => {
             eprintln!(
-                "checks show: {} holds no redacted output: {error}",
-                arguments.check.display()
+                "checks show: {}",
+                told(&format!(
+                    "{} holds no redacted output: {error}",
+                    arguments.check.display()
+                ))
             );
             ExitCode::FAILURE
         }
@@ -149,13 +192,14 @@ fn open_file(path: &Path) -> io::Result<File> {
     }
 }
 
-/// Write `value` whole or not at all: under another name first.
+/// Write `value` whole or not at all. A failure leaves nothing behind that a
+/// later write could meet.
 fn write_json(directory: &Path, name: &str, value: &impl serde::Serialize) -> io::Result<()> {
-    let partial = directory.join(format!("{name}.partial"));
-    let mut file = create_file(&partial)?;
+    let mut file = tempfile::NamedTempFile::new_in(directory)?; // lint-tempfile-dir: ok the check's own private directory
     file.write_all(&serde_json::to_vec_pretty(value)?)?;
-    file.sync_all()?;
-    fs::rename(&partial, directory.join(name))
+    flush(file.as_file())?;
+    file.persist(directory.join(name))?;
+    Ok(())
 }
 
 /// A check about to run: its record's directory made and locked.
@@ -163,6 +207,8 @@ fn write_json(directory: &Path, name: &str, value: &impl serde::Serialize) -> io
 struct Prepared {
     command: CheckCommand,
     start: CheckStart,
+    /// The checkout's own path, which `start` holds only as text.
+    repo_root: PathBuf,
     directory: PathBuf,
     timeout: Duration,
     /// Held by this process and, being inherited, by the check and what it
@@ -184,24 +230,42 @@ fn canonical_directory(path: &Path, name: &str) -> Result<PathBuf, String> {
     }
 }
 
-fn prepare(arguments: &RunArguments) -> Result<Prepared, String> {
-    let command = CheckCommand::parse(&arguments.check)?;
+fn prepare(arguments: &RunArguments) -> Result<Prepared, Refusal> {
+    let command = CheckCommand::parse(&arguments.check).map_err(|why| Refusal {
+        exit: EXIT_UNSUPPORTED,
+        why,
+    })?;
     let repo_root = canonical_directory(&arguments.repo_root, "--repo-root")?;
-    if fs::symlink_metadata(repo_root.join(".git")).is_err() {
-        return Err(format!(
-            "--repo-root {} is not the top of a Git checkout",
-            repo_root.display()
-        ));
-    }
+    let repository = GixRepository::discover(&repo_root)
+        .ok()
+        .filter(|repository| {
+            repository
+                .location()
+                .work_dir
+                .and_then(|top| {
+                    Path::new(OsStr::from_bytes(top.as_bytes()))
+                        .canonicalize()
+                        .ok()
+                })
+                .is_some_and(|top| top == repo_root)
+        })
+        .ok_or_else(|| {
+            format!(
+                "--repo-root {} is not the top of a Git checkout",
+                repo_root.display()
+            )
+        })?;
     let tmpdir = canonical_directory(&arguments.tmpdir, "--tmpdir")?;
     if tmpdir.starts_with(&repo_root) {
         return Err(
-            "--tmpdir is inside the checkout, whose cleanup would delete the log".to_owned(),
+            "--tmpdir is inside the checkout, whose cleanup would delete the log"
+                .to_owned()
+                .into(),
         );
     }
-    let head = GixRepository::discover(&repo_root)
+    let head = repository
+        .head()
         .ok()
-        .and_then(|repository| repository.head().ok())
         .and_then(|head| match head {
             Head::Symbolic { target, .. } | Head::Detached { target } => Some(target.to_hex()),
             Head::Unborn { .. } => None,
@@ -221,6 +285,7 @@ fn prepare(arguments: &RunArguments) -> Result<Prepared, String> {
     Ok(Prepared {
         command,
         start,
+        repo_root,
         directory,
         timeout: Duration::from_secs(arguments.timeout_s),
         _lock: lock,
@@ -282,16 +347,27 @@ fn settle_unfinished(directory: &Path, start: &CheckStart) -> Result<(), String>
     if fs::symlink_metadata(directory.join(RESULT_FILE)).is_ok() {
         return Ok(());
     }
-    let Some(earlier) = open_file(&directory.join(START_FILE))
-        .ok()
-        .and_then(|file| serde_json::from_reader::<_, CheckStart>(file).ok())
-    else {
-        return Ok(());
+    let lock = match open_file(&directory.join(LOCK_FILE)) {
+        Ok(lock) => lock,
+        // The lock comes before the check, so none was started here.
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(format!("{}: its lock: {error}", directory.display())),
     };
-    let Ok(lock) = open_file(&directory.join(LOCK_FILE)) else {
-        return Ok(());
+    let free = lock.try_lock().is_ok();
+    let earlier = open_file(&directory.join(START_FILE))
+        .and_then(|file| Ok(serde_json::from_reader::<_, CheckStart>(file)?));
+    let earlier = match earlier {
+        Ok(earlier) => earlier,
+        // Nothing runs there, and there is no start to give a result to.
+        Err(_) if free => return Ok(()),
+        Err(error) => {
+            return Err(format!(
+                "a check still runs ({}) and what it is can't be read: {error}",
+                directory.display()
+            ));
+        }
     };
-    if lock.try_lock().is_err() {
+    if !free {
         if (&earlier.command, &earlier.repo_root) == (&start.command, &start.repo_root) {
             return Err(format!(
                 "the same check still runs ({}); wait for its result",
@@ -305,6 +381,7 @@ fn settle_unfinished(directory: &Path, start: &CheckStart) -> Result<(), String>
     let (verdict, why, exit) = judge(
         &CheckEnd::Lost(why.to_owned()),
         &Reading::default(),
+        None,
         Some("it stops where larch was ended"),
         None,
     );
@@ -319,6 +396,7 @@ fn settle_unfinished(directory: &Path, start: &CheckStart) -> Result<(), String>
         stdout_bytes: size(STDOUT_FILE),
         stderr_bytes: size(STDERR_FILE),
         tests: None,
+        hooks: None,
         warnings: 0,
     };
     write_json(directory, RESULT_FILE, &record)
@@ -379,7 +457,9 @@ fn redact(line: &str, in_key: bool) -> Result<(String, bool), String> {
     Ok((redacted.text().to_owned(), redacted.in_pem()))
 }
 
-fn end_of(result: Result<ProcessOutput, ProcessError>) -> (CheckEnd, bool) {
+/// How the check ended, whether its output is whole, and why larch stopped a
+/// check that then gave a failing status of its own.
+fn end_of(result: Result<ProcessOutput, ProcessError>) -> (CheckEnd, bool, Option<String>) {
     let whole = |output: &ProcessOutput| !output.stdout_truncated() && !output.stderr_truncated();
     match result {
         Ok(output) => (
@@ -388,9 +468,17 @@ fn end_of(result: Result<ProcessOutput, ProcessError>) -> (CheckEnd, bool) {
                 .code()
                 .map_or(CheckEnd::Signal, CheckEnd::Exited),
             whole(&output),
+            None,
         ),
         Err(error) => {
             let why = error.message().to_owned();
+            let output = error.output();
+            if let Some(code) = output
+                .and_then(|output| output.status().code())
+                .filter(|code| *code != 0)
+            {
+                return (CheckEnd::Exited(code), output.is_some_and(whole), Some(why));
+            }
             let end = if error.never_started() && error.kind() == ProcessErrorKind::Spawn {
                 CheckEnd::NotStarted(why)
             } else {
@@ -400,8 +488,8 @@ fn end_of(result: Result<ProcessOutput, ProcessError>) -> (CheckEnd, bool) {
                     _ => CheckEnd::Lost(why),
                 }
             };
-            let whole = matches!(end, CheckEnd::NotStarted(_)) || error.output().is_some_and(whole);
-            (end, whole)
+            let whole = matches!(end, CheckEnd::NotStarted(_)) || output.is_some_and(whole);
+            (end, whole, None)
         }
     }
 }
@@ -415,9 +503,9 @@ impl Prepared {
             Arc::new(Mutex::new(Written::default())),
             Arc::new(Mutex::new(Written::default())),
         ];
-        let (end, whole) = match self.start_child(&scope, &written) {
+        let (end, whole, stopped) = match self.start_child(&scope, &written) {
             Ok(result) => end_of(result),
-            Err(why) => (CheckEnd::NotStarted(why), true),
+            Err(why) => (CheckEnd::NotStarted(why), true, None),
         };
         let [stdout, stderr] = written.map(|written| {
             written
@@ -434,9 +522,15 @@ impl Prepared {
             Ok((reading, view)) => (reading, Ok(view)),
             Err(why) => (Reading::default(), Err(why)),
         };
+        // A signal that came after the check's end makes this no pass either.
+        let log = log.or_else(|| {
+            (matches!(end, CheckEnd::Exited(0)) && scope.cancellation().is_cancelled())
+                .then(|| "larch was stopped before it had read the output".to_owned())
+        });
         let (verdict, why, exit) = judge(
             &end,
             &reading,
+            stopped.as_deref(),
             log.as_deref(),
             view.as_ref().err().map(String::as_str),
         );
@@ -446,18 +540,20 @@ impl Prepared {
             end,
             verdict,
             why,
-            exit,
+            // A signal to larch gives its own status to the command's end.
+            exit: shutdown_exit_code().unwrap_or(exit),
             log_complete: log.is_none(),
             stdout_bytes: stdout.bytes,
             stderr_bytes: stderr.bytes,
             tests: reading.tests,
+            hooks: reading.hooks,
             warnings: reading.warnings,
         };
         if let Err(error) = write_json(&self.directory, RESULT_FILE, &record) {
             let why = format!("the result could not be recorded: {error}");
             if record.exit == 0 {
                 record.verdict = Verdict::Incomplete;
-                record.exit = larch_core::checked_run::EXIT_UNPROVEN;
+                record.exit = EXIT_UNPROVEN;
             }
             record.why = [record.why, why]
                 .into_iter()
@@ -493,10 +589,10 @@ impl Prepared {
             stdout: sink(STDOUT_FILE, &written[0])?,
             stderr: sink(STDERR_FILE, &written[1])?,
         };
-        let request = ProcessRequest::new(
+        let mut request = ProcessRequest::new(
             ExternalProgram::Check(self.command.program()),
             &self.command.words()[1..],
-            PathBuf::from(&self.start.repo_root),
+            self.repo_root.clone(),
             self.timeout,
             SHUTDOWN_GRACE,
             // The sinks take every byte; nothing is captured in memory.
@@ -504,6 +600,18 @@ impl Prepared {
         )
         .map_err(|error| error.to_string())?
         .with_group_reaped_on_exit();
+        // What a run by hand takes from the caller, beside the shared list.
+        for key in [
+            ChildEnvironment::XdgCacheHome,
+            ChildEnvironment::XdgConfigHome,
+            ChildEnvironment::CargoIncremental,
+            ChildEnvironment::CargoProfileDevDebug,
+            ChildEnvironment::CargoProfileTestDebug,
+        ] {
+            if let Some(value) = std::env::var_os(key.name()) {
+                request = request.with_environment(key, value);
+            }
+        }
         let runtime = LarchRuntime::current_thread().map_err(|error| error.to_string())?;
         let runner = TokioProcessRunner::default();
         Ok(runtime.block_on(runner.run_with_sinks(request, scope.cancellation(), sinks)))
@@ -527,8 +635,11 @@ impl Prepared {
             if stream == Stream::Stderr {
                 shape.stdout_lines = shape.lines;
             }
-            let Ok(log) = open_file(&self.directory.join(name)) else {
-                continue;
+            let log = match open_file(&self.directory.join(name)) {
+                Ok(log) => log,
+                // `log_gap` tells of a missing log.
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(format!("{name}: {error}")),
             };
             let mut log = BufReader::new(log);
             let mut in_key = false;
@@ -550,10 +661,7 @@ impl Prepared {
                 reader.line(stream, &line, first, shape.lines, bytes);
             }
         }
-        file.into_inner()
-            .map_err(|error| error.to_string())?
-            .sync_all()
-            .map_err(failed)?;
+        flush(&file.into_inner().map_err(|error| error.to_string())?).map_err(failed)?;
         fs::write(
             self.directory.join("redacted.shape"),
             shape.stdout_lines.to_string(),
@@ -576,7 +684,7 @@ fn log_gap(directory: &Path, whole: bool, logs: &[(&str, &Written); 2]) -> Optio
         let Ok(file) = open_file(&directory.join(name)) else {
             return Some(format!("{name} is missing"));
         };
-        let size = file.sync_all().and_then(|()| file.metadata());
+        let size = flush(&file).and_then(|()| file.metadata());
         match size {
             Ok(data) if data.len() == written.bytes => {}
             Ok(data) => {

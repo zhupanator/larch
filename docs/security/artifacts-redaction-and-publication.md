@@ -882,7 +882,8 @@ An agent reads only `redacted.log`, by the command's answer and `checks show`.
 Each line goes through the shared redactor, with private keys followed across
 lines, and a changed line is redacted once more to show that nothing is left.
 Invalid bytes, control characters and terminal escapes don't reach the agent as
-such. When redaction fails, no redacted file is kept, no output is shown, and a
+such. Of a line past 8 MiB the rest stays in the raw log alone, and the view
+says so. When redaction fails, no redacted file is kept, no output is shown, and a
 check that exited 0 is not reported as a pass. The raw log stays.
 
 The check is one of a closed list of programs and argument forms, started

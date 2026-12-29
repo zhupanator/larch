@@ -1,7 +1,7 @@
 //! The checks of a scripted owner and fixer (#10053), as their briefs say:
 //! each through `checks run`, and a required one it refuses by itself.
 use super::{Owner, git, last};
-use crate::checks_run_commands::{RunArguments, answer};
+use crate::checks_run_commands::{Refusal, RunArguments, answer};
 use clap::Parser;
 use std::{fs, path::Path, process::Command};
 
@@ -11,8 +11,9 @@ const FILES: [(&str, &str); 3] = [
     ("Makefile", "rust-check:\n\t@sh rust-check.sh\n"),
     (
         "rust-check.sh",
-        "echo RUST_CLIPPY_COMMAND=cargo clippy\nif grep -q '^X' x.txt; then\n\
-         echo '    Finished `dev` profile in 0.1s' >&2\necho RUST_CLIPPY_HOOK_RAN=true\nelse\n\
+        "echo RUST_CLIPPY_CHANGED_PATHS=x.rs\necho RUST_CLIPPY_SELECTED_PACKAGES=x\n\
+         echo RUST_CLIPPY_SELECTED_TARGETS=\necho RUST_CLIPPY_COMMAND=cargo clippy --locked\nif grep -q '^X' x.txt; then\n\
+         echo '    Finished `dev` profile [unoptimized] target(s) in 0.1s' >&2\necho RUST_CLIPPY_HOOK_RAN=true\nelse\n\
          echo 'error: x.txt has no X' >&2\nexit 101\nfi\n",
     ),
     ("lint.sh", "test -s x.txt\n"),
@@ -33,7 +34,7 @@ impl Owner {
     }
 
     /// `checks run` of `words` in `clone`, its records in the step directory.
-    fn checked(&self, clone: &Path, words: &[&str]) -> Result<(String, u8), String> {
+    fn checked(&self, clone: &Path, words: &[&str]) -> Result<(String, u8), Refusal> {
         let (clone, dir) = (clone.display().to_string(), self.dir.display().to_string());
         let mut line = vec!["run", "--repo-root", &clone, "--tmpdir", &dir];
         line.extend(["--timeout-s", "160", "--"]);
@@ -70,7 +71,7 @@ impl Owner {
         let refused = self
             .checked(clone, &["sh", "lint.sh"])
             .expect_err("refused");
-        assert!(refused.contains("is no supported check"), "{refused}");
+        assert!(refused.why.contains("is no supported check"), "{refused:?}");
         assert_eq!(self.checks_run(), before + 2);
         let lint = Command::new("sh") // lint-subprocess-via-runner: ok the check's own route, which larch doesn't run
             .arg("lint.sh")

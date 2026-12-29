@@ -56,7 +56,7 @@ mod checked_run_tests {
     /// Run a check on paper: the verdict, larch's status and the answer.
     fn check(words: &str, end: CheckEnd, stdout: &str, stderr: &str) -> (Verdict, u8, String) {
         let (reading, text) = read(words, stdout, stderr);
-        let (verdict, why, exit) = judge(&end, &reading, None, None);
+        let (verdict, why, exit) = judge(&end, &reading, None, None, None);
         let record = CheckRecord {
             start: CheckStart {
                 schema_version: CHECK_SCHEMA_VERSION,
@@ -74,6 +74,7 @@ mod checked_run_tests {
             stdout_bytes: 0,
             stderr_bytes: 0,
             tests: reading.tests,
+            hooks: reading.hooks,
             warnings: reading.warnings,
         };
         let answer = render(&record, &reading, "/run/checks/1", Some(&text));
@@ -149,6 +150,11 @@ mod checked_run_tests {
         );
         let clippy = "RUST_CLIPPY_CHANGED_PATHS=a.rs\nRUST_CLIPPY_SELECTED_PACKAGES=x\nRUST_CLIPPY_SELECTED_TARGETS=\nRUST_CLIPPY_COMMAND=cargo clippy --locked --package x -- -D warnings\n";
         let ran = format!("{clippy}RUST_CLIPPY_HOOK_RAN=true\n");
+        let strange = format!("warning: odd\n --> a.rs:1:1\nv9 says no\n\n{CHECKED}");
+        let missing = format!("warning: `x` (lib) generated 1 warning\n{CHECKED}");
+        let repeated = format!(
+            "{WARNING}warning: `x` (lib test) generated 1 warning (1 duplicate)\n{CHECKED}"
+        );
         let hook =
             "ruff.....................................................................Passed\n";
         let skipped =
@@ -281,6 +287,47 @@ mod checked_run_tests {
                 CHECKED,
                 contradictory,
             ),
+            // A build's last line that is not whole, words no reader knows after
+            // a warning, and a summary of warnings that are not there.
+            ("cargo build", String::new(), "    Finished\n", unverified),
+            (
+                "cargo build",
+                String::new(),
+                "    Finished `dev` and more\n",
+                unverified,
+            ),
+            ("cargo build", String::new(), &strange, unverified),
+            ("cargo build", String::new(), &missing, contradictory),
+            ("cargo build", String::new(), &repeated, warned),
+            // A failure's text or an unknown field beside a clean summary.
+            (
+                "cargo test",
+                suite(1, 0, 0).replace(
+                    "\ntest result",
+                    "\nfailures:\n\n---- a stdout ----\nlost\n\ntest result",
+                ),
+                BUILT,
+                contradictory,
+            ),
+            (
+                "cargo test",
+                suite(1, 0, 0).replace("; finished", "; 1 lost; finished"),
+                BUILT,
+                unverified,
+            ),
+            // Clippy without the record of what it chose.
+            (
+                "make rust-check",
+                "RUST_CLIPPY_COMMAND=cargo clippy --locked\nRUST_CLIPPY_HOOK_RAN=true\n".to_owned(),
+                CHECKED,
+                unverified,
+            ),
+            (
+                "make rust-check",
+                "RUST_CLIPPY_HOOK_RAN=false REASON=no-rust-changes\n".to_owned(),
+                CHECKED,
+                contradictory,
+            ),
             ("make lint", "all good\n".to_owned(), "", unverified),
             ("make lint", String::new(), "", unverified),
         ];
@@ -363,10 +410,10 @@ mod checked_run_tests {
     fn a_gap_in_the_record_is_no_pass_and_hides_no_failure() {
         let (reading, _) = read("cargo test", &suite(2, 0, 0), BUILT);
         for (log, view) in [(Some("disk full"), None), (None, Some("a secret is left"))] {
-            let (verdict, why, exit) = judge(&CheckEnd::Exited(0), &reading, log, view);
+            let (verdict, why, exit) = judge(&CheckEnd::Exited(0), &reading, None, log, view);
             assert_eq!((verdict, exit), (Verdict::Incomplete, EXIT_UNPROVEN));
             assert!(why.contains(log.or(view).expect("one")), "{why}");
-            let (verdict, why, exit) = judge(&CheckEnd::Exited(7), &reading, log, view);
+            let (verdict, why, exit) = judge(&CheckEnd::Exited(7), &reading, None, log, view);
             assert_eq!((verdict, exit), (Verdict::Failed, 7));
             assert!(why.contains(log.or(view).expect("one")), "{why}");
         }

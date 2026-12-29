@@ -469,6 +469,7 @@ impl TokioProcessRunner {
             }
         };
         let deadline = time::Instant::now() + request.timeout();
+        let keeps_status = sinks.is_some();
         let streams = match Captures::start(&mut child, &request, sinks) {
             Ok(streams) => streams,
             Err(error) => {
@@ -513,7 +514,22 @@ impl TokioProcessRunner {
                     ProcessEventKind::Failed
                 };
                 self.observe(event, &request, None);
-                return Err(error);
+                if !keeps_status {
+                    return Err(error);
+                }
+                // The child has ended, and its status outlives the lost output.
+                let ended = ProcessOutput::new(
+                    ProcessStatus::new(status.success(), status.code()),
+                    Vec::new(),
+                    Vec::new(),
+                    true,
+                    true,
+                );
+                return Err(ProcessError::new(
+                    error.kind(),
+                    error.message(),
+                    Some(ended),
+                ));
             }
         };
         let output = ProcessOutput::new(
@@ -624,7 +640,8 @@ impl TokioProcessRunner {
     /// Both pipes are drained to their end at once, in bounded memory and with
     /// no output limit. The output returned holds no bytes. A stream of it is
     /// `truncated` when its sink refused bytes: the pipe is drained all the
-    /// same, so a full disk neither blocks the child nor hides its status.
+    /// same, so a full disk neither blocks the child nor hides its status. An
+    /// error after the child's end holds that status too.
     pub fn run_with_sinks<'a>(
         &'a self,
         request: ProcessRequest,

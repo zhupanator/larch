@@ -26,7 +26,8 @@ pub trait LineSource {
 }
 
 /// `text` on one line, cut to `most` characters.
-fn short(text: &str, most: usize) -> String {
+#[must_use]
+pub fn one_line(text: &str, most: usize) -> String {
     let line: String = text
         .chars()
         .map(|c| if c.is_control() { ' ' } else { c })
@@ -129,9 +130,13 @@ fn excerpt(shown: &mut Shown<'_>, reading: &Reading) -> io::Result<()> {
         .chain(of(BlockClass::Warning))
         .chain(of(BlockClass::Note))
         .next();
+    let last = of(BlockClass::Failure).next_back();
     let (border, total) = (shown.view.stdout_lines(), shown.view.total_lines());
     if let Some(block) = first {
-        shown.take(block.first, block.last, room / 2, false)?;
+        shown.take(block.first, block.last, room / 3, false)?;
+    }
+    if let Some(block) = last {
+        shown.take(block.first, block.last, room / 6, false)?;
     }
     if let Some(unknown) = reading.unknown {
         shown.take(unknown, total, room / 6, false)?;
@@ -143,7 +148,7 @@ fn excerpt(shown: &mut Shown<'_>, reading: &Reading) -> io::Result<()> {
         shown.take(border + 1, total, room / 6, true)?;
     }
     if border > 0 {
-        shown.take(1, border, room / 8, true)?;
+        shown.take(1, border, room / 6, true)?;
     }
     for block in of(BlockClass::Failure)
         .chain(of(BlockClass::Warning))
@@ -182,18 +187,34 @@ fn tests_words(record: &CheckRecord) -> String {
     })
 }
 
+/// The counts of a pre-commit run, a separate clause.
+fn hooks_words(record: &CheckRecord) -> String {
+    record.hooks.map_or_else(String::new, |hooks| {
+        let failed = if hooks.failed > 0 {
+            format!("{} failed, ", hooks.failed)
+        } else {
+            String::new()
+        };
+        format!(
+            "; hooks: {failed}{} passed, {} skipped",
+            hooks.passed, hooks.skipped
+        )
+    })
+}
+
 fn heading(record: &CheckRecord, directory: &str) -> String {
-    let command = short(&record.start.command.join(" "), NAME_CHARS);
+    let command = one_line(&record.start.command.join(" "), NAME_CHARS);
     let mut text = format!(
-        "check {}: {command}: {}; larch exits {}{}; {} s\n",
+        "check {}: {command}: {}; larch exits {}{}{}; {} s\n",
         record.verdict.words(),
         end_words(&record.end),
         record.exit,
         tests_words(record),
+        hooks_words(record),
         record.seconds,
     );
     if !record.why.is_empty() {
-        let _ = writeln!(text, "why: {}", short(&record.why, WHY_CHARS));
+        let _ = writeln!(text, "why: {}", one_line(&record.why, WHY_CHARS));
     }
     let _ = writeln!(text, "log: {directory}");
     text
@@ -211,13 +232,14 @@ pub fn render(
         let why = if record.why.is_empty() {
             String::new()
         } else {
-            format!("; {}", short(&record.why, WHY_CHARS))
+            format!("; {}", one_line(&record.why, WHY_CHARS))
         };
         return format!(
-            "check {}: {}{}{why}; {} s; log {directory}\n",
+            "check {}: {}{}{}{why}; {} s; log {directory}\n",
             record.verdict.words(),
-            short(&record.start.command.join(" "), NAME_CHARS),
+            one_line(&record.start.command.join(" "), NAME_CHARS),
             tests_words(record),
+            hooks_words(record),
             record.seconds,
         );
     }

@@ -1,7 +1,8 @@
 # An owner's check by hand -> through `checks run`, up to the first call that
 # tells how it ended: host calls, characters of output, repeats of the check.
-a pass: 1 -> 1 calls, 2248 -> 56 characters, 0 -> 0 repeats
-a pass, piped: 2 -> 1 calls, 2524 -> 56 characters, 1 -> 0 repeats
-one failure: 1 -> 1 calls, 473 -> 635 characters, 0 -> 0 repeats
-one failure, piped: 2 -> 1 calls, 623 -> 635 characters, 1 -> 0 repeats
-300 failures: 2 -> 1 calls, 20000 -> 4581 characters, 1 -> 0 repeats
+# Then the calls and characters through larch that show every line.
+a pass: 1 -> 1 calls, 2361 -> 210 characters, 0 -> 0 repeats; every line 1 calls, 210 characters
+a pass, piped: 2 -> 1 calls, 2637 -> 210 characters, 1 -> 0 repeats; every line 1 calls, 210 characters
+one failure: 1 -> 1 calls, 586 -> 902 characters, 0 -> 0 repeats; every line 1 calls, 902 characters
+one failure, piped: 2 -> 1 calls, 736 -> 902 characters, 1 -> 0 repeats; every line 1 calls, 902 characters
+300 failures: 2 -> 1 calls, 20000 -> 4855 characters, 1 -> 0 repeats; every line 6 calls, 38723 characters

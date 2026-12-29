@@ -17,10 +17,13 @@ mod private_file_tests {
         }
     }
 
-    fn prepared(home: &Path, target: &str) -> Result<Prepared, String> {
+    fn prepared(home: &Path, target: &str) -> Result<Prepared, Refusal> {
         let repo = home.join("repo");
         let run = home.join("run");
-        fs::create_dir_all(repo.join(".git")).expect("repo");
+        for part in ["objects", "refs"] {
+            fs::create_dir_all(repo.join(".git").join(part)).expect("repo");
+        }
+        fs::write(repo.join(".git/HEAD"), "ref: refs/heads/main\n").expect("HEAD");
         fs::create_dir_all(&run).expect("run");
         fs::write(
             repo.join("Makefile"),
@@ -76,7 +79,11 @@ mod private_file_tests {
         let home = tempfile::tempdir().expect("home");
         let first = prepared(home.path(), "says").expect("prepared");
         let refused = prepared(home.path(), "says").expect_err("refused");
-        assert!(refused.contains("the same check still runs"), "{refused}");
+        assert_eq!(refused.exit, EXIT_REFUSED);
+        assert!(
+            refused.why.contains("the same check still runs"),
+            "{refused:?}"
+        );
         prepared(home.path(), "fails").expect("another check");
         // What the check started holds the lock on, when larch itself is gone.
         let directory = first.directory.clone();
@@ -88,7 +95,7 @@ mod private_file_tests {
         // A program that another test starts now may hold the lock for a moment.
         let start = Instant::now();
         while let Err(why) = prepared(home.path(), "says") {
-            assert!(start.elapsed() < Duration::from_secs(20), "{why}");
+            assert!(start.elapsed() < Duration::from_secs(20), "{why:?}");
             std::thread::sleep(Duration::from_millis(20));
         }
         let record: CheckRecord =
@@ -101,6 +108,32 @@ mod private_file_tests {
     }
 
     #[test]
+    fn an_unreadable_start_blocks_only_while_its_check_runs() {
+        let home = tempfile::tempdir().expect("home");
+        let first = prepared(home.path(), "says").expect("prepared");
+        fs::write(first.directory.join(START_FILE), "{").expect("start");
+        // What an interrupted write of an older larch left is no obstacle.
+        fs::write(first.directory.join("result.json.partial"), "{").expect("partial");
+        let refused = prepared(home.path(), "fails").expect_err("refused");
+        assert!(refused.why.contains("can't be read"), "{refused:?}");
+        drop(first);
+        let start = Instant::now();
+        while let Err(why) = prepared(home.path(), "fails") {
+            assert!(start.elapsed() < Duration::from_secs(20), "{why:?}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    fn a_log_that_cannot_be_opened_is_no_silent_pass() {
+        let home = tempfile::tempdir().expect("home");
+        let check = prepared(home.path(), "says").expect("prepared");
+        fs::create_dir(check.directory.join(STDERR_FILE)).expect("no file");
+        let why = check.redacted(&redact).expect_err("unread");
+        assert!(why.starts_with(STDERR_FILE), "{why}");
+    }
+
+    #[test]
     fn a_line_becomes_plain_text_and_a_huge_one_is_cut_loudly() {
         let read = |bytes: &[u8]| next_line(&mut io::Cursor::new(bytes)).expect("line");
         assert_eq!(read(b""), None);
@@ -109,7 +142,7 @@ mod private_file_tests {
             read(b"\x1b[1;31merror\x1b[0m: \xff\x07\r\n").expect("line"),
             "error: \u{fffd}\u{fffd}"
         );
-        let mut huge = vec![b'x'; 1024 * 1024 + 5];
+        let mut huge = vec![b'x'; 8 * 1024 * 1024 + 5];
         huge.extend(b"\nnext\n");
         let mut log = io::Cursor::new(huge);
         let line = next_line(&mut log).expect("line").expect("some");

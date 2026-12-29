@@ -169,9 +169,10 @@ test; a new caller of it gets the recorded answers.
 
 `larch_test_support::git(directory, arguments)` carries out a `git` command in the
 test's process through libgit2, so a unit test builds its repositories without a
-program (#10145). It takes the arguments of the command line, returns what `git`
-prints and panics when the command fails; `git_try` returns a `Result`. It writes
-real repositories, which larch and the installed `git` read.
+program (#10145). It takes the arguments of the command line and panics when the
+command fails; `git_try` returns a `Result`. Commands that read return what `git`
+prints; the others return nothing of what `git` tells a person. It writes real
+repositories, which larch and the installed `git` read.
 
 - It carries out a closed list of forms, and panics on any other: `init`, `config`,
   `add`, `rm`, `mv`, `commit`, `checkout`, `branch`, `tag`, `reset`, `merge`,
@@ -180,11 +181,13 @@ real repositories, which larch and the installed `git` read.
   `ls-files` and `status --porcelain`, each with the switches that its code in
   `crates/larch-test-support/src/in_process_git/` names.
 - A new form needs a contract in `crates/larch-test-support/tests/in_process_git.rs`,
-  which runs it with the installed `git` too and compares refs, ids, index,
-  settings, the log of `HEAD` and files.
+  which runs it with the installed `git` (2.38 or later) too and compares refs,
+  ids, index, settings, the log of `HEAD` and files. The names and dates in that
+  log aren't those of `git`.
 - Every commit has one identity, unless the repository's settings or `-c` name
   another, and one date, so the same commands give the same ids each time.
-- It reads no settings of the host or the user.
+- It follows the settings of the repository alone, and refuses a command under a
+  setting that it doesn't know, and under attributes.
 - Conflicts, hooks, filters, signing, linked worktrees, locks, SHA-256, partial and
   shallow clones and networks stay with the real `git` in an integration test, or
   with a stored repository. `merge_conflicts` only tells whether two commits
@@ -195,17 +198,17 @@ real repositories, which larch and the installed `git` read.
 
 `prepared(key, build)` builds a setup once in a process and gives each test a
 private copy, on macOS as one `clonefile` of the whole folder. Give the key all
-that `build` uses. In a copy, addresses in the repositories' settings and logs lead
+that `build` uses: two setups with one key are one setup. In a copy, addresses in the repositories' settings and logs lead
 into the copy, its index knows its files, and all objects are in one pack. Return
 ids from `build`, never paths. A file outside the repositories' own that names the
 folder is refused.
 
 `RunFolder` is a folder of a test in place of `tempfile::TempDir`. On a managed Mac
-each deleted file costs as much as a new one, up to a millisecond, so it stays
-until the run has ended. `run-test.sh --clean` and the first process of the next
-run then remove the folders of all ended runs, killed ones too, without anybody
-waiting for it. They are in `larch-test-runs-<uid>` of the temporary folder, outside
-the checkout. A test whose subject is deletion deletes its own.
+each deleted file costs as much as a new one, up to a millisecond, so dropping it
+deletes nothing. `run-test.sh --clean` and the first process of the next run remove
+the folders of all ended processes, killed ones too, without anybody waiting for
+it. They are in `larch-test-runs-<uid>` of the temporary folder, outside the
+checkout. A test whose subject is deletion deletes its own.
 
 ### Recorded git in a whole run
 

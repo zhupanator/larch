@@ -4,8 +4,8 @@
 use git2::{BranchType, Oid, Repository, ResetType, build::CheckoutBuilder};
 
 use super::{
-    Answer, Call, commit_of, commits::head_commit, commits::message_of, current_branch, log_head,
-    parse, said, unsupported,
+    Answer, Call, commit_of, commits::head_commit, commits::message_of, current_branch, keep_head,
+    log_head, parse, said, unsupported,
 };
 
 /// The remote-tracking branch that `start` names, which a new branch follows.
@@ -31,7 +31,8 @@ pub fn switch_files(repository: &Repository, commit: &git2::Commit<'_>) -> Resul
     }
     repository
         .checkout_tree(commit.as_object(), Some(CheckoutBuilder::new().safe()))
-        .map_err(said)
+        .map_err(said)?;
+    super::check_attributes(repository)
 }
 
 impl Call<'_> {
@@ -39,7 +40,7 @@ impl Call<'_> {
         let parsed = parse(
             "branch",
             rest,
-            &["-f", "-d", "-D", "--show-current"],
+            &["-q", "-f", "-d", "-D", "--show-current"],
             &["--set-upstream-to"],
         );
         let repository = self.open()?;
@@ -85,7 +86,7 @@ impl Call<'_> {
         let parsed = parse(
             "checkout",
             rest,
-            &["--detach", "-f"],
+            &["-q", "--detach", "-f"],
             &["-b", "-B", "--orphan"],
         );
         let repository = self.open_to_change()?;
@@ -196,11 +197,12 @@ impl Call<'_> {
     }
 
     pub fn reset(&self, rest: &[&str]) -> Answer {
-        let parsed = parse("reset", rest, &["--hard", "--soft", "--mixed"], &[]);
+        let parsed = parse("reset", rest, &["-q", "--hard", "--soft", "--mixed"], &[]);
         let repository = self.open_to_change()?;
         let to = match parsed.names[..] {
+            _ if parsed.paths.is_some() => unsupported("reset of paths"),
             [] => "HEAD",
-            [to] if parsed.paths.is_none() => to,
+            [to] => to,
             _ => unsupported("reset of paths"),
         };
         let commit = commit_of(&repository, to)?;
@@ -282,7 +284,7 @@ impl Call<'_> {
     pub fn update_ref(&self, rest: &[&str]) -> Answer {
         let parsed = parse("update-ref", rest, &["-d"], &[]);
         let repository = self.open()?;
-        let names = parsed.all();
+        let names = parsed.only_names();
         let expected = |old: Option<&&str>, name: &str| -> Result<(), String> {
             let Some(old) = old else { return Ok(()) };
             let now = repository.refname_to_id(name).unwrap_or(Oid::ZERO_SHA1);
@@ -300,34 +302,45 @@ impl Call<'_> {
             }
         };
         if parsed.has("-d") {
-            let [name, old @ ..] = &names[..] else {
+            let [name, old @ ..] = names else {
                 unsupported("update-ref -d without a ref");
             };
             expected(old.first(), name)?;
+            if named_by(&repository, name)? != *name {
+                unsupported("update-ref -d of a symbolic ref");
+            }
             // A ref that isn't there is deleted already.
             if let Ok(mut reference) = repository.find_reference(name) {
                 reference.delete().map_err(said)?;
             }
             return Ok(String::new());
         }
-        let [name, value, old @ ..] = &names[..] else {
+        let [name, value, old @ ..] = names else {
             unsupported("update-ref with these arguments");
         };
         expected(old.first(), name)?;
         let target = repository.revparse_single(value).map_err(said)?.id();
-        let name = if *name == "HEAD" {
-            current_branch(&repository)?.map_or_else(
-                || "HEAD".to_owned(),
-                |branch| format!("refs/heads/{branch}"),
-            )
-        } else {
-            (*name).to_owned()
-        };
+        let name = named_by(&repository, name)?;
         repository
             .reference(&name, target, true, "")
             .map_err(said)?;
         Ok(String::new())
     }
+}
+
+/// The ref that `name` leads to, there or not, when it is a symbolic one.
+fn named_by(repository: &Repository, name: &str) -> Result<String, String> {
+    let mut name = name.to_owned();
+    if name != "HEAD" && !name.starts_with("refs/") {
+        unsupported("update-ref of a short name");
+    }
+    while let Ok(reference) = repository.find_reference(&name) {
+        match reference.symbolic_target().map_err(said)? {
+            Some(target) => target.clone_into(&mut name),
+            None => break,
+        }
+    }
+    Ok(name)
 }
 
 /// Point `HEAD` itself at `commit`, which `name` named.
@@ -351,6 +364,7 @@ pub fn reset_to(
     name: &str,
 ) -> Result<(), String> {
     let before = commit_of(repository, "HEAD")?.id();
+    keep_head(repository)?;
     repository
         .reset(commit.as_object(), kind, None)
         .map_err(said)?;

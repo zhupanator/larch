@@ -64,7 +64,7 @@ pub fn drop_empty_sections(config: &Path) -> Result<(), String> {
 
 impl Call<'_> {
     pub fn init(&self, rest: &[&str]) -> Answer {
-        let parsed = parse("init", rest, &["--bare"], &["-b"]);
+        let parsed = parse("init", rest, &["-q", "--bare"], &["-b"]);
         let directory = match parsed.all()[..] {
             [] => self.directory.clone(),
             [directory] => self.directory.join(directory),
@@ -87,7 +87,7 @@ impl Call<'_> {
     pub fn config(&self, rest: &[&str]) -> Answer {
         let parsed = parse("config", rest, &["--local", "--unset", "--get"], &[]);
         // The file alone, since a command here never reads another.
-        let file = self.open()?.commondir().join("config");
+        let file = self.open_unchecked()?.commondir().join("config");
         let mut config = Config::new().map_err(said)?;
         config
             .add_file(&file, ConfigLevel::Local, false)

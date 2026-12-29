@@ -4,12 +4,11 @@ use std::path::{Path, PathBuf};
 
 use git2::{IndexAddOption, Repository};
 
-use super::{Answer, Call, Parsed, failed, move_head, parse, said, unsupported};
+use super::{Answer, Call, Parsed, SKIP_WORKTREE, failed, move_head, parse, said, unsupported};
 
 /// The bits of an index entry, which `git2` gives no name.
 const ASSUME_UNCHANGED: u16 = 0x8000;
 const EXTENDED: u16 = 0x4000;
-const SKIP_WORKTREE: u16 = 0x4000;
 
 /// A command's message, as `git` cleans it up without an editor.
 pub fn message_of(parts: &[&str]) -> Result<String, String> {
@@ -209,12 +208,17 @@ impl Call<'_> {
         let parsed = parse(
             "update-index",
             rest,
-            &["--assume-unchanged", "--skip-worktree"],
+            &[
+                "--assume-unchanged",
+                "--no-assume-unchanged",
+                "--skip-worktree",
+                "--no-skip-worktree",
+            ],
             &[],
         );
-        if !parsed.has("--assume-unchanged") && !parsed.has("--skip-worktree") {
-            unsupported("update-index without a switch");
-        }
+        let [switch] = parsed.switches[..] else {
+            unsupported("update-index without one switch");
+        };
         let repository = self.open_to_change()?;
         let mut index = repository.index().map_err(said)?;
         for name in parsed.all() {
@@ -222,12 +226,17 @@ impl Call<'_> {
             let mut entry = index
                 .get_path(&path, 0)
                 .ok_or_else(|| format!("Unable to mark file {name}"))?;
-            if parsed.has("--assume-unchanged") {
-                entry.flags |= ASSUME_UNCHANGED;
-            }
-            if parsed.has("--skip-worktree") {
-                entry.flags |= EXTENDED;
-                entry.flags_extended |= SKIP_WORKTREE;
+            match switch {
+                "--assume-unchanged" => entry.flags |= ASSUME_UNCHANGED,
+                "--no-assume-unchanged" => entry.flags &= !ASSUME_UNCHANGED,
+                "--skip-worktree" => {
+                    entry.flags |= EXTENDED;
+                    entry.flags_extended |= SKIP_WORKTREE;
+                }
+                _ => {
+                    entry.flags &= !EXTENDED;
+                    entry.flags_extended &= !SKIP_WORKTREE;
+                }
             }
             index.add(&entry).map_err(said)?;
         }

@@ -16,7 +16,6 @@ use crate::{
 pub const REBALANCE_TESTS_SCHEMA_VERSION: u8 = 2;
 /// Largest Rust coverage matrix accepted by the rebalance contract.
 pub const MAX_RUST_COVERAGE_SHARDS: u32 = 32;
-const GUARD_TARGET: &str = "test-harness-shards-coverage";
 const DEFAULT_MAX_RUST_SHARD_WALL_CLOCK: f64 = 600.0;
 
 const fn default_max_rust_shard_wall_clock() -> f64 {
@@ -1095,7 +1094,7 @@ fn pack_harness(
         &timings,
         u32::try_from(active.len())
             .map_err(|_| "rebalance-tests active shard count is too large".to_owned())?,
-        GUARD_TARGET,
+        "",
         &[],
         model.fixed_startup_seconds + model.shared_setup_seconds,
     )

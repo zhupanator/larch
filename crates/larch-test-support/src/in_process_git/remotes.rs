@@ -3,13 +3,13 @@
 use std::{cell::RefCell, collections::BTreeMap, fmt::Write as _, fs, path::Path};
 
 use git2::{
-    AutotagOption, BranchType, Direction, FetchOptions, ObjectType, PushOptions, Remote,
-    RemoteCallbacks, Repository, build::CheckoutBuilder,
+    AutotagOption, BranchType, FetchOptions, ObjectType, PushOptions, Remote, RemoteCallbacks,
+    Repository, build::CheckoutBuilder,
 };
 
 use super::{
     Answer, Call,
-    create::{lay_out, quoted},
+    create::{drop_empty_sections, lay_out, quoted},
     current_branch, failed, parse, said, unsupported,
 };
 
@@ -21,6 +21,12 @@ fn local(address: &str) {
     }
 }
 
+/// The repository on the other side, whose settings count as well.
+#[track_caller]
+pub fn open_other(folder: &str) -> Result<Repository, String> {
+    Call::new(Path::new(folder), &[]).open()
+}
+
 impl Call<'_> {
     pub fn remote(&self, rest: &[&str]) -> Answer {
         let parsed = parse("remote", rest, &[], &[]);
@@ -30,6 +36,25 @@ impl Call<'_> {
             ["set-url", name, url] => {
                 repository.find_remote(name).map_err(said)?;
                 repository.remote_set_url(name, url)
+            }
+            ["remove", name] => {
+                // Where libgit2 would delete more than `git`, or leave a setting.
+                let remote = repository.find_remote(name).map_err(said)?;
+                let usual = format!("+refs/heads/*:refs/remotes/{name}/*");
+                for spec in &remote.fetch_refspecs().map_err(said)? {
+                    if spec.map_err(said)? != usual {
+                        unsupported("remote remove of one that fetches elsewhere");
+                    }
+                }
+                for branch in repository.branches(Some(BranchType::Local)).map_err(said)? {
+                    let (branch, _) = branch.map_err(said)?;
+                    if branch.name().map_err(said)?.contains('.') {
+                        unsupported("remote remove beside a branch with a dot");
+                    }
+                }
+                repository.remote_delete(name).map_err(said)?;
+                drop_empty_sections(&repository.commondir().join("config"))?;
+                Ok(())
             }
             ["get-url", name] => {
                 let remote = repository.find_remote(name).map_err(said)?;
@@ -77,13 +102,7 @@ impl Call<'_> {
             unsupported("push without a branch");
         }
         let mut remote = self.remote_of(&repository, name)?;
-        let served = Call {
-            directory: remote.url().map_err(said)?.into(),
-            arguments: &[],
-            settings: Vec::new(),
-            leaves_conflicts: false,
-        }
-        .open()?;
+        let served = open_other(remote.url().map_err(said)?)?;
         if !served.is_bare() {
             unsupported("push to a repository with a worktree");
         }
@@ -162,22 +181,23 @@ impl Call<'_> {
         if specs.is_empty() && remote.name().map_err(said)?.is_none() {
             unsupported("fetch of a folder without refs");
         }
-        let served = Repository::open(remote.url().map_err(said)?).map_err(said)?;
-        for spec in specs {
-            // libgit2 says nothing of a ref that isn't there.
-            let from = spec.trim_start_matches('+').split(':').next();
-            let from = from.unwrap_or_default();
-            if !from.contains('*') && served.find_reference(from).is_err() {
-                return Err(format!("couldn't find remote ref {from}"));
-            }
-        }
+        let served = open_other(remote.url().map_err(said)?)?;
+        let mut followed = Vec::new();
         for spec in &remote.fetch_refspecs().map_err(said)? {
-            check_fetched(spec.map_err(said)?, onto);
+            let spec = spec.map_err(said)?;
+            check_fetched(spec, onto);
+            followed.push(spec.to_owned());
         }
-        // libgit2 fetches nothing for a ref that isn't there, and calls that done.
-        for spec in specs {
-            check_served(&mut remote, spec)?;
+        let wanted = specs.iter().map(|spec| (*spec).to_owned());
+        let wanted: Vec<_> = if specs.is_empty() {
+            followed
+        } else {
+            wanted.collect()
+        };
+        if wanted.is_empty() {
+            unsupported("fetch from a remote that names no refs to fetch");
         }
+        bring(&served, &repository, &wanted, !parsed.has("--no-tags"))?;
         let mut options = FetchOptions::new();
         options.download_tags(if parsed.has("--no-tags") {
             AutotagOption::None
@@ -208,7 +228,7 @@ impl Call<'_> {
             let folder = self.directory.canonicalize().map_err(failed)?;
             folder.join(from).display().to_string()
         };
-        let source = Repository::open(&url).map_err(said)?;
+        let source = open_other(&url)?;
         let directory = self.directory.join(to);
         if directory
             .read_dir()
@@ -271,6 +291,64 @@ impl Call<'_> {
     }
 }
 
+/// Bring the objects of the refs that `specs` name, as `git` would, and with
+/// `tags` those of the tags on them. The fetch then finds all there: by itself
+/// libgit2 takes from a folder what any ref of it reaches.
+pub fn bring(
+    served: &Repository,
+    repository: &Repository,
+    specs: &[String],
+    tags: bool,
+) -> Result<(), String> {
+    let mut walk = served.revwalk().map_err(said)?;
+    for spec in specs {
+        let from = spec.trim_start_matches('+').split(':').next();
+        let from = from.unwrap_or_default();
+        if let Some(folder) = from.strip_suffix('*') {
+            for found in served
+                .references_glob(&format!("{folder}*"))
+                .map_err(said)?
+            {
+                let found = found.and_then(|found| found.peel_to_commit());
+                walk.push(found.map_err(said)?.id()).map_err(said)?;
+            }
+        } else {
+            // libgit2 says nothing of a ref that isn't there.
+            let found = served.find_reference(from);
+            let found = found.map_err(|_| format!("couldn't find remote ref {from}"))?;
+            let found = found.peel_to_commit().map_err(said)?;
+            walk.push(found.id()).map_err(said)?;
+        }
+    }
+    for here in repository.references().map_err(said)? {
+        // What a commit here reaches is here too.
+        if let Ok(here) = here.and_then(|here| here.peel_to_commit())
+            && served.find_commit(here.id()).is_ok()
+        {
+            walk.hide(here.id()).map_err(said)?;
+        }
+    }
+    let mut builder = served.packbuilder().map_err(said)?;
+    builder.insert_walk(&mut walk).map_err(said)?;
+    if builder.object_count() > 0 {
+        let folder = repository.commondir().join("objects/pack");
+        builder.write(&folder, 0o444).map_err(said)?;
+    }
+    if tags {
+        let (from, to) = (served.odb().map_err(said)?, repository.odb().map_err(said)?);
+        to.refresh().map_err(said)?;
+        for tag in served.references_glob("refs/tags/*").map_err(said)? {
+            let tag = tag.map_err(said)?;
+            let object = tag.peel(ObjectType::Any).map_err(said)?;
+            if let Some(id) = tag.target().filter(|_| to.exists(object.id())) {
+                let tag = from.read(id).map_err(said)?;
+                to.write(tag.kind(), tag.data()).map_err(said)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Refuse a fetch that `git` may refuse: libgit2 passes over such an update and
 /// says nothing. `onto` is the branch whose files are there.
 #[track_caller]
@@ -295,24 +373,6 @@ fn check_fetched(spec: &str, onto: Option<&str>) {
             .map_or(to == branch, |to| branch.starts_with(to))
     }) {
         unsupported("fetch onto the current branch");
-    }
-}
-
-/// Refuse to fetch a ref that the remote doesn't have.
-pub fn check_served(remote: &mut Remote<'_>, spec: &str) -> Result<(), String> {
-    let from = spec.trim_start_matches('+').split(':').next();
-    let from = from.unwrap_or_default();
-    if from.contains('*') {
-        return Ok(());
-    }
-    let connection = remote
-        .connect_auth(Direction::Fetch, None, None)
-        .map_err(said)?;
-    let mut served = connection.list().map_err(said)?.iter();
-    if served.any(|head| head.name() == from) {
-        Ok(())
-    } else {
-        Err(format!("couldn't find remote ref {from}"))
     }
 }
 
@@ -376,6 +436,16 @@ fn whole(
         return Err(format!(
             "unable to delete '{target}': remote ref does not exist"
         ));
+    }
+    if target.starts_with("refs/heads/")
+        && !source.is_empty()
+        && repository
+            .revparse_single(&source)
+            .map_err(said)?
+            .as_commit()
+            .is_none()
+    {
+        return Err(format!("{target} may only be a commit"));
     }
     if target.starts_with("refs/tags/") && !forced && served.find_reference(&target).is_ok() {
         unsupported("push to a tag that is there");

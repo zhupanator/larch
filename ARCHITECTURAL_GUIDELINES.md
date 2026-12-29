@@ -262,7 +262,7 @@ These guidelines are aspirational. Surface meaningful deviations in design or im
 - Deviate when: the path is explicitly user-supplied or a local scratch path, not a plugin resource.
 
 ### G-Skill-4: Trace skill edits from the skill prompt through local scripts and shared helpers
-- Why: skill behavior is split across `SKILL.md`, local `scripts/`, root `scripts/`, and `skills/shared/`; changing one without reading the others misses the real contract. When `skills/implement/SKILL.md` Bash fences change, inspect `scripts/test-implement-fence-shape.sh` because it pins the old/new fence shape.
+- Why: skill behavior is split across `SKILL.md`, local `scripts/`, root `scripts/`, and `skills/shared/`; changing one without reading the others misses the real contract. When `skills/implement/SKILL.md` Bash fences change, inspect `crates/larch-lint/tests/implement_fences.rs` because it pins the old/new fence shape.
 - Deviate when: a purely typographic edit cannot affect behavior and has no local helper references.
 
 ## Bash authoring

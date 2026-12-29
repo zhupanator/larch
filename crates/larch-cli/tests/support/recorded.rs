@@ -4,7 +4,7 @@ use std::{
     io::{self, Read, Write},
     path::{Component, Path, PathBuf},
     process::{Command, Output, Stdio},
-    sync::OnceLock,
+    sync::{Arc, OnceLock, mpsc},
     thread,
     time::Duration,
 };
@@ -57,9 +57,14 @@ const BLOCKED_ENVIRONMENT_KEYS: &[&str] = &[
     "NO_PROXY",
 ];
 
+/// Runs a described command with its standard input, and starts no program.
+pub type Called = fn(&Command, &[u8]) -> Output;
+
 #[derive(Clone, Debug)]
 pub struct Program {
     executable: PathBuf,
+    /// Runs the command in this process, where one is given.
+    called: Option<Called>,
     arguments: Vec<String>,
     environment: BTreeMap<String, String>,
     stdin: Option<Vec<u8>>,
@@ -70,10 +75,20 @@ impl Program {
     pub fn new(executable: impl Into<PathBuf>) -> Self {
         Self {
             executable: executable.into(),
+            called: None,
             arguments: Vec::new(),
             environment: BTreeMap::new(),
             stdin: None,
             timeout: DEFAULT_TIMEOUT,
+        }
+    }
+
+    /// A `larch` command that `called` runs in this process.
+    #[allow(dead_code)]
+    pub fn called(called: Called) -> Self {
+        Self {
+            called: Some(called),
+            ..Self::new("/larch")
         }
     }
 
@@ -260,7 +275,7 @@ impl Sandbox {
 
 pub fn assert_recorded_case(case: &RecordedCase, golden_path: &Path) -> Result<(), String> {
     validate_program(&case.program, "recorded command")?;
-    let sandbox = Sandbox::new(&case.seed_files)?;
+    let sandbox = Arc::new(Sandbox::new(&case.seed_files)?);
     let record_paths: BTreeSet<PathBuf> = case.side_effect_records.iter().cloned().collect();
     for path in &record_paths {
         validate_relative_path(path)?;
@@ -304,7 +319,7 @@ fn validate_relative_path(path: &Path) -> Result<(), String> {
 
 fn run_program(
     program: &Program,
-    sandbox: &Sandbox,
+    sandbox: &Arc<Sandbox>,
     record_paths: &BTreeSet<PathBuf>,
 ) -> Result<Capture, String> {
     let mut command = Command::new(&program.executable);
@@ -335,12 +350,11 @@ fn run_program(
     for (key, value) in &program.environment {
         command.env(key, expand_sandbox(value, sandbox.root()));
     }
-    let output = output_with_timeout(
-        command,
-        &program.executable,
-        program.stdin.as_deref(),
-        program.timeout,
-    )?;
+    let stdin = program.stdin.as_deref();
+    let output = match program.called {
+        Some(called) => call_with_timeout(called, command, stdin, sandbox, program.timeout)?,
+        None => output_with_timeout(command, &program.executable, stdin, program.timeout)?,
+    };
     let (files, side_effects) = capture_tree(sandbox.root(), record_paths)?;
     Ok(Capture {
         exit_code: output.status.code(),
@@ -349,6 +363,28 @@ fn run_program(
         files,
         side_effects,
     })
+}
+
+/// Call in a thread of its own, so that a command that never ends fails its test.
+/// Such a command keeps the sandbox until it ends, so it writes nowhere else.
+fn call_with_timeout(
+    called: Called,
+    command: Command,
+    stdin: Option<&[u8]>,
+    sandbox: &Arc<Sandbox>,
+    timeout: Duration,
+) -> Result<Output, String> {
+    let input = stdin.unwrap_or_default().to_vec();
+    let sandbox = Arc::clone(sandbox);
+    let (send, receive) = mpsc::channel();
+    thread::spawn(move || {
+        let output = called(&command, &input);
+        drop(sandbox);
+        send.send(output)
+    });
+    receive
+        .recv_timeout(timeout)
+        .map_err(|error| format!("recorded command in this process: {error}"))
 }
 
 fn output_with_timeout(

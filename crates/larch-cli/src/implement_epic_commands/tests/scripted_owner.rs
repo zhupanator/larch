@@ -508,7 +508,10 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
         git(&clone, &["checkout", "--quiet", "-b", "5-make-x"]);
         Owner::add_checks(&clone);
         Owner::commit(&clone, "x.txt", "X\n", "Make X (part of #5)");
-        owner.checks_before_push(&clone);
+        // They start `make` and shells, and are the same for each owner.
+        if owner.real {
+            owner.checks_before_push(&clone);
+        }
         let base = git(&clone, &["rev-parse", "HEAD~1"]);
         let head = git(&clone, &["rev-parse", "HEAD"]);
         // The PR, as `pr create` opens it; its description closes the issue.

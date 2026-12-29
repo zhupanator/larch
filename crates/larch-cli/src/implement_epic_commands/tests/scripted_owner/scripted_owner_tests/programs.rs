@@ -54,11 +54,47 @@ fn unsaved(directory: &Path) -> Reply {
 
 /// The trees of the served `main`, of the step's first commit and of its fix.
 const MAIN: &str = "3e21a205dd9b55021aeae87965092623807e455f";
-const MADE: &str = "0ad8f5d6e0c08ba1b1672245944a58212ad0efb4";
-const FIXED: &str = "8961fdec7b99d1b5083dd08660f15dfff5d46617";
+const MADE: &str = "0002d5f4de071197d8b95ede8a24c4fc8fbec8be";
+const FIXED: &str = "fcca823d00b1842be054c6963c93d91ac3d897ab";
 
-/// What git 2.56 said of each change that a review of the step is given. No
-/// test reads the text: those of what is staged are `review_cli`'s.
+/// What git 2.56 said of the files of [`super::checked`], which come first in a
+/// change from [`MAIN`].
+const CHECKS: &str = r"diff --git a/Makefile b/Makefile
+new file mode 100644
+index 0000000..05d52d8
+--- /dev/null
++++ b/Makefile
+@@ -0,0 +1,2 @@
++rust-check:
++	@sh rust-check.sh
+diff --git a/lint.sh b/lint.sh
+new file mode 100644
+index 0000000..43820a6
+--- /dev/null
++++ b/lint.sh
+@@ -0,0 +1 @@
++test -s x.txt
+diff --git a/rust-check.sh b/rust-check.sh
+new file mode 100644
+index 0000000..22d7667
+--- /dev/null
++++ b/rust-check.sh
+@@ -0,0 +1,11 @@
++echo RUST_CLIPPY_CHANGED_PATHS=x.rs
++echo RUST_CLIPPY_SELECTED_PACKAGES=x
++echo RUST_CLIPPY_SELECTED_TARGETS=
++echo RUST_CLIPPY_COMMAND=cargo clippy --locked
++if grep -q '^X' x.txt; then
++echo '    Finished `dev` profile [unoptimized] target(s) in 0.1s' >&2
++echo RUST_CLIPPY_HOOK_RAN=true
++else
++echo 'error: x.txt has no X' >&2
++exit 101
++fi
+";
+
+/// What git 2.56 said of `x.txt` in each change that a review of the step is
+/// given. No test reads the text: those of what is staged are `review_cli`'s.
 const DIFFS: [(&str, &str, &str); 3] = [
     (
         MAIN,
@@ -78,17 +114,20 @@ const DIFFS: [(&str, &str, &str); 3] = [
 ];
 
 /// The change from the commit `from` to `to`, which must be one of [`DIFFS`].
-fn diff(directory: &Path, from: &str, to: &str) -> &'static str {
+fn diff(directory: &Path, from: &str, to: &str) -> String {
     let tree = |commit: &str| {
         git_try(directory, &["rev-parse", &format!("{commit}^{{tree}}")]).expect("tree")
     };
     let trees = (tree(from), tree(to));
-    let known = DIFFS
+    let (_, _, text) = DIFFS
         .iter()
-        .find(|(old, new, _)| trees.0 == *old && trees.1 == *new);
-    known
-        .unwrap_or_else(|| panic!("no recorded change of {trees:?}"))
-        .2
+        .find(|(old, new, _)| trees.0 == *old && trees.1 == *new)
+        .unwrap_or_else(|| panic!("no recorded change of {trees:?}"));
+    if trees.0 == MAIN {
+        format!("{CHECKS}{text}")
+    } else {
+        (*text).to_owned()
+    }
 }
 
 /// A Codex that answers `<bin>/codex.answer`, and a Claude that answers

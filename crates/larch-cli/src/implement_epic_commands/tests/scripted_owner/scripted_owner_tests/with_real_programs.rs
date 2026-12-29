@@ -1,7 +1,8 @@
 //! The scripted owner with the installed git and with started CLIs, which are
 //! scripts. These are integration tests in kind, and stay here because no
 //! other test binary reaches this harness. Everything else about the owner is
-//! tested with [`super::programs`].
+//! tested with [`super::programs`]. Only these owners run the repo's checks
+//! before their first push (#10053); a fixer runs them in its own tests.
 
 use super::{
     Owner, a_step_to_its_landing,

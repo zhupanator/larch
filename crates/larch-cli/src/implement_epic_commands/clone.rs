@@ -192,8 +192,12 @@ async fn clone_beside(
 
 /// The name of a clone of `url` in `clones` that has its objects: `url` is
 /// its `origin` and its HEAD names a commit, which it does only once fetched.
+/// Of several it is the first by name: the order of a directory differs between
+/// file systems (#10146).
 pub(super) fn finished_clone(clones: &Path, url: &str) -> Option<String> {
-    file_names(clones).into_iter().find(|name| {
+    let mut names = file_names(clones);
+    names.sort();
+    names.into_iter().find(|name| {
         let dir = clones.join(name);
         std::fs::symlink_metadata(&dir).is_ok_and(|meta| meta.is_dir())
             && GixRepository::open(&dir).is_ok_and(|repository| {

@@ -8,6 +8,7 @@
 //! retired Python owner so `make rust-check`, the pre-commit hook, and the
 //! `checks run-relevant` fallback keep the same observable contract.
 
+use crate::child_credentials::{Needs, withheld, without_credentials};
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
     ffi::OsString,
@@ -599,7 +600,7 @@ fn shlex_quote(token: &str) -> String {
 }
 
 fn bounded_cargo_command(program: &str, repo_root: &Path) -> Command {
-    let mut command = Command::new(program); // lint-subprocess-via-runner: ok cargo/clippy is a true external build product whose uncapped streamed output the bounded runner cannot carry, mirroring the retired Python runner
+    let mut command = without_credentials(Command::new(program), Needs::Cargo); // lint-subprocess-via-runner: ok cargo/clippy is a true external build product whose uncapped streamed output the bounded runner cannot carry, mirroring the retired Python runner
     command
         .current_dir(repo_root)
         .env("CARGO_INCREMENTAL", "0")
@@ -609,7 +610,11 @@ fn bounded_cargo_command(program: &str, repo_root: &Path) -> Command {
 }
 
 fn load_metadata(repo_root: &Path) -> Result<Metadata, ()> {
-    MetadataCommand::new()
+    let mut command = MetadataCommand::new();
+    for name in withheld(Needs::Cargo) {
+        command.env_remove(name);
+    }
+    command
         .current_dir(repo_root)
         .no_deps()
         .other_options(vec!["--locked".to_owned()])

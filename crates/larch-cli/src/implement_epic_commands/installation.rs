@@ -8,6 +8,7 @@ use super::ledger::{
 };
 use super::version::Release;
 use super::{ImplementEpicCommand, Run, named_run, real_path, write_atomic};
+use crate::child_credentials::{Needs, without_credentials};
 use larch_core::{
     hex_lower,
     implement_epic::{
@@ -429,14 +430,17 @@ pub fn ask(root: &Path, dir: &Path, epic: &str) -> Result<Installation, String> 
 
 #[cfg(not(test))]
 fn asked(root: &Path, dir: &Path, epic: &str) -> Result<String, String> {
-    let output = std::process::Command::new(root.join("scripts/larch.sh")) // lint-subprocess-via-runner: ok the verified target answers for itself with a fixed read-only verb
-        .args(["implement-epic", "move-check", "--epic", epic, "--at"])
-        .arg(dir)
-        .env("CLAUDE_PLUGIN_ROOT", root)
-        .env("LARCH_BOOTSTRAP_NO_INSTALL", "1")
-        .env_remove("LARCH_BINARY")
-        .output()
-        .map_err(|error| error.to_string())?;
+    let output = without_credentials(
+        std::process::Command::new(root.join("scripts/larch.sh")),
+        Needs::NestedLarch,
+    ) // lint-subprocess-via-runner: ok the verified target answers for itself with a fixed read-only verb
+    .args(["implement-epic", "move-check", "--epic", epic, "--at"])
+    .arg(dir)
+    .env("CLAUDE_PLUGIN_ROOT", root)
+    .env("LARCH_BOOTSTRAP_NO_INSTALL", "1")
+    .env_remove("LARCH_BINARY")
+    .output()
+    .map_err(|error| error.to_string())?;
     if output.status.success() {
         return String::from_utf8(output.stdout).map_err(|error| error.to_string());
     }
@@ -903,11 +907,14 @@ fn released_digest(root: &Path, version: &str) -> Result<String, String> {
         None => super::bindings::state_dir()?,
     };
     fs::create_dir_all(&data).map_err(|error| format!("{}: {error}", data.display()))?;
-    let output = std::process::Command::new(root.join("scripts/larch.sh")) // lint-subprocess-via-runner: ok the running plugin's own script verifies a published release with fixed arguments
-        .args(["--release-executable", version])
-        .env("CLAUDE_PLUGIN_DATA", &data)
-        .output()
-        .map_err(|error| error.to_string())?;
+    let output = without_credentials(
+        std::process::Command::new(root.join("scripts/larch.sh")),
+        Needs::NestedLarch,
+    ) // lint-subprocess-via-runner: ok the running plugin's own script verifies a published release with fixed arguments
+    .args(["--release-executable", version])
+    .env("CLAUDE_PLUGIN_DATA", &data)
+    .output()
+    .map_err(|error| error.to_string())?;
     let text = String::from_utf8_lossy(&output.stdout);
     text.lines()
         .find_map(|line| line.strip_prefix("LARCH_RELEASE_EXECUTABLE="))
@@ -1147,11 +1154,14 @@ pub fn admit_verb(command: &ImplementEpicCommand) -> Result<Option<PathBuf>, Str
 #[cfg(not(test))]
 pub fn hand_over(root: &Path) -> String {
     use std::os::unix::process::CommandExt as _;
-    let error = std::process::Command::new(root.join("bin/larch")) // lint-subprocess-via-runner: ok the run's verified larch replaces this process, keeping its arguments and streams
-        .args(std::env::args_os().skip(1))
-        .env("CLAUDE_PLUGIN_ROOT", root)
-        .env_remove("LARCH_BINARY")
-        .exec(); // lint-subprocess-via-runner: ok the start above, whose program becomes this process
+    let error = without_credentials(
+        std::process::Command::new(root.join("bin/larch")),
+        Needs::NestedLarch,
+    ) // lint-subprocess-via-runner: ok the run's verified larch replaces this process, keeping its arguments and streams
+    .args(std::env::args_os().skip(1))
+    .env("CLAUDE_PLUGIN_ROOT", root)
+    .env_remove("LARCH_BINARY")
+    .exec(); // lint-subprocess-via-runner: ok the start above, whose program becomes this process
     format!("the run's own larch at {}: {error}", root.display())
 }
 

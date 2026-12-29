@@ -34,6 +34,52 @@ const STARTING_FUNCTIONS: [&str; 8] = [
 // Repository-only lint bootstrap cannot depend on product crates.
 const PROCESS_BOOTSTRAP_OWNER: &str = "crates/larch-lint/src/repository.rs";
 const GITHUB_OWNER: &str = "crates/larch-lint/src/git/gh.rs";
+/// What takes the caller's credentials from a command, or all of its environment.
+const WITHHOLDING: [&str; 4] = [
+    "env_clear",
+    "withheld",
+    "withhold_credentials",
+    "without_credentials",
+];
+/// The files whose starts may pass on everything, and why.
+const PASSING_ON: [(&str, &str); 3] = [
+    (
+        "crates/larch-test-support/",
+        "test support, whose process has the isolated environment of run-test.sh",
+    ),
+    (
+        "crates/larch-harness-mark/src/harness_mark.rs",
+        "a timer around a recipe, from which the Makefile withholds credentials",
+    ),
+    (PROCESS_OWNER, "the runner itself, which clears every environment"),
+];
+/// The files that read the whole environment. Each looks settings up by name in
+/// what it reads and writes none of it. A new one belongs here only if that holds.
+const READING_ALL: [&str; 23] = [
+    "crates/larch-adapters/src/phase_detail.rs",
+    "crates/larch-cli/src/agent_commands.rs",
+    "crates/larch-cli/src/agent_review.rs",
+    "crates/larch-cli/src/child_credentials.rs",
+    "crates/larch-cli/src/ci_launcher_commands.rs",
+    "crates/larch-cli/src/design_step2b_commands.rs",
+    "crates/larch-cli/src/difficulty_calibration_commands.rs",
+    "crates/larch-cli/src/drafter_commands.rs",
+    "crates/larch-cli/src/external_defaults_commands.rs",
+    "crates/larch-cli/src/final_report_commands.rs",
+    "crates/larch-cli/src/implement_launcher_commands.rs",
+    "crates/larch-cli/src/launcher_support.rs",
+    "crates/larch-cli/src/plan_review_commands.rs",
+    "crates/larch-cli/src/report_tokens_commands.rs",
+    "crates/larch-cli/src/research_step_commands.rs",
+    "crates/larch-cli/src/review_dispatch_panel.rs",
+    "crates/larch-cli/src/run_log_commands.rs",
+    "crates/larch-cli/src/session_setup_commands.rs",
+    "crates/larch-cli/src/timing_commands.rs",
+    "crates/larch-cli/src/token_commands.rs",
+    "crates/larch-cli/src/voter_dispatch_commands.rs",
+    "crates/larch-lint/src/repository.rs",
+    "crates/larch-validate/src/host.rs",
+];
 const RUST_SOURCE: &[&str] = &[
     "crates/*/build.rs",
     "crates/*/src/*.rs",
@@ -149,6 +195,7 @@ fn check_repository(
         let source = repository.read_utf8(path)?;
         let (calls, others) = starts_from_source(&source, path.as_str())?;
         if kind == FindingKind::Process {
+            findings.extend(environment_findings(path.as_str(), &source)?);
             for other in others {
                 if exempt && !other.in_test {
                     continue;
@@ -173,6 +220,118 @@ fn check_repository(
         }
     }
     Ok(findings)
+}
+
+const PASSES_ON_MESSAGE: &str =
+    "gives a program the caller's credentials; withhold them (without_credentials)";
+const READS_ALL_MESSAGE: &str = "reads the whole environment, which can hold credentials; read settings by name, or list the file in READING_ALL";
+
+/// Where production code hands the caller's whole environment to a program, or
+/// reads all of it.
+fn environment_findings(path: &str, source: &str) -> Result<Vec<Finding>, LintError> {
+    let syntax = RustSyntax::parse(path, source)?;
+    let mut visitor = EnvironmentVisitor::default();
+    visitor.commands.visit_file(syntax.file());
+    visitor.visit_file(syntax.file());
+    let passes_on = PASSING_ON.iter().any(|(prefix, _reason)| path.starts_with(prefix));
+    let starts = visitor.starts.iter().filter(|_| !passes_on);
+    let reads = visitor.reads.iter();
+    let reads = reads.filter(|_| !passes_on && !READING_ALL.contains(&path));
+    Ok(starts
+        .map(|line| (line, PASSES_ON_MESSAGE))
+        .chain(reads.map(|line| (line, READS_ALL_MESSAGE)))
+        .map(|(line, message)| {
+            Finding::new(path, u32::try_from(*line).unwrap_or(u32::MAX), message)
+        })
+        .collect())
+}
+
+/// Production starts of programs in functions that withhold nothing, and reads
+/// of the whole environment.
+#[derive(Default)]
+struct EnvironmentVisitor {
+    commands: CommandVisitor,
+    starts: Vec<usize>,
+    reads: Vec<usize>,
+    /// Whether the start in question is inside a call that withholds, or in a
+    /// function that has one.
+    withheld: bool,
+}
+
+/// Whether a function names what withholds credentials.
+#[derive(Default)]
+struct Withholds(bool);
+
+impl<'ast> Visit<'ast> for Withholds {
+    fn visit_ident(&mut self, name: &'ast proc_macro2::Ident) {
+        self.0 |= WITHHOLDING.iter().any(|known| name == known);
+    }
+}
+
+impl EnvironmentVisitor {
+    fn within(&mut self, attributes: &[syn::Attribute], block: &syn::Block, visit: impl FnOnce(&mut Self)) {
+        let is_test = syn_helpers::has_cfg_test(attributes)
+            || attributes.iter().any(|attribute| {
+                attribute.path().segments.last().is_some_and(|name| name.ident == "test")
+            });
+        if is_test {
+            return;
+        }
+        let before = self.withheld;
+        let mut withholds = Withholds::default();
+        withholds.visit_block(block);
+        self.withheld = withholds.0;
+        visit(self);
+        self.withheld = before;
+    }
+}
+
+impl<'ast> Visit<'ast> for EnvironmentVisitor {
+    fn visit_item_mod(&mut self, module: &'ast ItemMod) {
+        if !syn_helpers::has_cfg_test(&module.attrs) {
+            syn::visit::visit_item_mod(self, module);
+        }
+    }
+
+    fn visit_item_fn(&mut self, function: &'ast ItemFn) {
+        self.within(&function.attrs, &function.block, |visitor| {
+            syn::visit::visit_item_fn(visitor, function);
+        });
+    }
+
+    fn visit_impl_item_fn(&mut self, function: &'ast syn::ImplItemFn) {
+        self.within(&function.attrs, &function.block, |visitor| {
+            syn::visit::visit_impl_item_fn(visitor, function);
+        });
+    }
+
+    fn visit_expr_path(&mut self, path: &'ast ExprPath) {
+        let names: Vec<String> = path
+            .path
+            .segments
+            .iter()
+            .map(|segment| segment.ident.to_string())
+            .collect();
+        let line = path.span().start().line;
+        let starts = self.commands.aliases.is_constructor_path(&path.path)
+            || names.ends_with(&["MetadataCommand".to_owned(), "new".to_owned()]);
+        if starts && !self.withheld {
+            self.starts.push(line);
+        }
+        if let [.., module, name] = names.as_slice()
+            && module == "env"
+            && ["vars", "vars_os"].contains(&name.as_str())
+        {
+            self.reads.push(line);
+        }
+        syn::visit::visit_expr_path(self, path);
+    }
+
+    fn visit_macro(&mut self, call: &'ast Macro) {
+        for argument in &arguments(call) {
+            Visit::visit_expr(self, argument);
+        }
+    }
 }
 
 fn line_for_call<'source>(source: &'source str, call: &DetectedCall) -> Result<&'source str, LintError> {

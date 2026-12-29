@@ -22,6 +22,7 @@ use serde::Deserialize;
 use syn::{Attribute, ItemFn, ItemImpl, ItemMod, ItemUse, LitStr, Macro, UseTree, visit};
 use tree_sitter::Node;
 
+use crate::credential_names::is_credential;
 use crate::{
     Finding, LintError, PathSelector, RepoPath, Repository, Rule, RuleMetadata, RuleOutput,
     suppression,
@@ -104,25 +105,6 @@ const SERVICE_HOSTS: [&str; 4] = [
     "githubusercontent.com",
     "googleapis.com",
 ];
-/// Service credentials that must never enter a spawned child environment.
-const CHILD_CREDENTIALS: [&str; 15] = [
-    "AUTHORIZATION",
-    "CLOUDSDK_AUTH_ACCESS_TOKEN",
-    "CLOUDSDK_AUTH_REFRESH_TOKEN",
-    "CLOUDSDK_CONFIG",
-    "GH_ENTERPRISE_TOKEN",
-    "LARCH_GH_TOKEN",
-    "GH_TOKEN",
-    "GITHUB_ENTERPRISE_TOKEN",
-    "GITHUB_TOKEN",
-    "GITLAB_ACCESS_TOKEN",
-    "GITLAB_TOKEN",
-    "OAUTH_TOKEN",
-    "GOOGLE_APPLICATION_CREDENTIALS",
-    "GOOGLE_API_KEY",
-    "GOOGLE_OAUTH_ACCESS_TOKEN",
-];
-
 const GCLOUD_MESSAGE: &str =
     "production runtime must not invoke the gcloud CLI; use the Rust Google adapter";
 const GLAB_MESSAGE: &str = "production runtime must not invoke the glab CLI; use the Rust GitLab adapter";
@@ -135,6 +117,7 @@ const DUPLICATE_GITHUB: &str =
     "duplicate concrete GitHub client owner; Octocrab must be constructed by one adapter module";
 const DUPLICATE_GOOGLE: &str =
     "duplicate concrete Google client owner; google-cloud-auth must be used by one adapter module";
+const PRINTS_MESSAGE: &str = "prints the values of the whole environment, which can hold credentials; list names only";
 const GRAPHQL_MESSAGE: &str = "GraphQL document appears outside crates/larch-adapters";
 const GENERIC_GITHUB_CREDENTIAL: &str = "GitHub service must not read caller-supplied GH_TOKEN or GITHUB_TOKEN as a credential fallback";
 
@@ -1097,6 +1080,9 @@ fn collect_shell_hits(node: Node<'_>, source: &str, hits: &mut Vec<(usize, Strin
                 {
                     hits.push((wrapped.start_position().row, message.to_owned()));
                 }
+                if prints_environment(node, &program, source) {
+                    hits.push((name.start_position().row, PRINTS_MESSAGE.to_owned()));
+                }
                 if program == "env" {
                     let mut cursor = node.walk();
                     for argument in node.children_by_field_name("argument", &mut cursor) {
@@ -1128,6 +1114,20 @@ fn collect_shell_hits(node: Node<'_>, source: &str, hits: &mut Vec<(usize, Strin
     }
 }
 
+/// Whether a command prints the values of all variables, credentials included.
+fn prints_environment(command: Node<'_>, program: &str, source: &str) -> bool {
+    let mut cursor = command.walk();
+    let arguments: Vec<&str> = command
+        .children_by_field_name("argument", &mut cursor)
+        .map(|argument| node_text(argument, source))
+        .collect();
+    match program {
+        "env" => arguments.is_empty() || arguments == ["-0"],
+        "printenv" => arguments.is_empty(),
+        _ => false,
+    }
+}
+
 /// Service CLIs production shell must never run.
 fn forbidden_cli(program: &str) -> Option<&'static str> {
     match program {
@@ -1144,9 +1144,7 @@ fn credential_in_assignment(word: &str) -> Option<String> {
 }
 
 fn is_child_credential(name: &str) -> bool {
-    CHILD_CREDENTIALS.contains(&name)
-        || name.ends_with("_ACCESS_TOKEN")
-        || name.ends_with("_REFRESH_TOKEN")
+    is_credential(name)
 }
 
 /// Process launchers whose real executable is the first non-option argument, so

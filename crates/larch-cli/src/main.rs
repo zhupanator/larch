@@ -44,6 +44,7 @@ mod checks_lint_fix_commands;
 mod checks_run_commands;
 mod checks_run_relevant_commands;
 mod checks_rust_clippy_commands;
+mod child_credentials;
 mod child_process;
 mod ci_failure_commands;
 mod ci_launcher_commands;

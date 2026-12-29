@@ -10,6 +10,7 @@
 //! `Env`/`env_get`/`utf8_arguments`/`entrypoint`/`exit_from_i32`, and the
 //! `Step0Runner` child-seam pattern rather than duplicating them.
 
+use crate::child_credentials::{Needs, without_credentials};
 use std::{
     ffi::OsString,
     fs,
@@ -1259,7 +1260,7 @@ fn compose_to_output(
             )));
         }
     };
-    let mut command = Command::new(program); // lint-subprocess-via-runner: ok leaf seam that runs the composed plan-goals drafter command, mirroring the frozen design_step_log.py subprocess call
+    let mut command = without_credentials(Command::new(program), Needs::NestedLarch); // lint-subprocess-via-runner: ok leaf seam that runs the composed plan-goals drafter command, mirroring the frozen design_step_log.py subprocess call
     command.args(program_args);
     command.args(["--plan-file", &plan_file.display().to_string()]);
     command.args(["--goal-text", goal_text]);
@@ -1295,7 +1296,7 @@ fn run_larch_log_write(
     let Some((program, program_args)) = larch_log_cmd.split_first() else {
         return (None, None, 1);
     };
-    let mut command = Command::new(program); // lint-subprocess-via-runner: ok leaf seam that runs the larch `run-log write` entrypoint, mirroring the frozen design_step_log.py subprocess call
+    let mut command = without_credentials(Command::new(program), Needs::NestedLarch); // lint-subprocess-via-runner: ok leaf seam that runs the larch `run-log write` entrypoint, mirroring the frozen design_step_log.py subprocess call
     command.args(program_args);
     command.args([
         "run-log",
@@ -1365,7 +1366,7 @@ fn append_log_write_failure(plugin_root: &Path, implement_tmpdir: &Path, output_
         );
         return;
     }
-    let mut command = Command::new(&helper); // lint-subprocess-via-runner: ok leaf seam that runs the larch `run-log append-failure` entrypoint, mirroring the frozen design_step_log.py subprocess call
+    let mut command = without_credentials(Command::new(&helper), Needs::NestedLarch); // lint-subprocess-via-runner: ok leaf seam that runs the larch `run-log append-failure` entrypoint, mirroring the frozen design_step_log.py subprocess call
     command.args([
         "run-log",
         "append-failure",

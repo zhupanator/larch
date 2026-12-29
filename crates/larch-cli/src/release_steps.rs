@@ -4,6 +4,7 @@
 //! through that checkout's `scripts/larch.sh`, so the bootstrap checks the
 //! driver before every one. A step stops at its first failure.
 
+use crate::child_credentials::{Needs, without_credentials};
 use std::{
     env, fs,
     io::Write as _,
@@ -97,14 +98,17 @@ impl Checkout {
         arguments: &[&str],
         environment: &[(&str, &Path)],
     ) -> Result<Output, String> {
-        let output = Command::new(self.root.join("scripts/larch.sh")) // lint-subprocess-via-runner: ok the verified larch bootstrap checks the driver before each command of a step
-            .args(arguments)
-            .current_dir(directory)
-            .env("CLAUDE_PLUGIN_ROOT", &self.root)
-            .env("LARCH_BINARY", self.root.join("target/release/larch"))
-            .envs(environment.iter().copied())
-            .output()
-            .map_err(|error| format!("larch can't be started: {error}"))?;
+        let output = without_credentials(
+            Command::new(self.root.join("scripts/larch.sh")),
+            Needs::NestedLarch,
+        ) // lint-subprocess-via-runner: ok the verified larch bootstrap checks the driver before each command of a step
+        .args(arguments)
+        .current_dir(directory)
+        .env("CLAUDE_PLUGIN_ROOT", &self.root)
+        .env("LARCH_BINARY", self.root.join("target/release/larch"))
+        .envs(environment.iter().copied())
+        .output()
+        .map_err(|error| format!("larch can't be started: {error}"))?;
         // The caller may have closed a stream; the exit status still counts.
         let _closed = std::io::stdout().write_all(&output.stdout);
         let _closed = std::io::stdout().flush();
@@ -329,7 +333,7 @@ pub fn driver_source(commit: &str) -> Step {
         )
         .map_err(|error| error.to_string())?;
     require_committed_source(&checkout.root)?;
-    let built = Command::new("make") // lint-subprocess-via-runner: ok the Makefile owns how the driver is built
+    let built = without_credentials(Command::new("make"), Needs::Nothing) // lint-subprocess-via-runner: ok the Makefile owns how the driver is built
         .args(["--silent", "release-driver"])
         .current_dir(&checkout.root)
         .status()

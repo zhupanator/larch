@@ -1,5 +1,6 @@
 //! Advisory hook commands with confined, descriptor-relative local state.
 
+use crate::child_credentials::{Needs, without_credentials};
 use std::{
     env,
     ffi::OsString,
@@ -653,7 +654,7 @@ fn launch_cleanup_sessionstart(plugin_root: &Path, temporary_root: &Path) {
     if !entrypoint.is_file() {
         return;
     }
-    let mut reap = Command::new(&entrypoint); // lint-subprocess-via-runner: ok the hook re-enters the verified bootstrap for an existing first-party command
+    let mut reap = without_credentials(Command::new(&entrypoint), Needs::NestedLarch); // lint-subprocess-via-runner: ok the hook re-enters the verified bootstrap for an existing first-party command
     let _ = reap
         .args(["bgjob", "reap", "--max-s", SESSIONSTART_REAP_MAX_S])
         .env("CLAUDE_PLUGIN_ROOT", plugin_root)
@@ -672,7 +673,7 @@ fn launch_cleanup_sessionstart(plugin_root: &Path, temporary_root: &Path) {
         log_options.mode(0o600);
     }
     let log = log_options.open(log_path).ok();
-    let mut cleanup = Command::new(&entrypoint); // lint-subprocess-via-runner: ok the detached cleanup must outlive this hook and still enter through the verified bootstrap
+    let mut cleanup = without_credentials(Command::new(&entrypoint), Needs::NestedLarch); // lint-subprocess-via-runner: ok the detached cleanup must outlive this hook and still enter through the verified bootstrap
     cleanup
         .args(["cleanup", "run"])
         .env("CLAUDE_PLUGIN_ROOT", plugin_root)

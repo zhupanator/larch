@@ -1,5 +1,6 @@
 //! Whole steps of `/research` that its skill files used to spell out in shell.
 
+use crate::child_credentials::{Needs, without_credentials};
 use crate::{
     agent_commands::{run_external_agent_poll_interval, run_external_agent_sentinel_suffix},
     external_agent::{
@@ -428,7 +429,7 @@ fn edit_subquestions(
     let mut words = editor.split_whitespace();
     if let Some(program) = words.next() {
         write_text_atomic(&draft, questions).map_err(failed)?;
-        let status = Command::new(program) // lint-subprocess-via-runner: ok the operator's own editor needs this terminal, which the runner never hands to a child
+        let status = without_credentials(Command::new(program), Needs::Nothing) // lint-subprocess-via-runner: ok the operator's own editor needs this terminal, which the runner never hands to a child
             .args(words)
             .arg(&draft)
             .status()

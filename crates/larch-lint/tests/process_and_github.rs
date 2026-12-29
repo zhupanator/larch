@@ -41,7 +41,7 @@ fn process_rule_allows_the_shared_runner_owner_and_reasoned_suppression() {
     );
     repository.write(
         "crates/larch-lint/src/suppressed.rs",
-        b"use std::process::Command;\nfn run() { Command::new(\"git\"); } // lint-subprocess-via-runner: ok fixture exercises the documented escape hatch\n",
+        b"use std::process::Command;\nfn run() { without_credentials(Command::new(\"git\")); } // lint-subprocess-via-runner: ok fixture exercises the documented escape hatch\n",
     );
     repository.commit_all();
 
@@ -50,6 +50,30 @@ fn process_rule_allows_the_shared_runner_owner_and_reasoned_suppression() {
         .assert()
         .success()
         .stdout("")
+        .stderr("");
+}
+
+#[test]
+fn process_rule_rejects_a_start_that_passes_on_credentials_whatever_its_reason() {
+    let repository = TempRepo::new();
+    prepare_repository(&repository);
+    repository.write(
+        "crates/larch-cli/src/starts.rs",
+        b"use std::process::Command;
+fn bare() { Command::new(\"git\").status(); } // lint-subprocess-via-runner: ok a reason
+fn cleared() { Command::new(\"git\").env_clear().status(); } // lint-subprocess-via-runner: ok a reason
+fn all() { for one in std::env::vars() { log(one); } }
+#[cfg(test)]
+mod tests { fn bare() { Command::new(\"git\").status(); } } // lint-subprocess-via-runner: ok a reason
+",
+    );
+    repository.commit_all();
+
+    TempRepo::command_from(repository.path())
+        .args(["rule", "subprocess-via-runner"])
+        .assert()
+        .code(1)
+        .stdout("crates/larch-cli/src/starts.rs:2: gives a program the caller's credentials; withhold them (without_credentials)\ncrates/larch-cli/src/starts.rs:4: reads the whole environment, which can hold credentials; read settings by name, or list the file in READING_ALL\n")
         .stderr("");
 }
 

@@ -1,5 +1,6 @@
 //! Deterministic release archive construction and fail-closed validation.
 
+use crate::child_credentials::{Needs, without_credentials};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt::Write as _,
@@ -824,7 +825,7 @@ fn check_binary_version(binary: &Path, version: &str) -> Result<(), AssetError> 
     if metadata.mode() & 0o111 == 0 {
         return Err(AssetError::new("release executable is not executable"));
     }
-    let output = Command::new(binary) // lint-subprocess-via-runner: ok release packaging smokes the staged target binary --version contract
+    let output = without_credentials(Command::new(binary), Needs::Nothing) // lint-subprocess-via-runner: ok release packaging smokes the staged target binary --version contract
         .arg("--version")
         .output()
         .map_err(|error| {

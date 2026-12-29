@@ -4,6 +4,7 @@
 //! typed repository port. Its result is a proposal: any unavailable, malformed,
 //! or untrusted input chooses the existing full Rust lane.
 
+use crate::child_credentials::{Needs, withheld};
 use crate::html::{QuoteEscaping, escape_html};
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
@@ -799,7 +800,11 @@ fn workspace_packages(root: &Path) -> Result<Vec<WorkspacePackage>, String> {
     if !manifest.is_file() {
         return Err("cargo-metadata-invalid-workspace-root".to_owned());
     }
-    let metadata = MetadataCommand::new()
+    let mut command = MetadataCommand::new();
+    for name in withheld(Needs::Cargo) {
+        command.env_remove(name);
+    }
+    let metadata = command
         .manifest_path(&manifest)
         .current_dir(root)
         .no_deps()

@@ -8,6 +8,7 @@ use std::{
 
 use globset::{Glob, GlobSet, GlobSetBuilder};
 
+use crate::credential_names::is_credential;
 use crate::{command_registry::CommandRegistryAnalysis, runner::LintError, syntax::parse_bash};
 
 /// A lazily materialized immutable fact set for one repository snapshot.
@@ -191,6 +192,12 @@ impl Git for GitCli {
 }
 
 fn command_output(command: &mut Command, operation: &str) -> Result<Vec<u8>, LintError> {
+    // These calls of git stay in the repository, so none signs in.
+    for (name, _) in std::env::vars_os() {
+        if name.to_str().is_some_and(is_credential) {
+            command.env_remove(name);
+        }
+    }
     let output = command
         .output()
         .map_err(|error| LintError::new(format!("cannot {operation}: {error}")))?;

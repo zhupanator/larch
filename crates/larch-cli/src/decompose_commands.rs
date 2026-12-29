@@ -7,6 +7,7 @@
 //! impure orchestration: filesystem I/O, the hardened GitHub service, the
 //! external decomposition waterfall dispatch, and redaction.
 
+use crate::child_credentials::{Needs, without_credentials};
 use std::{
     env,
     ffi::{OsStr, OsString},
@@ -1145,7 +1146,7 @@ fn run_waterfall_child(
 }
 
 fn run_override_capture(program: &OsStr, args: &[OsString]) -> (i32, String) {
-    match std::process::Command::new(program) // lint-subprocess-via-runner: ok test-only deterministic waterfall override has no typed executable owner
+    match without_credentials(std::process::Command::new(program), Needs::Nothing) // lint-subprocess-via-runner: ok test-only deterministic waterfall override has no typed executable owner
         .args(args)
         .stderr(std::process::Stdio::piped())
         .output()

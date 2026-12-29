@@ -11,7 +11,6 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::children;
 
-const LOOK_AT_PROCESSES: Duration = Duration::from_secs(5);
 const PS: &str = "ps";
 const KILL: &str = "kill";
 /// How long one call of git, gh, `ps` or an installer may take. One that hangs
@@ -27,6 +26,8 @@ pub struct Step {
     pub argv: Vec<String>,
     pub env: Vec<(String, String)>,
     pub cwd: PathBuf,
+    /// The steps that must have passed before this one starts.
+    pub needs: Vec<String>,
 }
 
 impl Step {
@@ -36,7 +37,13 @@ impl Step {
             argv: argv.iter().map(|word| (*word).to_owned()).collect(),
             env: Vec::new(),
             cwd: cwd.to_owned(),
+            needs: Vec::new(),
         }
+    }
+
+    pub fn after(mut self, needs: &[&str]) -> Self {
+        self.needs = needs.iter().map(|name| (*name).to_owned()).collect();
+        self
     }
 
     pub fn with_env(mut self, env: &[(String, String)]) -> Self {
@@ -62,8 +69,14 @@ pub enum Ended {
     Passed,
     /// With its exit code, which a program that a signal ended has not.
     Failed(Option<i32>),
-    /// `watch` asked for the end.
-    Stopped,
+}
+
+/// A program that `Host::start` started.
+pub trait Running {
+    fn pid(&self) -> u32;
+    /// How it ended, or none while it runs. Until this gives an end, no other
+    /// program gets its pid.
+    fn ended(&mut self) -> Result<Option<Ended>, String>;
 }
 
 pub trait Host {
@@ -71,14 +84,8 @@ pub trait Host {
     /// signal ended has not, and its output. One that doesn't end in time is
     /// stopped with what it started, and that is an error.
     fn capture(&self, step: &Step) -> Result<(Option<i32>, String), String>;
-    /// Run a program with its output in `log`. `watch` sees the processes every
-    /// few seconds, and ends the program by returning false.
-    fn run(
-        &self,
-        step: &Step,
-        log: &Path,
-        watch: &mut dyn FnMut(u32, &[Process]) -> bool,
-    ) -> Result<Ended, String>;
+    /// Start a program with its output in `log`.
+    fn start(&self, step: &Step, log: &Path) -> Result<Box<dyn Running>, String>;
     fn processes(&self) -> Result<Vec<Process>, String>;
     fn signal(&self, name: &str, pids: &BTreeSet<u32>);
     fn now(&self) -> u64;
@@ -145,7 +152,7 @@ fn read(pipe: Option<impl Read + Send + 'static>) -> Reader {
 
 /// Start a call with readers of its output. Its group tells what it started,
 /// even once the call has ended.
-fn start(step: &Step) -> Result<(Child, [Reader; 2]), String> {
+fn call(step: &Step) -> Result<(Child, [Reader; 2]), String> {
     let mut child = command(step)?
         .process_group(0)
         .stdout(Stdio::piped())
@@ -154,6 +161,23 @@ fn start(step: &Step) -> Result<(Child, [Reader; 2]), String> {
         .map_err(|error| cannot_start(step, &error))?;
     let readers = [read(child.stdout.take()), read(child.stderr.take())];
     Ok((child, readers))
+}
+
+impl Running for Child {
+    fn pid(&self) -> u32 {
+        self.id()
+    }
+
+    fn ended(&mut self) -> Result<Option<Ended>, String> {
+        let status = self.try_wait().map_err(|error| error.to_string())?;
+        Ok(status.map(|status| {
+            if status.success() {
+                Ended::Passed
+            } else {
+                Ended::Failed(status.code())
+            }
+        }))
+    }
 }
 
 impl Machine {
@@ -236,7 +260,7 @@ impl Machine {
 
 impl Host for Machine {
     fn capture(&self, step: &Step) -> Result<(Option<i32>, String), String> {
-        let (mut child, readers) = start(step)?;
+        let (mut child, readers) = call(step)?;
         let Some(status) = self.end_of(&mut child, &readers, self.answer_within)? else {
             let call: Vec<&str> = step.argv.iter().take(2).map(String::as_str).collect();
             let late = format!(
@@ -269,41 +293,19 @@ impl Host for Machine {
         Ok((status.code(), text))
     }
 
-    fn run(
-        &self,
-        step: &Step,
-        log: &Path,
-        watch: &mut dyn FnMut(u32, &[Process]) -> bool,
-    ) -> Result<Ended, String> {
+    fn start(&self, step: &Step, log: &Path) -> Result<Box<dyn Running>, String> {
         let file = File::create(log).map_err(|error| format!("{}: {error}", log.display()))?;
         let errors = file.try_clone().map_err(|error| error.to_string())?;
         let mut command = command(step)?;
         if self.own_groups {
             command.process_group(0);
         }
-        let mut child = command
+        let child = command
             .stdout(file)
             .stderr(errors)
             .spawn()
             .map_err(|error| cannot_start(step, &error))?;
-        let mut looked: Option<Instant> = None;
-        loop {
-            if let Some(status) = child.try_wait().map_err(|error| error.to_string())? {
-                return Ok(if status.success() {
-                    Ended::Passed
-                } else {
-                    Ended::Failed(status.code())
-                });
-            }
-            if looked.is_none_or(|at| at.elapsed() >= LOOK_AT_PROCESSES) {
-                looked = Some(Instant::now());
-                if !watch(child.id(), &self.processes()?) {
-                    child.wait().map_err(|error| error.to_string())?;
-                    return Ok(Ended::Stopped);
-                }
-            }
-            self.sleep(Duration::from_millis(100));
-        }
+        Ok(Box::new(child))
     }
 
     fn processes(&self) -> Result<Vec<Process>, String> {
@@ -414,7 +416,7 @@ mod tests {
             own_groups: true,
             answer_within: CALL,
         };
-        let (mut child, readers) = start(&step).expect("started");
+        let (mut child, readers) = call(&step).expect("started");
         let nested: u32 = loop {
             let text = fs::read_to_string(home.path().join("nested")).unwrap_or_default();
             if text.ends_with('\n') {

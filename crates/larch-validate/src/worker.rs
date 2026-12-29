@@ -9,11 +9,12 @@ use std::time::Duration;
 use crate::checks::{self, Places};
 use crate::children;
 use crate::git::{Checkout, Git};
-use crate::host::{Ended, Host, Process, Step};
+use crate::host::{Host, Step};
 use crate::pins::{DEADLINE_S, EXPECTED_RUN_S, MACHINE_RETRIES, MACHINE_WAIT_S, RESUME_PERCENT};
 use crate::publish::closed;
 use crate::queue::{Queue, Request, write_whole};
 use crate::report;
+use crate::run::{End, Failure, Report, Run, memory_kib};
 
 /// Exists while the machine is not fit for a validation, with the reason.
 const HOLD: &str = "hold";
@@ -21,6 +22,9 @@ const HOLD: &str = "hold";
 pub const FAILED_CHECK: &str = "failed-check";
 /// Asks the worker to stop, since nobody needs the result any more.
 pub const CANCEL: &str = "cancel";
+/// What failed besides the check that `status` names, for who waits here. No
+/// second run has confirmed it, so it is in no text that is published.
+pub const FAILED_TOO: &str = "failed-too";
 const SIGN_OF_LIFE_S: u64 = 300;
 
 pub struct Settings {
@@ -56,14 +60,6 @@ impl From<String> for Stop {
     fn from(why: String) -> Self {
         Self::Failed(why)
     }
-}
-
-pub fn memory_kib(processes: &[Process]) -> u64 {
-    processes
-        .iter()
-        .filter(|process| process.program.rsplit('/').next() == Some("fseventsd"))
-        .map(|process| process.rss_kib)
-        .sum()
 }
 
 /// The reason to start nothing, unless the memory has fallen since.
@@ -176,6 +172,10 @@ impl Worker<'_> {
         let started = self.host.now();
         self.all_checks()?;
         self.unchanged()?;
+        // The run asks for it only every few seconds.
+        if self.cancelled() {
+            return Err(Stop::Failed("cancelled after its last check".to_owned()));
+        }
         let seconds = self.host.now().saturating_sub(started);
         write_whole(
             &self.queue.root.join("last-run-seconds"),
@@ -303,82 +303,113 @@ impl Worker<'_> {
             root: &self.root,
             request: &self.request.directory,
         };
-        self.steps(&[checks::linters(&places)])?;
-        self.steps(&self.secret_scans()?)?;
-        self.steps(&checks::dependencies(&places))?;
-        self.steps(&checks::uninstrumented(&places))?;
-        self.steps(&checks::instrumented(&places, self.settings.threads))
+        self.steps(&checks::all(
+            &places,
+            &self.git().base()?,
+            self.settings.threads,
+        ))
     }
 
     fn steps(&self, steps: &[Step]) -> Result<(), Stop> {
-        for step in steps {
-            self.step(step)?;
+        let closed: Result<Vec<Step>, String> = steps.iter().map(closed).collect();
+        let run = Run {
+            host: self.host,
+            directory: &self.request.directory,
+            logs: self.request.path("logs"),
+            memory_limit_kib: self.settings.memory_limit_kib,
+            say: &|line| self.progress(line),
+            goes_on: &|running| {
+                self.sign_of_life(&format!("still running: {running}"));
+                !self.cancelled()
+            },
+        };
+        let Report {
+            failures,
+            end,
+            left,
+        } = run.all(&closed.map_err(Stop::Broken)?);
+        let stop = match end {
+            None => None,
+            // The cancel can come while the programs are stopped. Then nobody
+            // waits for the memory, and no other request ends by it.
+            Some(End::Memory { during, .. }) if self.cancelled() => {
+                Some(Stop::Failed(format!("cancelled during {during}")))
+            }
+            Some(End::Memory { megabytes, during }) => Some(Stop::Machine(format!(
+                "fseventsd grew to {megabytes} MB during {during}"
+            ))),
+            Some(End::Cancelled { during }) => {
+                Some(Stop::Failed(format!("cancelled during {during}")))
+            }
+            Some(End::Trouble(why)) => Some(Stop::Failed(why)),
+        };
+        if failures.is_empty() && left.is_none() {
+            return stop.map_or(Ok(()), Err);
         }
-        Ok(())
+        match stop {
+            // The next run has to wait for the memory all the same.
+            Some(Stop::Machine(why)) => {
+                self.progress(&why);
+                if let Err(why) = write_whole(&self.queue.root.join(HOLD), &why) {
+                    // It hides nothing of what follows.
+                    self.progress(&why);
+                }
+            }
+            Some(Stop::Failed(why) | Stop::Broken(why)) => self.progress(&why),
+            None => {}
+        }
+        if failures.is_empty() {
+            // Another attempt would run beside what is left of this one.
+            return Err(Stop::Failed(left.unwrap_or_default()));
+        }
+        if let Some(why) = left {
+            self.progress(&why);
+        }
+        Err(self.failed(&failures)?)
     }
 
-    fn step(&self, step: &Step) -> Result<(), Stop> {
-        let log = self.request.path("logs").join(format!("{}.log", step.name));
-        self.progress(&format!("{} started", step.name));
-        let began = self.host.now();
-        let mut memory = 0;
-        let mut unrecorded = None;
-        let closed = closed(step).map_err(Stop::Broken)?;
-        let ended = self.host.run(&closed, &log, &mut |root, processes| {
-            self.sign_of_life(&format!("{} still runs", step.name));
-            let running = children::family(root, processes);
-            memory = memory_kib(processes);
-            let recorded = children::record(&self.request.directory, &running);
-            if recorded.is_ok() && memory <= self.settings.memory_limit_kib && !self.cancelled() {
-                return true;
-            }
-            unrecorded = recorded.err();
-            if let Err(why) = children::stop(self.host, &self.request.directory) {
-                unrecorded = Some(why);
-            }
-            // Its parent waits for this one next, so it must have ended.
-            self.host.signal("-KILL", &[root].into());
-            false
-        });
-        // What a passed step leaves running would disturb the next one too.
-        children::stop(self.host, &self.request.directory)?;
-        let seconds = self.host.now().saturating_sub(began);
-        match ended? {
-            Ended::Passed => {
-                self.progress(&format!("{} passed in {seconds} s", step.name));
-                Ok(())
-            }
-            Ended::Failed(code) => {
-                let why = format!(
-                    "{} failed, see {}\n{}",
-                    step.name,
-                    log.display(),
-                    last_lines(&log)
-                );
-                // A shell gives 126 and 127 for a program that it can't start,
-                // and 128 and above for one that a signal ended.
-                if checks::FETCHES.contains(&step.name.as_str())
-                    || code.is_none_or(|code| code >= 126)
-                {
-                    return Err(Stop::Broken(why));
-                }
-                write_whole(&self.request.path(FAILED_CHECK), &step.name)?;
-                Err(Stop::Failed(why))
-            }
-            Ended::Stopped if self.cancelled() => {
-                Err(Stop::Failed(format!("cancelled during {}", step.name)))
-            }
-            Ended::Stopped => Err(unrecorded.map_or_else(
-                || {
-                    Stop::Machine(format!(
-                        "fseventsd grew to {} MB during {}",
-                        memory / 1024,
-                        step.name
-                    ))
-                },
-                Stop::Failed,
-            )),
+    /// Judge the failures of a run by the first that is one of the code. It
+    /// names the check: it is the same one whenever the same code fails.
+    fn failed(&self, failures: &[Failure]) -> Result<Stop, String> {
+        let of_the_code = |failure: &&Failure| {
+            // A shell gives 126 and 127 for a program that it can't start, and
+            // 128 and above for one that a signal ended.
+            !checks::FETCHES.contains(&failure.step.as_str())
+                && failure.code.is_some_and(|code| code < 126)
+        };
+        let found = failures.iter().find(of_the_code);
+        let first = found.or_else(|| failures.first());
+        let first = first.ok_or("a failure without a failed step")?;
+        let tell = |one: &Failure| {
+            let log = one.log.display();
+            format!("{} failed, see {log}\n{}", one.step, last_lines(&one.log))
+        };
+        let others: Vec<String> = failures
+            .iter()
+            .filter(|one| *one != first)
+            .map(|one| {
+                let kind = if of_the_code(&one) {
+                    ""
+                } else {
+                    "not judged: "
+                };
+                format!("{kind}{}", tell(one))
+            })
+            .collect();
+        if found.is_some() {
+            write_whole(&self.request.path(FAILED_CHECK), &first.step)?;
         }
+        if !others.is_empty()
+            && let Err(why) = write_whole(&self.request.path(FAILED_TOO), &others.join("\n"))
+        {
+            // It hides nothing of the first.
+            self.progress(&why);
+        }
+        Ok(if found.is_some() {
+            Stop::Failed(tell(first))
+        } else {
+            Stop::Broken(tell(first))
+        })
     }
 
     /// Add a line to the request's `progress`, and a new file to each directory
@@ -421,7 +452,7 @@ fn ended_by_another(status: &str) -> Stop {
 }
 
 /// The end of a failed check's log, whole lines only.
-pub fn last_lines(log: &Path) -> String {
+fn last_lines(log: &Path) -> String {
     const LINES: usize = 200;
     let bytes = fs::read(log).unwrap_or_default();
     let text = String::from_utf8_lossy(&bytes);
@@ -464,13 +495,23 @@ mod tests {
 
     /// The same, with how the failing program ends.
     fn scene_with(has_receipt: bool, failing: &'static str, code: Option<i32>) -> Scene {
+        scene_where(has_receipt, move |line| {
+            (!failing.is_empty() && line.contains(failing)).then_some(code)
+        })
+    }
+
+    /// The same, where `ends` gives the end of each program that doesn't pass.
+    fn scene_where(
+        has_receipt: bool,
+        ends: impl Fn(&str) -> Option<Option<i32>> + 'static,
+    ) -> Scene {
         let home = Home::new(tempfile::tempdir().expect("home"));
         let queue = Queue::open(home.path().join("state")).expect("queue");
         let (request, alive) = queue.add("x").expect("request");
         let host = FakeHost::default();
         let pushed = Cell::new(has_receipt);
         host.answers(move |line| {
-            if !failing.is_empty() && line.contains(failing) {
+            if let Some(code) = ends(line) {
                 return Some((code, "it broke".to_owned()));
             }
             if line.starts_with("git push") {
@@ -557,6 +598,143 @@ mod tests {
         assert!(status.contains("it broke"), "{status}");
         assert!(!scene.host.was_asked("rust-clippy"));
         assert!(!scene.host.was_asked("git push"));
+    }
+
+    /// A compile error fails Clippy and the build, in any order. The worker for
+    /// pull requests confirms a failure only if the same step fails again.
+    #[test]
+    fn whatever_fails_first_the_first_step_of_the_list_is_named() {
+        for (clippy_s, build_s) in [(9, 3), (3, 9), (5, 5)] {
+            let scene = scene_where(false, |line| {
+                let fails = line.contains("rust-clippy") || line.contains("--no-run");
+                fails.then_some(Some(1))
+            });
+            scene
+                .host
+                .lasting
+                .replace(vec![("rust-clippy", clippy_s), ("--no-run", build_s)]);
+            let status = result(&scene, false);
+            assert!(status.starts_with("FAIL clippy failed"), "{status}");
+            assert!(!status.contains("build"), "{status}");
+            let others = fs::read_to_string(scene.request.path(FAILED_TOO));
+            let others = others.unwrap_or_default();
+            assert_eq!(
+                others.starts_with("build failed, see "),
+                build_s <= clippy_s
+            );
+            let check = fs::read_to_string(scene.request.path(FAILED_CHECK));
+            assert_eq!(check.expect("a failed check"), "clippy");
+            let progress = fs::read_to_string(scene.request.path("progress")).expect("progress");
+            assert_eq!(
+                progress.contains("stopped build, since clippy failed"),
+                build_s > clippy_s
+            );
+            assert!(!scene.host.was_asked("test-threads"));
+        }
+    }
+
+    #[test]
+    fn a_finding_beside_a_failed_fetch_is_a_failure_of_the_code() {
+        let scene = scene_where(false, |line| {
+            let fails = line.contains("cargo fetch") || line.contains("validate-linters");
+            fails.then_some(Some(1))
+        });
+        scene.host.lasting.replace(vec![("validate-linters", 9)]);
+        let status = result(&scene, false);
+        assert!(status.starts_with("FAIL linters failed"), "{status}");
+        let others = fs::read_to_string(scene.request.path(FAILED_TOO)).expect("the other");
+        assert!(
+            others.starts_with("not judged: crates failed, see "),
+            "{others}"
+        );
+    }
+
+    #[test]
+    fn a_failure_does_not_hide_that_the_memory_grew_nor_the_other_way_round() {
+        for in_the_way in [false, true] {
+            let scene = scene(false, "--no-run");
+            scene.host.lasting.replace(vec![("rust-clippy", 90)]);
+            scene.host.grows_at.set(Some((20, MEMORY_LIMIT_KIB + 1)));
+            let path = scene.queue.root.join(HOLD);
+            if in_the_way {
+                fs::create_dir(&path).expect("a directory");
+            }
+            let status = result(&scene, false);
+            assert!(status.starts_with("FAIL build failed"), "{status}");
+            let check = fs::read_to_string(scene.request.path(FAILED_CHECK));
+            assert_eq!(check.expect("a failed check"), "build");
+            assert_eq!(path.is_file(), !in_the_way);
+        }
+    }
+
+    /// Another attempt would run beside what the first one left.
+    #[test]
+    fn a_program_that_does_not_end_is_followed_by_no_other_attempt() {
+        let scene = scene(false, "");
+        scene.host.lasting.replace(vec![("rust-clippy", 90)]);
+        scene.host.grows_at.set(Some((20, MEMORY_LIMIT_KIB + 1)));
+        scene.host.immortal.set(true);
+        let status = result(&scene, false);
+        assert!(status.starts_with("FAIL "), "{status}");
+        assert!(status.contains("still run"), "{status}");
+        assert!(scene.queue.root.join(HOLD).exists());
+        assert!(scene.request.path("children").exists());
+        let asked = scene.host.asked.borrow();
+        let scans = asked.iter().filter(|line| line.contains("--remerge-diff"));
+        assert_eq!(scans.count(), 1);
+    }
+
+    #[test]
+    fn a_cancelled_request_ends_no_other_for_the_memory() {
+        // With the growth, and while the programs are stopped for it.
+        for at in [20, 21] {
+            let scene = scene(false, "");
+            let (waiting, _alive) = scene.queue.add("y").expect("another request");
+            scene.host.lasting.replace(vec![("rust-clippy", 90)]);
+            scene.host.grows_at.set(Some((20, MEMORY_LIMIT_KIB + 1)));
+            let cancel = scene.request.path(CANCEL);
+            scene.host.appears.replace(Some((at, cancel)));
+            let status = result(&scene, false);
+            assert!(status.starts_with("FAIL cancelled during"), "{status}");
+            assert_eq!(waiting.status(), None);
+        }
+    }
+
+    #[test]
+    fn a_report_that_cannot_be_written_hides_no_finding() {
+        let scene = scene_where(false, |line| {
+            let fails = line.contains("cargo fetch") || line.contains("validate-linters");
+            fails.then_some(Some(1))
+        });
+        scene.host.lasting.replace(vec![("validate-linters", 9)]);
+        fs::create_dir(scene.request.path(FAILED_TOO)).expect("in the way");
+        let status = result(&scene, false);
+        assert!(status.starts_with("FAIL linters failed"), "{status}");
+        assert!(scene.request.path(FAILED_CHECK).exists());
+    }
+
+    #[test]
+    fn a_cancel_after_the_last_look_leaves_no_receipt() {
+        let scene = scene(false, "");
+        scene.host.lasting.replace(vec![("--clean", 2)]);
+        let cancel = scene.request.path(CANCEL);
+        scene.host.appears.replace(Some((2, cancel)));
+        let status = result(&scene, false);
+        assert_eq!(status, "FAIL cancelled after its last check\n");
+        assert!(!scene.host.was_asked("git push"));
+    }
+
+    #[test]
+    fn a_cancelled_run_stops_all_that_runs() {
+        let scene = scene(false, "");
+        let cancel = scene.request.path(CANCEL);
+        let both = vec![("rust-clippy", 90), ("--no-run", 90)];
+        scene.host.lasting.replace(both);
+        scene.host.appears.replace(Some((20, cancel)));
+        let status = result(&scene, false);
+        assert_eq!(status, "FAIL cancelled during clippy, build\n");
+        assert_eq!(scene.host.signalled().len(), 2);
+        assert!(!scene.request.path("children").exists());
     }
 
     #[test]
@@ -655,7 +833,7 @@ mod tests {
         memory.extend([1, MEMORY_LIMIT_KIB + 1]);
         scene.host.memory.replace(memory);
         assert!(result(&scene, false).starts_with("MACHINE fseventsd grew"));
-        assert!(scene.host.was_asked("validate-linters"));
+        assert!(scene.host.was_asked("--remerge-diff"));
         assert_eq!(scene.host.clock.get(), MACHINE_WAIT_S);
     }
 

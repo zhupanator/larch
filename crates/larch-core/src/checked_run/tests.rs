@@ -282,6 +282,18 @@ mod checked_run_tests {
             ),
             (
                 "pre-commit run",
+                format!("{hook}{skipped}- hook id: \n"),
+                "",
+                unverified,
+            ),
+            (
+                "pre-commit run",
+                format!("{hook}{skipped}"),
+                "- hook id: cargo-clippy\n",
+                unverified,
+            ),
+            (
+                "pre-commit run",
                 format!("{hook}{skipped_verbose}{ran}"),
                 "",
                 unverified,

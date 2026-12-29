@@ -163,14 +163,24 @@ impl<'a> Git<'a> {
         self.id("HEAD^{commit}")
     }
 
+    /// What the checkout has that no commit holds.
+    pub fn changes(&self) -> Result<String, String> {
+        self.git(&["status", "--porcelain", "--untracked-files=normal"])
+    }
+
     /// The commit and tree, refused unless they are all that the checkout has.
     pub fn checkout(&self) -> Result<Checkout, String> {
-        let changes = self.git(&["status", "--porcelain", "--untracked-files=normal"])?;
+        let changes = self.changes()?;
         if !changes.is_empty() {
             return Err(format!(
                 "the checkout has changes that no commit holds; commit or remove them:\n{changes}"
             ));
         }
+        self.at()
+    }
+
+    /// The commit and tree that the checkout is at, whatever else it has.
+    pub fn at(&self) -> Result<Checkout, String> {
         Ok(Checkout {
             commit: self.head()?,
             tree: self.id("HEAD^{tree}")?,

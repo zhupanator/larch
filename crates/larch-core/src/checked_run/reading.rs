@@ -264,6 +264,7 @@ impl Reader {
         if stream != self.stream {
             self.close();
             self.stream = stream;
+            self.hooks.skipped = false;
         }
         if !line.trim().is_empty() {
             self.lines += 1;
@@ -568,7 +569,11 @@ impl Reader {
             }
             return true;
         }
-        if std::mem::take(&mut self.hooks.skipped) && line.starts_with("- hook id: ") {
+        if std::mem::take(&mut self.hooks.skipped)
+            && line
+                .strip_prefix("- hook id: ")
+                .is_some_and(|id| !id.trim().is_empty())
+        {
             return true;
         }
         if self.hooks.failing {

@@ -1670,7 +1670,9 @@ mod tests {
         ExternalProgram, GitCliOperation, GitHubCliOperation, GitLabCliOperation,
         HostUtilityProgram, ProcessRequest, ProcessRequestError, ScannerProgram, VendorProgram,
     };
-    use larch_test_support::{FakeProcessRunner, NeverCancelled, ProcessOutputBuilder, TestClock};
+    use larch_test_support::{
+        FakeProcessRunner, NeverCancelled, ProcessOutputBuilder, TestClock, run_past_limit,
+    };
     use std::{
         num::NonZeroUsize,
         sync::Mutex,
@@ -1750,7 +1752,7 @@ mod tests {
 
     /// Run `recipe` by `make` in `place`, its output going to sinks.
     #[cfg(unix)]
-    fn sunk(place: &Path, recipe: &str, timeout: Duration) -> ProcessError {
+    fn sunk(place: &Path, recipe: &str, timeout: Duration) -> impl Future<Output = ProcessError> {
         std::fs::write(place.join("Makefile"), format!("all:\n\t@{recipe}\n")).expect("makefile");
         let request = ProcessRequest::new(
             ExternalProgram::Check(larch_core::checked_run::CheckProgram::Make),
@@ -1765,14 +1767,12 @@ mod tests {
             stdout: Box::new(io::sink()),
             stderr: Box::new(io::sink()),
         };
-        LarchRuntime::new()
-            .expect("runtime")
-            .block_on(TokioProcessRunner::default().run_with_sinks(
-                request,
-                &Cancellation::new(),
-                sinks,
-            ))
-            .expect_err("no whole output")
+        async move {
+            TokioProcessRunner::default()
+                .run_with_sinks(request, &Cancellation::new(), sinks)
+                .await
+                .expect_err("no whole output")
+        }
     }
 
     /// A deadline that stops the child is a time-out. One that only ends the
@@ -1782,10 +1782,21 @@ mod tests {
     fn a_deadline_past_the_childs_own_end_is_a_capture_failure_with_its_status() {
         let place = tempfile::tempdir().expect("place"); // lint-tempfile-dir: ok a test's own directory
         // In a session of its own, the holder of the pipes outlives its group.
-        let recipe = "perl -MPOSIX -e 'POSIX::setsid(); open(F, \">pid\"); print F $$$$; close F; sleep 60' & while ! test -s pid; do sleep 0.02; done";
-        // The runner's clock is the machine's: this has to outlast the start of
-        // `make` and `perl` on a busy machine.
-        let error = sunk(place.path(), recipe, Duration::from_secs(4));
+        let recipe = "echo $$PPID >child; perl -MPOSIX -e 'POSIX::setsid(); open(F, \">pid\"); print F $$$$; close F; sleep 60' & while ! test -s pid; do sleep 0.02; done";
+        // The deadline passes once the runner has reaped `make`, and so has its
+        // status: until then the process ID exists, at least as a zombie's.
+        let child = place.path().join("child");
+        let reaped = move || {
+            std::fs::read_to_string(&child)
+                .ok()
+                .and_then(|text| text.strip_suffix('\n')?.parse().ok())
+                .is_some_and(|pid| {
+                    let make = nix::unistd::Pid::from_raw(pid);
+                    nix::sys::signal::kill(make, None) == Err(nix::errno::Errno::ESRCH)
+                })
+        };
+        let deadline = Duration::from_mins(10);
+        let error = run_past_limit(deadline, reaped, sunk(place.path(), recipe, deadline));
         let pid = std::fs::read_to_string(place.path().join("pid")).expect("pid");
         let pid = nix::unistd::Pid::from_raw(pid.parse().expect("pid"));
         nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGKILL).expect("holder");
@@ -1793,7 +1804,8 @@ mod tests {
         let output = error.output().expect("the status");
         assert_eq!(output.status().code(), Some(0));
         assert!(output.stdout_truncated() && output.stderr_truncated());
-        let error = sunk(place.path(), "exec sleep 60", Duration::from_millis(500));
+        let stopped = sunk(place.path(), "exec sleep 60", Duration::from_millis(500));
+        let error = LarchRuntime::new().expect("runtime").block_on(stopped);
         assert_eq!(error.kind(), ProcessErrorKind::TimedOut, "{error:?}");
     }
 

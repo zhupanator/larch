@@ -1,4 +1,5 @@
 name: receipt-proof
+# Throwaway (part of #10068). `target`: the head, then lines `<name or nine> <status or conclusion>`.
 on:
   push:
     branches: [receipt-proof/driver]
@@ -16,9 +17,14 @@ jobs:
       - env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          read -r head coverage < target
-          for name in agent-lint agent-sync contains-pins lint lint-local rust-coverage rust-gate shellcheck test-harnesses-gate; do
-            conclusion=success
-            [ "$name" != rust-coverage ] || conclusion=$coverage
-            gh api "repos/$GITHUB_REPOSITORY/check-runs" -f name="$name" -f head_sha="$head" -f status=completed -f conclusion="$conclusion" -f 'output[title]=Proof' -f 'output[summary]=Throwaway proof' --jq '[.id,.name,.conclusion,.app.slug,.app.id,.check_suite.id,.html_url,.details_url]|@tsv'
+          read -r head < target
+          tail -n +2 target | while read -r names how; do
+            [ "$names" != nine ] || names="agent-lint agent-sync contains-pins lint lint-local rust-coverage rust-gate shellcheck test-harnesses-gate"
+            for name in $names; do
+              case "$how" in
+                queued|in_progress) set -- -f status="$how" ;;
+                *) set -- -f status=completed -f conclusion="$how" ;;
+              esac
+              gh api "repos/$GITHUB_REPOSITORY/check-runs" -f name="$name" -f head_sha="$head" "$@" -f 'output[title]=make validate: proof' -f 'output[summary]=Throwaway proof' --jq '[.id,.name,.status,.conclusion,.check_suite.id]|@tsv'
+            done
           done

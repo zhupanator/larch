@@ -1535,6 +1535,76 @@ mod cleanup_tests {
         assert!(!dir.join("leftover").exists());
     }
 
+    /// A clone with no index in which nothing was ever checked out holds no
+    /// work, so it goes (#10116). One that shows anything else stays.
+    #[test]
+    fn a_clone_never_checked_out_is_deleted() {
+        let (world, dir) = merged_world();
+        let source = pushed_in(&world.scratch().join("source"), "s1");
+        let source = source.to_str().expect("path");
+        let clones = dir.join("clones");
+        fs::create_dir_all(&clones).expect("clones");
+        let bare = |name: &str| {
+            git(&clones, &["clone", "-q", "--no-checkout", source, name]);
+            let clone = clones.join(name);
+            assert!(!clone.join(".git/index").exists());
+            clone
+        };
+        let (untouched, filed, moved, unlogged, ahead) = (
+            bare("seed"),
+            bare("filed"),
+            bare("moved"),
+            bare("unlogged"),
+            bare("ahead"),
+        );
+        fs::write(filed.join("notes.md"), "mine\n").expect("file");
+        // It was checked out, and its files and index were lost.
+        git(&moved, &["checkout", "-q", "-b", "work"]);
+        fs::remove_file(moved.join(".git/index")).expect("index");
+        for name in leftover::names_in(&moved).expect("names") {
+            if name != ".git" {
+                fs::remove_file(moved.join(name)).expect("file");
+            }
+        }
+        fs::remove_file(unlogged.join(".git/logs/HEAD")).expect("log");
+        // A commit on another branch leaves HEAD's log alone.
+        let made = told(
+            &ahead,
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.invalid",
+                "commit-tree",
+                "-m",
+                "two",
+                "HEAD^{tree}",
+            ],
+        );
+        git(&ahead, &["update-ref", "refs/heads/other", made.trim()]);
+        let cleaned = lines(cleaning::clean(&args(&world)));
+        assert_removed(&cleaned, &untouched);
+        assert!(!dir.join("leftover/seed").exists(), "{cleaned:?}");
+        for clone in [&filed, &moved, &unlogged] {
+            let kept = format!(
+                "kept {} its git state can't be read: its index is missing",
+                clone.display()
+            );
+            assert!(cleaned.contains(&kept), "{cleaned:?}");
+            assert!(clone.join(".git/HEAD").is_file(), "{cleaned:?}");
+        }
+        let back = unpacked(
+            &world,
+            &cleaned,
+            &ahead,
+            "commits not pushed on refs/heads/other",
+        );
+        assert_eq!(
+            told(&back, &["rev-parse", "refs/heads/other"]).trim(),
+            made.trim()
+        );
+    }
+
     /// Of a directory in `target` that only its profiles tell from another's,
     /// the profiles go alone when something else is in it.
     #[test]

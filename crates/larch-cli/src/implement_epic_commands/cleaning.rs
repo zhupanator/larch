@@ -554,6 +554,28 @@ fn may_exist(path: &Path) -> bool {
     leftover::kind_at(path).map_or(true, |kind| kind.is_some())
 }
 
+/// Whether nothing was ever checked out in a clone without an index, as in one
+/// made only to lend its objects or cut off before its checkout (#10116): it
+/// has no file but its `.git`, and all that its HEAD's log tells is that it was
+/// cloned. A commit, a checkout and a reset each add a line there.
+fn never_checked_out(clone: &Path) -> io::Result<bool> {
+    if leftover::names_in(clone)? != [".git"] {
+        return Ok(false);
+    }
+    let log = match fs::read(clone.join(".git/logs/HEAD")) {
+        Ok(log) => log,
+        // A clone may keep no log, which shows nothing.
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    let log = String::from_utf8_lossy(&log);
+    let mut entries = log.lines().map(|line| line.split_once('\t'));
+    Ok(
+        matches!(entries.next(), Some(Some((_, what))) if what.starts_with("clone: "))
+            && entries.next().is_none(),
+    )
+}
+
 /// Whether the clone holds a change not committed. Git itself compares the
 /// tracked files with the index (#9973): the typed read refuses to where an
 /// attribute converts line endings, an encoding or a keyword, or a filter
@@ -582,8 +604,14 @@ async fn uncommitted(entry: &Entry) -> Result<Option<&'static str>, String> {
         .map_err(|error| unread(&failed("compare its files with its index", &error)))?;
     let status = GixRepository::open_ignoring_environment(clone)
         .and_then(|repository| repository.known_local_status(&options))
-        .map_err(|error| unread(&error))?
-        .ok_or_else(|| unread(&INDEX_GONE))?;
+        .map_err(|error| unread(&error))?;
+    let Some(status) = status else {
+        return if never_checked_out(clone).map_err(|error| unread(&error))? {
+            Ok(None)
+        } else {
+            Err(unread(&INDEX_GONE))
+        };
+    };
     if !(status.tree_to_index.is_empty()
         && status.untracked.is_empty()
         && status.unmerged.is_empty())

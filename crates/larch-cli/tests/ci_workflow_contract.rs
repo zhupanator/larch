@@ -242,10 +242,7 @@ fn a_required_rust_check_refuses_each_job_that_did_not_do_its_work() {
     const FULL: [(&str, &str); 7] = [
         ("rust-full-doctests", "rust-full doctests"),
         ("rust-full-shards", "rust-full shard"),
-        (
-            "rust-full-integration-shards",
-            "rust-full integration shard",
-        ),
+        ("rust-full-integration-shards", "rust-full integration shard"),
         ("rust-full-other-shards", "rust-full other shard"),
         ("rust-full-policy", "rust-full policy"),
         ("rust-full-whole-run-git", "rust-full whole-run-git"),
@@ -325,16 +322,16 @@ fn the_required_rust_checks_always_run_and_name_the_job_that_failed() {
     let workflow = read(".github/workflows/ci.yaml");
     for (id, needle) in [
         ("rust-coverage", "    if: always()\n"),
-        (
-            "rust-gate",
-            "    if: always() && github.event_name != 'push'\n",
-        ),
+        ("rust-gate", "    if: always() && github.event_name != 'push'\n"),
         ("rust-coverage", "::error::rust-full shard result=%s"),
         ("rust-gate", "::error::${lane% *} result=${lane##* }"),
     ] {
         assert_contains_all(
             &section(&workflow, &format!("\n  {id}:")),
-            &[&format!("name: {id}\n"), needle],
+            &[
+                &format!("name: {id}\n"),
+                needle,
+            ],
         );
     }
     assert!(!section(&workflow, "\n  rust-gate:").contains("rust-coverage"));
@@ -396,10 +393,7 @@ fn the_stored_git_data_is_compared_once_before_and_after_a_merge() {
 fn without_fetches(text: &str) -> String {
     let left_out = "        id: programs-again\n        if: steps.programs.outcome != 'success'\n";
     let mut text = text.to_owned();
-    for uses in [
-        "        uses: ./.github/actions/fetch-test-programs\n",
-        "        uses: actions/download-artifact@",
-    ] {
+    for uses in ["        uses: ./.github/actions/fetch-test-programs\n", "        uses: actions/download-artifact@"] {
         let fetch = format!("        continue-on-error: true\n{uses}");
         assert_eq!(text.matches(&fetch).count(), 1);
         text = text.replace(&fetch, uses);
@@ -430,10 +424,7 @@ fn the_shards_run_all_programs_that_this_run_built_and_one_report_holds_the_floo
                 "        id: programs-again\n        if: steps.programs.outcome != 'success'\n        timeout-minutes: 1\n        continue-on-error: true\n        uses: actions/download-artifact@",
                 uses,
             ),
-            (
-                "        timeout-minutes: 4\n        with:\n          programs: ",
-                uses,
-            ),
+            ("        timeout-minutes: 4\n        with:\n          programs: ", uses),
             (
                 "          fetched: ${{ steps.programs-again.outcome == 'success' && 'success' || steps.programs.outcome }}\n",
                 uses,
@@ -443,9 +434,7 @@ fn the_shards_run_all_programs_that_this_run_built_and_one_report_holds_the_floo
         }
     }
     assert_eq!(
-        programs
-            .matches("if: inputs.fetched != 'success'\n")
-            .count(),
+        programs.matches("if: inputs.fetched != 'success'\n").count(),
         2
     );
     // Another run's artifact needs a run ID and a token.
@@ -648,27 +637,18 @@ fn release_signing_compiles_its_own_unoptimized_tool_without_a_cache() {
     let calls = |name: &str| step(&format!("larch-release-check\" release {name} \\\n"));
     assert!(calls("asset-candidate").contains("--verify-checkout >> \"$GITHUB_OUTPUT\""));
     assert!(calls("collect-assets").contains("--license \"$GITHUB_WORKSPACE/LICENSE\""));
-    assert!(
-        calls("validate-assets")
-            .trim_end()
-            .ends_with("--verify-attestations")
-    );
+    assert!(calls("validate-assets").trim_end().ends_with("--verify-attestations"));
     // Either validator is compiled from the checkout, and the three calls find it.
-    assert!(
-        workflow.contains(
-            "options: [larch-release-check, larch]\n        default: larch-release-check\n"
-        )
-    );
+    assert!(workflow.contains(
+        "options: [larch-release-check, larch]\n        default: larch-release-check\n"
+    ));
     assert_eq!(workflow.matches("inputs.validator").count(), 1);
     let compile = step_script(
         ".github/workflows/rust-release-assets.yaml",
         "Build the validation executable without optimization",
     );
     for (validator, package) in [
-        (
-            "larch-release-check",
-            "--package larch-adapters --no-default-features --bin larch-release-check",
-        ),
+        ("larch-release-check", "--package larch-adapters --no-default-features --bin larch-release-check"),
         ("larch", "--package larch-cli"),
     ] {
         let directory = tempfile::tempdir().expect("directory");
@@ -917,10 +897,7 @@ fn only_builds_that_do_not_ship_use_the_parallel_front_end() {
         "RUSTC_BOOTSTRAP=1 exec perl -e \"alarm shift; exec @ARGV or exit 126\" 240 \"$$@\" -Zthreads=8 -Zallow-features= -Fstable-features'"
     ));
     for word in ["RUSTC_BOOTSTRAP", "-Zthreads", "-Zshare-generics"] {
-        assert!(
-            !before.contains(word) && !after.contains(word),
-            "Makefile: {word}"
-        );
+        assert!(!before.contains(word) && !after.contains(word), "Makefile: {word}");
     }
     for other in [
         ".cargo/config.toml",
@@ -1190,12 +1167,7 @@ fn a_compile_state_that_is_not_whole_is_removed() {
         let files_and_sums = "for ((i = 1; i <= $1; i++)); do echo $i > \"incremental/a $i\"; done
             sha256sum incremental/* > SHA256SUMS";
         let status = isolated("bash", &state)
-            .args([
-                "-ec",
-                &format!("{files_and_sums}\n{damage}"),
-                "bash",
-                &files.to_string(),
-            ])
+            .args(["-ec", &format!("{files_and_sums}\n{damage}"), "bash", &files.to_string()])
             .status();
         assert!(status.expect("state").success());
         let check = isolated("bash", home.path())
@@ -1815,10 +1787,7 @@ fn a_pull_request_checkout_shows_the_scanners_what_the_full_history_shows() {
     }
 
     // The second pull request starts further back than the first fetch reaches.
-    for (fork, shallow) in [
-        (PULL_REQUEST_MAIN - 10, "true"),
-        (PULL_REQUEST_MAIN - 110, "false"),
-    ] {
+    for (fork, shallow) in [(PULL_REQUEST_MAIN - 10, "true"), (PULL_REQUEST_MAIN - 110, "false")] {
         let temporary = tempfile::tempdir().expect("repositories");
         let remote = temporary.path().join("remote");
         let checkout = temporary.path().join("checkout");
@@ -1935,10 +1904,7 @@ fn merge_queue_lookup(answer: &str, failures: usize) -> (Option<String>, usize) 
     path.push(":");
     path.push(std::env::var_os("PATH").expect("PATH"));
     let result = isolated("bash", root)
-        .args([
-            "-c",
-            &step_script(MERGE_QUEUE_LOOKUP, "Look up the merge queue"),
-        ])
+        .args(["-c", &step_script(MERGE_QUEUE_LOOKUP, "Look up the merge queue")])
         .env("PATH", path)
         .env("GITHUB_REPOSITORY", "acme/tool")
         .env("GITHUB_OUTPUT", root.join("output"))
@@ -1960,7 +1926,8 @@ fn merge_queue_lookup(answer: &str, failures: usize) -> (Option<String>, usize) 
 #[test]
 fn the_publisher_reads_the_merge_queue_or_fails() {
     let none = r#"{"data":{"repository":{"ref":{"id":"REF_1"},"mergeQueue":null}}}"#;
-    let queue = r#"{"data":{"repository":{"ref":{"id":"REF_1"},"mergeQueue":{"id":"MQ_1"}}}}"#;
+    let queue =
+        r#"{"data":{"repository":{"ref":{"id":"REF_1"},"mergeQueue":{"id":"MQ_1"}}}}"#;
     assert_eq!(merge_queue_lookup(none, 0), (Some("false".into()), 1));
     assert_eq!(merge_queue_lookup(queue, 0), (Some("true".into()), 1));
     assert_eq!(merge_queue_lookup(none, 2), (Some("false".into()), 3));
@@ -2053,10 +2020,7 @@ fn rust_cache_jobs_that_run(
             .replace("&&", " and ")
             .replace("||", " or ")
             .replace('\'', "\"");
-        assert!(
-            !filter.contains("needs.") && !filter.contains("github."),
-            "{id}: {filter}"
-        );
+        assert!(!filter.contains("needs.") && !filter.contains("github."), "{id}: {filter}");
         let holds = *known.entry(filter).or_insert_with_key(|filter| {
             let output = std::process::Command::new("jq")
                 .args(["-n", filter])
@@ -2192,12 +2156,7 @@ const SHARDS: [(&str, &str, &str, &str); 3] = [
         "integration-shard",
         "RUST_INTEGRATION_SHARD_COUNT",
     ),
-    (
-        "other",
-        "other-shards",
-        "other-shard",
-        "RUST_OTHER_SHARD_COUNT",
-    ),
+    ("other", "other-shards", "other-shard", "RUST_OTHER_SHARD_COUNT"),
 ];
 
 /// Every build has its shards, their partitions make up the whole, and
@@ -2211,9 +2170,7 @@ fn each_build_has_all_its_shards() {
         let (_, matrix) = job.split_once("        shard: [").expect("matrix");
         let (matrix, _) = matrix.split_once(']').expect("matrix");
         let shards = matrix.split(", ").collect::<Vec<_>>();
-        let whole = (1..=shards.len())
-            .map(|n| n.to_string())
-            .collect::<Vec<_>>();
+        let whole = (1..=shards.len()).map(|n| n.to_string()).collect::<Vec<_>>();
         assert_eq!(shards, whole, "{build}");
         let count = shards.len();
         assert_contains_all(
@@ -2261,15 +2218,7 @@ fn a_push_to_main_starts_all_rust_tests_the_after_merge_checks_and_the_recall() 
             .unwrap_or_default();
         if RUST_JOBS_OF_MAIN.contains(&id.as_str()) {
             // Every event takes all of them.
-            assert_eq!(
-                condition,
-                if id == "rust-coverage" {
-                    "always()"
-                } else {
-                    ""
-                },
-                "{id}"
-            );
+            assert_eq!(condition, if id == "rust-coverage" { "always()" } else { "" }, "{id}");
             continue;
         }
         if ["contains-pins", "agent-sync", "test-harnesses"].contains(&id.as_str()) {
@@ -2431,10 +2380,7 @@ fn the_after_merge_checks_leave_nothing_out() {
 fn the_shards_start_each_test_through_the_compiled_runner() {
     let run = step_script(SHARD_TESTS, "Run this shard's tests");
     // Whole lines, so none is a comment.
-    let at = |text: &str| {
-        run.find(&format!("\n{text}"))
-            .unwrap_or_else(|| panic!("missing {text}"))
-    };
+    let at = |text: &str| run.find(&format!("\n{text}")).unwrap_or_else(|| panic!("missing {text}"));
     let compiled = at(
         "rustc --edition 2024 -o \"$RUNNER_TEMP/run-test\" crates/larch-test-support/src/bin/run-test.rs\n",
     );
@@ -2444,11 +2390,7 @@ fn the_shards_start_each_test_through_the_compiled_runner() {
     assert!(run.starts_with("set -euo pipefail\n") && compiled < named);
     let run_all = at("cargo nextest run ");
     assert!(named < run_all && at("export NEXTEST_DOUBLE_SPAWN=0\n") < run_all);
-    assert_eq!(
-        run.matches("_RUNNER").count(),
-        1,
-        "nothing changes it again"
-    );
+    assert_eq!(run.matches("_RUNNER").count(), 1, "nothing changes it again");
     assert!(read(".cargo/config.toml").contains("/isolation/run-test.sh\"\n"));
 }
 
@@ -2481,13 +2423,7 @@ fn a_push_to_main_runs_all_tests() {
     // The step that names the heavy tests lists what its own shard ran.
     let split = "--partition \"slice:$COVERAGE_SHARD_INDEX/$COVERAGE_SHARD_COUNT\"";
     assert!(run.contains(split));
-    assert_eq!(
-        (
-            tests.matches(split).count(),
-            tests.matches("--partition").count()
-        ),
-        (2, 2)
-    );
+    assert_eq!((tests.matches(split).count(), tests.matches("--partition").count()), (2, 2));
     assert_contains_all(&shards, &["programs: ${{ env.COVERAGE_PROGRAMS }}\n"]);
     let coverage = section(&ci, "\n  rust-coverage:");
     for job in &RUST_JOBS_OF_MAIN[..10] {
@@ -2567,9 +2503,7 @@ fn shard_steps_are_those_of_ci(steps: &str, ci: &str) {
         .split_once("      - uses: ./.github/actions/rust-coverage-counters\n")
         .expect("counters");
     assert_eq!(
-        steps
-            .replace("*fetch", "*programs")
-            .replace("&fetch", "&programs"),
+        steps.replace("*fetch", "*programs").replace("&fetch", "&programs"),
         ci.trim_end()
             .replace("*programs-2", "*programs")
             .replace("&programs-2", "&programs")
@@ -2728,16 +2662,10 @@ fn the_toolchain_is_installed_beside_other_steps() {
                 && rest.contains("|toolchain)\n"),
             "{id}"
         );
-        assert!(
-            !job.contains("[rust-toolchain") && !job.contains(", rust-toolchain"),
-            "{id} waits"
-        );
+        assert!(!job.contains("[rust-toolchain") && !job.contains(", rust-toolchain"), "{id} waits");
     }
     // The archive of the toolchain is of this commit and whole, or rustup installs it.
-    let (_, rest) = section(&ci, "\n  rust-toolchain:")
-        .split_once(start)
-        .map(|(a, b)| (a.to_owned(), b.to_owned()))
-        .expect("start");
+    let (_, rest) = section(&ci, "\n  rust-toolchain:").split_once(start).map(|(a, b)| (a.to_owned(), b.to_owned())).expect("start");
     assert_contains_all(
         &rest,
         &[

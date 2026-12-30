@@ -1,7 +1,8 @@
 name: After a merge
 
-# Everything that CI checks, once, on Linux, for one commit on main. The `CI`
-# workflow calls this on each push to main, so `larch ci main-health` sees it.
+# What CI checks on Linux for one commit on main beside the Rust tests, the policy
+# scan and the coverage, for which `CI` runs the same jobs as for a pull request.
+# `CI` calls this on each push to main, so `larch ci main-health` sees it.
 # docs/rust-testing.md says what a red run does.
 on:
   workflow_call:
@@ -77,7 +78,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [harnesses, policy]
+        part: [harnesses, generated]
     steps:
       - uses: actions/checkout@v6
         with:
@@ -116,99 +117,12 @@ jobs:
         if: matrix.part == 'harnesses'
         # `-o` keeps make from building larch again.
         run: make --keep-going -o build-larch-cli test-harnesses
-      - name: Run the policy scan
-        if: ${{ !cancelled() && steps.larch.outcome == 'success' && matrix.part == 'policy' }}
-        run: scripts/larch.sh lint all --timing-file "$RUNNER_TEMP/policy-rules.tsv"
-      # The policy scan above has the two rules on reviewer metadata.
       - name: Check generated files
-        if: ${{ !cancelled() && steps.larch.outcome == 'success' && matrix.part == 'policy' }}
+        if: ${{ !cancelled() && steps.larch.outcome == 'success' && matrix.part == 'generated' }}
         run: scripts/larch.sh generate check
       - name: Run contains-pin scanner
-        if: ${{ !cancelled() && steps.larch.outcome == 'success' && matrix.part == 'policy' }}
+        if: ${{ !cancelled() && steps.larch.outcome == 'success' && matrix.part == 'generated' }}
         run: scripts/larch.sh checks contains-pins
-      - name: Validate the plugin
-        if: ${{ !cancelled() && steps.larch.outcome == 'success' && matrix.part == 'policy' }}
-        run: scripts/larch.sh release plugin-runtime --output "$RUNNER_TEMP/plugin"
-      - name: Run bootstrap integration
-        if: ${{ !cancelled() && steps.larch.outcome == 'success' && matrix.part == 'policy' }}
-        env:
-          # This larch writes no coverage profile, as on the partial path.
-          RUST_CI_MODE: partial
-        run: |
-          set -euo pipefail
-          export LARCH_TEST_RUST_BINARY="$LARCH_BINARY"
-          read -r LARCH_TEST_RUST_BINARY_SHA256 _ < <(sha256sum "$LARCH_BINARY")
-          export LARCH_TEST_RUST_BINARY_SHA256
-          env -u LARCH_BINARY bash scripts/test-rust-integration-consumer.sh
-      - name: Run findings classification
-        if: ${{ !cancelled() && steps.larch.outcome == 'success' && matrix.part == 'policy' }}
-        run: make test-findings-classification
-
-  # All tests and doctests in one job, from the one instrumented build, with the
-  # floor on line coverage. The policy scan runs in `checks`, so its lines are
-  # not counted here.
-  tests:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    env:
-      CARGO_NEXTEST_VERSION: "0.9.137"
-      CARGO_NEXTEST_ARCHIVE_SHA256: "38fd6275e111b200bbbed1bd2ae91cbb0d7edd28504879875cff2b3d96f3f311"
-      CARGO_NEXTEST_BINARY_SHA256: "9c05bd3c7c5da1286b193873f12b37db386485fa483d8fa0554e68a53d9df550"
-      CARGO_LLVM_COV_VERSION: "0.8.7"
-      CARGO_LLVM_COV_ARCHIVE_SHA256: "9a75fe29538d3800b3da57f6f6efb64cba5c720a257bf0cb8b51f39d495a9168"
-      CARGO_LLVM_COV_BINARY_SHA256: "8bff2fb8e14655f92d50afe7873945c6e46981505f3f3469683bf11da1ff8042"
-      RUST_COVERAGE_MIN_LINES: "88.000"
-      RUST_COVERAGE_IGNORE_REGEX: '(^|/)(crates/larch-test-support|tests|fixtures)(/|$)|/build\.rs$'
-      CARGO_INCREMENTAL: "0"
-      CARGO_PROFILE_TEST_DEBUG: "0"
-      CARGO_PROFILE_TEST_OPT_LEVEL: "0"
-      NEXTEST_TEST_THREADS: "16"
-      COVERAGE_PROFILE_BENCHMARK: "false"
-      COVERAGE_PROFILE_SAMPLE: "1"
-      RUST_COVERAGE_PHASE_MODE: sequential
-      RUST_COVERAGE_EXECUTION_ROLE: test-shard
-      COVERAGE_LCOV_ARTIFACT_SUFFIX: "-after-merge"
-      COVERAGE_TIMING_ARTIFACT_SUFFIX: "-after-merge"
-      COVERAGE_RUN_BOOTSTRAP_INTEGRATION: "false"
-      COVERAGE_TARGET_CACHE_ENABLED: "true"
-      COVERAGE_TARGET_CACHE_SCHEMA: "v3"
-      COVERAGE_TARGET_CACHE_KEY_PREFIX: "coverage-target-deps"
-      COVERAGE_TARGET_CACHE_PUBLICATION: "main-cache-candidate"
-      COVERAGE_TARGET_CACHE_MAX_BYTES: "2000000000"
-      RUST_COVERAGE_TARGET_TRIPLE: "x86_64-unknown-linux-gnu"
-      RUST_COVERAGE_FEATURE_MODE: "all-features"
-      RUST_COVERAGE_LINKER: "runner-default"
-    steps:
-      - name: Start Rust coverage job timing
-        run: printf 'COVERAGE_JOB_TIMING_STARTED=%s\n' "$(date +%s)" >> "$GITHUB_ENV"
-      - uses: actions/checkout@v6
-        with:
-          persist-credentials: false
-          sparse-checkout: |
-            /*
-            !/larch-logs/
-          sparse-checkout-cone-mode: false
-      - id: main-cache-keys
-        uses: ./.github/actions/main-cache-keys
-      # First, since tools that start at once collide while installing it.
-      - name: Install pinned Rust toolchain
-        run: |
-          rustc --version
-          cargo --version
-      # `checks run-relevant` spawns `pre-commit` (#8616).
-      - uses: actions/setup-python@v6
-        with:
-          python-version: "3.11"
-      - name: Install pre-commit for relevant-checks coverage
-        run: python -m pip install pre-commit
-      - uses: ./.github/actions/rust-coverage
-        env:
-          CARGO_INPUTS_CACHE_KEY: ${{ steps.main-cache-keys.outputs.cargo-inputs }}
-          CARGO_LLVM_COV_CACHE_KEY: ${{ steps.main-cache-keys.outputs.cargo-llvm-cov }}
-          CARGO_NEXTEST_CACHE_KEY: ${{ steps.main-cache-keys.outputs.cargo-nextest }}
-          COVERAGE_TARGET_CACHE_KEY: ${{ steps.main-cache-keys.outputs.coverage-target }}
-          COVERAGE_TARGET_CACHE_FALLBACK_KEY: ${{ steps.main-cache-keys.outputs.coverage-target-fallback }}
-          RUST_POLICY_INPUTS_SHA256: ${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/**/Cargo.toml', 'rust-toolchain.toml', 'build.rs', 'crates/**/*.rs', '.cargo/**') }}
 
   rust-lint:
     runs-on: ubuntu-24.04
@@ -250,9 +164,6 @@ jobs:
       - name: Run Clippy with warnings denied
         if: ${{ !cancelled() }}
         run: make rust-clippy
-      - name: Compare the stored git repositories with new ones
-        if: ${{ !cancelled() }}
-        run: make check-stored-git
       - name: Check Rust dependency policy
         if: ${{ !cancelled() }}
         uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa

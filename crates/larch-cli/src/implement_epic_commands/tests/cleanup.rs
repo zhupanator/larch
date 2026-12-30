@@ -10,29 +10,33 @@ mod cleanup_tests {
         names,
     };
     use crate::implement_epic_commands::{
-        BriefArgs, COUNTED_FILE, CleanArgs, Run, StepOnlyArgs, allowance,
+        BriefArgs, COUNTED_FILE, CleanArgs, Run, StepOnlyArgs, TABLES_READ, allowance,
         bindings::{set_test_var, set_test_working_directories},
         checkpoint::checkpoint,
-        cleaning::{self, Found, Pass, clean_step, clean_step_until, hold_clones},
+        cleaning::{self, Found, Pass, ROOTS_LISTED, clean_step, clean_step_until, hold_clones},
         clone::claim,
         landing::{land, record_landing},
         leftover,
         programs::set_test_programs,
+        recovering::held,
         removing::Entry,
         steps,
+        unfinished::{Identity, KEPT_HERE, begin},
     };
     use larch_core::{
         HeldFile,
         implement_epic::{
             ci::Conclusion,
             forge::{ChangeState, ForgeKind},
+            handback::{recording::digest, v2::parse_owner_v2},
             ledger::{LedgerRow, render_ledger},
             table::{StateTable, Step, StepKind, StepState, render_list},
         },
     };
-    use larch_test_support::{OnTerm, RecordedGit, git, recorded_merge};
+    use larch_test_support::{CallHook, OnTerm, RecordedGit, git, recorded_merge};
     use std::{
         collections::BTreeMap,
+        fmt::Write as _,
         fs,
         path::{Path, PathBuf},
         sync::Arc,
@@ -1125,6 +1129,186 @@ mod cleanup_tests {
             let cleaned = checkpoint_cleaning(&world);
             assert!(!clone.exists(), "{cleaned:?}");
             assert_records_kept(&dir);
+        }
+    }
+
+    /// Each step of `steps` in the world's table after `s1`, with no issue.
+    fn add_steps(run: &Run, steps: &[(String, StepState)]) {
+        let mut table = run.table().expect("table");
+        for (name, state) in steps {
+            let mut step = Step::new(name, StepKind::Issue, None);
+            step.state = *state;
+            table.steps.push(step);
+        }
+        run.save_table(&table).expect("table");
+    }
+
+    /// Parsing the state and listing the runs each grow with the run, so one of
+    /// either for each step would make a checkpoint grow with the square.
+    #[test]
+    fn a_cleaning_reads_the_run_no_oftener_for_steps_without_clones() {
+        let reads = |count: usize| {
+            let (world, pr) = world(ForgeKind::GitHub, StepState::Merged);
+            merge(&world, &pr);
+            world.run.write("protocol", "2\n").expect("protocol");
+            let states = [StepState::Todo, StepState::Done, StepState::Dropped];
+            let steps: Vec<_> = (2..count + 2)
+                .map(|n| (format!("s{n}"), states[n % 3]))
+                .collect();
+            add_steps(&world.run, &steps);
+            let dir = world.run.step_dir("s1").expect("dir");
+            let clone = repo_in(&dir, "s1");
+            let counted = |work: &dyn Fn()| {
+                let before = (TABLES_READ.get(), ROOTS_LISTED.get());
+                work();
+                (TABLES_READ.get() - before.0, ROOTS_LISTED.get() - before.1)
+            };
+            let checkpoint = counted(&|| {
+                checkpoint_cleaning(&world);
+            });
+            assert!(!clone.exists(), "the one with a clone is cleaned");
+
+            let runs = world.run.dir.parent().expect("root");
+            let epic = world.run.epic();
+            run_of(&world.run.dir, &epic, 2, "2026-01-02T00:00:00Z");
+            let looped = runs.join("loop");
+            ends_session_2(&looped, Some(&world.run.dir));
+            let clone = repo_in(&dir, "s1");
+            let end = counted(&|| {
+                assert_eq!(cleaning::clean_at_end(&looped, &epic), ["left nothing"]);
+            });
+            assert!(!clone.exists());
+            (checkpoint, end)
+        };
+        let few = reads(3);
+        assert!(few.0.0 > 0 && few.0.1 > 0 && few.1.0 > 0 && few.1.1 > 0);
+        assert_eq!(reads(30), few);
+    }
+
+    /// While a checkpoint cleans `s1`, another process changes the run, and
+    /// `s2`, whose build output could have gone before, stays.
+    #[test]
+    fn a_checkpoint_heeds_what_changed_while_it_cleaned_another_step() {
+        type Change = fn(&Run, &Path);
+        // Of the run and the directory of `s2`, and why its build output stays.
+        let changes: [(Change, Option<&str>); 5] = [
+            (|_, _| {}, None),
+            (
+                |run, dir| {
+                    let text = fs::read_to_string(dir.join("handback.md")).expect("text");
+                    let given = parse_owner_v2(&text, "s2").expect("hand-back");
+                    let of = Identity {
+                        digest: &digest(text.as_bytes()),
+                        text: &text,
+                        shown: false,
+                    };
+                    begin(run, dir, &given, &[], &of).expect("begun");
+                },
+                Some(""),
+            ),
+            (
+                |run, _| {
+                    // An earlier session broke off, and no agent of it is read.
+                    let looped = run.dir.with_file_name("loop");
+                    run_of(&run.dir, &run.epic(), 2, "2026-01-02T00:00:00Z");
+                    let mut of_run = run.read("run.tsv");
+                    let _ = writeln!(of_run, "loop\t{}", looped.display());
+                    run.write("run.tsv", &of_run).expect("run.tsv");
+                    ends_session_2(&looped, None);
+                    let ledger = looped.join("sessions.tsv");
+                    let rows = fs::read_to_string(&ledger).expect("ledger");
+                    fs::write(&ledger, rows.replacen("\tnext\t", "\tbroken\t", 1)).expect("ledger");
+                    let (held, _) = held(run).expect("holds");
+                    assert!(held.contains("s2"));
+                },
+                Some(""),
+            ),
+            (
+                |_, dir| {
+                    let log = "- 2026-01-02T00:00:00Z start: s2 fix 2\n";
+                    fs::write(dir.join("log.md"), log).expect("log");
+                },
+                Some("a fixer"),
+            ),
+            (
+                |_, dir| fs::remove_file(dir.join("handback.md")).expect("hand-back"),
+                Some("its owner"),
+            ),
+        ];
+        for (change, stays) in changes {
+            let (world, pr) = world(ForgeKind::GitHub, StepState::Merged);
+            merge(&world, &pr);
+            world.run.write("protocol", "2\n").expect("protocol");
+            world.run.write(KEPT_HERE, "").expect("mark");
+            add_steps(&world.run, &[("s2".to_owned(), StepState::Review)]);
+            let first = repo_in(&world.run.step_dir("s1").expect("dir"), "s1");
+            let dir = world.run.step_dir("s2").expect("dir");
+            let second = repo_in(&dir, "s2");
+            put_aged(&dir, "brief-own.md", "brief\n", 90);
+            let done = handback("escalate").replace("step: s1", "step: s2");
+            put_aged(&dir, "handback.md", &done, 10);
+            fs::write(dir.join("log.md"), "").expect("log");
+            // The forge is asked for `s1`'s PR once its cleaning has begun.
+            let (there, run, of_second) = (first, world.run.clone(), dir);
+            world.forge.state().before.insert(
+                "read_change".to_owned(),
+                CallHook(Box::new(move || {
+                    assert!(there.is_dir());
+                    change(&run, &of_second);
+                })),
+            );
+            let cleaned = checkpoint_cleaning(&world);
+            assert!(world.forge.state().before.is_empty());
+            let target = second.join("target");
+            assert_eq!(target.exists(), stays.is_some(), "{cleaned:?}");
+            if let Some(who) = stays.filter(|who| !who.is_empty()) {
+                assert!(cleaned.contains(&kept(&second, who)), "{cleaned:?}");
+            }
+        }
+    }
+
+    /// A clone of `s2` made while a checkpoint cleans `s1` goes too, and a run
+    /// made then counts as well: a fixer at work there keeps the clones of all
+    /// runs. Only when no run known before has a clone of `s2` does one in the
+    /// new run wait for the next checkpoint.
+    #[test]
+    fn a_checkpoint_heeds_a_clone_or_run_made_while_it_cleaned_another_step() {
+        let start = "- 2026-01-02T00:00:00Z start: s2 fix 2\n";
+        for (known, new_run, log, stays) in [
+            (true, true, start, true),
+            (true, true, "", false),
+            (false, true, "", true),
+            (false, false, "", false),
+        ] {
+            let (world, pr) = world(ForgeKind::GitHub, StepState::Merged);
+            merge(&world, &pr);
+            add_steps(&world.run, &[("s2".to_owned(), StepState::Dropped)]);
+            let first = repo_in(&world.run.step_dir("s1").expect("dir"), "s1");
+            let clone_of = |run: &Path| run.join("steps/s2/clones/s2-1");
+            let later = if new_run {
+                world.run.dir.with_file_name("later")
+            } else {
+                world.run.dir.clone()
+            };
+            let (own, new) = (clone_of(&world.run.dir), clone_of(&later));
+            if known {
+                fs::create_dir_all(&own).expect("clone");
+            }
+            let (made, epic) = (new.clone(), world.run.read("epic"));
+            world.forge.state().before.insert(
+                "read_change".to_owned(),
+                CallHook(Box::new(move || {
+                    fs::create_dir_all(&made).expect("clone");
+                    fs::write(later.join("steps/s2/log.md"), log).expect("log");
+                    fs::write(later.join("epic"), epic).expect("epic");
+                })),
+            );
+            let cleaned = checkpoint_cleaning(&world);
+            assert!(!first.exists(), "{cleaned:?}");
+            assert_eq!(own.exists(), known && stays, "{cleaned:?}");
+            assert_eq!(new.exists(), stays, "{cleaned:?}");
+            checkpoint_cleaning(&world);
+            assert_eq!(new.exists(), !log.is_empty());
         }
     }
 

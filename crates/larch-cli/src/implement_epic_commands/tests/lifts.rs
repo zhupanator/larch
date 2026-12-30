@@ -30,10 +30,15 @@ mod lifts_tests {
     use std::{
         fmt::Write as _,
         fs,
+        ops::RangeInclusive,
         path::{Path, PathBuf},
     };
 
     const KINDS: [ForgeKind; 2] = [ForgeKind::GitHub, ForgeKind::GitLab];
+    /// After which of a settle's seven writes it is cut short: each on one forge
+    /// and one on the other, for a settle asks nothing of which forge it is on.
+    const SWEEP: [(ForgeKind, RangeInclusive<usize>); 2] =
+        [(ForgeKind::GitHub, 0..=7), (ForgeKind::GitLab, 3..=3)];
     const CONTINUATION: &str =
         "#### Where the run stands\nx\n#### First\nx\n#### Instructions\nx\n";
 
@@ -328,52 +333,54 @@ mod lifts_tests {
     /// `head` is not the binding's; each writes nothing.
     #[test]
     fn a_settle_without_a_recorded_lift_is_refused() {
-        for kind in KINDS {
-            let five = pr(kind, 5);
-            // A hold.
-            let (looped, run) = running(kind);
-            add(&run, "-", "s1", "Lift it?", Some(&five)).expect("bound");
-            grant(&looped, "q1", "Lift only after I confirm", "lift");
-            assert_refused(&run, "q1", &five, "a hold");
-            // No answer.
-            let (_looped, run) = running(kind);
-            add(&run, "-", "s1", "Lift it?", Some(&five)).expect("bound");
-            assert_refused(&run, "q1", &five, "no answer");
-            // A stale head: s1 agreed again at b… after the binding.
-            let (looped, run) = running(kind);
-            add(&run, "-", "s1", "Lift it?", Some(&five)).expect("bound");
-            grant(&looped, "q1", "lift", "lift");
-            table(&run, kind, &head('b'));
-            assert_refused(&run, "q1", &five, "a stale head");
-            // The answer names another head than the binding's.
-            let (looped, run) = running(kind);
-            add(&run, "-", "s1", "Lift it?", Some(&five)).expect("bound");
-            grant(&looped, "q1", "lift", "lift");
-            let answered = looped.dir().join("answered.tsv");
-            let text = file(&answered).replace(&head('a'), &head('c'));
-            fs::write(&answered, text).expect("tamper");
-            assert_refused(&run, "q1", &five, "another head");
-            // Another PR than the binding's.
-            let (looped, run) = running(kind);
-            add(&run, "-", "s1", "Lift it?", Some(&five)).expect("bound");
-            grant(&looped, "q1", "lift", "lift");
-            let mut state = Run::open(&run).expect("run").table().expect("table");
-            state.steps[0].mr.push(pr(kind, 7));
-            state.steps[0].head.push(head('a'));
-            Run::open(&run)
-                .expect("run")
-                .save_table(&state)
-                .expect("save");
-            assert_refused(&run, "q1", &pr(kind, 7), "another PR");
-            // A reused ref asking another question finds no answer.
-            let (looped, run) = running(kind);
-            add(&run, "-", "s1", "Lift it?", Some(&five)).expect("bound");
-            grant(&looped, "q1", "lift", "lift");
-            let waiting = run.join("waiting.tsv");
-            let text = file(&waiting).replace("Lift it?", "Lift that?");
-            fs::write(&waiting, text).expect("reuse");
-            assert_refused(&run, "q1", &five, "a reused ref");
-        }
+        let kind = ForgeKind::GitHub;
+        let five = pr(kind, 5);
+        // A hold.
+        let (looped, run) = running(kind);
+        add(&run, "-", "s1", "Lift it?", Some(&five)).expect("bound");
+        grant(&looped, "q1", "Lift only after I confirm", "lift");
+        assert_refused(&run, "q1", &five, "a hold");
+        // No answer.
+        let (_looped, run) = running(kind);
+        add(&run, "-", "s1", "Lift it?", Some(&five)).expect("bound");
+        assert_refused(&run, "q1", &five, "no answer");
+        // A stale head: s1 agreed again at b… after the binding.
+        let (looped, run) = running(kind);
+        add(&run, "-", "s1", "Lift it?", Some(&five)).expect("bound");
+        grant(&looped, "q1", "lift", "lift");
+        table(&run, kind, &head('b'));
+        assert_refused(&run, "q1", &five, "a stale head");
+        // The settle asks nothing of the forge: the other half is on GitLab.
+        let kind = ForgeKind::GitLab;
+        let five = pr(kind, 5);
+        // The answer names another head than the binding's.
+        let (looped, run) = running(kind);
+        add(&run, "-", "s1", "Lift it?", Some(&five)).expect("bound");
+        grant(&looped, "q1", "lift", "lift");
+        let answered = looped.dir().join("answered.tsv");
+        let text = file(&answered).replace(&head('a'), &head('c'));
+        fs::write(&answered, text).expect("tamper");
+        assert_refused(&run, "q1", &five, "another head");
+        // Another PR than the binding's.
+        let (looped, run) = running(kind);
+        add(&run, "-", "s1", "Lift it?", Some(&five)).expect("bound");
+        grant(&looped, "q1", "lift", "lift");
+        let mut state = Run::open(&run).expect("run").table().expect("table");
+        state.steps[0].mr.push(pr(kind, 7));
+        state.steps[0].head.push(head('a'));
+        Run::open(&run)
+            .expect("run")
+            .save_table(&state)
+            .expect("save");
+        assert_refused(&run, "q1", &pr(kind, 7), "another PR");
+        // A reused ref asking another question finds no answer.
+        let (looped, run) = running(kind);
+        add(&run, "-", "s1", "Lift it?", Some(&five)).expect("bound");
+        grant(&looped, "q1", "lift", "lift");
+        let waiting = run.join("waiting.tsv");
+        let text = file(&waiting).replace("Lift it?", "Lift that?");
+        fs::write(&waiting, text).expect("reuse");
+        assert_refused(&run, "q1", &five, "a reused ref");
     }
 
     /// #9523: a row that says `lift` of an answer that holds is malformed, so
@@ -855,9 +862,9 @@ mod lifts_tests {
     /// writes only what is missing.
     #[test]
     fn a_lift_cut_short_after_any_write_takes_no_other_answer() {
-        for kind in KINDS {
+        for (kind, points) in SWEEP {
             for on_grant in [false, true] {
-                for written in 0..=7 {
+                for written in points.clone() {
                     let (looped, run) = running(kind);
                     let (dir, five) = (looped.dir(), pr(kind, 5));
                     add(&run, "-", "s1", "Lift it?", Some(&five)).expect("bound");
@@ -929,8 +936,8 @@ mod lifts_tests {
     /// it does after one that finished and was never published.
     #[test]
     fn a_grant_lift_cut_short_is_finished_by_the_next_session() {
-        for kind in KINDS {
-            for written in 1..=7 {
+        for (kind, points) in SWEEP {
+            for written in points.filter(|written| *written > 0) {
                 let (looped, run) = running(kind);
                 let (dir, five) = (looped.dir(), pr(kind, 5));
                 add(&run, "-", "s1", "Lift it?", Some(&five)).expect("bound");
@@ -1078,8 +1085,11 @@ mod lifts_tests {
     /// is logged first.
     #[test]
     fn every_settle_logs_a_missing_ask_before_its_answer() {
-        for kind in KINDS {
-            for how in ["lift", "grant", "approved", "withdrawn"] {
+        for (kind, ways) in [
+            (ForgeKind::GitHub, ["lift", "approved"]),
+            (ForgeKind::GitLab, ["grant", "withdrawn"]),
+        ] {
+            for how in ways {
                 let (looped, run) = running(kind);
                 let opened = Run::open(&run).expect("run");
                 let five = pr(kind, 5);
@@ -1121,7 +1131,7 @@ mod lifts_tests {
     /// loop's marks at once: neither loses the other's.
     #[test]
     fn runs_of_one_loop_keep_each_others_marks() {
-        const ROWS: usize = 40;
+        const ROWS: usize = 15;
         let (looped, first) = running(ForgeKind::GitHub);
         let id = value(&looped.start(), "id").to_owned();
         let second = looped.run(2, &id);

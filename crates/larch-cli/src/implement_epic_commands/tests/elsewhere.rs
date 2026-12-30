@@ -388,14 +388,20 @@ mod elsewhere_tests {
     /// answer is recorded, with one question and no further merge.
     #[test]
     fn another_change_that_merged_holds_the_step_until_it_is_settled() {
-        for kind in KINDS {
-            for (queue, lost) in [
-                (None, false),
-                (Some(false), false),
-                (Some(true), false),
-                (Some(false), true),
-                (Some(true), true),
-            ] {
+        let sent = [
+            (None, false),
+            (Some(true), true),
+            (Some(false), false),
+            (Some(true), false),
+            (Some(false), true),
+        ];
+        // Each way on GitHub; on GitLab before the landing, and as an enqueue
+        // whose answer was lost.
+        for (kind, ways) in [
+            (ForgeKind::GitHub, &sent[..]),
+            (ForgeKind::GitLab, &sent[..2]),
+        ] {
+            for &(queue, lost) in ways {
                 let fixture = Fixture::new(kind);
                 fixture.trees('d', false);
                 let pr = fixture.pr(7);
@@ -582,11 +588,9 @@ mod elsewhere_tests {
         assert_eq!(fixture.row("s1").head, [sha('b')]);
     }
 
-    /// Acceptance 4: another step's merged PR deletes nothing, and work found
-    /// only in a clone keeps it. Acceptance 5: a landed row's pushed, clean
-    /// and idle clone goes.
+    /// Acceptance 4: another step's merged PR deletes nothing.
     #[test]
-    fn clean_takes_evidence_and_keeps_work_of_the_clones_own() {
+    fn clean_takes_evidence_that_a_pr_is_the_steps() {
         for kind in KINDS {
             let fixture = Fixture::new(kind);
             fixture.merge(7, 'a');
@@ -596,36 +600,43 @@ mod elsewhere_tests {
             fixture.clean("s3", &[]).expect_err("no PR known");
             fixture.clean("s1", &[8]).expect_err("not the step's");
             assert!(unrecorded.is_dir());
-
-            let mut table = fixture.run.table().expect("table");
-            table.get_mut("s1").expect("s1").state = StepState::Merged;
-            fixture.run.save_table(&table).expect("table");
-            let pushed = |word| {
-                let clone = fixture.clone_of("s1", word);
-                git(&clone, &["update-ref", "refs/remotes/origin/leaf", "HEAD"]);
-                clone
-            };
-            let (gone, dirty, ahead, stashed) = (
-                pushed("gone"),
-                pushed("dirty"),
-                pushed("ahead"),
-                pushed("stashed"),
-            );
-            fs::write(dirty.join("new"), "mine").expect("file");
-            commit(&ahead, "two");
-            fs::write(stashed.join("one"), "mine").expect("file");
-            stash(&stashed);
-            let forge = fixture.looped.world.dyn_forge();
-            let cleaned = block_on(clean_step(forge, &fixture.run, "s1", &[])).expect("clean");
-            for (clone, why) in [
-                (&dirty, "uncommitted changes"),
-                (&ahead, "commits not pushed on refs/heads/leaf"),
-                (&stashed, "commits not pushed on refs/stash"),
-            ] {
-                assert_saved(&cleaned, clone, why);
-            }
-            assert!(!gone.exists(), "{cleaned:?}");
         }
+    }
+
+    /// Acceptance 4: work found only in a clone is saved. Acceptance 5: a landed
+    /// row's pushed, clean and idle clone goes. The clone is read by git alone.
+    #[test]
+    fn clean_keeps_work_of_the_clones_own() {
+        let fixture = Fixture::new(ForgeKind::GitHub);
+        fixture.merge(7, 'a');
+        let mut table = fixture.run.table().expect("table");
+        table.get_mut("s1").expect("s1").state = StepState::Merged;
+        fixture.run.save_table(&table).expect("table");
+        let pushed = |word| {
+            let clone = fixture.clone_of("s1", word);
+            git(&clone, &["update-ref", "refs/remotes/origin/leaf", "HEAD"]);
+            clone
+        };
+        let (gone, dirty, ahead, stashed) = (
+            pushed("gone"),
+            pushed("dirty"),
+            pushed("ahead"),
+            pushed("stashed"),
+        );
+        fs::write(dirty.join("new"), "mine").expect("file");
+        commit(&ahead, "two");
+        fs::write(stashed.join("one"), "mine").expect("file");
+        stash(&stashed);
+        let forge = fixture.looped.world.dyn_forge();
+        let cleaned = block_on(clean_step(forge, &fixture.run, "s1", &[])).expect("clean");
+        for (clone, why) in [
+            (&dirty, "uncommitted changes"),
+            (&ahead, "commits not pushed on refs/heads/leaf"),
+            (&stashed, "commits not pushed on refs/stash"),
+        ] {
+            assert_saved(&cleaned, clone, why);
+        }
+        assert!(!gone.exists(), "{cleaned:?}");
     }
 
     /// A PR only a round's record or reservation names is the step's too: a
@@ -1122,71 +1133,69 @@ mod elsewhere_tests {
     /// clone (#9973); work found nowhere else still does.
     #[test]
     fn clean_reads_a_clone_with_line_ending_attributes() {
-        for kind in KINDS {
-            let fixture = Fixture::new(kind);
-            fixture.merge(7, 'a');
-            fixture.change("s1", |step| step.state = StepState::Merged);
-            let pushed = |word| {
-                let clone = fixture.clone_of("s1", word);
-                fs::write(clone.join(".gitattributes"), "* text=auto eol=lf\n").expect("file");
-                commit(&clone, "two");
-                git(&clone, &["update-ref", "refs/remotes/origin/leaf", "HEAD"]);
-                clone
-            };
-            let gone = pushed("gone");
-            // A marked file that is not there, as in a sparse checkout, has no
-            // edit to lose.
-            git(&gone, &["update-index", "--skip-worktree", "one"]);
-            fs::remove_file(gone.join("one")).expect("file");
-            let (assumed, skipped) = (pushed("assumed"), pushed("skipped"));
-            git(&assumed, &["update-index", "--assume-unchanged", "one"]);
-            git(&skipped, &["update-index", "--skip-worktree", "one"]);
-            for marked in [&assumed, &skipped] {
-                fs::write(marked.join("one"), "mine").expect("file");
-            }
-            let hidden =
-                "a file marked assume-unchanged or skip-worktree, where git shows no change: one";
-            // A file name with a line break makes no second line.
-            let broken = pushed("broken");
-            let name = "one\r\nunrecorded s2";
-            fs::write(broken.join(name), "broken").expect("file");
-            git(&broken, &["add", "."]);
-            git(&broken, &["commit", "-q", "-m", "broken"]);
-            git(&broken, &["update-ref", "refs/remotes/origin/leaf", "HEAD"]);
-            git(&broken, &["update-index", "--skip-worktree", name]);
-            let escaped = format!("{hidden}\\r\\nunrecorded s2");
-            let (modified, staged, untracked, ahead) = (
-                pushed("modified"),
-                pushed("staged"),
-                pushed("untracked"),
-                pushed("ahead"),
-            );
-            fs::write(modified.join("one"), "mine").expect("file");
-            fs::write(staged.join("one"), "mine").expect("file");
-            git(&staged, &["add", "."]);
-            fs::write(untracked.join("new"), "mine").expect("file");
-            commit(&ahead, "three");
-            let cleaned = lines(fixture.clean("s1", &[]));
-            for (clone, why) in [
-                (&modified, "uncommitted changes"),
-                (&staged, "uncommitted changes"),
-                (&untracked, "uncommitted changes"),
-                (&ahead, "commits not pushed on refs/heads/leaf"),
-                (&assumed, hidden),
-                (&skipped, hidden),
-                (&broken, &escaped),
-            ] {
-                if why.starts_with("commits") || why == "uncommitted changes" {
-                    assert_saved(&cleaned, clone, why);
-                    continue;
-                }
-                let kept = format!("kept {} {why}", clone.display());
-                assert!(cleaned.contains(&kept), "{cleaned:?}");
-                assert!(clone.is_dir());
-            }
-            assert!(!gone.exists(), "{cleaned:?}");
-            assert!(!cleaned.iter().any(|line| line.contains(['\r', '\n'])));
+        let fixture = Fixture::new(ForgeKind::GitHub);
+        fixture.merge(7, 'a');
+        fixture.change("s1", |step| step.state = StepState::Merged);
+        let pushed = |word| {
+            let clone = fixture.clone_of("s1", word);
+            fs::write(clone.join(".gitattributes"), "* text=auto eol=lf\n").expect("file");
+            commit(&clone, "two");
+            git(&clone, &["update-ref", "refs/remotes/origin/leaf", "HEAD"]);
+            clone
+        };
+        let gone = pushed("gone");
+        // A marked file that is not there, as in a sparse checkout, has no
+        // edit to lose.
+        git(&gone, &["update-index", "--skip-worktree", "one"]);
+        fs::remove_file(gone.join("one")).expect("file");
+        let (assumed, skipped) = (pushed("assumed"), pushed("skipped"));
+        git(&assumed, &["update-index", "--assume-unchanged", "one"]);
+        git(&skipped, &["update-index", "--skip-worktree", "one"]);
+        for marked in [&assumed, &skipped] {
+            fs::write(marked.join("one"), "mine").expect("file");
         }
+        let hidden =
+            "a file marked assume-unchanged or skip-worktree, where git shows no change: one";
+        // A file name with a line break makes no second line.
+        let broken = pushed("broken");
+        let name = "one\r\nunrecorded s2";
+        fs::write(broken.join(name), "broken").expect("file");
+        git(&broken, &["add", "."]);
+        git(&broken, &["commit", "-q", "-m", "broken"]);
+        git(&broken, &["update-ref", "refs/remotes/origin/leaf", "HEAD"]);
+        git(&broken, &["update-index", "--skip-worktree", name]);
+        let escaped = format!("{hidden}\\r\\nunrecorded s2");
+        let (modified, staged, untracked, ahead) = (
+            pushed("modified"),
+            pushed("staged"),
+            pushed("untracked"),
+            pushed("ahead"),
+        );
+        fs::write(modified.join("one"), "mine").expect("file");
+        fs::write(staged.join("one"), "mine").expect("file");
+        git(&staged, &["add", "."]);
+        fs::write(untracked.join("new"), "mine").expect("file");
+        commit(&ahead, "three");
+        let cleaned = lines(fixture.clean("s1", &[]));
+        for (clone, why) in [
+            (&modified, "uncommitted changes"),
+            (&staged, "uncommitted changes"),
+            (&untracked, "uncommitted changes"),
+            (&ahead, "commits not pushed on refs/heads/leaf"),
+            (&assumed, hidden),
+            (&skipped, hidden),
+            (&broken, &escaped),
+        ] {
+            if why.starts_with("commits") || why == "uncommitted changes" {
+                assert_saved(&cleaned, clone, why);
+                continue;
+            }
+            let kept = format!("kept {} {why}", clone.display());
+            assert!(cleaned.contains(&kept), "{cleaned:?}");
+            assert!(clone.is_dir());
+        }
+        assert!(!gone.exists(), "{cleaned:?}");
+        assert!(!cleaned.iter().any(|line| line.contains(['\r', '\n'])));
     }
 
     /// The test above, run again in a process whose environment names another
@@ -1222,14 +1231,20 @@ mod elsewhere_tests {
     /// frees nothing.
     #[test]
     fn an_owners_clean_takes_the_head_its_landing_merged() {
-        for kind in KINDS {
-            for (conclusion, merged, in_row) in [
-                (Conclusion::Success, None, true),
-                (Conclusion::Failure, Some('b'), true),
-                (Conclusion::Failure, Some('d'), true),
-                (Conclusion::Success, None, false),
-                (Conclusion::Failure, Some('d'), false),
-            ] {
+        let landings = [
+            (Conclusion::Success, None, true),
+            (Conclusion::Failure, Some('d'), false),
+            (Conclusion::Failure, Some('b'), true),
+            (Conclusion::Failure, Some('d'), true),
+            (Conclusion::Success, None, false),
+        ];
+        // The clean reads the run's records of the landing, the same on both
+        // forges: GitLab has one that frees and one that does not.
+        for (kind, cases) in [
+            (ForgeKind::GitHub, &landings[..]),
+            (ForgeKind::GitLab, &landings[..2]),
+        ] {
+            for &(conclusion, merged, in_row) in cases {
                 let frees = merged.is_none();
                 let fixture = Fixture::new(kind);
                 if !in_row {

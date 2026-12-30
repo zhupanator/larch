@@ -429,11 +429,14 @@ fn the_stored_git_data_is_compared_once_before_and_after_a_merge() {
 /// leaves out the second after a good first.
 fn without_fetches(text: &str) -> String {
     let left_out = "        id: programs-again\n        if: steps.programs.outcome != 'success'\n";
-    let fetch = "        continue-on-error: true\n        uses: actions/download-artifact@";
+    let mut text = text.to_owned();
+    for uses in ["        uses: ./.github/actions/fetch-test-programs\n", "        uses: actions/download-artifact@"] {
+        let fetch = format!("        continue-on-error: true\n{uses}");
+        assert_eq!(text.matches(&fetch).count(), 1);
+        text = text.replace(&fetch, uses);
+    }
     assert_eq!(text.matches(left_out).count(), 1);
-    assert_eq!(text.matches(fetch).count(), 2);
     text.replace(left_out, "")
-        .replace(fetch, "        uses: actions/download-artifact@")
 }
 
 #[test]
@@ -451,7 +454,7 @@ fn the_shards_run_all_programs_that_this_run_built_and_one_report_holds_the_floo
         for (text, count) in [
             ("uses: ./.github/actions/rust-test-programs\n", uses),
             (
-                "        id: programs\n        timeout-minutes: 1\n        continue-on-error: true\n        uses: actions/download-artifact@",
+                "        id: programs\n        timeout-minutes: 1\n        continue-on-error: true\n        uses: ./.github/actions/fetch-test-programs\n",
                 uses,
             ),
             (

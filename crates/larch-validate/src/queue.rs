@@ -163,16 +163,18 @@ impl Queue {
     /// returned `alive` lock to the worker it starts.
     pub fn add(&self, identity: &str) -> Result<(Request, File), String> {
         let requests = self.requests()?;
-        let mut ended = 0;
-        for old in requests.iter().rev() {
-            if old.is_alive()? || old.path("children").exists() {
-                continue;
+        let mut ended = Vec::new();
+        for old in &requests {
+            if !old.is_alive()? && !old.path("children").exists() {
+                // The result is the last file that a request gets in its directory.
+                let at = fs::metadata(&old.directory).and_then(|found| found.modified());
+                ended.push((at.ok(), &old.directory));
             }
-            ended += 1;
-            if ended > KEPT {
-                // What stays is tried again at the next request.
-                let _ = fs::remove_dir_all(&old.directory);
-            }
+        }
+        ended.sort();
+        for (_, old) in ended.iter().rev().skip(KEPT) {
+            // What stays is tried again at the next request.
+            let _ = fs::remove_dir_all(old);
         }
         let last = requests
             .last()
@@ -386,5 +388,20 @@ mod tests {
         let (_, _alive) = queue.add("next").expect("request");
         assert_eq!(judged.status().as_deref(), Some("PASS"));
         assert_eq!(queue.requests().expect("requests").len(), waiting.len() + 2);
+    }
+
+    #[test]
+    fn the_last_to_end_is_kept_though_it_was_asked_first() {
+        let (_home, queue) = queue();
+        let (judged, alive) = queue.add("judged").expect("request");
+        for _ in 0..KEPT + 5 {
+            drop(queue.add("x").expect("request"));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        judged.end("PASS").expect("end");
+        drop(alive);
+        let (_, _alive) = queue.add("next").expect("request");
+        assert_eq!(judged.status().as_deref(), Some("PASS"));
+        assert_eq!(queue.requests().expect("requests").len(), KEPT + 1);
     }
 }

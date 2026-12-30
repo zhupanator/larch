@@ -305,7 +305,7 @@ minutes is stopped with what it started and fails the request, so it can't hold
 the queue.
 
 Each request keeps its progress and logs in a directory of its own. The last 20
-that have ended are kept, however many wait.
+to end are kept, however many wait.
 
 ## Protecting the Mac
 

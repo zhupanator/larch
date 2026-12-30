@@ -973,13 +973,12 @@ mod tests {
     #[test]
     fn no_step_builds_or_runs_with_counters_for_coverage() {
         for step in every_step() {
-            let words = step
-                .argv
-                .iter()
-                .chain(step.env.iter().map(|(name, _)| name));
-            for word in words {
+            let env = step.env.iter().flat_map(|(name, value)| [name, value]);
+            for word in step.argv.iter().chain(env) {
                 let word = word.to_lowercase();
-                assert!(!word.contains("llvm"), "{}: {word}", step.name);
+                for counters in ["llvm", "instrument-coverage"] {
+                    assert!(!word.contains(counters), "{}: {word}", step.name);
+                }
             }
         }
     }

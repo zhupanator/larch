@@ -841,7 +841,9 @@ an explicit safety difference from the retired Python behavior, which could
 discard the row after an unverified timeout or orphan cleanup.
 
 Active `bgjob wait` refreshes a session-local wait lease on every poll so an
-ephemeral start-time owner cannot orphan a live child mid-wait. The default
+ephemeral start-time owner cannot orphan a live child mid-wait. Between two
+polls it looks every 50 ms whether the result is there, and does nothing else.
+The default
 wait chunk remains 270 seconds; the hard maximum is 7200 seconds. While a
 registry row is live for the clone, the Rust-owned `hook deny-run-in-background`
 command, reached through

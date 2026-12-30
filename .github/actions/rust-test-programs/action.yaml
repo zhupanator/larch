@@ -30,9 +30,6 @@ runs:
       shell: bash
       run: |
         set -euo pipefail
-        # Some tests start Cargo or rustc.
-        rustc --version &
-        toolchain=$!
         source="$RUNNER_TEMP/rust-test-programs"
         target="$GITHUB_WORKSPACE/target/llvm-cov-target"
         mkdir -p "$target" "$HOME/.cargo/bin"
@@ -53,7 +50,6 @@ runs:
           cmp "$RUNNER_TEMP/$part-cargo.json" "$RUNNER_TEMP/${parts[0]}-cargo.json"
           binaries+=("$RUNNER_TEMP/$part-binaries.json")
         done
-        wait "$toolchain"
         tar --zstd -xf "$source/${parts[0]}.tools.tar.zst" -C "$HOME/.cargo/bin"
         cp "$RUNNER_TEMP/${parts[0]}-cargo.json" "$target/nextest/cargo-metadata.json"
         # One list of test programs for nextest, so that a shard is one hash
@@ -76,3 +72,7 @@ runs:
             | if $found == $wanted then empty else error("test programs: missing \($wanted - $found), unknown \($found - $wanted)") end
           ' "$target/nextest/cargo-metadata.json"
         fi
+    # Some tests start Cargo or rustc.
+    - uses: ./.github/actions/rust-toolchain
+      with:
+        step: wait

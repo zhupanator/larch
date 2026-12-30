@@ -2061,6 +2061,12 @@ pub const LIMIT_FILE: &str = "limit";
 /// The steps a limited run has counted, one per line (#9161).
 pub const COUNTED_FILE: &str = "counted";
 
+#[cfg(test)]
+thread_local! {
+    /// How many times this thread read and parsed the state of a run.
+    static TABLES_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// One session's run directory.
 #[derive(Clone, Debug)]
 pub struct Run {
@@ -2142,6 +2148,8 @@ impl Run {
     /// # Errors
     /// Refuses a malformed table.
     fn saved_table(&self) -> Result<StateTable, String> {
+        #[cfg(test)]
+        TABLES_READ.set(TABLES_READ.get() + 1);
         StateTable::parse_for(&self.read("state.tsv"), self.protocol()?)
     }
 

@@ -1410,23 +1410,26 @@ pub fn confirm_process_group_absent_by(
     }
 }
 
-/// Sleep until `end`, or until nobody of one of `groups` can be found alive. Another
-/// process may have such a number by then, and an ended one may have left children:
-/// this proves no absence, it only tells when to look for it.
-fn rest_until_gone(host: &dyn ProcessIdentityHost, groups: &[Vec<i32>], end: Duration) {
+/// Sleep until `end`, or until the kernel says that nobody of one of `groups` is there:
+/// whether that ended the sleep. An ended process may have left children: this proves
+/// no absence, it only tells when to look for it.
+fn rest_until_gone(host: &dyn ProcessIdentityHost, groups: &[Vec<i32>], end: Duration) -> bool {
     loop {
         let left = end.saturating_sub(host.monotonic_now());
         if left.is_zero() {
-            return;
+            return false;
         }
         host.sleep(if groups.is_empty() {
             left
         } else {
             left.min(END_POLL)
         });
-        let is_gone = |pid: &i32| host.get_pgid(*pid).is_none() || host.process_is_zombie(*pid);
+        let is_gone = |pid: &i32| {
+            host.probe_process_birth_identity(*pid) == ProcessBirthIdentityProbeOutput::Missing
+                || host.process_is_zombie(*pid)
+        };
         if groups.iter().any(|group| group.iter().all(is_gone)) {
-            return;
+            return true;
         }
     }
 }

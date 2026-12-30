@@ -259,7 +259,9 @@ impl<'a> JobGroups<'a> {
                         return Err(reason);
                     }
                 }
-                Err(_) => self.rest(host, None),
+                Err(_) => {
+                    self.rest(host, None);
+                }
                 live => break live,
             }
         };
@@ -283,6 +285,7 @@ impl<'a> JobGroups<'a> {
         }
         let asking = host.monotonic_now();
         let mut unverified = 0;
+        let mut is_early = false;
         had_one_more = false;
         loop {
             tick();
@@ -292,7 +295,8 @@ impl<'a> JobGroups<'a> {
                 }
                 if live.iter().any(|group| group.verified) {
                     unverified = 0;
-                } else {
+                } else if !is_early {
+                    // An early look takes none of the time a group has to be verified.
                     unverified += 1;
                     if unverified == UNVERIFIED_LOOKS {
                         return Ok(());
@@ -327,7 +331,7 @@ impl<'a> JobGroups<'a> {
                     Err(_) => {}
                 }
             }
-            self.rest(host, Some(deadline).filter(|deadline| now < *deadline));
+            is_early = self.rest(host, Some(deadline).filter(|deadline| now < *deadline));
             look = self.look(host);
         }
         if self.deadline.is_none() {
@@ -423,13 +427,14 @@ impl<'a> JobGroups<'a> {
     /// once everybody whom the last look found in one of the groups is gone: the next
     /// group may be waiting for its TERM. That they are gone is proven by the next look
     /// alone.
-    fn rest(&self, host: &dyn ProcessIdentityHost, until: Option<Duration>) {
+    /// Whether the pause was less.
+    fn rest(&self, host: &dyn ProcessIdentityHost, until: Option<Duration>) -> bool {
         let end = host.monotonic_now().saturating_add(JOB_GROUPS_POLL);
         rest_until_gone(
             host,
             &self.members,
             until.map_or(end, |until| end.min(until)),
-        );
+        )
     }
 
     /// Store, once, that the group `pgid` is about to have its TERM.
@@ -978,6 +983,10 @@ mod tests {
         storable_from: Cell<Duration>,
         /// What happens just before the table is read for the nth time, once.
         next_change: RefCell<Option<(usize, Change)>>,
+        /// The looks at the table so far.
+        looks: Cell<usize>,
+        /// A process whose birth can't be read from one time to another.
+        birthless: Cell<Option<(i32, Duration, Duration)>>,
         evidence: OnceCell<tempfile::TempDir>,
     }
 
@@ -1166,6 +1175,12 @@ mod tests {
                 self.remove(&[pid]);
                 self.processes.borrow_mut().push(next);
             }
+            let now = self.now.get();
+            if let Some((unread, from, to)) = self.birthless.get()
+                && (unread == pid && from <= now && now < to)
+            {
+                return ProcessBirthIdentityProbeOutput::Error;
+            }
             self.row(pid)
                 .map_or(ProcessBirthIdentityProbeOutput::Missing, |process| {
                     ProcessBirthIdentityProbeOutput::Identity(ProcessBirthIdentity::Darwin {
@@ -1248,6 +1263,7 @@ mod tests {
             self.row(pid).map(|process| process.row.ppid)
         }
         fn process_table(&self) -> Option<Vec<ProcessRow>> {
+            self.looks.set(self.looks.get() + 1);
             let change = self.next_change.take();
             match change {
                 Some((1, change)) => change(self),
@@ -1334,6 +1350,41 @@ mod tests {
             table.signaled()
         );
         assert!(table.row(31).is_none(), "left alive");
+    }
+
+    #[test]
+    fn a_pause_that_ends_early_costs_neither_looks_nor_a_groups_time_to_be_verified() {
+        // The worker's group ends at once. The CLI's can't be verified before the
+        // look after the third full pause.
+        let table = job(Some(0), None);
+        let (worker, daemon) = (table.identity(WORKER), table.identity(DAEMON));
+        let from = Duration::from_millis(1);
+        table
+            .birthless
+            .set(Some((CLI, from, JOB_GROUPS_POLL * 5 / 2)));
+        assert_eq!(table.stop(&worker, &daemon), "terminated");
+        assert_eq!(table.signaled(), [(WORKER, Term), (CLI, Term), (CLI, Kill)]);
+
+        // As long as somebody of each group lives, or the table can't be read, or
+        // the kernel doesn't tell who lives, no look comes before its time.
+        // One that can't verify somebody reads the table twice.
+        for case in ["alive", "unreadable", "refused"] {
+            let table = job(None, None);
+            let (worker, daemon) = (table.identity(WORKER), table.identity(DAEMON));
+            table.processes.borrow_mut()[2].ends_after = None;
+            match case {
+                "unreadable" => table.unreadable.set(true),
+                "refused" => table.birthless.set(Some((WORKER, from, Duration::MAX))),
+                _ => {}
+            }
+            let time = JOB_GROUPS_POLL * 20;
+            let _ = table.stop_within(&worker, &daemon, Some(time));
+            assert!(
+                (15..=45).contains(&table.looks.get()),
+                "{case}: {}",
+                table.looks.get()
+            );
+        }
     }
 
     #[test]

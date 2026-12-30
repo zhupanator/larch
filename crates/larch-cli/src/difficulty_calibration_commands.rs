@@ -1,8 +1,8 @@
 //! Rust owner for retrospective difficulty calibration.
 
+use crate::process_scope::{env, eprintln};
 use std::{
     collections::BTreeMap,
-    env,
     ffi::OsString,
     path::{Path, PathBuf},
     process::ExitCode,

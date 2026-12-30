@@ -5334,6 +5334,18 @@ fn arguments() -> Result<Vec<OsString>, String> {
     Ok(given)
 }
 
+/// Run the command, unless its family works only on GitHub and the folder's
+/// `origin` is elsewhere.
+fn guarded(cli: Cli, metadata: larch_core::BuildMetadata) -> ExitCode {
+    if forge_guard::forge_scoped(&cli.domain)
+        && let Err(error) = forge_guard::refuse_unported_forge()
+    {
+        process_scope::eprintln!("ERROR={error}");
+        return ExitCode::FAILURE;
+    }
+    finish(run(cli, metadata))
+}
+
 /// Run larch. `projection` and `source` are the release commits that the
 /// executable was built with.
 ///
@@ -5366,13 +5378,7 @@ pub fn main(projection: Option<&'static str>, source: Option<&'static str>) -> E
     };
     let cli = Cli::from_arg_matches(&matches)
         .expect("arguments already validated by the generated Clap command");
-    if forge_guard::forge_scoped(&cli.domain)
-        && let Err(error) = forge_guard::refuse_unported_forge()
-    {
-        eprintln!("ERROR={error}");
-        return ExitCode::FAILURE;
-    }
-    let exit_code = finish(run(cli, metadata));
+    let exit_code = guarded(cli, metadata);
     // A command whose child a shutdown signal ended may return before the
     // watcher exits, with a code that names only the lost child.
     child_process::final_exit_code().map_or(exit_code, ExitCode::from)

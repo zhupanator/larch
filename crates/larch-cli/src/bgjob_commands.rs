@@ -2326,9 +2326,7 @@ fn wait_once(
         let is_epic = !matches!(entry_stop_grace(&entry), Ok(None));
         // A daemon that could not be checked is waited for like a live one.
         let daemon = daemon_liveness(host, &entry);
-        if let Some(rows) = &completed
-            && daemon.live
-        {
+        if let (Some(rows), true) = (&completed, daemon.live) {
             return Ok(done_rows(rows));
         }
         if daemon.gone {
@@ -2357,7 +2355,9 @@ fn wait_once(
                 BgjobRecoveryOutcome::Gone => {
                     // Another cleaner may have finished or a normal result
                     // may have appeared. Re-enter through the result read
-                    // rather than publishing a terminal state.
+                    // rather than publishing a terminal state. The row left
+                    // since the last look, so a result counts anew.
+                    told.set(false);
                     pause();
                     continue;
                 }
@@ -2774,7 +2774,7 @@ mod tests {
         os::unix::{net::UnixStream, process::CommandExt as _},
         path::{Path, PathBuf},
         process::{Child, Command},
-        time::Duration,
+        time::{Duration, Instant},
     };
 
     fn owner() -> RecordedProcessIdentity {
@@ -2927,13 +2927,15 @@ mod tests {
     }
 
     /// The daemon's pause ends with its worker, which is then about to be
-    /// reaped, and with its time while the worker lives (#10263).
+    /// reaped (#10263).
     #[test]
     fn the_daemons_pause_ends_with_the_worker() {
         let host = FakeProcessHost::new(&[]);
         let (mut gate, worker) = UnixStream::pair().expect("gate");
-        pause_for_end(&host, &mut gate, Duration::from_millis(1));
-        assert_eq!(host.monotonic_now(), Duration::ZERO, "the worker lives");
+        let (began, limit) = (Instant::now(), Duration::from_millis(5));
+        pause_for_end(&host, &mut gate, limit);
+        assert!(began.elapsed() >= limit, "the worker lives");
+        assert_eq!(host.monotonic_now(), Duration::ZERO);
         drop(worker);
         for looks in 1..=2 {
             pause_for_end(&host, &mut gate, Duration::from_secs(600));

@@ -28,6 +28,8 @@ google-cloud-storage.workspace = true
 http.workspace = true
 http-body.workspace = true
 http-body-util.workspace = true
+hyper-rustls.workspace = true
+hyper-util.workspace = true
 indexmap.workspace = true
 jiff.workspace = true
 larch-core.workspace = true
@@ -63,7 +65,11 @@ aws-smithy-runtime-api.workspace = true
 google-cloud-gax.workspace = true
 http.workspace = true
 larch-test-support.workspace = true
+rustls.workspace = true
 tower.workspace = true
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+rustls-platform-verifier.workspace = true
 
 [lints]
 workspace = true

@@ -1104,6 +1104,23 @@ advisory. `aws-lc-sys` builds its bundled C and assembly with CMake and a
 platform C compiler. It adds no dynamic system-library requirement and is built
 by the existing target release matrix.
 
+larch assembles each GitHub client from Octocrab's own layers and gives it a
+connector of its own (`crates/larch-adapters/src/github/certificates.rs`), since
+Octocrab can't be told who judges a server's certificate. All of them, for the
+API, downloads, uploads and public release assets, have the same judge:
+
+- On macOS the system judges, through `rustls-platform-verifier`, as it does for
+  the clients of `reqwest`. So the trust settings of the user and the
+  administrator hold, and a distrusted or revoked certificate that macOS knows
+  of is refused.
+- Where `SSL_CERT_FILE` or `SSL_CERT_DIR` is set, and on every other system, the
+  certificate must descend from a listed one: those that the two variables name,
+  otherwise the system's list.
+
+The check covers the chain, the dates and the host name. Nothing switches it off,
+and nothing laxer follows a refusal: the server gets no request and no
+credential. A judge that can't be set up gives no client.
+
 The fixed credential lookup is the only normal runtime `gh` invocation for
 Rust GitHub service access. GitHub API operations use the authenticated adapter
 directly; `gh api` is never a service fallback, and `gcloud` is never a runtime

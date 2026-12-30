@@ -662,10 +662,12 @@ it starts, gets:
   it since 2.31. It has no effect on the receiving side of a local push, where
   Git clears `GIT_CONFIG_COUNT`, nor on the Git that larch's own commands start;
 - an `SSL_CERT_FILE` with one authority that no server has a certificate of.
-  Octocrab's default connector reads it in place of the system's certificates.
-  On a Mac those take over a tenth of a second to load for each client, even one
-  that only reaches a local server without TLS. The clients of `reqwest` don't
-  read it on a Mac, and load nothing when they are built;
+  larch's clients of GitHub and Octocrab's default connector trust it alone, in
+  place of the system's certificates, so none of them gets an answer from the real
+  GitHub. Octocrab's connector would also take over a tenth of a second on a Mac
+  to load those for each client, even one that only reaches a local server without
+  TLS. The clients of `reqwest` don't read it on a Mac, and load nothing when they
+  are built;
 - a `PATH` on which refusing stand-ins for `claude`, `codex` and Cursor's
   executables come first. They exit with 97.
 

@@ -153,7 +153,7 @@ fn pause_for_end(
             Err(error) if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
             _ => break,
         }
-        if asked() {
+        if began.elapsed() < limit && asked() {
             return;
         }
     }

@@ -162,11 +162,14 @@ A coverage cache above its limit fails the job. The Cargo-input, coverage-tool, 
 classes stay unpublished there, so CI downloads those inputs and Rust selection
 stays `full`. No pull-request artifact substitutes for a trusted producer.
 
-The `Main compile state` workflow saves rustc's incremental state of the three
+The `Compile state` workflow saves rustc's incremental state of the three
 builds of test programs and of Clippy, one for each part and commit, under keys that hold the
 toolchain, the compiler settings and the dependencies. It runs for a push to
-`main` or a manual run on `main`, refuses every other ref, and has only
-`contents: read`. No workflow that a pull request runs saves a cache. The state
+`main` or a manual run on `main`, and has only `contents: read`. It also runs for a
+pull request that changes `larch-core`, `larch-adapters` or what they build on, and
+saves the state of the `unit` and `integration` builds for the next push to it. A
+pull request from a fork gets none. No other workflow that a pull request runs
+saves a cache. The state
 holds no program and none of Cargo's fingerprints, so Cargo still calls rustc for
 each of larch's crates, and rustc compares its sources by content. Release builds
 do not use it.

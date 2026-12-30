@@ -494,7 +494,7 @@ runs:
         # version in the state's key.
         start_from_state() {
           state="$HOME/.cache/larch-compile-state/incremental" &&
-          if [ "${COVERAGE_PUBLISH_STATE:-false}" != true ] && [ -d "$state" ] &&
+          if [ -d "$state" ] &&
             mkdir -p "$coverage_target_dir/debug" &&
             mv "$state" "$coverage_target_dir/debug/"; then
             export CARGO_INCREMENTAL=1
@@ -503,7 +503,7 @@ runs:
           # functions that it uses. By default larch-cli takes those that larch-core
           # has, and a new one there makes most of its objects stale. This option is
           # unstable too. After a change of rust-toolchain.toml, look at the run of
-          # `Main compile state`: if rustc no longer knows the option, it warns that no
+          # `Compile state`: if rustc no longer knows the option, it warns that no
           # state was saved, and pull requests go on building from nothing.
           own_generics= &&
           if [ "$CARGO_INCREMENTAL" = 1 ]; then own_generics=' -Zshare-generics=no'; fi &&

@@ -987,22 +987,28 @@ fn a_compile_state_that_is_not_whole_is_removed() {
 
 /// rustc uses main's compile state only for a build with the same settings.
 #[test]
-fn main_alone_saves_its_compile_state_and_compiles_like_a_pull_request() {
+fn a_compile_state_is_saved_with_the_settings_of_the_build_that_reads_it() {
     let state = read(".github/workflows/main-compile-state.yaml");
     assert_contains_all(
         &state,
         &[
             "on:\n  push:\n    branches:\n      - main\n    # What",
             "if: steps.saved.outputs.cache-hit != 'true' && steps.check.outputs.cache-hit != 'true'\n",
-            "cancel-in-progress: false\n",
+            // GitHub finishes a run for main, and ends the one of an older push.
+            "  group: compile-state-${{ github.event.pull_request.number || 'main' }}\n  cancel-in-progress: ${{ github.event_name == 'pull_request' }}\n",
             "permissions:\n  contents: read\n",
-            "    if: github.ref == 'refs/heads/main'\n",
-            "if: github.ref == 'refs/heads/main' && (steps.build.outcome == 'success' || steps.clippy.outcome == 'success')\n        uses: actions/cache/save@",
+            // Main, or a pull request that is not from a fork.
+            "    if: github.ref == 'refs/heads/main' || github.event.pull_request.head.repo.full_name == github.repository\n",
+            "fromJSON(github.event_name == 'pull_request' && '[\"unit\", \"integration\"]' ||",
+            "if: steps.build.outcome == 'success' || steps.clippy.outcome == 'success'\n        uses: actions/cache/save@",
+            // Main's own state is made from nothing.
+            "        id: earlier\n        if: github.event_name == 'pull_request' && ",
             // Post-merge checks read every run of a push to main.
             "        timeout-minutes: 15\n        continue-on-error: true\n",
         ],
     );
     assert_eq!(state.matches("actions/cache/save@").count(), 1);
+    assert_eq!(state.matches("actions/cache/restore@").count(), 4);
     assert!(!state.contains("permissions:\n      ") && !state.contains("secrets."));
     let settings = |text: &str| {
         text.lines()

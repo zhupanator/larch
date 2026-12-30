@@ -112,10 +112,10 @@
       "id": "compile-state",
       "key_output": "compile-state",
       "key_inputs": ["everything of coverage-target", "part of the test programs", "commit"],
-      "producer": "main-compile-state",
+      "producer": "compile-state",
       "validation": "rustc compares its state with the sources by content",
       "maximum_bytes": null,
-      "publication_event": "trusted-main"
+      "publication_event": "trusted-main, or a pull request for itself alone"
     },
     {
       "id": "rust-policy",

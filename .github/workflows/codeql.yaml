@@ -43,7 +43,8 @@ jobs:
           category: /language:${{ matrix.language }}
 
   # A scan with findings is green, so this job turns the run red. It stays red
-  # with each merge until the alert is closed.
+  # with each merge until the alert is closed. In test code an alert is a warning:
+  # nearly all of them are about made-up secrets.
   findings:
     needs: analyze
     runs-on: ubuntu-24.04
@@ -51,30 +52,44 @@ jobs:
     permissions:
       security-events: read
     steps:
-      - name: Refuse an open alert outside the tests
+      - name: Refuse a new alert outside the tests
         env:
           GH_TOKEN: ${{ github.token }}
-          # Open when this workflow came. Take a number out once its alert is closed.
+          # Outside the tests and open when this workflow came. Take a number out
+          # once its alert is closed.
           KNOWN_ALERTS: "5 279 384 385 386 389 390 391 400 401 404 407 412 413 428 430 431 432 433 448"
+          # The newest alert of that time.
+          LAST_OLD_ALERT: "479"
+        # The log is public and an alert is not. So it names an alert's number alone,
+        # and no message of gh or jq.
         run: |
           set -euo pipefail
-          alerts="$(gh api --paginate \
+          if ! gh api --paginate \
             "repos/$GITHUB_REPOSITORY/code-scanning/alerts?state=open&ref=refs/heads/main&per_page=100" \
-            --jq '.[] | "\(.number) \(.most_recent_instance.classifications | index("test") != null)"')"
+            2>/dev/null > "$RUNNER_TEMP/pages" \
+            || ! jq -rs '
+              def check(ok): if ok then . else error("unexpected") end;
+              check(length > 0) | map(check(type == "array")) | add | .[]
+              | check(.state == "open" and (.number | type == "number" and . > 0 and . == floor))
+              | .number as $number | .most_recent_instance.classifications
+              | check(type == "array" and all(.[]; type == "string"))
+              | "\($number) \(index("test") != null)"
+            ' "$RUNNER_TEMP/pages" 2>/dev/null > "$RUNNER_TEMP/alerts"; then
+            printf '::error::the open alerts could not be read\n'
+            exit 1
+          fi
           new=0
-          tests=0
           while read -r number in_test; do
-            case "$number $in_test" in
-              ' ') continue ;;
-              *' true') tests=$((tests + 1)); continue ;;
-            esac
+            page="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/security/code-scanning/$number"
+            if [ "$in_test" = true ]; then
+              [ "$number" -le "$LAST_OLD_ALERT" ] || printf '::warning::new alert %s in test code: %s\n' "$number" "$page"
+              continue
+            fi
             case " $KNOWN_ALERTS " in
               *" $number "*) continue ;;
             esac
             new=$((new + 1))
-            # The log is public and an alert is not, so it names the number alone.
-            printf '::error::code scanning alert %s is open: %s/%s/security/code-scanning/%s\n' \
-              "$number" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$number"
-          done <<< "$alerts"
-          printf '%s new alerts outside the tests, %s alerts in tests\n' "$new" "$tests"
+            printf '::error::new alert %s: %s\n' "$number" "$page"
+          done < "$RUNNER_TEMP/alerts"
+          printf '%s alerts are open, %s of them new outside the tests\n' "$(wc -l < "$RUNNER_TEMP/alerts" | tr -d ' ')" "$new"
           [ "$new" -eq 0 ]

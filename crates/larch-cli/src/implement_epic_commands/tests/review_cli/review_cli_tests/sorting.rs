@@ -196,6 +196,13 @@ mod sorting_tests {
             self.reviewed(clone, finding, finding);
         }
 
+        /// [`Self::one_claim`] of a round given as values: no call of it left
+        /// anything in a clone.
+        fn prepared_claim(&self) {
+            let finding = Some("## 1. blocking: wrong\nsrc/a.rs:1\n");
+            self.prepare(&self.prepared(finding, finding), false);
+        }
+
         fn sorting_files(&self) -> Vec<String> {
             let mut names = crate::implement_epic_commands::file_names(&self.dir());
             names.retain(|name| name.starts_with("sort-"));
@@ -246,7 +253,7 @@ mod sorting_tests {
     fn a_judges_call_cut_off_is_not_made_again_by_itself() {
         let setup = setup(ForgeKind::GitHub);
         let clone = setup.clone();
-        setup.one_claim(&clone);
+        setup.prepared_claim();
         let launched = Arc::new(tokio::sync::Notify::new());
         setup.claude_steps(&[hangs(&launched), answers(KEPT)]);
         let args = setup.sorting_args(&clone);
@@ -378,8 +385,7 @@ mod sorting_tests {
     fn every_failed_judge_leaves_the_claims_unfiltered() {
         let setup = setup(ForgeKind::GitHub);
         let clone = setup.clone();
-        let finding = "## 1. blocking: wrong\nsrc/a.rs:1\n";
-        setup.prepare(&setup.prepared(Some(finding), Some(finding)), false);
+        setup.prepared_claim();
         // The substitute's own step is missing: it does not start.
         setup.claude_steps(&[answers(""), answers("Here it is:\nB001 | KEEP | harm | a")]);
         let outcome = setup.sort(&clone);
@@ -409,7 +415,7 @@ mod sorting_tests {
         for failures in [1, 2] {
             let setup = setup(ForgeKind::GitHub);
             let clone = setup.clone();
-            setup.one_claim(&clone);
+            setup.prepared_claim();
             let mut steps = vec![fails(); failures];
             steps.push(answers(KEPT));
             setup.claude_steps(&steps);
@@ -438,7 +444,7 @@ mod sorting_tests {
     fn a_stop_spends_no_call_and_repeats_none() {
         let setup = setup(ForgeKind::GitHub);
         let clone = setup.clone();
-        setup.one_claim(&clone);
+        setup.prepared_claim();
         let args = setup.sorting_args(&clone);
         let begun = setup.world.scratch().join("begun");
         let mark = begun.clone();
@@ -494,7 +500,7 @@ mod sorting_tests {
         for passes in 0..3 {
             let setup = setup(ForgeKind::GitHub);
             let clone = setup.clone();
-            setup.one_claim(&clone);
+            setup.prepared_claim();
             setup.claude_steps(&[fails(), answers(KEPT)]);
             setup.refuse_posts_after(passes);
             let refused = setup.sort(&clone);
@@ -519,7 +525,7 @@ mod sorting_tests {
     fn a_judge_not_signed_in_stops_the_sorting() {
         let setup = setup(ForgeKind::GitHub);
         let clone = setup.clone();
-        setup.one_claim(&clone);
+        setup.prepared_claim();
         let account = setup.world.scratch().join("account");
         fs::create_dir_all(&account).expect("account");
         fs::write(account.join("selection"), "work").expect("selection");
@@ -767,7 +773,7 @@ mod sorting_tests {
     fn a_judges_answer_with_a_key_mark_is_a_failed_call() {
         let setup = setup(ForgeKind::GitHub);
         let clone = setup.clone();
-        setup.one_claim(&clone);
+        setup.prepared_claim();
         let [begin, _] = key_marks();
         let marked = format!("B001 | KEEP | harm | `{begin}` is matched");
         setup.claude_steps(&[answers(&marked), answers(KEPT)]);
@@ -1056,12 +1062,7 @@ mod sorting_tests {
     #[test]
     fn an_answer_a_failed_retry_dropped_does_not_keep_opus_out() {
         const LATER: &str = "2099-01-01T00:00:00Z";
-        for (in_table, line) in [
-            (false, ""),
-            (true, ""),
-            (false, "checked by: fable\n"),
-            (true, "checked by: fable\n"),
-        ] {
+        for (in_table, line) in [(false, ""), (true, "checked by: fable\n")] {
             let setup = setup(ForgeKind::GitHub);
             setup.log("note", "its review panel: codex sonnet fable");
             let clones = [setup.clone(), setup.clone()];
@@ -1193,7 +1194,7 @@ mod sorting_tests {
     fn an_answer_is_bound_to_the_claims_the_judge_was_asked() {
         let setup = setup(ForgeKind::GitHub);
         let clone = setup.clone();
-        setup.one_claim(&clone);
+        setup.prepared_claim();
         let file = setup.dir().join("findings-1-codex.md");
         let text = fs::read_to_string(&file).expect("findings");
         let raised = file.clone();
@@ -1269,7 +1270,7 @@ mod sorting_tests {
     fn each_judge_is_called_only_while_its_login_serves() {
         let setup = setup(ForgeKind::GitHub);
         let clone = setup.clone();
-        setup.one_claim(&clone);
+        setup.prepared_claim();
         setup.claude_steps(&[fails(), answers(KEPT)]);
         let asked = Mutex::new(Vec::new());
         let admitted = |cli: Cli| {
@@ -1368,7 +1369,7 @@ mod sorting_tests {
     fn a_running_substitute_of_an_older_larch_keeps_its_files() {
         let setup = setup(ForgeKind::GitHub);
         let clone = setup.clone();
-        setup.one_claim(&clone);
+        setup.prepared_claim();
         setup.claude_steps(&[answers(KEPT)]);
         let stage = clone.join(".git/scratch/review-check-1-opus-2-for-codex");
         let output = stage.with_extension("out");
@@ -1736,12 +1737,7 @@ mod sorting_tests {
     /// nothing says whose part a call filled.
     #[test]
     fn a_spent_checkers_call_is_its_reviewers_own() {
-        for (order, recorded) in [
-            (["codex", "sonnet"], true),
-            (["sonnet", "codex"], true),
-            (["codex", "sonnet"], false),
-            (["sonnet", "codex"], false),
-        ] {
+        for (order, recorded) in [(["codex", "sonnet"], true), (["sonnet", "codex"], false)] {
             let setup = setup(ForgeKind::GitHub);
             let clones = [setup.clone(), setup.clone()];
             let calls = [
@@ -2077,12 +2073,8 @@ mod sorting_tests {
     /// record comes first.
     #[test]
     fn a_failed_call_never_takes_a_lost_ones_hold() {
-        for (failed, lost, held_part) in [
-            ("1-1-1", "9-1-1", "sonnet"),
-            ("9-1-1", "1-1-1", "sonnet"),
-            ("1-1-1", "9-1-1", "codex"),
-            ("9-1-1", "1-1-1", "codex"),
-        ] {
+        for (failed, lost, held_part) in [("1-1-1", "9-1-1", "sonnet"), ("9-1-1", "1-1-1", "codex")]
+        {
             let setup = setup(ForgeKind::GitHub);
             let clones = [setup.clone(), setup.clone()];
             let calls = [

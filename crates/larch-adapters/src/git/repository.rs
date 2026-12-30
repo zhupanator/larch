@@ -2353,7 +2353,7 @@ mod tests {
                 .wrapping_add(1_442_695_040_888_963_407);
             usize::try_from(seed >> 33).expect("a small number") % below
         };
-        let (mut reached, mut unreached) = (0, 0);
+        let (mut reached, mut unreached, mut by_the_walk) = (0, 0, 0);
         for state in ["whole", "shallow", "a commit missing"] {
             let root = tempfile::tempdir().expect("root"); // lint-tempfile-dir: ok a disposable repository
             let repository = gix::init(root.path()).expect("init");
@@ -2400,9 +2400,15 @@ mod tests {
                         .any(|tip| reader.is_ancestor(tip, &from).ok() == Some(false));
                     assert_eq!(reader.any_unreached(&from, &tips), each, "{state}");
                     *(if each { &mut unreached } else { &mut reached }) += 1;
+                    if matches!(reader.first_unreached(&from, &tips), Ok(None)) {
+                        by_the_walk += 1;
+                    }
                 }
             }
         }
-        assert!(reached > 20 && unreached > 20, "{reached} {unreached}");
+        assert!(
+            reached > 20 && unreached > 20 && by_the_walk > 20,
+            "{reached} {unreached} {by_the_walk}"
+        );
     }
 }

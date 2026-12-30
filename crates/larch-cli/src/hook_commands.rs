@@ -2409,21 +2409,25 @@ mod tests {
                 .any(|message| message == SESSIONSTART_UNMERGED)
         };
         git(root, &["checkout", "--quiet", "main"]);
-        for merged in ["a", "b", "y", "z"] {
-            git(root, &["branch", merged, "main"]);
-        }
         git(root, &["branch", "-D", "topic"]);
+        for merged in ["b", "d", "x"] {
+            git(root, &["branch", merged, "main"]);
+            git(root, &["commit", "--quiet", "--allow-empty", "-m", merged]);
+        }
         assert!(!is_said());
-        git(root, &["checkout", "--quiet", "-b", "middle"]);
-        git(root, &["commit", "--quiet", "--allow-empty", "-m", "work"]);
-        assert!(!is_said());
-        git(root, &["checkout", "--quiet", "main"]);
-        assert!(is_said());
         let main = git(root, &["rev-parse", "main"]);
-        fs::write(root.join(".git/HEAD"), format!("{}\n", main.trim())).expect("detached HEAD");
-        assert!(is_said());
-        git(root, &["branch", "-D", "middle"]);
-        assert!(!is_said());
+        for unmerged in ["a", "c", "z"] {
+            git(root, &["checkout", "--quiet", "-b", unmerged]);
+            git(root, &["commit", "--quiet", "--allow-empty", "-m", "work"]);
+            assert!(!is_said(), "{unmerged} is checked out");
+            git(root, &["checkout", "--quiet", "main"]);
+            assert!(is_said(), "{unmerged}");
+            fs::write(root.join(".git/HEAD"), format!("{}\n", main.trim())).expect("HEAD");
+            assert!(is_said(), "{unmerged} with a detached HEAD");
+            git(root, &["checkout", "--quiet", "main"]);
+            git(root, &["branch", "-D", unmerged]);
+            assert!(!is_said(), "{unmerged} is gone");
+        }
     }
 
     #[test]

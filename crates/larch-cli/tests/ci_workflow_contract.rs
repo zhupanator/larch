@@ -2855,7 +2855,7 @@ fn main_from_nothing_checks_the_plain_larch_too() {
     assert!(!beside.contains(" run: "), "{beside}");
     let generated = "        if: ${{ !cancelled() && steps.larch.outcome == 'success' && matrix.part == 'generated' }}\n";
     assert_eq!(plain.matches(generated).count(), 2);
-    assert_eq!(plain.matches(" if:").count(), 4);
+    assert_eq!(plain.matches(" if:").count(), 5);
     assert_eq!(plain.matches("          name: plain-larch\n").count(), 2);
     for word in [
         "continue-on-error",
@@ -2886,11 +2886,16 @@ fn main_from_nothing_checks_the_plain_larch_too() {
     assert!(clippy.ends_with("\n        uses: ./.github/actions/rust-clippy"));
     assert_eq!(text(AFTER_MERGE), clippy);
 
-    // It runs the harness that the call above leaves out.
+    // It runs the harness that the call above leaves out. After a failure of that the
+    // release's checking program runs all the same, and `checks` waits for neither.
     let prompts = section(&plain, "\n  prompt-text:");
-    assert!(prompts.trim_end().ends_with(
-        "\n      - name: Run the harness of prompts and documents\n        run: make test-prompt-text"
-    ));
+    assert!(prompts.starts_with("\n    name: prompt-text and release-check\n    runs-on: "));
+    let (_, last) = prompts
+        .split_once("\n      - name: Run the harness of prompts and documents\n")
+        .expect("harness");
+    assert!(last.starts_with("        run: make test-prompt-text\n"));
+    assert!(last.contains("\n      - name: Build the release's checking program without the object stores and run it\n        if: ${{ !cancelled() }}\n        run: |\n          set -euo pipefail\n          cargo build --locked --package larch-adapters --no-default-features --bin larch-release-check\n"));
+    assert_eq!(plain.matches("larch-release-check release").count(), 1);
 }
 
 /// The shared `larch` is refused when it is missing, altered or of another commit.

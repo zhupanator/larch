@@ -762,7 +762,7 @@ fn only_test_builds_and_clippy_use_the_parallel_front_end() {
         &start,
         &[
             "          front_end_threads=8 &&\n",
-            "RUSTC_BOOTSTRAP=1 exec timeout --signal=KILL 240 \"$@\" -Zthreads=%s -Zallow-features=",
+            "RUSTC_BOOTSTRAP=1 exec timeout --signal=KILL 240 \"$@\" -Zthreads=%s -Zallow-features= -Ccodegen-units=",
         ],
     );
     let clippy = read(".github/actions/rust-clippy/action.yaml");
@@ -1043,7 +1043,7 @@ fn rust_dependency_cache_consumers_match_the_published_profile() {
         .collect::<Vec<_>>();
     assert_eq!(
         consumers,
-        ["rust-lint", "build", "rust-lint"]
+        ["rust-lint", "build", "prompt-text", "rust-lint"]
     );
     for id in ["rust-full-cache-candidates", "build"] {
         // The after-merge workflow has a `build` too.
@@ -1918,7 +1918,7 @@ fn the_after_merge_checks_leave_nothing_out() {
         &workflow,
         &[
             "  workflow_call:\n",
-            "make --keep-going -o build-larch-cli test-harnesses\n",
+            "make --keep-going -o build-larch-cli -o test-prompt-text test-harnesses\n",
             "scripts/larch.sh generate check\n",
             "scripts/larch.sh checks contains-pins --every-pin\n",
             "make rust-fmt\n",
@@ -1931,6 +1931,13 @@ fn the_after_merge_checks_leave_nothing_out() {
             "lintlang scan agents .claude/agents skills .claude/skills --min-severity high --fail-on fail\n",
         ],
     );
+
+    // It runs the harness that the call above leaves out.
+    let prompts = section(&workflow, "\n  prompt-text:");
+    assert!(prompts.contains(
+        "      - name: Run the harness of prompts and documents\n        run: make test-prompt-text\n"
+    ));
+    assert!(!prompts.contains(" if: ") && !prompts.contains("continue-on-error"));
 
     let policy = section(&read(".github/workflows/ci.yaml"), "\n  rust-full-policy:");
     assert_contains_all(

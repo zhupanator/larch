@@ -25,6 +25,7 @@ pub(in crate::implement_epic_commands::tests) mod recovering_tests {
         steps::{self, next},
     };
     use larch_core::implement_epic::{
+        advance::{ADVANCE_FILE, Advance, HEADINGS, TRANSFER_FILE, Transfer},
         blocks::write_block,
         forge::{ChangeState, ForgeKind},
         table::{StateTable, Step, StepKind, StepState, WaitingKind, WaitingRow},
@@ -476,6 +477,62 @@ pub(in crate::implement_epic_commands::tests) mod recovering_tests {
             assert_ne!(recorded, Vec::<String>::new());
             assert_eq!(recovered(&run, None)[0], "recovered session 1");
             assert_free(&run);
+        }
+    }
+
+    /// #9828: a step that went on without its owner when its session broke off
+    /// goes on in the next one, before its `advance` began and after.
+    #[test]
+    fn a_step_without_an_owner_goes_on_after_a_break() {
+        for (kind, begun) in KINDS
+            .into_iter()
+            .flat_map(|kind| [false, true].map(|begun| (kind, begun)))
+        {
+            let (looped, old) = first(kind);
+            agent(&looped, "s", "session 1", None, Says::Ended);
+            agent(&looped, "o", "s1 own", Some("s"), Says::Ended);
+            let n = names(kind);
+            let (pr, head) = (format!("{}{}7", n.app, n.change), "a".repeat(40));
+            let dir = old.dir.join("steps/s1");
+            fs::write(dir.join("brief-own.md"), "b\n").expect("brief");
+            aged(&dir.join("brief-own.md"), 1_000);
+            let headings = HEADINGS.map(|heading| format!("## {heading}\nnone\n"));
+            let made = Transfer::new(
+                ("run", "s1", "s1 own"),
+                vec![(pr.clone(), head.clone(), "main".to_owned())],
+                Vec::new(),
+                "",
+                &headings.concat(),
+            )
+            .expect("transfer");
+            let keep = |name: &str, text: String| fs::write(dir.join(name), text).expect("record");
+            keep(TRANSFER_FILE, serde_json::to_string(&made).expect("text"));
+            let more = format!(
+                "step: s1\nverdict: more\nmr: {pr}\nhead: {head}\nmerged: -\nlanding: -\napprovals: none\ndone_by: -\nred_after: 0\nrisk: -\nreviewers: -\ncontested: 0\nsettled: -\nrounds: 0\nblocking: -\nother: -\ncapped: 0\ndecided_alone: 0\nescalate: none\nfound: none\nnext: first review\nleft: none\n"
+            );
+            keep("handback.md", more);
+            lines(steps::record(&StepOnlyArgs {
+                run: old.dir.clone(),
+                step: "s1".to_owned(),
+            }));
+            if begun {
+                let cut = Advance::new("1".to_owned(), "advance-1".to_owned(), made);
+                keep(ADVANCE_FILE, serde_json::to_string(&cut).expect("text"));
+            }
+            assert!(lines(next(&old)).contains(&"advance s1".to_owned()));
+            // The broken session's checkpoint holds the record.
+            fs::write(old.dir.join("epic.md"), "x\n").expect("checkpoint");
+            break_off(&looped);
+
+            let run = session(&looped, kind, 2);
+            let mut table = run.table().expect("table");
+            table.steps[0].mr = vec![pr];
+            table.steps[0].head = vec![head];
+            run.save_table(&table).expect("table");
+            let printed = recovered(&run, None);
+            assert!(printed.contains(&"recovered".to_owned()), "{printed:?}");
+            let after = lines(next(&run));
+            assert!(after.contains(&"advance s1".to_owned()), "{after:?}");
         }
     }
 

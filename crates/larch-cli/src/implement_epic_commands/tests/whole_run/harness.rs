@@ -16,7 +16,8 @@ use super::{
 use crate::audit_epic_run_commands::audited::{Audited, audited};
 use crate::gitlab_service::with_test_gitlab;
 use crate::implement_epic_commands::{
-    ImplementEpicCommand, Outcome, ReviewFirstArgs, ReviewPanelArgs, Run, Verb,
+    AdvanceArgs, ImplementEpicCommand, Outcome, ReviewFirstArgs, ReviewPanelArgs, Run, Verb,
+    advancing::{Ports, advance_at},
     binding::{Pace, normalize_epic, set_test_checkout},
     bindings::{self, set_test_var, set_test_working_directories},
     cleaning::CLONES,
@@ -28,6 +29,7 @@ use crate::implement_epic_commands::{
     ledger::v2_loop_dir,
     looping::{LoopPlace, Stops, end_loop, prepare, record_answer, start_loop, steps_line},
     programs::set_test_programs,
+    recovering::may_act,
     refuse_protocol_one,
     review_cli::{panel::review_panel_holding, sorting},
     review_first::{
@@ -673,6 +675,25 @@ impl Harness {
     /// `review-first`, whose job runs here by its own command line and leaves
     /// the files that a job leaves.
     fn review_first(&self, args: &ReviewFirstArgs) -> Verb {
+        self.with_effects(&args.step, |effects, root| {
+            review_first_at(args, Some(root), effects)
+        })
+    }
+
+    /// `advance`, its review as [`Self::review_first`] runs it.
+    fn advance(&self, args: &AdvanceArgs) -> Verb {
+        self.with_effects(&args.step, |effects, root| {
+            let ports = Ports {
+                root: Some(root),
+                effects,
+                acting: &may_act,
+            };
+            advance_at(args, &ports)
+        })
+    }
+
+    /// `run` with the effects of a first review of `step` and the plugin's root.
+    fn with_effects(&self, step: &str, run: impl FnOnce(&Effects<'_>, &str) -> Verb) -> Verb {
         let start = |dir: &Path, name: &str, words: &[String]| {
             let words: Vec<&str> = words[2..].iter().map(String::as_str).collect();
             let jobs = dir.join("bgjob");
@@ -688,7 +709,7 @@ impl Harness {
                     write("stdout.log", done.lines.join("\n") + "\n");
                     write("result.env", job_result(name, done.code));
                     // Its brief forbids the read of this job's files.
-                    self.measure_wait(name, &args.step, &done, false);
+                    self.measure_wait(name, step, &done, false);
                 }
                 Err(cut) if cut.downcast_ref::<&str>() == Some(&CUT) => self.in_job.set(false),
                 Err(failure) => resume_unwind(failure),
@@ -702,7 +723,7 @@ impl Harness {
             ..EFFECTS
         };
         let root = running_root().display().to_string();
-        review_first_at(args, Some(&root), &effects)
+        run(&effects, &root)
     }
 
     /// The panel of `review-first`'s job, or, cut off, its first call alone.
@@ -898,6 +919,7 @@ impl Harness {
                 })
             }
             ImplementEpicCommand::ReviewFirst(first) => self.review_first(&first),
+            ImplementEpicCommand::Advance(advance) => self.advance(&advance),
             verb => dispatch_verb(verb),
         };
         if matches!(argv[0], "review-cli" | "review-panel") {

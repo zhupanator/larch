@@ -1588,7 +1588,7 @@ pub fn job_wait(args: &JobWaitArgs) -> Verb {
 /// The newest time of any file in a step directory or one level below it
 /// (a `bgjob` directory's status files count as progress), except the
 /// deadline and the hand-back.
-fn newest_progress(dir: &Path) -> Option<i64> {
+pub(super) fn newest_progress(dir: &Path) -> Option<i64> {
     let mut newest = None;
     for entry in fs::read_dir(dir).ok()?.flatten() {
         if matches!(entry.file_name().to_str(), Some("deadline" | "handback.md")) {
@@ -1715,8 +1715,18 @@ pub async fn watch_once(
             i64::try_from(settings.wake_seconds).unwrap_or(600),
         );
         renew(run, &renewals)?;
+        if let Event::Handback(step) = event {
+            return Ok(Outcome::ok(vec![format!("handback {step}")]));
+        }
+        // The steps that go on without an owner are watched with the owners
+        // (#9828).
+        if two {
+            let lines = super::advancing::watched(run, now, settings.wake_seconds)?;
+            if !lines.is_empty() {
+                return Ok(Outcome::ok(lines));
+            }
+        }
         match event {
-            Event::Handback(step) => return Ok(Outcome::ok(vec![format!("handback {step}")])),
             Event::Late(late) => {
                 run.write("last-wake", &format!("{now}\n"))?;
                 let lines = late
@@ -1725,7 +1735,7 @@ pub async fn watch_once(
                     .collect();
                 return Ok(Outcome::with_code(lines, EXIT_LATE));
             }
-            Event::Waiting => {}
+            Event::Handback(_) | Event::Waiting => {}
         }
         // A notice for the debugger (#9915): the session passes it on.
         let notices = super::debugging::watched(run)?;

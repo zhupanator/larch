@@ -22,20 +22,40 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
-/// The process-wide Tokio runtime owned by the CLI composition root.
+/// The most worker threads of one runtime.
+///
+/// Workers run only spawned tasks: the pipes of a child, connections, a signal
+/// watcher. `block_on` polls its own future on the calling thread, and
+/// `spawn_blocking` has threads of its own. A worker for each core, Tokio's
+/// default, would stay idle.
+const MAX_WORKERS: usize = 4;
+
+/// How many workers a runtime has on a machine with `cores`.
+const fn workers(cores: usize) -> usize {
+    if cores < MAX_WORKERS {
+        cores
+    } else {
+        MAX_WORKERS
+    }
+}
+
+/// A Tokio runtime for one command or one step of it.
 pub struct LarchRuntime {
     inner: Runtime,
 }
 
 impl LarchRuntime {
-    /// Build the production multi-thread runtime with all selected drivers.
+    /// Build the production multi-thread runtime with all selected drivers and
+    /// a worker for each core, up to `MAX_WORKERS`.
     ///
     /// # Errors
     ///
     /// Returns an operating-system error when Tokio cannot initialize a driver
     /// or worker thread.
     pub fn new() -> io::Result<Self> {
+        let cores = std::thread::available_parallelism().map_or(1, NonZeroUsize::get);
         Builder::new_multi_thread()
+            .worker_threads(workers(cores))
             .enable_all()
             .thread_name("larch-worker")
             .build()
@@ -543,6 +563,38 @@ mod tests {
     use std::future;
 
     use super::*;
+
+    #[test]
+    fn a_runtime_has_a_worker_for_each_core_but_at_most_four() {
+        assert_eq!([1, 2, 4, 5, 18].map(workers), [1, 2, 4, 4, 4]);
+        let runtime = LarchRuntime::new().expect("runtime should build");
+        assert!((1..=4).contains(&runtime.inner.metrics().num_workers()));
+    }
+
+    /// A signal watcher must see its signal while the command does something
+    /// synchronous, also beside more blocking tasks than there are workers.
+    #[test]
+    fn spawned_tasks_end_outside_block_on_beside_more_blocking_tasks_than_workers() {
+        let runtime = LarchRuntime::new().expect("runtime should build");
+        let (ended, ends) = std::sync::mpsc::channel();
+        for _ in 0..4 * MAX_WORKERS {
+            let ended = ended.clone();
+            runtime.spawn(async move {
+                std::thread::sleep(Duration::from_millis(10));
+                ended.send("blocked").expect("the test waits");
+            });
+        }
+        runtime.spawn(async move {
+            time::sleep(Duration::from_millis(1)).await;
+            ended.send("waited").expect("the test waits");
+        });
+        let mut ends: Vec<_> = (0..=4 * MAX_WORKERS)
+            .map(|_| ends.recv_timeout(Duration::from_mins(1)).expect("an end"))
+            .collect();
+        ends.sort_unstable();
+        assert_eq!(ends.pop(), Some("waited"));
+        assert_eq!(ends, ["blocked"; 4 * MAX_WORKERS]);
+    }
 
     #[test]
     fn cancellation_wins_over_a_ready_timeout() {

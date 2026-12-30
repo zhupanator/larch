@@ -1,0 +1,36 @@
+# What a transferred step (#9828) adds (+) and saves (-) against a clean first
+# review by `review-first` in the owner. The 18 waits for `advance` are the
+# session's `watch`, which it makes anyway while another owner works.
+# <change> <caller> <operation> <form> <what>
++2 session preparation command context
++2 session preparation command next
++2 session preparation command waiting-check
++1 session dispatch launch advance
++1 session dispatch launch land
++18 session collection wait advance
++2 session collection wait checkpoint
++3 session collection wait land
++1 session collection wait land-record
++1 session collection wait record
++1 session collection wait watch
++2 session collection read checkpoint
++1 session collection read land
++1 session collection read land-record
++1 session collection read record
++2 session recording launch checkpoint
++1 session recording launch land-record
++1 session recording launch record
+-2 owner dispatch command review-first
+-1 owner dispatch launch ci-wait
+-1 owner dispatch launch land
+-10 owner collection wait ci-wait
+-1 owner collection wait clean
+-3 owner collection wait land
+-8 owner collection wait review-first
+-1 owner collection read ci-wait
+-1 owner collection read clean
+-1 owner collection read land
+-1 owner recording command round-count
++1 owner recording command transfer
+-1 owner recording launch clean
++1 owner recording file evidence.md

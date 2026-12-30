@@ -42,6 +42,7 @@ use std::{
     collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
+    time::SystemTime,
 };
 
 pub fn draft(args: &DraftArgs) -> Verb {
@@ -321,6 +322,9 @@ pub(super) fn step_local(
     op: &Op,
 ) -> Result<(String, Effect), String> {
     let mut table = run.table()?;
+    if *op == Op::Start {
+        super::advancing::refuse_owner(run, named_step(&table, name)?)?;
+    }
     let mut lists = run.lists();
     let counted = if *op == Op::Start {
         count_start(run, &table, &lists.running, name)?
@@ -392,7 +396,7 @@ fn count_start(
 }
 
 /// The steps a scripted job of a live process holds, without an agent.
-fn scripted_steps(run: &Run, table: &StateTable) -> Vec<String> {
+pub(super) fn scripted_steps(run: &Run, table: &StateTable) -> Vec<String> {
     table
         .steps
         .iter()
@@ -642,8 +646,13 @@ pub fn next(run: &Run) -> Verb {
         Err(why) => (Some((0, Vec::new())), Some(why)),
     };
     let (recovering, mut held) = super::recovering::held(run)?;
-    let (unfinished, lines) = super::unfinished::held(run)?;
+    let (mut unfinished, lines) = super::unfinished::held(run)?;
     held.extend(lines);
+    let (operations, unsure) = super::advancing::operations(run, &table, &scripted);
+    for (name, line) in unsure {
+        larch_core::implement_epic::ops::add(&mut unfinished, &name);
+        held.push(line);
+    }
     let recovering: Vec<String> = recovering.into_iter().collect();
     let mut lines = scheduler::next(scheduler::Inputs {
         recovering: &recovering,
@@ -656,6 +665,7 @@ pub fn next(run: &Run) -> Verb {
         no_skill_steps: run.exists("no-skill-steps"),
         handed_back: &handed_back,
         scripted: &scripted,
+        operations: &operations,
         caps: &caps,
         limit: limit
             .as_ref()
@@ -1010,7 +1020,7 @@ fn step_brief(run: &Run, args: &BriefArgs, root: Option<&str>) -> Verb {
     let root = Some(root);
     let template = template_text(&args.template, role, root)?;
     let table = run.table()?;
-    let step = named_step(&table, &args.step)?;
+    let step = super::advancing::ownable(run, named_step(&table, &args.step)?, role)?;
     let dir = run.step_dir(&args.step)?;
     let mut values: BTreeMap<String, String> = BTreeMap::new();
     for text in &args.values {
@@ -1397,6 +1407,16 @@ fn owner_v2(
     Ok((number, line, start))
 }
 
+/// Whether a `next-phase` file `written` then is newer than each of the owner
+/// `briefs` in `dir`: no owner has gone past its phase since.
+pub(super) fn outlives(dir: &Path, written: SystemTime, briefs: &[(u32, &str)]) -> bool {
+    briefs.iter().all(|(_, name)| {
+        fs::metadata(dir.join(name))
+            .and_then(|meta| meta.modified())
+            .is_ok_and(|brief| written > brief)
+    })
+}
+
 /// Protocol 2: the start line a `next-phase` file gives a new owner started
 /// `--why more`, or `--why stale` when the file is newer than every other
 /// owner's brief in the step directory; `None` without one.
@@ -1415,11 +1435,7 @@ fn next_phase_start(
     };
     let counts = match why {
         Some("more") => true,
-        Some("stale") => briefs.iter().all(|(_, name)| {
-            fs::metadata(dir.join(name))
-                .and_then(|meta| meta.modified())
-                .is_ok_and(|brief| written > brief)
-        }),
+        Some("stale") => outlives(dir, written, briefs),
         _ => false,
     };
     if !counts {

@@ -114,6 +114,7 @@ impl GitHubRunForge<'_> {
                 }
             }
             (Some(_), None, _) | (None, _, None) => Ok(ClaimWrite::Lost),
+            // The repository was readable a moment ago, so the ref is gone.
             (None, None, Some(_)) => Ok(ClaimWrite::Gone),
             // Only a sure answer lets the caller go on as after a removal.
             (None, Some(now), Some(before)) => {

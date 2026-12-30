@@ -99,7 +99,8 @@ pub struct Seen {
 }
 
 impl From<&RedRun> for Seen {
-    /// The attempt that failed.
+    /// The newest attempt that can have failed: this one, or the one before
+    /// when this one has no result. Only its order counts.
     fn from(red: &RedRun) -> Self {
         let later = u32::from(!red.is_final());
         Self {

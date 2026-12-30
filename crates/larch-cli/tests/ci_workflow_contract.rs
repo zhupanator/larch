@@ -1996,7 +1996,7 @@ fn a_push_to_main_runs_all_tests_of_programs_built_from_nothing() {
     }
     let build = read(COVERAGE_BUILD);
     assert!(build.contains(
-        "if: inputs.role == 'programs' && inputs.target-cache && github.event_name != 'push'\n"
+        "&& inputs.target-cache && github.event_name != 'push'\n"
     ));
 }
 

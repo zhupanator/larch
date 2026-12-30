@@ -115,7 +115,7 @@ The Claude Code Bash tool does NOT preserve shell state between calls. Step 0 em
 
 Post-Step-0 fences have exactly one nonblank, noncomment physical line. Do not source `plugin-root.env` inline, source session pointers, export variables, use continuations, or add inline shell logic. The `LARCH_CLAUDE_PID="$PPID"` prefix on the Step 0 fence is a plain environment-variable-prefix assignment, not post-Step-0 shell logic. Put foreground markers, anti-halt reminders, and rationale in prose outside fences. Each fence is a thin launcher invocation.
 
-The two pre-bootstrap fences, Preflight and the initial Step 0 bootstrap, run before the launcher exists. Each is one call through `${CLAUDE_PLUGIN_ROOT}`, which Claude Code fills in when it loads this file. Give each optional value as shown: an empty `--repo` or `--upstream-repo` means that there is none.
+The three pre-bootstrap fences, the check of the default branch, Preflight and the initial Step 0 bootstrap, run before the launcher exists. Each is one call through `${CLAUDE_PLUGIN_ROOT}`, which Claude Code fills in when it loads this file. Give each optional value as shown: an empty `--repo` or `--upstream-repo` means that there is none.
 
 Sourcing full `session-env.sh` remains forbidden because it imports the whole namespace and can shadow caller state. Rust-owned `bootstrap invoke` emits the tmpdir-local launcher only after Step 0 `session write-env` succeeds, then `session write-implement-env` writes the PID-keyed stable launcher. All later script argv assembly belongs inside wrappers.
 

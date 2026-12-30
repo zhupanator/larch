@@ -31,18 +31,18 @@ Add `--may-merge` only when the person who started this run gave it the right to
 3. Commit in the worktree. Run the checks that the repository asks for before a push. Where they wait in a queue, use its class for a repair of the default branch. Push, and open a pull request to the default branch. Name the issues in `RED_MAIN_ISSUES` without a word that closes them.
 4. In the worktree, run `red-main review --change <number>`:
    - `agree`: go to step 5.
-   - `changes`: read the file `RED_MAIN_OUTPUT`, repair what it is right about, push, and review again.
+   - `changes`: read the file `RED_MAIN_OUTPUT`, repair what it is right about, then commit, check and push as in step 3, and review again.
    - `failed`: try once more with `--tool cursor`, then give up.
    - `limit`: give up.
 5. Run `red-main land --change <number>`, with `--may-merge` as above:
    - `merged`: go on with your own work. The next `enter` proves the repair or asks for another one.
    - `ready`: tell the person the pull request and `RED_MAIN_DETAIL`. Go on with your own work.
-   - `waiting`: run it again. After an hour, treat it as `ready`.
-   - `unfit`: repair what `RED_MAIN_DETAIL` says, then go back to step 4.
+   - `waiting`: GitHub has the merge and hasn't said how it ended. Go on with your own work. The next `enter` asks again.
+   - `unfit`: repair what `RED_MAIN_DETAIL` says, commit, check and push as in step 3, then go back to step 4.
    - `unreviewed`: go back to step 4.
 6. Remove the worktree.
 
-`not-mine` from any of these commands means that another session has the repair now. Leave it alone. On `unknown`, GitHub gave no usable answer: try again after a minute, and give up after the third time.
+`not-mine` from any of these commands means that another session has the repair now. Leave it alone. On `unknown`, GitHub gave no usable answer: try again after a minute. After the third time, give up; if `give-up` says `unknown` too, tell the person and go on.
 
 To give up, run `red-main give-up`, and tell the person why. Never leave the claim behind without that.
 
@@ -50,7 +50,7 @@ Run `review`, `land` and the checks of step 3 as larch bgjobs, as the calling sk
 
 ## When a merge waits
 
-Run `enter --wait-seconds 3000` as a job. On `green` or `none`, go on with the merge. On `mine`, repair, then ask again. On anything else, ask again, at most three times.
+Run `enter --wait-seconds 3000` as a job. On `green` or `none`, go on with the merge. On `mine`, repair, then ask again. On anything else, ask again, three times in all.
 
 Stop as for any merge that can't be done, and tell the person why, when:
 

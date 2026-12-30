@@ -60,7 +60,8 @@ at the same time:
    advisories are too, the dependency policy.
 5. With that build, all at once: the policy scan, `agent-sync`, `contains-pins`,
    plugin and bootstrap validation, the shell harnesses, and all tests with the
-   doctests.
+   doctests. The harness `test-prompt-text` is left out: it compiles and runs Rust
+   tests that are among all tests.
 6. After the policy scan and the tests, the 88% limit with CI's exclusions. The
    report counts only programs from this build. Cargo keeps earlier build
    artifacts and reuses them when their inputs match.
@@ -245,7 +246,15 @@ ends it at once. Until it can fetch `main`, it tries again every 30 s.
 
 All clones on the machine share one queue in `~/.cache/larch-validate/`, and
 requests take turns in the order asked. Equal requests are joined: the same
-commit, remote, contract and number of threads. A worker holds a file lock for
+commit, remote, contract and number of threads.
+
+A clone can go on to a later commit while its request waits. The next `make
+validate` puts that commit in the place of the earlier one, and `make
+validate-wait` says so at once. This is done for the same clone and branch, until
+the turn comes, unless somebody else asked for the earlier commit too. A
+measurement and a commit on no branch keep their place for themselves.
+
+A worker holds a file lock for
 its whole life, so a dead one is noticed without trusting a pid, and the next
 worker stops the programs that it left. A git or gh call that takes over 5
 minutes is stopped with what it started and fails the request, so it can't hold

@@ -110,7 +110,7 @@ On a successful merge-group run, an exact miss may stage a candidate artifact.
 The publisher uses `larch ci-timing merge-group-source`, a typed Actions
 operation, to prove that the newly landed `main` SHA has exactly one successful
 `CI` merge-group run for that SHA and that its `rust-coverage` aggregate,
-`rust-full shard 1` cache producer, and `rust-lint` cache producer succeeded.
+`rust-full cache candidates` cache producer, and `rust-lint` cache producer succeeded.
 The resolver accepts only a lowercase 40-character
 commit SHA, queries at most 100 completed `ci.yaml` merge-group runs filtered
 to that SHA, fails on missing or ambiguous evidence, and emits only that run's
@@ -133,7 +133,7 @@ Cache data is never an artifact-provenance substitute and a cache hit never
 skips correctness checks or artifact handoff.
 
 Before staging the coverage target candidate, the validation workflow uploads
-the coverage report and verified Linux executable, removes profile data,
+the verified Linux executable, removes profile data,
 reports, timing output, and workspace products, verifies that no workspace
 binary or test executable remains, and uploads its directory inventory. The
 publisher repeats executable digest and version checks for the pinned Cargo
@@ -160,6 +160,15 @@ read no artifact or cache from a pull request. They hold only `contents: read`.
 A coverage cache above its limit fails the job. The Cargo-input, coverage-tool, and `trusted-main-rust-policy`
 classes stay unpublished there, so CI downloads those inputs and Rust selection
 stays `full`. No pull-request artifact substitutes for a trusted producer.
+
+The `Main compile state` workflow saves rustc's incremental state of the three
+builds of test programs, one for each part and hour, under keys that hold the
+toolchain, the compiler settings and the dependencies. It runs for a push to
+`main` or a manual run on `main`, refuses every other ref, and has only
+`contents: read`. No workflow that a pull request runs saves a cache. The state
+holds no program and none of Cargo's fingerprints, so Cargo still calls rustc for
+each of larch's crates, and rustc compares its sources by content. Release builds
+do not use it.
 
 GitHub [scopes each cache to the ref that created it](https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching).
 A run can restore caches from its own ref, a pull request's base branch, and the
@@ -236,47 +245,36 @@ scan as independent required steps. Its named workflow steps and cache-hit summa
 record the checkout, preparation, working-tree, and history timing phases for
 cold and warm comparisons.
 
-Each `rust-full-shards` coverage job builds the `larch` CLI under the same
-instrumented target directory and Cargo test profile as its full workspace
-test partition. Every cell uploads a uniquely named LCOV artifact. Shard 1 is
-the only cell permitted to run plugin validation or stage cache candidates.
-It also runs the bootstrap integration harness with the coverage-target
-executable after verifying that executable's checksum and version. The
-parallel `rust-full-policy` job installs only the pinned coverage tool, builds
-an instrumented `larch` binary without the workspace test executables, runs the
-single repository-policy scan, and uploads distinct LCOV and per-rule timing
-artifacts. The selected `rust-partial` and `rust-skip` producers run the same
-bootstrap integration contract with their candidate-built or trusted-main
-executable. Every selected producer runs lifecycle start/finalize through
-`scripts/larch.sh`, proves profiles cannot escape into the temporary client
-repository, and runs the findings-classification contract before the stable
-`rust-coverage` check can pass. In full mode, the parallel
-`rust-full-lcov-tool` job installs the exact pinned Ubuntu LCOV package. It
-refreshes package indexes and installs from the runner's Ubuntu archive source
-alone, so a third-party repository on the runner image can neither supply the
-package nor fail the job. It archives only files owned by that package and the
-dependencies installed or updated by the same transaction. It rejects unsafe package paths, verifies the
-extracted LCOV 2.0 runtime, and uploads its archive, package inventory,
-exact-version metadata, and SHA-256 manifest under the fixed coverage prefix.
+Three jobs of each run build the coverage-instrumented test programs and `larch`
+from the checked-out commit. Each uploads an archive with the commit, SHA-256
+checksums, and the pinned test tools whose checksums it verified. The jobs that
+run these programs download them by name from their own run alone: no step names
+a run ID or a token, and `actions/download-artifact` then sees no other run. They
+refuse a missing file, a wrong checksum, another commit, and a set of programs
+that lacks a test target of the workspace or has one twice. No archive becomes a
+cache. The jobs hold only `contents: read`.
 
-The stable `rust-coverage` job first requires the complete matrix, policy job,
-and runtime preparation to pass. It downloads all same-run coverage inputs with
-one fixed prefix. Before extraction it requires the exact four regular,
-non-symlink tool files, verifies every checksum and the pinned version metadata,
-caps the archive at 64 MiB and 16,384 entries, and rejects absolute or
-parent-traversing archive paths. The resolved executable must remain inside the
-extraction root and report the expected LCOV 2.0 package version. The job also
-requires the exact policy and numbered shard paths and rejects any report count
-other than one more than the configured test-shard count. Every report must be
-regular and non-symlink. The prepared LCOV runtime merges those inputs through
-its parallel add-tracefile path. The 88% line threshold is then
-calculated from LCOV's generated `LF` and `LH` totals in the merged report, and
-malformed totals fail closed. The job uploads only that merged report under the
-legacy stable artifact and member names.
+`rust-full-policy` is the only job that runs plugin validation. It also runs the
+bootstrap integration harness with the coverage-target executable after
+verifying that executable's checksum and version, and the single
+repository-policy scan. The selected `rust-partial` and `rust-skip` producers
+run the same bootstrap integration contract with their candidate-built or
+trusted-main executable. Every selected producer runs lifecycle start/finalize
+through `scripts/larch.sh`, proves profiles cannot escape into the temporary
+client repository, and runs the findings-classification contract before the
+required checks can pass.
 
-On an exact Rust-policy miss, shard 1 of a successful full-mode merge-group
+The stable `rust-coverage` job first requires the builds, the complete matrix
+and the policy job to pass. It downloads the counters of this run by a fixed
+prefix, requires exactly those of the policy job and of each numbered shard, and
+makes one report with the pinned `cargo-llvm-cov`. A workspace crate without a
+line in the report fails it. The 88% line threshold is calculated from the
+report's `LF` and `LH` totals, and malformed totals fail closed. The job uploads
+the report under the legacy stable artifact and member names.
+
+On an exact Rust-policy miss, `rust-full-cache-candidates` of a successful full-mode merge-group
 run stages and verifies a policy-cache candidate after the coverage target has
-been pruned. No other shard can stage or upload that candidate. Shard 1 verifies
+been pruned. No other job can stage or upload that candidate. It verifies
 the preserved integration artifact's regular-file shape,
 existing SHA-256, Rust-input digest, source SHA, and version before copying it,
 then proves the staged executable against that same checksum. Its internal
@@ -288,10 +286,10 @@ rewrites that one provenance field to `refs/heads/main` and rechecks the bundle.
 The `trusted-main-rust-policy` cache is a distinct executable cache, not a
 compiler-output cache or an artifact-provenance substitute. Only the trusted
 publisher may save it, and only after an exact successful merge-group source
-for the newly landed `main` SHA produced the shard-1 coverage binary and the
-stable aggregate proved both its plugin validation and the same-SHA policy
-job. Its exact key binds the runner OS and architecture plus tracked crate Rust
-sources (not generated target output),
+for the newly landed `main` SHA produced the coverage binary in its
+`rust-full cache candidates` job and the stable aggregate proved the same-SHA
+policy job, which runs the plugin validation. Its exact key binds the runner OS
+and architecture plus tracked crate Rust sources (not generated target output),
 root and crate manifests, root or crate build scripts, lockfile, toolchain, and
 Cargo configuration. It has no restore-key fallback.
 For a pull request, the isolated base checkout's trusted cache-key action

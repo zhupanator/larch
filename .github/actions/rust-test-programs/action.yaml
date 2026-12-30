@@ -1,0 +1,78 @@
+name: Rust test programs
+description: Unpack the coverage-built test programs, larch and the test tools that this run built from this commit.
+
+inputs:
+  programs:
+    description: The parts to unpack, joined by `|`.
+    required: true
+  fetched:
+    description: The outcome of the caller's own fetch, which has a time limit. A step in here can't have one.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Remove what a broken fetch left
+      if: inputs.fetched != 'success'
+      shell: bash
+      run: rm -rf -- "$RUNNER_TEMP/rust-test-programs"
+    # Without a run ID the action sees only the artifacts of its own run.
+    - name: Download the Rust test programs of this run
+      if: inputs.fetched != 'success'
+      uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      with:
+        pattern: rust-test-programs-@(${{ inputs.programs }})
+        path: ${{ runner.temp }}/rust-test-programs
+        merge-multiple: true
+    - name: Unpack the Rust test programs
+      env:
+        PROGRAMS: ${{ inputs.programs }}
+      shell: bash
+      run: |
+        set -euo pipefail
+        # Some tests start Cargo or rustc.
+        rustc --version &
+        toolchain=$!
+        source="$RUNNER_TEMP/rust-test-programs"
+        target="$GITHUB_WORKSPACE/target/llvm-cov-target"
+        mkdir -p "$target" "$HOME/.cargo/bin"
+        IFS='|' read -r -a parts <<< "$PROGRAMS"
+        binaries=()
+        for part in "${parts[@]}"; do
+          for file in "$part.commit" "$part.sha256" "$part.tar.zst" "$part.tools.tar.zst"; do
+            test -f "$source/$file" || { printf '::error::this run left no %s\n' "$file"; exit 1; }
+          done
+          (cd "$source" && sha256sum --check --strict "$part.sha256")
+          test "$(< "$source/$part.commit")" = "$GITHUB_SHA" || {
+            printf '::error::the %s test programs are of another commit\n' "$part"
+            exit 1
+          }
+          tar --zstd -xf "$source/$part.tar.zst" -C "$target" --strip-components=1 target
+          mv "$target/nextest/binaries-metadata.json" "$RUNNER_TEMP/$part-binaries.json"
+          mv "$target/nextest/cargo-metadata.json" "$RUNNER_TEMP/$part-cargo.json"
+          cmp "$RUNNER_TEMP/$part-cargo.json" "$RUNNER_TEMP/${parts[0]}-cargo.json"
+          binaries+=("$RUNNER_TEMP/$part-binaries.json")
+        done
+        wait "$toolchain"
+        tar --zstd -xf "$source/${parts[0]}.tools.tar.zst" -C "$HOME/.cargo/bin"
+        cp "$RUNNER_TEMP/${parts[0]}-cargo.json" "$target/nextest/cargo-metadata.json"
+        # One list of test programs for nextest, so that a shard is one hash
+        # partition of all tests, however many archives there are.
+        jq -s '
+          def merge($b): if type == "object" and ($b | type) == "object"
+            then reduce ($b | keys_unsorted[]) as $k (.; .[$k] = (if has($k) then .[$k] | merge($b[$k]) else $b[$k] end))
+            elif type == "array" then . + $b | unique else $b end;
+          ([.[]["rust-binaries"] | length] | add) as $programs
+          | reduce .[1:][] as $part (.[0]; merge($part))
+          | if (.["rust-binaries"] | length) == $programs then . else error("a test program is in two archives") end
+        ' "${binaries[@]}" > "$target/nextest/binaries-metadata.json"
+        if [ "${#parts[@]}" -eq 3 ]; then
+          # Every target of the workspace that has tests is in one archive.
+          jq --slurpfile built "$target/nextest/binaries-metadata.json" '
+            (.workspace_members as $members | [.packages[] | select(.id | IN($members[])) | .name as $package | .targets[] | select(.test)
+              | if .kind[0] == "bin" then "\($package)::bin/\(.name)" elif .kind[0] == "test" then "\($package)::\(.name)"
+                elif .kind[0] | IN("lib", "rlib", "proc-macro") then $package else "\($package)::\(.kind[0])/\(.name)" end] | sort) as $wanted
+            | ($built[0]["rust-binaries"] | keys) as $found
+            | if $found == $wanted then empty else error("test programs: missing \($wanted - $found), unknown \($found - $wanted)") end
+          ' "$target/nextest/cargo-metadata.json"
+        fi

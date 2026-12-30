@@ -1581,27 +1581,35 @@ jobs:
             mkdir -p "$out/../fingerprint"
           done
           # cargo-llvm-cov picks the programs of a report. This one, of a single small
-          # run, is made to learn its call of llvm-cov, and to compare below.
+          # run, is made to learn its call of llvm-cov, and to compare below. The rest
+          # begins as soon as the call is known.
           LLVM_PROFILE_FILE="$target/larch-0.profraw" "$target/debug/larch" --version
+          mkfifo "$RUNNER_TEMP/called"
+          exec 3<> "$RUNNER_TEMP/called"
           cat > "$RUNNER_TEMP/llvm-cov" <<'SCRIPT'
           #!/bin/bash
           printf '%s\n' "$@" > "$KIT/arguments"
+          echo > "$RUNNER_TEMP/called"
           exec "$REAL_LLVM_COV" "$@"
           SCRIPT
           chmod +x "$RUNNER_TEMP/llvm-cov"
           LLVM_COV="$RUNNER_TEMP/llvm-cov" LLVM_PROFDATA="$tools/llvm-profdata" \
             cargo llvm-cov report --ignore-filename-regex "$RUST_COVERAGE_IGNORE_REGEX" \
-            --lcov --output-path "$RUNNER_TEMP/whole.info"
+            --lcov --output-path "$RUNNER_TEMP/whole.info" &
+          whole=$!
+          read -r -t 60 -u 3 || { printf '::error::cargo-llvm-cov called no llvm-cov\n'; exit 1; }
           grep -qxF -- "-instr-profile=$target/larch.profdata" "$KIT/arguments"
           awk 'object { print; object = 0 } $0 == "-object" { object = 1 }' "$KIT/arguments" > "$KIT/objects"
           test -s "$KIT/objects"
           # Paths from here, which the last job uses in the same way.
           if grep -v '^target/llvm-cov-target/' "$KIT/objects"; then exit 1; fi
-          while IFS= read -r object; do
-            mkdir -p "$KIT/programs/$(dirname "$object")"
-            "$tools/llvm-objcopy" --only-section=__llvm_covfun --only-section=__llvm_covmap \
-              --only-section=__llvm_prf_names "$object" "$KIT/programs/$object"
-          done < "$KIT/objects"
+          keep() {
+            mkdir -p "$KIT/programs/$(dirname "$1")"
+            "$(dirname "$REAL_LLVM_COV")/llvm-objcopy" --only-section=__llvm_covfun \
+              --only-section=__llvm_covmap --only-section=__llvm_prf_names "$1" "$KIT/programs/$1"
+          }
+          export -f keep
+          xargs -d '\n' -n 1 -P 4 bash -euo pipefail -c 'keep "$1"' keep < "$KIT/objects"
           cp "$tools/llvm-cov" "$tools/llvm-profdata" "$KIT/bin/"
           ldd "$tools/llvm-cov" "$tools/llvm-profdata" | awk '$1 ~ /^libLLVM/ { print $3 }' | sort -u > "$RUNNER_TEMP/libraries"
           while IFS= read -r library; do cp -L "$library" "$KIT/lib/"; done < "$RUNNER_TEMP/libraries"
@@ -1612,12 +1620,15 @@ jobs:
           printf '%s\n' "$GITHUB_SHA" > "$KIT/commit"
           # The kept sections must give the same report as the whole programs.
           mapfile -t arguments < "$KIT/arguments"
+          tar -cf - -C "$KIT" . | zstd -T0 -q -o "$RUNNER_TEMP/rust-coverage-report.tar.zst" &
+          packed=$!
           (cd "$KIT/programs" && LD_LIBRARY_PATH="$KIT/lib" "$KIT/bin/llvm-cov" "${arguments[@]}") > "$RUNNER_TEMP/kept.info"
+          wait "$whole"
+          wait "$packed"
           grep -q '^LF:' "$RUNNER_TEMP/whole.info"
           # cargo-llvm-cov leaves out the last line end.
           printf '\n' >> "$RUNNER_TEMP/whole.info"
           cmp "$RUNNER_TEMP/whole.info" "$RUNNER_TEMP/kept.info"
-          tar --zstd -cf "$RUNNER_TEMP/rust-coverage-report.tar.zst" -C "$KIT" .
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: rust-coverage-report
@@ -1815,6 +1826,7 @@ jobs:
         with:
           name: rust-coverage-lcov
           path: ${{ runner.temp }}/lcov.info
+          compression-level: 1
           if-no-files-found: error
           overwrite: false
 

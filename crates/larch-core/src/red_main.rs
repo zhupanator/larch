@@ -4,6 +4,7 @@
 //! They serve comparison and display alone.
 
 pub mod claim;
+pub mod issue;
 
 use crate::{
     WorkflowRun, implement_epic::ci::github_reported_needs, logging_util::sanitize_diagnostic_line,

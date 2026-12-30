@@ -441,7 +441,7 @@ pub(in crate::implement_epic_commands::tests) mod overflow_parts_tests {
 
     /// Acceptance 5: a second checkpoint that fails after posting the first
     /// of two new `state` comments leaves the epic as the first wrote it; a
-    /// third deletes the orphan and both old comments.
+    /// third deletes the orphan and both old comments, and no stranger's.
     fn two_comment_part(kind: ForgeKind) {
         let n = names(kind);
         let first = table(&n, 100, 700);
@@ -483,10 +483,12 @@ pub(in crate::implement_epic_commands::tests) mod overflow_parts_tests {
         }));
         assert_eq!(started(&read).table().expect("table").steps, first.steps);
 
+        add_strangers_part(&world);
         let deleted = calls(&world, "delete-comment ");
         checkpoint(&world).expect("third");
         assert_eq!(calls(&world, "delete-comment ") - deleted, 3);
-        let kept = part_ids(&world);
+        let mut kept = part_ids(&world);
+        assert_eq!(kept.remove(0), "77", "the stranger's comment stays");
         assert_eq!(kept.len(), 2);
         assert_eq!(listed_ids(&world), kept);
         assert!(kept.iter().all(|id| !after.contains(id)));
@@ -577,6 +579,7 @@ pub(in crate::implement_epic_commands::tests) mod overflow_parts_tests {
         world.run.save_table(&rows).expect("table");
         checkpoint(&world).expect("corrected");
         assert_eq!(part_ids(&world), first, "the same parts");
+        assert_eq!(listed_ids(&world), first);
     }
 
     /// Acceptance 6: a listed part deleted or edited by hand fails every
@@ -727,6 +730,25 @@ pub(in crate::implement_epic_commands::tests) mod overflow_parts_tests {
         assert_eq!(block(&unfolded, "state"), block(&composed, "state"));
     }
 
+    /// A part comment, `77`, of somebody who may not write the epic.
+    fn add_strangers_part(world: &World) {
+        let epic = epic(world);
+        let mut state = world.forge.state();
+        let issue = state.issues.get_mut(&epic).expect("epic");
+        issue.comments.push(Comment {
+            id: "77".to_owned(),
+            author: "stranger".to_owned(),
+            author_id: String::new(),
+            trusted: false,
+            body: format!(
+                "{}\nnot ours\n```text\nx\n```\n",
+                parts::part_marker("state", 1, 1)
+            ),
+            created_at: String::new(),
+            system: false,
+        });
+    }
+
     fn continuation(lines: usize, width: usize) -> String {
         let mut text = "#### Where the run stands\n".to_owned();
         for index in 0..lines {
@@ -763,25 +785,7 @@ pub(in crate::implement_epic_commands::tests) mod overflow_parts_tests {
             "{looped:?}"
         );
         assert_eq!(steps_line(&body(&world), 1), Err(refusal.to_owned()));
-        world
-            .forge
-            .state()
-            .issues
-            .get_mut(n.epic)
-            .expect("epic")
-            .comments
-            .push(Comment {
-                id: "77".to_owned(),
-                author: "stranger".to_owned(),
-                author_id: String::new(),
-                trusted: false,
-                body: format!(
-                    "{}\nnot ours\n```text\nx\n```\n",
-                    parts::part_marker("state", 1, 1)
-                ),
-                created_at: String::new(),
-                system: false,
-            });
+        add_strangers_part(&world);
 
         world
             .run

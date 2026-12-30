@@ -566,6 +566,34 @@ verify_download_set() {
     [ "$count" -eq 3 ] || die "download staging does not contain exactly three requested assets"
 }
 
+# The archive that a preflight verified, for the installation that follows it. The
+# installation trusts nothing here: it verifies the archive as a downloaded one.
+# There is one at most, and a failure to keep it only means another download.
+keep_preflighted() {
+    local kept_dir="$plugin_data/preflighted"
+    if ! { rm -rf -- "$kept_dir" && mkdir -m 700 "$kept_dir" && mv -- "$1" "$kept_dir/"; }; then
+        printf 'larch bootstrap: the verified archive could not be kept for the installation\n' >&2
+    fi
+}
+
+# Copy the kept archive to $1 in private staging, or fail when there is none. A copy
+# is a file that nobody else has open or linked. No release is near 256 MiB.
+take_preflighted() {
+    local kept_dir="$plugin_data/preflighted"
+    local kept="$kept_dir/${1##*/}"
+    local size=""
+    # `-L` first: the other tests look at the target of a link.
+    [ ! -L "$kept_dir" ] && [ -d "$kept_dir" ] || return 1
+    [ ! -L "$kept" ] && [ -f "$kept" ] || return 1
+    size="$(wc -c < "$kept" | tr -d '[:space:]')" || return 1
+    if [ "$size" -le 268435456 ] && cp -- "$kept" "$1" && [ -f "$1" ] && [ ! -L "$1" ]; then
+        rm -rf -- "$kept_dir" || true
+        return 0
+    fi
+    rm -rf -- "$1"
+    return 1
+}
+
 install_release_binary() {
     local version="$1"
     local target="$2"
@@ -601,12 +629,23 @@ install_release_binary() {
 
     download_dir="$stage_dir/download"
     mkdir "$download_dir"
-    signed_in_gh release download "$tag" --repo "$RELEASE_REPO" --dir "$download_dir" \
-        --pattern "$manifest_name" --pattern "$checksums_name" --pattern "$archive_name"
-    verify_download_set "$download_dir" "$manifest_name" "$checksums_name" "$archive_name"
     manifest_path="$download_dir/$manifest_name"
     checksums_path="$download_dir/$checksums_name"
     archive_path="$download_dir/$archive_name"
+    if [ "$publish_binary" = true ] && take_preflighted "$archive_path"; then
+        signed_in_gh release download "$tag" --repo "$RELEASE_REPO" --dir "$download_dir" \
+            --pattern "$manifest_name" --pattern "$checksums_name"
+        # Its record in the checksum file is checked below, as for a download.
+        if ! awk -v name="$archive_name" -v digest="$(sha256_file "$archive_path")" \
+            '$1 == digest && $2 == name { found = 1 } END { exit !found }' "$checksums_path"; then
+            rm -f -- "$archive_path"
+            signed_in_gh release download "$tag" --repo "$RELEASE_REPO" --dir "$download_dir" --pattern "$archive_name"
+        fi
+    else
+        signed_in_gh release download "$tag" --repo "$RELEASE_REPO" --dir "$download_dir" \
+            --pattern "$manifest_name" --pattern "$checksums_name" --pattern "$archive_name"
+    fi
+    verify_download_set "$download_dir" "$manifest_name" "$checksums_name" "$archive_name"
 
     signed_in_gh attestation verify "$manifest_path" --repo "$RELEASE_REPO" --signer-workflow "$RELEASE_WORKFLOW" \
         --source-ref "refs/tags/$tag" --source-digest "$source_commit" --deny-self-hosted-runners >/dev/null
@@ -695,6 +734,9 @@ preflight_release() {
     esac
     [ -d "$stage_dir" ] && [ ! -L "$stage_dir" ] || die "release preflight staging path is unsafe"
     install_release_binary "$version" "$target" false "$verify_pin"
+    if [ "$verify_pin" = true ]; then
+        keep_preflighted "$stage_dir/download/larch-v$version-$target.tar.gz"
+    fi
     printf 'LARCH_PREFLIGHT_VERSION=%s\n' "$version"
     if [ "$verify_pin" = false ]; then
         printf 'LARCH_RELEASE_EXECUTABLE=%s\n' "$(sha256_file "$stage_dir/larch.staged")"

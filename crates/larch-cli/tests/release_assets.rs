@@ -167,9 +167,9 @@ impl SignedRelease {
             &bin.join("gh"),
             &format!(
                 r#"#!/bin/bash
-all="$*" repo="" workflow="" dir=""
+all="$*" repo="" workflow="" dir="" patterns=()
 while [ $# -gt 0 ]; do
-  case "$1" in --repo) repo="$2" ;; --signer-workflow) workflow="$2" ;; --dir) dir="$2" ;; esac
+  case "$1" in --repo) repo="$2" ;; --signer-workflow) workflow="$2" ;; --dir) dir="$2" ;; --pattern) patterns+=("$2") ;; esac
   shift
 done
 case "$all" in
@@ -178,8 +178,10 @@ case "$all" in
   'release view {TAG} '*)
     printf '%s\n' {TAG} true false false
     ls '{served}' ;;
-  'release download {TAG} '*) cp '{served}'/* "$dir" ;;
+  'release download {TAG} '*)
+    for name in "${{patterns[@]}}"; do echo "$name" >> "$HOME/downloads"; cp '{served}'/"$name" "$dir"; done ;;
   'attestation verify '*' --source-ref refs/tags/{TAG} --source-digest {SOURCE_COMMIT} --deny-self-hosted-runners')
+    if [ -f "$HOME/refused" ] && [[ "$all" == *"$(cat "$HOME/refused")"* ]]; then echo refused >&2; exit 1; fi
     [ "$repo" = "$BUILT" ] && [ "$workflow" = "$BUILT/.github/workflows/rust-release-assets.yaml" ] ;;
   'api repos/'*'/commits/{TAG} '*|'api repos/'*'/git/ref/heads/stable '*) echo {SOURCE_COMMIT} ;;
   *) echo "unexpected: gh $all" >&2; exit 64 ;;
@@ -262,6 +264,87 @@ fn the_bootstrap_installs_only_releases_of_the_trusted_repository() {
         !release.root.join("accounts").exists(),
         "the plugin isn't in Claude's cache"
     );
+}
+
+/// The installation after a preflight verifies and unpacks the archive that the
+/// preflight kept, and downloads its own when there is no such file.
+#[cfg(unix)]
+#[test]
+fn an_installation_uses_the_archive_of_its_preflight_again() {
+    use std::os::unix::fs::PermissionsExt;
+    type Change = fn(&Path);
+    const TRUSTED: &str = "zhupanator/larch";
+    let archive = format!("larch-v{VERSION}-{}.tar.gz", TARGETS[0]);
+    let downloads = |release: &SignedRelease| {
+        let said = fs::read_to_string(release.root.join("downloads")).expect("downloads");
+        said.lines().filter(|name| *name == archive).count()
+    };
+    let changes: [(&str, Change, usize); 6] = [
+        ("unchanged", |_| {}, 1),
+        ("another archive", |kept| fs::write(kept, "another").expect("write"), 2),
+        ("no archive", |kept| fs::remove_file(kept).expect("remove"), 2),
+        (
+            "far too large",
+            |kept| {
+                let file = fs::File::options().write(true).open(kept).expect("open");
+                file.set_len(1 << 40).expect("grow");
+            },
+            2,
+        ),
+        (
+            "a link to the archive",
+            |kept| {
+                let real = kept.with_extension("real");
+                fs::rename(kept, &real).expect("rename");
+                std::os::unix::fs::symlink(real, kept).expect("link");
+            },
+            2,
+        ),
+        (
+            "a link to the directory",
+            |kept| {
+                let directory = kept.parent().expect("directory");
+                let real = directory.with_extension("real");
+                fs::rename(directory, &real).expect("rename");
+                std::os::unix::fs::symlink(real, directory).expect("link");
+            },
+            2,
+        ),
+    ];
+    let release = SignedRelease::new();
+    let (data, installed) = (release.root.join("data"), release.root.join("plugin/bin/larch"));
+    let directory = data.join("preflighted");
+    let preflight = || {
+        let output = release.bootstrap(TRUSTED, TRUSTED, &["--preflight-release", VERSION]);
+        assert!(output.status.success(), "{output:?}");
+    };
+    // A preflight replaces what the one before it kept.
+    fs::create_dir_all(&directory).expect("directory");
+    fs::write(directory.join("earlier"), "").expect("earlier");
+    for (case, change, expected) in changes {
+        fs::write(release.root.join("downloads"), "").expect("reset");
+        preflight();
+        assert_eq!(fs::read_dir(&directory).expect("kept").count(), 1);
+        let mode = fs::metadata(&directory).expect("mode").permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+
+        change(&directory.join(&archive));
+        let install = release.bootstrap(TRUSTED, TRUSTED, &["--version"]);
+        assert!(install.status.success(), "{case}: {install:?}");
+        assert_eq!(String::from_utf8_lossy(&install.stdout), format!("larch {VERSION}\n"));
+        assert_eq!(downloads(&release), expected, "{case}");
+        fs::remove_file(&installed).expect("remove the installation");
+    }
+
+    // The kept archive needs its attestation as a downloaded one does.
+    fs::write(release.root.join("downloads"), "").expect("reset");
+    preflight();
+    fs::write(release.root.join("refused"), format!("/download/{archive} ")).expect("refuse");
+    let install = release.bootstrap(TRUSTED, TRUSTED, &["--version"]);
+    assert_eq!(install.status.code(), Some(1), "{install:?}");
+    assert!(String::from_utf8_lossy(&install.stderr).contains("refused"), "{install:?}");
+    assert_eq!(downloads(&release), 1, "the refused archive was the kept one");
+    assert!(!installed.exists());
 }
 
 /// The release before it makes the upgrade, and doesn't know this one's

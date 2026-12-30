@@ -1532,6 +1532,7 @@ fn cache_keys(event: &str, version_line: &str, serde: &str) -> (Vec<String>, Vec
         "AGENT_LINT_VERSION",
         "AGNIX_VERSION",
         "CARGO_INPUTS_HASH",
+        "CODEQL_HASH",
         "GITLEAKS_BINARY_SHA256",
         "GITLEAKS_VERSION",
         "PIP_AGENT_LINTERS_HASH",
@@ -3191,8 +3192,7 @@ fn codeql_scans_each_merge_and_no_pull_request() {
             /tmp/codeql-target
           key: ${{ steps.main-cache-keys.outputs.codeql-rust-deps }}
 ";
-    assert_eq!(checks.matches(save).count(), 1);
-    let checks = checks.replace(save, "");
+    let checks = checks.strip_suffix(save).expect("the save, after all checks");
     assert!(!checks.contains("uses: ") && !checks.contains("continue-on-error"));
     assert_eq!(checks.matches("        if: ").count(), 1);
     // The whole job, so that no setting of the scan changes unseen.
@@ -3236,6 +3236,9 @@ fn codeql_scans_each_merge_and_no_pull_request() {
             "~/.cargo/registry",
             "/tmp/codeql-target",
             "key: ${{ steps.main-cache-keys.outputs.codeql-rust-deps }}",
+            "- name: Discard a partial restore",
+            "if: matrix.language == 'rust' && steps.rust-deps.outputs.cache-hit != 'true'",
+            "run: rm -rf ~/.cargo/registry /tmp/codeql-target",
             &format!("- uses: github/codeql-action/init@{codeql}"),
             "with:",
             "languages: ${{ matrix.language }}",

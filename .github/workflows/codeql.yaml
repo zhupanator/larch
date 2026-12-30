@@ -52,6 +52,10 @@ jobs:
             ~/.cargo/registry
             /tmp/codeql-target
           key: ${{ steps.main-cache-keys.outputs.codeql-rust-deps }}
+      # The cache action reports a failed extraction as a miss and can leave files behind.
+      - name: Discard a partial restore
+        if: matrix.language == 'rust' && steps.rust-deps.outputs.cache-hit != 'true'
+        run: rm -rf ~/.cargo/registry /tmp/codeql-target
       # Without `queries` it is the default suite. The file for Rust takes test code
       # and some queries that only count out.
       - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
@@ -96,14 +100,6 @@ jobs:
           printf '%s files missing, %s errors, %s warnings, %s files without their module\n' \
             "$missing" "$errors" "$warnings" "$modules"
           [ "$missing" -eq 0 ] && [ "$errors" -eq 0 ] && [ "$warnings" -le 10 ] && [ "$modules" -le 40 ]
-      - name: Save the dependencies of the Rust scan
-        if: github.ref == 'refs/heads/main' && matrix.language == 'rust' && steps.rust-deps.outputs.cache-hit != 'true'
-        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
-        with:
-          path: |
-            ~/.cargo/registry
-            /tmp/codeql-target
-          key: ${{ steps.main-cache-keys.outputs.codeql-rust-deps }}
       # The action only warns when GitHub refuses the results or is slow to take them
       # in, and then `findings` would read the alerts of an earlier scan.
       - name: Refuse results that GitHub didn't take in
@@ -125,6 +121,14 @@ jobs:
           done
           printf '::error::GitHub has not taken in the results of this scan\n'
           exit 1
+      - name: Save the dependencies of the Rust scan
+        if: github.ref == 'refs/heads/main' && matrix.language == 'rust' && steps.rust-deps.outputs.cache-hit != 'true'
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            /tmp/codeql-target
+          key: ${{ steps.main-cache-keys.outputs.codeql-rust-deps }}
 
   # A scan with findings is green, so this job turns the run red. It stays red
   # with each merge until the alert is closed. The Rust scan leaves test code out;

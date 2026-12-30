@@ -102,7 +102,7 @@
     {
       "id": "codeql-rust-deps",
       "key_output": "codeql-rust-deps",
-      "key_inputs": ["schema", "runner OS", "runner architecture", "rust-toolchain.toml", "Cargo.lock and Cargo.toml without the workspace version", "crates/*/Cargo.toml", ".cargo/config.toml"],
+      "key_inputs": ["schema", "runner OS", "runner architecture", "rust-toolchain.toml", ".github/workflows/codeql.yaml", "Cargo.lock and Cargo.toml without the workspace version", "crates/*/Cargo.toml", ".cargo/config.toml"],
       "producer": "CodeQL",
       "validation": "Cargo's fingerprints, and the checksums of Cargo.lock on download",
       "maximum_bytes": null,

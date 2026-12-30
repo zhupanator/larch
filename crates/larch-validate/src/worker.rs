@@ -820,6 +820,7 @@ mod tests {
         let measured = scene(true, "");
         assert!(result(&measured, true).starts_with("PASS"));
         assert!(measured.host.was_asked("llvm-cov report"));
+        assert!(measured.host.was_asked("test-harnesses"));
     }
 
     #[test]
@@ -832,7 +833,7 @@ mod tests {
         );
         assert!(status.contains("it broke"), "{status}");
         assert!(!scene.host.was_asked("--all-features fetch"));
-        assert!(!scene.host.was_asked("--no-run"));
+        assert!(!scene.host.was_asked("test-harnesses"));
         assert!(!scene.host.was_asked("git push"));
     }
 

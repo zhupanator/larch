@@ -308,9 +308,11 @@ Continue only when the asset bgjob launch prints
 `BGJOB_STATUS=STARTED STEP=release-assets`.
 
 `release build-assets` owns everything between the draft and a complete signed
-asset set. It builds the tagged commit on this Mac in a clean checkout, uploads
-the archive to the draft, dispatches the asset workflow at the tag to sign it, and waits for that run. It needs an Apple
-Silicon Mac. It first waits for a running early build, then finishes in that
+asset set. Never run it twice at once for one release, on two Macs or with two cache
+directories. It builds the tagged commit on this Mac in a clean checkout,
+dispatches the asset workflow at the tag to sign the archive, uploads the archive
+to the draft meanwhile, and waits for that run. It first ends an unfinished run
+that an earlier attempt left. It needs an Apple Silicon Mac. It first waits for a running early build, then finishes in that
 build's worktree. Without usable compiled work it starts from scratch in a new
 worktree in the same place. The job log shows how long each phase took, and which
 worktree the build continues from or why it starts afresh, in lines that start
@@ -326,6 +328,17 @@ CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$PWD/target/release/larch" "$PWD/scripts
 ```
 
 On `BGJOB_STATUS=WAIT`, repeat the identical wait immediately. Emit no prose and call no other tool between waits. On `BGJOB_STATUS=DONE`, read the full KV block and `$NOTES_DIR/bgjob/release-assets.result.env`. Continue only when `BGJOB_RC=0`.
+
+When only the signing failed, the error names `release start-assets` as the
+command to go on with. Then repeat only the asset fence, once. It finds the archive in the
+draft and dispatches the workflow with the archive already there. If that fails
+too, stop and show the operator the failed step of the run.
+
+The first release after v61.3.1 is the first real proof of a signing that starts
+before the upload. In that release, tell the operator the times of `upload` and
+`signing workflow` from the job log, and whether the workflow's step "Wait for the
+archive in the draft Release and download it" found the archive soon after the
+upload had ended. Remove this paragraph after that release.
 
 To give up a running build, for example one whose log already shows a failure,
 stop it with Bash `timeout: 330000`. Never signal its processes yourself:
@@ -364,12 +377,16 @@ If staging or `release build-assets` fails after merge, or Step 6 refuses the
 draft's assets, keep the merged PR, tag, and mutable draft for repair, and never
 cut a second version. For recovery, run the `## Driver source` fence. Then repeat the
 stage fence and all that follows it: reconciliation, the asset fence, its wait,
-and Step 6. A repeated `release build-assets` replaces the earlier upload.
-It removes no asset with a name that the release doesn't use. Such an asset fails
+and Step 6. A repeated `release build-assets` replaces the earlier upload, or
+leaves it when it is the same archive. After an
+earlier signing run of this tag, the workflow validates with all of larch in
+place of the small `larch-release-check`, so a fault of that program costs no version.
+It removes what a broken upload left, but no complete asset with a name that the
+release doesn't use. Such an asset fails
 the last upload step of the signing workflow, and Step 6 calls it `unexpected`.
 Then stop, and show the operator "Rollback before publication" in
 `$PWD/.claude/skills/release/references/first-projection-release-runbook.md`.
-It uploads the archive kept for this tagged commit again if that still passes
+It uses the archive kept for this tagged commit again if that still passes
 validation, and otherwise builds from the tag. After a build that failed or was
 stopped, it continues from that build's compiled work, if the tagged commit is
 still the same and the work passes every check. Work with a bad executable is

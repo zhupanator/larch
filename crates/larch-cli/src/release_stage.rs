@@ -26,25 +26,24 @@ use larch_adapters::{
     runtime::{Cancellation, LarchRuntime, cancel_on_shutdown_signal},
 };
 use larch_core::{
-    ArtifactAttestationRequest, AsyncClock, GitHubActionsService, GitHubMutationOutcome,
-    GitHubRepositoryRef, GitPath, ReleaseAssetSubject, ReleaseSourceCommit, ReleaseState,
-    ReleaseTag, RemoteAsset, RepositoryErrorKind, RepositoryRead, Revision, SafeText,
-    WorkflowDispatchRequest, WorkflowRun, WorkflowRunFilters, emit_kv,
+    ArtifactAttestationRequest, AsyncClock, GitHubActionsService, GitHubRepositoryRef, GitPath,
+    HeldFile, ReleaseAssetSubject, ReleaseSourceCommit, ReleaseState, ReleaseTag, RemoteAsset,
+    RepositoryErrorKind, RepositoryRead, Revision, SafeText, WorkflowDispatchRequest, WorkflowRun,
+    WorkflowRunFilters, emit_kv,
 };
 
 use crate::programs::Programs;
 use crate::{
     git_command_runtime::{GitCommandRuntime, exact_name_only_request},
     release_assets, release_build, release_common, release_plugin_runtime,
-    release_worktree::{KeptWorktree, Worktrees, release_cache_root},
+    release_worktree::{self, KeptWorktree, Worktrees, release_cache_root},
 };
 
 const ASSET_WORKFLOW: &str = "rust-release-assets.yaml";
-const ASSET_RUN_REGISTRATION_TIMEOUT: Duration = Duration::from_secs(60);
 const ASSET_RUN_POLL_INTERVAL: Duration = Duration::from_secs(5);
+const ASSET_RUN_CANCEL_TIMEOUT: Duration = Duration::from_mins(3);
 const ASSET_RUN_COMPLETION_TIMEOUT: Duration = Duration::from_hours(1);
 const ASSET_RUN_COMPLETION_INTERVAL: Duration = Duration::from_secs(5);
-const ASSET_RUN_NOT_REGISTERED: &str = "dispatched asset workflow run is not registered";
 const ASSET_RUN_NOT_COMPLETED: &str = "asset workflow run did not complete in time";
 const ASSET_RUN_WAIT_CANCELLED: &str = "asset workflow run wait cancelled";
 const ORIGIN_MAIN: &str = "origin/main";
@@ -240,12 +239,18 @@ trait Services: release_common::PostMergeReleaseServices {
         release: &ReleaseState,
         upload: &AssetUpload,
     ) -> Result<(), String>;
-    fn dispatch_workflow(&self, request: &WorkflowDispatchRequest) -> Result<(), String>;
+    /// Dispatch a workflow and return the id of its run.
+    fn dispatch_workflow(&self, request: &WorkflowDispatchRequest) -> Result<u64, String>;
+    /// Delete what a broken upload left in the draft.
+    fn remove_unfinished_assets(&self, repo: &RepoSlug, tag: &str) -> Result<(), String>;
+    /// Held until the attempt ends. A test holds nothing.
+    fn lock_attempt(&self) -> Result<Option<HeldFile>, String>;
     fn workflow_runs(
         &self,
         repo: &GitHubRepositoryRef,
         filters: &WorkflowRunFilters,
     ) -> Result<Vec<WorkflowRun>, String>;
+    fn cancel_workflow_run(&self, repo: &GitHubRepositoryRef, id: u64) -> Result<(), String>;
     fn workflow_run(&self, repo: &GitHubRepositoryRef, id: u64) -> Result<WorkflowRun, String>;
     fn wait_for_asset_run_poll(&self, duration: Duration) -> Result<(), String>;
     fn download_asset(&self, repo: &RepoSlug, asset: &RemoteAsset) -> Result<Vec<u8>, String>;
@@ -477,19 +482,33 @@ impl Services for ProductionServices {
         let transport = OctocrabReleaseTransport::new(&self.github, &self.cancellation);
         self.runtime
             .block_on(ReleaseOperations::new(&transport).replace_draft_asset(repo, release, upload))
-            .map(|_| ())
+            .map_err(|error| error.to_string())
+            .and_then(|asset| {
+                // After an unclear answer the asset is looked up by its name alone.
+                let digest = format!("sha256:{}", release_assets::sha256_bytes(&upload.content));
+                if asset.digest().as_str() == digest {
+                    Ok(())
+                } else {
+                    Err("the draft got another archive".to_owned())
+                }
+            })
+    }
+
+    fn dispatch_workflow(&self, request: &WorkflowDispatchRequest) -> Result<u64, String> {
+        self.runtime
+            .block_on(
+                self.github
+                    .dispatch_workflow_run(request, &self.cancellation),
+            )
             .map_err(|error| error.to_string())
     }
 
-    fn dispatch_workflow(&self, request: &WorkflowDispatchRequest) -> Result<(), String> {
-        let outcome = self
-            .runtime
-            .block_on(self.github.dispatch_workflow(request, &self.cancellation))
-            .map_err(|error| error.to_string())?;
-        if outcome == GitHubMutationOutcome::Ambiguous {
-            return Err("asset workflow dispatch outcome is ambiguous".to_owned());
-        }
-        Ok(())
+    fn remove_unfinished_assets(&self, repo: &RepoSlug, tag: &str) -> Result<(), String> {
+        Self::remove_unfinished_assets(self, repo, tag)
+    }
+
+    fn lock_attempt(&self) -> Result<Option<HeldFile>, String> {
+        release_worktree::lock_attempt(&release_cache_root()).map(Some)
     }
 
     fn workflow_run(&self, repo: &GitHubRepositoryRef, id: u64) -> Result<WorkflowRun, String> {
@@ -508,6 +527,17 @@ impl Services for ProductionServices {
                 self.github
                     .list_workflow_runs(repo, filters, &self.cancellation),
             )
+            .map_err(|error| error.to_string())
+    }
+
+    fn cancel_workflow_run(&self, repo: &GitHubRepositoryRef, id: u64) -> Result<(), String> {
+        // Also a stopped command still sends this request.
+        self.runtime
+            .block_on(
+                self.github
+                    .cancel_workflow_run(repo, id, &Cancellation::new()),
+            )
+            .map(|_| ())
             .map_err(|error| error.to_string())
     }
 
@@ -638,6 +668,7 @@ fn stage_with(
         target_commitish: release_commit.clone(),
         body: SafeText::from_untrusted(notes).as_str().to_owned(),
     };
+    services.remove_unfinished_assets(&slug, &tag)?;
     let release = match services.staged_release(&slug, &input)? {
         None => services.create_draft(&slug, &input)?,
         Some(release) if release.is_mutable_draft() => {
@@ -847,6 +878,31 @@ fn build_assets_with(
     if services.remote_tag(&slug, &tag)?.as_deref() != Some(source_commit) {
         return Err("release tag does not name the source commit".to_owned());
     }
+    // One attempt at a time writes to the draft: no other on this Mac, and no run
+    // that an earlier one left.
+    let _attempt = services.lock_attempt()?;
+    let filters = WorkflowRunFilters {
+        branch: Some(tag.clone()),
+        workflow: Some(ASSET_WORKFLOW.to_owned()),
+        event: Some("workflow_dispatch".to_owned()),
+        status: None,
+        commit: None,
+        limit: 100,
+    };
+    let earlier = services.workflow_runs(&repository, &filters)?;
+    for run in &earlier {
+        if run.status != "completed" {
+            end_run(services, &repository, run.database_id)?;
+        }
+    }
+    // The workflow comes from the tag. If its small program failed there, a repeated
+    // start validates with all of larch.
+    let validator = if earlier.is_empty() {
+        "larch-release-check"
+    } else {
+        "larch"
+    };
+    services.remove_unfinished_assets(&slug, &tag)?;
     mutable_draft(services, &slug, &tag)?;
     let (parents, _) = services.commit_parents_and_tree(source_commit)?;
     let merged_commit = parents
@@ -861,39 +917,56 @@ fn build_assets_with(
     let built = services.build_archive(&identity)?;
     // The build takes minutes, so read the draft again before changing it.
     let release = mutable_draft(services, &slug, &tag)?;
-    release_build::timed("upload", || {
-        services.replace_draft_asset(
-            &slug,
-            &release,
-            &AssetUpload {
-                name: built.name,
-                content: built.archive,
-            },
+    let digest = format!("sha256:{}", release_assets::sha256_bytes(&built.archive));
+    let holds_archive = |release: &ReleaseState| {
+        release
+            .assets()
+            .iter()
+            .any(|asset| asset.name() == built.name && asset.digest().as_str() == digest)
+    };
+    // The job compiles its checking program while the archive is on its way, and
+    // then waits for the archive with the digest that the fragment names.
+    let run = services.dispatch_workflow(&WorkflowDispatchRequest {
+        repository: repository.clone(),
+        workflow: ASSET_WORKFLOW.to_owned(),
+        git_reference: tag.clone(),
+        inputs: BTreeMap::from([
+            ("fragment".to_owned(), built.fragment),
+            ("release-id".to_owned(), release.database_id().to_string()),
+            ("validator".to_owned(), validator.to_owned()),
+        ]),
+    })?;
+    // An earlier attempt may have uploaded the same archive already.
+    if !holds_archive(&release)
+        && let Err(error) = release_build::timed("upload", || {
+            services.replace_draft_asset(
+                &slug,
+                &release,
+                &AssetUpload {
+                    name: built.name.clone(),
+                    content: built.archive,
+                },
+            )
+        })
+    {
+        // The run would wait for an archive that never comes.
+        return Err(match end_run(services, &repository, run) {
+            Ok(()) => error,
+            Err(left) => format!("{error}; {left}"),
+        });
+    }
+    let completed = release_build::timed("signing workflow", || {
+        completed_run(services, &repository, run)
+    })
+    .map_err(|error| {
+        format!(
+            "{error}. The archive is in the draft; go on with `release start-assets`, which signs that one"
         )
     })?;
-    let filters = WorkflowRunFilters {
-        branch: Some(tag.clone()),
-        workflow: Some(ASSET_WORKFLOW.to_owned()),
-        event: Some("workflow_dispatch".to_owned()),
-        status: None,
-        commit: Some(source_commit.to_owned()),
-        limit: 10,
-    };
-    let earlier: BTreeSet<u64> = services
-        .workflow_runs(&repository, &filters)?
-        .iter()
-        .map(|run| run.database_id)
-        .collect();
-    let completed = release_build::timed("signing workflow", || {
-        services.dispatch_workflow(&WorkflowDispatchRequest {
-            repository: repository.clone(),
-            workflow: ASSET_WORKFLOW.to_owned(),
-            git_reference: tag.clone(),
-            inputs: BTreeMap::from([("fragment".to_owned(), built.fragment)]),
-        })?;
-        let run = registered_run(services, &repository, &filters, &earlier, source_commit)?;
-        completed_run(services, &repository, run.database_id)
-    })?;
+    let signed = mutable_draft(services, &slug, &tag)?;
+    if signed.database_id() != release.database_id() || !holds_archive(&signed) {
+        return Err("another attempt replaced the signed archive in the draft".to_owned());
+    }
     services.forget_archive(&identity);
     Ok(completed)
 }
@@ -909,31 +982,33 @@ fn mutable_draft(
         .ok_or_else(|| format!("release {tag} is not a mutable draft"))
 }
 
-/// Find the run this dispatch started, ignoring every `earlier` run.
-fn registered_run(
+/// Cancel a run and wait until it has ended, so that it writes nothing any more.
+fn end_run(
     services: &dyn Services,
     repository: &GitHubRepositoryRef,
-    filters: &WorkflowRunFilters,
-    earlier: &BTreeSet<u64>,
-    source_commit: &str,
-) -> Result<WorkflowRun, String> {
+    id: u64,
+) -> Result<(), String> {
+    let start = Instant::now();
+    // GitHub refuses to cancel a run that ended meanwhile, so only its state counts.
+    let cancelled = services.cancel_workflow_run(repository, id);
     let mut waited = Duration::ZERO;
     loop {
-        if let Some(run) = services
-            .workflow_runs(repository, filters)?
-            .into_iter()
-            .filter(|run| run.head_sha == source_commit && !earlier.contains(&run.database_id))
-            .max_by_key(|run| run.database_id)
+        if services
+            .workflow_run(repository, id)
+            .is_ok_and(|run| run.status == "completed")
         {
-            return Ok(run);
+            return Ok(());
         }
-        if waited >= ASSET_RUN_REGISTRATION_TIMEOUT {
-            return Err(ASSET_RUN_NOT_REGISTERED.to_owned());
+        if waited.max(start.elapsed()) >= ASSET_RUN_CANCEL_TIMEOUT {
+            let refusal = cancelled
+                .err()
+                .map_or(String::new(), |error| format!(" ({error})"));
+            return Err(format!(
+                "asset workflow run {id} did not end after its cancellation{refusal}; cancel it on GitHub, then try again"
+            ));
         }
-        let delay =
-            ASSET_RUN_POLL_INTERVAL.min(ASSET_RUN_REGISTRATION_TIMEOUT.saturating_sub(waited));
-        services.wait_for_asset_run_poll(delay)?;
-        waited = waited.saturating_add(delay);
+        services.wait_for_asset_run_poll(ASSET_RUN_POLL_INTERVAL)?;
+        waited = waited.saturating_add(ASSET_RUN_POLL_INTERVAL);
     }
 }
 
@@ -1177,10 +1252,11 @@ mod tests {
         updated: RefCell<usize>,
         fetches: Cell<usize>,
         tag_pushes: Cell<usize>,
-        runs: RefCell<VecDeque<Vec<WorkflowRun>>>,
-        workflow_run_queries: Cell<usize>,
+        runs: Vec<WorkflowRun>,
+        cleanings: Cell<usize>,
         polled: RefCell<VecDeque<Result<WorkflowRun, String>>>,
         archive: Result<(), String>,
+        upload: Result<(), String>,
         events: RefCell<Vec<String>>,
         clock: TestClock,
         downloads: BTreeMap<u64, Vec<u8>>,
@@ -1215,10 +1291,11 @@ mod tests {
                 updated: RefCell::new(0),
                 fetches: Cell::new(0),
                 tag_pushes: Cell::new(0),
-                runs: RefCell::new(VecDeque::from([Vec::new()])),
-                workflow_run_queries: Cell::new(0),
+                runs: Vec::new(),
+                cleanings: Cell::new(0),
                 polled: RefCell::new(VecDeque::from([Ok(finished(11, "success"))])),
                 archive: Ok(()),
+                upload: Ok(()),
                 events: RefCell::new(Vec::new()),
                 clock: TestClock::new(SystemTime::UNIX_EPOCH),
                 downloads: BTreeMap::new(),
@@ -1384,25 +1461,35 @@ mod tests {
                 upload.name,
                 release.database_id()
             ));
+            self.upload.clone()
+        }
+        fn remove_unfinished_assets(&self, _repo: &RepoSlug, _tag: &str) -> Result<(), String> {
+            self.cleanings.set(self.cleanings.get() + 1);
             Ok(())
         }
-        fn dispatch_workflow(&self, request: &WorkflowDispatchRequest) -> Result<(), String> {
+        fn lock_attempt(&self) -> Result<Option<HeldFile>, String> {
+            Ok(None)
+        }
+        fn dispatch_workflow(&self, request: &WorkflowDispatchRequest) -> Result<u64, String> {
             self.events.borrow_mut().push(format!(
                 "dispatch {} at {} with {:?}",
                 request.workflow, request.git_reference, request.inputs
             ));
-            Ok(())
+            Ok(11)
         }
         fn workflow_run(
             &self,
             _repo: &GitHubRepositoryRef,
-            _id: u64,
+            id: u64,
         ) -> Result<WorkflowRun, String> {
             let mut polled = self.polled.borrow_mut();
-            if polled.len() > 1 {
-                return polled.pop_front().expect("poll queue is not empty");
-            }
-            polled.front().cloned().expect("a scripted poll")
+            let answer = if polled.len() > 1 {
+                polled.pop_front().expect("poll queue is not empty")
+            } else {
+                polled.front().cloned().expect("a scripted poll")
+            };
+            assert!(answer.as_ref().is_ok_and(|run| run.database_id == id) || answer.is_err());
+            answer
         }
         fn workflow_runs(
             &self,
@@ -1410,13 +1497,11 @@ mod tests {
             filters: &WorkflowRunFilters,
         ) -> Result<Vec<WorkflowRun>, String> {
             assert_eq!(filters.event.as_deref(), Some("workflow_dispatch"));
-            self.workflow_run_queries
-                .set(self.workflow_run_queries.get() + 1);
-            let mut runs = self.runs.borrow_mut();
-            if runs.len() > 1 {
-                return Ok(runs.pop_front().expect("run response queue is not empty"));
-            }
-            Ok(runs.front().cloned().unwrap_or_default())
+            Ok(self.runs.clone())
+        }
+        fn cancel_workflow_run(&self, _repo: &GitHubRepositoryRef, id: u64) -> Result<(), String> {
+            self.events.borrow_mut().push(format!("cancel {id}"));
+            Err("the run has ended".to_owned())
         }
         fn wait_for_asset_run_poll(&self, duration: Duration) -> Result<(), String> {
             self.clock.advance(duration);
@@ -1466,14 +1551,25 @@ mod tests {
         }
     }
 
+    fn built(content: &[u8]) -> RemoteAsset {
+        let digest = format!("sha256:{}", release_assets::sha256_bytes(content));
+        RemoteAsset::new(1, "larch.tar.gz", 7, &digest, "uploaded").expect("asset")
+    }
+
+    const GO_ON: &str =
+        " The archive is in the draft; go on with `release start-assets`, which signs that one";
+    const DISPATCH: &str = "dispatch rust-release-assets.yaml at v1.2.3 with {\"fragment\": \"fragment\", \"release-id\": \"42\", \"validator\": \"larch-release-check\"}";
+    /// After an earlier signing run of the tag, whose workflow can't be repaired.
+    const DISPATCH_AGAIN: &str = "dispatch rust-release-assets.yaml at v1.2.3 with {\"fragment\": \"fragment\", \"release-id\": \"42\", \"validator\": \"larch\"}";
+
     /// Services whose tag, draft, and dispatched run 11 are all in place.
     fn buildable() -> FakeServices {
         FakeServices {
-            releases: RefCell::new(vec![Some(draft(Vec::new())), Some(draft(Vec::new()))]),
-            runs: RefCell::new(VecDeque::from([
-                vec![run(10, PROJECTION)],
-                vec![run(10, PROJECTION), run(11, PROJECTION), run(12, OTHER)],
-            ])),
+            releases: RefCell::new(vec![
+                Some(draft(Vec::new())),
+                Some(draft(Vec::new())),
+                Some(draft(vec![built(b"archive")])),
+            ]),
             ..FakeServices::default()
         }
     }
@@ -2107,16 +2203,15 @@ mod tests {
     }
 
     #[test]
-    fn build_assets_uploads_before_it_dispatches_and_follows_only_the_new_run() {
+    fn build_assets_dispatches_before_it_uploads_and_follows_only_its_own_run() {
         let services = buildable();
         assert_eq!(build_assets(&services).expect("run").database_id, 11);
         assert_eq!(
             *services.events.borrow(),
             [
                 format!("build v1.2.3 {PROJECTION} {SOURCE}"),
+                DISPATCH.to_owned(),
                 "upload larch.tar.gz to 42".to_owned(),
-                "dispatch rust-release-assets.yaml at v1.2.3 with {\"fragment\": \"fragment\"}"
-                    .to_owned(),
                 format!("forget {PROJECTION}"),
             ]
         );
@@ -2167,27 +2262,125 @@ mod tests {
     }
 
     #[test]
-    fn build_assets_polls_until_the_run_is_registered_or_the_wait_expires() {
-        let delayed = FakeServices {
-            runs: RefCell::new(VecDeque::from([
-                Vec::new(),
-                vec![run(12, OTHER)],
-                vec![run(11, PROJECTION)],
+    fn a_failed_upload_ends_its_run() {
+        for (last, error) in [
+            (finished(11, "cancelled"), "upload failed".to_owned()),
+            (
+                run(11, PROJECTION),
+                "upload failed; asset workflow run 11 did not end \
+                 after its cancellation (the run has ended); cancel it on GitHub, then try again"
+                    .to_owned(),
+            ),
+        ] {
+            let services = FakeServices {
+                upload: Err("upload failed".to_owned()),
+                polled: RefCell::new(VecDeque::from([Ok(last)])),
+                ..buildable()
+            };
+            assert_eq!(build_assets(&services), Err(error));
+            assert_eq!(
+                services.events.borrow()[1..],
+                [DISPATCH, "upload larch.tar.gz to 42", "cancel 11"]
+            );
+        }
+    }
+
+    #[test]
+    fn an_earlier_attempt_ends_before_the_next_changes_anything() {
+        let services = FakeServices {
+            runs: vec![run(10, OTHER), finished(9, "failure")],
+            polled: RefCell::new(VecDeque::from([
+                Ok(run(10, OTHER)),
+                Ok(finished(10, "cancelled")),
+                Ok(finished(11, "success")),
             ])),
             ..buildable()
         };
-        assert_eq!(build_assets(&delayed).expect("delayed run").database_id, 11);
-        assert_eq!(delayed.clock.now().elapsed(), ASSET_RUN_POLL_INTERVAL);
+        assert_eq!(build_assets(&services).expect("run").database_id, 11);
+        let events = services.events.borrow();
+        assert_eq!(events[0], "cancel 10");
+        assert_eq!(events[2..4], [DISPATCH_AGAIN, "upload larch.tar.gz to 42"]);
+        assert_eq!(services.cleanings.get(), 1);
 
-        let absent = FakeServices {
-            runs: RefCell::new(VecDeque::from([vec![run(10, PROJECTION)]])),
+        let stuck = FakeServices {
+            runs: vec![run(10, PROJECTION)],
+            polled: RefCell::new(VecDeque::from([Ok(run(10, PROJECTION))])),
             ..buildable()
         };
+        build_assets(&stuck).expect_err("the earlier run goes on");
+        assert_eq!(*stuck.events.borrow(), ["cancel 10"]);
+        assert_eq!(stuck.clock.now().elapsed(), ASSET_RUN_CANCEL_TIMEOUT);
+    }
+
+    /// The second start needs no upload beside its run: the archive is there before it.
+    #[test]
+    fn a_start_after_a_failed_signing_dispatches_with_the_archive_in_the_draft() {
+        let there = || Some(draft(vec![built(b"archive")]));
+        let mut services = FakeServices {
+            releases: RefCell::new(vec![
+                Some(draft(Vec::new())),
+                Some(draft(Vec::new())),
+                there(),
+                there(),
+                there(),
+            ]),
+            polled: RefCell::new(VecDeque::from([
+                Ok(finished(11, "failure")),
+                Ok(finished(11, "success")),
+            ])),
+            ..buildable()
+        };
+        build_assets(&services).expect_err("the first signing");
+        let first = services.events.borrow().len();
+        services.runs = vec![finished(11, "failure")];
+        build_assets(&services).expect("the second signing");
+        let build = format!("build v1.2.3 {PROJECTION} {SOURCE}");
+        let forget = format!("forget {PROJECTION}");
         assert_eq!(
-            build_assets(&absent),
-            Err(ASSET_RUN_NOT_REGISTERED.to_owned())
+            services.events.borrow()[first..],
+            [build.as_str(), DISPATCH_AGAIN, &forget]
         );
-        assert_eq!(absent.clock.now().elapsed(), ASSET_RUN_REGISTRATION_TIMEOUT);
+    }
+
+    #[test]
+    fn a_signed_archive_that_another_attempt_replaced_is_no_success() {
+        let services = FakeServices {
+            releases: RefCell::new(vec![
+                Some(draft(Vec::new())),
+                Some(draft(Vec::new())),
+                Some(draft(vec![built(b"other")])),
+            ]),
+            ..buildable()
+        };
+        build_assets(&services).expect_err("another archive is there");
+        assert!(
+            !services
+                .events
+                .borrow()
+                .contains(&format!("forget {PROJECTION}"))
+        );
+    }
+
+    #[test]
+    fn only_the_same_archive_is_not_uploaded_again() {
+        for (content, uploads) in [(&b"archive"[..], 0), (b"other", 1)] {
+            let services = FakeServices {
+                releases: RefCell::new(vec![
+                    Some(draft(Vec::new())),
+                    Some(draft(vec![built(content)])),
+                    Some(draft(vec![built(b"archive")])),
+                ]),
+                ..buildable()
+            };
+            build_assets(&services).expect("run");
+            let events = services.events.borrow();
+            assert!(events.contains(&DISPATCH.to_owned()));
+            let count = events
+                .iter()
+                .filter(|event| event.starts_with("upload"))
+                .count();
+            assert_eq!(count, uploads);
+        }
     }
 
     #[test]
@@ -2212,7 +2405,7 @@ mod tests {
         };
         assert_eq!(
             build_assets(&failed),
-            Err("asset workflow run 11 concluded failure".to_owned())
+            Err(format!("asset workflow run 11 concluded failure.{GO_ON}"))
         );
         // The finished archive stays for the rerun.
         assert!(
@@ -2228,7 +2421,7 @@ mod tests {
         };
         assert_eq!(
             build_assets(&stuck),
-            Err(ASSET_RUN_NOT_COMPLETED.to_owned())
+            Err(format!("{ASSET_RUN_NOT_COMPLETED}.{GO_ON}"))
         );
         assert_eq!(stuck.clock.now().elapsed(), ASSET_RUN_COMPLETION_TIMEOUT);
 

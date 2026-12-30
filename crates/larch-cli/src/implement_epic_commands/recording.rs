@@ -799,7 +799,7 @@ impl Walk<'_> {
             return Ok(None);
         };
         let unread = |why: String| Stop::Failed(format!("its review unread: {why}"));
-        let carried = carries(self.run, row);
+        let carried = carries(self.run, row, &row.mr);
         let local = if carried {
             None
         } else {
@@ -989,7 +989,7 @@ pub(super) fn keep_line_in(path: &Path, record: &RecordLine) -> Result<(), Strin
 fn gate_reads_forge(run: &Run, table: &StateTable, handback: &OwnerHandbackV2) -> bool {
     let owner = &handback.owner;
     table.get(&owner.step).is_none_or(|row| {
-        carries(run, row)
+        carries(run, row, &owner.mr)
             || !matches!(
                 reviewing::local(run, row, &owner.mr, &owner.head),
                 Ok(Some(_))
@@ -997,11 +997,11 @@ fn gate_reads_forge(run: &Run, table: &StateTable, handback: &OwnerHandbackV2) -
     })
 }
 
-/// Whether the issue step `row` holds round or session files the
+/// Whether `row`, judged as an issue step on `prs`, holds round or session files the
 /// continuation carried in and no fetch replaced: they count for nothing
 /// until fetched. Other carried files ask for no fetch.
-fn carries(run: &Run, row: &Step) -> bool {
-    row.kind == StepKind::Issue
+fn carries(run: &Run, row: &Step, prs: &[String]) -> bool {
+    reviewing::with_prs(row, prs).kind == StepKind::Issue
         && run
             .step_dir(&row.name)
             .is_ok_and(|dir| round_files::carries_counted(&dir))

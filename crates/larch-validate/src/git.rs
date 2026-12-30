@@ -150,7 +150,10 @@ impl<'a> Git<'a> {
 
     /// The commit that a ref of the remote names now, if there is one.
     pub fn remote_ref(&self, name: &str) -> Result<Option<String>, String> {
-        let found = self.listed(name)?.into_iter().find(|(_, one)| one == name);
+        let found = self
+            .listed(&[name])?
+            .into_iter()
+            .find(|(_, one)| one == name);
         Ok(found.map(|(commit, _)| commit))
     }
 
@@ -238,8 +241,8 @@ impl<'a> Git<'a> {
             .collect())
     }
 
-    fn listed(&self, pattern: &str) -> Result<Vec<(String, String)>, String> {
-        let text = self.git(&["ls-remote", REMOTE, pattern])?;
+    fn listed(&self, patterns: &[&str]) -> Result<Vec<(String, String)>, String> {
+        let text = self.git(&[&["ls-remote", REMOTE], patterns].concat())?;
         Ok(text
             .lines()
             .filter_map(|line| line.split_once('\t'))
@@ -251,17 +254,15 @@ impl<'a> Git<'a> {
     /// The commit whose receipt covers this tree with these tests, once its tree was
     /// compared. One of all tests does too.
     pub fn receipt(&self, tree: &str, tests: Tests) -> Result<Option<String>, String> {
-        for given in Tests::EACH.into_iter().filter(|one| *one >= tests) {
-            let found = self.receipt_named(&receipt_of(tree, given), tree)?;
-            if found.is_some() {
-                return Ok(found);
-            }
-        }
-        Ok(None)
-    }
-
-    fn receipt_named(&self, name: &str, tree: &str) -> Result<Option<String>, String> {
-        let Some(commit) = self.remote_ref(name)? else {
+        let names = Tests::EACH.into_iter().filter(|one| *one >= tests);
+        let names: Vec<String> = names.map(|given| receipt_of(tree, given)).collect();
+        let asked: Vec<&str> = names.iter().map(String::as_str).collect();
+        // Each question to the remote takes most of a second.
+        let listed = self.listed(&asked)?;
+        // A pattern also finds a branch whose name ends like it. The order of the
+        // remote's answer means nothing.
+        let given = |name: &String| listed.iter().find(|(_, one)| one == name);
+        let Some((commit, name)) = names.iter().find_map(given) else {
             return Ok(None);
         };
         let of_commit = format!("{commit}^{{tree}}");
@@ -276,7 +277,7 @@ impl<'a> Git<'a> {
             ])?;
         }
         if self.id(&of_commit)? == tree {
-            return Ok(Some(commit));
+            return Ok(Some(commit.clone()));
         }
         Err(format!(
             "the receipt {name} names a commit with another tree; delete it"
@@ -332,7 +333,7 @@ impl<'a> Git<'a> {
                 open.trim()
             ));
         }
-        let receipts = self.listed(&format!("{RECEIPTS}/*"))?;
+        let receipts = self.listed(&[&format!("{RECEIPTS}/*")])?;
         let mut fetch = vec![
             "fetch",
             "--quiet",
@@ -481,9 +482,40 @@ mod tests {
             });
             let git = Git::new(&host, Path::new("/"));
             for wanted in Tests::EACH {
+                host.asked.borrow_mut().clear();
                 let found = git.receipt(&id('3'), wanted).expect("an answer");
                 assert_eq!(found.is_some(), wanted <= given, "{wanted:?} {given:?}");
+                let asked = host.asked.borrow();
+                let remote = asked.iter().filter(|line| line.contains("ls-remote"));
+                assert_eq!(remote.count(), 1, "{asked:?}");
             }
+        }
+    }
+
+    #[test]
+    fn of_two_receipts_the_one_for_the_asked_tests_counts_in_any_order() {
+        for order in [['1', '2'], ['2', '1']] {
+            let host = FakeHost::default();
+            host.answers(move |line| {
+                let receipt = |commit| {
+                    let tests = if commit == '1' {
+                        Tests::Mac
+                    } else {
+                        Tests::All
+                    };
+                    format!("{}\t{}\n", id(commit), receipt_of(&id('3'), tests))
+                };
+                let listed = line.contains("ls-remote");
+                let text = if listed {
+                    order.map(receipt).concat()
+                } else {
+                    id('3')
+                };
+                Some((Some(0), text))
+            });
+            let git = Git::new(&host, Path::new("/clone"));
+            assert_eq!(git.receipt(&id('3'), Tests::Mac), Ok(Some(id('1'))));
+            assert_eq!(git.receipt(&id('3'), Tests::All), Ok(Some(id('2'))));
         }
     }
 
@@ -570,13 +602,13 @@ mod tests {
                 .find(|(name, _)| name == "GIT_SSH_COMMAND")
                 .map(|(_, value)| value.clone())
         };
-        git.listed("x").expect("a list");
+        git.listed(&["x"]).expect("a list");
         assert_eq!(ssh().as_deref(), Some("ssh -o BatchMode=yes"));
         host.answers(|line| {
             line.ends_with("core.sshCommand")
                 .then(|| (Some(0), "ssh -i key\n".to_owned()))
         });
-        git.listed("x").expect("a list");
+        git.listed(&["x"]).expect("a list");
         assert_eq!(ssh(), None);
     }
 

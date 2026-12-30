@@ -1,7 +1,6 @@
 //! Black-box coverage for release asset construction and validation.
 
 use std::{
-    fmt::Write as _,
     fs,
     path::{Path, PathBuf},
     process::Command,
@@ -10,12 +9,18 @@ use std::{
 use assert_cmd::Command as AssertCommand;
 use tempfile::TempDir;
 
-const VERSION: &str = "1.2.3";
-const TAG: &str = "v1.2.3";
-const SOURCE_COMMIT: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-const TARGETS: [&str; 1] = ["aarch64-apple-darwin"];
+#[path = "../../larch-adapters/tests/support/release_asset_checks.rs"]
+mod checks;
 
-type FragmentMutation = fn(&mut serde_json::Value);
+use checks::{
+    SOURCE_COMMIT, TAG, TARGETS, VERSION, collect_args, fixture, write_binary, write_inputs,
+    write_license,
+};
+
+/// The program that these cases and the shared ones run.
+fn larch() -> AssertCommand {
+    AssertCommand::cargo_bin("larch").expect("larch binary")
+}
 
 #[test]
 fn package_matches_golden_bytes_and_is_deterministic() {
@@ -71,341 +76,6 @@ fn package_rejects_wrong_version_and_unsupported_target() {
 }
 
 #[test]
-fn collect_emits_exact_validated_set_and_rejects_failures() {
-    let root = TempDir::new().expect("temp");
-    let (incoming, license) = package_all(root.path());
-    let output = root.path().join("release");
-    larch()
-        .args(collect_args(&incoming, &output, &license))
-        .assert()
-        .success();
-    assert_eq!(
-        fs::read(output.join(format!("larch-v{VERSION}-manifest.json"))).expect("manifest"),
-        fs::read(fixture("release-asset-golden-manifest.json")).expect("golden manifest")
-    );
-    assert_eq!(
-        fs::read_to_string(output.join(format!("larch-v{VERSION}-SHA256SUMS"))).expect("sums"),
-        fs::read_to_string(fixture("release-asset-golden-SHA256SUMS")).expect("golden sums")
-    );
-
-    let missing = root.path().join("missing");
-    fs::create_dir_all(&missing).expect("missing root");
-    copy_tree(&incoming, &missing);
-    fs::remove_file(
-        missing
-            .join(format!("build-{}", TARGETS[0]))
-            .join(format!("larch-v{VERSION}-{}.asset.json", TARGETS[0])),
-    )
-    .expect("remove fragment");
-    larch()
-        .args(collect_args(
-            &missing,
-            &root.path().join("missing-out"),
-            &license,
-        ))
-        .assert()
-        .failure()
-        .stderr(predicates::str::contains("input asset set mismatch"));
-
-    let duplicate = root.path().join("duplicate");
-    fs::create_dir_all(&duplicate).expect("duplicate root");
-    copy_tree(&incoming, &duplicate);
-    let dup_dir = duplicate.join("dup");
-    fs::create_dir_all(&dup_dir).expect("dup dir");
-    fs::copy(
-        duplicate
-            .join(format!("build-{}", TARGETS[0]))
-            .join(format!("larch-v{VERSION}-{}.asset.json", TARGETS[0])),
-        dup_dir.join(format!("larch-v{VERSION}-{}.asset.json", TARGETS[0])),
-    )
-    .expect("copy duplicate");
-    larch()
-        .args(collect_args(
-            &duplicate,
-            &root.path().join("duplicate-out"),
-            &license,
-        ))
-        .assert()
-        .failure()
-        .stderr(predicates::str::contains("duplicate asset input"));
-}
-
-#[test]
-fn collect_rejects_digest_and_gzip_mismatches() {
-    let root = TempDir::new().expect("temp");
-    let (incoming, license) = package_all(root.path());
-
-    let tampered = root.path().join("tampered");
-    copy_tree(&incoming, &tampered);
-    let archive = tampered
-        .join(format!("build-{}", TARGETS[0]))
-        .join(format!("larch-v{VERSION}-{}.tar.gz", TARGETS[0]));
-    let mut data = fs::read(&archive).expect("archive");
-    data.push(b'x');
-    fs::write(&archive, data).expect("tamper");
-    larch()
-        .args(collect_args(
-            &tampered,
-            &root.path().join("tampered-out"),
-            &license,
-        ))
-        .assert()
-        .failure()
-        .stderr(predicates::str::contains("size mismatch"));
-
-    let gzip = root.path().join("gzip");
-    copy_tree(&incoming, &gzip);
-    let archive = gzip
-        .join(format!("build-{}", TARGETS[0]))
-        .join(format!("larch-v{VERSION}-{}.tar.gz", TARGETS[0]));
-    let mut data = fs::read(&archive).expect("archive");
-    data[9] = 3;
-    fs::write(&archive, &data).expect("rewrite");
-    let fragment_path = gzip
-        .join(format!("build-{}", TARGETS[0]))
-        .join(format!("larch-v{VERSION}-{}.asset.json", TARGETS[0]));
-    let mut fragment: serde_json::Value =
-        serde_json::from_str(&fs::read_to_string(&fragment_path).expect("fragment")).expect("json");
-    fragment["asset"]["sha256"] = serde_json::Value::String(hex_sha256(&data));
-    fs::write(
-        &fragment_path,
-        format!(
-            "{}\n",
-            serde_json::to_string_pretty(&fragment).expect("write")
-        ),
-    )
-    .expect("rewrite fragment");
-    larch()
-        .args(collect_args(&gzip, &root.path().join("gzip-out"), &license))
-        .assert()
-        .failure()
-        .stderr(predicates::str::contains(
-            "gzip metadata is not deterministic",
-        ));
-}
-
-#[test]
-fn validate_rejects_manifest_checksum_and_extra_assets() {
-    let root = TempDir::new().expect("temp");
-    let (incoming, license) = package_all(root.path());
-    let output = root.path().join("release");
-    larch()
-        .args(collect_args(&incoming, &output, &license))
-        .assert()
-        .success();
-
-    let mut manifest: serde_json::Value = serde_json::from_str(
-        &fs::read_to_string(output.join(format!("larch-v{VERSION}-manifest.json"))).expect("read"),
-    )
-    .expect("json");
-    manifest["tag"] = serde_json::Value::String("v9.9.9".into());
-    fs::write(
-        output.join(format!("larch-v{VERSION}-manifest.json")),
-        format!(
-            "{}\n",
-            serde_json::to_string_pretty(&manifest).expect("write")
-        ),
-    )
-    .expect("rewrite");
-    larch()
-        .args(validate_args(&output, &license))
-        .assert()
-        .failure()
-        .stderr(predicates::str::contains("manifest identity mismatch"));
-
-    let clean = root.path().join("clean");
-    larch()
-        .args(collect_args(&incoming, &clean, &license))
-        .assert()
-        .success();
-    fs::write(
-        clean.join(format!("larch-v{VERSION}-SHA256SUMS")),
-        format!("{}  wrong\n", "0".repeat(64)),
-    )
-    .expect("checksum");
-    larch()
-        .args(validate_args(&clean, &license))
-        .assert()
-        .failure()
-        .stderr(predicates::str::contains("checksum file contents mismatch"));
-
-    let extra = root.path().join("extra");
-    larch()
-        .args(collect_args(&incoming, &extra, &license))
-        .assert()
-        .success();
-    fs::write(extra.join("extra"), "not allowed\n").expect("extra");
-    larch()
-        .args(validate_args(&extra, &license))
-        .assert()
-        .failure()
-        .stderr(predicates::str::contains("final asset set mismatch"));
-}
-
-#[test]
-fn asset_candidate_requires_matching_versions() {
-    let root = TempDir::new().expect("temp");
-    fs::create_dir(root.path().join(".claude-plugin")).expect("plugin dir");
-    fs::write(
-        root.path().join(".claude-plugin/plugin.json"),
-        "{\"version\":\"1.2.3\"}\n",
-    )
-    .expect("plugin");
-    fs::write(
-        root.path().join("Cargo.toml"),
-        "[workspace]\n[workspace.package]\nversion = \"1.2.3\"\n",
-    )
-    .expect("cargo");
-    larch()
-        .args([
-            "release",
-            "asset-candidate",
-            "--repo-root",
-            root.path().to_str().expect("utf8"),
-            "--tag",
-            TAG,
-            "--source-commit",
-            SOURCE_COMMIT,
-        ])
-        .assert()
-        .success()
-        .stdout(format!(
-            "VERSION={VERSION}\nSOURCE_COMMIT={SOURCE_COMMIT}\n"
-        ));
-
-    fs::write(
-        root.path().join("Cargo.toml"),
-        "[workspace]\n[workspace.package]\nversion = \"1.2.4\"\n",
-    )
-    .expect("cargo mismatch");
-    larch()
-        .args([
-            "release",
-            "asset-candidate",
-            "--repo-root",
-            root.path().to_str().expect("utf8"),
-            "--tag",
-            TAG,
-            "--source-commit",
-            SOURCE_COMMIT,
-        ])
-        .assert()
-        .failure()
-        .stderr(predicates::str::contains("does not match plugin version"));
-}
-
-#[test]
-fn asset_candidate_rejects_malformed_metadata_and_identity_inputs() {
-    let root = TempDir::new().expect("temp");
-    let missing = root.path().join("missing");
-    larch()
-        .args(candidate_args(&missing, TAG, SOURCE_COMMIT))
-        .assert()
-        .failure()
-        .stderr(predicates::str::contains("repo root is not readable"));
-
-    fs::create_dir(root.path().join(".claude-plugin")).expect("plugin dir");
-    fs::write(root.path().join(".claude-plugin/plugin.json"), "[]\n").expect("plugin");
-    larch()
-        .args(candidate_args(root.path(), TAG, SOURCE_COMMIT))
-        .assert()
-        .failure()
-        .stderr(predicates::str::contains(
-            "plugin manifest must be a JSON object",
-        ));
-
-    fs::write(
-        root.path().join(".claude-plugin/plugin.json"),
-        "{\"version\":42}\n",
-    )
-    .expect("plugin");
-    fs::write(
-        root.path().join("Cargo.toml"),
-        "[workspace]\n[workspace.package]\nversion = \"1.2.3\"\n",
-    )
-    .expect("cargo");
-    larch()
-        .args(candidate_args(root.path(), TAG, SOURCE_COMMIT))
-        .assert()
-        .failure()
-        .stderr(predicates::str::contains(
-            "plugin manifest version must be a string",
-        ));
-
-    fs::write(
-        root.path().join(".claude-plugin/plugin.json"),
-        "{\"version\":\"1.2.3\"}\n",
-    )
-    .expect("plugin");
-    fs::write(root.path().join("Cargo.toml"), "[workspace]\ninvalid = [\n").expect("cargo");
-    larch()
-        .args(candidate_args(root.path(), TAG, SOURCE_COMMIT))
-        .assert()
-        .failure()
-        .stderr(predicates::str::contains(
-            "Cargo.toml has no valid workspace package version",
-        ));
-
-    fs::write(
-        root.path().join("Cargo.toml"),
-        "[workspace]\n[workspace.package]\nversion = \"1.2.3\"\n",
-    )
-    .expect("cargo");
-    larch()
-        .args(candidate_args(root.path(), "v1.2.4", SOURCE_COMMIT))
-        .assert()
-        .failure()
-        .stderr(predicates::str::contains("does not match plugin version"));
-    larch()
-        .args(candidate_args(root.path(), TAG, "not-a-commit"))
-        .assert()
-        .failure()
-        .stderr(predicates::str::contains("source commit must be"));
-}
-
-#[test]
-fn asset_candidate_rejects_a_checkout_that_does_not_match_the_release_commit() {
-    let root = TempDir::new().expect("temporary repository");
-    fs::create_dir(root.path().join(".claude-plugin")).expect("plugin directory");
-    fs::write(
-        root.path().join(".claude-plugin/plugin.json"),
-        "{\"version\":\"1.2.3\"}\n",
-    )
-    .expect("plugin manifest");
-    fs::write(
-        root.path().join("Cargo.toml"),
-        "[workspace]\n[workspace.package]\nversion = \"1.2.3\"\n",
-    )
-    .expect("workspace manifest");
-    git(root.path(), &["init", "--quiet"]);
-    git(
-        root.path(),
-        &["config", "user.email", "test@example.invalid"],
-    );
-    git(root.path(), &["config", "user.name", "Larch test"]);
-    git(root.path(), &["add", "--all"]);
-    git(
-        root.path(),
-        &["commit", "--quiet", "-m", "release candidate"],
-    );
-
-    let actual = git_output(root.path(), &["rev-parse", "HEAD"]);
-    let mut matching = candidate_args(root.path(), TAG, &actual);
-    matching.push("--verify-checkout".into());
-    larch().args(matching).assert().success();
-
-    let mut mismatched = candidate_args(root.path(), TAG, SOURCE_COMMIT);
-    mismatched.push("--verify-checkout".into());
-    larch()
-        .args(mismatched)
-        .assert()
-        .failure()
-        .stderr(predicates::str::contains(
-            "checked-out commit does not match the supplied source commit",
-        ));
-}
-
-#[test]
 fn package_rejects_unsafe_inputs_and_output_roots() {
     let root = TempDir::new().expect("temp");
     let (binary, license) = write_inputs(root.path());
@@ -448,222 +118,6 @@ fn package_rejects_unsafe_inputs_and_output_roots() {
         ));
 }
 
-#[test]
-fn collect_and_validate_reject_unsafe_directory_shapes() {
-    let root = TempDir::new().expect("temp");
-    let (incoming, license) = package_all(root.path());
-
-    let stale_output = root.path().join("stale-output");
-    fs::create_dir_all(&stale_output).expect("stale output");
-    fs::write(stale_output.join("stale"), "unexpected\n").expect("stale entry");
-    larch()
-        .args(collect_args(&incoming, &stale_output, &license))
-        .assert()
-        .failure()
-        .stderr(predicates::str::contains(
-            "asset output contains unexpected entries",
-        ));
-
-    let input_file = root.path().join("input-file");
-    fs::write(&input_file, "not a directory\n").expect("input file");
-    larch()
-        .args(collect_args(
-            &input_file,
-            &root.path().join("input-file-output"),
-            &license,
-        ))
-        .assert()
-        .failure()
-        .stderr(predicates::str::contains(
-            "asset input root must be a real directory",
-        ));
-
-    let output = root.path().join("release");
-    larch()
-        .args(collect_args(&incoming, &output, &license))
-        .assert()
-        .success();
-    fs::create_dir(output.join("unexpected-directory")).expect("directory");
-    larch()
-        .args(validate_args(&output, &license))
-        .assert()
-        .failure()
-        .stderr(predicates::str::contains(
-            "final asset set must not contain directories",
-        ));
-}
-
-#[test]
-fn validate_rejects_malformed_manifest_records_and_non_ascii_checksums() {
-    let root = TempDir::new().expect("temp");
-    let (incoming, license) = package_all(root.path());
-    let clean = root.path().join("clean");
-    larch()
-        .args(collect_args(&incoming, &clean, &license))
-        .assert()
-        .success();
-    let manifest_name = format!("larch-v{VERSION}-manifest.json");
-
-    let schema = root.path().join("bad-schema");
-    copy_tree(&clean, &schema);
-    let mut manifest: serde_json::Value =
-        serde_json::from_str(&fs::read_to_string(schema.join(&manifest_name)).expect("manifest"))
-            .expect("json");
-    manifest["schema_version"] = serde_json::Value::from(0);
-    fs::write(
-        schema.join(&manifest_name),
-        serde_json::to_string(&manifest).expect("json"),
-    )
-    .expect("write manifest");
-    larch()
-        .args(validate_args(&schema, &license))
-        .assert()
-        .failure()
-        .stderr(predicates::str::contains(
-            "release manifest schema version mismatch",
-        ));
-
-    let path = root.path().join("bad-path");
-    copy_tree(&clean, &path);
-    let mut manifest: serde_json::Value =
-        serde_json::from_str(&fs::read_to_string(path.join(&manifest_name)).expect("manifest"))
-            .expect("json");
-    manifest["assets"][0]["archive"] = serde_json::Value::String("../asset.tar.gz".into());
-    fs::write(
-        path.join(&manifest_name),
-        serde_json::to_string(&manifest).expect("json"),
-    )
-    .expect("write manifest");
-    larch()
-        .args(validate_args(&path, &license))
-        .assert()
-        .failure()
-        .stderr(predicates::str::contains("archive must be a basename"));
-
-    let checksum = root.path().join("non-ascii-checksum");
-    copy_tree(&clean, &checksum);
-    fs::write(
-        checksum.join(format!("larch-v{VERSION}-SHA256SUMS")),
-        [0xff],
-    )
-    .expect("checksum");
-    larch()
-        .args(validate_args(&checksum, &license))
-        .assert()
-        .failure()
-        .stderr(predicates::str::contains(
-            "checksum file must be readable ASCII",
-        ));
-}
-
-#[test]
-fn collect_rejects_fragment_identity_contract_and_platform_drift() {
-    let root = TempDir::new().expect("temp");
-    let (incoming, license) = package_all(root.path());
-    let fragment_name = format!("larch-v{VERSION}-{}.asset.json", TARGETS[0]);
-
-    let cases: [(&str, FragmentMutation, &str); 5] = [
-        (
-            "schema",
-            |fragment| fragment["fragment_schema_version"] = serde_json::Value::from(0),
-            "fragment schema version mismatch",
-        ),
-        (
-            "identity",
-            |fragment| fragment["plugin_version"] = serde_json::Value::String("9.9.9".into()),
-            "fragment release identity mismatch",
-        ),
-        (
-            "commit",
-            |fragment| {
-                fragment["source_commit"] =
-                    serde_json::Value::String("b".repeat(SOURCE_COMMIT.len()));
-            },
-            "fragment source commit mismatch",
-        ),
-        (
-            "target",
-            |fragment| {
-                fragment["asset"]["target"] = serde_json::Value::String("other-target".into());
-            },
-            "asset fragment larch-v1.2.3-aarch64-apple-darwin.asset.json has an unsupported target",
-        ),
-        (
-            "platform",
-            |fragment| {
-                fragment["asset"]["minimum_os_or_libc"] =
-                    serde_json::json!({"kind": "macos", "version": "12.0"});
-            },
-            "fragment minimum platform mismatch",
-        ),
-    ];
-
-    for (name, mutate, expected) in cases {
-        let input = root.path().join(name);
-        copy_tree(&incoming, &input);
-        let fragment = input
-            .join(format!("build-{}", TARGETS[0]))
-            .join(&fragment_name);
-        let mut value: serde_json::Value =
-            serde_json::from_str(&fs::read_to_string(&fragment).expect("fragment")).expect("json");
-        mutate(&mut value);
-        fs::write(&fragment, serde_json::to_string(&value).expect("json")).expect("fragment");
-
-        larch()
-            .args(collect_args(
-                &input,
-                &root.path().join(format!("{name}-out")),
-                &license,
-            ))
-            .assert()
-            .failure()
-            .stderr(predicates::str::contains(expected));
-    }
-}
-
-#[cfg(unix)]
-#[test]
-fn collect_and_validate_reject_symlinked_asset_boundaries() {
-    use std::os::unix::fs::symlink;
-
-    let root = TempDir::new().expect("temp");
-    let (incoming, license) = package_all(root.path());
-    let symlinked_input = root.path().join("symlinked-input");
-    copy_tree(&incoming, &symlinked_input);
-    symlink(
-        "larch-v1.2.3-aarch64-apple-darwin.tar.gz",
-        symlinked_input
-            .join(format!("build-{}", TARGETS[0]))
-            .join("linked-archive"),
-    )
-    .expect("input symlink");
-    larch()
-        .args(collect_args(
-            &symlinked_input,
-            &root.path().join("symlinked-output"),
-            &license,
-        ))
-        .assert()
-        .failure()
-        .stderr(predicates::str::contains("asset input contains a symlink"));
-
-    let output = root.path().join("release");
-    larch()
-        .args(collect_args(&incoming, &output, &license))
-        .assert()
-        .success();
-    let checksum = output.join(format!("larch-v{VERSION}-SHA256SUMS"));
-    fs::remove_file(&checksum).expect("remove checksum");
-    symlink(&license, &checksum).expect("final asset symlink");
-    larch()
-        .args(validate_args(&output, &license))
-        .assert()
-        .failure()
-        .stderr(predicates::str::contains(
-            "final asset must not be a symlink",
-        ));
-}
-
 /// A GitHub that serves the release under any name of the repository, as its
 /// redirects do, and whose attestations name the repositories in `published`
 /// (the immutable release) and `built` (the assets).
@@ -685,8 +139,10 @@ impl SignedRelease {
             fs::set_permissions(path, fs::Permissions::from_mode(0o755)).expect("chmod");
         };
         let binary = root.join("larch");
-        let identity =
-            format!(r#"{{"schema_version":1,"version":"{VERSION}","target":"{}"}}"#, TARGETS[0]);
+        let identity = format!(
+            r#"{{"schema_version":1,"version":"{VERSION}","target":"{}"}}"#,
+            TARGETS[0]
+        );
         script(
             &binary,
             &format!(
@@ -711,9 +167,9 @@ impl SignedRelease {
             &bin.join("gh"),
             &format!(
                 r#"#!/bin/bash
-all="$*" repo="" workflow="" dir=""
+all="$*" repo="" workflow="" dir="" patterns=()
 while [ $# -gt 0 ]; do
-  case "$1" in --repo) repo="$2" ;; --signer-workflow) workflow="$2" ;; --dir) dir="$2" ;; esac
+  case "$1" in --repo) repo="$2" ;; --signer-workflow) workflow="$2" ;; --dir) dir="$2" ;; --pattern) patterns+=("$2") ;; esac
   shift
 done
 case "$all" in
@@ -722,8 +178,10 @@ case "$all" in
   'release view {TAG} '*)
     printf '%s\n' {TAG} true false false
     ls '{served}' ;;
-  'release download {TAG} '*) cp '{served}'/* "$dir" ;;
+  'release download {TAG} '*)
+    for name in "${{patterns[@]}}"; do echo "$name" >> "$HOME/downloads"; cp '{served}'/"$name" "$dir"; done ;;
   'attestation verify '*' --source-ref refs/tags/{TAG} --source-digest {SOURCE_COMMIT} --deny-self-hosted-runners')
+    if [ -f "$HOME/refused" ] && [[ "$all" == *"$(cat "$HOME/refused")"* ]]; then echo refused >&2; exit 1; fi
     [ "$repo" = "$BUILT" ] && [ "$workflow" = "$BUILT/.github/workflows/rust-release-assets.yaml" ] ;;
   'api repos/'*'/commits/{TAG} '*|'api repos/'*'/git/ref/heads/stable '*) echo {SOURCE_COMMIT} ;;
   *) echo "unexpected: gh $all" >&2; exit 64 ;;
@@ -744,10 +202,9 @@ esac
 
     /// Run the bootstrap against attestations of these repositories.
     fn bootstrap(&self, published: &str, built: &str, arguments: &[&str]) -> std::process::Output {
-        let path = std::env::join_paths(
-            std::iter::once(self.root.join("bin"))
-                .chain(std::env::split_paths(&std::env::var_os("PATH").expect("PATH"))),
-        )
+        let path = std::env::join_paths(std::iter::once(self.root.join("bin")).chain(
+            std::env::split_paths(&std::env::var_os("PATH").expect("PATH")),
+        ))
         .expect("PATH");
         Command::new("/bin/bash")
             .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/larch.sh"))
@@ -782,7 +239,10 @@ fn the_bootstrap_installs_only_releases_of_the_trusted_repository() {
             assert_eq!(output.status.code(), Some(1), "{case}");
             let said = String::from_utf8_lossy(&output.stdout);
             assert!(!said.contains(VERSION), "{case}");
-            assert!(!String::from_utf8_lossy(&output.stderr).contains("unexpected"), "{case}");
+            assert!(
+                !String::from_utf8_lossy(&output.stderr).contains("unexpected"),
+                "{case}"
+            );
             assert!(!installed.exists(), "{case}");
         }
     }
@@ -795,9 +255,96 @@ fn the_bootstrap_installs_only_releases_of_the_trusted_repository() {
     assert!(!installed.exists(), "a preflight installs nothing");
     let install = release.bootstrap(NOW, NOW, &["--version"]);
     assert!(install.status.success(), "{install:?}");
-    assert_eq!(String::from_utf8_lossy(&install.stdout), format!("larch {VERSION}\n"));
+    assert_eq!(
+        String::from_utf8_lossy(&install.stdout),
+        format!("larch {VERSION}\n")
+    );
     assert!(installed.is_file());
-    assert!(!release.root.join("accounts").exists(), "the plugin isn't in Claude's cache");
+    assert!(
+        !release.root.join("accounts").exists(),
+        "the plugin isn't in Claude's cache"
+    );
+}
+
+/// The installation after a preflight verifies and unpacks the archive that the
+/// preflight kept, and downloads its own when there is no such file.
+#[cfg(unix)]
+#[test]
+fn an_installation_uses_the_archive_of_its_preflight_again() {
+    use std::os::unix::fs::PermissionsExt;
+    type Change = fn(&Path);
+    const TRUSTED: &str = "zhupanator/larch";
+    let archive = format!("larch-v{VERSION}-{}.tar.gz", TARGETS[0]);
+    let downloads = |release: &SignedRelease| {
+        let said = fs::read_to_string(release.root.join("downloads")).expect("downloads");
+        said.lines().filter(|name| *name == archive).count()
+    };
+    let changes: [(&str, Change, usize); 6] = [
+        ("unchanged", |_| {}, 1),
+        ("another archive", |kept| fs::write(kept, "another").expect("write"), 2),
+        ("no archive", |kept| fs::remove_file(kept).expect("remove"), 2),
+        (
+            "far too large",
+            |kept| {
+                let file = fs::File::options().write(true).open(kept).expect("open");
+                file.set_len(1 << 40).expect("grow");
+            },
+            2,
+        ),
+        (
+            "a link to the archive",
+            |kept| {
+                let real = kept.with_extension("real");
+                fs::rename(kept, &real).expect("rename");
+                std::os::unix::fs::symlink(real, kept).expect("link");
+            },
+            2,
+        ),
+        (
+            "a link to the directory",
+            |kept| {
+                let directory = kept.parent().expect("directory");
+                let real = directory.with_extension("real");
+                fs::rename(directory, &real).expect("rename");
+                std::os::unix::fs::symlink(real, directory).expect("link");
+            },
+            2,
+        ),
+    ];
+    let release = SignedRelease::new();
+    let (data, installed) = (release.root.join("data"), release.root.join("plugin/bin/larch"));
+    let directory = data.join("preflighted");
+    let preflight = || {
+        let output = release.bootstrap(TRUSTED, TRUSTED, &["--preflight-release", VERSION]);
+        assert!(output.status.success(), "{output:?}");
+    };
+    // A preflight replaces what the one before it kept.
+    fs::create_dir_all(&directory).expect("directory");
+    fs::write(directory.join("earlier"), "").expect("earlier");
+    for (case, change, expected) in changes {
+        fs::write(release.root.join("downloads"), "").expect("reset");
+        preflight();
+        assert_eq!(fs::read_dir(&directory).expect("kept").count(), 1);
+        let mode = fs::metadata(&directory).expect("mode").permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+
+        change(&directory.join(&archive));
+        let install = release.bootstrap(TRUSTED, TRUSTED, &["--version"]);
+        assert!(install.status.success(), "{case}: {install:?}");
+        assert_eq!(String::from_utf8_lossy(&install.stdout), format!("larch {VERSION}\n"));
+        assert_eq!(downloads(&release), expected, "{case}");
+        fs::remove_file(&installed).expect("remove the installation");
+    }
+
+    // The kept archive needs its attestation as a downloaded one does.
+    fs::write(release.root.join("downloads"), "").expect("reset");
+    preflight();
+    fs::write(release.root.join("refused"), format!("/download/{archive} ")).expect("refuse");
+    let install = release.bootstrap(TRUSTED, TRUSTED, &["--version"]);
+    assert_eq!(install.status.code(), Some(1), "{install:?}");
+    assert!(String::from_utf8_lossy(&install.stderr).contains("refused"), "{install:?}");
+    assert_eq!(downloads(&release), 1, "the refused archive was the kept one");
+    assert!(!installed.exists());
 }
 
 /// The release before it makes the upgrade, and doesn't know this one's
@@ -818,87 +365,15 @@ fn an_installed_release_brings_the_account_launchers_up_to_date_once() {
         let trusted = "zhupanator/larch";
         let output = release.bootstrap(trusted, trusted, &["--version"]);
         assert!(output.status.success(), "{output:?}");
-        assert_eq!(String::from_utf8_lossy(&output.stdout), format!("larch {VERSION}\n"));
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            format!("larch {VERSION}\n")
+        );
     }
     let calls = fs::read_to_string(release.root.join("accounts")).expect("called");
     assert_eq!(calls, "accounts refresh-launchers\n");
     let refuses = fs::read_to_string(&launcher).expect("launcher");
     assert!(refuses.contains("[ . -ef \"$HOME\" ]"), "{refuses}");
-}
-
-fn candidate_args(root: &Path, tag: &str, source_commit: &str) -> Vec<String> {
-    vec![
-        "release".into(),
-        "asset-candidate".into(),
-        "--repo-root".into(),
-        root.display().to_string(),
-        "--tag".into(),
-        tag.into(),
-        "--source-commit".into(),
-        source_commit.into(),
-    ]
-}
-
-fn git(root: &Path, arguments: &[&str]) {
-    let output = Command::new("git")
-        .args(arguments)
-        .current_dir(root)
-        .output()
-        .expect("run fixture git");
-    assert!(output.status.success(), "fixture git command failed");
-}
-
-fn git_output(root: &Path, arguments: &[&str]) -> String {
-    let output = Command::new("git")
-        .args(arguments)
-        .current_dir(root)
-        .output()
-        .expect("run fixture git");
-    assert!(output.status.success(), "fixture git command failed");
-    String::from_utf8(output.stdout)
-        .expect("fixture Git output")
-        .trim()
-        .to_owned()
-}
-
-fn package_all(root: &Path) -> (PathBuf, PathBuf) {
-    let (binary, license) = write_inputs(root);
-    let incoming = root.join("incoming");
-    for target in TARGETS {
-        let output = incoming.join(format!("build-{target}"));
-        larch()
-            .args(package_args(&binary, &license, &output, target))
-            .assert()
-            .success();
-    }
-    (incoming, license)
-}
-
-fn write_inputs(root: &Path) -> (PathBuf, PathBuf) {
-    (write_binary(root, VERSION), write_license(root))
-}
-
-fn write_license(root: &Path) -> PathBuf {
-    let path = root.join("LICENSE");
-    fs::write(&path, "test license\n").expect("license");
-    path
-}
-
-fn write_binary(root: &Path, version: &str) -> PathBuf {
-    let path = root.join("larch");
-    fs::write(
-        &path,
-        format!("#!/bin/sh\n[ \"$1\" = --version ] || exit 2\nprintf 'larch {version}\\n'\n"),
-    )
-    .expect("binary");
-    let mut permissions = fs::metadata(&path).expect("meta").permissions();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        permissions.set_mode(0o755);
-    }
-    fs::set_permissions(&path, permissions).expect("chmod");
-    path
 }
 
 fn package_args(binary: &Path, license: &Path, output: &Path, target: &str) -> Vec<String> {
@@ -922,87 +397,6 @@ fn package_args(binary: &Path, license: &Path, output: &Path, target: &str) -> V
     ]
 }
 
-fn collect_args(input: &Path, output: &Path, license: &Path) -> Vec<String> {
-    vec![
-        "release".into(),
-        "collect-assets".into(),
-        "--version".into(),
-        VERSION.into(),
-        "--tag".into(),
-        TAG.into(),
-        "--source-commit".into(),
-        SOURCE_COMMIT.into(),
-        "--input-dir".into(),
-        input.display().to_string(),
-        "--output-dir".into(),
-        output.display().to_string(),
-        "--license".into(),
-        license.display().to_string(),
-    ]
-}
-
-fn validate_args(asset_dir: &Path, license: &Path) -> Vec<String> {
-    vec![
-        "release".into(),
-        "validate-assets".into(),
-        "--version".into(),
-        VERSION.into(),
-        "--tag".into(),
-        TAG.into(),
-        "--source-commit".into(),
-        SOURCE_COMMIT.into(),
-        "--asset-dir".into(),
-        asset_dir.display().to_string(),
-        "--license".into(),
-        license.display().to_string(),
-    ]
-}
-
-fn copy_tree(source: &Path, destination: &Path) {
-    for entry in walkdir(source) {
-        let relative = entry.strip_prefix(source).expect("relative");
-        let target = destination.join(relative);
-        if entry.is_dir() {
-            fs::create_dir_all(&target).expect("dir");
-        } else {
-            if let Some(parent) = target.parent() {
-                fs::create_dir_all(parent).expect("parent");
-            }
-            fs::copy(&entry, &target).expect("copy");
-        }
-    }
-}
-
-fn walkdir(root: &Path) -> Vec<PathBuf> {
-    let mut stack = vec![root.to_path_buf()];
-    let mut out = Vec::new();
-    while let Some(path) = stack.pop() {
-        out.push(path.clone());
-        if path.is_dir() {
-            for entry in fs::read_dir(&path).expect("read") {
-                stack.push(entry.expect("entry").path());
-            }
-        }
-    }
-    out
-}
-
-fn hex_sha256(data: &[u8]) -> String {
-    use sha2::{Digest, Sha256};
-    let digest = Sha256::digest(data);
-    let mut out = String::with_capacity(digest.len() * 2);
-    for byte in digest {
-        let _ = write!(out, "{byte:02x}");
-    }
-    out
-}
-
-fn fixture(name: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures")
-        .join(name)
-}
-
 fn golden_archive_bytes() -> Vec<u8> {
     let hex = fs::read_to_string(fixture("release-asset-golden.tar.gz.hex")).expect("golden hex");
     let hex = hex.trim();
@@ -1010,8 +404,4 @@ fn golden_archive_bytes() -> Vec<u8> {
         .step_by(2)
         .map(|index| u8::from_str_radix(&hex[index..index + 2], 16).expect("hex"))
         .collect()
-}
-
-fn larch() -> AssertCommand {
-    AssertCommand::cargo_bin("larch").expect("larch binary")
 }

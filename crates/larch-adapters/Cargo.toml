@@ -1,6 +1,7 @@
 [package]
 name = "larch-adapters"
 autotests = false
+autobins = false
 version.workspace = true
 description = "Concrete external-system adapters for larch"
 publish = false
@@ -13,18 +14,34 @@ rust-version.workspace = true
 name = "integration"
 path = "tests/main.rs"
 
+# What the signing workflow builds in place of all of larch.
+[[bin]]
+name = "larch-release-check"
+path = "src/bin/larch-release-check.rs"
+test = false
+
 [features]
+default = ["object-storage"]
+# The clients of S3 and Google Cloud Storage. The release's checking program does
+# without them and most of their packages.
+object-storage = [
+    "dep:aws-config",
+    "dep:aws-runtime",
+    "dep:aws-sdk-s3",
+    "dep:google-cloud-auth",
+    "dep:google-cloud-storage",
+]
 test-support = []
 
 [dependencies]
-aws-config.workspace = true
-aws-runtime.workspace = true
-aws-sdk-s3.workspace = true
+aws-config = { workspace = true, optional = true }
+aws-runtime = { workspace = true, optional = true }
+aws-sdk-s3 = { workspace = true, optional = true }
 bytes.workspace = true
 flate2.workspace = true
 gix.workspace = true
-google-cloud-auth.workspace = true
-google-cloud-storage.workspace = true
+google-cloud-auth = { workspace = true, optional = true }
+google-cloud-storage = { workspace = true, optional = true }
 http.workspace = true
 http-body.workspace = true
 http-body-util.workspace = true
@@ -48,6 +65,7 @@ tar.workspace = true
 tempfile.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
+toml.workspace = true
 unicode-normalization.workspace = true
 unicase.workspace = true
 url.workspace = true
@@ -61,11 +79,13 @@ nix.workspace = true
 libproc.workspace = true
 
 [dev-dependencies]
+assert_cmd.workspace = true
 automod.workspace = true
 aws-smithy-runtime-api.workspace = true
 google-cloud-gax.workspace = true
 http.workspace = true
 larch-test-support.workspace = true
+predicates.workspace = true
 tower.workspace = true
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]

@@ -404,15 +404,35 @@ signed it, so a failed upload does not cost a new build. A rerun uses it only fo
 the same version, tag, and tagged commit, after checking its size, digest,
 layout, and license again.
 
-The command then dispatches the workflow at the tag and passes the archive's
-metadata fragment, which names its SHA-256 digest. The workflow runs on a
+A release is made by one operator on one Mac. Nothing keeps two Macs from writing to
+the same draft; `release finish` refuses a mixed set, but only one that it sees.
+On the Mac only one `release build-assets` at a time runs with the same cache
+directory (`XDG_CACHE_HOME`, else the one of the account). It begins by cancelling
+the unfinished ones among the newest 100 runs for the tag, and waits until they
+have ended. Then it deletes what a broken upload left in the draft. After the build
+it dispatches the workflow at the tag, and uploads the archive to the draft while
+the job compiles. The dispatch passes the archive's metadata fragment, which names
+its SHA-256 digest, and the database id of the draft. GitHub answers with the id of
+the run, and the command follows only that run. When the upload fails, it cancels
+the run. A run that it could not end stops waiting by itself, and the next attempt
+cancels it. After the run the draft must still hold the signed archive. The workflow runs on a
 GitHub-hosted Linux runner, checks out the tagged commit, and repeats the
-version checks. It compiles its own validation executable from that commit.
-That build skips optimization to save time, and the executable is never
-published. The signing job restores no Actions cache, so no other run, ref, or
-job can supply code that it executes through one. It attests an archive only
-when the draft's copy matches that fragment exactly, so replacing the uploaded
-file alone cannot get it signed.
+version checks. It compiles its own validation executable, `larch-release-check`,
+from that commit. That program shares the code of its three checks with `larch
+release` and passes the same tests. It has neither the rest of larch nor the
+clients of the object stores, so the job that may sign compiles fewer packages.
+Its build skips optimization to save time, and it is never published. When the
+tag already has a signing run, `larch release build-assets` asks for `larch`
+itself, compiled in the same way, in place of the small program. The
+signing job restores no Actions cache, so no other run, ref, or job can supply
+code that it executes through one. It waits at most 200 rounds of reading
+the draft, 3 s apart, for an archive with that digest, and ignores any other. The draft
+of the tag must have the dispatched id. It
+attests an archive only when the draft's copy matches that fragment exactly, so
+replacing the uploaded file alone cannot get it signed. It writes only the
+manifest and the checksums to the draft, never the archive, so an old run cannot
+replace the archive of a later attempt. Before that write the draft must still hold
+the signed archive, and after it exactly the three signed files, by name, state and digest.
 
 An attestation therefore proves that larch's release workflow accepted this
 archive for this tag and commit. It does not prove that GitHub compiled it. The
@@ -576,6 +596,15 @@ when it contains no JSON-significant or shell-hostile characters; every other
 failure keeps the static reason. Hooks still never download or install an executable. The mode
 does not intercept the explicit `--preflight-release` or
 `--latest-stable-version` actions.
+
+An upgrade's `--preflight-release` keeps the archive that it verified in
+`CLAUDE_PLUGIN_DATA/preflighted`, a directory of mode 0700 that holds one archive
+at most, when it can. The installation after it copies that file into its own
+private staging instead of downloading the archive again. The place gives the file no trust: the
+installation still downloads the manifest and the checksums, and makes every check
+above on the copy, which is the file that it unpacks. A symlink, another file type
+or a file over 256 MiB is not taken, and an archive whose digest is not in the checksum file
+is dropped and downloaded. An archive built on the Mac never gets there.
 
 The staged binary must pass `--version` and compact-JSON
 `larch bootstrap self-check`. A same-directory rename installs it atomically.
@@ -788,14 +817,16 @@ larch wrote, and only adds the refusal of the home directory. The file's mode
 stays. One that differs or can't be read is named and left alone. A
 failure there is reported and stops neither.
 
-Bootstrap cleanup removes only its current staging directory and lock under
-`${CLAUDE_PLUGIN_DATA}`, or its current same-filesystem binary stage. The
+Bootstrap cleanup removes only its current staging directory and lock, and the
+`preflighted` directory above, under `${CLAUDE_PLUGIN_DATA}`, or its current same-filesystem binary stage. The
 dev-only `/release` flow builds its driver from the release's source and routes it
 through `scripts/larch.sh` with the validated `LARCH_BINARY` override. Its
 internal `--plugin-root` argument keeps upgrade state bound to the separately
 validated installed cache root. The `larch-runtime-entrypoint` rule rejects
 direct-binary release callers and any Python fallback in the launcher or the
-release asset workflow. `service-ownership` rejects a `gh` process in release or
+release asset workflow. That workflow may call the `larch-release-check` that it
+has just compiled, for its three checks alone; no launcher verifies it, since
+nothing but the tagged source goes into it. `service-ownership` rejects a `gh` process in release or
 upgrade code, `no-tracked-python-source` rejects the retired sources, and
 `command-registry` with the clean-install tests holds each release command to
 one owner and an installed case.
@@ -1366,8 +1397,8 @@ operation and the clean-install coverage that holds the final boundary.
 The release boundary exposes typed methods for bounded listing, duplicate-safe
 tag selection, policy reads and writes, draft create and update, publish,
 upload, and bounded download. Draft validation binds version, PR head, tag,
-exact run, mutable draft, three assets, digests, `LICENSE`, and attestations before
-merge. Tags use the closed typed Git adapter. Callers use `scripts/larch.sh`
+source commit, mutable draft, three assets, digests, `LICENSE`, and attestations before
+publication. Tags use the closed typed Git adapter. Callers use `scripts/larch.sh`
 and the typed service boundaries, with no raw `gh`, raw Git, arbitrary HTTP,
 or fallback.
 Publication and installation stay with their owning callers.
@@ -1640,7 +1671,9 @@ paths only from validated typed inputs. Reads retry a bounded transient set
 within the overall deadline and cap pages, items, body bytes, strings, and JSON
 nesting. Rerun and dispatch mutations are serialized. They honor numeric
 `Retry-After` pacing before read-back and report an ambiguous outcome when the
-read-back cannot prove the mutation happened.
+read-back cannot prove the mutation happened. The dispatch of the signing workflow
+reads nothing back: GitHub's answer names the run, and without a clear answer the
+dispatch has failed. A cancellation is confirmed by the state of the run.
 
 The Rust-owned `ci status` and `ci wait` commands combine a typed pull-request
 REST read, the fixed merge-state GraphQL query, typed check runs, a typed

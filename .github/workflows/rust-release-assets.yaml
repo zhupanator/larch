@@ -1,16 +1,26 @@
 name: Rust release assets
 
 # `larch release build-assets` compiles the macOS archive on the
-# operator's Mac, uploads it to the draft Release, and dispatches this workflow
-# at the tag. The workflow never compiles the shipped executable. It accepts
-# only the archive whose digest the dispatch names, then attests it.
+# operator's Mac, dispatches this workflow at the tag, and then uploads the
+# archive to the draft Release. The workflow never compiles the shipped
+# executable. It waits for the archive whose digest the dispatch names, accepts
+# only that one, then attests it.
 on:
   workflow_dispatch:
     inputs:
       fragment:
-        description: Metadata fragment that names the uploaded archive and its SHA-256 digest
+        description: Metadata fragment that names the archive and its SHA-256 digest
         required: true
         type: string
+      release-id:
+        description: Database id of the draft Release that gets the archive
+        required: true
+        type: string
+      validator:
+        description: Program that validates the archive; larch is the way back when the small one fails
+        type: choice
+        options: [larch-release-check, larch]
+        default: larch-release-check
 
 permissions:
   contents: read
@@ -44,38 +54,66 @@ jobs:
           set -euo pipefail
           rustup show active-toolchain
           cargo --version
-      # This job runs larch only to validate the archive, so it skips
-      # optimization, which takes most of a release compile. It restores no
-      # cache: a job with signing permissions must not run what another ref or
-      # job could have written.
+      # This job only validates the archive, so it builds larch-release-check in
+      # place of larch, without optimization: the same checks with fewer packages.
+      # It restores no cache: a job with signing permissions must not run what
+      # another ref or job could have written.
       - name: Build the validation executable without optimization
         shell: bash
         env:
           CARGO_PROFILE_RELEASE_OPT_LEVEL: "0"
+          VALIDATOR: ${{ inputs.validator }}
         run: |
           set -euo pipefail
-          cargo build --locked --release --package larch-cli
+          # This file comes from the tag, so a fault here can't be repaired for its
+          # release. larch has the same three commands and takes the program's place.
+          if [ "$VALIDATOR" = larch ]; then
+            cargo build --locked --release --package larch-cli
+            cp target/release/larch target/release/larch-release-check
+          else
+            cargo build --locked --release --package larch-adapters \
+              --no-default-features --bin larch-release-check
+          fi
       - name: Validate release identity
         id: identity
         shell: bash
         run: |
           set -euo pipefail
-          CLAUDE_PLUGIN_ROOT="$GITHUB_WORKSPACE" LARCH_BINARY="$GITHUB_WORKSPACE/target/release/larch" \
-            "$GITHUB_WORKSPACE/scripts/larch.sh" release asset-candidate \
+          "$GITHUB_WORKSPACE/target/release/larch-release-check" release asset-candidate \
             --repo-root "$GITHUB_WORKSPACE" \
             --tag "$GITHUB_REF_NAME" \
             --source-commit "$GITHUB_SHA" \
             --verify-checkout >> "$GITHUB_OUTPUT"
-      - name: Download the archive from the draft Release
+      # The upload began when this run did. An archive with another digest belongs
+      # to another attempt, and is left alone.
+      - name: Wait for the archive in the draft Release and download it
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.identity.outputs.VERSION }}
           FRAGMENT: ${{ inputs.fragment }}
+          RELEASE_ID: ${{ inputs.release-id }}
         run: |
           set -euo pipefail
-          test "$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" = "true"
+          [[ "$RELEASE_ID" =~ ^[1-9][0-9]*$ ]]
           asset="larch-v$VERSION-aarch64-apple-darwin"
+          digest="sha256:$(jq -er '.asset.sha256 | select(test("^[0-9a-f]{64}$"))' <<<"$FRAGMENT")"
+          asset_id=""
+          for (( poll = 0; poll < 200; poll++ )); do
+            if release_state="$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json databaseId,isDraft,isImmutable,tagName)"; then
+              jq -e --argjson id "$RELEASE_ID" --arg tag "$GITHUB_REF_NAME" \
+                '.databaseId == $id and .isDraft and (.isImmutable | not) and .tagName == $tag' <<<"$release_state" >/dev/null
+              asset_id="$(gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" \
+                | jq -r --arg name "$asset.tar.gz" --arg digest "$digest" \
+                  '.assets[] | select(.name == $name and .state == "uploaded" and .digest == $digest) | .id')" || asset_id=""
+              if [ -n "$asset_id" ]; then break; fi
+            fi
+            sleep 3
+          done
+          if [ -z "$asset_id" ]; then
+            echo "::error::the draft Release got no archive with the digest $digest"
+            exit 1
+          fi
           mkdir incoming
           gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --pattern "$asset.tar.gz" --dir incoming
           printf '%s' "$FRAGMENT" > "incoming/$asset.asset.json"
@@ -87,8 +125,7 @@ jobs:
           VERSION: ${{ steps.identity.outputs.VERSION }}
         run: |
           set -euo pipefail
-          CLAUDE_PLUGIN_ROOT="$GITHUB_WORKSPACE" LARCH_BINARY="$GITHUB_WORKSPACE/target/release/larch" \
-            "$GITHUB_WORKSPACE/scripts/larch.sh" release collect-assets \
+          "$GITHUB_WORKSPACE/target/release/larch-release-check" release collect-assets \
             --version "$VERSION" \
             --tag "$GITHUB_REF_NAME" \
             --source-commit "$GITHUB_SHA" \
@@ -114,37 +151,38 @@ jobs:
           VERSION: ${{ steps.identity.outputs.VERSION }}
         run: |
           set -euo pipefail
-          release_larch="$GITHUB_WORKSPACE/target/release/larch"
-          CLAUDE_PLUGIN_ROOT="$GITHUB_WORKSPACE" LARCH_BINARY="$release_larch" \
-            "$GITHUB_WORKSPACE/scripts/larch.sh" release validate-assets \
+          "$GITHUB_WORKSPACE/target/release/larch-release-check" release validate-assets \
             --version "$VERSION" \
             --tag "$GITHUB_REF_NAME" \
             --source-commit "$GITHUB_SHA" \
             --asset-dir "$GITHUB_WORKSPACE/dist" \
             --license "$GITHUB_WORKSPACE/LICENSE" \
             --verify-attestations
-      - name: Upload the validated set to the draft Release
+      - name: Upload the manifest and checksums to the draft Release
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.identity.outputs.VERSION }}
+          RELEASE_ID: ${{ inputs.release-id }}
         run: |
           set -euo pipefail
-          release_state="$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json databaseId,isDraft,isImmutable,tagName)"
-          release_id="$(jq -r '.databaseId' <<<"$release_state")"
-          [[ "$release_id" =~ ^[1-9][0-9]*$ ]]
-          test "$(jq -r '.isDraft' <<<"$release_state")" = "true"
-          test "$(jq -r '.isImmutable' <<<"$release_state")" = "false"
-          test "$(jq -r '.tagName' <<<"$release_state")" = "$GITHUB_REF_NAME"
-          release_assets=(
-            "dist/larch-v$VERSION-aarch64-apple-darwin.tar.gz"
-            "dist/larch-v$VERSION-manifest.json"
-            "dist/larch-v$VERSION-SHA256SUMS"
-          )
-          gh release upload "$GITHUB_REF_NAME" "${release_assets[@]}" --repo "$GITHUB_REPOSITORY" --clobber
-          remote_names="$(gh api "repos/$GITHUB_REPOSITORY/releases/$release_id" --jq '.assets | map(select(.state == "uploaded" and (.digest | startswith("sha256:")))) | map(.name) | sort | .[]')"
-          local_names="$(printf '%s\n' "${release_assets[@]##*/}" | sort)"
-          test "$remote_names" = "$local_names"
+          # The archive stays as the Mac uploaded it: a run that wrote it again could
+          # replace the archive of a later attempt.
+          archive="larch-v$VERSION-aarch64-apple-darwin.tar.gz"
+          signed="$(cd dist && shasum -a 256 -- * | awk '{ print $2, "uploaded sha256:" $1 }' | LC_ALL=C sort)"
+          draft_assets() {
+            gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" \
+              | jq -er '.assets[] | "\(.name) \(.state) \(.digest)"' | LC_ALL=C sort
+          }
+          gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json databaseId,isDraft,isImmutable,tagName \
+            | jq -e --argjson id "$RELEASE_ID" --arg tag "$GITHUB_REF_NAME" \
+              '.databaseId == $id and .isDraft and (.isImmutable | not) and .tagName == $tag' >/dev/null
+          before="$(draft_assets)"
+          test "$(grep -F "$archive " <<<"$before")" = "$(grep -F "$archive " <<<"$signed")"
+          gh release upload "$GITHUB_REF_NAME" "dist/larch-v$VERSION-manifest.json" "dist/larch-v$VERSION-SHA256SUMS" \
+            --repo "$GITHUB_REPOSITORY" --clobber
+          after="$(draft_assets)"
+          test "$after" = "$signed"
       - name: Upload validated release asset set
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:

@@ -1274,23 +1274,53 @@ fn map_asset(asset: &Asset) -> Result<RemoteAsset, ReleaseServiceError> {
     .map_err(ReleaseServiceError::Data)
 }
 
-impl ReleaseTransport for OctocrabReleaseTransport<'_> {
-    fn list_releases<'b>(&'b self, repo: &RepoSlug) -> ReleaseFuture<'b, Vec<ReleaseState>> {
-        let owner = repo.owner().to_owned();
-        let name = repo.repo().to_owned();
-        Box::pin(self.guard(async move {
-            let page = self
-                .service
+impl OctocrabReleaseTransport<'_> {
+    /// Delete what a broken upload left in the drafts of `tag`. GitHub keeps such an
+    /// asset in the state `starter`, and no release with one can be read as complete.
+    ///
+    /// # Errors
+    /// Fails when the releases can't be read or an asset can't be deleted.
+    pub async fn remove_unfinished_assets(
+        &self,
+        repo: &RepoSlug,
+        tag: &str,
+    ) -> Result<(), ReleaseServiceError> {
+        let page = self.release_page(repo).await?;
+        let drafts = page
+            .iter()
+            .filter(|release| release.draft && release.tag_name == tag);
+        for asset in drafts.flat_map(|release| &release.assets) {
+            if asset.state == "starter" {
+                self.delete_asset(repo, asset.id.into_inner()).await?;
+            }
+        }
+        Ok(())
+    }
+
+    async fn release_page(&self, repo: &RepoSlug) -> Result<Vec<Release>, ReleaseServiceError> {
+        self.guard(async {
+            self.service
                 .client
-                .repos(owner, name)
+                .repos(repo.owner(), repo.repo())
                 .releases()
                 .list()
                 .per_page(100_u8)
                 .send()
                 .await
-                .map_err(|error| self.transport_error(&error))?;
-            page.items.iter().map(map_release).collect()
-        }))
+                .map(|page| page.items)
+                .map_err(|error| self.transport_error(&error))
+        })
+        .await
+    }
+}
+
+impl ReleaseTransport for OctocrabReleaseTransport<'_> {
+    fn list_releases<'b>(&'b self, repo: &RepoSlug) -> ReleaseFuture<'b, Vec<ReleaseState>> {
+        let repo = repo.clone();
+        Box::pin(async move {
+            let releases = self.release_page(&repo).await?;
+            releases.iter().map(map_release).collect()
+        })
     }
 
     fn latest_release<'b>(&'b self, repo: &RepoSlug) -> ReleaseFuture<'b, Option<ReleaseState>> {
@@ -2671,6 +2701,36 @@ mod transport_tests {
                 .is_ok()
         );
         server.join().expect("policy setup stub");
+    }
+
+    #[tokio::test]
+    async fn only_the_unfinished_assets_of_the_named_draft_are_removed() {
+        let with_a_leftover = |id: u64, tag: &str, draft: bool, asset: u64| {
+            let mut release = release_json(id, tag, draft);
+            let mut leftover = asset_json("larch.tar.gz");
+            leftover["id"] = asset.into();
+            leftover["state"] = "starter".into();
+            leftover["digest"] = json!(null);
+            release["assets"] = json!([asset_json("larch"), leftover]);
+            release
+        };
+        let (service, _base, server) = stub(vec![
+            json_reply(
+                200,
+                &json!([
+                    with_a_leftover(1, "v2", true, 51),
+                    with_a_leftover(2, "v1", false, 52),
+                    with_a_leftover(3, "v1", true, 53),
+                ]),
+            ),
+            json_reply_expecting(204, &json!(null), "DELETE /repos/o/r/releases/assets/53 "),
+        ]);
+        let cancellation = Cancellation::new();
+        OctocrabReleaseTransport::new(&service, &cancellation)
+            .remove_unfinished_assets(&repo(), "v1")
+            .await
+            .expect("one deletion");
+        server.join().expect("both requests");
     }
 
     #[tokio::test]

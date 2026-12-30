@@ -16,14 +16,18 @@ pub mod github;
 mod github_actions;
 mod github_rest;
 pub mod gitlab;
+#[cfg(feature = "object-storage")]
 pub mod google_auth;
+#[cfg(feature = "object-storage")]
 pub mod google_storage;
 pub mod logging;
 pub mod process;
 mod process_identity;
+pub mod release_assets;
 pub mod retry;
 pub mod run_lifecycle;
 pub mod runtime;
+#[cfg(feature = "object-storage")]
 pub mod s3_storage;
 pub mod upgrade_larch;
 pub mod vendor_auth;

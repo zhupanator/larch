@@ -1,3 +1,5 @@
+mod others;
+
 use crate::{
     TokioProcessRunner,
     file_io::{atomic_write_bytes, open_confined_read},
@@ -41,6 +43,7 @@ const INSTALLED_REGISTRY_RELATIVE: &str = ".claude/plugins/installed_plugins.jso
 const INSTALLED_REGISTRY_NAME: &str = "installed_plugins.json";
 /// Beside the registry, since every account's sessions share that directory.
 const UPGRADE_LOCK_NAME: &str = ".larch-upgrade.lock";
+const CLAUDE_TIMEOUT: Duration = Duration::from_secs(120);
 const LARCH_ID: &str = "larch@larch-local";
 const RESTART: &str = "Restart every open Claude Code session, under any account, to apply the new version. A running /implement-epic run keeps the release it started with; start its session again when the run has ended.";
 /// The bootstrap's proof that the branch `.claude-plugin/marketplace.json` pins
@@ -76,6 +79,8 @@ impl From<ChildFailure> for Failure {
     }
 }
 
+pub use others::home_install_repairs;
+
 /// The scope Claude Code records for the install the driver manages.
 ///
 /// `claude plugin install|update` defaults to `--scope user`, and that entry is
@@ -84,14 +89,12 @@ impl From<ChildFailure> for Failure {
 /// `project` entry, pinned to whatever version was current when that clone was
 /// first opened; a user-scope update never moves it. Reading versions across
 /// scopes therefore misreads a routine per-project enablement as an ambiguous
-/// install (#9099).
+/// install (#9099). [`others`] moves those entries, once this one is final.
 const USER_SCOPE: &str = "user";
 
 #[derive(Clone, Debug, Deserialize)]
 struct InstalledEntry {
-    id: Option<String>,
     version: Option<String>,
-    scope: Option<String>,
     #[serde(rename = "installPath")]
     install_path: Option<PathBuf>,
 }
@@ -121,6 +124,26 @@ struct Context<'a> {
     cwd: PathBuf,
     home: PathBuf,
     plugin_data: Option<PathBuf>,
+}
+
+fn child_request(
+    program: ExternalProgram,
+    arguments: impl IntoIterator<Item = impl Into<OsString>>,
+    directory: &Path,
+    timeout: Duration,
+) -> Result<ProcessRequest, ChildFailure> {
+    ProcessRequest::new(
+        program,
+        arguments,
+        directory.to_path_buf(),
+        timeout,
+        Duration::from_secs(5),
+        NonZeroUsize::new(4 * 1024 * 1024).expect("fixed output limit is non-zero"),
+    )
+    .map_err(|error| ChildFailure {
+        failure: Failure::new(1, error.to_string()),
+        never_started: true,
+    })
 }
 
 impl<'a> Context<'a> {
@@ -153,18 +176,7 @@ impl<'a> Context<'a> {
         plugin_root: Option<&Path>,
         bootstrap_environment: bool,
     ) -> Result<ProcessOutput, ChildFailure> {
-        let mut request = ProcessRequest::new(
-            program,
-            arguments,
-            self.cwd.clone(),
-            timeout,
-            Duration::from_secs(5),
-            NonZeroUsize::new(4 * 1024 * 1024).expect("fixed output limit is non-zero"),
-        )
-        .map_err(|error| ChildFailure {
-            failure: Failure::new(1, error.to_string()),
-            never_started: true,
-        })?;
+        let mut request = child_request(program, arguments, &self.cwd, timeout)?;
         if let Some(plugin_data) = &self.plugin_data {
             request = request
                 .with_environment(ChildEnvironment::ClaudePluginData, plugin_data.as_os_str());
@@ -183,12 +195,37 @@ impl<'a> Context<'a> {
                 }
             }
         }
+        self.finish(request)
+    }
+
+    fn finish(&self, request: ProcessRequest) -> Result<ProcessOutput, ChildFailure> {
         self.runtime
             .block_on(self.runner.run(request, self.cancellation))
             .map_err(|error| ChildFailure {
                 failure: Failure::new(1, error.to_string()),
                 never_started: error.never_started(),
             })
+    }
+
+    /// Run `claude` in `directory`, on the installation of the Claude
+    /// configuration `config`, or on the shared one without it.
+    fn claude_in(
+        &self,
+        arguments: &[&str],
+        directory: &Path,
+        config: Option<&Path>,
+    ) -> Result<ProcessOutput, Failure> {
+        let mut request = child_request(
+            ExternalProgram::Vendor(VendorProgram::Claude),
+            arguments.iter().copied(),
+            directory,
+            CLAUDE_TIMEOUT,
+        )?;
+        if let Some(config) = config {
+            request =
+                request.with_environment(ChildEnvironment::ClaudeConfigDir, config.as_os_str());
+        }
+        self.finish(request).map_err(Failure::from)
     }
 
     fn claude(&self, arguments: &[&str]) -> Result<ProcessOutput, Failure> {
@@ -199,7 +236,7 @@ impl<'a> Context<'a> {
         self.process(
             ExternalProgram::Vendor(VendorProgram::Claude),
             arguments,
-            Duration::from_secs(120),
+            CLAUDE_TIMEOUT,
             None,
             false,
         )
@@ -208,7 +245,7 @@ impl<'a> Context<'a> {
     /// The user-scope larch entries from `claude plugin list --json`.
     ///
     /// Project-scope entries, for this clone or any other, are deliberately
-    /// excluded: the driver installs, verifies, and rolls back user scope only.
+    /// excluded: the driver verifies and rolls back user scope only.
     /// A payload whose larch rows all lack `scope` predates per-project
     /// enablement, so every row is the user-scope record of that era. Once any
     /// row carries `scope`, an unscoped row is not trusted as user scope.
@@ -216,8 +253,23 @@ impl<'a> Context<'a> {
     /// `Err` is a failed read (command, exit status, truncation, or JSON), which
     /// callers must not confuse with a successfully read empty registry.
     fn installed_entries(&self) -> Result<Vec<InstalledEntry>, String> {
+        let not_plugins =
+            |error| format!("claude plugin list --json is not a plugin array: {error}");
+        let mut larch = serde_json::from_slice::<Vec<serde_json::Value>>(&self.plugin_list(None)?)
+            .map_err(not_plugins)?;
+        larch.retain(|entry| entry["id"].as_str() == Some(LARCH_ID));
+        // No other row decides anything here, whatever it holds.
+        if !larch.iter().all(|entry| entry["scope"].is_null()) {
+            larch.retain(|entry| entry["scope"].as_str() == Some(USER_SCOPE));
+        }
+        serde_json::from_value(larch.into()).map_err(not_plugins)
+    }
+
+    /// What `claude plugin list --json` prints for the installation of `config`,
+    /// as in [`Self::claude_in`].
+    fn plugin_list(&self, config: Option<&Path>) -> Result<Vec<u8>, String> {
         let output = self
-            .claude(&["plugin", "list", "--json"])
+            .claude_in(&["plugin", "list", "--json"], &self.cwd, config)
             .map_err(|error| format!("claude plugin list --json failed: {}", error.message))?;
         if !output.status().success() {
             return Err(format!(
@@ -228,18 +280,7 @@ impl<'a> Context<'a> {
         if output.stdout_truncated() {
             return Err("claude plugin list --json output was truncated".to_owned());
         }
-        let larch = serde_json::from_slice::<Vec<InstalledEntry>>(output.stdout())
-            .map_err(|error| format!("claude plugin list --json is not a plugin array: {error}"))?
-            .into_iter()
-            .filter(|entry| entry.id.as_deref() == Some(LARCH_ID))
-            .collect::<Vec<_>>();
-        if larch.iter().all(|entry| entry.scope.is_none()) {
-            return Ok(larch);
-        }
-        Ok(larch
-            .into_iter()
-            .filter(|entry| entry.scope.as_deref() == Some(USER_SCOPE))
-            .collect())
+        Ok(output.stdout().to_vec())
     }
 
     /// Distinct safe versions across the user-scope entries, sorted.
@@ -294,22 +335,29 @@ impl<'a> Context<'a> {
     }
 
     fn marketplace_matches(&self) -> bool {
-        let Ok(output) = self.claude(&["plugin", "marketplace", "list", "--json"]) else {
-            return false;
-        };
+        self.marketplace_of(None).unwrap_or(false)
+    }
+
+    /// Whether larch's marketplace is registered by its own source in the
+    /// installation of `config`, as in [`Self::claude_in`], or why that can't
+    /// be told.
+    fn marketplace_of(&self, config: Option<&Path>) -> Result<bool, String> {
+        let list = ["plugin", "marketplace", "list", "--json"];
+        let output = self
+            .claude_in(&list, &self.cwd, config)
+            .map_err(|failure| failure.message)?;
         if !output.status().success() || output.stdout_truncated() {
-            return false;
+            return Err("claude plugin marketplace list failed".to_owned());
         }
-        let Ok(entries) = serde_json::from_slice::<Vec<MarketplaceEntry>>(output.stdout()) else {
-            return false;
-        };
+        let entries = serde_json::from_slice::<Vec<MarketplaceEntry>>(output.stdout())
+            .map_err(|error| format!("the marketplace list: {error}"))?;
         let matches = entries
             .iter()
             .filter(|entry| entry.name.as_deref() == Some("larch-local"))
             .collect::<Vec<_>>();
-        matches.len() == 1
+        Ok(matches.len() == 1
             && matches[0].source.as_deref() == Some("url")
-            && matches[0].url.as_deref() == Some(MARKETPLACE_SOURCE)
+            && matches[0].url.as_deref() == Some(MARKETPLACE_SOURCE))
     }
 
     fn bootstrap(
@@ -631,7 +679,7 @@ pub fn run(plugin_root: Option<&Path>, cancellation: &Cancellation) -> Result<()
         &installed_version,
     );
     if disposition == UpgradeDisposition::NoOpRepair {
-        return repair_no_op(&context, &current);
+        return repair_no_op(&context, &driver_root, &current);
     }
     if waited
         && disposition == UpgradeDisposition::ActiveOldSession
@@ -639,12 +687,7 @@ pub fn run(plugin_root: Option<&Path>, cancellation: &Cancellation) -> Result<()
             .resolve_installed_root(&current)
             .is_some_and(|root| context.bootstrap_installed_root(&root, &current))
     {
-        // The upgrade this one waited for did the whole work.
-        eprintln!("LARCH_RESTART_REQUIRED=true");
-        eprintln!();
-        eprintln!("Installed larch plugin version (user scope): {current}");
-        eprintln!("The upgrade that was under way installed it. Nothing was installed again.");
-        eprintln!("{RESTART}");
+        report_awaited_upgrade(&context, &driver_root, &current);
         return Ok(());
     }
     if disposition == UpgradeDisposition::ActiveOldSession {
@@ -675,16 +718,29 @@ pub fn run(plugin_root: Option<&Path>, cancellation: &Cancellation) -> Result<()
     }
     eprintln!();
     // The verified user-scope version is the result. The unfiltered list below
-    // is context only: it may also show project-scope rows other clones pinned
-    // to older versions.
+    // is context only: it may also show rows that stay at an older version, which
+    // the warnings name.
     eprintln!("Installed larch plugin version (user scope): {actual}");
+    let others = others::upgrade(&context, &actual, None);
     eprintln!("claude plugin list:");
     if let Ok(listed) = context.claude(&["plugin", "list"]) {
         relay(&listed);
     }
     eprintln!();
     eprintln!("Upgrade complete. {RESTART}");
+    others.warn();
     Ok(())
+}
+
+/// The upgrade this one waited for did the whole work of the user scope.
+fn report_awaited_upgrade(context: &Context<'_>, driver_root: &Path, current: &str) {
+    eprintln!("LARCH_RESTART_REQUIRED=true");
+    eprintln!();
+    eprintln!("Installed larch plugin version (user scope): {current}");
+    eprintln!("The upgrade that was under way installed it. Nothing was installed again.");
+    let others = others::upgrade(context, current, Some(driver_root));
+    eprintln!("{RESTART}");
+    others.warn();
 }
 
 /// Run `claude plugin install|update`, then prove the new root's executable.
@@ -835,7 +891,7 @@ fn upgrade_disposition(
     classify_upgrade(version, marketplace, active_root)
 }
 
-fn repair_no_op(context: &Context<'_>, current: &str) -> Result<(), Failure> {
+fn repair_no_op(context: &Context<'_>, driver_root: &Path, current: &str) -> Result<(), Failure> {
     let root = context.resolve_installed_root(current);
     if root
         .as_deref()
@@ -848,6 +904,12 @@ fn repair_no_op(context: &Context<'_>, current: &str) -> Result<(), Failure> {
     eprintln!(
         "Already at latest stable larch release ({current}). Binary verification passed. No upgrade needed."
     );
+    let others = others::upgrade(context, current, Some(driver_root));
+    if others.moved {
+        eprintln!("LARCH_RESTART_REQUIRED=true");
+        eprintln!("{RESTART}");
+    }
+    others.warn();
     Ok(())
 }
 
@@ -891,37 +953,42 @@ fn expected_or_latest(context: &Context<'_>, root: &Path) -> Result<String, Fail
 /// becoming the active installation.
 fn preflight(context: &Context<'_>, root: &Path, version: &str) -> Result<(), Failure> {
     eprintln!("Preflighting immutable larch release v{version}...");
-    let output = match context.bootstrap(
-        root,
-        &["--preflight-release", version],
-        Duration::from_secs(600),
-    ) {
-        Ok(output) => output,
+    match proven_by_preflight(context, root, version) {
+        Ok((true, true)) => return Ok(()),
+        Ok((true, false)) => {
+            eprintln!(
+                "Upgrade stopped because the release preflight did not prove that the installed plugin content and the release executable come from one commit."
+            );
+            recovery();
+            return Err(Failure::new(1, "Release pin verification is missing."));
+        }
+        Ok((false, _)) => {}
         Err(error) => {
             recovery();
             return Err(error);
-        }
-    };
-    relay(&output);
-    let version_marker = format!("LARCH_PREFLIGHT_VERSION={version}");
-    if output.status().success() && !output.stdout_truncated() {
-        let stdout = String::from_utf8_lossy(output.stdout());
-        let reported = |marker: &str| stdout.lines().any(|line| line == marker);
-        match (reported(&version_marker), reported(PREFLIGHT_PIN_MARKER)) {
-            (true, true) => return Ok(()),
-            (true, false) => {
-                eprintln!(
-                    "Upgrade stopped because the release preflight did not prove that the installed plugin content and the release executable come from one commit."
-                );
-                recovery();
-                return Err(Failure::new(1, "Release pin verification is missing."));
-            }
-            _ => {}
         }
     }
     eprintln!("Upgrade stopped because stable release preflight failed.");
     recovery();
     Err(Failure::new(1, "Stable release preflight failed."))
+}
+
+/// Whether the preflight verified the release `version`, and the pin to it.
+fn proven_by_preflight(
+    context: &Context<'_>,
+    root: &Path,
+    version: &str,
+) -> Result<(bool, bool), Failure> {
+    let arguments = ["--preflight-release", version];
+    let output = context.bootstrap(root, &arguments, Duration::from_secs(600))?;
+    relay(&output);
+    if !output.status().success() || output.stdout_truncated() {
+        return Ok((false, false));
+    }
+    let version_marker = format!("LARCH_PREFLIGHT_VERSION={version}");
+    let stdout = String::from_utf8_lossy(output.stdout());
+    let reported = |marker: &str| stdout.lines().any(|line| line == marker);
+    Ok((reported(&version_marker), reported(PREFLIGHT_PIN_MARKER)))
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -1003,7 +1070,7 @@ fn refresh_marketplace(context: &Context<'_>, reconcile: bool) -> Result<Refresh
 /// Name a user-scope registry that carries more than one larch version.
 fn user_scope_ambiguity(versions: &[String]) -> String {
     format!(
-        "claude plugin list --json reported {} user-scope larch versions ({}); the driver needs exactly one. Project-scope entries, for this clone or any other, are ignored.",
+        "claude plugin list --json reported {} user-scope larch versions ({}); the driver needs exactly one. Project-scope entries, for this clone or any other, don't count.",
         versions.len(),
         versions.join(", ")
     )

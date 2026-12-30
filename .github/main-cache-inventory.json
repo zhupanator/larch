@@ -111,7 +111,7 @@
     {
       "id": "compile-state",
       "key_output": "compile-state",
-      "key_inputs": ["everything of coverage-target", "part of the test programs", "UTC hour"],
+      "key_inputs": ["everything of coverage-target", "part of the test programs", "commit"],
       "producer": "main-compile-state",
       "validation": "rustc compares its state with the sources by content",
       "maximum_bytes": null,

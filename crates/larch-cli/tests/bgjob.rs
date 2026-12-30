@@ -1137,17 +1137,15 @@ fn completion_publication_crashes_recover_to_whole_output_sets() {
         assert!(!row.exists(), "{phase} retained its registry row");
     };
     std::thread::scope(|scope| {
+        // Before the first of the transaction's writes and after each: a killed
+        // daemon leaves nothing else that differs.
         for (index, phase) in [
             "before-completion-intent",
             "after-completion-stage",
             "after-completion-intent",
-            "before-result-publication",
             "after-result-publication",
-            "before-sentinel-0-publication",
             "after-sentinel-0-publication",
-            "before-sentinel-1-publication",
             "after-sentinel-1-publication",
-            "before-completion-commit",
             "after-completion-commit",
         ]
         .into_iter()

@@ -71,9 +71,10 @@ pub const GIVER: &str = ".github/pull-request-checks";
 /// prove the check on GitHub.
 pub const PROOF_HEADS: &str = "receipt-proof/";
 
-/// How many tests one test program runs at a time, and all of them together.
+/// How many tests one test program runs at a time.
 pub const TEST_THREADS: u32 = 8;
-pub const ALL_TEST_THREADS: u32 = 16;
+/// How many places all of them share, see `NEEDS` in `suite.rs`.
+pub const TEST_PLACES: u32 = 16;
 
 /// `fseventsd` past this many KiB stops a validation, and one below
 /// `RESUME_PERCENT` of it lets the next start.

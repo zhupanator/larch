@@ -37,8 +37,32 @@ pub const LIST: [&str; 9] = [
     "target.'cfg(unix)'.runner='target/validate/larch-validate record'",
 ];
 
-/// The programs that take long, the longest first. They get all threads that a
-/// program may have. A name that no longer fits costs time and nothing else.
+/// The programs in the order in which to start them, and how many of the places each
+/// takes. One place is about one busy processor: a program that waits for others or
+/// for the clock takes fewer than it runs tests at a time, and one with a single test
+/// takes one. The long ones come first, before all the short ones that take one place
+/// too. A name that no longer fits costs time and nothing else.
+const NEEDS: [(&str, u32); 14] = [
+    ("larch-cli/larch", 8),
+    ("larch-cli/integration", 8),
+    ("larch-validate/larch_validate", 1),
+    ("larch-adapters/integration", 2),
+    ("larch-adapters/larch_adapters", 4),
+    ("larch-lint/integration", 4),
+    ("larch-test-support/recorded_git", 1),
+    ("larch-test-support/in_process_git", 4),
+    ("larch-test-support/larch_test_support", 2),
+    ("larch-test-support/count_starts", 1),
+    ("larch-test-support/in_process_fixtures", 1),
+    ("larch-unit-test-starts/guard", 2),
+    ("larch-validate/main", 1),
+    ("larch-core/larch_core", 4),
+];
+
+/// What a program takes that is not in `NEEDS`.
+const NEED: u32 = 4;
+
+/// These run as many tests at a time as a program may, the others half as many.
 const LONGEST: [&str; 3] = [
     "larch-cli/larch",
     "larch-cli/integration",
@@ -300,11 +324,11 @@ fn target_of(name: &str) -> &str {
     name.rsplit_once('-').map_or(name, |(target, _hash)| target)
 }
 
-/// Its place among the long ones.
-fn rank(name: &str) -> usize {
+/// When to start a program, and how many places it takes.
+fn need(name: &str) -> (usize, u32) {
     let target = target_of(name);
-    let place = LONGEST.iter().position(|long| *long == target);
-    place.unwrap_or(LONGEST.len())
+    let at = NEEDS.iter().position(|(listed, _)| *listed == target);
+    at.map_or((NEEDS.len(), NEED), |at| (at, NEEDS[at].1))
 }
 
 impl Suite<'_> {
@@ -339,7 +363,7 @@ impl Suite<'_> {
                 let twice = || Unlisted::Failed(format!("the build has {name} twice"));
                 marked.remove(place.ok_or_else(twice)?);
             }
-            let threads = if rank(&name) < LONGEST.len() {
+            let threads = if LONGEST.contains(&target_of(&name)) {
                 long
             } else {
                 small
@@ -347,7 +371,8 @@ impl Suite<'_> {
             let mut step = Step::new(&name, Path::new(&one.cwd), &[&runner])
                 .with_env(&one.env)
                 .of_kind(Kind::Tests {
-                    threads,
+                    // Whoever asks for one test at a time gets that.
+                    places: need(&name).1.min(threads),
                     left_out: Some(marks.len()),
                 });
             step.argv.extend(one.command);
@@ -360,13 +385,13 @@ impl Suite<'_> {
             let why = format!("test-sets.tsv names {gone}, which the build does not have");
             return Err(Unlisted::Failed(why));
         }
-        programs.sort_by_key(|program| rank(&program.name));
+        programs.sort_by_key(|program| need(&program.name).0);
         let mut doctests = LIST[..6].to_vec();
         let threads = small.to_string();
         doctests.extend(["--doc", "--", "--test-threads", &threads]);
         // Each crate has its own count of them.
         let kind = Kind::Tests {
-            threads: small,
+            places: small,
             left_out: None,
         };
         programs.push(counted("doctests", self.root, &doctests).of_kind(kind));
@@ -524,18 +549,20 @@ mod tests {
             "core/core-1",
             "larch-cli/integration-2",
             "larch-cli/larch-3",
+            "larch-validate/main-4",
         ];
         let (home, steps) = listed(&messages(&all), &printed(&all), 16);
         let steps = steps.expect("programs");
         let started: Vec<(&str, u32)> = steps
             .iter()
-            .map(|step| (step.name.as_str(), step.kind.threads()))
+            .map(|step| (step.name.as_str(), step.kind.places()))
             .collect();
         assert_eq!(
             started,
             [
                 ("larch-cli/larch-3", 8),
                 ("larch-cli/integration-2", 8),
+                ("larch-validate/main-4", 1),
                 ("core/core-1", 4),
                 ("doctests", 4)
             ]
@@ -550,7 +577,7 @@ mod tests {
             pair("LLVM_PROFILE_FILE", "/clone/%4m.profraw"),
         ];
         assert_eq!(steps[0].env, env);
-        let doctests = steps[3].argv.join(" ");
+        let doctests = steps[4].argv.join(" ");
         assert!(doctests.ends_with("--no-fail-fast --doc -- --test-threads 4"));
         assert!(!doctests.contains("runner"), "a doctest is started");
         // The runner cleans nothing beside the tests.
@@ -599,7 +626,7 @@ mod tests {
         let all = ["larch-cli/larch-3", "core/core-1"];
         let (_home, steps) = listed(&messages(&all), &printed(&all), 1);
         let steps = steps.expect("programs");
-        assert!(steps.iter().all(|step| step.kind.threads() == 1));
+        assert!(steps.iter().all(|step| step.kind.places() == 1));
     }
 
     #[test]

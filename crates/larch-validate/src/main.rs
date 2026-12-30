@@ -316,10 +316,7 @@ fn spawn(root: &Path, request: &Request, alive: File, options: &Options) -> Resu
     let log = File::create(request.path("worker.log")).map_err(|error| error.to_string())?;
     let errors = log.try_clone().map_err(|error| error.to_string())?;
     let myself = std::env::current_exe().map_err(|error| error.to_string())?;
-    let threads = options
-        .threads
-        .unwrap_or(pins::ALL_TEST_THREADS)
-        .to_string();
+    let threads = options.threads.unwrap_or(pins::TEST_PLACES).to_string();
     let mut command = Command::new(myself); // lint-subprocess-via-runner: ok the worker outlives its parent, in a crate without dependencies
     command
         .arg("worker")

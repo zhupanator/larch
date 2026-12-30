@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # Fail-open SessionStart shim for the Rust cleanup launcher.
 
 set -uo pipefail

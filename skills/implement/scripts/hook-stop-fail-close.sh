@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # Fail-open Stop shim for the Rust post-review boundary guard.
 # set -e is omitted so a missing verified runtime stays silent.
 

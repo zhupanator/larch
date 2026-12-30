@@ -907,8 +907,8 @@ full-policy timing evidence.
 ### Pull-request Rust selection
 
 `rust-selection` runs only for pull requests. The checkout action supplies the
-tested merge candidate with full history, and a second checkout action supplies
-the pull-request base in an isolated directory. The trusted base copy of the
+tested merge candidate with its last 100 commits, and a second checkout action
+supplies the pull-request base in an isolated directory. The trusted base copy of the
 cache-key action derives both the exact `trusted-main-rust-policy` key and its
 Rust-input digest from that isolated base, never from candidate files. The job
 restores and validates that exact entry, then invokes `ci rust-select` through

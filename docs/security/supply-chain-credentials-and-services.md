@@ -23,10 +23,11 @@ Use the existing operational and architecture documents with this reference:
 ### Dependency controls
 
 Rust dependencies are reproducible through the tracked `Cargo.lock` and pinned
-`rust-toolchain.toml`. CI's required `rust-gate` runs a full-SHA-pinned
-`cargo-deny` action against `deny.toml`. It rejects known advisories, unapproved
-licenses, duplicate versions, wildcard requirements, and unapproved registries
-or Git sources. [`ARCHITECTURE.md`](../../ARCHITECTURE.md#dependency-policy)
+`rust-toolchain.toml`. CI's required `rust-gate` runs a
+checksum-pinned `cargo-deny` release against `deny.toml`. After a merge, a
+full-SHA-pinned action runs the same release. It rejects known advisories,
+unapproved licenses, duplicate versions, wildcard requirements, and unapproved
+registries or Git sources. [`ARCHITECTURE.md`](../../ARCHITECTURE.md#dependency-policy)
 owns contributor instructions for dependency changes.
 
 The locked Rustls version includes the fix for

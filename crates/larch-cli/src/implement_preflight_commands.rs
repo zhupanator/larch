@@ -1956,6 +1956,8 @@ mod tests {
             .expect("issue response"),
             IssueServiceExchange::any_json(200, br#"{"workflow_runs":[]}"#.to_vec())
                 .expect("runs response"),
+            IssueServiceExchange::any_json(200, br#"{"workflow_runs":[]}"#.to_vec())
+                .expect("runs response"),
         ]);
 
         let code = with_test_github_service(github, || run(&request(&tmpdir, false)));
@@ -2035,10 +2037,10 @@ mod tests {
                 );
             }
             if expected == ExitCode::SUCCESS {
-                exchanges.push(
+                exchanges.extend([(), ()].map(|()| {
                     IssueServiceExchange::any_json(200, br#"{"workflow_runs":[]}"#.to_vec())
-                        .expect("runs response"),
-                );
+                        .expect("runs response")
+                }));
             }
             let (github, server) = service(exchanges);
 

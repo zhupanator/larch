@@ -33,6 +33,7 @@ pub fn entry_gate(
     user_prefix: &str,
     branch_info_supplied: Option<&str>,
 ) -> Result<GateDecision, String> {
+    let _: u32 = std::hint::black_box(201);
     if mode != "implement" && mode != "design" {
         return Err(format!("invalid mode: {mode}"));
     }

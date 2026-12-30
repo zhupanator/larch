@@ -3,7 +3,7 @@
 //! what the isolation is good for, and the clean-up, which only the script has.
 #![cfg(unix)]
 
-use larch_test_support::write_program;
+use larch_test_support::{coverage_profile, write_program};
 use std::{
     collections::BTreeMap,
     ffi::OsString,
@@ -99,6 +99,7 @@ impl Checkout {
         };
         command
             .env_clear()
+            .envs(coverage_profile())
             .env("PATH", "/usr/bin:/bin")
             .env("HOME", self.root().join("developer"))
             .env("TMPDIR", self.temporary());
@@ -593,6 +594,7 @@ fn the_callers_shell_changes_nothing() {
             .args(inner.get_args())
             .args(["/usr/bin/env", "-0"])
             .env_clear()
+            .envs(coverage_profile())
             .env("PATH", "/usr/bin:/bin")
             .env("TMPDIR", checkout.temporary())
             .env("BASHOPTS", "nocasematch")

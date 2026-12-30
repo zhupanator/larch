@@ -206,7 +206,12 @@ impl Incident {
         self.began = self.began.min(seen.run);
     }
 
+    /// Note a merged repair. With more failures than are kept nobody can tell
+    /// what it was made for, so a person has to close that issue.
     fn add_merge(&mut self, commit: &str) {
+        if self.failures.iter().any(|failure| failure.job == ANY) {
+            return;
+        }
         let known = self.merge_commits.iter().any(|own| own == commit);
         if !known && self.merge_commits.len() < MAX_MERGES {
             self.merge_commits.push(commit.to_owned());
@@ -1083,6 +1088,9 @@ mod tests {
         let many = decide(&merged, reading, &BTreeSet::from([FIX]), &me(A, 1));
         let many = many.record.expect("added");
         assert_eq!(closes(&many, 10, 1, false), Vec::<String>::new());
+        // And a repair of so many proves nothing.
+        let many = after(&verifying(many, FIX), numbered(10), "z", &[FIX]);
+        assert_eq!(closes(&many, 11, 1, false), Vec::<String>::new());
         // It is back in the repair's own run, whose retry was cancelled.
         let own = tried_again(8, "completed");
         let own = after(&verifying(claimed(), FIX), own, "x", &[FIX]);

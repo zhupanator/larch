@@ -364,8 +364,8 @@ pub fn prepare(
     Ok(anew)
 }
 
-/// Remove the builds with coverage of the clone, once its folder has a whole one without, of
-/// which `larch` is among the last.
+/// Remove the builds with coverage of the clone, once its folder has a larch without. Nothing
+/// here uses them any more, so it doesn't matter whether that build is whole.
 pub fn remove_old_build(queue: &Queue, clone: &Path) -> Result<bool, String> {
     let own = tree(queue, clone);
     if !own.join(BUILD).join("debug/larch").is_file() {

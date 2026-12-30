@@ -129,7 +129,7 @@ fn a_quick_run_begins_and_a_validation_is_started_and_waited_for() {
 
     // With a receipt only the scans are left. They read the commit, whatever the clone does.
     git(home, &["init", "--quiet", "--bare", "origin"]);
-    let push = "git push --quiet origin HEAD:refs/larch-validated/v1-mac/$(git rev-parse HEAD:)";
+    let push = "git push --quiet origin HEAD:refs/larch-validated/v2-mac/$(git rev-parse HEAD:)";
     let pushed = Command::new("sh")
         .args(["-c", push])
         .current_dir(&clone)

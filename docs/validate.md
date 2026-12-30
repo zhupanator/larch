@@ -175,8 +175,7 @@ remote.
 
 GitHub runs all tests for each pull request that changes more than documentation,
 and after its merge. A Mac leaves out the slowest, those that take more than about
-0.22 s of processor time there. A few of them stay, since they alone cover much
-code: the 88% limit holds here too.
+0.22 s of processor time there. A few of them stay, since they alone run much code.
 
 `crates/larch-validate/test-sets.tsv` is the one place of these marks. A line has
 the program (Cargo's package and target), the full name of the test, `github` or
@@ -239,7 +238,7 @@ No Mac tests:
 
 ## The receipt
 
-A receipt is the ref `refs/larch-validated/v1-<tests>/<tree id>` on `origin`, which
+A receipt is the ref `refs/larch-validated/v2-<tests>/<tree id>` on `origin`, which
 points at the validated commit. `<tests>` is `mac` or `all`, as `TESTS` was. GitHub accepts, lists and deletes such refs,
 and they start no workflow. It is pushed after the folder was found unchanged
 and is then read back.
@@ -266,7 +265,8 @@ again. The job is started by hand or by
 of the pull request, its head and the tip of `main`. It drops a request when one
 of them has changed.
 
-No receipt can stand for `rust-coverage`, since `make validate` measures no coverage. That
+No receipt can stand for `rust-coverage`, since `make validate` measures no coverage, and
+one with `v1` in its name, from when it did, counts no more. That
 check stays required, and only GitHub's own job gives it.
 
 A missing receipt is reported nowhere, so the checks stay missing and nobody

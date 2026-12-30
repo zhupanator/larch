@@ -82,7 +82,7 @@ pub use issue_forge::{
 };
 pub use lift_section::legacy_lift_section;
 pub use linked_program::link_program;
-pub use prepared::prepared;
+pub use prepared::{copy_folder, prepared};
 pub use process::{
     AnsweringRunner, AskedCommand, FakeProcessRunner, NeverCancelled, ProcessOutputBuilder,
 };

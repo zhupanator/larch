@@ -852,9 +852,9 @@ jobs:
   # Compiling is most of it, and rustc works on a crate with little more than one
   # core. So three machines compile a part of the test programs each, and start
   # before the selection has decided. The other jobs run what they built, and
-  # compile nothing. When the selection is not full, no test uses the builds, but
-  # contains-pins, agent-sync and the harnesses do, and the gates still ask for
-  # them: a red job is never passed over.
+  # compile nothing. When the selection is not full, rust-full-shards does not run,
+  # but contains-pins, agent-sync and the harnesses use the builds, and the gates
+  # still ask for them: a red job is never passed over.
   rust-full-unit-programs:
     name: rust-full unit programs
     uses: ./.github/workflows/rust-coverage-build.yaml

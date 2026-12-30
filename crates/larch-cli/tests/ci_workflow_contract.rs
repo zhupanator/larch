@@ -1755,7 +1755,9 @@ fn the_toolchain_is_installed_beside_other_steps() {
         );
     }
     let programs = read(".github/actions/rust-test-programs/action.yaml");
-    assert!(programs.contains("rust-toolchain\n      with:\n        step: wait\n"));
+    assert!(programs.contains(
+        "rust-toolchain\n      if: inputs.toolchain != 'false'\n      with:\n        step: wait\n"
+    ));
     let build = read(COVERAGE_BUILD);
     let (_, rest) = build.split_once(start).expect("start");
     assert!(rest.contains(

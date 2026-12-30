@@ -4,6 +4,7 @@
 //! They serve comparison and display alone.
 
 pub mod claim;
+pub mod enter;
 pub mod issue;
 
 use crate::{

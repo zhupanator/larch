@@ -174,9 +174,29 @@ impl Failure {
         }
     }
 
+    /// What an issue holds to be compared with a later failure.
+    #[must_use]
+    pub fn token(&self) -> String {
+        format!("{}.{}", self.job, self.test)
+    }
+
+    /// The failure of a [`Self::token`], without its names.
+    #[must_use]
+    pub fn from_token(token: &str) -> Option<Self> {
+        let (job, test) = token.split_once('.')?;
+        let is_sound = |name: &str| name == ANY || is_hash(name);
+        (is_sound(job) && is_sound(test)).then(|| Self {
+            job: job.to_owned(),
+            test: test.to_owned(),
+            shown_job: String::new(),
+            shown_test: String::new(),
+        })
+    }
+
     /// Whether two readings can be of one failure. A test may run in another
     /// job next time, as in another shard.
-    fn meets(&self, other: &Self) -> bool {
+    #[must_use]
+    pub fn meets(&self, other: &Self) -> bool {
         let any = |one: &str, two: &str| one == ANY || two == ANY;
         if any(&self.test, &other.test) {
             return self.job == other.job || any(&self.job, &other.job);
@@ -398,6 +418,27 @@ impl Claim {
         self.generation = self.generation.saturating_add(1);
         self.owner = Some(me.owner());
     }
+}
+
+/// The record as read.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct StoredClaim {
+    /// The commit that a change must still find.
+    pub commit: String,
+    pub text: String,
+}
+
+/// What became of a change of the record.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ClaimWrite {
+    Written,
+    /// Somebody else changed it first. Read it again.
+    Lost,
+    /// It was removed, but GitHub didn't say by whose change. What the caller
+    /// does after a removal must bear being done twice.
+    Gone,
+    /// This login may not write to the repository.
+    Refused(String),
 }
 
 /// The session that asks.

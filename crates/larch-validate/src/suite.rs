@@ -37,11 +37,11 @@ pub const LIST: [&str; 9] = [
     "target.'cfg(unix)'.runner='target/validate/larch-validate record'",
 ];
 
-/// The programs in the order in which to start them, and how many of the places each
-/// takes. One place is about one busy processor: a program that waits for others or
-/// for the clock takes fewer than it runs tests at a time, and one with a single test
-/// takes one. The long ones come first, before all the short ones that take one place
-/// too. A name that no longer fits costs time and nothing else.
+/// The programs in the order in which to start them, and how many of the
+/// `ALL_TEST_THREADS` places each takes. One place is about one busy processor: a
+/// program that waits for others or for the clock takes fewer than it runs tests at a
+/// time, and one with a single test takes one. A name that no longer fits costs time
+/// and nothing else.
 const NEEDS: [(&str, u32); 14] = [
     ("larch-cli/larch", 8),
     ("larch-cli/integration", 8),

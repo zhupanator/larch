@@ -1,0 +1,82 @@
+name: Build one part of the Rust tests
+
+# One machine for each part, since rustc works on a crate with little more than
+# one core. `CI` calls this for the test programs, which its shards then run, and
+# for the doctests, which Cargo compiles while it runs them.
+on:
+  workflow_call:
+    inputs:
+      role:
+        description: The role for the rust-coverage action, `programs` or `doctests`
+        required: true
+        type: string
+      programs:
+        description: For `programs`, which ones, `unit`, `integration` or `other`
+        required: false
+        default: ""
+        type: string
+      target-cache:
+        description: Whether to restore the compiled dependencies
+        required: true
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+      SEGMENT_DOWNLOAD_TIMEOUT_MINS: "2"
+      CARGO_NEXTEST_VERSION: "0.9.137"
+      CARGO_NEXTEST_ARCHIVE_SHA256: "38fd6275e111b200bbbed1bd2ae91cbb0d7edd28504879875cff2b3d96f3f311"
+      CARGO_NEXTEST_BINARY_SHA256: "9c05bd3c7c5da1286b193873f12b37db386485fa483d8fa0554e68a53d9df550"
+      CARGO_LLVM_COV_VERSION: "0.8.7"
+      CARGO_LLVM_COV_ARCHIVE_SHA256: "9a75fe29538d3800b3da57f6f6efb64cba5c720a257bf0cb8b51f39d495a9168"
+      CARGO_LLVM_COV_BINARY_SHA256: "8bff2fb8e14655f92d50afe7873945c6e46981505f3f3469683bf11da1ff8042"
+      RUST_COVERAGE_MIN_LINES: "88.000"
+      RUST_COVERAGE_IGNORE_REGEX: '(^|/)(crates/larch-test-support|tests|fixtures)(/|$)|/build\.rs$'
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_PROFILE_TEST_OPT_LEVEL: "0"
+      NEXTEST_TEST_THREADS: "16"
+      COVERAGE_PROFILE_BENCHMARK: "false"
+      COVERAGE_PROFILE_SAMPLE: "1"
+      RUST_COVERAGE_PHASE_MODE: sequential
+      RUST_COVERAGE_EXECUTION_ROLE: ${{ inputs.role }}
+      COVERAGE_PROGRAMS: ${{ inputs.programs }}
+      COVERAGE_LCOV_ARTIFACT_SUFFIX: ${{ format('-{0}{1}', inputs.role, inputs.programs) }}
+      COVERAGE_TIMING_ARTIFACT_SUFFIX: ${{ format('-opt0-sample1-{0}{1}', inputs.role, inputs.programs) }}
+      COVERAGE_RUN_BOOTSTRAP_INTEGRATION: "false"
+      COVERAGE_TARGET_CACHE_ENABLED: ${{ inputs.target-cache && 'true' || 'false' }}
+      COVERAGE_TARGET_CACHE_SCHEMA: "v3"
+      COVERAGE_TARGET_CACHE_KEY_PREFIX: "coverage-target-deps"
+      COVERAGE_TARGET_CACHE_PUBLICATION: "main-cache-candidate"
+      COVERAGE_TARGET_CACHE_MAX_BYTES: "2000000000"
+      RUST_COVERAGE_TARGET_TRIPLE: "x86_64-unknown-linux-gnu"
+      RUST_COVERAGE_FEATURE_MODE: "all-features"
+      RUST_COVERAGE_LINKER: "runner-default"
+    steps:
+      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            /*
+            !/larch-logs/
+          sparse-checkout-cone-mode: false
+      - name: Start Rust coverage job timing
+        run: |
+          set -euo pipefail
+          printf 'COVERAGE_JOB_TIMING_STARTED=%s\n' "$(date +%s)" >> "$GITHUB_ENV"
+      - id: main-cache-keys
+        uses: ./.github/actions/main-cache-keys
+      - uses: ./.github/actions/rust-coverage
+        env:
+          CARGO_INPUTS_CACHE_KEY: ${{ steps.main-cache-keys.outputs.cargo-inputs }}
+          CARGO_LLVM_COV_CACHE_KEY: ${{ steps.main-cache-keys.outputs.cargo-llvm-cov }}
+          CARGO_NEXTEST_CACHE_KEY: ${{ steps.main-cache-keys.outputs.cargo-nextest }}
+          COVERAGE_TARGET_CACHE_KEY: ${{ steps.main-cache-keys.outputs.coverage-target }}
+          COVERAGE_TARGET_CACHE_FALLBACK_KEY: ${{ steps.main-cache-keys.outputs.coverage-target-fallback }}
+          RUST_POLICY_INPUTS_SHA256: ${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/**/Cargo.toml', 'rust-toolchain.toml', 'build.rs', 'crates/**/*.rs', '.cargo/**') }}

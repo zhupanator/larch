@@ -1,5 +1,6 @@
 //! Rust owner for design dialectic candidate and debate commands (#8584, #8593).
 
+use crate::process_scope::{env, eprintln, print, println, stdin};
 use std::{
     collections::{BTreeMap, BTreeSet},
     ffi::{OsStr, OsString},
@@ -286,7 +287,7 @@ pub fn validate_candidates(arguments: &[OsString]) -> ExitCode {
         }
     } else {
         let mut content = String::new();
-        if let Err(error) = std::io::Read::read_to_string(&mut std::io::stdin(), &mut content) {
+        if let Err(error) = std::io::Read::read_to_string(&mut stdin(), &mut content) {
             eprintln!("{error}");
             return ExitCode::FAILURE;
         }
@@ -635,7 +636,7 @@ fn fail_open_status(
 }
 
 fn budget_seconds() -> f64 {
-    let parsed = std::env::var("LARCH_DIALECTIC_BUDGET_SECONDS")
+    let parsed = env::var("LARCH_DIALECTIC_BUDGET_SECONDS")
         .ok()
         .and_then(|value| python_float(&value))
         .unwrap_or(300.0);

@@ -9,7 +9,14 @@
 #[allow(dead_code, reason = "the integration tests use the rest")]
 mod recorded_support;
 
+mod design_dialectic_recorded;
+mod design_gates_recorded;
+mod design_router_recorded;
+mod difficulty_calibration_recorded;
+mod fluff_analysis_recorded;
+mod implement_finalize_recorded;
 mod redact_recorded;
 mod rendering_recorded;
 mod token;
+mod voter_calibration_recorded;
 mod voting;

@@ -5,7 +5,8 @@
 //! stderr for `--out`, and exit `2` for a missing or unsynchronizable log
 //! root.
 
-use std::{env, ffi::OsString, fs, path::PathBuf, process::ExitCode};
+use crate::process_scope::{env, eprintln, println};
+use std::{ffi::OsString, fs, path::PathBuf, process::ExitCode};
 
 use larch_core::{FluffOptions, parse_cutoff_text, parse_larch_version_tuple};
 

@@ -1,13 +1,12 @@
-#[path = "support/recorded.rs"]
-#[allow(dead_code)]
-mod recorded_support;
-
 use std::{
     env,
     path::{Path, PathBuf},
 };
 
-use recorded_support::{NormalizationRule, RecordedCase, Program, SeedFile, assert_recorded_case};
+use super::recorded_support::{
+    NormalizationRule, Program, RecordedCase, SeedFile, assert_recorded_case,
+};
+use crate::process_scope::tests::output;
 
 fn repository_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -20,14 +19,13 @@ fn fixture_directory() -> PathBuf {
     repository_root().join("crates/larch-cli/tests/fixtures/recorded")
 }
 
-
 fn recorded_case(name: &'static str, arguments: &[String], seeds: Vec<SeedFile>) -> RecordedCase {
     let root = repository_root();
     let plugin_root = root.to_string_lossy().into_owned();
     let path = env::var("PATH").expect("PATH");
     RecordedCase {
         name,
-        program: Program::new(env!("CARGO_BIN_EXE_larch"))
+        program: Program::called(output)
             .args(std::iter::once("design".to_owned()).chain(arguments.iter().cloned()))
             .env("CLAUDE_PLUGIN_ROOT", &plugin_root)
             .env("LARCH_QUIET_DISABLE", "1")

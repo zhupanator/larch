@@ -326,9 +326,12 @@ fn instrumented(places: &Places) -> Vec<Step> {
                  RUST_CI_MODE=full bash scripts/test-rust-integration-consumer.sh
              through_make test-findings-classification",
         ),
+        // `-o` leaves out the one harness of Rust tests. It would compile them
+        // once more, and no validation passes without `tests-and-doctests`, which
+        // runs them all.
         own(
             "shell-harnesses",
-            "through_make -k test-harnesses HARNESS_LARCH=\"$LARCH_BINARY\"",
+            "through_make -k -o test-prompt-text test-harnesses HARNESS_LARCH=\"$LARCH_BINARY\"",
         ),
         // It names the test programs, which then run in its place.
         counted(TESTS, root, &suite::LIST).of_kind(Kind::Lists)
@@ -650,6 +653,41 @@ esac
         for name in ["clippy", "build"] {
             assert!(!before(&steps, name).contains("dependency-settings"));
         }
+    }
+
+    /// Cargo would compile again what the build has, with other settings. What
+    /// is left out must be Rust tests, which `tests-and-doctests` runs too.
+    #[test]
+    fn the_shell_harnesses_leave_out_the_rust_tests_and_nothing_else() {
+        let _alone = starts();
+        let steps = every_step();
+        let step = steps.iter().find(|step| step.name == "shell-harnesses");
+        let script = &step.expect("a step").argv[2];
+        let (_, targets) = script.split_once("through_make -k ").expect("a call");
+        let recipes = |targets: &str| -> BTreeSet<String> {
+            let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+            let script = format!("make -n HARNESS_MARK=marked {targets}");
+            let step = Step::new("x", &root, &["sh", "-ec", &script]);
+            let step = step.with_env(&[pair("LARCH_BINARY", "/built/larch")]);
+            let host = Machine {
+                own_groups: true,
+                answer_within: CALL,
+            };
+            let (code, said) = host.capture(&step).expect("an end");
+            assert_eq!(code, Some(0), "{said}");
+            said.lines().map(str::to_owned).collect()
+        };
+        let run = recipes(targets);
+        assert!(
+            run.iter().all(|recipe| !recipe.contains("cargo ")),
+            "{run:?}"
+        );
+        let all = recipes("test-harnesses HARNESS_LARCH=/built/larch");
+        let left_out: Vec<&String> = all.difference(&run).collect();
+        let rust_tests = "marked --label test-prompt-text -- cargo test --locked \
+             --package larch-lint --test integration -- prompt_text:: implement_fences:: \
+             harness_shards::";
+        assert_eq!(left_out, [rust_tests]);
     }
 
     #[test]

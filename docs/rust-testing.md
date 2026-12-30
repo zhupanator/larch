@@ -716,7 +716,8 @@ follows:
   also runs the bootstrap integration consumer before `rust-coverage` reports
   success.
 - The `rust-full-shards` matrix owns the full locked-workspace test coverage.
-  Its cells compile nothing. The action `rust-test-programs` checks the commit
+  Its cells compile nothing. They fetch the three archives with a limit of one
+  minute, and once more without a limit if that is not enough. The action `rust-test-programs` checks the commit
   and checksums of the three archives, unpacks them, and joins their lists of
   test programs. It fails when a target of the workspace that has tests is in no
   archive or in two. Each cell then runs `--partition hash:N/16` of all tests

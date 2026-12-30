@@ -186,7 +186,7 @@ No Mac tests:
 
 ## The receipt
 
-A receipt is the ref `refs/larch-validated/v2-<tests>/<tree id>` on `origin`, which
+A receipt is the ref `refs/larch-validated/v1-<tests>/<tree id>` on `origin`, which
 points at the validated commit. `<tests>` is `mac`, `pr` or `all`, as `TESTS` was. GitHub accepts, lists and deletes such refs,
 and they start no workflow. It is pushed after the checkout was found unchanged
 and is then read back.

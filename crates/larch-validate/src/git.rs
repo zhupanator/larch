@@ -11,6 +11,9 @@ pub struct Git<'a> {
     pub root: PathBuf,
 }
 
+/// Commits and the names under which the remote has them.
+type Listed = Vec<(String, String)>;
+
 /// A clean checkout, by the commit and the tree it is at.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Checkout {
@@ -241,7 +244,7 @@ impl<'a> Git<'a> {
             .collect())
     }
 
-    fn listed(&self, patterns: &[&str]) -> Result<Vec<(String, String)>, String> {
+    fn listed(&self, patterns: &[&str]) -> Result<Listed, String> {
         let text = self.git(&[&["ls-remote", REMOTE], patterns].concat())?;
         Ok(text
             .lines()
@@ -251,14 +254,27 @@ impl<'a> Git<'a> {
             .collect())
     }
 
-    /// The commit whose receipt covers this tree with these tests, once its tree was
-    /// compared. One of all tests does too.
-    pub fn receipt(&self, tree: &str, tests: Tests) -> Result<Option<String>, String> {
+    /// The names of the receipts that would do for `tree`, and what the remote has.
+    fn receipts(&self, tree: &str, tests: Tests) -> Result<(Vec<String>, Listed), String> {
         let names = Tests::EACH.into_iter().filter(|one| *one >= tests);
         let names: Vec<String> = names.map(|given| receipt_of(tree, given)).collect();
         let asked: Vec<&str> = names.iter().map(String::as_str).collect();
         // Each question to the remote takes most of a second.
         let listed = self.listed(&asked)?;
+        Ok((names, listed))
+    }
+
+    /// Whether this very commit has a receipt, and not only one with the same files.
+    pub fn has_own_receipt(&self, at: &Checkout, tests: Tests) -> Result<bool, String> {
+        let (names, listed) = self.receipts(&at.tree, tests)?;
+        let own = |(commit, name): &(String, String)| *commit == at.commit && names.contains(name);
+        Ok(listed.iter().any(own))
+    }
+
+    /// The commit whose receipt covers this tree with these tests, once its tree was
+    /// compared. One of all tests does too.
+    pub fn receipt(&self, tree: &str, tests: Tests) -> Result<Option<String>, String> {
+        let (names, listed) = self.receipts(tree, tests)?;
         // A pattern also finds a branch whose name ends like it. The order of the
         // remote's answer means nothing.
         let given = |name: &String| listed.iter().find(|(_, one)| one == name);

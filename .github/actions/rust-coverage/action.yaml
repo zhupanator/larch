@@ -499,7 +499,7 @@ runs:
           # has, and a new one there makes most of its objects stale. This option is
           # unstable too. After a change of rust-toolchain.toml, look for the warning
           # of the second build: it hides an option that rustc no longer knows.
-          export CARGO_INCREMENTAL=1 && own_generics= &&
+          own_generics= &&
           if [ "$CARGO_INCREMENTAL" = 1 ]; then own_generics=' -Zshare-generics=no'; fi &&
           front_end_threads=8 &&
           if [ "$front_end_threads" -gt 0 ]; then

@@ -56,32 +56,13 @@ pub enum AccountError {
     Selection(SelectionError),
 }
 
-impl AccountError {
-    /// The error with the labels it is about, for the operator's own terminal
-    /// and nothing that is kept.
-    #[must_use]
-    pub fn for_operator(&self) -> String {
-        match self {
-            Self::File(_) => self.to_string(),
-            Self::Faults(faults) => file_error(faults.iter().map(AccountsFault::for_operator)),
-            Self::Selection(error) => error.for_operator(),
-        }
-    }
-}
-
-fn file_error(faults: impl Iterator<Item = String>) -> String {
-    format!(
-        "~/{ACCOUNTS_FILE}: {}",
-        faults.collect::<Vec<_>>().join("; ")
-    )
-}
-
 impl fmt::Display for AccountError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::File(why) => write!(formatter, "~/{ACCOUNTS_FILE}: {why}"),
             Self::Faults(faults) => {
-                formatter.write_str(&file_error(faults.iter().map(ToString::to_string)))
+                let faults: Vec<_> = faults.iter().map(ToString::to_string).collect();
+                write!(formatter, "~/{ACCOUNTS_FILE}: {}", faults.join("; "))
             }
             Self::Selection(error) => error.fmt(formatter),
         }
@@ -942,6 +923,19 @@ fn stored_route(vendor: &dyn AccountVendor, home: &Path) -> AccountRoute {
         .credential_file(home)
         .and_then(|file| read_bounded(File::open(file).ok()?, CREDENTIAL_LIMIT).ok())
         .map_or(AccountRoute::Unknown, |bytes| vendor.stored_route(&bytes))
+}
+
+/// The bytes of the regular file `path`, of at most `limit` bytes. Anything
+/// else there is refused, without waiting for it.
+pub(crate) fn read_regular(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
+    use std::os::unix::fs::OpenOptionsExt as _;
+    let mut options = File::options();
+    let options = options.read(true).custom_flags(nix::libc::O_NONBLOCK);
+    let file = options.open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::other("this is not a regular file"));
+    }
+    read_bounded(file, limit)
 }
 
 fn read_bounded(file: File, limit: u64) -> io::Result<Vec<u8>> {

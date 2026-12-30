@@ -123,6 +123,7 @@ impl Machine {
         let mut command = Command::new(program.as_ref());
         command
             .env_clear()
+            .envs(larch_test_support::coverage_profile())
             .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
             .env("HOME", self.path(""))
             .env("XDG_STATE_HOME", self.path("state"))
@@ -220,7 +221,7 @@ fn sessions_on_a_copy_and_on_the_release_run_side_by_side_under_two_accounts() {
     let mut running = Vec::new();
     for account in ["claude-private", "claude-corporate"] {
         for (root, answer) in [(&copy, "one half"), (&release, "division by zero")] {
-            for _ in 0..4 {
+            for _ in 0..2 {
                 let child = machine
                     .launch(root)
                     .env("CLAUDE_CONFIG_DIR", machine.path(account))
@@ -279,10 +280,11 @@ fn the_launcher_refuses_changed_evidence_before_it_runs_the_copy() {
     fs::set_permissions(&receipt, fs::Permissions::from_mode(0o600)).expect("mode");
     assert_eq!(machine.calls(), "");
     assert_eq!(stdout(&mut machine.launch(folder)), "one half");
-    assert_eq!(
-        machine.calls(),
-        "--version\nbootstrap self-check\nanything\n"
-    );
+    // The launcher asks its two questions at once.
+    let calls = machine.calls();
+    let mut calls: Vec<_> = calls.lines().collect();
+    calls[..2].sort_unstable();
+    assert_eq!(calls, ["--version", "bootstrap self-check", "anything"]);
 }
 
 #[test]

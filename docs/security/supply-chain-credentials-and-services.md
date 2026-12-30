@@ -23,10 +23,11 @@ Use the existing operational and architecture documents with this reference:
 ### Dependency controls
 
 Rust dependencies are reproducible through the tracked `Cargo.lock` and pinned
-`rust-toolchain.toml`. CI's required `rust-gate` runs a full-SHA-pinned
-`cargo-deny` action against `deny.toml`. It rejects known advisories, unapproved
-licenses, duplicate versions, wildcard requirements, and unapproved registries
-or Git sources. [`ARCHITECTURE.md`](../../ARCHITECTURE.md#dependency-policy)
+`rust-toolchain.toml`. CI's required `rust-gate` runs a
+checksum-pinned `cargo-deny` release against `deny.toml`. After a merge, a
+full-SHA-pinned action runs the same release. It rejects known advisories,
+unapproved licenses, duplicate versions, wildcard requirements, and unapproved
+registries or Git sources. [`ARCHITECTURE.md`](../../ARCHITECTURE.md#dependency-policy)
 owns contributor instructions for dependency changes.
 
 The locked Rustls version includes the fix for
@@ -53,7 +54,7 @@ saving it. This prevents either a false publisher miss from requesting an
 artifact that a cache-hit validation run correctly did not stage or a
 path-distinct save that validation cannot restore.
 The `CI` workflow handles pull requests, merge groups, and manual diagnosis,
-and checks each push to `main` once more through
+and checks each push to `main` once more, with its Rust test jobs and through
 `.github/workflows/after-merge.yaml`. It is read-only for production caches. A
 push to `main` also runs
 `.github/workflows/main-cache-publication.yaml`, whose admission job refuses
@@ -61,8 +62,9 @@ any event or ref other than `push` or `workflow_dispatch` on
 `refs/heads/main`.
 
 The publisher has only the `contents: read` permission, and `actions: read` in
-the two jobs that read the merge-group run, and a newest-wins
-`main-cache-publication` concurrency group. Lightweight classes
+the two jobs that read the merge-group run. In its `main-cache-publication`
+concurrency group a run goes on to its end, and only the newest of the waiting
+ones follows. Lightweight classes
 (pre-commit packages, agent tools, and gitleaks) are populated
 directly on exact misses. Those jobs install or verify their pinned inputs and
 save the matching cache, but deliberately do not run a lint, test, or secret
@@ -91,11 +93,10 @@ missing or older cache costs time and skips no check. CI stops a stalled cache
 download after two minutes and deletes a partly extracted dependency cache
 before it compiles.
 
-The `agent-sync`, `contains-pins`, and `test-harnesses` jobs restore
-the lint-dependency class read-only. All but `contains-pins` also look up the
-Cargo-input class. They use the producer's non-incremental, no-debug Cargo
-profile and then build or run the current checkout; no restored workspace
-executable is trusted. These consumers have no cache save step.
+The `agent-sync`, `contains-pins`, and `test-harnesses` jobs restore no cache
+and compile none of its Rust packages. They run the `larch` that the same run built of the same
+commit, which `rust-test-programs` checks by commit and checksum. When that
+build did not succeed, they fail.
 
 The trusted publisher's `main-cache-merge-group-source` job uses the same
 exact, read-only Cargo-input and lint-dependency restores before it invokes the
@@ -110,7 +111,7 @@ On a successful merge-group run, an exact miss may stage a candidate artifact.
 The publisher uses `larch ci-timing merge-group-source`, a typed Actions
 operation, to prove that the newly landed `main` SHA has exactly one successful
 `CI` merge-group run for that SHA and that its `rust-coverage` aggregate,
-`rust-full shard 1` cache producer, and `rust-lint` cache producer succeeded.
+`rust-full cache candidates` cache producer, and `rust-lint` cache producer succeeded.
 The resolver accepts only a lowercase 40-character
 commit SHA, queries at most 100 completed `ci.yaml` merge-group runs filtered
 to that SHA, fails on missing or ambiguous evidence, and emits only that run's
@@ -133,7 +134,7 @@ Cache data is never an artifact-provenance substitute and a cache hit never
 skips correctness checks or artifact handoff.
 
 Before staging the coverage target candidate, the validation workflow uploads
-the coverage report and verified Linux executable, removes profile data,
+the verified Linux executable, removes profile data,
 reports, timing output, and workspace products, verifies that no workspace
 binary or test executable remains, and uploads its directory inventory. The
 publisher repeats executable digest and version checks for the pinned Cargo
@@ -161,10 +162,22 @@ A coverage cache above its limit fails the job. The Cargo-input, coverage-tool, 
 classes stay unpublished there, so CI downloads those inputs and Rust selection
 stays `full`. No pull-request artifact substitutes for a trusted producer.
 
+The `Main compile state` workflow saves rustc's incremental state of the three
+builds of test programs and of Clippy, one for each part and commit, under keys that hold the
+toolchain, the compiler settings and the dependencies. It runs for a push to
+`main` or a manual run on `main`, refuses every other ref, and has only
+`contents: read`. No workflow that a pull request runs saves a cache. The state
+holds no program and none of Cargo's fingerprints, so Cargo still calls rustc for
+each of larch's crates, and rustc compares its sources by content. Release builds
+do not use it.
+
 GitHub [scopes each cache to the ref that created it](https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching).
 A run can restore caches from its own ref, a pull request's base branch, and the
 default branch. A cache saved by a pull request run belongs to its merge ref, so
-neither `main` nor another pull request can restore it. Only a run on
+neither `main` nor another pull request can restore it. The checksums in a compile
+state show that it is whole, not who made it. A pull request whose own workflow
+saves a false one can deceive its own checks, as it can by changing them, so the
+run after the merge starts from nothing. Only a run on
 `refs/heads/main` can write a cache that other pull requests restore. A job that
 signs or publishes a release restores no Actions cache.
 
@@ -236,47 +249,52 @@ scan as independent required steps. Its named workflow steps and cache-hit summa
 record the checkout, preparation, working-tree, and history timing phases for
 cold and warm comparisons.
 
-Each `rust-full-shards` coverage job builds the `larch` CLI under the same
-instrumented target directory and Cargo test profile as its full workspace
-test partition. Every cell uploads a uniquely named LCOV artifact. Shard 1 is
-the only cell permitted to run plugin validation or stage cache candidates.
-It also runs the bootstrap integration harness with the coverage-target
-executable after verifying that executable's checksum and version. The
-parallel `rust-full-policy` job installs only the pinned coverage tool, builds
-an instrumented `larch` binary without the workspace test executables, runs the
-single repository-policy scan, and uploads distinct LCOV and per-rule timing
-artifacts. The selected `rust-partial` and `rust-skip` producers run the same
-bootstrap integration contract with their candidate-built or trusted-main
-executable. Every selected producer runs lifecycle start/finalize through
-`scripts/larch.sh`, proves profiles cannot escape into the temporary client
-repository, and runs the findings-classification contract before the stable
-`rust-coverage` check can pass. In full mode, the parallel
-`rust-full-lcov-tool` job installs the exact pinned Ubuntu LCOV package. It
-refreshes package indexes and installs from the runner's Ubuntu archive source
-alone, so a third-party repository on the runner image can neither supply the
-package nor fail the job. It archives only files owned by that package and the
-dependencies installed or updated by the same transaction. It rejects unsafe package paths, verifies the
-extracted LCOV 2.0 runtime, and uploads its archive, package inventory,
-exact-version metadata, and SHA-256 manifest under the fixed coverage prefix.
+CodeQL scans `main` after a merge through `.github/workflows/codeql.yaml`, and no
+pull request: GitHub Actions files, C and Rust, with the default query suite and
+the action pinned by commit, which also fixes the CodeQL version. A merge never
+cancels a running scan. Of several waiting ones only the newest is kept. A commit
+that is passed over so gets no scan of its own, but the next one scans the whole
+tree with its changes. Only the scanning jobs hold `security-events: write`, to
+hand in their results. A finding therefore shows after the merge, not before it.
+The job `findings` fails, and with it the run, while an alert is open that is
+neither in test code nor in the workflow's list of older alerts. Fix the code, or
+dismiss the alert with its reason; then the next run is green, or this one when
+`findings` runs again. A new alert in test code is a warning of the run; one that
+is older than the workflow is not named, also when it opens again. The log is
+public and the alerts are not, so it gives their numbers only. `/implement-epic`
+reads this run in its `post-merge` check; `larch ci main-health` reads the
+workflow `CI` unless it is given another one.
 
-The stable `rust-coverage` job first requires the complete matrix, policy job,
-and runtime preparation to pass. It downloads all same-run coverage inputs with
-one fixed prefix. Before extraction it requires the exact four regular,
-non-symlink tool files, verifies every checksum and the pinned version metadata,
-caps the archive at 64 MiB and 16,384 entries, and rejects absolute or
-parent-traversing archive paths. The resolved executable must remain inside the
-extraction root and report the expected LCOV 2.0 package version. The job also
-requires the exact policy and numbered shard paths and rejects any report count
-other than one more than the configured test-shard count. Every report must be
-regular and non-symlink. The prepared LCOV runtime merges those inputs through
-its parallel add-tracefile path. The 88% line threshold is then
-calculated from LCOV's generated `LF` and `LH` totals in the merged report, and
-malformed totals fail closed. The job uploads only that merged report under the
-legacy stable artifact and member names.
+Three jobs of each run build the coverage-instrumented test programs and `larch`
+from the checked-out commit. Each uploads an archive with the commit, SHA-256
+checksums, and the pinned test tools whose checksums it verified. The jobs that
+run these programs download them by name from their own run alone: no step names
+a run ID or a token, and `actions/download-artifact` then sees no other run. They
+refuse a missing file, a wrong checksum, another commit, and a set of programs
+that lacks a test target of the workspace or has one twice. No archive becomes a
+cache. The jobs hold only `contents: read`.
 
-On an exact Rust-policy miss, shard 1 of a successful full-mode merge-group
+`rust-full-policy` is the only job that runs plugin validation. It also runs the
+bootstrap integration harness with the coverage-target executable after
+verifying that executable's checksum and version, and the single
+repository-policy scan. The selected `rust-partial` and `rust-skip` producers
+run the same bootstrap integration contract with their candidate-built or
+trusted-main executable. Every selected producer runs lifecycle start/finalize
+through `scripts/larch.sh`, proves profiles cannot escape into the temporary
+client repository, and runs the findings-classification contract before the
+required checks can pass.
+
+The stable `rust-coverage` job first requires the builds, the complete matrix
+and the policy job to pass. It downloads the counters of this run by a fixed
+prefix, requires exactly those of the policy job and of each numbered shard, and
+makes one report with the pinned `cargo-llvm-cov`. A workspace crate without a
+line in the report fails it. The 88% line threshold is calculated from the
+report's `LF` and `LH` totals, and malformed totals fail closed. The job uploads
+the report under the legacy stable artifact and member names.
+
+On an exact Rust-policy miss, `rust-full-cache-candidates` of a successful full-mode merge-group
 run stages and verifies a policy-cache candidate after the coverage target has
-been pruned. No other shard can stage or upload that candidate. Shard 1 verifies
+been pruned. No other job can stage or upload that candidate. It verifies
 the preserved integration artifact's regular-file shape,
 existing SHA-256, Rust-input digest, source SHA, and version before copying it,
 then proves the staged executable against that same checksum. Its internal
@@ -288,10 +306,10 @@ rewrites that one provenance field to `refs/heads/main` and rechecks the bundle.
 The `trusted-main-rust-policy` cache is a distinct executable cache, not a
 compiler-output cache or an artifact-provenance substitute. Only the trusted
 publisher may save it, and only after an exact successful merge-group source
-for the newly landed `main` SHA produced the shard-1 coverage binary and the
-stable aggregate proved both its plugin validation and the same-SHA policy
-job. Its exact key binds the runner OS and architecture plus tracked crate Rust
-sources (not generated target output),
+for the newly landed `main` SHA produced the coverage binary in its
+`rust-full cache candidates` job and the stable aggregate proved the same-SHA
+policy job, which runs the plugin validation. Its exact key binds the runner OS
+and architecture plus tracked crate Rust sources (not generated target output),
 root and crate manifests, root or crate build scripts, lockfile, toolchain, and
 Cargo configuration. It has no restore-key fallback.
 For a pull request, the isolated base checkout's trusted cache-key action
@@ -677,8 +695,8 @@ install. One that waited installs nothing when the release is already there.
 
 `/upgrade-larch` never writes install stamps or recursively deletes, prunes, or
 edits Claude-managed plugin version directories. Outside its own staging it
-writes only its lock file and the byte-identical registry rollback described
-below. Claude Code owns orphan
+writes only its lock file, the byte-identical registry rollback described below,
+and the refusal it adds to account launchers. Claude Code owns orphan
 retention so active sessions keep their original roots. The installed Rust
 driver invokes only Claude, validated larch executables, and the bounded
 `scripts/larch.sh` bootstrap exception. Only bootstrap children inherit the
@@ -700,8 +718,8 @@ commands and resolves exactly one new user-scope cache root through
 `claude plugin list --json`. Project-scope entries, which Claude Code records
 for every clone whose `.claude/settings.json` enables the plugin, the current
 clone included, and pins to the version current when that clone was first
-opened, are ignored: the driver installs, verifies, and rolls back user scope
-only. Rows without a `scope` field count as user scope only when no larch row
+opened, never count as that version: the driver verifies and rolls back user
+scope only. Rows without a `scope` field count as user scope only when no larch row
 in the payload carries one. Two user-scope entries at different versions stop
 the upgrade before any plugin state changes (#9099).
 Success requires the new root's manifest and
@@ -721,19 +739,42 @@ it reports the rollback. A shutdown signal to the driver cancels the child it
 runs and starts no other, so the driver then restores the registry without that
 re-check, says so, and exits with the signal's code. Movement is decided from
 the registry file itself, because that file is what new sessions read. The driver never edits registry
-content, so the restore is whole-file, not scope-aware: a change another Claude
-process made to any entry, project scope included, while
-`claude plugin install|update` itself was running is part of the post-install
-content and is reverted with it. When that command never started, because its
+content, so the restore is whole-file, not scope-aware. It is refused when
+anything but larch's user-scope entry changed while
+`claude plugin install|update` ran, so another process's change isn't lost. When that command never started, because its
 launch failed or a cancellation came first, the driver leaves the registry as it
 is: any change since the snapshot is another process's. The driver reads user scope only when it
-decides and verifies; it does not preserve unrelated entries during a restore. It skips the restore when the registry is unchanged or no regular
+decides and verifies. It skips the restore when the registry is unchanged or no regular
 snapshot exists, and it refuses the restore when the registry no longer matches
 what the install wrote, because another process then owns the newer content.
 That comparison runs immediately before the rename; a write that lands inside
 that window is not detected. Every outcome names the root new sessions resolve
 now, prior or new, and prints the exact bootstrap command that installs a
 missing executable there (#9097).
+
+Only after the user-scope result is final does the driver move the other larch
+installs, so the rollback never meets a change of theirs, and none of them can
+undo it. The preflight above comes first here too, also when the user-scope
+install was already current. It runs `claude plugin update --scope project` or `--scope local` in the
+directory the registry names, and changes no settings file. It also updates the
+registry of each account in `larch.toml`, and of the session's
+`CLAUDE_CONFIG_DIR`, that isn't the shared one. That registry's marketplace must
+be larch's own, or nothing there is changed. It is refreshed first. The driver
+runs nothing from that registry's cache. Where its executable is missing, a warning
+names the directory and the docs, which give the bootstrap command. The list,
+read again, decides what moved.
+Each install that stays at another version ends in a warning, for whatever reason:
+a missing directory, a failed update or managed scope. So do an install that is
+gone from the list, another marketplace source in a project's settings and an
+install for the home directory. The driver creates no
+directory for them and edits no file.
+
+After it installs its executable in Claude's plugin cache, the bootstrap runs
+that executable's `accounts refresh-launchers`; a finished upgrade does the same.
+It changes only a `claude-<label>` launcher that is byte for byte what an earlier
+larch wrote, and only adds the refusal of the home directory. The file's mode
+stays. One that differs or can't be read is named and left alone. A
+failure there is reported and stops neither.
 
 Bootstrap cleanup removes only its current staging directory and lock under
 `${CLAUDE_PLUGIN_DATA}`, or its current same-filesystem binary stage. The
@@ -870,6 +911,7 @@ per command.
 - **Signing in.** `/larch-accounts` and `larch-accounts` run the vendor's own login under the account's directory and take no key or code. The link comes from the vendor's process through a private file or its protocol. larch opens it only when its host, path and callback are the vendor's own, and a completion counts only for the login that was started and only after its link was opened. Before a sign-in, larch checks its directory and its command as a launch does. A command replaced after that check isn't run. Vendor output is bounded, never run and never shown. The browser is a separate process with an empty profile, and larch stops only that process, after it checks that the number still belongs to it. Each login's files are in a private directory that the next command clears if the login was killed.
 - **Enrollment.** An operator starts setup, repair, replacement and removal, and confirms each identity. An answer names the operation and its state, and is refused when either changed. Each identity is read again when it is confirmed and before the files are written. A repair as another user is refused. A login that can't be read, or whose answer was cut off or failed, proves nothing. One user can't be enrolled under two accounts.
 - **Files larch writes.** It changes only account entries of `larch.toml`, only at the version it read, and enables larch in a Claude directory whose settings don't say otherwise. A file that changed since larch read it stays as it is. A launcher that isn't as larch wrote it is left alone. It starts larch only from a whole release's own directory in larch's cache. A launcher holds paths and no credential, and unsets the vendors' keys.
+- **The home directory.** `~/.claude/settings.json` is there also a project's settings, so a session of another account would change the default account's settings and plugin installs. The launcher of an account with its own directory therefore starts nothing there, subcommands included. It compares the directory itself, not its path. Plain `claude` with `CLAUDE_CONFIG_DIR` bypasses the launcher. `/status` and `/upgrade-larch` name an install made that way, with its repair.
 - **Enforcement.** The `codex-exec-auth` lint rejects a vendor launch or a vendor credential variable outside these owners. It reads both lists from the registered vendors.
 
 ### Vendor credential preflight and the reviewer-probe cache

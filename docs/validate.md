@@ -1,7 +1,8 @@
 # Validation on the Mac
 
 `make validate` checks a commit of larch on a Mac and publishes a receipt for
-its tree. It is for larch's own development: no release holds it, and installed
+its tree. It leaves the slowest tests to GitHub, see [Which tests run
+where](#which-tests-run-where). It is for larch's own development: no release holds it, and installed
 larch versions don't know it. The driver is `crates/larch-validate`.
 
 ## Commands
@@ -9,9 +10,9 @@ larch versions don't know it. The driver is `crates/larch-validate`.
 | Command | What it does |
 |---|---|
 | `make validate-tools` | Installs the pinned tools. Needed once, and again when a pin changes. |
-| `make validate-quick` | For use while working. Runs the linters on the changed files, and at the same time Clippy and the build of the tests of the affected packages, then these tests. A failed linter ends the rest. One at a time in a clone. Gives no receipt. |
+| `make validate-quick` | For use while working. Runs the linters on the changed files, and at the same time Clippy and the build of the tests of the affected packages. These tests start once they are built, beside Clippy. A failed linter ends the rest. When it passes, its last line says how many unit and integration tests ran. One at a time in a clone. Gives no receipt. |
 | `make validate` | Starts the full validation of `HEAD` in the background, or joins an equal one, and returns. |
-| `make validate PR=<number>` | The same, and starts the receipt check of that pull request once the code passed. A failure is told only by `make validate-wait`. |
+| `make validate TESTS=all PR=<number>` | The same with all tests, and starts the receipt check of that pull request once the code passed. A failure is told only by `make validate-wait TESTS=all`. With fewer tests it starts no check. |
 | `make validate-wait` | Waits at most 150 s and says `WAIT`, `PASS` or `FAIL`. Call it again on `WAIT`. The first test that fails ends one wait at once: `WAIT ... failed already: <test>`. |
 
 Run `make validate` before a branch's first push and after each later change to
@@ -21,6 +22,9 @@ meanwhile, also if the edit was taken back, the answer is `FAIL the checkout was
 edited during the validation`, with what the checks found, and says nothing about
 the commit. In the top directory, and in one with a `Cargo.toml`, a new file is
 seen only while it is there, since the checks write into them.
+
+`TESTS=all` goes with `make validate`, `make validate-wait` and `make validate-quick`.
+A wait without it answers only for a run without it.
 
 For `make validate-quick`, a package is affected by its own files, by a file
 outside `crates/` that its Rust files name, and by the packages it is built on.
@@ -43,7 +47,7 @@ mistake in `deny.toml` are failures of the code.
 |---|---|
 | `--progress DIR` | Also write a small new file into `DIR` at each step and at least every 5 minutes. A step owner of `/implement-epic` gives its step directory, where a new file renews its deadline. |
 | `--measure` | Run in full whatever receipt there is, and share the run with nobody. |
-| `--threads N` | Run `N` tests at a time in all test programs together, in place of 16. One program runs 8 at most. |
+| `--threads N` | Give all test programs together `N` places in place of 16. The three longest run `N` tests at a time each, and 8 at most, the others half as many. All together can run more than `N`. |
 
 ## What it checks
 
@@ -59,8 +63,9 @@ at the same time:
 4. Once the crates are there, Clippy and one build for coverage. Once the
    advisories are too, the dependency policy.
 5. With that build, all at once: the policy scan, `agent-sync`, `contains-pins`,
-   plugin and bootstrap validation, the shell harnesses, and all tests with the
-   doctests.
+   plugin and bootstrap validation, the shell harnesses, and the tests that
+   were asked for with the doctests. The harness `test-prompt-text` is left out: it
+   compiles and runs Rust tests that are among all tests.
 6. After the policy scan and the tests, the 88% limit with CI's exclusions. The
    report counts only programs from this build. Cargo keeps earlier build
    artifacts and reuses them when their inputs match.
@@ -81,10 +86,13 @@ the tests use a copy of larch in `target/validate/built/`, since Cargo replaces 
 the tests start.
 
 The test programs run side by side, the longest first and the small ones in the
-gaps, so that the longest decides how long the tests take. Cargo says which
+gaps. They share 16 places. A
+program takes about as many as it keeps processors busy: the table `NEEDS` in
+`suite.rs` says how many, and one that isn't in it takes 4. Cargo says which
 programs there are, and with which arguments and settings: it runs `cargo test`
 with a runner that prints each start and starts nothing. The programs must be
-those of the build, each once, and each must report that all its tests passed.
+those of the build, each once, and each must report that all its tests passed but
+for those that the run leaves out.
 They start through the usual runner, in a process group each, and the worker
 looks after them as after any step.
 
@@ -117,16 +125,54 @@ either. Started directly, as the receipt check on GitHub does, it leaves
 `GH_TOKEN` and `GITHUB_TOKEN` to `gh` and to the calls of `git` that ask the
 remote.
 
+## Which tests run where
+
+GitHub runs all tests for each pull request that changes more than documentation,
+and after its merge. A Mac leaves out the slowest, those that take more than about
+0.22 s of processor time there. A few of them stay, since they alone cover much
+code: the 88% limit holds here too.
+
+`crates/larch-validate/test-sets.tsv` is the one place of these marks. A line has
+the program (Cargo's package and target), the full name of the test, `github` or
+`mac`, and the reason. The list is sorted. A line with `mac` changes nothing: it
+says why an expensive test stays on the Mac, because of macOS itself, because it
+catches a likely mistake, or because it covers much code.
+
+- A test needs a mark when it is slow and can't be made cheap. Make it cheap
+  first: give it the state in place of the steps that lead to it, or move the logic
+  and its test to `larch-core`.
+- What decides on merging, approvals, review evidence, credentials, and which
+  processes are stopped, keeps a cheap test on the Mac.
+- A test that exists only on macOS can't be left to GitHub, whose Linux wouldn't run
+  it.
+- After a rename, change the list. `each_listed_test_is_one_of_this_executable` and
+  `each_marked_test_is_one_of_this_executable` fail on GitHub too when a mark names
+  no test, or an ignored one. Two pull requests can pass alone and still leave such
+  a mark on `main`, as any two changes can break together. Then every validation
+  fails until the list is repaired.
+
+`TESTS=all` leaves out none. On a Mac, that is for a change that needs macOS to
+judge it. A program gets the full name of each test that it is to leave out, and
+must then report just as many as left out. So every name was a test's, and all
+others ran.
+
+`make validate-quick` also runs the slow integration tests of `larch-cli` in a
+changed file, and in one named after a changed command: a change in
+`src/git_commands.rs` runs all of `tests/git.rs` and `tests/git_*.rs`. It gives all
+programs the same names, so it would leave out a test of another program too that
+has the same full name.
+
 ## What covers macOS
 
 Larch ships only for macOS, and GitHub's CI, the run after a merge included, is on
 Linux. So `make validate` on a Mac before the merge is what tests larch there. It
-runs all tests of the workspace. No workflow uses a Mac: the operator removed the
+leaves out the tests that the list gives to GitHub. No workflow uses a Mac: the operator removed the
 one that tested each merge on GitHub's Macs, since GitHub often had none for it
 (#10215).
 
 No Mac tests:
 
+- What only a test left to GitHub shows, unless somebody runs `TESTS=all`.
 - A merge that nobody validated. Nothing enforces `make validate`: CI's checks are
   enough to merge until the switch of #10070.
 - The merged state, when the validated branch lacked the tip of `main`. To test it,
@@ -141,12 +187,12 @@ No Mac tests:
 
 ## The receipt
 
-A receipt is the ref `refs/larch-validated/v1/<tree id>` on `origin`, which
-points at the validated commit. GitHub accepts, lists and deletes such refs,
+A receipt is the ref `refs/larch-validated/v1-<tests>/<tree id>` on `origin`, which
+points at the validated commit. `<tests>` is `mac` or `all`, as `TESTS` was. GitHub accepts, lists and deletes such refs,
 and they start no workflow. It is pushed after the checkout was found unchanged
 and is then read back.
 
-A tree that has a receipt is not checked again. Only the commits that a push
+A tree that has a receipt of the same tests, or of all, is not checked again. Only the commits that a push
 would add are still scanned for secrets, since the receipt covers the tree and
 not the way to it. That scan takes a turn in the queue like any other run.
 
@@ -161,8 +207,10 @@ A receipt guards against forgetting, not against forging. See
 
 The workflow `receipt-check` looks for the receipt of a pull request's head and
 reports the nine required checks that aren't secret scans, through GitHub's
-checks API. It is started by hand or by
-`make validate PR=<number>`, on `main`, with the number
+checks API. Only a receipt of all tests counts. A branch from before #10286 pushes
+a receipt without `-all`, which counts no more: update the branch and validate it
+again. The job is started by hand or by
+`make validate TESTS=all PR=<number>`, on `main`, with the number
 of the pull request, its head and the tip of `main`. It drops a request when one
 of them has changed.
 
@@ -243,16 +291,45 @@ ends it at once. Until it can fetch `main`, it tries again every 30 s.
 
 ## One at a time
 
-All clones on the machine share one queue in `~/.cache/larch-validate/`, and
-requests take turns in the order asked. Equal requests are joined: the same
-commit, remote, contract and number of threads. A worker holds a file lock for
+All clones on the machine share one queue in `~/.cache/larch-validate/`. The
+lowest class goes first, and within a class the order asked:
+
+| Class | Asked with | For whom |
+|---|---|---|
+| 1 | `make validate REPAIR=1` | The repair of a red `main`, and nothing else. |
+| 2 | `make heavy CLEAN=1 ...` | A clean-up, which is stopped after about 60 s. See [Heavy runs](heavy-runs.md). |
+| 3 | `make validate ASAP=1` | Only what the operator asks to have early. |
+| 4 | `make validate` | Every other validation. |
+| 5 | `make heavy ...`, `make validate ARGS=--measure` | Heavy runs and measurements. |
+
+- `REPAIR=1` wins over `ASAP=1`. Mark nothing as urgent on your own judgment: once
+  everything is, the classes are worth nothing.
+- What has begun is never broken off for a more urgent request.
+- After 30 minutes of waiting, class 5 counts as class 4. Classes 1 to 3 can still
+  pass it.
+- `make validate-wait` says the class of the request and of all that stand before it.
+- A request of a larch-validate from before the classes is passed by nobody, and
+  passes nobody. So never do two run at once.
+
+Equal requests are joined: the same commit, remote, contract, tests and number of
+threads. While it waits, the joined one gets the more urgent class of the two.
+
+A clone can go on to a later commit while its request waits. The next `make
+validate` puts that commit in the place of the earlier one, with the more urgent
+class of the two, and `make validate-wait` says so at once. This is done for the same clone and branch, until
+the turn comes, unless somebody else asked for the earlier commit too. A
+measurement and a commit on no branch keep their place for themselves.
+
+A worker holds a file lock for
 its whole life, so a dead one is noticed without trusting a pid, and the next
-worker stops the programs that it left. A git or gh call that takes over 5
+worker stops the programs that it left. That also holds for one that wrote its
+result but could not stop its programs: the next begins once that worker is dead
+and they are stopped. A git or gh call that takes over 5
 minutes is stopped with what it started and fails the request, so it can't hold
 the queue.
 
 Each request keeps its progress and logs in a directory of its own. The last 20
-are kept.
+to end are kept, however many wait.
 
 ## Protecting the Mac
 

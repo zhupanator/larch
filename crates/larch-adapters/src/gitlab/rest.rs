@@ -559,7 +559,7 @@ impl GitLabClient {
         body: &str,
         cancellation: &dyn ProcessCancellation,
     ) -> Result<GitLabNote, GitLabError> {
-        self.create_note(project, "issues", iid, body, cancellation)
+        self.create_note(project.as_str(), "issues", iid, body, cancellation)
             .await
     }
 
@@ -592,7 +592,7 @@ impl GitLabClient {
 
     async fn create_note(
         &self,
-        project: &GitLabProjectPath,
+        project: &str,
         noteable: &str,
         iid: u64,
         body: &str,
@@ -605,7 +605,7 @@ impl GitLabClient {
         guard_body(body)?;
         self.write_json(
             Method::POST,
-            &["projects", project.as_str(), noteable, &iid, "notes"],
+            &["projects", project, noteable, &iid, "notes"],
             Some(json!({ "body": body })),
             cancellation,
         )
@@ -1284,7 +1284,24 @@ impl GitLabClient {
         body: &str,
         cancellation: &dyn ProcessCancellation,
     ) -> Result<GitLabNote, GitLabError> {
-        self.create_note(project, "merge_requests", iid, body, cancellation)
+        self.create_note(project.as_str(), "merge_requests", iid, body, cancellation)
+            .await
+    }
+
+    /// The same for the merge request of the project with this id, which no move
+    /// changes.
+    ///
+    /// # Errors
+    /// As [`Self::create_merge_request_note`].
+    pub async fn create_merge_request_note_by_id(
+        &self,
+        project: u64,
+        iid: u64,
+        body: &str,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<GitLabNote, GitLabError> {
+        let project = project.to_string();
+        self.create_note(&project, "merge_requests", iid, body, cancellation)
             .await
     }
 

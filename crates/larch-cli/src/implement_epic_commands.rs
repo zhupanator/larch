@@ -9,6 +9,7 @@
 
 pub mod account;
 mod addressing;
+mod advancing;
 mod allowance;
 mod approvals;
 mod attempts;
@@ -186,6 +187,14 @@ pub enum ImplementEpicCommand {
     /// and gives each reviewer's outcome.
     #[command(name = "review-first")]
     ReviewFirst(ReviewFirstArgs),
+    /// Protocol 2: the owner records its completed push, so that the session
+    /// can take the step on without it; `keep` when going on is cheaper.
+    Transfer(TransferArgs),
+    /// Protocol 2: the session takes a transferred step through its CI and
+    /// first review, and writes the hand-back they end in.
+    Advance(AdvanceArgs),
+    /// Protocol 2: what a successor needs of the step, from its records.
+    View(StepOnlyArgs),
     /// Protocol 2: count the step's review rounds, reserving nothing.
     #[command(name = "round-count")]
     RoundCount(RoundFetchArgs),
@@ -1070,6 +1079,43 @@ pub struct ReviewFirstArgs {
 }
 
 #[derive(Args)]
+pub struct TransferArgs {
+    #[arg(long)]
+    run: PathBuf,
+    #[arg(long)]
+    step: String,
+    /// The step's PRs in order, comma-separated.
+    #[arg(long, value_delimiter = ',', required = true)]
+    prs: Vec<String>,
+    /// Each PR's pushed head, 40 hexadecimal digits, comma-separated.
+    #[arg(long, value_delimiter = ',', required = true)]
+    heads: Vec<String>,
+    /// The engineering evidence, under its fixed headings.
+    #[arg(long)]
+    file: PathBuf,
+    /// A reviewer the operator added; repeatable.
+    #[arg(long = "add")]
+    add: Vec<String>,
+    #[arg(long)]
+    transcripts: Option<PathBuf>,
+}
+
+#[derive(Args)]
+pub struct AdvanceArgs {
+    #[arg(long)]
+    run: PathBuf,
+    #[arg(long)]
+    step: String,
+    /// The job that runs it, for the record.
+    #[arg(long, default_value = "-")]
+    job: String,
+    /// Set the step's transfer and operation aside instead, for this reason:
+    /// an owner then goes on as after any other hand-back.
+    #[arg(long)]
+    drop: Option<String>,
+}
+
+#[derive(Args)]
 pub struct ReviewedArgs {
     #[arg(long)]
     run: PathBuf,
@@ -1885,6 +1931,9 @@ fn named_run(command: &ImplementEpicCommand) -> Option<&Path> {
         | C::RoundReview(RoundFetchArgs { run, .. })
         | C::RoundCount(RoundFetchArgs { run, .. })
         | C::ReviewFirst(ReviewFirstArgs { run, .. })
+        | C::Transfer(TransferArgs { run, .. })
+        | C::Advance(AdvanceArgs { run, .. })
+        | C::View(StepOnlyArgs { run, .. })
         | C::RoundAdopt(RoundAdoptArgs { run, .. })
         | C::Reviewed(ReviewedArgs { run, .. })
         | C::Clone(CloneArgs { run, .. })
@@ -1987,6 +2036,9 @@ fn dispatch_verb(command: ImplementEpicCommand) -> Verb {
         C::RoundAdopt(args) => round_files::round_adopt(&args),
         C::RoundReview(args) => round_files::round_review(&args),
         C::ReviewFirst(args) => review_first::review_first(&args),
+        C::Transfer(args) => advancing::transfer(&args),
+        C::Advance(args) => advancing::advance(&args),
+        C::View(args) => advancing::view(&args),
         C::RoundCount(args) => round_files::round_count(&args),
         C::Settle(args) => steps::settle(&args),
         C::Checks(args) => checks::checks(&args),
@@ -2061,6 +2113,12 @@ pub const LIMIT_FILE: &str = "limit";
 /// The steps a limited run has counted, one per line (#9161).
 pub const COUNTED_FILE: &str = "counted";
 
+#[cfg(test)]
+thread_local! {
+    /// How many times this thread read and parsed the state of a run.
+    static TABLES_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// One session's run directory.
 #[derive(Clone, Debug)]
 pub struct Run {
@@ -2088,7 +2146,7 @@ impl Run {
     /// A file's text, or empty when it is missing.
     #[must_use]
     pub fn read(&self, name: &str) -> String {
-        fs::read_to_string(self.path(name)).unwrap_or_default()
+        read_unchanged(&self.path(name)).unwrap_or_default()
     }
 
     /// A file that writes build on: its text, empty when it is missing.
@@ -2142,7 +2200,18 @@ impl Run {
     /// # Errors
     /// Refuses a malformed table.
     fn saved_table(&self) -> Result<StateTable, String> {
+        #[cfg(test)]
+        TABLES_READ.set(TABLES_READ.get() + 1);
         StateTable::parse_for(&self.read("state.tsv"), self.protocol()?)
+    }
+
+    /// [`Self::saved_table`] from the disk, to prove that a state was saved.
+    ///
+    /// # Errors
+    /// As [`Self::saved_table`].
+    fn table_on_disk(&self) -> Result<StateTable, String> {
+        forget();
+        self.saved_table()
     }
 
     /// Save a state [`Self::table`] gave, keeping what an unfinished
@@ -2403,4 +2472,7 @@ pub fn read_file(path: &Path) -> Result<String, String> {
     fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))
 }
 
-pub use larch_core::implement_epic::read_optional_file;
+pub use larch_core::implement_epic::{
+    read_optional_file,
+    reread::{forget, read_unchanged},
+};

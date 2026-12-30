@@ -541,6 +541,45 @@ pub(super) fn open_posts(dir: &Path) -> Result<Vec<String>, String> {
     Ok(open)
 }
 
+/// The answers among the step's `files` in `dir` that are owed to the PR.
+///
+/// # Errors
+/// Names a record that can't be read.
+fn owing<'a>(dir: &Path, files: &'a [String]) -> Result<BTreeSet<&'a str>, String> {
+    let mut owing: BTreeSet<&str> = files
+        .iter()
+        .filter_map(|name| name.strip_prefix(OWED))
+        .collect();
+    for name in files {
+        if let Some(file) = panel_sessions::written_answer(name)
+            && owed_by_record(dir, file)?.is_some()
+        {
+            owing.insert(file);
+        }
+    }
+    Ok(owing)
+}
+
+/// The files of the step in `dir` that no record shows to be on its PR as they
+/// are: those of [`open_posts`], the answers owed, and each round file with no
+/// post or changed since its last one.
+///
+/// # Errors
+/// Names a record or a round file that can't be read.
+pub(super) fn unposted(dir: &Path) -> Result<Vec<String>, String> {
+    let files = names_in(dir)?;
+    let mut left: BTreeSet<String> = open_posts(dir)?.into_iter().collect();
+    left.extend(owing(dir, &files)?.into_iter().map(str::to_owned));
+    for name in files.iter().filter(|name| Kind::of(name).is_some()) {
+        if let Some(text) = read_optional(&dir.join(name))?
+            && confirmed(dir, name, &text)? != Some(true)
+        {
+            left.insert(name.clone());
+        }
+    }
+    Ok(left.into_iter().collect())
+}
+
 /// A step's last post of a file, whose outcome is unknown.
 pub(super) struct UnknownPost {
     pub file: String,
@@ -610,17 +649,7 @@ pub(super) fn confirmed(dir: &Path, file: &str, text: &str) -> Result<Option<boo
 /// Names a record that can't be read.
 pub(super) fn unconfirmed(dir: &Path) -> Result<Option<String>, String> {
     let files = names_in(dir)?;
-    let mut owing: BTreeSet<&str> = files
-        .iter()
-        .filter_map(|name| name.strip_prefix(OWED))
-        .collect();
-    for name in &files {
-        if let Some(file) = panel_sessions::written_answer(name)
-            && owed_by_record(dir, file)?.is_some()
-        {
-            owing.insert(file);
-        }
-    }
+    let owing = owing(dir, &files)?;
     let posts = names_in(&dir.join(DIR))?;
     let names: BTreeSet<&str> = posts
         .iter()

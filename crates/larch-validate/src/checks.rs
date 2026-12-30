@@ -234,6 +234,21 @@ const REPORT_OF_ONE_BUILD: &str = r#"counted="$1" built="$2"; shift 2
     CARGO_TARGET_DIR="$counted" CARGO_LLVM_COV_TARGET_DIR="$counted" exec "$@"
 "#;
 
+/// Removes the profiles that an earlier run left in the top directory and in those
+/// of the crates, where no edit is seen by the time of a directory.
+const OLD_PROFILES: &str = "
+    find . ./crates/* -mindepth 1 -maxdepth 1 -type f -name 'default_*.profraw' -exec rm -f {} +
+    exec cargo llvm-cov clean --profraw-only";
+
+/// Ends with a failure when a program of the build was started without
+/// `LLVM_PROFILE_FILE`: it wrote its profile into its working directory, and what it
+/// ran isn't in the figure (#10281).
+const LOST_PROFILES: &str = r#"lost="$(find . \( -path ./target -o -path ./.git \) -prune \
+        -o -type f -name 'default_*.profraw' -print)"
+    test -z "$lost" || {
+        echo "started without LLVM_PROFILE_FILE, so not counted:"; echo "$lost"; exit 1
+    }"#;
+
 /// A regular expression for what lies below a directory.
 fn below(directory: &str) -> String {
     let mut all = String::from("^");
@@ -297,7 +312,11 @@ fn instrumented(places: &Places) -> Vec<Step> {
         Step::new("old-test-folders", root, &[RUNNER, "--clean-folders"]).after(&SCANS),
         // Profiles are this run's alone. The build is kept, with the programs
         // of earlier ones: `REPORT_OF_ONE_BUILD` leaves those out.
-        Step::new("old-profiles", root, &["cargo", "llvm-cov", "clean", "--profraw-only"])
+        Step::new(
+            "old-profiles",
+            root,
+            &["sh", "-ec", OLD_PROFILES],
+        )
             .with_env(profiles)
             // Whatever build directory the caller's Cargo is set to.
             .with_env(&[pair("CARGO_LLVM_COV_TARGET_DIR", &target)])
@@ -314,7 +333,7 @@ fn instrumented(places: &Places) -> Vec<Step> {
              scripts/larch.sh lint rule topology-rule-paths
              scripts/larch.sh lint rule focus-area-enum",
         ),
-        own("contains-pins", "scripts/larch.sh checks contains-pins"),
+        own("contains-pins", "scripts/larch.sh checks contains-pins --every-pin"),
         own(
             "plugin",
             "scripts/larch.sh --version; scripts/larch.sh release plugin-runtime --output \"$1\"",
@@ -326,9 +345,12 @@ fn instrumented(places: &Places) -> Vec<Step> {
                  RUST_CI_MODE=full bash scripts/test-rust-integration-consumer.sh
              through_make test-findings-classification",
         ),
+        // `-o` leaves out the one harness of Rust tests. It would compile them
+        // once more, and no validation passes without `tests-and-doctests`, which
+        // runs them all.
         own(
             "shell-harnesses",
-            "through_make -k test-harnesses HARNESS_LARCH=\"$LARCH_BINARY\"",
+            "through_make -k -o test-prompt-text test-harnesses HARNESS_LARCH=\"$LARCH_BINARY\"",
         ),
         // It names the test programs, which then run in its place.
         counted(TESTS, root, &suite::LIST).of_kind(Kind::Lists)
@@ -345,6 +367,16 @@ fn instrumented(places: &Places) -> Vec<Step> {
         )
         .with_env(profiles)
         .after(&["policy-scan", "tests-and-doctests"]),
+        // Each of these runs a program of the build.
+        Step::new("lost-profiles", root, &["sh", "-ec", LOST_PROFILES]).after(&[
+            "policy-scan",
+            "agent-sync",
+            "contains-pins",
+            "plugin",
+            "bootstrap",
+            "shell-harnesses",
+            "tests-and-doctests",
+        ]),
         Step::new(
             "test-homes",
             root,
@@ -475,8 +507,8 @@ esac
             request: &request,
         };
         let tools = home.path().join("tools");
-        for new in [&request, &tools] {
-            fs::create_dir(new).expect("directory");
+        for new in [&request, &tools, &home.path().join("crates/one")] {
+            fs::create_dir_all(new).expect("directory");
         }
         let cargo = tools.join("cargo");
         fs::write(&cargo, CARGO).expect("a cargo");
@@ -521,6 +553,17 @@ esac
         }
         fs::write(&list, whole).expect("a list");
         assert_eq!(run("coverage", ""), Some(0));
+
+        // Nor does what a program ran that kept its profile to itself.
+        for (directory, goes) in [(".", true), ("crates/one", true), ("crates", false)] {
+            assert_eq!(run("lost-profiles", ""), Some(0), "{directory}");
+            let profile = home.path().join(directory).join("default_1_0_2.profraw");
+            fs::create_dir_all(profile.parent().expect("parent")).expect("directory");
+            fs::write(&profile, "").expect("a profile");
+            assert_eq!(run("lost-profiles", ""), Some(1), "{directory}");
+            assert_eq!(run("old-profiles", ""), Some(0));
+            assert_eq!(profile.exists(), !goes, "{directory}");
+        }
     }
 
     #[test]
@@ -640,6 +683,9 @@ esac
             ("coverage", "policy-scan"),
             ("coverage", "tests-and-doctests"),
             ("tests-and-doctests", "clippy"),
+            ("lost-profiles", "tests-and-doctests"),
+            ("lost-profiles", "shell-harnesses"),
+            ("lost-profiles", "bootstrap"),
             ("test-homes", "tests-and-doctests"),
             // Some harnesses have a home there too.
             ("test-homes", "shell-harnesses"),
@@ -650,6 +696,41 @@ esac
         for name in ["clippy", "build"] {
             assert!(!before(&steps, name).contains("dependency-settings"));
         }
+    }
+
+    /// Cargo would compile again what the build has, with other settings. What
+    /// is left out must be Rust tests, which `tests-and-doctests` runs too.
+    #[test]
+    fn the_shell_harnesses_leave_out_the_rust_tests_and_nothing_else() {
+        let _alone = starts();
+        let steps = every_step();
+        let step = steps.iter().find(|step| step.name == "shell-harnesses");
+        let script = &step.expect("a step").argv[2];
+        let (_, targets) = script.split_once("through_make -k ").expect("a call");
+        let recipes = |targets: &str| -> BTreeSet<String> {
+            let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+            let script = format!("make -n HARNESS_MARK=marked {targets}");
+            let step = Step::new("x", &root, &["sh", "-ec", &script]);
+            let step = step.with_env(&[pair("LARCH_BINARY", "/built/larch")]);
+            let host = Machine {
+                own_groups: true,
+                answer_within: CALL,
+            };
+            let (code, said) = host.capture(&step).expect("an end");
+            assert_eq!(code, Some(0), "{said}");
+            said.lines().map(str::to_owned).collect()
+        };
+        let run = recipes(targets);
+        assert!(
+            run.iter().all(|recipe| !recipe.contains("cargo ")),
+            "{run:?}"
+        );
+        let all = recipes("test-harnesses HARNESS_LARCH=/built/larch");
+        let left_out: Vec<&String> = all.difference(&run).collect();
+        let rust_tests = "marked --label test-prompt-text -- cargo test --locked \
+             --package larch-lint --test integration -- prompt_text:: implement_fences:: \
+             harness_shards::";
+        assert_eq!(left_out, [rust_tests]);
     }
 
     #[test]

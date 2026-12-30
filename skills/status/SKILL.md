@@ -48,6 +48,8 @@ Render a human-readable status report using the parsed values:
 
 - **Version**: `LARCH_PLUGIN_VERSION`
 - **Local patch**: when `LARCH_PATCH_ID` is present, print `running the local patched copy <LARCH_PATCH_ID> of <LARCH_PLUGIN_VERSION>`
+- **Install for the home directory**: for each `LARCH_HOME_INSTALL_REPAIR` line, print `larch is installed a second time, for your home directory as a project. Repair it in a terminal:` and the value as a command. Don't run it.
+- **Launcher that starts in the home directory**: for each `LARCH_LAUNCHER_STARTS_AT_HOME` line, print `~/.local/bin/<value> may still start in your home directory. Run /upgrade-larch; if it says the launcher was left alone, delete it and run larch-accounts setup.`
 - **Patched copies**, from `patch list`: omit when it printed nothing. Otherwise one line for each `patch` with its base version and folder, and its `fix` rows: `included` in this release, or `unknown` with the regression test to run before leaving the copy. Give an `unusable` copy's reason. If the command fails, print its message here.
 - **Run-log storage**: when `RUN_LOG_STORAGE=disabled`, print `Run-log storage: disabled (<RUN_LOG_STORAGE_REASON>)`, and for reason `environment-unset` add `; logs stay on this machine`. Print `Run-log storage: accessible` only when `RUN_LOG_STORAGE=enabled` and `STORAGE_PREFLIGHT=ok`.
 - **Codex**: translate `CODEX_STATE` — `ok` → `ok`; `binary-missing` → `binary not found on PATH`; `probe-failed` with `CODEX_PROBE_DETAIL` → render that detail; other `probe-failed` → `binary found but runtime probe failed`; `unknown` → `probe did not run`

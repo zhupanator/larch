@@ -4,7 +4,7 @@ use crate::child_process::ShutdownScope;
 use crate::process_scope::env;
 use crate::programs::programs;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     ffi::{OsStr, OsString},
     fmt::Write as _,
     fs,
@@ -481,7 +481,9 @@ pub fn check_reviewers_with_environment(
         env_map,
         |name| env::var_os(name),
         |runtime, config, context, admission| {
-            for line in admission.refused.values().chain(&admission.warnings) {
+            // The reason of a refused selection is that of every vendor.
+            let refused: BTreeSet<_> = admission.refused.values().collect();
+            for line in refused.into_iter().chain(&admission.warnings) {
                 eprintln!("agent check-reviewers: {line}");
             }
             let runner = programs();
@@ -541,10 +543,6 @@ pub fn with_reviewer_probe<T>(
     let openai_api_key = key(VendorProgram::Codex);
     let cursor_api_key = key(VendorProgram::Cursor);
     let admission = admission(&runtime, &variable);
-    // The labels are for the operator's terminal alone.
-    if let Some(why) = &admission.for_operator {
-        eprintln!("{caller}: {why}");
-    }
     let refused = |program| {
         admission
             .refused

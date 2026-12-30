@@ -3138,8 +3138,8 @@ impl GitLabRunForge<'_> {
     }
 
     async fn queued(&self, change: &str) -> Result<bool, Failure> {
-        let (_, iid) = issue_parts(change)?;
-        Ok(self.lift_read_auto_merge(change, iid).await?.set)
+        let (path, iid) = issue_parts(change)?;
+        Ok(self.lift_read_auto_merge(path.as_str(), iid).await?.set)
     }
 
     async fn close_change(&self, change: &str) -> Result<(), Failure> {

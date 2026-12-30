@@ -1293,7 +1293,10 @@ fn cargo_watches_every_module_directory_of_the_driver() {
     let mut watched = 0;
     for member in fs::read_dir(workspace().join("crates")).expect("crates") {
         let member = member.expect("crate").path();
-        let Ok(library) = fs::read_to_string(member.join("src/lib.rs")) else {
+        // The library of `larch-cli` has its root in `src/main.rs`.
+        let Ok(library) = fs::read_to_string(member.join("src/lib.rs"))
+            .or_else(|_| fs::read_to_string(member.join("src/main.rs")))
+        else {
             continue;
         };
         for rest in library.split("automod::dir!(\"").skip(1) {

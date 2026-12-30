@@ -25,10 +25,17 @@ runs:
           *) printf 'invalid Rust coverage phase mode: %s\n' "$RUST_COVERAGE_PHASE_MODE" >&2; exit 1 ;;
         esac
         case "${RUST_COVERAGE_EXECUTION_ROLE:?}" in
-          combined|dependencies|test-shard)
+          combined|dependencies|candidates|test-shard)
             coverage_run_tests=true
             ;;
-          policy)
+          programs)
+            coverage_run_tests=true
+            case "${COVERAGE_PROGRAMS:?}" in
+              unit|integration|other) ;;
+              *) printf 'invalid Rust test programs: %s\n' "$COVERAGE_PROGRAMS" >&2; exit 1 ;;
+            esac
+            ;;
+          policy|doctests)
             coverage_run_tests=false
             ;;
           *) printf 'invalid Rust coverage execution role: %s\n' "$RUST_COVERAGE_EXECUTION_ROLE" >&2; exit 1 ;;
@@ -53,11 +60,11 @@ runs:
         fi
         case "$RUST_COVERAGE_EXECUTION_ROLE" in
           combined) coverage_run_policy="$coverage_primary_shard" ;;
-          dependencies)
+          dependencies|programs|doctests)
             coverage_primary_shard=false
             coverage_run_policy=false
             ;;
-          test-shard) coverage_run_policy=false ;;
+          test-shard|candidates) coverage_run_policy=false ;;
           policy)
             coverage_primary_shard=false
             coverage_run_policy=true
@@ -454,7 +461,9 @@ runs:
         run_timed profile-cleanup cargo llvm-cov clean --workspace
         coverage_target_dir="$GITHUB_WORKSPACE/target/llvm-cov-target"
         compile_test_coverage() (
-          eval "$(cargo llvm-cov show-env --sh)" &&
+          # A failed command inside `eval` would leave a build without counters.
+          environment="$(cargo llvm-cov show-env --sh)" &&
+          eval "$environment" &&
           unset CARGO_LLVM_COV_SHOW_ENV &&
           cargo nextest run --workspace --all-features --locked \
             --target-dir "$coverage_target_dir" --no-run &&
@@ -471,26 +480,120 @@ runs:
             --profile test --target-dir "$coverage_target_dir" &&
           test -x "$coverage_target_dir/debug/larch"
         )
-        if [ "$COVERAGE_RUN_TESTS" = true ]; then
+        # rustc's parallel front end, for larch's own crates in test builds alone, and
+        # the restored compile state of main. The front end is still unstable, hence
+        # the time limit against a hang and the second build after a failed one. 0
+        # turns it off. A state only fits a build with the same setting, so a change
+        # needs a new version in the state's key.
+        start_from_state() {
+          front_end_threads=8 &&
+          if [ "$front_end_threads" -gt 0 ]; then
+            printf '#!/bin/bash\nRUSTC_BOOTSTRAP=1 exec timeout --signal=KILL 240 "$@" -Zthreads=%s -Zallow-features=\n' \
+              "$front_end_threads" > "$RUNNER_TEMP/rustc-parallel" &&
+            chmod +x "$RUNNER_TEMP/rustc-parallel" &&
+            export RUSTC_WORKSPACE_WRAPPER="$RUNNER_TEMP/rustc-parallel"
+          fi &&
+          state="$HOME/.cache/larch-compile-state/incremental" &&
+          if [ "${COVERAGE_PUBLISH_STATE:-false}" != true ] && [ -d "$state" ] &&
+            mkdir -p "$coverage_target_dir/debug" &&
+            mv "$state" "$coverage_target_dir/debug/"; then
+            export CARGO_INCREMENTAL=1
+          fi
+        }
+        # Neither a broken state nor the parallel front end may turn a good change
+        # red.
+        start_from_nothing() {
+          printf '::warning::the build failed; building again without the compile state of main and the parallel front end\n' &&
+          export CARGO_INCREMENTAL=0 &&
+          unset RUSTC_WORKSPACE_WRAPPER &&
+          cargo clean --workspace --target-dir "$coverage_target_dir" &&
+          rm -rf -- "$coverage_target_dir/debug/incremental"
+        }
+        # Compile some of the test programs, for shards that compile nothing.
+        # What `other` leaves out, `unit` and `integration` have to name, and
+        # rust-test-programs refuses a set that lacks a target of the workspace.
+        compile_and_archive_programs() (
+          case "$COVERAGE_PROGRAMS" in
+            unit) selection=(--package larch-cli --lib) ;;
+            integration) selection=(--package larch-cli --test integration) ;;
+            other) selection=(--workspace --exclude larch-cli) ;;
+          esac &&
+          # A failed command inside `eval` would leave a build without counters.
+          environment="$(cargo llvm-cov show-env --sh)" &&
+          eval "$environment" &&
+          unset CARGO_LLVM_COV_SHOW_ENV &&
+          start_from_state &&
+          programs="$RUNNER_TEMP/rust-test-programs" &&
+          mkdir "$programs" &&
+          compile() {
+            cargo nextest run "${selection[@]}" --all-features --locked \
+              --target-dir "$coverage_target_dir" --no-run &&
+            if [ "${COVERAGE_PUBLISH_STATE:-false}" != true ]; then
+              cargo nextest archive "${selection[@]}" --all-features --locked \
+                --target-dir "$coverage_target_dir" --zstd-level 1 \
+                --archive-file "$programs/$COVERAGE_PROGRAMS.tar.zst"
+            fi
+          } &&
+          { compile || {
+            [ "$CARGO_INCREMENTAL${RUSTC_WORKSPACE_WRAPPER:-}" != 0 ] &&
+            [ "${COVERAGE_PUBLISH_STATE:-false}" != true ] &&
+            start_from_nothing &&
+            compile
+          }; } &&
+          if [ "${COVERAGE_PUBLISH_STATE:-false}" = true ]; then
+            # Not Cargo's fingerprints: with them Cargo could take an old program
+            # for a new one. rustc compares what it reads by content.
+            mkdir -p "$HOME/.cache/larch-compile-state" &&
+            mv "$coverage_target_dir/debug/incremental" "$HOME/.cache/larch-compile-state/" &&
+            cd "$HOME/.cache/larch-compile-state" &&
+            find incremental -type f -print0 | xargs -0 sha256sum > SHA256SUMS
+            exit
+          fi &&
+          tar --zstd -cf "$programs/$COVERAGE_PROGRAMS.tools.tar.zst" \
+            -C "$HOME/.cargo/bin" cargo-nextest cargo-llvm-cov &&
+          cd "$programs" &&
+          printf '%s\n' "$GITHUB_SHA" > "$COVERAGE_PROGRAMS.commit" &&
+          sha256sum "$COVERAGE_PROGRAMS.tar.zst" "$COVERAGE_PROGRAMS.tools.tar.zst" \
+            "$COVERAGE_PROGRAMS.commit" > "$COVERAGE_PROGRAMS.sha256"
+        )
+        if [ "$RUST_COVERAGE_EXECUTION_ROLE" = programs ]; then
+          run_timed compilation compile_and_archive_programs
+          exit 0
+        elif [ "$COVERAGE_RUN_TESTS" = true ]; then
           run_timed compilation compile_test_coverage
-        else
+        elif [ "$RUST_COVERAGE_EXECUTION_ROLE" != doctests ]; then
           run_timed compilation compile_policy_coverage
         fi
-        if [ "$RUST_COVERAGE_EXECUTION_ROLE" = dependencies ]; then
-          # The trusted publisher needs only the compiled dependencies.
-          exit 0
-        fi
+        case "$RUST_COVERAGE_EXECUTION_ROLE" in
+          # The trusted publisher needs only the compiled dependencies, and its
+          # candidates only them, `larch` and the tools.
+          dependencies|candidates) exit 0 ;;
+        esac
         # Reuse the coverage-instrumented target and compiler environment.
         # This keeps required doctests visible and locked without rebuilding
         # the workspace in Cargo's default target directory.
         run_doctests() (
-          eval "$(cargo llvm-cov show-env --sh)" &&
+          environment="$(cargo llvm-cov show-env --sh)" &&
+          eval "$environment" &&
           unset CARGO_LLVM_COV_SHOW_ENV &&
           require_pooled_profile &&
-          cargo test --doc --workspace --all-features --locked \
-            --target-dir "$coverage_target_dir"
+          doctests() {
+            cargo test --doc --workspace --all-features --locked \
+              --target-dir "$coverage_target_dir"
+          } &&
+          # The other roles have compiled the workspace already. `true` in the place
+          # of rustdoc compiles the crates and runs no doctest, so that only a failed
+          # compilation is tried again, never a failed doctest.
+          if [ "$RUST_COVERAGE_EXECUTION_ROLE" = doctests ]; then
+            start_from_state &&
+            { RUSTDOC=true doctests || { start_from_nothing && RUSTDOC=true doctests; }; }
+          fi &&
+          doctests
         )
-        if [ "$COVERAGE_PRIMARY_SHARD" = true ]; then
+        if [ "$RUST_COVERAGE_EXECUTION_ROLE" = doctests ]; then
+          run_timed doctests run_doctests
+          exit 0
+        elif [ "$COVERAGE_PRIMARY_SHARD" = true ]; then
           run_timed doctests run_doctests
         else
           printf 'doctests\t0\tskipped\tnon-primary-shard\n' >> "$COVERAGE_TIMING_FILE"
@@ -628,9 +731,18 @@ runs:
             exit "$report_result"
           fi
         done
+    - name: Upload the Rust test programs
+      if: success() && env.RUST_COVERAGE_EXECUTION_ROLE == 'programs' && env.COVERAGE_PUBLISH_STATE != 'true'
+      uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      with:
+        name: rust-test-programs-${{ env.COVERAGE_PROGRAMS }}
+        path: ${{ runner.temp }}/rust-test-programs
+        if-no-files-found: error
+        compression-level: 0
+        retention-days: 1
     - name: Run plugin validations with coverage executable
       id: plugin-validation
-      if: success() && steps.coverage-init.outputs.primary == 'true'
+      if: success() && steps.coverage-init.outputs.primary == 'true' && env.RUST_COVERAGE_EXECUTION_ROLE != 'candidates'
       env:
         LLVM_PROFILE_FILE: ${{ runner.temp }}/larch-coverage-validation-%p.profraw
       shell: bash
@@ -659,7 +771,7 @@ runs:
     # The whole runs of /implement-epic answer git from stored answers. This runs
     # them once with the installed git and compares what it says and writes.
     - name: Compare the stored git answers of the whole runs
-      if: success() && steps.coverage-init.outputs.primary == 'true' && steps.coverage-init.outputs.run-tests == 'true'
+      if: success() && steps.coverage-init.outputs.primary == 'true' && steps.coverage-init.outputs.run-tests == 'true' && env.RUST_COVERAGE_EXECUTION_ROLE != 'candidates'
       env:
         LARCH_COLLECT_GIT: ${{ runner.temp }}/whole-run-git.txt
       shell: bash
@@ -675,7 +787,7 @@ runs:
           export LLVM_PROFILE_FILE="$RUNNER_TEMP/larch-whole-run-git-%4m.profraw" &&
           cargo nextest run --workspace --all-features --locked \
             --target-dir "$coverage_target_dir" --status-level slow \
-            -E 'package(larch-cli) & kind(bin) & test(/::whole_run::/)' &&
+            -E 'package(larch-cli) & kind(lib) & test(/::whole_run::/)' &&
           "$coverage_target_dir/debug/store-git" whole-run check "$LARCH_COLLECT_GIT"
         )
         if collect_answers; then
@@ -690,7 +802,7 @@ runs:
           "$((finished - started))" "$outcome" "$result" >> "$COVERAGE_TIMING_FILE"
         exit "$result"
     - name: Run bootstrap integration with coverage executable
-      if: success() && steps.coverage-init.outputs.primary == 'true' && env.COVERAGE_RUN_BOOTSTRAP_INTEGRATION == 'true'
+      if: success() && steps.coverage-init.outputs.primary == 'true' && env.COVERAGE_RUN_BOOTSTRAP_INTEGRATION == 'true' && env.RUST_COVERAGE_EXECUTION_ROLE != 'candidates'
       env:
         LARCH_TEST_RUST_BINARY: ${{ github.workspace }}/target/llvm-cov-target/debug/larch
         RUST_CI_MODE: full
@@ -702,7 +814,7 @@ runs:
         bash scripts/test-rust-integration-consumer.sh
         LARCH_BINARY="$LARCH_TEST_RUST_BINARY" make test-findings-classification
     - name: Upload Rust coverage report
-      if: success() && env.RUST_COVERAGE_EXECUTION_ROLE != 'dependencies'
+      if: success() && !contains(fromJSON('["dependencies", "candidates", "programs", "doctests"]'), env.RUST_COVERAGE_EXECUTION_ROLE)
       uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
       with:
         name: rust-coverage-lcov${{ env.COVERAGE_LCOV_ARTIFACT_SUFFIX }}
@@ -719,7 +831,7 @@ runs:
       # A successful merge-group run may stage this bundle for trusted-main
       # policy-cache publication. Keep its source SHA, checksum, and version
       # beside the executable so promotion can reject stale or altered input.
-      if: success() && steps.coverage-init.outputs.primary == 'true' && env.COVERAGE_RUN_BOOTSTRAP_INTEGRATION == 'true' && github.event_name == 'merge_group'
+      if: success() && env.RUST_COVERAGE_EXECUTION_ROLE == 'candidates' && github.event_name == 'merge_group'
       shell: bash
       run: |
         set -euo pipefail
@@ -735,7 +847,7 @@ runs:
     # products while preserving reusable third-party dependency artifacts.
     - name: Prune coverage workspace products before target cache save
       id: coverage-target-cache-prune
-      if: success() && env.COVERAGE_TARGET_CACHE_ENABLED == 'true'
+      if: success() && env.COVERAGE_TARGET_CACHE_ENABLED == 'true' && !contains(fromJSON('["programs", "doctests"]'), env.RUST_COVERAGE_EXECUTION_ROLE)
       shell: bash
       run: |
         set -euo pipefail
@@ -861,7 +973,8 @@ runs:
             failure) ;;
             skipped)
               prior_failure_or_cancelled="${COVERAGE_PRIOR_FAILURE_OR_CANCELLATION:?}"
-              [ "$prior_failure_or_cancelled" = true ] || {
+              # These roles save no cache, so they have nothing to prune.
+              [[ "$prior_failure_or_cancelled" = true || "$RUST_COVERAGE_EXECUTION_ROLE" = programs || "$RUST_COVERAGE_EXECUTION_ROLE" = doctests ]] || {
                 printf 'unexpected coverage target prune outcome: %s (prior failure or cancellation: %s)\n' \
                   "$prune_outcome" "$prior_failure_or_cancelled" >&2
                 exit 1
@@ -894,7 +1007,7 @@ runs:
       shell: bash
       run: |
         set -euo pipefail
-        CLAUDE_PLUGIN_ROOT="$GITHUB_WORKSPACE" LARCH_BINARY="$GITHUB_WORKSPACE/target/llvm-cov-target/debug/larch" \
+        CLAUDE_PLUGIN_ROOT="$GITHUB_WORKSPACE" LARCH_BINARY="$RUNNER_TEMP/coverage-larch-preserved" \
           "$GITHUB_WORKSPACE/scripts/larch.sh" ci stage-main-cache-candidate \
           --artifact-name main-cache-cargo-nextest-candidate \
           --cache-class cargo-nextest \
@@ -902,7 +1015,7 @@ runs:
           --candidate-dir "$RUNNER_TEMP/main-cache-cargo-nextest-candidate" \
           --maximum-bytes 0 \
           --producer-event "$GITHUB_EVENT_NAME" \
-          --producer-job 'rust-full shard 1' \
+          --producer-job 'rust-full cache candidates' \
           --producer-ref "$GITHUB_REF" \
           --source-sha "$GITHUB_SHA" \
           --source "cargo-nextest=$HOME/.cargo/bin/cargo-nextest" \
@@ -922,7 +1035,7 @@ runs:
       shell: bash
       run: |
         set -euo pipefail
-        CLAUDE_PLUGIN_ROOT="$GITHUB_WORKSPACE" LARCH_BINARY="$GITHUB_WORKSPACE/target/llvm-cov-target/debug/larch" \
+        CLAUDE_PLUGIN_ROOT="$GITHUB_WORKSPACE" LARCH_BINARY="$RUNNER_TEMP/coverage-larch-preserved" \
           "$GITHUB_WORKSPACE/scripts/larch.sh" ci stage-main-cache-candidate \
           --artifact-name main-cache-cargo-llvm-cov-candidate \
           --cache-class cargo-llvm-cov \
@@ -930,7 +1043,7 @@ runs:
           --candidate-dir "$RUNNER_TEMP/main-cache-cargo-llvm-cov-candidate" \
           --maximum-bytes 0 \
           --producer-event "$GITHUB_EVENT_NAME" \
-          --producer-job 'rust-full shard 1' \
+          --producer-job 'rust-full cache candidates' \
           --producer-ref "$GITHUB_REF" \
           --source-sha "$GITHUB_SHA" \
           --source "cargo-llvm-cov=$HOME/.cargo/bin/cargo-llvm-cov" \
@@ -963,7 +1076,7 @@ runs:
           --candidate-dir "$RUNNER_TEMP/main-cache-coverage-target-candidate" \
           --maximum-bytes "$COVERAGE_TARGET_CACHE_MAX_BYTES" \
           --producer-event "$GITHUB_EVENT_NAME" \
-          --producer-job 'rust-full shard 1' \
+          --producer-job 'rust-full cache candidates' \
           --producer-ref "$GITHUB_REF" \
           --source-sha "$GITHUB_SHA" \
           --source "llvm-cov-target=$GITHUB_WORKSPACE/target/llvm-cov-target" \

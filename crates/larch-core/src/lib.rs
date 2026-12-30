@@ -56,6 +56,7 @@ mod process_identity;
 mod progress;
 pub mod publish;
 mod rebalance_tests;
+pub mod red_main;
 mod redaction;
 /// Rejected-finding corpus and verdict-wire domain contract shared by migration leaves.
 pub mod rejected_analysis;
@@ -174,13 +175,13 @@ pub use bgjob_daemon::{
     BGJOB_WAIT_MAX_CHUNK_S, DaemonStatus, DaemonTermination, ENV_BGJOB_CAFFEINATE,
     ENV_BGJOB_OWNER_PID, ENV_CLAUDE_PID, ENV_LARCH_CLAUDE_PID,
     ENV_TEST_BGJOB_DAEMON_POLL_INTERVAL_S, ENV_TEST_BGJOB_OWNER_GRACE_S,
-    ENV_TEST_BGJOB_STARTUP_ACK_TIMEOUT_S, MonitorLivenessState, MonitorLivenessStep,
-    OwnerValidationState, OwnerValidationStep, WakeGraceState, WakeGraceStep,
+    ENV_TEST_BGJOB_STARTUP_ACK_TIMEOUT_S, ENV_TEST_BGJOB_STOP_GRACE_S, MonitorLivenessState,
+    MonitorLivenessStep, OwnerValidationState, OwnerValidationStep, WakeGraceState, WakeGraceStep,
     check_monitor_liveness, check_owner_validation, check_wake_grace, daemon_poll_interval_s,
-    daemon_status_rows, log_tail, log_tail_bytes, merge_rows, ordered_rows, orphan_diagnostic,
-    owner_grace_s, owner_pid_candidate, parse_daemon_status, parse_timing_override,
-    redact_outbound, render_rows, result_rows, startup_ack_timeout_s, startup_in_progress,
-    startup_rows, timing_override_or_default, validate_timing_overrides,
+    daemon_status_rows, log_tail, log_tail_bytes, merge_rows, ordered_rows, ordinary_stop_grace,
+    orphan_diagnostic, owner_grace_s, owner_pid_candidate, parse_daemon_status,
+    parse_timing_override, redact_outbound, render_rows, result_rows, startup_ack_timeout_s,
+    startup_in_progress, startup_rows, timing_override_or_default, validate_timing_overrides,
 };
 pub use ci_timing::{
     CiTimingRunSelection, HarnessBootstrapRow, HarnessTimingReport, HarnessTimingRow,

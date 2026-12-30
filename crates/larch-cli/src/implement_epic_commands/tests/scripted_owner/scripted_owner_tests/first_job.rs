@@ -74,7 +74,9 @@ pub(super) fn cut_off() -> ! {
     resume_unwind(Box::new(CUT));
 }
 
-/// Copy all of `from` but the clones into `to`.
+/// Copy all of `from` but the clones into `to`, each file with its own time:
+/// [`fs::copy`] keeps that on macOS and not on Linux, and the owner's brief is
+/// told from what came after it by its time.
 pub(super) fn copy(from: &Path, to: &Path) {
     fs::create_dir_all(to).expect("copy");
     for entry in fs::read_dir(from).expect("dir").flatten() {
@@ -85,7 +87,11 @@ pub(super) fn copy(from: &Path, to: &Path) {
         if entry.file_type().expect("type").is_dir() {
             copy(&entry.path(), &target);
         } else {
-            fs::copy(entry.path(), target).expect("copy");
+            fs::copy(entry.path(), &target).expect("copy");
+            let kept = entry.metadata().and_then(|from| from.modified());
+            fs::File::open(target)
+                .and_then(|file| file.set_modified(kept?))
+                .expect("time");
         }
     }
 }
@@ -108,6 +114,11 @@ pub(super) fn restore(from: &Path, dir: &Path) {
 impl Owner {
     /// `review-first` with its job run inline and its panel by the fakes.
     pub(super) fn review_first(&self, args: &ReviewFirstArgs) -> Verb {
+        self.with_effects(|effects, root| review_first_at(args, Some(root), effects))
+    }
+
+    /// `run` with the job run inline and the panel by the fakes.
+    pub(super) fn with_effects(&self, run: impl FnOnce(&Effects<'_>, &str) -> Verb) -> Verb {
         let start = |dir: &Path, name: &str, words: &[String]| {
             self.run_job(dir, name, words);
             Ok(format!("BGJOB_STATUS=STARTED\nBGJOB_STEP={name}\n"))
@@ -130,7 +141,9 @@ impl Owner {
             clone: &clone,
             panel: &panel,
         };
-        review_first_at(args, Some(&references("../../..")), &effects)
+        crate::implement_epic_commands::programs::with_test_programs(self.programs.clone(), || {
+            run(&effects, &references("../../.."))
+        })
     }
 
     /// Run the job `name` by its command's words, and leave the files a job
@@ -411,6 +424,22 @@ impl Owner {
 
     pub(super) fn fails(&self, name: &str, times: usize) {
         fs::write(self.bin.join(format!("{name}.fails")), "x\n".repeat(times)).expect(name);
+    }
+
+    /// The next review's reviewer call `number` is cut off at the post of its
+    /// answer, which nobody knows the end of.
+    pub(super) fn unposted(&self, number: u32) {
+        self.jobs.cut.set(Some(Cut::Unposted(number)));
+    }
+
+    /// The next review's reviewer call `number` is cut off while its CLI runs.
+    pub(super) fn cut_during_call(&self, number: u32) {
+        self.jobs.cut.set(Some(Cut::During(number)));
+    }
+
+    /// The next review is cut off while its judge's CLI runs.
+    pub(super) fn cut_during_judge(&self) {
+        self.jobs.cut.set(Some(Cut::Judge));
     }
 
     pub(super) fn first(&self, rest: &[&str]) -> Outcome {

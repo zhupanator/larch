@@ -9,13 +9,14 @@
 use std::{
     env, fs,
     path::{Path, PathBuf},
-    process::Command,
 };
 
 use assert_cmd::Command as AssertCommand;
+use larch_test_support::git;
 use tempfile::TempDir;
 
-const LABELS: [&str; 2] = ["private", "corporate"];
+/// In the order that larch reads them, which is by name.
+const LABELS: [&str; 2] = ["corporate", "private"];
 
 /// Everything an operator's shell may hold that signs a vendor in otherwise.
 const EXCLUDED: [&str; 11] = [
@@ -90,17 +91,6 @@ fn write(path: &Path, contents: &str) {
 fn executable(path: &Path, script: &str) {
     fs::create_dir_all(path.parent().expect("folder")).expect("folder");
     larch_test_support::write_program(path, script);
-}
-
-fn git(repository: &Path, arguments: &[&str]) {
-    let done = Command::new("git")
-        .args(["-c", "user.name=t", "-c", "user.email=t@t"])
-        .args(arguments)
-        .current_dir(repository)
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .output()
-        .expect("git");
-    assert!(done.status.success(), "git {arguments:?}");
 }
 
 impl Operator {
@@ -231,9 +221,15 @@ impl Operator {
             .collect()
     }
 
-    /// Run a command that starts `vendor`, and check what the vendor got.
+    /// Run a command that starts `vendor`, and check what the vendor got. It runs
+    /// under the second account, so that taking the first one always is no pass.
     fn launches(&self, vendor: &str, argument: &str, arguments: &str) {
-        for label in LABELS {
+        self.launches_under(&LABELS[1..], vendor, argument, arguments);
+    }
+
+    /// [`Self::launches`] under each account of `labels`.
+    fn launches_under(&self, labels: &[&str], vendor: &str, argument: &str, arguments: &str) {
+        for label in labels {
             let output = self.run(label, arguments);
             let calls = self.calls();
             assert!(
@@ -292,92 +288,91 @@ impl Drop for Operator {
 
 const REVIEWS: &str = "--output @/work/out.txt --timeout 30";
 
-#[test]
-fn reviews_and_general_execution() {
+/// The commands of reviews and general execution that start `vendor`.
+fn reviews(vendor: &str, argument: &str, general: &str, others: &[String]) {
     let operator = Operator::new();
-    for (vendor, argument) in [("codex", "exec"), ("cursor", "-p")] {
-        operator.launches(
-            vendor,
-            argument,
-            &format!("agent launch-review --tool {vendor} {REVIEWS} --prompt review"),
-        );
-        operator.launches(
-            vendor,
-            argument,
-            &format!(
-                "agent run-negotiation-round --tool {vendor} --prompt-file @/work/prompt.txt --output @/work/out.txt --workspace @/repo"
-            ),
-        );
+    let run = format!(
+        "agent run-external-agent --tool {vendor} {REVIEWS} --capture-stdout -- {general}"
+    );
+    operator.launches_under(&LABELS, vendor, "hello", &run);
+    for command in others {
+        operator.launches(vendor, argument, command);
     }
-    for (vendor, command) in [
-        ("codex", "codex exec hello"),
-        ("cursor", "cursor agent hello"),
-        ("claude", "claude hello"),
-    ] {
-        operator.launches(
-            vendor,
-            "hello",
-            &format!("agent run-external-agent --tool {vendor} {REVIEWS} --capture-stdout -- {command}"),
-        );
-    }
-    operator.launches(
-        "codex",
-        "exec",
-        &format!("agent launch-codex-exec {REVIEWS} --prompt work --workdir @/repo"),
-    );
-    operator.launches(
-        "claude",
-        "--output-format",
-        &format!("agent launch-claude-review {REVIEWS} --prompt review"),
-    );
-    operator.launches(
-        "claude",
-        "--output-format",
-        "agent launch-claude-subprocess --prompt-file @/work/prompt.txt --output-file @/work/out.txt --timeout 30",
-    );
+}
+
+fn review_of(vendor: &str) -> String {
+    format!("agent launch-review --tool {vendor} {REVIEWS} --prompt review")
+}
+
+fn negotiation_of(vendor: &str) -> String {
+    format!(
+        "agent run-negotiation-round --tool {vendor} --prompt-file @/work/prompt.txt --output @/work/out.txt --workspace @/repo"
+    )
 }
 
 #[test]
-fn implementers_drafters_and_repairs() {
+fn codex_reviews_and_general_execution() {
+    let exec = format!("agent launch-codex-exec {REVIEWS} --prompt work --workdir @/repo");
+    let others = [review_of("codex"), negotiation_of("codex"), exec];
+    reviews("codex", "exec", "codex exec hello", &others);
+}
+
+#[test]
+fn cursor_reviews_and_general_execution() {
+    let others = [review_of("cursor"), negotiation_of("cursor")];
+    reviews("cursor", "-p", "cursor agent hello", &others);
+}
+
+#[test]
+fn claude_reviews_and_general_execution() {
+    let review = format!("agent launch-claude-review {REVIEWS} --prompt review");
+    let others = [
+        review,
+        "agent launch-claude-subprocess --prompt-file @/work/prompt.txt --output-file @/work/out.txt --timeout 30"
+            .to_owned(),
+    ];
+    reviews("claude", "--output-format", "claude hello", &others);
+}
+
+fn implementer(vendor: &str) -> String {
+    format!(
+        "agent launch-{vendor}-implement --transcript-path @/work/transcript.txt --sidecar-log @/impl.log --manifest-path @/work/manifest.json --qa-pending-path @/work/qa.json --scout-manifest-path @/work/scout.json --plan-file @/work/prompt.txt --feature-file @/work/prompt.txt --agent-prompt @/work/agent.md --timeout 30"
+    )
+}
+
+fn ci_repair(vendor: &str) -> String {
+    format!("agent launch-{vendor}-ci --role fix {REVIEWS} --run-id run-1 --repo owner/repo")
+}
+
+fn drafter(vendor: &str, model: &str) -> String {
+    format!(
+        "agent launch-{vendor}-drafter {model} --prompt-file @/design/prompt.txt --output-file @/design/status.txt --timeout 30 --design-tmpdir @/design --repo-root @/repo"
+    )
+}
+
+#[test]
+fn codex_and_cursor_implementers_drafters_and_repairs() {
     let operator = Operator::new();
     for (vendor, argument) in [("codex", "exec"), ("cursor", "-p")] {
-        operator.launches(
-            vendor,
-            argument,
-            &format!(
-                "agent launch-{vendor}-implement --transcript-path @/work/transcript.txt --sidecar-log @/impl.log --manifest-path @/work/manifest.json --qa-pending-path @/work/qa.json --scout-manifest-path @/work/scout.json --plan-file @/work/prompt.txt --feature-file @/work/prompt.txt --agent-prompt @/work/agent.md --timeout 30"
-            ),
-        );
+        operator.launches(vendor, argument, &implementer(vendor));
+        operator.launches(vendor, argument, &ci_repair(vendor));
     }
-    for (vendor, argument) in [("codex", "exec"), ("cursor", "-p"), ("claude", "--output-format")] {
-        operator.launches(
-            vendor,
-            argument,
-            &format!(
-                "agent launch-{vendor}-ci --role fix {REVIEWS} --run-id run-1 --repo owner/repo"
-            ),
-        );
-    }
-    for (vendor, argument, model) in [
-        ("codex", "exec", ""),
-        ("claude", "--output-format", "--model claude-test"),
+    operator.launches("codex", "exec", &drafter("codex", ""));
+}
+
+#[test]
+fn claude_drafters_and_repairs() {
+    let operator = Operator::new();
+    let fix = |kind: &str| {
+        format!("agent launch-claude-{kind}-fix --prompt-body-file @/work/prompt.txt {REVIEWS}")
+    };
+    for command in [
+        ci_repair("claude"),
+        drafter("claude", "--model claude-test"),
+        fix("lint"),
+        fix("review"),
     ] {
-        operator.launches(
-            vendor,
-            argument,
-            &format!(
-                "agent launch-{vendor}-drafter {model} --prompt-file @/design/prompt.txt --output-file @/design/status.txt --timeout 30 --design-tmpdir @/design --repo-root @/repo"
-            ),
-        );
-    }
-    for kind in ["lint", "review"] {
-        operator.launches(
-            "claude",
-            "--output-format",
-            &format!(
-                "agent launch-claude-{kind}-fix --prompt-body-file @/work/prompt.txt {REVIEWS}"
-            ),
-        );
+        operator.launches("claude", "--output-format", &command);
     }
 }
 
@@ -479,6 +474,33 @@ fn reviewer_probes() {
     }
 }
 
+/// What a probe says goes to the session that started it, so it names neither
+/// an account nor what `LARCH_ACCOUNT` holds.
+#[test]
+fn a_refused_probe_names_no_account() {
+    let operator = Operator::new();
+    let file = operator.root.join(".config/larch/larch.toml");
+    let accounts = fs::read_to_string(&file).expect("accounts");
+    let said = |selector: &str, why: &str| {
+        let output = operator.run(selector, "agent check-reviewers");
+        assert_eq!(operator.calls(), [""; 0]);
+        let said = [output.stdout, output.stderr].concat();
+        let said = String::from_utf8_lossy(&said).into_owned();
+        assert_eq!(said.matches(why).count(), 1, "{said}");
+        for name in ["private", "corporate", "elsewhere", "stray"] {
+            assert!(!said.contains(name), "{name}: {said}");
+        }
+    };
+    said("elsewhere", "has no account of the name in LARCH_ACCOUNT");
+    write(&file, &format!("{accounts}stray = 1\n"));
+    said("private", "unknown field in an account");
+    write(&file, &format!("stray = 1\n{accounts}"));
+    said("private", "unknown setting");
+    write(&file, &accounts);
+    fs::remove_dir_all(operator.root.join("private/claude")).expect("removed");
+    said("private", "Claude directory is missing");
+}
+
 const GENERAL: &str = "--output @/work/out.txt --timeout 30 --capture-stdout --";
 
 #[test]
@@ -499,7 +521,8 @@ fn a_launch_that_could_sign_in_otherwise_is_refused() {
     operator.refuses(another, "changed after this command");
 
     // The same call under the login it was confirmed with, then another's.
-    operator.launches("codex", "hello", &codex);
+    // The other account, confirmed after it, takes nothing from it.
+    operator.launches_under(&["private", "corporate"], "codex", "hello", &codex);
     write(&operator.root.join("who"), "9");
     write(
         &operator.root.join("private/codex/auth.json"),

@@ -8,7 +8,8 @@ use larch_core::{
     GitHubMutationOutcome, GitHubRepository, GitHubRepositoryRef, GitHubService,
     GitHubTransportPolicy, GitHubUser, ProcessCancellation, WorkflowDispatchRequest, WorkflowJob,
     WorkflowLogArchive, WorkflowRun, WorkflowRunFilters, collect_job_timing,
-    collect_rust_coverage_job_timing, run_logs, run_logs_setup_failure, workflow_path,
+    collect_rust_coverage_job_timing, render_failed_job_log, run_logs, run_logs_setup_failure,
+    workflow_path,
 };
 use std::{
     future::Future,
@@ -366,6 +367,44 @@ fn run_logs_renders_only_failed_jobs_with_the_legacy_pointer() {
         output.stdout(),
         b"--- CI log (run 42, repo character-ai/larch): failed-job log shown. Full log: https://github.com/character-ai/larch/actions/runs/42 ---\nfailure details\n"
     );
+}
+
+/// GitHub's archive has the folder `after-merge _ tests` for the job
+/// `after-merge / tests` of a called workflow.
+#[test]
+fn both_log_readers_find_the_failed_job_of_a_called_workflow() {
+    let logs = archive(&[
+        ("0_after-merge _ tests.txt", b"the whole job"),
+        ("after-merge _ tests/9_Run tests.txt", b"FAIL one"),
+        ("after-merge _ build/2_Build.txt", b"built"),
+    ]);
+    let failed = "after-merge / tests";
+    let service = fake(
+        Ok(completed_run()),
+        Ok(logs.clone()),
+        Ok(vec![WorkflowJob {
+            name: failed.to_owned(),
+            status: "completed".to_owned(),
+            conclusion: Some("failure".to_owned()),
+            wall_clock_seconds: None,
+        }]),
+    );
+
+    let output = block_on(run_logs(&service, &repository(), 42, &NeverCancelled));
+
+    assert!(output.stdout().ends_with(b" ---\nFAIL one\n"));
+    assert_eq!(
+        render_failed_job_log(&logs, &[failed.to_owned()]).as_deref(),
+        Some("after-merge / tests\tRun tests\tFAIL one\n")
+    );
+    // A job that is called like the folder is the folder's own.
+    let literal = "after-merge _ tests";
+    for jobs in [[failed, literal], [literal, failed]] {
+        assert_eq!(
+            render_failed_job_log(&logs, &jobs.map(str::to_owned)).as_deref(),
+            Some("after-merge _ tests\tRun tests\tFAIL one\n")
+        );
+    }
 }
 
 #[test]

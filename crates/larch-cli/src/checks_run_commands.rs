@@ -43,7 +43,7 @@ use crate::{
 
 mod find;
 
-pub use find::find;
+pub use find::{find, last_of_each};
 
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
 /// Longest line read whole, so that a secret is never cut in two. The rest of a

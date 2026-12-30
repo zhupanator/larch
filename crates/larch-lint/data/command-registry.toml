@@ -64,6 +64,15 @@ migration_issue = 9844
 clean_install_test = "clean-install-accounts-install-launcher"
 
 [[commands]]
+domain = "accounts"
+verb = "refresh-launchers"
+machine_stdout = false
+owner = "rust"
+planning_issue = 10229
+migration_issue = 10229
+clean_install_test = "clean-install-accounts-refresh-launchers"
+
+[[commands]]
 domain = "admission"
 verb = "fork-env"
 machine_stdout = true
@@ -6959,6 +6968,33 @@ clean_install_test = "clean-install-implement-epic-round-review"
 
 [[commands]]
 domain = "implement-epic"
+verb = "advance"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9828
+migration_issue = 9828
+clean_install_test = "clean-install-implement-epic-advance"
+
+[[commands]]
+domain = "implement-epic"
+verb = "transfer"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9828
+migration_issue = 9828
+clean_install_test = "clean-install-implement-epic-transfer"
+
+[[commands]]
+domain = "implement-epic"
+verb = "view"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9828
+migration_issue = 9828
+clean_install_test = "clean-install-implement-epic-view"
+
+[[commands]]
+domain = "implement-epic"
 verb = "review-first"
 machine_stdout = false
 owner = "rust"
@@ -7612,12 +7648,12 @@ rust = ["ci prepare-rust-integration-artifact", "ci stage-main-cache-candidate",
 [[callers]]
 path = ".github/workflows/after-merge.yaml"
 kind = "ci"
-rust = ["checks contains-pins", "generate check", "lint all", "release plugin-runtime"]
+rust = ["checks contains-pins", "generate check"]
 
 [[callers]]
 path = ".github/workflows/ci.yaml"
 kind = "ci"
-rust = ["checks contains-pins", "ci rust-select", "ci rust-select-summary", "ci stage-main-cache-candidate", "ci stage-rust-policy-candidate", "release plugin-runtime"]
+rust = ["checks contains-pins", "ci rust-select", "ci rust-select-summary", "ci stage-main-cache-candidate", "ci stage-rust-policy-candidate", "lint all", "release plugin-runtime"]
 
 [[callers]]
 path = ".github/workflows/main-cache-publication.yaml"

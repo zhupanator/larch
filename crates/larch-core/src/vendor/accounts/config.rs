@@ -3,6 +3,7 @@
 use super::{AccountRole, AccountVendor};
 use sha2::{Digest as _, Sha256};
 use std::{
+    borrow::Cow,
     collections::BTreeMap,
     fmt,
     path::{Component, Path, PathBuf},
@@ -47,25 +48,31 @@ pub struct AccountsDocument {
     pub identity: String,
 }
 
-/// One fault of the document, with its line. Its text names no label.
+/// One fault of the document, with its line. Its text names no label, and no key
+/// that larch doesn't know: a log or a brief may hold it.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AccountsFault {
     pub line: usize,
     pub message: String,
+    /// The unknown key the fault is about, for the operator alone.
+    pub key: Option<String>,
     /// The labels the fault is about, for the operator alone.
     pub labels: Vec<String>,
 }
 
 impl AccountsFault {
-    /// The fault with its labels, for the operator's own terminal and
+    /// The fault with its key and labels, for the operator's own terminal and
     /// nothing that is kept.
     #[must_use]
     pub fn for_operator(&self) -> String {
-        if self.labels.is_empty() {
-            self.to_string()
-        } else {
-            format!("{self} (account {})", self.labels.join(" and "))
-        }
+        let key = self.key.as_ref().map(|key| format!(": {key}"));
+        let labels =
+            (!self.labels.is_empty()).then(|| format!(" (account {})", self.labels.join(" and ")));
+        format!(
+            "{self}{}{}",
+            key.unwrap_or_default(),
+            labels.unwrap_or_default()
+        )
     }
 }
 
@@ -119,8 +126,22 @@ impl Reader<'_> {
         self.faults.push(AccountsFault {
             line,
             message: message.into(),
+            key: None,
             labels: labels.iter().map(|label| (*label).to_owned()).collect(),
         });
+    }
+
+    /// The fault of a key that larch doesn't know: `message` doesn't name it.
+    fn unknown(
+        &mut self,
+        name: &Spanned<Cow<'_, str>>,
+        message: impl Into<String>,
+        labels: &[&str],
+    ) {
+        self.fault_of(name.span().start, message, labels);
+        if let Some(fault) = self.faults.last_mut() {
+            fault.key = Some(name.get_ref().to_string());
+        }
     }
 
     fn directory(&mut self, key: &str, value: &Spanned<DeValue<'_>>) -> Option<PathBuf> {
@@ -161,10 +182,7 @@ impl Reader<'_> {
             if name.get_ref() == HOME {
                 home = self.directory(&format!("{key}.{HOME}"), field);
             } else {
-                self.fault(
-                    name.span().start,
-                    format!("unknown field {key}.{}", name.get_ref()),
-                );
+                self.unknown(name, format!("unknown field in {key}"), &[]);
             }
         }
         if !fields.iter().any(|(name, _)| name.get_ref() == HOME) {
@@ -187,11 +205,7 @@ impl Reader<'_> {
                         homes.insert(vendor.key(), home);
                     }
                 }
-                None => self.fault_of(
-                    name.span().start,
-                    format!("unknown field {}", name.get_ref()),
-                    &[label],
-                ),
+                None => self.unknown(name, "unknown field in an account", &[label]),
             }
         }
         for vendor in self.vendors {
@@ -242,6 +256,7 @@ impl Reader<'_> {
                         self.faults.push(AccountsFault {
                             line: entry.line,
                             message: format!("two accounts have the same {key} directory"),
+                            key: None,
                             labels: vec![earlier.label.clone(), entry.label.clone()],
                         });
                     }
@@ -254,7 +269,8 @@ impl Reader<'_> {
 }
 
 /// Whether `label` can name an entry.
-fn is_label(label: &str) -> bool {
+#[must_use]
+pub fn is_label(label: &str) -> bool {
     (1..=MAX_LABEL).contains(&label.len())
         && label.as_bytes()[0].is_ascii_alphanumeric()
         && label
@@ -295,10 +311,7 @@ pub fn parse_accounts(
         if name.get_ref() == ACCOUNTS {
             entries = reader.accounts(value);
         } else if !RESERVED_DOMAINS.contains(&name.get_ref().as_ref()) {
-            reader.fault(
-                name.span().start,
-                format!("unknown setting {}", name.get_ref()),
-            );
+            reader.unknown(name, "unknown setting", &[]);
         }
     }
     if reader.faults.is_empty() {

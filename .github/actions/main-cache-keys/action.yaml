@@ -69,6 +69,9 @@ outputs:
   coverage-target-fallback:
     description: Coverage dependency cache prefix for pull request restores; empty for every other event.
     value: ${{ steps.keys.outputs.coverage-target-fallback }}
+  compile-state:
+    description: Prefix of the keys of main's compile state. The part of the tests and the commit follow it.
+    value: ${{ steps.keys.outputs.compile-state }}
   gitleaks:
     description: Exact verified gitleaks cache key.
     value: ${{ steps.keys.outputs.gitleaks }}
@@ -192,6 +195,7 @@ runs:
           printf 'cargo-nextest=cargo-nextest-bin-v1-%s-%s-%s\n' "$RUNNER_OS" "$RUNNER_ARCH" "${{ inputs.cargo-nextest-version }}"
           printf 'coverage-target=%s%s\n' "$coverage_target_prefix" "$dependency_digest"
           printf 'coverage-target-fallback=%s\n' "$coverage_target_fallback"
+          printf 'compile-state=compile-state-v3-%s%s-\n' "$coverage_target_prefix" "$dependency_digest"
           printf 'gitleaks=gitleaks-release-v2-%s-%s-%s-%s\n' "$RUNNER_OS" "$RUNNER_ARCH" "$GITLEAKS_VERSION" "$GITLEAKS_BINARY_SHA256"
           printf 'pip-agent-linters=pip-agent-linters-v1-%s-%s-py311-%s\n' "$RUNNER_OS" "$RUNNER_ARCH" "$PIP_AGENT_LINTERS_HASH"
           printf 'pip-lint=pip-lint-v1-%s-%s-py311-%s\n' "$RUNNER_OS" "$RUNNER_ARCH" "$PIP_LINT_HASH"

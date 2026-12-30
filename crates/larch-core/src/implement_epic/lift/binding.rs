@@ -16,13 +16,13 @@ use super::disk;
 use super::{
     ApprovalsLock, INTERRUPTED, LiftPlace, LiftSettings, LiftState, Outcome, PausedMr,
     RecordedSetting, ReportLine, RestoreWord, SettingRestore, Stop, cap, count_lift, first_note,
-    lifts_used, lock_line, restore_setting, state_path, window_left,
+    is_project_state, lifts_used, lock_line, restore_setting, state_path, window_left,
 };
 use crate::implement_epic::approvals::branch_matches;
 use crate::implement_epic::forge::{
     ApprovalLift, ApprovalSetting, ApprovalTarget, ApprovalWrite, AutoMerge, ChangeRequest,
-    ChangeState, Failure, FailureKind, Kept, LiftReport, LiftRequest, MergeResult, Owed, Recovery,
-    Requirement, Review, ReviewKind, RunForge,
+    ChangeState, Failure, FailureKind, Kept, LiftMr, LiftReport, LiftRequest, MergeResult, Owed,
+    Recovery, Requirement, Review, ReviewKind, RunForge,
 };
 use crate::implement_epic::holder;
 use crate::implement_epic::landing::{MergeCall, settle_merge};
@@ -61,6 +61,24 @@ pub struct LiftRun<'a> {
 fn split_change(change: &str) -> Option<(&str, u64)> {
     let (project, iid) = change.rsplit_once('!')?;
     Some((project, iid.parse().ok()?))
+}
+
+/// The path that the project of `state` has now, which may not be the recorded
+/// one. The project is found by its recorded id, so it is no other.
+///
+/// # Errors
+/// When the project can't be read, or is another host's.
+async fn present_path(lift: &dyn ApprovalLift, state: &LiftState) -> Result<String, String> {
+    let (id, on) = (state.project_id, &state.host);
+    let (host, project) = lift
+        .project_by_id(id)
+        .await
+        .map_err(|failure| format!("project {id} on {on} can't be read: {failure}"))?;
+    if &host == on {
+        Ok(project)
+    } else {
+        Err(format!("project {id} was read on {host}, not on {on}"))
+    }
 }
 
 fn owed_name(owed: &Owed) -> Option<String> {
@@ -152,8 +170,8 @@ fn reads_lifted(now: &ApprovalSetting, setting: &ApprovalSetting) -> bool {
 /// One lift under way: the lock is held and the state file written.
 struct Lifting<'r, 'a> {
     run: &'r LiftRun<'a>,
+    /// The MR's reference when the lift or this restore began.
     change: String,
-    project: String,
     iid: u64,
     state: LiftState,
     path: PathBuf,
@@ -163,6 +181,9 @@ struct Lifting<'r, 'a> {
     lines: Vec<ReportLine>,
     /// Other MRs GitLab merged while the settings were lifted.
     merged_window: Vec<u64>,
+    /// The recorded settings that this lift is not known to have changed. A
+    /// restore of an earlier lift can't tell, and has none here.
+    untouched: Vec<String>,
 }
 
 impl Lifting<'_, '_> {
@@ -179,12 +200,15 @@ impl Lifting<'_, '_> {
         .count(&self.run.settings.state_dir, self.state.pr)
     }
 
-    fn reference(&self, iid: u64) -> String {
-        format!("{}!{iid}", self.project)
+    const fn mr(&self, iid: u64) -> LiftMr {
+        LiftMr {
+            project: self.state.project_id,
+            iid,
+        }
     }
 
-    async fn note(&self, target: &str, body: &str) -> bool {
-        self.run.forge.post_comment(target, body).await.is_ok()
+    async fn note(&self, iid: u64, body: &str) {
+        let _ = self.run.lift.post_note(self.mr(iid), body).await;
     }
 
     /// Drop a paused MR's record after a refused cancel; when the state
@@ -205,7 +229,7 @@ impl Lifting<'_, '_> {
     async fn pause_one(&mut self, iid: u64) -> Result<(), String> {
         let lift = self.run.lift;
         let read = lift
-            .read_auto_merge(&self.change, iid)
+            .read_auto_merge(self.mr(iid))
             .await
             .map_err(|failure| format!("!{iid} can't be read: {failure}"))?;
         if !read.set || read.state != ChangeState::Open {
@@ -220,13 +244,13 @@ impl Lifting<'_, '_> {
             self.state.paused.retain(|paused| paused.iid != iid);
             return Err(format!("the record of !{iid} can't be written"));
         }
-        let kept = match lift.cancel_auto_merge(&self.change, iid).await {
+        let kept = match lift.cancel_auto_merge(self.mr(iid)).await {
             Ok(()) => true,
             Err(failure) if failure.kind == FailureKind::Denied => {
                 self.drop_record(iid, true);
                 return Err(format!("the cancel of !{iid} was refused: {failure}"));
             }
-            Err(failure) => match lift.read_auto_merge(&self.change, iid).await {
+            Err(failure) => match lift.read_auto_merge(self.mr(iid)).await {
                 Ok(now) if now.state != ChangeState::Open => {
                     self.drop_record(iid, false);
                     false
@@ -252,7 +276,7 @@ impl Lifting<'_, '_> {
                 "larch paused this MR's auto-merge for an approval lift on !{}. It will be set again.\n",
                 self.iid
             );
-            self.note(&self.reference(iid), &body).await;
+            self.note(iid, &body).await;
             self.state.paused_iids.push(iid);
             let _ = self.save();
         }
@@ -264,7 +288,7 @@ impl Lifting<'_, '_> {
         let listed = self
             .run
             .lift
-            .auto_merging(&self.change)
+            .auto_merging(self.mr(self.iid))
             .await
             .map_err(|failure| format!("the auto-merging MRs can't be read: {failure}"))?;
         for mr in listed {
@@ -303,7 +327,7 @@ impl Lifting<'_, '_> {
         if outstanding.is_empty() {
             return;
         }
-        let read = lift.approval_settings(&self.change).await;
+        let read = lift.approval_settings(self.mr(self.iid)).await;
         for index in outstanding {
             let recorded = self.state.settings[index].clone();
             let Ok(read) = &read else {
@@ -318,6 +342,8 @@ impl Lifting<'_, '_> {
             let outcome = if current.is_some_and(|now| now.value == recorded.original) {
                 Some(Outcome::Restored)
             } else {
+                // Its write may have landed, whatever it answered.
+                self.untouched.retain(|name| name != &recorded.name);
                 match restore_setting(
                     &recorded.lifted,
                     current.map(|now| now.value.as_str()),
@@ -356,8 +382,8 @@ impl Lifting<'_, '_> {
             value: &recorded.original,
             stopped: &|| false,
         };
-        lift.write_approval(&self.change, write).await.ok()?;
-        let back = lift.approval_settings(&self.change).await.ok()?;
+        lift.write_approval(self.mr(self.iid), write).await.ok()?;
+        let back = lift.approval_settings(self.mr(self.iid)).await.ok()?;
         let now = back.iter().find(|setting| setting.name == recorded.name)?;
         if now.value != recorded.original {
             return None;
@@ -375,7 +401,12 @@ impl Lifting<'_, '_> {
         let (Some(from), Some(to)) = (self.state.window_opened, self.state.window_closed) else {
             return;
         };
-        if let Ok(merged) = self.run.lift.merged_between(&self.change, from, to).await {
+        if let Ok(merged) = self
+            .run
+            .lift
+            .merged_between(self.mr(self.iid), from, to)
+            .await
+        {
             let merged: Vec<u64> = merged.into_iter().filter(|iid| *iid != self.iid).collect();
             if !merged.is_empty() {
                 self.merged_window.clone_from(&merged);
@@ -392,7 +423,7 @@ impl Lifting<'_, '_> {
             .collect();
         for index in outstanding {
             let paused = self.state.paused[index].clone();
-            let outcome = match lift.read_auto_merge(&self.change, paused.iid).await {
+            let outcome = match lift.read_auto_merge(self.mr(paused.iid)).await {
                 Err(failure) => {
                     self.lines.push(ReportLine::AutoMergeUnresolved {
                         iid: paused.iid,
@@ -416,15 +447,15 @@ impl Lifting<'_, '_> {
     /// that read fails: the MR stays outstanding.
     async fn set_again(&mut self, paused: &PausedMr) -> Option<Outcome> {
         let lift = self.run.lift;
-        let why = if let Err(failure) = lift.save_title(&self.change, paused.iid).await {
+        let why = if let Err(failure) = lift.save_title(self.mr(paused.iid)).await {
             format!("its title save was refused: {failure}")
         } else if let Err(failure) = lift
-            .set_auto_merge(&self.change, &auto_merge_of(paused))
+            .set_auto_merge(self.state.project_id, &auto_merge_of(paused))
             .await
         {
             format!("setting it again was refused: {failure}")
         } else {
-            match lift.read_auto_merge(&self.change, paused.iid).await {
+            match lift.read_auto_merge(self.mr(paused.iid)).await {
                 Err(failure) => {
                     self.lines.push(ReportLine::AutoMergeUnresolved {
                         iid: paused.iid,
@@ -451,26 +482,28 @@ impl Lifting<'_, '_> {
             "larch paused this MR's auto-merge for an approval lift on !{} and could not set it again ({why}). Please set auto-merge again.\n",
             self.iid
         );
-        self.note(&self.reference(iid), &body).await;
+        self.note(iid, &body).await;
         Outcome::NotSetAgain
     }
 
     /// Restore everything, as every exit does. Returns whether anything was
     /// left.
     async fn restore(&mut self) -> bool {
-        let state = self.run.forge.read_change(&self.change).await.ok();
-        let merged = state
-            .as_ref()
-            .is_some_and(|change| change.state == ChangeState::Merged);
+        // By the project's id, as all of a restore: the project may have moved while
+        // its settings were lifted, and its old path may be another one's by now.
+        let state = self.run.lift.mr_state(self.mr(self.iid)).await.ok();
+        let merged = state == Some(ChangeState::Merged);
         self.restore_settings(merged).await;
-        if state.is_some_and(|change| change.state == ChangeState::Open) {
-            let _ = self.run.lift.save_title(&self.change, self.iid).await;
+        if state == Some(ChangeState::Open) {
+            let _ = self.run.lift.save_title(self.mr(self.iid)).await;
         }
         if self.state.settings_settled() {
             if self.state.window_opened.is_some() && self.state.window_closed.is_none() {
                 self.state.window_closed = Some(self.run.clock.now());
             }
-            self.merged_in_window().await;
+            if !self.lifted_nothing() {
+                self.merged_in_window().await;
+            }
             self.restore_paused().await;
         }
         let _ = self.save();
@@ -486,14 +519,8 @@ impl Lifting<'_, '_> {
             let _ = self.save();
             self.lock = None;
         }
-        if !self.state.settings.is_empty() && !left {
-            let what = self
-                .state
-                .settings
-                .iter()
-                .map(|setting| setting.name.clone())
-                .collect::<Vec<_>>()
-                .join(", ");
+        let what = self.settled_as(&[Outcome::Restored, Outcome::Differs]);
+        if !what.is_empty() && !left && !self.lifted_nothing() {
             self.lines.push(ReportLine::Restored {
                 what,
                 seconds: self.state.seconds_lifted().unwrap_or(0),
@@ -502,25 +529,53 @@ impl Lifting<'_, '_> {
         // Only a finished restore says so; `approvals restore` posts it later.
         if self.state.noted && !left {
             let body = self.second_note();
-            self.note(&self.change.clone(), &body).await;
+            self.note(self.iid, &body).await;
         }
         left
     }
 
-    fn second_note(&self) -> String {
-        let mut note = format!(
-            "larch restored the approval settings lifted for this merge. They were lifted for {} seconds.\n",
-            self.state.seconds_lifted().unwrap_or(0)
-        );
-        let left: Vec<&str> = self
-            .state
-            .settings
-            .iter()
-            .filter(|setting| setting.outcome == Some(Outcome::MergedLeft))
+    /// Whether no setting was changed: the window opens before the first write.
+    const fn lifted_nothing(&self) -> bool {
+        self.state.window_opened.is_none() || self.untouched.len() == self.state.settings.len()
+    }
+
+    /// The names of the settings that ended as one of `outcomes`, without those
+    /// that the lift never changed.
+    fn settled_as(&self, outcomes: &[Outcome]) -> String {
+        let settings = self.state.settings.iter();
+        settings
+            .filter(|setting| setting.outcome.is_some_and(|is| outcomes.contains(&is)))
+            .filter(|setting| !self.untouched.contains(&setting.name))
             .map(|setting| setting.name.as_str())
-            .collect();
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
+    fn second_note(&self) -> String {
+        let back = self.settled_as(&[Outcome::Restored, Outcome::Differs]);
+        let mut note = if self.lifted_nothing() {
+            "larch lifted none of the approval settings for this merge after all.\n".to_owned()
+        } else {
+            format!(
+                "larch {} the approval settings lifted for this merge. They were lifted for {} seconds.\n",
+                if back.is_empty() {
+                    "put back none of"
+                } else {
+                    "restored"
+                },
+                self.state.seconds_lifted().unwrap_or(0)
+            )
+        };
+        let left = self.settled_as(&[Outcome::MergedLeft]);
         if !left.is_empty() {
-            let _ = writeln!(note, "Left lifted on this merged MR: {}.", left.join(", "));
+            let _ = writeln!(note, "Left lifted on this merged MR: {left}.");
+        }
+        let changed = self.settled_as(&[Outcome::ChangedLeft]);
+        if !changed.is_empty() {
+            let _ = writeln!(
+                note,
+                "Changed by someone meanwhile, and left so: {changed}."
+            );
         }
         let named = |list: &[u64]| {
             list.iter()
@@ -558,7 +613,7 @@ impl Lifting<'_, '_> {
         let names: Vec<String> = first.iter().map(|setting| setting.name.clone()).collect();
         let again = run
             .lift
-            .approval_settings(&self.change)
+            .approval_settings(self.mr(self.iid))
             .await
             .map_err(|failure| format!("the settings can't be read: {failure}"))?;
         let chosen = chosen(&again, &names)?;
@@ -580,6 +635,7 @@ impl Lifting<'_, '_> {
                 mr_rule: setting.mr_rule,
                 outcome: None,
             });
+            self.untouched.push(setting.name.clone());
         }
         self.save()?;
         let lifted: Vec<(String, String)> = chosen
@@ -592,8 +648,8 @@ impl Lifting<'_, '_> {
             head,
             &lifted,
         );
-        run.forge
-            .post_comment(&self.change, &note)
+        run.lift
+            .post_note(self.mr(self.iid), &note)
             .await
             .map_err(|failure| format!("the first note was refused: {failure}"))?;
         self.state.noted = true;
@@ -612,12 +668,13 @@ impl Lifting<'_, '_> {
                 stopped: run.signalled,
             };
             run.lift
-                .write_approval(&self.change, write)
+                .write_approval(self.mr(self.iid), write)
                 .await
                 .map_err(|failure| format!("{} can't be lifted: {failure}", setting.name))?;
+            self.untouched.retain(|name| name != &setting.name);
             let back = run
                 .lift
-                .approval_settings(&self.change)
+                .approval_settings(self.mr(self.iid))
                 .await
                 .map_err(|failure| format!("{} can't be read back: {failure}", setting.name))?;
             if !back.iter().any(|now| reads_lifted(now, setting)) {
@@ -679,15 +736,20 @@ impl Lifting<'_, '_> {
     async fn wait_until_owed_none(&self) -> Result<(), String> {
         let run = self.run;
         run.lift
-            .save_title(&self.change, self.iid)
+            .save_title(self.mr(self.iid))
             .await
             .map_err(|failure| format!("the title save was refused: {failure}"))?;
         loop {
             if (run.signalled)() {
                 return Err(INTERRUPTED.to_owned());
             }
-            if run.forge.approval_owed(&self.change).await == Ok(false) {
-                return Ok(());
+            match run.forge.approval_owed(&self.change).await {
+                Ok(false) => return Ok(()),
+                // No later read answers under this name.
+                Err(failure) if failure.kind == FailureKind::Moved => {
+                    return Err(failure.to_string());
+                }
+                _ => {}
             }
             let left = self.left();
             if left == 0 {
@@ -752,7 +814,7 @@ async fn start<'r, 'a>(
     pr: &str,
     head: &str,
 ) -> Result<Lifting<'r, 'a>, String> {
-    let Some((project, iid)) = split_change(pr) else {
+    let Some((_, iid)) = split_change(pr) else {
         return Err(format!("{pr} is no GitLab MR"));
     };
     let (host, project_id) = run
@@ -789,13 +851,13 @@ async fn start<'r, 'a>(
     Ok(Lifting {
         run,
         change: pr.to_owned(),
-        project: project.to_owned(),
         iid,
         state,
         path,
         lock: Some(lock),
         lines: Vec::new(),
         merged_window: Vec::new(),
+        untouched: Vec::new(),
     })
 }
 
@@ -837,7 +899,7 @@ pub async fn merge_lifting_approval(run: &LiftRun<'_>, request: &LiftRequest<'_>
         let _ = lifting.save();
         return LiftReport::none(format!("no longer authorized: {why}"));
     }
-    let first = match run.lift.approval_settings(pr).await {
+    let first = match run.lift.approval_settings(lifting.mr(lifting.iid)).await {
         Ok(read) => chosen(&read, &names),
         Err(failure) => Err(format!("the settings can't be read: {failure}")),
     };
@@ -893,7 +955,8 @@ pub async fn merge_lifting_approval(run: &LiftRun<'_>, request: &LiftRequest<'_>
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Restored {
     pub word: RestoreWord,
-    /// The MR whose lift the file records; empty when it can't be read.
+    /// The MR whose lift the file records, by its project's present path when
+    /// something is left; empty when it can't be read.
     pub change: String,
     pub lines: Vec<ReportLine>,
 }
@@ -901,12 +964,12 @@ pub struct Restored {
 /// Restore one state file, as rule 10 does, its second note included:
 /// skipped as `under way` while a live process holds its project's lock.
 ///
-/// The restore writes to the MR's recorded path, so it writes only while that
-/// path is still the recorded project's.
+/// The restore writes by the recorded project's id, so also after the project
+/// moved, and never to another one that has the recorded path by now.
 ///
 /// # Errors
-/// When the state file can't be read or records no MR, or when its MR's path
-/// can't be read or belongs to another project now.
+/// When the state file can't be read or records no MR, or another one than its
+/// `pr`, or another project than its name, or when that project can't be read.
 pub async fn restore_state(run: &LiftRun<'_>, path: &Path) -> Result<Restored, String> {
     let state = disk::read_state(path)?;
     let already = Restored {
@@ -930,50 +993,57 @@ pub async fn restore_state(run: &LiftRun<'_>, path: &Path) -> Result<Restored, S
     if disk::live_holder(&lock_path, run.holds)?.is_some() {
         return Ok(under_way);
     }
-    let Some((project, iid)) = split_change(&state.change) else {
+    let name = path.file_name().and_then(|name| name.to_str());
+    if !name.is_some_and(|name| is_project_state(name, &state.host, state.project_id)) {
+        return Err(format!(
+            "{}: it records another project than its name",
+            path.display()
+        ));
+    }
+    if split_change(&state.change).is_none_or(|(_, iid)| iid != state.pr) {
         return Err(format!("{}: no MR is recorded", path.display()));
-    };
+    }
     let line = lock_line(run.pid, &path.display().to_string(), run.start);
     let Some(lock) = ApprovalsLock::take(&lock_path, &line, run.holds)? else {
         return Ok(under_way);
     };
     // Read again under the lock: another restore may have finished meanwhile.
+    let first = (state.host, state.project_id, state.pr);
     let state = disk::read_state(path)?;
     if state.restored {
         return Ok(already);
     }
-    let (host, id) = run
-        .lift
-        .project_key(&state.change)
-        .await
-        .map_err(|failure| {
-            format!(
-                "{}: the project of {} can't be read: {failure}",
-                path.display(),
-                state.change
-            )
-        })?;
-    if host != state.host || id != state.project_id {
-        return Err(format!(
-            "{}: {project} is now project {id} on {host}, not {} on {}",
-            path.display(),
-            state.project_id,
-            state.host
-        ));
+    let named = |why: String| format!("{}: {why}", path.display());
+    if (&state.host, state.project_id, state.pr) != (&first.0, first.1, first.2) {
+        return Err(named("it records another lift now".to_owned()));
     }
+    let project = present_path(run.lift, &state).await.map_err(named)?;
     let mut lifting = Lifting {
         run,
-        change: state.change.clone(),
-        project: project.to_owned(),
-        iid,
+        change: format!("{project}!{}", state.pr),
+        iid: state.pr,
         state,
         path: path.to_path_buf(),
         lock: Some(lock),
         lines: Vec::new(),
         merged_window: Vec::new(),
+        untouched: Vec::new(),
     };
     let left = lifting.restore().await;
+    // Also those that an earlier try settled so, and never told.
+    for setting in &lifting.state.settings {
+        let line = ReportLine::ChangedLeft(setting.name.clone());
+        if setting.outcome == Some(Outcome::ChangedLeft) && !lifting.lines.contains(&line) {
+            lifting.lines.push(line);
+        }
+    }
     if left {
+        // Its project may have moved again, and the report names the MR.
+        let now = present_path(run.lift, &lifting.state).await;
+        lifting.change = now.map_or_else(
+            |_| String::new(),
+            |project| format!("{project}!{}", lifting.iid),
+        );
         let paused: Vec<u64> = lifting
             .state
             .outstanding_paused()
@@ -985,11 +1055,7 @@ pub async fn restore_state(run: &LiftRun<'_>, path: &Path) -> Result<Restored, S
     }
     let word = if left {
         RestoreWord::Left
-    } else if lifting
-        .lines
-        .iter()
-        .any(|line| matches!(line, ReportLine::ChangedLeft(_)))
-    {
+    } else if !lifting.settled_as(&[Outcome::ChangedLeft]).is_empty() {
         RestoreWord::ChangedLeft
     } else {
         RestoreWord::Restored
@@ -1028,7 +1094,7 @@ pub async fn recover(run: &LiftRun<'_>, change: &str) -> Recovery {
 /// # Errors
 /// When the project isn't known to be clean: its state directory, its lock or
 /// a state file of it can't be read, a live process lifts or restores there,
-/// a file's MR belongs to another project now, or a restore can't be recorded.
+/// a file's project isn't found, or a restore can't be recorded.
 async fn restore_project(
     run: &LiftRun<'_>,
     change: &str,
@@ -1052,6 +1118,12 @@ async fn restore_project(
         lines.append(&mut texts(&restored.lines));
         match restored.word {
             RestoreWord::UnderWay => return Err(under_way(&path)),
+            RestoreWord::Left if restored.change.is_empty() => {
+                return Err(format!(
+                    "{}: left lifted, and its project can't be read",
+                    path.display()
+                ));
+            }
             RestoreWord::Left => return Ok(Some(restored.change)),
             RestoreWord::Restored | RestoreWord::AlreadyRestored | RestoreWord::ChangedLeft => {}
         }

@@ -11,9 +11,22 @@ use std::time::Duration;
 use crate::children;
 use crate::fsevents::{self, HEAVY_LIMIT_KIB, HEAVY_SWITCHES, Look};
 use crate::host::{Host, Step};
-use crate::queue::{Queue, Request};
+use crate::queue::{Class, Queue, Request, Turn};
 use crate::run::{End, Run, memory_kib};
 use crate::worker::last_lines;
+
+/// The longest that a clean-up may take: it goes before most validations.
+const CLEAN_UP_S: u64 = 60;
+
+/// What somebody wants to run.
+pub struct Asked<'a> {
+    pub name: &'a str,
+    /// The run is stopped after so many seconds, unless this is 0.
+    pub limit_s: u64,
+    /// It only deletes, so it may go first, for `CLEAN_UP_S` at most.
+    pub clean: bool,
+    pub argv: &'a [&'a str],
+}
 
 /// What the service still has to do for a run that has ended.
 const AFTER: Duration = Duration::from_secs(5);
@@ -48,28 +61,31 @@ fn turn(
     queue: &Queue,
     request: &Request,
 ) -> Result<Look, String> {
-    let mut told = false;
+    let mut told = String::new();
     loop {
-        let (mine, dead) = queue.turn(request)?;
-        for one in dead {
-            children::stop(host, &one.directory)?;
-        }
-        // After the turn: a validation that gives up ends all who wait.
-        if let Some(status) = request.status() {
+        let turn = queue.turn(request, host.now())?;
+        // A validation that gives up ends all who wait.
+        if turn == Turn::Ended {
+            let status = request.status().unwrap_or_default();
             return Err(format!("nothing was started: {}", status.trim_end()));
         }
         if !wanted() {
             request.end("FAIL nobody waits for it any more\n")?;
             return Err("nothing was started: nobody waits for it any more".to_owned());
         }
-        if mine {
-            break;
+        match turn {
+            Turn::Begun(_) => break,
+            Turn::Left(dead) => {
+                for one in dead {
+                    children::stop(host, &one.directory)?;
+                }
+            }
+            Turn::Waits(words) if words != told => {
+                println!("{words}");
+                told = words;
+            }
+            Turn::Waits(_) | Turn::Ended => host.sleep(Duration::from_secs(2)),
         }
-        if !told {
-            println!("waiting for the validations and heavy runs asked before");
-            told = true;
-        }
-        host.sleep(Duration::from_secs(2));
     }
     match fit(host) {
         // The look takes its time, and the asker can end meanwhile.
@@ -85,17 +101,23 @@ fn turn(
     }
 }
 
-/// Run `argv` once it is its turn, for at most `limit_s` seconds unless that is
-/// 0, and only while it is `wanted`. The text tells how it went and what it cost.
+/// Run what was `asked` once it is its turn, and only while it is `wanted`. The text
+/// tells how it went and what it cost.
 pub fn run(
     host: &dyn Host,
     wanted: &dyn Fn() -> bool,
     queue: &Queue,
     root: &Path,
-    name: &str,
-    limit_s: u64,
-    argv: &[&str],
+    asked: &Asked,
 ) -> Result<String, String> {
+    let Asked {
+        name, clean, argv, ..
+    } = *asked;
+    let (class, limit_s) = match asked.limit_s {
+        limit_s if !clean => (Class::Heavy, limit_s),
+        0 => (Class::CleanUp, CLEAN_UP_S),
+        limit_s => (Class::CleanUp, limit_s.min(CLEAN_UP_S)),
+    };
     let plain = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-';
     if name.is_empty() || name.len() > 40 || !name.chars().all(plain) || argv.is_empty() {
         return Err("needs a NAME of a-z, 0-9 and -, and what to RUN".to_owned());
@@ -107,7 +129,7 @@ pub fn run(
     // Who can't start anyway needs no turn.
     fit(host)?;
     let adding = queue.lock()?;
-    let (request, _alive) = queue.add(&format!("heavy-{name}"))?;
+    let (request, _alive) = queue.add(&format!("heavy-{name}"), class, host.now())?;
     drop(adding);
     let before = turn(host, wanted, queue, &request)?;
     let logs = request.path("logs");
@@ -126,7 +148,7 @@ pub fn run(
         memory_limit_kib: HEAVY_LIMIT_KIB,
         say: &|_| last.set(host.now()),
         programs: &|_| Err("a heavy run lists no test programs".to_owned().into()),
-        threads: 0,
+        places: 0,
         goes_on: &|_| {
             stopped_late.set(over(host.now()));
             wanted() && !stopped_late.get()
@@ -147,7 +169,10 @@ pub fn run(
         End::Memory { megabytes, .. } => format!(
             "{name} was stopped: fseventsd grew to {megabytes} MB. Start nothing heavy any more and restart the Mac at the next chance"
         ),
-        End::Cancelled { .. } if stopped_late.get() => format!("{name} was stopped at its limit of {limit_s} s"),
+        End::Cancelled { .. } if stopped_late.get() => {
+            let again = if clean { "; ask for it again, and it goes on with what is left" } else { "" };
+            format!("{name} was stopped at its limit of {limit_s} s{again}")
+        }
         End::Cancelled { .. } => format!("{name} was stopped, since nobody waits for it any more"),
         End::Trouble(why) => why,
     }));
@@ -155,7 +180,7 @@ pub fn run(
     if wrong.is_empty() && over(last.get()) {
         wrong.push(format!("{name} took longer than its limit of {limit_s} s"));
     }
-    let clean = report.left.is_none();
+    let all_ended = report.left.is_none();
     wrong.extend(report.left);
     let ended = if wrong.is_empty() {
         format!("PASS {name}")
@@ -170,7 +195,7 @@ pub fn run(
     }
     // Without a status the next in the queue waits for this process to end, and
     // then stops what is left.
-    if clean {
+    if all_ended {
         request.end(&format!("{told}\n"))?;
     }
     if wrong.is_empty() {
@@ -212,16 +237,38 @@ mod tests {
         host
     }
 
-    fn go(host: &FakeHost, queue: &Queue, limit_s: u64) -> Result<String, String> {
-        run(
-            host,
-            &|| true,
-            queue,
-            Path::new("/"),
-            "unit",
+    const fn unit(limit_s: u64) -> Asked<'static> {
+        Asked {
+            name: "unit",
             limit_s,
-            &["load"],
-        )
+            clean: false,
+            argv: &["load"],
+        }
+    }
+
+    fn go(host: &FakeHost, queue: &Queue, limit_s: u64) -> Result<String, String> {
+        run(host, &|| true, queue, Path::new("/"), &unit(limit_s))
+    }
+
+    #[test]
+    fn a_clean_up_goes_first_and_is_stopped_after_a_minute() {
+        for (limit_s, stopped_at) in [(0, 60), (900, 60), (20, 20)] {
+            let (_home, queue) = queue();
+            let (_validation, _alive) = queue.add("x", Class::Validation, 0).expect("request");
+            let host = mac(100, 0);
+            host.lasting.replace(vec![("load", 9_000)]);
+            let asked = Asked {
+                clean: true,
+                ..unit(limit_s)
+            };
+            let why = run(&host, &|| true, &queue, Path::new("/"), &asked).expect_err("a stop");
+            let told = format!("unit was stopped at its limit of {stopped_at} s; ask for it again");
+            assert!(why.starts_with(&told), "{why}");
+            assert_eq!(host.signalled(), [100]);
+            // It looks every 5 s, and waits for the service afterwards.
+            let took = host.clock.get();
+            assert!((stopped_at..stopped_at + 15).contains(&took), "{took}");
+        }
     }
 
     fn history(queue: &Queue) -> String {
@@ -293,14 +340,18 @@ mod tests {
     #[test]
     fn it_waits_for_what_was_asked_before_and_looks_again_then() {
         let (_home, queue) = queue();
-        let (validation, _alive) = queue.add("a-validation").expect("a request");
+        let (validation, _alive) = queue
+            .add("a-validation", Class::Validation, 0)
+            .expect("a request");
         let host = mac(100, 0);
         host.appears.replace(Some((30, validation.path("status"))));
         go(&host, &queue, 0).expect("a pass");
         assert!(host.clock.get() >= 90, "{}", host.clock.get());
 
         // The service got worn while the run waited.
-        let (validation, _alive) = queue.add("another").expect("a request");
+        let (validation, _alive) = queue
+            .add("another", Class::Validation, 0)
+            .expect("a request");
         let worn = mac(HEAVY_SWITCHES - 8, 0);
         worn.appears.replace(Some((30, validation.path("status"))));
         assert!(go(&worn, &queue, 0).is_err());
@@ -334,7 +385,7 @@ mod tests {
             asked.iter().filter(|line| line.starts_with("top ")).count()
         };
         let wanted = || looks() < 2;
-        let why = run(&host, &wanted, &queue, Path::new("/"), "unit", 0, &["load"]);
+        let why = run(&host, &wanted, &queue, Path::new("/"), &unit(0));
         assert!(why.expect_err("no start").contains("nobody waits"));
         assert!(!host.was_asked("load"));
     }
@@ -345,7 +396,7 @@ mod tests {
         let host = mac(100, 0);
         let clock = Rc::clone(&host.clock);
         let wanted = move || clock.get() < 20;
-        let why = run(&host, &wanted, &queue, Path::new("/"), "unit", 0, &["load"]);
+        let why = run(&host, &wanted, &queue, Path::new("/"), &unit(0));
         assert!(why.expect_err("a stop").contains("nobody waits"));
         assert_eq!(host.signalled(), [100]);
     }
@@ -353,7 +404,9 @@ mod tests {
     #[test]
     fn what_a_dead_run_left_is_stopped_before_a_refusal() {
         let (_home, queue) = queue();
-        let (dead, alive) = queue.add("heavy-old").expect("a request");
+        let (dead, alive) = queue
+            .add("heavy-old", Class::Validation, 0)
+            .expect("a request");
         let left = process(70, 1, 70, "left");
         children::record(&dead.directory, std::slice::from_ref(&left)).expect("a record");
         drop(alive);
@@ -396,7 +449,8 @@ mod tests {
         let (_home, queue) = queue();
         for name in ["", "a/b", "A", "a b"] {
             let host = mac(100, 0);
-            assert!(run(&host, &|| true, &queue, Path::new("/"), name, 0, &["load"]).is_err());
+            let asked = Asked { name, ..unit(0) };
+            assert!(run(&host, &|| true, &queue, Path::new("/"), &asked).is_err());
             assert!(!host.was_asked("load"));
         }
     }

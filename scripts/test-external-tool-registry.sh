@@ -127,7 +127,7 @@ else
 fi
 
 # 12. Source preserves strict shell options and predicates can be used safely in if ! context.
-if bash -c 'set -euo pipefail; source "$1"; if ! larch_is_external_tool unknown; then :; else exit 1; fi; [[ "$-" == *e* ]] && [[ "$-" == *u* ]] && set -o | grep -q "^pipefail[[:space:]]*on"' bash "$REGISTRY"; then
+if bash -c 'set -euo pipefail; source "$1"; if ! larch_is_external_tool unknown; then :; else exit 1; fi; [[ "$-" == *e* ]] && [[ "$-" == *u* ]] && shopt -qo pipefail' bash "$REGISTRY"; then
     pass
 else
     fail "source should preserve set -euo pipefail and not trip predicates in if context"

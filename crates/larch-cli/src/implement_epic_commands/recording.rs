@@ -67,7 +67,7 @@ pub const UNRECORDED: &str = "unrecorded";
 pub const REFUSED: &str = "refused";
 /// A step's mark that the jobs its owner left may still run: made before a
 /// hand-back is recorded, gone once they were stopped.
-const UNSTOPPED: &str = "jobs-unstopped";
+pub(super) const UNSTOPPED: &str = "jobs-unstopped";
 const RECORD_LOCK: &str = "record.lock";
 /// The run's lock around each read, change and save of its state (#9790) and
 /// of its waiting list (#9773), by every command.
@@ -329,7 +329,7 @@ fn record_anew(
     // Its state is saved, so each forge step before that was made.
     let mut saved = false;
     if let Some(kept) = unfinished::own(run, step)?
-        && let Some(row) = run.saved_table()?.get(step)
+        && let Some(row) = run.table_on_disk()?.get(step)
     {
         saved = kept.saved(row);
         if saved {

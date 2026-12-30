@@ -15,6 +15,7 @@ fn main() {
     });
     println!("cargo:rerun-if-changed=src/list.rs");
     println!("cargo:rerun-if-changed=src/guard.c");
+    println!("cargo:rerun-if-changed=src/files.c");
     let (mut groups, mut rows, mut before) = (String::new(), String::new(), 0);
     let (mut group_count, mut row_count) = (0, 0);
     for (name, text) in LISTS.iter().zip(&texts) {
@@ -48,7 +49,12 @@ fn main() {
     );
     let out = env::var("OUT_DIR").expect("OUT_DIR");
     fs::write(Path::new(&out).join("table.h"), table).expect("table.h");
-    cc::Build::new()
+    let mut build = cc::Build::new();
+    // Only GitHub counts the file calls of a test, on Linux.
+    if env::var("CARGO_CFG_TARGET_OS").is_ok_and(|system| system == "linux") {
+        build.file("src/files.c");
+    }
+    build
         .file("src/guard.c")
         .include(&out)
         .warnings_into_errors(true)

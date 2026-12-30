@@ -22,6 +22,9 @@ write_program() {
     # this mode by default, and that takes longer than Bash itself.
     if [[ "$interpreter" == '#!/bin/sh' && /private/var/select/sh -ef /bin/bash ]]; then
         interpreter='#!/bin/bash --posix'
+    elif [[ "$interpreter" == '#!/usr/bin/env bash' && -x /bin/bash ]]; then
+        # The same shell without the start of `env`.
+        interpreter='#!/bin/bash'
     fi
     script="$interpreter"$'\n'"$(<"$write_program_here/shared-program.txt")"
     shared="${write_program_here%/crates/*}/target/shared-programs/${interpreter//[!A-Za-z0-9]/-}"

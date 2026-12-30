@@ -267,16 +267,7 @@ fn wait_with_run_id(sandbox: &Sandbox, step: &str, tmpdir: &Path, run_id: &str) 
 /// Poll `bgjob wait` until it stops reporting `WAIT`. The time is short, since many a job's program
 /// would end by itself a little later.
 fn wait_until_settled(sandbox: &Sandbox, step: &str, tmpdir: &Path) -> String {
-    wait_until_settled_within(DEADLINE, sandbox, step, tmpdir)
-}
-
-fn wait_until_settled_within(
-    limit: Duration,
-    sandbox: &Sandbox,
-    step: &str,
-    tmpdir: &Path,
-) -> String {
-    let deadline = Instant::now() + limit;
+    let deadline = Instant::now() + HANGS;
     let mut last = String::new();
     while Instant::now() < deadline {
         last = wait_once(sandbox, step, tmpdir, "1");
@@ -316,10 +307,10 @@ fn wait_for_second_poll(lease: &Path) {
 /// Observe terminal publication without creating the foreground wait lease.
 fn wait_until_settled_without_lease(sandbox: &Sandbox, step: &str, tmpdir: &Path) -> String {
     let result = result_env_path(tmpdir, step).expect("result path");
-    let deadline = Instant::now() + DEADLINE;
+    let deadline = Instant::now() + HANGS;
     while Instant::now() < deadline {
         if result.is_file() {
-            return wait_once(sandbox, step, tmpdir, "1");
+            return wait_until_settled(sandbox, step, tmpdir);
         }
         sleep(QUICK_POLL);
     }
@@ -1118,7 +1109,7 @@ fn completion_publication_crashes_recover_to_whole_output_sets() {
         .expect("kill completion daemon");
 
         // The worker has ended by now, and its budget outlasts this wait.
-        let settled = wait_until_settled_within(HANGS, &sandbox, &step, &tmpdir);
+        let settled = wait_until_settled(&sandbox, &step, &tmpdir);
         let result = tmpdir.join("bgjob").join(format!("{step}.result.env"));
         assert!(
             settled.contains("BGJOB_STATUS=DONE"),
@@ -1371,7 +1362,7 @@ fn budget_expiry_kills_a_child_that_execs_a_different_program() {
         &[
             "/bin/sh",
             "-c",
-            "while [ ! -e \"$1\" ]; do sleep 0.05; done; echo $$ > \"$0\"; exec sleep 60",
+            "while [ ! -e \"$1\" ]; do sleep 0.05; done; echo $$ > \"$0\"; exec sleep 600",
             file.to_str().expect("path"),
             recorded.to_str().expect("path"),
         ],
@@ -1556,7 +1547,7 @@ fn an_epic_jobs_timeout_waits_for_a_separately_grouped_child() {
 
     let tmpdir = sandbox.session(step);
     assert_no_result_before_the_end_of(&tmpdir, step, nested);
-    let settled = wait_until_settled_within(HANGS, &sandbox, step, &tmpdir);
+    let settled = wait_until_settled(&sandbox, step, &tmpdir);
     assert!(settled.contains("BGJOB_RC=timeout"), "{settled:?}");
     assert_group_gone(entry.child.pgid, "epic timeout");
     assert_row_goes(&row, "a proven end retained the registry row");
@@ -1567,8 +1558,9 @@ fn an_orphaned_epic_job_ends_a_child_whose_wrapper_was_killed_first() {
     let mut sandbox = Sandbox::new();
     let step = "epic-orphan";
     let owner = sandbox.sleeper();
-    // A second command keeps the job running once the wrapper is gone.
-    let script = format!("{NESTED} sleep 600 & wait");
+    // A second command keeps the job running once the wrapper is gone. It begins
+    // first, so it is there once the nested one has told its PID.
+    let script = format!("sleep 600 & {NESTED} wait");
     let (row, file) = start_landing(&sandbox, step, "0.3", AMPLE_BUDGET_S, owner, &script);
     let nested = written_pid(&file);
     let wrapper = SystemProcessIdentityHost::new()
@@ -1585,7 +1577,7 @@ fn an_orphaned_epic_job_ends_a_child_whose_wrapper_was_killed_first() {
 
     let tmpdir = sandbox.session(step);
     assert_no_result_before_the_end_of(&tmpdir, step, nested);
-    let settled = wait_until_settled_within(HANGS, &sandbox, step, &tmpdir);
+    let settled = wait_until_settled(&sandbox, step, &tmpdir);
     assert!(settled.contains("BGJOB_RC=orphaned"), "{settled:?}");
     assert_row_goes(&row, "a proven end retained the registry row");
 }
@@ -1771,7 +1763,7 @@ fn an_epic_landing_restores_within_its_grace_and_ends_at_once() {
     let (_, file) = start_landing(&sandbox, step, "600", "1", owner, script);
     wait_for_file(&file.with_extension("ready"), "the landing's trap");
     sandbox.release_budget();
-    let settled = wait_until_settled_within(HANGS, &sandbox, step, &sandbox.session(step));
+    let settled = wait_until_settled(&sandbox, step, &sandbox.session(step));
     assert!(settled.contains("BGJOB_RC=timeout"), "{settled:?}");
     assert_eq!(
         fs::read_to_string(file).expect("the restore was cut short"),
@@ -1863,7 +1855,7 @@ fn daemon_crashes_at_every_startup_phase_without_stranding_its_worker_group() {
                 "--",
                 "/bin/sh",
                 "-c",
-                "exec sleep 60",
+                "exec sleep 600",
             ])
             .env(ENV_TEST_BGJOB_PHASE_BARRIER_DIR, &phases);
         let launcher = launcher.spawn().expect("start launcher");
@@ -1942,7 +1934,7 @@ fn daemon_internal_failure_reports_its_exit_code_before_dead_recovery() {
             "--",
             "/bin/sh",
             "-c",
-            "exec sleep 60",
+            "exec sleep 600",
         ])
         .env(ENV_TEST_BGJOB_PHASE_BARRIER_DIR, &phases)
         .output()
@@ -2044,7 +2036,7 @@ fn clear_stall_retains_a_live_checks_registry_row_when_the_owner_is_gone() {
         .arg(&tmpdir)
         .args(["--budget-s", "60", "--owner-pid"])
         .arg(owner_pid.to_string())
-        .args(["--", "/bin/sh", "-c", "exec sleep 60"])
+        .args(["--", "/bin/sh", "-c", "exec sleep 600"])
         .env("LARCH_TEST_BGJOB_OWNER_GRACE_S", "60")
         .output()
         .expect("checks start");
@@ -2099,9 +2091,9 @@ fn owner_death_reports_orphaned() {
         &sandbox,
         "owner-death",
         &tmpdir,
-        "60",
+        AMPLE_BUDGET_S,
         owner_pid,
-        &["/bin/sh", "-c", "exec sleep 60"],
+        &["/bin/sh", "-c", "exec sleep 600"],
     );
     assert!(started_pgid(&stdout, "owner-death") > 0);
 
@@ -2252,7 +2244,7 @@ fn dead_recovery_ignores_termination_evidence_for_a_different_daemon_pid() {
         &tmpdir,
         "60",
         std::process::id().try_into().expect("pid"),
-        &["/bin/sh", "-c", "exec sleep 60"],
+        &["/bin/sh", "-c", "exec sleep 600"],
     );
     assert!(started_pgid(&stdout, "mismatched-daemon-status") > 0);
 

@@ -263,8 +263,8 @@ async fn epic_step_names(forge: &dyn RunForge, epic: &str) -> Result<Vec<String>
         .await
         .map_err(|error| error.to_string())?;
     let body = parts::unfold(forge, epic, &view.body).await?;
-    Ok(blocks::read_state(&body, 2)?.map_or_else(Vec::new, |read| {
-        read.state
+    Ok(blocks::read_state(&body)?.map_or_else(Vec::new, |state| {
+        state
             .table
             .steps
             .into_iter()
@@ -321,7 +321,7 @@ async fn price_session(
             .gaps
             .push(format!("the agent `session {session}` has no files"));
     }
-    if let Some(run) = run.filter(|run| run.protocol() == Ok(2)) {
+    if let Some(run) = run {
         match cli_costs(run, pricing) {
             Ok(cli) => {
                 members.rows.extend(cli.rows);
@@ -399,6 +399,11 @@ pub fn record_session(args: &RecordSessionArgs) -> Verb {
         .and_then(transcript_id)
         .map(str::to_owned);
     with_forge(&epic, async |forge, pace| {
+        // With no run to tell the protocol, the epic's records do.
+        if run.is_none() {
+            let view = forge.read_epic(&epic).await;
+            blocks::check_protocol(&view.map_err(|error| error.to_string())?.body)?;
+        }
         let comments = session_comments(forge, &epic).await?;
         let (earlier, unread) = earlier_costs(&comments, &key, run.is_some())?;
         let kept = earlier.as_ref().map(|(costs, _)| costs);

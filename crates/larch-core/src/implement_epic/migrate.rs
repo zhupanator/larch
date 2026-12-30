@@ -1,72 +1,15 @@
-//! Moving a protocol-1 epic to protocol 2 (#9141): the migration's rules as
-//! pure functions over the parsed version-58 tables.
-//!
-//! The CLI reads the epic, the old loop's files and the forge, then asks
-//! these functions what each step becomes. Column renames need nothing here:
-//! the protocol-2 table declarations in [`super::table`] already read
-//! version 58's `step` as `found_in`, `bug_of` as `against`, and a missing
-//! `decided_alone`, `filed` or `adopt` as `-`, unknown (rule 7).
+//! What an epic migrated from protocol 1 (#9141) still needs: the rounds
+//! version 58 counted, the state block's migration line, and the rules of
+//! `migrate --step --head`, which answers a head the migration held. larch
+//! 61.4.0 is the last that migrates an epic.
 
-use super::ci::full_sha;
-use super::handback::{OwnerHandback, Verdict};
 use super::rounds::{after_of, is_check};
-use super::table::{FoundRow, Review, Step, StepKind, StepState, WaitingKind, WaitingRow};
+use super::table::{Review, Step, StepKind, StepState};
 
 /// Whether `text` is a short head: 7 to 39 hexadecimal digits (rule 8).
 #[must_use]
 pub fn is_short_head(text: &str) -> bool {
     (7..=39).contains(&text.len()) && text.bytes().all(|byte| byte.is_ascii_hexdigit())
-}
-
-/// What a short head resolves to among the commits of its PR's history.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum HeadResolution {
-    /// Exactly one commit starts with the short head: its full SHA.
-    Full(String),
-    /// No commit starts with it.
-    None,
-    /// Several commits start with it: their full SHAs, sorted.
-    Several(Vec<String>),
-}
-
-/// Resolve `short` among `history`, the full SHAs of a PR's commits (rule 8).
-/// Matching ignores case; the result is lowercase and passes [`full_sha`].
-///
-/// # Errors
-/// Refuses a `short` that is no short head, or a history entry that is no
-/// full SHA.
-pub fn resolve_head(short: &str, history: &[String]) -> Result<HeadResolution, String> {
-    if !is_short_head(short) {
-        return Err(format!(
-            "`{short}` is no short head: 7 to 39 hexadecimal digits"
-        ));
-    }
-    let prefix = short.to_ascii_lowercase();
-    let mut matches = Vec::new();
-    for commit in history {
-        full_sha(commit)?;
-        let commit = commit.to_ascii_lowercase();
-        if commit.starts_with(&prefix) && !matches.contains(&commit) {
-            matches.push(commit);
-        }
-    }
-    matches.sort();
-    Ok(match matches.len() {
-        0 => HeadResolution::None,
-        1 => HeadResolution::Full(matches.remove(0)),
-        _ => HeadResolution::Several(matches),
-    })
-}
-
-/// The why of the question row that holds a step whose head did not resolve.
-#[must_use]
-pub fn head_question(short: &str, pr: &str, resolution: &HeadResolution) -> Option<String> {
-    let found = match resolution {
-        HeadResolution::Full(_) => return None,
-        HeadResolution::None => "none".to_owned(),
-        HeadResolution::Several(all) => format!("several: {}", all.join(" ")),
-    };
-    Some(format!("head {short} of {pr} resolves to {found}"))
 }
 
 /// What an agreed step not yet landed becomes (rule 11).
@@ -76,9 +19,7 @@ pub enum AgreedMove {
     BackToReview,
     /// Stays `agreed`: a reformat step, or an issue step the `reviewed` gate passes.
     Keep,
-    /// A skill step: its PRs take their states on the forge now.
-    ForgeStates,
-    /// A chore or person step: untouched.
+    /// A skill, chore or person step: untouched.
     Untouched,
 }
 
@@ -93,8 +34,7 @@ pub fn agreed_move(step: &Step, panel_evidence: bool) -> Option<AgreedMove> {
         StepKind::Issue if panel_evidence => AgreedMove::Keep,
         StepKind::Issue => AgreedMove::BackToReview,
         StepKind::Reformat => AgreedMove::Keep,
-        StepKind::Skill => AgreedMove::ForgeStates,
-        StepKind::Chore | StepKind::Person => AgreedMove::Untouched,
+        StepKind::Skill | StepKind::Chore | StepKind::Person => AgreedMove::Untouched,
     })
 }
 
@@ -204,228 +144,6 @@ fn recorder_finding(title: &str) -> bool {
             .is_some_and(|pr| !pr.is_empty() && !pr.contains(char::is_whitespace))
 }
 
-/// The title of an issue filed for a found line of an unrecorded hand-back
-/// (rule 6): `<step>: <the line, first 100 characters>`.
-#[must_use]
-pub fn found_title(step: &str, line: &str) -> String {
-    let line: String = line.trim().chars().take(100).collect();
-    format!("{step}: {line}")
-}
-
-/// A partly recorded hand-back's found items (rule 6).
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct FoundPlan {
-    /// Rows the run directory holds for the step that the epic lacks:
-    /// carried into the epic as they are, never filed again.
-    pub carried: Vec<FoundRow>,
-    /// The hand-back's `found` lines past those already filed: filed now.
-    pub to_file: Vec<String>,
-    /// The why of a question holding the step, when the run's found rows
-    /// for it can't be tied to the hand-back's lines: the lines it names
-    /// are neither filed nor skipped.
-    pub unsure: Option<String>,
-}
-
-/// What [`plan_found`] reads for one step's hand-back.
-#[derive(Clone, Copy, Debug)]
-pub struct FoundSources<'a> {
-    pub step: &'a str,
-    /// The hand-back's `found` lines, in order.
-    pub lines: &'a [String],
-    /// The last run directory's found table.
-    pub run_found: &'a [FoundRow],
-    /// The found table the run started with, when it is known: the found
-    /// table of the run directory of the session before it. `None` when
-    /// there is no such directory, or its table is not read.
-    pub seed: Option<&'a [FoundRow]>,
-    /// The issues earlier migration runs filed for the step
-    /// (`migration.md`'s `filed` lines).
-    pub filed_before: &'a [String],
-    /// The epic's found table.
-    pub epic_found: &'a [FoundRow],
-    /// The issues of person steps, in the run's table or the epic's: a
-    /// `disputed` escalation's or a decision's issue, which no `found` line
-    /// filed.
-    pub person_issues: &'a [String],
-    /// Whether the step had more than one owner in the run: rows the run
-    /// filed for it may be an earlier owner's.
-    pub successor: bool,
-}
-
-/// Split a step's hand-back `found` lines (rule 6).
-///
-/// Version 58's `start-run` seeds a run's found table from the epic, and
-/// its checkpoints write the run's rows back. The rows the run filed for
-/// the step from the hand-back's lines are its rows for the step that no
-/// person step owns and that the found table it started with lacks: a run
-/// row the epic lacks is one, and a row the epic holds is one when the
-/// seed lacks it. A bug row against another step (`found --kind bug
-/// --bug-of <merged step>` for a found line) is one too. Those and the
-/// issues an earlier migration run filed count against the lines in
-/// order; only the lines past them are filed.
-///
-/// A row the epic holds while the seed is unknown, a filed row while the
-/// step had an earlier owner in the run, or a filed bug row against the
-/// step itself (a post-merge red's `--bug-of <step>`, or a found line's
-/// once the step merged) can't be tied to the lines: the lines not known
-/// to be filed are then named by [`FoundPlan::unsure`] instead, never
-/// filed or skipped. Run rows the epic lacks are carried.
-#[must_use]
-pub fn plan_found(sources: &FoundSources<'_>) -> FoundPlan {
-    let step = sources.step;
-    let has = |rows: &[FoundRow], issue: &str| rows.iter().any(|row| row.issue == issue);
-    let run_rows: Vec<&FoundRow> = sources
-        .run_found
-        .iter()
-        .filter(|row| row.found_in == step)
-        .collect();
-    let carried: Vec<FoundRow> = run_rows
-        .iter()
-        .filter(|row| !has(sources.epic_found, &row.issue))
-        .map(|row| (*row).clone())
-        .collect();
-    let (mut filed, mut unknown, mut own_bug) = (0, 0, 0);
-    for row in run_rows.iter().filter(|row| {
-        !sources.person_issues.contains(&row.issue) && !sources.filed_before.contains(&row.issue)
-    }) {
-        let run_filed = match sources.seed {
-            _ if !has(sources.epic_found, &row.issue) => true,
-            Some(seed) if !has(seed, &row.issue) => true,
-            Some(_) => continue,
-            None => false,
-        };
-        match (run_filed, row.against.as_deref() == Some(step)) {
-            (true, true) => own_bug += 1,
-            (true, false) => filed += 1,
-            (false, _) => unknown += 1,
-        }
-    }
-    let earlier = sources
-        .filed_before
-        .iter()
-        .filter(|issue| !run_rows.iter().any(|row| &row.issue == *issue))
-        .count();
-    let past =
-        |count: usize| -> Vec<String> { sources.lines.iter().skip(count).cloned().collect() };
-    let (rest, reason) = if filed + unknown + own_bug == 0 {
-        (past(earlier), None)
-    } else if sources.successor && filed > 0 {
-        (
-            past(earlier),
-            Some(format!(
-                "{step} had an earlier owner in the last run, which filed found rows for it"
-            )),
-        )
-    } else if unknown > 0 {
-        (
-            past(filed + earlier),
-            Some(format!(
-                "the found table the last run started with is unknown, so found rows of {step} the epic holds may be its filings"
-            )),
-        )
-    } else if own_bug > 0 {
-        (
-            past(filed + earlier),
-            Some(format!(
-                "the last run filed bug rows of {step} against {step} itself, which may be a post-merge red's or filings of its lines"
-            )),
-        )
-    } else {
-        (past(filed + earlier), None)
-    };
-    match reason {
-        None => FoundPlan {
-            carried,
-            to_file: rest,
-            unsure: None,
-        },
-        Some(reason) => FoundPlan {
-            carried,
-            to_file: Vec::new(),
-            unsure: (!rest.is_empty()).then(|| {
-                format!(
-                    "found lines of {step} not known to be filed ({reason}): {}",
-                    rest.join("; ")
-                )
-            }),
-        },
-    }
-}
-
-/// Where a `disputed` escalation's person step comes from (rule 6): exactly
-/// one person step holding the step results.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum PersonStep {
-    /// The epic already has one: nothing owed.
-    InEpic,
-    /// Only the run directory's state has one: carry it into the epic.
-    Carry,
-    /// Neither has one: make it.
-    Make,
-}
-
-/// Rule 6's person step for a `disputed` escalation, given whether the epic
-/// and the run directory's state each hold a person step holding the step.
-#[must_use]
-pub const fn person_step(in_epic: bool, in_run: bool) -> PersonStep {
-    if in_epic {
-        PersonStep::InEpic
-    } else if in_run {
-        PersonStep::Carry
-    } else {
-        PersonStep::Make
-    }
-}
-
-/// Whether the epic already shows what version 58's recorder would make of
-/// `handback` on `step` (rule 4).
-///
-/// That is its state move, its fields (counts kept at the higher value, `red_after`
-/// added, `review=disputed` for a `disputed` escalation), and its approval
-/// row. Found issues and person steps are checked by [`plan_found`] and
-/// [`person_step`]; a `question` or `infra` escalation's row by the caller.
-#[must_use]
-pub fn effects_present(step: &Step, handback: &OwnerHandback, waiting: &[WaitingRow]) -> bool {
-    let holds = |kind: WaitingKind| {
-        waiting
-            .iter()
-            .any(|row| row.kind == kind && row.holds.contains(&step.name))
-    };
-    let landed = matches!(
-        step.state,
-        StepState::Agreed | StepState::Merged | StepState::Done
-    );
-    let moved = match handback.verdict {
-        Verdict::Agreed => landed,
-        Verdict::ReviewRequired => landed && holds(WaitingKind::Approval),
-        Verdict::Merged => matches!(step.state, StepState::Merged | StepState::Done),
-        Verdict::AlreadyDone => matches!(
-            step.state,
-            StepState::Merged | StepState::Done | StepState::Dropped
-        ),
-        Verdict::Escalate | Verdict::More => {
-            handback.blocking.is_none()
-                || handback.mr.is_empty()
-                || !matches!(step.state, StepState::Todo | StepState::Doing)
-        }
-    };
-    let escalated = |kind: &str| {
-        handback
-            .escalate
-            .iter()
-            .any(|item| item.split_whitespace().next() == Some(kind))
-    };
-    moved
-        && (handback.mr.is_empty() || step.mr == handback.mr)
-        && (handback.head.is_empty() || step.head == handback.head)
-        && step.rounds >= handback.rounds
-        && step.blocking >= handback.blocking.unwrap_or(0)
-        && step.other >= handback.other.unwrap_or(0)
-        && step.capped >= handback.capped
-        && step.red_after >= handback.red_after
-        && (!escalated("disputed") || step.review == Review::Disputed)
-}
-
 /// How the state block's migration line begins.
 pub const MIGRATED_PREFIX: &str = "Migrated from protocol 1 at ";
 
@@ -466,34 +184,14 @@ pub fn migrated_steps(line: Option<&str>) -> Vec<String> {
         })
 }
 
-/// One line of `migration.md`, also printed by `migrate` (rule 12).
+/// One line of `migration.md`, also printed by `migrate`.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Line {
-    Recorded {
-        step: String,
-        verdict: String,
-    },
-    RecordedAlready {
-        step: String,
-    },
-    Filed {
-        step: String,
-        issue: String,
-    },
-    Carried {
-        step: String,
-        issue: String,
-    },
     Head {
         step: String,
         pr: String,
         short: String,
         full: String,
-    },
-    Held {
-        step: String,
-        question: String,
-        why: String,
     },
     Review {
         step: String,
@@ -502,19 +200,7 @@ pub enum Line {
         step: String,
         why: String,
     },
-    /// An agreed skill step given its PRs' states on the forge (rule 11):
-    /// written as a `kept` line, and counted as a changed step.
-    Skill {
-        step: String,
-        states: Vec<String>,
-    },
-    /// A skill step that took no PR states, its commit heads cleared
-    /// (rule 11): written as a `kept` line, and counted as a changed step.
-    SkillHeads {
-        step: String,
-    },
-    /// A line kept as it is: a hand-back's `replay` line, an anomaly, or
-    /// why no hand-back was read.
+    /// A warning, kept as it is.
     Note(String),
 }
 
@@ -523,68 +209,34 @@ impl Line {
     #[must_use]
     pub fn render(&self) -> String {
         match self {
-            Self::Recorded { step, verdict } => format!("recorded {step} {verdict}"),
-            Self::RecordedAlready { step } => format!("recorded-already {step}"),
-            Self::Filed { step, issue } => format!("filed {step} {issue}"),
-            Self::Carried { step, issue } => format!("carried {step} {issue}"),
             Self::Head {
                 step,
                 pr,
                 short,
                 full,
             } => format!("head {step} {pr} {short} {full}"),
-            Self::Held {
-                step,
-                question,
-                why,
-            } => format!("held {step} {question} {why}"),
             Self::Review { step } => {
                 format!("review {step}: agreed under protocol 1, no panel evidence")
             }
             Self::Kept { step, why } => format!("kept {step} {why}"),
-            Self::Skill { step, states } => {
-                format!("kept {step} skill: its PRs are {}", states.join(","))
-            }
-            Self::SkillHeads { step } => format!("kept {step} skill: commit heads cleared"),
             Self::Note(text) => text.clone(),
         }
     }
 }
 
-/// `loop-start`'s tab-separated summary line (rule 12): the path of
-/// `migration.md`, then hand-backs recorded, steps changed and steps held.
+/// `migrate`'s tab-separated summary line: the path of `migration.md`, then
+/// the hand-backs recorded, the steps changed and the steps held. An answer
+/// records and holds none.
 #[must_use]
 pub fn summary(file: &str, lines: &[Line]) -> String {
-    let recorded = lines
-        .iter()
-        .filter(|line| matches!(line, Line::Recorded { .. }))
-        .count();
-    let mut changed: Vec<&str> = lines
+    let changed: std::collections::BTreeSet<&str> = lines
         .iter()
         .filter_map(|line| match line {
-            Line::Head { step, .. }
-            | Line::Review { step }
-            | Line::Skill { step, .. }
-            | Line::SkillHeads { step } => Some(step.as_str()),
+            Line::Head { step, .. } | Line::Review { step } => Some(step.as_str()),
             _ => None,
         })
         .collect();
-    changed.sort_unstable();
-    changed.dedup();
-    let mut held: Vec<&str> = lines
-        .iter()
-        .filter_map(|line| match line {
-            Line::Held { step, .. } => Some(step.as_str()),
-            _ => None,
-        })
-        .collect();
-    held.sort_unstable();
-    held.dedup();
-    format!(
-        "migration\t{file}\t{recorded}\t{}\t{}",
-        changed.len(),
-        held.len()
-    )
+    format!("migration\t{file}\t0\t{}\t0", changed.len())
 }
 
 #[cfg(test)]

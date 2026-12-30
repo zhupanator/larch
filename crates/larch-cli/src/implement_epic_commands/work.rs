@@ -176,11 +176,7 @@ fn refuse_step_options(args: &BriefArgs) -> Result<(), String> {
 /// a call unpriced, a successor whose predecessor left no file, and a
 /// template that leaves a value or a successor's line unused.
 pub fn brief(run: &Run, args: &BriefArgs, qref: &str, root: Option<&str>) -> Verb {
-    if run.protocol()? != 2 {
-        return Err(
-            "brief --work is protocol 2's: under protocol 1 a brief names its step".to_owned(),
-        );
-    }
+    run.protocol()?;
     if !args.step.is_empty() {
         return Err("brief --work is refused with --step: give one of them".to_owned());
     }
@@ -320,9 +316,7 @@ fn position(dir: &Path, round: u32, cli: Cli, rows: &[UsageRow]) -> Result<Posit
 /// not answered.
 pub fn work_round(args: &WorkRoundArgs) -> Verb {
     let run = Run::open(&args.run)?;
-    if run.protocol()? != 2 {
-        return Err("work-round is protocol 2's".to_owned());
-    }
+    run.protocol()?;
     question(&run, &args.work)?;
     let dir = run.work_dir(&args.work)?;
     if let Ok(result) = fs::read_to_string(dir.join(work::RESULT_FILE)) {

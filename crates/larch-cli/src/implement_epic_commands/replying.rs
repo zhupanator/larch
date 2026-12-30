@@ -57,12 +57,7 @@ pub fn record(args: &RecordArgs) -> Verb {
         return steps::record(&step_args);
     };
     let run = Run::open(&args.run)?;
-    if run.protocol()? != 2 {
-        return Err(
-            "--reply and --check are protocol 2's: under protocol 1 record reads handback.md alone"
-                .to_owned(),
-        );
-    }
+    run.protocol()?;
     let step = args.step.as_str();
     let dir = run.step_dir(step)?;
     let text = read_file(reply_path)?;
@@ -249,9 +244,7 @@ pub(super) fn jobs_stopped(
 /// Refuses protocol 1, an unsafe step name and a malformed grace override.
 pub fn stop_jobs(args: &StopJobsArgs) -> Verb {
     let run = Run::open(&args.run)?;
-    if run.protocol()? != 2 {
-        return Err("stop-jobs is protocol 2's: under protocol 1 no job is stopped".to_owned());
-    }
+    run.protocol()?;
     let reason = if args.step.is_some() {
         GIVE_UP_STOP_REASON
     } else {

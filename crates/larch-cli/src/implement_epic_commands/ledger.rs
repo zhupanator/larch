@@ -2,11 +2,10 @@
 //! takes, the session's id, start time and binding, `sessions.tsv`, the
 //! continuation, and `loop-end`'s reading of a hand-back.
 //!
-//! Protocol 1 never comes here: its loop keeps version 58's directory,
-//! `sessions` file and lines (see `looping.rs`).
+//! What version 58 left of an epic, protocol 1's, is refused as it is.
 
 use super::{
-    LIMIT_FILE, Run,
+    LIMIT_FILE, Pin, Run,
     allowance::{self, Left, loop_limit},
     binding::{Pace, with_forge},
     bindings::{bindings_dir, state_dir, write_binding},
@@ -15,7 +14,7 @@ use super::{
     looping::loop_dir,
     operator_answers::{hold_ledger, lift_begun, owed, reopen},
     origins::UNMATCHED,
-    read_file, read_unchanged, real_path,
+    pin_of, read_file, read_unchanged, real_path,
     steps::check_continuation_file,
     write_atomic,
 };
@@ -45,7 +44,7 @@ use larch_core::implement_epic::{
     panel_pins::{Cli, ReviewerProbe},
     parse_utc, read_optional,
     records::{gather, parse_costs, to_cents},
-    settings::{ENV_PREFIX, dollars, parse_dollars, parse_protocol},
+    settings::{ENV_PREFIX, dollars, parse_dollars, protocol_1_refused},
     table::{WaitingRow, one_line, parse_waiting_for},
     utc_seconds,
 };
@@ -155,31 +154,12 @@ pub fn v2_loop_dir(scratch: &Path, host: &str, epic: &str) -> PathBuf {
         .join(loop_name(&loop_key(host, epic)))
 }
 
-/// Which loop a `loop-start` belongs to.
+/// The loop a `loop-start` belongs to: its directory, and whether this start
+/// begins a new loop there.
 #[derive(Debug, Eq, PartialEq)]
-pub enum Located {
-    /// A protocol-1 loop in version 58's directory.
-    One(PathBuf),
-    /// A protocol-2 loop; `new_loop` when this start begins a new loop.
-    Two { dir: PathBuf, new_loop: bool },
-}
-
-/// A loop directory's `protocol` pin: none without the file.
-pub(super) fn pin_of(dir: &Path) -> Result<Option<u8>, String> {
-    let path = dir.join("protocol");
-    if !path.exists() {
-        return Ok(None);
-    }
-    let text = read(dir, "protocol");
-    parse_protocol(text.strip_suffix('\n').unwrap_or(&text))
-        .map(Some)
-        .ok_or_else(|| {
-            format!(
-                "{}: `{}` is not a protocol (1 or 2)",
-                path.display(),
-                text.trim_end()
-            )
-        })
+pub struct Located {
+    pub dir: PathBuf,
+    pub new_loop: bool,
 }
 
 fn answered(dir: &Path) -> bool {
@@ -209,8 +189,9 @@ fn running(dir: &Path, rows: &[LedgerRow]) -> Result<bool, String> {
 
 /// Whether version 58's loop in `dir` is still running: never once its
 /// `ended` file is there (#9212 rule 6), whatever its newest hand-back says.
-pub(super) fn v58_dir_running(dir: &Path) -> bool {
-    if dir.join(super::looping::ENDED_FILE).exists() {
+/// larch 59 to 61.4.0 wrote it when they refused such a loop's next start.
+fn v58_dir_running(dir: &Path) -> bool {
+    if dir.join("ended").exists() {
         return false;
     }
     let newest = read(dir, "sessions")
@@ -280,23 +261,25 @@ pub fn resume_tail(dir: &Path, epic: &str, body: Option<&str>) -> [String; 2] {
     [file, left]
 }
 
-/// Find the loop of `epic`, whose forge is on `host`, under `scratch`:
-/// version 58's directory while its loop still runs, else the protocol-2
-/// directory, its loop going on or a new one.
+/// Find the loop of `epic`, whose forge is on `host`, under `scratch`: the
+/// protocol-2 directory, its loop going on or a new one.
 ///
 /// # Errors
-/// Refuses a malformed pin or ledger, and a protocol-2 directory of another
-/// epic.
+/// Refuses a loop of protocol 1 of the epic: version 58's still running in
+/// its own directory, or one pinned to 1 in the other. Refuses a malformed pin
+/// or ledger, a protocol-2 directory that lost its pin, and one of another
+/// epic. Nothing is changed.
 pub fn locate(scratch: &Path, host: &str, epic: &str) -> Result<Located, String> {
     let old = loop_dir(scratch, epic);
     if old.is_dir()
         && read(&old, "epic").trim() == epic
-        && pin_of(&old)? != Some(2)
+        && pin_of(&old)? == Pin::One
         && v58_dir_running(&old)
     {
-        return Ok(Located::One(old));
+        return Err(protocol_1_refused(&old.display().to_string()));
     }
     let dir = v2_loop_dir(scratch, host, epic);
+    let mut new_loop = true;
     if dir.exists() {
         super::relocating::settled(&dir)?;
         let named = read(&dir, "epic").trim().to_owned();
@@ -306,17 +289,38 @@ pub fn locate(scratch: &Path, host: &str, epic: &str) -> Result<Located, String>
                 dir.display()
             ));
         }
-        if pin_of(&dir)? == Some(2) && running(&dir, &ledger(&dir)?)? {
-            return Ok(Located::Two {
-                dir,
-                new_loop: false,
-            });
+        match pin_of(&dir)? {
+            Pin::Two => new_loop = !running(&dir, &ledger(&dir)?)?,
+            Pin::One if dir.join("protocol").exists() => {
+                return Err(protocol_1_refused(&dir.display().to_string()));
+            }
+            // Made ready for its first session, which pins it.
+            Pin::One | Pin::New => {}
         }
     }
-    Ok(Located::Two {
-        dir,
-        new_loop: true,
-    })
+    Ok(Located { dir, new_loop })
+}
+
+/// Refuse a new loop of `epic` in `dir` where only what version 58 left beside
+/// it shows that the epic was begun: one with no state block, no session of
+/// protocol 2, and a loop or run of protocol 1.
+///
+/// # Errors
+/// That refusal.
+pub(super) fn refuse_old_beside(dir: &Path, epic: &str) -> Result<(), String> {
+    let Some(parent) = dir.parent().filter(|_| !dir.join(LEDGER).exists()) else {
+        return Ok(());
+    };
+    let begun = |root: &&PathBuf| {
+        ["sessions", "state.tsv"]
+            .iter()
+            .any(|name| root.join(name).exists())
+            && pin_of(root) == Ok(Pin::One)
+    };
+    match super::cleaning::roots_in(parent, epic).0.iter().find(begun) {
+        Some(old) => Err(protocol_1_refused(&old.display().to_string())),
+        None => Ok(()),
+    }
 }
 
 /// Issue session start time for `epic`, whose key is `key`, under the
@@ -482,8 +486,8 @@ fn check_given(dir: &Path, path: &Path, text: &str, body: &str) -> Result<(), St
     if let Ok(canonical) = fs::canonicalize(root) {
         roots.push(canonical.display().to_string());
     }
-    let steps: Vec<String> = blocks::read_state(body, 2)?.map_or_else(Vec::new, |read| {
-        read.state
+    let steps: Vec<String> = blocks::read_state(body)?.map_or_else(Vec::new, |state| {
+        state
             .table
             .steps
             .into_iter()
@@ -738,7 +742,7 @@ pub fn start_session(
     let _lock = hold_ledger(pace, dir).map_err(|why| format!("{why}: nothing started"))?;
     let mut rows = settled_ledger(dir)?;
     let continuation = choose_continuation(dir, start.epic, start.given, &rows, start.body)?;
-    let state = blocks::read_state(start.body, 2)?.map(|read| read.state);
+    let state = blocks::read_state(start.body)?;
     let steps = state.as_ref().map_or_else(
         || "steps\tnone".to_owned(),
         |state| tabbed(&blocks::steps_line(&state.table)),
@@ -1005,7 +1009,7 @@ pub(super) fn owes_answer(dir: &Path, body: &str) -> Result<bool, String> {
         return Ok(true);
     }
     let answered = Evidence::<Answered>::read(dir)?;
-    let state = blocks::read_state(body, 2)?.map(|read| read.state);
+    let state = blocks::read_state(body)?;
     let open = state.as_ref().map_or(&[][..], |state| &state.waiting);
     for row in open.iter().filter(|row| answerable(row.kind)) {
         // A used one too: the epic still lists its question.
@@ -1512,7 +1516,7 @@ fn is_loop(root: &Path, dir: &Path, epic: &str) -> Result<bool, String> {
         .parent()
         .and_then(Path::parent)
         .is_some_and(|scratch| loop_dir(scratch, epic) == root);
-    Ok(root.join(LEDGER).exists() || (old && pin_of(root)? != Some(2) && !v58_dir_running(root)))
+    Ok(root.join(LEDGER).exists() || (old && pin_of(root)? == Pin::One && !v58_dir_running(root)))
 }
 
 /// Refuse one of `roots`, the epic's directories beside the loop's `dir`, that
@@ -1613,8 +1617,7 @@ pub(super) fn started_in(root: &Path, epic: &str, n: u32, id: &str) -> Result<Op
 /// rows and its person rows (#9408).
 pub fn questions(run: Option<&Path>) -> Vec<WaitingRow> {
     run.map_or_default(|run| {
-        let protocol = parse_protocol(&read(run, "protocol")).unwrap_or(1);
-        parse_waiting_for(&read(run, "waiting.tsv"), protocol)
+        parse_waiting_for(&read(run, "waiting.tsv"), 2)
             .unwrap_or_default()
             .into_iter()
             .filter(|row| answerable(row.kind))
@@ -1728,6 +1731,12 @@ fn conclude_as(
     let limited = loop_limit(dir, &epic, &rows);
     let grants = Evidence::<Grant>::read(dir)?;
     let cancel = cancel || stopped(dir, &rows)?.as_deref() == Some(CANCELLED);
+    // The run whose state the session left is judged by its pin before
+    // anything here changes; what of it can't be read is told below.
+    let handed = handback_run(dir, n);
+    if let Ok(Some(dir)) = session_run(dir, handed.as_deref(), &epic, n, &id) {
+        Run { dir }.protocol()?;
+    }
     remove_asked(dir)?;
     let now = EpicRead::new(&epic, epic_now, relocated.map(|(place, _)| place));
     let left = || match limited {

@@ -185,8 +185,7 @@ pub(super) fn ask_once_locked(
 pub(super) fn recover_holds(run: &Run) -> Result<(), String> {
     let table = run.table()?;
     let mut silent = table.steps.iter().filter(|step| {
-        table.protocol == 2
-            && step.kind == StepKind::Person
+        step.kind == StepKind::Person
             && !step.state.is_finished()
             && waiting::person_holds(&step.note).is_none()
     });
@@ -212,8 +211,7 @@ pub(super) fn let_go(
     name: &str,
 ) -> Result<(), String> {
     let released = table.get(name).is_some_and(|step| {
-        table.protocol == 2
-            && step.kind == StepKind::Person
+        step.kind == StepKind::Person
             && waiting::person_holds(&step.note).is_some_and(|held| held.is_empty())
     });
     if !released {

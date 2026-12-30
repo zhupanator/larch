@@ -258,9 +258,6 @@ pub(super) fn begun(run: &Run, row: &Step) -> Result<Option<Unfinished>, String>
 /// # Errors
 /// As [`read`].
 pub(super) fn hide(run: &Run, table: &mut StateTable) -> Result<(), String> {
-    if table.protocol != 2 {
-        return Ok(());
-    }
     for step in &mut table.steps {
         if let Some(kept) = begun(run, step)? {
             kept.hide(step);
@@ -279,9 +276,7 @@ pub(super) fn keep(
     table: &mut StateTable,
     recorded: Option<&str>,
 ) -> Result<(), String> {
-    if run.protocol()? != 2 {
-        return Ok(());
-    }
+    run.protocol()?;
     let saved = run.saved_table()?;
     for step in &mut table.steps {
         let Some(row) = saved
@@ -963,14 +958,12 @@ fn hold(run: &Run, step: &Step) -> Result<Option<Hold>, String> {
 pub(super) fn held(run: &Run) -> Result<(Vec<String>, Vec<String>), String> {
     let table = run.saved_table()?;
     let (mut steps, mut lines) = (Vec::new(), Vec::new());
-    if table.protocol == 2 {
-        for step in &table.steps {
-            if let Some(hold) = hold(run, step)? {
-                if !hold.asked {
-                    steps.push(step.name.clone());
-                }
-                lines.push(hold.line);
+    for step in &table.steps {
+        if let Some(hold) = hold(run, step)? {
+            if !hold.asked {
+                steps.push(step.name.clone());
             }
+            lines.push(hold.line);
         }
     }
     Ok((steps, lines))
@@ -993,9 +986,7 @@ pub(super) fn refuse_landing(run: &Run, step: &str) -> Result<(), String> {
 }
 
 fn refuse_but(run: &Run, step: &str, free: impl Fn(&Hold) -> bool) -> Result<(), String> {
-    if run.protocol()? != 2 {
-        return Ok(());
-    }
+    run.protocol()?;
     let table = run.saved_table()?;
     let Some(row) = table.get(step) else {
         return Ok(());

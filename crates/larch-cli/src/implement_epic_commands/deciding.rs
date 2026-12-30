@@ -175,9 +175,7 @@ async fn post(
 pub fn decide(args: &DecideArgs) -> Verb {
     let seconds = round_lock_seconds_setting(bindings::env)?;
     let (run, step) = step_of(&args.dir)?;
-    if run.protocol()? != 2 {
-        return Err("decide is protocol 2's: this run is protocol 1".to_owned());
-    }
+    run.protocol()?;
     let table = run.table()?;
     let row = table
         .get(&step)

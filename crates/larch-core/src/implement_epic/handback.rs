@@ -5,8 +5,7 @@
 //! whole before anything changes; any fault changes nothing.
 
 use super::answers::numbered;
-use super::ops::{Op, RunLists, apply, remove};
-use super::table::{Review, StateTable, Step, WaitingKind, WaitingRow, is_change_ref, is_sha};
+use super::table::{Step, WaitingKind, WaitingRow};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub mod compiled;
@@ -48,9 +47,6 @@ impl Verdict {
     }
 }
 
-/// The escalation kinds an owner may raise.
-pub const ESCALATION_KINDS: [&str; 4] = ["disputed", "question", "infra", "stuck"];
-
 /// A validated owner hand-back.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct OwnerHandback {
@@ -68,42 +64,6 @@ pub struct OwnerHandback {
     pub capped: u32,
     pub escalate: Vec<String>,
     pub found: Vec<String>,
-}
-
-const SINGLE_KEYS: [&str; 12] = [
-    "step",
-    "verdict",
-    "mr",
-    "head",
-    "merged",
-    "landing",
-    "done_by",
-    "red_after",
-    "rounds",
-    "blocking",
-    "other",
-    "capped",
-];
-
-/// Single keys, escalations, and found lines.
-type Fields = (BTreeMap<String, String>, Vec<String>, Vec<String>);
-
-/// Split `key: value` lines: single keys once each, `escalate` and `found`
-/// any number of times. Blank lines are skipped. An owner's `note` or `next`
-/// line is refused with where such text goes instead.
-fn key_values(text: &str) -> Result<Fields, String> {
-    let (single, mut repeated) =
-        split_keys(text, &SINGLE_KEYS, &["escalate", "found"]).map_err(|error| {
-            match error.as_str() {
-                "unknown key `note`" | "unknown key `next`" => {
-                    format!("{error}: put notes in the step log with `log --phase note`")
-                }
-                _ => error,
-            }
-        })?;
-    let escalate = repeated.remove("escalate").unwrap_or_default();
-    let found = repeated.remove("found").unwrap_or_default();
-    Ok((single, escalate, found))
 }
 
 /// Single and repeated keys' values.
@@ -172,97 +132,12 @@ fn refs(value: &str) -> Vec<String> {
         .collect()
 }
 
-fn number(value: &str, key: &str) -> Result<u32, String> {
-    value
-        .parse::<u32>()
-        .map_err(|_| format!("`{key}` is not a number: `{value}`"))
-}
-
-fn optional_number(value: &str, key: &str) -> Result<Option<u32>, String> {
-    if value == "-" {
-        Ok(None)
-    } else {
-        number(value, key).map(Some)
-    }
-}
-
 /// Check a hand-back's `step` names `step` and parse its `verdict`.
 fn step_verdict(named: &str, verdict: &str, step: &str) -> Result<Verdict, String> {
     if named != step {
         return Err(format!("the hand-back is for step `{named}`, not `{step}`"));
     }
     Verdict::parse(verdict).ok_or_else(|| format!("unknown verdict `{verdict}`"))
-}
-
-/// Parse and validate an owner hand-back for `step`.
-///
-/// # Errors
-/// Names the first fault; the hand-back must then be rejected whole.
-pub fn parse_owner(text: &str, step: &str) -> Result<OwnerHandback, String> {
-    let (single, escalate, found) = key_values(text)?;
-    let get = |key: &str| single.get(key).map_or("", String::as_str);
-    let verdict = step_verdict(get("step"), get("verdict"), step)?;
-    for item in &escalate {
-        let kind = item.split_whitespace().next().unwrap_or("");
-        if !ESCALATION_KINDS.contains(&kind) {
-            return Err(format!("unknown escalation kind `{kind}`"));
-        }
-    }
-    let optional_text = |key: &str| (get(key) != "-").then(|| get(key).to_owned());
-    let handback = OwnerHandback {
-        step: step.to_owned(),
-        verdict,
-        mr: refs(get("mr")),
-        head: refs(get("head")),
-        merged: refs(get("merged")),
-        landing: optional_text("landing"),
-        done_by: optional_text("done_by"),
-        red_after: number(get("red_after"), "red_after")?,
-        rounds: number(get("rounds"), "rounds")?,
-        blocking: optional_number(get("blocking"), "blocking")?,
-        other: optional_number(get("other"), "other")?,
-        capped: number(get("capped"), "capped")?,
-        escalate,
-        found,
-    };
-    check_owner(&handback)?;
-    Ok(handback)
-}
-
-fn check_owner(handback: &OwnerHandback) -> Result<(), String> {
-    if let Some(pr) = handback.mr.iter().find(|pr| !is_change_ref(pr)) {
-        return Err(format!("`{pr}` is no PR"));
-    }
-    if let Some(sha) = handback
-        .head
-        .iter()
-        .chain(&handback.merged)
-        .find(|sha| !is_sha(sha))
-    {
-        return Err(format!("`{sha}` is no commit SHA"));
-    }
-    if !handback.head.is_empty() && handback.head.len() != handback.mr.len() {
-        return Err("one head per PR".to_owned());
-    }
-    match handback.verdict {
-        Verdict::Agreed | Verdict::Merged | Verdict::ReviewRequired => check_landed(handback),
-        Verdict::Escalate if handback.escalate.is_empty() => {
-            Err("an escalate verdict needs an escalation line".to_owned())
-        }
-        Verdict::AlreadyDone => check_already_done(handback),
-        Verdict::Escalate | Verdict::More => Ok(()),
-    }
-}
-
-fn check_landed(handback: &OwnerHandback) -> Result<(), String> {
-    let verdict = handback.verdict.as_str();
-    if handback.mr.is_empty() || handback.head.is_empty() || handback.blocking.is_none() {
-        return Err(format!("{verdict} needs a PR, a head, and a review"));
-    }
-    if !handback.escalate.is_empty() {
-        return Err(format!("{verdict} carries an escalation"));
-    }
-    check_landing(handback, "merged needs one merge commit per PR")
 }
 
 /// The merge commits and the landing line of a `merged`, `review-required`
@@ -291,19 +166,6 @@ fn check_landing(handback: &OwnerHandback, merged_fault: &str) -> Result<(), Str
     }
 }
 
-fn check_already_done(handback: &OwnerHandback) -> Result<(), String> {
-    let Some(done_by) = &handback.done_by else {
-        return Err("already-done needs done_by".to_owned());
-    };
-    if !is_change_ref(done_by) {
-        return Err(format!("`{done_by}` is no PR"));
-    }
-    if !handback.mr.is_empty() || handback.blocking.is_some() || !handback.escalate.is_empty() {
-        return Err("already-done carries a PR, a review, or an escalation".to_owned());
-    }
-    Ok(())
-}
-
 /// What recording an owner hand-back asks the caller to do next.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Recorded {
@@ -313,80 +175,6 @@ pub struct Recorded {
     pub already_done: Option<String>,
     /// A waiting row to add for a review-required landing.
     pub approval: Option<WaitingRow>,
-}
-
-/// Record a validated owner hand-back in one operation.
-///
-/// It sets the fields
-/// (keeping higher counts, adding `red_after`), marks a disputed review, moves
-/// the step, and takes it off the running list. Nothing changes on a fault.
-///
-/// # Errors
-/// Refuses a move the step's state does not allow.
-pub fn record_owner(
-    table: &mut StateTable,
-    lists: &mut RunLists,
-    handback: &OwnerHandback,
-    since: &str,
-) -> Result<Recorded, String> {
-    let mut copy = table.clone();
-    let mut copy_lists = lists.clone();
-    let name = handback.step.as_str();
-    set_fields(&mut copy, handback)?;
-    let mut recorded = Recorded {
-        lines: Vec::new(),
-        already_done: None,
-        approval: None,
-    };
-    match handback.verdict {
-        Verdict::Agreed | Verdict::Merged | Verdict::ReviewRequired => {
-            move_to_landed(&mut copy, &mut copy_lists, handback)?;
-        }
-        Verdict::AlreadyDone => {
-            let pr = handback.done_by.clone().unwrap_or_default();
-            apply(
-                &mut copy,
-                &mut copy_lists,
-                name,
-                &Op::AlreadyDone(pr.clone()),
-            )?;
-            recorded.already_done = Some(pr);
-        }
-        Verdict::Escalate | Verdict::More => {
-            // A review already ran: a successor resumes in review, not at the first review.
-            let doing = copy
-                .get(name)
-                .is_some_and(|step| step.state == super::table::StepState::Doing);
-            if handback.blocking.is_some()
-                && doing
-                && !copy.get(name).is_some_and(|step| step.mr.is_empty())
-            {
-                apply(&mut copy, &mut copy_lists, name, &Op::Review)?;
-            }
-        }
-    }
-    if handback.verdict == Verdict::ReviewRequired {
-        recorded.approval = Some(approval_row(handback, since));
-    }
-    remove(&mut copy_lists.running, name);
-    *table = copy;
-    *lists = copy_lists;
-    recorded.lines = record_lines(handback);
-    Ok(recorded)
-}
-
-fn set_fields(table: &mut StateTable, handback: &OwnerHandback) -> Result<(), String> {
-    let step = table.get_mut(&handback.step)?;
-    set_kept_fields(step, handback);
-    step.red_after = step.red_after.saturating_add(handback.red_after);
-    if handback
-        .escalate
-        .iter()
-        .any(|item| item.starts_with("disputed"))
-    {
-        step.review = Review::Disputed;
-    }
-    table.validate()
 }
 
 /// Set `mr` and `head` when given, and the counts never fewer than the
@@ -402,23 +190,6 @@ fn set_kept_fields(step: &mut Step, handback: &OwnerHandback) {
     step.blocking = step.blocking.max(handback.blocking.unwrap_or(0));
     step.other = step.other.max(handback.other.unwrap_or(0));
     step.capped = step.capped.max(handback.capped);
-}
-
-fn move_to_landed(
-    table: &mut StateTable,
-    lists: &mut RunLists,
-    handback: &OwnerHandback,
-) -> Result<(), String> {
-    let name = handback.step.as_str();
-    let state = table.get(name).map(|step| step.state);
-    if state != Some(super::table::StepState::Review) {
-        apply(table, lists, name, &Op::Review)?;
-    }
-    apply(table, lists, name, &Op::Agreed)?;
-    if handback.verdict == Verdict::Merged {
-        apply(table, lists, name, &Op::Merged)?;
-    }
-    Ok(())
 }
 
 fn approval_row(handback: &OwnerHandback, since: &str) -> WaitingRow {

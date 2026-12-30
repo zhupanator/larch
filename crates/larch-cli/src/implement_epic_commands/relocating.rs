@@ -8,10 +8,11 @@
 //! it can't read, so a last session with no end is ended here first.
 
 use super::{
-    LoopRelocateArgs, Outcome, Run, Verb,
+    LoopRelocateArgs, Outcome, Pin, Run, Verb,
     account::EpicAccount,
     all_file_names, allowance,
     binding::{Pace, epic_host, normalize_epic, with_forge},
+    check_loop_pin,
     cleaning::{self, CLONES},
     clone::{Git, failed},
     granting, installation,
@@ -19,7 +20,7 @@ use super::{
     ledger::{self, LEDGER, RUN_TSV, Unread, ledger, read_pairs},
     locks,
     migrating::write_body,
-    moving, posting, real_path, recording, recovering, unfinished, write_atomic,
+    moving, pin_of, posting, real_path, recording, recovering, unfinished, write_atomic,
 };
 use larch_adapters::{
     GitRemote, GitUrl, GixRepository, RemoteMutationRequest, runtime::LarchRuntime,
@@ -195,6 +196,7 @@ fn proved(epic: &str, step: Option<&str>, to: &str) -> Result<u64, String> {
 /// is refused where only a `step`'s repository moved: any larch can read the
 /// epic then, and end it.
 fn at_rest(dir: &Path, epic: &str, step: bool) -> Result<(Vec<PathBuf>, Option<u32>), String> {
+    check_loop_pin(dir)?;
     let rows = ledger(dir)?;
     if !granting::protocol_two(dir) || rows.is_empty() {
         return Err(format!("{} holds no loop of protocol 2", dir.display()));
@@ -214,6 +216,13 @@ fn at_rest(dir: &Path, epic: &str, step: bool) -> Result<(Vec<PathBuf>, Option<u
     }
     // A loop of the epic is no run, whatever it is of.
     roots.retain(|root| !root.join(LEDGER).exists());
+    // What version 58 left of the epic stays as it is; a run that lost its pin
+    // refuses the move.
+    for root in std::mem::take(&mut roots) {
+        if pin_of(&root)? != Pin::One {
+            roots.push(root);
+        }
+    }
     for root in &roots {
         let run = Run { dir: root.clone() };
         let (_, key) = run.session();

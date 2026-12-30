@@ -1168,9 +1168,7 @@ fn may_look_at_work(run: &Run) -> bool {
 /// Refuses protocol 1 and a `--confirmed` with no recorded answer.
 pub fn recover(args: &RecoverArgs) -> Verb {
     let run = Run::open(&args.run)?;
-    if run.protocol()? != 2 {
-        return Err("recover is protocol 2's".to_owned());
-    }
+    run.protocol()?;
     let Some(dir) = loop_of(&run) else {
         return Ok(Outcome::ok(vec!["recovered".to_owned()]));
     };

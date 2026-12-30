@@ -3,11 +3,9 @@
 //! run goes on only with those, or is refused before it does anything.
 
 use super::installation_refusal::{Recovery, pin_evidence};
-use super::ledger::{
-    LEDGER, RUN_TSV, choose_continuation, ledger, pin_of, place_holding, read_pairs,
-};
+use super::ledger::{LEDGER, RUN_TSV, choose_continuation, ledger, place_holding, read_pairs};
 use super::version::Release;
-use super::{ImplementEpicCommand, Run, named_run, real_path, write_atomic};
+use super::{ImplementEpicCommand, Pin, Run, named_run, pin_of, real_path, write_atomic};
 #[cfg(not(test))]
 use crate::child_credentials::{Needs, without_credentials};
 use larch_core::{
@@ -637,11 +635,10 @@ pub fn damaged(start: &Start, why: &str) -> String {
 
 /// The run directory beside the loop in `dir`, or beside one that a move of
 /// the epic names, that holds the continuation `file`, at any depth; none for
-/// the epic's own, a file kept elsewhere, or one of a protocol-1 run, which
-/// never kept an installation: its migrated epic begins a new run.
+/// the epic's own and a file kept elsewhere.
 ///
 /// # Errors
-/// Refuses a file whose directory is there and is no run any more, or is
+/// Refuses a run of protocol 1, and a file whose directory is there and is no run any more, or is
 /// another epic's.
 fn run_of_continuation(dir: &Path, epic: &str, file: &str) -> Result<Option<PathBuf>, String> {
     if file == "epic" {
@@ -661,21 +658,11 @@ fn run_of_continuation(dir: &Path, epic: &str, file: &str) -> Result<Option<Path
     if own != epic {
         return Err(format!("the run that wrote {file} is {own}'s"));
     }
-    if protocol_one(&run.dir) {
-        return Ok(None);
-    }
+    run.protocol()?;
     if read_pairs(&run.dir.join(RUN_TSV)).get("epic") != Some(&own) {
         return Err(lost(format!("its {RUN_TSV} names no run of {epic}")));
     }
     Ok(Some(run.dir))
-}
-
-/// Whether the run at `dir` is protocol 1's, and keeps no pin.
-fn protocol_one(dir: &Path) -> bool {
-    let run = Run {
-        dir: dir.to_owned(),
-    };
-    run.protocol() == Ok(1) && !run.exists(INSTALLATION_FILE)
 }
 
 /// Decide which installation a `loop-start` runs with, before it starts,
@@ -1001,7 +988,7 @@ fn place(command: &ImplementEpicCommand) -> Result<Option<Place>, String> {
     let of_loop = |dir: &Path| {
         // Any one of protocol 2's own files marks its loop.
         let two = dir.join(LEDGER).exists() || dir.join(INSTALLATION_FILE).exists();
-        Ok((two || pin_of(dir)? == Some(2)).then(|| Place {
+        Ok((two || pin_of(dir)? == Pin::Two).then(|| Place {
             run: None,
             dir: Some(dir.to_owned()),
         }))
@@ -1033,10 +1020,7 @@ fn place(command: &ImplementEpicCommand) -> Result<Option<Place>, String> {
     let Some(run) = run.and_then(|run| Run::open(run).ok()) else {
         return Ok(None);
     };
-    // A run that keeps a pin is protocol 2's, whatever else it lost.
-    if run.protocol()? == 1 && !run.exists(INSTALLATION_FILE) {
-        return Ok(None);
-    }
+    run.protocol()?;
     let dir = read_pairs(&run.dir.join(RUN_TSV))
         .get("loop")
         .map(PathBuf::from)

@@ -14,14 +14,12 @@ use larch_core::implement_epic::{
         StepInputs, Trip, TripInputs, TripLine, add_loop_line, agent_id, check_priced, cli,
         kept_trip, kept_trip_figure, kept_trip_record, measure, measure_tiered, owner_reading,
         owner_step, parse_carried, parse_trip_line, prices::PriceTable, read_agents_in, rejudge,
-        render_agents, session_kept, session_root, step_tripwire, tripwire, unpriced_trip_line,
+        render_agents, session_kept, session_root, step_tripwire, unpriced_trip_line,
     },
     is_token,
     origins::text_of,
     records::{CostRow, parse_costs},
-    settings::{
-        Settings, TRIPWIRE_CENTS, V58_TRIPWIRE_CENTS, context_tiers, dollars, limits, parse_dollars,
-    },
+    settings::{Settings, TRIPWIRE_CENTS, context_tiers, dollars, limits, parse_dollars},
     table::{StepKind, one_line, parse_list},
     timeline::{self, Context},
     utc_now,
@@ -30,7 +28,6 @@ use larch_core::implement_epic::{
 use serde_json::Value;
 use std::{
     collections::BTreeSet,
-    env,
     ffi::OsString,
     fs,
     io::{BufRead as _, BufReader},
@@ -48,22 +45,6 @@ pub(super) fn mtime(path: &Path) -> Option<i64> {
     i64::try_from(modified.duration_since(UNIX_EPOCH).ok()?.as_secs()).ok()
 }
 
-/// The Claude Code project key of a working directory.
-#[must_use]
-pub fn project_key(cwd: &Path) -> String {
-    cwd.display()
-        .to_string()
-        .chars()
-        .map(|character| {
-            if character.is_ascii_alphanumeric() {
-                character
-            } else {
-                '-'
-            }
-        })
-        .collect()
-}
-
 /// An agent's `.meta.json`, `Null` when it cannot be read.
 fn meta_of(meta: &Path) -> Value {
     fs::read_to_string(meta)
@@ -76,34 +57,6 @@ fn description_of(meta: &Path) -> (String, Option<String>) {
     let value = meta_of(meta);
     let text = |key: &str| value.get(key).and_then(Value::as_str).map(str::to_owned);
     (text("description").unwrap_or_default(), text("toolUseId"))
-}
-
-/// Protocol 1: the session directory whose `subagents/` holds an agent
-/// described `description`, the newest under the current project.
-fn find_newest(description: &str) -> Result<PathBuf, String> {
-    let cwd = env::current_dir().map_err(|error| error.to_string())?;
-    let project = config_dir()?.join("projects").join(project_key(&cwd));
-    let mut best: Option<(i64, PathBuf)> = None;
-    for entry in fs::read_dir(&project)
-        .map_err(|error| format!("{}: {error}", project.display()))?
-        .flatten()
-    {
-        let subagents = entry.path().join("subagents");
-        let Ok(agents) = fs::read_dir(&subagents) else {
-            continue;
-        };
-        let matches = agents.flatten().any(|agent| {
-            let path = agent.path();
-            path.extension().is_some_and(|ext| ext == "json")
-                && description_of(&path).0 == description
-        });
-        let time = mtime(&subagents).unwrap_or(0);
-        if matches && best.as_ref().is_none_or(|(best, _)| time > *best) {
-            best = Some((time, entry.path()));
-        }
-    }
-    best.map(|(_, path)| path)
-        .ok_or_else(|| format!("no transcripts hold an agent described `{description}`"))
 }
 
 /// The Claude Code configuration directory of the selected account:
@@ -256,25 +209,16 @@ pub fn run_transcript(run: &Run) -> Result<PathBuf, String> {
     }
 }
 
-/// The session directory to read: `given` as an explicit local override;
-/// under protocol 2 the run's transcript; under protocol 1 the newest
-/// directory under the current project holding an agent described
-/// `description`.
+/// The session directory to read: `given` as an explicit local override, else
+/// the run's transcript.
 ///
 /// # Errors
 /// Fails when no transcripts can be found or a path breaks the rules.
-pub fn find_transcripts(
-    run: &Run,
-    given: Option<&Path>,
-    description: &str,
-) -> Result<PathBuf, String> {
+pub fn find_transcripts(run: &Run, given: Option<&Path>) -> Result<PathBuf, String> {
     if let Some(dir) = given {
         return Ok(dir.to_path_buf());
     }
-    if run.protocol()? == 2 {
-        return run_transcript(run).map(|path| session_dir_of(&path));
-    }
-    find_newest(description)
+    run_transcript(run).map(|path| session_dir_of(&path))
 }
 
 /// The `.meta.json` files of every agent under a session directory.
@@ -894,7 +838,6 @@ pub fn recorded_agents(key: &str, epic: &str, gaps: &mut Vec<String>) -> Vec<Str
 /// A session's priced agents, the loop driver, and the session directory read.
 pub struct SessionCosts {
     pub rows: Vec<AgentRow>,
-    pub driver: Option<AgentRow>,
     pub dir: PathBuf,
     /// What may be missing that belongs to no one row.
     pub gaps: Vec<String>,
@@ -964,17 +907,13 @@ pub fn price_table(settings: &Settings) -> Result<PriceTable, String> {
     }
 }
 
-/// The prices the run's protocol uses, read once per command: protocol 1
-/// the compiled-in table, protocol 2 the prices file.
+/// The prices of the prices file, read once per command.
 ///
 /// # Errors
-/// Fails when the run's protocol or its prices file cannot be read.
+/// Fails when the run is not protocol 2's or the prices file cannot be read.
 pub fn pricing(run: &Run, settings: &Settings) -> Result<Pricing, String> {
-    if run.protocol()? == 2 {
-        price_table(settings).map(Pricing::Table)
-    } else {
-        Ok(Pricing::Compiled)
-    }
+    run.protocol()?;
+    price_table(settings).map(Pricing::Table)
 }
 
 /// The names of the run's steps, so a step's agent whose description a
@@ -1003,7 +942,7 @@ pub fn session_costs(
     pricing: &Pricing,
 ) -> Result<SessionCosts, String> {
     let (session, key) = run.session();
-    let dir = find_transcripts(run, transcripts, &format!("session {session}"))?;
+    let dir = find_transcripts(run, transcripts)?;
     let (files, mut gaps) = agent_files(&dir);
     let all = read_agents_in(&files, pricing, &step_names(run)?);
     let recorded = recorded_agents(&key, &run.epic(), &mut gaps);
@@ -1023,7 +962,6 @@ pub fn session_costs(
     gaps.extend(cli.gaps);
     Ok(SessionCosts {
         rows,
-        driver,
         dir,
         gaps,
         under_way: cli.under_way,
@@ -1216,22 +1154,16 @@ pub fn price_session(
     #[cfg(test)]
     PRICINGS.with(|count| count.set(count.get() + 1));
     let found = session_costs(run, transcripts, pricing)?;
-    let loop_row = if run.protocol()? == 2 {
-        Some(super::loop_driver::at_checkpoint(run, pricing, now)?)
-    } else {
-        None
-    };
+    let loop_row = super::loop_driver::at_checkpoint(run, pricing, now)?;
     keep_rows(run, &found.rows)?;
-    let loop_row = loop_row.as_ref().and_then(super::loop_driver::LoopRow::row);
-    let trip = judge(run, settings, &found, loop_row);
+    let trip = judge(run, settings, &found, loop_row.row());
     Ok((trip.lines, trip.tripped))
 }
 
-/// The tripwire over the session's costs at the run's limit, with
-/// protocol 2's `loop` line when `loop_row` is given, whose gaps the verdict
-/// names and no average holds; its lines kept.
-/// Protocol 1 judges version 58's averages; protocol 2 each step's own
-/// cost across the run's sessions (#9354).
+/// The tripwire over the session's costs at the run's limit, with the `loop`
+/// line when `loop_row` is given, whose gaps the verdict names and no average
+/// holds; its lines kept. It judges each step's own cost across the run's
+/// sessions (#9354).
 #[must_use]
 pub fn judge(
     run: &Run,
@@ -1246,17 +1178,13 @@ pub fn judge(
         loop_missing: loop_row.map_or_default(|row| row.gaps.clone()),
         ..trip_inputs(run)
     };
-    let mut trip = if run.protocol() == Ok(2) {
-        step_tripwire(
-            rows,
-            &inputs,
-            &step_inputs(run),
-            limit,
-            settings.tripwire_steps,
-        )
-    } else {
-        tripwire(rows, &inputs, limit, settings.tripwire_steps)
-    };
+    let mut trip = step_tripwire(
+        rows,
+        &inputs,
+        &step_inputs(run),
+        limit,
+        settings.tripwire_steps,
+    );
     if let Some(row) = loop_row {
         add_loop_line(&mut trip.lines, row.cost);
     }
@@ -1268,38 +1196,29 @@ pub fn judge(
     trip
 }
 
-/// The run's limit in cents: under protocol 2 the run's own `tripwire`
-/// file when it holds one, else the setting, else the protocol's default.
+/// The run's limit in cents: the run's own `tripwire` file when it holds one,
+/// else the setting, else the default.
 #[must_use]
 pub fn limit_cents(run: &Run, settings: &Settings) -> u64 {
-    if run.protocol() != Ok(2) {
-        return settings.tripwire_cents.unwrap_or(V58_TRIPWIRE_CENTS);
-    }
     parse_dollars(&run.read(super::ledger::TRIPWIRE))
         .filter(|cents| *cents > 0)
         .or(settings.tripwire_cents)
         .unwrap_or(TRIPWIRE_CENTS)
 }
 
-/// Protocol 2: keep the session's last tripwire lines, for `tripwire` and
+/// Keep the session's last tripwire lines, for `tripwire` and
 /// `loop-end` to read without pricing.
 pub fn keep_lines(run: &Run, lines: &[String]) {
-    if run.protocol() == Ok(2) {
-        let _ = run.write("trip-lines", &(lines.join("\n") + "\n"));
-    }
+    let _ = run.write("trip-lines", &(lines.join("\n") + "\n"));
 }
 
-/// Record a trip, or a session that could not be priced. Protocol 1 writes
-/// the empty `tripped` marker. Protocol 2 creates the `tripped` record
-/// exclusively with one line, so the first trip is kept whole and a later
-/// one leaves it.
+/// Record a trip, or a session that could not be priced: the `tripped` record
+/// is created exclusively with one line, so the first trip is kept whole and
+/// a later one leaves it.
 ///
 /// # Errors
 /// Fails on a file error other than the record existing.
 pub fn keep_trip(run: &Run, line: &str) -> Result<(), String> {
-    if run.protocol()? != 2 {
-        return run.write("tripped", "\n");
-    }
     let path = run.path("tripped");
     match fs::OpenOptions::new()
         .write(true)
@@ -1339,9 +1258,7 @@ pub fn keep_verdict(run: &Run, lines: &[String]) -> Result<(), String> {
 /// the last pricing's lines.
 pub fn tripwire_verb(args: &TripwireArgs) -> Verb {
     let run = Run::open(&args.run)?;
-    if run.protocol()? != 2 {
-        return Err("tripwire is protocol 2's".to_owned());
-    }
+    run.protocol()?;
     let last: Vec<String> = run.read("trip-lines").lines().map(str::to_owned).collect();
     let Some(text) = &args.set else {
         if last.is_empty() {
@@ -1431,11 +1348,8 @@ pub fn price(args: &PriceArgs) -> Verb {
 pub fn context(args: &ContextArgs) -> Verb {
     let run = Run::open(&args.run)?;
     let settings = Run::settings()?;
-    let protocol = run.protocol()?;
+    run.protocol()?;
     if let Some(step) = &args.step {
-        if protocol != 2 {
-            return Err("context --step is protocol 2's; pass --description".to_owned());
-        }
         let reading = owner_context(&run, step, args.transcripts.as_deref())?;
         return Ok(Outcome::ok(vec![format!(
             "{} {} {} {}",
@@ -1454,28 +1368,22 @@ pub fn context(args: &ContextArgs) -> Verb {
     } else {
         settings.context
     };
-    let dir = find_transcripts(&run, args.transcripts.as_deref(), description)?;
+    let dir = find_transcripts(&run, args.transcripts.as_deref())?;
     let steps = step_names(&run)?;
     let rows = read_agents_in(&agent_files(&dir).0, &pricing(&run, &settings)?, &steps);
-    let line = if protocol == 2 && !args.driver {
+    let line = if !args.driver {
         measure_tiered(&rows, description, context_tiers(env_var)?, limit, &steps)
     } else {
         measure(&rows, description, limit)
     }
     .ok_or_else(|| format!("no agent described `{description}`"))?;
-    if args.driver && line.starts_with("hand-back") {
-        if run.protocol()? == 2 {
-            // Protocol 2 keeps the first drain's time and context, once.
-            if !run.exists("draining") {
-                let context = line.split(' ').nth(1).unwrap_or("0");
-                run.write(
-                    "draining",
-                    &format!("{}\t{context}\n", larch_core::implement_epic::utc_now()),
-                )?;
-            }
-        } else {
-            run.write("draining", "\n")?;
-        }
+    // The first drain's time and context are kept, once.
+    if args.driver && line.starts_with("hand-back") && !run.exists("draining") {
+        let context = line.split(' ').nth(1).unwrap_or("0");
+        run.write(
+            "draining",
+            &format!("{}\t{context}\n", larch_core::implement_epic::utc_now()),
+        )?;
     }
     Ok(Outcome::ok(vec![line]))
 }
@@ -1492,7 +1400,7 @@ pub fn owner_context(run: &Run, step: &str, transcripts: Option<&Path>) -> Resul
     }
     let tiers = context_tiers(env_var)?;
     let settings = Run::settings()?;
-    let dir = find_transcripts(run, transcripts, &format!("{step} own"))?;
+    let dir = find_transcripts(run, transcripts)?;
     // Another agent's price or tier has no part in this reading (#9526).
     let rows = read_agents_in(
         &agent_files(&dir).0,
@@ -1547,9 +1455,7 @@ pub(super) fn first_context_line(
 /// as [`super::job_answer`] says.
 pub fn job_wait(args: &JobWaitArgs) -> Verb {
     let run = Run::open(&args.run)?;
-    if run.protocol()? != 2 {
-        return Err("wait is protocol 2's; wait with bgjob wait".to_owned());
-    }
+    run.protocol()?;
     if !is_token(&args.job) {
         return Err(format!("`{}` is no job name", args.job));
     }
@@ -1695,16 +1601,12 @@ pub async fn watch_once(
     winding_down: bool,
 ) -> Result<Outcome, String> {
     let start = pace.now();
-    let two = run.protocol()? == 2;
-    // Protocol 2 prices at the wait's start, then every WATCH_SECONDS.
-    let mut priced_at = if two { None } else { Some(start) };
+    run.protocol()?;
+    // Priced at the wait's start, then every WATCH_SECONDS.
+    let mut priced_at: Option<i64> = None;
     let pricing = pricing(run, settings);
     // Unread, a fixer's work moves no deadline: its owner is late sooner.
-    let session = if two {
-        find_transcripts(run, transcripts, "").ok()
-    } else {
-        None
-    };
+    let session = find_transcripts(run, transcripts).ok();
     loop {
         let now = pace.now();
         let last_wake = run.read("last-wake").trim().parse().ok();
@@ -1720,11 +1622,9 @@ pub async fn watch_once(
         }
         // The steps that go on without an owner are watched with the owners
         // (#9828).
-        if two {
-            let lines = super::advancing::watched(run, now, settings.wake_seconds)?;
-            if !lines.is_empty() {
-                return Ok(Outcome::ok(lines));
-            }
+        let lines = super::advancing::watched(run, now, settings.wake_seconds)?;
+        if !lines.is_empty() {
+            return Ok(Outcome::ok(lines));
         }
         match event {
             Event::Late(late) => {
@@ -1743,7 +1643,7 @@ pub async fn watch_once(
             return Ok(Outcome::ok(notices));
         }
         let every = i64::try_from(settings.watch_seconds).unwrap_or(60);
-        if two && priced_at.is_none_or(|at| now - at >= every) {
+        if priced_at.is_none_or(|at| now - at >= every) {
             priced_at = Some(now);
             let priced = pricing.as_ref().map_err(Clone::clone).and_then(|pricing| {
                 price_session(run, transcripts, settings, pricing, pace.now_millis())
@@ -1752,26 +1652,6 @@ pub async fn watch_once(
             if !winding_down {
                 match priced {
                     Ok((lines, true)) => return Ok(Outcome::with_code(lines, EXIT_TRIPWIRE)),
-                    Ok(_) => {}
-                    Err(why) => {
-                        return Ok(Outcome::with_code(
-                            vec![format!("unpriced {why}")],
-                            EXIT_UNPRICED,
-                        ));
-                    }
-                }
-            }
-        } else if !two && priced_at.is_some_and(|at| now - at >= every) {
-            priced_at = Some(now);
-            if !run.exists("tripped") {
-                let priced = pricing.as_ref().map_err(Clone::clone).and_then(|pricing| {
-                    price_session(run, transcripts, settings, pricing, pace.now_millis())
-                });
-                match priced {
-                    Ok((lines, true)) => {
-                        run.write("tripped", "\n")?;
-                        return Ok(Outcome::with_code(lines, EXIT_TRIPWIRE));
-                    }
                     Ok(_) => {}
                     Err(why) => {
                         return Ok(Outcome::with_code(
@@ -1791,9 +1671,6 @@ pub async fn watch_once(
 
 pub fn watch(args: &WatchArgs) -> Verb {
     let run = Run::open(&args.run)?;
-    if args.tripped && run.protocol()? != 2 {
-        return Err("watch --tripped is protocol 2's".to_owned());
-    }
     let settings = Run::settings()?;
     let runtime =
         larch_adapters::runtime::LarchRuntime::new().map_err(|error| error.to_string())?;

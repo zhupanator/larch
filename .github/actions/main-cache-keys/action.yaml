@@ -67,7 +67,7 @@ outputs:
     description: Exact coverage dependency cache key.
     value: ${{ steps.keys.outputs.coverage-target }}
   coverage-target-fallback:
-    description: Coverage dependency cache prefix for pull requests and for `CI` on main; empty otherwise.
+    description: Coverage dependency cache prefix for pull requests and pushes to main in `CI`; empty otherwise.
     value: ${{ steps.keys.outputs.coverage-target-fallback }}
   compile-state:
     description: Prefix of the keys of main's compile state. The part of the tests and the commit follow it.
@@ -91,7 +91,7 @@ outputs:
     description: Exact pruned target/debug cache key.
     value: ${{ steps.keys.outputs.rust-lint-deps }}
   rust-lint-deps-fallback:
-    description: Pruned target/debug cache prefix for pull requests and for `CI` on main; empty otherwise.
+    description: Pruned target/debug cache prefix for pull requests and pushes to main in `CI`; empty otherwise.
     value: ${{ steps.keys.outputs.rust-lint-deps-fallback }}
   rust-policy:
     description: Exact trusted main Rust policy cache key.

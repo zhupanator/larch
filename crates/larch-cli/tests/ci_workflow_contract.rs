@@ -1053,6 +1053,17 @@ fn only_the_main_publisher_saves_rust_dependency_caches() {
         let uses = action.matches("actions/cache").count();
         assert_eq!(uses, restores + saves, "{path}");
     }
+    // The fallback is always the one of main-cache-keys, or none.
+    let restore = read(".github/actions/restore-rust-lint-deps/action.yaml");
+    assert!(restore.contains("        restore-keys: ${{ inputs.fallback-key }}\n"));
+    let state = read(".github/workflows/main-compile-state.yaml");
+    assert_contains_all(
+        &state,
+        &[
+            "          fallback-key: ${{ steps.main-cache-keys.outputs.rust-lint-deps-fallback }}\n",
+            "          COVERAGE_TARGET_CACHE_FALLBACK_KEY: ${{ steps.main-cache-keys.outputs.coverage-target-fallback }}\n",
+        ],
+    );
     assert_contains_all(
         save,
         &[

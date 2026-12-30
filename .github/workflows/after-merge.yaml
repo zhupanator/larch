@@ -125,8 +125,8 @@ jobs:
         if: ${{ !cancelled() && steps.larch.outcome == 'success' && matrix.part == 'generated' }}
         run: scripts/larch.sh checks contains-pins --every-pin
 
-  # This harness alone compiles something: the tests of larch-lint. They need no
-  # `larch`, so they don't wait for `build`.
+  # The one harness that needs a build with Cargo, of larch-lint's tests. They need
+  # no `larch`, so they don't wait for `build`.
   prompt-text:
     runs-on: ubuntu-24.04
     timeout-minutes: 15

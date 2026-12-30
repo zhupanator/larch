@@ -161,7 +161,7 @@ coverage action. Both compile the checked-out `main` commit from an empty target
 directory, remove workspace products, and save the result. They run no test and
 read no artifact or cache from a pull request. They hold only `contents: read`.
 A coverage cache above its limit fails the job. The Cargo-input, coverage-tool, and `trusted-main-rust-policy`
-classes stay unpublished there, so CI downloads those inputs. No pull-request artifact substitutes for a trusted producer.
+classes stay unpublished there, so CI downloads the first two. No pull-request artifact substitutes for a trusted producer.
 
 The `Main compile state` workflow saves rustc's incremental state of the three
 builds of test programs and of Clippy, one for each part and commit, under keys that hold the

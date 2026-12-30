@@ -285,7 +285,7 @@ except for branches that start with `receipt-proof/`. There the check reports, f
 a receipt alone; CI's own jobs give the nine as well while the branch has them.
 
 GitHub gives reported checks to the oldest CI run of a head, and only those in
-the newest run count. CI runs again at the same head after a new label or a
+the newest run count. CI runs again at the same head after a
 reopened pull request. Until #10070, that needs a person: delete the older run
 that holds the checks (`gh run delete`), and start the check again.
 

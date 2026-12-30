@@ -957,17 +957,20 @@ normal manual run to publish compiler output.
 
 ### CI Rust gates
 
-Every event runs all Rust jobs. The stable required `rust-coverage` status passes
+Every event runs all jobs `rust-full-*`, but for the staging of cache candidates,
+which only a merge-group run has. The stable required `rust-coverage` status passes
 only when all of them succeeded: the three builds of the test programs, every
 matrix cell of the three shard jobs, the parallel `rust-full-policy` job, the
 doctests, the comparison with the installed Git, and the job that prepares the
 programs for the report, whose commit it checks. In a merge-group run it requires
-the job that stages the cache candidates too. Those jobs take the programs of their
-own run and commit alone. The aggregate requires the coverage counters of each
-of them before it applies the combined line gate to one report.
+the staging of the cache candidates too. The jobs that run test programs take those
+of their own run and commit alone. The aggregate requires the coverage counters of
+each shard and of the policy job before it applies the combined line gate to one
+report.
 The separately required `rust-gate` requires lint, dependency policy and the same
 jobs, but for the cache candidates, without waiting for `rust-coverage`. A failed,
-cancelled or skipped job fails either status.
+cancelled or skipped job fails either status. A push to `main` has no `rust-gate`:
+there `after-merge` runs lint and dependency policy.
 
 ### The claim on the repair of a red default branch
 

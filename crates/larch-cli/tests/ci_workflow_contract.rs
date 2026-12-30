@@ -269,7 +269,7 @@ fn a_required_rust_check_refuses_each_job_that_did_not_do_its_work() {
         );
         let mut cases = Vec::new();
         let mut meant = Vec::new();
-        for event in ["pull_request", "push", "merge_group"] {
+        for event in ["pull_request", "push", "merge_group", "workflow_dispatch"] {
             let expected = |job: &str| {
                 let runs = job != "rust-full-cache-candidates" || event == "merge_group";
                 if runs { "success" } else { "skipped" }.to_owned()

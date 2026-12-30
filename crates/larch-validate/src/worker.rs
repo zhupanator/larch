@@ -651,7 +651,7 @@ mod tests {
                     .to_owned(),
                 _ if line.contains("refs/heads/main") => format!("{COMMIT}\trefs/heads/main"),
                 _ if line.starts_with("git ls-remote") && pushed.get() => {
-                    format!("{COMMIT}\trefs/larch-validated/v2-all/{TREE}\n")
+                    format!("{COMMIT}\trefs/larch-validated/v1-all/{TREE}\n")
                 }
                 _ if line.ends_with("^{tree}") => TREE.to_owned(),
                 _ if line.starts_with("git rev-parse") => COMMIT.to_owned(),

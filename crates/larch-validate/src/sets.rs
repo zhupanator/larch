@@ -53,36 +53,40 @@ pub struct Mark<'a> {
     pub set: Set,
 }
 
+/// What a line of the list says, or what is wrong with it.
+fn mark_of(line: &str) -> Result<Mark<'_>, &'static str> {
+    let mut words = line.split('\t');
+    let mut word = || words.next().filter(|word| !word.trim().is_empty());
+    let (Some(program), Some(test), Some(set), Some(_reason), None) =
+        (word(), word(), word(), word(), word())
+    else {
+        return Err("not a program, a test, a set and a reason");
+    };
+    // It becomes an argument, and a part of an expression for nextest.
+    let is_name = |byte: u8| byte.is_ascii_alphanumeric() || b"_:-/".contains(&byte);
+    if !program.bytes().chain(test.bytes()).all(is_name) || test.starts_with('-') {
+        return Err("no name of a program or a test");
+    }
+    let set = Set::ALL.into_iter().find(|one| one.mark() == set);
+    let set = set.ok_or("the set is not mac, pr or merge")?;
+    Ok(Mark { program, test, set })
+}
+
 /// The lines of `list`, sorted by program and test, each once.
 pub fn marks(list: &str) -> Result<Vec<Mark<'_>>, String> {
-    let mut marks: Vec<Mark<'_>> = Vec::new();
-    for (index, line) in list.lines().enumerate() {
-        if line.starts_with('#') {
-            continue;
-        }
-        let wrong = |what: &str| format!("test-sets.tsv, line {}: {what}: {line}", index + 1);
-        let columns: Vec<&str> = line.split('\t').collect();
-        let [program, test, set, reason] = columns[..] else {
-            return Err(wrong("not four columns"));
-        };
-        let plain = |word: &str| {
-            !word.is_empty()
-                && word
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || b"_:-/".contains(&byte))
-        };
-        if !plain(program) || !plain(test) || test.starts_with('-') || reason.trim().is_empty() {
-            return Err(wrong("no program, test or reason"));
-        }
-        let set = Set::ALL.into_iter().find(|one| one.mark() == set);
-        let set = set.ok_or_else(|| wrong("the set is not mac, pr or merge"))?;
-        if marks
-            .last()
-            .is_some_and(|last| (last.program, last.test) >= (program, test))
-        {
-            return Err(wrong("not sorted, or there twice"));
-        }
-        marks.push(Mark { program, test, set });
+    let lines = (1..).zip(list.lines());
+    let marks = lines
+        .filter(|(_, line)| !line.starts_with('#'))
+        .map(|(number, line)| {
+            mark_of(line).map_err(|why| format!("test-sets.tsv, line {number}: {why}: {line}"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let key = |mark: &Mark| (mark.program.to_owned(), mark.test.to_owned());
+    if let Some([_, second]) = marks.array_windows().find(|[a, b]| key(a) >= key(b)) {
+        return Err(format!(
+            "test-sets.tsv: not sorted, or there twice: {}",
+            second.test
+        ));
     }
     Ok(marks)
 }
@@ -134,10 +138,11 @@ mod tests {
             }])
         );
         for (list, why) in [
-            ("a/a\tb\tpr", "four columns"),
-            ("a/a\tb\tpr\t \n", "reason"),
-            ("a/a\t--b\tpr\tslow\n", "no program, test"),
-            ("a/a\tb c\tpr\tslow\n", "no program, test"),
+            ("a/a\tb\tpr", "a reason"),
+            ("a/a\tb\tpr\t \n", "a reason"),
+            ("a/a\t--b\tpr\tslow\n", "no name"),
+            ("a/a\tb c\tpr\tslow\n", "no name"),
+            ("a/a\tb\tpr\tslow\tmore\n", "a reason"),
             ("a/a\tb\tlinux\tslow\n", "mac, pr or merge"),
             ("a/a\tb\tpr\tslow\na/a\tb\tmerge\tslow\n", "twice"),
             ("a/a\tc\tpr\tslow\na/a\tb\tpr\tslow\n", "not sorted"),

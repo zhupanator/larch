@@ -3,7 +3,7 @@
 /// The version of what a full validation checks. It is part of the name of a
 /// receipt. Raise it when a check is added, removed or changed in a way that
 /// the validated tree itself does not show, such as another tool version.
-pub const CONTRACT: &str = "v2";
+pub const CONTRACT: &str = "v1";
 
 /// The namespace of the receipts, on the remote that the branch goes to.
 pub const RECEIPTS: &str = "refs/larch-validated";

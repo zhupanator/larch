@@ -280,12 +280,17 @@ impl SourceFile {
 
 /// A repository snapshot whose files are current non-ignored regular files.
 pub struct Repository {
-    root: PathBuf,
+    snapshot: Arc<Snapshot>,
     paths: Vec<RepoPath>,
+}
+
+struct Snapshot {
+    root: PathBuf,
     committed_paths: Vec<RepoPath>,
     sources: BTreeMap<RepoPath, SourceFile>,
     bash_syntax: BTreeMap<RepoPath, OnceLock<Result<Arc<tree_sitter::Tree>, String>>>,
     command_registry_analysis: OnceLock<Arc<CommandRegistryAnalysis>>,
+    package_prefixes: AnalysisCache<Option<BTreeSet<String>>>,
 }
 
 impl Repository {
@@ -335,19 +340,67 @@ impl Repository {
             }
         }
         Ok(Self {
-            root,
+            snapshot: Arc::new(Snapshot {
+                root,
+                committed_paths: committed,
+                sources,
+                bash_syntax,
+                command_registry_analysis: OnceLock::new(),
+                package_prefixes: AnalysisCache::new(),
+            }),
             paths,
-            committed_paths: committed,
-            sources,
-            bash_syntax,
-            command_registry_analysis: OnceLock::new(),
         })
+    }
+
+    /// The same snapshot in parts of about `bytes` of source each. A part lists
+    /// only its own paths in [`Self::paths`], but still reads every file.
+    pub(crate) fn parts(&self, bytes: usize) -> Vec<Self> {
+        let mut parts = Vec::new();
+        let mut paths = Vec::new();
+        let mut held = 0;
+        for path in &self.paths {
+            paths.push(path.clone());
+            held += self
+                .snapshot
+                .sources
+                .get(path)
+                .map_or(0, |source| source.bytes.len());
+            if held >= bytes {
+                parts.push(std::mem::take(&mut paths));
+                held = 0;
+            }
+        }
+        if !paths.is_empty() || parts.is_empty() {
+            parts.push(paths);
+        }
+        parts
+            .into_iter()
+            .map(|paths| Self {
+                snapshot: Arc::clone(&self.snapshot),
+                paths,
+            })
+            .collect()
+    }
+
+    /// Return the sorted paths of the whole snapshot, also in a part of it.
+    pub(crate) fn all_paths(&self) -> impl Iterator<Item = &RepoPath> {
+        self.snapshot.sources.keys()
+    }
+
+    /// Return the directories of the workspace's packages, which `read` finds.
+    pub(crate) fn package_prefixes(
+        &self,
+        read: impl FnOnce(&Path) -> Result<Option<BTreeSet<String>>, LintError>,
+    ) -> Result<Arc<Option<BTreeSet<String>>>, LintError> {
+        self.snapshot
+            .package_prefixes
+            .get_or_init(|| read(self.root()))
     }
 
     /// Return the canonical repository root.
     #[must_use]
     pub fn root(&self) -> &Path {
-        &self.root
+        &self.snapshot.root
     }
 
     /// Return sorted repository-relative paths.
@@ -361,13 +414,13 @@ impl Repository {
     /// Unlike [`Self::paths`], this includes files omitted by sparse checkout.
     #[must_use]
     pub fn committed_paths(&self) -> &[RepoPath] {
-        &self.committed_paths
+        &self.snapshot.committed_paths
     }
 
     /// Return whether a repository-relative path is recorded in Git's index.
     #[must_use]
     pub fn is_committed(&self, path: &RepoPath) -> bool {
-        self.committed_paths.binary_search(path).is_ok()
+        self.snapshot.committed_paths.binary_search(path).is_ok()
     }
 
     /// Read one snapshotted regular file as UTF-8.
@@ -377,7 +430,8 @@ impl Repository {
     /// Returns an error when `path` is absent from the validated snapshot or
     /// its snapshotted bytes are not UTF-8.
     pub fn read_utf8(&self, path: &RepoPath) -> Result<Arc<str>, LintError> {
-        self.sources
+        self.snapshot
+            .sources
             .get(path)
             .ok_or_else(|| LintError::new(format!("{path}: path is not tracked")))?
             .utf8(path)
@@ -395,7 +449,7 @@ impl Repository {
         path: &RepoPath,
         missing_message: impl Into<String>,
     ) -> Result<Arc<str>, LintError> {
-        if self.paths.binary_search(path).is_err() {
+        if !self.snapshot.sources.contains_key(path) {
             return Err(LintError::new(missing_message));
         }
         self.read_utf8(path)
@@ -407,7 +461,8 @@ impl Repository {
     ///
     /// Returns an error when `path` is absent from the validated snapshot.
     pub fn read_bytes(&self, path: &RepoPath) -> Result<Arc<[u8]>, LintError> {
-        self.sources
+        self.snapshot
+            .sources
             .get(path)
             .map(|source| Arc::clone(&source.bytes))
             .ok_or_else(|| LintError::new(format!("{path}: path is not tracked")))
@@ -419,14 +474,15 @@ impl Repository {
     ///
     /// Returns an error when `path` is not tracked or its source cannot be parsed.
     pub fn bash_syntax(&self, path: &RepoPath) -> Result<Arc<tree_sitter::Tree>, LintError> {
-        self.cached_syntax(path, &self.bash_syntax, parse_bash)
+        self.cached_syntax(path, &self.snapshot.bash_syntax, parse_bash)
     }
 
     /// Return the shared command-registry facts for this immutable snapshot.
     #[must_use]
     pub(crate) fn command_registry_analysis(&self) -> Arc<CommandRegistryAnalysis> {
         Arc::clone(
-            self.command_registry_analysis
+            self.snapshot
+                .command_registry_analysis
                 .get_or_init(|| Arc::new(CommandRegistryAnalysis::new())),
         )
     }

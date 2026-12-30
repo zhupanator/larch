@@ -5,10 +5,13 @@ use std::{
         Mutex,
         atomic::{AtomicUsize, Ordering},
     },
-    time::Instant,
+    time::{Duration, Instant},
 };
 
-use crate::repository::Repository;
+use crate::{
+    repository::Repository,
+    syntax::{forget_spans, parse_each_file_once},
+};
 
 /// Stable process outcomes for the lint command.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -226,6 +229,15 @@ pub trait Rule: Sync {
         RuleDispatchPriority::Normal
     }
 
+    /// Whether the findings in a file depend on no other file that
+    /// [`Repository::paths`] lists.
+    ///
+    /// The runner then checks the repository in parts, and parses a Rust file
+    /// once for all such rules.
+    fn checks_each_file_alone(&self) -> bool {
+        false
+    }
+
     /// Check one validated repository snapshot.
     ///
     /// # Errors
@@ -294,8 +306,11 @@ impl RuleRegistry<'static> {
 
 const MAX_PARALLEL_RULES: usize = 4;
 
+/// The source in one part of the repository, for the rules that check each file
+/// alone: small enough to share out evenly and to hold the trees of.
+const PART_BYTES: usize = 1 << 20;
+
 struct CompletedRule {
-    index: usize,
     name: &'static str,
     elapsed_milliseconds: u128,
     result: Result<RuleOutput, LintError>,
@@ -333,37 +348,69 @@ pub fn run<'rule>(
     Ok(report)
 }
 
+/// What one worker does at a time.
+enum Task {
+    /// One rule for the whole repository.
+    Rule(usize),
+    /// Every rule that checks each file alone, for one part of the repository.
+    Part(usize),
+}
+
+struct CompletedTask {
+    index: usize,
+    part: usize,
+    elapsed: Duration,
+    result: Result<RuleOutput, LintError>,
+}
+
 fn run_rules(repository: &Repository, rules: &[&dyn Rule]) -> Vec<CompletedRule> {
-    let worker_count = rules.len().min(MAX_PARALLEL_RULES);
-    if worker_count == 0 {
+    if rules.is_empty() {
         return Vec::new();
     }
-    let schedule = schedule_rule_indices(rules);
+    let alone: Vec<usize> = (0..rules.len())
+        .filter(|index| rules[*index].checks_each_file_alone())
+        .collect();
+    let parts = if alone.is_empty() {
+        Vec::new()
+    } else {
+        repository.parts(PART_BYTES)
+    };
+    let schedule: Vec<Task> = schedule_rule_indices(rules)
+        .into_iter()
+        .filter(|index| !alone.contains(index))
+        .map(Task::Rule)
+        .chain((0..parts.len()).map(Task::Part))
+        .collect();
     let next = AtomicUsize::new(0);
-    let completed = Mutex::new(Vec::with_capacity(rules.len()));
+    let completed = Mutex::new(Vec::new());
+    let check = |index: usize, part: usize, repository: &Repository| {
+        let started = Instant::now();
+        let result = rules[index].check(repository);
+        completed
+            .lock()
+            .expect("rule completion lock is not poisoned")
+            .push(CompletedTask {
+                index,
+                part,
+                elapsed: started.elapsed(),
+                result,
+            });
+    };
     std::thread::scope(|scope| {
-        for _ in 0..worker_count {
+        for _ in 0..schedule.len().min(MAX_PARALLEL_RULES) {
             scope.spawn(|| {
-                loop {
-                    let scheduled = next.fetch_add(1, Ordering::Relaxed);
-                    let Some(index) = schedule.get(scheduled).copied() else {
-                        break;
-                    };
-                    let Some(rule) = rules.get(index).copied() else {
-                        break;
-                    };
-                    let started = Instant::now();
-                    let result = rule.check(repository);
-                    let elapsed_milliseconds = started.elapsed().as_millis();
-                    completed
-                        .lock()
-                        .expect("rule completion lock is not poisoned")
-                        .push(CompletedRule {
-                            index,
-                            name: rule.name(),
-                            elapsed_milliseconds,
-                            result,
-                        });
+                while let Some(task) = schedule.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    match task {
+                        Task::Rule(index) => {
+                            check(*index, 0, repository);
+                            forget_spans();
+                        }
+                        Task::Part(part) => parse_each_file_once(|| {
+                            for index in &alone {
+                                check(*index, *part, &parts[*part]);
+                            }
+                        }),
+                    }
                 }
             });
         }
@@ -371,8 +418,39 @@ fn run_rules(repository: &Repository, rules: &[&dyn Rule]) -> Vec<CompletedRule>
     let mut completed = completed
         .into_inner()
         .expect("rule completion lock is not poisoned");
-    completed.sort_by_key(|completed_rule| completed_rule.index);
-    completed
+    completed.sort_by_key(|task| (task.index, task.part));
+    join_parts(rules, completed)
+}
+
+/// Join what a rule said about each part, in the order of the parts. A rule that
+/// failed on a part has failed, with its first error.
+fn join_parts(rules: &[&dyn Rule], tasks: Vec<CompletedTask>) -> Vec<CompletedRule> {
+    let mut joined: Vec<(usize, Duration, Result<RuleOutput, LintError>)> = Vec::new();
+    for task in tasks {
+        match joined.last_mut() {
+            Some((index, elapsed, result)) if *index == task.index => {
+                *elapsed += task.elapsed;
+                match (result, task.result) {
+                    (Ok(output), Ok(more)) => {
+                        output.findings.extend(more.findings);
+                        output.warnings.extend(more.warnings);
+                        output.contract_lines.extend(more.contract_lines);
+                    }
+                    (result @ Ok(_), error @ Err(_)) => *result = error,
+                    (Err(_), _) => {}
+                }
+            }
+            _ => joined.push((task.index, task.elapsed, task.result)),
+        }
+    }
+    joined
+        .into_iter()
+        .map(|(index, elapsed, result)| CompletedRule {
+            name: rules[index].name(),
+            elapsed_milliseconds: elapsed.as_millis(),
+            result,
+        })
+        .collect()
 }
 
 fn schedule_rule_indices(rules: &[&dyn Rule]) -> Vec<usize> {
@@ -457,6 +535,7 @@ mod tests {
 
     use super::{Finding, LintError, Rule, RuleDispatchPriority, RuleOutput, RuleRegistry};
     use crate::repository::{Git, Repository};
+    use crate::syntax::RustSyntax;
 
     #[derive(Debug)]
     struct FixtureRule;
@@ -531,6 +610,93 @@ mod tests {
             temporary.path(),
         )
         .expect("discover fixture repository")
+    }
+
+    /// Finds each path that the repository lists, and how many it lists.
+    struct ListedPaths {
+        alone: bool,
+        fails_on: &'static str,
+    }
+
+    impl Rule for ListedPaths {
+        fn name(&self) -> &'static str {
+            "listed-paths"
+        }
+
+        fn description(&self) -> &'static str {
+            "fixture rule that lists paths"
+        }
+
+        fn checks_each_file_alone(&self) -> bool {
+            self.alone
+        }
+
+        fn check(&self, repository: &Repository) -> Result<RuleOutput, LintError> {
+            let listed = repository.paths().len();
+            let mut findings = Vec::new();
+            for path in repository.paths() {
+                if path.as_str() == self.fails_on {
+                    return Err(LintError::new(format!("{path} fails")));
+                }
+                let read = RustSyntax::parse(path.as_str(), &repository.read_utf8(path)?)?;
+                let line = u32::try_from(read.file().items.len()).expect("line");
+                findings.push(Finding::new(
+                    path.as_str(),
+                    line,
+                    format!("one of {listed}"),
+                ));
+            }
+            assert_eq!(repository.all_paths().count(), 3);
+            Ok(RuleOutput::from_findings(findings))
+        }
+    }
+
+    #[test]
+    fn a_rule_that_checks_each_file_alone_sees_every_file_in_some_part() {
+        let temporary = tempfile::tempdir().expect("tempdir");
+        for (name, items) in [("a.rs", 1), ("b.rs", 2), ("c.rs", 3)] {
+            // Each file fills a part.
+            let source = format!(
+                "{}//{}\n",
+                "mod m;\n".repeat(items),
+                "x".repeat(super::PART_BYTES)
+            );
+            std::fs::write(temporary.path().join(name), source).expect("write fixture");
+        }
+        let git = ThreeFiles(temporary.path().to_path_buf());
+        let repository = Repository::discover(&git, temporary.path()).expect("discover");
+        let run = |alone, fails_on| {
+            let rule = ListedPaths { alone, fails_on };
+            super::run(&repository, [&rule as &dyn Rule]).map(|report| {
+                assert_eq!(report.rule_timings().len(), 1);
+                let findings = report.findings().iter().map(ToString::to_string);
+                findings.collect::<Vec<_>>()
+            })
+        };
+
+        let whole = run(false, "").expect("whole");
+        assert_eq!(
+            whole,
+            ["a.rs:1: one of 3", "b.rs:2: one of 3", "c.rs:3: one of 3"]
+        );
+        let parts = run(true, "").expect("parts");
+        assert_eq!(
+            parts,
+            ["a.rs:1: one of 1", "b.rs:2: one of 1", "c.rs:3: one of 1"]
+        );
+        assert_eq!(run(true, "b.rs"), Err(LintError::new("b.rs fails")));
+    }
+
+    struct ThreeFiles(PathBuf);
+
+    impl Git for ThreeFiles {
+        fn repository_root(&self, _cwd: &Path) -> Result<PathBuf, LintError> {
+            Ok(self.0.clone())
+        }
+
+        fn tracked_paths(&self, _root: &Path) -> Result<Vec<u8>, LintError> {
+            Ok(b"a.rs\0b.rs\0c.rs\0".to_vec())
+        }
     }
 
     #[test]

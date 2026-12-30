@@ -27,7 +27,8 @@ pub(super) fn selected_rust_sources(
 ) -> Result<Vec<&RepoPath>, LintError> {
     let selector = PathSelector::new(&["**/*.rs"], &["**/target/**"])?;
     let paths = selector.select(repository);
-    let Some(package_prefixes) = workspace_package_prefixes(repository.root())? else {
+    let package_prefixes = repository.package_prefixes(workspace_package_prefixes)?;
+    let Some(package_prefixes) = package_prefixes.as_ref() else {
         return Ok(paths);
     };
     Ok(paths

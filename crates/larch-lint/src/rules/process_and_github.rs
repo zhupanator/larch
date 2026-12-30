@@ -125,6 +125,10 @@ impl Rule for ProcessRule {
         PROCESS_DESCRIPTION
     }
 
+    fn checks_each_file_alone(&self) -> bool {
+        true
+    }
+
     fn check(&self, repository: &Repository) -> Result<RuleOutput, LintError> {
         Ok(RuleOutput::from_findings(check_repository(
             repository,
@@ -143,6 +147,10 @@ impl Rule for GitHubRule {
 
     fn description(&self) -> &'static str {
         GITHUB_DESCRIPTION
+    }
+
+    fn checks_each_file_alone(&self) -> bool {
+        true
     }
 
     fn check(&self, repository: &Repository) -> Result<RuleOutput, LintError> {

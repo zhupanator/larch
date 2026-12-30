@@ -81,6 +81,10 @@ impl Rule for CodexExecAuthRule {
         DESCRIPTION
     }
 
+    fn checks_each_file_alone(&self) -> bool {
+        true
+    }
+
     fn check(&self, repository: &Repository) -> Result<RuleOutput, LintError> {
         let mut findings = Vec::new();
         let vendors = Vendors::registered(repository)?;
@@ -272,7 +276,7 @@ impl Vendors {
     fn registered(repository: &Repository) -> Result<Self, LintError> {
         let mut vendors = Self::default();
         let mut crate_present = false;
-        for path in repository.paths() {
+        for path in repository.all_paths() {
             crate_present |= path.as_str() == REGISTRY_CRATE;
             if path.as_str().starts_with(REGISTRY) && has_lowercase_extension(path.as_str(), "rs") {
                 let source = repository.read_utf8(path)?;

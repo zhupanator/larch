@@ -3327,6 +3327,8 @@ mod tests {
         install_larch(|_, _| Err("no larch".to_owned()));
         let code = run_final_summary(root, "approved");
         assert_eq!(code, std::process::ExitCode::from(1));
+        let issues = fs::read_to_string(root.join("execution-issues.md")).expect("issues");
+        assert_eq!(issues, "Warning: render_final_summary_main failed\n");
         assert!(!root.join(".design-step-final-summary-result.env").exists());
         clear_hooks();
     }

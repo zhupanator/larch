@@ -2506,6 +2506,11 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         let _guard = arm_plugin_root(&tmp);
         install_test_larch(|_cwd, _root, _args| Ok(out(0, "NEXT_ACTION=continue\n")));
+        fs::write(
+            tmp.path().join("session-env.sh"),
+            "LARCH_DYNAMIC_ARCHETYPES_MAX=1\n",
+        )
+        .unwrap();
         let observed = Arc::new(Mutex::new(Vec::new()));
         let sink = Arc::clone(&observed);
         install_test_larch_deadline_observer(move |args, timeout| {
@@ -2521,9 +2526,7 @@ mod tests {
         let _ = step5_resume_worker(tmp.path(), "1", "", false);
         let _ = run_step6_composite("false");
 
-        let mut observed = observed.lock().unwrap();
-        observed.retain(|(command, _)| !command.starts_with("timing "));
-        assert_eq!(observed.len(), 3);
+        let observed = observed.lock().unwrap();
         for (needle, budget_s) in [
             ("--starting-round 1", STEP5_REVIEW_BUDGET_S),
             ("--starting-round 2", STEP5_RESUME_BUDGET_S),
@@ -2601,17 +2604,15 @@ mod tests {
     fn step5_resume_worker_continue_path_runs_next_round() {
         let tmp = TempDir::new().unwrap();
         let _guard = arm_plugin_root(&tmp);
-        install_test_larch(|_c, _r, args| match arg_at(args, 0).as_str() {
-            "implement" => Ok(out(0, "NEXT_ACTION=continue\n")),
-            "review-and-fix" => Ok(out(0, "ROUND=3\n")),
-            other => {
-                assert_eq!(other, "timing");
-                Ok(out(0, ""))
-            }
-        });
+        let calls = record_larch("NEXT_ACTION=continue\nROUND=3\n");
         let (rc, text) = step5_resume_worker(tmp.path(), "2", "", true);
         assert_eq!(rc, 0);
         assert!(text.contains("ROUND=3"));
+        let calls = std::mem::take(&mut *calls.lock().unwrap());
+        let at = |words: &str| calls.iter().position(|call| call.contains(words));
+        let commit = at("implement commit-route --site step5-resume-handoff");
+        let review = at("--starting-round 3");
+        assert!(commit.is_some() && commit < review, "{calls:?}");
     }
 
     #[test]

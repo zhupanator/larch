@@ -87,12 +87,6 @@ impl RunLogTreeBuilder {
         self
     }
 
-    #[must_use]
-    pub fn client_repo(mut self, client_repo: impl Into<String>) -> Self {
-        self.client_repo = client_repo.into();
-        self
-    }
-
     /// Build the named fixture without touching process-global state.
     ///
     /// # Errors

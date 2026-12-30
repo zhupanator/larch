@@ -465,8 +465,13 @@ fn compiled(root: &Path, affected: &BTreeSet<String>, left_out: &[Mark]) -> [Ste
         Step::new(name, root, &argv)
     };
     let clippy = root.join("target/validate/clippy").display().to_string();
-    let compiler = [checks::compiler(&root.join("target/validate/quick"))];
-    let build = step("build", "test", &["--all-features", "--locked", "--no-run"]);
+    // As a setting of Cargo's it doesn't reach the tests, nor what they build.
+    let [config, own] = &checks::own_compiler();
+    let build = step(
+        "build",
+        "test",
+        &["--all-features", "--locked", "--no-run", config, own],
+    );
     let mut steps = [
         step(
             "clippy",
@@ -487,7 +492,6 @@ fn compiled(root: &Path, affected: &BTreeSet<String>, left_out: &[Mark]) -> [Ste
             root,
             &build.argv.iter().map(String::as_str).collect::<Vec<_>>(),
         )
-        .with_env(&compiler)
         .after(&[TURN]),
         step(
             "tests",
@@ -496,12 +500,13 @@ fn compiled(root: &Path, affected: &BTreeSet<String>, left_out: &[Mark]) -> [Ste
                 "--all-features",
                 "--locked",
                 "--no-fail-fast",
+                config,
+                own,
                 "--",
                 "--test-threads",
                 &threads,
             ],
         )
-        .with_env(&compiler)
         .after(&["build"]),
     ];
     steps[2].argv.extend(skipping(left_out));
@@ -771,7 +776,9 @@ mod tests {
         // That a step waits for all it needs is a test of `run.rs`.
         assert_eq!(steps[2].needs, ["build"]);
         // With another compiler `tests` would build all of larch again.
-        assert_eq!(steps[1].env, steps[2].env);
+        let own = checks::own_compiler();
+        let has = |step: &Step| step.argv.windows(2).any(|two| *two == own);
+        assert_eq!(steps.each_ref().map(has), [false, true, true]);
         let mark = Mark {
             program: "larch-a/larch",
             test: "a::b",

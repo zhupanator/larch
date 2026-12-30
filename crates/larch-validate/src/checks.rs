@@ -174,35 +174,47 @@ fn coverage_settings(root: &Path) -> [(String, String); 5] {
 /// this off. It is the one switch.
 const FRONT_END_THREADS: u32 = 8;
 
-/// Where the program is that Cargo starts in the place of rustc for the crates of larch.
-/// Cargo takes what comes from another path for another build. So this one and a plain
-/// `cargo test` keep their output side by side. If they shared it, each would throw the
-/// other's compiler state away, since the options are different.
-pub fn compiler(directory: &Path) -> (String, String) {
-    let program = directory.join("rustc").display().to_string();
-    pair("RUSTC_WORKSPACE_WRAPPER", program)
+/// The arguments by which Cargo starts another program in the place of rustc, for the
+/// crates of larch. Cargo takes what comes from another path for another build. So this
+/// one and a plain `cargo test` keep their output side by side. If they shared it, each
+/// would throw the other's compiler state away, since the options are different.
+/// As a variable of the environment it would reach the tests, and what they build.
+pub fn own_compiler() -> [String; 2] {
+    let program = compiler(FRONT_END_THREADS);
+    let setting = format!("build.rustc-workspace-wrapper='{program}'");
+    ["--config".to_owned(), setting]
 }
 
-/// `argv`, which builds, with the threads. They are an unstable part of rustc, like in
-/// CI: this is why the compiler gets a time limit, and why a failed build is followed by
-/// one as usual. That one goes on from the same path, so it repeats what failed and
-/// what needs it, and nothing else. Look here when the toolchain changes.
+fn compiler(threads: u32) -> String {
+    format!("target/validate/rustc-{threads}")
+}
+
+/// `argv`, which builds with `own_compiler`, with the threads. They are an unstable part
+/// of rustc, like in CI. So the compiler gets a time limit, and a build that failed is
+/// done as usual. That one goes on from the same path, so it repeats what failed and what
+/// needs it, and nothing else. No feature that is unstable, or was, gets through. Look
+/// here when the toolchain changes.
 pub fn in_parallel(name: &str, root: &Path, argv: &[&str]) -> Step {
+    with_threads(FRONT_END_THREADS, name, root, argv)
+}
+
+fn with_threads(threads: u32, name: &str, root: &Path, argv: &[&str]) -> Step {
     let script = r#"compiler() {
-        mkdir -p "${RUSTC_WORKSPACE_WRAPPER%/*}"
-        printf '#!/bin/sh\n%s\n' "$1" > "$RUSTC_WORKSPACE_WRAPPER"
-        chmod +x "$RUSTC_WORKSPACE_WRAPPER"
+        mkdir -p "${own%/*}"
+        printf '#!/bin/sh\n%s\n' "$1" > "$own.new"
+        chmod +x "$own.new"
+        mv -f "$own.new" "$own"
     }
-    threads="$1"; shift
+    own="$1"; threads="$2"; shift 2
     if [ "$threads" -gt 0 ]; then
-        compiler "RUSTC_BOOTSTRAP=1 exec perl -e 'alarm shift; exec @ARGV or exit 126' 240 \"\$@\" -Zthreads=$threads -Zallow-features="
+        compiler "RUSTC_BOOTSTRAP=1 exec perl -e 'alarm shift; exec @ARGV or exit 126' 240 \"\$@\" -Zthreads=$threads -Zallow-features= -Fstable-features"
         if "$@"; then exit 0; fi
         echo "the build failed with $threads threads; now as usual" >&2
     fi
     compiler 'exec "$@"'
     exec "$@""#;
-    let threads = FRONT_END_THREADS.to_string();
-    let mut whole = vec!["sh", "-ec", script, "compile", &threads];
+    let (own, threads) = (compiler(threads), threads.to_string());
+    let mut whole = vec!["sh", "-ec", script, "compile", &own, &threads];
     whole.extend_from_slice(argv);
     Step::new(name, root, &whole)
 }
@@ -311,7 +323,7 @@ fn instrumented(places: &Places) -> Vec<Step> {
     // The new file shares its blocks with the old one where the disk can do so.
     // Cargo names the programs of this build in `$2`, for the coverage report.
     let build = "cargo test --workspace --all-features --locked --no-run \
-             --message-format=json-render-diagnostics > \"$2\"
+             \"$3\" \"$4\" --message-format=json-render-diagnostics > \"$2\"
          mkdir -p \"${1%/*}\"; rm -f \"$1\"; built=target/llvm-cov-target/debug/larch
          cp -c \"$built\" \"$1\" 2>/dev/null || cp \"$built\" \"$1\"";
     let plugin = places.request.join("plugin").display().to_string();
@@ -343,11 +355,15 @@ fn instrumented(places: &Places) -> Vec<Step> {
             .with_env(&uncounted)
             .after(&["build"])
     };
-    let own_compiler = [compiler(&root.join("target/validate"))];
+    let [config, wrapper] = &own_compiler();
+    let mut list = suite::LIST.to_vec();
+    list.extend([config.as_str(), wrapper]);
     let compile = in_parallel(
         "build",
         root,
-        &["sh", "-ec", build, "build", &larch, &programs],
+        &[
+            "sh", "-ec", build, "build", &larch, &programs, config, wrapper,
+        ],
     );
     let compile: Vec<&str> = compile.argv.iter().map(String::as_str).collect();
     vec![
@@ -367,7 +383,6 @@ fn instrumented(places: &Places) -> Vec<Step> {
             .after(&FETCHES[..1]),
         old_compiler_state(root, COMPILER_STATE_MIB).after(&FETCHES[..1]),
         counted("build", root, &compile)
-            .with_env(&own_compiler)
             .after(&["old-profiles", "old-compiler-state"]),
         counted("policy-scan", root, &["scripts/larch.sh", "lint", "all"])
             .with_env(&runtime)
@@ -398,7 +413,7 @@ fn instrumented(places: &Places) -> Vec<Step> {
             "through_make -k -o test-prompt-text test-harnesses HARNESS_LARCH=\"$LARCH_BINARY\"",
         ),
         // It names the test programs, which then run in its place.
-        counted(TESTS, root, &suite::LIST).with_env(&own_compiler).of_kind(Kind::Lists)
+        counted(TESTS, root, &list).of_kind(Kind::Lists)
         // Some tests depend on time, so nothing compiles beside them.
         .after(&["clippy", "build"]),
         Step::new(
@@ -616,31 +631,28 @@ esac
     #[test]
     fn a_build_that_fails_with_the_threads_is_repeated_without_them() {
         let _alone = starts();
-        let home = tempfile::tempdir().expect("home");
+        let home = tempfile::Builder::new().prefix("a b").tempdir();
+        let home = home.expect("home");
         let rustc = home.path().join("compiler");
-        // What Cargo does: the wrapper gets the compiler and its arguments.
-        let cargo = "\"$RUSTC_WORKSPACE_WRAPPER\" \"$1\" 'a b'";
-        for (body, code, calls) in [
-            ("", 0, "a b -Zthreads=8 -Zallow-features= 1\n"),
-            (
-                "[ \"$#\" = 1 ] || kill -9 $$",
-                0,
-                "a b -Zthreads=8 -Zallow-features= 1\na b \n",
-            ),
-            ("exit 5", 5, "a b -Zthreads=8 -Zallow-features= 1\na b \n"),
+        let with = "a b -Zthreads=8 -Zallow-features= -Fstable-features 1\n";
+        let both = format!("{with}a b \n");
+        for (threads, body, code, calls) in [
+            (8, "", 0, with),
+            (8, "[ \"$#\" = 1 ] || kill -9 $$", 0, &both),
+            (8, "exit 5", 5, &both),
+            (0, "exit 5", 5, "a b \n"),
         ] {
-            let calls_file = home.path().join("calls");
-            let _ = fs::remove_file(&calls_file);
+            let told = home.path().join("calls");
+            let _ = fs::remove_file(&told);
             let script = "#!/bin/sh\necho \"$* $RUSTC_BOOTSTRAP\" >> \"${0%/*}/calls\"\n";
             fs::write(&rustc, format!("{script}{body}\n")).expect("a compiler");
             fs::set_permissions(&rustc, fs::Permissions::from_mode(0o755)).expect("mode");
-            let argv = ["sh", "-c", cargo, "cargo", &rustc.display().to_string()];
-            let step = in_parallel("build", home.path(), &argv).with_env(&[
-                compiler(&home.path().join("own")),
-                pair("RUSTC_BOOTSTRAP", ""),
-            ]);
-            assert_eq!(ended(&step), Some(code), "{body}");
-            assert_eq!(fs::read_to_string(&calls_file).expect("calls"), calls);
+            // As Cargo does it: the program gets the compiler and its arguments.
+            let (own, rustc) = (compiler(threads), rustc.display().to_string());
+            let step = with_threads(threads, "build", home.path(), &[&own, &rustc, "a b"]);
+            let step = step.with_env(&[pair("RUSTC_BOOTSTRAP", "")]);
+            assert_eq!(ended(&step), Some(code), "{threads} {body}");
+            assert_eq!(fs::read_to_string(&told).expect("calls"), calls);
         }
     }
 
@@ -921,10 +933,9 @@ esac
         for name in ["build", "tests-and-doctests"] {
             assert_eq!(set(name, "CARGO_TARGET_DIR"), own);
             // With another compiler Cargo would build all of larch again.
-            let compiler = Some("/clone/target/validate/rustc".to_owned());
-            assert_eq!(set(name, "RUSTC_WORKSPACE_WRAPPER"), compiler);
+            let step = steps.iter().find(|step| step.name == name).expect("a step");
+            assert!(step.argv.ends_with(&own_compiler()), "{name}");
         }
-        assert_eq!(set("clippy", "RUSTC_WORKSPACE_WRAPPER"), None);
     }
 
     #[test]

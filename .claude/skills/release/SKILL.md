@@ -361,12 +361,6 @@ command to go on with. Then repeat only the asset fence, once. It finds the arch
 draft and dispatches the workflow with the archive already there. If that fails
 too, stop and show the operator the failed step of the run.
 
-The first release after v61.3.1 is the first real proof of a signing that starts
-before the upload. In that release, tell the operator the times of `upload` and
-`signing workflow` from the job log, and whether the workflow's step "Wait for the
-archive in the draft Release and download it" found the archive soon after the
-upload had ended. Remove this paragraph after that release.
-
 To give up a running build, for example one whose log already shows a failure,
 stop it with Bash `timeout: 330000`. Never signal its processes yourself:
 

@@ -55,12 +55,13 @@ Each step starts as soon as the steps it needs have passed, so most of them run
 at the same time:
 
 1. `gitleaks` over the commits that a push would add, and over the files.
-   Nothing else starts before it has passed.
+   Only the fetch of the crates and the removal of old profiles and compiler
+   state run beside it. Nothing else starts before it has passed.
 2. Every linter of CI, at CI's versions, with formatting. All of them run, so
    every lint problem shows at once.
 3. The fetch of the crates, that `Cargo.lock` is up to date, and the fetch of the
    advisories.
-4. Once the crates are there, Clippy and one build for coverage. Once the
+4. Once the crates are there and the scans have passed, Clippy and one build for coverage. Once the
    advisories are too, the dependency policy.
 5. With that build, all at once: the policy scan, `agent-sync`, `contains-pins`,
    plugin and bootstrap validation, the shell harnesses, and the tests that

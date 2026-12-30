@@ -27,7 +27,8 @@ fn pair(name: &str, value: impl Into<String>) -> (String, String) {
     (name.to_owned(), value.into())
 }
 
-/// The names of `secret_scans`. Nothing else starts before they have passed.
+/// The names of `secret_scans`. What starts before they have passed takes a few seconds
+/// and publishes nothing.
 const SCANS: [&str; 3] = ["secrets", "secrets-of-octopus-merges", "secrets-in-files"];
 
 /// The secret scans of the commits after `base`, and of the files at `head`.
@@ -115,9 +116,10 @@ fn dependencies(places: &Places, head: &str) -> Vec<Step> {
             crates,
             places.root,
             &["sh", "-ec", fetch, "fetch", &copy, head],
-        )
-        .after(&SCANS),
-        Step::new("dependency-settings", places.root, &["sh", "-ec", settings]).after(&[crates]),
+        ),
+        Step::new("dependency-settings", places.root, &["sh", "-ec", settings])
+            .after(&SCANS)
+            .after(&[crates]),
         Step::new(
             advisories,
             places.root,
@@ -151,6 +153,7 @@ fn uninstrumented(places: &Places) -> Vec<Step> {
         // Clippy and the build use the crates, and nothing else that is fetched.
         with_make("clippy", places, "through_make rust-clippy", &[])
             .with_env(&plain)
+            .after(&SCANS)
             .after(&FETCHES[..1]),
     ]
 }
@@ -319,10 +322,11 @@ fn instrumented(places: &Places) -> Vec<Step> {
         )
             .with_env(profiles)
             // Whatever build directory the caller's Cargo is set to.
-            .with_env(&[pair("CARGO_LLVM_COV_TARGET_DIR", &target)])
-            .after(&FETCHES[..1]),
-        old_compiler_state(root, COMPILER_STATE_MIB).after(&FETCHES[..1]),
+            .with_env(&[pair("CARGO_LLVM_COV_TARGET_DIR", &target)]),
+        old_compiler_state(root, COMPILER_STATE_MIB),
         counted("build", root, &["sh", "-ec", build, "build", &larch, &programs])
+            .after(&SCANS)
+            .after(&FETCHES[..1])
             .after(&["old-profiles", "old-compiler-state"]),
         counted("policy-scan", root, &["scripts/larch.sh", "lint", "all"])
             .with_env(&runtime)
@@ -650,7 +654,7 @@ esac
     }
 
     #[test]
-    fn a_step_needs_only_steps_before_it_and_all_of_them_need_the_secret_scans() {
+    fn a_step_needs_only_steps_before_it_and_all_but_a_few_need_the_secret_scans() {
         let steps = every_step();
         for (at, step) in steps.iter().enumerate() {
             for need in &step.needs {
@@ -660,9 +664,10 @@ esac
                     step.name
                 );
             }
-            let scan = SCANS.contains(&step.name.as_str());
+            let few = ["crates", "old-profiles", "old-compiler-state"];
+            let beside = SCANS.iter().chain(&few).any(|one| *one == step.name);
             let after = before(&steps, &step.name);
-            assert_eq!(!scan, SCANS.iter().all(|one| after.contains(*one)));
+            assert_eq!(!beside, SCANS.iter().all(|one| after.contains(*one)));
         }
     }
 

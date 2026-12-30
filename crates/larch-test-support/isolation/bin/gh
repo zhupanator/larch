@@ -1,0 +1,8 @@
+#!/bin/sh
+# What larch asks for a login. The installed `gh` gives this answer too in a
+# test's empty home, but takes 30 ms of processor time.
+case "$*" in
+"auth token"*) echo "no oauth token found for github.com" >&2; exit 1 ;;
+esac
+echo "A test tried to start the installed gh $*, which it did not make." >&2
+exit 97

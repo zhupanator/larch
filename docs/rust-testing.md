@@ -255,9 +255,10 @@ and all objects are in one pack. Return ids from `build`, never paths. A file ou
 folder is refused. Don't prepare what a test asks of loose objects or of the dates
 of a repository's files, since a copy has others.
 
-An integration test may build its setup with the real `git`: call
-`installed_git(directory, arguments)` inside `build`, so it runs once a process.
-It reads no settings but the repository's. Write what names the test's own folder,
+An integration test builds its setup with the in-process `git` too: under nextest
+each test is a process, so `prepared` saves no start of a program there. A step
+that the in-process `git` doesn't have goes to `installed_git(directory,
+arguments)`, which reads no settings but the repository's. Write what names the test's own folder,
 such as an environment file, after `prepared` returned, and install a program there
 with `write_program`.
 
@@ -671,7 +672,8 @@ it starts, gets:
   TLS. The clients of `reqwest` don't read it on a Mac, and load nothing when they
   are built;
 - a `PATH` on which refusing stand-ins for `claude`, `codex` and Cursor's
-  executables come first. They exit with 97.
+  executables come first. They exit with 97. So does the one for `gh`, except that
+  it tells larch, which asks it for a login, that there is none.
 
 Never start a built test executable directly: it then has your home and
 accounts, and one test's call went to the real Cursor by the operator's own

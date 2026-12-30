@@ -17,7 +17,7 @@ mod recorded_support;
 use std::{
     env, fs,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::{Command},
 };
 
 use recorded_support::{NormalizationRule, RecordedCase, Program, SeedFile, assert_recorded_case};
@@ -337,15 +337,7 @@ fn recorded_design_terminal_contract() {
 }
 
 fn git(repo: &Path, arguments: &[&str]) {
-    let status = Command::new("git")
-        .args(arguments)
-        .current_dir(repo)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .expect("git should run");
-    assert!(status.success(), "git {arguments:?} failed");
+    larch_test_support::git(repo, arguments);
 }
 
 #[test]

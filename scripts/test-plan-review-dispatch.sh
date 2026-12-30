@@ -45,9 +45,10 @@ for argument in "$@"; do
     previous="$argument"
 done
 [[ -n "$out" ]]
-printf '%s\n' "$*" >>"$(dirname "$out")/launch-argv.log"
-fail_once="$(dirname "$out")/FAIL-ONCE-$(basename "$out")"
-fail_always="$(dirname "$out")/FAIL-$(basename "$out")"
+folder="${out%/*}"
+printf '%s\n' "$*" >>"$folder/launch-argv.log"
+fail_once="$folder/FAIL-ONCE-${out##*/}"
+fail_always="$folder/FAIL-${out##*/}"
 if [[ -f "$fail_once" ]]; then
     rm -f "$fail_once" "$out" "$out.done"
     printf '124\n' >"$out.done"
@@ -172,18 +173,14 @@ grep -qx 'DISPATCH_OK=true' <<<"$voter_output"
 grep -qx 'VOTER_1_RETRIED=false' <<<"$voter_output"
 row_count="$(jq -R 'select(length>0) | fromjson' "$design/plan-voter-slots.ndjson" | jq -s 'length')"
 [[ "$row_count" -eq 3 ]]
-while IFS= read -r row; do
-  [ -n "$row" ] || continue
-  keys="$(printf '%s' "$row" | jq -c '.prompt_files | keys | sort')"
-  [[ "$keys" == '["claude","codex","cursor"]' ]]
-  for tool in claude codex cursor; do
-    prompt="$(printf '%s' "$row" | jq -r --arg t "$tool" '.prompt_files[$t]')"
-    want="$(printf '%s' "$row" | jq -r --arg t "$tool" '.payload_files[$t]')"
-    got="$(tr -d '[:space:]' <"${prompt}.payload-bytes")"
-    got="${got:-0}"
-    [[ "$got" -eq "$want" ]]
-  done
-done < <(jq -c -R 'select(length>0) | fromjson' "$design/plan-voter-slots.ndjson")
+payloads="$(jq -r -R 'select(length>0) | fromjson | . as $row
+  | if (.prompt_files | keys | sort) == ["claude","codex","cursor"] then .prompt_files else error("other prompts") end
+  | keys[] | [$row.prompt_files[.], $row.payload_files[.]] | @tsv' "$design/plan-voter-slots.ndjson")"
+[[ "$(wc -l <<<"$payloads")" -eq 9 ]]
+while IFS=$'\t' read -r prompt want; do
+  got="$(tr -d '[:space:]' <"${prompt}.payload-bytes")"
+  [[ "${got:-0}" -eq "$want" ]]
+done <<<"$payloads"
 keys="$(printf '%s\n' "$voter_output" | awk -F= '{print $1}' | sed -n 1,13p | paste -sd, -)"
 [[ "$keys" == 'VOTER_1_PATH,VOTER_1_TOOL,VOTER_1_STATUS,VOTER_1_PARSE_RATE_STATUS,VOTER_2_PATH,VOTER_3_PATH,VOTER_PATHS_FILE,VOTER_2_TOOL,VOTER_3_TOOL,VOTER_2_STATUS,VOTER_3_STATUS,VOTER_2_PARSE_RATE_STATUS,VOTER_3_PARSE_RATE_STATUS' ]]
 for voter_tool in codex cursor claude; do

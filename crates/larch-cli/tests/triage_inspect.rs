@@ -20,22 +20,7 @@ const ORIGIN_SLUG: &str = "character-ai/larch";
 const EVIDENCE: &str = "first line\nsecond line\nthird line\n";
 
 fn git(repository: &Path, arguments: &[&str]) {
-    let status = Command::new("git")
-        .current_dir(repository)
-        .args(arguments)
-        .env("GIT_AUTHOR_NAME", "larch")
-        .env("GIT_AUTHOR_EMAIL", "larch@example.invalid")
-        .env("GIT_COMMITTER_NAME", "larch")
-        .env("GIT_COMMITTER_EMAIL", "larch@example.invalid")
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_SYSTEM", "/dev/null")
-        .output()
-        .unwrap_or_else(|error| panic!("run git {arguments:?}: {error}"));
-    assert!(
-        status.status.success(),
-        "git {arguments:?}: {}",
-        String::from_utf8_lossy(&status.stderr)
-    );
+    larch_test_support::git(repository, arguments);
 }
 
 /// Build a one-commit repository whose `origin` names a GitHub repository.

@@ -3,7 +3,6 @@
 use std::{
     fs,
     path::{Path, PathBuf},
-    process::Command as StdCommand,
 };
 
 use assert_cmd::Command;
@@ -14,12 +13,7 @@ fn larch() -> Command {
 }
 
 fn git(cwd: &Path, args: &[&str]) {
-    let status = StdCommand::new("git")
-        .args(args)
-        .current_dir(cwd)
-        .status()
-        .expect("git should run");
-    assert!(status.success(), "git {args:?} failed");
+    larch_test_support::git(cwd, args);
 }
 
 fn init_repo(root: &Path) -> PathBuf {
@@ -156,7 +150,7 @@ fn resolve_repo_works_in_linked_worktree() {
         ],
     );
     let worktree = temp.path().join("linked");
-    git(
+    larch_test_support::installed_git(
         &repo,
         &[
             "worktree",

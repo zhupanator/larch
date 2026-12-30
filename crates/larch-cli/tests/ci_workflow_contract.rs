@@ -1945,9 +1945,14 @@ fn the_after_merge_checks_leave_nothing_out() {
         "        uses: ./.github/actions/rust-clippy\n",
     )));
     assert!(!lint.contains("compile-state") && !lint.contains("continue-on-error"));
-    assert!(read(".github/actions/rust-clippy/action.yaml").contains(
-        "checks=(make --keep-going --jobs=2 --output-sync=target rust-fmt rust-clippy)\n"
-    ));
+    assert!(!lint.contains("\n    if: "));
+    assert_contains_all(
+        &read(".github/actions/rust-clippy/action.yaml"),
+        &[
+            "    required: false\n    default: \"false\"\n",
+            "checks=(make --keep-going --jobs=2 --output-sync=target rust-fmt rust-clippy)\n",
+        ],
+    );
     let deny = section(&workflow, "\n  rust-deny:");
     assert!(deny.contains(
         "      - name: Check Rust dependency policy\n        uses: EmbarkStudios/cargo-deny-action@"
@@ -2233,11 +2238,13 @@ fn the_after_merge_secret_scans_read_the_full_history() {
             .find(|(_, job)| job.contains(scanner))
             .unwrap_or_else(|| panic!("no job has {scanner}"));
         // `larch red-main` reads no log of a job with this word in its name.
+        assert!(id.contains("secret"), "{id}");
+        assert!(!job.contains("continue-on-error"), "{id}");
         assert!(
-            id.contains("secret") && !job.contains("\n    name: "),
+            !job.lines()
+                .any(|line| line.starts_with("    name: ") || line.starts_with("    if: ")),
             "{id}"
         );
-        assert!(!job.contains("\n    if: ") && !job.contains("continue-on-error"));
         assert!(job.contains("          fetch-depth: 0\n"), "{id}");
         job
     };

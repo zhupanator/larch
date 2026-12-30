@@ -554,6 +554,7 @@ fn a_build_reads_the_compile_state_of_main_and_can_do_without() {
     let mut rest = again;
     for step in [
         "export CARGO_INCREMENTAL=0 &&",
+        "unset RUSTC_WORKSPACE_WRAPPER &&",
         "cargo clean --workspace",
         "rm -rf -- \"$coverage_target_dir/debug/incremental\" &&",
         "compile\n",
@@ -565,6 +566,34 @@ fn a_build_reads_the_compile_state_of_main_and_can_do_without() {
     }
     for workflow in ["rust-release-assets.yaml", "after-merge.yaml"] {
         assert!(!read(&format!(".github/workflows/{workflow}")).contains("compile-state"));
+    }
+}
+
+/// An unstable part of the compiler may build nothing that ships, and a hang or a
+/// crash of it ends in the second build.
+#[test]
+fn only_the_builds_of_test_programs_use_the_parallel_front_end() {
+    let path = ".github/actions/rust-coverage/action.yaml";
+    let action = read(path);
+    let programs = section(&action, "\n        compile_and_archive_programs() (");
+    assert_contains_all(
+        &programs,
+        &[
+            "          front_end_threads=8 &&\n",
+            "RUSTC_BOOTSTRAP=1 exec timeout --kill-after=5 240 \"$@\" -Zthreads=%s",
+        ],
+    );
+    for word in ["RUSTC_BOOTSTRAP", "-Zthreads"] {
+        assert_eq!(action.matches(word).count(), 1);
+    }
+    for other in [
+        "Makefile",
+        ".cargo/config.toml",
+        ".github/workflows/rust-release-assets.yaml",
+        AFTER_MERGE,
+    ] {
+        let text = read(other);
+        assert!(!text.contains("RUSTC_BOOTSTRAP") && !text.contains("-Zthreads"));
     }
 }
 

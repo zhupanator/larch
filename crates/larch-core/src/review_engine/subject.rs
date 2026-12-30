@@ -124,10 +124,11 @@ impl Digest {
     }
 }
 
-/// The one review a record belongs to: a child's, a cycle of an epic's, or a
-/// check after a cycle's searches. A check spends no round of a search, and its
-/// claims are its own. There may be any number of them, some at the same time,
-/// so each has a name.
+/// The one review a record belongs to.
+///
+/// It is a child's, a cycle of an epic's, or a check after a cycle's searches.
+/// A check spends no round of a search, and its claims are its own. There may
+/// be any number of them, some at the same time, so each has a name.
 #[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub enum Unit {

@@ -660,6 +660,8 @@ fn main_alone_saves_its_compile_state_and_compiles_like_a_pull_request() {
 fn only_the_main_publisher_saves_rust_dependency_caches() {
     let ci = read(".github/workflows/ci.yaml") + &read(AFTER_MERGE) + &read(COVERAGE_BUILD);
     let publisher = read(".github/workflows/main-cache-publication.yaml");
+    // Merges come faster than a new cache is made.
+    assert!(publisher.contains("  cancel-in-progress: false\n"));
     let coverage_action = read(".github/actions/rust-coverage/action.yaml");
 
     // Validation restores caches and never writes one.

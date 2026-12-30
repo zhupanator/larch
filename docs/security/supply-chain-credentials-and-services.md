@@ -62,8 +62,9 @@ any event or ref other than `push` or `workflow_dispatch` on
 `refs/heads/main`.
 
 The publisher has only the `contents: read` permission, and `actions: read` in
-the two jobs that read the merge-group run, and a newest-wins
-`main-cache-publication` concurrency group. Lightweight classes
+the two jobs that read the merge-group run. In its `main-cache-publication`
+concurrency group a run goes on to its end, and only the newest of the waiting
+ones follows. Lightweight classes
 (pre-commit packages, agent tools, and gitleaks) are populated
 directly on exact misses. Those jobs install or verify their pinned inputs and
 save the matching cache, but deliberately do not run a lint, test, or secret

@@ -65,6 +65,10 @@ impl Rule for SharedConventionRegexRule {
         DESCRIPTION
     }
 
+    fn checks_each_file_alone(&self) -> bool {
+        true
+    }
+
     fn check(&self, repository: &Repository) -> Result<RuleOutput, LintError> {
         let selector = PathSelector::new(&["crates/**/*.rs"], &[])?;
         let bug_selector = Regex::new(r"\[BUG\].*in:title")

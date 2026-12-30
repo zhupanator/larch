@@ -10,7 +10,7 @@ use tempfile::TempDir;
 
 const RUN_RELEVANT_HELP: &str = "usage: cli.py checks run-relevant [-h] --site SITE [--tmpdir TMPDIR]\n                                  [--repo-root REPO_ROOT] [--base BASE]\n                                  [--allow-skip]\n\noptions:\n  -h, --help            show this help message and exit\n  --site SITE\n  --tmpdir TMPDIR\n  --repo-root REPO_ROOT\n  --base BASE\n  --allow-skip\n";
 
-const CONTAINS_PINS_HELP: &str = "usage: cli.py checks contains-pins [-h] [--changed-files CHANGED_FILES]\n                                   [--repo-root REPO_ROOT]\n\noptions:\n  -h, --help            show this help message and exit\n  --changed-files CHANGED_FILES\n  --repo-root REPO_ROOT\n";
+const CONTAINS_PINS_HELP: &str = "usage: cli.py checks contains-pins [-h] [--changed-files CHANGED_FILES]\n                                   [--repo-root REPO_ROOT] [--every-pin]\n\noptions:\n  -h, --help            show this help message and exit\n  --changed-files CHANGED_FILES\n  --repo-root REPO_ROOT\n  --every-pin           fail also when a pin has no file, or there is no pin\n";
 
 fn larch() -> AssertCommand {
     AssertCommand::cargo_bin("larch").expect("larch binary")
@@ -132,6 +132,33 @@ fn contains_pins_reports_present_and_absent_literals() {
         .stdout(predicates::str::contains(
             "DEFECT: scripts/test-absent.sh:2: literal 'absent literal' not found in target.txt",
         ));
+}
+
+#[test]
+fn every_pin_refuses_a_scan_that_leaves_one_out() {
+    let repo = TempDir::new().expect("temp repo");
+    let repo_root = fs::canonicalize(repo.path()).expect("canonical repo");
+    let scripts = repo_root.join("scripts");
+    fs::create_dir_all(&scripts).expect("scripts dir");
+    fs::write(repo_root.join("target.txt"), "literal\n").expect("target");
+    let pin = "TARGET=\"$REPO_ROOT/target.txt\"\ncontains \"$TARGET\" 'literal' 'ok'\n";
+    let unresolved = "contains \"$OTHER\" 'literal' 'ok'\n";
+    for (script, code) in [
+        (String::new(), 1),
+        (pin.to_owned(), 0),
+        (format!("{pin}{unresolved}"), 1),
+    ] {
+        fs::write(scripts.join("test-pins.sh"), &script).expect("script");
+        for (flag, code) in [(&["--every-pin"][..], code), (&[], 0)] {
+            larch()
+                .args(["checks", "contains-pins", "--repo-root"])
+                .arg(&repo_root)
+                .args(flag)
+                .assert()
+                .code(code)
+                .stdout("DEFECTS=0\n");
+        }
+    }
 }
 
 #[test]

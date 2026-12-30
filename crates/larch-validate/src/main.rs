@@ -21,6 +21,7 @@ mod queue;
 mod quick;
 mod report;
 mod run;
+mod sets;
 mod suite;
 mod tools;
 mod worker;
@@ -36,10 +37,14 @@ use std::time::Duration;
 use git::{Checkout, Git};
 use host::{Host, Machine};
 use queue::{Queue, Request, write_whole};
+use sets::Tests;
 use worker::{Settings, Worked, Worker};
 
-/// Names the request that `wait` waits for, in the clone that asked.
-const ASKED: &str = "target/validate/request";
+/// Names the request that `wait` waits for, in the clone that asked: one for each
+/// run of tests, so that the pass of a smaller one is not taken for a larger one's.
+fn asked_by(tests: Tests) -> PathBuf {
+    PathBuf::from(format!("target/validate/request-{}", tests.name()))
+}
 /// The request of which a waiter of this clone was told a test that failed early.
 const TOLD: &str = "target/validate/told";
 
@@ -65,8 +70,8 @@ fn dispatch(arguments: &[String]) -> Result<(), String> {
         .ok_or("usage: larch-validate start|wait|quick|tools|check|recall")?;
     match verb.as_str() {
         "start" => start(&machine, &root, &Options::parse(rest)?)?,
-        "wait" => println!("{}", wait(&machine, &root)?),
-        "quick" => quick::run(&machine, &root, memory_limit_kib()?)?,
+        "wait" => println!("{}", wait(&machine, &root, tests_of(rest)?)?),
+        "quick" => quick::run(&machine, &root, memory_limit_kib()?, tests_of(rest)?)?,
         "heavy" => heavy(rest)?,
         "heavy-worker" => heavy_worker(&root, rest)?,
         "tools" => tools::install(&machine, &tools::directory()?, &root)?,
@@ -139,6 +144,7 @@ struct Options {
     progress: Option<PathBuf>,
     /// The pull request whose checks the result answers.
     pr: Option<u64>,
+    tests: Tests,
 }
 
 impl Options {
@@ -155,6 +161,7 @@ impl Options {
                         Some(value()?.parse().map_err(|_| "--threads needs a number")?);
                 }
                 "--pr" => options.pr = Some(number(value()?)?),
+                "--tests" => options.tests = Tests::named(value()?)?,
                 "--progress" => options.progress = Some(PathBuf::from(value()?)),
                 _ => return Err(format!("unknown option {word}")),
             }
@@ -170,6 +177,20 @@ impl Options {
             return Err("--progress needs the absolute path of a directory".to_owned());
         }
         Ok(options)
+    }
+
+    /// The pull request to check after a pass. Only all tests answer for one.
+    fn answered(&self) -> Option<u64> {
+        self.pr.filter(|_| self.tests == Tests::All)
+    }
+}
+
+/// What `quick` is to run, and `wait` to wait for.
+fn tests_of(arguments: &[String]) -> Result<Tests, String> {
+    match arguments {
+        [] => Ok(Tests::default()),
+        [option, name] if option == "--tests" => Tests::named(name),
+        _ => Err("usage: larch-validate quick|wait [--tests mac|all]".to_owned()),
     }
 }
 
@@ -200,6 +221,7 @@ fn start(host: &Machine, root: &Path, options: &Options) -> Result<(), String> {
         git.remote_url()?,
         pins::CONTRACT,
         options.threads,
+        options.tests.name(),
     );
     settings.hash(&mut hasher);
     let (commit, tree) = (&wanted.commit, &wanted.tree);
@@ -212,12 +234,17 @@ fn start(host: &Machine, root: &Path, options: &Options) -> Result<(), String> {
     let branch = git.branch()?;
     // Another asker can have gone on to a later commit, which has to stay.
     if git.checkout()? != wanted {
-        return Err("the checkout moved meanwhile; run `make validate` again".to_owned());
+        let again = options.tests.call("validate");
+        return Err(format!("the checkout moved meanwhile; run `{again}` again"));
     }
     // Who measures, or is on no branch, wants this commit whatever comes later.
     let mine = (!options.measure && !branch.is_empty()).then(|| {
         let (root, tools) = (root.display(), tools.display());
-        format!("{root}\n{branch}\n{:?}\n{tools}\n{limit}", options.threads)
+        let (threads, tests) = (options.threads, options.tests.name());
+        // A request goes on as the program of the later commit, which must read
+        // what this one hands it.
+        let contract = pins::CONTRACT;
+        format!("{root}\n{branch}\n{threads:?}\n{tools}\n{limit}\n{contract} {tests}")
     });
     let renewed = |mine: &String| queue.renewed(mine, &identity);
     let (request, word) = if let Some(live) = queue.live(&identity)? {
@@ -232,15 +259,21 @@ fn start(host: &Machine, root: &Path, options: &Options) -> Result<(), String> {
         spawn(root, &request, alive, options)?;
         (request, "started")
     };
-    write_whole(&root.join(ASKED), &request.directory.display().to_string())?;
+    write_whole(
+        &root.join(asked_by(options.tests)),
+        &request.directory.display().to_string(),
+    )?;
+    let _ = fs::remove_file(root.join(ASKED_BEFORE));
     drop(lock);
-    println!("{word} the validation of {}", wanted.commit);
+    let tests = options.tests.name();
+    println!("{word} the validation of {}, TESTS={tests}", wanted.commit);
     println!("progress: {}", request.path("progress").display());
-    println!("now run `make validate-wait` until it says PASS or FAIL");
-    if let Some(number) = options.pr {
-        println!(
-            "a pass starts the check of #{number}; only `make validate-wait` tells of a failure"
-        );
+    let wait = options.tests.call("validate-wait");
+    println!("now run `{wait}` until it says PASS or FAIL");
+    if let Some(number) = options.answered() {
+        println!("a pass starts the check of #{number}; only `{wait}` tells of a failure");
+    } else if let Some(number) = options.pr {
+        println!("no check of #{number} is started: only a run with TESTS=all answers for one");
     }
     Ok(())
 }
@@ -265,7 +298,7 @@ fn note(
         &request.path("askers").join(&name),
         asker.unwrap_or_default(),
     )?;
-    if let Some(number) = options.pr {
+    if let Some(number) = options.answered() {
         write_whole(&request.path("prs").join(number.to_string()), &name)?;
     }
     if let Some(directory) = &options.progress {
@@ -295,6 +328,7 @@ fn spawn(root: &Path, request: &Request, alive: File, options: &Options) -> Resu
         .arg(threads)
         .arg(if options.measure { "measure" } else { "check" })
         .arg("0")
+        .arg(options.tests.name())
         .current_dir(root)
         .stdin(Stdio::from(alive))
         .stdout(log)
@@ -306,7 +340,7 @@ fn spawn(root: &Path, request: &Request, alive: File, options: &Options) -> Resu
 }
 
 fn work(root: &Path, arguments: &[String]) -> Result<(), String> {
-    let [directory, identity, threads, mode, told] = arguments else {
+    let [directory, identity, threads, mode, told, tests] = arguments else {
         return Err("a worker is started by `start` alone".to_owned());
     };
     let request = Request {
@@ -329,6 +363,7 @@ fn work(root: &Path, arguments: &[String]) -> Result<(), String> {
     let settings = Settings {
         threads: threads.parse().map_err(|_| "no number of threads")?,
         measure: mode == "measure",
+        tests: Tests::named(tests)?,
         memory_limit_kib: memory_limit_kib()?,
     };
     let signs = Cell::new((told.parse().map_err(|_| "no count")?, host.now()));
@@ -347,7 +382,7 @@ fn work(root: &Path, arguments: &[String]) -> Result<(), String> {
         // and the place are never free.
         let told = one.signs.get().0.to_string();
         let mut later = Command::new(one.request.path(&queue::program_of(identity))); // lint-subprocess-via-runner: ok it is this process, in a crate without dependencies
-        later.args(["worker", directory, identity, threads, mode, &told]);
+        later.args(["worker", directory, identity, threads, mode, &told, tests]);
         host::withhold_credentials(&mut later, true);
         let why = later.exec(); // lint-subprocess-via-runner: ok as above
         let why = format!("the worker can't go on: {why}");
@@ -360,11 +395,21 @@ fn work(root: &Path, arguments: &[String]) -> Result<(), String> {
     ended.map(drop)
 }
 
+/// Where a driver from before the sets noted the request of the clone. A `wait` for
+/// it would now ask for another run.
+const ASKED_BEFORE: &str = "target/validate/request";
+
 /// Wait for the request that this clone asked, and say `WAIT` or `PASS`. A
 /// failure is the error.
-fn wait(host: &dyn Host, root: &Path) -> Result<String, String> {
-    let directory = fs::read_to_string(root.join(ASKED))
-        .map_err(|_| "nothing was asked in this clone; run `make validate`")?;
+fn wait(host: &dyn Host, root: &Path, tests: Tests) -> Result<String, String> {
+    let again = tests.call("validate");
+    if root.join(ASKED_BEFORE).exists() {
+        return Err(format!(
+            "the last validation of this clone was asked before the change of #10286; run `{again}`"
+        ));
+    }
+    let directory = fs::read_to_string(root.join(asked_by(tests)))
+        .map_err(|_| format!("nothing was asked in this clone with these tests; run `{again}`"))?;
     let request = Request::at(PathBuf::from(directory.trim())).ok_or("no request directory")?;
     let began = host.now();
     loop {
@@ -377,12 +422,12 @@ fn wait(host: &dyn Host, root: &Path) -> Result<String, String> {
             return Ok("WAIT its place in the queue has a later commit now".to_owned());
         }
         if let Some(status) = status {
-            return tell(&Git::new(host, root), &request, &status);
+            return tell(&Git::new(host, root), &request, &status, tests);
         }
         if !alive {
             children::stop(host, &request.directory)?;
             return Err(format!(
-                "the validation ended without a result, see {}; run `make validate` again",
+                "the validation ended without a result, see {}; run `{again}` again",
                 request.path("worker.log").display()
             ));
         }
@@ -413,7 +458,7 @@ fn already_failed(progress: &str) -> Option<&str> {
 
 /// What a waiter is told of a result. When the checkout is another by now, it
 /// is no answer for it, but a failure is still told, as the other commit's.
-fn tell(git: &Git, request: &Request, status: &str) -> Result<String, String> {
+fn tell(git: &Git, request: &Request, status: &str, tests: Tests) -> Result<String, String> {
     let head = git.head()?;
     let told = told(request, status);
     let mut last_first = status.lines().rev();
@@ -422,7 +467,8 @@ fn tell(git: &Git, request: &Request, status: &str) -> Result<String, String> {
     if commit == head {
         return told;
     }
-    let other = format!("this result is not of {head}; run `make validate` again");
+    let again = tests.call("validate");
+    let other = format!("this result is not of {head}; run `{again}` again");
     Err(match told {
         Ok(_) => other,
         Err(why) => format!("{other}\n\n== The validation of {commit} ended with:\n{why}"),
@@ -459,7 +505,7 @@ mod tests {
         let clone = Home::new(tempfile::tempdir().expect("home"));
         let queue = Queue::open(clone.path().join("state")).expect("queue");
         let (request, alive) = queue.add(&format!("{HEAD}-x")).expect("request");
-        let asked = clone.path().join(ASKED);
+        let asked = clone.path().join(asked_by(Tests::Mac));
         fs::create_dir_all(asked.parent().expect("parent")).expect("directory");
         fs::write(asked, request.directory.display().to_string()).expect("asked");
         let host = FakeHost::default();
@@ -472,14 +518,26 @@ mod tests {
         let (clone, request, _alive, host) = asked();
         fs::write(request.path("progress"), "1 clippy started\n").expect("progress");
         assert_eq!(
-            wait(&host, clone.path()),
+            wait(&host, clone.path(), Tests::Mac),
             Ok("WAIT 1 clippy started".to_owned())
         );
         assert_eq!(host.clock.get(), pins::WAIT_S);
         request.end("PASS in 5 s\n").expect("end");
         for _ in 0..2 {
-            assert_eq!(wait(&host, clone.path()), Ok("PASS in 5 s".to_owned()));
+            assert_eq!(
+                wait(&host, clone.path(), Tests::Mac),
+                Ok("PASS in 5 s".to_owned())
+            );
         }
+    }
+
+    #[test]
+    fn a_wait_for_a_request_from_before_the_sets_takes_no_other_for_it() {
+        let (clone, request, _alive, host) = asked();
+        request.end("PASS in 5 s\n").expect("end");
+        fs::write(clone.path().join(ASKED_BEFORE), "/old").expect("old");
+        let why = wait(&host, clone.path(), Tests::Mac).expect_err("refused");
+        assert!(why.ends_with("run `make validate`"), "{why}");
     }
 
     #[test]
@@ -488,28 +546,37 @@ mod tests {
         let progress = "1 build passed in 5 s\n2 failed already: a::b of c, see d\n3 e passed\n";
         fs::write(request.path("progress"), progress).expect("progress");
         let told = "WAIT 2 failed already: a::b of c, see d; the other tests go on";
-        assert_eq!(wait(&host, clone.path()), Ok(told.to_owned()));
+        assert_eq!(wait(&host, clone.path(), Tests::Mac), Ok(told.to_owned()));
         assert_eq!(host.clock.get(), 0, "it says so at once");
-        assert_eq!(wait(&host, clone.path()), Ok("WAIT 3 e passed".to_owned()));
+        assert_eq!(
+            wait(&host, clone.path(), Tests::Mac),
+            Ok("WAIT 3 e passed".to_owned())
+        );
         assert_eq!(host.clock.get(), pins::WAIT_S);
         // Who can't note it waits as before, and is told no end.
         fs::remove_file(clone.path().join(TOLD)).expect("told");
         fs::create_dir(clone.path().join(TOLD)).expect("in the way");
-        assert_eq!(wait(&host, clone.path()), Ok("WAIT 3 e passed".to_owned()));
+        assert_eq!(
+            wait(&host, clone.path(), Tests::Mac),
+            Ok("WAIT 3 e passed".to_owned())
+        );
         fs::remove_dir(clone.path().join(TOLD)).expect("away");
         for other in ["2 failed already: a::", "2 x said failed already: a\n", ""] {
             assert_eq!(already_failed(other), None, "{other}");
         }
         // An end is told in place of it.
         request.end("FAIL tests failed\n").expect("end");
-        assert_eq!(wait(&host, clone.path()), Err("tests failed".to_owned()));
+        assert_eq!(
+            wait(&host, clone.path(), Tests::Mac),
+            Err("tests failed".to_owned())
+        );
     }
 
     #[test]
     fn a_waiter_is_told_at_once_that_a_later_commit_has_its_place() {
         let (clone, request, _alive, host) = asked();
         *host.appears.borrow_mut() = Some((3, request.path("wanted")));
-        let told = wait(&host, clone.path()).expect("no failure");
+        let told = wait(&host, clone.path(), Tests::Mac).expect("no failure");
         assert!(told.contains("a later commit"), "{told}");
         assert!(host.clock.get() <= 4);
     }
@@ -519,15 +586,18 @@ mod tests {
         let (clone, request, _alive, host) = asked();
         request.end("MACHINE fseventsd grew\n").expect("end");
         assert_eq!(
-            wait(&host, clone.path()),
+            wait(&host, clone.path(), Tests::Mac),
             Err("machine problem, no failed test: fseventsd grew".to_owned())
         );
         let (clone, request, _alive, host) = asked();
         request.end("FAIL clippy failed\n").expect("end");
-        assert_eq!(wait(&host, clone.path()), Err("clippy failed".to_owned()));
+        assert_eq!(
+            wait(&host, clone.path(), Tests::Mac),
+            Err("clippy failed".to_owned())
+        );
         fs::write(request.path(worker::FAILED_TOO), "build failed\n").expect("another");
         assert_eq!(
-            wait(&host, clone.path()),
+            wait(&host, clone.path(), Tests::Mac),
             Err("clippy failed\n\n== In the same run:\nbuild failed".to_owned())
         );
     }
@@ -536,14 +606,14 @@ mod tests {
     fn a_waiter_reports_a_dead_worker_and_a_result_of_another_commit() {
         let (clone, _request, alive, host) = asked();
         drop(alive);
-        let why = wait(&host, clone.path()).expect_err("the worker is dead");
+        let why = wait(&host, clone.path(), Tests::Mac).expect_err("the worker is dead");
         assert!(why.contains("ended without a result"), "{why}");
 
         let (clone, request, _alive, host) = asked();
         request.end("PASS in 5 s\n").expect("end");
         fs::write(request.path(worker::FAILED_TOO), "build failed\n").expect("another");
         host.answers(|_| Some((Some(0), HEAD.replace('1', "2"))));
-        let why = wait(&host, clone.path()).expect_err("another commit");
+        let why = wait(&host, clone.path(), Tests::Mac).expect_err("another commit");
         assert!(why.contains("this result is not of 2222"), "{why}");
         assert!(!why.contains("build failed"), "{why}");
 
@@ -552,14 +622,14 @@ mod tests {
         let other = HEAD.replace('1', "2");
         let pass = format!("PASS in 9 s\n{}{other}\n", worker::JUDGED);
         request.end(&pass).expect("end");
-        let why = wait(&host, clone.path()).expect_err("another commit");
+        let why = wait(&host, clone.path(), Tests::Mac).expect_err("another commit");
         assert!(why.starts_with("this result is not of 1111"), "{why}");
 
         let (clone, request, _alive, host) = asked();
         request.end("FAIL clippy failed\n").expect("end");
         fs::write(request.path(worker::FAILED_TOO), "build failed\n").expect("another");
         host.answers(|_| Some((Some(0), HEAD.replace('1', "2"))));
-        let why = wait(&host, clone.path()).expect_err("another commit");
+        let why = wait(&host, clone.path(), Tests::Mac).expect_err("another commit");
         assert!(why.starts_with("this result is not of 2222"), "{why}");
         let of = format!("== The validation of {HEAD} ended with:\nclippy failed\n");
         assert!(why.contains(&of) && why.contains("build failed"), "{why}");

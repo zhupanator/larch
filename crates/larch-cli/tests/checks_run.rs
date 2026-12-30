@@ -5,7 +5,7 @@
 #![cfg(unix)]
 
 use assert_cmd::Command as AssertCommand;
-use larch_core::checked_run::{CheckEnd, CheckRecord, Verdict};
+use larch_core::checked_run::{CheckCommand, CheckEnd, CheckRecord, Reader, Reading, Stream, Verdict, judge};
 use larch_test_support::write_program;
 use std::{
     fs,
@@ -175,10 +175,10 @@ fn no_failure_reads_as_a_pass() {
         assert_eq!(sandbox.record().verdict, verdict, "{name}");
         assert!(answer.contains(shown), "{name}: {answer}");
         assert!(!answer.starts_with("check passed"), "{name}");
+        if name == "not UTF-8" {
+            assert_eq!(sandbox.bytes("stderr.log"), b"error: \xff bad\n");
+        }
     }
-    let sandbox = Sandbox::new("printf 'error: \\377 bad\\n' >&2; exit 1");
-    sandbox.run(&["cargo", "test"]);
-    assert_eq!(sandbox.bytes("stderr.log"), b"error: \xff bad\n");
 }
 
 /// More than `checks run-relevant` captures, on both streams at once, and the
@@ -234,41 +234,62 @@ fn a_secret_is_only_in_the_raw_log() {
     assert!(raw.contains(&secret));
 }
 
-/// Each kind's program, started for real: its pass, a failure with a clean
-/// output, and output that larch doesn't know.
+/// What `words` prove by an output that larch has read from no program.
+fn read(words: &[&str], stdout: &str, stderr: &str) -> Reading {
+    let words: Vec<String> = words.iter().map(|word| (*word).to_owned()).collect();
+    let command = CheckCommand::parse(&words).expect("a supported check");
+    assert_eq!(command.program().executable(), words[0]);
+    let mut reader = Reader::new(&command);
+    let streams = [(Stream::Stdout, stdout), (Stream::Stderr, stderr)];
+    let lines = streams.iter().flat_map(|(stream, text)| text.lines().map(move |line| (*stream, line)));
+    for (at, (stream, line)) in (1..).zip(lines) {
+        reader.line(stream, line, at, at, line.len() + 1);
+    }
+    reader.finish()
+}
+
+/// Each kind's pass, a failure with a clean output, and output that larch
+/// doesn't know, judged on the texts. How a real program's streams and status
+/// get there is the same for each kind, so each program is started for one pass
+/// here, `pre-commit` for a failure too, whose answer counts the hooks, and
+/// `cargo test` for the rest in [`no_failure_reads_as_a_pass`].
 #[test]
 fn each_kind_passes_on_its_own_evidence_alone() {
     let built = "    Finished `dev` profile [unoptimized] target(s) in 0.1s\n";
-    let hooks = "a......Passed\nb......(no files to check)Skipped\n";
-    for (words, stdout, stderr) in [
-        (&["cargo", "clippy"][..], "", built),
-        (&["cargo", "check"], "", built),
-        (&["cargo", "build"], "", built),
-        (&["cargo", "fmt", "--check"], "", ""),
-        (&["pre-commit", "run"], hooks, ""),
-        (&["agent-lint", "--pedantic"], "Plugin structure OK\n", ""),
+    for (words, stdout, stderr, started) in [
+        (&["cargo", "clippy"][..], "", built, false),
+        (&["cargo", "check"], "", built, false),
+        (&["cargo", "build"], "", built, false),
+        // Its pass is the one that prints nothing.
+        (&["cargo", "fmt", "--check"], "", "", true),
+        (&["pre-commit", "run"], HOOKS, "", true),
+        (&["agent-lint", "--pedantic"], "Plugin structure OK\n", "", true),
     ] {
         for (more, exit, status, verdict) in [
             ("", 0, 0, Verdict::Passed),
             ("", 3, 3, Verdict::Failed),
             ("v9 says so\n", 0, 80, Verdict::Unverified),
         ] {
-            let sandbox = Sandbox::new("");
-            fs::write(sandbox.path("repo/out"), stdout).expect("out");
-            fs::write(sandbox.path("repo/err"), format!("{stderr}{more}")).expect("err");
-            sandbox.program(words[0], &format!("cat out; cat err >&2\nexit {exit}\n"));
-            let (code, answer) = sandbox.run(words);
-            assert_eq!(code, Some(status), "{words:?}: {answer}");
+            let reading = read(words, stdout, &format!("{stderr}{more}"));
+            let (found, why, code) = judge(&CheckEnd::Exited(exit), &reading, None, None, None);
+            assert_eq!((found, code), (verdict, status), "{words:?}: {why}");
+        }
+        if started {
+            let (sandbox, code, answer) = run_kind(words, stdout, stderr, "exit 0");
+            assert_eq!(code, Some(0), "{words:?}: {answer}");
             let record = sandbox.record();
-            assert_eq!((record.end, record.verdict), (CheckEnd::Exited(exit), verdict));
+            assert_eq!((record.end, record.verdict), (CheckEnd::Exited(0), Verdict::Passed));
             assert_eq!(sandbox.bytes("stdout.log"), stdout.as_bytes());
-            assert_eq!(sandbox.bytes("stderr.log"), format!("{stderr}{more}").as_bytes());
-            assert!(answer.contains(more.trim_end()), "{answer}");
-            if words[0] == "pre-commit" {
-                assert!(answer.contains("hooks: 1 passed, 1 skipped"), "{answer}");
-            }
+            assert_eq!(sandbox.bytes("stderr.log"), stderr.as_bytes());
+            let hooks = answer.contains("hooks: 1 passed, 1 skipped");
+            assert_eq!(hooks, words[0] == "pre-commit", "{answer}");
         }
     }
+    let (sandbox, code, answer) = run_kind(&["pre-commit", "run"], HOOKS, "", "exit 3");
+    assert_eq!(code, Some(3), "{answer}");
+    let record = sandbox.record();
+    assert_eq!((record.end, record.verdict), (CheckEnd::Exited(3), Verdict::Failed));
+    assert!(answer.contains("hooks: 1 passed, 1 skipped"), "{answer}");
 }
 
 #[test]
@@ -564,7 +585,8 @@ fn run_kind(words: &[&str], stdout: &str, stderr: &str, end: &str) -> (Sandbox, 
 }
 
 /// The ends that every kind of check can have, beside those of
-/// [`each_kind_passes_on_its_own_evidence_alone`].
+/// [`each_kind_passes_on_its_own_evidence_alone`]: each program is started for
+/// them, and what another kind of `cargo` makes of them is judged on the texts.
 #[test]
 fn each_kind_tells_every_end_apart() {
     let finished = "    Finished `dev` profile [unoptimized] target(s) in 0.1s\n";
@@ -594,6 +616,24 @@ fn each_kind_tells_every_end_apart() {
     // Side by side, since each waits out its time limit.
     std::thread::scope(|scope| {
         for (words, (stdout, stderr), warning) in kinds {
+            if words[0] == "cargo" && words[1] != "test" {
+                let clean = read(words, stdout, stderr);
+                for (end, status, verdict) in [
+                    (CheckEnd::TimedOut, 83, Verdict::TimedOut),
+                    (CheckEnd::Signal, 82, Verdict::Signal),
+                    (CheckEnd::NotStarted(String::new()), 81, Verdict::NotStarted),
+                ] {
+                    let (found, _, code) = judge(&end, &clean, None, None, None);
+                    assert_eq!((found, code), (verdict, status), "{words:?}");
+                }
+                if let Some((stdout, stderr)) = warning {
+                    let warned = read(words, stdout, stderr);
+                    let (found, why, code) = judge(&CheckEnd::Exited(0), &warned, None, None, None);
+                    let told = (found, code, warned.warnings);
+                    assert_eq!(told, (Verdict::PassedWithWarnings, 0, 1), "{words:?}: {why}");
+                }
+                continue;
+            }
             scope.spawn(move || {
                 for (does, end, status, verdict) in [
                     ("exec sleep 300", CheckEnd::TimedOut, 83, Verdict::TimedOut),
@@ -798,7 +838,8 @@ fn make_rust_check_passes_only_on_its_evidence() {
 /// as they give it, tells each end that a short answer could hide.
 #[test]
 fn the_line_of_each_brief_hides_no_end() {
-    for brief in ["owner.md", "fix.md"] {
+    // The options each brief gives, and each list of them once.
+    let mut given = ["owner.md", "fix.md"].map(|brief| {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../skills/implement-epic/references/v2")
             .join(brief);
@@ -806,14 +847,19 @@ fn the_line_of_each_brief_hides_no_end() {
         let (_, line) = text.split_once("/scripts/larch.sh\" checks run ").expect("the line");
         let (line, _) = line.split_once(" -- <the check's words>`").expect("its end");
         let line = line.replace("<name>", "a-check");
-        let words: Vec<&str> = line.split(' ').collect();
+        let words: Vec<String> = line.split(' ').map(str::to_owned).collect();
         let given = words.iter().position(|word| *word == "--launch").expect("--launch");
-        let options = &words[given..];
         // The rest names the checkout and the step directory, as `run` does.
-        assert_eq!((words[0], options.len()), ("--repo-root", 4), "{line}");
+        assert_eq!((&*words[0], words.len() - given), ("--repo-root", 4), "{line}");
+        words[given..].to_vec()
+    })
+    .to_vec();
+    given.dedup();
+    for options in &given {
+        let options: Vec<&str> = options.iter().map(String::as_str).collect();
         let run = |script: &str| {
             let sandbox = Sandbox::new(script);
-            let (code, answer) = sandbox.run(&[options, &["--", "cargo", "test"]].concat());
+            let (code, answer) = sandbox.run(&[&options[..], &["--", "cargo", "test"]].concat());
             (sandbox, code, answer)
         };
 

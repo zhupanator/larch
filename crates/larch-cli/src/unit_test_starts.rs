@@ -32,7 +32,7 @@ mod tests {
             .filter(|test| !tests.contains(*test))
             .collect();
         assert_eq!(gone, [""; 0], "starts.tsv lists what isn't a test");
-        let wrong = wrong_marks("larch-cli/larch", &tests);
+        let wrong = wrong_marks("larch-cli/larch_cli", &tests);
         assert_eq!(wrong, [""; 0], "test-sets.tsv: ignored, or no test");
     }
 

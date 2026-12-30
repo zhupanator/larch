@@ -21,6 +21,7 @@ use larch_adapters::{
         read_completed_result, read_result, recover_abandoned_entry, recover_claimed_slot,
         remove_result_residue,
     },
+    remove_session_tmpdir,
     session_jobs::{canonical, registered_in, unread_under},
 };
 use larch_core::{
@@ -251,7 +252,7 @@ pub fn start(arguments: &[OsString]) -> ExitCode {
             })
             .map_or_else(|_| ExitCode::from(2), |()| ExitCode::SUCCESS);
     }
-    match launch_in_new_tmpdir(parsed, launch) {
+    match launch_in_new_tmpdir(parsed, launch, remove_session_tmpdir) {
         Ok(output) => {
             print!("{output}");
             ExitCode::SUCCESS
@@ -267,14 +268,16 @@ pub fn start(arguments: &[OsString]) -> ExitCode {
 ///
 /// Arguments not in their form, and a job that could not be launched.
 pub fn start_output(arguments: &[OsString]) -> Result<String, String> {
-    launch_in_new_tmpdir(parse_start(arguments)?, launch)
+    launch_in_new_tmpdir(parse_start(arguments)?, launch, remove_session_tmpdir)
 }
 
 /// Launch, in a directory made for the job when `--new-tmpdir` asks for one.
-/// Its `BGJOB_TMPDIR` row comes first, and a refused launch leaves none behind.
+/// Its `BGJOB_TMPDIR` row comes first. After a failed launch `remove` takes the
+/// directory away, unless a job that may live is still registered in it.
 fn launch_in_new_tmpdir(
     mut parsed: StartArguments,
     launch: impl FnOnce(&StartArguments) -> Result<String, String>,
+    remove: impl FnOnce(&Path) -> Result<(), String>,
 ) -> Result<String, String> {
     if parsed.new_tmpdir.is_empty() {
         return launch(&parsed);
@@ -287,8 +290,12 @@ fn launch_in_new_tmpdir(
         .to_str()
         .ok_or("invalid-argument-encoding")?
         .clone_into(&mut parsed.tmpdir);
-    let output = launch(&parsed)?;
-    let _kept = made.keep();
+    let made = made.keep();
+    let output = launch(&parsed).inspect_err(|_| {
+        if let Err(why) = remove(&made) {
+            eprintln!("bgjob: {why}");
+        }
+    })?;
     Ok(format!("BGJOB_TMPDIR={}\n{output}", parsed.tmpdir))
 }
 
@@ -3105,25 +3112,35 @@ mod tests {
             assert_eq!(line(extra).expect_err("refused"), token);
         }
         let parsed = || line(&["--new-tmpdir", "larch-test-job"]).expect("a usable line");
+        let registry = tempfile::tempdir().expect("registry");
         let mut made = std::path::PathBuf::new();
         let mut run = |outcome: Result<String, String>| {
-            super::launch_in_new_tmpdir(parsed(), |parsed| {
+            let launch = |parsed: &StartArguments| {
                 made = parsed.tmpdir.clone().into();
                 assert!(made.is_dir());
                 outcome
+            };
+            super::launch_in_new_tmpdir(parsed(), launch, |made| {
+                larch_adapters::remove_session_tmpdir_in(made, registry.path())
             })
             .map(|output| (output, made.clone()))
             .map_err(|error| (error, made.clone()))
         };
-        let (error, gone) = run(Err("slot-occupied".to_owned())).expect_err("refused");
-        assert_eq!(error, "slot-occupied");
-        assert!(!gone.exists(), "a refused launch leaves no directory");
+        let (error, gone) = run(Err("daemon-start-failed".to_owned())).expect_err("failed");
+        assert_eq!(error, "daemon-start-failed");
+        assert!(!gone.exists(), "a failed launch leaves no directory");
         let (output, kept) = run(Ok("STARTED\n".to_owned())).expect("started");
         assert_eq!(
             output,
             format!("BGJOB_TMPDIR={}\nSTARTED\n", kept.display())
         );
         std::fs::remove_dir(kept).expect("the kept directory");
+
+        // A row that can't be read may be of the job that did not answer.
+        std::fs::write(registry.path().join("run-s.env"), "torn").expect("row");
+        let (error, kept) = run(Err("daemon-start-failed".to_owned())).expect_err("failed");
+        assert_eq!(error, "daemon-start-failed");
+        std::fs::remove_dir(kept).expect("the directory of a job that may live");
     }
 
     #[test]

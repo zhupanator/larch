@@ -56,7 +56,7 @@ The Rust `oos disposition-checkpoint` verb composes the same `gate_counters` eva
 Focused commands:
 
 ```text
-cargo test --locked --package larch-cli --bin larch oos_commands::tests
+cargo test --locked --package larch-cli --lib oos_commands::tests
 cargo test --locked --package larch-core --lib issue::oos_disposition::tests
 cargo test --locked --package larch-core --lib issue::oos_record::tests
 make oos-disposition-gate-bash-harness

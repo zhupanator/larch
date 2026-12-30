@@ -33,7 +33,7 @@ pub struct Run<'a> {
     pub say: &'a dyn Fn(&str),
     /// The test programs that a step of `Kind::Lists` printed.
     pub programs: &'a dyn Fn(&str) -> Result<Vec<Step>, Unlisted>,
-    /// How many tests may run at a time, in all test programs together.
+    /// How many places the test programs share, see `Kind::Tests`.
     pub places: u32,
     /// Asked every few seconds whether to go on, with the names of what runs.
     pub goes_on: &'a dyn Fn(&str) -> bool,

@@ -5,7 +5,7 @@
 //! verbs that `larch implement-epic --help` lists. Golden files of each
 //! filled owner brief on both fake forges live in
 //! `tests/fixtures/implement-epic/v2-briefs/`; `LARCH_WRITE_V2_BRIEFS=1
-//! cargo test -p larch-cli --bin larch brief` in the checkout writes them again.
+//! cargo test -p larch-cli --lib brief` in the checkout writes them again.
 #[cfg(test)]
 mod owner_brief_v2_tests {
     use super::super::{World, lines, names, without_digest, writes_golden_briefs};

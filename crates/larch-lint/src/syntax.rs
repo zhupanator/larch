@@ -1,6 +1,6 @@
 //! Shared Rust and Markdown syntax support for rule implementations.
 
-use std::sync::LazyLock;
+use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::LazyLock};
 
 use proc_macro2::{LineColumn, Span};
 use pulldown_cmark::Parser;
@@ -24,10 +24,35 @@ static JSON_COMMAND: LazyLock<Regex> = LazyLock::new(|| {
         .expect("JSON command expression is valid")
 });
 
+thread_local! {
+    /// The files that [`parse_each_file_once`] has parsed on this thread, by
+    /// their text.
+    static PARSED: RefCell<Option<HashMap<String, Rc<syn::File>>>> = const { RefCell::new(None) };
+}
+
+/// Let `work` parse each Rust text once on this thread, however many rules ask
+/// for it, and forget the trees and their spans afterwards.
+///
+/// A tree can't leave its thread. So the rules that read one file at a time go
+/// to the files, and not each file to every thread.
+pub(crate) fn parse_each_file_once<T>(work: impl FnOnce() -> T) -> T {
+    PARSED.with_borrow_mut(|parsed| *parsed = Some(HashMap::new()));
+    let result = work();
+    PARSED.with_borrow_mut(Option::take);
+    forget_spans();
+    result
+}
+
+/// Free what `proc-macro2` keeps of each text that this thread has parsed. No
+/// tree of the thread may be alive.
+pub(crate) fn forget_spans() {
+    proc_macro2::extra::invalidate_current_thread_spans();
+}
+
 /// Parse one Rust source file and retain its source identity for diagnostics.
 pub struct RustSyntax {
     path: String,
-    file: syn::File,
+    file: Rc<syn::File>,
 }
 
 impl RustSyntax {
@@ -38,8 +63,18 @@ impl RustSyntax {
     /// Returns a deterministic diagnostic when the source is not valid Rust.
     pub fn parse(path: impl Into<String>, source: &str) -> Result<Self, LintError> {
         let path = path.into();
+        let known = PARSED.with_borrow(|parsed| parsed.as_ref()?.get(source).map(Rc::clone));
+        if let Some(file) = known {
+            return Ok(Self { path, file });
+        }
         let file = syn::parse_file(source)
+            .map(Rc::new)
             .map_err(|error| LintError::new(format!("{path}: invalid Rust syntax: {error}")))?;
+        PARSED.with_borrow_mut(|parsed| {
+            if let Some(parsed) = parsed {
+                parsed.insert(source.to_owned(), Rc::clone(&file));
+            }
+        });
         Ok(Self { path, file })
     }
 
@@ -51,7 +86,7 @@ impl RustSyntax {
 
     /// Return the parsed syntax tree.
     #[must_use]
-    pub const fn file(&self) -> &syn::File {
+    pub fn file(&self) -> &syn::File {
         &self.file
     }
 }

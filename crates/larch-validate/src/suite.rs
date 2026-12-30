@@ -43,7 +43,7 @@ pub const LIST: [&str; 9] = [
 /// time, and one with a single test takes one. A name that no longer fits costs time
 /// and nothing else.
 const NEEDS: [(&str, u32); 14] = [
-    ("larch-cli/larch", 8),
+    ("larch-cli/larch_cli", 8),
     ("larch-cli/integration", 8),
     ("larch-validate/larch_validate", 1),
     ("larch-adapters/integration", 2),
@@ -64,7 +64,7 @@ const NEED: u32 = 4;
 
 /// These run as many tests at a time as a program may, the others half as many.
 const LONGEST: [&str; 3] = [
-    "larch-cli/larch",
+    "larch-cli/larch_cli",
     "larch-cli/integration",
     "larch-adapters/integration",
 ];
@@ -118,7 +118,7 @@ pub struct Suite<'a> {
     pub root: &'a Path,
     /// What Cargo said about the build, see `REPORT_OF_ONE_BUILD`.
     pub built: &'a Path,
-    /// How many tests may run at a time, in all programs together.
+    /// How many places the programs share. No program runs more tests at a time.
     pub threads: u32,
     /// The tests that this run leaves out.
     pub left_out: &'a [Mark<'a>],
@@ -543,28 +543,36 @@ mod tests {
         }
     }
 
+    /// How many tests at a time the program is told to run.
+    fn threads_of(step: &Step) -> &str {
+        let at = step.argv.iter().position(|word| word == "--test-threads");
+        &step.argv[at.expect("a number of threads") + 1]
+    }
+
     #[test]
     fn a_program_starts_as_cargo_would_start_it_and_the_longest_first() {
         let all = [
             "core/core-1",
             "larch-cli/integration-2",
-            "larch-cli/larch-3",
+            "larch-cli/larch_cli-3",
             "larch-validate/main-4",
+            "larch-adapters/integration-5",
         ];
         let (home, steps) = listed(&messages(&all), &printed(&all), 16);
         let steps = steps.expect("programs");
-        let started: Vec<(&str, u32)> = steps
+        let started: Vec<(&str, u32, &str)> = steps
             .iter()
-            .map(|step| (step.name.as_str(), step.kind.places()))
+            .map(|step| (step.name.as_str(), step.kind.places(), threads_of(step)))
             .collect();
         assert_eq!(
             started,
             [
-                ("larch-cli/larch-3", 8),
-                ("larch-cli/integration-2", 8),
-                ("larch-validate/main-4", 1),
-                ("core/core-1", 4),
-                ("doctests", 4)
+                ("larch-cli/larch_cli-3", 8, "8"),
+                ("larch-cli/integration-2", 8, "8"),
+                ("larch-adapters/integration-5", 2, "8"),
+                ("larch-validate/main-4", 1, "4"),
+                ("core/core-1", 4, "4"),
+                ("doctests", 4, "4")
             ]
         );
         assert_eq!(steps[0].cwd, Path::new("/clone/crates/larch-cli"));
@@ -577,7 +585,7 @@ mod tests {
             pair("LLVM_PROFILE_FILE", "/clone/%4m.profraw"),
         ];
         assert_eq!(steps[0].env, env);
-        let doctests = steps[4].argv.join(" ");
+        let doctests = steps[5].argv.join(" ");
         assert!(doctests.ends_with("--no-fail-fast --doc -- --test-threads 4"));
         assert!(!doctests.contains("runner"), "a doctest is started");
         // The runner cleans nothing beside the tests.
@@ -587,15 +595,15 @@ mod tests {
 
     #[test]
     fn only_the_program_of_a_test_that_is_left_out_skips_it() {
-        let all = ["larch-cli/larch-3", "larch-cli/integration-2"];
+        let all = ["larch-cli/larch_cli-3", "larch-cli/integration-2"];
         let mark = |program, test| Mark {
             program,
             test,
             on_mac: false,
         };
         let marks = [
-            mark("larch-cli/larch", "a::b"),
-            mark("larch-cli/larch", "c"),
+            mark("larch-cli/larch_cli", "a::b"),
+            mark("larch-cli/larch_cli", "c"),
         ];
         let (_home, steps) = listed_without(&messages(&all), &printed(&all), 8, &marks);
         let steps = steps.expect("programs");
@@ -615,18 +623,24 @@ mod tests {
         let gone = [mark("larch-cli/gone", "a::b")];
         let (_home, steps) = listed_without(&messages(&all), &printed(&all), 8, &gone);
         assert!(matches!(steps, Err(Unlisted::Failed(why)) if why.contains("larch-cli/gone")));
-        let twice = ["larch-cli/larch-3", "larch-cli/larch-4"];
-        let marks = [mark("larch-cli/gone", "a"), mark("larch-cli/larch", "c")];
+        let twice = ["larch-cli/larch_cli-3", "larch-cli/larch_cli-4"];
+        let marks = [
+            mark("larch-cli/gone", "a"),
+            mark("larch-cli/larch_cli", "c"),
+        ];
         let (_home, steps) = listed_without(&messages(&twice), &printed(&twice), 8, &marks);
         assert!(matches!(steps, Err(Unlisted::Failed(why)) if why.contains("twice")));
     }
 
     #[test]
     fn whoever_wants_one_test_at_a_time_gets_that() {
-        let all = ["larch-cli/larch-3", "core/core-1"];
+        let all = ["larch-cli/larch_cli-3", "core/core-1"];
         let (_home, steps) = listed(&messages(&all), &printed(&all), 1);
         let steps = steps.expect("programs");
-        assert!(steps.iter().all(|step| step.kind.places() == 1));
+        assert_eq!(steps.len(), 3);
+        for step in &steps {
+            assert_eq!((step.kind.places(), threads_of(step)), (1, "1"));
+        }
     }
 
     #[test]

@@ -333,473 +333,473 @@ larch-cli/integration	voter_dispatch_commands::a_failed_snapshot_leaves_no_stale
 larch-cli/integration	voter_dispatch_commands::a_failed_waterfall_reports_a_degraded_dispatch	github	3.20 s from start to end, seven others beside it
 larch-cli/integration	voter_dispatch_commands::a_full_panel_publishes_three_launched_voters	github	2.44 s from start to end, seven others beside it
 larch-cli/integration	waterfall_commands::a_single_slot_phase_never_arms_the_straggler_cutoff	github	3.23 s from start to end, seven others beside it
-larch-cli/larch	audit_epic_commands::github::tests::audit_epic_github_tests::the_github_snapshot_audits_the_same_items_as_the_epic_hierarchy	github	0.24 s of processor time
-larch-cli/larch	audit_epic_run_commands::figures_against_tests::audit_epic_run_figures_against_tests::selected_sessions_are_the_columns_and_the_other_epics_stay	mac	covers much code that no other test of the Mac does
-larch-cli/larch	audit_epic_run_commands::figures_against_tests::audit_epic_run_figures_against_tests::what_no_reviewer_state_or_found_table_tells_is_unknown	mac	covers much code that no other test of the Mac does
-larch-cli/larch	audit_epic_run_commands::figures_transcripts_tests::audit_epic_run_transcript_figures_tests::a_call_after_the_next_sessions_key_is_not_a_session_with_no_ends	mac	covers much code that no other test of the Mac does
-larch-cli/larch	audit_epic_run_commands::figures_transcripts_tests::audit_epic_run_transcript_figures_tests::a_session_whose_key_is_past_its_call_is_recorded	mac	covers much code that no other test of the Mac does
-larch-cli/larch	audit_epic_run_commands::panel::snapshot::tests::snapshot_tests::the_repository_the_callers_environment_names_is_never_read	mac	covers much code that no other test of the Mac does
-larch-cli/larch	audit_epic_run_commands::recorded_tests::audit_epic_run_recorded_tests::continuation_comments_are_joined_in_order	mac	covers much code that no other test of the Mac does
-larch-cli/larch	audit_epic_run_commands::skill_tests::audit_epic_run_skill_tests::the_replaced_audit_is_named_nowhere	mac	a likely mistake: a name that is no longer used
-larch-cli/larch	audit_epic_run_commands::whole_audit_tests::whole_audit::a_dry_run_ends_with_the_voted_list_and_writes_nothing_to_the_forge	mac	covers much code that no other test of the Mac does
-larch-cli/larch	audit_epic_run_commands::whole_audit_tests::whole_audit::a_version_58_epic_is_audited_voted_and_filed	mac	covers much code that no other test of the Mac does
-larch-cli/larch	audit_epic_run_commands::whole_audit_tests::whole_audit::a_whole_audit_is_filed_and_read_back_the_same_on_both_forges	mac	covers much code that no other test of the Mac does
-larch-cli/larch	audit_epic_run_commands::whole_audit_tests::whole_audit::an_audit_with_no_destination_files_nothing_and_names_the_key	mac	covers much code that no other test of the Mac does
-larch-cli/larch	dispatch_tests::tests::a_raw_argument_command_without_a_row_is_drift	github	0.40 s of processor time
-larch-cli/larch	epic_forge_commands::forge_scenarios::epic_forge_scenarios::a_101st_leaf_or_too_large_a_description_changes_nothing	mac	covers much code that no other test of the Mac does
-larch-cli/larch	epic_forge_commands::forge_scenarios::epic_forge_scenarios::a_hundred_leaves_and_five_hundred_edges_resume_without_scratch_on_both_forges	mac	covers much code that no other test of the Mac does
-larch-cli/larch	forked_repo_commands::tests::additional_preflight_remote_and_submodule_branches_are_covered	mac	covers much code that no other test of the Mac does
-larch-cli/larch	implement_epic_commands::account::tests::of_two_accounts_first_calls_at_once_one_is_refused	mac	accounts bound at the same time on macOS
-larch-cli/larch	implement_epic_commands::scripted::tests::clones_made_at_the_same_time_have_folders_of_their_own	mac	the real clock of macOS, #10060
-larch-cli/larch	implement_epic_commands::tests::attempts::attempts_tests::a_move_met_by_any_read_of_a_landing_is_its_last_line	github	0.33 s of processor time
-larch-cli/larch	implement_epic_commands::tests::attempts::attempts_tests::an_attempt_starts_and_a_result_is_recorded_one_at_a_time	github	0.49 s of processor time
-larch-cli/larch	implement_epic_commands::tests::attempts::attempts_tests::an_interrupted_red_is_one_red_and_one_round	github	0.41 s of processor time
-larch-cli/larch	implement_epic_commands::tests::attempts::attempts_tests::an_older_larchs_findings_get_the_heads_it_tested	github	0.39 s of processor time
-larch-cli/larch	implement_epic_commands::tests::chore_recovery::chore_recovery_tests::a_rerun_finishes_a_cut_off_action_without_repeating_it	github	0.51 s of processor time
-larch-cli/larch	implement_epic_commands::tests::cleanup::cleanup_tests::a_checkpoint_frees_an_ended_owners_build_output_alone	github	0.33 s of processor time
-larch-cli/larch	implement_epic_commands::tests::cleanup::cleanup_tests::a_clone_that_must_stay_keeps_its_source_alone	mac	a likely mistake: a clean-up that takes too much
-larch-cli/larch	implement_epic_commands::tests::cleanup::cleanup_tests::a_clone_untouched_since_it_was_made_is_deleted	github	0.40 s of processor time
-larch-cli/larch	implement_epic_commands::tests::cleanup::cleanup_tests::a_done_epic_leaves_no_clone_in_any_sessions_run	github	2.15 s of processor time
-larch-cli/larch	implement_epic_commands::tests::cleanup::cleanup_tests::a_driver_landing_frees_every_session_s_clones_of_the_step	github	0.32 s of processor time
-larch-cli/larch	implement_epic_commands::tests::cleanup::cleanup_tests::a_loop_that_ends_early_keeps_an_open_steps_clones	github	0.85 s of processor time
-larch-cli/larch	implement_epic_commands::tests::cleanup::cleanup_tests::a_merged_hand_back_frees_the_clones_and_keeps_the_records	github	0.31 s of processor time
-larch-cli/larch	implement_epic_commands::tests::cleanup::cleanup_tests::a_merged_steps_own_work_is_saved_and_its_clone_goes	github	0.40 s of processor time
-larch-cli/larch	implement_epic_commands::tests::cleanup::cleanup_tests::ignored_files_of_a_clean_clone_are_saved	github	0.31 s of processor time
-larch-cli/larch	implement_epic_commands::tests::cleanup::cleanup_tests::the_loops_end_cleans_finished_steps_and_names_what_stays	github	0.62 s of processor time
-larch-cli/larch	implement_epic_commands::tests::clone::clone_tests::a_cross_project_stack_is_handed_over_and_pushed_by_name	github	0.30 s of processor time
-larch-cli/larch	implement_epic_commands::tests::clone::clone_tests::a_first_fixer_gets_its_owners_clone_and_a_doubt_a_new_one	github	0.60 s of processor time
-larch-cli/larch	implement_epic_commands::tests::clone::clone_tests::numbers_are_claimed_in_turn_and_never_shared	github	0.30 s of processor time
-larch-cli/larch	implement_epic_commands::tests::continuation_replay::continuation_replay_tests::a_carried_recording_begun_on_a_merged_row_is_checked_and_held	github	0.23 s of processor time
-larch-cli/larch	implement_epic_commands::tests::continuation_replay::continuation_replay_tests::a_carried_recording_is_held_checked_and_recorded_once_on_both_forges	github	0.40 s of processor time
-larch-cli/larch	implement_epic_commands::tests::continuation_replay::continuation_replay_tests::a_session_after_the_forge_was_out_reaches_the_same_state_on_both_forges	github	0.77 s of processor time
-larch-cli/larch	implement_epic_commands::tests::continuation_replay::continuation_replay_tests::an_earlier_larchs_unclear_agreement_is_asked_about_in_the_next_session	github	0.42 s of processor time
-larch-cli/larch	implement_epic_commands::tests::elsewhere::elsewhere_tests::a_claimed_merge_the_forge_does_not_show_asks_nothing	github	0.47 s of processor time
-larch-cli/larch	implement_epic_commands::tests::elsewhere::elsewhere_tests::a_failure_after_the_question_leaves_it_to_be_settled	github	0.41 s of processor time
-larch-cli/larch	implement_epic_commands::tests::elsewhere::elsewhere_tests::a_link_shows_no_pr_to_be_the_steps	github	0.24 s of processor time
-larch-cli/larch	implement_epic_commands::tests::elsewhere::elsewhere_tests::a_lost_second_merge_is_judged_past_an_unread_first_pr	github	0.45 s of processor time
-larch-cli/larch	implement_epic_commands::tests::elsewhere::elsewhere_tests::a_merge_with_no_commit_yet_is_recorded_once_it_has_one	github	0.24 s of processor time
-larch-cli/larch	implement_epic_commands::tests::elsewhere::elsewhere_tests::a_pr_two_parts_name_is_its_rows	github	0.31 s of processor time
-larch-cli/larch	implement_epic_commands::tests::elsewhere::elsewhere_tests::a_sibling_only_a_round_names_is_one_of_the_steps	github	0.54 s of processor time
-larch-cli/larch	implement_epic_commands::tests::elsewhere::elsewhere_tests::a_stopped_merged_recording_goes_on_from_its_outcome	github	0.26 s of processor time
-larch-cli/larch	implement_epic_commands::tests::elsewhere::elsewhere_tests::an_owners_clean_takes_the_head_its_landing_merged	github	0.74 s of processor time
-larch-cli/larch	implement_epic_commands::tests::elsewhere::elsewhere_tests::an_unverified_ended_call_holds_nothing	github	0.27 s of processor time
-larch-cli/larch	implement_epic_commands::tests::elsewhere::elsewhere_tests::another_change_that_merged_holds_the_step_until_it_is_settled	github	1.18 s of processor time
-larch-cli/larch	implement_epic_commands::tests::elsewhere::elsewhere_tests::another_parts_unverified_record_holds_its_pr	github	0.24 s of processor time
-larch-cli/larch	implement_epic_commands::tests::elsewhere::elsewhere_tests::clean_keeps_unknown_files_and_the_clones_own_tags	github	0.76 s of processor time
-larch-cli/larch	implement_epic_commands::tests::elsewhere::elsewhere_tests::clean_reads_a_clone_with_line_ending_attributes	github	1.25 s of processor time
-larch-cli/larch	implement_epic_commands::tests::elsewhere::elsewhere_tests::clean_reads_the_clone_whatever_the_environment_names	github	1.27 s of processor time
-larch-cli/larch	implement_epic_commands::tests::elsewhere::elsewhere_tests::clean_takes_evidence_and_keeps_work_of_the_clones_own	github	0.64 s of processor time
-larch-cli/larch	implement_epic_commands::tests::elsewhere::elsewhere_tests::the_next_session_holds_and_frees_what_waits_for_another_change	github	0.28 s of processor time
-larch-cli/larch	implement_epic_commands::tests::epic_locks::epic_locks_tests::protocol_two_checkpoints_on_github	github	0.38 s of processor time
-larch-cli/larch	implement_epic_commands::tests::epic_locks::epic_locks_tests::protocol_two_checkpoints_on_gitlab	github	0.37 s of processor time
-larch-cli/larch	implement_epic_commands::tests::grants::grants_tests::a_grant_settles_nothing_it_does_not_cover	github	0.45 s of processor time
-larch-cli/larch	implement_epic_commands::tests::grants::grants_tests::a_hold_cut_short_goes_on_from_its_row	github	0.92 s of processor time
-larch-cli/larch	implement_epic_commands::tests::grants::grants_tests::an_earlier_ambiguous_grant_needs_the_instruction	github	0.39 s of processor time
-larch-cli/larch	implement_epic_commands::tests::grants::grants_tests::an_unreadable_grant_ledger_refuses_and_writes_nothing	github	0.48 s of processor time
-larch-cli/larch	implement_epic_commands::tests::grants::grants_tests::an_unreadable_grant_ledger_refuses_the_end_before_any_write	github	0.50 s of processor time
-larch-cli/larch	implement_epic_commands::tests::grants::grants_tests::an_unreadable_lifts_refuses_the_settle_and_is_kept	github	0.33 s of processor time
-larch-cli/larch	implement_epic_commands::tests::grants::grants_tests::an_unreadable_newest_carry_record_refuses_and_writes_nothing	github	0.29 s of processor time
-larch-cli/larch	implement_epic_commands::tests::grants::grants_tests::an_unreadable_parked_refuses_the_settle_and_is_kept	github	0.34 s of processor time
-larch-cli/larch	implement_epic_commands::tests::grants::grants_tests::an_unreadable_run_file_refuses_the_lift_add	github	0.24 s of processor time
-larch-cli/larch	implement_epic_commands::tests::grants::grants_tests::the_loops_end_ends_its_grants	github	0.40 s of processor time
-larch-cli/larch	implement_epic_commands::tests::handback_v2::handback_v2_tests::keys_are_recorded_and_refused_on_both_forges	github	0.36 s of processor time
-larch-cli/larch	implement_epic_commands::tests::handles::handle_tests::a_lost_or_damaged_session_record_refuses_every_handle	github	0.44 s of processor time
-larch-cli/larch	implement_epic_commands::tests::handles::handle_tests::an_owner_or_a_fixer_changes_no_other_owners_step	github	0.32 s of processor time
-larch-cli/larch	implement_epic_commands::tests::job_answers::job_answer_tests::each_end_of_a_job_has_its_own_answer	github	0.45 s of processor time
-larch-cli/larch	implement_epic_commands::tests::kept_installation::kept_installation_tests::a_copy_of_another_release_gets_no_run	github	0.78 s of processor time
-larch-cli/larch	implement_epic_commands::tests::kept_installation::kept_installation_tests::a_crash_at_any_write_of_a_move_issues_no_second_session	github	1.60 s of processor time
-larch-cli/larch	implement_epic_commands::tests::kept_installation::kept_installation_tests::a_crash_at_any_write_of_a_moved_start_keeps_the_allowance	github	1.42 s of processor time
-larch-cli/larch	implement_epic_commands::tests::kept_installation::kept_installation_tests::a_key_outlives_its_ledger_by_its_binding	github	0.40 s of processor time
-larch-cli/larch	implement_epic_commands::tests::kept_installation::kept_installation_tests::a_move_back_by_its_folder_is_cancelled_by_undo	github	1.10 s of processor time
-larch-cli/larch	implement_epic_commands::tests::kept_installation::kept_installation_tests::a_repeated_undo_says_the_way_back_again	github	0.47 s of processor time
-larch-cli/larch	implement_epic_commands::tests::kept_installation::kept_installation_tests::a_run_with_no_pin_gets_one_only_from_its_release_records	github	0.31 s of processor time
-larch-cli/larch	implement_epic_commands::tests::kept_installation::kept_installation_tests::a_second_move_to_the_same_copy_is_cancelled_by_undo	github	0.52 s of processor time
-larch-cli/larch	implement_epic_commands::tests::kept_installation::kept_installation_tests::a_session_ran_the_copy_its_own_pin_names	github	0.44 s of processor time
-larch-cli/larch	implement_epic_commands::tests::kept_installation::kept_installation_tests::a_start_that_races_a_move_or_its_cancel_issues_no_session	github	0.25 s of processor time
-larch-cli/larch	implement_epic_commands::tests::kept_installation::kept_installation_tests::patch_use_moves_a_run_to_a_copy_of_its_release_and_back	github	1.00 s of processor time
-larch-cli/larch	implement_epic_commands::tests::landing_queue::landing_queue_tests::a_reused_pid_holds_neither_the_lock_nor_a_place_in_the_queue	github	2.88 s of processor time
-larch-cli/larch	implement_epic_commands::tests::landing_queue::landing_queue_tests::a_wait_past_its_limit_gives_up_and_leaves_the_step_agreed	github	0.79 s of processor time
-larch-cli/larch	implement_epic_commands::tests::landing_queue::landing_queue_tests::landings_take_the_lock_in_the_order_they_asked	mac	locks taken at the same time on macOS
-larch-cli/larch	implement_epic_commands::tests::landing_queue::landing_queue_tests::three_takers_racing_a_dead_holders_lock_leave_it_to_one	mac	locks taken at the same time on macOS
-larch-cli/larch	implement_epic_commands::tests::lift_carry::lift_carry_tests::a_clean_merge_of_the_target_carries	github	0.36 s of processor time
-larch-cli/larch	implement_epic_commands::tests::lift_carry::lift_carry_tests::a_conflict_round_carries_only_on_a_clean_check	github	1.68 s of processor time
-larch-cli/larch	implement_epic_commands::tests::lift_carry::lift_carry_tests::a_reworded_commit_does_not_carry_and_the_new_question_names_it	github	0.26 s of processor time
-larch-cli/larch	implement_epic_commands::tests::lift_carry::lift_carry_tests::an_added_commit_does_not_carry_past_nine_pr_commits	github	0.35 s of processor time
-larch-cli/larch	implement_epic_commands::tests::lifts::lifts_tests::a_grant_lift_cut_short_is_finished_by_the_next_session	github	2.35 s of processor time
-larch-cli/larch	implement_epic_commands::tests::lifts::lifts_tests::a_lift_cut_short_after_any_write_takes_no_other_answer	github	1.95 s of processor time
-larch-cli/larch	implement_epic_commands::tests::lifts::lifts_tests::a_normal_approval_retires_the_lift_question	github	0.41 s of processor time
-larch-cli/larch	implement_epic_commands::tests::lifts::lifts_tests::a_question_asked_again_during_its_settle_is_logged_once	github	0.23 s of processor time
-larch-cli/larch	implement_epic_commands::tests::lifts::lifts_tests::a_retired_lift_question_leaves_no_mark_of_an_earlier_session	github	0.23 s of processor time
-larch-cli/larch	implement_epic_commands::tests::lifts::lifts_tests::a_settle_without_a_recorded_lift_is_refused	github	0.49 s of processor time
-larch-cli/larch	implement_epic_commands::tests::lifts::lifts_tests::every_settle_logs_a_missing_ask_before_its_answer	github	0.36 s of processor time
-larch-cli/larch	implement_epic_commands::tests::lifts::lifts_tests::runs_of_one_loop_keep_each_others_marks	github	0.33 s of processor time
-larch-cli/larch	implement_epic_commands::tests::lifts_landing::lifts_landing_tests::a_conflict_round_s_head_with_no_carry_record_runs_lift_carry	github	0.32 s of processor time
-larch-cli/larch	implement_epic_commands::tests::limited_run::limited_run_tests::a_contradicted_or_malformed_limit_line_is_unknown_and_kept	github	0.59 s of processor time
-larch-cli/larch	implement_epic_commands::tests::limited_run::limited_run_tests::a_first_count_cut_short_between_its_records_lets_the_next_go_on	github	0.37 s of processor time
-larch-cli/larch	implement_epic_commands::tests::limited_run::limited_run_tests::a_limit_line_damaged_on_the_forge_alone_is_kept_and_unknown	github	1.01 s of processor time
-larch-cli/larch	implement_epic_commands::tests::limited_run::limited_run_tests::a_limit_or_count_that_cannot_be_read_admits_no_start	github	0.37 s of processor time
-larch-cli/larch	implement_epic_commands::tests::limited_run::limited_run_tests::a_lost_limit_before_does_not_make_damage_older	github	0.47 s of processor time
-larch-cli/larch	implement_epic_commands::tests::limited_run::limited_run_tests::a_malformed_session_id_leaves_the_limit_unknown	github	0.24 s of processor time
-larch-cli/larch	implement_epic_commands::tests::limited_run::limited_run_tests::a_new_limit_recovers_from_older_damage	github	0.94 s of processor time
-larch-cli/larch	implement_epic_commands::tests::limited_run::limited_run_tests::a_stop_before_the_limit_names_what_is_left	github	0.72 s of processor time
-larch-cli/larch	implement_epic_commands::tests::limited_run::limited_run_tests::an_emptied_count_stays_unknown_across_a_checkpoint	github	0.30 s of processor time
-larch-cli/larch	implement_epic_commands::tests::limited_run::limited_run_tests::an_inherited_count_and_a_superseded_run_admit_no_start	github	0.23 s of processor time
-larch-cli/larch	implement_epic_commands::tests::limited_run::limited_run_tests::loop_end_at_limit_prints_the_limit_the_resume_line_and_the_table	github	0.25 s of processor time
-larch-cli/larch	implement_epic_commands::tests::limited_run::limited_run_tests::two_missing_hand_backs_keep_what_is_left	github	0.40 s of processor time
-larch-cli/larch	implement_epic_commands::tests::loop_driver::loop_driver_tests::three_sessions_count_each_driver_request_once_on_both_forges	github	0.24 s of processor time
-larch-cli/larch	implement_epic_commands::tests::loop_ledger::loop_ledger_tests::a_bound_question_records_its_grant	github	0.58 s of processor time
-larch-cli/larch	implement_epic_commands::tests::loop_ledger::loop_ledger_tests::a_version_58_loop_still_running_is_refused_and_ended	github	0.39 s of processor time
-larch-cli/larch	implement_epic_commands::tests::loop_ledger::loop_ledger_tests::ask_reads_the_sessions_own_run	github	0.24 s of processor time
-larch-cli/larch	implement_epic_commands::tests::loop_ledger::loop_ledger_tests::continuations_are_checked_by_the_runs_protocol	github	0.43 s of processor time
-larch-cli/larch	implement_epic_commands::tests::loop_ledger::loop_ledger_tests::every_end_but_done_keeps_its_questions	github	0.34 s of processor time
-larch-cli/larch	implement_epic_commands::tests::loop_ledger::loop_ledger_tests::the_ledger_records_each_end	github	0.40 s of processor time
-larch-cli/larch	implement_epic_commands::tests::merge_in::merge_in_tests::a_conflict_lists_both_paths_and_pushes_nothing	github	0.23 s of processor time
-larch-cli/larch	implement_epic_commands::tests::merge_in::merge_in_tests::a_fork_pr_merges_the_target_in_and_adopts_the_new_head	github	0.46 s of processor time
-larch-cli/larch	implement_epic_commands::tests::merge_target::merge_target_tests::a_call_made_again_after_an_abort_keeps_the_heads_of_the_first	github	0.26 s of processor time
-larch-cli/larch	implement_epic_commands::tests::merge_target::merge_target_tests::a_clone_not_ready_is_refused	github	0.25 s of processor time
-larch-cli/larch	implement_epic_commands::tests::merge_target::merge_target_tests::a_fork_merges_the_target_projects_tip	github	0.39 s of processor time
-larch-cli/larch	implement_epic_commands::tests::merge_target::merge_target_tests::a_replay_conflict_rows_cannot_resolve_is_changed	github	0.54 s of processor time
-larch-cli/larch	implement_epic_commands::tests::merge_target::merge_target_tests::a_source_conflict_is_left_in_progress	github	0.58 s of processor time
-larch-cli/larch	implement_epic_commands::tests::merge_target::merge_target_tests::a_stacked_pr_merges_its_lower_branch	github	0.35 s of processor time
-larch-cli/larch	implement_epic_commands::tests::merge_target::merge_target_tests::a_table_conflict_is_resolved_by_rows	github	0.74 s of processor time
-larch-cli/larch	implement_epic_commands::tests::migration::migration_tests::a_folding_migration_is_of_the_public_text	github	0.80 s of processor time
-larch-cli/larch	implement_epic_commands::tests::migration::migration_tests::a_partly_recorded_handback_is_finished_once	github	0.27 s of processor time
-larch-cli/larch	implement_epic_commands::tests::operator_rules::operator_rules_tests::operator_rules_on_gitlab	github	1.83 s of processor time
-larch-cli/larch	implement_epic_commands::tests::overflow_parts::overflow_parts_tests::a_body_over_the_limit_folded_is_refused_with_nothing_posted	github	0.59 s of processor time
-larch-cli/larch	implement_epic_commands::tests::overflow_parts::overflow_parts_tests::a_failed_part_post_leaves_the_last_checkpoint_on_github	github	0.98 s of processor time
-larch-cli/larch	implement_epic_commands::tests::overflow_parts::overflow_parts_tests::a_failed_part_post_leaves_the_last_checkpoint_on_gitlab	github	2.80 s of processor time
-larch-cli/larch	implement_epic_commands::tests::overflow_parts::overflow_parts_tests::the_worst_case_fits_unfolded_on_gitlab	github	0.64 s of processor time
-larch-cli/larch	implement_epic_commands::tests::overflow_parts::overflow_parts_tests::the_worst_case_folds_state_on_github	github	0.67 s of processor time
-larch-cli/larch	implement_epic_commands::tests::owner_brief_v2::owner_brief_v2_tests::the_session_brief_names_each_commands_required_arguments	mac	a likely mistake: a brief that no longer fits the commands
-larch-cli/larch	implement_epic_commands::tests::panel_briefs::panel_brief_tests::a_limit_that_ended_gives_a_fixer_no_paths_rule	github	0.23 s of processor time
-larch-cli/larch	implement_epic_commands::tests::publications::publications_tests::a_replacement_cut_short_is_never_mixed_and_a_retry_completes_it_on_both_forges	github	0.27 s of processor time
-larch-cli/larch	implement_epic_commands::tests::publications::publications_tests::a_shorter_or_empty_replacement_retires_the_old_parts_on_both_forges	github	0.43 s of processor time
-larch-cli/larch	implement_epic_commands::tests::publishing::publishing_tests::every_kind_is_posted_before_the_first_hand_back_and_fetched_back	github	0.40 s of processor time
-larch-cli/larch	implement_epic_commands::tests::question_identity::question_identity_tests::a_checkpoint_cut_short_after_its_write_brings_nothing_back	github	0.42 s of processor time
-larch-cli/larch	implement_epic_commands::tests::question_identity::question_identity_tests::a_person_row_asked_again_inherits_no_answer	github	0.60 s of processor time
-larch-cli/larch	implement_epic_commands::tests::question_identity::question_identity_tests::a_question_recorded_only_as_shown_is_reconciled	github	1.16 s of processor time
-larch-cli/larch	implement_epic_commands::tests::question_identity::question_identity_tests::a_question_that_holds_other_steps_takes_no_answer	github	0.77 s of processor time
-larch-cli/larch	implement_epic_commands::tests::question_identity::question_identity_tests::a_question_waits_for_the_numbers_the_epics_comments_show	github	0.23 s of processor time
-larch-cli/larch	implement_epic_commands::tests::question_identity::question_identity_tests::a_question_with_redacted_words_takes_its_answer	github	2.34 s of processor time
-larch-cli/larch	implement_epic_commands::tests::question_identity::question_identity_tests::a_redacted_question_kept_by_a_later_end_takes_its_answer	github	0.30 s of processor time
-larch-cli/larch	implement_epic_commands::tests::question_identity::question_identity_tests::a_settle_lost_with_the_session_that_asked_is_made_again	github	0.28 s of processor time
-larch-cli/larch	implement_epic_commands::tests::question_identity::question_identity_tests::an_answer_is_delivered_until_its_settle_is_published	github	1.23 s of processor time
-larch-cli/larch	implement_epic_commands::tests::question_identity::question_identity_tests::an_answer_right_after_an_upgrade_is_not_taken_twice	github	0.61 s of processor time
-larch-cli/larch	implement_epic_commands::tests::question_identity::question_identity_tests::an_answer_two_redacted_questions_may_own_is_reported	github	0.63 s of processor time
-larch-cli/larch	implement_epic_commands::tests::question_identity::question_identity_tests::an_answers_file_gives_no_answer_of_another_asking	github	0.28 s of processor time
-larch-cli/larch	implement_epic_commands::tests::question_identity::question_identity_tests::an_open_row_shows_no_earlier_numbers	github	0.34 s of processor time
-larch-cli/larch	implement_epic_commands::tests::question_identity::question_identity_tests::runs_that_may_have_asked_apart_share_no_answer	github	0.66 s of processor time
-larch-cli/larch	implement_epic_commands::tests::question_identity::question_identity_tests::two_questions_shown_in_the_same_words_stay_apart	github	0.26 s of processor time
-larch-cli/larch	implement_epic_commands::tests::real_trees::real_trees_tests::a_change_of_300_files_or_more_is_compared_whole	github	0.99 s of processor time
-larch-cli/larch	implement_epic_commands::tests::real_trees::real_trees_tests::a_changed_mode_binary_or_git_link_after_an_update_is_another_change	github	0.34 s of processor time
-larch-cli/larch	implement_epic_commands::tests::real_trees::real_trees_tests::a_clean_update_or_rebase_is_the_same_change_and_a_kept_mode_and_binary_too	github	0.72 s of processor time
-larch-cli/larch	implement_epic_commands::tests::real_trees::real_trees_tests::a_clone_of_a_run_lends_its_objects	github	0.32 s of processor time
-larch-cli/larch	implement_epic_commands::tests::real_trees::real_trees_tests::a_conflict_of_table_rows_alone_is_the_same_change	github	0.30 s of processor time
-larch-cli/larch	implement_epic_commands::tests::real_trees::real_trees_tests::a_lift_is_not_reused_for_another_change_or_an_unread_one	github	0.62 s of processor time
-larch-cli/larch	implement_epic_commands::tests::real_trees::real_trees_tests::a_merged_prs_recorded_base_serves_and_the_clone_is_removed	github	0.30 s of processor time
-larch-cli/larch	implement_epic_commands::tests::real_trees::real_trees_tests::a_missing_object_or_an_ambiguous_base_is_no_answer	github	0.39 s of processor time
-larch-cli/larch	implement_epic_commands::tests::real_trees::real_trees_tests::a_resolved_conflict_is_another_change	github	0.46 s of processor time
-larch-cli/larch	implement_epic_commands::tests::real_trees::real_trees_tests::an_edit_moved_between_identical_contexts_is_another_change_everywhere	github	0.28 s of processor time
-larch-cli/larch	implement_epic_commands::tests::real_trees::real_trees_tests::larch_reads_the_stored_commits_as_git_does	github	4.82 s of processor time
-larch-cli/larch	implement_epic_commands::tests::recovering::recovering_tests::a_closing_hand_back_hides_no_other	github	0.80 s of processor time
-larch-cli/larch	implement_epic_commands::tests::recovering::recovering_tests::a_continuation_older_than_the_broken_session_is_replaced	github	0.31 s of processor time
-larch-cli/larch	implement_epic_commands::tests::recovering::recovering_tests::a_copy_cut_short_is_carried_again	github	0.28 s of processor time
-larch-cli/larch	implement_epic_commands::tests::recovering::recovering_tests::a_first_owners_successor_is_told_its_prs_and_round	github	0.37 s of processor time
-larch-cli/larch	implement_epic_commands::tests::recovering::recovering_tests::a_further_run_of_the_session_takes_the_files_over	github	0.65 s of processor time
-larch-cli/larch	implement_epic_commands::tests::recovering::recovering_tests::a_later_checkpoint_keeps_an_unrecorded_hand_back	github	0.81 s of processor time
-larch-cli/larch	implement_epic_commands::tests::recovering::recovering_tests::a_later_hand_back_outlives_an_older_one_moved_aside	github	0.26 s of processor time
-larch-cli/larch	implement_epic_commands::tests::recovering::recovering_tests::a_question_is_asked_anew_once_one_of_its_steps_is_free	github	0.56 s of processor time
-larch-cli/larch	implement_epic_commands::tests::recovering::recovering_tests::a_quiet_agent_is_asked_about_and_survives_a_second_break	github	0.84 s of processor time
-larch-cli/larch	implement_epic_commands::tests::recovering::recovering_tests::a_refused_hand_back_holds_its_step	github	0.25 s of processor time
-larch-cli/larch	implement_epic_commands::tests::recovering::recovering_tests::a_replacement_fixer_with_no_files_holds_its_step	github	0.47 s of processor time
-larch-cli/larch	implement_epic_commands::tests::recovering::recovering_tests::a_reused_pid_holds_no_step	mac	the real start time of a process on macOS
-larch-cli/larch	implement_epic_commands::tests::recovering::recovering_tests::a_skill_hand_back_holds_its_step_until_recorded	github	0.61 s of processor time
-larch-cli/larch	implement_epic_commands::tests::recovering::recovering_tests::a_starting_continuation_that_cannot_be_read_is_named	github	0.35 s of processor time
-larch-cli/larch	implement_epic_commands::tests::recovering::recovering_tests::a_starting_continuation_that_is_gone_is_told_as_lost	github	0.95 s of processor time
-larch-cli/larch	implement_epic_commands::tests::recovering::recovering_tests::a_step_with_no_hand_back_gets_its_predecessors_files	github	0.32 s of processor time
-larch-cli/larch	implement_epic_commands::tests::recovering::recovering_tests::a_surviving_agent_holds_its_step	github	0.52 s of processor time
-larch-cli/larch	implement_epic_commands::tests::recovering::recovering_tests::a_surviving_job_holds_its_step	github	0.76 s of processor time
-larch-cli/larch	implement_epic_commands::tests::recovering::recovering_tests::an_agent_with_missing_evidence_holds_its_step	github	1.35 s of processor time
-larch-cli/larch	implement_epic_commands::tests::recovering::recovering_tests::an_old_loops_done_needs_its_own_finished_run	github	0.25 s of processor time
-larch-cli/larch	implement_epic_commands::tests::recovering::recovering_tests::an_older_runs_recorded_skill_result_is_not_recorded_again	github	1.24 s of processor time
-larch-cli/larch	implement_epic_commands::tests::recovering::recovering_tests::an_unread_log_of_an_ended_session_stops_no_carry	github	0.84 s of processor time
-larch-cli/larch	implement_epic_commands::tests::recovering::recovering_tests::an_unread_registry_holds_the_steps_of_the_run	github	2.02 s of processor time
-larch-cli/larch	implement_epic_commands::tests::recovering::recovering_tests::an_unread_step_directory_holds_its_step	github	0.67 s of processor time
-larch-cli/larch	implement_epic_commands::tests::recovering::recovering_tests::an_unread_steps_directory_stops_the_recovery	github	0.46 s of processor time
-larch-cli/larch	implement_epic_commands::tests::recovering::recovering_tests::an_unrecorded_hand_back_holds_its_step_until_recorded	github	0.38 s of processor time
-larch-cli/larch	implement_epic_commands::tests::recovering::recovering_tests::done_needs_the_sessions_own_finished_run	github	1.22 s of processor time
-larch-cli/larch	implement_epic_commands::tests::recovering::recovering_tests::each_hand_back_of_a_step_is_recorded	github	0.91 s of processor time
-larch-cli/larch	implement_epic_commands::tests::recovering::recovering_tests::each_run_directory_of_a_session_is_read	github	0.26 s of processor time
-larch-cli/larch	implement_epic_commands::tests::recovering::recovering_tests::one_break_asks_one_question	github	0.28 s of processor time
-larch-cli/larch	implement_epic_commands::tests::recovering::recovering_tests::the_files_of_an_ended_owner_are_carried_through_a_second_break	github	0.43 s of processor time
-larch-cli/larch	implement_epic_commands::tests::recovering::recovering_tests::two_broken_sessions_logs_go_before_the_runs_own_lines	github	0.27 s of processor time
-larch-cli/larch	implement_epic_commands::tests::reformat_proof::reformat_proof_tests::each_fallback_leaves_its_own_note	github	0.24 s of processor time
-larch-cli/larch	implement_epic_commands::tests::reformat_proof::reformat_proof_tests::the_recheck_compares_whole_trees	github	0.55 s of processor time
-larch-cli/larch	implement_epic_commands::tests::relocating::relocating_tests::a_loop_that_may_not_be_relocated_is_left_as_it_was	github	0.39 s of processor time
-larch-cli/larch	implement_epic_commands::tests::relocating::relocating_tests::a_loop_with_something_unsettled_is_left_as_it_was	github	0.35 s of processor time
-larch-cli/larch	implement_epic_commands::tests::relocating::relocating_tests::a_recording_is_open_until_its_receipt	github	0.31 s of processor time
-larch-cli/larch	implement_epic_commands::tests::relocating::relocating_tests::a_relocation_broken_off_is_finished_by_the_same_command	github	2.06 s of processor time
-larch-cli/larch	implement_epic_commands::tests::relocating::relocating_tests::a_session_ended_by_the_relocation_stops_its_loop	github	0.29 s of processor time
-larch-cli/larch	implement_epic_commands::tests::review_cli::review_cli_tests::a_brief_filled_before_a_push_names_no_other_head	github	0.67 s of processor time
-larch-cli/larch	implement_epic_commands::tests::review_cli::review_cli_tests::a_carried_session_the_pr_never_got_gives_way_to_a_new_one	github	0.80 s of processor time
-larch-cli/larch	implement_epic_commands::tests::review_cli::review_cli_tests::a_check_after_a_red_takes_a_rebased_lower_pr	github	0.61 s of processor time
-larch-cli/larch	implement_epic_commands::tests::review_cli::review_cli_tests::a_check_stages_a_resolution_that_keeps_the_tree_git_left	github	0.62 s of processor time
-larch-cli/larch	implement_epic_commands::tests::review_cli::review_cli_tests::a_check_stages_the_findings_checked_their_answers_and_the_fix	github	0.43 s of processor time
-larch-cli/larch	implement_epic_commands::tests::review_cli::review_cli_tests::a_check_stages_what_a_resolution_by_hand_changed	github	0.56 s of processor time
-larch-cli/larch	implement_epic_commands::tests::review_cli::review_cli_tests::a_check_starts_at_the_head_read_never_at_one_pushed_since	github	1.29 s of processor time
-larch-cli/larch	implement_epic_commands::tests::review_cli::review_cli_tests::a_check_writes_its_lists_and_a_substitute_the_reviewers_file	github	0.66 s of processor time
-larch-cli/larch	implement_epic_commands::tests::review_cli::review_cli_tests::a_clone_that_cannot_show_the_staged_head_is_refused_unchanged	github	0.34 s of processor time
-larch-cli/larch	implement_epic_commands::tests::review_cli::review_cli_tests::a_codex_and_a_sonnet_review_write_their_files	mac	a likely mistake: where the evidence of a review lies
-larch-cli/larch	implement_epic_commands::tests::review_cli::review_cli_tests::a_correction_outlives_a_failed_retry_stopped_at_its_row	github	0.43 s of processor time
-larch-cli/larch	implement_epic_commands::tests::review_cli::review_cli_tests::a_correction_outlives_another_call_and_a_stopped_retry	github	0.54 s of processor time
-larch-cli/larch	implement_epic_commands::tests::review_cli::review_cli_tests::a_failed_call_and_its_retry_leave_two_rows	github	0.32 s of processor time
-larch-cli/larch	implement_epic_commands::tests::review_cli::review_cli_tests::a_first_call_that_waited_resumes_the_session_started_meanwhile	github	0.46 s of processor time
-larch-cli/larch	implement_epic_commands::tests::review_cli::review_cli_tests::a_kept_answer_clears_the_round_a_newer_failed_call_blocked	github	0.41 s of processor time
-larch-cli/larch	implement_epic_commands::tests::review_cli::review_cli_tests::a_kept_answer_settles_an_inputs_post_listed_late	github	0.75 s of processor time
-larch-cli/larch	implement_epic_commands::tests::review_cli::review_cli_tests::a_kept_check_of_a_substitute_is_no_answer_of_the_reviewers	github	0.31 s of processor time
-larch-cli/larch	implement_epic_commands::tests::review_cli::review_cli_tests::a_killed_first_calls_retry_posts_its_session_first	github	0.26 s of processor time
-larch-cli/larch	implement_epic_commands::tests::review_cli::review_cli_tests::a_local_answer_of_an_unverified_session_is_answered_again	github	1.05 s of processor time
-larch-cli/larch	implement_epic_commands::tests::review_cli::review_cli_tests::a_login_that_fails_during_the_retry_spends_no_attempt	github	0.23 s of processor time
-larch-cli/larch	implement_epic_commands::tests::review_cli::review_cli_tests::a_marker_vote_is_never_set_aside_for_a_ballot	github	0.39 s of processor time
-larch-cli/larch	implement_epic_commands::tests::review_cli::review_cli_tests::a_merged_lower_pr_stages_its_description_and_no_diff	github	0.53 s of processor time
-larch-cli/larch	implement_epic_commands::tests::review_cli::review_cli_tests::a_path_limit_is_proved_at_the_staged_head	github	1.22 s of processor time
-larch-cli/larch	implement_epic_commands::tests::review_cli::review_cli_tests::a_pr_whose_target_or_merge_is_unknown_starts_no_call	github	0.29 s of processor time
-larch-cli/larch	implement_epic_commands::tests::review_cli::review_cli_tests::a_record_of_another_reading_is_not_written	github	0.23 s of processor time
-larch-cli/larch	implement_epic_commands::tests::review_cli::review_cli_tests::a_rerun_after_success_changes_nothing_on_the_pr	github	0.24 s of processor time
-larch-cli/larch	implement_epic_commands::tests::review_cli::review_cli_tests::a_retarget_takes_a_review_under_the_cap_and_a_vote_its_own_rounds	github	1.22 s of processor time
-larch-cli/larch	implement_epic_commands::tests::review_cli::review_cli_tests::a_retry_is_told_the_fault_and_never_the_answer	github	0.42 s of processor time
-larch-cli/larch	implement_epic_commands::tests::review_cli::review_cli_tests::a_retry_posts_nothing_on_another_pr	github	0.26 s of processor time
-larch-cli/larch	implement_epic_commands::tests::review_cli::review_cli_tests::a_review_by_the_panel_leaves_a_row_per_call	github	0.46 s of processor time
-larch-cli/larch	implement_epic_commands::tests::review_cli::review_cli_tests::a_review_of_two_prs_stages_the_issue_the_prs_and_their_diffs	mac	a likely mistake: where the evidence of a review lies
-larch-cli/larch	implement_epic_commands::tests::review_cli::review_cli_tests::a_reviewer_keeps_one_session_and_replaces_a_lost_one	github	0.67 s of processor time
-larch-cli/larch	implement_epic_commands::tests::review_cli::review_cli_tests::a_round_no_reviewer_votes_in_gets_the_opus_stand_in	github	0.38 s of processor time
-larch-cli/larch	implement_epic_commands::tests::review_cli::review_cli_tests::a_session_the_transport_cannot_resume_is_refused_first	github	0.23 s of processor time
-larch-cli/larch	implement_epic_commands::tests::review_cli::review_cli_tests::a_silent_cursor_failure_keeps_the_chat_and_a_named_one_replaces_it	github	1.64 s of processor time
-larch-cli/larch	implement_epic_commands::tests::review_cli::review_cli_tests::a_split_item_goes_to_a_second_round	github	0.70 s of processor time
-larch-cli/larch	implement_epic_commands::tests::review_cli::review_cli_tests::a_stop_during_a_post_is_taken_after_it	github	0.35 s of processor time
-larch-cli/larch	implement_epic_commands::tests::review_cli::review_cli_tests::a_substitute_sets_aside_every_answer_not_its_sessions	github	0.57 s of processor time
-larch-cli/larch	implement_epic_commands::tests::review_cli::review_cli_tests::a_successor_asks_each_planned_checker_for_its_own_findings	github	1.13 s of processor time
-larch-cli/larch	implement_epic_commands::tests::review_cli::review_cli_tests::a_successor_plans_a_check_in_the_first_reviews_order	github	0.44 s of processor time
-larch-cli/larch	implement_epic_commands::tests::review_cli::review_cli_tests::a_total_that_cannot_be_written_leaves_the_charge_unknown	github	0.26 s of processor time
-larch-cli/larch	implement_epic_commands::tests::review_cli::review_cli_tests::a_vote_is_checked_against_its_thread_and_the_votes	github	0.94 s of processor time
-larch-cli/larch	implement_epic_commands::tests::review_cli::review_cli_tests::a_write_after_the_call_never_exits_as_a_refusal	github	0.41 s of processor time
-larch-cli/larch	implement_epic_commands::tests::review_cli::review_cli_tests::an_adopted_conversation_not_shown_to_be_the_accounts_starts_anew	github	0.31 s of processor time
-larch-cli/larch	implement_epic_commands::tests::review_cli::review_cli_tests::an_answer_is_confirmed_without_another_paid_call	github	1.15 s of processor time
-larch-cli/larch	implement_epic_commands::tests::review_cli::review_cli_tests::an_answer_with_a_key_mark_is_refused_before_all_else	github	1.48 s of processor time
-larch-cli/larch	implement_epic_commands::tests::review_cli::review_cli_tests::an_ignored_file_of_any_name_survives	mac	file names on the file system of macOS
-larch-cli/larch	implement_epic_commands::tests::review_cli::review_cli_tests::an_incomplete_count_loses_and_doubles_no_tokens	github	0.58 s of processor time
-larch-cli/larch	implement_epic_commands::tests::review_cli::review_cli_tests::an_obligation_that_was_not_saved_loses_no_answer	github	0.65 s of processor time
-larch-cli/larch	implement_epic_commands::tests::review_cli::review_cli_tests::an_older_codex_total_is_resumed_by_its_own_tokens	github	0.32 s of processor time
-larch-cli/larch	implement_epic_commands::tests::review_cli::review_cli_tests::an_opus_session_lost_is_replaced_and_a_rate_limit_keeps_it	github	0.69 s of processor time
-larch-cli/larch	implement_epic_commands::tests::review_cli::review_cli_tests::an_own_and_a_substitutes_check_keep_both_calls	github	0.42 s of processor time
-larch-cli/larch	implement_epic_commands::tests::review_cli::review_cli_tests::an_unreadable_answer_is_not_adopted_as_the_same	github	0.25 s of processor time
-larch-cli/larch	implement_epic_commands::tests::review_cli::review_cli_tests::an_unwritable_writer_record_keeps_the_session_for_the_retry	github	0.29 s of processor time
-larch-cli/larch	implement_epic_commands::tests::review_cli::review_cli_tests::another_sessions_answer_is_set_aside	github	0.69 s of processor time
-larch-cli/larch	implement_epic_commands::tests::review_cli::review_cli_tests::each_call_has_only_its_own_clis_key	mac	a likely mistake: which key a program gets
-larch-cli/larch	implement_epic_commands::tests::review_cli::review_cli_tests::of_two_first_calls_one_session_is_kept	github	0.55 s of processor time
-larch-cli/larch	implement_epic_commands::tests::review_cli::review_cli_tests::one_contested_item_settles_in_its_first_round	github	0.35 s of processor time
-larch-cli/larch	implement_epic_commands::tests::review_cli::review_cli_tests::opus_reviews_a_step_when_codex_and_sonnet_are_out	github	1.41 s of processor time
-larch-cli/larch	implement_epic_commands::tests::review_cli::review_cli_tests::overlapping_resumes_are_kept_apart_and_counted_once	github	0.51 s of processor time
-larch-cli/larch	implement_epic_commands::tests::review_cli::review_cli_tests::prepared::prepared_tests::a_prepared_review_is_what_its_calls_leave	github	0.9 s of processor time
-larch-cli/larch	implement_epic_commands::tests::review_cli::review_cli_tests::sorting::sorting_tests::a_call_cut_off_in_a_passed_round_spends_no_attempt	github	0.36 s of processor time
-larch-cli/larch	implement_epic_commands::tests::review_cli::review_cli_tests::sorting::sorting_tests::a_check_cut_off_after_its_usage_row_is_merged	github	0.81 s of processor time
-larch-cli/larch	implement_epic_commands::tests::review_cli::review_cli_tests::sorting::sorting_tests::a_check_waits_for_each_checker_or_its_substitute	github	0.51 s of processor time
-larch-cli/larch	implement_epic_commands::tests::review_cli::review_cli_tests::sorting::sorting_tests::a_checkers_call_cut_off_is_not_made_again_by_itself	github	0.41 s of processor time
-larch-cli/larch	implement_epic_commands::tests::review_cli::review_cli_tests::sorting::sorting_tests::a_judge_not_signed_in_stops_the_sorting	github	0.25 s of processor time
-larch-cli/larch	implement_epic_commands::tests::review_cli::review_cli_tests::sorting::sorting_tests::a_judges_answer_with_a_key_mark_is_a_failed_call	github	0.32 s of processor time
-larch-cli/larch	implement_epic_commands::tests::review_cli::review_cli_tests::sorting::sorting_tests::a_judges_call_cut_off_in_a_round_holds_it	github	0.43 s of processor time
-larch-cli/larch	implement_epic_commands::tests::review_cli::review_cli_tests::sorting::sorting_tests::a_judges_call_cut_off_is_not_made_again_by_itself	github	0.28 s of processor time
-larch-cli/larch	implement_epic_commands::tests::review_cli::review_cli_tests::sorting::sorting_tests::a_lost_call_after_an_answer_set_aside_is_uncertain	github	0.25 s of processor time
-larch-cli/larch	implement_epic_commands::tests::review_cli::review_cli_tests::sorting::sorting_tests::a_lost_call_of_no_recorded_part_holds_each_it_may_be_of	github	0.35 s of processor time
-larch-cli/larch	implement_epic_commands::tests::review_cli::review_cli_tests::sorting::sorting_tests::a_retrys_answer_set_aside_leaves_its_reviewer_in_the_round	github	0.35 s of processor time
-larch-cli/larch	implement_epic_commands::tests::review_cli::review_cli_tests::sorting::sorting_tests::a_reviewers_call_cut_off_is_not_made_again_by_itself	github	0.35 s of processor time
-larch-cli/larch	implement_epic_commands::tests::review_cli::review_cli_tests::sorting::sorting_tests::a_round_goes_on_without_a_reviewer_that_failed_twice	github	0.31 s of processor time
-larch-cli/larch	implement_epic_commands::tests::review_cli::review_cli_tests::sorting::sorting_tests::a_round_is_sorted_by_one_process_at_a_time	github	0.23 s of processor time
-larch-cli/larch	implement_epic_commands::tests::review_cli::review_cli_tests::sorting::sorting_tests::a_round_no_one_answered_is_not_clean	github	0.39 s of processor time
-larch-cli/larch	implement_epic_commands::tests::review_cli::review_cli_tests::sorting::sorting_tests::a_round_stopped_in_a_call_goes_on_from_there	github	0.83 s of processor time
-larch-cli/larch	implement_epic_commands::tests::review_cli::review_cli_tests::sorting::sorting_tests::a_running_substitute_of_an_older_larch_keeps_its_files	github	0.23 s of processor time
-larch-cli/larch	implement_epic_commands::tests::review_cli::review_cli_tests::sorting::sorting_tests::a_saved_answer_of_a_cut_off_check_is_merged	github	0.89 s of processor time
-larch-cli/larch	implement_epic_commands::tests::review_cli::review_cli_tests::sorting::sorting_tests::a_saved_answer_of_a_cut_off_retry_is_used	github	0.34 s of processor time
-larch-cli/larch	implement_epic_commands::tests::review_cli::review_cli_tests::sorting::sorting_tests::a_scratch_that_is_not_surely_cleared_asks_no_judge	mac	links and modes on the file system of macOS
-larch-cli/larch	implement_epic_commands::tests::review_cli::review_cli_tests::sorting::sorting_tests::a_spent_checkers_call_is_its_reviewers_own	github	1.66 s of processor time
-larch-cli/larch	implement_epic_commands::tests::review_cli::review_cli_tests::sorting::sorting_tests::a_stop_spends_no_call_and_repeats_none	github	0.39 s of processor time
-larch-cli/larch	implement_epic_commands::tests::review_cli::review_cli_tests::sorting::sorting_tests::an_answer_a_failed_retry_dropped_does_not_keep_opus_out	github	2.04 s of processor time
-larch-cli/larch	implement_epic_commands::tests::review_cli::review_cli_tests::sorting::sorting_tests::an_unposted_record_is_posted_again_with_no_call	github	0.84 s of processor time
-larch-cli/larch	implement_epic_commands::tests::review_cli::review_cli_tests::sorting::sorting_tests::each_judge_is_called_only_while_its_login_serves	github	0.27 s of processor time
-larch-cli/larch	implement_epic_commands::tests::review_cli::review_cli_tests::sorting::sorting_tests::every_failed_judge_leaves_the_claims_unfiltered	github	2.40 s of processor time
-larch-cli/larch	implement_epic_commands::tests::review_cli::review_cli_tests::sorting::sorting_tests::only_a_sorted_round_is_clean	github	0.34 s of processor time
-larch-cli/larch	implement_epic_commands::tests::review_cli::review_cli_tests::sorting::sorting_tests::opus_stands_in_beside_an_added_reviewer_before_the_sorting	github	0.50 s of processor time
-larch-cli/larch	implement_epic_commands::tests::review_cli::review_cli_tests::sorting::sorting_tests::the_judge_finds_no_other_calls_files	github	0.25 s of processor time
-larch-cli/larch	implement_epic_commands::tests::review_cli::review_cli_tests::the_file_is_posted_and_read_back	github	0.57 s of processor time
-larch-cli/larch	implement_epic_commands::tests::review_cli::review_cli_tests::the_first_answer_wins_and_a_late_call_writes_nothing	github	0.44 s of processor time
-larch-cli/larch	implement_epic_commands::tests::review_cli::review_cli_tests::the_forges_newer_head_is_staged_and_checked_out	github	0.30 s of processor time
-larch-cli/larch	implement_epic_commands::tests::review_cli::review_cli_tests::the_prs_session_is_adopted_and_resumed	github	0.38 s of processor time
-larch-cli/larch	implement_epic_commands::tests::review_cli::review_cli_tests::the_round_lock_holds_a_write_back_or_is_reclaimed	github	0.45 s of processor time
-larch-cli/larch	implement_epic_commands::tests::review_cli::review_cli_tests::two_runs_resuming_one_thread_charge_its_tokens_once	github	0.49 s of processor time
-larch-cli/larch	implement_epic_commands::tests::review_cli::review_cli_tests::what_a_failed_post_left_is_posted_by_the_next_call	github	0.37 s of processor time
-larch-cli/larch	implement_epic_commands::tests::reviewed_gate::reviewed_gate_tests::an_unreadable_carried_list_blocks_until_a_fetch_verifies_on_both_forges	github	0.34 s of processor time
-larch-cli/larch	implement_epic_commands::tests::round_files::round_files_tests::a_pending_post_is_settled_by_the_operators_answer	github	0.23 s of processor time
-larch-cli/larch	implement_epic_commands::tests::round_files::round_files_tests::an_answer_checks_each_part_of_the_record_by_itself	github	0.25 s of processor time
-larch-cli/larch	implement_epic_commands::tests::round_files::round_files_tests::only_the_words_asked_for_allow_another_post	github	0.24 s of processor time
-larch-cli/larch	implement_epic_commands::tests::rows::rows_tests::a_replay_tells_a_failed_merge_from_a_conflict_left	github	0.24 s of processor time
-larch-cli/larch	implement_epic_commands::tests::rows::rows_tests::rows_edited_beside_prose_or_alike_are_left	github	0.66 s of processor time
-larch-cli/larch	implement_epic_commands::tests::rows::rows_tests::rows_outside_a_table_body_are_left	github	0.24 s of processor time
-larch-cli/larch	implement_epic_commands::tests::rows::rows_tests::stages_that_cannot_be_read_as_text_are_left	github	0.24 s of processor time
-larch-cli/larch	implement_epic_commands::tests::rows::rows_tests::what_needs_judgment_is_left_as_git_left_it	github	0.40 s of processor time
-larch-cli/larch	implement_epic_commands::tests::same::same_tests::a_clean_merge_leaving_the_prs_lines_is_the_same	github	0.23 s of processor time
-larch-cli/larch	implement_epic_commands::tests::same::same_tests::a_file_name_with_a_tab_is_read	github	0.23 s of processor time
-larch-cli/larch	implement_epic_commands::tests::scheduler_v2::scheduler_v2_tests::a_paced_run_keeps_one_app_step_under_way_but_a_lent_one	github	0.43 s of processor time
-larch-cli/larch	implement_epic_commands::tests::scheduler_v2::scheduler_v2_tests::a_protocol_two_run_goes_from_its_draft_to_done	mac	a likely mistake: the order of a run's steps
-larch-cli/larch	implement_epic_commands::tests::scripted_driver::scripted_driver_tests::a_hold_cut_short_is_tried_again_once	github	0.44 s of processor time
-larch-cli/larch	implement_epic_commands::tests::scripted_driver::scripted_driver_tests::a_report_reaches_its_reader_and_grants_nothing	github	0.25 s of processor time
-larch-cli/larch	implement_epic_commands::tests::scripted_driver::scripted_driver_tests::an_invocation_runs_its_one_terminal_command_at_its_end	github	0.52 s of processor time
-larch-cli/larch	implement_epic_commands::tests::scripted_driver::scripted_driver_tests::each_end_is_relayed_with_its_lines	github	0.32 s of processor time
-larch-cli/larch	implement_epic_commands::tests::scripted_driver::scripted_driver_tests::each_way_an_invocation_ends_runs_its_own_command	github	1.28 s of processor time
-larch-cli/larch	implement_epic_commands::tests::scripted_driver::scripted_driver_tests::only_the_debuggers_own_context_makes_a_session_report	github	0.26 s of processor time
-larch-cli/larch	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::a_clean_later_review_lands_with_nothing_more_to_write	github	2.84 s of processor time
-larch-cli/larch	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::a_later_review_with_a_finding_left_does_not_land	github	2.83 s of processor time
-larch-cli/larch	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::a_scripted_owner_lands_its_step_on_gitlab	github	1.45 s of processor time
-larch-cli/larch	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::clean_first::a_cut_finish_on_github	github	1.43 s of processor time
-larch-cli/larch	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::clean_first::a_cut_finish_on_gitlab	github	1.41 s of processor time
-larch-cli/larch	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::clean_first::a_cut_log_on_github	github	0.63 s of processor time
-larch-cli/larch	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::clean_first::a_cut_log_on_gitlab	github	0.62 s of processor time
-larch-cli/larch	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::clean_first::a_kept_claim_on_github	github	1.72 s of processor time
-larch-cli/larch	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::clean_first::a_kept_claim_on_gitlab	github	1.73 s of processor time
-larch-cli/larch	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::clean_first::a_moved_head_on_github	github	0.73 s of processor time
-larch-cli/larch	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::clean_first::a_moved_head_on_gitlab	github	0.75 s of processor time
-larch-cli/larch	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::clean_first::a_triage_on_github	github	0.46 s of processor time
-larch-cli/larch	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::clean_first::a_triage_on_gitlab	github	0.46 s of processor time
-larch-cli/larch	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::clean_first::a_waived_check_on_github	github	0.89 s of processor time
-larch-cli/larch	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::clean_first::a_waived_check_on_gitlab	github	0.87 s of processor time
-larch-cli/larch	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::clean_first::an_added_one_on_github	github	0.40 s of processor time
-larch-cli/larch	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::clean_first::an_added_one_on_gitlab	github	0.39 s of processor time
-larch-cli/larch	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::clean_first::an_outage_on_github	github	0.40 s of processor time
-larch-cli/larch	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::clean_first::an_outage_on_gitlab	github	0.36 s of processor time
-larch-cli/larch	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::clean_first::ci_on_github	github	0.40 s of processor time
-larch-cli/larch	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::clean_first::ci_on_gitlab	github	0.40 s of processor time
-larch-cli/larch	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::clean_first::no_record_on_github	github	0.31 s of processor time
-larch-cli/larch	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::clean_first::no_record_on_gitlab	github	0.31 s of processor time
-larch-cli/larch	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::clean_first::older_records_on_github	github	0.75 s of processor time
-larch-cli/larch	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::clean_first::older_records_on_gitlab	github	0.75 s of processor time
-larch-cli/larch	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::clean_first::the_session_on_github	github	0.36 s of processor time
-larch-cli/larch	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::clean_first::the_session_on_gitlab	github	0.35 s of processor time
-larch-cli/larch	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::clean_first::unconfirmed_on_github	github	0.64 s of processor time
-larch-cli/larch	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::clean_first::unconfirmed_on_gitlab	github	0.64 s of processor time
-larch-cli/larch	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::first_job::a_clean_review_on_github	github	0.86 s of processor time
-larch-cli/larch	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::first_job::a_clean_review_on_gitlab	github	0.86 s of processor time
-larch-cli/larch	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::first_job::a_cut_job_on_github	github	3.22 s of processor time
-larch-cli/larch	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::first_job::a_cut_job_on_gitlab	github	3.19 s of processor time
-larch-cli/larch	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::first_job::a_cut_row_on_github	github	0.89 s of processor time
-larch-cli/larch	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::first_job::a_cut_row_on_gitlab	github	0.90 s of processor time
-larch-cli/larch	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::first_job::a_failed_clone_on_github	github	0.45 s of processor time
-larch-cli/larch	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::first_job::a_failed_clone_on_gitlab	github	0.45 s of processor time
-larch-cli/larch	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::first_job::a_judge_on_github	github	0.67 s of processor time
-larch-cli/larch	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::first_job::a_judge_on_gitlab	github	0.68 s of processor time
-larch-cli/larch	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::first_job::a_key_mark_on_github	github	2.94 s of processor time
-larch-cli/larch	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::first_job::a_key_mark_on_gitlab	github	2.93 s of processor time
-larch-cli/larch	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::first_job::a_last_charge_on_github	github	0.34 s of processor time
-larch-cli/larch	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::first_job::a_last_charge_on_gitlab	github	0.35 s of processor time
-larch-cli/larch	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::first_job::a_lost_reply_on_github	github	0.73 s of processor time
-larch-cli/larch	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::first_job::a_lost_reply_on_gitlab	github	0.74 s of processor time
-larch-cli/larch	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::first_job::a_post_on_github	github	0.34 s of processor time
-larch-cli/larch	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::first_job::a_post_on_gitlab	github	0.34 s of processor time
-larch-cli/larch	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::first_job::a_row_alone_on_github	github	0.48 s of processor time
-larch-cli/larch	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::first_job::a_row_alone_on_gitlab	github	0.47 s of processor time
-larch-cli/larch	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::first_job::a_saved_answer_on_github	github	1.03 s of processor time
-larch-cli/larch	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::first_job::a_saved_answer_on_gitlab	github	1.03 s of processor time
-larch-cli/larch	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::first_job::a_spent_retry_on_github	github	0.60 s of processor time
-larch-cli/larch	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::first_job::a_spent_retry_on_gitlab	github	0.61 s of processor time
-larch-cli/larch	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::first_job::an_older_review_on_github	github	0.47 s of processor time
-larch-cli/larch	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::first_job::an_older_review_on_gitlab	github	0.48 s of processor time
-larch-cli/larch	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::first_job::another_name_on_github	github	1.65 s of processor time
-larch-cli/larch	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::first_job::another_name_on_gitlab	github	1.63 s of processor time
-larch-cli/larch	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::first_job::another_record_on_github	github	3.26 s of processor time
-larch-cli/larch	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::first_job::another_record_on_gitlab	github	3.26 s of processor time
-larch-cli/larch	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::first_job::failures_on_github	github	1.97 s of processor time
-larch-cli/larch	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::first_job::failures_on_gitlab	github	1.97 s of processor time
-larch-cli/larch	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::first_job::no_panel_on_github	github	0.26 s of processor time
-larch-cli/larch	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::first_job::no_panel_on_gitlab	github	0.26 s of processor time
-larch-cli/larch	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::first_job::one_entry_on_github	github	0.38 s of processor time
-larch-cli/larch	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::first_job::one_entry_on_gitlab	github	0.40 s of processor time
-larch-cli/larch	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::first_job::uncertain_on_github	github	0.83 s of processor time
-larch-cli/larch	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::first_job::uncertain_on_gitlab	github	0.82 s of processor time
-larch-cli/larch	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::first_job::unconfirmed_on_github	github	1.67 s of processor time
-larch-cli/larch	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::first_job::unconfirmed_on_gitlab	github	1.68 s of processor time
-larch-cli/larch	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::first_job::unrecorded_on_github	github	0.60 s of processor time
-larch-cli/larch	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::first_job::unrecorded_on_gitlab	github	0.62 s of processor time
-larch-cli/larch	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::first_job::unsorted_on_github	github	0.45 s of processor time
-larch-cli/larch	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::first_job::unsorted_on_gitlab	github	0.44 s of processor time
-larch-cli/larch	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::past_the_limits_a_fixer_fixes_and_a_successor_goes_on_on_github	github	0.89 s of processor time
-larch-cli/larch	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::past_the_limits_a_fixer_fixes_and_a_successor_goes_on_on_gitlab	github	0.89 s of processor time
-larch-cli/larch	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::with_real_programs::with_real_programs_tests::a_failed_call_is_made_again_on_gitlab	mac	larch's whole way with the installed git on macOS
-larch-cli/larch	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::with_real_programs::with_real_programs_tests::a_scripted_owner_lands_its_step_on_github	mac	larch's whole way with the installed git on macOS
-larch-cli/larch	implement_epic_commands::tests::scripted_session::scripted_session_tests::a_tripwire_at_a_pass_checkpoint_gives_its_steps_up_on_both_forges	github	0.25 s of processor time
-larch-cli/larch	implement_epic_commands::tests::skill_reports::skill_reports_tests::a_target_that_never_reports_is_stopped_after_48_waits	github	0.48 s of processor time
-larch-cli/larch	implement_epic_commands::tests::split_start::split_start_tests::split_start_on_github	github	0.27 s of processor time
-larch-cli/larch	implement_epic_commands::tests::split_start::split_start_tests::split_start_on_gitlab	github	0.26 s of processor time
-larch-cli/larch	implement_epic_commands::tests::transcripts::transcript_tests::a_checkpoint_shows_what_the_transcripts_lack	github	0.24 s of processor time
-larch-cli/larch	implement_epic_commands::tests::trip_outcomes::trip_outcomes_tests::a_break_a_limit_and_done_name_one_terminal_command	github	0.29 s of processor time
-larch-cli/larch	implement_epic_commands::tests::trip_outcomes::trip_outcomes_tests::a_cancelled_loop_takes_no_grant_and_keeps_its_evidence	github	0.38 s of processor time
-larch-cli/larch	implement_epic_commands::tests::trip_outcomes::trip_outcomes_tests::a_failed_restoration_and_a_trip_are_both_told_across_a_restart	github	0.50 s of processor time
-larch-cli/larch	implement_epic_commands::tests::trip_outcomes::trip_outcomes_tests::a_question_held_back_outlives_another_run_of_its_session	github	0.30 s of processor time
-larch-cli/larch	implement_epic_commands::tests::trip_outcomes::trip_outcomes_tests::an_unanswered_question_held_back_is_asked_after_a_restart	github	0.71 s of processor time
-larch-cli/larch	implement_epic_commands::tests::trip_outcomes::trip_outcomes_tests::an_unreadable_earlier_description_refuses_no_start	github	0.37 s of processor time
-larch-cli/larch	implement_epic_commands::tests::trip_outcomes::trip_outcomes_tests::each_end_of_an_invocation_names_one_terminal_command	github	0.57 s of processor time
-larch-cli/larch	implement_epic_commands::tests::trip_outcomes::trip_outcomes_tests::each_kind_of_trip_is_named	github	0.41 s of processor time
-larch-cli/larch	implement_epic_commands::tests::tripwire_v2::tripwire_v2_tests::the_default_limit_is_a_hundred_dollars_and_every_setting_wins_over_it	github	0.41 s of processor time
-larch-cli/larch	implement_epic_commands::tests::tripwire_v2::tripwire_v2_tests::work_on_two_questions_of_one_ref_is_two_items	github	0.44 s of processor time
-larch-cli/larch	implement_epic_commands::tests::whole_run::baseline::baseline_tests::a_clean_first_review_makes_the_listed_calls_on_both_forges	github	1.25 s of processor time
-larch-cli/larch	implement_epic_commands::tests::whole_run::baseline::baseline_tests::a_first_review_with_a_finding_makes_the_listed_calls_on_both_forges	github	1.74 s of processor time
-larch-cli/larch	implement_epic_commands::tests::whole_run::baseline::baseline_tests::a_redundant_owner_command_changes_the_count_alone	github	0.64 s of processor time
-larch-cli/larch	implement_epic_commands::tests::whole_run::baseline::baseline_tests::an_interrupted_first_review_makes_the_listed_calls_on_both_forges	github	1.48 s of processor time
-larch-cli/larch	implement_epic_commands::tests::whole_run::baseline::baseline_tests::calls_by_handle_end_a_clean_review_as_the_explicit_ones_on_both_forges	github	1.46 s of processor time
-larch-cli/larch	implement_epic_commands::tests::whole_run::baseline::baseline_tests::calls_by_handle_end_a_finding_as_the_explicit_ones_on_both_forges	github	2.21 s of processor time
-larch-cli/larch	implement_epic_commands::tests::whole_run::baseline::baseline_tests::calls_by_handle_end_an_interrupted_review_as_the_explicit_ones_on_both_forges	github	2.02 s of processor time
-larch-cli/larch	implement_epic_commands::tests::whole_run::baseline::baseline_tests::review_first_changes_the_listed_calls_of_a_clean_review_on_both_forges	github	1.32 s of processor time
-larch-cli/larch	implement_epic_commands::tests::whole_run::baseline::baseline_tests::review_first_changes_the_listed_calls_of_a_finding_on_both_forges	github	2.04 s of processor time
-larch-cli/larch	implement_epic_commands::tests::whole_run::baseline::baseline_tests::review_first_changes_the_listed_calls_of_an_interrupted_review_on_both_forges	github	1.82 s of processor time
-larch-cli/larch	implement_epic_commands::tests::whole_run::coverage::scenarios::a_run_needs_codex_or_sonnet_and_goes_on_with_one	github	0.27 s of processor time
-larch-cli/larch	implement_epic_commands::tests::whole_run::coverage::scenarios::a_version_58_loop_crosses_the_switch_into_a_new_protocol_2_loop	github	4.07 s of processor time
-larch-cli/larch	implement_epic_commands::tests::whole_run::coverage::scenarios::a_version_58_session_drains_and_its_loop_is_refused_and_ended	github	0.74 s of processor time
-larch-cli/larch	implement_epic_commands::tests::whole_run::coverage::scenarios::an_epic_of_one_step_runs_from_its_plan_to_done	mac	a likely mistake: how the commands of a run fit together
-larch-cli/larch	implement_epic_commands::tests::whole_run::coverage::scenarios::child_issues_follow_the_operators_word	github	8.54 s of processor time
-larch-cli/larch	implement_epic_commands::tests::whole_run::coverage::scenarios::scenario_a_runs_an_epic_from_its_plan_to_done	github	13.22 s of processor time
-larch-cli/larch	implement_epic_commands::tests::whole_run::coverage::scenarios::scenario_b_goes_through_outages_and_a_red_to_done	github	5.52 s of processor time
-larch-cli/larch	implement_epic_commands::tests::whole_run::coverage::scenarios::scenario_b_takes_every_kind_of_round_to_done	github	6.25 s of processor time
-larch-cli/larch	implement_epic_commands::tests::whole_run::coverage::scenarios::scenario_b_takes_every_review_round_to_done	github	11.16 s of processor time
-larch-cli/larch	implement_epic_commands::tests::whole_run::coverage::scenarios::scenario_c_lands_two_steps_through_their_conflict_rounds	github	9.23 s of processor time
-larch-cli/larch	implement_epic_commands::tests::whole_run::coverage::scenarios::scenario_d_lifts_by_each_authorization_and_a_hold_keeps_one	github	7.53 s of processor time
-larch-cli/larch	implement_epic_commands::tests::whole_run::coverage::scenarios::scenario_e_splits_a_step_in_three_and_closes_it_after_all_merge	github	6.73 s of processor time
-larch-cli/larch	implement_epic_commands::tests::whole_run::coverage::scenarios::scenario_f_runs_two_limited_loops_to_done	github	6.74 s of processor time
-larch-cli/larch	implement_epic_commands::tests::whole_run::coverage::scenarios::scenario_g_stops_a_late_owner_and_records_a_reply	github	5.76 s of processor time
-larch-cli/larch	implement_epic_commands::tests::whole_run::coverage::scenarios::scenario_h_puts_the_operators_questions_to_the_panel	github	2.66 s of processor time
-larch-cli/larch	implement_epic_commands::tests::whole_run::coverage::scenarios::scenario_i_tells_the_debugger_while_the_run_goes_on	github	3.18 s of processor time
-larch-cli/larch	implement_epic_commands::tests::whole_run::coverage::scenarios::scenario_j_moves_a_stopped_run_and_finishes_it_on_the_copy	github	10.94 s of processor time
-larch-cli/larch	implement_epic_commands::tests::whole_run::coverage::scenarios::the_fake_panel_answers_fails_times_out_and_loses_its_session	github	2.40 s of processor time
-larch-cli/larch	implement_epic_commands::tests::whole_run::coverage::scenarios::the_live_version_58_epic_migrates_and_resumes_to_done	github	6.91 s of processor time
-larch-cli/larch	implement_epic_commands::tests::whole_run::coverage::scenarios::the_worst_case_folds_on_github_and_fits_on_gitlab	github	10.15 s of processor time
-larch-cli/larch	implement_epic_commands::tests::work_outside::work_outside_tests::three_rounds_without_agreement_go_back_as_a_question	github	0.30 s of processor time
-larch-cli/larch	issue_batch_create_commands::forge_scenarios::issue_forge_scenarios::a_hundred_dependency_only_verdicts_produce_every_result_and_one_success_sentinel	mac	covers much code that no other test of the Mac does
-larch-cli/larch	oos_file_commands::tests::a_label_refused_on_the_second_part_files_both_parts_again	mac	covers much code that no other test of the Mac does
-larch-cli/larch	oos_file_commands::tests::a_part_that_turns_private_when_split_holds_the_pass	mac	covers much code that no other test of the Mac does
-larch-cli/larch	oos_file_commands::tests::a_text_that_needs_more_issues_than_the_cap_stays_pending	mac	covers much code that no other test of the Mac does
-larch-cli/larch	oos_file_commands::tests::the_default_cap_never_cuts_an_oversized_rollup	mac	covers much code that no other test of the Mac does
-larch-cli/larch	patch_commands::tests::patch_commands_tests::a_copy_below_a_linked_state_directory_is_built_used_and_listed	mac	links on the file system of macOS
-larch-cli/larch	patch_commands::tests::patch_commands_tests::a_copy_is_made_beside_an_unchanged_release	mac	covers much code that no other test of the Mac does
-larch-cli/larch	patch_commands::tests::patch_commands_tests::a_copy_that_no_longer_says_its_source_is_never_replaced	mac	covers much code that no other test of the Mac does
-larch-cli/larch	patch_commands::tests::patch_commands_tests::a_list_says_included_only_on_proof_and_keeps_every_copy	mac	covers much code that no other test of the Mac does
-larch-cli/larch	patch_commands::tests::patch_commands_tests::an_executable_that_fails_its_self_check_is_not_published	mac	covers much code that no other test of the Mac does
-larch-cli/larch	patch_commands::tests::patch_commands_tests::an_unfit_source_is_refused_and_leaves_no_folder	mac	covers much code that no other test of the Mac does
-larch-cli/larch	patch_commands::tests::patch_commands_tests::an_unusable_copy_is_named_before_a_new_one_is_compiled	mac	covers much code that no other test of the Mac does
-larch-cli/larch	patch_commands::tests::patch_commands_tests::an_unusable_copy_of_another_source_stays_and_blocks_no_build	mac	covers much code that no other test of the Mac does
-larch-cli/larch	patch_commands::tests::patch_commands_tests::files_that_are_not_in_the_source_commit_never_reach_a_copy	mac	covers much code that no other test of the Mac does
-larch-cli/larch	patch_commands::tests::patch_commands_tests::only_larchs_own_repository_says_what_is_merged	mac	cheap in a whole run, where other tests share its setup
-larch-cli/larch	patch_commands::tests::patch_commands_tests::the_same_source_is_built_once	mac	covers much code that no other test of the Mac does
-larch-cli/larch	patch_commands::tests::patch_commands_tests::use_prints_the_exact_call_and_what_to_read_or_restart_for	mac	covers much code that no other test of the Mac does
-larch-cli/larch	patch_commands::tests::patch_commands_tests::use_refuses_a_file_that_is_changed_missing_extra_or_linked	mac	links and modes on the file system of macOS
-larch-cli/larch	pr_commands::coverage_tests::compact::lifecycle_commands_cover_git_and_github_success_paths	mac	covers much code that no other test of the Mac does
-larch-cli/larch	release_publish::tests::nothing_that_ships_names_larchs_old_repository	mac	a likely mistake: a name that is no longer used
-larch-cli/larch	release_stage::tests::build_projection_commit_with_git_handles_a_stable_tip_already_on_main	mac	covers much code that no other test of the Mac does
-larch-cli/larch	release_stage::tests::build_projection_commit_with_git_shapes_the_commit_and_cleans_up	mac	covers much code that no other test of the Mac does
-larch-cli/larch	release_worktree::tests::a_failed_build_with_changed_sources_or_unusable_output_is_not_used	mac	covers much code that no other test of the Mac does
-larch-cli/larch	release_worktree::tests::an_early_build_with_foreign_files_is_not_used	mac	covers much code that no other test of the Mac does
+larch-cli/larch_cli	audit_epic_commands::github::tests::audit_epic_github_tests::the_github_snapshot_audits_the_same_items_as_the_epic_hierarchy	github	0.24 s of processor time
+larch-cli/larch_cli	audit_epic_run_commands::figures_against_tests::audit_epic_run_figures_against_tests::selected_sessions_are_the_columns_and_the_other_epics_stay	mac	covers much code that no other test of the Mac does
+larch-cli/larch_cli	audit_epic_run_commands::figures_against_tests::audit_epic_run_figures_against_tests::what_no_reviewer_state_or_found_table_tells_is_unknown	mac	covers much code that no other test of the Mac does
+larch-cli/larch_cli	audit_epic_run_commands::figures_transcripts_tests::audit_epic_run_transcript_figures_tests::a_call_after_the_next_sessions_key_is_not_a_session_with_no_ends	mac	covers much code that no other test of the Mac does
+larch-cli/larch_cli	audit_epic_run_commands::figures_transcripts_tests::audit_epic_run_transcript_figures_tests::a_session_whose_key_is_past_its_call_is_recorded	mac	covers much code that no other test of the Mac does
+larch-cli/larch_cli	audit_epic_run_commands::panel::snapshot::tests::snapshot_tests::the_repository_the_callers_environment_names_is_never_read	mac	covers much code that no other test of the Mac does
+larch-cli/larch_cli	audit_epic_run_commands::recorded_tests::audit_epic_run_recorded_tests::continuation_comments_are_joined_in_order	mac	covers much code that no other test of the Mac does
+larch-cli/larch_cli	audit_epic_run_commands::skill_tests::audit_epic_run_skill_tests::the_replaced_audit_is_named_nowhere	mac	a likely mistake: a name that is no longer used
+larch-cli/larch_cli	audit_epic_run_commands::whole_audit_tests::whole_audit::a_dry_run_ends_with_the_voted_list_and_writes_nothing_to_the_forge	mac	covers much code that no other test of the Mac does
+larch-cli/larch_cli	audit_epic_run_commands::whole_audit_tests::whole_audit::a_version_58_epic_is_audited_voted_and_filed	mac	covers much code that no other test of the Mac does
+larch-cli/larch_cli	audit_epic_run_commands::whole_audit_tests::whole_audit::a_whole_audit_is_filed_and_read_back_the_same_on_both_forges	mac	covers much code that no other test of the Mac does
+larch-cli/larch_cli	audit_epic_run_commands::whole_audit_tests::whole_audit::an_audit_with_no_destination_files_nothing_and_names_the_key	mac	covers much code that no other test of the Mac does
+larch-cli/larch_cli	dispatch_tests::tests::a_raw_argument_command_without_a_row_is_drift	github	0.40 s of processor time
+larch-cli/larch_cli	epic_forge_commands::forge_scenarios::epic_forge_scenarios::a_101st_leaf_or_too_large_a_description_changes_nothing	mac	covers much code that no other test of the Mac does
+larch-cli/larch_cli	epic_forge_commands::forge_scenarios::epic_forge_scenarios::a_hundred_leaves_and_five_hundred_edges_resume_without_scratch_on_both_forges	mac	covers much code that no other test of the Mac does
+larch-cli/larch_cli	forked_repo_commands::tests::additional_preflight_remote_and_submodule_branches_are_covered	mac	covers much code that no other test of the Mac does
+larch-cli/larch_cli	implement_epic_commands::account::tests::of_two_accounts_first_calls_at_once_one_is_refused	mac	accounts bound at the same time on macOS
+larch-cli/larch_cli	implement_epic_commands::scripted::tests::clones_made_at_the_same_time_have_folders_of_their_own	mac	the real clock of macOS, #10060
+larch-cli/larch_cli	implement_epic_commands::tests::attempts::attempts_tests::a_move_met_by_any_read_of_a_landing_is_its_last_line	github	0.33 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::attempts::attempts_tests::an_attempt_starts_and_a_result_is_recorded_one_at_a_time	github	0.49 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::attempts::attempts_tests::an_interrupted_red_is_one_red_and_one_round	github	0.41 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::attempts::attempts_tests::an_older_larchs_findings_get_the_heads_it_tested	github	0.39 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::chore_recovery::chore_recovery_tests::a_rerun_finishes_a_cut_off_action_without_repeating_it	github	0.51 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::cleanup::cleanup_tests::a_checkpoint_frees_an_ended_owners_build_output_alone	github	0.33 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::cleanup::cleanup_tests::a_clone_that_must_stay_keeps_its_source_alone	mac	a likely mistake: a clean-up that takes too much
+larch-cli/larch_cli	implement_epic_commands::tests::cleanup::cleanup_tests::a_clone_untouched_since_it_was_made_is_deleted	github	0.40 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::cleanup::cleanup_tests::a_done_epic_leaves_no_clone_in_any_sessions_run	github	2.15 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::cleanup::cleanup_tests::a_driver_landing_frees_every_session_s_clones_of_the_step	github	0.32 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::cleanup::cleanup_tests::a_loop_that_ends_early_keeps_an_open_steps_clones	github	0.85 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::cleanup::cleanup_tests::a_merged_hand_back_frees_the_clones_and_keeps_the_records	github	0.31 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::cleanup::cleanup_tests::a_merged_steps_own_work_is_saved_and_its_clone_goes	github	0.40 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::cleanup::cleanup_tests::ignored_files_of_a_clean_clone_are_saved	github	0.31 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::cleanup::cleanup_tests::the_loops_end_cleans_finished_steps_and_names_what_stays	github	0.62 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::clone::clone_tests::a_cross_project_stack_is_handed_over_and_pushed_by_name	github	0.30 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::clone::clone_tests::a_first_fixer_gets_its_owners_clone_and_a_doubt_a_new_one	github	0.60 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::clone::clone_tests::numbers_are_claimed_in_turn_and_never_shared	github	0.30 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::continuation_replay::continuation_replay_tests::a_carried_recording_begun_on_a_merged_row_is_checked_and_held	github	0.23 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::continuation_replay::continuation_replay_tests::a_carried_recording_is_held_checked_and_recorded_once_on_both_forges	github	0.40 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::continuation_replay::continuation_replay_tests::a_session_after_the_forge_was_out_reaches_the_same_state_on_both_forges	github	0.77 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::continuation_replay::continuation_replay_tests::an_earlier_larchs_unclear_agreement_is_asked_about_in_the_next_session	github	0.42 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::elsewhere::elsewhere_tests::a_claimed_merge_the_forge_does_not_show_asks_nothing	github	0.47 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::elsewhere::elsewhere_tests::a_failure_after_the_question_leaves_it_to_be_settled	github	0.41 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::elsewhere::elsewhere_tests::a_link_shows_no_pr_to_be_the_steps	github	0.24 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::elsewhere::elsewhere_tests::a_lost_second_merge_is_judged_past_an_unread_first_pr	github	0.45 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::elsewhere::elsewhere_tests::a_merge_with_no_commit_yet_is_recorded_once_it_has_one	github	0.24 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::elsewhere::elsewhere_tests::a_pr_two_parts_name_is_its_rows	github	0.31 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::elsewhere::elsewhere_tests::a_sibling_only_a_round_names_is_one_of_the_steps	github	0.54 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::elsewhere::elsewhere_tests::a_stopped_merged_recording_goes_on_from_its_outcome	github	0.26 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::elsewhere::elsewhere_tests::an_owners_clean_takes_the_head_its_landing_merged	github	0.74 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::elsewhere::elsewhere_tests::an_unverified_ended_call_holds_nothing	github	0.27 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::elsewhere::elsewhere_tests::another_change_that_merged_holds_the_step_until_it_is_settled	github	1.18 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::elsewhere::elsewhere_tests::another_parts_unverified_record_holds_its_pr	github	0.24 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::elsewhere::elsewhere_tests::clean_keeps_unknown_files_and_the_clones_own_tags	github	0.76 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::elsewhere::elsewhere_tests::clean_reads_a_clone_with_line_ending_attributes	github	1.25 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::elsewhere::elsewhere_tests::clean_reads_the_clone_whatever_the_environment_names	github	1.27 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::elsewhere::elsewhere_tests::clean_takes_evidence_and_keeps_work_of_the_clones_own	github	0.64 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::elsewhere::elsewhere_tests::the_next_session_holds_and_frees_what_waits_for_another_change	github	0.28 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::epic_locks::epic_locks_tests::protocol_two_checkpoints_on_github	github	0.38 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::epic_locks::epic_locks_tests::protocol_two_checkpoints_on_gitlab	github	0.37 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::grants::grants_tests::a_grant_settles_nothing_it_does_not_cover	github	0.45 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::grants::grants_tests::a_hold_cut_short_goes_on_from_its_row	github	0.92 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::grants::grants_tests::an_earlier_ambiguous_grant_needs_the_instruction	github	0.39 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::grants::grants_tests::an_unreadable_grant_ledger_refuses_and_writes_nothing	github	0.48 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::grants::grants_tests::an_unreadable_grant_ledger_refuses_the_end_before_any_write	github	0.50 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::grants::grants_tests::an_unreadable_lifts_refuses_the_settle_and_is_kept	github	0.33 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::grants::grants_tests::an_unreadable_newest_carry_record_refuses_and_writes_nothing	github	0.29 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::grants::grants_tests::an_unreadable_parked_refuses_the_settle_and_is_kept	github	0.34 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::grants::grants_tests::an_unreadable_run_file_refuses_the_lift_add	github	0.24 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::grants::grants_tests::the_loops_end_ends_its_grants	github	0.40 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::handback_v2::handback_v2_tests::keys_are_recorded_and_refused_on_both_forges	github	0.36 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::handles::handle_tests::a_lost_or_damaged_session_record_refuses_every_handle	github	0.44 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::handles::handle_tests::an_owner_or_a_fixer_changes_no_other_owners_step	github	0.32 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::job_answers::job_answer_tests::each_end_of_a_job_has_its_own_answer	github	0.45 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::kept_installation::kept_installation_tests::a_copy_of_another_release_gets_no_run	github	0.78 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::kept_installation::kept_installation_tests::a_crash_at_any_write_of_a_move_issues_no_second_session	github	1.60 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::kept_installation::kept_installation_tests::a_crash_at_any_write_of_a_moved_start_keeps_the_allowance	github	1.42 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::kept_installation::kept_installation_tests::a_key_outlives_its_ledger_by_its_binding	github	0.40 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::kept_installation::kept_installation_tests::a_move_back_by_its_folder_is_cancelled_by_undo	github	1.10 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::kept_installation::kept_installation_tests::a_repeated_undo_says_the_way_back_again	github	0.47 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::kept_installation::kept_installation_tests::a_run_with_no_pin_gets_one_only_from_its_release_records	github	0.31 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::kept_installation::kept_installation_tests::a_second_move_to_the_same_copy_is_cancelled_by_undo	github	0.52 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::kept_installation::kept_installation_tests::a_session_ran_the_copy_its_own_pin_names	github	0.44 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::kept_installation::kept_installation_tests::a_start_that_races_a_move_or_its_cancel_issues_no_session	github	0.25 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::kept_installation::kept_installation_tests::patch_use_moves_a_run_to_a_copy_of_its_release_and_back	github	1.00 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::landing_queue::landing_queue_tests::a_reused_pid_holds_neither_the_lock_nor_a_place_in_the_queue	github	2.88 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::landing_queue::landing_queue_tests::a_wait_past_its_limit_gives_up_and_leaves_the_step_agreed	github	0.79 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::landing_queue::landing_queue_tests::landings_take_the_lock_in_the_order_they_asked	mac	locks taken at the same time on macOS
+larch-cli/larch_cli	implement_epic_commands::tests::landing_queue::landing_queue_tests::three_takers_racing_a_dead_holders_lock_leave_it_to_one	mac	locks taken at the same time on macOS
+larch-cli/larch_cli	implement_epic_commands::tests::lift_carry::lift_carry_tests::a_clean_merge_of_the_target_carries	github	0.36 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::lift_carry::lift_carry_tests::a_conflict_round_carries_only_on_a_clean_check	github	1.68 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::lift_carry::lift_carry_tests::a_reworded_commit_does_not_carry_and_the_new_question_names_it	github	0.26 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::lift_carry::lift_carry_tests::an_added_commit_does_not_carry_past_nine_pr_commits	github	0.35 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::lifts::lifts_tests::a_grant_lift_cut_short_is_finished_by_the_next_session	github	2.35 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::lifts::lifts_tests::a_lift_cut_short_after_any_write_takes_no_other_answer	github	1.95 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::lifts::lifts_tests::a_normal_approval_retires_the_lift_question	github	0.41 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::lifts::lifts_tests::a_question_asked_again_during_its_settle_is_logged_once	github	0.23 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::lifts::lifts_tests::a_retired_lift_question_leaves_no_mark_of_an_earlier_session	github	0.23 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::lifts::lifts_tests::a_settle_without_a_recorded_lift_is_refused	github	0.49 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::lifts::lifts_tests::every_settle_logs_a_missing_ask_before_its_answer	github	0.36 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::lifts::lifts_tests::runs_of_one_loop_keep_each_others_marks	github	0.33 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::lifts_landing::lifts_landing_tests::a_conflict_round_s_head_with_no_carry_record_runs_lift_carry	github	0.32 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::limited_run::limited_run_tests::a_contradicted_or_malformed_limit_line_is_unknown_and_kept	github	0.59 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::limited_run::limited_run_tests::a_first_count_cut_short_between_its_records_lets_the_next_go_on	github	0.37 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::limited_run::limited_run_tests::a_limit_line_damaged_on_the_forge_alone_is_kept_and_unknown	github	1.01 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::limited_run::limited_run_tests::a_limit_or_count_that_cannot_be_read_admits_no_start	github	0.37 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::limited_run::limited_run_tests::a_lost_limit_before_does_not_make_damage_older	github	0.47 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::limited_run::limited_run_tests::a_malformed_session_id_leaves_the_limit_unknown	github	0.24 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::limited_run::limited_run_tests::a_new_limit_recovers_from_older_damage	github	0.94 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::limited_run::limited_run_tests::a_stop_before_the_limit_names_what_is_left	github	0.72 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::limited_run::limited_run_tests::an_emptied_count_stays_unknown_across_a_checkpoint	github	0.30 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::limited_run::limited_run_tests::an_inherited_count_and_a_superseded_run_admit_no_start	github	0.23 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::limited_run::limited_run_tests::loop_end_at_limit_prints_the_limit_the_resume_line_and_the_table	github	0.25 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::limited_run::limited_run_tests::two_missing_hand_backs_keep_what_is_left	github	0.40 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::loop_driver::loop_driver_tests::three_sessions_count_each_driver_request_once_on_both_forges	github	0.24 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::loop_ledger::loop_ledger_tests::a_bound_question_records_its_grant	github	0.58 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::loop_ledger::loop_ledger_tests::a_version_58_loop_still_running_is_refused_and_ended	github	0.39 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::loop_ledger::loop_ledger_tests::ask_reads_the_sessions_own_run	github	0.24 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::loop_ledger::loop_ledger_tests::continuations_are_checked_by_the_runs_protocol	github	0.43 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::loop_ledger::loop_ledger_tests::every_end_but_done_keeps_its_questions	github	0.34 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::loop_ledger::loop_ledger_tests::the_ledger_records_each_end	github	0.40 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::merge_in::merge_in_tests::a_conflict_lists_both_paths_and_pushes_nothing	github	0.23 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::merge_in::merge_in_tests::a_fork_pr_merges_the_target_in_and_adopts_the_new_head	github	0.46 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::merge_target::merge_target_tests::a_call_made_again_after_an_abort_keeps_the_heads_of_the_first	github	0.26 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::merge_target::merge_target_tests::a_clone_not_ready_is_refused	github	0.25 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::merge_target::merge_target_tests::a_fork_merges_the_target_projects_tip	github	0.39 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::merge_target::merge_target_tests::a_replay_conflict_rows_cannot_resolve_is_changed	github	0.54 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::merge_target::merge_target_tests::a_source_conflict_is_left_in_progress	github	0.58 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::merge_target::merge_target_tests::a_stacked_pr_merges_its_lower_branch	github	0.35 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::merge_target::merge_target_tests::a_table_conflict_is_resolved_by_rows	github	0.74 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::migration::migration_tests::a_folding_migration_is_of_the_public_text	github	0.80 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::migration::migration_tests::a_partly_recorded_handback_is_finished_once	github	0.27 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::operator_rules::operator_rules_tests::operator_rules_on_gitlab	github	1.83 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::overflow_parts::overflow_parts_tests::a_body_over_the_limit_folded_is_refused_with_nothing_posted	github	0.59 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::overflow_parts::overflow_parts_tests::a_failed_part_post_leaves_the_last_checkpoint_on_github	github	0.98 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::overflow_parts::overflow_parts_tests::a_failed_part_post_leaves_the_last_checkpoint_on_gitlab	github	2.80 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::overflow_parts::overflow_parts_tests::the_worst_case_fits_unfolded_on_gitlab	github	0.64 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::overflow_parts::overflow_parts_tests::the_worst_case_folds_state_on_github	github	0.67 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::owner_brief_v2::owner_brief_v2_tests::the_session_brief_names_each_commands_required_arguments	mac	a likely mistake: a brief that no longer fits the commands
+larch-cli/larch_cli	implement_epic_commands::tests::panel_briefs::panel_brief_tests::a_limit_that_ended_gives_a_fixer_no_paths_rule	github	0.23 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::publications::publications_tests::a_replacement_cut_short_is_never_mixed_and_a_retry_completes_it_on_both_forges	github	0.27 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::publications::publications_tests::a_shorter_or_empty_replacement_retires_the_old_parts_on_both_forges	github	0.43 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::publishing::publishing_tests::every_kind_is_posted_before_the_first_hand_back_and_fetched_back	github	0.40 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::question_identity::question_identity_tests::a_checkpoint_cut_short_after_its_write_brings_nothing_back	github	0.42 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::question_identity::question_identity_tests::a_person_row_asked_again_inherits_no_answer	github	0.60 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::question_identity::question_identity_tests::a_question_recorded_only_as_shown_is_reconciled	github	1.16 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::question_identity::question_identity_tests::a_question_that_holds_other_steps_takes_no_answer	github	0.77 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::question_identity::question_identity_tests::a_question_waits_for_the_numbers_the_epics_comments_show	github	0.23 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::question_identity::question_identity_tests::a_question_with_redacted_words_takes_its_answer	github	2.34 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::question_identity::question_identity_tests::a_redacted_question_kept_by_a_later_end_takes_its_answer	github	0.30 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::question_identity::question_identity_tests::a_settle_lost_with_the_session_that_asked_is_made_again	github	0.28 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::question_identity::question_identity_tests::an_answer_is_delivered_until_its_settle_is_published	github	1.23 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::question_identity::question_identity_tests::an_answer_right_after_an_upgrade_is_not_taken_twice	github	0.61 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::question_identity::question_identity_tests::an_answer_two_redacted_questions_may_own_is_reported	github	0.63 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::question_identity::question_identity_tests::an_answers_file_gives_no_answer_of_another_asking	github	0.28 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::question_identity::question_identity_tests::an_open_row_shows_no_earlier_numbers	github	0.34 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::question_identity::question_identity_tests::runs_that_may_have_asked_apart_share_no_answer	github	0.66 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::question_identity::question_identity_tests::two_questions_shown_in_the_same_words_stay_apart	github	0.26 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::real_trees::real_trees_tests::a_change_of_300_files_or_more_is_compared_whole	github	0.99 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::real_trees::real_trees_tests::a_changed_mode_binary_or_git_link_after_an_update_is_another_change	github	0.34 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::real_trees::real_trees_tests::a_clean_update_or_rebase_is_the_same_change_and_a_kept_mode_and_binary_too	github	0.72 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::real_trees::real_trees_tests::a_clone_of_a_run_lends_its_objects	github	0.32 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::real_trees::real_trees_tests::a_conflict_of_table_rows_alone_is_the_same_change	github	0.30 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::real_trees::real_trees_tests::a_lift_is_not_reused_for_another_change_or_an_unread_one	github	0.62 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::real_trees::real_trees_tests::a_merged_prs_recorded_base_serves_and_the_clone_is_removed	github	0.30 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::real_trees::real_trees_tests::a_missing_object_or_an_ambiguous_base_is_no_answer	github	0.39 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::real_trees::real_trees_tests::a_resolved_conflict_is_another_change	github	0.46 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::real_trees::real_trees_tests::an_edit_moved_between_identical_contexts_is_another_change_everywhere	github	0.28 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::real_trees::real_trees_tests::larch_reads_the_stored_commits_as_git_does	github	4.82 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::recovering::recovering_tests::a_closing_hand_back_hides_no_other	github	0.80 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::recovering::recovering_tests::a_continuation_older_than_the_broken_session_is_replaced	github	0.31 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::recovering::recovering_tests::a_copy_cut_short_is_carried_again	github	0.28 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::recovering::recovering_tests::a_first_owners_successor_is_told_its_prs_and_round	github	0.37 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::recovering::recovering_tests::a_further_run_of_the_session_takes_the_files_over	github	0.65 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::recovering::recovering_tests::a_later_checkpoint_keeps_an_unrecorded_hand_back	github	0.81 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::recovering::recovering_tests::a_later_hand_back_outlives_an_older_one_moved_aside	github	0.26 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::recovering::recovering_tests::a_question_is_asked_anew_once_one_of_its_steps_is_free	github	0.56 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::recovering::recovering_tests::a_quiet_agent_is_asked_about_and_survives_a_second_break	github	0.84 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::recovering::recovering_tests::a_refused_hand_back_holds_its_step	github	0.25 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::recovering::recovering_tests::a_replacement_fixer_with_no_files_holds_its_step	github	0.47 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::recovering::recovering_tests::a_reused_pid_holds_no_step	mac	the real start time of a process on macOS
+larch-cli/larch_cli	implement_epic_commands::tests::recovering::recovering_tests::a_skill_hand_back_holds_its_step_until_recorded	github	0.61 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::recovering::recovering_tests::a_starting_continuation_that_cannot_be_read_is_named	github	0.35 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::recovering::recovering_tests::a_starting_continuation_that_is_gone_is_told_as_lost	github	0.95 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::recovering::recovering_tests::a_step_with_no_hand_back_gets_its_predecessors_files	github	0.32 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::recovering::recovering_tests::a_surviving_agent_holds_its_step	github	0.52 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::recovering::recovering_tests::a_surviving_job_holds_its_step	github	0.76 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::recovering::recovering_tests::an_agent_with_missing_evidence_holds_its_step	github	1.35 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::recovering::recovering_tests::an_old_loops_done_needs_its_own_finished_run	github	0.25 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::recovering::recovering_tests::an_older_runs_recorded_skill_result_is_not_recorded_again	github	1.24 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::recovering::recovering_tests::an_unread_log_of_an_ended_session_stops_no_carry	github	0.84 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::recovering::recovering_tests::an_unread_registry_holds_the_steps_of_the_run	github	2.02 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::recovering::recovering_tests::an_unread_step_directory_holds_its_step	github	0.67 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::recovering::recovering_tests::an_unread_steps_directory_stops_the_recovery	github	0.46 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::recovering::recovering_tests::an_unrecorded_hand_back_holds_its_step_until_recorded	github	0.38 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::recovering::recovering_tests::done_needs_the_sessions_own_finished_run	github	1.22 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::recovering::recovering_tests::each_hand_back_of_a_step_is_recorded	github	0.91 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::recovering::recovering_tests::each_run_directory_of_a_session_is_read	github	0.26 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::recovering::recovering_tests::one_break_asks_one_question	github	0.28 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::recovering::recovering_tests::the_files_of_an_ended_owner_are_carried_through_a_second_break	github	0.43 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::recovering::recovering_tests::two_broken_sessions_logs_go_before_the_runs_own_lines	github	0.27 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::reformat_proof::reformat_proof_tests::each_fallback_leaves_its_own_note	github	0.24 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::reformat_proof::reformat_proof_tests::the_recheck_compares_whole_trees	github	0.55 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::relocating::relocating_tests::a_loop_that_may_not_be_relocated_is_left_as_it_was	github	0.39 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::relocating::relocating_tests::a_loop_with_something_unsettled_is_left_as_it_was	github	0.35 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::relocating::relocating_tests::a_recording_is_open_until_its_receipt	github	0.31 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::relocating::relocating_tests::a_relocation_broken_off_is_finished_by_the_same_command	github	2.06 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::relocating::relocating_tests::a_session_ended_by_the_relocation_stops_its_loop	github	0.29 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::review_cli::review_cli_tests::a_brief_filled_before_a_push_names_no_other_head	github	0.67 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::review_cli::review_cli_tests::a_carried_session_the_pr_never_got_gives_way_to_a_new_one	github	0.80 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::review_cli::review_cli_tests::a_check_after_a_red_takes_a_rebased_lower_pr	github	0.61 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::review_cli::review_cli_tests::a_check_stages_a_resolution_that_keeps_the_tree_git_left	github	0.62 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::review_cli::review_cli_tests::a_check_stages_the_findings_checked_their_answers_and_the_fix	github	0.43 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::review_cli::review_cli_tests::a_check_stages_what_a_resolution_by_hand_changed	github	0.56 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::review_cli::review_cli_tests::a_check_starts_at_the_head_read_never_at_one_pushed_since	github	1.29 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::review_cli::review_cli_tests::a_check_writes_its_lists_and_a_substitute_the_reviewers_file	github	0.66 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::review_cli::review_cli_tests::a_clone_that_cannot_show_the_staged_head_is_refused_unchanged	github	0.34 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::review_cli::review_cli_tests::a_codex_and_a_sonnet_review_write_their_files	mac	a likely mistake: where the evidence of a review lies
+larch-cli/larch_cli	implement_epic_commands::tests::review_cli::review_cli_tests::a_correction_outlives_a_failed_retry_stopped_at_its_row	github	0.43 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::review_cli::review_cli_tests::a_correction_outlives_another_call_and_a_stopped_retry	github	0.54 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::review_cli::review_cli_tests::a_failed_call_and_its_retry_leave_two_rows	github	0.32 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::review_cli::review_cli_tests::a_first_call_that_waited_resumes_the_session_started_meanwhile	github	0.46 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::review_cli::review_cli_tests::a_kept_answer_clears_the_round_a_newer_failed_call_blocked	github	0.41 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::review_cli::review_cli_tests::a_kept_answer_settles_an_inputs_post_listed_late	github	0.75 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::review_cli::review_cli_tests::a_kept_check_of_a_substitute_is_no_answer_of_the_reviewers	github	0.31 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::review_cli::review_cli_tests::a_killed_first_calls_retry_posts_its_session_first	github	0.26 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::review_cli::review_cli_tests::a_local_answer_of_an_unverified_session_is_answered_again	github	1.05 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::review_cli::review_cli_tests::a_login_that_fails_during_the_retry_spends_no_attempt	github	0.23 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::review_cli::review_cli_tests::a_marker_vote_is_never_set_aside_for_a_ballot	github	0.39 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::review_cli::review_cli_tests::a_merged_lower_pr_stages_its_description_and_no_diff	github	0.53 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::review_cli::review_cli_tests::a_path_limit_is_proved_at_the_staged_head	github	1.22 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::review_cli::review_cli_tests::a_pr_whose_target_or_merge_is_unknown_starts_no_call	github	0.29 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::review_cli::review_cli_tests::a_record_of_another_reading_is_not_written	github	0.23 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::review_cli::review_cli_tests::a_rerun_after_success_changes_nothing_on_the_pr	github	0.24 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::review_cli::review_cli_tests::a_retarget_takes_a_review_under_the_cap_and_a_vote_its_own_rounds	github	1.22 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::review_cli::review_cli_tests::a_retry_is_told_the_fault_and_never_the_answer	github	0.42 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::review_cli::review_cli_tests::a_retry_posts_nothing_on_another_pr	github	0.26 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::review_cli::review_cli_tests::a_review_by_the_panel_leaves_a_row_per_call	github	0.46 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::review_cli::review_cli_tests::a_review_of_two_prs_stages_the_issue_the_prs_and_their_diffs	mac	a likely mistake: where the evidence of a review lies
+larch-cli/larch_cli	implement_epic_commands::tests::review_cli::review_cli_tests::a_reviewer_keeps_one_session_and_replaces_a_lost_one	github	0.67 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::review_cli::review_cli_tests::a_round_no_reviewer_votes_in_gets_the_opus_stand_in	github	0.38 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::review_cli::review_cli_tests::a_session_the_transport_cannot_resume_is_refused_first	github	0.23 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::review_cli::review_cli_tests::a_silent_cursor_failure_keeps_the_chat_and_a_named_one_replaces_it	github	1.64 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::review_cli::review_cli_tests::a_split_item_goes_to_a_second_round	github	0.70 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::review_cli::review_cli_tests::a_stop_during_a_post_is_taken_after_it	github	0.35 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::review_cli::review_cli_tests::a_substitute_sets_aside_every_answer_not_its_sessions	github	0.57 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::review_cli::review_cli_tests::a_successor_asks_each_planned_checker_for_its_own_findings	github	1.13 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::review_cli::review_cli_tests::a_successor_plans_a_check_in_the_first_reviews_order	github	0.44 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::review_cli::review_cli_tests::a_total_that_cannot_be_written_leaves_the_charge_unknown	github	0.26 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::review_cli::review_cli_tests::a_vote_is_checked_against_its_thread_and_the_votes	github	0.94 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::review_cli::review_cli_tests::a_write_after_the_call_never_exits_as_a_refusal	github	0.41 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::review_cli::review_cli_tests::an_adopted_conversation_not_shown_to_be_the_accounts_starts_anew	github	0.31 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::review_cli::review_cli_tests::an_answer_is_confirmed_without_another_paid_call	github	1.15 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::review_cli::review_cli_tests::an_answer_with_a_key_mark_is_refused_before_all_else	github	1.48 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::review_cli::review_cli_tests::an_ignored_file_of_any_name_survives	mac	file names on the file system of macOS
+larch-cli/larch_cli	implement_epic_commands::tests::review_cli::review_cli_tests::an_incomplete_count_loses_and_doubles_no_tokens	github	0.58 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::review_cli::review_cli_tests::an_obligation_that_was_not_saved_loses_no_answer	github	0.65 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::review_cli::review_cli_tests::an_older_codex_total_is_resumed_by_its_own_tokens	github	0.32 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::review_cli::review_cli_tests::an_opus_session_lost_is_replaced_and_a_rate_limit_keeps_it	github	0.69 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::review_cli::review_cli_tests::an_own_and_a_substitutes_check_keep_both_calls	github	0.42 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::review_cli::review_cli_tests::an_unreadable_answer_is_not_adopted_as_the_same	github	0.25 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::review_cli::review_cli_tests::an_unwritable_writer_record_keeps_the_session_for_the_retry	github	0.29 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::review_cli::review_cli_tests::another_sessions_answer_is_set_aside	github	0.69 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::review_cli::review_cli_tests::each_call_has_only_its_own_clis_key	mac	a likely mistake: which key a program gets
+larch-cli/larch_cli	implement_epic_commands::tests::review_cli::review_cli_tests::of_two_first_calls_one_session_is_kept	github	0.55 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::review_cli::review_cli_tests::one_contested_item_settles_in_its_first_round	github	0.35 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::review_cli::review_cli_tests::opus_reviews_a_step_when_codex_and_sonnet_are_out	github	1.41 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::review_cli::review_cli_tests::overlapping_resumes_are_kept_apart_and_counted_once	github	0.51 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::review_cli::review_cli_tests::prepared::prepared_tests::a_prepared_review_is_what_its_calls_leave	github	0.9 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::review_cli::review_cli_tests::sorting::sorting_tests::a_call_cut_off_in_a_passed_round_spends_no_attempt	github	0.36 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::review_cli::review_cli_tests::sorting::sorting_tests::a_check_cut_off_after_its_usage_row_is_merged	github	0.81 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::review_cli::review_cli_tests::sorting::sorting_tests::a_check_waits_for_each_checker_or_its_substitute	github	0.51 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::review_cli::review_cli_tests::sorting::sorting_tests::a_checkers_call_cut_off_is_not_made_again_by_itself	github	0.41 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::review_cli::review_cli_tests::sorting::sorting_tests::a_judge_not_signed_in_stops_the_sorting	github	0.25 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::review_cli::review_cli_tests::sorting::sorting_tests::a_judges_answer_with_a_key_mark_is_a_failed_call	github	0.32 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::review_cli::review_cli_tests::sorting::sorting_tests::a_judges_call_cut_off_in_a_round_holds_it	github	0.43 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::review_cli::review_cli_tests::sorting::sorting_tests::a_judges_call_cut_off_is_not_made_again_by_itself	github	0.28 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::review_cli::review_cli_tests::sorting::sorting_tests::a_lost_call_after_an_answer_set_aside_is_uncertain	github	0.25 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::review_cli::review_cli_tests::sorting::sorting_tests::a_lost_call_of_no_recorded_part_holds_each_it_may_be_of	github	0.35 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::review_cli::review_cli_tests::sorting::sorting_tests::a_retrys_answer_set_aside_leaves_its_reviewer_in_the_round	github	0.35 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::review_cli::review_cli_tests::sorting::sorting_tests::a_reviewers_call_cut_off_is_not_made_again_by_itself	github	0.35 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::review_cli::review_cli_tests::sorting::sorting_tests::a_round_goes_on_without_a_reviewer_that_failed_twice	github	0.31 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::review_cli::review_cli_tests::sorting::sorting_tests::a_round_is_sorted_by_one_process_at_a_time	github	0.23 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::review_cli::review_cli_tests::sorting::sorting_tests::a_round_no_one_answered_is_not_clean	github	0.39 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::review_cli::review_cli_tests::sorting::sorting_tests::a_round_stopped_in_a_call_goes_on_from_there	github	0.83 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::review_cli::review_cli_tests::sorting::sorting_tests::a_running_substitute_of_an_older_larch_keeps_its_files	github	0.23 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::review_cli::review_cli_tests::sorting::sorting_tests::a_saved_answer_of_a_cut_off_check_is_merged	github	0.89 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::review_cli::review_cli_tests::sorting::sorting_tests::a_saved_answer_of_a_cut_off_retry_is_used	github	0.34 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::review_cli::review_cli_tests::sorting::sorting_tests::a_scratch_that_is_not_surely_cleared_asks_no_judge	mac	links and modes on the file system of macOS
+larch-cli/larch_cli	implement_epic_commands::tests::review_cli::review_cli_tests::sorting::sorting_tests::a_spent_checkers_call_is_its_reviewers_own	github	1.66 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::review_cli::review_cli_tests::sorting::sorting_tests::a_stop_spends_no_call_and_repeats_none	github	0.39 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::review_cli::review_cli_tests::sorting::sorting_tests::an_answer_a_failed_retry_dropped_does_not_keep_opus_out	github	2.04 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::review_cli::review_cli_tests::sorting::sorting_tests::an_unposted_record_is_posted_again_with_no_call	github	0.84 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::review_cli::review_cli_tests::sorting::sorting_tests::each_judge_is_called_only_while_its_login_serves	github	0.27 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::review_cli::review_cli_tests::sorting::sorting_tests::every_failed_judge_leaves_the_claims_unfiltered	github	2.40 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::review_cli::review_cli_tests::sorting::sorting_tests::only_a_sorted_round_is_clean	github	0.34 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::review_cli::review_cli_tests::sorting::sorting_tests::opus_stands_in_beside_an_added_reviewer_before_the_sorting	github	0.50 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::review_cli::review_cli_tests::sorting::sorting_tests::the_judge_finds_no_other_calls_files	github	0.25 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::review_cli::review_cli_tests::the_file_is_posted_and_read_back	github	0.57 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::review_cli::review_cli_tests::the_first_answer_wins_and_a_late_call_writes_nothing	github	0.44 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::review_cli::review_cli_tests::the_forges_newer_head_is_staged_and_checked_out	github	0.30 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::review_cli::review_cli_tests::the_prs_session_is_adopted_and_resumed	github	0.38 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::review_cli::review_cli_tests::the_round_lock_holds_a_write_back_or_is_reclaimed	github	0.45 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::review_cli::review_cli_tests::two_runs_resuming_one_thread_charge_its_tokens_once	github	0.49 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::review_cli::review_cli_tests::what_a_failed_post_left_is_posted_by_the_next_call	github	0.37 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::reviewed_gate::reviewed_gate_tests::an_unreadable_carried_list_blocks_until_a_fetch_verifies_on_both_forges	github	0.34 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::round_files::round_files_tests::a_pending_post_is_settled_by_the_operators_answer	github	0.23 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::round_files::round_files_tests::an_answer_checks_each_part_of_the_record_by_itself	github	0.25 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::round_files::round_files_tests::only_the_words_asked_for_allow_another_post	github	0.24 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::rows::rows_tests::a_replay_tells_a_failed_merge_from_a_conflict_left	github	0.24 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::rows::rows_tests::rows_edited_beside_prose_or_alike_are_left	github	0.66 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::rows::rows_tests::rows_outside_a_table_body_are_left	github	0.24 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::rows::rows_tests::stages_that_cannot_be_read_as_text_are_left	github	0.24 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::rows::rows_tests::what_needs_judgment_is_left_as_git_left_it	github	0.40 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::same::same_tests::a_clean_merge_leaving_the_prs_lines_is_the_same	github	0.23 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::same::same_tests::a_file_name_with_a_tab_is_read	github	0.23 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::scheduler_v2::scheduler_v2_tests::a_paced_run_keeps_one_app_step_under_way_but_a_lent_one	github	0.43 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::scheduler_v2::scheduler_v2_tests::a_protocol_two_run_goes_from_its_draft_to_done	mac	a likely mistake: the order of a run's steps
+larch-cli/larch_cli	implement_epic_commands::tests::scripted_driver::scripted_driver_tests::a_hold_cut_short_is_tried_again_once	github	0.44 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::scripted_driver::scripted_driver_tests::a_report_reaches_its_reader_and_grants_nothing	github	0.25 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::scripted_driver::scripted_driver_tests::an_invocation_runs_its_one_terminal_command_at_its_end	github	0.52 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::scripted_driver::scripted_driver_tests::each_end_is_relayed_with_its_lines	github	0.32 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::scripted_driver::scripted_driver_tests::each_way_an_invocation_ends_runs_its_own_command	github	1.28 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::scripted_driver::scripted_driver_tests::only_the_debuggers_own_context_makes_a_session_report	github	0.26 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::a_clean_later_review_lands_with_nothing_more_to_write	github	2.84 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::a_later_review_with_a_finding_left_does_not_land	github	2.83 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::a_scripted_owner_lands_its_step_on_gitlab	github	1.45 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::clean_first::a_cut_finish_on_github	github	1.43 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::clean_first::a_cut_finish_on_gitlab	github	1.41 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::clean_first::a_cut_log_on_github	github	0.63 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::clean_first::a_cut_log_on_gitlab	github	0.62 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::clean_first::a_kept_claim_on_github	github	1.72 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::clean_first::a_kept_claim_on_gitlab	github	1.73 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::clean_first::a_moved_head_on_github	github	0.73 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::clean_first::a_moved_head_on_gitlab	github	0.75 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::clean_first::a_triage_on_github	github	0.46 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::clean_first::a_triage_on_gitlab	github	0.46 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::clean_first::a_waived_check_on_github	github	0.89 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::clean_first::a_waived_check_on_gitlab	github	0.87 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::clean_first::an_added_one_on_github	github	0.40 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::clean_first::an_added_one_on_gitlab	github	0.39 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::clean_first::an_outage_on_github	github	0.40 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::clean_first::an_outage_on_gitlab	github	0.36 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::clean_first::ci_on_github	github	0.40 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::clean_first::ci_on_gitlab	github	0.40 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::clean_first::no_record_on_github	github	0.31 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::clean_first::no_record_on_gitlab	github	0.31 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::clean_first::older_records_on_github	github	0.75 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::clean_first::older_records_on_gitlab	github	0.75 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::clean_first::the_session_on_github	github	0.36 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::clean_first::the_session_on_gitlab	github	0.35 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::clean_first::unconfirmed_on_github	github	0.64 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::clean_first::unconfirmed_on_gitlab	github	0.64 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::first_job::a_clean_review_on_github	github	0.86 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::first_job::a_clean_review_on_gitlab	github	0.86 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::first_job::a_cut_job_on_github	github	3.22 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::first_job::a_cut_job_on_gitlab	github	3.19 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::first_job::a_cut_row_on_github	github	0.89 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::first_job::a_cut_row_on_gitlab	github	0.90 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::first_job::a_failed_clone_on_github	github	0.45 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::first_job::a_failed_clone_on_gitlab	github	0.45 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::first_job::a_judge_on_github	github	0.67 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::first_job::a_judge_on_gitlab	github	0.68 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::first_job::a_key_mark_on_github	github	2.94 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::first_job::a_key_mark_on_gitlab	github	2.93 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::first_job::a_last_charge_on_github	github	0.34 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::first_job::a_last_charge_on_gitlab	github	0.35 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::first_job::a_lost_reply_on_github	github	0.73 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::first_job::a_lost_reply_on_gitlab	github	0.74 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::first_job::a_post_on_github	github	0.34 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::first_job::a_post_on_gitlab	github	0.34 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::first_job::a_row_alone_on_github	github	0.48 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::first_job::a_row_alone_on_gitlab	github	0.47 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::first_job::a_saved_answer_on_github	github	1.03 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::first_job::a_saved_answer_on_gitlab	github	1.03 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::first_job::a_spent_retry_on_github	github	0.60 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::first_job::a_spent_retry_on_gitlab	github	0.61 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::first_job::an_older_review_on_github	github	0.47 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::first_job::an_older_review_on_gitlab	github	0.48 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::first_job::another_name_on_github	github	1.65 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::first_job::another_name_on_gitlab	github	1.63 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::first_job::another_record_on_github	github	3.26 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::first_job::another_record_on_gitlab	github	3.26 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::first_job::failures_on_github	github	1.97 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::first_job::failures_on_gitlab	github	1.97 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::first_job::no_panel_on_github	github	0.26 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::first_job::no_panel_on_gitlab	github	0.26 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::first_job::one_entry_on_github	github	0.38 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::first_job::one_entry_on_gitlab	github	0.40 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::first_job::uncertain_on_github	github	0.83 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::first_job::uncertain_on_gitlab	github	0.82 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::first_job::unconfirmed_on_github	github	1.67 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::first_job::unconfirmed_on_gitlab	github	1.68 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::first_job::unrecorded_on_github	github	0.60 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::first_job::unrecorded_on_gitlab	github	0.62 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::first_job::unsorted_on_github	github	0.45 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::first_job::unsorted_on_gitlab	github	0.44 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::past_the_limits_a_fixer_fixes_and_a_successor_goes_on_on_github	github	0.89 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::past_the_limits_a_fixer_fixes_and_a_successor_goes_on_on_gitlab	github	0.89 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::with_real_programs::with_real_programs_tests::a_failed_call_is_made_again_on_gitlab	mac	larch's whole way with the installed git on macOS
+larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::with_real_programs::with_real_programs_tests::a_scripted_owner_lands_its_step_on_github	mac	larch's whole way with the installed git on macOS
+larch-cli/larch_cli	implement_epic_commands::tests::scripted_session::scripted_session_tests::a_tripwire_at_a_pass_checkpoint_gives_its_steps_up_on_both_forges	github	0.25 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::skill_reports::skill_reports_tests::a_target_that_never_reports_is_stopped_after_48_waits	github	0.48 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::split_start::split_start_tests::split_start_on_github	github	0.27 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::split_start::split_start_tests::split_start_on_gitlab	github	0.26 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::transcripts::transcript_tests::a_checkpoint_shows_what_the_transcripts_lack	github	0.24 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::trip_outcomes::trip_outcomes_tests::a_break_a_limit_and_done_name_one_terminal_command	github	0.29 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::trip_outcomes::trip_outcomes_tests::a_cancelled_loop_takes_no_grant_and_keeps_its_evidence	github	0.38 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::trip_outcomes::trip_outcomes_tests::a_failed_restoration_and_a_trip_are_both_told_across_a_restart	github	0.50 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::trip_outcomes::trip_outcomes_tests::a_question_held_back_outlives_another_run_of_its_session	github	0.30 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::trip_outcomes::trip_outcomes_tests::an_unanswered_question_held_back_is_asked_after_a_restart	github	0.71 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::trip_outcomes::trip_outcomes_tests::an_unreadable_earlier_description_refuses_no_start	github	0.37 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::trip_outcomes::trip_outcomes_tests::each_end_of_an_invocation_names_one_terminal_command	github	0.57 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::trip_outcomes::trip_outcomes_tests::each_kind_of_trip_is_named	github	0.41 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::tripwire_v2::tripwire_v2_tests::the_default_limit_is_a_hundred_dollars_and_every_setting_wins_over_it	github	0.41 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::tripwire_v2::tripwire_v2_tests::work_on_two_questions_of_one_ref_is_two_items	github	0.44 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::whole_run::baseline::baseline_tests::a_clean_first_review_makes_the_listed_calls_on_both_forges	github	1.25 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::whole_run::baseline::baseline_tests::a_first_review_with_a_finding_makes_the_listed_calls_on_both_forges	github	1.74 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::whole_run::baseline::baseline_tests::a_redundant_owner_command_changes_the_count_alone	github	0.64 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::whole_run::baseline::baseline_tests::an_interrupted_first_review_makes_the_listed_calls_on_both_forges	github	1.48 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::whole_run::baseline::baseline_tests::calls_by_handle_end_a_clean_review_as_the_explicit_ones_on_both_forges	github	1.46 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::whole_run::baseline::baseline_tests::calls_by_handle_end_a_finding_as_the_explicit_ones_on_both_forges	github	2.21 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::whole_run::baseline::baseline_tests::calls_by_handle_end_an_interrupted_review_as_the_explicit_ones_on_both_forges	github	2.02 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::whole_run::baseline::baseline_tests::review_first_changes_the_listed_calls_of_a_clean_review_on_both_forges	github	1.32 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::whole_run::baseline::baseline_tests::review_first_changes_the_listed_calls_of_a_finding_on_both_forges	github	2.04 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::whole_run::baseline::baseline_tests::review_first_changes_the_listed_calls_of_an_interrupted_review_on_both_forges	github	1.82 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::whole_run::coverage::scenarios::a_run_needs_codex_or_sonnet_and_goes_on_with_one	github	0.27 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::whole_run::coverage::scenarios::a_version_58_loop_crosses_the_switch_into_a_new_protocol_2_loop	github	4.07 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::whole_run::coverage::scenarios::a_version_58_session_drains_and_its_loop_is_refused_and_ended	github	0.74 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::whole_run::coverage::scenarios::an_epic_of_one_step_runs_from_its_plan_to_done	mac	a likely mistake: how the commands of a run fit together
+larch-cli/larch_cli	implement_epic_commands::tests::whole_run::coverage::scenarios::child_issues_follow_the_operators_word	github	8.54 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::whole_run::coverage::scenarios::scenario_a_runs_an_epic_from_its_plan_to_done	github	13.22 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::whole_run::coverage::scenarios::scenario_b_goes_through_outages_and_a_red_to_done	github	5.52 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::whole_run::coverage::scenarios::scenario_b_takes_every_kind_of_round_to_done	github	6.25 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::whole_run::coverage::scenarios::scenario_b_takes_every_review_round_to_done	github	11.16 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::whole_run::coverage::scenarios::scenario_c_lands_two_steps_through_their_conflict_rounds	github	9.23 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::whole_run::coverage::scenarios::scenario_d_lifts_by_each_authorization_and_a_hold_keeps_one	github	7.53 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::whole_run::coverage::scenarios::scenario_e_splits_a_step_in_three_and_closes_it_after_all_merge	github	6.73 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::whole_run::coverage::scenarios::scenario_f_runs_two_limited_loops_to_done	github	6.74 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::whole_run::coverage::scenarios::scenario_g_stops_a_late_owner_and_records_a_reply	github	5.76 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::whole_run::coverage::scenarios::scenario_h_puts_the_operators_questions_to_the_panel	github	2.66 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::whole_run::coverage::scenarios::scenario_i_tells_the_debugger_while_the_run_goes_on	github	3.18 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::whole_run::coverage::scenarios::scenario_j_moves_a_stopped_run_and_finishes_it_on_the_copy	github	10.94 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::whole_run::coverage::scenarios::the_fake_panel_answers_fails_times_out_and_loses_its_session	github	2.40 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::whole_run::coverage::scenarios::the_live_version_58_epic_migrates_and_resumes_to_done	github	6.91 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::whole_run::coverage::scenarios::the_worst_case_folds_on_github_and_fits_on_gitlab	github	10.15 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::work_outside::work_outside_tests::three_rounds_without_agreement_go_back_as_a_question	github	0.30 s of processor time
+larch-cli/larch_cli	issue_batch_create_commands::forge_scenarios::issue_forge_scenarios::a_hundred_dependency_only_verdicts_produce_every_result_and_one_success_sentinel	mac	covers much code that no other test of the Mac does
+larch-cli/larch_cli	oos_file_commands::tests::a_label_refused_on_the_second_part_files_both_parts_again	mac	covers much code that no other test of the Mac does
+larch-cli/larch_cli	oos_file_commands::tests::a_part_that_turns_private_when_split_holds_the_pass	mac	covers much code that no other test of the Mac does
+larch-cli/larch_cli	oos_file_commands::tests::a_text_that_needs_more_issues_than_the_cap_stays_pending	mac	covers much code that no other test of the Mac does
+larch-cli/larch_cli	oos_file_commands::tests::the_default_cap_never_cuts_an_oversized_rollup	mac	covers much code that no other test of the Mac does
+larch-cli/larch_cli	patch_commands::tests::patch_commands_tests::a_copy_below_a_linked_state_directory_is_built_used_and_listed	mac	links on the file system of macOS
+larch-cli/larch_cli	patch_commands::tests::patch_commands_tests::a_copy_is_made_beside_an_unchanged_release	mac	covers much code that no other test of the Mac does
+larch-cli/larch_cli	patch_commands::tests::patch_commands_tests::a_copy_that_no_longer_says_its_source_is_never_replaced	mac	covers much code that no other test of the Mac does
+larch-cli/larch_cli	patch_commands::tests::patch_commands_tests::a_list_says_included_only_on_proof_and_keeps_every_copy	mac	covers much code that no other test of the Mac does
+larch-cli/larch_cli	patch_commands::tests::patch_commands_tests::an_executable_that_fails_its_self_check_is_not_published	mac	covers much code that no other test of the Mac does
+larch-cli/larch_cli	patch_commands::tests::patch_commands_tests::an_unfit_source_is_refused_and_leaves_no_folder	mac	covers much code that no other test of the Mac does
+larch-cli/larch_cli	patch_commands::tests::patch_commands_tests::an_unusable_copy_is_named_before_a_new_one_is_compiled	mac	covers much code that no other test of the Mac does
+larch-cli/larch_cli	patch_commands::tests::patch_commands_tests::an_unusable_copy_of_another_source_stays_and_blocks_no_build	mac	covers much code that no other test of the Mac does
+larch-cli/larch_cli	patch_commands::tests::patch_commands_tests::files_that_are_not_in_the_source_commit_never_reach_a_copy	mac	covers much code that no other test of the Mac does
+larch-cli/larch_cli	patch_commands::tests::patch_commands_tests::only_larchs_own_repository_says_what_is_merged	mac	cheap in a whole run, where other tests share its setup
+larch-cli/larch_cli	patch_commands::tests::patch_commands_tests::the_same_source_is_built_once	mac	covers much code that no other test of the Mac does
+larch-cli/larch_cli	patch_commands::tests::patch_commands_tests::use_prints_the_exact_call_and_what_to_read_or_restart_for	mac	covers much code that no other test of the Mac does
+larch-cli/larch_cli	patch_commands::tests::patch_commands_tests::use_refuses_a_file_that_is_changed_missing_extra_or_linked	mac	links and modes on the file system of macOS
+larch-cli/larch_cli	pr_commands::coverage_tests::compact::lifecycle_commands_cover_git_and_github_success_paths	mac	covers much code that no other test of the Mac does
+larch-cli/larch_cli	release_publish::tests::nothing_that_ships_names_larchs_old_repository	mac	a likely mistake: a name that is no longer used
+larch-cli/larch_cli	release_stage::tests::build_projection_commit_with_git_handles_a_stable_tip_already_on_main	mac	covers much code that no other test of the Mac does
+larch-cli/larch_cli	release_stage::tests::build_projection_commit_with_git_shapes_the_commit_and_cleans_up	mac	covers much code that no other test of the Mac does
+larch-cli/larch_cli	release_worktree::tests::a_failed_build_with_changed_sources_or_unusable_output_is_not_used	mac	covers much code that no other test of the Mac does
+larch-cli/larch_cli	release_worktree::tests::an_early_build_with_foreign_files_is_not_used	mac	covers much code that no other test of the Mac does

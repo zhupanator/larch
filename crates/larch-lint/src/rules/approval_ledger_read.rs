@@ -58,6 +58,10 @@ impl Rule for ApprovalLedgerReadRule {
         DESCRIPTION
     }
 
+    fn checks_each_file_alone(&self) -> bool {
+        true
+    }
+
     fn check(&self, repository: &Repository) -> Result<RuleOutput, LintError> {
         let mut findings = Vec::new();
         for path in path_discovery::selected_rust_sources(repository)? {

@@ -9,7 +9,7 @@
 //!
 //! The files were made by the ignored `write_version_58_fixtures` test run on
 //! the version-58 tree (`LARCH_WRITE_V58_FIXTURES=1 cargo test -p larch-cli
-//! --bin larch write_version_58_fixtures -- --ignored`). They are committed,
+//! --lib write_version_58_fixtures -- --ignored`). They are committed,
 //! not regenerated: the comparison test proves today's protocol 1 still
 //! resumes them as version 58 did. This module avoids every signature that
 //! changed after version 58 (`start-run` is parsed from its version-58

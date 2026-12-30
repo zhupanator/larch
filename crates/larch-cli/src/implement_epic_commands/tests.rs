@@ -72,6 +72,7 @@ mod real_trees;
 mod record_once;
 mod record_session;
 mod recovering;
+mod red_main;
 mod reformat_proof;
 mod relocating;
 mod reply_left;

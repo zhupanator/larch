@@ -1039,7 +1039,8 @@ the ref only if it still points where the writer read it, so of two sessions one
 wins. `/implement` and
 `/design` run the command before anything else, `/implement` not in a fork. The
 person who starts a run gives it the right to merge with `--merge`, and no text
-of an issue or a plan does.
+of an issue or a plan does. `/implement-epic` runs it before each step. Its runs
+land their steps, so they may merge a repair too.
 
 - Whoever can push to the repository can write, replace or delete the ref, as
   with the branches themselves. A session reads it as data: a record that larch

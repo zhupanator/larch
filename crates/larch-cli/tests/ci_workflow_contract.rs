@@ -557,7 +557,11 @@ fn the_checks_that_run_the_built_larch_fail_without_it() {
             &job,
             &[
                 &format!("    needs: [{}]\n", needs.collect::<Vec<_>>().join(", ")),
-                " && github.event_name != 'push'",
+                if id == "test-harnesses" {
+                    "    if: ${{ !cancelled() && github.event_name != 'push' }}\n"
+                } else {
+                    "    if: always() && github.event_name != 'push'\n"
+                },
                 &format!("          programs: {}\n", builds.join("|")),
                 &environment(larch),
                 command,

@@ -678,7 +678,7 @@ pub fn decide(claim: &Claim, reading: Reading<'_>, me: &Me<'_>) -> Decision {
         Reading::Green(proofs) if free => next.end_lost(proofs),
         _ => Vec::new(),
     };
-    let decides = reading.decides(claim);
+    let decides = reading.decides(&next);
     // Nor does a run say anything about a repair that it doesn't contain.
     let mut verified = false;
     if let Repair::Verifying { merge_commit } = &claim.repair

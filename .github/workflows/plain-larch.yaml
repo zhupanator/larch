@@ -2,8 +2,8 @@ name: Checks with the plain larch
 
 # Compiles `larch` as Cargo does by default, and runs the harnesses and the checks of
 # generated files and pins with it. `CI` runs them with the `larch` that it built for
-# the coverage, which differs: code can ask for `cfg(coverage)`, and it counts what
-# runs. `Main from nothing` calls this after each merge.
+# the coverage, with other flags and with counters in it. `Main from nothing` calls
+# this after each merge.
 on:
   workflow_call:
 

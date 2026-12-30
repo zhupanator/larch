@@ -563,10 +563,9 @@ fn the_checks_that_run_the_built_larch_fail_without_it() {
                 command,
             ],
         );
-        assert!(
-            !job.contains("continue-on-error: true\n        run:"),
-            "{id}"
-        );
+        // Only the fetch may fail, since the next step makes it again.
+        assert_eq!(job.matches("continue-on-error").count(), 1, "{id}");
+        assert!(job.contains("        continue-on-error: true\n        uses: actions/download-artifact@"));
         assert_eq!(job.matches(" if:").count(), 1, "{id}: no step is left out");
         // The first step refuses each build that did not succeed.
         let (_, first) = job.split_once("    steps:\n").expect("steps");

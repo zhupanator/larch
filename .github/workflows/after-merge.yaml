@@ -202,6 +202,7 @@ jobs:
           fallback-key: ${{ steps.main-cache-keys.outputs.rust-lint-deps-fallback }}
       # From nothing: no step here restores the compile state of main.
       - name: Check Rust formatting and run Clippy with warnings denied
+        if: ${{ !cancelled() }}
         uses: ./.github/actions/rust-clippy
 
   rust-deny:
@@ -397,6 +398,7 @@ jobs:
       # A head without a base scans the full history. By default a push scans
       # only its own commits.
       - name: Scan the full history with TruffleHog
+        if: ${{ !cancelled() }}
         uses: trufflesecurity/trufflehog@4ef51f69ca6347aaa76a5e64a87eac9c0c909f71
         with:
           version: 3.100.1

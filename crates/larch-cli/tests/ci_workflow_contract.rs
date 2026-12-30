@@ -1921,8 +1921,6 @@ fn the_after_merge_checks_leave_nothing_out() {
             "make --keep-going -o build-larch-cli -o test-prompt-text test-harnesses\n",
             "scripts/larch.sh generate check\n",
             "scripts/larch.sh checks contains-pins --every-pin\n",
-            "uses: ./.github/actions/rust-clippy\n",
-            "uses: EmbarkStudios/cargo-deny-action@",
             "make lint-only\n",
             "shellcheck -x --exclude=SC2329 --\n",
             "agent-lint --pedantic .\n",
@@ -1937,6 +1935,24 @@ fn the_after_merge_checks_leave_nothing_out() {
         "      - name: Run the harness of prompts and documents\n        run: make test-prompt-text\n"
     ));
     assert!(!prompts.contains(" if: ") && !prompts.contains("continue-on-error"));
+
+    // An input could turn the action into the publisher of the compile state,
+    // which checks no format.
+    let lint = section(&workflow, "\n  rust-lint:");
+    assert!(lint.ends_with(concat!(
+        "      - name: Check Rust formatting and run Clippy with warnings denied\n",
+        "        if: ${{ !cancelled() }}\n",
+        "        uses: ./.github/actions/rust-clippy\n",
+    )));
+    assert!(!lint.contains("compile-state") && !lint.contains("continue-on-error"));
+    assert!(read(".github/actions/rust-clippy/action.yaml").contains(
+        "checks=(make --keep-going --jobs=2 --output-sync=target rust-fmt rust-clippy)\n"
+    ));
+    let deny = section(&workflow, "\n  rust-deny:");
+    assert!(deny.contains(
+        "      - name: Check Rust dependency policy\n        uses: EmbarkStudios/cargo-deny-action@"
+    ));
+    assert!(!deny.contains(" if: ") && !deny.contains("continue-on-error"));
 
     let policy = section(&read(".github/workflows/ci.yaml"), "\n  rust-full-policy:");
     assert_contains_all(
@@ -2217,7 +2233,11 @@ fn the_after_merge_secret_scans_read_the_full_history() {
             .find(|(_, job)| job.contains(scanner))
             .unwrap_or_else(|| panic!("no job has {scanner}"));
         // `larch red-main` reads no log of a job with this word in its name.
-        assert!(id.contains("secret"), "{id}");
+        assert!(
+            id.contains("secret") && !job.contains("\n    name: "),
+            "{id}"
+        );
+        assert!(!job.contains("\n    if: ") && !job.contains("continue-on-error"));
         assert!(job.contains("          fetch-depth: 0\n"), "{id}");
         job
     };
@@ -2226,6 +2246,7 @@ fn the_after_merge_secret_scans_read_the_full_history() {
     assert_contains_all(
         secrets,
         &[
+            "      - name: Scan the full history with TruffleHog\n        if: ${{ !cancelled() }}\n        uses: trufflesecurity/",
             "          head: ${{ github.sha }}\n",
             "          extra_args: --only-verified\n",
         ],

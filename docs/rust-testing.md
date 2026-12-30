@@ -849,7 +849,8 @@ nothing and runs all of them, in the same shards, to show a fault of
 - A shard with failed tests uploads `failed-tests-<shard>` here too.
 - To see that it finds a fault, start it by hand on a branch that has one.
 
-The caches are still published by `main-cache-publication.yaml`.
+The caches are still published by `main-cache-publication.yaml`, and the compile
+state by `main-compile-state.yaml`.
 
 - Each commit has a concurrency group of its own, so the next merge cancels
   no run.
@@ -858,7 +859,8 @@ The caches are still published by `main-cache-publication.yaml`.
 - The builds of the test programs start from [main's compile state](linting.md), as
   in a pull request, but only from one that was finished before this commit was
   made, so of an earlier commit. Without one they start from nothing. That takes
-  about a minute longer, and it is also what happens when a run is made again.
+  about a minute longer. A run that is made again mostly has none, since the newest
+  state is then of its own commit or a later one.
   `Main from nothing` never reads a state, and would show a fault of it.
 - The floor holds for the tests alone here. In a pull request the lines that the
   policy scan executes count too.

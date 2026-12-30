@@ -2153,10 +2153,11 @@ fn main_starts_from_the_compile_state_of_an_earlier_commit_alone() {
         &[
             "        if: steps.state.outcome != 'skipped' && github.event_name == 'push'\n",
             "          COMMITTED: ${{ github.event.head_commit.timestamp }}\n",
+            "          KEY: ${{ steps.state.outputs.cache-matched-key }}\n",
         ],
     );
     let script = step_script(COVERAGE_BUILD, KEEP);
-    let kept = |committed: &str, finished: Option<&str>| {
+    let kept_as = |key: &str, committed: &str, finished: Option<&str>| {
         let home = tempfile::tempdir().expect("home");
         let state = home.path().join(".cache/larch-compile-state");
         fs::create_dir_all(&state).expect("state");
@@ -2165,6 +2166,8 @@ fn main_starts_from_the_compile_state_of_an_earlier_commit_alone() {
                 .args(["-c", script])
                 .env("HOME", home.path())
                 .env("COMMITTED", committed)
+                .env("KEY", key)
+                .env("GITHUB_SHA", "b".repeat(40))
                 .status();
             assert!(status.expect("bash").success(), "{script}");
         };
@@ -2174,11 +2177,17 @@ fn main_starts_from_the_compile_state_of_an_earlier_commit_alone() {
         run(&script);
         state.exists()
     };
+    let earlier = format!("compile-state-unit-{}", "a".repeat(40));
+    let kept = |committed: &str, finished| kept_as(&earlier, committed, finished);
     let merged = "2026-12-30T07:15:57+01:00";
     assert!(kept(merged, Some("2026-12-30T06:15:56Z")));
     assert!(!kept(merged, Some("2026-12-30T06:15:57Z")));
     assert!(!kept(merged, Some("2026-12-30T06:18:00Z")));
     assert!(!kept(merged, None));
+    let own = format!("compile-state-unit-{}", "b".repeat(40));
+    for key in [own.as_str(), ""] {
+        assert!(!kept_as(key, merged, Some("2026-12-30T06:15:56Z")), "{key}");
+    }
     assert!(!kept("", Some("2026-12-30T06:15:56Z")));
     assert!(!kept("no date", Some("2026-12-30T06:15:56Z")));
 }

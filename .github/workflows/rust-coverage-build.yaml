@@ -86,7 +86,7 @@ jobs:
           printf 'COVERAGE_JOB_TIMING_STARTED=%s\n' "$(date +%s)" >> "$GITHUB_ENV"
       - id: main-cache-keys
         uses: ./.github/actions/main-cache-keys
-      # What rustc remembers of compiling a recent main. The newest one will do:
+      # What rustc remembers of compiling a recent main. A recent one will do:
       # rustc compares it with the sources by content. Without one it takes longer.
       - name: Restore the compile state of main
         id: state
@@ -104,15 +104,17 @@ jobs:
           restore-keys: ${{ steps.main-cache-keys.outputs.compile-state }}${{ inputs.programs || 'integration' }}-
       # On main the newest state can be of this commit or a later one, when this run
       # is made again or starts late. One that was finished before this commit was
-      # made is of an earlier one.
+      # made is of an earlier one: GitHub dates a commit when it merges it, and a state
+      # is finished minutes after the commit that it is of.
       - name: Keep only a compile state that is older than this commit
         if: steps.state.outcome != 'skipped' && github.event_name == 'push'
         env:
           COMMITTED: ${{ github.event.head_commit.timestamp }}
+          KEY: ${{ steps.state.outputs.cache-matched-key }}
         run: |
           set -euo pipefail
           state="$HOME/.cache/larch-compile-state"
-          if [ -e "$state" ] && ! { [ -n "$COMMITTED" ] \
+          if [ -e "$state" ] && ! { [ -n "$COMMITTED" ] && [ -n "$KEY" ] && [[ "$KEY" != *"$GITHUB_SHA" ]] \
             && [ "$(stat -c %Y "$state/SHA256SUMS")" -lt "$(date -d "$COMMITTED" +%s)" ]; }; then
             printf 'the newest compile state of main is not older than this commit; building without it\n'
             rm -rf -- "$state"

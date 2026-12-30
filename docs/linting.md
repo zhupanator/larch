@@ -184,7 +184,8 @@ of its commit for the Rust tests, and `contains-pins` uses the same one.
 `make validate` runs every check of this page and the tests on one commit, and
 publishes a receipt. `make validate-quick` runs the linters on the changed files,
 Clippy and the tests of the affected packages. Both leave the slowest tests to
-GitHub. See [Validation on the Mac](validate.md).
+GitHub. Neither is required before a push. `AGENTS.md` names what is. See
+[Validation on the Mac](validate.md).
 
 ## Shellcheck Engine
 
@@ -389,7 +390,7 @@ Some regression tests intentionally short-circuit on the enforced CI runners and
 
 ### macOS bash 3.2 regression coverage
 
-The PR creation surface now lives in `scripts/larch.sh pr create`. `make validate` runs its Rust and black-box parity tests on a Mac before the merge, so file-backed body handling, `--repo` threading, and fork-mode behavior are verified on the platform larch ships for. GitHub's CI tests on Linux only. What no Mac covers is in `docs/validate.md`, "What covers macOS".
+The PR creation surface now lives in `scripts/larch.sh pr create`. GitHub's CI runs its Rust and black-box parity tests before the merge, on Linux only. They cover file-backed body handling, `--repo` threading, and fork-mode behavior. `make validate` runs them on a Mac, the platform larch ships for. What to run there, and what no Mac covers, is in `docs/validate.md`, "What covers macOS".
 
 ## Makefile Targets
 

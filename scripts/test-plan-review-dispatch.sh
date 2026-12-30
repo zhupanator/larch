@@ -172,16 +172,16 @@ grep -qx 'VOTER_1_PARSE_RATE_STATUS=OK' <<<"$voter_output"
 grep -qx 'DISPATCH_OK=true' <<<"$voter_output"
 grep -qx 'VOTER_1_RETRIED=false' <<<"$voter_output"
 row_count="$(jq -R 'select(length>0) | fromjson' "$design/plan-voter-slots.ndjson" | jq -s 'length')"
-[[ "$row_count" -eq 3 ]]
+[[ "$row_count" -eq 3 ]] || exit 1
 # Two lines for each prompt: its path and the size that the row claims.
 payloads="$(jq -r -R 'select(length>0) | fromjson | . as $row
   | if (.prompt_files | keys | sort) == ["claude","codex","cursor"] then .prompt_files else error("other prompts") end
   | keys[] | $row.prompt_files[.],
     ($row.payload_files[.] | if type == "number" then . else error("no size") end)' "$design/plan-voter-slots.ndjson")"
-[[ "$(wc -l <<<"$payloads")" -eq 18 ]]
+[[ "$(wc -l <<<"$payloads")" -eq 18 ]] || exit 1
 while IFS= read -r prompt && IFS= read -r want; do
   got="$(tr -d '[:space:]' <"${prompt}.payload-bytes")"
-  [[ "${got:-0}" -eq "$want" ]]
+  [[ "${got:-0}" -eq "$want" ]] || exit 1
 done <<<"$payloads"
 keys="$(printf '%s\n' "$voter_output" | awk -F= '{print $1}' | sed -n 1,13p | paste -sd, -)"
 [[ "$keys" == 'VOTER_1_PATH,VOTER_1_TOOL,VOTER_1_STATUS,VOTER_1_PARSE_RATE_STATUS,VOTER_2_PATH,VOTER_3_PATH,VOTER_PATHS_FILE,VOTER_2_TOOL,VOTER_3_TOOL,VOTER_2_STATUS,VOTER_3_STATUS,VOTER_2_PARSE_RATE_STATUS,VOTER_3_PARSE_RATE_STATUS' ]]

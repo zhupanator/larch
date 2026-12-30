@@ -569,7 +569,11 @@ fn the_checks_that_run_the_built_larch_fail_without_it() {
         );
         // Only the fetch may fail, since the next step makes it again.
         assert_eq!(job.matches("continue-on-error").count(), 1, "{id}");
-        assert!(job.contains("        continue-on-error: true\n        uses: actions/download-artifact@"));
+        assert!(
+            job.contains(
+                "        continue-on-error: true\n        uses: actions/download-artifact@"
+            )
+        );
         assert_eq!(job.matches(" if:").count(), 1, "{id}: no step is left out");
         // The first step refuses each build that did not succeed.
         let (_, first) = job.split_once("    steps:\n").expect("steps");
@@ -2655,26 +2659,63 @@ fn the_after_merge_secret_scans_read_the_full_history() {
         // `larch red-main` reads no log of a job with this word in its name.
         assert!(id.contains("secret"), "{id}");
         assert!(!job.contains("continue-on-error"), "{id}");
-        assert!(
-            !job.lines()
-                .any(|line| line.starts_with("    name: ") || line.starts_with("    if: ")),
-            "{id}"
-        );
+        // So it has no condition, and its name begins with its id.
+        let keys = job
+            .lines()
+            .filter_map(|line| line.strip_prefix("    "))
+            .filter(|line| !line.starts_with([' ', '#']))
+            .collect::<Vec<_>>();
+        let name = format!("name: {id} ${{{{ matrix.part }}}}");
+        let runner = "runs-on: ubuntu-24.04";
+        let wanted = if id == "secrets" {
+            vec![runner, "timeout-minutes: 30", "env:", "steps:"]
+        } else {
+            vec![&*name, runner, "timeout-minutes: 30", "strategy:", "steps:"]
+        };
+        assert_eq!(keys, wanted, "{id}");
         assert!(job.contains("          fetch-depth: 0\n"), "{id}");
         job
     };
     scan("uses: ./.github/actions/gitleaks-bootstrap\n");
     let secrets = scan("uses: trufflesecurity/trufflehog@");
-    assert_contains_all(
-        secrets,
-        &[
-            "      - name: Scan the full history with TruffleHog\n        if: ${{ !cancelled() }}\n        uses: trufflesecurity/",
-            "          head: ${{ github.sha }}\n",
-            "          extra_args: --only-verified\n",
-        ],
+    // This is its last step, in full.
+    let steps = secrets
+        .lines()
+        .filter(|line| !line.trim_start().starts_with('#'))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let (_, scan) = steps
+        .split_once("      - name: Scan this part of the history with TruffleHog\n")
+        .expect("scan");
+    assert_eq!(
+        scan.trim_end(),
+        "        if: ${{ !cancelled() }}\n        uses: trufflesecurity/trufflehog@4ef51f69ca6347aaa76a5e64a87eac9c0c909f71\n        with:\n          version: 3.100.1\n          path: ./\n          base: ${{ matrix.base }}\n          head: ${{ matrix.head || github.sha }}\n          extra_args: --only-verified"
     );
-    // TruffleHog scans a range when it gets a base.
-    assert!(!secrets.contains("base:"));
+    // The first part has no base, each other one begins where the one before ends,
+    // and the last ends with the commit of the run. So no commit is left out.
+    let (_, matrix) = secrets
+        .split_once("      fail-fast: false\n      matrix:\n        include:\n")
+        .expect("matrix");
+    let (matrix, _) = matrix.split_once("    steps:\n").expect("steps");
+    let mut heads = matrix
+        .lines()
+        .filter_map(|line| line.strip_prefix("            head: "))
+        .collect::<Vec<_>>();
+    assert_eq!(heads.pop(), Some("\"\""));
+    assert_eq!(heads.len(), 2, "three parts");
+    let mut wanted = String::new();
+    let mut base = "\"\"";
+    for (part, head) in (1..).zip(heads.iter().copied().chain(["\"\""])) {
+        let entry = format!(
+            "          - part: {part}\n            base: {base}\n            head: {head}\n"
+        );
+        wanted.push_str(&entry);
+        base = head;
+    }
+    assert_eq!(matrix, wanted);
+    for head in heads {
+        assert!(head.len() == 40 && head.bytes().all(|byte| byte.is_ascii_hexdigit()));
+    }
 
     let scans = |path: &str, step: &str| {
         step_script(path, step)

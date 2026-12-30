@@ -21,9 +21,10 @@ pub struct Recovery<'a> {
     pub root: &'a Path,
     /// The loop directory.
     pub dir: &'a Path,
-    /// `--continuation` and `--limit` as this `loop-start` was given them.
+    /// `--continuation`, `--limit` and `--asap` as this `loop-start` was given them.
     pub given: Option<&'a Path>,
     pub limit: Option<usize>,
+    pub asap: bool,
     /// The epic's description, when it was read.
     pub body: Option<&'a str>,
 }
@@ -112,7 +113,12 @@ impl Recovery<'_> {
             .given
             .map_or(file, |file| format!(" {}", file.display()));
         let left = self.limit.map_or(left, |n| format!(" --limit {n}"));
-        let start = format!("`/implement-epic {}{file}{left}`", self.epic);
+        let asap = if self.asap {
+            super::urgent::FLAG
+        } else {
+            super::urgent::suffix(self.dir)
+        };
+        let start = format!("`/implement-epic {}{file}{left}{asap}`", self.epic);
         let rows = ledger(self.dir).unwrap_or_default();
         let Some(row) = rows.last().filter(|row| row.verdict == "-") else {
             return format!("resume with `claude --plugin-dir {plugin}` and {start}");

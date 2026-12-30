@@ -265,6 +265,9 @@ pub struct FakeState {
     /// Whether a project requires checks (GitHub: of its default branch and
     /// of any PR's target).
     pub requires_checks: BTreeMap<String, bool>,
+    /// The red runs of a project's default branch: each read takes one, and
+    /// then it is green.
+    pub red_main: BTreeMap<String, VecDeque<u64>>,
     /// What a PR's evidence of CI to come says beside its head and target;
     /// unset, nothing is expected (GitHub).
     pub ci_evidence: BTreeMap<String, Evidence>,
@@ -2129,6 +2132,14 @@ impl RunForge for FakeRunForge {
     fn requires_checks<'a>(&'a self, project: &'a str) -> RunFuture<'a, bool> {
         let required = self.state().requires_checks.get(project).copied();
         boxed(required.ok_or_else(|| not_found(project)))
+    }
+
+    fn red_main<'a>(&'a self, project: &'a str) -> RunFuture<'a, Option<u64>> {
+        let mut state = self.state();
+        boxed(Ok(state
+            .red_main
+            .get_mut(project)
+            .and_then(VecDeque::pop_front)))
     }
 
     fn update_branch<'a>(

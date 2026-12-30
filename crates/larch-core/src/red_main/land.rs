@@ -168,7 +168,8 @@ pub fn check_change(claim: &Claim, number: u64, look: &Look) -> Result<(), Strin
 }
 
 /// Do the next step towards the merge of what a reviewer `agreed` to. The caller
-/// repeats it while it says `Waiting`.
+/// repeats it while it says `Waiting`. With `is_last` it won't, so a change whose
+/// checks still run is left to others.
 ///
 /// # Errors
 /// When GitHub can't be asked. The claim then stands as it was written last.
@@ -178,6 +179,7 @@ pub async fn land(
     own: Own<'_>,
     agreed: Agreed<'_>,
     may_merge: bool,
+    is_last: bool,
 ) -> Result<Landing, Failure> {
     let stored = forge.read_claim().await?;
     let Some(claim) = parsed(stored.as_ref())?.filter(|claim| claim.is_owned_by(own.token)) else {
@@ -231,6 +233,10 @@ pub async fn land(
     // Asking again and again could put it into the queue for ever.
     if is_submitted {
         let why = "GitHub didn't merge it, or took it out of the queue";
+        return hand_over(forge, own, change, why.to_owned()).await;
+    }
+    if look.checks == Checks::Waiting && is_last {
+        let why = "its checks haven't ended";
         return hand_over(forge, own, change, why.to_owned()).await;
     }
     if look.checks == Checks::Waiting {

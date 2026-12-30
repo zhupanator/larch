@@ -4,6 +4,7 @@ use crate::{
     WorkflowJob, WorkflowLogArchive, WorkflowRun,
     github_actions::{archived_job, bounded_workflow_log_archive},
     logging_util::sanitize_diagnostic_line,
+    red_main::{MainState, main_state},
     redaction::redact,
 };
 use regex::Regex;
@@ -14,6 +15,8 @@ pub const MAIN_HEALTH_DEFAULT_WORKFLOW: &str = "CI";
 pub const MAIN_HEALTH_RUN_LIST_LIMIT: i64 = 20;
 pub const MAIN_HEALTH_WAIT_TIMEOUT_SECONDS: i64 = 600;
 pub const MAIN_HEALTH_WAIT_POLL_INTERVAL_SECONDS: i64 = 10;
+/// How long a commit without a run is waited for.
+pub const MAIN_HEALTH_RUN_APPEARS_SECONDS: u64 = 120;
 pub const MAIN_HEALTH_DETAIL_MAX_CHARS: usize = 240;
 /// Distill bail class surfaced when GitHub itself is unusable (auth or quota).
 pub const CI_FIXER_STATUS_HEALTH_BAIL: &str = "ci-fixer-health-bail";
@@ -655,6 +658,41 @@ pub fn main_health_flap_status(run: &WorkflowRun, head_sha: &str) -> MainHealthS
     failure_status(run, head_sha, "same-sha repository failure later passed")
 }
 
+/// The health of a commit for which the workflow hasn't run, by the runs of
+/// other commits, newest first. A workflow can leave a commit out by its paths,
+/// so the last result counts.
+#[must_use]
+pub fn main_health_without_run(runs: &[WorkflowRun], commit: &str) -> MainHealthStatus {
+    match main_state(runs) {
+        MainState::Red(red) => failure_status(
+            &red.run,
+            &red.run.head_sha,
+            "the last run with a result failed",
+        ),
+        MainState::Unknown => {
+            MainHealthStatus::new("pending", commit, "no push run has a result yet")
+        }
+        MainState::Green { .. } | MainState::NoRuns => MainHealthStatus::new(
+            "skip",
+            commit,
+            "no run of this commit, and no failed one before it",
+        ),
+    }
+}
+
+/// Report the failure of a workflow beside the first of [`WORKFLOWS`], by its
+/// push `runs`, newest first. One without a result holds nothing up.
+///
+/// [`WORKFLOWS`]: crate::red_main::WORKFLOWS
+#[must_use]
+pub fn main_health_beside(runs: &[WorkflowRun]) -> Option<MainHealthStatus> {
+    let MainState::Red(red) = main_state(runs) else {
+        return None;
+    };
+    let reason = format!("{} failed", red.run.workflow_name);
+    Some(failure_status(&red.run, &red.run.head_sha, &reason))
+}
+
 fn failure_status(run: &WorkflowRun, head_sha: &str, reason: &str) -> MainHealthStatus {
     MainHealthStatus {
         status: "fail".to_owned(),
@@ -667,6 +705,12 @@ fn failure_status(run: &WorkflowRun, head_sha: &str, reason: &str) -> MainHealth
             run.conclusion.clone().unwrap_or_default()
         )),
     }
+}
+
+/// What is said of a commit whose run can still appear.
+#[must_use]
+pub fn main_health_awaits_run(commit: &str) -> MainHealthStatus {
+    MainHealthStatus::error(&format!("{NO_SHA_MATCH_DETAIL} {commit}"))
 }
 
 /// The next action for one `main-health --wait` iteration.
@@ -740,6 +784,33 @@ mod tests {
             line(&mut log, item).expect("string write");
         }
         log
+    }
+
+    #[test]
+    fn a_commit_without_a_run_goes_by_the_last_result() {
+        let green = run(1, "completed", Some("success"), "good");
+        let red = run(2, "completed", Some("failure"), "bad");
+        let under_way = run(3, "in_progress", None, "next");
+        for (runs, status) in [
+            (vec![under_way.clone(), red, green.clone()], "fail"),
+            (vec![under_way.clone(), green], "skip"),
+            (vec![under_way], "pending"),
+            (vec![], "skip"),
+        ] {
+            assert_eq!(main_health_without_run(&runs, "tip").status, status);
+        }
+    }
+
+    #[test]
+    fn a_workflow_beside_ci_counts_by_its_newest_result() {
+        let red = run(2, "completed", Some("failure"), "bad");
+        let under_way = run(3, "in_progress", None, "next");
+        let green = run(4, "completed", Some("success"), "good");
+        let status = main_health_beside(&[under_way.clone(), red.clone()]).expect("red");
+        assert_eq!((&*status.status, &*status.failed_run_id), ("fail", "2"));
+        assert_eq!(main_health_beside(&[green, under_way.clone(), red]), None);
+        assert_eq!(main_health_beside(&[under_way]), None);
+        assert_eq!(main_health_beside(&[]), None);
     }
 
     #[test]

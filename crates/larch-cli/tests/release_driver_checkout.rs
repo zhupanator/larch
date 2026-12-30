@@ -30,8 +30,9 @@ const OPEN_PR: &str = "release open-pr ";
 const MERGE: &str = "release merge-candidate ";
 const STAGE: &str = "release stage-candidate ";
 const ASSETS: &str = "release start-assets ";
-const VALIDATE: &str = "release validate-draft";
 const FINISH: &str = "release finish";
+/// The same fence, as the skill has it repeated.
+const RESUME: &str = "release finish --resume";
 const START: &str = "make --silent release-begin";
 const RESTART_STATE: &str = "release restart-state ";
 const CLEAN_UP: &str = "release clean-up ";
@@ -62,8 +63,7 @@ flag() {
 forge="$CHECKOUT_ROOT/../forge"
 last() { tail -n 1 "$forge/events" 2> /dev/null; }
 command="$1 $2"
-# `release finish` has its bug between the publication and the pin.
-[ "$command" = "release finish" ] || bug
+bug
 if [ "$1 $2" = "ci wait" ]; then printf 'ACTION=%s\n' "$CI_ACTION"; fi
 case "$1 $2" in
   "$FAILING") exit 1 ;;
@@ -79,18 +79,18 @@ case "$1 $2" in
   "release build-assets")
     commit="$(name=--source-commit flag "$@")"
     [ "$(last)" = "created $commit" ] || exit 1
+    # An archive that a bug damaged stays in the draft until the next upload.
+    command="the archive"
+    (bug) || commit=damaged
     printf '%s\n' "$commit" > "$forge/assets"
-    ;;
-  "release validate-draft")
-    commit="$(git rev-parse "v$NEW_VERSION^{commit}")"
-    [ "$(last)" = "created $commit" ] && [ "$(cat "$forge/assets")" = "$commit" ] || exit 1
-    printf 'DRAFT_ASSETS_VALID=true\n'
     ;;
   "release finish")
     commit="$(git rev-parse "v$NEW_VERSION^{commit}")"
     [ "$(cat "$forge/assets")" = "$commit" ] || exit 1
-    if [ "$(last)" = "created $commit" ]; then printf 'published %s\n' "$commit" >> "$forge/events"; fi
+    if [ "$(last)" = "created $commit" ]; then printf 'published %s\n' "$commit" >> "$forge/events"
+    elif [ "$3" != --resume ]; then exit 1; fi
     [ "$(last)" = "published $commit" ] || exit 1
+    command="the pin"
     bug
     git push -q origin "$commit:refs/heads/stable" || exit 1
     printf 'IMMUTABLE_RELEASE_VALID=true\nLATEST=true\n'
@@ -898,8 +898,7 @@ struct Stop {
 fn job(marker: &str) -> Option<(&'static str, &'static [&'static str])> {
     match marker {
         ASSETS => Some(("release-assets", &[])),
-        VALIDATE => Some(("release-validate-draft", &["DRAFT_ASSETS_VALID=true"])),
-        FINISH => Some((
+        FINISH | RESUME => Some((
             "release-finish",
             &["IMMUTABLE_RELEASE_VALID=true", "LATEST=true"],
         )),
@@ -912,7 +911,7 @@ const BEFORE_THE_MERGE: Stop = Stop {
     broken: "ci wait",
     done: &[OPEN_PR],
     stopped: MERGE,
-    repeated: &[OPEN_PR, MERGE, STAGE, ASSETS, VALIDATE, FINISH],
+    repeated: &[OPEN_PR, MERGE, STAGE, ASSETS, FINISH],
     left: &[],
 };
 /// After the merge, before the tag.
@@ -920,23 +919,23 @@ const BEFORE_THE_TAG: Stop = Stop {
     broken: "release stage",
     done: &[OPEN_PR, MERGE],
     stopped: STAGE,
-    repeated: &[STAGE, ASSETS, VALIDATE, FINISH],
+    repeated: &[STAGE, ASSETS, FINISH],
     left: &[],
 };
-/// With a draft.
+/// With a draft whose assets are refused, so that a repeat replaces them.
 const WITH_A_DRAFT: Stop = Stop {
-    broken: "release validate-draft",
+    broken: "the archive",
     done: &[OPEN_PR, MERGE, STAGE, ASSETS],
-    stopped: VALIDATE,
-    repeated: &[STAGE, ASSETS, VALIDATE, FINISH],
+    stopped: FINISH,
+    repeated: &[STAGE, ASSETS, FINISH],
     left: &["created"],
 };
 /// After the publication, before `stable` moved.
 const BEFORE_THE_PIN: Stop = Stop {
-    broken: "release finish",
-    done: &[OPEN_PR, MERGE, STAGE, ASSETS, VALIDATE],
+    broken: "the pin",
+    done: &[OPEN_PR, MERGE, STAGE, ASSETS],
     stopped: FINISH,
-    repeated: &[FINISH],
+    repeated: &[RESUME],
     left: &["created", "published"],
 };
 
@@ -945,7 +944,12 @@ impl Fixture {
     /// the driver has the bug `broken`. A merge fence that ends puts the
     /// candidate on `origin/main`.
     fn step(&self, marker: &str, broken: &str) -> bool {
-        let output = self.run_with(&fence(marker), "", &[("BROKEN", broken)]);
+        let script = if marker == RESUME {
+            fence(FINISH).replace(FINISH, RESUME)
+        } else {
+            fence(marker)
+        };
+        let output = self.run_with(&script, "", &[("BROKEN", broken)]);
         if output.status.success() && marker == MERGE {
             // As the forge does it, so the checkout knows nothing of it.
             let origin = self.origin();
@@ -1117,7 +1121,9 @@ fn a_resumed_release_is_told_to_keep_its_source_and_its_lifecycle() {
     assert_eq!(source.matches("start command").count(), 1);
     for rule in [
         "Then repeat the stage fence and all that follows it",
-        "Run the `## Driver source` fence, then only the two Step 6 fences above",
+        "run the `## Driver source` fence, then only the two Step 6 fences above",
+        "Write `release finish --resume` for `release finish` in the start fence.",
+        "If it refuses the assets of a draft, for their names, sizes, digests, content or attestations, a repeat would refuse them again: replace them first, as the recovery at the end of Step 5 says.",
     ] {
         assert!(steps.contains(rule), "{rule}");
     }

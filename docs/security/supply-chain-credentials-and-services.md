@@ -44,7 +44,8 @@ for [raw JSON validation](https://rustsec.org/advisories/RUSTSEC-2026-0649.html)
 `.github/main-cache-inventory.json` is the cache-class inventory. Its canonical
 key definitions live in `.github/actions/main-cache-keys/action.yaml`; every
 validation restore and every trusted publication uses those same exact keys.
-A pull request restore of the lint or coverage dependencies may also fall back
+A restore of the lint or coverage dependencies in a pull request, or in `CI` after a
+merge, may also fall back
 to the newest cache with the same toolchain and profile prefix.
 Actions cache version identity also binds the declared cache path. Lookup-only
 publisher probes and saves therefore use the exact validation restore paths.
@@ -84,11 +85,12 @@ explicit PR evidence that transfer cost remains net-positive.
 The lint and coverage dependency keys end with a digest of the Cargo manifests,
 lockfile, and configuration. The digest leaves out the workspace version, so a
 release publishes no new cache. A dependency update does change it, so pull
-requests pass the rest of the key as a `restore-keys` fallback. The fallback still binds the
+requests and the push run of `CI` pass the rest of the key as a `restore-keys` fallback. The fallback still binds the
 runner, the toolchain file, and the compiler profile. Cargo's fingerprints
 decide which restored dependencies match the checkout, and Cargo compiles the
-others. `main-cache-keys` emits the fallback only for `pull_request` events, so
-a publisher or a merge-group producer never starts from an inexact cache. A
+others. `main-cache-keys` emits the fallback only for those two, so
+a publisher or a merge-group producer never starts from an inexact cache, nor does
+`Main from nothing`, which builds each merged commit and runs Clippy on it again. A
 missing or older cache costs time and skips no check. CI stops a stalled cache
 download after two minutes and deletes a partly extracted dependency cache
 before it compiles.
@@ -180,7 +182,10 @@ saves a false one can deceive its own checks, as it can by changing them. After 
 merge no build reads that one: `main` can restore only its own caches. The builds of
 `CI` for a push to `main` take a state only when its key names another commit and it
 was finished before the pushed commit was made. The workflow `Main from nothing` reads no state and runs the same tests, so
-it shows a fault that a state would hide. Clippy starts from nothing after a merge. Only a run on
+it shows a fault that a state would hide. Clippy takes no state after a merge. In `CI`
+it may start from earlier dependencies, and in `Main from nothing` it runs again
+without them. The policy scan and the coverage run in `CI` alone, with programs whose
+build may have started from either. Only a run on
 `refs/heads/main` can write a cache that other pull requests restore. A job that
 signs or publishes a release restores no Actions cache.
 
@@ -268,8 +273,9 @@ dismiss the alert with its reason; then the next run is green, or this one when
 `findings` runs again. A new alert in test code is a warning of the run; one that
 is older than the workflow is not named, also when it opens again. The log is
 public and the alerts are not, so it gives their numbers only. `/implement-epic`
-reads this run in its `post-merge` check; `larch ci main-health` reads the
-workflow `CI` unless it is given another one.
+reads this run in its `post-merge` check. `larch red-main enter` files an issue
+with the numbers of new alerts. `larch ci main-health` doesn't read it, so no merge
+waits for it.
 
 Three jobs of each run build the coverage-instrumented test programs and `larch`
 from the checked-out commit. Each uploads an archive with the commit, SHA-256

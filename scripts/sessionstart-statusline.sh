@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # Fail-open SessionStart shim for the Rust statusline hook.
 
 set -uo pipefail

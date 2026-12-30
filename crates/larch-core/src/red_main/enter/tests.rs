@@ -2,11 +2,13 @@
 pub(in crate::red_main) mod enter_tests {
     use super::super::{
         ChangeNow, Entered, Entry, FailedJob, KnownIssue, PushRun, RepairForge, Retry, enter,
+        red_run,
     };
     use crate::{
         WorkflowRun,
         implement_epic::forge::{Failure, FailureKind, RunFuture},
         red_main::{
+            SCAN, SCAN_JOB, WORKFLOWS, alert_keys,
             claim::{Change, Claim, ClaimWrite, Me, Repair, Seen, Skill, StoredClaim, short_hash},
             issue,
         },
@@ -36,6 +38,8 @@ pub(in crate::red_main) mod enter_tests {
     pub(in crate::red_main) struct State {
         /// Newest first.
         runs: Vec<PushRun>,
+        /// Those of the scan, newest first.
+        scans: Vec<PushRun>,
         /// By run and attempt.
         failed: BTreeMap<(u64, u32), Vec<Job>>,
         claim: Option<StoredClaim>,
@@ -58,6 +62,9 @@ pub(in crate::red_main) mod enter_tests {
         reads: usize,
     }
 
+    /// The first run of the second workflow.
+    const BESIDE: u64 = 1000;
+
     /// GitHub with one repository. Commits are numbers, and each run contains the
     /// commits up to its own.
     #[derive(Default)]
@@ -78,14 +85,21 @@ pub(in crate::red_main) mod enter_tests {
 
         /// Add the newest run, or change the one that is there.
         fn run(&self, id: u64, attempt: u32, status: &str, conclusion: Option<&str>) {
+            self.run_at(id, id, attempt, status, conclusion);
+        }
+
+        /// The same for the run of commit `at`. The runs from [`BESIDE`] on are
+        /// those of the second workflow.
+        fn run_at(&self, id: u64, at: u64, attempt: u32, status: &str, conclusion: Option<&str>) {
+            let workflow = &WORKFLOWS[usize::from(id >= BESIDE)];
             let run = PushRun {
                 run: WorkflowRun {
                     database_id: id,
                     status: status.to_owned(),
                     conclusion: conclusion.map(str::to_owned),
-                    head_sha: commit(id),
+                    head_sha: commit(at),
                     event: "push".to_owned(),
-                    workflow_name: "CI".to_owned(),
+                    workflow_name: workflow.name.to_owned(),
                     attempt,
                 },
                 is_recent: true,
@@ -103,6 +117,17 @@ pub(in crate::red_main) mod enter_tests {
         pub(in crate::red_main) fn red(&self, id: u64, test: &'static str) {
             self.run(id, 1, "completed", Some("failure"));
             self.fail(id, 1, &[("tests", false, test)]);
+        }
+
+        /// Add the newest run of the scan.
+        fn scan(&self, id: u64, conclusion: &str, jobs: &[Job]) {
+            self.run(id, 1, "completed", Some(conclusion));
+            self.fail(id, 1, jobs);
+            self.state(|state| {
+                let mut run = state.runs.remove(0);
+                SCAN.name.clone_into(&mut run.run.workflow_name);
+                state.scans.insert(0, run);
+            });
         }
 
         fn fail(&self, id: u64, attempt: u32, jobs: &[Job]) {
@@ -153,6 +178,10 @@ pub(in crate::red_main) mod enter_tests {
             }))
         }
 
+        fn scans(&self) -> RunFuture<'_, Vec<PushRun>> {
+            done(self.state(|state| state.scans.clone()))
+        }
+
         fn failed_jobs(&self, seen: Seen) -> RunFuture<'_, Vec<FailedJob>> {
             let jobs = self.state(|state| state.failed.get(&(seen.run, seen.attempt)).cloned());
             let jobs = jobs.unwrap_or_default().into_iter();
@@ -172,7 +201,14 @@ pub(in crate::red_main) mod enter_tests {
                 let failed = state.failed.get(&(seen.run, seen.attempt))?;
                 let mut log = String::new();
                 for (job, _, test) in failed {
-                    if jobs.iter().any(|name| name == job) {
+                    if *job == SCAN_JOB {
+                        for number in test.split_whitespace() {
+                            let _ = writeln!(
+                                log,
+                                "{job}\trun\t##[error]new alert {number}: https://x/{number}"
+                            );
+                        }
+                    } else if jobs.iter().any(|name| name == job) {
                         let _ = writeln!(log, "{job}\trun\t     Summary [ 1s] 1 test run");
                         let _ = writeln!(log, "{job}\trun\t        FAIL [   0.1s] {test}");
                     }
@@ -396,7 +432,9 @@ pub(in crate::red_main) mod enter_tests {
         fake.green(4);
         // The failure is seen again before this session writes.
         let mut rival = fake.claim().expect("claim");
-        rival.incidents[0].seen = Seen { run: 5, attempt: 1 };
+        let seen = Seen { run: 5, attempt: 1 };
+        rival.incidents[0].seen = seen;
+        rival.incidents[0].workflows = BTreeMap::from([("CI".to_owned(), seen)]);
         fake.state(|state| state.rival = Some(rival));
         assert_eq!(fake.enter(&a.at(1)).entry, Entry::Verifying);
         assert!(fake.issues()[0].1.open);
@@ -423,6 +461,90 @@ pub(in crate::red_main) mod enter_tests {
         assert_eq!(fake.issues().len(), 1);
         assert_eq!(fake.enter(&a.at(2)).entry, Entry::Mine);
         assert_eq!(fake.issues().len(), 2);
+    }
+
+    #[test]
+    fn a_failure_of_another_workflow_is_proven_by_that_workflow() {
+        let (fake, a) = (Fake::default(), session("a"));
+        fake.green(2);
+        let beside = |id, at, conclusion| {
+            fake.run_at(id, at, 1, "completed", Some(conclusion));
+        };
+        beside(BESIDE + 1, 2, "failure");
+        fake.fail(BESIDE + 1, 1, &[("tests", false, "x::bin one")]);
+        let entered = fake.enter(&a.at(0));
+        assert_eq!(
+            (entered.entry, entered.run),
+            (Entry::Mine, Some(BESIDE + 1))
+        );
+        fake.change_claim(|claim| {
+            claim.incidents[0].in_repair = true;
+            claim.repair = Repair::Verifying {
+                merge_commit: commit(3),
+            };
+        });
+        // CI alone proves nothing about it.
+        fake.green(3);
+        fake.run_at(BESIDE + 2, 3, 1, "in_progress", None);
+        assert_eq!(fake.enter(&a.at(1)).entry, Entry::Verifying);
+        assert!(fake.issues()[0].1.open);
+        beside(BESIDE + 2, 3, "success");
+        assert_eq!(fake.enter(&a.at(2)).entry, Entry::Green);
+        assert_eq!(fake.claim(), None);
+        assert!(!fake.issues()[0].1.open);
+    }
+
+    #[test]
+    fn another_workflow_without_a_result_holds_up_nobody() {
+        let (fake, a) = (Fake::default(), session("a"));
+        fake.red(2, "x::bin one");
+        fake.enter(&a.at(0));
+        fake.change_claim(|claim| {
+            claim.incidents[0].in_repair = true;
+            claim.repair = Repair::Verifying {
+                merge_commit: commit(3),
+            };
+        });
+        fake.run_at(BESIDE + 1, 2, 1, "completed", Some("success"));
+        fake.run_at(BESIDE + 2, 3, 1, "in_progress", None);
+        fake.green(3);
+        assert_eq!(fake.enter(&a.at(1)).entry, Entry::Green);
+        assert_eq!(fake.claim(), None);
+    }
+
+    #[test]
+    fn the_same_test_red_in_two_workflows_is_one_emergency() {
+        let (fake, a) = (Fake::default(), session("a"));
+        fake.red(2, "x::bin one");
+        fake.run_at(BESIDE + 1, 2, 1, "completed", Some("failure"));
+        let failed = [
+            ("tests", false, "x::bin one"),
+            ("more", false, "x::bin two"),
+        ];
+        fake.fail(BESIDE + 1, 1, &failed);
+        assert_eq!(fake.enter(&a.at(0)).entry, Entry::Mine);
+        let claim = fake.claim().expect("a claim");
+        let shared = &claim.incidents[0];
+        assert_eq!((claim.incidents.len(), shared.workflows.len()), (2, 2));
+        assert_ne!(shared.id, claim.incidents[1].id);
+        assert_eq!(fake.issues().len(), 2);
+        // Both have to prove the repair.
+        fake.change_claim(|claim| {
+            for incident in &mut claim.incidents {
+                incident.in_repair = true;
+            }
+            claim.repair = Repair::Verifying {
+                merge_commit: commit(3),
+            };
+        });
+        fake.run_at(BESIDE + 2, 3, 1, "completed", Some("success"));
+        assert_eq!(fake.enter(&a.at(1)).entry, Entry::Verifying);
+        // The first run of `CI` that is green doesn't have it.
+        fake.run_at(50, 2, 1, "completed", Some("success"));
+        assert_eq!(fake.enter(&a.at(2)).entry, Entry::Verifying);
+        fake.green(60);
+        assert_eq!(fake.enter(&a.at(3)).entry, Entry::Green);
+        assert!(fake.issues().iter().all(|(_, own)| !own.open));
     }
 
     #[test]
@@ -527,6 +649,25 @@ pub(in crate::red_main) mod enter_tests {
         fake.run(3, 2, "in_progress", None);
         let entered = fake.enter(&a.at(0));
         assert_eq!((entered.entry, entered.run), (Entry::Mine, Some(2)));
+    }
+
+    #[test]
+    fn a_merge_sees_the_same_red_main_and_none_without_a_result() {
+        let fake = Fake::default();
+        let red = || block_on(red_run(&fake));
+        assert_eq!(red().expect("no runs"), None);
+        fake.run(1, 2, "in_progress", None);
+        assert!(red().is_err(), "the first try was cancelled");
+        fake.run(1, 1, "in_progress", None);
+        assert!(red().is_err());
+        fake.green(2);
+        assert_eq!(red().expect("green"), None);
+        // Cancelled, tried again and cancelled again, it says nothing.
+        fake.run(3, 2, "completed", Some("cancelled"));
+        assert_eq!(red().expect("green"), None);
+        assert_eq!(fake.enter(&session("a").at(0)).entry, Entry::Green);
+        fake.red(4, "x::bin one");
+        assert_eq!(red().expect("red"), Some(4));
     }
 
     #[test]
@@ -1005,6 +1146,89 @@ pub(in crate::red_main) mod enter_tests {
         assert!(fake.issues()[0].0.ends_with("x a"));
         fake.enter_with(&a.at(1), &mut reported);
         assert_eq!(fake.issues().len(), 5);
+    }
+
+    /// The scan stays red until somebody dismisses the alert, so each alert gets
+    /// one issue, whoever sees it, and nobody has to repair or to wait.
+    #[test]
+    fn a_new_alert_of_the_scan_gets_one_issue_and_claims_nothing() {
+        let (fake, a, b) = (Fake::default(), session("a"), session("b"));
+        let scan = |id, conclusion, jobs: &[Job]| fake.scan(id, conclusion, jobs);
+        let titles = || -> Vec<_> { fake.issues().into_iter().map(|(title, _)| title).collect() };
+        fake.green(1);
+        // Neither a scan that broke nor alerts that couldn't be read name one.
+        scan(2, "failure", &[("Analyze (rust)", false, "x a")]);
+        fake.enter(&a.at(0));
+        scan(3, "failure", &[(SCAN_JOB, false, "")]);
+        fake.enter(&a.at(1));
+        assert_eq!(titles(), Vec::<String>::new());
+        scan(4, "failure", &[(SCAN_JOB, false, "485 486")]);
+        let mut reported = BTreeSet::new();
+        for now in [2, 3] {
+            let entered = fake.enter_with(&a.at(now), &mut reported);
+            assert_eq!((entered.entry, entered.problem), (Entry::Green, None));
+        }
+        let reads = fake.state(|state| state.log_reads);
+        fake.enter_with(&a.at(4), &mut reported);
+        assert_eq!(fake.state(|state| state.log_reads), reads, "read once");
+        fake.enter(&b.at(5));
+        assert_eq!(
+            titles(),
+            ["Code scanning on main: findings: new alert 485 (+1)"]
+        );
+        assert_eq!(fake.claim(), None);
+        assert_eq!(block_on(red_run(&fake)), Ok(None), "no merge waits");
+        // Also once a person closed the issue, and the next scan names it again.
+        fake.state(|state| state.issues[0].1.open = false);
+        scan(5, "failure", &[(SCAN_JOB, false, "485 486 487")]);
+        fake.enter_with(&a.at(6), &mut reported);
+        assert_eq!(
+            titles()[1..],
+            ["Code scanning on main: findings: new alert 487"]
+        );
+        scan(6, "success", &[]);
+        fake.enter_with(&a.at(7), &mut reported);
+        assert_eq!(titles().len(), 2);
+        // A red main goes first, and its owner reports nothing beside it.
+        fake.red(7, "x::bin one");
+        scan(8, "failure", &[(SCAN_JOB, false, "488")]);
+        assert_eq!(fake.enter_with(&a.at(8), &mut reported).entry, Entry::Mine);
+        assert!(
+            titles()[2].starts_with("Emergency main fix"),
+            "{:?}",
+            titles()
+        );
+        assert_eq!(titles().len(), 3);
+    }
+
+    #[test]
+    fn every_numbered_alert_gets_into_an_issue_and_nothing_else_does() {
+        let error = |text: &str| format!("findings\trun\t2026-12-30T08:00:00.1Z ##[error]{text}\n");
+        let mut log = error("the open alerts could not be read");
+        log += "findings\trun\tmake: *** [Makefile:9: check] Error 1\n";
+        log += "findings\trun\tprintf '::error::new alert %s: %s'\n";
+        assert_eq!(alert_keys(&log).len(), 0, "{log}");
+        log += &error("new alert 485: https://x/485");
+        let keys: Vec<_> = alert_keys(&log).into_iter().map(|key| key.test).collect();
+        assert_eq!(keys, ["new alert 485"]);
+
+        // More than one issue names: the next scan reports the rest.
+        let (fake, a) = (Fake::default(), session("a"));
+        let numbers: Vec<_> = (100..151).map(|number: u32| number.to_string()).collect();
+        let all: &'static str = numbers.join(" ").leak();
+        fake.green(1);
+        let mut named = Vec::new();
+        for id in [2, 3, 4] {
+            fake.scan(id, "failure", &[(SCAN_JOB, false, all)]);
+            fake.enter(&a.at(i64::try_from(id).expect("a time")));
+            let issues = fake.issues().into_iter();
+            named.push(
+                issues
+                    .map(|(_, own)| issue::failures(&own.body).len())
+                    .collect::<Vec<_>>(),
+            );
+        }
+        assert_eq!(named, [vec![50], vec![50, 1], vec![50, 1]]);
     }
 
     #[test]

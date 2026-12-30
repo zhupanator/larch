@@ -19,7 +19,7 @@ Invokes /implement with preset flags.
 
 ## Flags
 
-All `/implement` **public** flags (`--merge`, `--forked`, `--draft`, `--no-admin-fallback`, `--no-logs-commit`, `--coder`, `--run-id`, `--force`, `-f`, `--self-review`, `--self-implement`) may appear in `$ARGUMENTS` after the preset flags and are forwarded verbatim **when supported**; removed argv surfaces (`--auto`, `--dynamic-archetypes`, `--no-dynamic-archetypes`, `--quick`, `--inline`, `--issue`, `--session-env`, verbal feature tails, etc.) MUST NOT be forwarded. The **positional** `<issue-N>` (digits only) is mandatory and is forwarded as the **sole** non-flag tail after all flags.
+All `/implement` **public** flags (`--merge`, `--forked`, `--draft`, `--no-admin-fallback`, `--no-logs-commit`, `--coder`, `--run-id`, `--force`, `-f`, `--self-review`, `--self-implement`, `--asap`) may appear in `$ARGUMENTS` after the preset flags and are forwarded verbatim **when supported**; removed argv surfaces (`--auto`, `--dynamic-archetypes`, `--no-dynamic-archetypes`, `--quick`, `--inline`, `--issue`, `--session-env`, verbal feature tails, etc.) MUST NOT be forwarded. The **positional** `<issue-N>` (digits only) is mandatory and is forwarded as the **sole** non-flag tail after all flags.
 
 ## Behavior
 

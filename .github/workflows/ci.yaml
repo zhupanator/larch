@@ -283,14 +283,22 @@ jobs:
         timeout-minutes: 1
         continue-on-error: true
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with:
+        with: &programs-1
           pattern: rust-test-programs-@(integration|other|toolchain)
           path: ${{ runner.temp }}/rust-test-programs
           merge-multiple: true
+      - name: Fetch them again
+        id: programs-again
+        if: steps.programs.outcome != 'success'
+        timeout-minutes: 1
+        continue-on-error: true
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with: *programs-1
       - uses: ./.github/actions/rust-test-programs
+        timeout-minutes: 4
         with:
           programs: integration|other
-          fetched: ${{ steps.programs.outcome }}
+          fetched: ${{ steps.programs-again.outcome == 'success' && 'success' || steps.programs.outcome }}
       # All harnesses run even when one failed, so one run names every failure. Some
       # look for `target/debug/larch`, and `-o` keeps make from building it again.
       - name: Run test harnesses
@@ -698,7 +706,7 @@ jobs:
           key: ${{ steps.main-cache-keys.outputs.rust-lint-deps }}
           fallback-key: ${{ steps.main-cache-keys.outputs.rust-lint-deps-fallback }}
       # What rustc remembers of checking a recent main, as in
-      # rust-coverage-build.yaml. The check after a merge starts from nothing.
+      # rust-coverage-build.yaml. The check after a merge takes no such state.
       - name: Restore the compile state of main
         id: state
         if: env.RUST_CI_MODE == 'full' && github.event_name == 'pull_request'
@@ -1107,21 +1115,30 @@ jobs:
             printf '%s\n' "$status" > "$RUNNER_TEMP/pre-commit.part"
             mv "$RUNNER_TEMP/pre-commit.part" "$RUNNER_TEMP/pre-commit.status"
           ) > "$RUNNER_TEMP/pre-commit.log" 2>&1 < /dev/null &
-      # One fetch in 150 took 212 s, where 15 are usual. After a minute the action
-      # below fetches again, without a limit.
+      # A few seconds are usual, but some fetches hang. Each has a minute, and the
+      # action below, which makes the last one, has four with all that it does,
+      # the toolchain included, which rustup may have to install twice.
       - name: Fetch the Rust test programs of this run
         id: programs
         timeout-minutes: 1
         continue-on-error: true
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with:
+        with: &programs-2
           pattern: rust-test-programs-@(${{ env.COVERAGE_PROGRAMS }}|toolchain)
           path: ${{ runner.temp }}/rust-test-programs
           merge-multiple: true
+      - name: Fetch them again
+        id: programs-again
+        if: steps.programs.outcome != 'success'
+        timeout-minutes: 1
+        continue-on-error: true
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with: *programs-2
       - uses: ./.github/actions/rust-test-programs
+        timeout-minutes: 4
         with:
           programs: ${{ env.COVERAGE_PROGRAMS }}
-          fetched: ${{ steps.programs.outcome }}
+          fetched: ${{ steps.programs-again.outcome == 'success' && 'success' || steps.programs.outcome }}
       - name: Run this shard's tests
         uses: ./.github/actions/rust-test-shard
       - uses: ./.github/actions/rust-coverage-counters
@@ -1192,14 +1209,22 @@ jobs:
         timeout-minutes: 1
         continue-on-error: true
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with:
+        with: &programs-3
           pattern: rust-test-programs-@(unit)
           path: ${{ runner.temp }}/rust-test-programs
           merge-multiple: true
+      - name: Fetch them again
+        id: programs-again
+        if: steps.programs.outcome != 'success'
+        timeout-minutes: 1
+        continue-on-error: true
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with: *programs-3
       - uses: ./.github/actions/rust-test-programs
+        timeout-minutes: 4
         with:
           programs: unit
-          fetched: ${{ steps.programs.outcome }}
+          fetched: ${{ steps.programs-again.outcome == 'success' && 'success' || steps.programs.outcome }}
           toolchain: "false"
       - name: Collect the git answers of the whole runs
         env:
@@ -1241,15 +1266,23 @@ jobs:
         timeout-minutes: 1
         continue-on-error: true
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with:
+        with: &programs-4
           pattern: rust-test-programs-@(integration|toolchain)
           path: ${{ runner.temp }}/rust-test-programs
           merge-multiple: true
+      - name: Fetch them again
+        id: programs-again
+        if: steps.programs.outcome != 'success'
+        timeout-minutes: 1
+        continue-on-error: true
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with: *programs-4
       - uses: ./.github/actions/rust-test-programs
         id: ready
+        timeout-minutes: 4
         with:
           programs: integration
-          fetched: ${{ steps.programs.outcome }}
+          fetched: ${{ steps.programs-again.outcome == 'success' && 'success' || steps.programs.outcome }}
       # The steps after the scan run even when it failed, so one run names
       # everything that is wrong.
       - name: Run repository policy with the coverage executable
@@ -1484,14 +1517,22 @@ jobs:
         timeout-minutes: 1
         continue-on-error: true
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with:
+        with: &programs-5
           pattern: rust-test-programs-@(unit|integration|other|toolchain)
           path: ${{ runner.temp }}/rust-test-programs
           merge-multiple: true
+      - name: Fetch them again
+        id: programs-again
+        if: steps.programs.outcome != 'success'
+        timeout-minutes: 1
+        continue-on-error: true
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with: *programs-5
       - uses: ./.github/actions/rust-test-programs
+        timeout-minutes: 4
         with:
           programs: unit|integration|other
-          fetched: ${{ steps.programs.outcome }}
+          fetched: ${{ steps.programs-again.outcome == 'success' && 'success' || steps.programs.outcome }}
       - name: Keep what the coverage report needs
         run: |
           set -euo pipefail
@@ -2043,14 +2084,22 @@ jobs:
         timeout-minutes: 1
         continue-on-error: true
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with:
+        with: &programs-6
           pattern: rust-test-programs-@(integration)
           path: ${{ runner.temp }}/rust-test-programs
           merge-multiple: true
+      - name: Fetch them again
+        id: programs-again
+        if: steps.programs.outcome != 'success'
+        timeout-minutes: 1
+        continue-on-error: true
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with: *programs-6
       - uses: ./.github/actions/rust-test-programs
+        timeout-minutes: 4
         with:
           programs: integration
-          fetched: ${{ steps.programs.outcome }}
+          fetched: ${{ steps.programs-again.outcome == 'success' && 'success' || steps.programs.outcome }}
           toolchain: false
       - name: Run contains-pin scanner
         env:
@@ -2206,14 +2255,22 @@ jobs:
         timeout-minutes: 1
         continue-on-error: true
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with:
+        with: &programs-7
           pattern: rust-test-programs-@(integration)
           path: ${{ runner.temp }}/rust-test-programs
           merge-multiple: true
+      - name: Fetch them again
+        id: programs-again
+        if: steps.programs.outcome != 'success'
+        timeout-minutes: 1
+        continue-on-error: true
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with: *programs-7
       - uses: ./.github/actions/rust-test-programs
+        timeout-minutes: 4
         with:
           programs: integration
-          fetched: ${{ steps.programs.outcome }}
+          fetched: ${{ steps.programs-again.outcome == 'success' && 'success' || steps.programs.outcome }}
           toolchain: false
       # The canonical Rust rule owns the same checked reviewer surfaces and
       # security-on-enumeration semantics as the retired shell assertion.

@@ -34,10 +34,10 @@ const ORIGIN_MAIN: &str = "origin/main";
 /// coexist. `pin_ref_cannot_collide_with_release_candidate_branches` pins that.
 pub const RELEASE_PIN_REF: &str = "stable";
 
-pub fn finish(version: &str, repo: &str, pr: &str, source_commit: &str) -> ExitCode {
+pub fn finish(version: &str, repo: &str, pr: &str, source_commit: &str, resume: bool) -> ExitCode {
     release_common::command(
         ProductionServices::new(),
-        |services| finish_with(services, version, repo, pr, source_commit),
+        |services| finish_with(services, version, repo, pr, source_commit, resume),
         |action| {
             emit_kv("RELEASE_ACTION", action);
             emit_kv("SOURCE_COMMIT", source_commit);
@@ -273,6 +273,7 @@ fn finish_with(
     repo: &str,
     pr: &str,
     source_commit: &str,
+    resume: bool,
 ) -> Result<&'static str, String> {
     let tag = finish_release_tag(version)?;
     let pr_number = parse_pr(pr)?;
@@ -308,6 +309,13 @@ fn finish_with(
         require_same_release(&release, &published)?;
         "publish"
     } else {
+        // Nothing but an earlier call may have published it.
+        if !resume {
+            return Err(format!(
+                "release {tag} is published already; \
+                 only a repeated release finish goes on with it, with --resume"
+            ));
+        }
         if !release.is_immutable() {
             return Err("published release must be immutable".to_owned());
         }
@@ -821,7 +829,11 @@ mod tests {
     }
 
     fn finish(services: &FakeServices) -> Result<&'static str, String> {
-        finish_with(services, "1.2.3", "character-ai/larch", "7", SOURCE)
+        finish_with(services, "1.2.3", "character-ai/larch", "7", SOURCE, false)
+    }
+
+    fn resume(services: &FakeServices) -> Result<&'static str, String> {
+        finish_with(services, "1.2.3", "character-ai/larch", "7", SOURCE, true)
     }
 
     #[test]
@@ -956,7 +968,7 @@ mod tests {
                     pin: RefCell::new(pin.map(str::to_owned)),
                     ..FakeServices::default()
                 };
-                let error = finish(&services).unwrap_err();
+                let error = resume(&services).unwrap_err();
                 assert!(error.contains("a newer release is current"), "{error}");
                 assert!(error.contains("v1.2.10"), "{error}");
                 assert!(error.contains("v1.2.3 stays as it is"), "{error}");
@@ -997,7 +1009,7 @@ mod tests {
                     sibling_version,
                     ..FakeServices::default()
                 };
-                let error = finish(&services).unwrap_err();
+                let error = resume(&services).unwrap_err();
                 assert!(error.contains(reason), "{error}");
                 assert!(error.contains(SIBLING_PIN), "{error}");
                 assert_eq!(
@@ -1045,7 +1057,7 @@ mod tests {
                     )),
                     ..FakeServices::default()
                 };
-                let error = finish(&services).unwrap_err();
+                let error = resume(&services).unwrap_err();
                 assert!(error.contains("could not be read"), "{error}");
                 assert!(error.contains(reason), "{error}");
                 assert!(!services.wrote_anything());
@@ -1061,7 +1073,7 @@ mod tests {
                 absent: RefCell::new(Some(PRIOR_PIN)),
                 ..FakeServices::default()
             };
-            assert!(finish(&fetched).is_ok());
+            assert!(resume(&fetched).is_ok());
             assert_eq!(fetched.pin.borrow().as_deref(), Some(SOURCE));
 
             let unfetched = FakeServices {
@@ -1070,7 +1082,7 @@ mod tests {
                 failure: Some("pin-fetch"),
                 ..FakeServices::default()
             };
-            let error = finish(&unfetched).unwrap_err();
+            let error = resume(&unfetched).unwrap_err();
             assert!(error.contains("commit fetch failed"), "{error}");
             assert!(!unfetched.wrote_anything());
         }
@@ -1090,7 +1102,7 @@ mod tests {
                     overtaken_by: Some(overtaken_by.clone()),
                     ..FakeServices::default()
                 };
-                let error = finish(&services).unwrap_err();
+                let error = resume(&services).unwrap_err();
                 assert!(error.contains("a newer release is current"), "{error}");
                 let events = services.events.borrow();
                 assert!(events.contains(&"verify-attestation"));
@@ -1131,7 +1143,7 @@ mod tests {
                 pin: RefCell::new(pin.map(str::to_owned)),
                 ..FakeServices::default()
             };
-            assert_eq!(finish(&services), Ok("resume-published"));
+            assert_eq!(resume(&services), Ok("resume-published"));
             assert_eq!(*services.latest.borrow(), Some(published()));
             assert_eq!(services.pin.borrow().as_deref(), Some(SOURCE));
         }
@@ -1330,6 +1342,38 @@ mod tests {
     }
 
     #[test]
+    fn a_first_finish_needs_a_sound_draft() {
+        for release in [published(), state(7, false, false, false, "v1.2.3")] {
+            let services = FakeServices {
+                release: RefCell::new(release),
+                ..FakeServices::default()
+            };
+            let error = finish(&services).unwrap_err();
+            assert!(error.contains("published already"), "{error}");
+            assert_eq!(services.events.borrow().as_slice(), ["fetch"]);
+        }
+        let damaged = || FakeServices {
+            failure: Some("validate"),
+            ..FakeServices::default()
+        };
+        for run in [finish, resume] {
+            let services = damaged();
+            assert!(run(&services).unwrap_err().contains("validation failed"));
+            assert_eq!(
+                services.events.borrow().as_slice(),
+                ["fetch", "validate-draft"]
+            );
+        }
+    }
+
+    #[test]
+    fn a_repeated_finish_publishes_what_is_still_a_draft() {
+        let services = FakeServices::default();
+        assert_eq!(resume(&services), Ok("publish"));
+        assert!(services.events.borrow().contains(&"validate-draft"));
+    }
+
+    #[test]
     fn published_recovery_never_republishes() {
         let published = state(7, false, true, false, "v1.2.3");
         let services = FakeServices {
@@ -1337,7 +1381,7 @@ mod tests {
             latest: RefCell::new(Some(published)),
             ..FakeServices::default()
         };
-        assert_eq!(finish(&services), Ok("resume-published"));
+        assert_eq!(resume(&services), Ok("resume-published"));
         assert!(!services.events.borrow().contains(&"publish"));
         assert!(!services.events.borrow().contains(&"promote"));
     }
@@ -1350,7 +1394,7 @@ mod tests {
             latest: RefCell::new(Some(published)),
             ..FakeServices::default()
         };
-        assert_eq!(finish(&services), Ok("resume-published"));
+        assert_eq!(resume(&services), Ok("resume-published"));
         assert!(!services.events.borrow().contains(&"publish"));
         assert!(services.events.borrow().contains(&"promote"));
         assert!(!services.latest.borrow().as_ref().unwrap().is_prerelease());
@@ -1388,7 +1432,7 @@ mod tests {
             release: RefCell::new(state(7, false, false, false, "v1.2.3")),
             ..FakeServices::default()
         };
-        assert!(finish(&mutable).unwrap_err().contains("must be immutable"));
+        assert!(resume(&mutable).unwrap_err().contains("must be immutable"));
     }
 
     #[test]
@@ -1427,8 +1471,8 @@ mod tests {
         let services = FakeServices::default();
         assert!(promote_with(&services, "1.2", Some("character-ai/larch")).is_err());
         assert!(promote_with(&services, "1.2.3", Some("bad/repo/extra")).is_err());
-        assert!(finish_with(&services, "1.2.3", "character-ai/larch", "0", SOURCE).is_err());
-        assert!(finish_with(&services, "1.2.3", "character-ai/larch", "7", "bad",).is_err());
+        assert!(finish_with(&services, "1.2.3", "character-ai/larch", "0", SOURCE, false).is_err());
+        assert!(finish_with(&services, "1.2.3", "character-ai/larch", "7", "bad", false).is_err());
     }
 
     #[test]

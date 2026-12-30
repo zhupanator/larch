@@ -83,7 +83,14 @@ profiles, which LLVM locks. Clippy and the coverage build have a build directory
 each, and both compile incrementally. The compiler state of the coverage build
 takes about 5 GB. Before each build, what was written last is kept up to 10,000 MiB,
 and the rest is removed. The build then adds its own.
-The tests wait for both, since some depend on time. The programs that run beside
+rustc reads and checks larch's own crates with 8 threads in the coverage build and in the
+build of `make validate-quick`. This is an unstable part of rustc, as in CI. So such a
+call of the compiler ends after 240 s, and a failed build is repeated without it. `FRONT_END_THREADS`
+in `checks.rs` turns it off. Both builds keep their output apart from that of a plain
+`cargo test`: after a change, each kind compiles for itself, and the second one takes up to
+7 GB in `target`. So use `make validate-quick` or `make quick RUN='cargo test ...'`, which
+share theirs where the packages and features are the same.
+The tests wait for both builds, since some depend on time. The programs that run beside
 the tests use a copy of larch in `target/validate/built/`, since Cargo replaces its own when
 the tests start.
 
@@ -301,7 +308,7 @@ class the order asked:
 |---|---|---|
 | 1 | `make validate REPAIR=1` | The repair of a red `main`, and nothing else. |
 | 2 | `make heavy CLEAN=1 ...` | A clean-up, which is stopped after about 60 s. See [Heavy runs](heavy-runs.md). |
-| 3 | `make validate ASAP=1` | Only what the operator asks to have early. |
+| 3 | `make validate ASAP=1` | Only what the operator asks to have early: every validation of an `/implement --asap` or `/implement-epic --asap` run, and nothing else on an agent's own judgment. |
 | 4 | `make validate-quick`, `make quick RUN=...` | Every quick run that has something to compile, and [smaller commands](heavy-runs.md#smaller-commands-that-compile-or-test). |
 | 5 | `make validate` | Every other validation. |
 | 6 | `make heavy ...`, `make validate ARGS=--measure` | Heavy runs and measurements. |

@@ -391,13 +391,13 @@ mod tests {
         let protected = json!({"enforce_admins": {"enabled": false},
             "required_linear_history": {"enabled": true}});
         let reader = || (403, json!({"message": "Resource not accessible"}));
-        let unprotected = (404, json!({"message": "Branch not protected"}));
+        let unprotected = || (404, json!({"message": "Branch not protected"}));
         for (own, protection, method) in [
             (json!([]), reader(), Some("squash")),
             (json!([only("rebase")]), reader(), Some("rebase")),
-            (json!([only("merge")]), unprotected, Some("merge")),
+            (json!([only("merge")]), unprotected(), Some("merge")),
             (json!([only("merge")]), reader(), None),
-            (json!([only("merge"), linear]), reader(), None),
+            (json!([only("merge"), linear]), unprotected(), None),
             (json!([only("merge")]), (200, protected), None),
         ] {
             let (_, _, _, mut settings) = repo();

@@ -106,7 +106,7 @@ pub fn start_lines(run: &Run) -> Result<Vec<String>, String> {
 }
 
 /// The part of a brief that tells an agent of a debugged run how to report,
-/// or nothing. `step` is a step or a work's key; `panel` is whether a
+/// after that of an urgent run, or nothing. `step` is a step or a work's key; `panel` is whether a
 /// reviewer CLI reads the brief.
 ///
 /// # Errors
@@ -117,8 +117,9 @@ pub fn brief_part(
     root: Option<&str>,
 ) -> Result<String, String> {
     let root = root.unwrap_or_default();
+    let urgent = super::urgent::brief_part(run, panel);
     if !debugged(run)? {
-        return Ok(String::new());
+        return Ok(urgent.to_owned());
     }
     let name = if panel {
         "bug-report-cli.md"
@@ -130,7 +131,7 @@ pub fn brief_part(
         .join(name);
     let text = fs::read_to_string(&path).map_err(|error| format!("{}: {error}", path.display()))?;
     Ok(format!(
-        "\n{}",
+        "{urgent}\n{}",
         larch_core::implement_epic::brief::fill_root(&text, root)?
             .replace("{{run}}", &run.dir.display().to_string())
             .replace("{{step}}", step)

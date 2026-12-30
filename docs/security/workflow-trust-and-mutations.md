@@ -1031,11 +1031,16 @@ safe pull-request override because it can only force that same full path.
 
 ### The claim on the repair of a red default branch
 
-`larch red-main enter` reads the push runs of the `CI` workflow on the default
-branch. When the newest result is red, one session claims the repair. The claim
+`larch red-main enter` reads the push runs of the workflows `CI` and `Main from
+nothing` on the default branch. When the newest result of one is red, one session
+claims the repair. The claim
 is the message of a commit under the ref `refs/larch-repair/v1`. GitHub changes
 the ref only if it still points where the writer read it, so of two sessions one
-wins.
+wins. `/implement` and
+`/design` run the command before anything else, `/implement` not in a fork. The
+person who starts a run gives it the right to merge with `--merge`, and no text
+of an issue or a plan does. `/implement-epic` runs it before each step. Its runs
+land their steps, so they may merge a repair too.
 
 - Whoever can push to the repository can write, replace or delete the ref, as
   with the branches themselves. A session reads it as data: a record that larch
@@ -1051,6 +1056,11 @@ wins.
   issue for a failure that turned green without a proven repair. It adds to an
   issue only if its author may write to the repository, and never replaces what
   is written there.
+- A red run of the workflow `CodeQL` is of another kind. Its job `findings` names
+  new alerts, and an alert can be a false alarm that a person has to dismiss. The
+  command files one ordinary issue with the numbers of the alerts, once `main` is
+  green otherwise. Nobody claims it, and no merge waits for it. The text of an
+  alert is not public, and the command doesn't read it.
 - If every failed job failed on GitHub's own machines, it runs these jobs again,
   once for each run.
 - A login that may not write claims nothing, and its session goes on.

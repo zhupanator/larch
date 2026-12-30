@@ -2,10 +2,10 @@
 //! its repair when it is red and nobody else has.
 
 use super::{
-    FailureKey, MainState, RedRun,
+    FailureKey, MainState, RedRun, WORKFLOWS,
     claim::{
         Answer, CLAIM_STALE_AFTER_MINUTES, Change, Claim, ClaimWrite, Decision, Incident, Me,
-        Reading, Repair, Seen, StoredClaim, decide,
+        Proof, Reading, Repair, Seen, StoredClaim, decide, short_hash,
     },
     failure_keys, filing, main_state,
 };
@@ -13,7 +13,7 @@ use crate::{
     WorkflowRun,
     implement_epic::forge::{Failure, FailureKind, RunFuture},
 };
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// How often the record is read again after somebody else changed it first.
 pub(super) const TRIES: usize = 5;
@@ -64,8 +64,11 @@ pub struct KnownIssue {
 pub trait RepairForge: Send + Sync {
     /// `owner/name`.
     fn repository(&self) -> &str;
-    /// The push runs of the default branch, newest first.
+    /// The push runs of the default branch, those of each of [`WORKFLOWS`]
+    /// newest first.
     fn runs(&self) -> RunFuture<'_, Vec<PushRun>>;
+    /// The push runs of [`SCAN`](super::SCAN), newest first.
+    fn scans(&self) -> RunFuture<'_, Vec<PushRun>>;
     /// The jobs that failed in one attempt of a run.
     fn failed_jobs(&self, seen: Seen) -> RunFuture<'_, Vec<FailedJob>>;
     /// The log of `jobs` as [`failure_keys`] reads it, `None` when it is gone.
@@ -107,7 +110,7 @@ pub trait RepairForge: Send + Sync {
 pub enum Entry {
     /// Main is green, or nothing is known against it.
     Green,
-    /// The repository has no push run of the workflow.
+    /// The repository has no push run of the workflows.
     NoRuns,
     /// This session repairs, before anything else.
     Mine,
@@ -182,16 +185,24 @@ impl Entered {
 enum Read {
     NoRuns,
     Unknown,
-    Green {
-        run: WorkflowRun,
-        retried: bool,
-        failed_before: Vec<WorkflowRun>,
-    },
-    /// `keys` is `None` while GitHub's own failure is tried again.
-    Red {
-        red: RedRun,
-        keys: Option<BTreeSet<FailureKey>>,
-    },
+    Green(Green),
+    /// Each workflow that is red. Those without `keys` come last.
+    Red(Vec<Red>),
+}
+
+struct Green {
+    run: WorkflowRun,
+    retried: bool,
+    /// The green runs of the other workflows.
+    beside: Vec<Self>,
+    /// Newest first.
+    failed_before: Vec<WorkflowRun>,
+}
+
+struct Red {
+    red: RedRun,
+    /// `None` while GitHub's own failure is tried again.
+    keys: Option<BTreeSet<FailureKey>>,
 }
 
 /// Whether the session with this owner's token has surely ended.
@@ -233,53 +244,33 @@ async fn enter_once(
     stored: Option<StoredClaim>,
     runs: &[PushRun],
 ) -> Result<Option<Entered>, Failure> {
-    let Some(read) = read_main(forge, runs, stored.is_some()).await? else {
+    let before = parsed(stored.as_ref())?;
+    let Some(read) = read_main(forge, runs, before.as_ref()).await? else {
         return Ok(None);
     };
-    let before = parsed(stored.as_ref())?;
     let owner = before.as_ref().and_then(|claim| claim.owner.as_ref());
     let me = &Me {
         owner_gone: owner.is_some_and(|owner| is_gone(&owner.token)),
         ..*me
     };
-    let (run, reading, waits) = match &read {
+    let (run, waits) = match &read {
         Read::NoRuns => return Ok(Some(Entered::new(Entry::NoRuns, None, before))),
         Read::Unknown => return Ok(Some(Entered::new(Entry::Unknown, None, before))),
-        Read::Green { run, retried, .. } => {
-            let seen = Seen {
-                run: run.database_id,
-                attempt: run.attempt,
-            };
-            let retried = *retried;
-            (run, Reading::Green { seen, retried }, false)
-        }
-        Read::Red { red, keys } => {
-            static NONE: BTreeSet<FailureKey> = BTreeSet::new();
-            let reading = Reading::Red {
-                red,
-                keys: keys.as_ref().unwrap_or(&NONE),
-            };
-            (&red.run, reading, keys.is_none())
-        }
+        Read::Green(green) => (&green.run, false),
+        Read::Red(reds) => (&reds[0].red.run, reds[0].keys.is_none()),
     };
     let id = Some(run.database_id);
     let claim = settle(forge, before.clone().unwrap_or_default(), me).await?;
     if waits && claim.incidents.is_empty() {
         return Ok(Some(Entered::new(Entry::Retrying, id, before)));
     }
-    let mut contained = BTreeSet::new();
-    for commit in claim.merge_commits() {
-        if commit == run.head_sha || contains(forge, &run.head_sha, commit).await? {
-            contained.insert(commit);
-        }
-    }
     let Decision {
         answer,
         record,
         resolved,
         unproven,
-    } = decide(&claim, reading, &contained, me);
-    let mut next = record.unwrap_or_else(|| claim.clone());
+    } = decide_all(forge, &claim, &read, me).await?;
+    let mut next = record.unwrap_or(claim);
     let proof = Some(run.database_id);
     for mut incident in resolved {
         cover(forge, &read, &mut incident).await?;
@@ -295,9 +286,9 @@ async fn enter_once(
             ClaimWrite::Written | ClaimWrite::Gone => {}
             ClaimWrite::Lost => return Ok(None),
             ClaimWrite::Refused(_) => {
-                let entry = match reading {
-                    Reading::Green { .. } => Entry::Green,
-                    Reading::Red { .. } => Entry::Refused,
+                let entry = match read {
+                    Read::Red(_) => Entry::Refused,
+                    _ => Entry::Green,
                 };
                 return Ok(Some(Entered::new(entry, id, before)));
             }
@@ -336,6 +327,79 @@ async fn enter_once(
     Ok(Some(entered))
 }
 
+/// [`decide`] by what each workflow says, one after the other.
+async fn decide_all(
+    forge: &dyn RepairForge,
+    claim: &Claim,
+    read: &Read,
+    me: &Me<'_>,
+) -> Result<Decision, Failure> {
+    static NONE: BTreeSet<FailureKey> = BTreeSet::new();
+    let reds = match read {
+        Read::Red(reds) => reds.as_slice(),
+        _ => &[],
+    };
+    if let Read::Green(green) = read {
+        let mut proofs = BTreeMap::new();
+        for green in std::iter::once(green).chain(&green.beside) {
+            let contained = contained(forge, claim, &green.run.head_sha).await?;
+            let proof = Proof {
+                seen: Seen {
+                    run: green.run.database_id,
+                    attempt: green.run.attempt,
+                },
+                retried: green.retried,
+                contained: contained.into_iter().map(str::to_owned).collect(),
+            };
+            proofs.insert(green.run.workflow_name.clone(), proof);
+        }
+        return Ok(decide(claim, Reading::Green(&proofs), me));
+    }
+    let mut decision = Decision {
+        answer: Answer::Claimed,
+        record: None,
+        resolved: Vec::new(),
+        unproven: Vec::new(),
+    };
+    for (index, Red { red, keys }) in reds.iter().enumerate() {
+        let claim = decision.record.as_ref().unwrap_or(claim);
+        let contained = contained(forge, claim, &red.run.head_sha).await?;
+        // Each can add an incident.
+        let incident = short_hash(&format!("{} {index}", me.incident));
+        let me = &Me {
+            incident: &incident,
+            ..*me
+        };
+        let keys = keys.as_ref().unwrap_or(&NONE);
+        let reading = Reading::Red {
+            red,
+            keys,
+            contained: &contained,
+        };
+        let next = decide(claim, reading, me);
+        decision = Decision {
+            record: next.record.or(decision.record),
+            ..next
+        };
+    }
+    Ok(decision)
+}
+
+/// Those of the claim's merge commits that `head` contains.
+async fn contained<'a>(
+    forge: &dyn RepairForge,
+    claim: &'a Claim,
+    head: &str,
+) -> Result<BTreeSet<&'a str>, Failure> {
+    let mut contained = BTreeSet::new();
+    for commit in claim.merge_commits() {
+        if commit == head || contains(forge, head, commit).await? {
+            contained.insert(commit);
+        }
+    }
+    Ok(contained)
+}
+
 /// Let a repaired `incident` cover the failed runs that came between the last
 /// one seen and the first that has its repair. That one and all later ones stay
 /// to be reported, also where the branch was set back in between.
@@ -348,10 +412,10 @@ async fn cover(
     read: &Read,
     incident: &mut Incident,
 ) -> Result<(), Failure> {
-    let Read::Green { failed_before, .. } = read else {
+    let Read::Green(green) = read else {
         return Ok(());
     };
-    for run in failed_before.iter().rev() {
+    for run in green.failed_before.iter().rev() {
         let seen = Seen {
             run: run.database_id,
             attempt: run.attempt,
@@ -379,23 +443,29 @@ async fn report(
     runs: &[PushRun],
     reported: &mut BTreeSet<Seen>,
 ) -> Option<String> {
+    let scans = forge.scans().await;
     // What GitHub doesn't list any more needs no memory.
-    reported.retain(|seen| runs.iter().any(|own| own.run.database_id == seen.run));
-    let Read::Green {
-        run, failed_before, ..
-    } = read
-    else {
+    if let Ok(scans) = &scans {
+        let all = runs.iter().chain(scans);
+        let listed: BTreeSet<_> = all.map(|own| own.run.database_id).collect();
+        reported.retain(|seen| listed.contains(&seen.run));
+    }
+    let Read::Green(green) = read else {
         return None;
     };
     let is_recent = |failed: &&WorkflowRun| {
         runs.iter()
             .any(|own| own.is_recent && own.run.database_id == failed.database_id)
     };
-    let again = (run.attempt > 1).then_some(run);
     // The oldest first, before it is too old to be reported.
-    let failed = again.into_iter().chain(failed_before).filter(is_recent);
-    let failed: Vec<_> = failed.rev().collect();
-    let done = filing::report(forge, &failed, reported).await;
+    let failed: Vec<_> = green.failed_before.iter().filter(is_recent).rev().collect();
+    let done = match (filing::report(forge, &failed, reported).await, scans) {
+        (Err(error), _) | (_, Err(error)) => Err(error),
+        (Ok(()), Ok(scans)) => {
+            let scans: Vec<_> = scans.into_iter().map(|own| own.run).collect();
+            filing::report_alerts(forge, &scans, reported).await
+        }
+    };
     done.err().map(|error| error.detail)
 }
 
@@ -497,66 +567,158 @@ pub(super) async fn keys_of(
 async fn read_main(
     forge: &dyn RepairForge,
     runs: &[PushRun],
+    claim: Option<&Claim>,
+) -> Result<Option<Read>, Failure> {
+    let incidents = claim.iter().flat_map(|claim| &claim.incidents);
+    let named: BTreeSet<&str> = incidents
+        .flat_map(|one| one.workflows.keys())
+        .map(String::as_str)
+        .collect();
+    let (mut greens, mut reds) = (Vec::new(), Vec::new());
+    let mut is_unknown = false;
+    for (index, workflow) in WORKFLOWS.iter().enumerate() {
+        let own = runs.iter().map(|own| &own.run);
+        let own = own.filter(|run| run.workflow_name == workflow.name);
+        match read_workflow(forge, own.cloned().collect(), claim.is_some()).await? {
+            None => return Ok(None),
+            Some(Read::NoRuns) => {}
+            // One that somebody waits for has to say something.
+            Some(Read::Unknown) => is_unknown |= index == 0 || named.contains(workflow.name),
+            Some(Read::Green(green)) => greens.push(green),
+            Some(Read::Red(red)) => reds.extend(red),
+        }
+    }
+    if !reds.is_empty() {
+        reds.sort_by_key(|red| red.keys.is_none());
+        return Ok(Some(Read::Red(reds)));
+    }
+    if is_unknown {
+        return Ok(Some(Read::Unknown));
+    }
+    Ok(Some(
+        all_green(greens, &named).map_or(Read::NoRuns, Read::Green),
+    ))
+}
+
+/// The run by which main is red, for a merge that waits. It changes nothing.
+///
+/// # Errors
+/// GitHub gives no answer, or no run of the first workflow has a result yet.
+pub async fn red_run(forge: &dyn RepairForge) -> Result<Option<u64>, Failure> {
+    let runs = forge.runs().await?;
+    let mut is_unknown = false;
+    for (index, workflow) in WORKFLOWS.iter().enumerate() {
+        let own = runs.iter().map(|own| &own.run);
+        let own = own.filter(|run| run.workflow_name == workflow.name);
+        match settled(forge, own.cloned().collect()).await? {
+            Settled::Red(red, ..) => return Ok(Some(red.run.database_id)),
+            Settled::Other(state) => is_unknown |= index == 0 && state == MainState::Unknown,
+        }
+    }
+    if is_unknown {
+        let why = "no run of the default branch has a result yet";
+        return Err(Failure::new(FailureKind::Other, why));
+    }
+    Ok(None)
+}
+
+/// The `greens` as one. The run that is shown as the proof is of a workflow that
+/// `named` main red, if there is one.
+fn all_green(mut greens: Vec<Green>, named: &BTreeSet<&str>) -> Option<Green> {
+    greens.sort_by_key(|green| !named.contains(green.run.workflow_name.as_str()));
+    let mut greens = greens.into_iter();
+    let mut all = greens.next()?;
+    all.beside = greens.collect();
+    for green in &mut all.beside {
+        all.failed_before.append(&mut green.failed_before);
+    }
+    let newest = |run: &WorkflowRun| std::cmp::Reverse(run.database_id);
+    all.failed_before.sort_by_key(newest);
+    Some(all)
+}
+
+/// [`MainState`] with what failed in a red run.
+enum Settled {
+    Red(RedRun, Seen, Vec<FailedJob>),
+    /// Any state but red.
+    Other(MainState),
+}
+
+/// The state by the `runs` of one workflow, without those that say nothing.
+async fn settled(forge: &dyn RepairForge, mut runs: Vec<WorkflowRun>) -> Result<Settled, Failure> {
+    let had_runs = !runs.is_empty();
+    loop {
+        let red = match main_state(&runs) {
+            MainState::Red(red) => red,
+            MainState::NoRuns if had_runs => return Ok(Settled::Other(MainState::Unknown)),
+            other => return Ok(Settled::Other(other)),
+        };
+        if red.is_final() {
+            let seen = Seen::from(&red);
+            let jobs = forge.failed_jobs(seen).await?;
+            return Ok(Settled::Red(red, seen, jobs));
+        }
+        if let Some((seen, jobs)) = failed_before(forge, &red.run, red.run.attempt).await? {
+            return Ok(Settled::Red(red, seen, jobs));
+        }
+        // It was cancelled before it was tried again, so it says nothing.
+        runs.retain(|run| run.database_id != red.run.database_id);
+    }
+}
+
+/// Read main by the `runs` of one workflow, `None` when one changed since.
+async fn read_workflow(
+    forge: &dyn RepairForge,
+    runs: Vec<WorkflowRun>,
     is_claimed: bool,
 ) -> Result<Option<Read>, Failure> {
-    let mut runs: Vec<_> = runs.iter().map(|own| own.run.clone()).collect();
-    loop {
-        let mut red = match main_state(&runs) {
-            MainState::NoRuns => return Ok(Some(Read::NoRuns)),
-            MainState::Unknown => return Ok(Some(Read::Unknown)),
-            MainState::Green {
+    let (mut red, seen, jobs) = match settled(forge, runs).await? {
+        Settled::Red(red, seen, jobs) => (red, seen, jobs),
+        Settled::Other(MainState::Green {
+            run,
+            mut failed_before,
+        }) => {
+            if run.attempt > 1 {
+                failed_before.insert(0, run.clone());
+            }
+            return Ok(Some(Read::Green(Green {
+                // It matters to a claim alone.
+                retried: is_claimed && is_retried(forge, &run).await?,
+                beside: Vec::new(),
                 run,
-                failed_before: earlier,
-            } => {
-                return Ok(Some(Read::Green {
-                    // It matters to a claim alone.
-                    retried: is_claimed && is_retried(forge, &run).await?,
-                    run,
-                    failed_before: earlier,
-                }));
-            }
-            MainState::Red(red) => red,
-        };
-        let (seen, jobs) = if red.is_final() {
-            let seen = Seen::from(&red);
-            (seen, forge.failed_jobs(seen).await?)
-        } else if let Some(failed) = failed_before(forge, &red.run, red.run.attempt).await? {
-            failed
-        } else {
-            // It was cancelled before it was tried again, so it says nothing.
-            runs.retain(|run| run.database_id != red.run.database_id);
-            continue;
-        };
-        if !red.run.status.eq_ignore_ascii_case("completed") {
-            return Ok(Some(Read::Red { red, keys: None }));
+                failed_before,
+            })));
         }
-        if red.run.attempt == 1 && only_infra(&jobs) {
-            match forge.retry(seen).await? {
-                Retry::Started => {
-                    // Nothing is decided before the new attempt ends.
-                    red.run.attempt += 1;
-                    "queued".clone_into(&mut red.run.status);
-                    red.run.conclusion = None;
-                    return Ok(Some(Read::Red { red, keys: None }));
-                }
-                Retry::Already => return Ok(None),
-                // Then somebody has to look at it.
-                Retry::Refused => {}
-            }
-        }
-        let keys = keys_of(forge, seen, &jobs).await?;
-        return Ok(Some(Read::Red {
-            red,
-            keys: Some(keys),
-        }));
+        Settled::Other(MainState::NoRuns) => return Ok(Some(Read::NoRuns)),
+        Settled::Other(_) => return Ok(Some(Read::Unknown)),
+    };
+    if !red.run.status.eq_ignore_ascii_case("completed") {
+        return Ok(Some(Read::Red(vec![Red { red, keys: None }])));
     }
+    if red.run.attempt == 1 && only_infra(&jobs) {
+        match forge.retry(seen).await? {
+            Retry::Started => {
+                // Nothing is decided before the new attempt ends.
+                red.run.attempt += 1;
+                "queued".clone_into(&mut red.run.status);
+                red.run.conclusion = None;
+                return Ok(Some(Read::Red(vec![Red { red, keys: None }])));
+            }
+            Retry::Already => return Ok(None),
+            // Then somebody has to look at it.
+            Retry::Refused => {}
+        }
+    }
+    let keys = keys_of(forge, seen, &jobs).await?;
+    let keys = Some(keys);
+    Ok(Some(Read::Red(vec![Red { red, keys }])))
 }
 
 /// The record with what GitHub says about the change that it waits for.
 async fn settle(forge: &dyn RepairForge, mut claim: Claim, me: &Me<'_>) -> Result<Claim, Failure> {
-    let (change, submitted) = match &claim.repair {
-        Repair::Waiting { change, .. } => (change.clone(), false),
-        Repair::Submitted { change } => (change.clone(), true),
+    let (change, submitted, taken) = match &claim.repair {
+        Repair::Waiting { change, taken } => (change.clone(), false, *taken),
+        Repair::Submitted { change } => (change.clone(), true, false),
         Repair::Working | Repair::Verifying { .. } => return Ok(claim),
     };
     let left = claim.owner.as_ref().is_none_or(|owner| {
@@ -577,6 +739,14 @@ async fn settle(forge: &dyn RepairForge, mut claim: Claim, me: &Me<'_>) -> Resul
                     taken: false,
                 };
             }
+        }
+        // Its living owner works on it, and has it reviewed again.
+        ChangeNow::Open { head } if (taken || submitted) && !left => {
+            let change = Change { head, ..change };
+            claim.repair = Repair::Waiting {
+                change,
+                taken: true,
+            };
         }
         // It isn't the reviewed change any more, so a new one is made.
         ChangeNow::Open { .. } | ChangeNow::Merged { .. } | ChangeNow::Closed => {

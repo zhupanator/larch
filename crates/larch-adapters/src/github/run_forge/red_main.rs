@@ -8,13 +8,13 @@ use super::{
 };
 use crate::github::issue_mutation::IssueMutationOwner;
 use larch_core::{
-    GitHubActionsErrorKind, GitHubCloseReason, GitHubIssueState, MAIN_HEALTH_DEFAULT_WORKFLOW,
-    WorkflowRun,
+    GitHubActionsErrorKind, GitHubCloseReason, GitHubIssueState, GitHubRepositoryRef, WorkflowRun,
     implement_epic::{
         ci::CheckState,
         forge::{AccessTier, Failure, FailureKind, RunFuture},
     },
     red_main::{
+        SCAN, WORKFLOWS, Workflow,
         claim::{ClaimWrite, Seen, StoredClaim},
         enter::{ChangeNow, FailedJob, KnownIssue, PushRun, RepairForge, Retry},
         issue::{MARKER, MAX_BODY},
@@ -24,8 +24,6 @@ use larch_core::{
 use serde_json::Value;
 use std::{collections::BTreeMap, sync::Mutex};
 
-/// The file of the workflow, by which GitHub lists its runs.
-const WORKFLOW_FILE: &str = "ci.yaml";
 /// How long the failure of a run is reported after main turned green.
 const RECENT_SECONDS: i64 = 24 * 60 * 60;
 /// How many pages of 100 closed issues are read, the last changed first.
@@ -56,18 +54,30 @@ impl<'a> GitHubRepair<'a> {
         format!("{}#{number}", self.project)
     }
 
-    async fn push_runs(&self) -> Result<Vec<PushRun>, Failure> {
+    /// The push runs of the default branch of each of `workflows`.
+    async fn push_runs(&self, workflows: &[Workflow]) -> Result<Vec<PushRun>, Failure> {
         let (repository, value) = self.forge.repo(self.project).await?;
         let branch = text(&value, "default_branch");
         if branch.is_empty() {
             let detail = format!("{} names no default branch", self.project);
             return Err(failure(FailureKind::Other, detail));
         }
-        let list = format!(
-            "actions/workflows/{WORKFLOW_FILE}/runs?branch={}&event=push&per_page=100",
-            encode_path_segment(&branch)
-        );
-        let list = route(&repository, &list);
+        let branch = encode_path_segment(&branch);
+        let mut runs = Vec::new();
+        for workflow in workflows {
+            runs.extend(self.runs_of(&repository, *workflow, &branch).await?);
+        }
+        Ok(runs)
+    }
+
+    async fn runs_of(
+        &self,
+        repository: &GitHubRepositoryRef,
+        Workflow { name, file }: Workflow,
+        branch: &str,
+    ) -> Result<Vec<PushRun>, Failure> {
+        let list = format!("actions/workflows/{file}/runs?branch={branch}&event=push&per_page=100");
+        let list = route(repository, &list);
         let answer = match self.forge.get(&list).await {
             // The repository was readable a moment ago, so the workflow is missing.
             Err(error) if error.kind == FailureKind::NotFound => return Ok(Vec::new()),
@@ -79,7 +89,7 @@ impl<'a> GitHubRepair<'a> {
             .and_then(Value::as_array)
             .ok_or_else(unreadable)?;
         rows.iter()
-            .filter(|row| text(row, "name") == MAIN_HEALTH_DEFAULT_WORKFLOW)
+            .filter(|row| text(row, "name") == name)
             .map(|row| self.push_run(row).ok_or_else(unreadable))
             .collect()
     }
@@ -341,7 +351,11 @@ impl RepairForge for GitHubRepair<'_> {
     }
 
     fn runs(&self) -> RunFuture<'_, Vec<PushRun>> {
-        Box::pin(self.push_runs())
+        Box::pin(self.push_runs(&WORKFLOWS))
+    }
+
+    fn scans(&self) -> RunFuture<'_, Vec<PushRun>> {
+        Box::pin(self.push_runs(&[SCAN]))
     }
 
     fn failed_jobs(&self, seen: Seen) -> RunFuture<'_, Vec<FailedJob>> {
@@ -476,6 +490,25 @@ mod tests {
         ];
         let (runs, _) = ask!(answers, |own| own.runs());
         assert_eq!(runs.expect_err("unreadable").kind, FailureKind::Other);
+    }
+
+    #[tokio::test]
+    async fn the_other_workflows_are_read_where_there_are_any() {
+        const NOTHING: &str = "/repos/o/r/actions/workflows/main-from-nothing.yaml/runs";
+        const SCANS: &str = "/repos/o/r/actions/workflows/codeql.yaml/runs";
+        let list = |id, name| json!({"workflow_runs": [run(id, name, "2026-12-01T10:00:00Z")]});
+        let answers = vec![
+            repo(),
+            ("GET", RUNS, 200, list(9, "CI")),
+            ("GET", NOTHING, 200, list(8, "Main from nothing")),
+        ];
+        let (runs, _) = ask!(answers, |own| own.runs());
+        let runs = runs.expect("runs").into_iter();
+        let runs: Vec<_> = runs.map(|own| own.run.workflow_name).collect();
+        assert_eq!(runs, ["CI", "Main from nothing"]);
+        let answers = vec![repo(), ("GET", SCANS, 200, list(7, "CodeQL"))];
+        let (runs, _) = ask!(answers, |own| own.scans());
+        assert_eq!(runs.expect("runs")[0].run.database_id, 7);
     }
 
     #[tokio::test]

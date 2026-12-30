@@ -374,15 +374,18 @@ fn has_unmerged_local_branch(repository: &GixRepository) -> bool {
         Ok(Head::Symbolic { name, .. }) => Some(name),
         Ok(Head::Detached { .. } | Head::Unborn { .. }) | Err(_) => None,
     };
-    references.iter().any(|reference| {
-        reference.kind == ReferenceKind::LocalBranch
-            && reference.name.as_bytes() != b"refs/heads/main"
-            && current
-                .as_ref()
-                .is_none_or(|name| name.as_bytes() != reference.name.as_bytes())
-            && object_target(&reference.target)
-                .is_some_and(|tip| repository.is_ancestor(tip, main).ok() == Some(false))
-    })
+    let tips: Vec<_> = references
+        .iter()
+        .filter(|reference| {
+            reference.kind == ReferenceKind::LocalBranch
+                && reference.name.as_bytes() != b"refs/heads/main"
+                && current
+                    .as_ref()
+                    .is_none_or(|name| name.as_bytes() != reference.name.as_bytes())
+        })
+        .filter_map(|reference| object_target(&reference.target))
+        .collect();
+    repository.any_unreached(main, &tips)
 }
 
 fn stalled_run_advisory(git_dir: &Path) -> Option<String> {
@@ -2391,6 +2394,40 @@ mod tests {
                 .iter()
                 .any(|message| message == SESSIONSTART_UNMERGED)
         );
+    }
+
+    /// Among merged branches one that is not is found, wherever it stands and with
+    /// a detached `HEAD` too; the branch that is checked out doesn't count. No
+    /// remote is needed.
+    #[test]
+    fn sessionstart_finds_one_unmerged_branch_among_merged_ones() {
+        let repository = GitRepository::in_process(GitFixture::Refs);
+        let root = repository.root();
+        let is_said = || {
+            repository_health_advisories(root)
+                .iter()
+                .any(|message| message == SESSIONSTART_UNMERGED)
+        };
+        git(root, &["checkout", "--quiet", "main"]);
+        git(root, &["branch", "-D", "topic"]);
+        for merged in ["b", "d", "x"] {
+            git(root, &["branch", merged, "main"]);
+            git(root, &["commit", "--quiet", "--allow-empty", "-m", merged]);
+        }
+        assert!(!is_said());
+        let main = git(root, &["rev-parse", "main"]);
+        for unmerged in ["a", "c", "z"] {
+            git(root, &["checkout", "--quiet", "-b", unmerged]);
+            git(root, &["commit", "--quiet", "--allow-empty", "-m", "work"]);
+            assert!(!is_said(), "{unmerged} is checked out");
+            git(root, &["checkout", "--quiet", "main"]);
+            assert!(is_said(), "{unmerged}");
+            fs::write(root.join(".git/HEAD"), format!("{}\n", main.trim())).expect("HEAD");
+            assert!(is_said(), "{unmerged} with a detached HEAD");
+            git(root, &["checkout", "--quiet", "main"]);
+            git(root, &["branch", "-D", unmerged]);
+            assert!(!is_said(), "{unmerged} is gone");
+        }
     }
 
     #[test]

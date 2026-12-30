@@ -425,6 +425,17 @@ fn the_stored_git_data_is_compared_once_before_and_after_a_merge() {
     );
 }
 
+/// The text without what lets the first two fetches of the test programs fail, and
+/// leaves out the second after a good first.
+fn without_fetches(text: &str) -> String {
+    let left_out = "        id: programs-again\n        if: steps.programs.outcome != 'success'\n";
+    let fetch = "        continue-on-error: true\n        uses: actions/download-artifact@";
+    assert_eq!(text.matches(left_out).count(), 1);
+    assert_eq!(text.matches(fetch).count(), 2);
+    text.replace(left_out, "")
+        .replace(fetch, "        uses: actions/download-artifact@")
+}
+
 #[test]
 fn the_shards_run_all_programs_that_this_run_built_and_one_report_holds_the_floor() {
     let workflow = read(".github/workflows/ci.yaml");
@@ -433,15 +444,28 @@ fn the_shards_run_all_programs_that_this_run_built_and_one_report_holds_the_floo
     let coverage = section(&workflow, "\n  rust-coverage:");
     let kept = section(&workflow, "\n  rust-full-report-programs:");
 
-    // One fetch in 150 took minutes. Each has a limit, and the action fetches
-    // again after a red one.
-    let uses = workflow.matches("uses: ./.github/actions/rust-test-programs\n").count();
-    assert_eq!(uses, 7);
-    for text in [
-        "        timeout-minutes: 1\n        continue-on-error: true\n        uses: actions/download-artifact@",
-        "          fetched: ${{ steps.programs.outcome }}\n",
-    ] {
-        assert_eq!(workflow.matches(text).count(), uses, "{text}");
+    // Some fetches hang. Two have a limit of their own, and the action makes the
+    // last one within its own limit. Only that one makes the job red.
+    let from_nothing = read(".github/workflows/main-from-nothing.yaml");
+    for (workflow, uses) in [(&workflow, 7), (&from_nothing, 1)] {
+        for (text, count) in [
+            ("uses: ./.github/actions/rust-test-programs\n", uses),
+            (
+                "        id: programs\n        timeout-minutes: 1\n        continue-on-error: true\n        uses: actions/download-artifact@",
+                uses,
+            ),
+            (
+                "        id: programs-again\n        if: steps.programs.outcome != 'success'\n        timeout-minutes: 1\n        continue-on-error: true\n        uses: actions/download-artifact@",
+                uses,
+            ),
+            ("        timeout-minutes: 4\n        with:\n          programs: ", uses),
+            (
+                "          fetched: ${{ steps.programs-again.outcome == 'success' && 'success' || steps.programs.outcome }}\n",
+                uses,
+            ),
+        ] {
+            assert_eq!(workflow.matches(text).count(), count, "{text}");
+        }
     }
     assert_eq!(
         programs.matches("if: inputs.fetched != 'success'\n").count(),
@@ -567,14 +591,14 @@ fn the_checks_that_run_the_built_larch_fail_without_it() {
                 command,
             ],
         );
-        // Only the fetch may fail, since the next step makes it again.
-        assert_eq!(job.matches("continue-on-error").count(), 1, "{id}");
-        assert!(
-            job.contains(
-                "        continue-on-error: true\n        uses: actions/download-artifact@"
-            )
+        // Only the first two fetches may fail, since the next step makes another.
+        let job_without_fetches = without_fetches(&job);
+        assert!(!job_without_fetches.contains("continue-on-error"), "{id}");
+        assert_eq!(
+            job_without_fetches.matches(" if:").count(),
+            1,
+            "{id}: no step is left out"
         );
-        assert_eq!(job.matches(" if:").count(), 1, "{id}: no step is left out");
         // The first step refuses each build that did not succeed.
         let (_, first) = job.split_once("    steps:\n").expect("steps");
         let step = first.split("\n      - ").next().expect("a step");
@@ -805,17 +829,23 @@ fn only_test_builds_and_clippy_use_the_parallel_front_end() {
         &start,
         &[
             "          front_end_threads=8 &&\n",
-            "RUSTC_BOOTSTRAP=1 exec timeout --signal=KILL 240 \"$@\" -Zthreads=%s -Zallow-features= -Ccodegen-units=4000%s\\n' \\\n",
+            "printf '#!/bin/bash\\n%s\\nRUSTC_BOOTSTRAP=1 exec timeout --signal=KILL 240 \"$@\" -Zthreads=%s -Zallow-features= -Fstable-features -Ccodegen-units=4000%s\\n' \\\n              \"$same_crate\" \"$front_end_threads\" \"$own_generics\" > \"$RUNNER_TEMP/rustc-parallel\" &&\n",
             // Main's builds from nothing go on without it.
-            "if [ \"$CARGO_INCREMENTAL\" = 1 ]; then own_generics=' -Zshare-generics=no'; fi &&\n",
+            "          own_generics= && same_crate= &&\n          if [ \"$CARGO_INCREMENTAL\" = 1 ]; then\n            own_generics=' -Zshare-generics=no' &&\n            same_crate='set -o pipefail; id=",
         ],
     );
     let clippy = read(".github/actions/rust-clippy/action.yaml");
     assert!(clippy.contains(
-        "*clippy-driver) RUSTC_BOOTSTRAP=1 exec \"$@\" -Zthreads=8 -Zallow-features= -Fstable-features ;;\n"
+        "            RUSTC_BOOTSTRAP=1 exec \"$@\" -Zthreads=8 -Zallow-features= -Fstable-features ;;\n"
     ));
     assert!(clippy.contains("timeout --signal=KILL 300 \"${checks[@]}\"\n"));
-    for word in ["RUSTC_BOOTSTRAP=", "-Zthreads"] {
+    // Both refuse each `#![feature]`, as the ordinary compiler does, also one with an
+    // `allow(stable_features)` beside it.
+    for word in [
+        "RUSTC_BOOTSTRAP=",
+        "-Zthreads",
+        " -Zallow-features= -Fstable-features ",
+    ] {
         assert_eq!(action.matches(word).count(), 1);
         assert_eq!(clippy.matches(word).count(), 1);
     }
@@ -913,6 +943,123 @@ fn clippy_checks_again_from_nothing_after_a_failure() {
     fs::write(root.path().join("target"), "").expect("file");
     let (_, seen) = clippy_runs(root.path(), false, true, 0);
     assert_eq!(seen, ["0"]);
+}
+
+/// Runs a wrapper of `root` as Cargo does, with `program` for the compiler, and gives
+/// the identity that the crate gets. `hash` is what Cargo makes from the version,
+/// among other things.
+fn crate_identity(
+    root: &Path,
+    (wrapper, incremental): (&str, &str),
+    program: &str,
+    arguments: &str,
+    hash: &str,
+) -> Option<String> {
+    let path = std::env::var_os("PATH").expect("PATH");
+    let paths = std::iter::once(root.join("bin")).chain(std::env::split_paths(&path));
+    let library = format!("metadata=/deps/{hash}/out/libmetadata-{hash}.rmeta");
+    let output = isolated("bash", root)
+        .arg(root.join(wrapper))
+        .arg(root.join("bin").join(program))
+        .args(arguments.split(' '))
+        .args(["-C", &format!("metadata={hash}")])
+        .args(["-C", &format!("extra-filename=-{hash}")])
+        .args(["--extern", &library])
+        .env("PATH", std::env::join_paths(paths).expect("PATH"))
+        .env("CARGO_INCREMENTAL", incremental)
+        .output()
+        .expect("run the wrapper");
+    if !output.status.success() {
+        return None;
+    }
+    let output = String::from_utf8(output.stdout).expect("text");
+    // Cargo looks for the files under the names that it chose.
+    assert!(output.contains(&format!("\nextra-filename=-{hash}\n")));
+    assert!(output.contains(&format!("\n{library}\n")));
+    let (_, identity) = output.split_once("\n-C\nmetadata=").expect("metadata");
+    Some(identity.lines().next().expect("identity").to_owned())
+}
+
+/// A release changes only larch's version. Cargo's hashes follow it, and rustc would
+/// find nothing under the names that it gives its memory of each crate.
+#[test]
+fn a_crate_keeps_its_identity_when_only_its_version_changes() {
+    let root = tempfile::tempdir().expect("directory");
+    let root = root.path();
+    let bin = root.join("bin");
+    fs::create_dir(&bin).expect("bin");
+    for program in ["clippy-driver", "rustc"] {
+        let print = "#!/bin/bash\nprintf '%s\\n' \"$@\"\n";
+        larch_test_support::write_program(&bin.join(program), print);
+    }
+    // macOS has none.
+    larch_test_support::write_program(&bin.join("timeout"), "#!/bin/bash\nshift 2\nexec \"$@\"\n");
+
+    let clippy = read(".github/actions/rust-clippy/action.yaml").replace("\n        ", "\n");
+    let (_, clippy) = clippy.split_once("<<'WRAPPER'\n").expect("wrapper");
+    let (clippy, _) = clippy.split_once("\nWRAPPER\n").expect("its end");
+    fs::write(root.join("clippy"), clippy).expect("wrapper");
+    let build = step_script(
+        ".github/actions/rust-coverage/action.yaml",
+        "Run Rust coverage phases",
+    );
+    let (_, build) = build.split_once("\nstart_from_state() {\n").expect("start");
+    let (build, _) = build.split_once("\n}\n").expect("its end");
+    for incremental in ["0", "1"] {
+        let status = isolated("bash", root)
+            .args(["-c", build])
+            .env("HOME", root)
+            .env("RUNNER_TEMP", root)
+            .env("CARGO_INCREMENTAL", incremental)
+            .status();
+        assert!(status.expect("make the wrapper").success());
+        fs::rename(
+            root.join("rustc-parallel"),
+            root.join(format!("build{incremental}")),
+        )
+        .expect("rename");
+    }
+
+    let (old, new) = ("0123456789abcdef", "fedcba9876543210");
+    let library = "--crate-name larch_core --cfg a";
+    for wrapper in ["clippy", "build1"] {
+        let identity = |arguments: &str, hash| {
+            crate_identity(root, (wrapper, "1"), "clippy-driver", arguments, hash)
+        };
+        let known = identity(library, old).expect("identity");
+        assert_eq!(Some(&known), identity(library, new).as_ref());
+        assert_eq!(known.len(), 16);
+        for other in [
+            "--crate-name larch_lint --cfg a",
+            "--crate-name larch_core --cfg b",
+            "--crate-name larch_core --cfg a --test",
+            "--crate-name larch_core --cfg a -Copt-level=1",
+        ] {
+            assert_ne!(known, identity(other, old).expect("identity"), "{other}");
+        }
+        // Only Cargo's hashes are taken out.
+        let named = ["0123456789abcdef", "fedcba9876543210"].map(|name| {
+            let arguments = format!("--crate-name larch_core --cfg feature=\"{name}\"");
+            identity(&arguments, old).expect("identity")
+        });
+        assert_ne!(named[0], named[1]);
+    }
+    // A build that neither saves nor reads a state compiles as Cargo says, and so do
+    // the crates that Clippy doesn't check.
+    for (wrapper, incremental, program) in [
+        ("clippy", "0", "clippy-driver"),
+        ("build0", "0", "clippy-driver"),
+        ("clippy", "1", "rustc"),
+    ] {
+        let kept = crate_identity(root, (wrapper, incremental), program, library, old);
+        assert_eq!(kept.as_deref(), Some(old), "{wrapper} {program}");
+    }
+    // Crates must not share one identity because no hash could be made.
+    larch_test_support::write_program(&bin.join("sha256sum"), "#!/bin/bash\nexit 1\n");
+    for wrapper in ["clippy", "build1"] {
+        let none = crate_identity(root, (wrapper, "1"), "clippy-driver", library, old);
+        assert_eq!(none, None);
+    }
 }
 
 /// The state that main saves holds nothing but what rustc remembers, and a pull
@@ -1053,6 +1200,25 @@ fn only_the_main_publisher_saves_rust_dependency_caches() {
         .find(|step| step.contains("actions/cache/save@"))
         .expect("coverage cache save step");
     assert_eq!(coverage_action.matches("actions/cache/save@").count(), 1);
+    // What they start from an older cache is not saved either.
+    for path in ["restore-rust-lint-deps", "rust-clippy", "rust-coverage"] {
+        let action = read(&format!(".github/actions/{path}/action.yaml"));
+        let restores = action.matches("actions/cache/restore@").count();
+        let saves = usize::from(path == "rust-coverage");
+        let uses = action.matches("actions/cache").count();
+        assert_eq!(uses, restores + saves, "{path}");
+    }
+    // The fallback is always the one of main-cache-keys, or none.
+    let restore = read(".github/actions/restore-rust-lint-deps/action.yaml");
+    assert!(restore.contains("        restore-keys: ${{ inputs.fallback-key }}\n"));
+    let state = read(".github/workflows/main-compile-state.yaml");
+    assert_contains_all(
+        &state,
+        &[
+            "          fallback-key: ${{ steps.main-cache-keys.outputs.rust-lint-deps-fallback }}\n",
+            "          COVERAGE_TARGET_CACHE_FALLBACK_KEY: ${{ steps.main-cache-keys.outputs.coverage-target-fallback }}\n",
+        ],
+    );
     assert_contains_all(
         save,
         &[
@@ -1140,7 +1306,13 @@ fn rust_dependency_cache_consumers_match_the_published_profile() {
         .collect::<Vec<_>>();
     assert_eq!(
         consumers,
-        ["rust-lint", "rust-lint", "build", "prompt-text"]
+        [
+            "rust-lint",
+            "rust-lint",
+            "build",
+            "prompt-text",
+            "rust-lint"
+        ]
     );
     for id in ["rust-full-cache-candidates", "build"] {
         // plain-larch.yaml has a `build` too.
@@ -1219,7 +1391,20 @@ fn failed_rust_dependency_restores_only_cost_time() {
 
 /// Runs the key script of the action against a small workspace.
 fn cache_keys(event: &str, version_line: &str, serde: &str) -> (Vec<String>, Vec<String>) {
+    // An event, and the workflow that it started.
+    let (event, workflow) = event.split_once(' ').unwrap_or((event, "CI"));
     let action = read(".github/actions/main-cache-keys/action.yaml");
+    // Its outputs are those of the script and nothing else.
+    for name in [
+        "rust-lint-deps",
+        "rust-lint-deps-fallback",
+        "coverage-target",
+        "coverage-target-fallback",
+    ] {
+        let output = section(&action, &format!("\n  {name}:\n"));
+        let value = format!("    value: ${{{{ steps.keys.outputs.{name} }}}}");
+        assert_eq!(output.lines().nth(1), Some(value.as_str()));
+    }
     let (_, script) = action.split_once("      run: |\n").expect("key script");
     let script = script
         .lines()
@@ -1258,6 +1443,7 @@ fn cache_keys(event: &str, version_line: &str, serde: &str) -> (Vec<String>, Vec
         .args(["-c", &script])
         .current_dir(workspace.path())
         .env("GITHUB_EVENT_NAME", event)
+        .env("GITHUB_WORKFLOW", workflow)
         .env("GITHUB_OUTPUT", &output)
         .env("RUNNER_OS", "Linux")
         .env("RUNNER_ARCH", "X64")
@@ -1299,7 +1485,7 @@ fn cache_keys(event: &str, version_line: &str, serde: &str) -> (Vec<String>, Vec
 }
 
 #[test]
-fn dependency_cache_keys_ignore_releases_and_fall_back_only_for_pull_requests() {
+fn dependency_cache_keys_ignore_releases_and_fall_back_only_for_pull_requests_and_main() {
     let (keys, fallbacks) = cache_keys("pull_request", "version = \"59.0.0\"", "1.0.229");
     let (released, _) = cache_keys("pull_request", "version = \"59.1.0\"", "1.0.229");
     let (updated, _) = cache_keys("pull_request", "version = \"59.0.0\"", "1.0.230");
@@ -1310,14 +1496,34 @@ fn dependency_cache_keys_ignore_releases_and_fall_back_only_for_pull_requests() 
     assert!(!commented.contains(&keys[0]) && !spaced.contains(&keys[0]));
     for ((key, fallback), updated) in keys.iter().zip(&fallbacks).zip(&updated) {
         assert_ne!(key, updated);
-        assert_ne!(fallback, "");
-        assert!(key.starts_with(fallback.as_str()));
+        // It is the whole key but for the digest of the manifests.
+        let (all_but_digest, digest) = key.rsplit_once('-').expect("digest");
+        assert_eq!(digest.len(), 64);
+        assert_eq!(*fallback, format!("{all_but_digest}-"));
         assert!(updated.starts_with(fallback.as_str()));
     }
-    for event in ["push", "merge_group", "workflow_dispatch"] {
-        let (exact, fallbacks) = cache_keys(event, "version = \"59.0.0\"", "1.0.229");
+    // `CI` after a merge falls back as a pull request does.
+    let main = cache_keys("push CI", "version = \"59.0.0\"", "1.0.229");
+    assert_eq!(main, (keys.clone(), fallbacks));
+    assert!(read(".github/workflows/ci.yaml").starts_with("name: CI\n"));
+    // What checks main from nothing, publishes a cache or stages one does not.
+    let name = |path: &str| {
+        let text = read(path);
+        let line = text.lines().find_map(|line| line.strip_prefix("name: "));
+        line.expect("name").to_owned()
+    };
+    let publisher = name(".github/workflows/main-cache-publication.yaml");
+    let state = name(".github/workflows/main-compile-state.yaml");
+    for event in [
+        format!("push {}", name(FROM_NOTHING)),
+        format!("push {publisher}"),
+        format!("push {state}"),
+        "merge_group CI".to_owned(),
+        "workflow_dispatch CI".to_owned(),
+    ] {
+        let (exact, fallbacks) = cache_keys(&event, "version = \"59.0.0\"", "1.0.229");
         assert_eq!(exact, keys);
-        assert!(fallbacks.iter().all(String::is_empty));
+        assert!(fallbacks.iter().all(String::is_empty), "{event}");
     }
 }
 
@@ -2242,6 +2448,38 @@ fn main_starts_from_the_compile_state_of_an_earlier_commit_alone() {
     assert!(!kept("no date", Some("2026-12-30T06:15:56Z")));
 }
 
+/// The steps of a shard in `Main from nothing`, against those in `CI`.
+fn shard_steps_are_those_of_ci(steps: &str, ci: &str) {
+    // Nothing may stand between the archive and its tests.
+    let (_, rest) = steps
+        .split_once("      - uses: ./.github/actions/rust-test-programs\n")
+        .expect("programs");
+    assert_eq!(
+        rest,
+        "        timeout-minutes: 4\n        with:\n          programs: ${{ env.COVERAGE_PROGRAMS }}\n          toolchain: started\n          fetched: ${{ steps.programs-again.outcome == 'success' && 'success' || steps.programs.outcome }}\n      - name: Run this shard's tests\n        uses: ./.github/actions/rust-test-shard"
+    );
+    // The steps are those of `CI` up to the tests, but for the toolchain:
+    // this run packs none, and starts to install it at once.
+    let (ci, _) = ci
+        .split_once("      - uses: ./.github/actions/rust-coverage-counters\n")
+        .expect("counters");
+    assert_eq!(
+        steps.replace("*fetch", "*programs").replace("&fetch", "&programs"),
+        ci.trim_end()
+            .replace("*programs-2", "*programs")
+            .replace("&programs-2", "&programs")
+            .replace(
+                "rust-test-programs-@(${{ env.COVERAGE_PROGRAMS }}|toolchain)",
+                "rust-test-programs-${{ env.COVERAGE_PROGRAMS }}"
+            )
+            .replace("          step: later\n", "          step: start\n")
+            .replace(
+                "          fetched: ",
+                "          toolchain: started\n          fetched: "
+            )
+    );
+}
+
 /// Beside `CI`, each merge starts a run that builds the tests without main's compile
 /// state and runs all of them. The next merge can't cancel it, and nothing in it
 /// may be left out or fail unseen.
@@ -2272,7 +2510,7 @@ fn each_merge_starts_a_run_of_all_tests_built_from_nothing() {
         "event_name",
         "|| true",
     ] {
-        assert!(!workflow.contains(word), "{word}");
+        assert!(!without_fetches(&workflow).contains(word), "{word}");
     }
     assert_eq!(workflow.matches("permissions:").count(), 1);
     let mut wanted = Vec::new();
@@ -2320,20 +2558,7 @@ fn each_merge_starts_a_run_of_all_tests_built_from_nothing() {
             "\n    name: rust-full {name} ${{{{ matrix.shard }}}}\n    needs: [{build}-programs]\n    runs-on: "
         )));
         if build == "unit" {
-            // Nothing may stand between the archive and its tests.
-            let (setup, rest) = steps
-                .split_once("      - uses: ./.github/actions/rust-test-programs\n")
-                .expect("programs");
-            assert_eq!(
-                rest,
-                "        with:\n          programs: ${{ env.COVERAGE_PROGRAMS }}\n          fetched: none\n      - name: Run this shard's tests\n        uses: ./.github/actions/rust-test-shard"
-            );
-            // `CI` fetches the archive in a step of its own, with a time limit.
-            let ci = settings(&ci, "\n  rust-full-shards:").1;
-            let (before, _) = ci
-                .split_once("      - name: Fetch the Rust test programs of this run\n")
-                .expect("fetch");
-            assert_eq!(setup, before);
+            shard_steps_are_those_of_ci(&steps, &settings(&ci, "\n  rust-full-shards:").1);
         } else {
             assert_eq!(steps, "*shard-steps");
         }
@@ -2420,6 +2645,9 @@ fn the_toolchain_is_installed_beside_other_steps() {
         &[
             "sha256sum --check --strict toolchain.sha256) \\\n          && [ \"$(< \"$source/toolchain.commit\")\" = \"$GITHUB_SHA\" ]; then\n",
             "pattern: rust-test-programs-@(${{ inputs.programs }})\n",
+            // Two installs at one time leave a toolchain without some programs.
+            "        TOOLCHAIN: ${{ inputs.toolchain }}\n",
+            "if [ \"$TOOLCHAIN\" = false ] || [ \"$TOOLCHAIN\" = started ]; then\n          :\n        elif ",
             "        else\n          bash \"$RUNNER_TEMP/rust-toolchain-aside.sh\" \"$RUNNER_TEMP/rust-toolchain.sh\"\n",
             "rust-toolchain\n      if: inputs.toolchain != 'false'\n      with:\n        step: wait\n",
         ],
@@ -2568,7 +2796,7 @@ fn main_from_nothing_checks_the_plain_larch_too() {
     );
     let generated = "        if: ${{ !cancelled() && steps.larch.outcome == 'success' && matrix.part == 'generated' }}\n";
     assert_eq!(plain.matches(generated).count(), 2);
-    assert_eq!(plain.matches(" if:").count(), 3);
+    assert_eq!(plain.matches(" if:").count(), 4);
     assert_eq!(plain.matches("          name: plain-larch\n").count(), 2);
     for word in [
         "continue-on-error",
@@ -2579,7 +2807,25 @@ fn main_from_nothing_checks_the_plain_larch_too() {
         assert!(!plain.contains(word), "{word}");
     }
     let ids = jobs(&plain).into_iter().map(|(id, _)| id);
-    assert_eq!(ids.collect::<Vec<_>>(), ["build", "checks", "prompt-text"]);
+    assert_eq!(
+        ids.collect::<Vec<_>>(),
+        ["build", "checks", "prompt-text", "rust-lint"]
+    );
+
+    // Clippy runs as in `CI`, but main-cache-keys gives it no fallback here.
+    // A comment could hide what follows it.
+    let text = |path: &str| {
+        let text = read(path);
+        let text = text
+            .lines()
+            .filter(|line| !line.trim_start().starts_with('#'))
+            .collect::<Vec<_>>()
+            .join("\n");
+        section(&text, "\n  rust-lint:").trim_end().to_owned()
+    };
+    let clippy = text(PLAIN_LARCH);
+    assert!(clippy.ends_with("\n        uses: ./.github/actions/rust-clippy"));
+    assert_eq!(text(AFTER_MERGE), clippy);
 
     // It runs the harness that the call above leaves out.
     let prompts = section(&plain, "\n  prompt-text:");

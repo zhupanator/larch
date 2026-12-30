@@ -25,11 +25,13 @@ use larch_adapters::{
 use larch_core::{
     CI_FIXER_STATUS_HEALTH_BAIL, GitHubActionsError, GitHubActionsErrorKind, GitHubActionsService,
     GitHubMutationOutcome, GitHubRepositoryRef, MAIN_HEALTH_DEFAULT_WORKFLOW,
-    MAIN_HEALTH_RUN_LIST_LIMIT, MAIN_HEALTH_WAIT_POLL_INTERVAL_SECONDS,
-    MAIN_HEALTH_WAIT_TIMEOUT_SECONDS, MainHealthStatus, MainHealthWaitStep, ProcessCancellation,
-    WorkflowRun, WorkflowRunFilters, bounded_detail, classify_failed_jobs, classify_main_health,
-    distill_digest, main_health_flap_status, main_health_wait_step, private_atomic_write,
-    render_failed_job_log, sanitize_diagnostic_line, sanitize_job_list,
+    MAIN_HEALTH_RUN_APPEARS_SECONDS, MAIN_HEALTH_RUN_LIST_LIMIT,
+    MAIN_HEALTH_WAIT_POLL_INTERVAL_SECONDS, MAIN_HEALTH_WAIT_TIMEOUT_SECONDS, MainHealthStatus,
+    MainHealthWaitStep, ProcessCancellation, WorkflowRun, WorkflowRunFilters, bounded_detail,
+    classify_failed_jobs, classify_main_health, distill_digest, main_health_awaits_run,
+    main_health_beside, main_health_flap_status, main_health_wait_step, main_health_without_run,
+    private_atomic_write, red_main::WORKFLOWS, render_failed_job_log, sanitize_diagnostic_line,
+    sanitize_job_list,
 };
 use std::{
     env,
@@ -385,22 +387,6 @@ pub fn main_health(arguments: &Arguments) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// Probe main's CI health in-process for the Preflight envelope.
-pub fn preflight_main_health(repository: &str, base_ref: &str) -> Result<MainHealthStatus, String> {
-    let repository = repository_ref(repository).map_err(|()| INVALID_REPOSITORY.to_owned())?;
-    Ok(live_main_health(
-        &MainHealthQuery {
-            repository,
-            base_branch: normalize_base_branch(base_ref),
-            workflow: MAIN_HEALTH_DEFAULT_WORKFLOW.to_owned(),
-            limit: usize::try_from(MAIN_HEALTH_RUN_LIST_LIMIT).unwrap_or(20),
-            head_sha: String::new(),
-            skip_flap_check: false,
-        },
-        None,
-    ))
-}
-
 fn parse(arguments: &[OsString], surface: &Surface) -> Result<ParsedCommandLine, ExitCode> {
     let flags: Vec<&'static str> = surface
         .flags
@@ -629,11 +615,12 @@ fn distill_output_path(raw: &str, declared: &str) -> Option<(PathBuf, PathBuf)> 
 fn live_main_health(query: &MainHealthQuery, wait: Option<(u64, u64)>) -> MainHealthStatus {
     github(async |service, cancellation| {
         let Some((timeout, interval)) = wait else {
-            return Ok(read_main_health(service, cancellation, query).await);
+            return Ok(read_main_health(service, cancellation, query, false).await);
         };
         let started = Instant::now();
         loop {
-            let last = read_main_health(service, cancellation, query).await;
+            let can_appear = started.elapsed().as_secs() < MAIN_HEALTH_RUN_APPEARS_SECONDS;
+            let last = read_main_health(service, cancellation, query, can_appear).await;
             let elapsed = started.elapsed().as_secs();
             match main_health_wait_step(&last, &query.head_sha, elapsed, timeout, interval) {
                 MainHealthWaitStep::Ready(status) => return Ok(status),
@@ -646,16 +633,59 @@ fn live_main_health(query: &MainHealthQuery, wait: Option<(u64, u64)>) -> MainHe
     .unwrap_or_else(|(_failure, detail)| MainHealthStatus::error(&detail))
 }
 
+/// The health that all workflows of main give, or the one that was asked for.
+/// `can_appear` says that a missing run of the commit is waited for.
 async fn read_main_health(
     service: &OctocrabGitHubService,
     cancellation: &dyn ProcessCancellation,
     query: &MainHealthQuery,
+    can_appear: bool,
+) -> MainHealthStatus {
+    let status = read_workflow_health(service, cancellation, query, can_appear).await;
+    let is_good = matches!(status.status.as_str(), "pass" | "skip");
+    if !is_good || query.workflow != MAIN_HEALTH_DEFAULT_WORKFLOW {
+        return status;
+    }
+    for workflow in &WORKFLOWS[1..] {
+        let filters = WorkflowRunFilters {
+            branch: Some(query.base_branch.clone()),
+            workflow: Some(workflow.file.to_owned()),
+            event: Some("push".to_owned()),
+            status: None,
+            commit: None,
+            // As many as `red-main` reads: the last result can lie behind runs
+            // that are under way.
+            limit: query.limit.max(100),
+        };
+        let runs = service
+            .list_workflow_runs(&query.repository, &filters, cancellation)
+            .await;
+        match runs {
+            Ok(mut runs) => {
+                runs.retain(|run| run.workflow_name == workflow.name);
+                if let Some(red) = main_health_beside(&runs) {
+                    return red;
+                }
+            }
+            // The repository doesn't have it.
+            Err(error) if is_missing(&error) => {}
+            Err(error) => return MainHealthStatus::error(&error.to_string()),
+        }
+    }
+    status
+}
+
+async fn read_workflow_health(
+    service: &OctocrabGitHubService,
+    cancellation: &dyn ProcessCancellation,
+    query: &MainHealthQuery,
+    can_appear: bool,
 ) -> MainHealthStatus {
     // Prefer the server-side workflow filter so the limit applies to the
     // named workflow alone. The REST path wants a filename (`ci.yaml`); the
     // retired CLI accepted the display name `CI`, so map that default.
     let api_workflow = workflow_api_selector(&query.workflow);
-    let filters = WorkflowRunFilters {
+    let mut filters = WorkflowRunFilters {
         branch: Some(query.base_branch.clone()),
         workflow: Some(api_workflow.clone()),
         event: Some("push".to_owned()),
@@ -681,10 +711,24 @@ async fn read_main_health(
         }
         Err(error) => return MainHealthStatus::error(&error.to_string()),
     };
-    let runs: Vec<WorkflowRun> = runs
-        .into_iter()
-        .filter(|run| query.workflow.is_empty() || run.workflow_name == query.workflow)
-        .collect();
+    let is_own =
+        |run: &WorkflowRun| query.workflow.is_empty() || run.workflow_name == query.workflow;
+    let runs: Vec<WorkflowRun> = runs.into_iter().filter(is_own).collect();
+    if runs.is_empty() && filters.commit.take().is_some() {
+        let others = service
+            .list_workflow_runs(&query.repository, &filters, cancellation)
+            .await;
+        let mut others = match others {
+            Ok(others) => others,
+            Err(error) => return MainHealthStatus::error(&error.to_string()),
+        };
+        others.retain(is_own);
+        return if can_appear && !others.is_empty() {
+            main_health_awaits_run(&query.head_sha)
+        } else {
+            main_health_without_run(&others, &query.head_sha)
+        };
+    }
     let verdict = classify_main_health(&runs, &query.head_sha);
     if query.skip_flap_check || verdict.status.status != "pass" {
         return verdict.status;
@@ -725,6 +769,10 @@ fn missing_named_workflow(error: &GitHubActionsError, workflow: &str, api_workfl
     if workflow != MAIN_HEALTH_DEFAULT_WORKFLOW || api_workflow.is_empty() {
         return false;
     }
+    is_missing(error)
+}
+
+fn is_missing(error: &GitHubActionsError) -> bool {
     error.kind() == GitHubActionsErrorKind::Response && error.to_string().contains("HTTP 404")
 }
 

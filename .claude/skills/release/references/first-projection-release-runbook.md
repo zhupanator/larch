@@ -217,8 +217,9 @@ When it fails after the draft is gone, a second run refuses, so delete the tags
 that remain by hand. After a success, fix
 the cause, run the `## Driver source` fence of `/release`, and re-run Step 5
 from its stage fence with the same `NEW_VERSION`,
-`PR_NUMBER`, and `REPO`, and with `--notes-file` set to the recovery copy,
-`${XDG_CACHE_HOME:-$HOME/.cache}/larch/release-notes/v${NEW_VERSION}-notes.redacted.md`.
+`PR_NUMBER`, and `REPO`. When the directory of `PR_LIST_FILE` is lost, first bring
+back the PR list and the notes from their recovery copies, as the
+"Driver source" section of `/release` says.
 The merged release PR stays merged and already carries the version bump. Never run `release set-version` again, never open a second
 release PR, and never cut a second version for the same window. `release
 stage` rebuilds the projection and tags it again. The rebuilt commit has a new
@@ -264,14 +265,16 @@ gh release view "v${NEW_VERSION:?}" --repo "$REPO" --json isDraft --jq '.isDraft
   `main` carries.
 - **`could not be read`, `cannot be fetched`, or `cannot compare Latest`**: the
   state is unknown, which is never taken for a missing branch. Fix the cause
-  and re-run Step 6 with the same version, PR, and source commit.
+  and re-run Step 6, with `release finish --resume` and the same version, PR,
+  and source commit.
 
 ## `stable` advanced but the tag is missing or differs
 
 `release stage` pushes the tag before it creates the draft. `release finish`
 takes the tagged commit as `--source-commit`, re-verifies its shape (first
 parent, `origin/main` ancestry, root and projected versions, assets), and
-fast-forwards `stable` to it last. It never reads the tag ref itself. So the
+fast-forwards `stable` to it last. It refuses when the remote tag names another
+commit. So the
 normal flow cannot advance `stable` ahead of a tag push. The state below is
 reachable only by hand: a deleted or moved tag, or a manual `stable` push.
 Detect it before `release finish` and before Step 7:
@@ -282,9 +285,10 @@ CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$PWD/target/release/larch" "$PWD/scripts
 
 It prints `PIN_OID`, the commit of the remote `stable`, and `TAG_OID`, the commit
 that the remote tag names, or `missing`. It fails when either can't be read or
-there is no `stable`. `release finish` can still succeed while the two differ, but every installer reads the
-tag commit and verifies attestations against `refs/tags/v${NEW_VERSION}`, so
-`/upgrade-larch` refuses until they agree. Resolve in this order:
+there is no `stable`. The two differ until `release finish` moves `stable`, and
+agree after it. Every installer reads the tag commit and verifies attestations
+against `refs/tags/v${NEW_VERSION}`, so `/upgrade-larch` refuses until they agree.
+Resolve in this order:
 
 1. **The tag is missing and `PIN_OID` is the projection** (`git cat-file -p
    "$PIN_OID"` shows the subject `Release v${NEW_VERSION} plugin projection`,
@@ -313,8 +317,8 @@ tag commit and verifies attestations against `refs/tags/v${NEW_VERSION}`, so
    `main` commit): do not force-push `stable`. Every cached bootstrap reads its
    SHA, and a force push can strand an in-flight upgrade. Delete the draft if
    its `target_commitish` no longer matches, then run the `## Driver source`
-   fence of `/release` and re-run the Step 5 stage fence
-   with the recovery notes file named in the previous section. The new
-   projection keeps that commit in its ancestry: as a second parent, or
+   fence of `/release` and re-run the Step 5 stage fence.
+   The "Driver source" section of `/release` says how to bring back lost notes.
+   The new projection keeps that commit in its ancestry: as a second parent, or
    implicitly when the commit is already an ancestor of the merged release
    commit. `release finish` then fast-forwards `stable` from it.

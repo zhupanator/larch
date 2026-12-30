@@ -133,6 +133,9 @@ pub fn write_program(path: &Path, script: &str) {
     };
     let interpreter = match interpreter {
         "#!/bin/sh" if sh_is_bash() => "#!/bin/bash --posix",
+        // The same shell without the start of `env`. A Mac may have a later Bash
+        // first on its PATH, which starts slower and which not every Mac has.
+        "#!/usr/bin/env bash" if Path::new("/bin/bash").exists() => "#!/bin/bash",
         other => other,
     };
     write_text(path, script);

@@ -626,6 +626,19 @@ see:
 - calls that `rustix` makes on Linux, which don't go through the C library;
 - calls and processor time of other programs, and of a test that runs itself again without its environment.
 
+### Time of a test that goes through the launcher
+
+`/usr/bin/time` misses a part of the time of a test that goes through
+`scripts/larch.sh`. macOS forgets the processor time of a process's finished children
+when it goes on as another program with `exec`, which the script does at its end: 15 to
+30 ms a start, and about 100 ms where it checks the installation of a run. To see it,
+put `times >> <file>` before `exec "$candidate"` in `run_binary` of your own checkout,
+for the measurement alone, and add every second line of the file, the children's. Add no
+other time: `time` sees the rest of the script and the larch that follows it. On
+2026-12-29 `time` reported 133 s of processor time for the integration tests and missed
+another 12 s, 5 s of them in `implement_epic_installation`. None of the 167 unmarked
+tests in the files that lose time needed a mark because of it.
+
 ### One process for many tests
 
 `make rust-test` runs every test of the workspace with plain `cargo test`: one
@@ -854,8 +867,9 @@ Beside it, the same push starts `Main from nothing`
 nothing and runs all of them, in the same shards, to show a fault of
 [main's compile state](linting.md). It also compiles `larch` in the plain profile and
 runs the harnesses, the check of generated files and the pins with it, since `CI` has
-only the `larch` built for the coverage. It makes no coverage report, and scans neither the
-policy nor for secrets.
+only the `larch` built for the coverage. And it runs Clippy, since in `CI` that may
+start from the dependencies of an earlier commit when a manifest has just changed. It
+makes no coverage report, and scans neither the policy nor for secrets.
 
 - No merge and no check waits for it.
 - By the rule of this repository, a red one makes `main` red until a later one is
@@ -1390,7 +1404,7 @@ version, selected compiler profile, feature mode, linker, Cargo configuration,
 and schema. A bound above 2 GiB needs explicit transfer-cost evidence in the
 activating pull request.
 
-A pull request restores the exact default-branch cache, or the newest one with
+A pull request and the push run of `CI` restore the exact default-branch cache, or the newest one with
 the same toolchain and profile when a dependency change moved the key. The key
 leaves out the workspace version, so a release does not move it. Cargo then compiles what does not match. The coverage
 action drops `PKG_CONFIG_PATH` before it compiles. The shards get that variable

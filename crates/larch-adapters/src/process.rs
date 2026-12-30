@@ -32,7 +32,7 @@ use std::{
     path::Path,
     process::{ExitStatus, Stdio},
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, PoisonError,
         atomic::{AtomicUsize, Ordering},
     },
     time::Duration,
@@ -1209,6 +1209,22 @@ fn is_version_line(line: &str) -> bool {
         && !names_version(note)
 }
 
+/// Start `command` while no other thread of this process starts one.
+///
+/// macOS can't open a pipe that programs don't inherit: the standard library
+/// opens it and then marks it. A program that another thread starts in between
+/// keeps the pipe for its whole life. This one's output then has no end until
+/// that program ends, and even `spawn` can wait for it, where no time limit and
+/// no cancellation reaches. Linux marks the pipe as it opens it and needs no
+/// lock, but has it too, so that both behave alike.
+///
+/// The lock covers the start alone: whoever holds it waits for nothing else.
+fn start(command: &mut Command) -> io::Result<Child> {
+    static STARTING: Mutex<()> = Mutex::new(());
+    let _alone = STARTING.lock().unwrap_or_else(PoisonError::into_inner);
+    command.spawn() // lint-subprocess-via-runner: ok shared process runner is the sole product owner
+}
+
 fn spawn_child(request: &ProcessRequest, launch: &PreparedLaunch) -> io::Result<OwnedChild> {
     let mut command = Command::new(launched_executable(request, launch));
     let mut arguments: Vec<OsString> = launched_arguments(request, launch).to_vec();
@@ -1225,7 +1241,7 @@ fn spawn_child(request: &ProcessRequest, launch: &PreparedLaunch) -> io::Result<
     apply_account(&mut command, launch);
     #[cfg(unix)]
     command.process_group(0);
-    let child = command.spawn()?; // lint-subprocess-via-runner: ok shared process runner is the sole product owner
+    let child = start(&mut command)?;
     OwnedChild::new(child)
 }
 
@@ -1249,7 +1265,7 @@ fn spawn_child_with_files(
     apply_account(&mut command, launch);
     #[cfg(unix)]
     command.process_group(0);
-    let child = command.spawn()?; // lint-subprocess-via-runner: ok shared process runner is the sole product owner
+    let child = start(&mut command)?;
     OwnedChild::new(child)
 }
 
@@ -1309,7 +1325,7 @@ fn spawn_release_cargo(
         .kill_on_drop(true);
     #[cfg(unix)]
     command.process_group(0);
-    let child = command.spawn()?; // lint-subprocess-via-runner: ok shared process runner is the sole product owner
+    let child = start(&mut command)?;
     OwnedChild::new(child)
 }
 
@@ -1382,7 +1398,7 @@ pub fn spawn_sign_in(
         .kill_on_drop(true);
     #[cfg(unix)]
     command.process_group(0);
-    let mut child = command.spawn()?; // lint-subprocess-via-runner: ok shared process runner is the sole product owner
+    let mut child = start(&mut command)?;
     let id = child.id().ok_or(io::ErrorKind::NotFound)?;
     Ok(SignInChild {
         id,
@@ -2191,6 +2207,76 @@ mod tests {
             .expect_err("stopped");
         assert_eq!(error.kind(), ProcessErrorKind::Cancelled);
         stopper.join().expect("stopper");
+    }
+
+    /// Each child names its open files. With another's pipe it names more than
+    /// the first, which started alone.
+    ///
+    /// It runs in a process of its own, where no other test opens a pipe or
+    /// starts a program past the runner.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn programs_started_at_once_do_not_inherit_each_others_pipes() {
+        const ALONE: &str = "LARCH_TEST_STARTS_ALONE";
+        const THREADS: usize = 16;
+        const ROUNDS: usize = 8;
+        let Some(ran) = std::env::var_os(ALONE) else {
+            let temp = tempfile::tempdir().expect("temp");
+            let ran = temp.path().join("ran");
+            let name = std::thread::current().name().expect("name").to_owned();
+            let status = std::process::Command::new(std::env::current_exe().expect("test binary")) // lint-subprocess-via-runner: ok test-only child, in which no other test starts a program
+                .args(["--exact", &name, "--nocapture"])
+                .env(ALONE, &ran)
+                .status()
+                .expect("a process of its own");
+            assert!(status.success(), "{status}");
+            assert!(ran.exists(), "no test {name} ran");
+            return;
+        };
+        let runtime = LarchRuntime::new().expect("runtime");
+        let open_files = || {
+            runtime.block_on(async {
+                let mut command = Command::new("/bin/sh"); // lint-subprocess-via-runner: ok the runner's own start is under test
+                command
+                    .args(["-c", "echo /dev/fd/*"])
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped());
+                let child = start(&mut command).expect("a start");
+                let output = child.wait_with_output().await.expect("its output");
+                String::from_utf8(output.stdout).expect("text")
+            })
+        };
+        let own = open_files();
+        assert!(own.starts_with("/dev/fd/0 /dev/fd/1 /dev/fd/2"), "{own}");
+        let at_once = std::sync::Barrier::new(THREADS);
+        let seen: Vec<String> = std::thread::scope(|scope| {
+            let threads: Vec<_> = (0..THREADS)
+                .map(|_| {
+                    scope.spawn(|| {
+                        (0..ROUNDS)
+                            .map(|_| {
+                                at_once.wait();
+                                open_files()
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                })
+                .collect();
+            threads
+                .into_iter()
+                .flat_map(|thread| thread.join().expect("thread"))
+                .collect()
+        });
+        assert_eq!(seen.len(), THREADS * ROUNDS);
+        let foreign: Vec<_> = seen.iter().filter(|files| **files != own).collect();
+        assert!(
+            foreign.is_empty(),
+            "{} of {}: {foreign:?}",
+            foreign.len(),
+            seen.len()
+        );
+        std::fs::write(ran, "").expect("ran");
     }
 
     /// Run `recipe` by `make` in `place`, its output going to sinks.

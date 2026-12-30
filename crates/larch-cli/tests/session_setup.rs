@@ -660,7 +660,13 @@ fn ordinary_post_creation_failure_removes_its_unpublished_session_directory() {
 #[test]
 fn closed_stdout_pipe_fails_without_publishing_or_stranding_a_session() {
     let sandbox = Sandbox::new();
-    let mut child = larch_command(&sandbox.root)
+    // The output must be closed for every holder, which a closed pipe end doesn't give
+    // on macOS (#10293).
+    let (mut reader, writer) = std::os::unix::net::UnixStream::pair().expect("a pair of sockets");
+    writer
+        .shutdown(std::net::Shutdown::Write)
+        .expect("end the output before the start");
+    let child = larch_command(&sandbox.root)
         .args([
             "session",
             "setup",
@@ -669,17 +675,18 @@ fn closed_stdout_pipe_fails_without_publishing_or_stranding_a_session() {
             "--skip-preflight",
             "--skip-repo-check",
         ])
-        .stdout(Stdio::piped())
+        .stdout(std::os::fd::OwnedFd::from(writer))
         .stderr(Stdio::piped())
         .spawn()
         .expect("spawn setup with a closed stdout pipe");
-    drop(child.stdout.take());
 
     let output = child
         .wait_with_output()
         .expect("wait for closed stdout setup");
-    let (stdout, stderr) = output_text(&output);
+    let (_, stderr) = output_text(&output);
     assert_eq!(output.status.code(), Some(1), "{stderr}");
+    let mut stdout = String::new();
+    std::io::Read::read_to_string(&mut reader, &mut stdout).expect("read what was said");
     assert_eq!(stdout, "");
     assert!(
         stderr.starts_with("session-setup.sh: failed to publish session setup:"),

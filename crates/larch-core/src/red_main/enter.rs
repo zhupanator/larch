@@ -598,4 +598,4 @@ async fn settle(forge: &dyn RepairForge, mut claim: Claim, me: &Me<'_>) -> Resul
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

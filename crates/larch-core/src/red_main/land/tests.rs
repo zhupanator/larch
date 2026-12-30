@@ -1,0 +1,244 @@
+#[cfg(test)]
+mod land_tests {
+    use super::super::{Checks, LandForge, Landing, Look, Merge, Own, change_own, give_up, land};
+    use crate::{
+        implement_epic::forge::RunFuture,
+        red_main::{
+            claim::{Me, Repair},
+            enter::{
+                ChangeNow, Entry,
+                tests::enter_tests::{Fake, Session, block_on, commit, done, session},
+            },
+        },
+    };
+    use std::sync::Mutex;
+
+    /// The pull request 7, and what GitHub answers to its merge.
+    struct Pull {
+        look: Mutex<Look>,
+        merge: Merge,
+        merges: Mutex<Vec<(u64, String)>>,
+    }
+
+    impl LandForge for Pull {
+        fn look(&self, _: u64) -> RunFuture<'_, Look> {
+            done(self.look.lock().expect("a look").clone())
+        }
+
+        fn merge<'a>(&'a self, number: u64, head: &'a str) -> RunFuture<'a, Merge> {
+            let mut merges = self.merges.lock().expect("merges");
+            merges.push((number, head.to_owned()));
+            done(self.merge.clone())
+        }
+    }
+
+    impl Pull {
+        fn change(&self, change: impl FnOnce(&mut Look)) {
+            change(&mut self.look.lock().expect("a look"));
+        }
+
+        fn merges(&self) -> usize {
+            self.merges.lock().expect("merges").len()
+        }
+    }
+
+    /// A red main that session `a` repairs, and its pull request, all green.
+    fn repair(a: &Session, merge: Merge) -> (Fake, Pull) {
+        let fake = Fake::default();
+        fake.red(2, "x::bin one");
+        let entered = fake.enter(&a.at(0));
+        assert_eq!(entered.entry, Entry::Mine);
+        let look = Look {
+            now: ChangeNow::Open { head: commit(70) },
+            branch: entered.branch().expect("a branch"),
+            is_ours: true,
+            is_draft: false,
+            is_queued: false,
+            obstacle: None,
+            checks: Checks::Passed,
+        };
+        let pull = Pull {
+            look: Mutex::new(look),
+            merge,
+            merges: Mutex::default(),
+        };
+        (fake, pull)
+    }
+
+    fn step(fake: &Fake, pull: &Pull, me: &Me<'_>) -> Landing {
+        let own = Own {
+            token: me.token,
+            now: me.now,
+        };
+        block_on(land(fake, pull, own, 7, &commit(70), me.may_merge)).expect("an answer")
+    }
+
+    fn done_as(number: u64) -> Merge {
+        Merge::Merged {
+            commit: commit(number),
+        }
+    }
+
+    #[test]
+    fn a_repair_is_merged_at_its_reviewed_head_and_proven_by_main() {
+        let a = session("a");
+        let (fake, pull) = repair(&a, done_as(3));
+        let merged = Landing::Merged { commit: commit(3) };
+        assert_eq!(step(&fake, &pull, &a.at(1)), merged);
+        // Asked again, it merges nothing twice.
+        assert_eq!(step(&fake, &pull, &a.at(2)), merged);
+        assert_eq!(*pull.merges.lock().expect("merges"), [(7, commit(70))]);
+        assert_eq!(fake.enter(&a.at(3)).entry, Entry::Verifying);
+        fake.green(3);
+        assert_eq!(fake.enter(&a.at(4)).entry, Entry::Green);
+        assert_eq!(fake.claim(), None);
+        assert!(!fake.issues()[0].1.open);
+    }
+
+    #[test]
+    fn nothing_but_the_reviewed_and_green_change_of_this_repair_is_merged() {
+        type Spoil = fn(&mut Look);
+        let spoils: [Spoil; 7] = [
+            |look| look.now = ChangeNow::Open { head: commit(71) },
+            |look| look.now = ChangeNow::Closed,
+            |look| "larch/another-1".clone_into(&mut look.branch),
+            |look| look.is_ours = false,
+            |look| look.is_draft = true,
+            |look| look.obstacle = Some("a conflict".to_owned()),
+            |look| look.checks = Checks::Failed(vec!["tests".to_owned()]),
+        ];
+        for (case, spoil) in spoils.into_iter().enumerate() {
+            let a = session("a");
+            let (fake, pull) = repair(&a, done_as(3));
+            pull.change(spoil);
+            let landing = step(&fake, &pull, &a.at(1));
+            assert!(matches!(landing, Landing::Unfit(_)), "{case}: {landing:?}");
+            assert_eq!(pull.merges(), 0, "{case}");
+            assert_eq!(fake.claim().expect("a claim").repair, Repair::Working);
+        }
+    }
+
+    #[test]
+    fn whoever_has_no_claim_merges_nothing() {
+        let a = session("a");
+        let (fake, pull) = repair(&a, done_as(3));
+        assert_eq!(step(&fake, &pull, &session("b").at(1)), Landing::NotMine);
+        fake.change_claim(|claim| claim.owner = None);
+        assert_eq!(step(&fake, &pull, &a.at(1)), Landing::NotMine);
+        assert_eq!(pull.merges(), 0);
+    }
+
+    #[test]
+    fn a_wait_renews_the_claim_only_when_it_is_old() {
+        let a = session("a");
+        let (fake, pull) = repair(&a, done_as(3));
+        pull.change(|look| look.checks = Checks::Waiting);
+        let seen = || {
+            fake.claim()
+                .and_then(|claim| claim.owner)
+                .expect("an owner")
+                .seen
+        };
+        for (now, renewed) in [(60, 0), (700, 700), (900, 700)] {
+            assert!(matches!(
+                step(&fake, &pull, &a.at(now)),
+                Landing::Waiting(_)
+            ));
+            assert_eq!(seen(), renewed);
+        }
+    }
+
+    #[test]
+    fn without_the_right_to_merge_the_ready_change_waits_for_a_run_that_has_it() {
+        let (a, b) = (session("a"), session("b"));
+        let (fake, pull) = repair(&a, done_as(3));
+        let limited = Me {
+            may_merge: false,
+            ..a.at(1)
+        };
+        assert!(matches!(step(&fake, &pull, &limited), Landing::Ready(_)));
+        assert_eq!(pull.merges(), 0);
+        fake.state(|state| state.change = Some(ChangeNow::Open { head: commit(70) }));
+        // The other may merge, though the owner is alive.
+        let taken = fake.enter(&b.at(2));
+        assert_eq!(taken.entry, Entry::Mine);
+        assert_eq!(taken.change().map(|change| change.number), Some(7));
+        assert_eq!(step(&fake, &pull, &a.at(3)), Landing::NotMine);
+        assert_eq!(
+            step(&fake, &pull, &b.at(3)),
+            Landing::Merged { commit: commit(3) }
+        );
+    }
+
+    #[test]
+    fn a_merge_without_an_answer_is_looked_up() {
+        let a = session("a");
+        let (fake, pull) = repair(&a, Merge::Asked);
+        assert!(matches!(step(&fake, &pull, &a.at(1)), Landing::Waiting(_)));
+        pull.change(|look| look.is_queued = true);
+        assert!(matches!(step(&fake, &pull, &a.at(2)), Landing::Waiting(_)));
+        assert_eq!(pull.merges(), 1);
+        pull.change(|look| {
+            look.now = ChangeNow::Merged {
+                head: commit(70),
+                commit: commit(3),
+            };
+        });
+        assert_eq!(
+            step(&fake, &pull, &a.at(3)),
+            Landing::Merged { commit: commit(3) }
+        );
+        assert_eq!(pull.merges(), 1);
+    }
+
+    #[test]
+    fn a_refused_merge_leaves_the_ready_change_to_a_person() {
+        let a = session("a");
+        let (fake, pull) = repair(&a, Merge::Refused("a review is owed".to_owned()));
+        let landing = step(&fake, &pull, &a.at(1));
+        assert_eq!(landing, Landing::Ready("a review is owed".to_owned()));
+        let claim = fake.claim().expect("a claim");
+        assert!(matches!(claim.repair, Repair::Waiting { taken: false, .. }));
+        assert!(claim.incidents[0].in_repair);
+    }
+
+    #[test]
+    fn whoever_gives_up_leaves_the_repair_and_its_issue_to_the_next() {
+        let (a, b) = (session("a"), session("b"));
+        let (fake, _) = repair(&a, done_as(3));
+        let own = |me: &Me<'_>| {
+            block_on(give_up(
+                &fake,
+                Own {
+                    token: me.token,
+                    now: me.now,
+                },
+            ))
+        };
+        assert_eq!(own(&b.at(1)).expect("an answer"), None);
+        assert!(own(&a.at(1)).expect("an answer").is_some());
+        assert_eq!(fake.enter(&b.at(2)).entry, Entry::Mine);
+        let issues = fake.issues();
+        assert!(issues.len() == 1 && issues[0].1.open);
+    }
+
+    #[test]
+    fn a_renewal_that_loses_the_race_doesnt_undo_the_other_change() {
+        let (a, b) = (session("a"), session("b"));
+        let (fake, _) = repair(&a, done_as(3));
+        let mut rival = fake.claim().expect("a claim");
+        rival
+            .owner
+            .as_mut()
+            .expect("an owner")
+            .token
+            .clone_from(&b.token);
+        fake.state(|state| state.rival = Some(rival.clone()));
+        let own = Own {
+            token: &a.token,
+            now: 700,
+        };
+        let kept = block_on(change_own(&fake, own, &|_| {})).expect("an answer");
+        assert_eq!((kept, fake.claim()), (None, Some(rival)));
+    }
+}

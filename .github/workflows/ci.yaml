@@ -685,6 +685,11 @@ jobs:
       PARTIAL_PACKAGES_JSON: ${{ needs.rust-selection.outputs.partial_packages || '[]' }}
       RUST_CI_MODE: ${{ github.event_name == 'pull_request' && needs.rust-selection.result == 'success' && needs.rust-selection.outputs.mode || 'full' }}
     steps:
+      # Linux otherwise makes tar wait for the disk while it unpacks the caches.
+      - name: Let files be written to the disk later
+        run: |
+          sudo sysctl vm.dirty_ratio=80 vm.dirty_background_ratio=60 \
+            || printf '::warning::the settings for writing to the disk stay as they are; the check takes longer\n'
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
@@ -692,13 +697,12 @@ jobs:
             /*
             !/larch-logs/
           sparse-checkout-cone-mode: false
+      - uses: ./.github/actions/rust-toolchain
+        if: env.RUST_CI_MODE != 'skip'
+        with:
+          step: start
       - id: main-cache-keys
         uses: ./.github/actions/main-cache-keys
-      - name: Install pinned Rust toolchain
-        run: |
-          rustc --version
-          cargo --version
-          rustup component list --installed
       # Cargo inputs are restored by every Rust lane. An exact merge-group miss
       # may stage a candidate, but the separate trusted main publisher is the
       # only production cache writer.
@@ -718,12 +722,30 @@ jobs:
         with:
           key: ${{ steps.main-cache-keys.outputs.rust-lint-deps }}
           fallback-key: ${{ steps.main-cache-keys.outputs.rust-lint-deps-fallback }}
-      - name: Check Rust formatting
+      # What rustc remembers of checking a recent main, as in
+      # rust-coverage-build.yaml. The check after a merge starts from nothing.
+      - name: Restore the compile state of main
+        id: state
+        if: env.RUST_CI_MODE == 'full' && github.event_name == 'pull_request'
+        timeout-minutes: 1
+        continue-on-error: true
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ~/.cache/larch-compile-state
+          key: ${{ steps.main-cache-keys.outputs.compile-state }}clippy-newest
+          restore-keys: ${{ steps.main-cache-keys.outputs.compile-state }}clippy-
+      - uses: ./.github/actions/check-compile-state
+        if: steps.state.outcome != 'skipped'
+      - uses: ./.github/actions/rust-toolchain
         if: env.RUST_CI_MODE != 'skip'
-        run: make rust-fmt
-      - name: Run Clippy with warnings denied
+        with:
+          step: wait
+      - name: Check Rust formatting and run Clippy with warnings denied
         if: env.RUST_CI_MODE == 'full'
-        run: make rust-clippy
+        uses: ./.github/actions/rust-clippy
+      - name: Check Rust formatting
+        if: env.RUST_CI_MODE == 'partial'
+        run: make rust-fmt
       - name: Run selected Clippy with warnings denied
         if: env.RUST_CI_MODE == 'partial'
         run: |
@@ -747,7 +769,7 @@ jobs:
           printf '%s\n' 'Rust formatting and Clippy are not needed: the trusted selection proved a supplementary-only diff.' \
             >> "$GITHUB_STEP_SUMMARY"
       - name: Prune workspace artifacts from Rust lint cache
-        if: env.RUST_CI_MODE == 'full'
+        if: github.event_name == 'merge_group'
         run: cargo clean --workspace
       - name: Build larch for main-cache candidate staging
         if: >-

@@ -60,7 +60,8 @@ at the same time:
    advisories are too, the dependency policy.
 5. With that build, all at once: the policy scan, `agent-sync`, `contains-pins`,
    plugin and bootstrap validation, the shell harnesses, and all tests with the
-   doctests.
+   doctests. The harness `test-prompt-text` is left out: it compiles and runs Rust
+   tests that are among all tests.
 6. After the policy scan and the tests, the 88% limit with CI's exclusions. The
    report counts only programs from this build. Cargo keeps earlier build
    artifacts and reuses them when their inputs match.

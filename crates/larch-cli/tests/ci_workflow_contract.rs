@@ -32,7 +32,7 @@ fn selected_rust_paths_own_bootstrap_integration_without_python_checks() {
         fs::read_to_string(root.join(".github/workflows/ci.yaml")).expect("read CI workflow");
     let action = fs::read_to_string(root.join(".github/actions/rust-coverage/action.yaml"))
         .expect("read Rust coverage action");
-    let full = section(&workflow, "\n  rust-full-shards:");
+    let full = section(&workflow, "\n  rust-full-policy:");
     let partial = section(&workflow, "\n  rust-partial:");
     let skip = section(&workflow, "\n  rust-skip:");
 
@@ -49,7 +49,10 @@ fn selected_rust_paths_own_bootstrap_integration_without_python_checks() {
         assert!(!workflow.contains(retired), "retains {retired:?}");
     }
 
-    assert!(full.contains("COVERAGE_RUN_BOOTSTRAP_INTEGRATION: \"true\""));
+    assert_contains_all(
+        &section(&workflow, "\n  rust-full-cache-candidates:"),
+        &["RUST_COVERAGE_EXECUTION_ROLE: candidates"],
+    );
     assert_contains_all(
         &action,
         &[
@@ -60,7 +63,7 @@ fn selected_rust_paths_own_bootstrap_integration_without_python_checks() {
             "make test-findings-classification",
         ],
     );
-    for (mode, producer) in [("partial", partial), ("skip", skip)] {
+    for (mode, producer) in [("full", full), ("partial", partial), ("skip", skip)] {
         assert!(producer.contains(&format!("RUST_CI_MODE: {mode}")));
         assert!(producer.contains("bash scripts/test-rust-integration-consumer.sh"));
         assert!(producer.contains("make test-findings-classification"));
@@ -157,95 +160,259 @@ fn trusted_base_cache_key_cutovers_fall_back_to_full_rust_ci() {
     );
 }
 
-#[test]
-fn required_rust_checks_cover_each_execution_shape_without_a_serial_full_gate() {
-    let root = repository_root();
-    let workflow =
-        fs::read_to_string(root.join(".github/workflows/ci.yaml")).expect("read CI workflow");
-    let coverage = section(&workflow, "\n  rust-coverage:");
-    let gate = section(&workflow, "\n  rust-gate:");
+/// What a gate says when the jobs it needs ended as `result` tells.
+fn gate_answer(gate: &str, mode: &str, result: &dyn Fn(&str) -> String) -> (bool, String) {
+    let workflow = read(".github/workflows/ci.yaml");
+    let job = section(&workflow, &format!("\n  {gate}:"));
+    let name = match gate {
+        "rust-gate" => "Require every Rust lane to pass",
+        _ => "Require the selected Rust execution path to pass",
+    };
+    let fill = |text: &str| {
+        let mut parts = text.split("${{ ");
+        let mut filled = parts.next().expect("text").to_owned();
+        for part in parts {
+            let (expression, rest) = part.split_once(" }}").expect("expression");
+            let value = match expression {
+                "github.event_name" if mode == "merge group" => "merge_group".to_owned(),
+                "github.event_name" => "pull_request".to_owned(),
+                "needs.rust-selection.outputs.mode" => mode.to_owned(),
+                _ => result(
+                    expression
+                        .strip_prefix("needs.")
+                        .and_then(|rest| rest.strip_suffix(".result"))
+                        .unwrap_or_else(|| panic!("unknown expression {expression}")),
+                ),
+            };
+            filled.push_str(&value);
+            filled.push_str(rest);
+        }
+        filled
+    };
+    let directory = tempfile::tempdir().expect("directory");
+    let mut command = isolated("bash", directory.path());
+    command
+        .args(["-c", &fill(&step_script(".github/workflows/ci.yaml", name))])
+        .env("GITHUB_OUTPUT", directory.path().join("output"));
+    for line in job.lines() {
+        if let Some((variable, value)) = line
+            .strip_prefix("          ")
+            .and_then(|line| line.split_once(": ${{ "))
+            .filter(|(variable, _)| {
+                variable
+                    .bytes()
+                    .all(|byte| byte.is_ascii_uppercase() || byte == b'_')
+            })
+        {
+            command.env(variable, fill(&format!("${{{{ {value}")));
+        }
+    }
+    let output = command.output().expect("run gate");
+    (
+        output.status.success(),
+        String::from_utf8(output.stdout).expect("UTF-8"),
+    )
+}
 
-    assert!(!workflow.contains("\n  rust-full:\n"));
-    assert_contains_all(
-        &coverage,
-        &[
-            "name: rust-coverage",
-            "needs: [rust-selection, rust-full-lcov-tool, rust-full-shards, rust-full-policy, rust-partial, rust-skip]",
-            "if: always() && github.event_name != 'push'",
-            "FULL_SHARDS_RESULT",
-            "FULL_POLICY_RESULT",
-            "FULL_TOOL_RESULT",
-            "PARTIAL_RESULT",
-            "SELECTION_RESULT",
-            "SKIP_RESULT",
-            "::error::rust-full shard result=%s",
-            "::error::rust-full policy result=%s",
-            "::error::rust-full LCOV tool result=%s",
-            "case \"$mode\" in",
-            "full)",
-            "partial)",
-            "skip)",
-        ],
-    );
-    assert_contains_all(
-        &gate,
-        &[
-            "name: rust-gate",
-            "needs: [rust-lint, rust-deny, rust-full-shards, rust-full-policy, rust-partial, rust-skip]",
-            "if: always() && github.event_name != 'push'",
-            "[ \"$lint_result\" = success ]",
-            "[ \"$deny_result\" = success ]",
-            "\"rust-full shard $full_shards_result\" \"rust-full policy $full_policy_result\"",
-            "::error::${lane% *} result=failure",
-            "success:success:skipped:skipped|skipped:skipped:success:skipped|skipped:skipped:skipped:success",
-        ],
-    );
-    assert!(!gate.contains("needs: [rust-coverage"));
-    assert!(!gate.contains("coverage_result"));
+/// A skipped check counts as passed on GitHub, so each of the two required
+/// checks has to refuse every job that did not do its work, and say which.
+#[test]
+fn a_required_rust_check_refuses_each_job_that_did_not_do_its_work() {
+    const BUILDS: [(&str, &str); 3] = [
+        ("rust-full-unit-programs", "rust-full unit programs"),
+        (
+            "rust-full-integration-programs",
+            "rust-full integration programs",
+        ),
+        ("rust-full-other-programs", "rust-full other programs"),
+    ];
+    const FULL: [(&str, &str); 4] = [
+        ("rust-full-doctests", "rust-full doctests"),
+        ("rust-full-shards", "rust-full shard"),
+        ("rust-full-policy", "rust-full policy"),
+        ("rust-full-whole-run-git", "rust-full whole-run-git"),
+    ];
+    const OTHER: [(&str, &str); 2] = [
+        ("rust-partial", "rust-partial"),
+        ("rust-skip", "rust-skip"),
+    ];
+    let workflow = read(".github/workflows/ci.yaml");
+    let own = |gate| match gate {
+        "rust-gate" => &[("rust-lint", "rust-lint"), ("rust-deny", "rust-deny")][..],
+        _ => &[("rust-full-cache-candidates", "rust-full cache candidates")],
+    };
+    for gate in ["rust-gate", "rust-coverage"] {
+        let jobs = match gate {
+            "rust-gate" => [own(gate), &BUILDS[..], &FULL[..], &OTHER[..]].concat(),
+            _ => [&BUILDS[..], &FULL[..], own(gate), &OTHER[..]].concat(),
+        };
+        let section = section(&workflow, &format!("\n  {gate}:"));
+        let (_, list) = section.split_once("    needs: [").expect("needs");
+        let (list, _) = list.split_once(']').expect("needs");
+        let needs = list
+            .split(", ")
+            .filter(|id| *id != "rust-selection")
+            .collect::<Vec<_>>();
+        assert_eq!(
+            needs,
+            jobs.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+            "{gate}"
+        );
+        for mode in ["full", "partial", "skip", "merge group"] {
+            let expected = |job: &str| {
+                let runs = match job {
+                    "rust-partial" => mode == "partial",
+                    "rust-skip" => mode == "skip",
+                    "rust-full-cache-candidates" => mode == "merge group",
+                    _ => ["full", "merge group"].contains(&mode) || !FULL.iter().any(|(id, _)| *id == job),
+                };
+                if runs { "success" } else { "skipped" }.to_owned()
+            };
+            assert!(gate_answer(gate, mode, &expected).0, "{gate} {mode}");
+            for (wrong, name) in &jobs {
+                for result in ["success", "failure", "cancelled", "skipped", ""] {
+                    if result == expected(wrong) {
+                        continue;
+                    }
+                    let planted = |job: &str| {
+                        if job == *wrong {
+                            result.to_owned()
+                        } else {
+                            expected(job)
+                        }
+                    };
+                    let (passes, says) = gate_answer(gate, mode, &planted);
+                    assert!(!passes, "{gate} passes {mode} with {wrong} {result:?}");
+                    // `implement-epic ci-wait` finds the job by this line.
+                    if ["failure", "cancelled"].contains(&result) {
+                        assert!(
+                            says.contains(&format!("::error::{name} result={result}\n")),
+                            "{gate} {mode} {wrong} {result}: {says}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+    // Each job of the full path is behind both of them.
+    for (id, _) in jobs(&workflow) {
+        if id.starts_with("rust-full-") && id != "rust-full-cache-candidates" {
+            assert!(
+                BUILDS.iter().chain(&FULL).any(|(known, _)| *known == id),
+                "{id}"
+            );
+        }
+    }
 }
 
 #[test]
-fn rust_coverage_merges_every_report_with_a_prefetched_pinned_lcov_runtime() {
-    let root = repository_root();
-    let workflow =
-        fs::read_to_string(root.join(".github/workflows/ci.yaml")).expect("read CI workflow");
-    let tool = section(&workflow, "\n  rust-full-lcov-tool:");
-    let coverage = section(&workflow, "\n  rust-coverage:");
+fn the_required_rust_checks_always_run_and_name_the_job_that_failed() {
+    let workflow = read(".github/workflows/ci.yaml");
+    for (id, needle) in [
+        ("rust-coverage", "::error::rust-full shard result=%s"),
+        ("rust-gate", "::error::${lane% *} result=${lane##* }"),
+    ] {
+        assert_contains_all(
+            &section(&workflow, &format!("\n  {id}:")),
+            &[
+                &format!("name: {id}\n"),
+                "if: always() && github.event_name != 'push'\n",
+                needle,
+            ],
+        );
+    }
+    assert!(!section(&workflow, "\n  rust-gate:").contains("rust-coverage"));
+    for part in ["unit", "integration", "other"] {
+        assert_contains_all(
+            &workflow,
+            &[
+                &format!("    name: rust-full {part} programs\n"),
+                &format!("\"rust-full {part} programs $full_{part}_result\""),
+                &format!("      programs: {part}\n"),
+            ],
+        );
+    }
+}
 
+/// One job of a pull request compares the stored answers and repositories of
+/// git, and after a merge the coverage job and `rust-lint` do it.
+#[test]
+fn the_stored_git_data_is_compared_once_before_and_after_a_merge() {
+    let workflow = read(".github/workflows/ci.yaml");
     assert_contains_all(
-        &tool,
+        &section(&workflow, "\n  rust-full-whole-run-git:"),
         &[
-            "name: rust-full LCOV tool",
-            "needs: [rust-selection]",
-            "LCOV_PACKAGE_VERSION: 2.0-4ubuntu2",
-            "ubuntu_sources=/etc/apt/sources.list.d/ubuntu.sources",
-            "-o Dir::Etc::sourcelist=\"$ubuntu_sources\"",
-            "-o Dir::Etc::sourceparts=\"$no_source_parts\"",
-            "sudo apt-get \"${ubuntu_only[@]}\" update",
-            "apt-get \"${ubuntu_only[@]}\" install --yes --no-install-recommends",
-            "dpkg-query --listfiles",
-            "--no-recursion --verbatim-files-from",
-            "sha256sum lcov-runtime.tar.gz lcov-runtime.env packages.txt",
-            "name: rust-coverage-lcov-tools",
+            "programs: unit|other\n",
+            "-E 'package(larch-cli) & kind(bin) & test(/::whole_run::/)'",
+            "\"$target/debug/store-git\" whole-run check \"$LARCH_COLLECT_GIT\"",
+            "run: target/llvm-cov-target/debug/store-git check\n",
         ],
     );
-    assert_eq!(coverage.matches("actions/download-artifact@").count(), 1);
+    let after_merge = read(AFTER_MERGE);
+    assert!(after_merge.contains("make check-stored-git\n"));
+    let tests = section(&after_merge, "\n  tests:");
+    assert!(tests.contains("uses: ./.github/actions/rust-coverage"));
+    assert!(tests.contains("RUST_COVERAGE_EXECUTION_ROLE: test-shard"));
+    assert_contains_all(
+        &read(".github/actions/rust-coverage/action.yaml"),
+        &[
+            "steps.coverage-init.outputs.run-tests == 'true' && env.RUST_COVERAGE_EXECUTION_ROLE != 'candidates'",
+            "/debug/store-git\" whole-run check \"$LARCH_COLLECT_GIT\"",
+        ],
+    );
+}
+
+#[test]
+fn the_shards_run_all_programs_that_this_run_built_and_one_report_holds_the_floor() {
+    let workflow = read(".github/workflows/ci.yaml");
+    let programs = read(".github/actions/rust-test-programs/action.yaml");
+    let shards = section(&workflow, "\n  rust-full-shards:");
+    let coverage = section(&workflow, "\n  rust-coverage:");
+
+    // Another run's artifact needs a run ID and a token.
+    for text in [&programs, &shards, &coverage] {
+        assert!(!text.contains("run-id:") && !text.contains("github-token:"));
+    }
+    assert_contains_all(
+        &programs,
+        &[
+            "sha256sum --check --strict \"$part.sha256\"",
+            "test \"$(< \"$source/$part.commit\")\" = \"$GITHUB_SHA\"",
+            "error(\"a test program is in two archives\")",
+            "error(\"test programs: missing ",
+        ],
+    );
+    assert_contains_all(
+        &shards,
+        &[
+            "fail-fast: false\n",
+            "programs: unit|integration|other\n",
+            // A red shard names all its failing tests, not only the first.
+            "cargo nextest run --no-fail-fast",
+            // Tests that share coverage files keep the report from reading one
+            // file for each process.
+            "LLVM_PROFILE_FILE=\"$target/larch-%4m.profraw\"",
+            "--partition \"hash:$COVERAGE_SHARD_INDEX/$COVERAGE_SHARD_COUNT\"",
+            "name: rust-coverage-profiles-shard-${{ matrix.shard }}\n",
+        ],
+    );
+    assert_contains_all(
+        &section(&workflow, "\n  rust-full-policy:"),
+        &[
+            "scripts/larch.sh lint all ",
+            "name: rust-coverage-profiles-policy\n",
+        ],
+    );
     assert_contains_all(
         &coverage,
         &[
             "RUST_COVERAGE_MIN_LINES: \"88.000\"",
-            "pattern: rust-coverage-lcov-*",
-            "tool_root=\"$RUNNER_TEMP/rust-coverage-shards/rust-coverage-lcov-tools\"",
-            "sha256sum --check --strict SHA256SUMS",
-            "test \"$archive_bytes\" -le 67108864",
-            "test \"$archive_entry_count\" -le 16384",
-            "unsafe LCOV runtime archive entry",
-            "lcov: LCOV version 2.0-1",
-            "LCOV_RUNTIME_BIN",
-            "expected_report_count=\"$((RUST_COVERAGE_SHARD_COUNT + 1))\"",
-            "policy_report=\"$shard_root/rust-coverage-lcov-policy/lcov.info\"",
-            "rust-coverage-lcov-shard-$shard_index/lcov.info",
-            "\"$LCOV_RUNTIME_BIN\" --parallel \"$expected_report_count\"",
+            "programs: unit|integration|other\n",
+            "sources=(policy)",
+            "shard <= RUST_COVERAGE_SHARD_COUNT",
+            "-eq \"${#sources[@]}\"",
+            "cargo llvm-cov report --ignore-filename-regex \"$RUST_COVERAGE_IGNORE_REGEX\"",
+            "::error::the coverage report has no line of %s",
             "LC_ALL=C awk -F: -v minimum=\"$RUST_COVERAGE_MIN_LINES\"",
             "malformed || found_records != hit_records || found == 0 || hit > found",
             "rate = 100 * hit / found",
@@ -253,8 +420,6 @@ fn rust_coverage_merges_every_report_with_a_prefetched_pinned_lcov_runtime() {
             "name: rust-coverage-lcov",
         ],
     );
-    assert!(!coverage.contains("apt-get install"));
-    assert!(!coverage.contains("lcov --summary"));
 }
 
 #[test]
@@ -307,11 +472,41 @@ fn read(path: &str) -> String {
 }
 
 const AFTER_MERGE: &str = ".github/workflows/after-merge.yaml";
+const COVERAGE_BUILD: &str = ".github/workflows/rust-coverage-build.yaml";
 const COVERAGE_CACHE_LIMIT: &str = "COVERAGE_TARGET_CACHE_MAX_BYTES: \"2000000000\"";
+
+/// The job that stages the caches prunes the workspace's programs in between, so
+/// what it needs of them has to be taken before.
+#[test]
+fn the_cache_candidates_are_staged_with_an_executable_that_the_prune_leaves() {
+    let action = read(".github/actions/rust-coverage/action.yaml");
+    let steps = action.split("\n    - ").collect::<Vec<_>>();
+    let at = |text: &str| {
+        steps
+            .iter()
+            .position(|step| step.contains(text))
+            .unwrap_or_else(|| panic!("missing {text}"))
+    };
+    let prune = at("name: Prune coverage workspace products");
+    let bundle = at("name: Prepare coverage-built Rust policy bundle");
+    assert!(bundle < prune);
+    assert!(steps[bundle].contains("env.RUST_COVERAGE_EXECUTION_ROLE == 'candidates'"));
+    assert!(!steps[prune].contains("candidates"));
+    let staged = steps
+        .iter()
+        .enumerate()
+        .filter(|(_, step)| step.contains("ci stage-main-cache-candidate"))
+        .collect::<Vec<_>>();
+    assert_eq!(staged.len(), 3);
+    for (index, step) in staged {
+        assert!(index > prune);
+        assert!(step.contains("LARCH_BINARY=\"$RUNNER_TEMP/coverage-larch-preserved\""));
+    }
+}
 
 #[test]
 fn only_the_main_publisher_saves_rust_dependency_caches() {
-    let ci = read(".github/workflows/ci.yaml") + &read(AFTER_MERGE);
+    let ci = read(".github/workflows/ci.yaml") + &read(AFTER_MERGE) + &read(COVERAGE_BUILD);
     let publisher = read(".github/workflows/main-cache-publication.yaml");
     let coverage_action = read(".github/actions/rust-coverage/action.yaml");
 
@@ -388,6 +583,7 @@ fn only_the_main_publisher_saves_rust_dependency_caches() {
 fn rust_dependency_cache_consumers_match_the_published_profile() {
     let mut ci_jobs = jobs(&read(".github/workflows/ci.yaml"));
     ci_jobs.extend(jobs(&read(AFTER_MERGE)));
+    let coverage_builds = jobs(&read(COVERAGE_BUILD));
     let consumers = ci_jobs
         .iter()
         .filter(|(_, job)| job.contains("uses: ./.github/actions/restore-rust-lint-deps"))
@@ -418,9 +614,11 @@ fn rust_dependency_cache_consumers_match_the_published_profile() {
             "rust-lint"
         ]
     );
-    for id in ["rust-full-shards", "rust-full-policy", "tests"] {
-        let (_, job) = ci_jobs
+    for id in ["rust-full-cache-candidates", "tests", "build"] {
+        // The after-merge workflow has a `build` too.
+        let (_, job) = coverage_builds
             .iter()
+            .chain(&ci_jobs)
             .find(|(job_id, _)| job_id == id)
             .unwrap_or_else(|| panic!("missing job {id}"));
         assert_contains_all(
@@ -1181,6 +1379,7 @@ fn a_push_to_main_starts_the_after_merge_checks_and_the_recall_alone() {
             [
                 "github.event_name != 'push'",
                 "github.event_name == 'pull_request'",
+                "github.event_name == 'merge_group'",
                 "github.event_name == 'workflow_dispatch' && ",
                 // That job is skipped on a push.
                 "needs.rust-selection.result == 'success' && ",
@@ -1270,7 +1469,8 @@ fn the_after_merge_tests_keep_the_coverage_floor() {
             .1
             .clone()
     };
-    let shards = job(&ci, "rust-full-shards");
+    let build = job(&jobs(&read(COVERAGE_BUILD)), "build");
+    let report = job(&ci, "rust-coverage");
     let tests = job(&after_merge, "tests");
     for name in [
         "RUST_COVERAGE_MIN_LINES",
@@ -1282,11 +1482,14 @@ fn the_after_merge_tests_keep_the_coverage_floor() {
         "CARGO_LLVM_COV_ARCHIVE_SHA256",
         "CARGO_LLVM_COV_BINARY_SHA256",
     ] {
-        let setting = shards
+        let setting = build
             .lines()
             .find(|line| line.trim_start().starts_with(&format!("{name}: ")))
             .unwrap_or_else(|| panic!("missing {name}"));
         assert_contains_all(&tests, &[&format!("{setting}\n")]);
+        if name.starts_with("RUST_COVERAGE_") {
+            assert_contains_all(&report, &[&format!("{setting}\n")]);
+        }
     }
     assert_contains_all(
         &tests,

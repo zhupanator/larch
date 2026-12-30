@@ -1963,12 +1963,14 @@ fn check_loop_pin(dir: &Path) -> Result<(), String> {
 pub fn check_pin(dir: &Path) -> Result<(), String> {
     let path = dir.join("protocol");
     let found = match fs::read_to_string(&path) {
-        Ok(text) => match text.strip_suffix('\n').unwrap_or(&text) {
-            one if one.parse().is_ok_and(|n: u8| protocol::runs(n) && one == n.to_string()) => {
+        Ok(text) => {
+            let pin = text.strip_suffix('\n').unwrap_or(&text);
+            let exact = |protocol: u8| protocol::runs(protocol) && pin == protocol.to_string();
+            if pin.parse().is_ok_and(exact) {
                 return Ok(());
             }
-            other => format!("holds `{}`", other.escape_debug()),
-        },
+            format!("holds `{}`", pin.escape_debug())
+        }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => "is missing".to_owned(),
         Err(error) => return Err(format!("{}: {error}", path.display())),
     };

@@ -743,8 +743,8 @@ registry of each account in `larch.toml`, and of the session's
 `CLAUDE_CONFIG_DIR`, that isn't the shared one. That registry's marketplace must
 be larch's own, or nothing there is changed. It is refreshed first. The driver
 runs nothing from that registry's cache. Where its executable is missing, a warning
-gives the bootstrap command to run in a terminal, or says that the release there
-isn't whole. The list, read again, decides what moved.
+names the directory and the docs, which give the bootstrap command. The list,
+read again, decides what moved.
 Each install that stays at another version ends in a warning, for whatever reason:
 a missing directory, a failed update or managed scope. So do an install that is
 gone from the list, another marketplace source in a project's settings and an

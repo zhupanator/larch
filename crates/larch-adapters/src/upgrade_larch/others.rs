@@ -10,7 +10,7 @@
 
 use super::{
     Context, INSTALLED_REGISTRY_RELATIVE, LARCH_ID, MARKETPLACE_SOURCE, USER_SCOPE,
-    executable_file, proven_by_preflight, relay,
+    proven_by_preflight, relay,
 };
 use crate::accounts::{read_regular, read_source};
 use larch_core::{
@@ -643,48 +643,14 @@ impl Others {
         let root = config.join(LARCH_CACHE).join(version);
         // One for the home directory is to be removed.
         let is_needed = |it: &Install| !it.is_for_home && it.place(registry).is_ok();
-        if !current.any(is_needed) || root.join("bin/larch").is_file() {
+        let executable = fs::symlink_metadata(root.join("bin/larch"));
+        if !current.any(is_needed) || executable.is_ok_and(|file| file.is_file()) {
             return;
         }
-        let script = root.join("scripts/larch.sh");
-        let manifest = root.join(".claude-plugin/plugin.json");
-        // A link on the way could lead to the files of another release.
-        let real_root = fs::canonicalize(config).map(|it| it.join(LARCH_CACHE).join(version));
-        let is_linked = |path: &Path| {
-            let is_missing = fs::symlink_metadata(path)
-                .is_err_and(|error| error.kind() == io::ErrorKind::NotFound);
-            let real = real_root.as_ref().ok().zip(path.strip_prefix(&root).ok());
-            !is_missing
-                && real.is_none_or(|(root, name)| {
-                    fs::canonicalize(path).ok().as_ref() != Some(&root.join(name))
-                })
-        };
-        let is_direct = ![&script, &manifest, &root.join("bin")]
-            .into_iter()
-            .any(|path| is_linked(path));
-        let manifest = read_regular(&manifest, SETTINGS_BYTES)
-            .ok()
-            .and_then(|text| serde_json::from_slice::<Value>(&text).ok());
-        // The bootstrap installs what the manifest says.
-        let is_whole = is_direct
-            && executable_file(&script)
-            && manifest.is_some_and(|manifest| manifest["version"].as_str() == Some(version));
-        let quoted = |path: &Path| shell_quote(&path.to_string_lossy());
-        let install = if is_whole {
-            format!(
-                "Install it in a terminal outside Claude Code: CLAUDE_PLUGIN_ROOT={} CLAUDE_PLUGIN_DATA={} {} --version",
-                quoted(&root),
-                quoted(&config.join("plugins/data/larch-larch-local")),
-                quoted(&script)
-            )
-        } else {
-            format!(
-                "{} does not hold larch {version} whole, so look at it first.",
-                root.display()
-            )
-        };
+        // The bootstrap checks the directory that it is started for.
         self.warnings.push(format!(
-            "larch's executable is not installed in the plugin registry of {}. Until it is, larch's hooks refuse edits and commands there. {install}",
+            "larch's executable is not installed in {}. Until it is, larch's hooks refuse edits and commands where the plugin registry of {} is used. See Every other install in docs/installation-and-setup.md for the command.",
+            root.display(),
             config.display()
         ));
     }

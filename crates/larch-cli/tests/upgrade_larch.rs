@@ -1152,13 +1152,9 @@ fn an_install_for_the_home_directory_is_named_with_its_repair() {
 fn the_registry_of_another_account_is_upgraded_and_nothing_in_it_is_run() {
     for (state, warned) in [
         ("whole", ""),
-        ("no-executable", "Install it in a terminal outside Claude Code: CLAUDE_PLUGIN_ROOT="),
-        ("fail-late", "Install it in a terminal outside Claude Code: CLAUDE_PLUGIN_ROOT="),
+        ("no-executable", "larch's executable is not installed in "),
+        ("fail-late", "larch's executable is not installed in "),
         ("unmoved", "the update did not move it"),
-        ("other-release", "does not hold larch 2.0.0 whole"),
-        ("linked-scripts", "does not hold larch 2.0.0 whole"),
-        ("linked-bin", "does not hold larch 2.0.0 whole"),
-        ("linked-plugins", "does not hold larch 2.0.0 whole"),
         ("legacy", "its marketplace larch-local is not https://"),
     ] {
         let harness = Harness::new();
@@ -1172,22 +1168,6 @@ fn the_registry_of_another_account_is_upgraded_and_nothing_in_it_is_run() {
             // "unmoved" succeeds and leaves it.
             "no-executable" | "fail-late" | "unmoved" => {
                 fs::remove_file(root.join("bin/larch")).expect("not yet there");
-            }
-            "linked-scripts" | "linked-bin" | "linked-plugins" => {
-                fs::remove_file(root.join("bin/larch")).expect("not yet there");
-                let from = match state {
-                    "linked-scripts" => root.join("scripts"),
-                    "linked-bin" => root.join("bin"),
-                    _ => own.join("plugins/cache"),
-                };
-                let to = own.join("elsewhere");
-                fs::rename(&from, &to).expect("moved");
-                std::os::unix::fs::symlink(&to, &from).expect("link");
-            }
-            "other-release" => {
-                fs::remove_file(root.join("bin/larch")).expect("not yet there");
-                let manifest = root.join(".claude-plugin/plugin.json");
-                fs::write(manifest, r#"{"version":"1.0.0"}"#).expect("manifest");
             }
             "legacy" => fs::write(own.join("legacy"), "").expect("legacy"),
             _ => {}
@@ -1220,10 +1200,10 @@ fn the_registry_of_another_account_is_upgraded_and_nothing_in_it_is_run() {
             .env("CLAUDE_CODE_PLUGIN_CACHE_DIR", "/elsewhere");
         let said = said(&mut command);
         let warned_of = warnings(&said);
-        assert_eq!(warned_of.is_empty(), warned.is_empty(), "{state}: {said}");
         let (failed, others): (Vec<&str>, Vec<_>) =
             warned_of.iter().partition(|line| line.contains("although this went wrong"));
         assert_eq!(failed.len(), if state == "fail-late" { 2 } else { 0 }, "{state}: {said}");
+        assert_eq!(others.is_empty(), warned.is_empty(), "{state}: {said}");
         assert!(others.iter().all(|line| line.contains(warned)), "{state}: {said}");
         assert!(said.contains("user scope, in the plugin registry of "), "{said}");
         let stays = ["legacy", "unmoved"].contains(&state);

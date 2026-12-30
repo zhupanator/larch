@@ -322,12 +322,18 @@ fn verify_skill_called_covers_commit_delta_mode() {
 }
 
 /// `rustc` for the hooks: the real one, and what it built is kept, so that the
-/// next hook gets the same reader. macOS looks at each new program before its
-/// first start, which can take seconds.
+/// next hook that asks for the same, word for word but for where it goes, gets
+/// the same reader. macOS looks at each new program before its first start,
+/// which can take seconds.
 const RUSTC_ONCE: &str = r#"#!/bin/sh
 PATH="${PATH#*:}"
 for output; do :; done
-[ -e "$BUILT_READER" ] || { rustc "$@" && mv "$output" "$BUILT_READER"; } || exit
+asked="$*"
+asked="${asked%"$output"}"
+if [ ! -e "$BUILT_READER" ] || [ "$(cat "$BUILT_READER.asked")" != "$asked" ]; then
+  rustc "$@" && mv "$output" "$BUILT_READER" || exit
+  printf '%s' "$asked" >"$BUILT_READER.asked"
+fi
 ln -s "$BUILT_READER" "$output"
 "#;
 

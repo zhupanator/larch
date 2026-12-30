@@ -957,8 +957,8 @@ normal manual run to publish compiler output.
 ### CI Rust selection trust
 
 The pull-request `rust-selection` job has read-only workflow permissions. The
-checkout action supplies GitHub's tested merge candidate with its last 100
-commits, and a separate checkout supplies the pull-request base. The job uses that base's
+checkout action supplies GitHub's tested merge candidate with its history
+to a depth of 100, and a separate checkout supplies the pull-request base. The job uses that base's
 `scripts/larch.sh` wrapper but does not build an executable there. It restores
 the exact `trusted-main-rust-policy` cache entry, validates its content-derived
 identity, and supplies that executable to the base wrapper's `ci rust-select`

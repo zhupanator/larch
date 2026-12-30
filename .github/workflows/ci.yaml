@@ -414,9 +414,9 @@ jobs:
           persist-credentials: false
           # The typed selector proves ancestry and reads the candidate diff.
           # Supplying history through the checkout action means the workflow
-          # never mutates Git history itself. All branches and tags took 14 s; the
-          # last 100 commits of the tested merge hold the base of any but a very
-          # old pull request. Unavailable proof still selects the full lane.
+          # never mutates Git history itself. All branches and tags took 14 s.
+          # The base is normally the first parent of the tested merge. When it
+          # is out of reach, the missing proof still selects the full lane.
           fetch-depth: 100
           ref: ${{ github.sha }}
       - name: Check out the trusted PR-base selector

@@ -150,7 +150,7 @@ fn the_dependency_check_runs_a_verified_release() {
         .expect("checksum");
     let unpacked = script.find("tar -xzf \"$archive\"").expect("unpack");
     let run = script
-        .find("--manifest-path ./Cargo.toml --locked --all-features check\n")
+        .find("--manifest-path ./Cargo.toml --locked --all-features check")
         .expect("check");
     assert!(verified < unpacked && unpacked < run);
     assert!(read(AFTER_MERGE).contains("arguments: --locked --all-features\n"));

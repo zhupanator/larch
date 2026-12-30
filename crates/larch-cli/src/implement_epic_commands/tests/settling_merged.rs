@@ -594,6 +594,27 @@ mod settling_merged_tests {
         assert_eq!(log.matches("Not reviewed:").count(), 1, "{log}");
     }
 
+    /// A step that its review ended was accepted by nobody, also with a note
+    /// that only looks like an acceptance and its question still listed.
+    #[test]
+    fn a_step_ended_by_its_review_is_not_taken_as_accepted() {
+        let fixture = Fixture::new(ForgeKind::GitHub);
+        lines(fixture.settle());
+        for note in [
+            String::new(),
+            format!("merged unreviewed {} {} accepted q1", fixture.pr, sha('d')),
+        ] {
+            let mut table = fixture.run.table().expect("table");
+            let step = table.get_mut("s1").expect("s1");
+            (step.state, step.review) = (StepState::Done, Review::Agreed);
+            step.note = note;
+            fixture.run.save_table(&table).expect("table");
+            fixture.refuses("it settles an issue step in review");
+            let log = fs::read_to_string(fixture.dir().join("log.md")).unwrap_or_default();
+            assert!(!log.contains("answer: q1"), "{log}");
+        }
+    }
+
     /// The issue closes with the last step that shares it, `clean` takes the
     /// accepted head and no other, and the final report names the commits.
     #[test]

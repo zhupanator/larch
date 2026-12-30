@@ -26,6 +26,10 @@ const HOLD: &str = "hold";
 pub const FAILED_TOO: &str = "failed-too";
 const SIGN_OF_LIFE_S: u64 = 300;
 
+/// Begins a line after a result, before the commit that it is of: a request
+/// can have been for another one first.
+pub const JUDGED: &str = "judged ";
+
 /// Each name with its file's number and the time of its last change, or neither
 /// if it is not there.
 type Stamps = BTreeMap<PathBuf, Option<(u64, i64, i64)>>;
@@ -57,6 +61,17 @@ pub enum Stop {
     /// A check was broken off or lacked something, which says nothing about the
     /// code either. Nothing has to wait for the memory.
     Broken(String),
+    /// Its asker went on to a later commit before the turn came.
+    OnAnother(String),
+}
+
+/// What a worker did.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Worked {
+    /// The request has its result.
+    Ended,
+    /// Nothing: the request has this identity now, which needs another worker.
+    OnAnother(String),
 }
 
 impl From<String> for Stop {
@@ -82,9 +97,10 @@ fn hold(host: &dyn Host, queue: &Queue, limit_kib: u64) -> Result<Option<String>
 
 impl Worker<'_> {
     /// Do the request and write its status. The text is what a waiter prints.
-    pub fn work(&self) -> Result<(), String> {
+    pub fn work(&self) -> Result<Worked, String> {
         let mut found = None;
         let status = match self.validate(&mut found) {
+            Err(Stop::OnAnother(identity)) => return Ok(Worked::OnAnother(identity)),
             Ok(how) => format!("PASS {how}\n"),
             Err(Stop::Failed(why)) => format!("FAIL {why}\n"),
             Err(Stop::Machine(why) | Stop::Broken(why)) => format!("MACHINE {why}\n"),
@@ -99,7 +115,9 @@ impl Worker<'_> {
         }
         self.progress(status.lines().next().unwrap_or_default());
         let line = found.map_or_else(String::new, |line| format!("{line}\n"));
-        self.request.end(&format!("{status}{line}"))?;
+        let commit = &self.wanted.commit;
+        self.request
+            .end(&format!("{status}{JUDGED}{commit}\n{line}"))?;
         if !line.is_empty()
             && let Err(why) = fsevents::keep(self.host, self.queue, &self.request, line.trim_end())
         {
@@ -113,7 +131,7 @@ impl Worker<'_> {
                 Err(why) => self.progress(&format!("removed no old receipts: {why}")),
             }
         }
-        Ok(())
+        Ok(Worked::Ended)
     }
 
     /// Start the check of each pull request that an asker named, once the code
@@ -149,7 +167,6 @@ impl Worker<'_> {
 
     /// `found` gets what is seen of `fseventsd` before the checks.
     fn validate(&self, found: &mut Option<Result<Look, String>>) -> Result<String, Stop> {
-        self.unchanged()?;
         let mut paused = 0;
         self.wait_for_turn(&mut paused)?;
         let look = fsevents::look(self.host);
@@ -301,7 +318,14 @@ impl Worker<'_> {
                 children::stop(self.host, &request.directory)?;
             }
             if mine {
-                break;
+                match self.queue.begin(&self.request)? {
+                    Some(identity) if identity == self.request.identity => break,
+                    Some(identity) => {
+                        self.progress("goes on with a later commit");
+                        return Err(Stop::OnAnother(identity));
+                    }
+                    None => continue,
+                }
             }
             self.sign_of_life("still waiting for its turn");
             self.host.sleep(Duration::from_secs(2));
@@ -447,7 +471,7 @@ impl Worker<'_> {
                 }
             }
             Some(Stop::Failed(why) | Stop::Broken(why)) => self.progress(&why),
-            None => {}
+            None | Some(Stop::OnAnother(_)) => {}
         }
         if failures.is_empty() {
             // Another attempt would run beside what is left of this one.
@@ -640,8 +664,8 @@ mod tests {
         }
     }
 
-    fn result(scene: &Scene, measure: bool) -> String {
-        let worker = Worker {
+    fn worker(scene: &Scene, measure: bool) -> Worker<'_> {
+        Worker {
             host: &scene.host,
             queue: &scene.queue,
             request: scene.request.clone(),
@@ -656,8 +680,11 @@ mod tests {
                 memory_limit_kib: MEMORY_LIMIT_KIB,
             },
             signs: Cell::new((0, 0)),
-        };
-        worker.work().expect("a result");
+        }
+    }
+
+    fn result(scene: &Scene, measure: bool) -> String {
+        worker(scene, measure).work().expect("a result");
         scene.request.status().expect("a status")
     }
 
@@ -681,6 +708,22 @@ mod tests {
         };
         assert_eq!(of("gitleaks detect --source .", &format!("..{COMMIT}")), 2);
         assert_eq!(of("git archive \"$2\"", COMMIT), 2);
+    }
+
+    #[test]
+    fn a_request_whose_asker_went_on_leaves_the_later_commit_to_another_worker() {
+        let scene = scene(false, "");
+        fs::write(scene.request.path("askers/1"), "mine").expect("an asker");
+        fs::write(scene.request.path("wanted"), "later").expect("a later commit");
+        assert_eq!(
+            worker(&scene, false).work(),
+            Ok(Worked::OnAnother("later".to_owned()))
+        );
+        assert_eq!(scene.request.status(), None);
+        assert!(!scene.host.was_asked("gitleaks"));
+        // It keeps its turn, and no third commit takes it.
+        assert!(scene.request.path("began").exists());
+        assert_eq!(scene.queue.renewed("mine", "third"), Ok(None));
     }
 
     #[test]

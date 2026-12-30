@@ -161,6 +161,12 @@ impl<'a> Git<'a> {
         self.git(&["status", "--porcelain", "--untracked-files=normal"])
     }
 
+    /// The branch of the checkout, or nothing if it is on none.
+    pub fn branch(&self) -> Result<String, String> {
+        let name = self.search(&["symbolic-ref", "--quiet", "HEAD"])?;
+        Ok(name.trim_end_matches('\n').to_owned())
+    }
+
     /// The commit and tree, refused unless they are all that the checkout has.
     pub fn checkout(&self) -> Result<Checkout, String> {
         let changes = self.changes()?;

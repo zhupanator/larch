@@ -403,12 +403,12 @@ echo "=== WARN= suppressed in display pass, replayed once in parse ==="
 D_WARN="$TMP/warn-dedup"
 mkdir -p "$D_WARN"
 _disp_only=$(DISPLAY_ONLY=1 apply_step3_handoff "$D_WARN" $'WARN=some-warning\nLOOP_STATUS=complete\n' 0)
-if command grep -Fq 'WARN=' <<< "$_disp_only"; then
+if grep -Fq 'WARN=' <<< "$_disp_only"; then
     fail 'WARN= should be suppressed from display pass output'
 else
     pass 'WARN= suppressed in display pass'
 fi
-if command grep -Fq 'LOOP_STATUS=' <<< "$_disp_only"; then
+if grep -Fq 'LOOP_STATUS=' <<< "$_disp_only"; then
     fail 'LOOP_STATUS= should be suppressed from display pass output'
 else
     pass 'LOOP_STATUS= suppressed from display pass'
@@ -420,7 +420,7 @@ if [[ "$_warn_count" -eq 1 ]]; then
 else
     fail "WARN= should appear exactly once in full handoff output; got $_warn_count"
 fi
-if command grep -Fq 'WARN=some-warning' <<< "$_warn_handoff_out"; then
+if grep -Fq 'WARN=some-warning' <<< "$_warn_handoff_out"; then
     pass 'WARN=some-warning value preserved in parse replay'
 else
     fail 'WARN=some-warning missing from parse replay output'
@@ -430,7 +430,7 @@ echo "=== non-KV breadcrumb printed in display pass ==="
 D_DISP="$TMP/display-pass"
 mkdir -p "$D_DISP"
 _disp2_out=$(apply_step3_handoff "$D_DISP" $'**⚠ cap-reached breadcrumb**\nLOOP_STATUS=cap-reached\n' 0; printf 'LOOP_STATUS_END=%s\n' "${LOOP_STATUS:-}")
-if command grep -Fq '**⚠ cap-reached breadcrumb**' <<< "$_disp2_out"; then
+if grep -Fq '**⚠ cap-reached breadcrumb**' <<< "$_disp2_out"; then
     pass 'non-KV breadcrumb printed in display pass'
 else
     fail 'non-KV breadcrumb should appear in display pass'

@@ -55,11 +55,12 @@ use std::{
     env,
     ffi::{OsStr, OsString},
     fs::{self, File},
-    io::{BufRead as _, BufReader, Write as _},
+    io::{BufRead as _, BufReader, ErrorKind, Read as _, Write as _},
     os::{
-        fd::AsFd,
+        fd::{AsFd, OwnedFd},
         unix::{
             fs::PermissionsExt as _,
+            net::UnixStream,
             process::{CommandExt as _, ExitStatusExt as _},
         },
     },
@@ -93,7 +94,11 @@ const IDENTITY_CAPTURE_SLEEP: Duration = Duration::from_millis(50);
 const CHILD_REAP_TIMEOUT: Duration = Duration::from_secs(5);
 const DAEMON_STATUS_READ_GRACE: Duration = Duration::from_secs(1);
 const DAEMON_STATUS_READ_POLL: Duration = Duration::from_millis(10);
+/// Between two looks at a worker that is about to end.
+const WORKER_END_POLL: Duration = Duration::from_millis(5);
 const MIN_POLL_SLEEP: f64 = 0.05;
+/// Between two looks of a pausing wait at the job's result, which start nothing.
+const RESULT_POLL: Duration = Duration::from_millis(50);
 const STOP_POLL: Duration = Duration::from_millis(100);
 const DAEMON_CALLER: &str = "bgjob-daemon";
 const REAP_CALLER: &str = "bgjob-reap";
@@ -113,7 +118,25 @@ const DISPLACED: &str = "registry-displaced";
 
 struct SpawnedWorker {
     child: Child,
-    gate: Option<ChildStdin>,
+    /// The daemon's end of the worker's stdin. It opens the worker's gate, and
+    /// reads as ended once the worker is gone.
+    gate: UnixStream,
+}
+
+impl SpawnedWorker {
+    /// Pause for `limit`, or until the worker is gone.
+    ///
+    /// The kernel closes a worker's files a moment before it can be reaped, so
+    /// one whose files are closed already gets a short pause.
+    fn pause(&mut self, host: &dyn ProcessIdentityHost, limit: Duration) {
+        if limit.is_zero() || self.gate.set_read_timeout(Some(limit)).is_err() {
+            return host.sleep(limit);
+        }
+        match self.gate.read(&mut [0]) {
+            Err(error) if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
+            _ => host.sleep(limit.min(WORKER_END_POLL)),
+        }
+    }
 }
 
 struct SpawnedDaemonMonitor {
@@ -1551,7 +1574,7 @@ fn daemon_body(spec: &JobSpec, gate: LaunchGate) -> Result<(), String> {
     phase_barrier("after-acknowledgement").map_err(|error| one_line(&error))?;
     let _ = fs::remove_file(&startup);
     drop(slot);
-    match monitor(spec, &mut worker.child, &mut entry, &registry, &host) {
+    match monitor(spec, &mut worker, &mut entry, &registry, &host) {
         Ok(()) => Ok(()),
         Err(message) => {
             // Registration succeeded before the gate opened. A later error
@@ -1690,11 +1713,12 @@ fn kill_direct_child_group(child: &mut Child) {
 
 fn spawn_job(spec: &JobSpec, stdout: File, stderr: File) -> std::io::Result<SpawnedWorker> {
     let executable = env::current_exe()?;
+    let (gate, theirs) = UnixStream::pair()?;
     let mut command = without_credentials(Command::new(executable), Needs::NestedLarch); // lint-subprocess-via-runner: ok the detached worker intentionally owns the long-running job process group
     command
         .args(["bgjob", "start"])
         .args(&spec.command)
-        .stdin(Stdio::piped())
+        .stdin(Stdio::from(OwnedFd::from(theirs)))
         .stdout(Stdio::from(stdout))
         .stderr(Stdio::from(stderr))
         .env_remove(ENV_DAEMON_ROLE)
@@ -1704,23 +1728,14 @@ fn spawn_job(spec: &JobSpec, stdout: File, stderr: File) -> std::io::Result<Spaw
         .env(ENV_WORKER_TMPDIR, &spec.tmpdir)
         .env(ENV_WORKER_STEP, &spec.step);
     command.process_group(0);
-    let mut child = command.spawn()?;
-    let gate = child
-        .stdin
-        .take()
-        .ok_or_else(|| std::io::Error::other("worker gate unavailable"))?;
-    Ok(SpawnedWorker {
-        child,
-        gate: Some(gate),
-    })
+    let child = command.spawn()?;
+    Ok(SpawnedWorker { child, gate })
 }
 
 fn release_worker(worker: &mut SpawnedWorker) -> Result<(), String> {
-    let Some(mut gate) = worker.gate.take() else {
-        return Err("worker-gate-unavailable".to_owned());
-    };
-    gate.write_all(WORKER_GATE.as_bytes())
-        .and_then(|()| gate.flush())
+    worker
+        .gate
+        .write_all(WORKER_GATE.as_bytes())
         .map_err(|error| one_line(&error))
 }
 
@@ -1942,7 +1957,7 @@ fn worker_result_token(spec: &JobSpec, status: std::process::ExitStatus) -> Stri
 
 fn monitor(
     spec: &JobSpec,
-    child: &mut Child,
+    worker: &mut SpawnedWorker,
     entry: &mut RegistryEntry,
     registry: &Path,
     host: &SystemProcessIdentityHost,
@@ -1970,7 +1985,7 @@ fn monitor(
         // the real missing-pid recovery window `wait` must handle without a
         // process panic or a silent terminal-envelope loss.
         phase_barrier("before-worker-reap").map_err(|error| one_line(&error))?;
-        match child.try_wait() {
+        match worker.child.try_wait() {
             Ok(Some(status)) => {
                 phase_barrier("after-leader-exit").map_err(|error| one_line(&error))?;
                 break (
@@ -2010,13 +2025,13 @@ fn monitor(
                 BGJOB_WAIT_LEASE_TTL_S,
                 step.wall_time_s,
             ) {
-                host.sleep(poll);
+                worker.pause(host, poll);
                 continue;
             }
             append_orphan_diagnostic(spec, validation, step.owner_failure_count);
             break (MonitorTerminal::Teardown(BGJOB_RC_ORPHANED), elapsed);
         }
-        host.sleep(poll);
+        worker.pause(host, poll);
     };
     let (rc_token, teardown_reason) = match terminal {
         MonitorTerminal::Exited(rc) => (rc, "child-exited"),
@@ -2034,7 +2049,7 @@ fn monitor(
         reason: teardown_reason,
         caller: DAEMON_CALLER,
     };
-    let ended = end_job(host, child, entry, registry, &request);
+    let ended = end_job(host, &mut worker.child, entry, registry, &request);
     if let Err(reason) = ended {
         append_teardown_diagnostic(spec, teardown_reason, &reason);
         // Retain the registry and omit a terminal result: daemon-death
@@ -2242,9 +2257,10 @@ fn wait_once(
     let deadline = host.monotonic_now().saturating_add(chunk);
     let hard_deadline =
         deadline.saturating_add(Duration::from_secs(BGJOB_WAIT_HARD_DEADLINE_GRACE_S));
+    let result = || read_completed_result(&tmpdir, &result_path, &step);
     let pause = || {
         let left = deadline.saturating_sub(host.monotonic_now());
-        host.sleep(poll_sleep(parsed.poll_interval_s, left));
+        pause_for_result(host, parsed.poll_interval_s, left, &|| result().is_some());
     };
     // The first look at the daemon has the hard deadline, so that a wait of no
     // seconds still sees one that is dead. Each later one ends with the wait.
@@ -2260,7 +2276,7 @@ fn wait_once(
         // Refresh before every poll so an ephemeral start-time owner cannot
         // orphan a job the orchestrator is still waiting on (#8639).
         refresh_wait_lease(&tmpdir, &step).map_err(|error| one_line(&error))?;
-        let completed = read_completed_result(&tmpdir, &result_path, &step);
+        let completed = result();
         let (registry, row) = read_for_at(&tmpdir, &step, run_id.as_deref(), registry_root)
             .map_err(|error| one_line(&error))?;
         let entry = match row {
@@ -2395,6 +2411,28 @@ fn startup_marker_live(tmpdir: &Path, step: &str) -> bool {
         return false;
     };
     startup_in_progress(&rows, step, epoch_now())
+}
+
+/// Sleep until the next look, or until the completed result is there. One that
+/// was there before is no reason to go on: that needs something else to change.
+fn pause_for_result(
+    host: &dyn ProcessIdentityHost,
+    poll_interval_s: f64,
+    left: Duration,
+    is_complete: &dyn Fn() -> bool,
+) {
+    let mut rest = poll_sleep(poll_interval_s, left);
+    if is_complete() {
+        return host.sleep(rest);
+    }
+    while !rest.is_zero() {
+        let part = rest.min(RESULT_POLL);
+        host.sleep(part);
+        if is_complete() {
+            return;
+        }
+        rest -= part;
+    }
 }
 
 fn poll_sleep(poll_interval_s: f64, left: Duration) -> Duration {
@@ -2701,13 +2739,13 @@ fn stop_entry_with(
 #[cfg(test)]
 mod tests {
     use super::{
-        CAFFEINATE_PATH, JobStop, MIN_POLL_SLEEP, StartArguments, WaitArguments, build_spec,
-        daemon_arguments, dead_rows, done_rows, finish_start, inherited_owner, kill_and_reap,
-        one_line, open_verified_log, owner_from_rows, owner_rows, parse_start, parse_wait,
-        parse_write_merge_result_env, poll_sleep, read_completed_result, read_merge_text,
-        read_result, reap_entries, remove_result_residue, stop_entry_with,
-        validate_worker_program_with_path, wait_once, wait_output_at, wait_rows, wall_epoch,
-        worker_command_for, write_result,
+        CAFFEINATE_PATH, JobStop, MIN_POLL_SLEEP, RESULT_POLL, StartArguments, WaitArguments,
+        build_spec, daemon_arguments, dead_rows, done_rows, finish_start, inherited_owner,
+        kill_and_reap, one_line, open_verified_log, owner_from_rows, owner_rows, parse_start,
+        parse_wait, parse_write_merge_result_env, pause_for_result, poll_sleep,
+        read_completed_result, read_merge_text, read_result, reap_entries, remove_result_residue,
+        stop_entry_with, validate_worker_program_with_path, wait_once, wait_output_at, wait_rows,
+        wall_epoch, worker_command_for, write_result,
     };
     use larch_core::{
         BGJOB_ELAPSED_KEY, BGJOB_RC_KEY, BGJOB_WAIT_DEFAULT_CHUNK_S, BGJOB_WAIT_MAX_CHUNK_S,
@@ -2845,6 +2883,25 @@ mod tests {
         assert_eq!(output, wait_rows(limit));
         assert_eq!(host.monotonic_now(), Duration::from_secs(10));
         assert!(row.exists() && host.signals().is_empty());
+    }
+
+    /// A pause ends early for a result that came during it alone (#10263).
+    #[test]
+    fn a_pause_ends_with_the_result_that_comes_during_it() {
+        let limit = Duration::from_millis(1025);
+        let left = Duration::from_secs(30);
+        for (complete_from, slept) in [
+            (Duration::from_millis(1), RESULT_POLL),
+            (Duration::from_millis(60), RESULT_POLL * 2),
+            (Duration::ZERO, limit),
+            (Duration::MAX, limit),
+        ] {
+            let host = FakeProcessHost::new(&[]);
+            pause_for_result(&host, 1.025, left, &|| {
+                host.monotonic_now() >= complete_from
+            });
+            assert_eq!(host.monotonic_now(), slept, "{complete_from:?}");
+        }
     }
 
     /// #10074: probes that pass their time limit under heavy load neither keep

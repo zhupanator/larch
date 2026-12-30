@@ -272,11 +272,12 @@ impl<'a> JobGroups<'a> {
                 .saturating_add(request.grace.saturating_sub(spent))
         });
         let mut worker = validate_process_identity_with_policy(host, self.worker, self.policy);
+        let mut is_early = false;
         if worker.ok && !self.asked.contains(&self.worker.pgid) {
             worker = self.ask_worker(host, request)?;
             if worker.ok && !self.asked.contains(&self.worker.pgid) {
                 // The TERM was not delivered: the next look may ask again.
-                self.rest(host, None);
+                is_early = self.rest(host, None);
                 look = self.look(host);
             }
         }
@@ -285,7 +286,6 @@ impl<'a> JobGroups<'a> {
         }
         let asking = host.monotonic_now();
         let mut unverified = 0;
-        let mut is_early = false;
         had_one_more = false;
         loop {
             tick();
@@ -920,7 +920,7 @@ fn is_alive(
 mod tests {
     use super::{
         EVIDENCE_NOT_STORED, JOB_GROUPS_POLL, JobGroups, JobStopRequest, ProcessRow,
-        STOP_TIME_LIMIT, TABLE_UNREADABLE, TERMINATE_CONFIRM_TIMEOUT,
+        STOP_TIME_LIMIT, TABLE_UNREADABLE, TERMINATE_CONFIRM_TIMEOUT, rest_until_gone,
     };
     use crate::{
         IdentityProbeOutput, ProcessBirthIdentity, ProcessBirthIdentityProbeOutput,
@@ -1354,33 +1354,56 @@ mod tests {
 
     #[test]
     fn a_pause_that_ends_early_costs_neither_looks_nor_a_groups_time_to_be_verified() {
-        // The worker's group ends at once. The CLI's can't be verified before the
-        // look after the third full pause.
-        let table = job(Some(0), None);
-        let (worker, daemon) = (table.identity(WORKER), table.identity(DAEMON));
+        // The worker's group ends at once, of the TERM or by itself when that isn't
+        // delivered. The CLI's can't be verified before the look after the third full
+        // pause.
         let from = Duration::from_millis(1);
-        table
-            .birthless
-            .set(Some((CLI, from, JOB_GROUPS_POLL * 5 / 2)));
-        assert_eq!(table.stop(&worker, &daemon), "terminated");
-        assert_eq!(table.signaled(), [(WORKER, Term), (CLI, Term), (CLI, Kill)]);
+        for is_delivered in [true, false] {
+            let table = job(Some(0), None);
+            let (worker, daemon) = (table.identity(WORKER), table.identity(DAEMON));
+            table
+                .birthless
+                .set(Some((CLI, from, JOB_GROUPS_POLL * 5 / 2)));
+            let mut expected = vec![(CLI, Term), (CLI, Kill)];
+            if is_delivered {
+                expected.insert(0, (WORKER, Term));
+            } else {
+                table.undeliverable.set(Some((Term, from)));
+                for process in &mut table.processes.borrow_mut()[2..4] {
+                    process.ends_at = Some(from);
+                }
+            }
+            assert_eq!(table.stop(&worker, &daemon), "terminated", "{is_delivered}");
+            assert_eq!(table.signaled(), expected);
+        }
 
-        // As long as somebody of each group lives, or the table can't be read, or
-        // the kernel doesn't tell who lives, no look comes before its time.
-        // One that can't verify somebody reads the table twice.
-        for case in ["alive", "unreadable", "refused"] {
+        // Only the kernel's word that somebody is gone ends a pause early.
+        for (is_refused, is_alive) in [(true, true), (false, true), (false, false)] {
+            let table = job(None, None);
+            if is_refused {
+                table
+                    .birthless
+                    .set(Some((CLI, Duration::ZERO, Duration::MAX)));
+            }
+            if !is_alive {
+                table.remove(&[CLI]);
+            }
+            let is_early = rest_until_gone(&table, &[vec![CLI]], JOB_GROUPS_POLL);
+            assert_eq!(is_early, !is_alive, "refused: {is_refused}");
+            assert_eq!(table.now.get() < JOB_GROUPS_POLL, !is_alive);
+        }
+
+        // As long as somebody of each group lives, or the table can't be read, no look
+        // comes before its time.
+        for case in ["alive", "unreadable"] {
             let table = job(None, None);
             let (worker, daemon) = (table.identity(WORKER), table.identity(DAEMON));
             table.processes.borrow_mut()[2].ends_after = None;
-            match case {
-                "unreadable" => table.unreadable.set(true),
-                "refused" => table.birthless.set(Some((WORKER, from, Duration::MAX))),
-                _ => {}
-            }
+            table.unreadable.set(case == "unreadable");
             let time = JOB_GROUPS_POLL * 20;
             let _ = table.stop_within(&worker, &daemon, Some(time));
             assert!(
-                (15..=45).contains(&table.looks.get()),
+                (15..=30).contains(&table.looks.get()),
                 "{case}: {}",
                 table.looks.get()
             );

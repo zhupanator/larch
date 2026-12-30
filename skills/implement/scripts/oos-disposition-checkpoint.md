@@ -81,7 +81,7 @@ An invalid command line with no recoverable `--implement-tmpdir` prints usage on
 Rust unit tests in `crates/larch-cli/src/oos_commands.rs` cover input resolution, carve-outs, gate refusal, run identity, design export, security-sidecar state, and logging. Core unit tests in `crates/larch-core/src/issue/oos_disposition.rs` and `crates/larch-core/src/issue/oos_record.rs` cover gate semantics and record parsing. `skills/implement/scripts/test-oos-disposition-gate.sh` covers only the two thin wrappers' plugin-root selection, root entrypoint, arguments, exit status, stdout, and stderr.
 
 ```text
-cargo test --locked --package larch-cli --bin larch oos_commands::tests
+cargo test --locked --package larch-cli --lib oos_commands::tests
 cargo test --locked --package larch-core --lib issue::oos_disposition::tests
 cargo test --locked --package larch-core --lib issue::oos_record::tests
 make oos-disposition-gate-bash-harness

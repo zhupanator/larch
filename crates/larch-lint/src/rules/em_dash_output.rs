@@ -51,6 +51,10 @@ impl Rule for EmDashOutputRule {
         RuleDispatchPriority::Early
     }
 
+    fn checks_each_file_alone(&self) -> bool {
+        true
+    }
+
     fn check(&self, repository: &Repository) -> Result<RuleOutput, LintError> {
         let mut findings = Vec::new();
         let markdown = PathSelector::new(&["skills/**/*.md", "agents/**/*.md"], &[])?;

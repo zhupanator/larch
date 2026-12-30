@@ -176,5 +176,5 @@ repositories, so they never touch the repository's real
 `.claude/hook-audit.log`:
 
 ```bash
-cargo test --locked --package larch-cli --bin larch hook_commands::tests::audit_
+cargo test --locked --package larch-cli --lib hook_commands::tests::audit_
 ```

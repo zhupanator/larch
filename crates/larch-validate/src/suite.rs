@@ -40,7 +40,7 @@ pub const LIST: [&str; 9] = [
 /// The programs that take long, the longest first. They get all threads that a
 /// program may have. A name that no longer fits costs time and nothing else.
 const LONGEST: [&str; 3] = [
-    "larch-cli/larch",
+    "larch-cli/larch_cli",
     "larch-cli/integration",
     "larch-adapters/integration",
 ];
@@ -523,7 +523,7 @@ mod tests {
         let all = [
             "core/core-1",
             "larch-cli/integration-2",
-            "larch-cli/larch-3",
+            "larch-cli/larch_cli-3",
         ];
         let (home, steps) = listed(&messages(&all), &printed(&all), 16);
         let steps = steps.expect("programs");
@@ -534,7 +534,7 @@ mod tests {
         assert_eq!(
             started,
             [
-                ("larch-cli/larch-3", 8),
+                ("larch-cli/larch_cli-3", 8),
                 ("larch-cli/integration-2", 8),
                 ("core/core-1", 4),
                 ("doctests", 4)
@@ -596,7 +596,7 @@ mod tests {
 
     #[test]
     fn whoever_wants_one_test_at_a_time_gets_that() {
-        let all = ["larch-cli/larch-3", "core/core-1"];
+        let all = ["larch-cli/larch_cli-3", "core/core-1"];
         let (_home, steps) = listed(&messages(&all), &printed(&all), 1);
         let steps = steps.expect("programs");
         assert!(steps.iter().all(|step| step.kind.threads() == 1));

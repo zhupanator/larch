@@ -1346,7 +1346,7 @@
 {"path":"skills/implement/scripts/step-8-ship.sh","kind":"path_exists","id":"ported _structure_implement_specialized.py:295 [f0bf5fe330]"}
 {"path":"skills/implement/scripts/step-8-ship.sh","kind":"contains","needle":"scripts/larch.sh","id":"ported _structure_implement_specialized.py:94 [3308efac2f]"}
 {"path":"skills/implement/scripts/step-8-ship.sh","kind":"contains","needle":"implement step-8-ship \"$@\"","id":"ported _structure_implement_specialized.py:94 [a0755941e6]"}
-{"path":"skills/implement/scripts/test-oos-disposition-gate.md","kind":"contains","needle":"cargo test --locked --package larch-cli --bin larch oos_commands::tests","id":"ported _structure_implement_specialized.py:94 [4616d9503a]"}
+{"path":"skills/implement/scripts/test-oos-disposition-gate.md","kind":"contains","needle":"cargo test --locked --package larch-cli --lib oos_commands::tests","id":"ported _structure_implement_specialized.py:94 [4616d9503a]"}
 {"path":"skills/implement/scripts/test-oos-disposition-gate.md","kind":"contains","needle":"$CLAUDE_PLUGIN_ROOT/scripts/larch.sh","id":"ported _structure_implement_specialized.py:94 [80438a08a0]"}
 {"path":"skills/implement/scripts/write-final-report.md","kind":"path_exists","id":"ported _structure_implement_specialized.py:979 [4c7208b523]"}
 {"path":"skills/implement/scripts/write-final-report.md","kind":"contains","needle":"explicit `manifest.json` `steps_ran.step9a1=true` is valid only together with that file","id":"ported _structure_implement_specialized.py:98 [112afcb914]"}

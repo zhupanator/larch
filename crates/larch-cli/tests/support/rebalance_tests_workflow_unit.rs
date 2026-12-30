@@ -140,6 +140,13 @@ fn build(directory: &Path) {
         shard: [1]
     env:
       COVERAGE_SHARD_COUNT: "1"
+  # The tests of another build.
+  rust-full-other-shards:
+    strategy:
+      matrix:
+        shard: [1, 2, 3]
+    env:
+      COVERAGE_SHARD_COUNT: "3"
   rust-full-policy:
   rust-partial:
   rust-skip:
@@ -447,6 +454,14 @@ fn rust_workflow_shard_count_rewrite_updates_the_three_lockstep_fields() {
     assert!(rewritten.contains("shard: [1, 2, 3, 4]"));
     assert!(rewritten.contains("COVERAGE_SHARD_COUNT: \"4\""));
     assert!(rewritten.contains("RUST_COVERAGE_SHARD_COUNT: \"4\""));
+    // The shards of the other builds stay.
+    assert!(rewritten.contains("shard: [1, 2, 3]\n    env:\n      COVERAGE_SHARD_COUNT: \"3\""));
+
+    let real = include_str!("../../../../.github/workflows/ci.yaml");
+    let count = rust_workflow_shard_count(real).expect("the shards of this repository");
+    let other = if count == 1 { 2 } else { count - 1 };
+    let resized = rewrite_rust_workflow_shard_count(real, other).expect("resize");
+    assert_eq!(rust_workflow_shard_count(&resized), Ok(other));
 }
 
 #[test]

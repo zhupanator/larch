@@ -5,13 +5,13 @@
 unset IMPLEMENT_TMPDIR DESIGN_TMPDIR REVIEW_TMPDIR RESEARCH_TMPDIR SESSION_TMPDIR
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd -P)"
-SKILL="$ROOT/skills/implement/SKILL.md"
-INVARIANTS_REF="$ROOT/skills/implement/references/architectural-invariants-present.md"
-PRESENT_REF="$ROOT/skills/implement/references/architectural-guidelines-present.md"
-INVARIANTS_WRITE_COMPOSE_MD="$ROOT/skills/implement/scripts/step-architectural-invariants-write-compose.md"
-CONFLICT_REF="$ROOT/skills/implement/references/conflict-resolution.md"
-EXIT_MATRIX_REF="$ROOT/skills/implement/references/ship-pr-exit-matrix.md"
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd -P)"
+SKILL="$REPO_ROOT/skills/implement/SKILL.md"
+INVARIANTS_REF="$REPO_ROOT/skills/implement/references/architectural-invariants-present.md"
+PRESENT_REF="$REPO_ROOT/skills/implement/references/architectural-guidelines-present.md"
+INVARIANTS_WRITE_COMPOSE_MD="$REPO_ROOT/skills/implement/scripts/step-architectural-invariants-write-compose.md"
+CONFLICT_REF="$REPO_ROOT/skills/implement/references/conflict-resolution.md"
+EXIT_MATRIX_REF="$REPO_ROOT/skills/implement/references/ship-pr-exit-matrix.md"
 TMPDIR="${TMPDIR:-/tmp}/larch-guidelines-step-$$"
 rm -rf "$TMPDIR"
 mkdir -p "$TMPDIR"
@@ -70,7 +70,7 @@ not_contains "$EXIT_MATRIX_REF" 'after all listed writers succeed' 'exit matrix 
 
 ASSESSMENT="$TMPDIR/architectural-guideline-assessment-draft.md"
 printf 'Consulted ARCHITECTURAL_GUIDELINES.md; no deviations identified.\n' > "$ASSESSMENT"
-HEAD_SHA="$(git -C "$ROOT" rev-parse HEAD)"
+HEAD_SHA="$(git -C "$REPO_ROOT" rev-parse HEAD)"
 cat > "$TMPDIR/architectural-guideline-materialize.env" <<EOF
 STATUS=present
 HEAD_SHA=$HEAD_SHA
@@ -84,9 +84,9 @@ printf '' > "$TMPDIR/architectural-guideline-materialized-diff.txt"
 printf 'legacy staged\n' > "$TMPDIR/architectural-guideline-staged-assessment.md"
 printf 'legacy drop\n' > "$TMPDIR/architectural-guideline-drop-notice.txt"
 (
-  cd "$ROOT"
-  IMPLEMENT_TMPDIR="$TMPDIR" CLAUDE_PLUGIN_ROOT="$ROOT" \
-    "$ROOT/skills/implement/scripts/step-architectural-guidelines-write-compose.sh" architectural-guideline-assessment-draft.md clean >/dev/null
+  cd "$REPO_ROOT"
+  IMPLEMENT_TMPDIR="$TMPDIR" CLAUDE_PLUGIN_ROOT="$REPO_ROOT" \
+    "$REPO_ROOT/skills/implement/scripts/step-architectural-guidelines-write-compose.sh" architectural-guideline-assessment-draft.md clean >/dev/null
 )
 
 test -f "$TMPDIR/architectural-guideline-note.md"
@@ -97,8 +97,8 @@ cmp "$ASSESSMENT" "$TMPDIR/architectural-guideline-note.md"
 grep -Fxq "ASSESSMENT_KIND=clean" "$TMPDIR/architectural-guideline-note.meta.env"
 
 # The retained wrapper also accepts an absolute assessment path under the run tmpdir.
-IMPLEMENT_TMPDIR="$TMPDIR" CLAUDE_PLUGIN_ROOT="$ROOT" \
-  "$ROOT/skills/implement/scripts/step-architectural-guidelines-write-compose.sh" "$ASSESSMENT" clean >/dev/null
+IMPLEMENT_TMPDIR="$TMPDIR" CLAUDE_PLUGIN_ROOT="$REPO_ROOT" \
+  "$REPO_ROOT/skills/implement/scripts/step-architectural-guidelines-write-compose.sh" "$ASSESSMENT" clean >/dev/null
 cmp "$ASSESSMENT" "$TMPDIR/architectural-guideline-note.md"
 
 MISSING_OUTCOME_TMP="$TMPDIR/missing-outcome"
@@ -106,8 +106,8 @@ mkdir -p "$MISSING_OUTCOME_TMP"
 cp "$TMPDIR/architectural-guideline-materialize.env" "$MISSING_OUTCOME_TMP/architectural-guideline-materialize.env"
 printf 'Consulted ARCHITECTURAL_GUIDELINES.md; no deviations identified.\n' > "$MISSING_OUTCOME_TMP/draft.md"
 set +e
-IMPLEMENT_TMPDIR="$MISSING_OUTCOME_TMP" CLAUDE_PLUGIN_ROOT="$ROOT" \
-  "$ROOT/skills/implement/scripts/step-architectural-guidelines-write-compose.sh" draft.md >/dev/null
+IMPLEMENT_TMPDIR="$MISSING_OUTCOME_TMP" CLAUDE_PLUGIN_ROOT="$REPO_ROOT" \
+  "$REPO_ROOT/skills/implement/scripts/step-architectural-guidelines-write-compose.sh" draft.md >/dev/null
 missing_outcome_rc=$?
 set -e
 test "$missing_outcome_rc" -eq 7
@@ -128,9 +128,9 @@ printf '' > "$TMPDIR/architectural-invariant-materialized-diff.txt"
 printf 'legacy staged\n' > "$TMPDIR/architectural-invariant-staged-assessment.md"
 printf 'legacy drop\n' > "$TMPDIR/architectural-invariant-drop-notice.txt"
 (
-  cd "$ROOT"
-  IMPLEMENT_TMPDIR="$TMPDIR" CLAUDE_PLUGIN_ROOT="$ROOT" \
-    "$ROOT/skills/implement/scripts/step-architectural-invariants-write-compose.sh" architectural-invariant-assessment-draft.md clean >/dev/null
+  cd "$REPO_ROOT"
+  IMPLEMENT_TMPDIR="$TMPDIR" CLAUDE_PLUGIN_ROOT="$REPO_ROOT" \
+    "$REPO_ROOT/skills/implement/scripts/step-architectural-invariants-write-compose.sh" architectural-invariant-assessment-draft.md clean >/dev/null
 )
 
 test -f "$TMPDIR/architectural-invariant-note.md"
@@ -144,16 +144,16 @@ grep -Fxq "ASSESSED_HEAD_SHA=$HEAD_SHA" "$TMPDIR/architectural-invariant-note.me
 grep -Fxq "INVARIANTS_STATUS=present" "$TMPDIR/architectural-invariant-note.meta.env"
 grep -Fxq "ASSESSMENT_KIND=clean" "$TMPDIR/architectural-invariant-note.meta.env"
 
-IMPLEMENT_TMPDIR="$TMPDIR" CLAUDE_PLUGIN_ROOT="$ROOT" \
-  "$ROOT/skills/implement/scripts/step-architectural-invariants-write-compose.sh" "$INVARIANT_ASSESSMENT" clean >/dev/null
+IMPLEMENT_TMPDIR="$TMPDIR" CLAUDE_PLUGIN_ROOT="$REPO_ROOT" \
+  "$REPO_ROOT/skills/implement/scripts/step-architectural-invariants-write-compose.sh" "$INVARIANT_ASSESSMENT" clean >/dev/null
 cmp "$INVARIANT_ASSESSMENT" "$TMPDIR/architectural-invariant-note.md"
 
 set +e
-IMPLEMENT_TMPDIR="$TMPDIR" CLAUDE_PLUGIN_ROOT="$ROOT" \
-  "$ROOT/skills/implement/scripts/step-architectural-guidelines-write-compose.sh" >/dev/null 2>&1
+IMPLEMENT_TMPDIR="$TMPDIR" CLAUDE_PLUGIN_ROOT="$REPO_ROOT" \
+  "$REPO_ROOT/skills/implement/scripts/step-architectural-guidelines-write-compose.sh" >/dev/null 2>&1
 missing_guideline_arg_rc=$?
-IMPLEMENT_TMPDIR="$TMPDIR" CLAUDE_PLUGIN_ROOT="$ROOT" \
-  "$ROOT/skills/implement/scripts/step-architectural-invariants-write-compose.sh" >/dev/null 2>&1
+IMPLEMENT_TMPDIR="$TMPDIR" CLAUDE_PLUGIN_ROOT="$REPO_ROOT" \
+  "$REPO_ROOT/skills/implement/scripts/step-architectural-invariants-write-compose.sh" >/dev/null 2>&1
 missing_invariant_arg_rc=$?
 set -e
 test "$missing_guideline_arg_rc" -ne 0

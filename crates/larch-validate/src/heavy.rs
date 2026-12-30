@@ -126,7 +126,7 @@ pub fn run(
         memory_limit_kib: HEAVY_LIMIT_KIB,
         say: &|_| last.set(host.now()),
         programs: &|_| Err("a heavy run lists no test programs".to_owned().into()),
-        places: 0,
+        threads: 0,
         goes_on: &|_| {
             stopped_late.set(over(host.now()));
             wanted() && !stopped_late.get()

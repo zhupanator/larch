@@ -165,7 +165,7 @@ pub fn run(
         memory_limit_kib,
         say: &|line| println!("{line}"),
         programs: &|_| Err("no step here lists test programs".to_owned().into()),
-        places: TEST_THREADS,
+        threads: TEST_THREADS,
         goes_on: &|_| true,
     };
     println!("logs: {}", directory.display());

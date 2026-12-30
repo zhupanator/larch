@@ -25,6 +25,9 @@ use std::fs::{self, File, TryLockError};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
+use crate::children;
+use crate::host::Host;
+
 const KEPT: usize = 20;
 
 /// A validation that has waited this long is passed by no later quick run.
@@ -354,6 +357,23 @@ impl Queue {
         Ok(None)
     }
 
+    /// Whether this process was started by a run that has the turn. It must not wait for
+    /// one of its own: the two would wait for each other. The record of a run's programs
+    /// comes a moment after their start, so this is asked at each look.
+    pub fn is_within_a_turn(&self, host: &dyn Host) -> Result<bool, String> {
+        let processes = host.processes()?;
+        for one in self.requests()? {
+            if one.path("began").exists()
+                && one.status().is_none()
+                && children::is_below(&one.directory, std::process::id(), &processes)
+                && one.is_alive()?
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// Let `request` begin if nothing else is under way and it is the first of those
     /// that wait. This is one look under the lock, so never do two begin.
     pub fn turn(&self, request: &Request, now: u64) -> Result<Turn, String> {
@@ -450,7 +470,7 @@ impl Queue {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fake::Home;
+    use crate::fake::{FakeHost, Home, process};
 
     fn queue() -> (Home, Queue) {
         let home = Home::new(tempfile::tempdir().expect("home"));
@@ -600,6 +620,30 @@ mod tests {
             assert!(waits(&queue, &new, HEAVY_WAITS_S), "{older}");
             assert!(begins(&queue, &next, HEAVY_WAITS_S), "{older}");
         }
+    }
+
+    #[test]
+    fn what_a_run_started_is_within_its_turn() {
+        let (_home, queue) = queue();
+        let (run, alive) = add(&queue, Class::Validation, 0);
+        let me = std::process::id();
+        let below = |parent| {
+            let host = FakeHost::default();
+            let make = process(70, 1, 70, "make");
+            host.show(&[
+                make,
+                process(71, 70, 70, "sh"),
+                process(me, parent, me, "x"),
+            ]);
+            queue.is_within_a_turn(&host).expect("processes")
+        };
+        let make = process(70, 1, 70, "make");
+        children::record(&run.directory, &[make]).expect("a record");
+        assert!(!below(71), "it has no turn yet");
+        assert!(begins(&queue, &run, 0));
+        assert!(below(71) && !below(1));
+        drop(alive);
+        assert!(!below(71), "a dead run has no turn");
     }
 
     /// Many agents ask for quick runs, and nobody reads their results here.

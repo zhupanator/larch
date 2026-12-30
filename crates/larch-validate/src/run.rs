@@ -7,9 +7,10 @@
 //! A step can stand for test programs. They run side by side as parts of it: a
 //! failed one ends no other, and the step ends with the last of them.
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
-use std::io::Write;
+use std::fs::{self, File};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -69,6 +70,35 @@ pub enum End {
 /// more, and then nothing would stop the programs of the run.
 pub fn tell(line: &str) {
     let _ = writeln!(std::io::stdout(), "{line}");
+}
+
+/// The output of a program that goes to a file, shown while it runs.
+pub struct Shown {
+    log: PathBuf,
+    read: Cell<u64>,
+}
+
+impl Shown {
+    pub const fn of(log: PathBuf) -> Self {
+        Self {
+            log,
+            read: Cell::new(0),
+        }
+    }
+
+    /// Show what has been added. Trouble with it is no trouble of the program.
+    pub fn more(&self) {
+        let mut added = Vec::new();
+        let read = File::open(&self.log).and_then(|mut log| {
+            log.seek(SeekFrom::Start(self.read.get()))?;
+            log.read_to_end(&mut added)
+        });
+        if read.is_ok() {
+            self.read.set(self.read.get() + added.len() as u64);
+            let mut out = std::io::stdout().lock();
+            let _ = out.write_all(&added).and_then(|()| out.flush());
+        }
+    }
 }
 
 /// A step that needs this waits until the run `has_turn`.

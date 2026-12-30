@@ -35,7 +35,7 @@ use std::process::{Command, ExitCode, Stdio};
 use std::time::Duration;
 
 use git::{Checkout, Git};
-use host::{Host, Machine};
+use host::{Host, Machine, Step};
 use queue::{Class, Queue, Request, write_whole};
 use sets::Tests;
 use worker::{Settings, Worked, Worker};
@@ -73,6 +73,12 @@ fn dispatch(arguments: &[String]) -> Result<(), String> {
         "wait" => println!("{}", wait(&machine, &root, tests_of(rest)?)?),
         "quick" => detached("quick-worker", rest, "the quick run has no pass, see above")?,
         "quick-worker" => quick_worker(&root, rest)?,
+        "shared" => detached(
+            "shared-worker",
+            rest,
+            "the command has not passed, see above",
+        )?,
+        "shared-worker" => shared_worker(&root, rest)?,
         "heavy" => detached("heavy-worker", rest, "the heavy run has no pass, see above")?,
         "heavy-worker" => heavy_worker(&root, rest)?,
         "tools" => tools::install(&machine, &tools::directory()?, &root)?,
@@ -127,14 +133,35 @@ fn quick_worker(root: &Path, arguments: &[String]) -> Result<(), String> {
     quick::run(&host, root, &queue, limit, options.tests, class, &asker())
 }
 
+/// The worker of `shared [--repair] [--asap] -- PROGRAM...`, in its own process group.
+fn shared_worker(root: &Path, arguments: &[String]) -> Result<(), String> {
+    let end = arguments.iter().position(|word| word == "--");
+    let (options, argv) = arguments.split_at(end.unwrap_or(arguments.len()));
+    let class = Options::parse(options)?.of_quick()?;
+    let argv: Vec<&str> = argv.iter().skip(1).map(String::as_str).collect();
+    if argv.is_empty() {
+        return Err("usage: larch-validate shared [--repair] [--asap] -- PROGRAM...".to_owned());
+    }
+    let host = Machine {
+        own_groups: true,
+        answer_within: host::CALL,
+    };
+    let (queue, limit) = (open_queue()?, memory_limit_kib()?);
+    let step = Step::new("command", root, &argv).with_env(&host::kept());
+    quick::command(&host, &queue, limit, class, step, &asker())
+}
+
 /// The worker of `heavy`, in its own process group.
 fn heavy_worker(root: &Path, arguments: &[String]) -> Result<(), String> {
-    let (clean, arguments) = match arguments {
-        [option, others @ ..] if option == "--clean" => (true, others),
-        all => (false, all),
+    let (clean, shown, arguments) = match arguments {
+        [option, others @ ..] if option == "--clean" => (true, false, others),
+        [option, others @ ..] if option == "--shown" => (false, true, others),
+        all => (false, false, all),
     };
     let [name, limit_s, argv @ ..] = arguments else {
-        return Err("usage: larch-validate heavy [--clean] NAME SECONDS PROGRAM...".to_owned());
+        return Err(
+            "usage: larch-validate heavy [--clean|--shown] NAME SECONDS PROGRAM...".to_owned(),
+        );
     };
     let limit_s = limit_s.parse().map_err(|_| "LIMIT needs whole seconds")?;
     let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
@@ -146,6 +173,7 @@ fn heavy_worker(root: &Path, arguments: &[String]) -> Result<(), String> {
         name,
         limit_s,
         clean,
+        shown,
         argv: &argv,
     };
     let told = heavy::run(&host, &asker(), &open_queue()?, root, &one)?;

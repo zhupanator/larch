@@ -733,6 +733,45 @@ esac
         assert_eq!(left_out, [rust_tests]);
     }
 
+    /// Without this a validation would wait for itself, and a release for a queue.
+    #[test]
+    fn make_asks_for_a_turn_only_on_a_mac_and_outside_of_one() {
+        let _alone = starts();
+        let recipes = |setting: &str, target: &str| {
+            let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+            let script = format!("env -u LARCH_TURN -u GITHUB_ACTIONS {setting} make -n {target}");
+            let step = Step::new("x", &root, &["sh", "-ec", &script]);
+            let host = Machine {
+                own_groups: true,
+                answer_within: CALL,
+            };
+            let (code, said) = host.capture(&step).expect("an end");
+            assert_eq!(code, Some(0), "{said}");
+            said
+        };
+        for (target, class) in [
+            ("rust-lint", "larch-validate shared -- "),
+            ("rust-clippy", "larch-validate shared -- "),
+            ("rust-build", "larch-validate shared -- "),
+            ("test-redact", "larch-validate shared -- "),
+            ("quick RUN=x", "larch-validate shared"),
+            ("rust-test", "larch-validate heavy --shown "),
+            ("test-harnesses", "larch-validate heavy --shown "),
+            ("release-driver", ""),
+            ("rebalance-tests", ""),
+            ("rust-check", ""),
+        ] {
+            let asks = recipes("", target);
+            let expected = cfg!(target_os = "macos") && !class.is_empty();
+            assert_eq!(asks.contains("larch-validate"), expected, "{asks}");
+            assert!(!expected || asks.contains(class), "{asks}");
+            for setting in ["LARCH_TURN=held", "GITHUB_ACTIONS=true"] {
+                let asks = recipes(setting, target);
+                assert!(!asks.contains("larch-validate"), "{setting}: {asks}");
+            }
+        }
+    }
+
     #[test]
     fn steps_that_run_at_the_same_time_have_their_own_places() {
         let steps = every_step();

@@ -12,7 +12,7 @@ use crate::children;
 use crate::fsevents::{self, HEAVY_LIMIT_KIB, HEAVY_SWITCHES, Look};
 use crate::host::{Host, Step};
 use crate::queue::{Class, Queue, Request, Turn};
-use crate::run::{End, Run, memory_kib, tell};
+use crate::run::{End, Run, Shown, memory_kib, tell};
 use crate::worker::last_lines;
 
 /// The longest that a clean-up may take: it goes before most validations.
@@ -25,6 +25,8 @@ pub struct Asked<'a> {
     pub limit_s: u64,
     /// It only deletes, so it may go first, for `CLEAN_UP_S` at most.
     pub clean: bool,
+    /// Its output is shown, as if it had no queue.
+    pub shown: bool,
     pub argv: &'a [&'a str],
 }
 
@@ -80,6 +82,7 @@ fn turn(
                     children::stop(host, &one.directory)?;
                 }
             }
+            Turn::Waits(_) if queue.is_within_a_turn(host)? => break,
             Turn::Waits(words) if words != told => {
                 tell(&words);
                 told = words;
@@ -138,6 +141,7 @@ pub fn run(
         "{name} runs, its output goes to {}",
         log.display()
     ));
+    let shown = asked.shown.then(|| Shown::of(log.clone()));
     let began = host.now();
     // Of whole seconds, only one more than the limit is surely over it.
     let over = |at: u64| limit_s > 0 && at.saturating_sub(began) > limit_s;
@@ -154,12 +158,18 @@ pub fn run(
         places: 0,
         has_turn: &|| Ok(true),
         goes_on: &|_| {
+            if let Some(shown) = &shown {
+                shown.more();
+            }
             stopped_late.set(over(host.now()));
             wanted() && !stopped_late.get()
         },
     }
     .all(&[Step::new(name, root, argv)]);
     let seconds = host.now().saturating_sub(began);
+    if let Some(shown) = &shown {
+        shown.more();
+    }
 
     let mut wrong: Vec<String> = Vec::new();
     wrong.extend(report.failures.first().map(|failure| {
@@ -206,6 +216,9 @@ pub fn run(
         return Ok(told);
     }
     let told = told.trim_start_matches("FAIL ");
+    if asked.shown {
+        return Err(told.to_owned());
+    }
     Err(format!("{told}\n{}", last_lines(&log)))
 }
 
@@ -246,6 +259,7 @@ mod tests {
             name: "unit",
             limit_s,
             clean: false,
+            shown: false,
             argv: &["load"],
         }
     }
@@ -263,6 +277,7 @@ mod tests {
             host.lasting.replace(vec![("load", 9_000)]);
             let asked = Asked {
                 clean: true,
+                shown: false,
                 ..unit(limit_s)
             };
             let why = run(&host, &|| true, &queue, Path::new("/"), &asked).expect_err("a stop");

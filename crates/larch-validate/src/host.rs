@@ -172,6 +172,16 @@ fn foreign(name: &str) -> bool {
         && !matches!(name, "CARGO_HOME" | "RUSTUP_HOME" | "LARCH_VALIDATE_TOOLS")
 }
 
+/// The settings of the caller that a command of theirs keeps, though a check doesn't.
+/// Those of `make` are for the programs that it starts itself.
+pub fn kept() -> Vec<(String, String)> {
+    std::env::vars_os()
+        .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)))
+        .filter(|(name, _)| foreign(name) && !withheld(name, false))
+        .filter(|(name, _)| !["MAKE", "MFLAGS"].iter().any(|make| name.starts_with(make)))
+        .collect()
+}
+
 /// The credentials that validation needs, each of them for `gh`, and for `git`
 /// where `gh` is its credential helper: they read pull requests, fetch, and push
 /// a receipt. `gh auth login` needs neither variable, but GitHub's own runners
@@ -202,6 +212,8 @@ fn command(step: &Step) -> Result<Command, String> {
     }
     withhold_credentials(&mut command, step.signs_in);
     command
+        // The Makefile lets nothing below this ask for a turn.
+        .env("LARCH_TURN", "held")
         .args(arguments)
         .current_dir(&step.cwd)
         .envs(step.env.iter().map(|(name, value)| (name, value)))

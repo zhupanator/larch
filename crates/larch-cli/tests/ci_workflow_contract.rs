@@ -3118,6 +3118,11 @@ fn codeql_scans_each_merge_and_no_pull_request() {
          cancel-in-progress: false\n\npermissions:\n  contents: read\n"
     ));
     let (analyze, findings) = jobs.split_once("\n  findings:\n").expect("two jobs");
+    let (analyze, check) = analyze
+        .split_once("      - name: Refuse a Rust scan that misses code\n")
+        .expect("the check of the Rust scan");
+    assert!(check.starts_with("        if: matrix.language == 'rust'\n"));
+    assert!(!check.contains("uses: ") && !check.contains("continue-on-error"));
     // The whole job, so that no setting of the scan changes unseen.
     let lines: Vec<_> = analyze
         .lines()
@@ -3140,7 +3145,7 @@ fn codeql_scans_each_merge_and_no_pull_request() {
             "matrix:",
             "language: [actions, c-cpp, rust]",
             "env:",
-            "CODEQL_EXTRACTOR_RUST_OPTION_CARGO_CFG_OVERRIDES: \"-test\"",
+            "CODEQL_EXTRACTOR_RUST_OPTION_CARGO_CFG_OVERRIDES: \"-test,-feature=test-support\"",
             "CODEQL_EXTRACTOR_RUST_OPTION_CARGO_FEATURES: default",
             "steps:",
             "- uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1",
@@ -3152,6 +3157,7 @@ fn codeql_scans_each_merge_and_no_pull_request() {
             "build-mode: none",
             "config-file: ${{ matrix.language == 'rust' && './.github/codeql/rust.yml' || '' }}",
             &format!("- uses: github/codeql-action/analyze@{codeql}"),
+            "id: scan",
             "with:",
             "category: /language:${{ matrix.language }}",
             "upload-database: ${{ matrix.language != 'rust' }}",
@@ -3277,6 +3283,92 @@ fn the_rust_scan_leaves_out_test_code_alone() {
             "no declaration under cfg(test) leads to {path}, which the scan leaves out"
         );
     }
+}
+
+/// The Rust scan asks for the default features, so it wouldn't see what a crate has
+/// under a feature that is off by default.
+#[test]
+fn the_rust_scan_turns_on_each_feature_that_ships() {
+    let metadata = cargo_metadata::MetadataCommand::new()
+        .current_dir(repository_root())
+        .no_deps()
+        .other_options(["--locked".to_owned(), "--offline".to_owned()])
+        .exec()
+        .expect("the workspace");
+    for package in &metadata.packages {
+        let default = package.features.get("default");
+        for feature in package.features.keys() {
+            let on = default.is_some_and(|default| default.contains(feature));
+            assert!(
+                on || matches!(feature.as_str(), "default" | "test-support"),
+                "CodeQL doesn't scan what {} has under {feature}",
+                package.name
+            );
+        }
+    }
+}
+
+/// The Rust scan fails if the extractor left out a file, or could read many of them
+/// only in part.
+#[test]
+fn a_rust_scan_that_misses_code_fails() {
+    let checked = |archive: &str, extraction: &str| {
+        let directory = tempfile::tempdir().expect("directory");
+        let root = directory.path();
+        for path in [
+            "crates/one/src/lib.rs",
+            "crates/one/src/tests.rs",
+            "crates/one/tests/two.rs",
+            ".github/codeql/rust.yml",
+            "database/log/database-trace-command-1.log",
+        ] {
+            fs::create_dir_all(root.join(path).parent().expect("folder")).expect("folder");
+            fs::write(root.join(path), "").expect("file");
+        }
+        fs::write(
+            root.join(".github/codeql/rust.yml"),
+            read(".github/codeql/rust.yml"),
+        )
+        .expect("configuration");
+        fs::write(
+            root.join("database/log/database-trace-command-1.log"),
+            extraction,
+        )
+        .expect("log");
+        fs::write(root.join("archive.txt"), archive).expect("archive");
+        larch_test_support::write_program(
+            &root.join("unzip"),
+            "#!/bin/bash\n[ \"$*\" = '-Z1 database/src.zip' ] && cat archive.txt\n",
+        );
+        git(root, &["init", "-q"]);
+        git(root, &["add", "crates"]);
+        let path = std::env::var_os("PATH").expect("PATH");
+        let paths = std::iter::once(root.to_owned()).chain(std::env::split_paths(&path));
+        let script = step_script(CODEQL, "Refuse a Rust scan that misses code");
+        let output = isolated("bash", root)
+            .args(["-c", &script])
+            .env("PATH", std::env::join_paths(paths).expect("PATH"))
+            .env("RUNNER_TEMP", root)
+            .env("GITHUB_WORKSPACE", "/work/larch")
+            .env("DATABASE", "database")
+            .output()
+            .expect("check");
+        assert_eq!(String::from_utf8_lossy(&output.stderr), "");
+        output.status.success()
+    };
+    let whole = "work/larch/crates/one/src/lib.rs\nwork/registry/other.rs\n";
+    let log = |macros: usize, modules: usize| {
+        "x.rs:1:1: macro expansion failed for 'y'\n".repeat(macros)
+            + &"x.rs:1:1: semantic analyzer unavailable (not included)\n".repeat(modules)
+            + "total duration: 2min\n"
+    };
+    assert!(checked(whole, &log(0, 0)));
+    assert!(checked(whole, &log(10, 40)));
+    assert!(!checked("work/registry/other.rs\n", &log(0, 0)));
+    assert!(!checked("", &log(0, 0)));
+    assert!(!checked(whole, &log(11, 0)));
+    assert!(!checked(whole, &log(0, 41)));
+    assert!(!checked(whole, ""), "a log without the extractor's own end");
 }
 
 /// The Rust files below `directory`, by their path in the repository.

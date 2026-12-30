@@ -267,7 +267,9 @@ it scans what larch ships and no test code: `.github/codeql/rust.yml` leaves out
 the `tests` folders, the files of test modules and the crate `larch-test-support`,
 and the extractor runs without `cfg(test)` and without the feature `test-support`.
 Test code made more than half of the scan's time and never runs at a user. A
-contract test fails if the list leaves out a file that ships. The queries that
+contract test fails if the list leaves out a file that ships. The scan fails if the
+extractor missed a file, or if it could read many files or macros only in part. It
+reads the code as a Linux build with the default features. The queries that
 only describe the scan itself are left out too, so the status page of code
 scanning shows no line counts for Rust, and GitHub gets no copy of the Rust
 database, which larch doesn't use. All security queries of the suite run. A merge never

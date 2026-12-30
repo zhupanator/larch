@@ -31,8 +31,8 @@ jobs:
         language: [actions, c-cpp, rust]
     env:
       # Of the Rust code, only what larch ships is scanned: without `cfg(test)`, and
-      # without the feature `test-support`.
-      CODEQL_EXTRACTOR_RUST_OPTION_CARGO_CFG_OVERRIDES: "-test"
+      # without the feature `test-support`, which larch-cli asks for in its tests.
+      CODEQL_EXTRACTOR_RUST_OPTION_CARGO_CFG_OVERRIDES: "-test,-feature=test-support"
       CODEQL_EXTRACTOR_RUST_OPTION_CARGO_FEATURES: default
     steps:
       - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
@@ -46,10 +46,38 @@ jobs:
           build-mode: none
           config-file: ${{ matrix.language == 'rust' && './.github/codeql/rust.yml' || '' }}
       - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        id: scan
         with:
           category: /language:${{ matrix.language }}
           # Packing the Rust database for GitHub takes 40 seconds.
           upload-database: ${{ matrix.language != 'rust' }}
+      # A scan that can't read the code is green too. When this came, one macro failed,
+      # and 17 files were read without their module: test files, and those that other
+      # files `include!`. The scan's log names them.
+      - name: Refuse a Rust scan that misses code
+        if: matrix.language == 'rust'
+        env:
+          DATABASE: ${{ fromJSON(steps.scan.outputs.db-locations).rust }}
+        run: |
+          set -euo pipefail
+          left_out=()
+          while IFS= read -r pattern; do
+            left_out+=(":(exclude,glob)$pattern")
+          done < <(sed -n 's/^  - "\(.*\)"$/\1/p' .github/codeql/rust.yml)
+          [ "${#left_out[@]}" -gt 0 ]
+          export LC_ALL=C
+          git ls-files -- '*.rs' "${left_out[@]}" | sed "s|^|${GITHUB_WORKSPACE#/}/|" | sort > "$RUNNER_TEMP/expected"
+          [ -s "$RUNNER_TEMP/expected" ]
+          unzip -Z1 "$DATABASE/src.zip" | sort > "$RUNNER_TEMP/archive"
+          comm -23 "$RUNNER_TEMP/expected" "$RUNNER_TEMP/archive" > "$RUNNER_TEMP/missing"
+          sed 's/^/not scanned: /' "$RUNNER_TEMP/missing"
+          missing="$(wc -l < "$RUNNER_TEMP/missing" | tr -d ' ')"
+          cat "$DATABASE"/log/database-trace-command-*.log > "$RUNNER_TEMP/extraction"
+          grep -q 'total duration' "$RUNNER_TEMP/extraction"
+          macros="$(grep -c 'macro expansion failed' "$RUNNER_TEMP/extraction" || true)"
+          modules="$(grep -c 'semantic analyzer unavailable' "$RUNNER_TEMP/extraction" || true)"
+          printf '%s files missing, %s macros failed, %s files without their module\n' "$missing" "$macros" "$modules"
+          [ "$missing" -eq 0 ] && [ "$macros" -le 10 ] && [ "$modules" -le 40 ]
 
   # A scan with findings is green, so this job turns the run red. It stays red
   # with each merge until the alert is closed. The Rust scan leaves test code out;

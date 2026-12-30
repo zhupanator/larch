@@ -22,20 +22,27 @@ use crate::sets::{Mark, skipping};
 /// Starts each test program, as `.cargo/config.toml` says.
 pub const RUNNER: &str = "crates/larch-test-support/isolation/run-test.sh";
 
-/// What `cargo test` would start, one after another, without the doctests. This
-/// program is the runner, where the Makefile builds it.
-pub const LIST: [&str; 9] = [
-    "cargo",
-    "test",
-    "--workspace",
-    "--all-features",
-    "--locked",
-    "--no-fail-fast",
-    "--tests",
-    "--config",
+/// Cargo's words for the tests of `packages`, or of all of them.
+fn cargo_test(packages: Option<&[&str]>) -> Vec<String> {
+    let mut words = vec!["cargo", "test"];
+    match packages {
+        None => words.push("--workspace"),
+        Some(some) => words.extend(some.iter().flat_map(|one| ["--package", one])),
+    }
+    words.extend(["--all-features", "--locked", "--no-fail-fast"]);
+    words.into_iter().map(ToOwned::to_owned).collect()
+}
+
+/// What prints the programs that `cargo test` would start, one after another, without the
+/// doctests. This program is the runner, where the Makefile builds it.
+pub fn list(packages: Option<&[&str]>) -> Vec<String> {
+    let mut words = cargo_test(packages);
     // Text, as the setting that it replaces is: Cargo merges no list with it.
-    "target.'cfg(unix)'.runner='target/validate/larch-validate record'",
-];
+    let runner = "target.'cfg(unix)'.runner='target/validate/larch-validate record'";
+    words.extend(["--tests", "--config", runner].map(ToOwned::to_owned));
+    words.extend(own_compiler());
+    words
+}
 
 /// The programs in the order in which to start them, and how many of the
 /// `ALL_TEST_THREADS` places each takes. One place is about one busy processor: a
@@ -118,6 +125,8 @@ impl From<String> for Unlisted {
 
 pub struct Suite<'a> {
     pub root: &'a Path,
+    /// Those of a quick run, which counts no coverage. Else all are tested.
+    pub packages: Option<&'a [&'a str]>,
     /// What Cargo said about the build, see `REPORT_OF_ONE_BUILD`.
     pub built: &'a Path,
     /// How many places the programs share. No program runs more tests at a time.
@@ -157,7 +166,7 @@ fn described(
 }
 
 /// Print the test program that Cargo asks for, and start nothing. Whoever runs
-/// `LIST` reads it from a pipe: it gets into no file.
+/// `list` reads it from a pipe: it gets into no file.
 pub fn record(command: &[String]) -> Result<(), String> {
     let here = std::env::current_dir().map_err(|error| error.to_string())?;
     let mut out = io::stdout().lock();
@@ -334,11 +343,11 @@ fn need(name: &str) -> (usize, u32) {
 }
 
 impl Suite<'_> {
-    /// The steps that the list of `LIST` stands for, in the order in which to start them:
+    /// The steps that what `list` printed stands for, in the order in which to start them:
     /// the doctests, and every test program of the build once.
-    pub fn programs(&self, list: &str) -> Result<Vec<Step>, Unlisted> {
+    pub fn programs(&self, printed: &str) -> Result<Vec<Step>, Unlisted> {
         let broken = || Unlisted::Failed("the list of test programs is not whole".to_owned());
-        let listed = recorded(list).ok_or_else(broken)?;
+        let listed = recorded(printed).ok_or_else(broken)?;
         let built = fs::read_to_string(self.built)
             .map_err(|error| format!("{}: {error}", self.built.display()))?;
         let started: Vec<String> = listed.iter().map(|one| one.command[0].clone()).collect();
@@ -388,11 +397,28 @@ impl Suite<'_> {
             return Err(Unlisted::Failed(why));
         }
         programs.sort_by_key(|program| need(&program.name).0);
-        let mut doctests = LIST[..6].to_vec();
-        let threads = small.to_string();
+        programs.splice(..0, self.doctests(small));
+        self.mark_as_cleaned()?;
+        Ok(programs)
+    }
+
+    /// The examples in the documentation, unless no package has any.
+    fn doctests(&self, threads: u32) -> Option<Step> {
+        // Cargo refuses `--doc` for packages without a library.
+        let library = |name: &&str| self.root.join("crates").join(name).join("src/lib.rs");
+        let libraries = self.packages.map(|all| {
+            let has = all.iter().copied().filter(|name| library(name).exists());
+            has.collect::<Vec<&str>>()
+        });
+        if libraries.as_ref().is_some_and(Vec::is_empty) {
+            return None;
+        }
+        let threads = threads.to_string();
+        let mut argv = cargo_test(libraries.as_deref());
         // With another compiler Cargo would build the crates of larch again.
-        let [config, own] = &own_compiler();
-        doctests.extend([config, own, "--doc", "--", "--test-threads", &threads]);
+        argv.extend(own_compiler());
+        argv.extend(["--doc", "--", "--test-threads", &threads].map(ToOwned::to_owned));
+        let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
         // They take some seconds, which the step would wait for at its end. So they
         // start first, beside what fills the places. With one place all go one by one.
         // Only the examples are compiled, and `debug/larch` stays as it is, since Cargo
@@ -401,9 +427,12 @@ impl Suite<'_> {
             places: u32::from(self.threads == 1),
             left_out: None,
         };
-        programs.insert(0, counted("doctests", self.root, &doctests).of_kind(kind));
-        self.mark_as_cleaned()?;
-        Ok(programs)
+        let name = "doctests";
+        let step = match self.packages {
+            None => counted(name, self.root, &argv),
+            Some(_) => Step::new(name, self.root, &argv),
+        };
+        Some(step.of_kind(kind))
     }
 
     /// The first test program of a run removes the homes of ended ones, unless
@@ -534,6 +563,7 @@ mod tests {
         fs::write(&messages, built).expect("messages");
         let suite = Suite {
             root: home.path(),
+            packages: None,
             built: &messages,
             threads,
             left_out,
@@ -661,6 +691,7 @@ mod tests {
         std::os::unix::fs::symlink(&elsewhere, homes).expect("a link");
         let suite = Suite {
             root: home.path(),
+            packages: None,
             built: home.path(),
             threads: 8,
             left_out: &[],

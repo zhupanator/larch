@@ -406,6 +406,21 @@ impl Queue {
         Ok(false)
     }
 
+    /// How many quick runs have the turn now.
+    pub fn quick_runs(&self) -> Result<u32, String> {
+        let mut runs = 0;
+        for one in self.requests()? {
+            if one.is_quick()
+                && one.path("began").exists()
+                && one.status().is_none()
+                && one.is_alive()?
+            {
+                runs += 1;
+            }
+        }
+        Ok(runs)
+    }
+
     /// Let `request` begin if nothing else is under way and it is the first of those
     /// that wait. This is one look under the lock, so never do two begin.
     pub fn turn(&self, request: &Request, now: u64) -> Result<Turn, String> {
@@ -539,6 +554,7 @@ mod tests {
         for (run, _) in &runs {
             assert!(waits(&queue, run, 0), "a validation runs");
         }
+        assert_eq!(queue.quick_runs(), Ok(0));
         validation.end("PASS\n").expect("end");
         assert!(waits(&queue, &runs[0].0, 0), "the urgent one is first");
         for (run, _) in runs.iter().rev() {
@@ -548,12 +564,14 @@ mod tests {
         for (run, _) in &runs {
             assert!(began(&queue, run, 0));
         }
+        assert_eq!(queue.quick_runs(), Ok(4));
         let (fifth, _fifth_alive) = quick(&queue, Class::Repair, 0);
         let (repair, _repair_alive) = add(&queue, Class::Repair, 0);
         for other in [&fifth, &repair, &heavy] {
             assert!(waits(&queue, other, 0), "four run");
         }
         runs[1].0.end("PASS\n").expect("end");
+        assert_eq!(queue.quick_runs(), Ok(3));
         assert!(waits(&queue, &repair, 0), "three run");
         assert!(began(&queue, &fifth, 0));
     }

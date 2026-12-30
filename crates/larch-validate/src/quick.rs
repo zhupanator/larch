@@ -1,21 +1,23 @@
 //! `make validate-quick`: at the same time the linters on the changed files, and
-//! Clippy and the build of the tests of what a change affects; then these tests.
+//! Clippy and the build of the tests of what a change affects; then these tests, whose
+//! programs run side by side as in `make validate`.
 //! It gives no receipt. What compiles waits for a turn in the queue of the Mac, which
 //! up to four quick runs share.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::path::Path;
 
-use crate::checks::{self, Places};
+use crate::checks::{self, BUILT, Places};
 use crate::children;
 use crate::git::Git;
-use crate::host::{Host, Step};
-use crate::pins::TEST_THREADS;
+use crate::host::{Host, Kind, Step};
+use crate::pins::{ALL_TEST_THREADS, TEST_THREADS};
 use crate::queue::{Class, QUICK, Queue, Request, Turn, try_lock};
 use crate::run::{End, Failure, Report, Run, Shown, TURN, tell};
-use crate::sets::{Mark, Tests, left_out, skipping};
+use crate::sets::{Mark, Tests, left_out};
+use crate::suite::{self, Suite};
 
 /// The list of the test sets. A test of this package checks the names in it.
 const TEST_SETS: (&str, &str) = ("crates/larch-validate/test-sets.tsv", "larch-cli");
@@ -187,6 +189,48 @@ impl<'a> Place<'a> {
     }
 }
 
+/// The packages that the `changed` files affect. It tells of those that affect none.
+fn affected_by(git: &Git, root: &Path, changed: &[String]) -> Result<BTreeSet<String>, String> {
+    let outside: BTreeSet<&str> = changed
+        .iter()
+        .filter(|path| !path.starts_with("crates/") && !is_for_all(path))
+        .map(|path| file_name(path))
+        .collect();
+    let named = if outside.is_empty() {
+        Vec::new()
+    } else {
+        git.named(&outside.into_iter().collect::<Vec<_>>())?
+    };
+    let (affected, untested) = affected(changed, &packages(root)?, &named);
+    if !untested.is_empty() {
+        tell(&format!(
+            "no test is run for these, which no package holds or names: {}",
+            untested.join(", ")
+        ));
+    }
+    Ok(affected)
+}
+
+/// Those of the marked tests that this run leaves out.
+fn slow_ones<'a>(
+    mut left_out: Vec<Mark<'a>>,
+    affected: &BTreeSet<String>,
+    changed: &[String],
+) -> Vec<Mark<'a>> {
+    left_out.retain(|mark| affected.iter().any(|name| is_of(mark, name)));
+    let slow = left_out.len();
+    left_out.retain(|mark| !goes_with(mark, changed));
+    if slow > 0 {
+        let near = slow - left_out.len();
+        tell(&format!(
+            "slow tests: {near} run, of changed test files and of changed commands; {} are \
+             left to GitHub, see docs/validate.md; TESTS=all runs them",
+            left_out.len()
+        ));
+    }
+    left_out
+}
+
 pub fn run(
     host: &dyn Host,
     root: &Path,
@@ -198,23 +242,7 @@ pub fn run(
 ) -> Result<(), String> {
     let git = Git::new(host, root);
     let changed = git.changed()?;
-    let outside: BTreeSet<&str> = changed
-        .iter()
-        .filter(|path| !path.starts_with("crates/") && !is_for_all(path))
-        .map(|path| file_name(path))
-        .collect();
-    let named = if outside.is_empty() {
-        Vec::new()
-    } else {
-        git.named(&outside.into_iter().collect::<Vec<_>>())?
-    };
-    let (affected, untested) = affected(&changed, &packages(root)?, &named);
-    if !untested.is_empty() {
-        tell(&format!(
-            "no test is run for these, which no package holds or names: {}",
-            untested.join(", ")
-        ));
-    }
+    let affected = affected_by(&git, root, &changed)?;
     let directory = root.join("target/validate/quick");
     fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
     // The lock ends with this process, however that ends.
@@ -223,6 +251,7 @@ pub fn run(
     };
     // What a quick run that was killed has left would hold the build directory.
     children::stop(host, &directory)?;
+    remove_logs(&directory)?;
     // What a killed run leaves is on record at its place in the queue, and is stopped
     // before anything else begins.
     let place = if affected.is_empty() {
@@ -235,25 +264,16 @@ pub fn run(
         request: &directory,
     };
     let mut steps = vec![checks::linters(&places, true)];
+    let list: Vec<&str> = affected.iter().map(String::as_str).collect();
+    let mut left_out = left_out(tests)?;
     if affected.is_empty() {
         tell("no changed file affects a package, so there is nothing to compile");
     } else {
-        let list: Vec<&str> = affected.iter().map(String::as_str).collect();
         tell(&format!("affected packages: {}", list.join(", ")));
-        let mut left_out = left_out(tests)?;
-        left_out.retain(|mark| affected.iter().any(|name| is_of(mark, name)));
-        let slow = left_out.len();
-        left_out.retain(|mark| !goes_with(mark, &changed));
-        if slow > 0 {
-            let near = slow - left_out.len();
-            tell(&format!(
-                "slow tests: {near} run, of changed test files and of changed commands; {} are \
-                 left to GitHub, see docs/validate.md; TESTS=all runs them",
-                left_out.len()
-            ));
-        }
-        steps.extend(compiled(root, &affected, &left_out));
+        left_out = slow_ones(left_out, &affected, &changed);
+        steps.extend(compiled(&places, &list));
     }
+    let share = Cell::new(TEST_THREADS);
     let run = Run {
         host,
         directory: place
@@ -261,10 +281,30 @@ pub fn run(
             .map_or(&directory, |one| &one.request.directory),
         logs: directory.clone(),
         memory_limit_kib,
-        say: &tell,
-        programs: &|_| Err("no step here lists test programs".to_owned().into()),
-        places: TEST_THREADS,
-        goes_on: &|_| wanted(),
+        // Some thirty test programs pass in a run, which are in the log of the tests.
+        say: &|line| {
+            if !is_passed_program(line) {
+                tell(line);
+            }
+        },
+        programs: &|printed| {
+            Suite {
+                root,
+                packages: Some(&list),
+                built: &directory.join(BUILT),
+                threads: TEST_THREADS,
+                left_out: &left_out,
+            }
+            .programs(printed)
+        },
+        places: &share,
+        goes_on: &|_| {
+            // Without an answer it stays as it is.
+            if let Ok(runs) = queue.quick_runs() {
+                share.set(places_of(runs));
+            }
+            wanted()
+        },
         has_turn: &|| {
             if !wanted() {
                 return Err("nobody waits for it any more".to_owned());
@@ -294,7 +334,6 @@ pub fn run(
     } else {
         let log = fs::read(directory.join("tests.log")).unwrap_or_default();
         counted(&String::from_utf8_lossy(&log))
-            .unwrap_or_else(|| "how many tests ran is not known".to_owned())
     };
     tell(&format!(
         "PASS: {ran}. This is no full validation and gives no receipt; run `make validate`"
@@ -328,7 +367,7 @@ pub fn command(
         memory_limit_kib,
         say: &|_| (),
         programs: &|_| Err("no step here lists test programs".to_owned().into()),
-        places: 0,
+        places: &Cell::new(0),
         goes_on: &|_| wanted(),
         has_turn: &|| {
             if !wanted() {
@@ -408,109 +447,85 @@ fn goes_with(mark: &Mark, changed: &[String]) -> bool {
         })
 }
 
-/// How many unit and integration tests passed, by the output of `cargo test`, or
-/// none if a program doesn't say. A test can start a test program itself, so of
-/// each program only the last result counts, and only if it has as many tests as
-/// the program said at its start.
-fn counted(output: &str) -> Option<String> {
-    let mut sums = [0; 3];
-    let mut programs = output.split("\n     Running ").skip(1).peekable();
-    programs.peek()?;
-    for program in programs {
-        let program = program.split("\n   Doc-tests ").next()?;
-        let has = program
-            .lines()
-            .find_map(|line| line.strip_prefix("running ")?.split_once(" test"))?;
-        let last = program
-            .lines()
-            .rfind(|line| line.starts_with("test result: "))?;
-        let mut counts = [0_u64; 3];
-        for (count, what) in counts
-            .iter_mut()
-            .zip([" passed", " ignored", " filtered out"])
-        {
-            let number = last.split(what).next().filter(|before| *before != last)?;
-            *count = number.rsplit(' ').next()?.parse().ok()?;
-        }
-        if has.0.parse() != Ok(counts[0] + counts[1]) {
-            return None;
-        }
-        for (sum, count) in sums.iter_mut().zip(counts) {
-            *sum += count;
-        }
-    }
-    let [passed, ignored, left_out] = sums;
-    Some(format!(
-        "ran {passed} tests of the affected packages and left out {left_out} slow ones, \
-         ignored: {ignored}"
-    ))
+/// How many places for test programs a quick run has beside others: they divide those of
+/// a validation, and each has at least what one program can take.
+fn places_of(runs: u32) -> u32 {
+    (ALL_TEST_THREADS / runs.max(1)).max(TEST_THREADS)
 }
 
-/// Clippy and the tests of the affected packages, but for `left_out`. Cargo lets one program at a
-/// time into a build directory, so Clippy has one of its own, and the tests start
-/// beside it.
-///
-/// All test programs get the same arguments. So a test is left out too that has the
-/// same full name in another program. `make validate` tells them apart.
-fn compiled(root: &Path, affected: &BTreeSet<String>, left_out: &[Mark]) -> [Step; 3] {
-    let threads = TEST_THREADS.to_string();
-    let selected: Vec<&str> = affected
-        .iter()
-        .flat_map(|name| ["--package", name.as_str()])
-        .collect();
-    let step = |name: &str, command: &str, end: &[&str]| {
-        let mut argv: Vec<&str> = vec!["cargo", command];
-        argv.extend(selected.iter().copied());
-        argv.extend(end.iter().copied());
-        Step::new(name, root, &argv)
+/// A program is named `package/target`, and no step has such a name.
+fn is_passed_program(line: &str) -> bool {
+    line.split_once(" passed in ")
+        .is_some_and(|(name, _)| name.contains('/'))
+}
+
+/// The logs of an earlier run. Each new build of a test program has a name of its own.
+fn remove_logs(directory: &Path) -> Result<(), String> {
+    for entry in fs::read_dir(directory).map_err(|error| error.to_string())? {
+        let path = entry.map_err(|error| error.to_string())?.path();
+        if path.extension().is_some_and(|end| end == "log") {
+            fs::remove_file(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+        }
+    }
+    Ok(())
+}
+
+/// How many unit and integration tests there are, by what the log of a passed step says
+/// of each program.
+fn counted(log: &str) -> String {
+    let (mut tests, mut left_out) = (0_u64, 0_u64);
+    for line in log.lines().filter(|line| is_passed_program(line)) {
+        for part in line.split(", ") {
+            let number = |what| {
+                part.strip_suffix(what)
+                    .and_then(|it| it.parse::<u64>().ok())
+            };
+            tests += number(" tests").unwrap_or(0);
+            left_out += number(" left out").unwrap_or(0);
+        }
+    }
+    format!(
+        "ran the {tests} tests of the affected packages, the ignored ones counted, and left \
+         out {left_out} slow ones"
+    )
+}
+
+/// Clippy, and the build and the run of the tests of the affected packages. Cargo lets one
+/// program at a time into a build directory, so Clippy has one of its own, and the tests
+/// start beside it.
+fn compiled(places: &Places, affected: &[&str]) -> [Step; 3] {
+    let of = |command| {
+        let mut words = vec!["cargo", command];
+        words.extend(affected.iter().flat_map(|name| ["--package", name]));
+        words.extend(["--all-features", "--locked"]);
+        words
     };
-    let clippy = root.join("target/validate/clippy").display().to_string();
+    let clippy = [of("clippy"), vec!["--all-targets", "--", "-D", "warnings"]].concat();
+    let of_clippy = places.root.join("target/validate/clippy");
+    let of_clippy = of_clippy.display().to_string();
     // As a setting of Cargo's it doesn't reach the tests, nor what they build.
     let [config, own] = &checks::own_compiler();
-    let build = step(
-        "build",
-        "test",
-        &["--all-features", "--locked", "--no-run", config, own],
-    );
-    let mut steps = [
-        step(
-            "clippy",
-            "clippy",
-            &[
-                "--all-targets",
-                "--all-features",
-                "--locked",
-                "--",
-                "-D",
-                "warnings",
-            ],
-        )
-        .with_env(&[("CARGO_TARGET_DIR".to_owned(), clippy)])
-        .after(&[TURN]),
-        checks::in_parallel(
-            "build",
-            root,
-            &build.argv.iter().map(String::as_str).collect::<Vec<_>>(),
-        )
-        .after(&[TURN]),
-        step(
-            "tests",
-            "test",
-            &[
-                "--all-features",
-                "--locked",
-                "--no-fail-fast",
-                config,
-                own,
-                "--",
-                "--test-threads",
-                &threads,
-            ],
-        )
-        .after(&["build"]),
-    ];
-    steps[2].argv.extend(skipping(left_out));
-    steps
+    // The list of the programs goes to `$1`. What is wrong with the code is still shown.
+    let script = "list=\"$1\"; shift
+         exec \"$@\" --message-format=json-render-diagnostics > \"$list\"";
+    let list = places.request.join(BUILT).display().to_string();
+    let build = [
+        vec!["sh", "-ec", script, "build", &list],
+        of("test"),
+        vec!["--no-run", config, own],
+    ]
+    .concat();
+    let tests = suite::list(Some(affected));
+    let tests: Vec<&str> = tests.iter().map(String::as_str).collect();
+    [
+        Step::new("clippy", places.root, &clippy)
+            .with_env(&[("CARGO_TARGET_DIR".to_owned(), of_clippy)])
+            .after(&[TURN]),
+        checks::in_parallel("build", places.root, &build).after(&[TURN]),
+        Step::new("tests", places.root, &tests)
+            .of_kind(Kind::Lists)
+            .after(&["build"]),
+    ]
 }
 
 #[cfg(test)]
@@ -541,9 +556,37 @@ mod tests {
         let host = FakeHost::default();
         host.answers(|line| {
             let is_diff = line.starts_with("git diff");
-            is_diff.then(|| (Some(0), "crates/larch-a/src/lib.rs\n".to_owned()))
+            is_diff
+                .then(|| (Some(0), "crates/larch-a/src/lib.rs\n".to_owned()))
+                .or_else(|| two_programs(line))
         });
+        built(root.path());
         (root, host)
+    }
+
+    /// Cargo's messages for a build of two test programs of larch-a.
+    fn built(root: &Path) {
+        let directory = root.join("target/validate/quick");
+        fs::create_dir_all(&directory).expect("directory");
+        let one = |name| format!("{{\"profile\":{{\"test\":true}},\"executable\":\"{name}\"}}\n");
+        let end = "{\"reason\":\"build-finished\",\"success\":true}\n";
+        let messages = one("/one-1") + &one("/two-1") + end;
+        fs::write(directory.join(BUILT), messages).expect("the build's messages");
+    }
+
+    /// The list of these programs, and their ends.
+    fn two_programs(line: &str) -> Option<(Option<i32>, String)> {
+        let text = if line.contains(" --tests ") {
+            let one = |name| format!("/a\x001\0{name}\x001\0CARGO_PKG_NAME\0larch-a\0");
+            one("/one-1") + &one("/two-1")
+        } else if line.contains(" /one-1 ") || line.contains(" /two-1 ") {
+            "running 1 test\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; \
+             0 filtered out\n"
+                .to_owned()
+        } else {
+            return None;
+        };
+        Some((Some(0), text))
     }
 
     #[test]
@@ -698,10 +741,11 @@ mod tests {
                 _ if line.starts_with("git grep") && line.contains("-e ci.yaml --") => {
                     "crates/larch-a/src/pins.rs\0ci.yaml\n"
                 }
-                _ => "",
+                _ => return two_programs(line),
             };
             Some((Some(0), text.to_owned()))
         });
+        built(root.path());
         go(&host, root.path()).expect("a pass");
         assert!(host.was_asked("cargo test --package larch-a --all-features --locked --no-run"));
         assert!(
@@ -745,50 +789,80 @@ mod tests {
     }
 
     #[test]
-    fn the_tests_that_ran_are_counted_by_program() {
-        let output = "    Finished `test` profile\n     Running unittests src/lib.rs (a)\n\n\
-             running 6 tests\nrunning 1 test\n\
-             test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 50 filtered out; \
-             finished in 0.01s\n\n\
-             test result: ok. 5 passed; 0 failed; 1 ignored; 0 measured; 3 filtered out; \
-             finished in 0.10s\n\n     Running tests/main.rs (b)\n\nrunning 2 tests\n\
-             test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; \
-             finished in 0.10s\n\n   Doc-tests a\n\nrunning 4 tests\n\
-             test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\n";
+    fn the_tests_are_counted_by_the_lines_of_the_programs() {
+        let log = "larch-a/unit-1 passed in 3 s, 6 tests, 4 left out\n\
+             doctests passed in 1 s\nlarch-a/main-2 passed in 1 s, 2 tests\n";
         assert_eq!(
-            counted(output).as_deref(),
-            Some("ran 7 tests of the affected packages and left out 3 slow ones, ignored: 1")
+            counted(log),
+            "ran the 8 tests of the affected packages, the ignored ones counted, and left out 4 slow ones"
         );
-        let unfinished = output.replace("test result: ok. 2", "2");
-        // What is left is the result of the program that a test started.
-        let nested = output.replace("test result: ok. 5", "5");
-        for unknown in ["", &unfinished, &nested] {
-            assert_eq!(counted(unknown), None);
-        }
+        assert!(!is_passed_program(
+            "larch-a/unit-1 failed after 3 s: exit 1"
+        ));
+    }
+
+    #[test]
+    fn quick_runs_that_share_a_turn_share_the_places() {
+        assert_eq!([0, 1, 2, 3, 4].map(places_of), [16, 16, 8, 8, 8]);
     }
 
     #[test]
     fn the_tests_wait_for_their_build_alone() {
-        let affected = BTreeSet::from(["larch-a".to_owned()]);
-        let steps = compiled(Path::new("/clone"), &affected, &[]);
+        let places = Places {
+            root: Path::new("/clone"),
+            request: Path::new("/logs"),
+        };
+        let steps = compiled(&places, &["larch-a", "larch-b"]);
         let names: Vec<&str> = steps.iter().map(|step| step.name.as_str()).collect();
         assert_eq!(names, ["clippy", "build", "tests"]);
         // That a step waits for all it needs is a test of `run.rs`.
         assert_eq!(steps[2].needs, ["build"]);
+        assert_eq!(steps[2].kind, Kind::Lists);
+        assert!(steps[..2].iter().all(|step| step.needs == [TURN]));
         // With another compiler `tests` would build all of larch again.
         let own = checks::own_compiler();
         let has = |step: &Step| step.argv.windows(2).any(|two| *two == own);
         assert_eq!(steps.each_ref().map(has), [false, true, true]);
+        let of_both = "--package larch-a --package larch-b --all-features --locked";
+        assert!(
+            steps
+                .iter()
+                .all(|step| step.argv.join(" ").contains(of_both))
+        );
         let mark = Mark {
             program: "larch-a/larch",
             test: "a::b",
             on_mac: false,
         };
         assert!(is_of(&mark, "larch-a") && !is_of(&mark, "larch"));
-        let [clippy, build, tests] = compiled(Path::new("/clone"), &affected, &[mark]);
-        assert!(tests.argv.join(" ").ends_with("--exact --skip a::b"));
-        assert_eq!((&clippy, &build), (&steps[0], &steps[1]));
-        assert!(steps[..2].iter().all(|step| step.needs == [TURN]));
+    }
+
+    #[test]
+    fn a_test_program_that_fails_is_told_with_its_tests_and_ends_no_other() {
+        let (root, host) = changed();
+        let before = host.take_answer();
+        host.answers(move |line| {
+            if line.contains(" /two-1 ") {
+                let text = "running 1 test\ntest a::b ... FAILED\n".to_owned();
+                return Some((Some(101), text));
+            }
+            before(line)
+        });
+        let why = go(&host, root.path()).expect_err("a failure");
+        assert!(why.starts_with("tests failed"), "{why}");
+        assert!(why.contains("a::b of larch-a/two-1"), "{why}");
+        assert!(why.contains("larch-a/one-1 passed in"), "{why}");
+        // It has no library, so it has no examples.
+        assert!(!host.was_asked("--doc"));
+        let library = root.path().join("crates/larch-a/src");
+        fs::create_dir(&library).expect("directory");
+        fs::write(library.join("lib.rs"), "").expect("a library");
+        go(&host, root.path()).expect_err("it still fails");
+        assert!(
+            host.was_asked("cargo test --package larch-a --all-features --locked --no-fail-fast")
+        );
+        assert!(host.was_asked("--doc -- --test-threads"));
+        assert!(!host.was_asked("llvm-cov"));
     }
 
     #[test]

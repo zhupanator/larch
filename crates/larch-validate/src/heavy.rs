@@ -159,7 +159,7 @@ pub fn run(
         memory_limit_kib: HEAVY_LIMIT_KIB,
         say: &|_| last.set(host.now()),
         programs: &|_| Err("a heavy run lists no test programs".to_owned().into()),
-        places: 0,
+        places: &Cell::new(0),
         has_turn: &|| Ok(true),
         goes_on: &|_| {
             stopped_late.set(over(host.now()));

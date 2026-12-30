@@ -363,9 +363,8 @@ impl RunLogTree {
             "larch/{}/run-logs/{}/{}",
             self.client_repo, self.skill, archive_name
         );
-        let object = self.root().join("object-store").join(&remote_key);
-        fs::create_dir_all(object.parent().unwrap_or(&object))?;
-        fs::write(object, archive_bytes)?;
+        self.workspace
+            .write(Path::new("object-store").join(&remote_key), archive_bytes)?;
         fs::create_dir_all(self.pending_run_dir())?;
         fs::write(self.pending_run_dir().join(&archive_name), archive_bytes)?;
         fs::write(
@@ -513,7 +512,7 @@ pub struct ParityDifference {
     pub right: String,
 }
 
-/// Differential parity oracle for run-log and report snapshots.
+/// Differential parity oracle for run-log snapshots.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct ReportingParityOracle;
 

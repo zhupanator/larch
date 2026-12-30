@@ -78,7 +78,7 @@ crate-local tests where the dependency graph permits it.
   host lacks a feature. Never turn a capability skip into an unreported early
   return.
 - `RunLogTree::builder` creates isolated run-log staging, cache, pending, and
-  object-store doubles. `RunLogFixture` names the historical and durability
+  object-store folders. `RunLogFixture` names the historical and durability
   corpora used by reporting parity tests.
 - `DesignSession::builder` creates isolated design sessions with env files,
   plan wire, clarify/pause bodies, and design run-log staging.
@@ -339,8 +339,8 @@ in process:
 
 `larch-test-support` owns offline run-log corpora for the #7683 reporting
 migration. `RunLogTree::builder` creates an isolated temporary root with
-staging (`larch-logs/<skill>/<run-id>/`), cache, pending-publication, and a
-local object-store double. Named `RunLogFixture` values cover absent, partial,
+staging (`larch-logs/<skill>/<run-id>/`), cache, pending-publication, and
+object-store folders. Named `RunLogFixture` values cover absent, partial,
 corrupt, checkpoint, interrupted, committed, archive-pending, batch-corpus,
 token/timing/progress, credential-bearing transcript, and historical shapes
 the tolerant reader still accepts: manifest v1, lifecycle schema v1, and the

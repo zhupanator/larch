@@ -68,18 +68,6 @@ pub enum DesignSessionState {
     Committed,
 }
 
-impl DesignSessionState {
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Absent => "absent",
-            Self::Partial => "partial",
-            Self::Conflicting => "conflicting",
-            Self::Committed => "committed",
-        }
-    }
-}
-
 /// Builder for one isolated design session under an owned temporary root.
 #[derive(Clone, Debug)]
 pub struct DesignSessionBuilder {
@@ -177,11 +165,6 @@ impl DesignSession {
     #[must_use]
     pub const fn state(&self) -> DesignSessionState {
         self.state
-    }
-
-    #[must_use]
-    pub const fn ppid(&self) -> u32 {
-        self.ppid
     }
 
     #[must_use]

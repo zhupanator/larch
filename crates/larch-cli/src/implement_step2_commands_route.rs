@@ -1361,12 +1361,12 @@ mod route_tests {
         let tmpdir = tempfile::tempdir().expect("tmpdir");
         let repo_root = tmpdir.path().join("repo");
         let state = test_dispatch_state(&tmpdir, &repo_root, "codex");
+        test_write_fixture(&state.manifest_raw_path, "[]");
         let code = emit_manifest_invalid_or_recover(&state, "", None);
         assert_eq!(format!("{code:?}"), format!("{:?}", ExitCode::SUCCESS));
-        assert_eq!(
-            manifest_invalid_bail_reason(&state, "", None).as_deref(),
-            Some("manifest-schema-invalid")
-        );
+        // A recovery would move the manifest away.
+        assert!(state.manifest_raw_path.is_file());
+        assert!(!tmpdir.path().join("recovery-metadata.json").exists());
     }
 
     #[test]
@@ -1524,6 +1524,7 @@ mod route_tests {
             );
             let rows = terminal_contract_rows(&state, status, &object, None, 0, false);
             assert_eq!(rows.first(), Some(&("STATUS", status.to_owned())));
+            assert_eq!(rows.iter().filter(|row| row.0 == "STATUS").count(), 1);
             let end = ("ORCHESTRATOR_EDIT_AUTHORITY", "forbidden".to_owned());
             assert_eq!(rows.last(), Some(&end));
         }

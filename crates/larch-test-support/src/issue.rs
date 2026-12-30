@@ -294,7 +294,7 @@ impl IssueGraphSnapshot {
     }
 }
 
-/// Differential parity oracle for issue graph and stdout snapshots.
+/// Differential parity oracle for issue graph snapshots.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct IssueParityOracle;
 

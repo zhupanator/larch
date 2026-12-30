@@ -3692,6 +3692,11 @@ mod tests {
         assert!(called(&calls, "plan check-size "));
         let result = read_lossy(&design.join(".design-postplan-emit-result.env"));
         assert!(result.contains("POSTPLAN_EMIT_STATUS=ok\n"), "{result}");
+        assert!(
+            result.contains("PLAN_SIZE_STATUS=under-threshold\n"),
+            "{result}"
+        );
+        assert!(design.join(".completed/step-2b.5").is_file());
     }
 
     #[test]

@@ -7,7 +7,7 @@
 //! Rust siblings (`design render-final-summary` (#8581), `run-log lifecycle-*`,
 //! `run-log manifest`, `run-log capture-transcript`, `token claude-source`,
 //! `session write-design-env`) go through
-//! [`crate::runtime_entrypoint::run_verified_larch`].
+//! [`crate::implement_child_seam`].
 
 use std::{
     env,
@@ -29,9 +29,9 @@ use larch_core::{
 
 use crate::{
     design_oos_commands::ACCEPTED_FILE,
+    implement_child_seam::{delegate_larch_with_environment, delegate_larch_with_options},
     run_log_entry_commands::append_execution_issue,
     runtime_entrypoint::plugin_root_directory,
-    runtime_entrypoint::{run_verified_larch, run_verified_larch_with_timeout},
 };
 
 const CAPTURE_TIMEOUT: Duration = Duration::from_secs(300);
@@ -136,6 +136,17 @@ fn parse_arguments(arguments: &[OsString]) -> Option<LogPublishRequest> {
         outcome,
         dry_run,
     })
+}
+
+fn run_verified_larch(arguments: &[OsString]) -> Result<larch_core::ProcessOutput, String> {
+    delegate_larch_with_environment(arguments, &[])
+}
+
+fn run_verified_larch_with_timeout(
+    arguments: &[OsString],
+    timeout: Duration,
+) -> Result<larch_core::ProcessOutput, String> {
+    delegate_larch_with_options(arguments, &[], timeout)
 }
 
 fn emit_log_publish_result(result: &LogPublishResult) {
@@ -670,7 +681,7 @@ fn render_final_summary_before_copy(request: &LogPublishRequest, outcome: &str) 
     let _ = fs::remove_file(&summary);
     // #8581 flipped `design render-final-summary` to a Rust owner, so this
     // pre-copy render reaches it through the verified bootstrap.
-    match crate::runtime_entrypoint::run_verified_larch(&args) {
+    match run_verified_larch(&args) {
         Ok(output) => {
             let (code, stdout, _) = output_streams(&output);
             let _ = fs::write(&stdout_log, stdout);
@@ -968,6 +979,7 @@ fn plugin_root_or_default() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::implement_child_seam::{clear_hooks, install_larch};
     use std::os::unix::fs::symlink;
     use tempfile::TempDir;
 
@@ -1410,7 +1422,7 @@ mod tests {
         let snapshot = dir.path().join("claude-source.env");
         fs::write(&snapshot, "TRANSCRIPT_PATH=/tmp/x\n").unwrap();
         let source_env = dir.path().join("source-env.sh");
-        // A unit test has no plugin root, so no larch can be started.
+        install_larch(|_, _| Err("no larch".to_owned()));
         assert!(!refresh_design_source_env(
             &request,
             &source_env,
@@ -1419,6 +1431,7 @@ mod tests {
         ));
         let issues = fs::read_to_string(dir.path().join("execution-issues.md")).unwrap();
         assert!(issues.contains("source-env-refresh-failed"), "{issues}");
+        clear_hooks();
     }
 
     #[test]
@@ -1494,14 +1507,15 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let request = sample_request(dir.path(), false);
         fs::write(dir.path().join("final-summary.md"), "stale\n").unwrap();
-        // A unit test has no plugin root, so no larch can be started.
+        install_larch(|_, _| Err("no larch".to_owned()));
         assert!(!render_final_summary_before_copy(&request, "approved"));
         assert!(!dir.path().join("final-summary.md").exists());
         let log = dir
             .path()
             .join("render-final-summary.approved.pre-publish.stdout.log");
         let log = fs::read_to_string(log).unwrap();
-        assert!(log.starts_with("render-final-summary failed: "), "{log}");
+        assert_eq!(log, "render-final-summary failed: no larch\n");
+        clear_hooks();
     }
 
     #[test]

@@ -39,8 +39,8 @@ use crate::{
     design_step1_commands::append_failure_args,
     github_repository_resolution::repository_ref,
     github_service::with_github_service,
+    implement_child_seam::{delegate_larch_with_environment, delegate_larch_with_options},
     issue_mutation_support::format_reporter_mutation_refusal,
-    runtime_entrypoint::run_verified_larch_with_timeout,
     voter_calibration_commands::resolve_like_python,
 };
 
@@ -2393,7 +2393,7 @@ fn publish_terminal_final_summary(design_tmpdir: &Path, ctx: &SummaryCtx) -> (i3
     }
     let stdout_log = design_tmpdir.join("design-log-publish.terminal.stdout.log");
     let stderr_log = design_tmpdir.join("design-log-publish.terminal.stderr.log");
-    match run_verified_larch_with_timeout(&args, LOG_PUBLISH_TIMEOUT) {
+    match delegate_larch_with_options(&args, &[], LOG_PUBLISH_TIMEOUT) {
         Ok(output) => {
             let _ = fs::write(&stdout_log, output.stdout());
             let _ = fs::write(&stderr_log, output.stderr());
@@ -2542,7 +2542,7 @@ fn render_final_summary_post_publish(design_tmpdir: &Path, ctx: &SummaryCtx) -> 
     // #8581 flipped `design render-final-summary` to a Rust owner, so this
     // neighbor reaches it through the verified bootstrap with no retired
     // dispatcher fallback.
-    match crate::runtime_entrypoint::run_verified_larch(&args) {
+    match delegate_larch_with_environment(&args, &[]) {
         Ok(output) => {
             let _ = fs::write(&render_stdout, output.stdout());
             output.status().code().unwrap_or(1)
@@ -2595,6 +2595,7 @@ mod tests {
     use larch_test_support::{DesignFixture, DesignSession};
 
     use crate::design_step0_commands::{ChildOutcome, Step0Runner};
+    use crate::implement_child_seam::{clear_hooks, install_larch};
 
     use std::collections::HashMap;
 
@@ -3045,6 +3046,9 @@ mod tests {
         let session = design_dir();
         let root = session.root();
         fs::write(root.join("design-failure-terminal-report.env"), "X=1\n").expect("sentinel");
+        // Without the sentinel this state is validated and reported.
+        let state = "FAILURE_OUTCOME=failed-plan-write\nSITE=2b\nTRIGGER=write\n";
+        fs::write(root.join("design-failure-terminal-state.env"), state).expect("state");
         let runner = VerbRunner::new();
         let code = failure_report_with(&fr_args(root, "failed-plan-write"), &runner);
         assert_eq!(code, ok());
@@ -3056,6 +3060,12 @@ mod tests {
         let session = design_dir();
         let root = session.root();
         fs::write(root.join("design-failure-escalation-success.env"), "X=1\n").expect("sentinel");
+        // Without the sentinel this escalation is reported.
+        fs::write(
+            root.join("design-failure-escalation-ledger.tsv"),
+            "site=step2\ttrigger=failed\n",
+        )
+        .expect("ledger");
         let runner = VerbRunner::new();
         let code = failure_report_with(&fr_args(root, "approved"), &runner);
         assert_eq!(code, ok());
@@ -3298,6 +3308,7 @@ mod tests {
         let session = design_dir();
         let root = session.root();
         fs::write(root.join("final-summary.md"), "## summary\n").expect("summary");
+        install_larch(|_, _| Err("no larch".to_owned()));
         let code = run_final_summary(root, "cancelled-operator");
         assert_eq!(code, std::process::ExitCode::from(1));
         let issues = fs::read_to_string(root.join("execution-issues.md")).expect("issues");
@@ -3306,16 +3317,18 @@ mod tests {
             "{issues}"
         );
         assert!(!root.join(".design-step-final-summary-result.env").exists());
+        clear_hooks();
     }
 
     #[test]
     fn step_final_summary_fails_when_an_approved_run_cannot_be_rendered() {
         let session = design_dir();
         let root = session.root();
-        // A unit test has no plugin root, so no larch can be started.
+        install_larch(|_, _| Err("no larch".to_owned()));
         let code = run_final_summary(root, "approved");
         assert_eq!(code, std::process::ExitCode::from(1));
         assert!(!root.join(".design-step-final-summary-result.env").exists());
+        clear_hooks();
     }
 
     #[test]

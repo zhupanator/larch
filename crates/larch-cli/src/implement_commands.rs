@@ -1723,7 +1723,7 @@ mod tests {
         .expect("session");
         fs::write(
             root.path().join("run-flags.sh"),
-            "FORCE_REQUESTED=true\nSELF_REVIEW_REQUESTED=false\nSELF_IMPLEMENT_REQUESTED=true\n",
+            "FORCE_REQUESTED=true\nSELF_REVIEW_REQUESTED=false\nSELF_IMPLEMENT_REQUESTED=true\nASAP_REQUESTED=true\n",
         )
         .expect("run flags");
         fs::write(
@@ -1768,6 +1768,7 @@ mod tests {
             ("--force-requested", "true"),
             ("--self-review-requested", "false"),
             ("--self-implement-requested", "true"),
+            ("--asap-requested", "true"),
             ("--merge-requested", "true"),
             ("--draft-requested", "false"),
             ("--no-admin-fallback", "false"),

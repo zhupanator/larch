@@ -215,7 +215,8 @@ pub async fn end_left_lifted(
         Some(Err(why)) => Err(format!("the MR's project isn't known: {why}")),
         None => Err("the lift didn't say where the MR's project is".to_owned()),
     };
-    let pr = present.as_ref().map_or(pr, |now| *now);
+    // Without its path: that one may be another project's by now.
+    let pr = present.as_ref().map_or_else(|_| short(pr), |now| *now);
     let issue = match present.map(project_of) {
         Ok(Some(project)) => file(forge, project, left.title(), &left.body(pr, step)).await,
         Ok(None) => Err(format!("{pr} is no PR reference")),

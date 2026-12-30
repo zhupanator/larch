@@ -1531,7 +1531,7 @@ fn the_issue_of_a_lift_left_behind_is_filed_in_the_project_that_moved() {
             assert!(line.contains("; issue https://forge.test/g/new#"), "{line}");
             assert_eq!((issues.len(), unfiled), (1, None), "{issues:?}");
         } else {
-            assert!(line.starts_with(&format!("blocked left-lifted {PR}: ")), "{line}");
+            assert!(line.starts_with("blocked left-lifted !12: rule Security 0 "), "{line}");
             assert!(line.ends_with("; issue not filed"), "{line}");
             assert!(issues.is_empty(), "{issues:?}");
             let why = unfiled.expect("a reason");

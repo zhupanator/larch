@@ -966,6 +966,11 @@ pub struct LiftReport {
     pub lines: Vec<String>,
     /// Whether anything was left lifted (GitLab). GitHub changes no setting.
     pub left_lifted: bool,
+    /// Where the change is once the restore ended, when something was left
+    /// (GitLab): by the present path of its project, found by its recorded number,
+    /// or why that can't be read. The path the lift began with may be another
+    /// project's by then.
+    pub left_at: Option<Result<String, String>>,
     /// The merge call's failure once a lift had started (GitLab), when it
     /// says for certain that nothing merged: the report still carries the
     /// restore's lines, and `result` is `ReviewRequired` with that failure as
@@ -985,6 +990,7 @@ impl LiftReport {
             lines: vec![format!("lifted none\t{why}")],
             result: MergeResult::ReviewRequired(Review::new(ReviewKind::Approval, why)),
             left_lifted: false,
+            left_at: None,
             merge_failure: None,
             again: false,
         }

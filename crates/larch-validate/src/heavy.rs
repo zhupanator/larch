@@ -12,7 +12,7 @@ use crate::children;
 use crate::fsevents::{self, HEAVY_LIMIT_KIB, HEAVY_SWITCHES, Look};
 use crate::host::{Host, Step};
 use crate::queue::{Class, Queue, Request, Turn};
-use crate::run::{End, Run, memory_kib};
+use crate::run::{End, Run, memory_kib, tell};
 use crate::worker::last_lines;
 
 /// The longest that a clean-up may take: it goes before most validations.
@@ -81,7 +81,7 @@ fn turn(
                 }
             }
             Turn::Waits(words) if words != told => {
-                println!("{words}");
+                tell(&words);
                 told = words;
             }
             Turn::Waits(_) | Turn::Ended => host.sleep(Duration::from_secs(2)),
@@ -134,7 +134,10 @@ pub fn run(
     let before = turn(host, wanted, queue, &request)?;
     let logs = request.path("logs");
     let log = logs.join(format!("{name}.log"));
-    println!("{name} runs, its output goes to {}", log.display());
+    tell(&format!(
+        "{name} runs, its output goes to {}",
+        log.display()
+    ));
     let began = host.now();
     // Of whole seconds, only one more than the limit is surely over it.
     let over = |at: u64| limit_s > 0 && at.saturating_sub(began) > limit_s;
@@ -149,6 +152,7 @@ pub fn run(
         say: &|_| last.set(host.now()),
         programs: &|_| Err("a heavy run lists no test programs".to_owned().into()),
         places: 0,
+        has_turn: &|| Ok(true),
         goes_on: &|_| {
             stopped_late.set(over(host.now()));
             wanted() && !stopped_late.get()
@@ -191,7 +195,7 @@ pub fn run(
     let cost = fsevents::line(Some(&before), &fsevents::look(host));
     let told = format!("{ended}, {seconds} s. {cost}");
     if let Err(why) = fsevents::keep(host, queue, &request, &told) {
-        println!("the cost was not kept: {why}");
+        tell(&format!("the cost was not kept: {why}"));
     }
     // Without a status the next in the queue waits for this process to end, and
     // then stops what is left.

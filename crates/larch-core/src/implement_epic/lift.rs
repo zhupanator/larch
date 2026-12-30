@@ -682,6 +682,7 @@ fn lift_outcome(result: MergeResult, what: &str, url: &str) -> LiftReport {
                 lines: vec![format!("bypassed\t{what}\t{url}")],
                 result,
                 left_lifted: false,
+                left_at: None,
                 merge_failure: None,
                 again: false,
             };
@@ -704,6 +705,7 @@ fn lift_outcome(result: MergeResult, what: &str, url: &str) -> LiftReport {
         lines: vec![format!("lifted none\t{why}")],
         result,
         left_lifted: false,
+        left_at: None,
         merge_failure: None,
         again: false,
     }

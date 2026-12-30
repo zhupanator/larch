@@ -118,10 +118,6 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-          sparse-checkout: |
-            /*
-            !/larch-logs/
-          sparse-checkout-cone-mode: false
       - id: main-cache-keys
         uses: ./.github/actions/main-cache-keys
       - uses: actions/setup-python@v6
@@ -184,10 +180,6 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-          sparse-checkout: |
-            /*
-            !/larch-logs/
-          sparse-checkout-cone-mode: false
       - id: main-cache-keys
         uses: ./.github/actions/main-cache-keys
       - uses: actions/setup-python@v6
@@ -231,10 +223,6 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-          sparse-checkout: |
-            /*
-            !/larch-logs/
-          sparse-checkout-cone-mode: false
       - id: main-cache-keys
         uses: ./.github/actions/main-cache-keys
       - uses: actions/setup-python@v6
@@ -285,10 +273,6 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-          sparse-checkout: |
-            /*
-            !/larch-logs/
-          sparse-checkout-cone-mode: false
       - uses: ./.github/actions/rust-toolchain
         with:
           step: later
@@ -350,10 +334,6 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-          sparse-checkout: |
-            /*
-            !/larch-logs/
-          sparse-checkout-cone-mode: false
       - id: main-cache-keys
         uses: ./.github/actions/main-cache-keys
       - uses: actions/setup-python@v6
@@ -690,10 +670,6 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-          sparse-checkout: |
-            /*
-            !/larch-logs/
-          sparse-checkout-cone-mode: false
       - uses: ./.github/actions/rust-toolchain
         if: env.RUST_CI_MODE != 'skip'
         with:
@@ -851,10 +827,6 @@ jobs:
       - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
         with:
           persist-credentials: false
-          sparse-checkout: |
-            /*
-            !/larch-logs/
-          sparse-checkout-cone-mode: false
       # The release that cargo-deny-action v2.1.5, the check after a merge, puts
       # into the container that it builds first. The checksum pins it, so
       # dependency policy cannot change without a reviewed workflow edit.
@@ -1033,10 +1005,6 @@ jobs:
       - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
         with:
           persist-credentials: false
-          sparse-checkout: |
-            /*
-            !/larch-logs/
-          sparse-checkout-cone-mode: false
       - id: main-cache-keys
         uses: ./.github/actions/main-cache-keys
       - uses: ./.github/actions/rust-coverage
@@ -1121,10 +1089,6 @@ jobs:
       - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
         with:
           persist-credentials: false
-          sparse-checkout: |
-            /*
-            !/larch-logs/
-          sparse-checkout-cone-mode: false
       - uses: ./.github/actions/rust-toolchain
         with:
           step: later
@@ -1299,10 +1263,6 @@ jobs:
       - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
         with:
           persist-credentials: false
-          sparse-checkout: |
-            /*
-            !/larch-logs/
-          sparse-checkout-cone-mode: false
       - name: Fetch the Rust test programs of this run
         id: programs
         timeout-minutes: 1
@@ -1349,10 +1309,6 @@ jobs:
       - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
         with:
           persist-credentials: false
-          sparse-checkout: |
-            /*
-            !/larch-logs/
-          sparse-checkout-cone-mode: false
       - uses: ./.github/actions/rust-toolchain
         with:
           step: later
@@ -1438,10 +1394,6 @@ jobs:
       - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
         with:
           persist-credentials: false
-          sparse-checkout: |
-            /*
-            !/larch-logs/
-          sparse-checkout-cone-mode: false
       - id: main-cache-keys
         uses: ./.github/actions/main-cache-keys
       - name: Install pinned Rust toolchain
@@ -1530,10 +1482,6 @@ jobs:
       - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
         with:
           persist-credentials: false
-          sparse-checkout: |
-            /*
-            !/larch-logs/
-          sparse-checkout-cone-mode: false
       - name: Download verified trusted main policy binary
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
@@ -1604,10 +1552,6 @@ jobs:
       - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
         with:
           persist-credentials: false
-          sparse-checkout: |
-            /*
-            !/larch-logs/
-          sparse-checkout-cone-mode: false
       - uses: ./.github/actions/rust-toolchain
         with:
           step: later
@@ -1923,10 +1867,6 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-          sparse-checkout: |
-            /*
-            !/larch-logs/
-          sparse-checkout-cone-mode: false
       - id: main-cache-keys
         uses: ./.github/actions/main-cache-keys
       # `checks run-relevant` spawns `pre-commit`; install it so the coverage
@@ -1993,10 +1933,6 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-          sparse-checkout: |
-            /*
-            !/larch-logs/
-          sparse-checkout-cone-mode: false
       - id: main-cache-keys
         uses: ./.github/actions/main-cache-keys
       # `checks run-relevant` spawns `pre-commit`; install it so the coverage
@@ -2078,10 +2014,6 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-          sparse-checkout: |
-            /*
-            !/larch-logs/
-          sparse-checkout-cone-mode: false
       - id: main-cache-keys
         uses: ./.github/actions/main-cache-keys
         with:
@@ -2165,10 +2097,6 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-          sparse-checkout: |
-            /*
-            !/larch-logs/
-          sparse-checkout-cone-mode: false
       - name: Fetch the Rust test programs of this run
         id: programs
         timeout-minutes: 1
@@ -2316,8 +2244,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
 
-  # Generator and local metadata drift checks. Uses a sparse checkout because
-  # Legacy larch-logs fixtures are not part of the generated runtime surface.
+  # Generator and local metadata drift checks.
   agent-sync:
     needs: [rust-full-integration-programs]
     # GitHub counts a skipped check as passed, so these always run.
@@ -2333,10 +2260,6 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-          sparse-checkout: |
-            /*
-            !/larch-logs/
-          sparse-checkout-cone-mode: false
       - name: Fetch the Rust test programs of this run
         id: programs
         timeout-minutes: 1
@@ -2360,9 +2283,8 @@ jobs:
           LLVM_PROFILE_FILE: ${{ runner.temp }}/uncounted-%4m.profraw
         run: make agent-sync CARGO_RUN_LARCH="$LARCH_BINARY"
 
-  # Verified secret scan of every commit that the PR adds. Kept separate from
-  # `agent-sync` so generated-file checks can use sparse checkout without
-  # weakening scan scope. It doesn't see what only a merge adds; `gitleaks` does.
+  # Verified secret scan of every commit that the PR adds. It doesn't see what
+  # only a merge adds; `gitleaks` does.
   trufflehog:
     if: github.event_name != 'push'
     runs-on: ubuntu-latest

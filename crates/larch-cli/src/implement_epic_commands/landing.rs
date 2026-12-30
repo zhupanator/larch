@@ -2783,9 +2783,8 @@ async fn land_held(
         ));
         outcome = end;
     }
-    if protocol::logs_conflicts(table.protocol)
-        && let Some(Landing::Conflict { pr, why }) = &outcome
-    {
+    let logged = protocol::logs_conflicts(table.protocol);
+    if let (true, Some(Landing::Conflict { pr, why })) = (logged, &outcome) {
         let note = LandingNote::Conflict {
             pr: pr.clone(),
             why: why.clone(),

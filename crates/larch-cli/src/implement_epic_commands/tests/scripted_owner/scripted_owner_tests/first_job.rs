@@ -74,7 +74,9 @@ pub(super) fn cut_off() -> ! {
     resume_unwind(Box::new(CUT));
 }
 
-/// Copy all of `from` but the clones into `to`.
+/// Copy all of `from` but the clones into `to`, each file with its own time:
+/// [`fs::copy`] keeps that on macOS and not on Linux, and the owner's brief is
+/// told from what came after it by its time.
 pub(super) fn copy(from: &Path, to: &Path) {
     fs::create_dir_all(to).expect("copy");
     for entry in fs::read_dir(from).expect("dir").flatten() {
@@ -85,7 +87,11 @@ pub(super) fn copy(from: &Path, to: &Path) {
         if entry.file_type().expect("type").is_dir() {
             copy(&entry.path(), &target);
         } else {
-            fs::copy(entry.path(), target).expect("copy");
+            fs::copy(entry.path(), &target).expect("copy");
+            let kept = entry.metadata().and_then(|from| from.modified());
+            fs::File::open(target)
+                .and_then(|file| file.set_modified(kept?))
+                .expect("time");
         }
     }
 }

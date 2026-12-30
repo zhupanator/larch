@@ -1,8 +1,9 @@
 //! The form of every shared record, and its one reader.
 //!
 //! A record is JSON: its kind, its form's version and its body. The body names
-//! the subject and round it belongs to, so it says in another session, on
-//! another machine or in a comment what it is about. A record that is there is
+//! the subject and round it belongs to, and whose it is where a round has
+//! several of its kind. So it says in another session, on another machine or
+//! in a comment which record it is. A record that is there is
 //! read whole or refused by name: absent is `None`, and a record of nothing,
 //! such as an inventory with no claim, says so itself.
 
@@ -17,9 +18,10 @@ pub trait Record: Serialize + DeserializeOwned {
     /// The version of its form. A change that an older reader would misread or
     /// refuse, a new word included, raises it.
     const VERSION: u32;
+    /// What tells it from every other record of its kind, and what it is about.
+    type Id: PartialEq + fmt::Display + AsRef<Place>;
 
-    /// What it is about.
-    fn place(&self) -> &Place;
+    fn id(&self) -> Self::Id;
 
     /// What its form alone cannot say of its parts.
     ///
@@ -62,7 +64,7 @@ pub enum Fault {
         kind: &'static str,
         version: u32,
     },
-    /// Of another kind, subject or round.
+    /// Of another kind, or another one of its kind.
     Foreign { name: String, why: String },
 }
 
@@ -100,15 +102,29 @@ pub fn write<T: Record>(record: &T) -> Result<String, String> {
     .map_err(|error| format!("a `{}` record can't be written: {error}", T::KIND))
 }
 
-/// The record that `text`, the content of `name`, holds of `place`; `None`
-/// when there is no text at all.
+/// The record `id` that `text`, the content of `name`, holds; `None` when
+/// there is no text at all.
 ///
 /// # Errors
 /// A record that is there and can't be taken, by its name.
-pub fn read<T: Record>(name: &str, text: Option<&str>, place: &Place) -> Result<Option<T>, Fault> {
+pub fn read<T: Record>(name: &str, text: Option<&str>, id: &T::Id) -> Result<Option<T>, Fault> {
     let Some(text) = text else {
         return Ok(None);
     };
+    let record: T = take(name, text)?;
+    let found = record.id();
+    if found == *id {
+        Ok(Some(record))
+    } else {
+        Err(Fault::Foreign {
+            name: name.to_owned(),
+            why: format!("{found}, not {id}"),
+        })
+    }
+}
+
+/// The record that `text`, the content of `name`, holds, whichever it is.
+fn take<T: Record>(name: &str, text: &str) -> Result<T, Fault> {
     let unreadable = |why: String| Fault::Unreadable {
         name: name.to_owned(),
         why,
@@ -133,17 +149,11 @@ pub fn read<T: Record>(name: &str, text: Option<&str>, place: &Place) -> Result<
     let whole: Whole<T> =
         serde_json::from_str(text).map_err(|error| unreadable(error.to_string()))?;
     check(&whole.body).map_err(unreadable)?;
-    if whole.body.place() != place {
-        return Err(Fault::Foreign {
-            name: name.to_owned(),
-            why: format!("of {}, not of {place}", whole.body.place()),
-        });
-    }
-    Ok(Some(whole.body))
+    Ok(whole.body)
 }
 
 fn check<T: Record>(record: &T) -> Result<(), String> {
-    record.place().check()?;
+    record.id().as_ref().check()?;
     record.check()
 }
 
@@ -163,7 +173,7 @@ impl RecordRef {
     pub fn of<T: Record>(record: &T, text: &str) -> Self {
         Self {
             record: T::KIND.to_owned(),
-            place: record.place().clone(),
+            place: record.id().as_ref().clone(),
             digest: Digest::of(text),
         }
     }
@@ -186,9 +196,15 @@ impl RecordRef {
         if text.is_some_and(|text| Digest::of(text) != self.digest) {
             return Err(foreign("its text is not the one referred to"));
         }
-        read(name, text, &self.place)?.ok_or_else(|| Fault::Unreadable {
+        let text = text.ok_or_else(|| Fault::Unreadable {
             name: name.to_owned(),
             why: "it is referred to and missing".to_owned(),
-        })
+        })?;
+        let record: T = take(name, text)?;
+        if *record.id().as_ref() == self.place {
+            Ok(record)
+        } else {
+            Err(foreign("it is not of the place referred to"))
+        }
     }
 }

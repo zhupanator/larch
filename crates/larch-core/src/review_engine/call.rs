@@ -5,6 +5,7 @@ use super::{
     subject::{Assignment, Party, Place},
 };
 use serde::{Deserialize, Serialize};
+use std::fmt;
 
 /// What a call is asked for. A reviewer may be asked for several in one round,
 /// in the one conversation of its assignment.
@@ -40,6 +41,12 @@ pub struct CallId {
     pub attempt: u32,
 }
 
+impl AsRef<Place> for CallId {
+    fn as_ref(&self) -> &Place {
+        &self.place
+    }
+}
+
 impl CallId {
     /// Refuse a part or an attempt 0, and one that stands for itself.
     ///
@@ -57,12 +64,27 @@ impl CallId {
     }
 }
 
+impl fmt::Display for CallId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "the {:?} call of {}", self.duty, self.reviewer)?;
+        if let Some(other) = &self.stands_for {
+            write!(f, " for {other}")?;
+        }
+        write!(
+            f,
+            " on {}, part {}, attempt {}, {}",
+            self.assignment, self.part, self.attempt, self.place
+        )
+    }
+}
+
 impl Record for CallId {
     const KIND: &'static str = "review-call";
     const VERSION: u32 = 1;
+    type Id = Self;
 
-    fn place(&self) -> &Place {
-        &self.place
+    fn id(&self) -> Self {
+        self.clone()
     }
 
     fn check(&self) -> Result<(), String> {

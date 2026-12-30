@@ -124,12 +124,33 @@ impl Digest {
     }
 }
 
-/// The one review a record belongs to: a child's, or one cycle of an epic's.
+/// The one review a record belongs to.
+///
+/// It is a child's, a cycle of an epic's, or a check after a cycle's searches.
+/// A check spends no round of a search, and its claims are its own. There may
+/// be any number of them, some at the same time, so each has a name.
 #[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub enum Unit {
-    Child { step: String },
-    Epic { cycle: u8 },
+    Child {
+        step: String,
+    },
+    Epic {
+        cycle: u8,
+    },
+    /// A check of a cycle's repairs.
+    Repairs {
+        cycle: u8,
+        check: String,
+    },
+    /// A check in the epic's resolution, such as that of one remedy.
+    Resolution {
+        check: String,
+    },
+    /// A check of what landed late, before the epic closes.
+    Closing {
+        check: String,
+    },
 }
 
 /// A round of the review of one unit of `subject`.
@@ -143,7 +164,7 @@ pub struct Place {
 }
 
 impl Place {
-    /// Refuse a blank subject, a step of no name, and a round or cycle outside
+    /// Refuse a blank subject, a step or check of no name, and a round or cycle outside
     /// 1 to [`LIMIT`].
     ///
     /// # Errors
@@ -159,12 +180,21 @@ impl Place {
         if self.subject.is_empty() || self.subject.contains(char::is_whitespace) {
             return Err(format!("`{}` is no subject's reference", self.subject));
         }
-        match &self.unit {
-            Unit::Child { step } if !is_token(step) => {
-                return Err(format!("`{step}` is no step's name"));
+        let named = |what: &str, name: &str| {
+            if is_token(name) {
+                Ok(())
+            } else {
+                Err(format!("`{name}` is no {what}'s name"))
             }
-            Unit::Child { .. } => {}
+        };
+        match &self.unit {
+            Unit::Child { step } => named("step", step)?,
             Unit::Epic { cycle } => within("cycle", *cycle)?,
+            Unit::Repairs { cycle, check } => {
+                within("cycle", *cycle)?;
+                named("check", check)?;
+            }
+            Unit::Resolution { check } | Unit::Closing { check } => named("check", check)?,
         }
         within("round", self.round)
     }
@@ -176,11 +206,22 @@ impl Place {
     }
 }
 
+impl AsRef<Self> for Place {
+    fn as_ref(&self) -> &Self {
+        self
+    }
+}
+
 impl fmt::Display for Place {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match &self.unit {
             Unit::Child { step } => write!(f, "step {step}")?,
             Unit::Epic { cycle } => write!(f, "cycle {cycle}")?,
+            Unit::Repairs { cycle, check } => {
+                write!(f, "check {check} of the repairs of cycle {cycle}")?;
+            }
+            Unit::Resolution { check } => write!(f, "check {check} in the resolution")?,
+            Unit::Closing { check } => write!(f, "check {check} before the closing")?,
         }
         write!(f, " of {}, round {}", self.subject, self.round)
     }
@@ -224,6 +265,27 @@ pub struct FindingRef {
 pub struct ClaimRef {
     pub place: Place,
     pub claim: ClaimId,
+}
+
+/// What a reviewer of an epic has to examine.
+#[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub enum Obligation {
+    /// By its name in the epic's inventory of requirements.
+    Requirement(String),
+    Interface(String),
+    /// What an earlier review handed on.
+    Carried(ItemId),
+}
+
+impl Obligation {
+    pub(super) fn check(&self) -> Result<(), String> {
+        match self {
+            Self::Requirement(name) => filled("coverage", "requirement", name),
+            Self::Interface(name) => filled("coverage", "interface", name),
+            Self::Carried(_) => Ok(()),
+        }
+    }
 }
 
 /// What a piece of evidence is.

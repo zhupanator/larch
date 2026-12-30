@@ -113,9 +113,10 @@ fn check_rounds<T: Record>(place: &Place, of: &[RecordRef]) -> Result<(), String
 impl Record for Landing {
     const KIND: &'static str = "review-landing";
     const VERSION: u32 = 1;
+    type Id = Place;
 
-    fn place(&self) -> &Place {
-        &self.place
+    fn id(&self) -> Place {
+        self.place.clone()
     }
 
     fn check(&self) -> Result<(), String> {

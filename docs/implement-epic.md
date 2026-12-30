@@ -1769,14 +1769,14 @@ Inactive: protocol 3 can't be chosen yet, and protocol 2 neither writes nor read
 | Record | Type | Holds |
 |---|---|---|
 | `review-call` | `call::CallId` | One call: its place, the reviewer and whom it stands for, its assignment, its duty (search, sort, join, position, discuss, check), its part and its attempt |
-| `review-claims` | `claims::Inventory` | A round's claims with every finder, the revisions read, the calls that answered, and the judge's groups, each with one decision or marked unfiltered |
-| `review-positions` | `position::Positions` | One negotiator's view of each item in one exchange, with its evidence |
-| `review-settlement` | `settled::Settlement` | Each settled item with its outcome, severity, condition, finders, evidence and any disagreement |
+| `review-claims` | `claims::Inventory` | A round's claims with every finder, the revisions read, the calls that answered, who examined which requirement, interface and carried item of an epic, and the judge's groups, each with one decision or marked unfiltered |
+| `review-positions` | `position::Positions` | One negotiator's view of each item in one exchange, with its evidence and, for an epic, the repairs it supports or calls adequate |
+| `review-settlement` | `settled::Settlement` | Each settled item with its outcome, severity, condition, finders, evidence and any disagreement and, for an epic, the proposed repairs and how one was chosen |
 | `review-left` | `left::Left` | What is left after the last round: repairs nobody checked, disagreements, serious items still open, missing coverage |
 | `review-landing` | `landing::Landing` | For each PR the head reviewed, the head that lands, and why each change between them needs no further review |
 
-- **The form.** JSON with the record's kind, the version of its form and its body. Each names its place: the subject's reference, the step or the cycle, and the round. That is its identity in every session, on every machine and in a comment.
-- **One reader.** `record::read` gives nothing only when there is no text. It refuses by name a record that is empty, cut or malformed, one with a field it does not know, one of a later version, and one of another kind, subject, step, cycle or round. A record of nothing, such as a round without a claim, says so itself. `record::write` writes none that the reader would refuse.
+- **The form.** JSON with the record's kind, the version of its form and its body. Each names its place: the subject's reference, what is reviewed, and the round. A step is reviewed, or a cycle of the epic. Each check of a cycle's repairs, in the resolution and before closing has a name and a place of its own, so its claims are never those of a search or of another check, and it spends no round of a search. The place is the record's identity in every session, on every machine and in a comment. A round has several calls and positions, so a call's identity is the whole call, and that of positions names the negotiator and the exchange too.
+- **One reader.** `record::read` gives nothing only when there is no text. It refuses by name a record that is empty, cut or malformed, one with a field it does not know, one of a later version, one of another kind, and one of another identity. A record of nothing, such as a round without a claim, says so itself. `record::write` writes none that the reader would refuse.
 - **References.** One record names another by its kind, place and digest, so a changed one no longer answers to the reference.
 - **What is not in them.** `review-landing` is evidence and no verdict. CI, approvals and the state of the PRs can change until the merge, so the gate reads them from the forge at the landing.
 - **A change of the form** that an older reader would misread or refuse, a new word included, raises the record's version.

@@ -46,13 +46,88 @@ pub enum Settled {
     Repair {
         severity: Severity,
         condition: Box<Condition>,
+        /// The repair chosen, where negotiators choose one (contract 18). None
+        /// in a child's review, whose owner chooses.
+        choice: Option<Choice>,
     },
     /// The evidence refutes it.
     Refuted,
-    /// It is right, and this change need not repair it.
-    NotNeeded,
+    /// It is right, and this change need not repair it. Without a severity it
+    /// isn't serious.
+    NotNeeded { severity: Option<Severity> },
     /// Older and outside the required work: it goes to the filing route.
-    File,
+    /// Without a severity it isn't serious.
+    File { severity: Option<Severity> },
+}
+
+/// The repairs that were proposed, and the one chosen.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Choice {
+    pub candidates: Vec<Candidate>,
+    pub chosen: Chosen,
+}
+
+/// One proposed repair and who is for it.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Candidate {
+    pub repair: String,
+    /// Those who want this one.
+    pub supported_by: Vec<Party>,
+    /// Those who call it adequate and want another.
+    pub adequate_to: Vec<Party>,
+}
+
+/// How the repair was chosen. A candidate goes by its place in the list,
+/// from 0.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub enum Chosen {
+    /// Two negotiators or more support it.
+    Supported { candidate: usize },
+    /// None had two supporters: the driver chose among the adequate ones.
+    ByDriver { candidate: usize },
+    /// None was adequate: the driver wrote this one.
+    Written { repair: String },
+}
+
+impl Choice {
+    fn check(&self, what: &str) -> Result<(), String> {
+        let all = &self.candidates;
+        distinct(
+            &format!("a repair of {what}"),
+            all.iter().map(|it| &it.repair),
+        )?;
+        for one in all {
+            filled(what, "repair", &one.repair)?;
+            distinct(
+                &format!("a negotiator for a repair of {what}"),
+                one.supported_by.iter().chain(&one.adequate_to),
+            )?;
+        }
+        distinct(
+            &format!("a supporter among the repairs of {what}"),
+            all.iter().flat_map(|it| &it.supported_by),
+        )?;
+        let wanted = |it: &Candidate| it.supported_by.len() >= 2;
+        let adequate = |it: &Candidate| !it.supported_by.is_empty() || !it.adequate_to.is_empty();
+        let holds = match &self.chosen {
+            Chosen::Supported { candidate } => all.get(*candidate).is_some_and(wanted),
+            Chosen::ByDriver { candidate } => {
+                !all.iter().any(wanted) && all.get(*candidate).is_some_and(adequate)
+            }
+            Chosen::Written { repair } => {
+                filled(what, "driver's repair", repair)?;
+                !all.iter().any(adequate)
+            }
+        };
+        if holds {
+            Ok(())
+        } else {
+            Err(format!("{what}: its repair wasn't chosen as it says"))
+        }
+    }
 }
 
 /// What a repair must achieve. The owner chooses how.
@@ -99,7 +174,13 @@ impl Item {
         }
         distinct(&format!("a claim of {what}"), &self.claims)?;
         distinct(&format!("a finder of {what}"), &self.finders)?;
-        if let Settled::Repair { condition, .. } = &self.outcome {
+        if let Settled::Repair {
+            condition, choice, ..
+        } = &self.outcome
+        {
+            if let Some(choice) = choice {
+                choice.check(&what)?;
+            }
             filled(&what, "failure", &condition.failure)?;
             filled(&what, "proof of a repair", &condition.proof)?;
             if let Wording::Text(text) = &condition.required {
@@ -123,9 +204,10 @@ impl Item {
 impl Record for Settlement {
     const KIND: &'static str = "review-settlement";
     const VERSION: u32 = 1;
+    type Id = Place;
 
-    fn place(&self) -> &Place {
-        &self.place
+    fn id(&self) -> Place {
+        self.place.clone()
     }
 
     fn check(&self) -> Result<(), String> {

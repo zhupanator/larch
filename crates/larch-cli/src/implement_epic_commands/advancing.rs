@@ -532,6 +532,18 @@ fn again(why: &str) -> Ending {
     Ending::More(format!("first review: {}", one_line(why)))
 }
 
+/// The operator's question in `why`, about a post that nobody knows the end of:
+/// alone, or after the `pending` and the names that a command puts before it.
+fn asked(why: &str) -> Option<Ending> {
+    let from = if why.starts_with("pending ") {
+        why.find("Whether ")?
+    } else {
+        0
+    };
+    let question = &why[from..];
+    posting::asks(question).then(|| Ending::Escalate(format!("question {question}")))
+}
+
 impl Operation<'_> {
     fn keep(&self) -> Result<(), String> {
         write_record(self.dir, ADVANCE_FILE, &self.kept)
@@ -654,9 +666,12 @@ impl Operation<'_> {
         });
         match posted {
             Ok(outcome) if outcome.code == 0 => Ending::More(format!("round {round} fix")),
-            Ok(outcome) => unposted(round, file, &outcome.lines.join(" ")),
-            Err(why) if posting::asks(&why) => Ending::Escalate(format!("question {why}")),
-            Err(why) => unposted(round, file, &why),
+            Ok(outcome) => {
+                let last = outcome.lines.last().map_or("", String::as_str);
+                let whole = || unposted(round, file, &outcome.lines.join(" "));
+                asked(last).unwrap_or_else(whole)
+            }
+            Err(why) => asked(&why).unwrap_or_else(|| unposted(round, file, &why)),
         }
     }
 
@@ -686,8 +701,7 @@ impl Operation<'_> {
         };
         match outcome {
             Ok(outcome) => reviewed(&outcome),
-            Err(why) if posting::asks(&why) => Ending::Escalate(format!("question {why}")),
-            Err(why) => again(&why),
+            Err(why) => asked(&why).unwrap_or_else(|| again(&why)),
         }
     }
 }
@@ -730,7 +744,7 @@ fn reviewed(outcome: &Outcome) -> Ending {
     if outcome.code != 0 && last.starts_with("infrastructure: account") {
         return Ending::Escalate(format!("infra {last}"));
     }
-    again(last)
+    asked(last).unwrap_or_else(|| again(last))
 }
 
 /// `view`: the step as its records have it, for a successor. It passes no

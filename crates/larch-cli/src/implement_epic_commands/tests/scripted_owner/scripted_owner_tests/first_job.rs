@@ -420,6 +420,12 @@ impl Owner {
         fs::write(self.bin.join(format!("{name}.fails")), "x\n".repeat(times)).expect(name);
     }
 
+    /// The next review's reviewer call `number` is cut off at the post of its
+    /// answer, which nobody knows the end of.
+    pub(super) fn unposted(&self, number: u32) {
+        self.jobs.cut.set(Some(Cut::Unposted(number)));
+    }
+
     pub(super) fn first(&self, rest: &[&str]) -> Outcome {
         let mut argv = vec!["review-first", "--run", &self.run, "--step", "s1"];
         argv.extend_from_slice(rest);

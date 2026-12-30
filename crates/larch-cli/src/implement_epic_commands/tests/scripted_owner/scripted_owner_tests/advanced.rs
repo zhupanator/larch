@@ -15,14 +15,18 @@ use crate::implement_epic_commands::{
     watching::watch_once,
 };
 use larch_core::implement_epic::{
-    advance::{ADVANCE_FILE, TRANSFER_FILE, Transfer},
+    advance::{ADVANCE_FILE, Advance, TRANSFER_FILE, Transfer},
     ci::Conclusion,
     forge::{ChangeState, ForgeKind, Mergeability},
     settings::Settings,
 };
-use std::{fs, path::PathBuf};
+use std::{
+    fs,
+    panic::{AssertUnwindSafe, catch_unwind},
+    path::PathBuf,
+};
 
-const EVIDENCE: &str = "## intended\nx\n## decisions\nx\n## rejected\nnone\n## weak spots\nnone\n## unchecked\nnone\n## evidence\nx\n## left\nthe docs\n";
+pub(super) const EVIDENCE: &str = "## intended\nx\n## decisions\nx\n## rejected\nnone\n## weak spots\nnone\n## unchecked\nnone\n## evidence\nx\n## left\nthe docs\n";
 
 fn head(owner: &Owner) -> String {
     owner.world.forge.state().changes[&owner.pr].head.clone()
@@ -292,7 +296,131 @@ fn a_moved_target_is_an_owners(kind: ForgeKind) {
     }
 }
 
+/// Behavior 11: a drain that comes in the CI wait starts no review, and the
+/// same operation goes on after it.
+fn a_drain_in_the_ci_wait_holds_the_review(kind: ForgeKind) {
+    let owner = clean_panel(kind);
+    transferred(&owner);
+    let draining = PathBuf::from(&owner.run).join("draining");
+    let drain = draining.clone();
+    owner.at_call("gating_ci", owner.dir.join(ADVANCE_FILE), 0, move || {
+        fs::write(drain, "\n").expect("draining");
+    });
+    let done = advance(&owner);
+    assert_eq!(
+        (done.code, done.lines[0].as_str()),
+        (8, "held s1: the run drains")
+    );
+    assert_eq!(owner.cli_calls(), [0; 4]);
+    fs::remove_file(&draining).expect("draining");
+    let id = |owner: &Owner| {
+        Advance::parse(&owner.read(ADVANCE_FILE))
+            .expect("record")
+            .id
+    };
+    let had = id(&owner);
+    advance(&owner);
+    assert_eq!(
+        (id(&owner), handback(&owner, "verdict")),
+        (had, "agreed".to_owned())
+    );
+}
+
+/// Acceptance 1: an infrastructure failure, its retries spent, is the
+/// operator's, and takes no round.
+fn an_infrastructure_red_is_escalated(kind: ForgeKind) {
+    let owner = clean_panel(kind);
+    transferred(&owner);
+    let mut infra = check("test", Conclusion::Failure);
+    infra.infra = Some("runner_system_failure".to_owned());
+    let red = vec![vec![infra]];
+    owner
+        .world
+        .forge
+        .script_checks(names(kind).app, &head(&owner), red);
+    advance(&owner);
+    assert_eq!(handback(&owner, "verdict"), "escalate");
+    let said = handback(&owner, "escalate");
+    assert!(said.starts_with("infra https://"), "{said}");
+    assert!(!owner.dir.join("findings-1.md").exists());
+    assert_eq!(owner.cli_calls(), [0; 4]);
+}
+
+/// Acceptance 6: with no reviewer left there is no agreement, and with one
+/// left the review is that one's.
+fn an_unavailable_reviewer_agrees_to_nothing(kind: ForgeKind) {
+    let owner = clean_panel(kind);
+    transferred(&owner);
+    for name in ["codex", "sonnet", "opus"] {
+        owner.fails(name, 2);
+    }
+    advance(&owner);
+    assert_eq!(handback(&owner, "verdict"), "escalate");
+    let said = handback(&owner, "escalate");
+    assert!(
+        said.starts_with("stuck no-reviewer unanswered 1 "),
+        "{said}"
+    );
+
+    let owner = clean_panel(kind);
+    transferred(&owner);
+    owner.fails("sonnet", 2);
+    advance(&owner);
+    assert_eq!(handback(&owner, "verdict"), "agreed");
+    let said = handback(&owner, "reviewers");
+    assert!(said.contains("sonnet failed"), "{said}");
+}
+
+/// Acceptance 6: PRs in another order than the owner left them are no longer
+/// its transfer, so an owner starts.
+fn reordered_prs_are_an_owners(kind: ForgeKind) {
+    let owner = clean_panel(kind);
+    transferred(&owner);
+    let two = |mr: [&str; 2]| {
+        let mut table = owner.world.run.table().expect("table");
+        let row = table.get_mut("s1").expect("s1");
+        row.mr = mr.map(str::to_owned).to_vec();
+        row.head = vec!["a".repeat(40), "a".repeat(40)];
+        owner.world.run.save_table(&table).expect("table");
+    };
+    let other = format!("{}9", owner.pr);
+    let mut made: serde_json::Value =
+        serde_json::from_str(&owner.read(TRANSFER_FILE)).expect("record");
+    made["prs"] = serde_json::json!([owner.pr, other]);
+    made["heads"] = serde_json::json!(["a".repeat(40), "a".repeat(40)]);
+    made["targets"] = serde_json::json!(["main", "main"]);
+    owner.write(TRANSFER_FILE, &made.to_string());
+    two([&owner.pr, &other]);
+    assert!(next(&owner).contains(&"advance s1".to_owned()));
+    two([&other, &owner.pr]);
+    let said = next(&owner);
+    assert!(said.contains(&"start s1 issue".to_owned()), "{said:?}");
+    let why = call(&owner, None, &[]).expect_err("no transfer");
+    assert!(why.contains("no transfer to go on with"), "{why}");
+}
+
+/// Acceptance 4 and 6: a post that nobody knows the end of is the operator's
+/// question, and is not sent again.
+fn an_unconfirmed_post_is_asked_about(kind: ForgeKind) {
+    let owner = clean_panel(kind);
+    transferred(&owner);
+    owner.unposted(2);
+    let cut = catch_unwind(AssertUnwindSafe(|| advance(&owner)));
+    assert!(cut.is_err(), "the call is killed at its post");
+    assert!(next(&owner).contains(&"advance s1".to_owned()));
+    advance(&owner);
+    assert_eq!(handback(&owner, "verdict"), "escalate");
+    let said = handback(&owner, "escalate");
+    assert!(said.starts_with("question Whether "), "{said}");
+    assert_eq!(owner.cli_calls()[..3], [1, 1, 0]);
+}
+
 on_both! {
+    drained_on_github drained_on_gitlab a_drain_in_the_ci_wait_holds_the_review;
+    infra_on_github infra_on_gitlab an_infrastructure_red_is_escalated;
+    reviewer_on_github reviewer_on_gitlab an_unavailable_reviewer_agrees_to_nothing;
+    order_on_github order_on_gitlab reordered_prs_are_an_owners;
+    post_on_github post_on_gitlab an_unconfirmed_post_is_asked_about;
     watched_on_github watched_on_gitlab the_watch_sees_operations;
     target_on_github target_on_gitlab a_moved_target_is_an_owners;
     clean_on_github clean_on_gitlab a_clean_step_is_agreed;

@@ -560,15 +560,15 @@ mod tests {
 
     #[test]
     fn only_the_program_of_a_test_that_is_left_out_skips_it() {
-        let all = ["larch-cli/larch-3", "larch-cli/integration-2"];
+        let all = ["larch-cli/larch_cli-3", "larch-cli/integration-2"];
         let mark = |program, test| Mark {
             program,
             test,
             on_mac: false,
         };
         let marks = [
-            mark("larch-cli/larch", "a::b"),
-            mark("larch-cli/larch", "c"),
+            mark("larch-cli/larch_cli", "a::b"),
+            mark("larch-cli/larch_cli", "c"),
         ];
         let (_home, steps) = listed_without(&messages(&all), &printed(&all), 8, &marks);
         let steps = steps.expect("programs");
@@ -588,8 +588,11 @@ mod tests {
         let gone = [mark("larch-cli/gone", "a::b")];
         let (_home, steps) = listed_without(&messages(&all), &printed(&all), 8, &gone);
         assert!(matches!(steps, Err(Unlisted::Failed(why)) if why.contains("larch-cli/gone")));
-        let twice = ["larch-cli/larch-3", "larch-cli/larch-4"];
-        let marks = [mark("larch-cli/gone", "a"), mark("larch-cli/larch", "c")];
+        let twice = ["larch-cli/larch_cli-3", "larch-cli/larch_cli-4"];
+        let marks = [
+            mark("larch-cli/gone", "a"),
+            mark("larch-cli/larch_cli", "c"),
+        ];
         let (_home, steps) = listed_without(&messages(&twice), &printed(&twice), 8, &marks);
         assert!(matches!(steps, Err(Unlisted::Failed(why)) if why.contains("twice")));
     }

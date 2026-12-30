@@ -554,10 +554,15 @@ pub(super) fn ready_by(owner: Owner) -> Owner {
 
 /// The start's one action, and then the outcome.
 pub(super) fn to_the_end(owner: &Owner) -> Outcome {
+    start(owner);
+    owner.first(&[])
+}
+
+/// The start's one action.
+fn start(owner: &Owner) {
     let started = owner.first(&["--prs", &owner.pr]);
     assert_eq!(started.code, 0, "{:?}", started.lines);
     assert!(last(&started.lines).starts_with("wait first-1-1\twait --run "));
-    owner.first(&[])
 }
 
 const KEPT: [&str; 1] = ["## codex-1: blocking: X loses its last line"];
@@ -1479,7 +1484,7 @@ fn an_owed_answer_with_a_key_mark_is_replaced(kind: ForgeKind) {
     ] {
         let owner = ready(kind);
         owner.jobs.cut.set(Some(Cut::Unposted(1)));
-        owner.first(&["--prs", &owner.pr]);
+        start(&owner);
         // Before the next call, which posts the records that it finds.
         let earlier = owner.first_call_was_earlier();
         owner.first(&[]);

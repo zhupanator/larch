@@ -732,6 +732,29 @@ fn the_script_keeps_the_resume_line_of_an_earlier_release() {
     }
 }
 
+/// A run started with `--asap` goes on with it, whatever else its command names.
+#[test]
+fn the_script_resumes_an_urgent_run_as_one() {
+    let temp = TempDir::new().expect("sandbox");
+    let sandbox = fs::canonicalize(temp.path()).expect("sandbox");
+    let [old, new] = two_installed(&sandbox);
+    let own = looped(&sandbox, LOOP, "a/app#1", &old, "tripwire");
+    put(&old.join(BRIEF), b"changed");
+    put(&own.join("loop"), b"L1\n");
+    for (flag, resume, given, tail) in [
+        ("L1\n", "/c.md --limit 2 --asap", &[][..], "/c.md --limit 2 --asap"),
+        ("L1\n", "/c.md --limit 2 --asap", &["--limit", "5", "--asap"], "/c.md --limit 5 --asap"),
+        ("L1\n", "/c.md --asap", &[], "/c.md --asap"),
+        // Another loop of the epic had it.
+        ("L0\n", "/c.md", &[], "/c.md"),
+    ] {
+        put(&own.join("asap"), flag.as_bytes());
+        put(&own.join("resume"), format!("/implement-epic a/app#1 {resume}\n").as_bytes());
+        let (_, why) = start_said(&sandbox, &new, "a/app#1", given);
+        assert!(why.contains(&format!("and `/implement-epic a/app#1 {tail}`")), "{why}");
+    }
+}
+
 /// The restoration a refusal names runs in the shell that got the refusal.
 #[test]
 fn the_restoration_command_names_its_installation() {

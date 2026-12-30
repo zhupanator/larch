@@ -1245,10 +1245,11 @@ fn lines(standing: &Standing, body: &str) -> Vec<String> {
     let epic = &standing.moves.epic;
     let dir = Path::new(&newest.loop_dir);
     let left = allowance::left(dir, epic, &standing.rows, body);
-    vec![
+    let lines = vec![
         format!("moved\t{epic}\t{}\t{}", newest.from.root, newest.to.root),
         format!("loop\t{}", newest.loop_dir),
         format!("restart\tclaude --plugin-dir {}", quoted(&newest.to.root)),
         left.line(epic, ""),
-    ]
+    ];
+    super::urgent::resumed(dir, lines)
 }

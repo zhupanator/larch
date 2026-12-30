@@ -89,7 +89,7 @@ What stopped the session may stand after the first line, in this order. Relay ea
 
 When the operator cancels the invocation, run `loop-end --loop "$LOOP" --cancel` once and act on its lines. An end already reached stands.
 
-A `resume` line that ends with `--limit <left>` (after a `stop`, an `ask`, or a second break of a limited run) is relayed whole: the operator resumes the limited run with what is left of it.
+A `resume` line with `--limit <left>` (after a `stop`, an `ask`, or a second break of a limited run) is relayed whole: the operator resumes the limited run with what is left of it.
 
 A `moved` line means that the epic's repository has another name now: relay it whole, before the `resume` line. The operator runs its `loop-relocate` command before the run is resumed; never run it yourself.
 

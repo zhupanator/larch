@@ -29,17 +29,24 @@ pub fn note(lines: &[String]) -> Result<(), String> {
     write_atomic(&dir.join(URGENT), &read(dir, "loop"))
 }
 
-/// The lines of a `loop-end` in `dir`: the resume line of an urgent loop asks
+/// `lines` that end the loop in `dir`: the resume line of an urgent loop asks
 /// for the same.
 pub fn resumed(dir: &Path, mut lines: Vec<String>) -> Vec<String> {
-    if is_loop_urgent(dir, &read(dir, "loop")) {
-        for line in &mut lines {
-            if line.starts_with("resume\t") {
-                line.push_str(" --asap");
-            }
+    for line in &mut lines {
+        if line.starts_with("resume\t") {
+            line.push_str(suffix(dir));
         }
     }
     lines
+}
+
+/// What a command to go on with the loop in `dir` ends with.
+pub fn suffix(dir: &Path) -> &'static str {
+    if is_loop_urgent(dir, &read(dir, "loop")) {
+        " --asap"
+    } else {
+        ""
+    }
 }
 
 fn is_loop_urgent(dir: &Path, id: &str) -> bool {

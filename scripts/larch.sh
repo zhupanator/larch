@@ -891,8 +891,7 @@ is_urgent() {
     local id=""
     first_line "$1/asap"
     id="$said"
-    first_line "$1/loop"
-    [ -n "$id" ] && [ "$id" = "$said" ]
+    [ -n "$id" ] && first_line "$1/loop" && [ "$id" = "$said" ]
 }
 
 # How the epic argument $1 names the epic $2, whose loop directory is $3:

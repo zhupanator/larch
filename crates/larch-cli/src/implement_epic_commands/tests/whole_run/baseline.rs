@@ -29,7 +29,7 @@ pub mod baseline_tests {
         forge::ForgeKind,
         table::{Step, StepKind},
     };
-    use std::{fs, sync::OnceLock, thread};
+    use std::{collections::BTreeMap, fs, sync::OnceLock, thread};
 
     const FORGES: [ForgeKind; 2] = [ForgeKind::GitHub, ForgeKind::GitLab];
 
@@ -417,6 +417,20 @@ pub mod baseline_tests {
             .collect()
     }
 
+    /// The calls of `listings` together, the first of them whole and each other
+    /// one what a later procedure adds and saves.
+    fn summed(listings: &[&str]) -> BTreeMap<String, i64> {
+        let mut calls = BTreeMap::new();
+        for listing in listings {
+            for line in listed(listing).lines() {
+                let (times, call) = line.split_once(' ').expect("a call");
+                *calls.entry(call.to_owned()).or_default() += times.parse::<i64>().expect("times");
+            }
+        }
+        calls.retain(|_, times| *times != 0);
+        calls
+    }
+
     /// What the owner decided: each finding it triaged and each it answered.
     fn judgments(harness: &Harness) -> usize {
         let dir = harness.runs()[0].join("steps/s1");
@@ -490,6 +504,21 @@ pub mod baseline_tests {
         }
     }
 
+    /// The instructions that a step with a clean first review is given.
+    const CLEAN_GIVEN: [&str; 5] = [
+        "own delivered own's brief 1",
+        "own named docs/implement-epic.md 1",
+        "review delivered codex's brief 1",
+        "review delivered sonnet's brief 1",
+        "session delivered session.md 1",
+    ];
+
+    /// How such a step ends, [`Seen::end`].
+    fn clean_end(kind: ForgeKind) -> String {
+        let n = names(kind);
+        format!("(Merged, [\"{}{}7\"], 1, 0) 0 0", n.app, n.change)
+    }
+
     static CLEAN: Runs = Runs::of(clean);
     static FINDING: Runs = Runs::of(finding);
     static INTERRUPTED: Runs = Runs::of(interrupted);
@@ -538,13 +567,7 @@ pub mod baseline_tests {
             &CLEAN,
             include_str!("fixtures/baseline/clean.txt"),
             (2, 0),
-            &[
-                "own delivered own's brief 1",
-                "own named docs/implement-epic.md 1",
-                "review delivered codex's brief 1",
-                "review delivered sonnet's brief 1",
-                "session delivered session.md 1",
-            ],
+            &CLEAN_GIVEN,
         );
     }
 
@@ -586,16 +609,23 @@ pub mod baseline_tests {
 
     /// #9828: against [`CLEAN_FIRST`] the owner makes fewer calls and the
     /// session more; the panel, what each agent gets and the end stay the same.
+    /// The test after this one makes that course, so here it isn't made again.
     #[test]
     fn a_transferred_clean_step_changes_the_listed_calls_on_both_forges() {
         on_both(|kind| {
-            let (before, after) = (CLEAN_FIRST.on(kind), seen_in(&transferred(kind)));
-            let changed = difference(&before.calls, &after.calls);
-            let listing = include_str!("fixtures/transferred/clean.txt");
-            assert_eq!(changed.join("\n") + "\n", listed(listing));
-            assert_eq!(before.asked, after.asked);
-            assert_eq!(before.given, after.given);
-            assert_eq!(before.end, after.end);
+            let seen = seen_in(&transferred(kind));
+            let before = [
+                include_str!("fixtures/baseline/clean.txt"),
+                include_str!("fixtures/review-first/clean.txt"),
+            ];
+            let changed = include_str!("fixtures/transferred/clean.txt");
+            assert_eq!(
+                summed(&[&table(&seen.calls)]),
+                summed(&[before[0], before[1], changed])
+            );
+            assert_eq!(seen.asked, 2);
+            assert_eq!(seen.given, CLEAN_GIVEN);
+            assert_eq!(seen.end, clean_end(kind));
         });
     }
 
@@ -603,6 +633,9 @@ pub mod baseline_tests {
     fn review_first_changes_the_listed_calls_of_a_clean_review_on_both_forges() {
         let listing = include_str!("fixtures/review-first/clean.txt");
         review_first(&CLEAN, &CLEAN_FIRST, listing);
+        for kind in FORGES {
+            assert_eq!(CLEAN_FIRST.on(kind).end, clean_end(kind));
+        }
     }
 
     #[test]

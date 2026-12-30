@@ -2355,29 +2355,33 @@ fn the_after_merge_checks_leave_nothing_out() {
             continue;
         }
         let steps = job.split("\n      - ").skip(1).collect::<Vec<_>>();
+        // This one installs it beside the restores, which don't call it.
+        let (installed, beside): (&str, &[&str]) = if id == "rust-lint" {
+            (
+                "id: toolchain\n        if: ${{ !cancelled() }}\n        uses: ./.github/actions/rust-toolchain\n        with:\n          step: wait\n",
+                &[
+                    "uses: ./.github/actions/rust-toolchain\n        with:\n          step: start",
+                    "name: Restore Cargo inputs\n        uses: actions/cache/restore@",
+                    "name: Restore Rust lint dependencies\n        uses: ./.github/actions/restore-rust-lint-deps\n",
+                ],
+            )
+        } else {
+            ("name: Install pinned Rust toolchain\n", &[])
+        };
         let install = steps
             .iter()
-            .position(|step| {
-                step.starts_with("name: Install pinned Rust toolchain\n")
-                    || step.starts_with("id: toolchain\n")
-            })
+            .position(|step| step.starts_with(installed))
             .unwrap_or_else(|| panic!("{id} installs no toolchain"));
-        let mut before = vec![
-            "uses: actions/checkout@",
-            "id: main-cache-keys\n",
-            "name: Start Rust coverage job timing\n",
-        ];
-        // Installed beside the restores, which don't call it.
-        if steps[install].starts_with("id: toolchain\n") {
-            before.extend([
-                "uses: ./.github/actions/rust-toolchain\n        with:\n          step: start",
-                "name: Restore Cargo inputs\n        uses: actions/cache/restore@",
-                "name: Restore Rust lint dependencies\n        uses: ./.github/actions/restore-rust-lint-deps\n",
-            ]);
-        }
         for step in &steps[..install] {
             assert!(
-                before.iter().any(|start| step.starts_with(start)),
+                [
+                    "uses: actions/checkout@",
+                    "id: main-cache-keys\n",
+                    "name: Start Rust coverage job timing\n"
+                ]
+                .iter()
+                .chain(beside)
+                .any(|start| step.starts_with(start)),
                 "{id} runs this before it installs the toolchain: {step}"
             );
         }
@@ -2845,22 +2849,32 @@ fn main_from_nothing_checks_the_plain_larch_too() {
             "            --tag \"v$version\" --source-commit \"$GITHUB_SHA\" --verify-checkout\n",
         ],
     );
+    // A comment could hide what follows it.
+    let job = |path: &str, id: &str| {
+        let text = read(path);
+        let text = text
+            .lines()
+            .filter(|line| !line.trim_start().starts_with('#'))
+            .collect::<Vec<_>>()
+            .join("\n");
+        section(&text, &format!("\n  {id}:")).trim_end().to_owned()
+    };
     // These install Rust beside the restores, which may not call it. Where a check
     // runs after a failed step too, the wait does so, and the check needs its success.
     let toolchain = "uses: ./.github/actions/rust-toolchain\n        with:\n          step: ";
     let always = "      - id: toolchain\n        if: ${{ !cancelled() }}\n        ";
     for (id, wait, first) in [
-        ("build", "      - ", "- name: Build larch\n"),
-        ("prompt-text", always, "- name: Run the harness of prompts and documents\n"),
+        ("build", "      - ", "Build larch"),
+        ("prompt-text", always, "Run the harness of prompts and documents"),
         (
             "rust-lint",
             always,
-            "# No step here restores the compile state of main.\n      - name: Check Rust formatting and run Clippy with warnings denied\n",
+            "Check Rust formatting and run Clippy with warnings denied",
         ),
     ] {
-        let job = section(&plain, &format!("\n  {id}:"));
-        let (setup, _) = job
-            .split_once(&format!("{wait}{toolchain}wait\n      {first}"))
+        let steps = job(PLAIN_LARCH, id);
+        let (setup, _) = steps
+            .split_once(&format!("{wait}{toolchain}wait\n      - name: {first}\n"))
             .unwrap_or_else(|| panic!("{id} doesn't wait"));
         let (_, beside) = setup
             .split_once(&format!("      - {toolchain}start\n"))
@@ -2886,19 +2900,9 @@ fn main_from_nothing_checks_the_plain_larch_too() {
     );
 
     // Clippy runs as in `CI`, but main-cache-keys gives it no fallback here.
-    // A comment could hide what follows it.
-    let text = |path: &str| {
-        let text = read(path);
-        let text = text
-            .lines()
-            .filter(|line| !line.trim_start().starts_with('#'))
-            .collect::<Vec<_>>()
-            .join("\n");
-        section(&text, "\n  rust-lint:").trim_end().to_owned()
-    };
-    let clippy = text(PLAIN_LARCH);
+    let clippy = job(PLAIN_LARCH, "rust-lint");
     assert!(clippy.ends_with("\n        uses: ./.github/actions/rust-clippy"));
-    assert_eq!(text(AFTER_MERGE), clippy);
+    assert_eq!(job(AFTER_MERGE, "rust-lint"), clippy);
 
     // It runs the harness that the call above leaves out. After a failure of that the
     // release's checking program runs all the same, and `checks` waits for neither.

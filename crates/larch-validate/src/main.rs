@@ -346,9 +346,10 @@ fn work(root: &Path, arguments: &[String]) -> Result<(), String> {
         // This process goes on as the larch-validate of that commit. So the lock
         // and the place are never free.
         let told = one.signs.get().0.to_string();
-        let why = Command::new(one.request.path(&queue::program_of(identity))) // lint-subprocess-via-runner: ok it is this process, in a crate without dependencies
-            .args(["worker", directory, identity, threads, mode, &told])
-            .exec();
+        let mut later = Command::new(one.request.path(&queue::program_of(identity))); // lint-subprocess-via-runner: ok it is this process, in a crate without dependencies
+        later.args(["worker", directory, identity, threads, mode, &told]);
+        host::withhold_credentials(&mut later, true);
+        let why = later.exec(); // lint-subprocess-via-runner: ok as above
         let why = format!("the worker can't go on: {why}");
         one.request.end(&format!("FAIL {why}\n"))?;
         return Err(why);

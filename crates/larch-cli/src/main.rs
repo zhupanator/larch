@@ -8,8 +8,6 @@ use std::{
     io::Write as _,
     path::{Path, PathBuf},
     process::ExitCode,
-    thread,
-    time::Duration,
 };
 
 use crate::object_store_commands::GcsArguments;
@@ -4838,42 +4836,16 @@ fn write_execution_warning(log: &Path, entry: &str) -> Result<(), String> {
         .ok_or_else(|| String::from("log path has no parent"))?;
     fs::create_dir_all(parent).map_err(|error| python_io_error(&error, parent))?;
     reject_symlink_path_or_ancestors(log)?;
-    let lock = log.with_file_name(format!(
-        "{}.lock.d",
-        log.file_name().unwrap_or_default().to_string_lossy()
-    ));
-    let mut acquired = false;
-    for attempt in 0..100 {
-        match fs::create_dir(&lock) {
-            Ok(()) => {
-                acquired = true;
-                break;
-            }
-            Err(error) if error.kind() == ErrorKind::AlreadyExists && attempt < 99 => {
-                thread::sleep(Duration::from_millis(50));
-            }
-            Err(error) if error.kind() == ErrorKind::AlreadyExists => {
-                return Err(format!("could not acquire lock: {}", lock.display()));
-            }
-            Err(error) => return Err(python_io_error(&error, &lock)),
-        }
-    }
-    if !acquired {
-        return Err(format!("could not acquire lock: {}", lock.display()));
-    }
-    let result = (|| {
-        let bytes = match fs::read(log) {
-            Ok(bytes) => bytes,
-            Err(error) if error.kind() == ErrorKind::NotFound => Vec::new(),
-            Err(error) => return Err(python_io_error(&error, log)),
-        };
-        let text = String::from_utf8_lossy(&bytes).into_owned();
-        let new_text = insert_warning_entry(&text, entry);
-        reject_symlink_path_or_ancestors(log)?;
-        private_atomic_write(log, &new_text, parent).map_err(|error| error.to_string())
-    })();
-    let _ = fs::remove_dir(&lock);
-    result
+    let _lock = larch_core::RunLogLock::acquire(log)?;
+    let bytes = match fs::read(log) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == ErrorKind::NotFound => Vec::new(),
+        Err(error) => return Err(python_io_error(&error, log)),
+    };
+    let text = String::from_utf8_lossy(&bytes).into_owned();
+    let new_text = insert_warning_entry(&text, entry);
+    reject_symlink_path_or_ancestors(log)?;
+    private_atomic_write(log, &new_text, parent).map_err(|error| error.to_string())
 }
 
 fn insert_warning_entry(text: &str, entry: &str) -> String {

@@ -8,10 +8,7 @@ mod land_check_tests {
         reviewed_at,
     };
     use crate::implement_epic_commands::{
-        LandArgs, Run,
-        land_check::land_check,
-        landing::{land, land_verb},
-        locks::set_test_locks,
+        LandArgs, land_check::land_check, landing::land_verb, locks::set_test_locks,
     };
     use larch_core::implement_epic::{
         approvals::{ClassicProtection, GitHubBranch, GitLabBranch, ProjectRule, RuleKind},
@@ -498,60 +495,5 @@ mod land_check_tests {
                 url(&world, &pr)
             )]
         );
-    }
-
-    #[test]
-    fn protocol_one_refuses_check_and_lands_as_version_58_did() {
-        use super::super::v58_fixtures::v58_fixture_tests::{fixture_dir, load, start_run_v58};
-        for kind in KINDS {
-            let n = names(kind);
-            let world = load(kind, &fixture_dir(kind, "live"));
-            let started = crate::implement_epic_commands::checkpoint::start_run(&start_run_v58(
-                &world.scratch().join("s2"),
-                n.epic,
-                2,
-                &[],
-            ))
-            .expect("start-run");
-            let run = Run {
-                dir: PathBuf::from(started.lines[0].strip_prefix("run ").expect("run line")),
-            };
-            assert_eq!(run.protocol(), Ok(1));
-            let pr = format!("{}{}13", n.lib, n.change);
-            let refused = land_verb(&LandArgs {
-                run: run.dir.clone(),
-                step: "s3".to_owned(),
-                prs: vec![pr.clone()],
-                heads: vec!["c".repeat(40)],
-                check: true,
-            });
-            assert_eq!(
-                refused.map(|outcome| outcome.lines),
-                Err("--check needs a protocol-2 run; this run is protocol 1".to_owned())
-            );
-            let review = Review::new(ReviewKind::Approval, "notapproved");
-            world
-                .forge
-                .state()
-                .changes
-                .get_mut(&pr)
-                .expect("s3's PR")
-                .mergeable = Mergeability::ReviewRequired(review);
-            set_test_locks(Some(world.scratch().join("locks")));
-            let lines = block_on(land(
-                world.dyn_forge(),
-                &world.pace,
-                &run,
-                &super::super::FakeWorkspace::default(),
-                "s3",
-            ))
-            .expect("land");
-            set_test_locks(None);
-            assert_eq!(
-                lines.last().map(String::as_str),
-                Some(format!("review-required {pr} notapproved").as_str()),
-                "{kind:?}"
-            );
-        }
     }
 }

@@ -14,7 +14,7 @@ use super::{
     brief::{OWNER_REASONS, Role, description},
     ci::CiVerdict,
     conflict_round::{parse_path_list, path_list},
-    is_token, parse_utc,
+    is_token, parse_utc, protocol,
     table::{one_line, reference_parts},
     utc_seconds,
 };
@@ -170,7 +170,7 @@ fn parse_note(text: &str) -> Result<Option<Text>, String> {
 /// Refuses an unknown phase (under protocol 2 naming the phases), or names
 /// the form a text breaks.
 pub fn check(protocol: u8, phase: &str, text: &str) -> Result<Option<Text>, String> {
-    if protocol != 2 {
+    if !protocol::has_named_records(protocol) {
         // Version 58's refusal, word for word.
         return if PHASES_1.contains(&phase) {
             Ok(None)
@@ -1714,7 +1714,9 @@ pub fn parse_timeline(text: &str) -> (Vec<Entry>, Vec<String>) {
 /// protocol 2's fixed set is bad under protocol 2.
 #[must_use]
 pub fn parse_timeline_for(text: &str, protocol: u8) -> (Vec<Entry>, Vec<String>) {
-    parse_timeline_with(text, |phase| protocol != 2 || PHASES_2.contains(&phase))
+    parse_timeline_with(text, |phase| {
+        !protocol::has_named_records(protocol) || PHASES_2.contains(&phase)
+    })
 }
 
 fn parse_timeline_with(text: &str, known: impl Fn(&str) -> bool) -> (Vec<Entry>, Vec<String>) {

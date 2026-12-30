@@ -27,7 +27,7 @@ mod split_start_tests {
     /// `s4` doing on `#4` with dependents `s7` (`blocked_by s4`) and `s8`
     /// (`merge_after s4:agreed`), and the owner's three-part split where
     /// part 3 needs 1 and 2, in a run of `protocol`.
-    fn world(kind: ForgeKind, protocol: u8) -> World {
+    fn world(kind: ForgeKind) -> World {
         let n = names(kind);
         let world = World::new(kind, n.epic);
         world.forge.add_project(n.app);
@@ -49,14 +49,9 @@ mod split_start_tests {
         }
         steps[1].state = StepState::Doing;
         steps[2].blocked_by = vec!["s4".to_owned()];
-        // Protocol 1 knows no `<step>:agreed` item.
-        steps[3].merge_after = vec![if protocol == 2 { "s4:agreed" } else { "s4" }.to_owned()];
-        world
-            .run
-            .write("protocol", &format!("{protocol}\n"))
-            .expect("protocol");
+        steps[3].merge_after = vec!["s4:agreed".to_owned()];
         let mut table = StateTable::new(steps);
-        table.protocol = protocol;
+        table.protocol = 2;
         world.run.save_table(&table).expect("table");
         write(&world, "split.md", SPLIT);
         write(&world, "part-2.md", &body(2));
@@ -115,7 +110,7 @@ mod split_start_tests {
     /// Acceptances 1 and 5: the whole split, then a run again that files,
     /// posts and adds nothing.
     fn splits_and_runs_again(kind: ForgeKind) {
-        let world = world(kind, 2);
+        let world = world(kind);
         let four = issue(kind, 4);
         let printed = lines(split_start(&world));
         let parts = part_issues(&world);
@@ -205,7 +200,7 @@ mod split_start_tests {
     }
 
     /// Acceptance 2: each fault refuses with nothing posted, filed or
-    /// changed; so does a protocol-1 run.
+    /// changed.
     fn refuses_a_faulty_split(kind: ForgeKind) {
         let split =
             |text: &str| -> Vec<(&'static str, String)> { vec![("split.md", text.to_owned())] };
@@ -245,7 +240,7 @@ mod split_start_tests {
             ),
         ];
         for (files, why) in cases {
-            let world = world(kind, 2);
+            let world = world(kind);
             for (name, text) in &files {
                 write(&world, name, text);
             }
@@ -265,7 +260,7 @@ mod split_start_tests {
         }
 
         // A part file that is not there at all.
-        let missing = world(kind, 2);
+        let missing = world(kind);
         std::fs::remove_file(missing.run.dir.join("steps/s4/part-3.md")).expect("removed");
         let refused = split_start(&missing).expect("refused");
         assert_eq!(
@@ -273,22 +268,13 @@ mod split_start_tests {
             ["split refused part-3.md is missing or empty"]
         );
         assert_eq!(missing.forge.state().calls.len(), 0);
-        drop(missing);
-
-        let world = world(kind, 1);
-        let refused = split_start(&world).expect("refused");
-        assert_eq!(
-            refused.lines,
-            ["split refused split-start is protocol 2's: this run is protocol 1"]
-        );
-        assert_eq!(world.forge.state().calls.len(), 0);
     }
 
     /// Acceptance 3: a stop after part 2's issue is filed and before its row
     /// is written; the run again finds it by its marker and first line, past
     /// another epic's part that comes first.
     fn finds_a_part_filed_before_a_stop(kind: ForgeKind) {
-        let world = world(kind, 2);
+        let world = world(kind);
         let rows = world.run.dir.join("steps/s4/split.tsv");
         let blocker = rows.clone();
         world.forge.state().before.insert(
@@ -328,7 +314,7 @@ mod split_start_tests {
     /// Acceptance 4: a stop after part 2's row is written; the run again
     /// keeps it and files one issue.
     fn keeps_a_part_written_before_a_stop(kind: ForgeKind) {
-        let world = world(kind, 2);
+        let world = world(kind);
         {
             let mut state = world.forge.state();
             state.pass_first.insert("create_issue".to_owned(), 1);
@@ -346,7 +332,7 @@ mod split_start_tests {
 
     /// Acceptance 6: the forge refuses the child link with its child limit.
     fn at_the_child_limit(kind: ForgeKind) {
-        let world = world(kind, 2);
+        let world = world(kind);
         world.forge.script_refusal(
             "add_child",
             FailureKind::ChildLimit,
@@ -424,7 +410,7 @@ mod split_start_tests {
     /// then of the same one. Neither takes the other's parts.
     fn two_epics_keep_their_own_parts(kind: ForgeKind) {
         for source in [14, 4] {
-            let world = world(kind, 2);
+            let world = world(kind);
             let table = world.run.table().expect("table");
             lines(split_start(&world));
             let first = part_issues(&world);
@@ -506,7 +492,7 @@ mod split_start_tests {
             (Some(OTHER), Some(epic), false),
         ] {
             for row in [false, true] {
-                let world = world(kind, 2);
+                let world = world(kind);
                 world.forge.add_issue(&old, "The verb", &text);
                 set_parent(&world, &old, part);
                 set_parent(&world, &four, source);
@@ -530,7 +516,7 @@ mod split_start_tests {
 
         // A marker of this epic on another epic's child settles nothing.
         for row in [false, true] {
-            let world = world(kind, 2);
+            let world = world(kind);
             world
                 .forge
                 .add_issue(&old, "The verb", &marked_part(epic, &four, 2));
@@ -546,7 +532,7 @@ mod split_start_tests {
         }
 
         // Marked as the line says, another epic's part stays open, its own.
-        let world = world(kind, 2);
+        let world = world(kind);
         world.forge.add_issue(&old, "The verb", &text);
         set_parent(&world, &old, Some(OTHER));
         unsettled(
@@ -561,7 +547,7 @@ mod split_start_tests {
         assert!(!part_issues(&world).contains(&old));
 
         // The old marker of another issue's part is no candidate.
-        let world = self::world(kind, 2);
+        let world = self::world(kind);
         world
             .forge
             .add_issue(&old, "The verb", &text.replace("#4,", "#40,"));
@@ -576,7 +562,7 @@ mod split_start_tests {
         let (four, one, two) = (issue(kind, 4), issue(kind, 50), issue(kind, 51));
         let ours = marked_part(epic, &four, 2);
 
-        let world = world(kind, 2);
+        let world = world(kind);
         world.forge.add_issue(&one, "The verb", &ours);
         world.forge.add_issue(&two, "Renamed since", &ours);
         unsettled(&world, kind, &[&one, &two]);
@@ -618,7 +604,7 @@ mod split_start_tests {
             ),
             (old_marker(2), "its first line names no part"),
         ] {
-            let world = self::world(kind, 2);
+            let world = self::world(kind);
             world.forge.add_issue(&one, "The verb", &body);
             unsettled(&world, kind, &[&one, why]);
         }
@@ -628,7 +614,7 @@ mod split_start_tests {
             id: "77".to_owned(),
             login: "stranger".to_owned(),
         };
-        let world = self::world(kind, 2);
+        let world = self::world(kind);
         world.forge.add_issue(&one, "The verb", &ours);
         world
             .forge
@@ -641,7 +627,7 @@ mod split_start_tests {
         assert!(printed[1].ends_with(" filed"), "{printed:?}");
         assert!(!printed[1].contains(&format!("{one} ")), "{printed:?}");
         // Nor is it one by a row.
-        let world = self::world(kind, 2);
+        let world = self::world(kind);
         world.forge.add_issue(&one, "The verb", &ours);
         world
             .forge
@@ -658,7 +644,7 @@ mod split_start_tests {
         unsettled(&world, kind, &[&one, "can't write to the project"]);
 
         // A list the forge can't give whole.
-        let world = self::world(kind, 2);
+        let world = self::world(kind);
         world
             .forge
             .script_refusal("open_issues", FailureKind::Other, "more than 5000 rows");
@@ -674,7 +660,7 @@ mod split_start_tests {
     /// Acceptance 8: an open issue with a part's title but no marker is not
     /// that part.
     fn an_unmarked_issue_is_no_part(kind: ForgeKind) {
-        let world = world(kind, 2);
+        let world = world(kind);
         let other = issue(kind, 50);
         world
             .forge
@@ -701,10 +687,9 @@ mod split_start_tests {
         world.run.save_table(&table).expect("saved");
     }
 
-    /// Acceptance 7: `close` waits for every part under protocol 2, and
-    /// closes at once under protocol 1.
+    /// Acceptance 7: `close` waits for every part.
     fn close_waits_for_the_parts(kind: ForgeKind) {
-        let world = world(kind, 2);
+        let world = world(kind);
         lines(split_start(&world));
         set_state(&world, "s4", StepState::Merged);
         set_state(&world, "s4-p2", StepState::Review);
@@ -715,19 +700,6 @@ mod split_start_tests {
         );
         assert!(world.forge.state().issues[&issue(kind, 4)].open);
         set_state(&world, "s4-p2", StepState::Merged);
-        let closed = lines(close(&world));
-        assert_eq!(closed[0], "step s4 done");
-        assert!(!world.forge.state().issues[&issue(kind, 4)].open);
-
-        let world = self::world(kind, 1);
-        let mut table = world.run.table().expect("table");
-        let s4 = table.get_mut("s4").expect("s4");
-        s4.state = StepState::Merged;
-        s4.note = format!(
-            "split: part 1 of the split posted on {}; {NOTE}",
-            issue(kind, 4)
-        );
-        world.run.save_table(&table).expect("saved");
         let closed = lines(close(&world));
         assert_eq!(closed[0], "step s4 done");
         assert!(!world.forge.state().issues[&issue(kind, 4)].open);

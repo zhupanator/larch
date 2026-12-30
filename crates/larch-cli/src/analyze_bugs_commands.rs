@@ -2230,16 +2230,8 @@ fn append_locked(path: &Path, records: &[Value]) -> Result<usize, String> {
         .parent()
         .ok_or_else(|| "ledger has no parent".to_owned())?;
     private_dir(parent)?;
-    let lock = path.with_file_name(format!(
-        "{}.lock.d",
-        path.file_name()
-            .and_then(|name| name.to_str())
-            .ok_or_else(|| "ledger has an unsafe file name".to_owned())?
-    ));
-    crate::run_log_entry_commands::acquire_append_lock(&lock)?;
-    let result = append_atomically_locked(path, parent, records);
-    let _ = fs::remove_dir(&lock);
-    result
+    let _lock = larch_core::RunLogLock::acquire(path)?;
+    append_atomically_locked(path, parent, records)
 }
 
 #[allow(clippy::too_many_lines)] // The stable rejection ordering is the untrusted-agent wire contract.

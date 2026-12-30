@@ -3,14 +3,13 @@
 //! under either protocol. On both forges.
 #[cfg(test)]
 mod step_panel_tests {
-    use super::super::{World, lines, names, v58_fixtures::v58_fixture_tests};
-    use crate::implement_epic_commands::{LogArgs, PanelArgs, Run, checkpoint::start_run, steps};
+    use super::super::{World, names};
+    use crate::implement_epic_commands::{LogArgs, PanelArgs, Run, steps};
     use larch_core::implement_epic::{
         forge::ForgeKind,
         table::{StateTable, Step, StepKind},
-        timeline::PHASES_1,
     };
-    use std::{fs, path::Path};
+    use std::fs;
 
     fn log(run: &Run, step: &str, phase: &str, text: &str) -> Result<(), String> {
         steps::log(&LogArgs {
@@ -95,47 +94,5 @@ mod step_panel_tests {
     #[test]
     fn every_step_gets_the_same_panel_on_gitlab() {
         every_step_gets_the_same_panel(ForgeKind::GitLab);
-    }
-
-    /// Acceptance 6: a resumed version-58 run (protocol 1) refuses `risk` as
-    /// version 58 did and takes every other phase with any text.
-    fn protocol_one_has_no_risk(kind: ForgeKind) {
-        let n = names(kind);
-        let world = v58_fixture_tests::load(kind, &v58_fixture_tests::fixture_dir(kind, "live"));
-        let started = lines(start_run(&v58_fixture_tests::start_run_v58(
-            &world.scratch().join("s2"),
-            n.epic,
-            2,
-            &[],
-        )));
-        let run = Run {
-            dir: Path::new(started[0].strip_prefix("run ").expect("run line")).to_path_buf(),
-        };
-        assert_eq!(run.protocol(), Ok(1));
-        let step = run.table().expect("table").steps[0].name.clone();
-        let before = step_log(&run, &step);
-        assert_eq!(
-            log(&run, &step, "risk", "easy x"),
-            Err("unknown phase `risk`".to_owned())
-        );
-        assert_eq!(step_log(&run, &step), before);
-        for phase in PHASES_1 {
-            assert_eq!(log(&run, &step, phase, "free words"), Ok(()), "{phase}");
-        }
-        assert_eq!(
-            log(&run, &step, "note", "pushed the fix"),
-            Ok(()),
-            "protocol 1 checks no note's form"
-        );
-    }
-
-    #[test]
-    fn protocol_one_has_no_risk_on_github() {
-        protocol_one_has_no_risk(ForgeKind::GitHub);
-    }
-
-    #[test]
-    fn protocol_one_has_no_risk_on_gitlab() {
-        protocol_one_has_no_risk(ForgeKind::GitLab);
     }
 }

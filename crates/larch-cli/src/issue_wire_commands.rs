@@ -949,6 +949,7 @@ fn named_block_lease(marker: &str, run_id: &str) -> Option<IssueMutationLease> {
     Some(IssueMutationLease {
         run_id,
         marker: marker.to_owned(),
+        takeover: false,
     })
 }
 

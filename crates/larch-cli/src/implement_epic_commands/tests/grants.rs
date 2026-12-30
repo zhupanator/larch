@@ -1113,11 +1113,10 @@ mod grants_tests {
         }
     }
 
-    /// Acceptance 10: under protocol 1, `loop-grant` and `loop-hold` are
-    /// refused.
+    /// Acceptance 10: `loop-grant` and `loop-hold` of a loop of protocol 1
+    /// are refused.
     #[test]
     fn protocol_one_has_no_standing_grant() {
-        // A loop pinned to protocol 1, as the activation's release left one.
         let looped = Loop::new(ForgeKind::GitHub);
         let dir = loop_dir(&looped.scratch(), looped.epic);
         std::fs::create_dir_all(&dir).expect("loop");
@@ -1129,7 +1128,10 @@ mod grants_tests {
         ] {
             let error = result.expect_err("protocol 1");
             assert!(
-                error.ends_with("refused: protocol 1 has no standing grant"),
+                error.ends_with(&format!(
+                    "refused: {} is no protocol-2 loop directory",
+                    dir.display()
+                )),
                 "{error}"
             );
         }

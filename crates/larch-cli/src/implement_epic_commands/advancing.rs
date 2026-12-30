@@ -240,7 +240,7 @@ pub(super) fn operations(
     let mut found = BTreeMap::new();
     let mut unsure = Vec::new();
     for step in &table.steps {
-        if table.protocol != 2 || step.kind != StepKind::Issue || step.state.is_finished() {
+        if step.kind != StepKind::Issue || step.state.is_finished() {
             continue;
         }
         let name = &step.name;
@@ -374,7 +374,7 @@ fn live_jobs(dir: &Path) -> (Vec<String>, Option<String>) {
 /// `transfer`: the owner's record of its completed push, or `keep` where its
 /// context is still small enough to go on.
 pub fn transfer(args: &TransferArgs) -> Verb {
-    let (run, context) = round_files::protocol_two(&args.run, &args.step, &args.prs, "transfer")?;
+    let (run, context) = round_files::protocol_two(&args.run, &args.step, &args.prs)?;
     let (step, dir) = (&args.step, &context.dir);
     let table = run.table()?;
     let row = named_step(&table, step)?;
@@ -496,7 +496,7 @@ struct Operation<'a> {
 /// Refuses a step with nothing to go on with, and names a record that is
 /// damaged or can't be written. What was begun is gone on with by the same call.
 pub(super) fn advance_at(args: &AdvanceArgs, ports: &Ports<'_>) -> Verb {
-    let (run, context) = round_files::protocol_two(&args.run, &args.step, &[], "advance")?;
+    let (run, context) = round_files::protocol_two(&args.run, &args.step, &[])?;
     let (step, dir) = (&args.step, &context.dir);
     let Some(_claim) = claim_script(&run, step)? else {
         return Ok(held(step, "another call of the step runs"));
@@ -972,7 +972,7 @@ fn reviewed(outcome: &Outcome) -> Ending {
 /// `view`: the step as its records have it, for a successor. It passes no
 /// gate, and names each record it can't read.
 pub fn view(args: &StepOnlyArgs) -> Verb {
-    let (run, context) = round_files::protocol_two(&args.run, &args.step, &[], "view")?;
+    let (run, context) = round_files::protocol_two(&args.run, &args.step, &[])?;
     let (step, dir) = (&args.step, &context.dir);
     let table = run.table()?;
     let row = named_step(&table, step)?;

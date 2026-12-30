@@ -14,21 +14,19 @@ use std::{
     io::{Read as _, Write as _},
     path::{Path, PathBuf},
     process::ExitCode,
-    thread,
-    time::Duration,
 };
 
 use larch_adapters::{assert_no_symlink_path_or_ancestors, run_log_manifest::utc_now};
 use larch_core::{
     BatchInfo, BatchMode, CompletenessOutcome, EXECUTION_ISSUE_CATEGORIES, FAILURE_CATEGORIES,
     FailureEntry, ManifestDocument, ManifestRecord, ManifestV2Seed, ReachabilityContext,
-    RunLogLayout, RunLogSlug, Sanitizer, compose_execution_issue, compose_failure_entry,
-    contains_recognized_session_tmpdir_pointer, emit_kv, execution_issue_body_keys,
-    execution_issue_chunks, execution_issue_sections, existing_execution_issue_keys,
-    is_round_sidecar_file, lookup_batch, normalize_run_log_text, normalized_body_sha256,
-    redact_batch_payload, redact_oos_batch, redact_run_log_payload, round_artifact_included,
-    sanitize_diagram_capture, scan_required_files, stage_round_artifact, validate_batch_payload,
-    validate_failure_counts,
+    RunLogLayout, RunLogLock, RunLogSlug, Sanitizer, compose_execution_issue,
+    compose_failure_entry, contains_recognized_session_tmpdir_pointer, emit_kv,
+    execution_issue_body_keys, execution_issue_chunks, execution_issue_sections,
+    existing_execution_issue_keys, is_round_sidecar_file, lookup_batch, normalize_run_log_text,
+    normalized_body_sha256, redact_batch_payload, redact_oos_batch, redact_run_log_payload,
+    round_artifact_included, sanitize_diagram_capture, scan_required_files, stage_round_artifact,
+    validate_batch_payload, validate_failure_counts,
 };
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
@@ -39,8 +37,6 @@ use crate::run_log_commands::{emit_log_envelope, resolve_log_root};
 
 const REQUIRED_FILES_TSV: &str = "docs/run-logs-required-files.tsv";
 const TEST_PLUGIN_VERSION: &str = "LARCH_TEST_PLUGIN_VERSION";
-const APPEND_LOCK_ATTEMPTS: usize = 100;
-const APPEND_LOCK_SLEEP: Duration = Duration::from_millis(50);
 const ARCHETYPE_DIGEST_LEN: usize = 12;
 const DYNAMIC_ARCHETYPE_SUFFIX: &str = ".md";
 
@@ -519,6 +515,8 @@ fn append_run_log_file(path: &Path, text: &str) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|error| format!("{}: {error}", parent.display()))?;
     }
+    // A writer that puts back the whole batch would drop an append beside it.
+    let _lock = RunLogLock::acquire(path)?;
     let mut options = fs::OpenOptions::new();
     options.create(true).append(true);
     #[cfg(unix)]
@@ -996,11 +994,7 @@ fn failure_body(output_file: &str, exit_code: &str) -> Result<String, String> {
     }
 }
 
-/// Append one entry under `category`, serialized by a directory lock.
-///
-/// The lock is a `mkdir`-based mutex on `<log>.lock.d`. `mkdir` is atomic on
-/// every supported filesystem, so two processes appending concurrently never
-/// interleave a record.
+/// Append one entry under `category`, serialized by the log's [`RunLogLock`].
 pub fn append_execution_issue(log_file: &Path, category: &str, entry: &str) -> Result<(), String> {
     append_execution_issue_filtered(log_file, category, entry, None, false, true).map(|_outcome| ())
 }
@@ -1028,28 +1022,23 @@ pub fn clear_execution_issue_if_unchanged(
         .then(|| Path::new(".").join(log_file));
     let log_file = local_log.as_deref().unwrap_or(log_file);
     assert_no_symlink_path_or_ancestors(log_file)?;
-    let lock = log_file.with_file_name(format!("{}.lock.d", base_name(log_file)));
-    acquire_append_lock(&lock)?;
-    let result = (|| {
-        let current = match fs::symlink_metadata(log_file) {
-            Ok(metadata) if metadata.is_file() => read_regular_bytes(log_file)?,
-            Ok(_metadata) => {
-                return Err(format!(
-                    "refusing to clear non-regular execution-issues ledger: {}",
-                    log_file.display()
-                ));
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-            Err(error) => return Err(format!("{}: {error}", log_file.display())),
-        };
-        if current != expected {
-            return Ok(false);
+    let _lock = RunLogLock::acquire(log_file)?;
+    let current = match fs::symlink_metadata(log_file) {
+        Ok(metadata) if metadata.is_file() => read_regular_bytes(log_file)?,
+        Ok(_metadata) => {
+            return Err(format!(
+                "refusing to clear non-regular execution-issues ledger: {}",
+                log_file.display()
+            ));
         }
-        write_run_log_file(log_file, "")?;
-        Ok(true)
-    })();
-    let _removed = fs::remove_dir(&lock);
-    result
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(format!("{}: {error}", log_file.display())),
+    };
+    if current != expected {
+        return Ok(false);
+    }
+    write_run_log_file(log_file, "")?;
+    Ok(true)
 }
 
 /// Result of one category-keyed execution-issue append.
@@ -1064,7 +1053,7 @@ pub enum ExecutionIssueAppendOutcome {
 /// Append only execution-issue chunks not already present in either ledger.
 ///
 /// The live Markdown read, category-keyed dedupe, and atomic replacement share
-/// the same directory lock. This prevents two sibling callers from both
+/// the same lock. This prevents two sibling callers from both
 /// deciding that a chunk is new before either publishes it. A supplied batch
 /// is read as append-only NDJSON; malformed rows are ignored while a symlink,
 /// non-file, or unreadable batch is refused.
@@ -1105,58 +1094,53 @@ pub fn append_execution_issue_filtered(
             read_optional_regular_lossy(path, "refusing to read non-regular execution-issues batch")
         },
     )?;
-    let lock = log_file.with_file_name(format!("{}.lock.d", base_name(log_file)));
-    acquire_append_lock(&lock)?;
+    let _lock = RunLogLock::acquire(log_file)?;
     // Initialization belongs to the same critical section as read-modify-write.
     // Otherwise a writer that observed a missing file before a peer appended can
     // create an empty ledger after that append and discard the peer's entry.
-    let result = (|| {
-        if !log_file.exists() {
-            write_run_log_file(log_file, "")?;
+    if !log_file.exists() {
+        write_run_log_file(log_file, "")?;
+    }
+    let existing = read_regular_lossy(log_file)?;
+    let mut known = existing_execution_issue_keys(&batch_text);
+    for (existing_category, section) in execution_issue_sections(&existing) {
+        for chunk in execution_issue_chunks(&section) {
+            known.extend(execution_issue_body_keys(&existing_category, &chunk));
         }
-        let existing = read_regular_lossy(log_file)?;
-        let mut known = existing_execution_issue_keys(&batch_text);
-        for (existing_category, section) in execution_issue_sections(&existing) {
-            for chunk in execution_issue_chunks(&section) {
-                known.extend(execution_issue_body_keys(&existing_category, &chunk));
-            }
-        }
-        let dedupe_category = if EXECUTION_ISSUE_CATEGORIES.contains(&category) {
-            category
+    }
+    let dedupe_category = if EXECUTION_ISSUE_CATEGORIES.contains(&category) {
+        category
+    } else {
+        "Warnings"
+    };
+    let durable_shas = existing_category_shas(&batch_text, dedupe_category);
+    let mut kept = Vec::new();
+    for chunk in execution_issue_chunks(entry) {
+        let chunk = if redact_entry {
+            redact_batch_payload(&chunk)
+                .map_err(|_refusal| "redaction failed for run-log batch payload".to_owned())?
         } else {
-            "Warnings"
+            chunk
         };
-        let durable_shas = existing_category_shas(&batch_text, dedupe_category);
-        let mut kept = Vec::new();
-        for chunk in execution_issue_chunks(entry) {
-            let chunk = if redact_entry {
-                redact_batch_payload(&chunk)
-                    .map_err(|_refusal| "redaction failed for run-log batch payload".to_owned())?
-            } else {
-                chunk
-            };
-            let keys = execution_issue_body_keys(dedupe_category, &chunk);
-            let digest = normalized_body_sha256(&chunk);
-            if (!keys.is_empty() && keys.is_subset(&known)) || durable_shas.contains(&digest) {
-                continue;
-            }
-            known.extend(keys);
-            kept.push(chunk);
+        let keys = execution_issue_body_keys(dedupe_category, &chunk);
+        let digest = normalized_body_sha256(&chunk);
+        if (!keys.is_empty() && keys.is_subset(&known)) || durable_shas.contains(&digest) {
+            continue;
         }
-        if kept.is_empty() {
-            return Ok(ExecutionIssueAppendOutcome::Duplicate);
-        }
-        let entry = kept.join("\n");
-        let composed = if spaced_sections {
-            compose_execution_issue(&existing, category, &entry)
-        } else {
-            compose_compact_execution_issue(&existing, category, &entry)
-        };
-        write_run_log_file(log_file, &composed)?;
-        Ok(ExecutionIssueAppendOutcome::Appended)
-    })();
-    let _ = fs::remove_dir(&lock);
-    result
+        known.extend(keys);
+        kept.push(chunk);
+    }
+    if kept.is_empty() {
+        return Ok(ExecutionIssueAppendOutcome::Duplicate);
+    }
+    let entry = kept.join("\n");
+    let composed = if spaced_sections {
+        compose_execution_issue(&existing, category, &entry)
+    } else {
+        compose_compact_execution_issue(&existing, category, &entry)
+    };
+    write_run_log_file(log_file, &composed)?;
+    Ok(ExecutionIssueAppendOutcome::Appended)
 }
 
 /// Compose the historical quiet `execution-issues append` Markdown spacing.
@@ -1269,37 +1253,15 @@ pub fn stage_append_batch(
         fs::create_dir_all(parent).map_err(|error| format!("{}: {error}", parent.display()))?;
     }
     assert_no_symlink_path_or_ancestors(&path)?;
-    let lock = path.with_file_name(format!("{}.lock.d", base_name(&path)));
-    acquire_append_lock(&lock)?;
-    let result = (|| {
-        let mut combined = if path.is_file() {
-            read_lossy(&path)?
-        } else {
-            String::new()
-        };
-        combined.push_str(&payload);
-        write_run_log_file(&path, &combined)
-    })();
-    let _ = fs::remove_dir(&lock);
-    result?;
+    let _lock = RunLogLock::acquire(&path)?;
+    let mut combined = if path.is_file() {
+        read_lossy(&path)?
+    } else {
+        String::new()
+    };
+    combined.push_str(&payload);
+    write_run_log_file(&path, &combined)?;
     Ok(path)
-}
-
-/// Acquire the cross-platform directory mutex shared by atomic append writers.
-pub fn acquire_append_lock(lock: &Path) -> Result<(), String> {
-    for attempt in 0..APPEND_LOCK_ATTEMPTS {
-        match fs::create_dir(lock) {
-            Ok(()) => return Ok(()),
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                if attempt + 1 == APPEND_LOCK_ATTEMPTS {
-                    return Err(format!("could not acquire lock: {}", lock.display()));
-                }
-                thread::sleep(APPEND_LOCK_SLEEP);
-            }
-            Err(error) => return Err(format!("{}: {error}", lock.display())),
-        }
-    }
-    Err(format!("could not acquire lock: {}", lock.display()))
 }
 
 /// Run the Rust-owned `run-log verify-completeness` command.

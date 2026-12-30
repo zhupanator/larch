@@ -12,6 +12,7 @@ use super::{
     account::EpicAccount,
     all_file_names, allowance,
     binding::{Pace, epic_host, normalize_epic, with_forge},
+    check_loop_pin, check_pin,
     cleaning::{self, CLONES},
     clone::{Git, failed},
     granting, installation,
@@ -215,6 +216,7 @@ fn at_rest(dir: &Path, epic: &str, step: bool) -> Result<(Vec<PathBuf>, Option<u
     // A loop of the epic is no run, whatever it is of.
     roots.retain(|root| !root.join(LEDGER).exists());
     for root in &roots {
+        check_pin(root)?;
         let run = Run { dir: root.clone() };
         let (_, key) = run.session();
         let own: Vec<_> = rows.iter().filter(|row| row.id == key).cloned().collect();
@@ -602,6 +604,7 @@ impl Change {
 /// account there already under the new name.
 pub fn relocate(args: &LoopRelocateArgs, pace: &Pace) -> Verb {
     let dir = found(&args.dir)?;
+    check_loop_pin(&dir)?;
     let to = args.to.as_str();
     let last = relocations(&dir)?.pop();
     let open = last.filter(|one| !one.done);

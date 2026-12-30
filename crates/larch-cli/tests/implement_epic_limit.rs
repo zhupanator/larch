@@ -1,6 +1,6 @@
 //! The stderr of `loop-start` and `start-run` when they refuse `--limit`, of
-//! `loop-end` when it refuses (#9795), and of `migrate` when it refuses (#9393): `emit` prints `refused` once,
-//! before the reason.
+//! `loop-end` when it refuses (#9795): `emit` prints `refused` once, before the
+//! reason.
 
 use assert_cmd::Command as AssertCommand;
 use tempfile::TempDir;
@@ -92,10 +92,9 @@ fn start_run_refuses_a_limit_under_protocol_one_once() {
     ]);
     assert_eq!((code, stdout.as_str()), (Some(1), ""));
     assert!(
-        stderr.starts_with("refused protocol 1 was removed in larch ")
-            && stderr.ends_with(
-                ": hand back, record and checkpoint; the next /implement-epic migrates the epic\n"
-            )
+        stderr.starts_with(
+            "refused a run started without `--protocol 2` is of protocol 1, larch 58's,"
+        ) && stderr.contains(" larch 61.4.0 is the last version that can finish or migrate it: ")
             && stderr.lines().count() == 1,
         "{stderr}"
     );
@@ -122,19 +121,27 @@ fn start_run_refuses_a_limit_of_another_form_once() {
 }
 
 #[test]
-fn migrate_refuses_a_running_version_58_loop_once() {
+fn a_loop_of_no_protocol_is_refused_once_and_left() {
     let sandbox = TempDir::new().expect("sandbox");
     let old = sandbox.path().join("implement-epic").join("loop-a-app-1");
     std::fs::create_dir_all(&old).expect("old loop");
-    std::fs::write(old.join("epic"), format!("{EPIC}\n")).expect("epic");
-    // A session started and not handed back: the loop still runs.
-    std::fs::write(old.join("sessions"), "1\n").expect("sessions");
+    let files = [("epic", "a/app#1\n"), ("sessions", "1\n")];
+    for (name, text) in files {
+        std::fs::write(old.join(name), text).expect("loop file");
+    }
+    let dir = old.display().to_string();
+    let (code, stdout, stderr) = run_alone(&sandbox, &["loop-end", "--loop", &dir]);
     assert_eq!(
-        run_in(&sandbox, &["migrate"]),
-        (
-            Some(1),
-            String::new(),
-            format!("refused migration: the version-58 loop of {EPIC} is still running\n")
-        )
+        (code, stdout.as_str()),
+        (Some(1), "terminal\tlifecycle-failure\n")
     );
+    assert!(
+        stderr.starts_with(&format!("refused {dir}: its `protocol` file is missing, and this larch runs protocol 2 alone: nothing was changed."))
+            && stderr.lines().count() == 1,
+        "{stderr}"
+    );
+    for (name, text) in files {
+        assert_eq!(std::fs::read_to_string(old.join(name)).expect(name), text);
+    }
+    assert_eq!(std::fs::read_dir(&old).expect("old loop").count(), 2);
 }

@@ -997,6 +997,7 @@ mod tripwire_v2_tests {
                 dir: first.world.scratch().join("third"),
             };
             fs::create_dir_all(&third.dir).expect("third");
+            third.write("protocol", "2\n").expect("protocol");
             let carried = block_on(carry_costs(
                 first.world.dyn_forge(),
                 first.epic,
@@ -1011,33 +1012,6 @@ mod tripwire_v2_tests {
             assert_eq!(third.read(CARRIED_PARTIAL_FILE), "");
             let table = table_lines(&second, true).expect("table");
             assert!(!table[0].contains("carried only in part"), "{}", table[0]);
-        }
-    }
-
-    /// Acceptance 12: protocol 1 keeps version 58's lines, an empty marker,
-    /// no `loop` line, no kept lines, and no pricing after the marker.
-    #[test]
-    fn protocol_one_keeps_version_58s_tripwire() {
-        for kind in KINDS {
-            let session = Session::new(kind, None, DOLLARS_25);
-            let priced = session.checkpoint();
-            assert!(has(&priced, "tripwire 20.00 tripped finished 25.00"));
-            assert!(!priced.lines.iter().any(|line| line.starts_with("loop ")));
-            assert_eq!(session.kept(), None);
-            // Version 58 waits a minute before its first pricing.
-            let waited = session.wait(&settings(150), false);
-            assert_eq!(waited.code, EXIT_TRIPWIRE, "{:?}", waited.lines);
-            assert_eq!(session.kept().as_deref(), Some("\n"));
-            PRICINGS.with(|count| count.set(0));
-            assert_eq!(session.wait(&settings(150), false).code, 0);
-            assert_eq!(PRICINGS.with(std::cell::Cell::get), 0);
-            assert!(!session.run().dir.join("trip-lines").exists());
-            let refused = tripwire_verb(&TripwireArgs {
-                run: session.run().dir.clone(),
-                set: Some("40".to_owned()),
-            });
-            assert!(refused.is_err());
-            assert!(!Path::new(&session.run().dir.join("tripwire")).exists());
         }
     }
 

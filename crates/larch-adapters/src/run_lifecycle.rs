@@ -17,9 +17,9 @@ use larch_core::timestamp::{self, SecondsFormat};
 use larch_core::{
     LIFECYCLE_CONTEXT_BASENAME, LIFECYCLE_SCHEMA_VERSION, LifecycleContext, LifecycleError,
     LifecycleOutcome, ManifestDocument, ManifestUpdate, ManifestV2Seed, ObjectStore,
-    ObjectStoreError, RunLogLayout, RunLogSlug, RunLogStorageMode, RunLogStorageResolution,
-    ToolRepositoryStorage, UNIVERSAL_EXECUTION_ISSUES, UNIVERSAL_FINAL_REPORT,
-    UNIVERSAL_SESSION_TRANSCRIPT, redact, validate_run_log_slug,
+    ObjectStoreError, RunLogLayout, RunLogLock, RunLogSlug, RunLogStorageMode,
+    RunLogStorageResolution, ToolRepositoryStorage, UNIVERSAL_EXECUTION_ISSUES,
+    UNIVERSAL_FINAL_REPORT, UNIVERSAL_SESSION_TRANSCRIPT, redact, validate_run_log_slug,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -1367,6 +1367,7 @@ fn write_terminal_artifacts(
         .map_err(|error| LifecycleError::new(error.to_string()))?
             + "\n";
         let issues_path = context.run_dir.join(UNIVERSAL_EXECUTION_ISSUES);
+        let _lock = RunLogLock::acquire(&issues_path).map_err(LifecycleError::new)?;
         let mut issues = fs::read_to_string(&issues_path).unwrap_or_default();
         if !issues.contains(&issue) {
             issues.push_str(&issue);

@@ -27,7 +27,7 @@ use crate::implement_epic_commands::{
     handles::{expand, shown},
     installation, job_answer,
     ledger::v2_loop_dir,
-    looping::{LoopPlace, Stops, end_loop, prepare, record_answer, start_loop, steps_line},
+    looping::{LoopPlace, Stops, end_loop, record_answer, start_loop},
     programs::set_test_programs,
     recovering::may_act,
     refuse_protocol_one,
@@ -159,10 +159,6 @@ pub struct Harness {
     /// `LARCH_IMPLEMENT_EPIC_PROTOCOL`; `None` is unset, and `2` runs as
     /// unset since protocol 1's removal (#9212).
     pub protocol: Option<&'static str>,
-    /// The installed larch is still version 58: a verb skips the protocol
-    /// check of #9212, as version 58 had none, so a test can leave a
-    /// version-58 loop as version 58 left it.
-    pub v58: Cell<bool>,
     /// `loop-start` runs under `/run-and-debug` (#9915).
     debugged: Cell<bool>,
     pub transcript: PathBuf,
@@ -440,7 +436,6 @@ impl Harness {
             epic,
             panel,
             protocol: None,
-            v58: Cell::new(false),
             debugged: Cell::new(false),
             transcript,
             verbs: RefCell::new(Vec::new()),
@@ -899,9 +894,7 @@ impl Harness {
             self.record(argv[0]);
         }
         let read = self.panel.reads().len();
-        if !self.v58.get() {
-            refuse_protocol_one(&line.verb)?;
-        }
+        refuse_protocol_one(&line.verb)?;
         if INSTALLED.with_borrow(Option::is_some)
             && let Some(root) = installation::admit_verb(&line.verb)?
         {
@@ -1059,31 +1052,6 @@ impl Harness {
             &NoStops,
             &|| self.panel.probe(),
         )
-    }
-
-    /// Version 58's `loop-start` of session `n` in its loop directory `old`,
-    /// as version 58 ran it before protocol 1's removal (#9212): its eight
-    /// lines, from a session brief that names the scratch directory.
-    pub fn v58_loop_start(&self, old: &Path) -> Vec<String> {
-        assert!(
-            self.v58.get(),
-            "only version 58 starts a version-58 session"
-        );
-        self.record("loop-start");
-        std::fs::create_dir_all(old).expect("v58 loop");
-        std::fs::write(old.join("epic"), format!("{}\n", self.epic)).expect("epic");
-        let body = self.world.forge.state().issues[self.epic].body.clone();
-        let steps = steps_line(&body, 1).expect("steps");
-        let scratch = self.scratch();
-        prepare(
-            old,
-            self.epic,
-            None,
-            &steps,
-            "Session {{session}}.\n- Scratch: {{scratch}}\n",
-            &scratch,
-        )
-        .expect("version 58's loop-start")
     }
 
     /// The operator types `words` in the loop driver's session, whose

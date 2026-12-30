@@ -1,7 +1,7 @@
 //! The scheduler under protocol 2 (#9162) on both fake forges: a run from its
 //! first draft to done with an `:agreed` pair and a skill step in two
 //! projects, where `land` refuses a blocker moved back between `next` and
-//! `land`; what a drain counts; and protocol 1's `land`, unchanged. Then
+//! `land`; and what a drain counts. Then
 //! `Parallel:` pacing (#9163): `draft`'s faults and warning, the saved lines
 //! `start-run` writes and `next` reads, and a whole paced run.
 #[cfg(test)]
@@ -48,8 +48,8 @@ mod scheduler_v2_tests {
 
     /// A run of `protocol` drafted from `(step, kind, issue, blocked_by,
     /// note)` rows, each issue a child of the epic.
-    fn world(kind: ForgeKind, protocol: u8, rows: &[(&str, &str, String, &str, &str)]) -> World {
-        let (world, drafted) = drafted(kind, protocol, "Plan.\n", rows);
+    fn world(kind: ForgeKind, rows: &[(&str, &str, String, &str, &str)]) -> World {
+        let (world, drafted) = drafted(kind, "Plan.\n", rows);
         lines(drafted);
         world
     }
@@ -58,7 +58,6 @@ mod scheduler_v2_tests {
     /// the rows `world` takes.
     fn drafted(
         kind: ForgeKind,
-        protocol: u8,
         body: &str,
         rows: &[(&str, &str, String, &str, &str)],
     ) -> (World, Result<Outcome, String>) {
@@ -67,9 +66,6 @@ mod scheduler_v2_tests {
         world.forge.add_project(n.app);
         world.forge.add_project(n.lib);
         world.forge.add_issue(n.epic, "[EPIC] Ship it", body);
-        if protocol == 2 {
-            world.run.write("protocol", "2\n").expect("protocol");
-        }
         let mut text = STATE_COLUMNS.join("\t") + "\n";
         for (step, step_kind, reference, blocked, note) in rows {
             if reference != "-" {
@@ -168,19 +164,12 @@ mod scheduler_v2_tests {
         );
     }
 
-    /// The owner's agreed hand-back in the form of the run's protocol,
-    /// recorded.
+    /// The owner's agreed hand-back, recorded.
     fn agreed(world: &World, step: &str, pr: &str, head: &str) {
         let dir = world.run.step_dir(step).expect("dir");
-        let text = if world.run.protocol().expect("protocol") == 2 {
-            format!(
-                "step: {step}\nverdict: agreed\nmr: {pr}\nhead: {head}\nmerged: -\nlanding: -\napprovals: none\ndone_by: -\nred_after: 0\nrisk: easy a small change\nreviewers: review 1 codex cursor\ncontested: 0\nsettled: -\nrounds: 1\nblocking: 0\nother: 0\ncapped: 0\ndecided_alone: 0\nescalate: none\nfound: none\nnext: -\nleft: none\n"
-            )
-        } else {
-            format!(
-                "step: {step}\nverdict: agreed\nmr: {pr}\nhead: {head}\nmerged: -\nlanding: -\ndone_by: -\nred_after: 0\nrounds: 1\nblocking: 0\nother: 0\ncapped: 0\nescalate: none\nfound: none\n"
-            )
-        };
+        let text = format!(
+            "step: {step}\nverdict: agreed\nmr: {pr}\nhead: {head}\nmerged: -\nlanding: -\napprovals: none\ndone_by: -\nred_after: 0\nrisk: easy a small change\nreviewers: review 1 codex cursor\ncontested: 0\nsettled: -\nrounds: 1\nblocking: 0\nother: 0\ncapped: 0\ndecided_alone: 0\nescalate: none\nfound: none\nnext: -\nleft: none\n"
+        );
         super::super::reviewed_for(&dir, &text);
         std::fs::write(dir.join("handback.md"), text).expect("handback");
         let recorded = lines(steps::record(&StepOnlyArgs {
@@ -264,7 +253,6 @@ mod scheduler_v2_tests {
         for kind in KINDS {
             let world = world(
                 kind,
-                2,
                 &[
                     ("s1", "issue", issue(kind, "app", 2), "-", "-"),
                     ("s2", "issue", issue(kind, "app", 3), "s1:agreed", "-"),
@@ -388,7 +376,6 @@ mod scheduler_v2_tests {
         for kind in KINDS {
             let world = world(
                 kind,
-                2,
                 &[
                     ("a", "issue", issue(kind, "app", 2), "-", "-"),
                     ("b", "issue", issue(kind, "app", 3), "-", "-"),
@@ -442,43 +429,6 @@ mod scheduler_v2_tests {
         }
     }
 
-    #[test]
-    fn protocol_one_lands_on_merge_after_alone() {
-        for kind in KINDS {
-            let world = world(
-                kind,
-                1,
-                &[
-                    ("s4", "issue", issue(kind, "app", 2), "-", "-"),
-                    ("s5", "issue", issue(kind, "app", 3), "s4", "-"),
-                ],
-            );
-            let (pr4, pr5) = (pr(kind, "app", 11), pr(kind, "app", 12));
-            op(&world, "start", "s4");
-            change(&world, "s4", &pr4, "a1a1a1a");
-            agreed(&world, "s4", &pr4, "a1a1a1a");
-            land_step(&world, "s4");
-            op(&world, "start", "s5");
-            change(&world, "s5", &pr5, "b2b2b2b");
-            agreed(&world, "s5", &pr5, "b2b2b2b");
-            // A revert takes s4 back; protocol 1 lands s5 all the same.
-            let mut table = world.run.table().expect("table");
-            table.get_mut("s4").expect("s4").state =
-                larch_core::implement_epic::table::StepState::Review;
-            world.run.save_table(&table).expect("save");
-            assert_eq!(next(&world), ["review s4", "land s5", "go"]);
-            land_step(&world, "s5");
-            assert!(
-                !world
-                    .run
-                    .dir
-                    .join("steps/s5")
-                    .join(HANDBACK_RECORDED)
-                    .exists()
-            );
-        }
-    }
-
     // ---- Pacing (#9163) -----------------------------------------------------
 
     /// The epic's `Parallel:` line capping its app project at `n`.
@@ -513,7 +463,7 @@ mod scheduler_v2_tests {
     }
 
     #[test]
-    fn draft_checks_parallel_lines_under_protocol_two_only() {
+    fn draft_checks_parallel_lines() {
         for kind in KINDS {
             let n = names(kind);
             let rows = [("a", "issue", issue(kind, "app", 2), "-", "-")];
@@ -521,7 +471,7 @@ mod scheduler_v2_tests {
                 "Plan.\nParallel: {app} 1\n- Parallel: {app} 2\nParallel: {app} 1*2\n",
                 app = n.app
             );
-            let (world, out) = drafted(kind, 2, &body, &rows);
+            let (world, out) = drafted(kind, &body, &rows);
             assert_eq!(
                 drafted_lines(out),
                 (
@@ -538,13 +488,8 @@ mod scheduler_v2_tests {
             assert!(!world.run.exists(PARALLEL_TSV));
             drop(world);
 
-            let (world, out) = drafted(kind, 1, &body, &rows);
-            assert_eq!(drafted_lines(out), (0, vec!["draft 1 0".to_owned()]));
-            assert!(!world.run.exists(PARALLEL_TSV), "protocol 1 saves nothing");
-            drop(world);
-
             let body = format!("Plan.\nParallel: {} 1\n", n.lib);
-            let (world, out) = drafted(kind, 2, &body, &rows);
+            let (world, out) = drafted(kind, &body, &rows);
             assert_eq!(
                 drafted_lines(out),
                 (
@@ -562,17 +507,6 @@ mod scheduler_v2_tests {
         }
     }
 
-    /// A protocol-1 run of `rows` whose run directory holds a cap on the app
-    /// project.
-    fn world_v1_capped(kind: ForgeKind, rows: &[(&str, &str, String, &str, &str)]) -> World {
-        let world = world(kind, 1, rows);
-        world
-            .run
-            .write(PARALLEL_TSV, &format!("{}\t1\n", names(kind).app))
-            .expect("cap");
-        world
-    }
-
     #[test]
     fn start_run_saves_the_lines_and_next_reads_them_mid_run() {
         for kind in KINDS {
@@ -582,7 +516,7 @@ mod scheduler_v2_tests {
                 ("w2", "issue", issue(kind, "app", 3), "-", "-"),
                 ("w3", "issue", issue(kind, "app", 4), "-", "-"),
             ];
-            let world = world(kind, 2, &rows);
+            let world = world(kind, &rows);
             assert_eq!(
                 next(&world),
                 ["start w1 issue", "start w2 issue", "start w3 issue", "go"]
@@ -649,14 +583,6 @@ mod scheduler_v2_tests {
                 steps::parallel_caps(&world.run).1,
                 [format!("next: warning: {}", malformed_parallel(&malformed))]
             );
-
-            // Protocol 1 reads no line.
-            drop(world);
-            let world = world_v1_capped(kind, &rows);
-            assert_eq!(
-                next(&world),
-                ["start w1 issue", "start w2 issue", "start w3 issue", "go"]
-            );
         }
     }
 
@@ -672,7 +598,7 @@ mod scheduler_v2_tests {
                 ("w3", "issue", issue(kind, "app", 4), "-", "-"),
                 ("w4", "issue", issue(kind, "app", 5), "-", "-"),
             ];
-            let (world, out) = drafted(kind, 2, &cap_app(kind, 2), &rows);
+            let (world, out) = drafted(kind, &cap_app(kind, 2), &rows);
             lines(out);
             let change = |to: usize| {
                 lines(parallel(&ParallelArgs {
@@ -735,7 +661,7 @@ mod scheduler_v2_tests {
                 ("c", "issue", issue(kind, "app", 4), "-", "-"),
                 ("u", "issue", issue(kind, "app", 5), "-", "-"),
             ];
-            let (world, out) = drafted(kind, 2, &cap_app(kind, 1), &rows);
+            let (world, out) = drafted(kind, &cap_app(kind, 1), &rows);
             lines(out);
             set(&world, "b", "merge_after=c");
             let step = |world: &World, expected: &[&str], under: usize| {

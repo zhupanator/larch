@@ -10,11 +10,13 @@
 use std::{collections::BTreeSet, error::Error, fmt, sync::LazyLock};
 
 use crate::timestamp::parse_rfc3339;
+use jiff::Timestamp;
 use regex::Regex;
 
 use crate::{
     EPIC_PREFIX, GitHubIssue, GitHubIssueState, GitHubRepositoryRef, MANAGED_PREFIXES,
-    has_managed_prefix, redact, redact_secrets, strip_epic_title_prefix,
+    has_managed_prefix, implementation_lease_may_be_taken_over, redact, redact_secrets,
+    strip_epic_title_prefix,
 };
 
 /// Legacy marker proving that `/umbrella` persisted its proposal in the parent
@@ -62,6 +64,9 @@ pub enum IssueMutationField {
 pub struct IssueMutationLease {
     pub run_id: String,
     pub marker: String,
+    /// This lease write takes the issue over from another run. The guard admits
+    /// it only while that run's lease is expired.
+    pub takeover: bool,
 }
 
 /// One freshness-checked request to mutate an issue's allowed fields.
@@ -657,11 +662,12 @@ fn validate_lease_change<P>(
     };
     let old_run_id = implementation_lease_run_id(&before.body);
     let new_run_id = implementation_lease_run_id(body);
-    if new_run_id.as_deref() != Some(lease.run_id.as_str())
-        || old_run_id
-            .as_deref()
-            .is_some_and(|run_id| run_id != lease.run_id)
-    {
+    let foreign = old_run_id
+        .as_deref()
+        .is_some_and(|run_id| run_id != lease.run_id);
+    let taken_over =
+        lease.takeover && implementation_lease_may_be_taken_over(&before.body, Timestamp::now());
+    if new_run_id.as_deref() != Some(lease.run_id.as_str()) || foreign && !taken_over {
         return Err(IssueMutationError::new("lease-run-mismatch"));
     }
     if strip_implementation_leases(&before.body).trim_end()
@@ -1085,6 +1091,7 @@ mod tests {
         request.lease = Some(super::IssueMutationLease {
             run_id: String::from("run-7"),
             marker: String::from("plan"),
+            takeover: false,
         });
         let redacted = request.clone();
         assert_eq!(
@@ -1314,6 +1321,7 @@ mod tests {
         request.lease = Some(super::IssueMutationLease {
             run_id: String::from("run-7"),
             marker: String::from("implementation-lease"),
+            takeover: false,
         });
         let redacted = request.clone();
         assert_eq!(
@@ -1327,6 +1335,55 @@ mod tests {
                 .expect_err("foreign lease must fail")
                 .reason(),
             "lease-run-mismatch"
+        );
+    }
+
+    /// Only a write that says it takes over may, and only from a lease that is
+    /// certainly expired.
+    #[test]
+    fn another_run_replaces_only_an_expired_lease_and_only_as_a_takeover() {
+        let lease = |run: &str, updated_at: &str| {
+            format!(
+                "Plan\n<!-- larch:implementation-lease v1 run_id={run} branch=feature/{run} base={} plan={} updated_at={updated_at} -->\n",
+                "a".repeat(40),
+                "b".repeat(64)
+            )
+        };
+        let fresh = crate::timestamp::utc_seconds_z(jiff::Timestamp::now());
+        let expired = "2026-07-19T00:00:00Z";
+        let decide = |held_since: &str, takeover: bool, written: String| {
+            let mut before = snapshot();
+            before.title = String::from("[IMPLEMENTING] Protected");
+            before.body = lease("run-7", held_since);
+            let mut request = title_request();
+            request.fields = BTreeSet::from([IssueMutationField::ImplementationLease]);
+            request.title = None;
+            request.body = Some(written);
+            request.marker = Some(String::from("implementation-lease"));
+            request.lease = Some(super::IssueMutationLease {
+                run_id: String::from("run-8"),
+                marker: String::from("implementation-lease"),
+                takeover,
+            });
+            verify_authorized_body_change(&request, &request, &before)
+                .map_err(|error| error.reason().to_owned())
+        };
+        let taken = lease("run-8", &fresh);
+        let mismatch = Err(String::from("lease-run-mismatch"));
+        assert_eq!(
+            decide(expired, true, taken.clone()),
+            Ok(Some(taken.clone()))
+        );
+        assert_eq!(decide(expired, false, taken.clone()), mismatch);
+        assert_eq!(decide(&fresh, true, taken.clone()), mismatch);
+        // A date that doesn't exist has no age.
+        assert_eq!(
+            decide("2026-02-31T00:00:00Z", true, taken.clone()),
+            mismatch
+        );
+        assert_eq!(
+            decide(expired, true, format!("Other text\n{taken}")),
+            Err(String::from("foreign-lease-body-change"))
         );
     }
 
@@ -1353,10 +1410,16 @@ mod tests {
         request.lease = Some(super::IssueMutationLease {
             run_id: String::from("run-7"),
             marker: String::from("plan"),
+            takeover: false,
         });
         validate_named_block_change(&request, &before, &before.body, true)
             .expect("owning run may write the block");
-        request.lease.as_mut().expect("lease").run_id = String::from("other-run");
+        // The lease is expired, but a block write is no takeover.
+        request.lease = Some(super::IssueMutationLease {
+            run_id: String::from("other-run"),
+            marker: String::from("plan"),
+            takeover: true,
+        });
         assert_eq!(
             validate_named_block_change(&request, &before, &before.body, true)
                 .expect_err("foreign run must fail")

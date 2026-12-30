@@ -7,6 +7,7 @@
 //! computed over every step on that issue.
 
 use super::elsewhere;
+use super::protocol;
 use super::scheduler::note_waits;
 use super::table::{Review, StateTable, Step, StepKind, StepState, is_sha, list};
 use super::unreviewed::{self, Accepted};
@@ -61,7 +62,7 @@ impl Op {
     /// # Errors
     /// Names an unknown operation, a missing PR, or a blank or long why.
     pub fn parse_for(name: &str, argument: Option<&str>, protocol: u8) -> Result<Self, String> {
-        if name != "done" || protocol != 2 {
+        if name != "done" || !protocol::ends_without_pr(protocol) {
             return Self::parse(name, argument);
         }
         let why = argument.unwrap_or_default();
@@ -294,7 +295,7 @@ pub fn apply(
             .get(name)
             .is_some_and(|step| step.state != StepState::Review);
     let left = super::split::unmerged_parts(&copy, name);
-    if protocol == 2 && closes {
+    if protocol::waits_for_parts(protocol) && closes {
         // A split's issue stays open until every part has merged (#9165).
         if !left.is_empty() {
             return Err(format!(
@@ -304,7 +305,7 @@ pub fn apply(
         }
     }
     let step = copy.get_mut(name)?;
-    if protocol == 2 && *op == Op::GiveUp {
+    if protocol::gives_up_in_place(protocol) && *op == Op::GiveUp {
         // An early end gives up every step left on the running list (#9208).
         // The step keeps its state, PR, branch and round and only leaves the
         // running list, a `doing` step with no PR recorded too: its owner may
@@ -327,7 +328,7 @@ pub fn apply(
     if matches!(op, Op::SettleMerged(_)) && !left.is_empty() {
         step.state = StepState::Merged;
     }
-    if protocol == 2 && *op == Op::Start && step.kind == StepKind::Skill {
+    if protocol::records_pr_states(protocol) && *op == Op::Start && step.kind == StepKind::Skill {
         // PR states an earlier attempt read are not confirmed by this one, and
         // a stale `merged` would free its dependents too early.
         step.head.clear();
@@ -368,7 +369,7 @@ pub fn give_up(
     name: &str,
     called: bool,
 ) -> Result<Effect, String> {
-    let uncalled = table.protocol == 2
+    let uncalled = protocol::gives_up_in_place(table.protocol)
         && !called
         && table.get(name).is_some_and(|step| {
             step.kind == StepKind::Skill && step.state == StepState::Doing && step.mr.is_empty()
@@ -510,7 +511,9 @@ pub fn set_field(
         "rounds" => step.rounds = number()?,
         "capped" => step.capped = number()?,
         "red_after" => step.red_after = number()?,
-        "decided_alone" if protocol == 2 => step.decided_alone = Some(number()?),
+        "decided_alone" if protocol::has_named_records(protocol) => {
+            step.decided_alone = Some(number()?);
+        }
         _ => return Err(format!("column `{column}` cannot be set")),
     }
     copy.validate()?;

@@ -45,7 +45,7 @@ pub(super) struct Panel {
 /// The extras of a protocol-2 brief for `role`, none for any other brief.
 ///
 /// # Errors
-/// Refuses `--role discuss` under protocol 1, `--reviewer` outside a protocol-2 review, discussion or check;
+/// Refuses `--reviewer` outside a review, discussion or check;
 /// such a brief without `--reviewer` or `--number`, or with a reviewer that
 /// is no panel CLI; a discussion with no thread; a check whose round is not
 /// reserved yet; and a step with no issue or no PR, or one the forge cannot
@@ -54,16 +54,13 @@ pub(super) fn panel(
     args: &BriefArgs,
     (run, step): (&Run, &Step),
     (dir, names): (&Path, &[String]),
-    (role, protocol): (Role, u8),
+    role: Role,
     template: &str,
     context: Option<&str>,
     set: &BTreeMap<String, String>,
 ) -> Result<Panel, String> {
-    if role == Role::Discuss && protocol != 2 {
-        return Err("brief --role discuss is protocol 2's".to_owned());
-    }
-    let ours = protocol == 2 && (role.is_panel() || role == Role::Fixer);
-    if args.reviewer.is_some() && !(ours && role.is_panel()) {
+    let ours = role.is_panel() || role == Role::Fixer;
+    if args.reviewer.is_some() && !role.is_panel() {
         return Err(
             "brief --reviewer is protocol 2's, for --role review, discuss or check".to_owned(),
         );

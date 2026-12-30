@@ -45,9 +45,7 @@ pub fn settle_merged(args: &StepOnlyArgs) -> Verb {
 /// what merged, a failed read, and an answer in other words.
 pub fn settle_at(run: &Run, name: &str, pace: &Pace) -> Verb {
     let refused = |why: String| format!("settle-merged refused: {why}");
-    if run.protocol()? != 2 {
-        return Err(refused("this run is protocol 1".to_owned()));
-    }
+    run.protocol()?;
     let step = named_step(&run.table()?, name)?.clone();
     let settled_by = unreviewed::of(&step)
         .next()

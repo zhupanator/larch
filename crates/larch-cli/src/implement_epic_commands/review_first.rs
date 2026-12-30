@@ -27,7 +27,7 @@ use larch_core::implement_epic::{
     inputs::{self, Inputs, PrInput},
     panel_pins::Cli,
     preparation::{First, Mark, Reservation, answered, first_review, prepared},
-    reformat,
+    protocol, reformat,
     settings::reviewers_setting,
     staging::forge_merge_base,
     staging::stacked_on,
@@ -56,8 +56,13 @@ const LATER_EXIT: u8 = 6;
 /// belongs to the session of this process.
 const OWNED: &str = "LARCH_CLAUDE_PID=\"$PPID\"";
 
-/// The reviewers' template under the plugin root.
-const TEMPLATE: &str = "skills/implement-epic/references/v2/review.md";
+/// The reviewers' template of the run's protocol, under the plugin root.
+fn template(run: &Run) -> Result<String, String> {
+    let briefs = protocol::briefs(run.protocol()?);
+    Ok(format!(
+        "skills/implement-epic/references/{briefs}/review.md"
+    ))
+}
 
 /// A first review's inputs as the forge has them now, of round 0 and with no
 /// panel yet, and the PRs they are of.
@@ -278,7 +283,7 @@ fn asked(run: &Run, context: &Context, given: bool, owing: Option<u32>) -> Resul
             every.extend(had.iter().filter(|pr| !listed.contains(pr)).cloned());
             let why = format!("the PRs {}, not {}", had.join(","), every.join(","));
             return Ok(Asked::Not(
-                stale(step, &files, (round, &why), &every),
+                stale(step, &files, (round, &why), &every, &template(run)?),
                 STALE_EXIT,
             ));
         }
@@ -320,12 +325,18 @@ fn hold_first(
 /// The line of round `round`, prepared for `why` and not for `prs`, and its
 /// way on: once a reviewer answered it, `review-first` has no first review to
 /// prepare, so the next round's briefs are filled one by one.
-fn stale(step: &str, files: &Files, (round, why): (u32, &str), prs: &[String]) -> String {
+fn stale(
+    step: &str,
+    files: &Files,
+    (round, why): (u32, &str),
+    prs: &[String],
+    template: &str,
+) -> String {
     let prs = prs.join(",");
     let take = format!("`round-review --step {step} --prs {prs}`");
     let way_on = if answered(files, round) {
         format!(
-            "a review of it ran, so take a further review's round with {take}, then fill each reviewer's brief with `brief --step {step} --role review --reviewer <reviewer> --number <that round> --template <plugin root>/{TEMPLATE} --set prs={prs}`"
+            "a review of it ran, so take a further review's round with {take}, then fill each reviewer's brief with `brief --step {step} --role review --reviewer <reviewer> --number <that round> --template <plugin root>/{template} --set prs={prs}`"
         )
     } else {
         format!("take a round of its own with {take}, then run review-first again")
@@ -461,7 +472,13 @@ fn take(
     if let First::Open(round) = first {
         if let Some(why) = moved(&files, reservations.get(&round), (round, now))? {
             return Ok(Taken::Not(
-                stale(step, &files, (round, &why), &now.references()),
+                stale(
+                    step,
+                    &files,
+                    (round, &why),
+                    &now.references(),
+                    &template(run)?,
+                ),
                 STALE_EXIT,
             ));
         }
@@ -485,8 +502,7 @@ fn opened(args: &ReviewFirstArgs) -> Result<(Run, Context), String> {
     if let Some(path) = &args.context_file {
         brief::refuse_rewrite_in("context", &read_file(path)?)?;
     }
-    let (run, context) =
-        round_files::protocol_two(&args.run, &args.step, &args.prs, "review-first")?;
+    let (run, context) = round_files::protocol_two(&args.run, &args.step, &args.prs)?;
     if let Some(left) =
         (context.prs.iter()).find(|pr| !args.prs.is_empty() && !args.prs.contains(pr))
     {
@@ -651,7 +667,7 @@ fn brief(
             step: args.step.clone(),
             work: None,
             role: Role::Reviewer.word().to_owned(),
-            template: Path::new(root).join(TEMPLATE),
+            template: Path::new(root).join(template(run)?),
             why: None,
             number: Some(round),
             context_file: args.context_file.clone(),

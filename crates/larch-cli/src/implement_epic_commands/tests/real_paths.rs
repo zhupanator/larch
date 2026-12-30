@@ -45,11 +45,12 @@ mod real_paths_tests {
             fs::create_dir_all(&real).expect("real");
             let link = world.scratch().join("link");
             symlink(&real, &link).expect("link");
+            world.claude_session("0b6fd1c2");
             let printed = lines(start_run(&StartRunArgs {
                 scratch: link.join("scratch"),
                 epic: n.epic.to_owned(),
                 session: 1,
-                protocol: 1,
+                protocol: 2,
                 transcript: None,
                 session_id: None,
                 loop_dir: None,

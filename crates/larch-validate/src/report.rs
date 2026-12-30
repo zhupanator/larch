@@ -457,7 +457,7 @@ mod tests {
     }
 
     #[test]
-    fn a_receipt_gives_all_nine_checks_at_the_head() {
+    fn a_receipt_gives_its_checks_at_the_head_and_never_coverage() {
         let (told, reported) = judge(|_, _| None);
         assert!(told.expect("an answer").starts_with("reported success"));
         assert_eq!(reported.len(), REPORTED.len() + 1);
@@ -465,7 +465,8 @@ mod tests {
             let named = format!("name={name} ");
             assert!(reported.iter().any(|line| line.contains(&named)), "{name}");
         }
-        let last = reported.last().expect("nine");
+        assert!(!reported.iter().any(|line| line.contains("rust-coverage")));
+        let last = reported.last().expect("a check");
         assert!(last.contains(&format!("name={FAILED} ")), "{last}");
         for (at, line) in reported.iter().enumerate() {
             assert!(line.contains(&format!("head_sha={HEAD} ")), "{line}");
@@ -516,9 +517,9 @@ mod tests {
         }
     }
 
-    /// The rows of the nine, given by run after run. Each has a suite, how it
+    /// The rows of these checks, given by run after run. Each has a suite, how it
     /// ended, and the one name that ended otherwise.
-    fn nine(runs: &[(u64, &str, (&str, &str))]) -> String {
+    fn rows_of(runs: &[(u64, &str, (&str, &str))]) -> String {
         let mut rows = Vec::new();
         for (suite, how, (other, otherwise)) in runs {
             for (at, name) in REPORTED.iter().enumerate() {
@@ -631,7 +632,7 @@ mod tests {
 
     #[test]
     fn good_checks_wait_again_once_main_has_another_validation() {
-        let good = || nine(&[(1, "success", ("", ""))]);
+        let good = || rows_of(&[(1, "success", ("", ""))]);
         let (told, given) = recalled(false, PROOF_HEADS, good(), (0, 0));
         assert_eq!(told, Ok(()));
         let [line] = given.as_slice() else {
@@ -643,7 +644,7 @@ mod tests {
         assert!(!line.contains("conclusion"), "{line}");
 
         // One that was skipped lets a pull request merge too.
-        let skipped = nine(&[(1, "skipped", ("", ""))]);
+        let skipped = rows_of(&[(1, "skipped", ("", ""))]);
         assert_eq!(recalled(false, PROOF_HEADS, skipped, (0, 0)).1.len(), 1);
         for (same, branch, rows) in [
             (true, PROOF_HEADS, good()),
@@ -653,18 +654,18 @@ mod tests {
             (
                 false,
                 PROOF_HEADS,
-                nine(&[(1, "success", (FAILED, "null"))]),
+                rows_of(&[(1, "success", (FAILED, "null"))]),
             ),
             (
                 false,
                 PROOF_HEADS,
-                nine(&[(1, "success", (FAILED, "failure"))]),
+                rows_of(&[(1, "success", (FAILED, "failure"))]),
             ),
             // An earlier run had a good one, and the newest waits.
             (
                 false,
                 PROOF_HEADS,
-                nine(&[(1, "success", ("", "")), (2, "null", ("", ""))]),
+                rows_of(&[(1, "success", ("", "")), (2, "null", ("", ""))]),
             ),
             // The newest has no such check yet.
             (
@@ -685,14 +686,14 @@ mod tests {
 
     #[test]
     fn checks_that_can_not_be_taken_back_are_tried_again_and_then_named() {
-        let good = || nine(&[(1, "success", ("", ""))]);
+        let good = || rows_of(&[(1, "success", ("", ""))]);
         let (told, given) = recalled(false, PROOF_HEADS, good(), (2, 0));
         assert_eq!((told, given.len()), (Ok(()), 3));
 
         let (told, given) = recalled(false, PROOF_HEADS, good(), (0, 2));
         assert_eq!((told, given.len()), (Ok(()), 3));
 
-        let later = nine(&[(1, "success", ("", "")), (2, "success", ("", ""))]);
+        let later = rows_of(&[(1, "success", ("", "")), (2, "success", ("", ""))]);
         for (rows, ends, expected) in [
             (good(), (3, 0), "no answer"),
             (good(), (0, 3), "still good"),

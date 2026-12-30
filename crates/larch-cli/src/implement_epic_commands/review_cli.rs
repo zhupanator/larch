@@ -580,9 +580,7 @@ pub async fn review_cli(
     setup: &CallSetup<'_>,
     stop: impl Future<Output = ()> + Send,
 ) -> Verb {
-    if run.protocol()? != 2 {
-        return Err("review-cli is protocol 2's; this run is protocol 1".to_owned());
-    }
+    run.protocol()?;
     let seconds = round_lock_seconds_setting(bindings::env)?;
     if args.work.is_some() || args.inputs.is_some() {
         return work::review_cli(run, args, setup, seconds, stop).await;

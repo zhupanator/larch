@@ -13,12 +13,7 @@ mod lift_section_tests {
 
     #[test]
     fn found_copies_no_section_of_a_sibling() {
-        for (kind, protocol) in [
-            (ForgeKind::GitHub, 1),
-            (ForgeKind::GitHub, 2),
-            (ForgeKind::GitLab, 1),
-            (ForgeKind::GitLab, 2),
-        ] {
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
             let n = names(kind);
             let world = World::new(kind, n.epic);
             world.forge.add_project(n.lib);
@@ -38,10 +33,6 @@ mod lift_section_tests {
             });
             let before: Vec<String> = state.issues.keys().cloned().collect();
             drop(state);
-            world
-                .run
-                .write("protocol", &format!("{protocol}\n"))
-                .expect("protocol");
             let step = Step::new("s1", StepKind::Issue, Some(&child));
             world
                 .run
@@ -56,7 +47,7 @@ mod lift_section_tests {
                 project: n.lib.to_owned(),
                 title: "A leak".to_owned(),
                 body_file: body,
-                against: (protocol == 2).then(|| "s1".to_owned()),
+                against: Some("s1".to_owned()),
                 ..FoundArgs::default()
             }));
             let filed: Vec<String> = world
@@ -67,7 +58,7 @@ mod lift_section_tests {
                 .filter(|(reference, _)| !before.contains(reference))
                 .map(|(_, issue)| issue.body.clone())
                 .collect();
-            assert_eq!(filed, ["Found.\n"], "{kind:?} under protocol {protocol}");
+            assert_eq!(filed, ["Found.\n"], "{kind:?}");
         }
     }
 }

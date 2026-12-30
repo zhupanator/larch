@@ -426,65 +426,6 @@ mod waitlist_v2_tests {
         }
     }
 
-    #[test]
-    fn protocol_one_decides_as_before() {
-        for kind in KINDS {
-            let world = world(kind, 1);
-            let pr = pr(kind, 12);
-            world.forge.add_change(&pr, "b", "abcdef1");
-            add(&world, "approval", &pr, "s3", "review");
-            assert_eq!(
-                add(&world, "approval", &pr, "s6", "again"),
-                [format!("waiting {pr} kept")]
-            );
-            assert_eq!(
-                add(&world, "question", "", "s2", "which?"),
-                ["waiting q1 added"]
-            );
-            assert_eq!(
-                add(&world, "question", "q1", "s2", "which?"),
-                ["waiting q2 added"]
-            );
-            assert_eq!(count(&log(&world, "s2"), "ask: q1: which?"), 1);
-            agree(&world, "s3", &pr);
-            let checked = check(&world);
-            assert_eq!(checked[0], format!("settled {pr} approved"));
-            assert_eq!(checked[1], "land s3");
-            assert!(
-                checked[2].starts_with("waiting question q1 s2 "),
-                "{checked:?}"
-            );
-            assert!(!checked.iter().any(|line| line.starts_with("waitlist")));
-            assert!(try_add(&world, "author", &pr, "s3", "x").is_err());
-
-            // Checkpoint prints a `waiting` line per row, and no `waitlist`.
-            let transcripts = world.scratch().join("transcripts");
-            fs::create_dir_all(transcripts.join("subagents")).expect("transcripts");
-            let out = block_on(checkpoint_with(
-                world.dyn_forge(),
-                &crate::implement_epic_commands::binding::Pace::fake(0),
-                &world.run,
-                Some(&transcripts),
-                false,
-                false,
-                None,
-            ))
-            .expect("checkpoint")
-            .lines;
-            let waiting: Vec<&String> = out
-                .iter()
-                .filter(|line| line.starts_with("waiting "))
-                .collect();
-            assert_eq!(waiting.len(), 2, "{out:?}");
-            assert!(waiting[0].starts_with("waiting question q1 s2 "), "{out:?}");
-            assert!(waiting[1].starts_with("waiting question q2 s2 "), "{out:?}");
-            assert!(
-                !out.iter().any(|line| line.starts_with("waitlist")),
-                "{out:?}"
-            );
-        }
-    }
-
     /// Acceptance 1 of #9773: questions asked at once keep their own refs,
     /// rows and logs, beside a row that was there before.
     #[test]

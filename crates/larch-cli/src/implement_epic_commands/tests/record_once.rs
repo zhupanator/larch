@@ -5,10 +5,10 @@
 //! forge, and one to `merged` only reads the step's PRs; and protocol 1 records as version 58 did.
 #[cfg(test)]
 mod record_once_tests {
-    use super::super::{World, block_on, lines, names, v58_fixtures::v58_fixture_tests};
+    use super::super::{World, block_on, lines, names};
     use crate::implement_epic_commands::{
         ImplementEpicCommand, Outcome, Run, SetArgs, StepOnlyArgs, checkpoint::checkpoint_with,
-        checkpoint::start_run, cleaning::clean_step, steps, unfinished::admit,
+        cleaning::clean_step, steps, unfinished::admit,
     };
     use clap::Parser;
     use larch_core::{
@@ -1414,55 +1414,6 @@ mod record_once_tests {
         assert_eq!(lines(record(&world, "s3")), ["next agreed"]);
         for command in commands {
             assert_eq!(admitted(&world, &argv(command, "s3")), Ok(()));
-        }
-    }
-
-    /// Acceptance 10: protocol 1 on a resumed version-58 fixture records
-    /// twice, and a forge failure is exit 1.
-    #[test]
-    fn protocol_one_records_twice_and_fails_with_exit_one() {
-        for kind in KINDS {
-            let n = names(kind);
-            let dir = v58_fixture_tests::fixture_dir(kind, "live");
-            let world = v58_fixture_tests::load(kind, &dir);
-            let started = lines(start_run(&v58_fixture_tests::start_run_v58(
-                &world.scratch().join("s2"),
-                n.epic,
-                2,
-                &[],
-            )));
-            let run = Run {
-                dir: started[0].strip_prefix("run ").expect("run line").into(),
-            };
-            assert_eq!(run.protocol(), Ok(1));
-            let handback = run.step_dir("s2").expect("dir").join("handback.md");
-            let pr2 = format!("{}{}12", n.app, n.change);
-            fs::write(
-                &handback,
-                format!(
-                    "step: s2\nverdict: escalate\nmr: {pr2}\nhead: b2b2b2b\nmerged: -\nlanding: -\ndone_by: -\nred_after: 1\nrounds: 3\nblocking: 2\nother: 1\ncapped: 1\nescalate: infra ci down\nfound: none\n"
-                ),
-            )
-            .expect("handback");
-            for _ in 0..2 {
-                assert_eq!(
-                    lines(record_file(&run, "s2")),
-                    ["escalate infra ci down", "next escalate"]
-                );
-            }
-            let table = run.table().expect("table");
-            assert_eq!(table.get("s2").expect("s2").red_after, 2);
-            assert!(!run.dir.join("steps/s2/recorded.tsv").exists());
-            world.forge.state().failing.insert("read_change".to_owned());
-            fs::write(
-                &handback,
-                format!(
-                    "step: s2\nverdict: already-done\nmr: -\nhead: -\nmerged: -\nlanding: -\ndone_by: {pr2}\nred_after: 0\nrounds: 0\nblocking: -\nother: -\ncapped: 0\nescalate: none\nfound: none\n"
-                ),
-            )
-            .expect("handback");
-            let fault = record_file(&run, "s2").map(|_| ()).expect_err("exit 1");
-            assert!(fault.contains("read_change returned 502"), "{fault}");
         }
     }
 }

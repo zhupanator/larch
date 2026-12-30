@@ -15,8 +15,7 @@ mod prices_tests {
     use larch_core::implement_epic::{
         blocks,
         cost::{
-            AGENTS_HEADER, CHECKPOINTS_HEADER, ROWS_HEADER, SESSION_HEADER, cli, parse_drain,
-            prices::Billing,
+            AGENTS_HEADER, CHECKPOINTS_HEADER, SESSION_HEADER, cli, parse_drain, prices::Billing,
         },
         forge::ForgeKind,
         settings::Settings,
@@ -27,17 +26,11 @@ mod prices_tests {
 
     const UNPRICED: &str = "unpriced model claude-mystery-1 (metered): add its row to prices.tsv";
 
-    fn world(kind: ForgeKind, protocol: Option<u8>) -> World {
+    fn world(kind: ForgeKind) -> World {
         let n = names(kind);
         let world = World::new(kind, n.epic);
         world.forge.add_project(n.app);
         world.forge.add_issue(n.epic, "[EPIC] Ship it", "Plan.\n");
-        if let Some(protocol) = protocol {
-            world
-                .run
-                .write("protocol", &format!("{protocol}\n"))
-                .expect("protocol");
-        }
         let table = StateTable::new(vec![Step::new(
             "s1",
             StepKind::Issue,
@@ -98,14 +91,6 @@ mod prices_tests {
             .map(str::to_owned)
     }
 
-    fn the_agent_row(costs: &str) -> String {
-        costs
-            .lines()
-            .find(|line| line.ends_with("\tsession 1"))
-            .expect("the session agent's row")
-            .to_owned()
-    }
-
     /// A protocol-2 agents table row by column name: the session agent's.
     fn agents_cell(costs: &str, name: &str) -> String {
         let column = AGENTS_HEADER
@@ -124,7 +109,7 @@ mod prices_tests {
     /// audit reads the comment with no malformed line.
     fn protocol_two_costs(kind: ForgeKind) -> String {
         let n = names(kind);
-        let world = world(kind, Some(2));
+        let world = world(kind);
         let dir = transcripts(&world, "claude-haiku-5-5");
         let (written, code) = run_checkpoint(&world, &dir);
         assert_eq!(code, 0, "{written:?}");
@@ -170,7 +155,7 @@ mod prices_tests {
     fn protocol_two_session_row_and_note_on_both_forges() {
         for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
             let n = names(kind);
-            let world = world(kind, Some(2));
+            let world = world(kind);
             let dir = transcripts(&world, "claude-haiku-5-5");
             for bad in ["a|b", "a\tb", "a\nb"] {
                 assert!(noted(&world, &dir, false, Some(bad)).is_err());
@@ -222,7 +207,7 @@ mod prices_tests {
     fn protocol_two_drain_line_is_kept_on_both_forges() {
         for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
             let n = names(kind);
-            let world = world(kind, Some(2));
+            let world = world(kind);
             let dir = transcripts(&world, "claude-haiku-5-5");
             world.run.write("draining", "\n").expect("empty record");
             assert_eq!(noted(&world, &dir, false, None), Ok(0));
@@ -276,7 +261,7 @@ mod prices_tests {
     fn the_first_checkpoint_over_the_limit_records_the_drain_on_both_forges() {
         for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
             let n = names(kind);
-            let world = world(kind, Some(2));
+            let world = world(kind);
             assert_eq!(
                 noted(&world, &at_context(&world, 150_000), false, None),
                 Ok(0)
@@ -301,96 +286,34 @@ mod prices_tests {
         }
     }
 
-    /// `context --driver`: under protocol 2 it writes the same two fields,
-    /// once; under protocol 1 an empty record.
+    /// `context --driver` writes the same two fields, once.
     #[test]
-    fn context_driver_records_the_drain_by_protocol() {
-        for protocol in [Some(2), None] {
-            let world = world(ForgeKind::GitHub, protocol);
-            let measure = |context_tokens: u64| {
-                lines(context(&ContextArgs {
-                    run: world.run.dir.clone(),
-                    description: Some("session 1".to_owned()),
-                    step: None,
-                    transcripts: Some(at_context(&world, context_tokens)),
-                    driver: true,
-                }))
-            };
-            assert_eq!(measure(210_000), ["hand-back 210000 1"]);
-            let record = world.run.read("draining");
-            if protocol.is_some() {
-                assert_eq!(
-                    parse_drain(&record).map(|(_, tokens)| tokens),
-                    Some(210_000)
-                );
-                measure(230_000);
-                assert_eq!(world.run.read("draining"), record);
-            } else {
-                assert_eq!(record, "\n");
-            }
-        }
-    }
-
-    /// Acceptance 11: protocol 1 keeps version 58's comment, its driver
-    /// lines thinned by the wall clock, and `checkpoint --late`.
-    #[test]
-    fn protocol_one_keeps_driver_lines_and_late_on_both_forges() {
-        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
-            let n = names(kind);
-            let world = world(kind, None);
-            assert_eq!(
-                noted(&world, &at_context(&world, 150_000), false, None),
-                Ok(0)
-            );
-            assert_eq!(
-                noted(&world, &at_context(&world, 160_000), false, None),
-                Ok(0)
-            );
-            // Both fall in one wall-clock window: the run keeps the first
-            // driver line, and the comment shows it and the latest.
-            assert_eq!(world.run.read("driver-lines").lines().count(), 1);
-            let costs = costs_comment(&world, n.epic).expect("costs comment");
-            assert!(costs.contains(&format!("\n{ROWS_HEADER}\n")), "{costs}");
-            assert!(!costs.contains("table "), "{costs}");
-            let drivers = costs.lines().filter(|line| line.starts_with("driver "));
-            assert_eq!(drivers.count(), 2, "{costs}");
-            assert_eq!(
-                noted(&world, &at_context(&world, 170_000), true, None),
-                Ok(0)
-            );
-            let costs = costs_comment(&world, n.epic).expect("costs comment");
-            assert!(
-                !costs.contains("\ntripwire "),
-                "a late checkpoint drops the averages: {costs}"
-            );
-            assert!(costs.contains("\ncontext 170000 ok\n"), "{costs}");
-        }
-    }
-
-    #[test]
-    fn protocol_one_prices_as_version_58() {
-        for (kind, protocol) in [(ForgeKind::GitHub, None), (ForgeKind::GitLab, Some(1))] {
-            let world = world(kind, protocol);
-            let dir = transcripts(&world, "claude-haiku-5-5");
-            let (written, code) = run_checkpoint(&world, &dir);
-            assert_eq!(code, 0, "{written:?}");
-            let costs = costs_comment(&world, names(kind).epic).expect("costs comment");
-            assert!(!costs.contains("prices read"), "{costs}");
-            assert!(costs.contains(&format!("\n{ROWS_HEADER}\n")), "{costs}");
-            assert!(!costs.contains("table agents"), "{costs}");
-            // Only 1-hour writes carry the surcharge, and there are none.
-            assert!(
-                the_agent_row(&costs).ends_with("\t0.51\tsession 1"),
-                "{costs}"
-            );
-        }
+    fn context_driver_records_the_drain_once() {
+        let world = world(ForgeKind::GitHub);
+        let measure = |context_tokens: u64| {
+            lines(context(&ContextArgs {
+                run: world.run.dir.clone(),
+                description: Some("session 1".to_owned()),
+                step: None,
+                transcripts: Some(at_context(&world, context_tokens)),
+                driver: true,
+            }))
+        };
+        assert_eq!(measure(210_000), ["hand-back 210000 1"]);
+        let record = world.run.read("draining");
+        assert_eq!(
+            parse_drain(&record).map(|(_, tokens)| tokens),
+            Some(210_000)
+        );
+        measure(230_000);
+        assert_eq!(world.run.read("draining"), record);
     }
 
     #[test]
     fn an_unpriced_model_stops_the_pricing() {
         for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
             let n = names(kind);
-            let world = world(kind, Some(2));
+            let world = world(kind);
             let dir = transcripts(&world, "claude-mystery-1");
             let (written, code) = run_checkpoint(&world, &dir);
             assert_eq!(code, EXIT_UNPRICED, "{written:?}");
@@ -489,7 +412,7 @@ mod prices_tests {
     /// reads them without fault.
     fn cli_costs_of(kind: ForgeKind) -> String {
         let n = names(kind);
-        let world = world(kind, Some(2));
+        let world = world(kind);
         let dir = transcripts(&world, "claude-haiku-5-5");
         usage_rows(&world, "gpt-6.3-astra", "subscription");
         for _ in 0..2 {
@@ -542,7 +465,7 @@ mod prices_tests {
     fn an_unpriced_or_malformed_usage_row_stops_the_pricing() {
         for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
             let n = names(kind);
-            let world = world(kind, Some(2));
+            let world = world(kind);
             let dir = transcripts(&world, "claude-haiku-5-5");
             usage_rows(&world, "gpt-0.1-unpriced", "metered");
             let unpriced = "unpriced model gpt-0.1-unpriced (metered): add its row to prices.tsv";

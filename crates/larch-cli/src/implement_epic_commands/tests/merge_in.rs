@@ -54,10 +54,6 @@ mod merge_in_tests {
             })
         }
 
-        fn merge_in<'a>(&'a self, _: &'a str, _: &'a str, _: &'a str) -> LocalFuture<'a, bool> {
-            Box::pin(std::future::ready(Err("unused".to_owned())))
-        }
-
         fn format_branch<'a>(
             &'a self,
             _: &'a str,

@@ -400,9 +400,7 @@ pub(super) async fn await_file_paced(
     mut tick: impl FnMut(),
 ) -> Verb {
     let run = Run::open(&args.run)?;
-    if run.protocol()? != 2 {
-        return Err("await-file is protocol 2's".to_owned());
-    }
+    run.protocol()?;
     let dir = run.step_dir(&args.step)?;
     let round = fixer_file(&dir, &args.file)?;
     let path = dir.join(format!("fixer-{round}.md"));
@@ -446,7 +444,7 @@ pub(super) async fn await_file_paced(
             told = false;
         }
     }
-    let session = find_transcripts(&run, args.transcripts.as_deref(), "");
+    let session = find_transcripts(&run, args.transcripts.as_deref());
     let number = run.session().0;
     let fixer = brief::description(&args.step, brief::Role::Fixer, round);
     let start = pace.now();
@@ -508,9 +506,7 @@ pub(super) async fn await_file_paced(
 /// it prints every fault and exits 1.
 pub fn fixer_check(args: &FixerCheckArgs) -> Verb {
     let run = Run::open(&args.run)?;
-    if run.protocol()? != 2 {
-        return Err("fixer-check is protocol 2's".to_owned());
-    }
+    run.protocol()?;
     let table = run.table()?;
     let step = named_step(&table, &args.step)?;
     let dir = run.step_dir(&args.step)?;

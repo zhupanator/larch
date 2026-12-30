@@ -3,6 +3,7 @@
 
 use super::forge::{Closer, FailureKind, Issue, Resolution};
 use super::ops::{ChildStatus, shared_status};
+use super::protocol;
 use super::table::{FoundRow, MovedRow, StateTable, StepState};
 use std::collections::BTreeSet;
 
@@ -232,7 +233,7 @@ pub fn plan(
     let moved: BTreeSet<&str> = moved.iter().map(|row| row.issue.as_str()).collect();
     for child in children {
         let steps = table.sharing(&child.issue);
-        if table.protocol == 2 {
+        if protocol::counts_children_by_close(table.protocol) {
             tally_v2(&mut plan.children, child, steps.is_empty());
         } else {
             tally(&mut plan.children, child, steps.is_empty());

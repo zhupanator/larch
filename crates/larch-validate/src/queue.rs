@@ -6,9 +6,13 @@
 //!   frees the lock when the worker ends in any way, so no pid is ever trusted.
 //! - `status`: the result, written whole and once. Its first word is `PASS`,
 //!   `FAIL` or `MACHINE`.
+//! - `askers/`: the clone, branch and settings of each asker.
+//! - `wanted`: the identity it has now, if its asker went on to a later commit.
+//! - `began`: its turn has come, so its commit stays.
 //! - `progress`, `logs/`, `children`, `deadlines/`, `keep/`: see their writers.
 
 use std::fs::{self, File, TryLockError};
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 const KEPT: usize = 20;
@@ -31,6 +35,12 @@ pub fn write_whole(path: &Path, text: &str) -> Result<(), String> {
     fs::write(&new, text)
         .and_then(|()| fs::rename(&new, path))
         .map_err(|error| format!("{}: {error}", path.display()))
+}
+
+/// The larch-validate of the later commit that a request is for now, in its
+/// directory. The one in the clone can be built anew before the turn comes.
+pub fn program_of(identity: &str) -> String {
+    format!("larch-validate-{identity}")
 }
 
 fn open_lock(path: &Path) -> Result<File, String> {
@@ -66,7 +76,15 @@ impl Request {
         let name = directory.file_name()?.to_str()?;
         let (number, identity) = name.split_once('-')?;
         number.parse::<u64>().ok()?;
-        let identity = identity.to_owned();
+        let wanted = fs::read_to_string(directory.join("wanted"));
+        let identity = match wanted {
+            Ok(wanted) => wanted,
+            Err(error) if error.kind() == ErrorKind::NotFound && directory.is_dir() => {
+                identity.to_owned()
+            }
+            // Then it is nobody's.
+            Err(_) => String::new(),
+        };
         Some(Self {
             directory,
             identity,
@@ -83,6 +101,19 @@ impl Request {
 
     pub fn is_alive(&self) -> Result<bool, String> {
         Ok(try_lock(&self.path("alive"))?.is_none())
+    }
+
+    /// Whether `asker` alone asked. In a request of an older larch nobody has.
+    fn is_only_of(&self, asker: &str) -> bool {
+        let askers: Vec<PathBuf> = fs::read_dir(self.path("askers"))
+            .into_iter()
+            .flatten()
+            .map(|entry| entry.map_or_else(|_| PathBuf::new(), |entry| entry.path()))
+            .collect();
+        !askers.is_empty()
+            && askers
+                .iter()
+                .all(|one| fs::read_to_string(one).is_ok_and(|text| text == asker))
     }
 
     /// Give the request its result, unless it has one.
@@ -145,7 +176,7 @@ impl Queue {
             .unwrap_or(0);
         let name = format!("{:012}-{identity}", last + 1);
         let directory = self.root.join("requests").join(name);
-        for part in ["logs", "deadlines", "keep", "prs"] {
+        for part in ["logs", "askers", "deadlines", "keep", "prs"] {
             fs::create_dir_all(directory.join(part)).map_err(|error| error.to_string())?;
         }
         let request = Request::at(directory).ok_or("a request without a number")?;
@@ -163,6 +194,39 @@ impl Queue {
             }
         }
         Ok(dead)
+    }
+
+    /// The request of `asker` alone that waits, made one for `identity`: a clone
+    /// went on to a later commit of its branch. It keeps its place and its worker.
+    /// The caller holds `lock`.
+    pub fn renewed(&self, asker: &str, identity: &str) -> Result<Option<Request>, String> {
+        for old in self.requests()? {
+            if old.status().is_none()
+                && !old.path("began").exists()
+                && old.is_only_of(asker)
+                && old.is_alive()?
+            {
+                let program = old.path(&program_of(identity));
+                std::env::current_exe()
+                    .and_then(|myself| fs::copy(myself, &program))
+                    .map_err(|error| format!("{}: {error}", program.display()))?;
+                write_whole(&old.path("wanted"), identity)?;
+                return Ok(Request::at(old.directory));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Fix what a request is to judge, now that its turn has come: its identity.
+    /// There is none if somebody has ended it meanwhile.
+    pub fn begin(&self, request: &Request) -> Result<Option<String>, String> {
+        let _lock = self.lock()?;
+        let now = Request::at(request.directory.clone()).ok_or("no request directory")?;
+        if now.status().is_some() {
+            return Ok(None);
+        }
+        write_whole(&now.path("began"), "")?;
+        Ok(Some(now.identity))
     }
 
     /// Whether every request asked before this one has ended. The dead ones
@@ -207,6 +271,50 @@ mod tests {
         fs::write(first.path("children"), "1\tnow").expect("children");
         drop(first_alive);
         assert_eq!(queue.turn(&second).expect("turn"), (true, vec![first]));
+    }
+
+    fn ask(request: &Request, pid: &str, asker: &str) {
+        fs::write(request.path("askers").join(pid), asker).expect("an asker");
+    }
+
+    #[test]
+    fn a_later_commit_of_a_branch_keeps_the_place_of_the_one_that_waits() {
+        let (_home, queue) = queue();
+        let (request, _alive) = queue.add("one").expect("one");
+        ask(&request, "1", "mine");
+        let (other, _other_alive) = queue.add("other").expect("other");
+        ask(&other, "2", "another");
+        assert_eq!(queue.renewed("a third", "two"), Ok(None));
+
+        let renewed = queue.renewed("mine", "two").expect("renewed");
+        let renewed = renewed.expect("the one that waits");
+        assert_eq!(renewed.directory, request.directory);
+        assert_eq!(queue.turn(&other), Ok((false, vec![])));
+        // Only who asks for the later commit shares it.
+        assert_eq!(queue.live("one"), Ok(None));
+        assert_eq!(queue.live("two"), Ok(Some(renewed)));
+        // And back again.
+        queue.renewed("mine", "one").expect("renewed");
+        assert_eq!(queue.live("one"), Ok(Some(request.clone())));
+        assert_eq!(queue.begin(&request), Ok(Some("one".to_owned())));
+        assert_eq!(queue.renewed("mine", "two"), Ok(None), "it has begun");
+        other.end("MACHINE\n").expect("an end");
+        assert_eq!(queue.begin(&other), Ok(None), "it has ended");
+    }
+
+    #[test]
+    fn a_commit_that_another_wants_too_is_kept() {
+        let (_home, queue) = queue();
+        let (request, alive) = queue.add("one").expect("one");
+        let renewed = || queue.renewed("mine", "two").expect("renewed").is_some();
+        assert!(!renewed(), "an older larch asked");
+        ask(&request, "1", "mine");
+        ask(&request, "2", "another");
+        assert!(!renewed(), "another asked too");
+        ask(&request, "2", "mine");
+        assert!(renewed());
+        drop(alive);
+        assert!(!renewed(), "its worker is dead");
     }
 
     #[test]

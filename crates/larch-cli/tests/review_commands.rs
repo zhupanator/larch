@@ -1,4 +1,4 @@
-use std::{fs, path::Path, process::Command};
+use std::{fs, path::Path};
 
 use assert_cmd::Command as AssertCommand;
 use predicates::prelude::*;
@@ -17,16 +17,7 @@ fn write(path: &Path, contents: &str) {
 }
 
 fn git(repository: &Path, arguments: &[&str]) {
-    let output = Command::new("git")
-        .args(arguments)
-        .current_dir(repository)
-        .output()
-        .expect("run fixture git");
-    assert!(
-        output.status.success(),
-        "git {arguments:?} failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    larch_test_support::git(repository, arguments);
 }
 
 fn commit(repository: &Path, path: &str, contents: &str, message: &str) {

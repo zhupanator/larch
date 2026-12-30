@@ -1,15 +1,15 @@
 //! Golden-driven black-box contracts for the design OOS verbs.
 
-#[path = "support/recorded.rs"]
-#[allow(dead_code)]
-mod recorded_support;
-
 use std::{
     env,
     path::{Path, PathBuf},
+    process::Command,
 };
 
-use recorded_support::{NormalizationRule, RecordedCase, Program, SeedFile, assert_recorded_case};
+use super::recorded_support::{
+    NormalizationRule, Program, RecordedCase, SeedFile, assert_recorded_case,
+};
+use crate::process_scope::tests::output;
 
 fn repository_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -22,16 +22,14 @@ fn fixture_directory() -> PathBuf {
     repository_root().join("crates/larch-cli/tests/fixtures/recorded")
 }
 
-
 fn case(name: &'static str, verb: &str, tail: &[&str], mut seeds: Vec<SeedFile>) -> RecordedCase {
     seeds.push(SeedFile::text("design/.keep", ""));
     let root = repository_root();
-    let binary = env!("CARGO_BIN_EXE_larch");
     let path = env::var("PATH").expect("PATH");
     let arguments = std::iter::once(verb.to_owned())
         .chain(tail.iter().map(|value| (*value).to_owned()))
         .collect::<Vec<_>>();
-    let program = Program::new(binary)
+    let program = Program::called(output)
         .args(std::iter::once("design".to_owned()).chain(arguments))
         .env("CLAUDE_PLUGIN_ROOT", &root.to_string_lossy())
         .env("LARCH_QUIET_DISABLE", "1")
@@ -170,14 +168,16 @@ fn prepare_orders_follow_ups_with_overlapping_file_scopes() {
         ),
     )
     .expect("accepted follow-ups");
-    assert_cmd::Command::cargo_bin("larch")
-        .expect("larch binary")
-        .args(["design", "file-oos-prepare", "--design-tmpdir"])
-        .arg(&design)
-        .env("HOME", sandbox.path())
-        .env("OOS_ISSUES_PER_RUN_CAP", "3")
-        .assert()
-        .success();
+    let answered = output(
+        Command::new("/larch")
+            .current_dir(sandbox.path())
+            .args(["design", "file-oos-prepare", "--design-tmpdir"])
+            .arg(&design)
+            .env("HOME", sandbox.path())
+            .env("OOS_ISSUES_PER_RUN_CAP", "3"),
+        b"",
+    );
+    assert!(answered.status.success(), "{answered:?}");
     assert_eq!(
         std::fs::read_to_string(design.join("oos-intra-batch-deps.tsv")).expect("dependency rows"),
         "1\t2\n"

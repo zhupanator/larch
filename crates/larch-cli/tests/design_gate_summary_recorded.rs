@@ -1,4 +1,4 @@
-//! Golden-driven black-box contracts for the `/design` render verbs.
+//! Golden-driven black-box contracts for `design render-final-summary`.
 //!
 //! Each case runs the Rust owner in an isolated sandbox and checks stdout,
 //! stderr, exit status, and wire files against a reviewed snapshot.
@@ -6,8 +6,8 @@
 //! Scope note: the `render-final-summary` cases seed a `manifest.json` so the
 //! `render run-summary` identity line is deterministic (its live fallback reads
 //! the ambient Claude transcript, which the sandbox does not provide). Cases
-//! cover the pure gate matrix, the gate error paths, and the pre/post enrichment,
-//! missing-assessment, guideline-exception, and OOS/exec-issue summary branches.
+//! cover the pre/post enrichment, missing-assessment, guideline-exception, and
+//! OOS/exec-issue summary branches. The gates run in process.
 
 #[path = "support/recorded.rs"]
 #[allow(dead_code)]
@@ -90,80 +90,6 @@ fn design_manifest_seed() -> Vec<SeedFile> {
     seeds
 }
 
-// ---------------------------------------------------------------------- gate
-
-fn gate_case(name: &'static str, tail: &[&str], seeds: Vec<SeedFile>) -> RecordedCase {
-    let mut arguments = args(&["design", "render-gate"]);
-    arguments.extend(tail.iter().map(|value| (*value).to_owned()));
-    recorded_case(name, &arguments, seeds)
-}
-
-fn gate_cases() -> Vec<RecordedCase> {
-    vec![
-        gate_case("design-gate-summary-gate-a", &["--gate", "A"], Vec::new()),
-        gate_case(
-            "design-gate-summary-gate-a-without-see-full-plan",
-            &["--gate", "A", "--without-see-full-plan"],
-            Vec::new(),
-        ),
-        gate_case(
-            "design-gate-summary-gate-b-auto-apply",
-            &["--gate", "B", "--accepted-count", "3"],
-            Vec::new(),
-        ),
-        gate_case(
-            "design-gate-summary-gate-b-approve",
-            &["--gate", "B", "--approve-requested", "true"],
-            Vec::new(),
-        ),
-        gate_case("design-gate-summary-gate-c", &["--gate", "C"], Vec::new()),
-        gate_case("design-gate-summary-gate-help", &["--help"], Vec::new()),
-        gate_case(
-            "design-gate-summary-gate-c-panel-failed-escalation",
-            &[
-                "--gate",
-                "C",
-                "--panel-failed",
-                "true",
-                "--accepted-audit-escalation",
-                "true",
-            ],
-            Vec::new(),
-        ),
-        gate_case(
-            "design-gate-summary-gate-c-at-cap",
-            &["--gate", "C", "--design-tmpdir", "{sandbox}/design"],
-            vec![SeedFile::text(
-                &format!("{DESIGN_RELATIVE}/review-round-count.txt"),
-                "2",
-            )],
-        ),
-        gate_case(
-            "design-gate-summary-gate-c-nonnumeric-warn",
-            &["--gate", "C", "--design-tmpdir", "{sandbox}/design"],
-            vec![SeedFile::text(
-                &format!("{DESIGN_RELATIVE}/review-round-count.txt"),
-                "xx",
-            )],
-        ),
-        gate_case(
-            "design-gate-summary-gate-b-negative-count-error",
-            &["--gate", "B", "--accepted-count", "-1"],
-            Vec::new(),
-        ),
-        gate_case(
-            "design-gate-summary-gate-invalid-choice-error",
-            &["--gate", "D"],
-            Vec::new(),
-        ),
-        gate_case(
-            "design-gate-summary-gate-missing-required-error",
-            &[],
-            Vec::new(),
-        ),
-    ]
-}
-
 // ------------------------------------------------------------- final-summary
 
 fn summary_case(name: &'static str, tail: &[&str], seeds: Vec<SeedFile>) -> RecordedCase {
@@ -175,17 +101,6 @@ fn summary_case(name: &'static str, tail: &[&str], seeds: Vec<SeedFile>) -> Reco
 #[allow(clippy::too_many_lines)]
 fn summary_cases() -> Vec<RecordedCase> {
     let mut cases = Vec::new();
-    // Unknown outcome: stderr + exit 2, no side effects.
-    cases.push(summary_case(
-        "design-gate-summary-final-invalid-outcome",
-        &[
-            "--design-tmpdir",
-            "{sandbox}/design",
-            "--outcome",
-            "bogus-outcome",
-        ],
-        design_dir_seed(),
-    ));
     // pre-phase approved: a zero-length timing report renders as unavailable.
     let mut zero_duration = design_manifest_seed();
     zero_duration.push(SeedFile::text(
@@ -303,17 +218,10 @@ fn summary_cases() -> Vec<RecordedCase> {
     cases
 }
 
-fn all_cases() -> Vec<RecordedCase> {
-    let mut cases = Vec::new();
-    cases.extend(gate_cases());
-    cases.extend(summary_cases());
-    cases
-}
-
 #[test]
 fn recorded_design_gate_summary_contract() {
     let goldens = fixture_directory().join("goldens");
-    for case in all_cases() {
+    for case in summary_cases() {
         let golden = goldens.join(format!("{}.golden.json", case.name));
         if let Err(error) = assert_recorded_case(&case, &golden) {
             panic!("{error}");

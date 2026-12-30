@@ -3,7 +3,7 @@
 //! program runs.
 
 use assert_cmd::Command;
-use larch_test_support::installed_git;
+use larch_test_support::git;
 use serde_json::{Value, json};
 use std::fs;
 
@@ -27,18 +27,18 @@ fn a_changed_python_test_is_run_and_its_end_is_told() {
         let temporary = tempfile::tempdir().expect("temporary state");
         let root = temporary.path().join("repository");
         fs::create_dir_all(root.join("python/tests")).expect("repository");
-        installed_git(&root, &["init", "-q", "-b", "main"]);
-        installed_git(&root, &["config", "user.email", "test@example.com"]);
-        installed_git(&root, &["config", "user.name", "Larch Test"]);
+        git(&root, &["init", "-q", "-b", "main"]);
+        git(&root, &["config", "user.email", "test@example.com"]);
+        git(&root, &["config", "user.name", "Larch Test"]);
         fs::write(root.join("README.md"), "initial\n").expect("initial source");
-        installed_git(&root, &["add", "-A"]);
-        installed_git(&root, &["commit", "-q", "-m", "initial"]);
+        git(&root, &["add", "-A"]);
+        git(&root, &["commit", "-q", "-m", "initial"]);
         let test = format!("def test_runtime_fixture():\n    {body}\n");
         fs::write(root.join("python/tests/test_runtime_fixture.py"), test).expect("test");
         fs::write(root.join("pytest.py"), PYTEST).expect("pytest");
-        installed_git(&root, &["add", "-A"]);
-        installed_git(&root, &["commit", "-q", "-m", "add runtime test"]);
-        let fix = installed_git(&root, &["rev-parse", "HEAD"]);
+        git(&root, &["add", "-A"]);
+        git(&root, &["commit", "-q", "-m", "add runtime test"]);
+        let fix = git(&root, &["rev-parse", "HEAD"]);
         let fix = fix.trim();
         let manifest = temporary.path().join("manifest.json");
         let row = json!({

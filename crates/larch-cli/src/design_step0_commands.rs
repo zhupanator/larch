@@ -12,6 +12,7 @@
 //! and `write_kv_file` rather than duplicating them.
 
 use crate::child_credentials::{Needs, without_credentials};
+use crate::process_scope::{env, eprint, eprintln, nested_output, print, println};
 use std::{
     collections::BTreeMap,
     ffi::OsString,
@@ -264,7 +265,7 @@ pub struct LiveStep0Runner;
 
 /// The larch entrypoint, preferring `LARCH_BINARY` like the frozen router.
 pub fn entrypoint(plugin_root: &Path) -> PathBuf {
-    match std::env::var_os("LARCH_BINARY") {
+    match env::var_os("LARCH_BINARY") {
         Some(value) if !value.is_empty() => PathBuf::from(value),
         _ => plugin_root.join("scripts").join("larch.sh"),
     }
@@ -285,7 +286,7 @@ impl Step0Runner for LiveStep0Runner {
         for (key, value) in env {
             command.env(key, value);
         }
-        match command.output() {
+        match nested_output(&mut command) {
             Ok(output) => {
                 let mut stdout = String::from_utf8_lossy(&output.stdout).into_owned();
                 let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
@@ -378,7 +379,7 @@ pub fn next_unknown_wrapper_arg(argv: &[String], index: usize) -> usize {
 }
 
 fn env_or(key: &str, default: &str) -> String {
-    std::env::var(key).unwrap_or_else(|_| default.to_owned())
+    env::var(key).unwrap_or_else(|_| default.to_owned())
 }
 
 pub fn parse_wrapper_args(argv: &[String]) -> Result<WrapperNs, ExitCode> {
@@ -1135,10 +1136,10 @@ fn step3_continuation_entry_with(arguments: &[OsString], runner: &dyn Step0Runne
         return ExitCode::FAILURE;
     }
     let cache_root = cleanup_cache_sessions_root(
-        std::env::var_os("XDG_CACHE_HOME").as_deref(),
-        std::env::var_os("HOME").as_deref(),
+        env::var_os("XDG_CACHE_HOME").as_deref(),
+        env::var_os("HOME").as_deref(),
     );
-    if validate_design_tmpdir(raw, std::env::var_os("TMPDIR").as_deref(), &cache_root).is_err() {
+    if validate_design_tmpdir(raw, env::var_os("TMPDIR").as_deref(), &cache_root).is_err() {
         return ExitCode::from(2);
     }
     let Ok(design_tmpdir) = fs::canonicalize(raw) else {
@@ -1557,10 +1558,10 @@ pub fn step0_ap_continue(arguments: &[OsString]) -> ExitCode {
 }
 
 fn which(program: &str) -> bool {
-    let Some(paths) = std::env::var_os("PATH") else {
+    let Some(paths) = env::var_os("PATH") else {
         return false;
     };
-    std::env::split_paths(&paths)
+    env::split_paths(&paths)
         .any(|directory| fs::metadata(directory.join(program)).is_ok_and(|meta| meta.is_file()))
 }
 
@@ -1635,7 +1636,7 @@ pub fn stage_terminal_state_bridge(
     command.env("CLAUDE_PLUGIN_ROOT", plugin_root);
     command.arg("design").arg("stage-terminal-state");
     command.args(args);
-    match command.output() {
+    match nested_output(&mut command) {
         Ok(output) => {
             let _ = fs::write(stdout_log, &output.stdout);
             let _ = fs::write(stderr_log, &output.stderr);
@@ -1759,7 +1760,7 @@ fn is_valid_owned_run_id(value: &str) -> bool {
 /// returning the first candidate that validates.
 pub fn resolve_owned_run_id(design_tmpdir: &Path) -> Option<String> {
     let mut candidates: Vec<String> = Vec::new();
-    if let Ok(value) = std::env::var("LARCH_RUN_ID")
+    if let Ok(value) = env::var("LARCH_RUN_ID")
         && !value.is_empty()
     {
         candidates.push(value);
@@ -2656,7 +2657,7 @@ pub fn step0_session(arguments: &[OsString]) -> ExitCode {
 }
 
 fn repo_root_string() -> String {
-    std::env::current_dir().map_or_default(|dir| resolve_like_python(&dir).display().to_string())
+    env::current_dir().map_or_default(|dir| resolve_like_python(&dir).display().to_string())
 }
 
 fn step0_session_with(arguments: &[OsString], runner: &dyn Step0Runner) -> ExitCode {

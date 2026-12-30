@@ -11,6 +11,7 @@
 //! No workspace `Cargo.toml` dependency is added (umbrella concurrency contract).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use syn::{
     Expr, ExprCall, ExprMethodCall, ExprPath, Lit, Member,
@@ -55,13 +56,18 @@ impl Rule for ResultEnvKeyParityRule {
         DESCRIPTION
     }
 
+    fn preparation(&self) -> Option<fn(&Repository)> {
+        Some(|part| {
+            let _ = writers_by_file(part);
+        })
+    }
+
     fn check(&self, repository: &Repository) -> Result<RuleOutput, LintError> {
-        let selector = PathSelector::new(&["crates/**/*.rs"], &[])?;
         let mut writers = Vec::new();
         let mut sources: BTreeMap<String, String> = BTreeMap::new();
-        for path in selector.select(repository) {
+        for (path, own) in writers_by_file(repository)? {
             let source = repository.read_utf8(path)?;
-            writers.extend(collect_writers(path, &source)?);
+            writers.extend_from_slice(&own);
             sources.insert(path.as_str().to_owned(), source.to_string());
         }
         for writer in &mut writers {
@@ -86,6 +92,19 @@ struct WriterCall {
     basename: String,
     keys: BTreeSet<String>,
     occurrence: usize,
+}
+
+type FileWriters<'repository> = (&'repository RepoPath, Arc<Vec<WriterCall>>);
+
+fn writers_by_file(repository: &Repository) -> Result<Vec<FileWriters<'_>>, LintError> {
+    PathSelector::new(&["crates/**/*.rs"], &[])?
+        .select(repository)
+        .into_iter()
+        .map(|path| {
+            let read = || collect_writers(path, &repository.read_utf8(path)?);
+            Ok((path, repository.file_fact(path, read)?))
+        })
+        .collect()
 }
 
 fn collect_writers(path: &RepoPath, source: &str) -> Result<Vec<WriterCall>, LintError> {

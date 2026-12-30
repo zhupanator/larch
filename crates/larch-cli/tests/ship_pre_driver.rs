@@ -132,11 +132,11 @@ fn repository(place: &str) -> RunFolder {
             &["config", "user.name", "Test"],
             &["config", "commit.gpgsign", "false"],
         ] {
-            installed_git(&repo, args);
+            git(&repo, args);
         }
         fs::write(repo.join("tracked.txt"), "tracked\n").expect("tracked");
-        installed_git(&repo, &["add", "tracked.txt"]);
-        installed_git(&repo, &["commit", "-qm", "initial"]);
+        git(&repo, &["add", "tracked.txt"]);
+        git(&repo, &["commit", "-qm", "initial"]);
     });
     folder
 }

@@ -6,6 +6,7 @@
 //! rules and adapter effects explicitly.
 
 use crate::argparse_compat::{ParsedCommandLine, parse, parse_with_flags, write_stdout};
+use crate::process_scope::{env, eprintln};
 use crate::runtime_entrypoint::run_verified_larch_with_options;
 use larch_adapters::{
     assert_no_symlink_ancestors, assert_no_symlink_path_or_ancestors, create_directories,
@@ -24,7 +25,6 @@ use larch_core::{
     validate_no_newlines, validate_path_arg_value, validate_repo_root_value, validate_writer_keys,
 };
 use std::{
-    env,
     ffi::{OsStr, OsString},
     fs,
     path::{Path, PathBuf},

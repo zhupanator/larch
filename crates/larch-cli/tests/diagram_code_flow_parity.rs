@@ -48,12 +48,7 @@ fn unchanged_repo() -> TempDir {
 }
 
 fn git(root: &Path, args: &[&str]) {
-    let status = std::process::Command::new("git") // lint-subprocess-via-runner: ok test-only Git fixture
-        .args(args)
-        .current_dir(root)
-        .status()
-        .unwrap();
-    assert!(status.success(), "git {args:?} failed");
+    larch_test_support::git(root, args);
 }
 
 /// Run `implement code-flow-diagram` against `tmpdir` from the working directory `work`.

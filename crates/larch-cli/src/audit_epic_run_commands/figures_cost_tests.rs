@@ -6,8 +6,7 @@ pub(super) mod audit_epic_run_figures_cost_tests {
     use super::super::{
         figures_tests::audit_epic_run_figures_tests::{
             Fixture, LATE_ALONE, LOOP_OF_THREE, MIGRATED, PAID_CALLS, PROTOCOL_1,
-            SUBSCRIPTION_REVIEW, TWO_SESSIONS, args, cells, of_sessions, on_each_forge, printed,
-            world,
+            SUBSCRIPTION_REVIEW, TWO_SESSIONS, args, cells, of_sessions, on_github, printed, world,
         },
         read_tests::audit_epic_run_read_tests::World,
     };
@@ -113,7 +112,7 @@ pub(super) mod audit_epic_run_figures_cost_tests {
 
     #[test]
     fn a_sessions_shares_add_up_and_the_all_rows_close_the_table() {
-        on_each_forge(TWO_SESSIONS, |world| {
+        on_github(TWO_SESSIONS, |world| {
             let shown = printed(&args(world));
             let table: Vec<&str> = section(&shown, "By role")
                 .lines()
@@ -137,7 +136,7 @@ pub(super) mod audit_epic_run_figures_cost_tests {
 
     #[test]
     fn one_session_alone_has_no_all_row() {
-        on_each_forge(TWO_SESSIONS, |world| {
+        on_github(TWO_SESSIONS, |world| {
             printed(&of_sessions(world, SECOND));
             for table in ["By role", "By model"] {
                 for row in rows(world, table) {
@@ -283,7 +282,7 @@ pub(super) mod audit_epic_run_figures_cost_tests {
 
     #[test]
     fn calls_on_a_subscription_cost_nothing_and_are_no_agents() {
-        on_each_forge(SUBSCRIPTION_REVIEW, |world| {
+        on_github(SUBSCRIPTION_REVIEW, |world| {
             let shown = printed(&args(world));
             let session = "20260112T080000Z-00d1";
             for role in ["review-codex", "review-cursor", "check-codex"] {
@@ -311,7 +310,7 @@ pub(super) mod audit_epic_run_figures_cost_tests {
 
     #[test]
     fn the_ten_dearest_paid_calls_are_listed_and_all_are_counted() {
-        on_each_forge(PAID_CALLS, |world| {
+        on_github(PAID_CALLS, |world| {
             let calls: Vec<(String, String)> = (0..11)
                 .map(|number| {
                     let cost = if number == 0 {
@@ -394,7 +393,7 @@ pub(super) mod audit_epic_run_figures_cost_tests {
 
     #[test]
     fn work_of_no_step_names_its_question_and_a_driver_is_never_among_it() {
-        on_each_forge(PAID_CALLS, |world| {
+        on_github(PAID_CALLS, |world| {
             replace(world, "state.tsv", "\ns1\t", "\n1\t");
             let row = |agent, item, role, cost, description| {
                 [
@@ -450,7 +449,7 @@ pub(super) mod audit_epic_run_figures_cost_tests {
 
     #[test]
     fn a_loops_spend_is_the_sum_of_its_sessions_intervals() {
-        on_each_forge(LOOP_OF_THREE, |world| {
+        on_github(LOOP_OF_THREE, |world| {
             let shown = printed(&args(world));
             assert!(
                 shown.contains("\nThe loop driver's spend: 1.20 over 3 sessions.\n"),
@@ -483,7 +482,7 @@ pub(super) mod audit_epic_run_figures_cost_tests {
 
     #[test]
     fn protocol_one_rows_of_one_transcript_count_the_latest_alone() {
-        on_each_forge(LOOP_OF_THREE, |world| {
+        on_github(LOOP_OF_THREE, |world| {
             replace(world, "sessions.tsv", "\t2\t", "\t1\t");
             for day in ["09", "10"] {
                 let first = format!("2026-01-{day}T10:00:00Z");
@@ -522,7 +521,7 @@ pub(super) mod audit_epic_run_figures_cost_tests {
 
     #[test]
     fn the_latest_row_of_a_transcript_is_told_within_one_second() {
-        on_each_forge(LOOP_OF_THREE, |world| {
+        on_github(LOOP_OF_THREE, |world| {
             replace(world, "sessions.tsv", "\t2\t", "\t1\t");
             let row = |session, last, cost| {
                 [

@@ -122,6 +122,12 @@ impl Rule for WireArtifactPairingRule {
         DESCRIPTION
     }
 
+    fn preparation(&self) -> Option<fn(&Repository)> {
+        Some(|part| {
+            let _ = scan_rust(part);
+        })
+    }
+
     fn check(&self, repository: &Repository) -> Result<RuleOutput, LintError> {
         let Some(manifest_text) = read_optional(repository, MANIFEST_PATH)? else {
             return Ok(RuleOutput::clean());
@@ -270,20 +276,24 @@ fn scan_rust(repository: &Repository) -> Result<RustEvidence, LintError> {
     let selector = PathSelector::new(&[RUST_SCOPE_INCLUDE], &[LINTER_CRATE_EXCLUDE, TEST_SUPPORT_EXCLUDE])?;
     let mut evidence = RustEvidence::default();
     for path in selector.select(repository) {
-        let Ok(source) = repository.read_utf8(path) else {
-            continue; // Skip an unreadable (e.g. non-UTF-8) file, mirroring Python `_read_text`.
+        let scanner = repository.file_fact(path, || {
+            let source = repository.read_utf8(path)?;
+            let syntax = RustSyntax::parse(path.as_str(), &source)?;
+            let mut scanner = FileScanner::default();
+            scanner.visit_file(syntax.file());
+            Ok(scanner)
+        });
+        // Skip a file that is not UTF-8 or that the shared parser cannot read,
+        // mirroring the Python leniency.
+        let Ok(scanner) = scanner else {
+            continue;
         };
-        let Ok(syntax) = RustSyntax::parse(path.as_str(), &source) else {
-            continue; // Skip a file the shared parser cannot read, mirroring the Python leniency.
-        };
-        let mut scanner = FileScanner::default();
-        scanner.visit_file(syntax.file());
-        evidence.reader_texts.push(scanner.top_level);
-        for scope in scanner.scopes {
+        evidence.reader_texts.push(scanner.top_level.clone());
+        for scope in &scanner.scopes {
             if scope.has_write {
                 evidence.writer_scopes.push(scope.text.clone());
             }
-            evidence.reader_texts.push(scope.text);
+            evidence.reader_texts.push(scope.text.clone());
         }
     }
     Ok(evidence)

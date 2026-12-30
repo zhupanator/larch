@@ -1,4 +1,4 @@
-use std::{fs, path::Path};
+use std::{collections::BTreeMap, fs, path::Path};
 
 fn repository_root() -> std::path::PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -176,8 +176,9 @@ fn trusted_base_cache_key_cutovers_fall_back_to_full_rust_ci() {
     );
 }
 
-/// What a gate says when the jobs it needs ended as `result` tells.
-fn gate_answer(gate: &str, mode: &str, result: &dyn Fn(&str) -> String) -> (bool, String) {
+/// The step of `gate` as a subshell of [`gate_answers`], when the jobs it needs
+/// ended as `result` tells.
+fn gate_case(gate: &str, mode: &str, result: &dyn Fn(&str) -> String) -> String {
     let workflow = read(".github/workflows/ci.yaml");
     let job = section(&workflow, &format!("\n  {gate}:"));
     let name = match gate {
@@ -205,11 +206,7 @@ fn gate_answer(gate: &str, mode: &str, result: &dyn Fn(&str) -> String) -> (bool
         }
         filled
     };
-    let directory = tempfile::tempdir().expect("directory");
-    let mut command = isolated("bash", directory.path());
-    command
-        .args(["-c", &fill(&step_script(".github/workflows/ci.yaml", name))])
-        .env("GITHUB_OUTPUT", directory.path().join("output"));
+    let mut case = "(\n".to_owned();
     for line in job.lines() {
         if let Some((variable, value)) = line
             .strip_prefix("          ")
@@ -220,14 +217,37 @@ fn gate_answer(gate: &str, mode: &str, result: &dyn Fn(&str) -> String) -> (bool
                     .all(|byte| byte.is_ascii_uppercase() || byte == b'_')
             })
         {
-            command.env(variable, fill(&format!("${{{{ {value}")));
+            let value = fill(&format!("${{{{ {value}"));
+            case.extend(["export ", variable, "='", &value, "'\n"]);
         }
     }
-    let output = command.output().expect("run gate");
-    (
-        output.status.success(),
-        String::from_utf8(output.stdout).expect("UTF-8"),
-    )
+    case.push_str(&fill(&step_script(".github/workflows/ci.yaml", name)));
+    case.push_str("\n)\n");
+    case
+}
+
+/// Whether each of `cases` passes, and what it prints. One bash runs them all,
+/// each in a subshell of its own: hundreds of started programs took seconds.
+fn gate_answers(cases: &[String]) -> Vec<(bool, String)> {
+    const ENDED: &str = "\n<<ended ";
+    let directory = tempfile::tempdir().expect("directory");
+    let script = directory.path().join("cases");
+    let ended = "printf '\\n<<ended %s\\n' \"$?\"\n";
+    fs::write(&script, cases.join(ended) + ended).expect("cases");
+    let output = isolated("bash", directory.path())
+        .arg(&script)
+        .env("GITHUB_OUTPUT", directory.path().join("output"))
+        .output()
+        .expect("run gate");
+    let mut rest = std::str::from_utf8(&output.stdout).expect("UTF-8");
+    let mut answers = Vec::new();
+    while let Some((says, after)) = rest.split_once(ENDED) {
+        let (code, after) = after.split_once('\n').expect("exit code");
+        answers.push((code == "0", says.to_owned()));
+        rest = after;
+    }
+    assert_eq!((answers.len(), rest), (cases.len(), ""), "each case ended");
+    answers
 }
 
 /// A skipped check counts as passed on GitHub, so each of the two required
@@ -277,6 +297,8 @@ fn a_required_rust_check_refuses_each_job_that_did_not_do_its_work() {
             jobs.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
             "{gate}"
         );
+        let mut cases = Vec::new();
+        let mut meant = Vec::new();
         for mode in ["full", "partial", "skip", "merge group"] {
             let expected = |job: &str| {
                 let runs = match job {
@@ -287,7 +309,8 @@ fn a_required_rust_check_refuses_each_job_that_did_not_do_its_work() {
                 };
                 if runs { "success" } else { "skipped" }.to_owned()
             };
-            assert!(gate_answer(gate, mode, &expected).0, "{gate} {mode}");
+            cases.push(gate_case(gate, mode, &expected));
+            meant.push((mode, None));
             for (wrong, name) in &jobs {
                 for result in ["success", "failure", "cancelled", "skipped", ""] {
                     if result == expected(wrong) {
@@ -300,16 +323,23 @@ fn a_required_rust_check_refuses_each_job_that_did_not_do_its_work() {
                             expected(job)
                         }
                     };
-                    let (passes, says) = gate_answer(gate, mode, &planted);
-                    assert!(!passes, "{gate} passes {mode} with {wrong} {result:?}");
-                    // `implement-epic ci-wait` finds the job by this line.
-                    if ["failure", "cancelled"].contains(&result) {
-                        assert!(
-                            says.contains(&format!("::error::{name} result={result}\n")),
-                            "{gate} {mode} {wrong} {result}: {says}"
-                        );
-                    }
+                    cases.push(gate_case(gate, mode, &planted));
+                    meant.push((mode, Some((*wrong, *name, result))));
                 }
+            }
+        }
+        for ((mode, planted), (passes, says)) in meant.into_iter().zip(gate_answers(&cases)) {
+            let Some((wrong, name, result)) = planted else {
+                assert!(passes, "{gate} {mode}: {says}");
+                continue;
+            };
+            assert!(!passes, "{gate} passes {mode} with {wrong} {result:?}");
+            // `implement-epic ci-wait` finds the job by this line.
+            if ["failure", "cancelled"].contains(&result) {
+                assert!(
+                    says.contains(&format!("::error::{name} result={result}\n")),
+                    "{gate} {mode} {wrong} {result}: {says}"
+                );
             }
         }
     }
@@ -371,7 +401,7 @@ fn the_stored_git_data_is_compared_once_before_and_after_a_merge() {
         ],
     );
     assert_contains_all(
-        &section(&workflow, "\n  rust-full-shards:"),
+        &read(SHARD_TESTS),
         &[
             "if: ${{ !cancelled() && env.COVERAGE_SHARD == 'other-shard-1' }}\n",
             "run: target/llvm-cov-target/debug/store-git check\n",
@@ -435,13 +465,18 @@ fn the_shards_run_all_programs_that_this_run_built_and_one_report_holds_the_floo
         &[
             "fail-fast: false\n",
             "programs: ${{ env.COVERAGE_PROGRAMS }}\n",
+            "      - name: Run this shard's tests\n        uses: ./.github/actions/rust-test-shard\n      - uses: ./.github/actions/rust-coverage-counters\n        with:\n          source: ${{ env.COVERAGE_SHARD }}\n",
+        ],
+    );
+    assert_contains_all(
+        &read(SHARD_TESTS),
+        &[
             // A red shard names all its failing tests, not only the first.
             "cargo nextest run --no-fail-fast",
             // Tests that share coverage files keep the report from reading one
             // file for each process.
             "LLVM_PROFILE_FILE=\"$target/larch-%4m.profraw\"",
             "--partition \"slice:$COVERAGE_SHARD_INDEX/$COVERAGE_SHARD_COUNT\"",
-            "uses: ./.github/actions/rust-coverage-counters\n        with:\n          source: ${{ env.COVERAGE_SHARD }}\n",
         ],
     );
     assert_contains_all(
@@ -633,6 +668,8 @@ fn read(path: &str) -> String {
 const AFTER_MERGE: &str = ".github/workflows/after-merge.yaml";
 const CODEQL: &str = ".github/workflows/codeql.yaml";
 const COVERAGE_BUILD: &str = ".github/workflows/rust-coverage-build.yaml";
+const FROM_NOTHING: &str = ".github/workflows/main-from-nothing.yaml";
+const SHARD_TESTS: &str = ".github/actions/rust-test-shard/action.yaml";
 const COVERAGE_CACHE_LIMIT: &str = "COVERAGE_TARGET_CACHE_MAX_BYTES: \"2000000000\"";
 
 /// The job that stages the caches prunes the workspace's programs in between, so
@@ -676,7 +713,7 @@ fn a_build_reads_the_compile_state_of_main_and_can_do_without() {
     assert_contains_all(
         restore,
         &[
-            "if: contains(fromJSON('[\"programs\", \"doctests\"]'), inputs.role) && inputs.target-cache && github.event_name != 'push'\n",
+            "if: contains(fromJSON('[\"programs\", \"doctests\"]'), inputs.role) && inputs.target-cache && !inputs.from-nothing\n",
             "timeout-minutes: 1\n",
             "continue-on-error: true\n",
             "uses: actions/cache/restore@",
@@ -704,14 +741,6 @@ fn a_build_reads_the_compile_state_of_main_and_can_do_without() {
             "uses: ./.github/actions/check-compile-state\n        if: steps.state.outcome != 'skipped'\n"
         ));
     }
-    assert_contains_all(
-        &read(".github/actions/check-compile-state/action.yaml"),
-        &[
-            "sha256sum --check --strict --quiet SHA256SUMS \\\n",
-            "wc -l)\" = \"$(wc -l < SHA256SUMS)\"); then\n",
-            "          rm -rf -- \"$state\"\n",
-        ],
-    );
     let action = read(".github/actions/rust-coverage/action.yaml");
     let function = |start: &str| {
         let text = section(&action, &format!("\n        {start}\n"));
@@ -917,6 +946,45 @@ fn clippy_starts_from_the_state_that_main_published() {
     );
 }
 
+/// A build must not start from a state that lacks a file, or has a changed or an
+/// unknown one, wherever in the list of the checksums it is.
+#[test]
+fn a_compile_state_that_is_not_whole_is_removed() {
+    let script = step_script(
+        ".github/actions/check-compile-state/action.yaml",
+        "Remove a compile state that is not whole",
+    );
+    let kept = |files: u32, damage: &str| {
+        let home = tempfile::tempdir().expect("directory");
+        let state = home.path().join(".cache/larch-compile-state");
+        fs::create_dir_all(state.join("incremental")).expect("state");
+        let files_and_sums = "for ((i = 1; i <= $1; i++)); do echo $i > \"incremental/a $i\"; done
+            sha256sum incremental/* > SHA256SUMS";
+        let status = isolated("bash", &state)
+            .args(["-ec", &format!("{files_and_sums}\n{damage}"), "bash", &files.to_string()])
+            .status();
+        assert!(status.expect("state").success());
+        let check = isolated("bash", home.path())
+            .args(["-c", &script])
+            .env("HOME", home.path())
+            .status();
+        assert!(check.expect("check").success());
+        state.exists()
+    };
+    assert!(kept(3, ""));
+    // One process checks a hundred files. This fault is not in the last one's.
+    assert!(!kept(101, "echo x > 'incremental/a 1'"));
+    for damage in [
+        "echo x > 'incremental/a 1'",
+        "echo x > 'incremental/a 3'",
+        "rm 'incremental/a 3'",
+        "echo x > incremental/new",
+        "rm SHA256SUMS",
+    ] {
+        assert!(!kept(3, damage), "{damage}");
+    }
+}
+
 /// rustc uses main's compile state only for a build with the same settings.
 #[test]
 fn main_alone_saves_its_compile_state_and_compiles_like_a_pull_request() {
@@ -951,7 +1019,15 @@ fn main_alone_saves_its_compile_state_and_compiles_like_a_pull_request() {
 
 #[test]
 fn only_the_main_publisher_saves_rust_dependency_caches() {
-    let ci = read(".github/workflows/ci.yaml") + &read(AFTER_MERGE) + &read(COVERAGE_BUILD);
+    let ci = [
+        ".github/workflows/ci.yaml",
+        AFTER_MERGE,
+        COVERAGE_BUILD,
+        FROM_NOTHING,
+        SHARD_TESTS,
+    ]
+    .map(read)
+    .concat();
     let publisher = read(".github/workflows/main-cache-publication.yaml");
     // Merges come faster than a new cache is made.
     assert!(publisher.contains("  cancel-in-progress: false\n"));
@@ -1611,8 +1687,13 @@ fn the_publisher_reads_the_merge_queue_or_fails() {
 }
 
 /// The publisher jobs that run Rust cache production, from the `needs` and `if`
-/// of each job. `queue` is the lookup's output, or `None` when it failed.
-fn rust_cache_jobs_that_run(queue: Option<&str>, all_hit: bool) -> Vec<String> {
+/// of each job. `queue` is the lookup's output, or `None` when it failed. `known`
+/// keeps what jq said of a condition, as most are the same in each call.
+fn rust_cache_jobs_that_run(
+    known: &mut BTreeMap<String, bool>,
+    queue: Option<&str>,
+    all_hit: bool,
+) -> Vec<String> {
     let mut results: Vec<(String, &str)> = Vec::new();
     for (id, job) in jobs(&read(PUBLISHER)) {
         let field = |name: &str| {
@@ -1680,15 +1761,17 @@ fn rust_cache_jobs_that_run(queue: Option<&str>, all_hit: bool) -> Vec<String> {
             .replace("||", " or ")
             .replace('\'', "\"");
         assert!(!filter.contains("needs.") && !filter.contains("github."), "{id}: {filter}");
-        let output = std::process::Command::new("jq")
-            .args(["-n", &filter])
-            .output()
-            .expect("run jq");
-        let holds = match String::from_utf8_lossy(&output.stdout).trim() {
-            "true" => true,
-            "false" => false,
-            other => panic!("{id}: {filter} gave {other:?}"),
-        };
+        let holds = *known.entry(filter).or_insert_with_key(|filter| {
+            let output = std::process::Command::new("jq")
+                .args(["-n", filter])
+                .output()
+                .expect("run jq");
+            match String::from_utf8_lossy(&output.stdout).trim() {
+                "true" => true,
+                "false" => false,
+                other => panic!("{id}: {filter} gave {other:?}"),
+            }
+        });
         let result = if !holds || !(ready || always) {
             "skipped"
         } else if id == "main-cache-production-path" && queue.is_none() {
@@ -1719,19 +1802,20 @@ fn rust_cache_jobs_that_run(queue: Option<&str>, all_hit: bool) -> Vec<String> {
 fn the_merge_queue_alone_picks_who_produces_rust_caches() {
     // Nothing else decides, so personal and organization repositories agree.
     assert!(!read(PUBLISHER).contains("owner.type"));
+    let known = &mut BTreeMap::new();
     for all_hit in [false, true] {
         // The builders look for an exact hit themselves.
         assert_eq!(
-            rust_cache_jobs_that_run(Some("false"), all_hit),
+            rust_cache_jobs_that_run(known, Some("false"), all_hit),
             ["main-cache-rust-lint-deps", "main-cache-coverage-target"]
         );
         assert_eq!(
-            rust_cache_jobs_that_run(None, all_hit),
+            rust_cache_jobs_that_run(known, None, all_hit),
             Vec::<String>::new()
         );
     }
     assert_eq!(
-        rust_cache_jobs_that_run(Some("true"), false),
+        rust_cache_jobs_that_run(known, Some("true"), false),
         [
             "main-cache-probe",
             "main-cache-merge-group-source",
@@ -1740,7 +1824,7 @@ fn the_merge_queue_alone_picks_who_produces_rust_caches() {
     );
     // With every class cached, promotion finds nothing to do.
     assert_eq!(
-        rust_cache_jobs_that_run(Some("true"), true),
+        rust_cache_jobs_that_run(known, Some("true"), true),
         ["main-cache-probe", "main-cache-rust-promotion"]
     );
 
@@ -2016,13 +2100,13 @@ fn the_after_merge_checks_leave_nothing_out() {
 }
 
 /// After a merge no test is left out: the shards run the whole of what the three
-/// builds hold, `rust-coverage` asks for each of these jobs, and the builds start
-/// from nothing, so that a fault of main's compile state shows here.
+/// builds hold, and `rust-coverage` asks for each of these jobs.
 #[test]
-fn a_push_to_main_runs_all_tests_of_programs_built_from_nothing() {
+fn a_push_to_main_runs_all_tests() {
     let ci = read(".github/workflows/ci.yaml");
     let shards = section(&ci, "\n  rust-full-shards:");
-    let run = step_script(".github/workflows/ci.yaml", "Run this shard's tests");
+    let tests = read(SHARD_TESTS);
+    let run = step_script(SHARD_TESTS, "Run this shard's tests");
     assert_eq!(run.matches("cargo nextest run").count(), 1);
     for word in ["-E ", "--filter", "--skip", "--run-ignored", "event_name"] {
         assert!(!run.contains(word), "the shards leave tests out: {word}");
@@ -2044,16 +2128,176 @@ fn a_push_to_main_runs_all_tests_of_programs_built_from_nothing() {
     // The step that names the heavy tests lists what its own shard ran.
     let split = "--partition \"slice:$COVERAGE_SHARD_INDEX/$COVERAGE_SHARD_COUNT\"";
     assert!(run.contains(split));
-    assert_eq!((shards.matches(split).count(), shards.matches("--partition").count()), (2, 2));
+    assert_eq!((tests.matches(split).count(), tests.matches("--partition").count()), (2, 2));
     assert_contains_all(&shards, &["programs: ${{ env.COVERAGE_PROGRAMS }}\n"]);
     let coverage = section(&ci, "\n  rust-coverage:");
     for job in &RUST_JOBS_OF_MAIN[..10] {
         assert!(coverage.contains(&format!("needs.{job}.result")), "{job}");
     }
+}
+
+/// On main a build may start from the state of an earlier commit alone: one that was
+/// finished before this commit was made. Any other is as good as none.
+#[cfg(target_os = "linux")]
+#[test]
+fn main_starts_from_the_compile_state_of_an_earlier_commit_alone() {
+    const KEEP: &str = "Keep only a compile state that is older than this commit";
     let build = read(COVERAGE_BUILD);
-    assert!(build.contains(
-        "&& inputs.target-cache && github.event_name != 'push'\n"
-    ));
+    let steps = build.split("\n      - ").collect::<Vec<_>>();
+    let at = |text: &str| steps.iter().position(|step| step.contains(text));
+    let keep = at(KEEP).expect("step");
+    assert_eq!(at("id: state\n").map(|n| n + 1), Some(keep));
+    assert_eq!(at("actions/rust-coverage\n").map(|n| n - 2), Some(keep));
+    assert_contains_all(
+        steps[keep],
+        &[
+            "        if: steps.state.outcome != 'skipped' && github.event_name == 'push'\n",
+            "          COMMITTED: ${{ github.event.head_commit.timestamp }}\n",
+            "          KEY: ${{ steps.state.outputs.cache-matched-key }}\n",
+        ],
+    );
+    let script = step_script(COVERAGE_BUILD, KEEP);
+    let kept_as = |key: &str, committed: &str, finished: Option<&str>| {
+        let home = tempfile::tempdir().expect("home");
+        let state = home.path().join(".cache/larch-compile-state");
+        fs::create_dir_all(&state).expect("state");
+        let run = |script: &str| {
+            let status = isolated("bash", &state)
+                .args(["-c", script])
+                .env("HOME", home.path())
+                .env("COMMITTED", committed)
+                .env("KEY", key)
+                .env("GITHUB_SHA", "b".repeat(40))
+                .status();
+            assert!(status.expect("bash").success(), "{script}");
+        };
+        if let Some(finished) = finished {
+            run(&format!("touch -d {finished} SHA256SUMS"));
+        }
+        run(&script);
+        state.exists()
+    };
+    let earlier = format!("compile-state-unit-{}", "a".repeat(40));
+    let kept = |committed: &str, finished| kept_as(&earlier, committed, finished);
+    let merged = "2026-12-30T07:15:57+01:00";
+    assert!(kept(merged, Some("2026-12-30T06:15:56Z")));
+    assert!(!kept(merged, Some("2026-12-30T06:15:57Z")));
+    assert!(!kept(merged, Some("2026-12-30T06:18:00Z")));
+    assert!(!kept(merged, None));
+    let own = format!("compile-state-unit-{}", "b".repeat(40));
+    for key in [own.as_str(), ""] {
+        assert!(!kept_as(key, merged, Some("2026-12-30T06:15:56Z")), "{key}");
+    }
+    assert!(!kept("", Some("2026-12-30T06:15:56Z")));
+    assert!(!kept("no date", Some("2026-12-30T06:15:56Z")));
+}
+
+/// Beside `CI`, each merge starts a run that builds the tests without main's compile
+/// state and runs all of them. The next merge can't cancel it, and nothing in it
+/// may be left out or fail unseen.
+#[test]
+fn each_merge_starts_a_run_of_all_tests_built_from_nothing() {
+    // A comment could end a section early, or hide what follows it.
+    let plain = |path: &str| {
+        read(path)
+            .lines()
+            .filter(|line| !line.trim_start().starts_with('#'))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let workflow = plain(FROM_NOTHING);
+    assert_contains_all(
+        &workflow,
+        &[
+            "name: Main from nothing\n",
+            "\non:\n  push:\n    branches:\n      - main\n  workflow_dispatch:\n\npermissions:\n  contents: read\n\nenv:\n",
+        ],
+    );
+    for word in [
+        "concurrency:",
+        "continue-on-error",
+        " if: ",
+        "exclude",
+        "restore",
+        "event_name",
+        "|| true",
+    ] {
+        assert!(!workflow.contains(word), "{word}");
+    }
+    assert_eq!(workflow.matches("permissions:").count(), 1);
+    let mut wanted = Vec::new();
+    for (id, name, role) in [
+        (
+            "unit-programs",
+            "unit programs",
+            "programs\n      programs: unit",
+        ),
+        (
+            "integration-programs",
+            "integration programs",
+            "programs\n      programs: integration",
+        ),
+        (
+            "other-programs",
+            "other programs",
+            "programs\n      programs: other",
+        ),
+        ("doctests", "doctests", "doctests"),
+    ] {
+        assert_eq!(
+            section(&workflow, &format!("\n  {id}:")).trim_end(),
+            format!(
+                "\n    name: rust-full {name}\n    uses: ./{COVERAGE_BUILD}\n    with:\n      role: {role}\n      target-cache: true\n      from-nothing: true"
+            )
+        );
+        wanted.push(id.to_owned());
+    }
+    let ci = plain(".github/workflows/ci.yaml");
+    let settings = |workflow: &str, heading: &str| {
+        let job = section(workflow, heading);
+        let (job, steps) = job.split_once("    steps: ").expect("steps");
+        let (_, settings) = job.split_once("    runs-on: ").expect("runner");
+        (settings.to_owned(), steps.trim_end().to_owned())
+    };
+    for (build, id, counters, _) in SHARDS {
+        let heading = format!("\n  {id}:");
+        // The runner, the partition and the environment are those of `CI`.
+        let (own, steps) = settings(&workflow, &heading);
+        assert_eq!(own, settings(&ci, &format!("\n  rust-full-{id}:")).0);
+        let name = counters.replace('-', " ");
+        assert!(section(&workflow, &heading).starts_with(&format!(
+            "\n    name: rust-full {name} ${{{{ matrix.shard }}}}\n    needs: [{build}-programs]\n    runs-on: "
+        )));
+        if build == "unit" {
+            // Nothing may stand between the archive and its tests.
+            let (setup, rest) = steps
+                .split_once("      - uses: ./.github/actions/rust-test-programs\n")
+                .expect("programs");
+            assert_eq!(
+                rest,
+                "        with:\n          programs: ${{ env.COVERAGE_PROGRAMS }}\n          fetched: none\n      - name: Run this shard's tests\n        uses: ./.github/actions/rust-test-shard"
+            );
+            // `CI` fetches the archive in a step of its own, with a time limit.
+            let ci = settings(&ci, "\n  rust-full-shards:").1;
+            let (before, _) = ci
+                .split_once("      - name: Fetch the Rust test programs of this run\n")
+                .expect("fetch");
+            assert_eq!(setup, before);
+        } else {
+            assert_eq!(steps, "*shard-steps");
+        }
+        wanted.push(id.to_owned());
+    }
+    let (_, all) = workflow.split_once("\njobs:\n").expect("jobs");
+    let ids = all
+        .lines()
+        .filter(|line| !line.is_empty() && !line.starts_with("    "))
+        .collect::<Vec<_>>();
+    let wanted = wanted
+        .iter()
+        .map(|id| format!("  {id}:"))
+        .collect::<Vec<_>>();
+    assert_eq!(ids, wanted);
 }
 
 /// A build of the test programs restores its caches beside the install, and waits
@@ -2191,7 +2435,7 @@ fn the_toolchain_is_installed_beside_other_steps() {
 /// A program that reads a red run finds the failed tests' names in an artifact.
 #[test]
 fn a_red_shard_lists_its_failed_tests() {
-    let list = step_script(".github/workflows/ci.yaml", "List the failed tests");
+    let list = step_script(SHARD_TESTS, "List the failed tests");
     let folder = tempfile::tempdir().expect("folder");
     fs::write(
         folder.path().join("tests.log"),
@@ -2215,6 +2459,25 @@ fn a_red_shard_lists_its_failed_tests() {
         fs::read_to_string(folder.path().join("failed-tests.tsv")).expect("list"),
         "larch-cli\tsome::test\nlarch-cli::integration\tother::test\n\
          larch-core\tfourth\nlarch-lint\tthird\n"
+    );
+
+    // A red shard keeps the list, and no failure is swallowed on the way.
+    let tests = read(SHARD_TESTS);
+    assert!(!tests.contains("continue-on-error") && !tests.contains("|| true"));
+    assert_eq!(
+        tests
+            .matches("      run: |\n        set -euo pipefail\n")
+            .count(),
+        3
+    );
+    assert_contains_all(
+        &tests,
+        &[
+            "    - name: Run this shard's tests\n      shell: bash\n",
+            "    - name: Name the heavy unit tests\n      if: env.COVERAGE_PROGRAMS == 'unit'\n",
+            "    - name: List the failed tests\n      if: failure()\n",
+            "      if: failure()\n      with:\n        name: failed-tests-${{ env.COVERAGE_SHARD }}\n        path: ${{ runner.temp }}/failed-tests.tsv\n",
+        ],
     );
 
     // Without a summary the run was cut short, and its rows say nothing.

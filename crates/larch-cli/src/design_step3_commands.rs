@@ -5,6 +5,7 @@
 //! `bgjob`, `timing`) stay behind the verified `scripts/larch.sh` entrypoint.
 
 use crate::child_credentials::{Needs, without_credentials};
+use crate::process_scope::{env, eprint};
 use std::{
     ffi::OsString,
     fs,
@@ -251,9 +252,9 @@ fn parse_gate_b(argv: &[String]) -> Result<GateBArgs, VerbResult> {
     let mut parsed = GateBArgs {
         session_env_path: String::new(),
         claude_pid: String::new(),
-        plugin_root: std::env::var("CLAUDE_PLUGIN_ROOT").unwrap_or_default(),
-        loop_status: std::env::var("LOOP_STATUS").unwrap_or_default(),
-        review_loop_status: std::env::var("STEP3_REVIEW_LOOP_STATUS").unwrap_or_default(),
+        plugin_root: env::var("CLAUDE_PLUGIN_ROOT").unwrap_or_default(),
+        loop_status: env::var("LOOP_STATUS").unwrap_or_default(),
+        review_loop_status: env::var("STEP3_REVIEW_LOOP_STATUS").unwrap_or_default(),
     };
     let mut index = 0;
     while index < argv.len() {
@@ -326,7 +327,7 @@ fn parse_child_suffix(arguments: &[OsString]) -> Result<(bool, PathBuf, &[OsStri
 fn parse_step4_tail(argv: &[String]) -> Result<(String, String, String), VerbResult> {
     let mut session_env_path = String::new();
     let mut claude_pid = String::new();
-    let mut plugin_root = std::env::var("CLAUDE_PLUGIN_ROOT").unwrap_or_default();
+    let mut plugin_root = env::var("CLAUDE_PLUGIN_ROOT").unwrap_or_default();
     let mut index = 0;
     while index < argv.len() {
         match argv[index].as_str() {
@@ -355,7 +356,7 @@ fn wrapper_env(session_env_path: &str, claude_pid: &str, plugin_root: &str) -> E
         session_env_path: session_env_path.to_owned(),
         claude_pid: claude_pid.to_owned(),
         plugin_root: if plugin_root.is_empty() {
-            std::env::var("CLAUDE_PLUGIN_ROOT").unwrap_or_default()
+            env::var("CLAUDE_PLUGIN_ROOT").unwrap_or_default()
         } else {
             plugin_root.to_owned()
         },
@@ -1200,7 +1201,7 @@ fn step4_tail_with(arguments: &[OsString], runner: &dyn Step0Runner) -> VerbResu
         Err(error) => return error,
     };
     let plugin_root_value = if plugin_root_flag.is_empty() {
-        std::env::var("CLAUDE_PLUGIN_ROOT").unwrap_or_default()
+        env::var("CLAUDE_PLUGIN_ROOT").unwrap_or_default()
     } else {
         plugin_root_flag
     };

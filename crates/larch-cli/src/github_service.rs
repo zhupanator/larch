@@ -5,6 +5,7 @@
 //! client from the `gh` credential. Only the operation differs, so it is the
 //! only thing a caller supplies.
 
+use crate::process_scope::env;
 use larch_adapters::{
     github::OctocrabGitHubService,
     runtime::{Cancellation, LarchRuntime},
@@ -13,7 +14,6 @@ use larch_core::{
     GitHubIssue, GitHubIssueBodyMode, GitHubIssueList, GitHubIssueListMode, GitHubIssueState,
     GitHubRepositoryRef, GitHubService, GitHubTransportPolicy,
 };
-use std::env;
 
 use crate::programs::programs;
 

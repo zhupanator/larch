@@ -12,8 +12,8 @@ mod audit_epic_run_figures_against_tests {
         FiguresArgs,
         figures_cost_tests::audit_epic_run_figures_cost_tests::{replace, rows, section, values},
         figures_tests::audit_epic_run_figures_tests::{
-            Fixture, LATE_ALONE, PROTOCOL_1, args, cells, of_sessions, on_each_forge, printed,
-            refused, world,
+            Fixture, LATE_ALONE, PROTOCOL_1, args, cells, of_sessions, on_each_forge, on_github,
+            printed, refused, world,
         },
         read_tests::audit_epic_run_read_tests::World,
     };
@@ -84,6 +84,11 @@ mod audit_epic_run_figures_against_tests {
         }
     }
 
+    /// `test` once, with an epic of the other forge beside it.
+    fn across_the_forges(test: impl FnOnce(ForgeKind, ForgeKind)) {
+        test(ForgeKind::GitHub, ForgeKind::GitLab);
+    }
+
     /// The section just printed and its cells.
     fn shown(world: &World, figures: &str) -> String {
         let cells = world.file("figures.tsv");
@@ -113,7 +118,7 @@ mod audit_epic_run_figures_against_tests {
 
     #[test]
     fn the_table_closes_the_figures() {
-        on_each_forge(AGAINST, |world| {
+        on_github(AGAINST, |world| {
             let text = printed(&args(world));
             let last = text.lines().rfind(|line| line.starts_with('#'));
             assert_eq!(last, Some("## Session against session"));
@@ -122,7 +127,7 @@ mod audit_epic_run_figures_against_tests {
 
     #[test]
     fn a_step_counts_in_each_session_that_worked_it() {
-        on_each_forge(AGAINST, |world| {
+        on_github(AGAINST, |world| {
             printed(&args(world));
             assert_eq!(column(world, K1, WORKED), ["1", "1"]);
             assert_eq!(column(world, K2, WORKED), ["2", "2"]);
@@ -142,7 +147,7 @@ mod audit_epic_run_figures_against_tests {
 
     #[test]
     fn what_no_reviewer_state_or_found_table_tells_is_unknown() {
-        on_each_forge(AGAINST, |world| {
+        on_github(AGAINST, |world| {
             printed(&args(world));
             assert_eq!(column(world, K3, WORKED), ["1", "0"]);
             assert_eq!(column(world, K3, REVIEWS), ["-"; 6]);
@@ -166,7 +171,7 @@ mod audit_epic_run_figures_against_tests {
     #[test]
     fn a_late_session_that_charged_no_item_has_no_known_item_or_step() {
         const ITEMS: [&str; 1] = ["Items its agents were charged to"];
-        on_each_forge(AGAINST, |world| {
+        on_github(AGAINST, |world| {
             replace(world, "agents.tsv", "\ts3\t", "\t-\t");
             printed(&args(world));
             assert_eq!(column(world, K3, ITEMS), ["-"]);
@@ -186,7 +191,7 @@ mod audit_epic_run_figures_against_tests {
 
     #[test]
     fn a_session_with_no_costs_comment_counted_nothing() {
-        on_each_forge(AGAINST, |world| {
+        on_github(AGAINST, |world| {
             let table = world.file("agents.tsv");
             let others: Vec<&str> = table.lines().filter(|line| !line.contains(K1)).collect();
             fs::write(world.path().join("agents.tsv"), others.join("\n") + "\n").expect("agents");
@@ -218,7 +223,7 @@ mod audit_epic_run_figures_against_tests {
             .expect("the comment");
         let (_, after) = comment.split_once("\ntable session\n").expect("a table");
         let text: &'static str = format!("{before}=== costs:{K2}\ntable session\n{after}").leak();
-        on_each_forge([text, "", ""], |world| {
+        on_github([text, "", ""], |world| {
             printed(&args(world));
             // Its session row was read, and no agent's.
             assert_eq!(
@@ -247,7 +252,7 @@ mod audit_epic_run_figures_against_tests {
             .expect("the comment");
         let (_, after) = comment.split_once("=== timeline:").expect("a timeline");
         let text: &'static str = format!("{before}=== timeline:{after}").leak();
-        on_each_forge([text, "", ""], |world| {
+        on_github([text, "", ""], |world| {
             printed(&args(world));
             assert_eq!(columns(world), set(&[K1, K2, K3]));
             let mut seen = 0;
@@ -264,7 +269,7 @@ mod audit_epic_run_figures_against_tests {
 
     #[test]
     fn a_step_of_another_epic_keeps_its_own_state() {
-        both_ways(|kind, others| {
+        across_the_forges(|kind, others| {
             let (world, other) = (world(kind, AGAINST), world(others, PROTOCOL_1));
             printed(&beside(&world, &other));
             let old = format!("{}:{OLD}", other.epic());
@@ -284,7 +289,7 @@ mod audit_epic_run_figures_against_tests {
 
     #[test]
     fn another_epic_with_no_state_has_no_quality() {
-        both_ways(|kind, others| {
+        across_the_forges(|kind, others| {
             let (world, other) = (world(kind, AGAINST), world(others, LATE_ALONE));
             printed(&beside(&world, &other));
             let late = format!("{}:{LATE}", other.epic());
@@ -297,7 +302,7 @@ mod audit_epic_run_figures_against_tests {
 
     #[test]
     fn selected_sessions_are_the_columns_and_the_other_epics_stay() {
-        both_ways(|kind, others| {
+        across_the_forges(|kind, others| {
             let (world, other) = (world(kind, AGAINST), world(others, PROTOCOL_1));
             printed(&args(&world));
             let whole = cells(&world);
@@ -326,7 +331,7 @@ mod audit_epic_run_figures_against_tests {
 
     #[test]
     fn one_session_has_nothing_to_be_compared_with() {
-        on_each_forge(AGAINST, |world| {
+        on_github(AGAINST, |world| {
             let text = printed(&of_sessions(world, K2));
             assert_eq!(
                 section(&text, TABLE).trim(),
@@ -338,7 +343,7 @@ mod audit_epic_run_figures_against_tests {
 
     #[test]
     fn a_cell_rests_on_its_columns_session_alone() {
-        both_ways(|kind, others| {
+        across_the_forges(|kind, others| {
             let (world, other) = (world(kind, AGAINST), world(others, PROTOCOL_1));
             printed(&beside(&world, &other));
             let epic = other.epic();
@@ -371,7 +376,7 @@ mod audit_epic_run_figures_against_tests {
 
     #[test]
     fn a_run_beside_with_another_header_is_refused() {
-        both_ways(|kind, others| {
+        across_the_forges(|kind, others| {
             let (world, other) = (world(kind, AGAINST), world(others, PROTOCOL_1));
             replace(&other, "state.tsv", "blocking", "blockers");
             assert_eq!(

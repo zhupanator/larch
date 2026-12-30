@@ -11,13 +11,15 @@ mod record_once_tests {
         checkpoint::start_run, cleaning::clean_step, steps, unfinished::admit,
     };
     use clap::Parser;
-    use larch_core::implement_epic::{
-        forge::{FailureKind, ForgeKind},
-        table::{StateTable, Step, StepKind, StepState},
-        utc_now,
+    use larch_core::{
+        HeldFile,
+        implement_epic::{
+            forge::{FailureKind, ForgeKind},
+            table::{StateTable, Step, StepKind, StepState},
+            utc_now,
+        },
     };
     use larch_test_support::CallHook;
-    use nix::{sys::stat::Mode, unistd::mkfifo};
     use std::{
         fmt::Write as _,
         fs,
@@ -1142,31 +1144,29 @@ mod record_once_tests {
         write(&world, "s3", &form(kind, "s3", "more", &more));
         let mr = pr(kind, 51);
         write(&world, "s4", &form(kind, "s4", "agreed", &[("mr", &mr)]));
-        // Its log is read for the fixers before anything is recorded, and
-        // again right after the save of the state: hold it there.
-        let log = dir(&world, "s3").join("log.md");
-        mkfifo(&log, Mode::S_IRUSR | Mode::S_IWUSR).expect("fifo");
-        std::thread::scope(|scope| {
-            let first = scope.spawn(|| lines(record(&world, "s3")));
-            // An empty log to the first read.
-            drop(
-                fs::OpenOptions::new()
-                    .write(true)
-                    .open(&log)
-                    .expect("writer"),
-            );
-            let deadline = Instant::now() + Duration::from_secs(60);
-            while saved(&world, "s3").red_after == 0 {
-                assert!(Instant::now() < deadline, "the state is not saved");
+        // Its log gets a line right after the save of the state: hold it there
+        // by the log's own lock.
+        let log = fs::File::create(dir(&world, "s3").join("log.md")).expect("log");
+        let until = |done: &dyn Fn() -> bool, what: &str| {
+            let deadline = Instant::now() + Duration::from_mins(1);
+            while !done() {
+                assert!(Instant::now() < deadline, "{what}");
                 std::thread::sleep(Duration::from_millis(5));
             }
-            let lock = fs::read_to_string(world.run.dir.join("state.lock"));
+        };
+        std::thread::scope(|scope| {
+            let held = HeldFile::lock(log).expect("lock");
+            let first = scope.spawn(|| lines(record(&world, "s3")));
+            until(&|| saved(&world, "s3").red_after != 0, "s3 is not saved");
             let other = scope.spawn(|| lines(record(&world, "s4")));
-            // Its reader is there once this opens; the log is a file after.
-            let writer = fs::OpenOptions::new().write(true).open(&log);
-            fs::remove_file(&log).expect("log");
-            drop(writer.expect("writer"));
+            let begun = dir(&world, "s4").join("recording.json");
+            until(&|| begun.is_file(), "s4 has not begun");
+            // Time enough for it to save, if nothing held it.
+            std::thread::sleep(Duration::from_millis(200));
+            assert_ne!(saved(&world, "s4").state, StepState::Agreed);
+            let lock = fs::read_to_string(world.run.dir.join("state.lock"));
             assert!(lock.expect("held").contains(" state s3 "));
+            drop(held);
             assert_eq!(first.join().expect("s3"), ["next more"]);
             assert_eq!(other.join().expect("s4"), ["next agreed"]);
         });

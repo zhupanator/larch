@@ -11,6 +11,7 @@
 //! `Step0Runner` child-seam pattern rather than duplicating them.
 
 use crate::child_credentials::{Needs, without_credentials};
+use crate::process_scope::{env, eprint, eprintln, nested_output, print, println, stdin};
 use std::{
     ffi::OsString,
     fs,
@@ -744,7 +745,7 @@ const DRIVER_DISPATCH_ACTIONS: [&str; 4] =
 
 /// The consumer repository's git toplevel, or `None` outside a work tree.
 pub fn consumer_repo_root() -> Option<PathBuf> {
-    let work_dir = GixRepository::discover(std::env::current_dir().ok()?)
+    let work_dir = GixRepository::discover(env::current_dir().ok()?)
         .ok()?
         .location()
         .work_dir?;
@@ -812,7 +813,7 @@ fn driver_with(arguments: &[OsString], runner: &dyn Step0Runner) -> ExitCode {
 
     let action_lines = if parsed.action_file.is_empty() {
         let mut buffer = String::new();
-        let _ = std::io::stdin().read_to_string(&mut buffer);
+        let _ = stdin().read_to_string(&mut buffer);
         splitlines(&buffer)
     } else {
         match fs::read(&parsed.action_file) {
@@ -854,7 +855,7 @@ enum LineOutcome {
 }
 
 fn env_or(key: &str, default: &str) -> String {
-    std::env::var(key).unwrap_or_else(|_error| default.to_owned())
+    env::var(key).unwrap_or_else(|_error| default.to_owned())
 }
 
 #[allow(clippy::too_many_lines)] // One `driver_main` per-line dispatch state machine, ported branch for branch.
@@ -1315,7 +1316,7 @@ fn run_larch_log_write(
         &input_file.display().to_string(),
     ]);
     apply_child_env(&mut command, plugin_root, implement_tmpdir);
-    match command.output() {
+    match nested_output(&mut command) {
         Ok(output) => (
             Some(String::from_utf8_lossy(&output.stdout).into_owned()),
             Some(String::from_utf8_lossy(&output.stderr).into_owned()),

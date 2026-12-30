@@ -410,6 +410,16 @@ impl Claim {
         serde_json::to_string(self)
     }
 
+    /// Take out the failures of a workflow that has no run any more, because
+    /// nothing can prove their repair.
+    fn end_lost(&mut self, proofs: &BTreeMap<String, Proof>) -> Vec<Incident> {
+        let is_lost = |one: &mut Incident| {
+            let mut names = one.workflows.keys();
+            names.any(|name| !proofs.contains_key(name))
+        };
+        self.incidents.extract_if(.., is_lost).collect()
+    }
+
     /// Add what is new in `keys`.
     ///
     /// What is new joins the oldest incident that it meets. Those that meet none
@@ -593,6 +603,33 @@ pub enum Reading<'a> {
     },
 }
 
+impl Reading<'_> {
+    /// Whether it says something about `claim`. A run that is tried again says
+    /// nothing before it ends, and an older one nothing about a failure that was
+    /// seen since.
+    fn decides(self, claim: &Claim) -> bool {
+        match self {
+            Self::Green(proofs) => {
+                let mut reds = claim.incidents.iter().flat_map(|one| &one.workflows);
+                reds.all(|(name, red)| proofs.get(name).is_none_or(|proof| proof.seen > *red))
+            }
+            Self::Red { red, .. } => red.is_final(),
+        }
+    }
+
+    /// Whether the runs that judge the repair of `claim` contain its merge.
+    fn contains(self, claim: &Claim, merge: &str) -> bool {
+        match self {
+            Self::Green(proofs) => {
+                let mut repaired = claim.incidents.iter().filter(|one| one.in_repair);
+                proofs.values().any(|proof| proof.contained.contains(merge))
+                    && repaired.all(|one| one.is_proven(proofs, &[merge.to_owned()]))
+            }
+            Self::Red { contained, .. } => contained.contains(merge),
+        }
+    }
+}
+
 /// What the session does now.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Answer {
@@ -637,42 +674,16 @@ pub fn decide(claim: &Claim, reading: Reading<'_>, me: &Me<'_>) -> Decision {
     if mine {
         next.owner = Some(me.owner());
     }
-    // Where a workflow has no run any more, nothing can prove a repair, so its
-    // failures end without a proof once nobody keeps the record.
-    let mut unproven = Vec::new();
-    if let Reading::Green(proofs) = reading
-        && free
-    {
-        let is_lost = |one: &mut Incident| {
-            let mut names = one.workflows.keys();
-            names.any(|name| !proofs.contains_key(name))
-        };
-        unproven.extend(next.incidents.extract_if(.., is_lost));
-    }
-    // A run that is tried again says nothing before it ends, and an older one
-    // nothing about a failure that was seen since.
-    let decides = match reading {
-        Reading::Green(proofs) => {
-            let mut reds = claim.incidents.iter().flat_map(|one| &one.workflows);
-            reds.all(|(name, red)| proofs.get(name).is_none_or(|proof| proof.seen > *red))
-        }
-        Reading::Red { red, .. } => red.is_final(),
+    let mut unproven = match reading {
+        Reading::Green(proofs) if free => next.end_lost(proofs),
+        _ => Vec::new(),
     };
+    let decides = reading.decides(&next);
     // Nor does a run say anything about a repair that it doesn't contain.
-    let contains = |commit: &str| match reading {
-        Reading::Green(proofs) => {
-            let mut repaired = next.incidents.iter().filter(|one| one.in_repair);
-            proofs
-                .values()
-                .any(|proof| proof.contained.contains(commit))
-                && repaired.all(|one| one.is_proven(proofs, &[commit.to_owned()]))
-        }
-        Reading::Red { contained, .. } => contained.contains(commit),
-    };
     let mut verified = false;
     if let Repair::Verifying { merge_commit } = &claim.repair
         && decides
-        && contains(merge_commit)
+        && reading.contains(&next, merge_commit)
     {
         verified = true;
         for incident in &mut next.incidents {
@@ -718,14 +729,12 @@ pub fn decide(claim: &Claim, reading: Reading<'_>, me: &Me<'_>) -> Decision {
         }
         (_, Reading::Green(_)) if !decides => held,
         (Repair::Working | Repair::Waiting { .. }, Reading::Green(proofs)) => {
-            resolved = next
-                .incidents
-                .extract_if(.., |incident| {
-                    (incident.is_retried(proofs) || !incident.merge_commits.is_empty())
-                        && incident.merge_commits.len() < MAX_MERGES
-                        && incident.is_proven(proofs, &incident.merge_commits)
-                })
-                .collect();
+            let is_proven = |one: &mut Incident| {
+                (one.is_retried(proofs) || !one.merge_commits.is_empty())
+                    && one.merge_commits.len() < MAX_MERGES
+                    && one.is_proven(proofs, &one.merge_commits)
+            };
+            resolved = next.incidents.extract_if(.., is_proven).collect();
             // A living owner goes on with the others that can be proven.
             let ended = next.incidents.extract_if(.., |incident| {
                 (free && incident.merge_commits.is_empty())

@@ -119,21 +119,25 @@ runs:
       run: |
         set -euo pipefail
         printf 'COVERAGE_CACHE_RESTORE_STARTED=%s\n' "$(date +%s)" >> "$GITHUB_ENV"
+    # Only a merge queue has these three caches saved, for what its run did not find.
+    # Elsewhere the downloads take no longer than a cache would.
     - name: Restore cargo-nextest binary
       id: nextest-cache
-      if: steps.coverage-init.outputs.run-tests == 'true'
+      if: github.event_name == 'merge_group' && steps.coverage-init.outputs.run-tests == 'true'
       uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
       with:
         path: ~/.cargo/bin/cargo-nextest
         key: ${{ env.CARGO_NEXTEST_CACHE_KEY }}
     - name: Restore cargo-llvm-cov binary
       id: llvm-cov-cache
+      if: github.event_name == 'merge_group'
       uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
       with:
         path: ~/.cargo/bin/cargo-llvm-cov
         key: ${{ env.CARGO_LLVM_COV_CACHE_KEY }}
     - name: Restore Cargo inputs
       id: cargo-inputs-cache
+      if: github.event_name == 'merge_group'
       uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
       with:
         path: |

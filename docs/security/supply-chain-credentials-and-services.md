@@ -209,8 +209,9 @@ protect current keys, run only from a scheduled or manual trusted event, and
 exercise selection offline before a network mutation.
 
 `cargo-nextest` and `cargo-llvm-cov` are independent, versioned Linux tool
-caches. On a miss, CI downloads the exact pinned release archive with bounded
-retries and timeouts, verifies its SHA-256 before extraction, accepts only the
+caches. Only a merge-queue run looks for them, since only a merge queue has them
+saved. On a miss, and in every other run, CI downloads the exact pinned release
+archive with bounded retries and timeouts, verifies its SHA-256 before extraction, accepts only the
 expected regular archive member, and installs it with an explicit mode. Before
 use, including after a cache restore, CI verifies the installed binary SHA-256
 and reported version. The trusted publisher repeats those checks before saving

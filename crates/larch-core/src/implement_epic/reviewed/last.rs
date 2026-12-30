@@ -19,6 +19,9 @@ pub struct LastReading {
     /// The head of each PR that a review or check read last, whole and
     /// uncontradicted. A PR a round had only as merged was not read in it.
     pub heads: Vec<Option<String>>,
+    /// The commit the diff of that reading started at, where its round
+    /// recorded it.
+    pub bases: Vec<Option<String>>,
     /// The blocking findings, answered or not, that no check closed, as
     /// `<round>.<number>`, with `-decided` where the owner decided one. For a
     /// round with no list, or one that its reviewers' answers don't make,
@@ -32,14 +35,20 @@ pub struct LastReading {
 /// `reserved` gives the PRs, in order, that a round was reserved for, or none.
 #[must_use]
 pub fn last_reading(step: &Step<'_>, reserved: impl Fn(u32) -> Vec<String>) -> LastReading {
+    let (heads, bases) = last_heads(step, &reserved).into_iter().unzip();
     LastReading {
-        heads: last_heads(step, &reserved),
+        heads,
+        bases,
         open: left_open(step, &reserved),
     }
 }
 
-fn last_heads(step: &Step<'_>, reserved: &impl Fn(u32) -> Vec<String>) -> Vec<Option<String>> {
-    let mut heads = vec![None; step.prs.len()];
+/// The head and the base of each PR's last reading.
+fn last_heads(
+    step: &Step<'_>,
+    reserved: &impl Fn(u32) -> Vec<String>,
+) -> Vec<(Option<String>, Option<String>)> {
+    let mut heads = vec![(None, None); step.prs.len()];
     let names: Vec<String> = step.files.keys().cloned().collect();
     let (Ok(rows), Ok(())) = (step.rows(), Local::call_made(step, &names)) else {
         return heads;
@@ -55,8 +64,13 @@ fn last_heads(step: &Step<'_>, reserved: &impl Fn(u32) -> Vec<String>) -> Vec<Op
             continue;
         };
         for (pr, read) in prs.iter().zip(read).filter(|(_, read)| read != "-") {
-            if let Some(at) = step.prs.iter().position(|own| own == pr) {
-                heads[at].get_or_insert(read);
+            if let Some(at) = step.prs.iter().position(|own| own == pr)
+                && heads[at].0.is_none()
+            {
+                let record = inputs::of_round(step.files, round).ok().flatten();
+                let mut own = record.iter().flat_map(|record| &record.prs);
+                let base = own.find(|own| own.reference == *pr);
+                heads[at] = (Some(read), base.map(|own| own.base.clone()));
             }
         }
     }
@@ -257,6 +271,12 @@ mod tests {
         let mut checked = whole.clone();
         check(&mut checked, &"b".repeat(40));
         assert_eq!(left(&checked), Vec::<String>::new());
+        // Two lists with those numbers: nothing tells which one it checked.
+        let two = "## 1. blocking: the job unit failed\n\n## 2. blocking: the job doc failed\n";
+        let mut unclear = whole;
+        unclear.insert(JOB.0.to_owned(), two.to_owned());
+        check(&mut unclear, &"b".repeat(40));
+        assert_eq!(left(&unclear), ["1.1", "1.2", "2.1", "2.2", "round-3"]);
     }
 
     /// A list that leaves out what a reviewer raised hides none of it.

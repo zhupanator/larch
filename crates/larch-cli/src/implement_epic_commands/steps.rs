@@ -2682,6 +2682,32 @@ pub fn waiting_settle(args: &WaitingSettleArgs) -> Verb {
     Ok(Outcome::ok(vec![format!("settled {}", row.reference)]))
 }
 
+/// Refuse to settle `reference`, whose recorded answer accepts what merged of
+/// `step` (#10275), but as withdrawn and before it ended the step.
+fn keep_acceptance(
+    run: &Run,
+    reference: &str,
+    step: &str,
+    withdrawn: Option<&str>,
+) -> Result<(), String> {
+    if withdrawn.is_none_or(|why| why.trim().is_empty()) {
+        return Err(format!(
+            "waiting-settle refused: {reference} accepts a merge no reviewer read: `settle-merged --step {step}` settles it, or --withdrawn <why> takes the question back"
+        ));
+    }
+    let table = run.table()?;
+    let ended = table.get(step).is_some_and(|step| {
+        let mut entries = unreviewed::all(&step.note);
+        entries.any(|entry| entry.question == reference)
+    });
+    if ended {
+        return Err(format!(
+            "waiting-settle refused: {reference} already ended {step}: `settle-merged --step {step}` finishes it"
+        ));
+    }
+    Ok(())
+}
+
 /// Protocol 2's `waiting-settle` (#9159): a question row's answer is the
 /// operator's words `loop-answer` recorded in the loop's `answered.tsv`,
 /// taken and marked used under the loop's ledger lock; `--answer` is
@@ -2737,11 +2763,7 @@ pub fn settle_two(
         let accepts = answer.is_some_and(says_accept_unread);
         let accepted = unreviewed::asks_of(&row.why).filter(|_| accepts);
         if let Some(step) = accepted {
-            if withdrawn.is_none_or(|why| why.trim().is_empty()) {
-                return Err(format!(
-                    "waiting-settle refused: {reference} accepts a merge no reviewer read: `settle-merged --step {step}` settles it, or --withdrawn <why> takes the question back"
-                ));
-            }
+            keep_acceptance(run, reference, step, withdrawn)?;
             super::operator_answers::mark_withdrawn(run, &row)?;
         }
         if row.kind == WaitingKind::Person {

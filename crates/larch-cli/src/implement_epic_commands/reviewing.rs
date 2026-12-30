@@ -50,27 +50,6 @@ pub(super) fn replaced(step: &Step, prs: &[String], heads: &[String]) -> Option<
     })
 }
 
-/// Fetch the round files of the step `name` from `prs`, naming and logging
-/// each comment that was skipped.
-///
-/// # Errors
-/// As [`round_files::fetch_step`].
-pub(super) async fn fetch_named(
-    forge: &dyn RunForge,
-    run: &Run,
-    name: &str,
-    prs: &[String],
-) -> Result<(), String> {
-    let lines = round_files::fetch_step(forge, run, name, prs).await?;
-    for line in lines.iter().filter(|line| line.starts_with("skipped ")) {
-        eprintln!("{line}");
-        if let Err(why) = steps::note_once(run, name, line) {
-            eprintln!("{why}");
-        }
-    }
-    Ok(())
-}
-
 /// Judge `step` landing `heads` on `prs`. With `fetch`, a step whose files
 /// show no review, or that holds carried copies of round or session files,
 /// has its round files fetched from all its PRs first; a marked comment by
@@ -101,7 +80,13 @@ pub(super) async fn gate(
         let names: Vec<String> = files.keys().cloned().collect();
         let ran = rounds::review_rounds(&names, |name| files.get(name).cloned());
         if ran.is_empty() || round_files::carries_counted(&dir) {
-            fetch_named(forge, run, &step.name, prs).await?;
+            let lines = round_files::fetch_step(forge, run, &step.name, prs).await?;
+            for line in lines.iter().filter(|line| line.starts_with("skipped ")) {
+                eprintln!("{line}");
+                if let Err(why) = steps::note_once(run, &step.name, line) {
+                    eprintln!("{why}");
+                }
+            }
         }
     }
     let (files, usage, recheck, strays) = inputs(step, &dir)?;

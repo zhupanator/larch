@@ -14,7 +14,7 @@ use super::{
     named_step,
     operator_answers::{settle_question, withdrawn},
     recording::StateLock,
-    recovering, reviewing, round_inputs,
+    recovering, reviewing, round_files, round_inputs,
     steps::{keep_count, note_once, post_comment_once, settle_reads, write_status},
     unfinished,
     waitlist::{ask_once_locked, finish_ask, log_missing},
@@ -67,6 +67,10 @@ pub fn settle_at(run: &Run, name: &str, pace: &Pace) -> Verb {
         free(run, name).map_err(refused)?;
         let read = with_forge(&run.epic(), async |forge, _| read(forge, run, &step).await)
             .map_err(refused)?;
+        for line in &read.skipped {
+            eprintln!("{line}");
+            note_once(run, name, line)?;
+        }
         let row = ask(run, &step, &read.facts, &mut lines).map_err(refused)?;
         if !answered(run, name, &row, Some((&step, &read)), pace)? {
             lines.push(format!(
@@ -100,6 +104,8 @@ struct Read {
     facts: Facts,
     /// What the step's files showed.
     reading: LastReading,
+    /// The comments the fetch skipped, one line each.
+    skipped: Vec<String>,
 }
 
 /// What merged of `step`, and what no reviewer read of it.
@@ -136,9 +142,10 @@ async fn read(forge: &dyn RunForge, run: &Run, step: &Step) -> Result<Read, Stri
         }
     }
     // This session may lack rounds, a fetch cut short having left some.
-    reviewing::fetch_named(forge, run, name, &step.mr).await?;
+    let mut skipped = round_files::fetch_step(forge, run, name, &step.mr).await?;
+    skipped.retain(|line| line.starts_with("skipped "));
     let heads: Vec<String> = changes.iter().map(|change| change.head.clone()).collect();
-    let verdict = reviewing::gate(forge, run, step, &step.mr, &heads, true).await?;
+    let verdict = reviewing::gate(forge, run, step, &step.mr, &heads, false).await?;
     let dir = run.step_dir(name)?;
     let files = round_inputs::verified(forge, run, name, &dir, &[]).await?;
     let whole = round_inputs::complete(forge, run, name, &dir, &files).await?;
@@ -156,10 +163,11 @@ async fn read(forge: &dyn RunForge, run: &Run, step: &Step) -> Result<Read, Stri
     };
     let reading = reviewing::last_reading(run, step)?;
     let mut merges = Vec::new();
-    for (change, read) in changes.iter().zip(&reading.heads) {
-        let (pr, read) = (&change.reference, read.as_deref());
-        let unread = unread(forge, pr, change, read).await?;
-        merges.push(Merge::new(pr, &change.head, read, &unread));
+    for (at, change) in changes.iter().enumerate() {
+        let read = reading.heads[at].as_deref();
+        let whole = reading.bases[at].as_deref().zip(read);
+        let unread = unread(forge, change, whole).await?;
+        merges.push(Merge::new(&change.reference, &change.head, read, &unread));
     }
     let mut facts = Facts {
         issue,
@@ -170,37 +178,37 @@ async fn read(forge: &dyn RunForge, run: &Run, step: &Step) -> Result<Read, Stri
     if facts.all_read() {
         facts.gate = Some(why);
     }
-    Ok(Read { facts, reading })
+    Ok(Read {
+        facts,
+        reading,
+        skipped,
+    })
 }
 
-/// The commits of `pr` past the head `read`, or all of them, less those that
-/// its target had.
+/// The commits that merged with `change`, less those its last reading had in
+/// its diff, from its base to its head. All of them without a reading, or when
+/// its round recorded no base: the target may have been another one then.
 async fn unread(
     forge: &dyn RunForge,
-    pr: &str,
     change: &ChangeRequest,
-    read: Option<&str>,
+    reading: Option<(&str, &str)>,
 ) -> Result<Vec<String>, String> {
+    let (pr, head) = (&change.reference, change.head.as_str());
     let project = project_of(pr).ok_or_else(|| format!("{pr} names no project"))?;
-    let head = change.head.as_str();
-    let past = async |from: &str| {
-        let commits = forge.commits_between(project, from, head).await;
+    let between = async |from: &str, to: &str| {
+        let commits = forge.commits_between(project, from, to).await;
         commits.map_err(|error| format!("the commits of {pr} can't be read: {error}"))
     };
-    if read.is_some_and(|read| read.eq_ignore_ascii_case(head)) {
-        return Ok(Vec::new());
-    }
-    let mut unread = match (read, &change.base_commit) {
-        (Some(read), Some(base)) => {
-            let own = past(base).await?;
-            let mut commits = past(read).await?;
-            commits.retain(|commit| own.contains(commit));
-            commits
+    let base = change.base_commit.as_deref();
+    let base = base.ok_or_else(|| format!("merged {pr} has no recorded base commit"))?;
+    let mut unread = between(base, head).await?;
+    if let Some((base, read)) = reading {
+        let seen = between(base, read).await?;
+        unread.retain(|commit| !seen.contains(commit));
+        if read.eq_ignore_ascii_case(head) {
+            return Ok(unread);
         }
-        (Some(from), None) => past(from).await?,
-        (None, Some(base)) => past(base).await?,
-        (None, None) => return Err(format!("merged {pr} has no recorded base commit")),
-    };
+    }
     // Another head than the one read is never shown as read.
     if unread.is_empty() {
         unread.push(head.to_owned());

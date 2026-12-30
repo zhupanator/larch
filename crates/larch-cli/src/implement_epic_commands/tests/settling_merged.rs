@@ -15,6 +15,7 @@ mod settling_merged_tests {
     use larch_core::implement_epic::{
         blocks, checks,
         forge::{ChangeState, ForgeKind},
+        inputs::{Inputs, PrInput, SORTING},
         origins::Input,
         table::{Review, StateTable, Step, StepKind, StepState},
     };
@@ -30,8 +31,8 @@ mod settling_merged_tests {
 
     /// A loop's run with `s1` in review on PR 7. Round 1 read `aaa…`, round 2,
     /// a check, held finding 1 open at `bbb…`, and the PR merged by hand at
-    /// `ddd…` with two commits past it. `s2` waits for `s1`. Its rounds have no
-    /// `inputs-<n>.md`, as an earlier larch left them.
+    /// `ddd…` with two commits past it. `s2` waits for `s1`. Both rounds
+    /// recorded the base `eee…`.
     struct Fixture {
         looped: Loop,
         run: Run,
@@ -74,10 +75,10 @@ mod settling_merged_tests {
             change.state = ChangeState::Merged;
             change.merge_commit = Some(sha('9'));
             change.base_commit = Some(sha('e'));
-            // The target's commit `f…` came in with a merge: it is not the PR's.
-            for (from, commits) in [('b', "cdf"), ('e', "abcd")] {
+            // From `fff…`, another target, one more commit merged.
+            for (from, to, commits) in [('e', 'b', "ab"), ('e', 'd', "abcd"), ('f', 'd', "9abcd")] {
                 state.histories.insert(
-                    format!("{app}:{}...{}", sha(from), sha('d')),
+                    format!("{app}:{}...{}", sha(from), sha(to)),
                     commits.chars().map(sha).collect(),
                 );
             }
@@ -106,6 +107,44 @@ mod settling_merged_tests {
             );
             let list = "## 1. blocking: it loses a row\nFix 1a: keep it\nsettled: accepted\n";
             self.file("findings-1.md", &format!("heads: {heads}\n\n{list}"));
+            self.record(1, heads);
+        }
+
+        /// Record round `round`'s inputs: `heads`, `-` for a merged PR, each
+        /// read from the base `eee…`.
+        fn record(&self, round: u32, heads: &str) {
+            let prs = self.row("s1").mr.into_iter().zip(heads.split(','));
+            let prs = prs.map(|(reference, head)| PrInput {
+                reference,
+                merged: head == "-",
+                head: head.to_owned(),
+                base: if head == "-" {
+                    "-".to_owned()
+                } else {
+                    sha('e')
+                },
+                source_project: self.app.to_owned(),
+                source_branch: "2-leaf".to_owned(),
+                target: "main".to_owned(),
+                target_revision: sha('e'),
+                merge_commit: if head == "-" {
+                    sha('9')
+                } else {
+                    "-".to_owned()
+                },
+            });
+            let record = Inputs {
+                step: "s1".to_owned(),
+                round,
+                role: if round == 1 { "review" } else { "check" }.to_owned(),
+                source: (round > 1).then_some(1),
+                panel: vec!["codex".to_owned()],
+                prs: prs.collect(),
+                ..Inputs::default()
+            };
+            // A round of before #9990: its findings need no sorting.
+            let text = record.text().replace(&format!("{SORTING}\n"), "");
+            self.file(&Inputs::file(round), &text);
         }
 
         /// Round 2, codex's check of round 1, read `heads`; `checks merge`
@@ -124,6 +163,7 @@ mod settling_merged_tests {
             });
             let list = checks::merge(1, 2, &["codex".to_owned()], &files.into()).expect("check");
             self.file("findings-2.md", &list.text);
+            self.record(2, heads);
         }
 
         fn file(&self, name: &str, text: &str) {
@@ -176,10 +216,11 @@ mod settling_merged_tests {
 
         /// Refused with `why`, nothing changed.
         fn refuses(&self, why: &str) {
-            let before = self.all();
+            let log = || fs::read(self.dir().join("log.md")).ok();
+            let before = (self.all(), log());
             let refused = self.settle().expect_err("refused");
             assert!(refused.contains(why), "{refused}");
-            assert_eq!(self.all(), before, "{refused}");
+            assert_eq!((self.all(), log()), before, "{refused}");
         }
 
         /// The owner hands back `verdict`, and `record` takes it.
@@ -375,6 +416,9 @@ mod settling_merged_tests {
                 fs::remove_file(fixture.dir().join(name)).expect("check");
             }
             reviewed_at(&fixture.dir(), &sha('d'));
+            for round in [1, 2] {
+                fs::remove_file(fixture.dir().join(Inputs::file(round))).expect("record");
+            }
             fixture.refuses("a review agreed to all that merged");
         }
     }
@@ -414,6 +458,33 @@ mod settling_merged_tests {
         );
     }
 
+    /// What was read counts by the diff it was read in: a PR moved to another
+    /// target merged more than that. A round that recorded no base, as an
+    /// earlier larch left it, shows no commit to have been read.
+    #[test]
+    fn a_commit_outside_the_diff_that_was_read_is_unread() {
+        let fixture = Fixture::new(ForgeKind::GitLab);
+        let asks = |unread: &str| {
+            lines(fixture.settle());
+            let why = fixture.run.waiting().expect("waiting").pop();
+            let why = why.expect("a question").why;
+            assert!(why.contains(&format!("read: {unread} (")), "{why}");
+        };
+        let short = |commits: &str| -> String {
+            let commits = commits.chars().map(|commit| commit.to_string().repeat(12));
+            commits.collect::<Vec<_>>().join(",")
+        };
+        let mut state = fixture.looped.world.forge.state();
+        let change = state.changes.get_mut(&fixture.pr).expect("pr");
+        change.base_commit = Some(sha('f'));
+        drop(state);
+        asks(&short("9cd"));
+        for round in [1, 2] {
+            fs::remove_file(fixture.dir().join(Inputs::file(round))).expect("record");
+        }
+        asks(&short("9abcd"));
+    }
+
     /// A settle cut short after the step's row, or before the comment, is
     /// finished by the next.
     #[test]
@@ -428,6 +499,8 @@ mod settling_merged_tests {
         assert_eq!(fixture.row("s1").state, StepState::Done);
         // As if it had stopped before the question left the list.
         fixture.run.save_waiting(&waiting).expect("waiting");
+        let late = steps::settle_two(&fixture.run, "q1", None, Some("late"), &Pace::fake(0));
+        assert!(late.expect_err("ended").contains("already ended s1"));
         forge.state().denied.remove("post_comment");
         // The operator's word closes no issue but the one it was about.
         let mut table = fixture.run.table().expect("table");

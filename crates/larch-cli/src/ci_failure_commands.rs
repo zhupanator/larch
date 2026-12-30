@@ -658,6 +658,7 @@ async fn read_main_health(
     if !is_good || query.workflow != MAIN_HEALTH_DEFAULT_WORKFLOW {
         return status;
     }
+    let usual = usize::try_from(MAIN_HEALTH_RUN_LIST_LIMIT).unwrap_or(usize::MAX);
     for workflow in &WORKFLOWS[1..] {
         let filters = WorkflowRunFilters {
             branch: Some(query.base_branch.clone()),
@@ -666,7 +667,7 @@ async fn read_main_health(
             status: None,
             commit: None,
             // Its last result can lie behind some runs that are under way.
-            limit: query.limit.max(MAIN_HEALTH_RUN_LIST_LIMIT),
+            limit: query.limit.max(usual),
         };
         let runs = service
             .list_workflow_runs(&query.repository, &filters, cancellation)

@@ -679,6 +679,22 @@ pub fn decide(claim: &Claim, reading: Reading<'_>, me: &Me<'_>) -> Decision {
     {
         next.add(red, keys, contained, me.incident);
     }
+    // Where a workflow has no run any more, nothing proves the repair, so a
+    // record that nobody keeps ends without a proof.
+    let is_lost = |incident: &Incident| {
+        let mut names = incident.workflows.keys();
+        matches!(reading, Reading::Green(proofs) if names.any(|name| !proofs.contains_key(name)))
+    };
+    if free
+        && matches!(next.repair, Repair::Verifying { .. })
+        && next
+            .incidents
+            .iter()
+            .any(|one| one.in_repair && is_lost(one))
+    {
+        next.repair = Repair::Working;
+        next.renew_branch();
+    }
     let mut resolved = Vec::new();
     let mut unproven = Vec::new();
     let held = if mine { Answer::Mine } else { Answer::Claimed };
@@ -719,7 +735,7 @@ pub fn decide(claim: &Claim, reading: Reading<'_>, me: &Me<'_>) -> Decision {
             unproven = next
                 .incidents
                 .extract_if(.., |incident| {
-                    (free && incident.merge_commits.is_empty())
+                    (free && (incident.merge_commits.is_empty() || is_lost(incident)))
                         || ((free || verified) && incident.is_beyond_proof())
                 })
                 .collect();
@@ -823,6 +839,18 @@ mod tests {
                 "{workflows:?} {second:?}"
             );
             assert_eq!(green.answer, answer, "{workflows:?} {second:?}");
+            // Somebody else, once the owner is gone.
+            let is_lost = workflows.len() == 2 && second.is_none();
+            let later = super::decide(&claim, super::Reading::Green(&proofs), &me(B, 500));
+            assert_eq!(
+                !later.unproven.is_empty(),
+                is_lost,
+                "{workflows:?} {second:?}"
+            );
+            if is_lost {
+                assert_eq!(later.answer, Answer::Green);
+                assert_eq!(later.record.expect("a record").owner, None);
+            }
         }
     }
 

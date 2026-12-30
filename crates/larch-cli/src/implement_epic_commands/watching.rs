@@ -1371,10 +1371,10 @@ pub fn context(args: &ContextArgs) -> Verb {
     let dir = find_transcripts(&run, args.transcripts.as_deref())?;
     let steps = step_names(&run)?;
     let rows = read_agents_in(&agent_files(&dir).0, &pricing(&run, &settings)?, &steps);
-    let line = if !args.driver {
-        measure_tiered(&rows, description, context_tiers(env_var)?, limit, &steps)
-    } else {
+    let line = if args.driver {
         measure(&rows, description, limit)
+    } else {
+        measure_tiered(&rows, description, context_tiers(env_var)?, limit, &steps)
     }
     .ok_or_else(|| format!("no agent described `{description}`"))?;
     // The first drain's time and context are kept, once.

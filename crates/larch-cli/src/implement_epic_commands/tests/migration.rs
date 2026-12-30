@@ -320,15 +320,14 @@ pub(in crate::implement_epic_commands::tests) mod migration_tests {
             assert_eq!(migrated.printed()[..2], answered(kind));
             assert_eq!(body(&looped), before);
             assert!(!looped.dir().join("migration.md").exists());
-            let state = looped.world.forge.state();
+            let calls = looped.world.forge.state().calls.clone();
             assert!(
-                state.calls.iter().all(|call| !call.contains("write")
+                calls.iter().all(|call| !call.contains("write")
                     && !call.contains("post")
                     && !call.contains("create")
                     && !call.starts_with("comment ")
                     && !call.starts_with("status ")),
-                "{:?}",
-                state.calls
+                "{calls:?}"
             );
         }
     }
@@ -376,9 +375,11 @@ pub(in crate::implement_epic_commands::tests) mod migration_tests {
             let unfolded = block_on(parts::unfold(looped.world.dyn_forge(), looped.epic, &after))
                 .expect("unfold");
             assert!(unfolded.contains("\nk5\tperson\t"), "{unfolded}");
-            let forge = looped.world.forge.state();
-            let comments = forge.issues[looped.epic].comments.iter();
-            for text in comments.map(|comment| &comment.body).chain([&unfolded]) {
+            let comments = looped.world.forge.state().issues[looped.epic]
+                .comments
+                .clone();
+            let comments = comments.iter().map(|comment| &comment.body);
+            for text in comments.chain([&unfolded]) {
                 assert!(
                     !text.contains("/Users/") && !text.contains(&token),
                     "{text}"

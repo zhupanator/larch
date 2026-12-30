@@ -44,7 +44,7 @@ const STEP_PROG: &str = "cli.py implement run-step-checks";
 const STEP_USAGE: &str = "usage: cli.py implement run-step-checks [-h] --site SITE\n                                        [--commit-site COMMIT_SITE]\n                                        [--forked-target {true,false}]\n                                        [--rebase-checkpoint-4r]\n                                        [--bgjob-child]\n                                        [--merge-result-env MERGE_RESULT_ENV]\n                                        [--repo-root REPO_ROOT]\n                                        [--launch-head LAUNCH_HEAD]\n                                        [--launch-fp LAUNCH_FP]\n                                        [--launch-schema LAUNCH_SCHEMA]\n";
 const STEP_HELP: &str = "usage: cli.py implement run-step-checks [-h] --site SITE\n                                        [--commit-site COMMIT_SITE]\n                                        [--forked-target {true,false}]\n                                        [--rebase-checkpoint-4r]\n                                        [--bgjob-child]\n                                        [--merge-result-env MERGE_RESULT_ENV]\n                                        [--repo-root REPO_ROOT]\n                                        [--launch-head LAUNCH_HEAD]\n                                        [--launch-fp LAUNCH_FP]\n                                        [--launch-schema LAUNCH_SCHEMA]\n\noptions:\n  -h, --help            show this help message and exit\n  --site SITE\n  --commit-site COMMIT_SITE\n  --forked-target {true,false}\n  --rebase-checkpoint-4r\n  --bgjob-child\n  --merge-result-env MERGE_RESULT_ENV\n  --repo-root REPO_ROOT\n  --launch-head LAUNCH_HEAD\n  --launch-fp LAUNCH_FP\n  --launch-schema LAUNCH_SCHEMA\n";
 
-const ADAPT_TIMEOUT: Duration = Duration::from_secs(600);
+pub const ADAPT_TIMEOUT: Duration = Duration::from_secs(600);
 const ADAPT_GRACE: Duration = Duration::from_secs(5);
 const ADAPT_OUTPUT_LIMIT: usize = 256 * 1024;
 const WORKER_DEADLINE_MARGIN_SECONDS: u64 = 120;
@@ -1640,6 +1640,8 @@ mod tests {
         )
         .expect("child");
         assert_eq!(code, std::process::ExitCode::SUCCESS);
+        let merged = fs::read_to_string(&merge).expect("merge env");
+        assert!(merged.contains("NEXT_ACTION=continue\n"), "{merged}");
         clear_hooks();
     }
 

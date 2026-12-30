@@ -108,6 +108,7 @@ fn step2_dispatch_relays_the_claude_fallback_envelope_with_edit_authority() {
 
     assert_eq!(code, 0, "stdout: {stdout}\nstderr: {stderr}");
     assert_eq!(kv(&stdout, "STATUS"), "claude_fallback");
+    assert_eq!(stdout.matches("STATUS=").count(), 1, "stdout: {stdout}");
     assert_eq!(
         kv(&stdout, "ORCHESTRATOR_EDIT_AUTHORITY"),
         "allowed",

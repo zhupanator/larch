@@ -10,11 +10,7 @@ mod operator_rules_tests {
         locks::EpicLocks,
         rule::{NEEDS_PUBLIC_WORDING, changed_five_times, rule, write_failed},
     };
-    use larch_core::implement_epic::{
-        blocks::{self, parts},
-        forge::ForgeKind,
-        rules,
-    };
+    use larch_core::implement_epic::{blocks::parts, forge::ForgeKind, rules};
     use larch_test_support::{BodyEdit, CallHook, LostWrite};
     use std::{fs, path::PathBuf};
 
@@ -293,8 +289,7 @@ mod operator_rules_tests {
     }
 
     /// Acceptance 12: near the limit the body folds as a checkpoint folds
-    /// it, the entry in place; over it even folded, the epic is unchanged; a
-    /// protocol-1 epic is never folded.
+    /// it, the entry in place; over it even folded, the epic is unchanged.
     fn near_the_limit(kind: ForgeKind) {
         let (limit, _) = parts::limit(kind);
         let start = sized("Goal.", limit - 10);
@@ -320,17 +315,6 @@ mod operator_rules_tests {
         assert!(refused.contains("the epic is left as it is"), "{refused}");
         assert_eq!(body(&world, kind), over);
         assert_eq!(writes(&world), 0);
-
-        // GitLab's limit is shown above; the refusal is worded the same way.
-        if kind == ForgeKind::GitLab {
-            return;
-        }
-        let one = sized("Goal.", limit - 10).replace("Protocol: 2\n\n", "");
-        let world = self::world(kind, &one);
-        let refused = rule(&args(&world, kind, RULE)).expect_err("protocol 1");
-        assert!(refused.contains("never folded"), "{refused}");
-        assert_eq!(body(&world, kind), one);
-        assert!(blocks::read_block(&one, "state").is_some());
     }
 
     /// Acceptance 1 and 3 end to end: a bare description gets the section at

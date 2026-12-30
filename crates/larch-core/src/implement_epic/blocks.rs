@@ -438,8 +438,9 @@ pub fn read_state(body: &str) -> Result<Option<DurableState>, String> {
 }
 
 /// Refuse an epic whose `body` holds the records of a protocol this larch
-/// doesn't write: larch 58's, protocol 1, or a newer larch's. A body with no
-/// state block passes, and one whose block is folded is judged as it is.
+/// doesn't write: larch 58's, protocol 1, or a newer larch's.
+///
+/// A body with no state block passes, and one whose block is folded is judged as it is.
 ///
 /// # Errors
 /// That refusal.

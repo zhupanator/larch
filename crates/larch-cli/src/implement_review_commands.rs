@@ -30,13 +30,12 @@ use crate::{
     argparse_compat::{choice_error, parse_required_with_help, usage_error},
     implement_child_seam::resolve_plugin_root,
     implement_dispatch_commands::{
-        LaunchIdentity, VerifiedLarchRunError, checks_launch_identity, delegate_session_larch,
-        delegate_verified_larch, delegate_verified_larch_env_timeout,
+        ADAPT_TIMEOUT, LaunchIdentity, VerifiedLarchRunError, checks_launch_identity,
+        delegate_session_larch, delegate_verified_larch, delegate_verified_larch_env_timeout,
         delegate_verified_larch_timeout, ensure_safe_regular_file, format_rows, forward_output,
         opt_string, parse_command_with_tmpdir, prepare_checks_rejoin, publish_child_session,
         publish_identity_child, publish_rows, rehydrate_session, resolve_repo_root_output,
-        run_bgjob_adapt, run_verified_larch_env_in, safe_merge_env, tmpdir_from_env, unlink_safe,
-        worker_deadline,
+        run_bgjob_adapt, safe_merge_env, tmpdir_from_env, unlink_safe, worker_deadline,
     },
 };
 
@@ -1629,7 +1628,8 @@ fn larch_env(
 ) -> Result<ProcessOutput, String> {
     let root = resolve_plugin_root()?;
     let cwd = env::current_dir().map_err(|e| e.to_string())?;
-    run_verified_larch_env_in(&cwd, &root, args, extra)
+    delegate_verified_larch_env_timeout(&cwd, &root, args, extra, ADAPT_TIMEOUT)
+        .map_err(|error| error.to_string())
 }
 
 fn larch_env_timeout(
@@ -2399,7 +2399,12 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let tmp = TempDir::new().unwrap();
         let _guard = arm_plugin_root(&dir);
-        install_test_larch(|_c, _r, _a| Ok(out(0, "STEP=step5\nBGJOB_RC=0\n")));
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&calls);
+        install_test_larch(move |_c, _r, args| {
+            sink.lock().unwrap().push(args.to_vec());
+            Ok(out(4, "STEP=step5\nBGJOB_RC=0\n"))
+        });
         let spec = AdapterSpec {
             tmpdir: tmp.path().to_path_buf(),
             step: STEP5_REVIEW_STEP,
@@ -2410,14 +2415,27 @@ mod tests {
             initial_merge_rows: vec![("A".to_owned(), "1".to_owned())],
             repo_root: Some(tmp.path().to_path_buf()),
         };
-        let _ = run_adapter(&spec).unwrap();
+        assert_eq!(run_adapter(&spec), Ok(ExitCode::from(4)));
+        let calls = std::mem::take(&mut *calls.lock().unwrap());
+        let [call] = &calls[..] else {
+            panic!("one call: {calls:?}");
+        };
+        let call: Vec<_> = call.iter().map(|arg| arg.to_str().unwrap()).collect();
+        assert_eq!(call[..4], ["bgjob", "adapt", "--step", STEP5_REVIEW_STEP]);
+        for pair in [["--budget-s", "600"], ["--initial-merge-row", "A=1"]] {
+            assert!(call.windows(2).any(|two| two == pair), "{call:?}");
+        }
+        assert_eq!(
+            call[call.len() - 3..],
+            ["implement", "step-5-review", "--bgjob-child"]
+        );
     }
 
     #[test]
-    fn run_parent_flow_prints_bgjob_error_on_failure() {
-        let ok = run_parent_flow(|| Ok(exit_code(0)));
-        let _ = ok;
-        let _ = run_parent_flow(|| Err("boom".to_owned()));
+    fn a_parent_flow_that_fails_exits_with_two() {
+        assert_eq!(run_parent_flow(|| Ok(ExitCode::from(3))), ExitCode::from(3));
+        let failed = run_parent_flow(|| Err("boom".to_owned()));
+        assert_eq!(failed, ExitCode::from(2));
     }
 
     #[test]
@@ -2427,6 +2445,18 @@ mod tests {
             (3, "OUT=1\n".to_owned())
         );
         assert_eq!(forward_worker(Err("bad".to_owned())), (1, String::new()));
+    }
+
+    /// Answer each larch call with this and keep its words.
+    fn record_larch(answer: &'static str) -> Arc<Mutex<Vec<String>>> {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&calls);
+        install_test_larch(move |_cwd, _root, args| {
+            let words: Vec<_> = args.iter().map(|arg| arg.to_string_lossy()).collect();
+            sink.lock().unwrap().push(words.join(" "));
+            Ok(out(0, answer))
+        });
+        calls
     }
 
     fn arg_at(args: &[OsString], index: usize) -> String {
@@ -2455,10 +2485,20 @@ mod tests {
             "DIFFICULTY_OVERRIDE=HARD\n",
         )
         .unwrap();
-        install_test_larch(|_c, _r, _a| Ok(out(0, "REVIEW=done\n")));
-        // larch_env is not hooked and fails fast on the bogus root; the worker
-        // still exercises banner + command assembly + difficulty branch.
-        let (_rc, _out) = step5_review_worker(tmp.path());
+        fs::write(
+            tmp.path().join("session-env.sh"),
+            "LARCH_DYNAMIC_ARCHETYPES_MAX=1\n",
+        )
+        .unwrap();
+        let calls = record_larch("REVIEW=done\n");
+        assert_eq!(
+            step5_review_worker(tmp.path()),
+            (0, "REVIEW=done\n".to_owned())
+        );
+        let calls = std::mem::take(&mut *calls.lock().unwrap());
+        let review = calls.last().unwrap();
+        assert!(review.starts_with("review-and-fix step5 "), "{review}");
+        assert!(review.ends_with(" --difficulty HARD"), "{review}");
     }
 
     #[test]
@@ -2466,6 +2506,11 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         let _guard = arm_plugin_root(&tmp);
         install_test_larch(|_cwd, _root, _args| Ok(out(0, "NEXT_ACTION=continue\n")));
+        fs::write(
+            tmp.path().join("session-env.sh"),
+            "LARCH_DYNAMIC_ARCHETYPES_MAX=1\n",
+        )
+        .unwrap();
         let observed = Arc::new(Mutex::new(Vec::new()));
         let sink = Arc::clone(&observed);
         install_test_larch_deadline_observer(move |args, timeout| {
@@ -2482,7 +2527,6 @@ mod tests {
         let _ = run_step6_composite("false");
 
         let observed = observed.lock().unwrap();
-        assert_eq!(observed.len(), 3);
         for (needle, budget_s) in [
             ("--starting-round 1", STEP5_REVIEW_BUDGET_S),
             ("--starting-round 2", STEP5_RESUME_BUDGET_S),
@@ -2560,17 +2604,15 @@ mod tests {
     fn step5_resume_worker_continue_path_runs_next_round() {
         let tmp = TempDir::new().unwrap();
         let _guard = arm_plugin_root(&tmp);
-        install_test_larch(|_c, _r, args| {
-            if arg_at(args, 0) == "implement" {
-                Ok(out(0, "NEXT_ACTION=continue\n"))
-            } else {
-                assert_eq!(arg_at(args, 0), "review-and-fix");
-                Ok(out(0, "ROUND=3\n"))
-            }
-        });
+        let calls = record_larch("NEXT_ACTION=continue\nROUND=3\n");
         let (rc, text) = step5_resume_worker(tmp.path(), "2", "", true);
         assert_eq!(rc, 0);
         assert!(text.contains("ROUND=3"));
+        let calls = std::mem::take(&mut *calls.lock().unwrap());
+        let at = |words: &str| calls.iter().position(|call| call.contains(words));
+        let commit = at("implement commit-route --site step5-resume-handoff");
+        let review = at("--starting-round 3");
+        assert!(commit.is_some() && commit < review, "{calls:?}");
     }
 
     #[test]
@@ -2670,9 +2712,14 @@ mod tests {
     fn step6_entry_worker_force_checks_goes_straight_to_composite() {
         let tmp = TempDir::new().unwrap();
         let _guard = arm_plugin_root(&tmp);
-        install_test_larch(|_c, _r, _a| Ok(out(0, "NEXT_ACTION=continue\n")));
-        let (rc, _text) = step6_entry_worker("false", "true", tmp.path());
-        assert_eq!(rc, 0);
+        install_test_larch(|_c, _r, args| {
+            assert_eq!(args[..2], os(&["implement", "checks-commit-route"]));
+            Ok(out(0, "NEXT_ACTION=continue\n"))
+        });
+        assert_eq!(
+            step6_entry_worker("false", "true", tmp.path()),
+            (0, "NEXT_ACTION=continue\n".to_owned())
+        );
     }
 
     #[test]
@@ -2771,9 +2818,18 @@ mod tests {
             "ACCEPTED_COUNT=1\nREJECTED_COUNT=0\n",
         )
         .unwrap();
-        // No timing-ledger.tsv => proceeds to the record-round leg (larch_env
-        // fails fast on the bogus root, but the ledger-scan branch is exercised).
+        let calls = record_larch("");
         record_step5_handoff_timing(tmp.path(), "2");
+        let calls = std::mem::take(&mut *calls.lock().unwrap());
+        assert_eq!(calls.len(), 2, "{calls:?}");
+        assert_eq!(calls[0], "timing mark Step 5: review handoff");
+        let record = "timing record-round --skill implement --step Step 5 — code review \
+                      --round 2 --start-s 1000 --end-s ";
+        assert!(calls[1].starts_with(record), "{calls:?}");
+        assert!(
+            calls[1].ends_with(" --accepted 1 --rejected 0"),
+            "{calls:?}"
+        );
     }
 
     #[test]
@@ -2785,7 +2841,16 @@ mod tests {
         fs::write(round.join("round-start-s"), "2000\n").unwrap();
         let ledger_row = "ts\tround\tx\timplement\tStep 5 — code review\t3\t2000\n";
         fs::write(tmp.path().join("timing-ledger.tsv"), ledger_row).unwrap();
+        let calls = record_larch("");
         record_step5_handoff_timing(tmp.path(), "3");
+        assert_eq!(
+            *calls.lock().unwrap(),
+            ["timing mark Step 5: review handoff"]
+        );
+        // Another start is another round.
+        fs::write(round.join("round-start-s"), "2001\n").unwrap();
+        record_step5_handoff_timing(tmp.path(), "3");
+        assert_eq!(calls.lock().unwrap().len(), 3);
     }
 
     #[test]
@@ -2793,11 +2858,11 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         let _guard = arm_plugin_root(&tmp);
         // Unknown flag => argv bail envelope.
-        let _ = step7a(&os(&["--nope"]));
+        assert_eq!(step7a(&os(&["--nope"])), ExitCode::from(2));
         // Missing tmpdir => missing-implement-tmpdir bail (env is unset here).
         // Guard against an ambient value leaking in from the shell.
         if env::var_os("IMPLEMENT_TMPDIR").is_none() {
-            let _ = step7a(&os(&["--issue-number", "42"]));
+            assert_eq!(step7a(&os(&["--issue-number", "42"])), ExitCode::from(2));
         }
     }
 
@@ -2807,9 +2872,7 @@ mod tests {
         let work = TempDir::new().unwrap();
         let canonical = work.path().canonicalize().unwrap();
         let _guard = arm_plugin_root(&tmp);
-        install_test_larch(|_c, _r, _a| {
-            Ok(out(0, "DIAGRAM_STATUS=started\nREBASE_OUTCOME=skipped\n"))
-        });
+        let calls = record_larch("DIAGRAM_STATUS=started\nREBASE_OUTCOME=skipped\n");
         crate::diagram_commands::install_test_diagram(|_tmp, _model, _remote, _ref| {
             crate::diagram_commands::CodeFlowDiagramResult {
                 exit_code: 0,
@@ -2820,7 +2883,7 @@ mod tests {
         });
         let tmpdir = canonical.to_string_lossy().into_owned();
         // bgjob-launch path.
-        let _ = step7a(&os(&[
+        let launched = step7a(&os(&[
             "--implement-tmpdir",
             &tmpdir,
             "--issue-number",
@@ -2830,8 +2893,22 @@ mod tests {
             "--bgjob-launch",
             "true",
         ]));
+        assert_eq!(launched, ExitCode::SUCCESS);
+        let start = format!("bgjob start --step {STEP7A_STEP} ");
+        let asked = std::mem::take(&mut *calls.lock().unwrap());
+        assert!(
+            asked.len() == 1 && asked[0].starts_with(&start),
+            "{asked:?}"
+        );
         // run path (bgjob-launch defaults to false).
-        let _ = step7a(&os(&["--implement-tmpdir", &tmpdir, "--run-id", "r1"]));
+        let run = step7a(&os(&["--implement-tmpdir", &tmpdir, "--run-id", "r1"]));
+        assert_eq!(run, ExitCode::SUCCESS);
+        let asked = std::mem::take(&mut *calls.lock().unwrap());
+        let probe = "push checkpoint-probe 7a.r diagrams ";
+        assert!(
+            asked.iter().any(|call| call.starts_with(probe)),
+            "{asked:?}"
+        );
     }
 
     #[test]

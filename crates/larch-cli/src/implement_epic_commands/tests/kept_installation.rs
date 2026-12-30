@@ -1635,7 +1635,18 @@ mod kept_installation_tests {
 
     fn migrating_args(kept: &Kept) -> crate::implement_epic_commands::MigrateArgs {
         let scratch = kept.scratch.display().to_string();
-        let line = ["x", "migrate", "--epic", kept.epic, "--scratch", &scratch];
+        let line = [
+            "x",
+            "migrate",
+            "--epic",
+            kept.epic,
+            "--scratch",
+            &scratch,
+            "--step",
+            "s1",
+            "--head",
+            "a/app#1=x",
+        ];
         match Line::try_parse_from(line).expect("migrate").verb {
             ImplementEpicCommand::Migrate(args) => args,
             _ => panic!("migrate"),
@@ -1858,7 +1869,17 @@ mod kept_installation_tests {
             stopped(&kept, None);
             let old = kept.last_id();
             let scratch = kept.scratch.display().to_string();
-            let migrate = ["migrate", "--epic", kept.epic, "--scratch", &scratch];
+            let migrate = [
+                "migrate",
+                "--epic",
+                kept.epic,
+                "--scratch",
+                &scratch,
+                "--step",
+                "s1",
+                "--head",
+                "a/app#1=x",
+            ];
             let record = |key: &str| {
                 why(&[
                     "record-session",
@@ -1997,7 +2018,7 @@ mod kept_installation_tests {
             body.clone_into(&mut state.issues.get_mut(kept.epic).expect("epic").body);
         };
         set(&body.replace("Protocol: 2", "Protocol: 1"));
-        says(move_to(&kept, &target), "is not protocol 2's");
+        says(move_to(&kept, &target), "is of protocol 1");
         set(&body);
         move_to(&kept, &target).expect("quiet");
     }

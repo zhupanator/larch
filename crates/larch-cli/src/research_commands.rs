@@ -921,7 +921,7 @@ mod tests {
         env,
         io::ErrorKind,
         net::TcpListener,
-        process::Command,
+        process::{Command, ExitCode},
         sync::mpsc,
         thread,
         time::{Duration, Instant},
@@ -1195,13 +1195,17 @@ mod tests {
     // ---------------------------------------------------------------------------
 
     #[test]
-    fn banner_entrypoint_covers_help_missing_and_emit() {
-        let _help = super::banner(&[OsString::from("--help")]);
-        let _missing = super::banner(&[]);
+    fn banner_entrypoint_never_fails() {
+        // A banner is a help for the reader: also without its file the run goes on.
+        assert_eq!(
+            super::banner(&[OsString::from("--help")]),
+            ExitCode::SUCCESS
+        );
+        assert_eq!(super::banner(&[]), ExitCode::SUCCESS);
         let dir = tempdir().expect("tempdir");
         let status = dir.path().join("lane.txt");
         std::fs::write(&status, "RESEARCH_A_STATUS=fallback_claude\n").expect("write");
-        let _emitted = super::banner(&[status.into_os_string()]);
+        assert_eq!(super::banner(&[status.into_os_string()]), ExitCode::SUCCESS);
     }
 
     #[test]

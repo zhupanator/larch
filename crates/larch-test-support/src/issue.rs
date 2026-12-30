@@ -25,12 +25,10 @@ use crate::{
 };
 
 const ISSUE_GRAPH_SNAPSHOT_SCHEMA: u32 = 1;
-const ISSUE_STDOUT_SNAPSHOT_SCHEMA: u32 = 1;
 const ISSUE_LIMIT: usize = 256;
 const ISSUE_EDGE_LIMIT: usize = 1024;
 const ISSUE_LABEL_LIMIT: usize = 64;
 const ISSUE_COMMENT_LIMIT: usize = 64;
-const ISSUE_STDOUT_FIELD_LIMIT: usize = 256;
 const REQUEST_HEADER_LIMIT: usize = 64 * 1024;
 const REQUEST_BODY_LIMIT: usize = 1024 * 1024;
 
@@ -296,57 +294,7 @@ impl IssueGraphSnapshot {
     }
 }
 
-/// One exact machine field captured from issue-domain stdout.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct IssueStdoutField {
-    pub key: String,
-    pub value: BoundedBytes,
-}
-
-/// Snapshot of issue-domain stdout: ordered exact machine fields and normalized prose.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct IssueStdoutSnapshot {
-    pub schema: u32,
-    pub fields: Vec<IssueStdoutField>,
-    pub fields_truncated: bool,
-    pub prose: BoundedBytes,
-}
-
-impl IssueStdoutSnapshot {
-    /// Capture issue stdout using the operation's temporary root and repository slug.
-    #[must_use]
-    pub fn capture(stdout: &[u8], root: &Path, repository_slug: &str) -> Self {
-        let mut fields = Vec::new();
-        let mut prose = Vec::new();
-        let mut fields_truncated = false;
-        for line in stdout.split_inclusive(|byte| *byte == b'\n') {
-            if let Some((key, value)) = stdout_field(line) {
-                if fields.len() < ISSUE_STDOUT_FIELD_LIMIT {
-                    fields.push(IssueStdoutField {
-                        key: String::from_utf8_lossy(key).into_owned(),
-                        value: BoundedBytes::new(&normalize_issue_text(
-                            value,
-                            root,
-                            repository_slug,
-                        )),
-                    });
-                } else {
-                    fields_truncated = true;
-                }
-            } else {
-                prose.extend_from_slice(line);
-            }
-        }
-        Self {
-            schema: ISSUE_STDOUT_SNAPSHOT_SCHEMA,
-            fields,
-            fields_truncated,
-            prose: BoundedBytes::new(&normalize_prose(&prose, root, repository_slug)),
-        }
-    }
-}
-
-/// Differential parity oracle for issue graph and stdout snapshots.
+/// Differential parity oracle for issue graph snapshots.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct IssueParityOracle;
 
@@ -400,37 +348,6 @@ impl IssueParityOracle {
             left.blocked_by_truncated,
             &right.blocked_by,
             right.blocked_by_truncated,
-        );
-        differences
-    }
-
-    /// Compare issue stdout snapshots without treating prose as machine fields.
-    #[must_use]
-    pub fn compare_stdout(
-        &self,
-        left: &IssueStdoutSnapshot,
-        right: &IssueStdoutSnapshot,
-    ) -> Vec<ParityDifference> {
-        let mut differences = Vec::new();
-        push_difference(
-            &mut differences,
-            "schema",
-            &left.schema.to_string(),
-            &right.schema.to_string(),
-        );
-        compare_graph_channel(
-            &mut differences,
-            "stdout.fields",
-            &left.fields,
-            left.fields_truncated,
-            &right.fields,
-            right.fields_truncated,
-        );
-        push_difference(
-            &mut differences,
-            "stdout.prose",
-            &bounded_summary(&left.prose),
-            &bounded_summary(&right.prose),
         );
         differences
     }
@@ -919,11 +836,6 @@ fn normalize_issue_text(input: &[u8], root: &Path, repository_slug: &str) -> Vec
     redact_issue_credentials(&normalized)
 }
 
-fn normalize_prose(input: &[u8], root: &Path, repository_slug: &str) -> Vec<u8> {
-    let normalized = normalize_issue_text(input, root, repository_slug);
-    replace_all(&normalized, b"\r\n", b"\n")
-}
-
 fn redact_issue_credentials(input: &[u8]) -> Vec<u8> {
     let redacted_lines = redact_matching_lines(input, &SENSITIVE_LINE_NEEDLES);
     redact_github_tokens(&redacted_lines)
@@ -952,26 +864,6 @@ fn redact_github_tokens(input: &[u8]) -> Vec<u8> {
 
 const fn github_token_byte(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-')
-}
-
-fn stdout_field(line: &[u8]) -> Option<(&[u8], &[u8])> {
-    let line = strip_line_ending(line);
-    let equals = line.iter().position(|byte| *byte == b'=')?;
-    let key = &line[..equals];
-    valid_stdout_key(key).then_some((key, &line[equals + 1..]))
-}
-
-fn strip_line_ending(line: &[u8]) -> &[u8] {
-    let line = line.strip_suffix(b"\n").unwrap_or(line);
-    line.strip_suffix(b"\r").unwrap_or(line)
-}
-
-fn valid_stdout_key(key: &[u8]) -> bool {
-    !key.is_empty()
-        && key[0].is_ascii_uppercase()
-        && key
-            .iter()
-            .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || *byte == b'_')
 }
 
 fn compare_execution(
@@ -1307,9 +1199,8 @@ mod tests {
     };
 
     use super::{
-        BoundedBytes, ExecutionSnapshot, IssueFixture, IssueGraph, IssueGraphSnapshot,
-        IssueGraphState, IssueParityOracle, IssueServiceExchange, IssueServiceStub,
-        IssueStdoutSnapshot,
+        ExecutionSnapshot, IssueFixture, IssueGraph, IssueGraphSnapshot, IssueGraphState,
+        IssueParityOracle, IssueServiceExchange, IssueServiceStub,
     };
     use crate::snapshot_util::{contains, find_bytes, path_bytes};
 
@@ -1395,25 +1286,6 @@ mod tests {
                 .all(|comment| !contains(&comment.bytes, b"ghp_fixturecredential"))
         );
 
-        let stdout = format!(
-            "ISSUE_NUMBER=101\r\nISSUE_URL=https://github.com/{}/issues/101\r\n\
-             STATUS=ok\r\nRendered {} with ghp_fixture123\r\n",
-            committed.repository_slug(),
-            committed.root().display()
-        );
-        let stdout = IssueStdoutSnapshot::capture(
-            stdout.as_bytes(),
-            committed.root(),
-            committed.repository_slug(),
-        );
-        assert_eq!(stdout.fields.len(), 3);
-        assert_eq!(stdout.fields[0].key, "ISSUE_NUMBER");
-        assert_eq!(stdout.fields[0].value.bytes, b"101");
-        assert!(contains(&stdout.fields[1].value.bytes, b"<REPOSITORY>"));
-        assert!(contains(&stdout.prose.bytes, b"<ROOT>"));
-        assert!(!contains(&stdout.prose.bytes, b"ghp_fixture123"));
-        assert!(!contains(&stdout.prose.bytes, b"\r"));
-
         let oracle = IssueParityOracle::new();
         let failed = IssueGraphSnapshot {
             execution: ExecutionSnapshot::failure(Some(2), b"", b"failure"),
@@ -1440,16 +1312,6 @@ mod tests {
                 .compare_graphs(&committed_snapshot, &interrupted)
                 .iter()
                 .any(|difference| difference.channel == "execution.exit_class")
-        );
-        let different_stdout = IssueStdoutSnapshot {
-            prose: BoundedBytes::new(b"different"),
-            ..stdout.clone()
-        };
-        assert!(
-            oracle
-                .compare_stdout(&stdout, &different_stdout)
-                .iter()
-                .any(|difference| difference.channel == "stdout.prose")
         );
     }
 

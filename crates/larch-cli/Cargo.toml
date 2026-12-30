@@ -34,7 +34,10 @@ csv.workspace = true
 flate2.workspace = true
 indexmap.workspace = true
 jiff.workspace = true
-larch-adapters = { workspace = true, features = ["object-storage"] }
+# `default` has the object stores. Asked for by that name, larch-adapters is one and the
+# same crate here and in a build of the whole workspace, so CI's doctests can go on from
+# the compile state of larch-cli's tests.
+larch-adapters = { workspace = true, features = ["default"] }
 larch-core.workspace = true
 larch-harness-mark.workspace = true
 larch-lint.workspace = true

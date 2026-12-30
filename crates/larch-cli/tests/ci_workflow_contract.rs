@@ -825,6 +825,37 @@ fn a_build_reads_the_compile_state_of_main_and_can_do_without() {
     }
 }
 
+/// The doctests build the whole workspace with all features and start from the state of
+/// larch-cli's integration tests, which build larch-cli alone. With other features a
+/// crate is another one to rustc, and it compiles all that uses it from nothing.
+#[test]
+fn larch_cli_asks_for_every_feature_of_larchs_crates() {
+    let manifest = |name: &str| -> toml::Table {
+        let text = read(&format!("crates/{name}/Cargo.toml"));
+        text.parse().expect("a manifest")
+    };
+    let larch_cli = manifest("larch-cli");
+    let mut left = Vec::new();
+    for entry in fs::read_dir(repository_root().join("crates")).expect("crates") {
+        let name = entry.expect("a crate").file_name();
+        let name = name.to_str().expect("a name in UTF-8");
+        let Some(toml::Value::Table(features)) = manifest(name).remove("features") else {
+            continue;
+        };
+        let mut asked = ["dependencies", "dev-dependencies"]
+            .iter()
+            .filter_map(|table| larch_cli[*table].get(name)?.get("features")?.as_array())
+            .flatten()
+            .collect::<Vec<_>>();
+        if asked.iter().any(|one| one.as_str() == Some("default")) {
+            asked.extend(features["default"].as_array().expect("a list"));
+        }
+        let names = features.keys().cloned().map(toml::Value::String);
+        left.extend(names.filter(|one| !asked.contains(&one)));
+    }
+    assert!(left.is_empty(), "crates/larch-cli/Cargo.toml lacks {left:?}");
+}
+
 /// An unstable part of the compiler may build nothing that ships, and a hang or a
 /// crash of it ends in the second build.
 #[test]

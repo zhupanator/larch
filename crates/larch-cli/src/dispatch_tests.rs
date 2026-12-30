@@ -22,18 +22,23 @@ mod tests {
             .to_owned()
     }
 
-    /// Commands the help lists under `domain`, or the domains without one.
+    /// The parser with the commands of every family.
+    fn whole_parser() -> clap::Command {
+        let mut root = Cli::command();
+        root.build();
+        root
+    }
+
+    /// Commands the help of `root` lists under `domain`, or the domains without one.
     ///
     /// A raw-argument domain parses its verb itself and lists none; its verbs come
     /// from [`raw_argument_verbs`].
-    fn dispatched_commands(domain: Option<&str>) -> BTreeSet<String> {
-        let mut root = Cli::command();
-        // Clap adds its own `help` to all that it builds.
-        root.build();
-        let command = domain.map_or(Some(&root), |domain| root.find_subcommand(domain));
+    fn dispatched_commands(root: &clap::Command, domain: Option<&str>) -> BTreeSet<String> {
+        let command = domain.map_or(Some(root), |domain| root.find_subcommand(domain));
         command
             .into_iter()
             .flat_map(clap::Command::get_subcommands)
+            // Clap adds its own `help` to all that it builds.
             .filter(|command| !command.is_hide_set() && command.get_name() != "help")
             .map(|command| command.get_name().to_owned())
             .collect()
@@ -93,15 +98,16 @@ mod tests {
 
     /// Differences between the dispatched commands and `registered`, both ways.
     fn registry_drift(mut registered: BTreeMap<String, BTreeSet<String>>) -> Vec<String> {
+        let root = whole_parser();
         // Hidden domains are absent from the top-level help but still have rows.
-        let domains: BTreeSet<String> = dispatched_commands(None)
+        let domains: BTreeSet<String> = dispatched_commands(&root, None)
             .into_iter()
             .chain(registered.keys().cloned())
             .collect();
         assert!(domains.len() > 1, "dispatcher help lists no domains");
         let mut drift = Vec::new();
         for domain in domains {
-            let mut dispatched = dispatched_commands(Some(&domain));
+            let mut dispatched = dispatched_commands(&root, Some(&domain));
             dispatched.extend(raw_argument_verbs(&domain));
             let rows = registered.remove(&domain).unwrap_or_default();
             for verb in dispatched.difference(&rows) {
@@ -259,8 +265,9 @@ mod tests {
             ["status", "lint"],
             "wrap a new family in `Later`"
         );
-        root.build();
-        assert!(built(&root).len() > 80);
+        root.try_get_matches_from_mut(["larch", "example", "echo", "hello"])
+            .expect("a command");
+        assert_eq!(built(&root), ["example", "status", "lint"]);
     }
 
     /// `tests/epic_commands.rs` runs one command of each pair and compares them.
@@ -272,7 +279,7 @@ mod tests {
             assert_eq!(command.get_name(), current);
             assert_eq!(command.get_visible_aliases().count(), 0, "{current}");
         }
-        let listed = dispatched_commands(None);
+        let listed = dispatched_commands(&whole_parser(), None);
         assert!(listed.contains("epic") && listed.contains("audit-epic"));
         assert!(!listed.contains("umbrella") && !listed.contains("audit-umbrella"));
     }

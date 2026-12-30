@@ -1,4 +1,5 @@
-//! A command family whose parser is built only when the family is called.
+//! A command family whose parser is built when the family is called, not at each
+//! start.
 //!
 //! Every start of larch builds the parser of its commands. Building all
 //! families was most of the work that a short command did.
@@ -13,8 +14,16 @@ impl<T: FromArgMatches> FromArgMatches for Later<T> {
         T::from_arg_matches(matches).map(Self)
     }
 
+    fn from_arg_matches_mut(matches: &mut ArgMatches) -> Result<Self, Error> {
+        T::from_arg_matches_mut(matches).map(Self)
+    }
+
     fn update_from_arg_matches(&mut self, matches: &ArgMatches) -> Result<(), Error> {
         self.0.update_from_arg_matches(matches)
+    }
+
+    fn update_from_arg_matches_mut(&mut self, matches: &mut ArgMatches) -> Result<(), Error> {
+        self.0.update_from_arg_matches_mut(matches)
     }
 }
 

@@ -5,9 +5,9 @@
 //! GitHub work through the shared service owners, and process cleanup through
 //! the reusable identity-validated kill-log owner.
 
+use crate::process_scope::{env, eprint, eprintln, println, stdout};
 use std::{
     collections::BTreeMap,
-    env,
     ffi::{OsStr, OsString},
     fmt::Write as _,
     fs,
@@ -430,8 +430,8 @@ fn validation_error(message: &str) -> CapturedFinalize {
 }
 
 fn emit_capture(capture: &CapturedFinalize) -> ExitCode {
-    let _ = std::io::stdout().write_all(capture.stdout.as_bytes());
-    let _ = std::io::stderr().write_all(capture.stderr.as_bytes());
+    let _ = stdout().write_all(capture.stdout.as_bytes());
+    eprint!("{}", capture.stderr);
     ExitCode::from(capture.code)
 }
 

@@ -20,6 +20,7 @@ macro_rules! scoped_print {
 }
 #[cfg(test)]
 macro_rules! scoped_println {
+    () => { $crate::process_scope::tests::print("\n") };
     ($($text:tt)*) => { $crate::process_scope::tests::print(&(format!($($text)*) + "\n")) };
 }
 #[cfg(test)]

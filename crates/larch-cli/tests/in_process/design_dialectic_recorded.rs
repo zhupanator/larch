@@ -1,16 +1,15 @@
 //! Black-box recorded contract for the Rust-owned dialectic commands (#8584, #8593).
 
-#[path = "support/recorded.rs"]
-#[allow(dead_code)]
-mod recorded_support;
-
 use std::{
     env,
     path::{Path, PathBuf},
 };
 
+use super::recorded_support::{
+    NormalizationRule, Program, RecordedCase, SeedFile, assert_recorded_case,
+};
+use crate::process_scope::tests::output;
 use larch_core::design::dialectic_plan_fingerprint;
-use recorded_support::{NormalizationRule, RecordedCase, Program, SeedFile, assert_recorded_case};
 use serde_json::json;
 
 const DESIGN: &str = "design";
@@ -25,7 +24,6 @@ fn repository_root() -> PathBuf {
 fn fixture_directory() -> PathBuf {
     repository_root().join("crates/larch-cli/tests/fixtures/recorded")
 }
-
 
 fn strings(values: &[&str]) -> Vec<String> {
     values.iter().map(|value| (*value).to_owned()).collect()
@@ -42,7 +40,7 @@ fn recorded_case(
     let path = env::var("PATH").expect("PATH");
     let mut rust_arguments = vec!["design".to_owned(), verb.to_owned()];
     rust_arguments.extend(arguments.iter().cloned());
-    let mut program = Program::new(env!("CARGO_BIN_EXE_larch"))
+    let mut program = Program::called(output)
         .args(rust_arguments)
         .env("CLAUDE_PLUGIN_ROOT", &root.to_string_lossy())
         .env("COLUMNS", "80")

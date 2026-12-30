@@ -1,4 +1,5 @@
-//! Golden-driven black-box contracts for `implement cleanup` and `implement-finalize`.
+//! Golden-driven black-box contracts for `implement cleanup`, and for the cases
+//! of `implement-finalize` that need the real program. Its others run in process.
 
 #![cfg(unix)]
 
@@ -28,11 +29,7 @@ const COMMON: &str = concat!(
     "DONE_RENAME_APPLIED=false\n",
 );
 const STATE: &str = "{sandbox}/session/finalize-state.sh";
-const BAIL: &str = "{sandbox}/session/bail";
 const TMPDIR: &str = "{sandbox}/session";
-const POSTMERGE_ARGS: &[&str] = &["--state-file", STATE, "--final-bail-reason-file", BAIL];
-const TMPDIR_ARGS: &[&str] = &["--state-file", STATE, "--implement-tmpdir", TMPDIR];
-const POSTBUMP_STATE: &str = "BRANCH_NAME=feature\nISSUE_NUMBER=\nPR_TITLE=Title\nREPO=\nREPO_UNAVAILABLE=false\nFORKED_TARGET=false\nBUMP_TYPE=NONE\nNEW_VERSION=\n";
 fn repository_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
@@ -61,17 +58,6 @@ fn case(
         side_effect_records: Vec::new(),
         normalization: vec![NormalizationRule::SandboxRoot],
     }
-}
-
-fn state_case(name: &'static str, verb: &str, state: &str, mut extra: Vec<SeedFile>) -> RecordedCase {
-    extra.push(SeedFile::text("session/finalize-state.sh", state));
-    let args = if verb == "postmerge" {
-        extra.push(SeedFile::text("session/bail", ""));
-        POSTMERGE_ARGS
-    } else {
-        TMPDIR_ARGS
-    };
-    case(name, verb, args, extra)
 }
 
 fn cleanup_state_case(name: &'static str, state: &str, session_id: Option<&str>) -> RecordedCase {
@@ -114,68 +100,30 @@ fn cleanup_cases() -> Vec<RecordedCase> {
     ]
 }
 
-#[rustfmt::skip]
-fn finalize_state_cases() -> Vec<RecordedCase> {
-    vec![
-        case("implement-finalize-postbump-help", "postbump", &["--help"], vec![]),
-        case("implement-finalize-postmerge-help", "postmerge", &["--help"], vec![]),
-        case("implement-finalize-teardown-help", "teardown", &["--help"], vec![]),
-        case("implement-finalize-postbump-rejects-missing-arguments", "postbump", &[], vec![]),
-        case("implement-finalize-postmerge-rejects-missing-arguments", "postmerge", &[], vec![]),
-        case("implement-finalize-teardown-rejects-missing-arguments", "teardown", &[], vec![]),
-        case("implement-finalize-postmerge-rejects-unknown-option", "postmerge", &["--state-file", STATE, "--final-bail-reason-file", BAIL, "--unknown"], vec![SeedFile::text("session/finalize-state.sh", COMMON), SeedFile::text("session/bail", "")]),
+/// Two cases of `implement-finalize` that need the real program: one starts
+/// `git`, the other removes the folder of a session that the run owns.
+fn finalize_cases() -> [RecordedCase; 2] {
+    [
         case(
-            "implement-finalize-postmerge-missing-state",
+            "implement-finalize-postmerge-reports-non-repository",
             "postmerge",
-            &["--state-file", "{sandbox}/session/missing", "--final-bail-reason-file", BAIL],
-            vec![SeedFile::text("session/bail", "")],
+            &["--state-file", STATE, "--final-bail-reason-file", "{sandbox}/session/bail"],
+            vec![
+                SeedFile::text("session/bail", ""),
+                SeedFile::text("session/finalize-state.sh", &COMMON.replace("MERGE=false", "MERGE=true")),
+            ],
         ),
-        state_case(
-            "implement-finalize-postmerge-rejects-duplicate-state",
-            "postmerge",
-            "DRAFT=false\nDRAFT=true\n",
-            vec![],
-        ),
-        state_case("implement-finalize-postmerge-rejects-malformed-bool", "postmerge", &COMMON.replace("MERGE=false", "MERGE=yes"), vec![]),
-        state_case("implement-finalize-postmerge-rejects-malformed-state", "postmerge", "BROKEN\n", vec![]),
-        state_case("implement-finalize-postmerge-rejects-missing-key", "postmerge", "DRAFT=false\n", vec![]),
-        case("implement-finalize-teardown-rejects-root-state", "teardown", &["--state-file", "/", "--implement-tmpdir", TMPDIR], vec![]),
-        case("implement-finalize-teardown-rejects-root-tmpdir", "teardown", &["--state-file", STATE, "--implement-tmpdir", "/"], vec![SeedFile::text("session/finalize-state.sh", COMMON)]),
-        case("implement-finalize-teardown-rejects-state-outside-tmpdir", "teardown", &["--state-file", "{sandbox}/outside-state.sh", "--implement-tmpdir", TMPDIR], vec![SeedFile::text("outside-state.sh", COMMON)]),
-        case("implement-finalize-postmerge-rejects-root-bail-file", "postmerge", &["--state-file", STATE, "--final-bail-reason-file", "/"], vec![SeedFile::text("session/finalize-state.sh", COMMON)]),
-        state_case(
-            "implement-finalize-postmerge-skips-draft",
-            "postmerge",
-            &COMMON.replace("DRAFT=false", "DRAFT=true"),
-            vec![],
-        ),
-        state_case("implement-finalize-postmerge-skips-merge-false", "postmerge", COMMON, vec![]),
-        state_case("implement-finalize-postmerge-rejects-main-branch", "postmerge", &COMMON.replace("MERGE=false", "MERGE=true").replace("BRANCH_NAME=feature", "BRANCH_NAME=main"), vec![]),
-        state_case("implement-finalize-postmerge-reports-non-repository", "postmerge", &COMMON.replace("MERGE=false", "MERGE=true"), vec![]),
-        state_case(
-            "implement-finalize-postmerge-skips-state-bail",
-            "postmerge",
-            &format!("{COMMON}FINAL_BAIL_REASON=blocked\n").replace("MERGE=false", "MERGE=true"),
-            vec![],
-        ),
-        state_case(
-            "implement-finalize-postbump-rejects-version",
-            "postbump",
-            "BRANCH_NAME=feature\nISSUE_NUMBER=\nPR_TITLE=Title\nREPO=\nREPO_UNAVAILABLE=true\nFORKED_TARGET=false\nBUMP_TYPE=PATCH\nNEW_VERSION=v1.2.3\n",
-            vec![],
-        ),
-        state_case("implement-finalize-postbump-rejects-bump-type", "postbump", &POSTBUMP_STATE.replace("BUMP_TYPE=NONE", "BUMP_TYPE=BREAKING"), vec![]),
-        state_case("implement-finalize-postbump-rejects-empty-branch", "postbump", &POSTBUMP_STATE.replace("BRANCH_NAME=feature", "BRANCH_NAME="), vec![]),
-        state_case("implement-finalize-postbump-rejects-missing-version", "postbump", &POSTBUMP_STATE.replace("BUMP_TYPE=NONE", "BUMP_TYPE=PATCH"), vec![]),
-        state_case("implement-finalize-postbump-reports-non-repository", "postbump", POSTBUMP_STATE, vec![]),
-        state_case("implement-finalize-teardown-deactivates-run", "teardown", &format!("{COMMON}RUN_ID=run-8793\n"), vec![]),
-        state_case("implement-finalize-teardown-preserves-stall-without-repository", "teardown", &COMMON.replace("STALL_TRACKING=false", "STALL_TRACKING=true"), vec![]),
-        state_case("implement-finalize-teardown-skips-unowned-cleanup", "teardown", COMMON, vec![]),
-        state_case(
+        case(
             "implement-finalize-teardown-cleans-owned-session",
             "teardown",
-            &format!("{COMMON}EXPECTED_SESSION_ID=owned\nEXPECTED_TMPDIR_BASENAME_PREFIX=other-\n"),
-            vec![SeedFile::text("session/session-id", "owned\n")],
+            &["--state-file", STATE, "--implement-tmpdir", TMPDIR],
+            vec![
+                SeedFile::text("session/session-id", "owned\n"),
+                SeedFile::text(
+                    "session/finalize-state.sh",
+                    &format!("{COMMON}EXPECTED_SESSION_ID=owned\nEXPECTED_TMPDIR_BASENAME_PREFIX=other-\n"),
+                ),
+            ],
         ),
     ]
 }
@@ -194,6 +142,6 @@ fn recorded_cleanup_contract() {
 }
 
 #[test]
-fn recorded_finalize_state_contract() {
-    assert_cases(finalize_state_cases());
+fn recorded_finalize_with_the_program_contract() {
+    assert_cases(finalize_cases());
 }

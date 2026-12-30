@@ -4,8 +4,8 @@
 //! GitHub repository metadata. Never shells out to `gh` or an untyped Git
 //! subprocess.
 
+use crate::process_scope::{env, println};
 use std::{
-    env,
     io::{self, Write},
     path::Path,
     process::ExitCode,

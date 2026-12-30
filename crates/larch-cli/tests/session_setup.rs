@@ -660,7 +660,13 @@ fn ordinary_post_creation_failure_removes_its_unpublished_session_directory() {
 #[test]
 fn closed_stdout_pipe_fails_without_publishing_or_stranding_a_session() {
     let sandbox = Sandbox::new();
-    let mut child = larch_command(&sandbox.root)
+    // A pipe whose reader is closed can still have one: on macOS a program that starts
+    // at the same moment can inherit it (#10293). This output is ended for everyone.
+    let (_reader, writer) = std::os::unix::net::UnixStream::pair().expect("a pair of sockets");
+    writer
+        .shutdown(std::net::Shutdown::Write)
+        .expect("end the output before the start");
+    let child = larch_command(&sandbox.root)
         .args([
             "session",
             "setup",
@@ -669,11 +675,10 @@ fn closed_stdout_pipe_fails_without_publishing_or_stranding_a_session() {
             "--skip-preflight",
             "--skip-repo-check",
         ])
-        .stdout(Stdio::piped())
+        .stdout(std::os::fd::OwnedFd::from(writer))
         .stderr(Stdio::piped())
         .spawn()
         .expect("spawn setup with a closed stdout pipe");
-    drop(child.stdout.take());
 
     let output = child
         .wait_with_output()

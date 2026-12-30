@@ -263,16 +263,7 @@ async fn epic_step_names(forge: &dyn RunForge, epic: &str) -> Result<Vec<String>
         .await
         .map_err(|error| error.to_string())?;
     let body = parts::unfold(forge, epic, &view.body).await?;
-    Ok(
-        blocks::read_state(&body, &super::bindings::runs())?.map_or_else(Vec::new, |state| {
-            state
-                .table
-                .steps
-                .into_iter()
-                .map(|step| step.name)
-                .collect()
-        }),
-    )
+    super::ledger::steps_in(&body)
 }
 
 /// The agents of `session` priced, and under protocol 2 the run's panel

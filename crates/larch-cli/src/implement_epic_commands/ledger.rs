@@ -445,16 +445,18 @@ fn check_given(dir: &Path, path: &Path, text: &str, body: &str) -> Result<(), St
     if let Ok(canonical) = fs::canonicalize(root) {
         roots.push(canonical.display().to_string());
     }
-    let steps: Vec<String> =
-        blocks::read_state(body, &super::bindings::runs())?.map_or_else(Vec::new, |state| {
-            state
-                .table
-                .steps
-                .into_iter()
-                .map(|step| step.name)
-                .collect()
-        });
-    continuation::check(text, &roots, &steps).map(drop)
+    continuation::check(text, &roots, &steps_in(body)?).map(drop)
+}
+
+/// The step names of the state table in `body`, an epic's whole description;
+/// none when it has no state block.
+///
+/// # Errors
+/// Fails on a state block that cannot be read.
+pub(super) fn steps_in(body: &str) -> Result<Vec<String>, String> {
+    let state = blocks::read_state(body, &super::bindings::runs())?;
+    let steps = state.map_or_else(Vec::new, |state| state.table.steps);
+    Ok(steps.into_iter().map(|step| step.name).collect())
 }
 
 /// The run directory under `root`, other than the loop's `dir`, that holds

@@ -822,6 +822,7 @@ fn the_driver_is_never_built_from_uncommitted_or_unmerged_source() {
     let (_, command) = stderr.split_once("failed with Some(1). `").expect("command");
     let (command, _) = command.split_once('`').expect("command");
     let shown = release.run(command, "");
+    assert!(!shown.status.success());
     assert!(String::from_utf8_lossy(&shown.stderr).contains(MERGED.0), "{shown:?}");
     assert_eq!(release.head(), head);
     assert_eq!(fs::read_to_string(&ignored).expect("kept"), "mine");

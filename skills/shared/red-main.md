@@ -28,7 +28,7 @@ Add `--may-merge` only when the person who started this run gave it the right to
    - With `RED_MAIN_CHANGE` in the answer, somebody has finished a repair. With `--may-merge`, check out `RED_MAIN_HEAD` of that pull request and go to step 4. Without it, tell the person that the pull request waits for a merge, and go on with your own work.
    - Otherwise start the branch `RED_MAIN_BRANCH` from the freshly fetched default branch.
 2. Read the log of run `RED_MAIN_RUN`, and repair the cause of every failure it names. Never remove, skip or weaken a check to make the run green. A test that fails only sometimes has a cause too.
-3. Run the checks that the repository asks for before a push. Where they wait in a queue, use its class for a repair of the default branch. Commit, push, and open a pull request to the default branch. Name the issues in `RED_MAIN_ISSUES` without a word that closes them.
+3. Commit in the worktree. Run the checks that the repository asks for before a push. Where they wait in a queue, use its class for a repair of the default branch. Push, and open a pull request to the default branch. Name the issues in `RED_MAIN_ISSUES` without a word that closes them.
 4. In the worktree, run `red-main review --change <number>`:
    - `agree`: go to step 5.
    - `changes`: read the file `RED_MAIN_OUTPUT`, repair what it is right about, push, and review again.
@@ -39,9 +39,10 @@ Add `--may-merge` only when the person who started this run gave it the right to
    - `ready`: tell the person the pull request and `RED_MAIN_DETAIL`. Go on with your own work.
    - `waiting`: run it again. After an hour, treat it as `ready`.
    - `unfit`: repair what `RED_MAIN_DETAIL` says, then go back to step 4.
+   - `unreviewed`: go back to step 4.
 6. Remove the worktree.
 
-`not-mine` from any of these commands means that another session has the repair now. Leave it alone.
+`not-mine` from any of these commands means that another session has the repair now. Leave it alone. On `unknown`, GitHub gave no usable answer: try again after a minute, and give up after the third time.
 
 To give up, run `red-main give-up`, and tell the person why. Never leave the claim behind without that.
 
@@ -49,4 +50,10 @@ Run `review`, `land` and the checks of step 3 as larch bgjobs, as the calling sk
 
 ## When a merge waits
 
-Run `enter --wait-seconds 3000` as a job. On `green` or `none`, go on with the merge. On `mine`, repair, then ask again. On anything else, ask again, at most three times. Then stop as for any merge that can't be done, and tell the person.
+Run `enter --wait-seconds 3000` as a job. On `green` or `none`, go on with the merge. On `mine`, repair, then ask again. On anything else, ask again, at most three times.
+
+Stop as for any merge that can't be done, and tell the person why, when:
+
+- the default branch is still red after that
+- your repair didn't merge by itself (`ready`, or you gave up)
+- this run comes here for the fourth time

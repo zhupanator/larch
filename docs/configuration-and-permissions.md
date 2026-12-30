@@ -214,7 +214,7 @@ When no queue is enabled, `/implement` retains the direct-merge behavior: the ty
 **Safety invariants enforced before a branch-protection bypass is attempted:**
 
 1. All PR CI checks must be passing (every check in the "pass" bucket)
-2. Default-branch push CI health must be pass, or the branch must carry a recorded repair marker for the same default-branch failed run and base SHA
+2. The CI of the default branch's newest commit must be good. See [A red default branch](workflow-lifecycle.md#a-red-default-branch)
 3. The branch must be conflict-free (`mergeStateStatus` must not be `DIRTY`; `UNKNOWN`/empty are treated as conflicted conservatively in the CI loop)
 
 These checks are verified immediately before any merge attempt. The command does not rely on cached PR state. Green PR checks alone are insufficient when default-branch push CI is red. See `scripts/larch.sh merge pr` and `scripts/larch.sh ci main-health` for the implementation.

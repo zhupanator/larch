@@ -2363,6 +2363,9 @@ mod tests {
             install_main_heads("a");
             install_larch(move |arguments, _environment| {
                 let is_health = arguments[1] == "main-health";
+                // The merge commit stays red, main's newest one decides.
+                let is_newest = arguments.contains(&"a".repeat(40).into());
+                let status = if is_newest { status } else { "fail" };
                 let answer = format!("MAIN_CI_STATUS={status}\n");
                 Ok(output(0, if is_health { &answer } else { "" }))
             });

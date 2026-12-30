@@ -665,7 +665,8 @@ async fn read_main_health(
             event: Some("push".to_owned()),
             status: None,
             commit: None,
-            limit: query.limit,
+            // Its last result can lie behind some runs that are under way.
+            limit: query.limit.max(MAIN_HEALTH_RUN_LIST_LIMIT),
         };
         let runs = service
             .list_workflow_runs(&query.repository, &filters, cancellation)

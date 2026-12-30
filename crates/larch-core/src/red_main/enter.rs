@@ -5,7 +5,7 @@ use super::{
     FailureKey, MainState, RedRun, WORKFLOWS,
     claim::{
         Answer, CLAIM_STALE_AFTER_MINUTES, Change, Claim, ClaimWrite, Decision, Incident, Me,
-        Reading, Repair, Seen, StoredClaim, decide, short_hash,
+        Proof, Reading, Repair, Seen, StoredClaim, decide, short_hash,
     },
     failure_keys, filing, main_state,
 };
@@ -13,7 +13,7 @@ use crate::{
     WorkflowRun,
     implement_epic::forge::{Failure, FailureKind, RunFuture},
 };
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// How often the record is read again after somebody else changed it first.
 pub(super) const TRIES: usize = 5;
@@ -192,9 +192,7 @@ struct Green {
     run: WorkflowRun,
     retried: bool,
     /// The green runs of the other workflows.
-    beside: Vec<(String, Seen)>,
-    /// The commits of all runs that decide.
-    heads: BTreeSet<String>,
+    beside: Vec<Self>,
     /// Newest first.
     failed_before: Vec<WorkflowRun>,
 }
@@ -340,17 +338,20 @@ async fn decide_all(
         _ => &[],
     };
     if let Read::Green(green) = read {
-        let contained = contained(forge, claim, &green.heads).await?;
-        let seen = Seen {
-            run: green.run.database_id,
-            attempt: green.run.attempt,
-        };
-        let reading = Reading::Green {
-            seen,
-            retried: green.retried,
-            beside: &green.beside,
-        };
-        return Ok(decide(claim, reading, &contained, me));
+        let mut proofs = BTreeMap::new();
+        for green in std::iter::once(green).chain(&green.beside) {
+            let contained = contained(forge, claim, &green.run.head_sha).await?;
+            let proof = Proof {
+                seen: Seen {
+                    run: green.run.database_id,
+                    attempt: green.run.attempt,
+                },
+                retried: green.retried,
+                contained: contained.into_iter().map(str::to_owned).collect(),
+            };
+            proofs.insert(green.run.workflow_name.clone(), proof);
+        }
+        return Ok(decide(claim, Reading::Green(&proofs), me));
     }
     let mut decision = Decision {
         answer: Answer::Claimed,
@@ -360,8 +361,7 @@ async fn decide_all(
     };
     for (index, Red { red, keys }) in reds.iter().enumerate() {
         let claim = decision.record.as_ref().unwrap_or(claim);
-        let heads = BTreeSet::from([red.run.head_sha.clone()]);
-        let contained = contained(forge, claim, &heads).await?;
+        let contained = contained(forge, claim, &red.run.head_sha).await?;
         // Each can add an incident.
         let incident = short_hash(&format!("{} {index}", me.incident));
         let me = &Me {
@@ -369,7 +369,12 @@ async fn decide_all(
             ..*me
         };
         let keys = keys.as_ref().unwrap_or(&NONE);
-        let next = decide(claim, Reading::Red { red, keys }, &contained, me);
+        let reading = Reading::Red {
+            red,
+            keys,
+            contained: &contained,
+        };
+        let next = decide(claim, reading, me);
         decision = Decision {
             record: next.record.or(decision.record),
             ..next
@@ -378,21 +383,19 @@ async fn decide_all(
     Ok(decision)
 }
 
-/// Those of the claim's merge commits that each of `heads` contains.
+/// Those of the claim's merge commits that `head` contains.
 async fn contained<'a>(
     forge: &dyn RepairForge,
     claim: &'a Claim,
-    heads: &BTreeSet<String>,
+    head: &str,
 ) -> Result<BTreeSet<&'a str>, Failure> {
-    let mut all = claim.merge_commits();
-    for head in heads {
-        for commit in all.clone() {
-            if commit != head && !contains(forge, head, commit).await? {
-                all.remove(commit);
-            }
+    let mut contained = BTreeSet::new();
+    for commit in claim.merge_commits() {
+        if commit == head || contains(forge, head, commit).await? {
+            contained.insert(commit);
         }
     }
-    Ok(all)
+    Ok(contained)
 }
 
 /// Let a repaired `incident` cover the failed runs that came between the last
@@ -584,23 +587,15 @@ async fn read_main(
     ))
 }
 
-/// What the `greens` say together. A repair is proven by the workflows that
-/// `named` it red, and without any the first one speaks for main.
+/// The `greens` as one. The run that is shown as the proof is of a workflow that
+/// `named` main red, if there is one.
 fn all_green(mut greens: Vec<Green>, named: &BTreeSet<&str>) -> Option<Green> {
-    let is_named = |green: &Green| named.contains(green.run.workflow_name.as_str());
-    greens.sort_by_key(|green| !is_named(green));
+    greens.sort_by_key(|green| !named.contains(green.run.workflow_name.as_str()));
     let mut greens = greens.into_iter();
     let mut all = greens.next()?;
-    for green in greens {
-        if is_named(&green) {
-            all.heads.extend(green.heads);
-        }
-        let seen = Seen {
-            run: green.run.database_id,
-            attempt: green.run.attempt,
-        };
-        all.beside.push((green.run.workflow_name, seen));
-        all.failed_before.extend(green.failed_before);
+    all.beside = greens.collect();
+    for green in &mut all.beside {
+        all.failed_before.append(&mut green.failed_before);
     }
     let newest = |run: &WorkflowRun| std::cmp::Reverse(run.database_id);
     all.failed_before.sort_by_key(newest);
@@ -628,7 +623,6 @@ async fn read_workflow(
                     // It matters to a claim alone.
                     retried: is_claimed && is_retried(forge, &run).await?,
                     beside: Vec::new(),
-                    heads: BTreeSet::from([run.head_sha.clone()]),
                     run,
                     failed_before,
                 })));

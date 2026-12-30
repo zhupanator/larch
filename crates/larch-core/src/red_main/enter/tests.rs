@@ -514,9 +514,11 @@ pub(in crate::red_main) mod enter_tests {
         });
         fake.run_at(BESIDE + 2, 3, 1, "completed", Some("success"));
         assert_eq!(fake.enter(&a.at(1)).entry, Entry::Verifying);
-        fake.green(3);
-        fake.green(4);
-        assert_eq!(fake.enter(&a.at(2)).entry, Entry::Green);
+        // The first run of `CI` that is green doesn't have it.
+        fake.run_at(50, 2, 1, "completed", Some("success"));
+        assert_eq!(fake.enter(&a.at(2)).entry, Entry::Verifying);
+        fake.green(60);
+        assert_eq!(fake.enter(&a.at(3)).entry, Entry::Green);
         assert!(fake.issues().iter().all(|(_, own)| !own.open));
     }
 

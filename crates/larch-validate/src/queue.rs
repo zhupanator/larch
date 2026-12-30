@@ -9,6 +9,7 @@
 //!   frees the lock when the worker ends in any way, so no pid is ever trusted.
 //! - `status`: the result, written whole and once. Its first word is `PASS`,
 //!   `FAIL` or `MACHINE`.
+//! - `clone`: the clone in whose folder the validation runs, see `trees.rs`.
 //! - `askers/`: the clone, branch and settings of each asker.
 //! - `wanted`: the identity it has now, if its asker went on to a later commit.
 //! - `class`: its `Class` as a number, and when it was asked. A request without it is
@@ -178,6 +179,11 @@ impl Request {
         })
     }
 
+    pub fn number(&self) -> Option<u64> {
+        let name = self.directory.file_name()?.to_str()?;
+        name.split('-').next()?.parse().ok()
+    }
+
     pub fn path(&self, name: &str) -> PathBuf {
         self.directory.join(name)
     }
@@ -275,6 +281,31 @@ impl Queue {
             }
         }
         Ok(None)
+    }
+
+    /// Whether a validation of `clone` waits or runs.
+    pub fn has_live_of(&self, clone: &Path) -> Result<bool, String> {
+        for request in self.requests()? {
+            let of = fs::read_to_string(request.path("clone"));
+            if of.is_ok_and(|of| Path::new(&of) == clone)
+                && request.status().is_none()
+                && request.is_alive()?
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// The numbers of the requests that wait or run.
+    pub fn live_numbers(&self) -> Result<Vec<u64>, String> {
+        let mut live = Vec::new();
+        for request in self.requests()? {
+            if request.status().is_none() && request.is_alive()? {
+                live.extend(request.number());
+            }
+        }
+        Ok(live)
     }
 
     /// Add a request that is asked `now`. The caller holds `lock`, and gives the

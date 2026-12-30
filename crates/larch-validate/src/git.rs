@@ -11,6 +11,9 @@ pub struct Git<'a> {
     pub root: PathBuf,
 }
 
+/// The refs of the commits that requests of this repository are for. No push takes them.
+const WANTED: &str = "refs/larch-validate-wanted/";
+
 /// A clean checkout, by the commit and the tree it is at.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Checkout {
@@ -27,6 +30,14 @@ pub fn is_id(text: &str) -> bool {
 /// The receipt of a run of these tests.
 pub fn receipt_of(tree: &str, tests: Tests) -> String {
     format!("{RECEIPTS}/{CONTRACT}-{}/{tree}", tests.name())
+}
+
+/// The command of git in `arguments`, which can begin with `-c` and a setting.
+fn named<'a>(arguments: &[&'a str]) -> &'a str {
+    match arguments {
+        ["-c", _, command, ..] | [command, ..] => command,
+        [] => "",
+    }
 }
 
 impl<'a> Git<'a> {
@@ -60,7 +71,7 @@ impl<'a> Git<'a> {
     fn git(&self, arguments: &[&str]) -> Result<String, String> {
         match self.ask("git", arguments)? {
             (Some(0), text) => Ok(text.trim_end().to_owned()),
-            (_, text) => Err(format!("git {} failed: {}", arguments[0], text.trim())),
+            (_, text) => Err(format!("git {} failed: {}", named(arguments), text.trim())),
         }
     }
 
@@ -186,6 +197,86 @@ impl<'a> Git<'a> {
             commit: self.head()?,
             tree: self.id("HEAD^{tree}")?,
         })
+    }
+
+    /// Bring the worktree at `tree` to `commit`, on no branch, with nothing beside the commit
+    /// but its `target`. It can't if this is no whole worktree of this repository.
+    pub fn moves(&self, tree: &Path, commit: &str) -> bool {
+        let at = Git::new(self.host, tree);
+        let common = ["rev-parse", "--path-format=absolute", "--git-common-dir"];
+        let path = tree.display().to_string();
+        let steps: [&[&str]; 2] = [
+            &[
+                "-c",
+                "core.hooksPath=/dev/null",
+                "checkout",
+                "--quiet",
+                "--detach",
+                "--force",
+                commit,
+            ],
+            &["clean", "--quiet", "-ffdx", "--exclude=/target"],
+        ];
+        std::fs::symlink_metadata(tree).is_ok_and(|found| found.is_dir())
+            && self
+                .git(&common)
+                .is_ok_and(|ours| at.git(&common) == Ok(ours))
+            && at.git(&["rev-parse", "--show-toplevel"]) == Ok(path)
+            && steps.iter().all(|step| at.git(step).is_ok())
+            && at.changes().is_ok_and(|changes| changes.is_empty())
+    }
+
+    /// Add a worktree at `tree`, where nothing is, also if git still has a record of one.
+    pub fn add_tree(&self, tree: &Path, commit: &str) -> Result<(), String> {
+        let path = tree.display().to_string();
+        let hooks = ["-c", "core.hooksPath=/dev/null"];
+        let add = ["worktree", "add", "--quiet", "--detach", "--force"];
+        self.git(&[&hooks[..], &add, &[&path, commit]].concat())
+            .map(drop)
+    }
+
+    /// The directory of the repository that the worktree at `tree` belongs to, by what the
+    /// tree itself says.
+    pub fn common_of(tree: &Path) -> Option<PathBuf> {
+        let text = std::fs::read_to_string(tree.join(".git")).ok()?;
+        let record = Path::new(text.trim_end().strip_prefix("gitdir: ")?);
+        let records = record.parent()?;
+        (records.file_name()? == "worktrees").then(|| records.parent().map(Path::to_owned))?
+    }
+
+    /// Remove git's record of the worktree at `tree`, which is gone. A general `prune` would
+    /// remove those of others too, whose disk may only be away.
+    pub fn forget_tree(&self, tree: &Path) -> Result<(), String> {
+        let path = tree.display().to_string();
+        let records = self.git(&["worktree", "list", "--porcelain"])?;
+        if records
+            .lines()
+            .any(|line| line == format!("worktree {path}"))
+        {
+            self.git(&["worktree", "remove", "--force", &path])?;
+        }
+        Ok(())
+    }
+
+    /// Keep `commit` from git's own clean-up for the request with this number: the branch
+    /// can leave it before its turn comes.
+    pub fn keep(&self, number: u64, commit: &str) -> Result<(), String> {
+        let name = format!("{WANTED}{number}-{commit}");
+        self.git(&["update-ref", &name, commit]).map(drop)
+    }
+
+    /// Let go of the commits whose request `lives` no more.
+    pub fn let_go(&self, lives: &dyn Fn(u64) -> bool) -> Result<(), String> {
+        let names = self.git(&["for-each-ref", "--format=%(refname)", WANTED])?;
+        for name in names.lines() {
+            let number = name
+                .strip_prefix(WANTED)
+                .and_then(|name| name.split('-').next()?.parse().ok());
+            if number.is_some_and(|number| !lives(number)) {
+                self.git(&["update-ref", "-d", name])?;
+            }
+        }
+        Ok(())
     }
 
     /// The files that git follows here.

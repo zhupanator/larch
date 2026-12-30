@@ -20,6 +20,7 @@ use crate::report;
 use crate::run::{End, Failure, Report, Run, is_its_own, memory_kib};
 use crate::sets::{Tests, left_out};
 use crate::suite::{Suite, Unlisted};
+use crate::trees;
 
 /// Exists while the machine is not fit for a validation, with the reason.
 const HOLD: &str = "hold";
@@ -48,6 +49,9 @@ pub struct Worker<'a> {
     pub host: &'a dyn Host,
     pub queue: &'a Queue,
     pub request: Request,
+    /// Where it was asked, by a clone that can go on to something else.
+    pub clone: PathBuf,
+    /// The worktree of the clone in which everything runs, see `trees.rs`.
     pub root: PathBuf,
     pub wanted: Checkout,
     pub settings: Settings,
@@ -126,6 +130,9 @@ impl Worker<'_> {
         {
             self.progress(&why);
         }
+        if let Err(why) = self.let_go() {
+            self.progress(&why);
+        }
         self.start_checks(&status);
         if status.starts_with("PASS") {
             match self.git().prune(&self.wanted) {
@@ -172,6 +179,7 @@ impl Worker<'_> {
     fn validate(&self, found: &mut Option<Result<Look, String>>) -> Result<String, Stop> {
         let mut paused = 0;
         self.wait_for_turn(&mut paused)?;
+        self.take_tree().map_err(Stop::Broken)?;
         let look = fsevents::look(self.host);
         self.progress(&fsevents::line(None, &look));
         *found = Some(look);
@@ -186,12 +194,35 @@ impl Worker<'_> {
                     }
                     self.pause(&why, &mut paused)?;
                 }
-                ended => return ended,
+                ended => {
+                    match trees::remove_old_build(self.queue, &self.clone) {
+                        Ok(false) => {}
+                        Ok(true) => self.progress("removed the old build in the clone"),
+                        Err(why) => self.progress(&why),
+                    }
+                    return ended;
+                }
             }
         }
         Err(Stop::Failed(
             "the attempts ended without a result".to_owned(),
         ))
+    }
+
+    /// Bring the worktree to the commit, now that nobody else has the turn.
+    fn take_tree(&self) -> Result<(), String> {
+        for line in trees::remove_left(self.host, self.queue) {
+            self.progress(&line);
+        }
+        let program = std::env::current_exe().map_err(|error| error.to_string())?;
+        let commit = &self.wanted.commit;
+        trees::prepare(self.host, self.queue, &self.clone, commit, &program).map(drop)
+    }
+
+    /// Let go of the commits of requests that have ended, this one among them.
+    fn let_go(&self) -> Result<(), String> {
+        let live = self.queue.live_numbers()?;
+        Git::new(self.host, &self.clone).let_go(&|number| live.contains(&number))
     }
 
     /// Use the receipt of the tree, or do every check and publish one.
@@ -304,10 +335,9 @@ impl Worker<'_> {
             _ => String::new(),
         };
         let commit = &self.wanted.commit;
-        let tests = self.settings.tests;
-        let (wait, again) = (tests.call("validate-wait"), tests.call("validate"));
+        let (folder, again) = (self.root.display(), self.settings.tests.call("validate"));
         Err(Stop::Failed(format!(
-            "the checkout was edited during the validation, so nothing is known of {commit}. Leave it alone until `{wait}` has answered, and run `{again}` again: {why}{also}"
+            "{folder} was edited during the validation, so nothing is known of {commit}. It is for validations alone; run `{again}` again: {why}{also}"
         )))
     }
 
@@ -688,6 +718,7 @@ mod tests {
             host: &scene.host,
             queue: &scene.queue,
             request: scene.request.clone(),
+            clone: scene.root.clone(),
             root: scene.root.clone(),
             wanted: Checkout {
                 commit: COMMIT.to_owned(),
@@ -989,8 +1020,9 @@ mod tests {
             let status = result(&scene, false);
             let case = format!("{edit}, {fails}, {receipt}: {status}");
             let same = ["a profile", "none"].contains(&edit);
-            let told = "FAIL the checkout was edited during the validation";
-            assert_eq!(status.starts_with(told), !same, "{case}");
+            let told = "was edited during the validation";
+            let edited = status.starts_with("FAIL ") && status.contains(told);
+            assert_eq!(edited, !same, "{case}");
             assert_eq!(status.starts_with("PASS"), same && !fails, "{case}");
             assert_eq!(status.contains(" failed, see "), fails, "{case}");
             let pushed = scene.host.was_asked("git push");

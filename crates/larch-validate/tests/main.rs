@@ -96,9 +96,17 @@ fn a_quick_run_begins_and_a_validation_is_started_and_waited_for() {
     assert!(renewed && text.starts_with("put in the place"), "{text}");
     let (joined, text) = larch_validate(home, &["start", "--repair"]);
     assert!(joined && text.starts_with("joined"), "{text}");
+    // The clone is free: neither an edit nor another commit there changes the result.
+    fs::write(clone.join("an-edit"), "").expect("file");
+    git(&clone, &["checkout", "--quiet", "--detach", "HEAD~1"]);
     drop(alive);
     let (_, result) = larch_validate(home, &["wait"]);
+    git(&clone, &["checkout", "--quiet", "-"]);
+    assert!(result.contains("That is no result for"), "{result}");
+    let (_, result) = larch_validate(home, &["wait"]);
     assert!(result.starts_with("FAIL git ls-remote failed"), "{result}");
+    let trees = fs::read_dir(home.join("state/trees")).expect("folders");
+    assert_eq!(trees.count(), 1);
     let progress = text
         .lines()
         .find_map(|line| line.strip_prefix("progress: "));

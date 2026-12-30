@@ -16,12 +16,25 @@ larch versions don't know it. The driver is `crates/larch-validate`.
 | `make validate-wait` | Waits at most 150 s and says `WAIT`, `PASS` or `FAIL`. Call it again on `WAIT`. The first test that fails ends one wait at once: `WAIT ... failed already: <test>`. |
 
 Run `make validate` before a branch's first push and after each later change to
-its code. The checkout must be clean, since the receipt is for a commit. Leave it
-alone until the answer is there: the checks read its files. When one was written
-meanwhile, also if the edit was taken back, the answer is `FAIL the checkout was
-edited during the validation`, with what the checks found, and says nothing about
-the commit. In the top directory, and in one with a `Cargo.toml`, a new file is
-seen only while it is there, since the checks write into them.
+its code. The checkout must be clean when you ask, since the receipt is for a commit. After
+that you can go on in it at once, edit, commit and switch: the validation runs in a
+folder of its own. `make validate-wait` answers for the commit that was asked. When the
+clone is at another one by then, it says so and never `PASS`.
+
+That folder is `~/.cache/larch-validate/trees/<clone>-<hash of its path>/tree`, a git
+worktree on no branch. Each validation brings it to its commit and keeps its `target`, so a
+build after a change is as short as in the clone. It is not below the clone, since Cargo
+would read the clone's `.cargo/config.toml` too. Edit nothing in there: an edit during a
+validation, also if it was taken back, ends it with `FAIL ... was edited during the
+validation`. In its top directory, and in one with a `Cargo.toml`, a new file is
+seen only while it is there, since the checks write into them. Until a validation has
+ended, `refs/larch-validate-wanted/` keeps its commit from git's clean-up, also after an
+amend or a rebase.
+
+The folder takes about 15 GB. `make validate-clean` removes that of this clone, in a turn of
+the queue. The next validation builds from nothing then. When a clone is gone, the next
+validation of any clone removes its folder. The first validation in a folder removes
+`target/llvm-cov-target` of the clone, where older ones built.
 
 `TESTS=all` goes with `make validate`, `make validate-wait` and `make validate-quick`.
 A wait without it answers only for a run without it.
@@ -196,7 +209,7 @@ No Mac tests:
 
 A receipt is the ref `refs/larch-validated/v1-<tests>/<tree id>` on `origin`, which
 points at the validated commit. `<tests>` is `mac` or `all`, as `TESTS` was. GitHub accepts, lists and deletes such refs,
-and they start no workflow. It is pushed after the checkout was found unchanged
+and they start no workflow. It is pushed after the folder was found unchanged
 and is then read back.
 
 A tree that has a receipt of the same tests, or of all, is not checked again. Only the commits that a push

@@ -534,7 +534,17 @@ fn stop_once(host: &dyn ProcessIdentityHost, parsed: &StopArguments) -> Result<S
         if Instant::now() >= deadline {
             return Err(format!("stop-unconfirmed REASON={unproven}"));
         }
-        thread::sleep(STOP_POLL);
+        // The daemon removes the row at the job's end, or changes it, and to see that
+        // takes no program.
+        let look = Instant::now() + STOP_POLL;
+        while Instant::now() < look {
+            thread::sleep(WORKER_END_POLL);
+            match read_row(&registry) {
+                RegistryRow::Present(current) if is_same_job(&current, &entry) => {}
+                RegistryRow::Unreadable => {}
+                RegistryRow::Missing | RegistryRow::Present(_) => break,
+            }
+        }
     }
 }
 
@@ -2192,7 +2202,7 @@ fn reap_child(child: &mut Child, timeout: Duration) {
     while Instant::now() < deadline {
         match child.try_wait() {
             Ok(Some(_)) | Err(_) => return,
-            Ok(None) => thread::sleep(IDENTITY_CAPTURE_SLEEP),
+            Ok(None) => thread::sleep(WORKER_END_POLL),
         }
     }
 }

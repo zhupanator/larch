@@ -1000,6 +1000,24 @@ fn a_second_move_during_a_restore_changes_nothing_of_it() {
 }
 
 #[test]
+fn a_recovery_that_leaves_something_names_the_mr_where_it_is_now() {
+    let world = world();
+    world.left_lifted();
+    world.forge.move_lift_project("g/p", "g/new");
+    let forge = Arc::clone(&world.forge);
+    world.before("rule_id", move || {
+        move_and_reuse(&forge, "g/new", "g/last");
+        forge.state().fail_times.insert("write_approval".to_owned(), 1);
+    });
+    let act = |run: &LiftRun<'_>| block_on(recover(run, "g/new!12"));
+    let recovery = world.run_as(PID + 1, &nobody_holds, act);
+    let Recovery::Left { change, .. } = &recovery else {
+        panic!("{recovery:?}");
+    };
+    assert_eq!(change, "g/last!12");
+}
+
+#[test]
 fn a_restore_after_a_move_in_the_window_reaches_nothing_at_the_old_path() {
     let world = world();
     let forge = Arc::clone(&world.forge);

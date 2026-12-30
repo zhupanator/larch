@@ -1016,6 +1016,10 @@ pub async fn restore_state(run: &LiftRun<'_>, path: &Path) -> Result<Restored, S
         }
     }
     if left {
+        // Its project may have moved again, and the report names the MR.
+        if let Ok(project) = present_path(run.lift, &lifting.state).await {
+            lifting.change = format!("{project}!{}", lifting.iid);
+        }
         let paused: Vec<u64> = lifting
             .state
             .outstanding_paused()

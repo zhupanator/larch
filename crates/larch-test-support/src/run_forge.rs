@@ -1112,6 +1112,28 @@ impl FakeRunForge {
         })
     }
 
+    fn add_comment(&self, target: &str, body: &str) -> Result<String, Failure> {
+        // As both adapters do.
+        let kept = redact_issue_text_outbound(body).map_err(unpublished)?;
+        self.refuse_quick_action(&kept)?;
+        let id = self.new_number().to_string();
+        let mut state = self.state();
+        let comments = Self::comments_of(&mut state, target).ok_or_else(|| not_found(target))?;
+        comments.push(Comment {
+            id: id.clone(),
+            author: "run-bot".to_owned(),
+            author_id: run_account().id,
+            trusted: true,
+            body: kept,
+            created_at: String::new(),
+            system: false,
+        });
+        state.calls.push(format!("comment {target}"));
+        drop(state);
+        self.landed()?;
+        Ok(id)
+    }
+
     /// The present path of the project with this id.
     fn lift_path(state: &FakeState, id: u64) -> Result<String, Failure> {
         let mut projects = state.lift_projects.iter();
@@ -1697,28 +1719,10 @@ impl RunForge for FakeRunForge {
     }
 
     fn post_comment<'a>(&'a self, target: &'a str, body: &'a str) -> RunFuture<'a, String> {
-        boxed(self.check("post_comment").and_then(|()| {
-            // As both adapters do.
-            let kept = redact_issue_text_outbound(body).map_err(unpublished)?;
-            self.refuse_quick_action(&kept)?;
-            let id = self.new_number().to_string();
-            let mut state = self.state();
-            let comments =
-                Self::comments_of(&mut state, target).ok_or_else(|| not_found(target))?;
-            comments.push(Comment {
-                id: id.clone(),
-                author: "run-bot".to_owned(),
-                author_id: run_account().id,
-                trusted: true,
-                body: kept,
-                created_at: String::new(),
-                system: false,
-            });
-            state.calls.push(format!("comment {target}"));
-            drop(state);
-            self.landed()?;
-            Ok(id)
-        }))
+        boxed(
+            self.check("post_comment")
+                .and_then(|()| self.add_comment(target, body)),
+        )
     }
 
     fn edit_comment<'a>(
@@ -2822,10 +2826,10 @@ impl ApprovalLift for FakeRunForge {
     }
 
     fn post_note<'a>(&'a self, mr: LiftMr, body: &'a str) -> RunFuture<'a, ()> {
-        Box::pin(async move {
+        boxed(self.check("post_comment").and_then(|()| {
             let target = Self::lift_change(&self.state(), mr)?;
-            self.post_comment(&target, body).await.map(|_| ())
-        })
+            self.add_comment(&target, body).map(|_| ())
+        }))
     }
 
     fn mr_state(&self, mr: LiftMr) -> RunFuture<'_, ChangeState> {

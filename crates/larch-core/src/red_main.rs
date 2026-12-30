@@ -173,6 +173,27 @@ pub struct RedRun {
     pub last_green: Option<String>,
 }
 
+impl RedRun {
+    /// Whether the newest attempt itself failed. Otherwise the one before did,
+    /// and this one is under way or was cancelled.
+    #[must_use]
+    pub fn is_final(&self) -> bool {
+        final_result(&self.run).is_some()
+    }
+}
+
+/// How the newest attempt ended, `None` when it says nothing.
+fn final_result(run: &WorkflowRun) -> Option<bool> {
+    if !run.status.eq_ignore_ascii_case("completed") {
+        return None;
+    }
+    match run.conclusion.as_deref()?.to_ascii_lowercase().as_str() {
+        "success" => Some(true),
+        "failure" | "timed_out" | "startup_failure" => Some(false),
+        _ => None,
+    }
+}
+
 /// Whether a run says anything about its commit, and what.
 ///
 /// A run that is under way, cancelled or skipped, or that has a conclusion
@@ -182,13 +203,7 @@ fn result(run: &WorkflowRun) -> Option<bool> {
     if run.head_sha.is_empty() {
         return None;
     }
-    let ended = run.status.eq_ignore_ascii_case("completed");
-    let conclusion = run.conclusion.as_deref().unwrap_or_default();
-    match conclusion.to_ascii_lowercase().as_str() {
-        "success" if ended => Some(true),
-        "failure" | "timed_out" | "startup_failure" if ended => Some(false),
-        _ => (run.attempt > 1).then_some(false),
-    }
+    final_result(run).or_else(|| (run.attempt > 1).then_some(false))
 }
 
 /// Classify `runs`, newest first. Unlike `classify_main_health`, a run under

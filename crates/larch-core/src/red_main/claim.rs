@@ -5,7 +5,6 @@
 //! This module decides what the next record is; it reads and writes nothing.
 
 use super::{ANY, FailureKey, MAX_FAILURE_KEYS, RedRun, shown};
-use crate::WorkflowRun;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use std::{collections::BTreeSet, fmt::Write as _};
@@ -99,11 +98,13 @@ pub struct Seen {
     pub attempt: u32,
 }
 
-impl From<&WorkflowRun> for Seen {
-    fn from(run: &WorkflowRun) -> Self {
+impl From<&RedRun> for Seen {
+    /// The attempt that failed.
+    fn from(red: &RedRun) -> Self {
+        let later = u32::from(!red.is_final());
         Self {
-            run: run.database_id,
-            attempt: run.attempt,
+            run: red.run.database_id,
+            attempt: red.run.attempt.saturating_sub(later),
         }
     }
 }
@@ -316,7 +317,7 @@ impl Claim {
     /// become one new incident. A job that names no test says nothing new of an
     /// incident that it meets.
     fn add(&mut self, red: &RedRun, keys: &BTreeSet<FailureKey>, id: &str) {
-        let seen = Seen::from(&red.run);
+        let seen = Seen::from(red);
         let mut unmet = Vec::new();
         for failure in keys.iter().map(Failure::from) {
             let known = |incident: &Incident| incident.failures.contains(&failure);
@@ -455,7 +456,7 @@ pub fn decide(
     // nothing about a failure that was seen since.
     let decides = match reading {
         Reading::Green { seen, .. } => claim.incidents.iter().all(|one| seen > one.seen),
-        Reading::Red { red, .. } => red.run.status.eq_ignore_ascii_case("completed"),
+        Reading::Red { red, .. } => red.is_final(),
     };
     // Nor does a run say anything about a repair that it doesn't contain.
     let mut verified = false;
@@ -951,6 +952,8 @@ mod tests {
         let fix = BTreeSet::from([FIX]);
         let mut retried = red();
         retried.run.status = "in_progress".to_owned();
+        retried.run.conclusion = None;
+        retried.run.attempt = 2;
         let failure = FailureKey {
             job: "tests".to_owned(),
             test: "x".to_owned(),
@@ -971,6 +974,16 @@ mod tests {
             let owner = decide(&merged, reading, &fix, &me(A, 1));
             assert_eq!(owner.answer, Answer::Verifying);
         }
+
+        // Seen while its second attempt ran, whose success then proves it.
+        let first = decide(&Claim::default(), again, &BTreeSet::new(), &me(A, 0));
+        let claim = first.record.expect("claimed");
+        let second = Reading::Green {
+            seen: Seen { run: 7, attempt: 2 },
+            retried: false,
+        };
+        let ended = decide(&claim, second, &BTreeSet::new(), &me(B, 60));
+        assert_eq!(ended.resolved, claim.incidents);
     }
 
     #[test]

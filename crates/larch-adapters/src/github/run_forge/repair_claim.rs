@@ -103,21 +103,28 @@ impl GitHubRunForge<'_> {
         }
         // The answer was a refusal or was lost. Each record's commit has the
         // one before as its parent, so one replaced since is in the history.
-        let in_history = async |earlier: Option<&str>| match (now.as_deref(), earlier) {
-            (Some(now), Some(earlier)) => {
-                match self.contains_commit(project, now, earlier).await {
-                    // Two records without a common beginning.
-                    Err(error) if error.kind == FailureKind::NotFound => Ok(false),
-                    contained => contained,
+        match (next, now, before) {
+            (Some(next), Some(now), _) => {
+                match self.contains_commit(project, &now, &next).await {
+                    Ok(true) => Ok(ClaimWrite::Written),
+                    // Two first records have no common beginning.
+                    Ok(false) => Ok(ClaimWrite::Lost),
+                    Err(error) if error.kind == FailureKind::NotFound => Ok(ClaimWrite::Lost),
+                    Err(error) => Err(error),
                 }
             }
-            _ => Ok(false),
-        };
-        Ok(match next {
-            Some(next) if in_history(Some(&next)).await? => ClaimWrite::Written,
-            None if !in_history(before).await? => ClaimWrite::Gone,
-            _ => ClaimWrite::Lost,
-        })
+            (Some(_), None, _) | (None, _, None) => Ok(ClaimWrite::Lost),
+            (None, None, Some(_)) => Ok(ClaimWrite::Gone),
+            // Only a sure answer lets the caller go on as after a removal.
+            (None, Some(now), Some(before)) => {
+                let changed = self.contains_commit(project, &now, before).await?;
+                Ok(if changed {
+                    ClaimWrite::Lost
+                } else {
+                    ClaimWrite::Gone
+                })
+            }
+        }
     }
 
     /// Whether `commit` has `contained` in its history.
@@ -131,8 +138,14 @@ impl GitHubRunForge<'_> {
         contained: &str,
     ) -> Result<bool, Failure> {
         let route = format!("/repos/{project}/{}", compare_path(contained, commit));
-        let status = text(&self.get(&route).await?, "status");
-        Ok(matches!(status.as_str(), "ahead" | "identical"))
+        match text(&self.get(&route).await?, "status").as_str() {
+            "ahead" | "identical" => Ok(true),
+            "behind" | "diverged" => Ok(false),
+            _ => Err(failure(
+                FailureKind::Other,
+                format!("{route} doesn't say how the commits relate"),
+            )),
+        }
     }
 
     async fn claim_commit(&self, project: &str) -> Result<Option<String>, Failure> {
@@ -269,7 +282,9 @@ mod tests {
         let compare = "/repos/o/r/compare/old...theirs";
         for (status, answer, result) in [
             (200, json!({"status": "ahead"}), Some(ClaimWrite::Lost)),
-            (404, json!({"message": "Not Found"}), Some(ClaimWrite::Gone)),
+            (200, json!({"status": "diverged"}), Some(ClaimWrite::Gone)),
+            (200, json!({}), None),
+            (404, json!({"message": "Not Found"}), None),
             (403, json!({"message": "Forbidden"}), None),
         ] {
             let mut answers = change(refused.clone()).split_off(2);

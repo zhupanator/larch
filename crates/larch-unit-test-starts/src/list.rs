@@ -71,3 +71,32 @@ pub fn groups<'a>(rows: &[Row<'a>]) -> Vec<(&'a str, &'a str)> {
     groups.dedup();
     groups
 }
+
+/// The rows of `files.tsv`: a test, its most opens and its most changes, sorted by name.
+///
+/// # Errors
+/// The first line that isn't right, by its number.
+pub fn file_rows(list: &str) -> Result<Vec<(&str, u32, u32)>, String> {
+    let mut rows: Vec<(&str, u32, u32)> = Vec::new();
+    for (index, line) in list.lines().enumerate() {
+        if line.starts_with('#') {
+            continue;
+        }
+        let wrong = |what: &str| format!("line {}: {what}: {line}", index + 1);
+        let columns: Vec<&str> = line.split('\t').collect();
+        let [test, opens, changes, reason] = columns[..] else {
+            return Err(wrong("not four columns"));
+        };
+        let plain = |c: char| c.is_ascii_alphanumeric() || "_:".contains(c);
+        if test.is_empty() || !test.chars().all(plain) || reason.trim().is_empty() {
+            return Err(wrong("not a test or no reason"));
+        }
+        let number = |text: &str| text.parse().map_err(|_| wrong("not a number"));
+        let row = (test, number(opens)?, number(changes)?);
+        if rows.last().is_some_and(|last| last.0 >= test) {
+            return Err(wrong("not sorted, or there twice"));
+        }
+        rows.push(row);
+    }
+    Ok(rows)
+}

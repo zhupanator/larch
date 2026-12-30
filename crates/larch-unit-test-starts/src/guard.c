@@ -34,6 +34,7 @@
 // Written by build.rs from starts.tsv: `struct row { int group; const char *program; int least,
 // most; } rows[ROWS]` and `const char *const groups[GROUPS]`.
 #include "table.h"
+#include "files.h"
 
 #define STARTS 32768  // records of one process, those of failed launches too
 #define LINES 64      // violations that are told one by one
@@ -79,6 +80,9 @@ static __thread struct allowance mine;
 static __thread struct start *forked;  // in a forked child, its record
 
 static pid_t process;
+static pthread_t main_thread;
+static int argument_count;
+static char **arguments;
 static dev_t own_device;
 static ino_t own_file;
 static int collects;  // answers of the installed git: see settle()
@@ -245,6 +249,112 @@ static int outcome(struct start *start, long until) {
   }
 }
 
+#define OPENS 1000   // the budget of a test that isn't on the list
+#define CHANGES 500
+#define FILES "larch-unit-test-files: "
+
+// Whether the arguments name one test, as nextest does: a process for each test.
+static const char *only_test(void) {
+  const char *name = NULL;
+  int exact = 0, names = 0;
+  for (int i = 1; i < argument_count; i++) {
+    if (!strcmp(arguments[i], "--exact")) exact = 1;
+    else if (!strcmp(arguments[i], "--test-threads") || !strcmp(arguments[i], "--skip") || !strcmp(arguments[i], "--format")) i++;
+    else if (*arguments[i] != '-') name = arguments[i], names++;
+  }
+  return exact && names == 1 ? name : NULL;
+}
+
+// The tests of this run, one a line, from this executable: its arguments and `--list`.
+static char *listed_tests(const char *more) {
+  extern char **environ;
+  char self[4096] = "/proc/self/exe";
+#ifdef __APPLE__
+  uint32_t size = sizeof self;
+  if (_NSGetExecutablePath(self, &size)) return NULL;
+#endif
+  char **v = calloc((size_t)argument_count + 5, sizeof *v), *text = NULL;
+  int ends[2], n = 0;
+  if (!v || pipe(ends)) return NULL;
+  for (; n < argument_count; n++) v[n] = arguments[n];
+  v[n++] = "--list", v[n++] = "--format", v[n++] = "terse";
+  if (more) v[n++] = (char *)more;
+  posix_spawn_file_actions_t actions;
+  posix_spawn_file_actions_init(&actions);
+  posix_spawn_file_actions_adddup2(&actions, ends[1], 1);
+  posix_spawn_file_actions_addclose(&actions, ends[0]);
+  posix_spawn_file_actions_addclose(&actions, ends[1]);
+  pid_t pid;
+  int error = real_spawn(&pid, self, &actions, NULL, v, environ), status = 1;
+  close(ends[1]);
+  if (!error) {
+    size_t have = 0, room = 0;
+    for (ssize_t got = 1; got > 0; have += got > 0 ? (size_t)got : 0) {
+      if (room - have < 65536 && !(text = realloc(text, room += 1 << 20))) _exit(101);
+      got = read(ends[0], text + have, room - have - 1);
+    }
+    text[have] = 0;
+    if (waitpid(pid, &status, 0) != pid || status) free(text), text = NULL;
+  }
+  close(ends[0]);
+  posix_spawn_file_actions_destroy(&actions);
+  free(v);
+  return text;
+}
+
+// The next name of a list, cut out of it, or NULL.
+static char *next_test(char **rest) {
+  for (char *line; (line = strsep(rest, "\n"));) {
+    size_t length = strlen(line);
+    if (length > 6 && !strcmp(line + length - 6, ": test")) return line[length - 6] = 0, line;
+  }
+  return NULL;
+}
+
+static int by_name(const void *name, const void *row) { return strcmp(name, ((const struct file_row *)row)->test); }
+
+static int test_is_right(const char *name, int opens, int changes, FILE *to) {
+  if (to) return fprintf(to, "%s\t%d\t%d\n", name, opens, changes) > 0;
+  const struct file_row *row = bsearch(name, file_rows, FILE_ROWS, sizeof *row, by_name);
+  int most_opens = row ? row->opens : OPENS, most_changes = row ? row->changes : CHANGES;
+  if (opens <= most_opens && changes <= most_changes) {
+    if (row && opens <= OPENS * 7 / 10 && changes <= CHANGES * 7 / 10)
+      fprintf(stderr, FILES "%s makes %d opens and %d file changes, well under the budget: take its line out of files.tsv\n", name, opens, changes);
+    return 1;
+  }
+  fprintf(stderr, FILES "%s makes %d opens and %d file changes, at most %d and %d are %s\n", name, opens, changes, most_opens, most_changes, row ? "on its line of files.tsv" : "the budget of a test");
+  return 0;
+}
+
+static int files_are_right(void) {
+  int made = files_tests(), wrong = 0, at = 0;
+  const char *only = only_test(), *path = getenv("LARCH_FILE_COUNTS");
+  FILE *to = path && *path ? fopen(path, "a") : NULL;
+  if (only) {
+    int opens = 0, changes = 0;
+    for (int i = 0; i <= made; i++) opens += (int)atomic_load(&files_at(i)->opens), changes += (int)atomic_load(&files_at(i)->changes);
+    wrong = !test_is_right(only, opens, changes, to);
+  } else if (made) {
+    char *all = listed_tests(NULL), *ignored = listed_tests("--ignored"), *rest = all, *left = ignored;
+    const char *skip = ignored ? next_test(&left) : NULL;
+    for (char *name; all && (name = next_test(&rest));) {
+      if (skip && !strcmp(skip, name)) {
+        skip = next_test(&left);
+        continue;
+      }
+      if (++at <= made) wrong += !test_is_right(name, (int)atomic_load(&files_at(at)->opens), (int)atomic_load(&files_at(at)->changes), to);
+    }
+    // With one thread of tests they run on the main thread: nothing tells them apart there.
+    if (at != made) fprintf(stderr, FILES "%d threads for %d tests: nobody knows which test opened what\n", made, at);
+    free(all), free(ignored);
+  }
+  // A run that writes the counts judges none: it is there to make the list.
+  if (to) return fclose(to), 1;
+  if (wrong)
+    fprintf(stderr, FILES "FAILED, whatever the tests say. Give the test the state it needs in place of the steps that lead there; or test the logic in larch-core; or move the test to the set that runs after the merge. See docs/rust-testing.md, \"File calls of unit tests\"\n");
+  return !wrong;
+}
+
 static void settle(void) {
   if (getpid() != process) return;
   int counts[ROWS + 1] = {0}, violations = 0, bad = 0, unknown = 0;
@@ -283,7 +393,12 @@ static void settle(void) {
   if (unknown) fprintf(stderr, "larch-unit-test-starts: %d launches were still under way ten seconds after the tests, so nobody knows what they started\n", unknown);
   if (twice) fprintf(stderr, "larch-unit-test-starts: a test had its allowance twice at a time\n");
   if (left) fprintf(stderr, "larch-unit-test-starts: a test ended without the end of its allowance\n");
-  if (!bad && !violations && !lost && !unknown && !twice && !left) return;
+  int files_right = files_are_right();
+  if (!bad && !violations && !lost && !unknown && !twice && !left) {
+    if (files_right) return;
+    fflush(NULL);
+    _exit(101);
+  }
   fprintf(stderr, "larch-unit-test-starts: FAILED, whatever the tests say. A unit test starts no program: see docs/rust-testing.md, \"Programs in unit tests\"\n");
   fflush(NULL);
   _exit(101);
@@ -312,6 +427,7 @@ static void set_up(void) {
   own_device = found.st_dev;
   own_file = found.st_ino;
   process = getpid();
+  main_thread = pthread_self();
   const char *file = getenv("LARCH_COLLECT_GIT");
   collects = file && *file;
   real_spawn = real("posix_spawn");
@@ -330,7 +446,12 @@ static void set_up(void) {
 }
 
 // Another constructor may make a thread before this one runs, so each function asks too.
-__attribute__((constructor)) static void start(void) { set_up(); }
+// Both systems give it the arguments of the process.
+__attribute__((constructor)) static void start(int count, char **values) {
+  argument_count = count;
+  arguments = values;
+  set_up();
+}
 
 // `larch-test-support` writes the scripts of tests on Linux by another process, whichever
 // test comes first: the forked child of another thread may hold a file of this process
@@ -453,6 +574,7 @@ int execveat(int directory, const char *file, char *const v[], char *const env[]
 #endif
 
 struct thread {
+  struct counts *files;
   thread_body run;
   void *argument;
   struct allowance given;
@@ -463,6 +585,7 @@ static void *begin(void *given) {
   struct thread thread = *(struct thread *)given;
   free(given);
   mine = thread.given;
+  files_are(thread.files);
   mine.owner = 0;
   void *result = thread.run(thread.argument);
   // The value of `starting_programs` was forgotten or put away: nobody has it now.
@@ -488,7 +611,9 @@ int pthread_create(pthread_t *restrict id, const pthread_attr_t *restrict attrib
     return EAGAIN;
   }
   *made = (struct made){2, {0}};
-  *thread = (struct thread){run, argument, mine, made};
+  // libtest makes the thread of each test on the main thread, in the order of `--list`.
+  struct counts *files = pthread_equal(pthread_self(), main_thread) ? files_of_new_test() : files_here();
+  *thread = (struct thread){files, run, argument, mine, made};
   int result = real_thread(id, attributes, begin, thread);
   if (result) {
     free(thread);

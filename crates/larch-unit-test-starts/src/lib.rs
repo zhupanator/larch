@@ -11,6 +11,18 @@ use std::{cell::Cell, marker::PhantomData, sync::LazyLock, thread};
 pub const STARTS: &str = include_str!("../starts.tsv");
 const PROBES: &str = include_str!("../probes.tsv");
 
+/// Which tests may open or change more files than the budget, how many, and why.
+pub const FILES: &str = include_str!("../files.tsv");
+
+/// The rows of `files.tsv`: a test, its most opens and its most changes.
+///
+/// # Panics
+/// Never: `build.rs` refuses a wrong list.
+#[must_use]
+pub fn file_rows() -> Vec<(&'static str, u32, u32)> {
+    list::file_rows(FILES).expect("build.rs read it")
+}
+
 thread_local! {
     static ALLOWED: Cell<bool> = const { Cell::new(false) };
 }

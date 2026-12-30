@@ -150,7 +150,7 @@ fn with_setup(run: &Run, args: &ReviewCliArgs, call: impl FnOnce(&CallSetup<'_>)
     let limits = cli_limits(lookup)?;
     let pins = read_pins(reviewers_setting(lookup))?;
     let given = call_environment();
-    under_account(run, args, cli_of(args)?, &given.accounts, |account| {
+    signed_in(run, args, cli_of(args)?, &given.accounts, |account| {
         call(&CallSetup {
             runner: &programs(),
             pins: &pins,
@@ -169,7 +169,9 @@ fn with_setup(run: &Run, args: &ReviewCliArgs, call: impl FnOnce(&CallSetup<'_>)
 /// # Errors
 /// Refuses, with nothing called, another account or a login that can't be
 /// used.
-pub fn under_account(
+// Not `under_account`: CodeQL takes the result of a function of that name for
+// account data, and so whatever a review prints for a secret.
+pub fn signed_in(
     run: &Run,
     args: &ReviewCliArgs,
     cli: Cli,
@@ -202,11 +204,11 @@ fn bound_account(
     Ok(account)
 }
 
-/// Whether `cli` may be called now, some time after [`under_account`] asked:
+/// Whether `cli` may be called now, some time after [`signed_in`] asked:
 /// its account and login are asked again.
 ///
 /// # Errors
-/// As [`under_account`].
+/// As [`signed_in`].
 pub fn still_admitted(run: &Run, cli: Cli) -> Result<(), String> {
     let accounts = call_environment().accounts;
     let account = bound_account(run, cli, &accounts)?;

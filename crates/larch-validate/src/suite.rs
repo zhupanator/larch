@@ -324,14 +324,21 @@ impl Suite<'_> {
         let small = (long / 2).max(1);
         let runner = self.root.join(RUNNER).display().to_string();
         let mut programs = Vec::new();
-        let mut skipped = 0;
+        let mut marked: Vec<&str> = self.left_out.iter().map(|mark| mark.program).collect();
+        marked.dedup();
         for one in listed {
             let name = name_of(&one).map_err(Unlisted::Failed)?;
             let marks = self.left_out.iter();
             let marks: Vec<&Mark> = marks
                 .filter(|mark| mark.program == target_of(&name))
                 .collect();
-            skipped += marks.len();
+            if !marks.is_empty() {
+                // Each marked program is there once. A count of the marks alone
+                // would take one of them twice for another that is not there.
+                let place = marked.iter().position(|one| *one == target_of(&name));
+                let twice = || Unlisted::Failed(format!("the build has {name} twice"));
+                marked.remove(place.ok_or_else(twice)?);
+            }
             let threads = if rank(&name) < LONGEST.len() {
                 long
             } else {
@@ -349,9 +356,9 @@ impl Suite<'_> {
             step.argv.extend(skipping(marks));
             programs.push(step);
         }
-        if skipped != self.left_out.len() {
-            let why = "test-sets.tsv names a program that the build does not have once";
-            return Err(Unlisted::Failed(why.to_owned()));
+        if let Some(gone) = marked.first() {
+            let why = format!("test-sets.tsv names {gone}, which the build does not have");
+            return Err(Unlisted::Failed(why));
         }
         programs.sort_by_key(|program| rank(&program.name));
         let mut doctests = LIST[..6].to_vec();
@@ -434,7 +441,6 @@ pub fn told(failed: &[Bad]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sets::Set;
 
     const TOKEN: &str = "made-up-token-9f3";
 
@@ -558,7 +564,7 @@ mod tests {
         let mark = |program, test| Mark {
             program,
             test,
-            set: Set::Pr,
+            on_mac: false,
         };
         let marks = [
             mark("larch-cli/larch", "a::b"),
@@ -581,7 +587,11 @@ mod tests {
 
         let gone = [mark("larch-cli/gone", "a::b")];
         let (_home, steps) = listed_without(&messages(&all), &printed(&all), 8, &gone);
-        assert!(matches!(steps, Err(Unlisted::Failed(why)) if why.contains("test-sets.tsv")));
+        assert!(matches!(steps, Err(Unlisted::Failed(why)) if why.contains("larch-cli/gone")));
+        let twice = ["larch-cli/larch-3", "larch-cli/larch-4"];
+        let marks = [mark("larch-cli/gone", "a"), mark("larch-cli/larch", "c")];
+        let (_home, steps) = listed_without(&messages(&twice), &printed(&twice), 8, &marks);
+        assert!(matches!(steps, Err(Unlisted::Failed(why)) if why.contains("twice")));
     }
 
     #[test]

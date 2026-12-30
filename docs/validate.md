@@ -23,8 +23,8 @@ edited during the validation`, with what the checks found, and says nothing abou
 the commit. In the top directory, and in one with a `Cargo.toml`, a new file is
 seen only while it is there, since the checks write into them.
 
-`TESTS=pr` and `TESTS=all` go with `make validate`, `make validate-wait` and
-`make validate-quick`. A wait without it answers only for a run without it.
+`TESTS=all` goes with `make validate`, `make validate-wait` and `make validate-quick`.
+A wait without it answers only for a run without it.
 
 For `make validate-quick`, a package is affected by its own files, by a file
 outside `crates/` that its Rust files name, and by the packages it is built on.
@@ -63,8 +63,8 @@ at the same time:
 4. Once the crates are there, Clippy and one build for coverage. Once the
    advisories are too, the dependency policy.
 5. With that build, all at once: the policy scan, `agent-sync`, `contains-pins`,
-   plugin and bootstrap validation, the shell harnesses, and the tests of the
-   chosen sets with the doctests. The harness `test-prompt-text` is left out: it
+   plugin and bootstrap validation, the shell harnesses, and the tests that
+   were asked for with the doctests. The harness `test-prompt-text` is left out: it
    compiles and runs Rust tests that are among all tests.
 6. After the policy scan and the tests, the 88% limit with CI's exclusions. The
    report counts only programs from this build. Cargo keeps earlier build
@@ -125,38 +125,31 @@ remote.
 
 ## Which tests run where
 
-Each test has one set, the earliest in which it runs:
-
-| Set | Runs | Is for |
-|---|---|---|
-| MAC | everywhere | All tests that `test-sets.tsv` doesn't name. |
-| PR | on GitHub, for each pull request and after its merge | Tests that take more than about 0.22 s of processor time on a Mac. |
-| MERGE | on GitHub, after each merge | The longest runs, once something cheaper covers what they show before the merge. |
-
-GitHub has no job for MERGE yet and runs all tests for each pull request, so no
-test is marked with it.
+GitHub runs all tests for each pull request and after its merge. A Mac leaves out
+the slowest, those that take more than about 0.22 s of processor time there. A few
+of them stay, since they alone cover much code: the 88% limit holds here too.
 
 `crates/larch-validate/test-sets.tsv` is the one place of these marks. A line has
-the program (Cargo's package and target), the full name of the test, `pr` or
-`merge`, and the reason. The list is sorted. A line with `mac` changes nothing: it
-says why an expensive test stays on the Mac, because of macOS itself or because it
-catches a likely mistake.
+the program (Cargo's package and target), the full name of the test, `github` or
+`mac`, and the reason. The list is sorted. A line with `mac` changes nothing: it
+says why an expensive test stays on the Mac, because of macOS itself, because it
+catches a likely mistake, or because it covers much code.
 
 - A test needs a mark when it is slow and can't be made cheap. Make it cheap
   first: give it the state in place of the steps that lead to it, or move the logic
   and its test to `larch-core`.
 - What decides on merging, approvals, review evidence, credentials, and which
-  processes are stopped, keeps a cheap test in MAC or PR.
-- A test that exists only on macOS can't be marked, since GitHub's Linux wouldn't
-  run it.
+  processes are stopped, keeps a cheap test on the Mac.
+- A test that exists only on macOS can't be left to GitHub, whose Linux wouldn't run
+  it.
 - After a rename, change the list. `each_listed_test_is_one_of_this_executable` and
   `each_marked_test_is_one_of_this_executable` fail on GitHub too when a mark names
   no test, or an ignored one. Two pull requests can pass alone and still leave such
   a mark on `main`, as any two changes can break together. Then every validation
   fails until the list is repaired.
 
-`TESTS=pr` runs MAC and PR, `TESTS=all` everything. On a Mac, that is for a change
-that needs macOS to judge it. A program gets the full name of each test that it is
+`TESTS=all` leaves out none. On a Mac, that is for a change that needs macOS to
+judge it. A program gets the full name of each test that it is
 to leave out, and must then report just as many as left out. So every name was a
 test's, and all others ran. `make validate-quick` gives all programs the same names,
 so it would leave out a test of another program too that has the same full name.
@@ -165,13 +158,13 @@ so it would leave out a test of another program too that has the same full name.
 
 Larch ships only for macOS, and GitHub's CI, the run after a merge included, is on
 Linux. So `make validate` on a Mac before the merge is what tests larch there. It
-runs the tests of the set MAC. No workflow uses a Mac: the operator removed the
+leaves out the tests that the list gives to GitHub. No workflow uses a Mac: the operator removed the
 one that tested each merge on GitHub's Macs, since GitHub often had none for it
 (#10215).
 
 No Mac tests:
 
-- What only a test of PR or MERGE shows, unless somebody runs `TESTS=all`.
+- What only a test left to GitHub shows, unless somebody runs `TESTS=all`.
 - A merge that nobody validated. Nothing enforces `make validate`: CI's checks are
   enough to merge until the switch of #10070.
 - The merged state, when the validated branch lacked the tip of `main`. To test it,
@@ -187,11 +180,11 @@ No Mac tests:
 ## The receipt
 
 A receipt is the ref `refs/larch-validated/v1-<tests>/<tree id>` on `origin`, which
-points at the validated commit. `<tests>` is `mac`, `pr` or `all`, as `TESTS` was. GitHub accepts, lists and deletes such refs,
+points at the validated commit. `<tests>` is `mac` or `all`, as `TESTS` was. GitHub accepts, lists and deletes such refs,
 and they start no workflow. It is pushed after the checkout was found unchanged
 and is then read back.
 
-A tree that has a receipt of the same tests, or of more, is not checked again. Only the commits that a push
+A tree that has a receipt of the same tests, or of all, is not checked again. Only the commits that a push
 would add are still scanned for secrets, since the receipt covers the tree and
 not the way to it. That scan takes a turn in the queue like any other run.
 
@@ -206,7 +199,9 @@ A receipt guards against forgetting, not against forging. See
 
 The workflow `receipt-check` looks for the receipt of a pull request's head and
 reports the nine required checks that aren't secret scans, through GitHub's
-checks API. Only a receipt of all tests counts. It is started by hand or by
+checks API. Only a receipt of all tests counts. A branch from before #10286 pushes
+a receipt without `-all`, which counts no more: update the branch and validate it
+again. The job is started by hand or by
 `make validate TESTS=all PR=<number>`, on `main`, with the number
 of the pull request, its head and the tip of `main`. It drops a request when one
 of them has changed.

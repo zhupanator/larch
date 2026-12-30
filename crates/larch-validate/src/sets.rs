@@ -4,41 +4,38 @@
 
 const TEST_SETS: &str = include_str!("../test-sets.tsv");
 
-/// The sets, from the first to run to the last. A run of one has all before it.
+/// The tests of a run.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Set {
-    /// Runs everywhere. A test that the list doesn't name is in it.
+pub enum Tests {
+    /// All but those that the list leaves to GitHub.
     #[default]
     Mac,
-    /// Runs on GitHub, for a pull request and after its merge.
-    Pr,
-    /// Runs on GitHub after a merge.
-    Merge,
+    /// All, as GitHub runs them for each pull request and after its merge.
+    All,
 }
 
-impl Set {
-    pub const ALL: [Self; 3] = [Self::Mac, Self::Pr, Self::Merge];
+impl Tests {
+    pub const EACH: [Self; 2] = [Self::Mac, Self::All];
 
-    /// The run of this set and all before it, as `TESTS` and a receipt name it.
-    pub const fn run(self) -> &'static str {
+    /// How `TESTS` and a receipt name it.
+    pub const fn name(self) -> &'static str {
         match self {
             Self::Mac => "mac",
-            Self::Pr => "pr",
-            Self::Merge => "all",
+            Self::All => "all",
         }
     }
 
-    pub fn of_run(name: &str) -> Result<Self, String> {
-        let mut all = Self::ALL.into_iter();
-        all.find(|set| set.run() == name)
-            .ok_or_else(|| format!("TESTS is mac, pr or all, not {name}"))
+    pub fn named(name: &str) -> Result<Self, String> {
+        let mut each = Self::EACH.into_iter();
+        each.find(|tests| tests.name() == name)
+            .ok_or_else(|| format!("TESTS is mac or all, not {name}"))
     }
 
-    const fn mark(self) -> &'static str {
+    /// The call of a target of the Makefile for these tests.
+    pub fn call(self, target: &str) -> String {
         match self {
-            Self::Mac => "mac",
-            Self::Pr => "pr",
-            Self::Merge => "merge",
+            Self::Mac => format!("make {target}"),
+            Self::All => format!("make {target} TESTS=all"),
         }
     }
 }
@@ -50,26 +47,37 @@ pub struct Mark<'a> {
     pub program: &'a str,
     /// Its full name.
     pub test: &'a str,
-    pub set: Set,
+    /// Whether it stays on the Mac all the same.
+    pub on_mac: bool,
 }
 
 /// What a line of the list says, or what is wrong with it.
 fn mark_of(line: &str) -> Result<Mark<'_>, &'static str> {
-    let mut words = line.split('\t');
-    let mut word = || words.next().filter(|word| !word.trim().is_empty());
-    let (Some(program), Some(test), Some(set), Some(_reason), None) =
-        (word(), word(), word(), word(), word())
-    else {
+    let columns: Vec<&str> = line.split('\t').collect();
+    let [program, test, set, reason] = columns[..] else {
         return Err("not a program, a test, a set and a reason");
     };
-    // It becomes an argument, and a part of an expression for nextest.
+    // It becomes an argument.
     let is_name = |byte: u8| byte.is_ascii_alphanumeric() || b"_:-/".contains(&byte);
-    if !program.bytes().chain(test.bytes()).all(is_name) || test.starts_with('-') {
+    if [program, test].contains(&"")
+        || !program.bytes().chain(test.bytes()).all(is_name)
+        || test.starts_with('-')
+    {
         return Err("no name of a program or a test");
     }
-    let set = Set::ALL.into_iter().find(|one| one.mark() == set);
-    let set = set.ok_or("the set is not mac, pr or merge")?;
-    Ok(Mark { program, test, set })
+    if reason.trim().is_empty() {
+        return Err("no reason");
+    }
+    let on_mac = match set {
+        "mac" => true,
+        "github" => false,
+        _ => return Err("the set is neither mac nor github"),
+    };
+    Ok(Mark {
+        program,
+        test,
+        on_mac,
+    })
 }
 
 /// The lines of `list`, sorted by program and test, each once.
@@ -91,10 +99,10 @@ pub fn marks(list: &str) -> Result<Vec<Mark<'_>>, String> {
     Ok(marks)
 }
 
-/// The tests that a run of `set` leaves out.
-pub fn left_out(set: Set) -> Result<Vec<Mark<'static>>, String> {
+/// The tests that such a run leaves out.
+pub fn left_out(tests: Tests) -> Result<Vec<Mark<'static>>, String> {
     let mut marks = marks(TEST_SETS)?;
-    marks.retain(|mark| mark.set > set);
+    marks.retain(|mark| tests == Tests::Mac && !mark.on_mac);
     Ok(marks)
 }
 
@@ -122,30 +130,31 @@ mod tests {
         // Another one needs such a test before it gets marks.
         let checked = ["larch-cli/larch", "larch-cli/integration"];
         assert!(marks.iter().all(|mark| checked.contains(&mark.program)));
-        assert_eq!(left_out(Set::Merge), Ok(Vec::new()));
-        let (mac, pr) = (left_out(Set::Mac), left_out(Set::Pr));
-        assert!(mac.expect("marks").len() >= pr.expect("marks").len());
+        assert_eq!(left_out(Tests::All), Ok(Vec::new()));
+        let left_out = left_out(Tests::Mac).expect("marks");
+        assert!(left_out.iter().all(|mark| !mark.on_mac));
     }
 
     #[test]
     fn a_line_that_is_not_right_is_refused() {
         assert_eq!(
-            marks("# a comment\na/a\tb::c\tmerge\tslow\n"),
+            marks("# a comment\na/a\tb::c\tgithub\tslow\n"),
             Ok(vec![Mark {
                 program: "a/a",
                 test: "b::c",
-                set: Set::Merge
+                on_mac: false
             }])
         );
         for (list, why) in [
-            ("a/a\tb\tpr", "a reason"),
-            ("a/a\tb\tpr\t \n", "a reason"),
-            ("a/a\t--b\tpr\tslow\n", "no name"),
-            ("a/a\tb c\tpr\tslow\n", "no name"),
-            ("a/a\tb\tpr\tslow\tmore\n", "a reason"),
-            ("a/a\tb\tlinux\tslow\n", "mac, pr or merge"),
-            ("a/a\tb\tpr\tslow\na/a\tb\tmerge\tslow\n", "twice"),
-            ("a/a\tc\tpr\tslow\na/a\tb\tpr\tslow\n", "not sorted"),
+            ("a/a\tb\tgithub", "a reason"),
+            ("a/a\tb\tgithub\t \n", "no reason"),
+            ("a/a\t--b\tgithub\tslow\n", "no name"),
+            ("a/a\tb c\tgithub\tslow\n", "no name"),
+            ("a/a\tb\tgithub\tslow\t\n", "a reason"),
+            ("a/a\t\tgithub\tslow\n", "no name"),
+            ("a/a\tb\tlinux\tslow\n", "neither mac nor github"),
+            ("a/a\tb\tgithub\tslow\na/a\tb\tmac\tslow\n", "twice"),
+            ("a/a\tc\tgithub\tslow\na/a\tb\tgithub\tslow\n", "not sorted"),
         ] {
             let told = marks(list).expect_err(list);
             assert!(told.contains(why), "{told}");
@@ -153,10 +162,12 @@ mod tests {
     }
 
     #[test]
-    fn a_run_is_named_by_the_last_set_in_it() {
-        for set in Set::ALL {
-            assert_eq!(Set::of_run(set.run()), Ok(set));
+    fn a_run_has_a_name_and_no_other_is_known() {
+        for tests in Tests::EACH {
+            assert_eq!(Tests::named(tests.name()), Ok(tests));
         }
-        assert!(Set::of_run("merge").is_err());
+        assert!(Tests::named("pr").is_err());
+        assert_eq!(Tests::Mac.call("validate-wait"), "make validate-wait");
+        assert_eq!(Tests::All.call("validate"), "make validate TESTS=all");
     }
 }

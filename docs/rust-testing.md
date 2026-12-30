@@ -964,9 +964,10 @@ The workflow enforces these modes after both live observation windows completed:
   coverage threshold. Dependency policy is skipped only because manifests,
   lockfile, Cargo configuration, and deny inputs are all global `full` inputs.
 - `skip` accepts only supplementary paths with explicit owners: root
-  documentation/configuration files, `.claude/`, `agents/`, `docs/`, and
-  `skills/` (except the `skills/implement-epic` files larch-core compiles in,
-  which are global inputs). The selector records every applicable owner. The normal lint,
+  documentation/configuration files, and the Markdown below `docs/` (except
+  `docs/stall-recovery-report.md`, which tests copy). Tests read the skills, the
+  agents and their scripts, and `make validate` leaves the slowest of these tests to
+  GitHub, so a change of one of those is `full`. The selector records every applicable owner. The normal lint,
   agent, and generated-plugin checks still validate their owned content. Rust
   repository policy and plugin generation run through a verified
   trusted-main executable; bootstrap integration receives that same verified

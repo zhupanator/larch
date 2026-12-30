@@ -5,7 +5,7 @@
 
 use crate::git::{Checkout, Git};
 use crate::pins::{GIVER, MERGES, PROOF_HEADS, VALIDATION};
-use crate::sets::Set;
+use crate::sets::Tests;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Answer {
@@ -42,7 +42,7 @@ pub fn covered(git: &Git, head: &str, base: &str) -> Result<Answer, String> {
     for merges in 0..=MERGES {
         let tree = git.tree(&commit)?;
         // One of a smaller run says nothing of the tests that it left out.
-        if let Some(receipt) = git.receipt(&tree, Set::Merge)? {
+        if let Some(receipt) = git.receipt(&tree, Tests::All)? {
             return Ok(Answer::Covered(format!(
                 "the receipt of {receipt} covers it, {merges} clean merges of main later"
             )));
@@ -115,7 +115,7 @@ mod tests {
             if let Some((code, text)) = change(line) {
                 return Some((Some(code), text));
             }
-            let receipt = receipt_of(&id('a'), Set::Merge);
+            let receipt = receipt_of(&id('a'), Tests::All);
             let text = match line {
                 _ if line.contains("ls-remote") && line.contains(&receipt) => {
                     format!("{}\t{receipt}\n", id('1'))

@@ -87,18 +87,10 @@ const SKIP_EXACT_PATH_OWNERS: &[(&str, &str)] = &[
     ),
 ];
 
-const SKIP_PREFIX_PATH_OWNERS: &[(&str, &str)] = &[
-    (".claude/", "agent-lint plus trusted-main repository policy"),
-    ("agents/", "agent-lint plus trusted-main repository policy"),
-    (
-        "docs/",
-        "lint plus trusted-main repository policy and plugin validation",
-    ),
-    (
-        "skills/",
-        "agent-lint, lintlang, and trusted-main repository policy",
-    ),
-];
+/// Validates the Markdown below `docs/`. Tests read the skills, the agents and their
+/// scripts, and the slowest of these tests run on GitHub alone (`docs/validate.md`).
+/// So a change of one of those runs the tests here.
+const SKIP_DOCS_OWNER: &str = "lint plus trusted-main repository policy and plugin validation";
 
 #[derive(Subcommand)]
 pub enum CiCommand {
@@ -764,9 +756,8 @@ fn skip_validation_owner(path: &str) -> Option<&'static str> {
         .iter()
         .find_map(|(candidate, owner)| (*candidate == path).then_some(*owner))
         .or_else(|| {
-            SKIP_PREFIX_PATH_OWNERS
-                .iter()
-                .find_map(|(prefix, owner)| path.starts_with(prefix).then_some(*owner))
+            let is_markdown = Path::new(path).extension().is_some_and(|end| end == "md");
+            (path.starts_with("docs/") && is_markdown).then_some(SKIP_DOCS_OWNER)
         })
 }
 
@@ -795,6 +786,8 @@ fn global_input_trigger(path: &str) -> Option<&'static str> {
         "crates/larch-validate/test-sets.tsv" | "crates/larch-validate/src/sets.rs" => {
             Some("global-input:test-sets")
         }
+        // The tests of the installation copy it.
+        "docs/stall-recovery-report.md" => Some("global-input:test-data"),
         "skills/implement-epic/prices.tsv"
         | "skills/implement-epic/reviewers.tsv"
         | "skills/implement-epic/SKILL.md" => Some("global-input:rust-compiled-skill-data"),
@@ -1691,21 +1684,30 @@ mod tests {
     }
 
     #[test]
-    fn skill_markdown_without_a_rust_reader_selects_the_skip_lane() {
-        let repository = fixture_repository();
-        let base = git(repository.path(), &["rev-parse", "HEAD"]);
-        commit_file(
-            repository.path(),
-            "skills/implement/references/notes.md",
-            "changed\n",
-            "head",
-        );
-        let head = git(repository.path(), &["rev-parse", "HEAD"]);
+    fn what_tests_read_selects_no_skip_lane() {
+        for (path, trigger) in [
+            // `make validate` leaves the test that runs this hook to GitHub.
+            (
+                "skills/implement/scripts/hook-stop-fail-close.sh",
+                "unknown-path-has-no-named-validation-owner",
+            ),
+            (
+                "agents/reviewer-correctness.md",
+                "unknown-path-has-no-named-validation-owner",
+            ),
+            ("docs/stall-recovery-report.md", "global-input:test-data"),
+        ] {
+            let repository = fixture_repository();
+            let base = git(repository.path(), &["rev-parse", "HEAD"]);
+            commit_file(repository.path(), path, "changed\n", "head");
+            let head = git(repository.path(), &["rev-parse", "HEAD"]);
 
-        let selection = select("pull_request", &base, &head, repository.path());
+            let selection = select("pull_request", &base, &head, repository.path());
 
-        assert_eq!(selection.mode, "skip", "{selection:#?}");
-        assert_eq!(selection.full_run_trigger, None, "{selection:#?}");
+            assert_eq!(selection.mode, "full", "{selection:#?}");
+            let why = selection.full_run_trigger.as_deref();
+            assert_eq!(why, Some(trigger), "{selection:#?}");
+        }
     }
 
     #[test]

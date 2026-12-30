@@ -946,7 +946,10 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
         // A prices file that can't be read stops the start too.
         let missing = looped.root.path().join("none.tsv").display().to_string();
         let why = start(&panel(&[]), Some(&missing)).expect_err("no such file");
-        assert!(why.starts_with(&format!("{missing}: ")), "{why}");
+        assert!(
+            why.starts_with(&format!("{missing}: ")),
+            "the refusal names no prices file"
+        );
     }
 
     /// Rule 2: a heading with no text under it.
@@ -1021,7 +1024,7 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
                 let refused = started.expect_err("refused");
                 assert!(
                     refused.starts_with(&format!("{file}: ")) && refused.contains(why),
-                    "{refused}"
+                    "{kind:?} {protocol:?}: the file or `{why}` is not in the refusal"
                 );
             }
 
@@ -1103,7 +1106,7 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
         let body = looped.body();
         looped.set_body(&format!("{body}<!-- implement-epic:plan:begin -->\n"));
         let refused = start().expect_err("unpaired");
-        assert!(refused.contains("don't pair"), "{refused}");
+        assert!(refused.contains("don't pair"), "not refused for its marker");
         assert_eq!(listing(&looped.dir()), before);
         looped.set_body(&body);
 

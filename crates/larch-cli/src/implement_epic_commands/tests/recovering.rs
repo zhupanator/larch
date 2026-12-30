@@ -1174,7 +1174,7 @@ pub(in crate::implement_epic_commands::tests) mod recovering_tests {
             let printed = lines(record());
             assert!(
                 printed.contains(&"next already-done".to_owned()),
-                "{printed:?}"
+                "{kind:?}: the step is not already-done"
             );
             assert_eq!(now(), (false, StepState::Done));
         }

@@ -246,7 +246,7 @@ mod skill_version_tests {
         let state = DurableState::default();
         let content = version.map_or_else(
             || blocks::render_state_for(&state, 2),
-            |version| blocks::render_state_written(&state, version),
+            |version| blocks::render_state_written(&state, 2, version),
         );
         blocks::write_block("Plan.\n", "state", Some(&content)).expect("body")
     }

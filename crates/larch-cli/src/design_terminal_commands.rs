@@ -136,9 +136,11 @@ fn run_stall_capture(
     runner.run(plugin_root, &child_args, &[], false)
 }
 
-/// Port of `_validate_design_tmpdir_arg`: validate against the allowlist, then
-/// require the resolved path to name a directory.
-fn validate_core_design_tmpdir(candidate: &str) -> Result<PathBuf, String> {
+/// Refuse a `candidate` outside the roots that this environment allows.
+///
+/// # Errors
+/// Returns the operator's diagnostic.
+pub fn allowed_design_tmpdir(candidate: &str) -> Result<(), String> {
     validate_design_tmpdir(
         candidate,
         env::var_os("TMPDIR").as_deref(),
@@ -146,7 +148,13 @@ fn validate_core_design_tmpdir(candidate: &str) -> Result<PathBuf, String> {
             env::var_os("XDG_CACHE_HOME").as_deref(),
             env::var_os("HOME").as_deref(),
         ),
-    )?;
+    )
+}
+
+/// Port of `_validate_design_tmpdir_arg`: validate against the allowlist, then
+/// require the resolved path to name a directory.
+fn validate_core_design_tmpdir(candidate: &str) -> Result<PathBuf, String> {
+    allowed_design_tmpdir(candidate)?;
     let path = resolve_like_python(Path::new(candidate));
     if path.is_dir() {
         Ok(path)

@@ -100,28 +100,6 @@ fn prepare_missing_assessment_case() -> RecordedCase {
     )
 }
 
-fn prepare_session_repo_root_case() -> RecordedCase {
-    let mut seeds = design_seed();
-    seeds.extend([
-        SeedFile::text("source-env.sh", "REPO_ROOT=consumer\n"),
-        SeedFile::text(
-            "consumer/ARCHITECTURAL_INVARIANTS.md",
-            "## I-Core-1: Keep one owner\n",
-        ),
-    ]);
-    domain_case(
-        "design-step5b-prepare-session-repo-root",
-        "design",
-        &[
-            "step5b-prepare",
-            "--session-env-path",
-            "{sandbox}/source-env.sh",
-        ],
-        seeds,
-        &[("DESIGN_TMPDIR", "{sandbox}/design".to_owned())],
-    )
-}
-
 fn prepare_skip_case() -> RecordedCase {
     domain_case(
         "design-step5b-prepare-skip-no-items",
@@ -213,7 +191,6 @@ fn recorded_design_settlement_contract() {
             &design_env(),
         ),
         prepare_missing_assessment_case(),
-        prepare_session_repo_root_case(),
         prepare_skip_case(),
         prepare_ready_case(),
         annotate_empty_stdout_case(),

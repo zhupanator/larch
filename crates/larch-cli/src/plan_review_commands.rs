@@ -11,9 +11,9 @@ use std::{
 };
 
 use clap::Subcommand;
-use larch_adapters::{ensure_directory_chain, validate_design_tmpdir};
+use larch_adapters::ensure_directory_chain;
 use larch_core::{
-    cleanup_cache_sessions_root, emit_kv, redact_secrets_only, redact_sensitive_paths,
+    emit_kv, redact_secrets_only, redact_sensitive_paths,
     review::{
         PLAN_REVIEW_SLOTS_MANIFEST, VoterOutputBinding, VoterPathsFilePolicy, VoterRowLayout,
         VoterSlotPolicy, VoterSlotState, voter_states_from_bindings, voter_status_rows,
@@ -1579,14 +1579,7 @@ fn parse_integer(value: &str, option: &str) -> Result<i64, String> {
 }
 
 fn validated_design_tmpdir(candidate: &str, create: bool) -> Result<PathBuf, String> {
-    validate_design_tmpdir(
-        candidate,
-        env::var_os("TMPDIR").as_deref(),
-        &cleanup_cache_sessions_root(
-            env::var_os("XDG_CACHE_HOME").as_deref(),
-            env::var_os("HOME").as_deref(),
-        ),
-    )?;
+    crate::design_terminal_commands::allowed_design_tmpdir(candidate)?;
     let path = PathBuf::from(candidate);
     if path.symlink_metadata().is_ok_and(|data| data.is_symlink()) {
         return Err("design-tmpdir: path must not be a symlink".to_owned());

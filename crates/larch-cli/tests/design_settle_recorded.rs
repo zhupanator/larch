@@ -82,6 +82,18 @@ fn design_env() -> Vec<(&'static str, String)> {
     ]
 }
 
+fn domain_case(
+    name: &'static str,
+    domain: &str,
+    tail: &[&str],
+    seeds: Vec<SeedFile>,
+    env_rows: &[(&str, String)],
+) -> RecordedCase {
+    let mut arguments = vec![domain.to_owned()];
+    arguments.extend(tail.iter().map(|value| (*value).to_owned()));
+    recorded_case(name, &arguments, seeds, env_rows)
+}
+
 fn finalize_case(name: &'static str, values: &[&str], seeds: Vec<SeedFile>) -> RecordedCase {
     let mut arguments = vec!["design".to_owned()];
     arguments.extend(values.iter().map(|value| (*value).to_owned()));
@@ -191,12 +203,40 @@ fn step6_cleanup_success_case() -> RecordedCase {
     )
 }
 
+fn prepare_session_repo_root_case() -> RecordedCase {
+    let mut seeds = design_seed();
+    seeds.extend([
+        SeedFile::text("source-env.sh", "REPO_ROOT=consumer\n"),
+        SeedFile::text(
+            "consumer/ARCHITECTURAL_INVARIANTS.md",
+            "## I-Core-1: Keep one owner\n",
+        ),
+    ]);
+    domain_case(
+        "design-step5b-prepare-session-repo-root",
+        "design",
+        &[
+            "step5b-prepare",
+            "--session-env-path",
+            "{sandbox}/source-env.sh",
+        ],
+        seeds,
+        &[("DESIGN_TMPDIR", "{sandbox}/design".to_owned())],
+    )
+}
+
 fn assert_cases(cases: impl IntoIterator<Item = RecordedCase>) {
     let goldens = fixture_directory().join("goldens");
     for case in cases {
         assert_recorded_case(&case, &goldens.join(format!("{}.golden.json", case.name)))
             .unwrap_or_else(|error| panic!("{error}"));
     }
+}
+
+/// The session names its repository by a path relative to the process's folder.
+#[test]
+fn recorded_design_step5b_session_repository_contract() {
+    assert_cases([prepare_session_repo_root_case()]);
 }
 
 #[test]

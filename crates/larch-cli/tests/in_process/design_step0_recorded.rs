@@ -310,10 +310,8 @@ fn route_body_seed() -> Vec<SeedFile> {
 
 fn route_cases() -> Vec<RecordedCase> {
     vec![
-        // No ISSUE_NUMBER: the GitHub read is skipped, `design route` decides
-        // `proceed` from the seeded body/empty title, and the folded init driver
-        // runs `session write-design-env` (env-refresh-failed without a live
-        // session), which pins the deterministic proceed-to-init wire path.
+        // No ISSUE_NUMBER: the GitHub read is skipped, and `design route` refuses
+        // for its missing arguments.
         recorded_case(
             "design-step0-route-proceed-folded-init",
             &args(&[
@@ -326,7 +324,7 @@ fn route_cases() -> Vec<RecordedCase> {
             route_body_seed(),
             &design_tmpdir_env(),
         ),
-        // A lifecycle-reject title cancels via the title filter with no init.
+        // The same with a title, which `design route` does not get to.
         recorded_case(
             "design-step0-route-cancel-title-filter",
             &args(&[

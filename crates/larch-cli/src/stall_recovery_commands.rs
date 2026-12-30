@@ -1,4 +1,5 @@
 //! Thin compatibility boundary for Rust-owned stall-recovery commands.
+use crate::process_scope::{env, eprintln, println};
 use crate::stall_recovery_reporting;
 use larch_adapters::GixRepository;
 use larch_adapters::stall_recovery::{
@@ -16,7 +17,6 @@ use larch_core::{
 };
 use std::{
     collections::BTreeMap,
-    env,
     ffi::OsString,
     fs,
     path::{Path, PathBuf},

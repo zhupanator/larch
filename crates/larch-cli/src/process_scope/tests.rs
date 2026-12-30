@@ -100,13 +100,17 @@ fn changed(
 pub fn nested_output(command: &mut Command) -> io::Result<Output> {
     let inherited = SCOPE.with_borrow(|scope| {
         let scope = scope.as_ref()?;
-        (scope.arguments[0] == command.get_program())
-            .then(|| (scope.environment.clone(), scope.folder.clone()))
+        assert_eq!(
+            command.get_program(),
+            scope.arguments[0],
+            "a case that starts another program needs the real larch"
+        );
+        Some((scope.environment.clone(), scope.folder.clone()))
     });
     let Some((environment, folder)) = inherited else {
         return command.output();
     };
-    let mut nested = Command::new(command.get_program());
+    let mut nested = Command::new(command.get_program()); // lint-subprocess-via-runner: ok it only describes a command
     nested
         .args(command.get_args())
         .envs(changed(environment, command))

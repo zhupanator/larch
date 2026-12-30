@@ -235,22 +235,33 @@ fn goes_with(mark: &Mark, changed: &[String]) -> bool {
 
 /// How many unit and integration tests passed, by the output of `cargo test`, or
 /// none if a program doesn't say. A test can start a test program itself, so of
-/// each program only the last result counts.
+/// each program only the last result counts, and only if it has as many tests as
+/// the program said at its start.
 fn counted(output: &str) -> Option<String> {
     let mut sums = [0; 3];
     let mut programs = output.split("\n     Running ").skip(1).peekable();
     programs.peek()?;
     for program in programs {
         let program = program.split("\n   Doc-tests ").next()?;
+        let has = program
+            .lines()
+            .find_map(|line| line.strip_prefix("running ")?.split_once(" test"))?;
         let last = program
             .lines()
             .rfind(|line| line.starts_with("test result: "))?;
-        for (sum, what) in sums
+        let mut counts = [0_u64; 3];
+        for (count, what) in counts
             .iter_mut()
             .zip([" passed", " ignored", " filtered out"])
         {
             let number = last.split(what).next().filter(|before| *before != last)?;
-            *sum += number.rsplit(' ').next()?.parse::<u64>().ok()?;
+            *count = number.rsplit(' ').next()?.parse().ok()?;
+        }
+        if has.0.parse() != Ok(counts[0] + counts[1]) {
+            return None;
+        }
+        for (sum, count) in sums.iter_mut().zip(counts) {
+            *sum += count;
         }
     }
     let [passed, ignored, left_out] = sums;
@@ -432,7 +443,7 @@ mod tests {
     #[test]
     fn the_tests_that_ran_are_counted_by_program() {
         let output = "    Finished `test` profile\n     Running unittests src/lib.rs (a)\n\n\
-             running 9 tests\nrunning 1 test\n\
+             running 6 tests\nrunning 1 test\n\
              test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 50 filtered out; \
              finished in 0.01s\n\n\
              test result: ok. 5 passed; 0 failed; 1 ignored; 0 measured; 3 filtered out; \
@@ -445,7 +456,11 @@ mod tests {
             Some("ran 7 tests of the affected packages and left out 3 slow ones, ignored: 1")
         );
         let unfinished = output.replace("test result: ok. 2", "2");
-        assert_eq!([counted(""), counted(&unfinished)], [None, None]);
+        // What is left is the result of the program that a test started.
+        let nested = output.replace("test result: ok. 5", "5");
+        for unknown in ["", &unfinished, &nested] {
+            assert_eq!(counted(unknown), None);
+        }
     }
 
     #[test]

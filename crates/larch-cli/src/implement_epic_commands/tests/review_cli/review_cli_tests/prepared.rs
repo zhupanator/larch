@@ -29,6 +29,14 @@ impl Setup {
         round
     }
 
+    /// Codex's clean review 1, as its call leaves it, with `--post` when
+    /// `posted`.
+    pub(super) fn prepare_codex(&self, posted: bool) {
+        let mut round = self.prepared(Some("result: none\n"), None);
+        round.calls.truncate(1);
+        self.prepare(&round, posted);
+    }
+
     /// Write `round` as calls leave it, with `--post` for the first PR when
     /// `posted`.
     pub(super) fn prepare(&self, round: &PreparedRound, posted: bool) {

@@ -7,23 +7,24 @@
 mod owner_lift_tests {
     use super::super::{
         FakeWorkspace, block_on, check,
+        continuation_replay::continuation_replay_tests::checkpoint,
         lifts_landing::lifts_landing_tests::{owe_pr, owe_project},
         lines,
         loop_ledger::loop_ledger_tests::{Loop, value},
         names, reviewed_for,
     };
     use crate::implement_epic_commands::{
-        Run, StepOnlyArgs, WaitingAddArgs, WaitingSettleArgs,
+        LandArgs, Run, StepOnlyArgs, WaitingAddArgs, WaitingSettleArgs,
         binding::Pace,
-        granting::give,
-        landing::{land, record_landing},
+        granting::{end_all, give},
+        landing::{land, land_verb, record_landing},
         locks::set_test_locks,
         looping::record_answer,
         steps::{self, waiting_add, waiting_settle},
     };
     use larch_core::implement_epic::{
         ci::Conclusion,
-        forge::ForgeKind,
+        forge::{ChangeState, ForgeKind},
         table::{StateTable, Step, StepKind, StepState},
     };
     use larch_test_support::FakePipeline;
@@ -209,7 +210,8 @@ mod owner_lift_tests {
         );
     }
 
-    fn lifts(kind: ForgeKind, by: By) {
+    /// `s1` landed by its owner, and freed to land by the operator's lift.
+    fn freed(kind: ForgeKind, by: By) -> (Loop, Run, String) {
         let (looped, run, pr) = owner_landed(kind);
         let head = head();
         assert_eq!(
@@ -266,7 +268,136 @@ mod owner_lift_tests {
             next(&run).iter().any(|line| line == "land s1"),
             "{kind:?} {by:?}: the step is free to land"
         );
+        (looped, run, pr)
+    }
+
+    fn lifts(kind: ForgeKind, by: By) {
+        let (looped, run, pr) = freed(kind, by);
         lands(&looped, &run, &pr);
+    }
+
+    /// The session's lift question for `pr`, bound to its agreed head: its ref.
+    fn ask_lift(run: &Run, pr: &str, why: &str) -> String {
+        let added = lines(waiting_add(&WaitingAddArgs {
+            run: run.dir.clone(),
+            kind: "question".to_owned(),
+            reference: "-".to_owned(),
+            holds: "s1".to_owned(),
+            why: format!("{pr} owes only an approval ({why}). Lift it?"),
+            lift: Some(pr.to_owned()),
+        }));
+        let question = added[0].strip_prefix("waiting ");
+        let question = question.and_then(|rest| rest.strip_suffix(" added"));
+        question.expect("question").to_owned()
+    }
+
+    /// The operator holds every lift after the grant that freed the step: the
+    /// landing calls no lift, and the question with the PR and its head goes to
+    /// the operator at the session's end.
+    fn held_after_the_grant(kind: ForgeKind) {
+        let (looped, run, pr) = freed(kind, By::Grant);
+        assert_eq!(
+            end_all(&looped.dir(), "hold every lift", &Pace::fake(0)),
+            Ok(vec!["ended g1".to_owned()]),
+            "{kind:?}"
+        );
+        let landed = land_s1(&looped, &run);
+        assert_eq!(
+            landed.last(),
+            Some(&format!("review-required {pr} notapproved")),
+            "{kind:?}"
+        );
+        let output = format!("{}\n", landed.join("\n"));
+        let recorded = block_on(record_landing(
+            looped.world.dyn_forge(),
+            &run,
+            "s1",
+            &output,
+        ))
+        .expect("land-record");
+        assert!(
+            recorded.contains(&format!("approval {pr}")),
+            "{kind:?}: no approval line"
+        );
+        set_test_locks(Some(looped.world.scratch().join("locks")));
+        let checked = land_verb(&LandArgs {
+            run: run.dir.clone(),
+            step: "s1".to_owned(),
+            prs: vec![pr.clone()],
+            heads: vec![head()],
+            check: true,
+        });
+        set_test_locks(None);
+        let checked = lines(checked);
+        let url = block_on(looped.world.dyn_forge().read_change(&pr))
+            .expect("pr")
+            .url;
+        let why = checked
+            .iter()
+            .find_map(|line| {
+                line.strip_prefix("approval ")?
+                    .strip_suffix(&format!(" {url}"))
+            })
+            .expect("the approval line of the PR");
+        let question = ask_lift(&run, &pr, why);
+        // Nothing the operator said before the hold settles it.
+        let refused = waiting_settle(&WaitingSettleArgs {
+            run: run.dir.clone(),
+            reference: question.clone(),
+            answer: None,
+            lift: Some(pr.clone()),
+            withdrawn: None,
+        })
+        .map(|outcome| outcome.lines)
+        .expect_err("the grant was ended");
+        assert!(
+            refused.contains("no open standing grant of this loop names"),
+            "{kind:?}: refused for another reason"
+        );
+        assert!(
+            run.waiting()
+                .expect("waiting")
+                .iter()
+                .any(|row| row.reference == question),
+            "{kind:?}"
+        );
+        assert_eq!(
+            next(&run).last().map(String::as_str),
+            Some("blocked"),
+            "{kind:?}"
+        );
+        checkpoint(&looped, &run).expect("checkpoint");
+        let continuation = run.dir.join("continue.md");
+        fs::write(
+            &continuation,
+            "#### Where the run stands\nx\n#### First\nx\n#### Instructions\nx\n",
+        )
+        .expect("continuation");
+        let continuation = continuation.display().to_string();
+        looped.hand_back(1, "blocked", &run.dir, &continuation, "none");
+        let ended = looped.end();
+        assert!(ended[0].starts_with("ask\tblocked\t"), "{kind:?}");
+        let named = format!("(lift {pr} at {})", head());
+        assert!(
+            ended
+                .iter()
+                .any(|line| line.starts_with("question\t") && line.contains(&named)),
+            "{kind:?}: no question names the PR and its head"
+        );
+        let state = looped.world.forge.state();
+        assert!(!state.calls.iter().any(|call| call.starts_with("lift ")));
+        assert_eq!(state.changes[&pr].state, ChangeState::Open);
+        drop(state);
+    }
+
+    #[test]
+    fn a_hold_after_the_grant_lifts_nothing_on_github() {
+        held_after_the_grant(ForgeKind::GitHub);
+    }
+
+    #[test]
+    fn a_hold_after_the_grant_lifts_nothing_on_gitlab() {
+        held_after_the_grant(ForgeKind::GitLab);
     }
 
     #[test]

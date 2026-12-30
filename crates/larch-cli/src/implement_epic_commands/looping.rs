@@ -339,11 +339,14 @@ pub fn start_loop(
             .map(|view| (view.open, view.body))
             .map_err(|error| error.to_string())
     })?;
-    // An old epic is refused before anything of it is read further; one that
-    // is closed needs no larch at all, as is said below.
-    if open {
-        blocks::check_protocol(&body)?;
-    }
+    let runs = super::bindings::runs();
+    // An epic of another protocol is refused before anything of it is read
+    // further; one that is closed needs no larch at all, as is said below.
+    let recorded = if open {
+        blocks::check_protocol(&body, &runs)?
+    } else {
+        None
+    };
     let host = epic_host(site.epic)?;
     let two_dir = ledger::v2_loop_dir(site.scratch, &host, site.epic);
     let kept = installation::Start {
@@ -366,7 +369,11 @@ pub fn start_loop(
     if located.new_loop && blocks::read_block(&body, "state").is_none() {
         ledger::refuse_old_beside(&located.dir, site.epic)?;
     }
-    let Located { dir, new_loop } = located;
+    let Located {
+        dir,
+        new_loop,
+        pinned,
+    } = located;
     if !open {
         return Err(format!("{} is closed: there is no run to start", site.epic));
     }
@@ -374,6 +381,17 @@ pub fn start_loop(
     let body = with_forge(site.epic, async |forge, _| {
         blocks::parts::unfold(forge, site.epic, &body).await
     })?;
+    // A loop's pin holds though the epic has no state yet: its first session
+    // may have stopped before the first checkpoint.
+    let protocol = runs
+        .agreed(&[
+            ("the epic's state block", recorded),
+            (&dir.display().to_string(), pinned),
+        ])?
+        .unwrap_or(runs.newest);
+    if protocol::keeps_phases(protocol) {
+        super::progress::admit(blocks::read_state(&body, &runs)?.as_ref())?;
+    }
     let kept = installation::Start {
         body: &body,
         ..kept
@@ -396,6 +414,7 @@ pub fn start_loop(
         pin: &pin,
         dir: &dir,
         new_loop,
+        protocol,
         key: &loop_key(&host, site.epic),
         body: &body,
         limit,
@@ -421,6 +440,8 @@ struct Two<'a> {
     pin: &'a larch_core::implement_epic::installation::Installation,
     dir: &'a Path,
     new_loop: bool,
+    /// The epic's protocol.
+    protocol: u8,
     key: &'a str,
     body: &'a str,
     /// `--limit <n>`: a new limited run starts at this session.
@@ -447,7 +468,7 @@ fn start_two(
     stops: &dyn Stops,
     panel: &dyn StartPanel,
 ) -> Result<Vec<String>, String> {
-    let template = read_template(&session_template(site.root, 2)?, site.root)?;
+    let template = read_template(&session_template(site.root, two.protocol)?, site.root)?;
     let transcript = transcript()?;
     let settings = Settings::from_lookup(lookup)?;
     let prices = price_table(&settings)?;
@@ -487,6 +508,7 @@ fn start_two(
                 epic: site.epic,
                 key: two.key,
                 new_loop: two.new_loop,
+                protocol: two.protocol,
                 scratch: site.scratch,
                 body: two.body,
                 comments: &comments,

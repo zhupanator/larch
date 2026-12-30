@@ -13,6 +13,7 @@ use super::{
     loop_driver::{LoopRow, at_checkpoint},
     looping::loop_skill,
     operator_answers::{consume, hold_run_ledger, published, publishing, settling},
+    progress,
     steps::{epic_and_children, park, parked, post_comment_once, question_reads},
     version::Identity,
     watching::{
@@ -66,9 +67,9 @@ pub fn start_run(args: &StartRunArgs) -> Verb {
             .await
             .map_err(|error| error.to_string())
     });
-    // An old epic is refused before anything is changed.
+    // An epic of another protocol is refused before anything is changed.
     if let Ok(view) = &view {
-        blocks::check_protocol(&view.body)?;
+        agree(args, &view.body)?;
     }
     // Put back what a killed or failed lift left (#9200), before the session
     // does anything, and though the epic can't be read.
@@ -83,6 +84,24 @@ pub fn start_run(args: &StartRunArgs) -> Verb {
             Ok(outcome)
         });
     with_restored(started, restored)
+}
+
+/// Refuse a run whose protocol is not the epic's and its loop's.
+fn agree(args: &StartRunArgs, body: &str) -> Result<(), String> {
+    let runs = super::bindings::runs();
+    runs.check("the run asked for", args.protocol)?;
+    let recorded = blocks::check_protocol(body, &runs)?;
+    let pinned = args.loop_dir.as_deref().map(super::pin_of).transpose()?;
+    let pinned = match pinned {
+        Some(super::Pin::At(protocol)) => Some(protocol),
+        _ => None,
+    };
+    runs.agreed(&[
+        ("the epic's state block", recorded),
+        ("its loop", pinned),
+        ("the run asked for", Some(args.protocol)),
+    ])
+    .map(drop)
 }
 
 /// Keep in the run what the last restore could not put back, each line as
@@ -125,7 +144,8 @@ fn start_run_with(
             return Err(format!("{epic} is closed"));
         }
         let body = parts::unfold(forge, &epic, &view.body).await?;
-        let loaded = blocks::read_state(&body)?;
+        let loaded = blocks::read_state(&body, &super::bindings::runs())?;
+        progress::admit(loaded.as_ref())?;
         let transcript = driver_transcript(args.transcript.as_deref())?;
         let slug = run_slug(&epic);
         // The run's paths are real, so larch's symlinked-ancestor guards
@@ -157,7 +177,8 @@ fn start_run_with(
         let run = Run { dir: dir.clone() };
         run.write("epic", &format!("{epic}\n"))?;
         run.write("session", &format!("{} {key}\n", args.session))?;
-        write_protocol(&run, &transcript, &body)?;
+        write_protocol(&run, args.protocol, &transcript, &body)?;
+        progress::begin(&run, &key, loaded.as_ref())?;
         if args.loop_dir.is_some() {
             run.write("epic.md", &body)?;
         }
@@ -180,6 +201,7 @@ fn start_run_with(
         }
         lines.extend(carry_costs(forge, &epic, &run, &key, args.loop_dir.as_deref()).await);
         lines.push(keep_continuation(&run, &view.body)?);
+        lines.extend(progress::note_contradiction(&run, &view.body)?);
         // Written once the run is whole but for a limited run's count: a
         // directory with no `run.tsv` is no run.
         if let Some(loop_dir) = &args.loop_dir {
@@ -528,8 +550,13 @@ pub fn claim_run_dir(
 /// The run's protocol, the epic body's `Parallel:` lines, the start of the
 /// session that wrote its state block (rule 7's threshold, `--loop` or not),
 /// and the loop driver's transcript.
-fn write_protocol(run: &Run, transcript: &std::path::Path, body: &str) -> Result<(), String> {
-    run.write("protocol", "2\n")?;
+fn write_protocol(
+    run: &Run,
+    protocol: u8,
+    transcript: &std::path::Path,
+    body: &str,
+) -> Result<(), String> {
+    run.write("protocol", &format!("{protocol}\n"))?;
     run.write(super::unfinished::KEPT_HERE, "1\n")?;
     run.write(draft::PARALLEL_TSV, &draft::render_parallel(body))?;
     if let Some((_, started)) =
@@ -592,6 +619,7 @@ pub(super) fn durable(run: &Run) -> Result<DurableState, String> {
         limit,
         broken_limit,
         migrated: Some(run.read(MIGRATED_FILE).trim().to_owned()).filter(|line| !line.is_empty()),
+        progress: progress::of_run(run)?,
     })
 }
 
@@ -616,9 +644,10 @@ async fn compose_body(
 ) -> Result<(String, Vec<String>, String), String> {
     let protocol = run.protocol()?;
     // The one state-block reader: marks that pair, records it can read.
-    let written = blocks::read_state(body)?;
+    let written = blocks::read_state(body, &super::bindings::runs())?;
     super::unfinished::persist(run)?;
     let mut state = durable(run)?;
+    progress::check_write(run, &state, written.as_ref())?;
     // With the count unknown, or contradicted by the description's own limit
     // line, that line stays.
     if let Some(written) =

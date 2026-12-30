@@ -322,7 +322,8 @@ fn finish_publishing(dir: &Path, run: &Run, body: &str) -> Result<(), String> {
     let Some(confirmed) = [body, &kept].into_iter().find(wrote) else {
         return Ok(());
     };
-    let listed = blocks::read_state(confirmed)?.map_or_default(|state| state.waiting);
+    let listed = blocks::read_state(confirmed, &super::bindings::runs())?
+        .map_or_default(|state| state.waiting);
     let own = run.dir.display().to_string();
     let gone = |line: &str| {
         before.lines().any(|kept| kept == line)

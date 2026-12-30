@@ -160,6 +160,8 @@ pub fn v2_loop_dir(scratch: &Path, host: &str, epic: &str) -> PathBuf {
 pub struct Located {
     pub dir: PathBuf,
     pub new_loop: bool,
+    /// The protocol its `protocol` file pins, once a session began.
+    pub pinned: Option<u8>,
 }
 
 fn answered(dir: &Path) -> bool {
@@ -280,6 +282,7 @@ pub fn locate(scratch: &Path, host: &str, epic: &str) -> Result<Located, String>
     }
     let dir = v2_loop_dir(scratch, host, epic);
     let mut new_loop = true;
+    let mut pinned = None;
     if dir.exists() {
         super::relocating::settled(&dir)?;
         let named = read(&dir, "epic").trim().to_owned();
@@ -290,7 +293,10 @@ pub fn locate(scratch: &Path, host: &str, epic: &str) -> Result<Located, String>
             ));
         }
         match pin_of(&dir)? {
-            Pin::Two => new_loop = !running(&dir, &ledger(&dir)?)?,
+            Pin::At(protocol) => {
+                new_loop = !running(&dir, &ledger(&dir)?)?;
+                pinned = Some(protocol);
+            }
             Pin::One if dir.join("protocol").exists() => {
                 return Err(protocol_1_refused(&dir.display().to_string()));
             }
@@ -298,7 +304,11 @@ pub fn locate(scratch: &Path, host: &str, epic: &str) -> Result<Located, String>
             Pin::One | Pin::New => {}
         }
     }
-    Ok(Located { dir, new_loop })
+    Ok(Located {
+        dir,
+        new_loop,
+        pinned,
+    })
 }
 
 /// Refuse a new loop of `epic` in `dir` where only what version 58 left beside
@@ -486,14 +496,15 @@ fn check_given(dir: &Path, path: &Path, text: &str, body: &str) -> Result<(), St
     if let Ok(canonical) = fs::canonicalize(root) {
         roots.push(canonical.display().to_string());
     }
-    let steps: Vec<String> = blocks::read_state(body)?.map_or_else(Vec::new, |state| {
-        state
-            .table
-            .steps
-            .into_iter()
-            .map(|step| step.name)
-            .collect()
-    });
+    let steps: Vec<String> =
+        blocks::read_state(body, &super::bindings::runs())?.map_or_else(Vec::new, |state| {
+            state
+                .table
+                .steps
+                .into_iter()
+                .map(|step| step.name)
+                .collect()
+        });
     continuation::check(text, &roots, &steps).map(drop)
 }
 
@@ -614,6 +625,8 @@ pub struct SessionStart<'a> {
     pub epic: &'a str,
     pub key: &'a str,
     pub new_loop: bool,
+    /// The epic's protocol, which pins a new loop.
+    pub protocol: u8,
     pub scratch: &'a Path,
     pub body: &'a str,
     pub comments: &'a [Comment],
@@ -708,7 +721,7 @@ fn write_brief(
         ("epic", start.epic.to_owned()),
         ("loop", start.dir.display().to_string()),
         ("scratch", start.scratch.display().to_string()),
-        ("protocol", "2".to_owned()),
+        ("protocol", start.protocol.to_string()),
         ("transcript", start.transcript.display().to_string()),
         ("panel", start.panel.1.clone()),
     ]);
@@ -742,7 +755,7 @@ pub fn start_session(
     let _lock = hold_ledger(pace, dir).map_err(|why| format!("{why}: nothing started"))?;
     let mut rows = settled_ledger(dir)?;
     let continuation = choose_continuation(dir, start.epic, start.given, &rows, start.body)?;
-    let state = blocks::read_state(start.body)?;
+    let state = blocks::read_state(start.body, &super::bindings::runs())?;
     let steps = state.as_ref().map_or_else(
         || "steps\tnone".to_owned(),
         |state| tabbed(&blocks::steps_line(&state.table)),
@@ -824,7 +837,7 @@ pub fn start_session(
     // The last end's stop is over; its session's verdict stays in the ledger.
     let _ = remove_file(&dir.join(STOPPED));
     let mut lines = vec![
-        "protocol\t2".to_owned(),
+        format!("protocol\t{}", start.protocol),
         format!("loop\t{}", dir.display()),
         format!("session\t{session}"),
         format!("id\t{}", issued.id),
@@ -1009,7 +1022,7 @@ pub(super) fn owes_answer(dir: &Path, body: &str) -> Result<bool, String> {
         return Ok(true);
     }
     let answered = Evidence::<Answered>::read(dir)?;
-    let state = blocks::read_state(body)?;
+    let state = blocks::read_state(body, &super::bindings::runs())?;
     let open = state.as_ref().map_or(&[][..], |state| &state.waiting);
     for row in open.iter().filter(|row| answerable(row.kind)) {
         // A used one too: the epic still lists its question.
@@ -1076,7 +1089,7 @@ fn open_dir(start: &SessionStart) -> Result<(), String> {
         write_atomic(&dir.join("epic"), &format!("{}\n", start.epic))?;
     }
     if !dir.join("protocol").exists() {
-        write_atomic(&dir.join("protocol"), "2\n")?;
+        write_atomic(&dir.join("protocol"), &format!("{}\n", start.protocol))?;
     }
     Ok(())
 }

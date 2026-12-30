@@ -263,14 +263,16 @@ async fn epic_step_names(forge: &dyn RunForge, epic: &str) -> Result<Vec<String>
         .await
         .map_err(|error| error.to_string())?;
     let body = parts::unfold(forge, epic, &view.body).await?;
-    Ok(blocks::read_state(&body)?.map_or_else(Vec::new, |state| {
-        state
-            .table
-            .steps
-            .into_iter()
-            .map(|step| step.name)
-            .collect()
-    }))
+    Ok(
+        blocks::read_state(&body, &super::bindings::runs())?.map_or_else(Vec::new, |state| {
+            state
+                .table
+                .steps
+                .into_iter()
+                .map(|step| step.name)
+                .collect()
+        }),
+    )
 }
 
 /// The agents of `session` priced, and under protocol 2 the run's panel
@@ -402,7 +404,10 @@ pub fn record_session(args: &RecordSessionArgs) -> Verb {
         // With no run to tell the protocol, the epic's records do.
         if run.is_none() {
             let view = forge.read_epic(&epic).await;
-            blocks::check_protocol(&view.map_err(|error| error.to_string())?.body)?;
+            blocks::check_protocol(
+                &view.map_err(|error| error.to_string())?.body,
+                &super::bindings::runs(),
+            )?;
         }
         let comments = session_comments(forge, &epic).await?;
         let (earlier, unread) = earlier_costs(&comments, &key, run.is_some())?;

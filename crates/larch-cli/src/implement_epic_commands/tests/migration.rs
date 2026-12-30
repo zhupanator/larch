@@ -185,9 +185,12 @@ pub(in crate::implement_epic_commands::tests) mod migration_tests {
     }
 
     fn state(looped: &Loop) -> DurableState {
-        blocks::read_state(&body(looped))
-            .expect("read")
-            .expect("state")
+        blocks::read_state(
+            &body(looped),
+            &crate::implement_epic_commands::bindings::runs(),
+        )
+        .expect("read")
+        .expect("state")
     }
 
     /// The PR of s3.

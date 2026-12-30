@@ -8,6 +8,7 @@ mod protocol_tests {
     use crate::audit_epic_run_commands::audited::audited;
     use crate::implement_epic_commands::{
         ImplementEpicCommand, StartRunArgs,
+        bindings::runs,
         checkpoint::{checkpoint, start_run},
         refuse_protocol_one,
     };
@@ -20,7 +21,6 @@ mod protocol_tests {
     use std::{fs, path::Path};
 
     const BROKEN: &str = "the epic's state block is broken: its begin and end marks don't pair. Mend the description by hand";
-    const NEWER: &str = "this epic's records are protocol 9, newer than this larch reads";
 
     fn world(kind: ForgeKind) -> World {
         let n = names(kind);
@@ -143,7 +143,12 @@ mod protocol_tests {
         // Records of an unknown protocol: refused by every reader.
         let newer = good.replace("Protocol: 2", "Protocol: 9");
         set_body(&world, n.epic, &newer);
-        assert_eq!(start(&world, n.epic, "newer"), Err(NEWER.to_owned()));
+        assert_eq!(
+            start(&world, n.epic, "newer"),
+            runs()
+                .check("the epic's state block", 9)
+                .map(|()| Vec::new())
+        );
         let faults = state_faults(&world, n.epic, "audit-newer");
         assert!(faults.contains("it declares protocol 9"), "{faults}");
 
@@ -271,7 +276,7 @@ mod protocol_tests {
             pin(text);
             all(&|dir| Err(protocol_1_refused(&dir.display().to_string())));
         }
-        for text in ["", "\n", "x\n", "3\n"] {
+        for text in ["", "\n", "x\n", "4\n"] {
             pin(Some(text));
             all(&|dir| {
                 Err(format!(
@@ -281,6 +286,8 @@ mod protocol_tests {
                 ))
             });
         }
+        pin(Some("3\n"));
+        all(&|dir| runs().check(&dir.display().to_string(), 3));
         pin(None);
         fs::write(run.join("transcript"), "").expect("transcript");
         fs::write(looped.join("sessions.tsv"), "").expect("ledger");

@@ -270,12 +270,13 @@ pub fn prices_setting(lookup: impl Fn(&str) -> Option<String>) -> Option<String>
         .filter(|path| !path.is_empty())
 }
 
-/// Parse a run protocol number: `1` or `2`.
+/// Parse a run protocol number: `1`, `2` or `3`.
 #[must_use]
 pub fn parse_protocol(text: &str) -> Option<u8> {
     match text.trim() {
         "1" => Some(1),
         "2" => Some(2),
+        "3" => Some(3),
         _ => None,
     }
 }
@@ -302,10 +303,10 @@ pub fn protocol_setting(lookup: impl Fn(&str) -> Option<String>) -> Result<u8, S
         .filter(|text| !text.trim().is_empty())
         .map_or(Ok(2), |text| match parse_protocol(&text) {
             Some(2) => Ok(2),
-            Some(_) => Err(format!(
+            Some(1) => Err(format!(
                 "{ENV_PREFIX}PROTOCOL=1 asks for protocol 1, larch 58's, which is removed: unset it or set it to 2"
             )),
-            None => Err(format!("{ENV_PREFIX}PROTOCOL must be 2 or unset")),
+            _ => Err(format!("{ENV_PREFIX}PROTOCOL must be 2 or unset")),
         })
 }
 

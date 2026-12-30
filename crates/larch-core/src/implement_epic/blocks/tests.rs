@@ -70,6 +70,7 @@ mod blocks_tests {
             limit: None,
             broken_limit: None,
             migrated: None,
+            progress: None,
         };
         let rendered = render_state(&state);
         assert!(rendered.starts_with("Skill steps: none\n\n```state.tsv\n"));
@@ -255,25 +256,64 @@ mod blocks_tests {
         assert_eq!(parse_state_for(&two, 2), Ok(state.clone()));
         assert_eq!(state_protocol(&render_state(&state)), Ok(1));
         assert_eq!(state_protocol(&format!("<!-- hidden -->\n{two}")), Ok(2));
-        assert_eq!(
-            state_protocol("Protocol: 9\n"),
-            Err("this epic's records are protocol 9, newer than this larch reads".to_owned())
-        );
+        assert_eq!(state_protocol("Protocol: 9\n"), Ok(9));
+        for unknown in ["", "0", "02", "x", "2 3", "300"] {
+            assert!(
+                state_protocol(&format!("Protocol: {unknown}\n")).is_err(),
+                "{unknown}"
+            );
+        }
         let body = "x\n<!-- implement-epic:state:begin -->\nProtocol: 9\n<!-- implement-epic:state:end -->\n";
-        assert!(read_state(body).is_err());
-        assert_eq!(read_state("no blocks\n"), Ok(None));
+        assert!(read_state(body, &runs()).is_err());
+        assert_eq!(read_state("no blocks\n", &runs()), Ok(None));
         let body = write_block("x\n", "state", Some(&two)).expect("write");
-        assert_eq!(read_state(&body), Ok(Some(state.clone())));
-        assert_eq!(check_protocol(&body), Ok(()));
-        assert_eq!(check_protocol("no blocks\n"), Ok(()));
+        assert_eq!(read_state(&body, &runs()), Ok(Some(state.clone())));
+        assert_eq!(check_protocol(&body, &runs()), Ok(Some(2)));
+        assert_eq!(check_protocol("no blocks\n", &runs()), Ok(None));
         // An old epic's records are refused, never read as this protocol's.
         for old in [render_state(&state), format!("Protocol: 1\n{two}")] {
             let body = write_block("x\n", "state", Some(&old)).expect("write");
             let refused =
                 crate::implement_epic::settings::protocol_1_refused("the epic's state block");
-            assert_eq!(read_state(&body), Err(refused.clone()));
-            assert_eq!(check_protocol(&body), Err(refused));
+            assert_eq!(read_state(&body, &runs()), Err(refused.clone()));
+            assert_eq!(check_protocol(&body, &runs()), Err(refused));
         }
+    }
+
+    /// Larch 1.2.3, which runs protocol 2 and none newer.
+    fn runs() -> Runs {
+        Runs {
+            newest: 2,
+            version: "1.2.3".to_owned(),
+        }
+    }
+
+    #[test]
+    fn a_state_of_protocol_three_holds_its_phase_and_needs_a_larch_that_runs_it() {
+        let mut state = DurableState {
+            table: table(),
+            progress: Some(crate::implement_epic::phases::tests::progress()),
+            ..DurableState::default()
+        };
+        state.table.protocol = 3;
+        let three = render_state_written(&state, 3, "1.2.3");
+        assert!(three.starts_with("Protocol: 3\n"), "{three}");
+        let body = write_block("x\n", "state", Some(&three)).expect("write");
+        let newer = Runs {
+            newest: 3,
+            ..runs()
+        };
+        assert_eq!(check_protocol(&body, &newer), Ok(Some(3)));
+        assert_eq!(read_state(&body, &newer), Ok(Some(state)));
+        let why = read_state(&body, &runs()).expect_err("this larch runs 2");
+        for part in ["protocol 3", "1.2.3", "nothing was changed"] {
+            assert!(why.contains(part), "{why}");
+        }
+        let cut = body.replace("Phase: ", "");
+        assert!(
+            read_state(&cut, &newer).is_err(),
+            "no phase is not a new epic"
+        );
     }
 
     #[test]
@@ -288,7 +328,7 @@ mod blocks_tests {
             format!("{b}S\n{e}{e}"),
         ] {
             assert_eq!(check_pairs(&body), Err(broken.to_owned()), "{body}");
-            assert_eq!(read_state(&body), Err(broken.to_owned()), "{body}");
+            assert_eq!(read_state(&body, &runs()), Err(broken.to_owned()), "{body}");
         }
         let fenced = format!("{b}S\n{e}```text\n{b}{e}{e}```\n");
         assert_eq!(check_pairs(&fenced), Ok(()));

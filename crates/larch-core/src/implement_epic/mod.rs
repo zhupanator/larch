@@ -115,6 +115,7 @@ pub mod origins;
 pub mod panel_answer;
 pub mod panel_pins;
 pub mod panel_sessions;
+pub mod phases;
 pub mod preparation;
 pub mod protocol;
 pub mod publishing;

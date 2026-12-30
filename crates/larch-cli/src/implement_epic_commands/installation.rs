@@ -988,7 +988,7 @@ fn place(command: &ImplementEpicCommand) -> Result<Option<Place>, String> {
     let of_loop = |dir: &Path| {
         // Any one of protocol 2's own files marks its loop.
         let two = dir.join(LEDGER).exists() || dir.join(INSTALLATION_FILE).exists();
-        Ok((two || pin_of(dir)? == Pin::Two).then(|| Place {
+        Ok((two || matches!(pin_of(dir)?, Pin::At(_))).then(|| Place {
             run: None,
             dir: Some(dir.to_owned()),
         }))

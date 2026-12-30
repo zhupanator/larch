@@ -93,7 +93,7 @@ pub fn read_back(harness: &Harness) {
 /// The state, waiting and found tables, read under the run's protocol's
 /// rules, are those the last checkpoint or sync wrote.
 fn tables(harness: &Harness, body: &str) {
-    let state = blocks::read_state(body)
+    let state = blocks::read_state(body, &crate::implement_epic_commands::bindings::runs())
         .expect("the state block reads")
         .expect("the epic has a state block");
     let Some((table, waiting, found)) = harness.synced() else {
@@ -187,7 +187,9 @@ fn costs(harness: &Harness, sessions: &[Session]) {
 
 /// Every round file on each step's PRs is trusted, and is the run's copy.
 fn round_files(harness: &Harness, body: &str) {
-    let Ok(Some(read)) = blocks::read_state(body) else {
+    let Ok(Some(read)) =
+        blocks::read_state(body, &crate::implement_epic_commands::bindings::runs())
+    else {
         return;
     };
     let runs = harness.runs();

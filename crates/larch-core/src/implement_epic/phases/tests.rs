@@ -1,0 +1,157 @@
+use super::*;
+
+fn every() -> Vec<Position> {
+    let mut all = Vec::new();
+    for phase in Phase::ALL {
+        for cycle in 0..=LIMIT + 1 {
+            for round in 0..=LIMIT + 1 {
+                all.push(Position {
+                    phase,
+                    cycle,
+                    round,
+                });
+            }
+        }
+    }
+    all
+}
+
+/// Every legal move, by its text: from each round of each cycle.
+fn legal() -> Vec<(String, String)> {
+    let mut moves = vec![(
+        "children cycle 0 round 0".to_owned(),
+        "grand-review cycle 1 round 1".to_owned(),
+    )];
+    for cycle in 1..=3 {
+        for round in 1..=3 {
+            let at = |phase: &str| format!("{phase} cycle {cycle} round {round}");
+            moves.push((at("grand-review"), at("repairs")));
+            moves.push((at("repairs"), at("resolution")));
+            moves.push((at("resolution"), at("closing")));
+            if round < 3 {
+                let next = format!("grand-review cycle {cycle} round {}", round + 1);
+                moves.push((at("grand-review"), next));
+            }
+            if cycle < 3 {
+                let next = format!("grand-review cycle {} round 1", cycle + 1);
+                moves.push((at("repairs"), next));
+            }
+        }
+    }
+    moves
+}
+
+#[test]
+fn every_legal_move_passes_and_every_other_pair_is_refused() {
+    let legal = legal();
+    let mut passed = 0;
+    for from in every() {
+        for to in every() {
+            let pair = (from.to_string(), to.to_string());
+            match from.may_become(to) {
+                Ok(()) => {
+                    assert!(legal.contains(&pair), "{pair:?}");
+                    passed += 1;
+                }
+                Err(why) => {
+                    assert!(!legal.contains(&pair), "{why}");
+                    assert!(why.contains(&pair.0) && why.contains(&pair.1), "{why}");
+                }
+            }
+        }
+    }
+    assert_eq!(passed, legal.len());
+}
+
+pub fn progress() -> Progress {
+    Progress {
+        position: Position {
+            phase: Phase::GrandReview,
+            cycle: 2,
+            round: 1,
+        },
+        outstanding: vec!["acme/widgets#31".to_owned(), "acme/gears!4".to_owned()],
+        responsible: Responsible {
+            run: "20260101T000000Z-ab12".to_owned(),
+            machine: "m-0123456789abcdef".to_owned(),
+        },
+    }
+}
+
+#[test]
+fn it_survives_writing_and_reading() {
+    let start = Progress {
+        position: Position::START,
+        outstanding: Vec::new(),
+        ..progress()
+    };
+    for one in [progress(), start] {
+        let text = one.render();
+        let block = format!("Protocol: 3\n\n{text}\n```state.tsv\nPhase: x\n```\n");
+        assert_eq!(Progress::parse(&block), Ok(one));
+    }
+}
+
+#[test]
+fn a_damaged_one_is_never_a_new_epics() {
+    let text = progress().render();
+    let lines: Vec<&str> = text.lines().collect();
+    for at in 0..lines.len() {
+        let mut fewer = lines.clone();
+        let gone = fewer.remove(at);
+        assert!(Progress::parse(&fewer.join("\n")).is_err(), "no {gone}");
+        let twice = format!("{text}{gone}\n");
+        assert!(Progress::parse(&twice).is_err(), "twice {gone}");
+    }
+    for (good, bad) in [
+        ("grand-review", "learning"),
+        ("cycle 2", "cycle 4"),
+        ("cycle 2", "cycle 02"),
+        ("round 1", "round 0"),
+        (" on ", " at "),
+        ("m-0123456789abcdef", "m 0"),
+        (", ", ",, "),
+    ] {
+        let bad = text.replacen(good, bad, 1);
+        assert!(Progress::parse(&bad).is_err(), "{bad}");
+    }
+    let mut listed = progress();
+    listed.outstanding.push("a, b".to_owned());
+    assert!(listed.check().is_err());
+}
+
+#[test]
+fn another_run_or_machine_does_not_answer() {
+    let own = progress().responsible;
+    assert_eq!(own.answers(&own), Ok(()));
+    let mut other = own.clone();
+    other.run = "20260102T000000Z-ab12".to_owned();
+    let why = own.answers(&other).expect_err("another run");
+    assert!(why.contains(&own.run) && why.contains(&other.run), "{why}");
+    let mut other = own.clone();
+    other.machine = "m-ffff".to_owned();
+    let why = own.answers(&other).expect_err("another machine");
+    assert!(
+        why.contains(&own.machine) && why.contains("m-ffff"),
+        "{why}"
+    );
+}
+
+#[test]
+fn a_checkpoint_keeps_the_position_or_moves_it_one_step() {
+    let written = progress();
+    assert_eq!(written.follows(Some(&written)), Ok(()));
+    let mut next = progress();
+    next.position.round = 2;
+    assert_eq!(next.follows(Some(&written)), Ok(()));
+    assert!(written.follows(Some(&next)).is_err(), "back");
+    next.responsible.run = "20260102T000000Z-ab12".to_owned();
+    assert!(next.follows(Some(&written)).is_err(), "another run");
+    let mut first = progress();
+    assert!(
+        first.follows(None).is_err(),
+        "a first checkpoint in a review"
+    );
+    first.position = Position::START;
+    assert_eq!(first.follows(None), Ok(()));
+}

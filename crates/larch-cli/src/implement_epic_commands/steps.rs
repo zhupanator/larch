@@ -58,7 +58,7 @@ pub fn draft(args: &DraftArgs) -> Verb {
         let no_skill_steps = args.no_skill_steps || draft::declares_no_skill_steps(&view.body);
         let protocol = run.protocol()?;
         let body = blocks::parts::unfold(forge, &epic, &view.body).await?;
-        let has_state = blocks::read_state(&body)?.is_some();
+        let has_state = blocks::read_state(&body, &super::bindings::runs())?.is_some();
         let mut lines: Vec<String> = chores
             .iter()
             .map(|issue| format!("chore-child {issue}"))
@@ -318,6 +318,7 @@ pub(super) fn step_local(
 ) -> Result<(String, Effect), String> {
     let mut table = run.table()?;
     if *op == Op::Start {
+        super::progress::check_start(run)?;
         super::advancing::refuse_owner(run, named_step(&table, name)?)?;
     }
     if *op == Op::Drop {
@@ -2676,6 +2677,9 @@ pub fn check_continuation_for(
         .collect();
     let named = larch_core::implement_epic::continuation::check(text, &roots, &steps)?;
     if held {
+        if let Some(progress) = super::progress::of_run(run)? {
+            larch_core::implement_epic::continuation::check_phase(text, progress.position)?;
+        }
         held_to_run(run, &named)?;
     }
     Ok(named)

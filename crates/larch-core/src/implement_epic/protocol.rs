@@ -6,6 +6,82 @@
 //! 2 runs. Protocol 3 can be reached from tests only: it gives protocol 2's
 //! answer until the leaf of #10465 that changes a behavior changes its answer.
 
+use super::settings::protocol_1_refused;
+
+/// The protocol that a new epic takes, and the newest that a released larch
+/// runs.
+pub const ACTIVE: u8 = 2;
+
+/// What the larch that runs can go on with.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Runs {
+    /// The newest protocol it runs, which a new epic takes.
+    pub newest: u8,
+    /// Its version, for the messages.
+    pub version: String,
+}
+
+impl Runs {
+    /// Refuse `what`, whose records are of `protocol`, unless this larch runs
+    /// that protocol.
+    ///
+    /// # Errors
+    /// Names the protocol, the version of this larch and what to do.
+    pub fn check(&self, what: &str, protocol: u8) -> Result<(), String> {
+        let Self { newest, version } = self;
+        if protocol < 2 {
+            Err(protocol_1_refused(what))
+        } else if protocol <= *newest {
+            Ok(())
+        } else {
+            Err(format!(
+                "{what} is of protocol {protocol}, and this larch, {version}, runs none newer than {newest}: nothing was changed. Go on with it in a larch that runs protocol {protocol}"
+            ))
+        }
+    }
+
+    /// The one protocol that `records` name, each by what it is, where any
+    /// names one. An epic, its loop and its run never differ.
+    ///
+    /// # Errors
+    /// Names two that contradict each other, the version of this larch and
+    /// what to do.
+    pub fn agreed(&self, records: &[(&str, Option<u8>)]) -> Result<Option<u8>, String> {
+        let mut named = records
+            .iter()
+            .filter_map(|(what, protocol)| Some((*what, (*protocol)?)));
+        let Some((first, protocol)) = named.next() else {
+            return Ok(None);
+        };
+        match named.find(|(_, other)| *other != protocol) {
+            None => Ok(Some(protocol)),
+            Some((what, other)) => Err(format!(
+                "{first} is of protocol {protocol} and {what} of protocol {other}: nothing was changed by this larch, {}. An epic keeps the protocol it was begun with, so find out which of the two was changed, and put it back",
+                self.version
+            )),
+        }
+    }
+}
+
+/// The behaviors that protocol 3 brings.
+const fn since_three(protocol: u8) -> bool {
+    protocol >= 3
+}
+
+/// Whether the epic's state holds its phase, what is outstanding, and the run
+/// and machine that answer for it.
+#[must_use]
+pub const fn keeps_phases(protocol: u8) -> bool {
+    since_three(protocol)
+}
+
+/// Whether no step starts before the first checkpoint, which makes the epic
+/// itself hold its protocol.
+#[must_use]
+pub const fn needs_first_checkpoint(protocol: u8) -> bool {
+    since_three(protocol)
+}
+
 /// The behaviors that protocol 2 brought and protocol 3 keeps.
 const fn since_two(protocol: u8) -> bool {
     protocol >= 2

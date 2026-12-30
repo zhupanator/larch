@@ -53,6 +53,7 @@ mod pacing;
 mod panel_briefs;
 mod posting;
 pub mod programs;
+mod progress;
 mod publishing;
 mod record_session;
 mod recording;
@@ -1943,7 +1944,7 @@ fn named_loop(command: &ImplementEpicCommand) -> Option<&Path> {
 /// That refusal, for a directory that is no loop's too.
 fn check_loop_pin(dir: &Path) -> Result<(), String> {
     match pin_of(dir)? {
-        Pin::Two => Ok(()),
+        Pin::At(_) => Ok(()),
         Pin::One if dir.join("epic").is_file() => {
             Err(settings::protocol_1_refused(&dir.display().to_string()))
         }
@@ -1955,8 +1956,8 @@ fn check_loop_pin(dir: &Path) -> Result<(), String> {
 /// What a run or loop directory's `protocol` file says it is.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Pin {
-    /// Protocol 2's.
-    Two,
+    /// A protocol that this larch runs, 2 or newer.
+    At(u8),
     /// Protocol 1's: its file says so, or it has none and no file that only
     /// protocol 2 writes.
     One,
@@ -1993,7 +1994,7 @@ fn lost_pin(dir: &Path, name: &str) -> String {
 /// What the `protocol` file of the run or loop directory `dir` pins it to.
 ///
 /// # Errors
-/// Refuses a file that holds neither `1` nor `2`, and a directory of protocol
+/// Refuses a file that holds no protocol or one this larch doesn't run, and a directory of protocol
 /// 2 that lost its file: it is damaged, and no older larch may take it for a
 /// run of protocol 1.
 pub(crate) fn pin_of(dir: &Path) -> Result<Pin, String> {
@@ -2001,8 +2002,11 @@ pub(crate) fn pin_of(dir: &Path) -> Result<Pin, String> {
     let has = |name: &str| dir.join(name).exists();
     match fs::read_to_string(&path) {
         Ok(text) => match settings::parse_protocol(&text) {
-            Some(2) => Ok(Pin::Two),
-            Some(_) => Ok(Pin::One),
+            Some(1) => Ok(Pin::One),
+            Some(protocol) => {
+                bindings::runs().check(&dir.display().to_string(), protocol)?;
+                Ok(Pin::At(protocol))
+            }
             None => Err(format!(
                 "{}: `{}` is not a protocol (1 or 2)",
                 path.display(),
@@ -2542,13 +2546,13 @@ impl Run {
         writeln!(file, "{line}").map_err(|error| format!("{}: {error}", path.display()))
     }
 
-    /// The run's protocol from `<run>/protocol`: always 2.
+    /// The run's protocol from `<run>/protocol`.
     ///
     /// # Errors
     /// Refuses a run of protocol 1, and as [`pin_of`].
     pub fn protocol(&self) -> Result<u8, String> {
         match pin_of(&self.dir)? {
-            Pin::Two => Ok(2),
+            Pin::At(protocol) => Ok(protocol),
             Pin::One => Err(settings::protocol_1_refused(
                 &self.dir.display().to_string(),
             )),

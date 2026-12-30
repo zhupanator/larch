@@ -1,0 +1,298 @@
+//! Where an epic of protocol 3 stands (#9548): its phase, review cycle and
+//! round, what is outstanding, and which run on which machine answers for it.
+//!
+//! The session's checkpoint alone writes it, as lines of the `state` block
+//! above the tables. [`Position::may_become`] lists every legal move.
+
+use super::is_token;
+use std::fmt;
+
+/// The most cycles of an epic's review, and rounds of a cycle.
+pub const LIMIT: u8 = crate::review_engine::subject::LIMIT;
+
+/// A phase, in the order an epic goes through them.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Phase {
+    /// The epic's own steps.
+    Children,
+    /// A cycle's rounds search. Its first repairs run beside them.
+    GrandReview,
+    /// The rest of the cycle's repairs, and their verification.
+    Repairs,
+    /// What is still serious after the last cycle.
+    Resolution,
+    Closing,
+}
+
+impl Phase {
+    pub const ALL: [Self; 5] = [
+        Self::Children,
+        Self::GrandReview,
+        Self::Repairs,
+        Self::Resolution,
+        Self::Closing,
+    ];
+
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Children => "children",
+            Self::GrandReview => "grand-review",
+            Self::Repairs => "repairs",
+            Self::Resolution => "resolution",
+            Self::Closing => "closing",
+        }
+    }
+
+    fn parse(text: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|phase| phase.as_str() == text)
+    }
+}
+
+/// A phase with its cycle and the round in it. Before the first review both
+/// are 0. After it they stay those of the last round.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Position {
+    pub phase: Phase,
+    pub cycle: u8,
+    pub round: u8,
+}
+
+impl Position {
+    /// Where every epic begins.
+    pub const START: Self = Self {
+        phase: Phase::Children,
+        cycle: 0,
+        round: 0,
+    };
+
+    /// Whether the cycle and round can be those of the phase.
+    #[must_use]
+    pub const fn exists(self) -> bool {
+        match self.phase {
+            Phase::Children => self.cycle == 0 && self.round == 0,
+            _ => 1 <= self.cycle && self.cycle <= LIMIT && 1 <= self.round && self.round <= LIMIT,
+        }
+    }
+
+    /// Every position this one may move to.
+    #[must_use]
+    pub fn next(self) -> Vec<Self> {
+        let to = |phase, cycle, round| Self {
+            phase,
+            cycle,
+            round,
+        };
+        let Self { cycle, round, .. } = self;
+        let all = match self.phase {
+            Phase::Children => vec![to(Phase::GrandReview, 1, 1)],
+            Phase::GrandReview => vec![
+                to(Phase::GrandReview, cycle, round + 1),
+                to(Phase::Repairs, cycle, round),
+            ],
+            Phase::Repairs => vec![
+                to(Phase::GrandReview, cycle + 1, 1),
+                to(Phase::Resolution, cycle, round),
+            ],
+            Phase::Resolution => vec![to(Phase::Closing, cycle, round)],
+            Phase::Closing => Vec::new(),
+        };
+        all.into_iter().filter(|next| next.exists()).collect()
+    }
+
+    /// Move to `to`.
+    ///
+    /// # Errors
+    /// Refuses every move that [`Self::next`] does not list, naming both.
+    pub fn may_become(self, to: Self) -> Result<(), String> {
+        if self.exists() && self.next().contains(&to) {
+            Ok(())
+        } else {
+            Err(format!("the epic can't go from {self} to {to}"))
+        }
+    }
+}
+
+impl fmt::Display for Position {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{} cycle {} round {}",
+            self.phase.as_str(),
+            self.cycle,
+            self.round
+        )
+    }
+}
+
+/// Which run answers for the epic, and the machine it is on.
+///
+/// The machine is a name larch made up, never the host's own: the epic may be
+/// public.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Responsible {
+    pub run: String,
+    pub machine: String,
+}
+
+impl Responsible {
+    /// Refuse a session of another run or on another machine.
+    ///
+    /// # Errors
+    /// Names both, and what to do.
+    pub fn answers(&self, own: &Self) -> Result<(), String> {
+        if self.machine != own.machine {
+            return Err(format!(
+                "the epic's run {} is on machine {}, and this is machine {}: go on there",
+                self.run, self.machine, own.machine
+            ));
+        }
+        if self.run != own.run {
+            return Err(format!(
+                "the epic belongs to run {}, and this session to run {}: go on in that run",
+                self.run, own.run
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// What protocol 3 keeps of an epic beside its tables.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Progress {
+    pub position: Position,
+    /// References to the work that is outstanding.
+    pub outstanding: Vec<String>,
+    pub responsible: Responsible,
+}
+
+/// What begins the line that names the position.
+pub const PHASE: &str = "Phase: ";
+const OUTSTANDING: &str = "Outstanding: ";
+const RUN: &str = "Run: ";
+
+/// Whether `text` is one word that a list on one line can hold.
+fn is_reference(text: &str) -> bool {
+    !text.is_empty()
+        && text != "none"
+        && !text.contains([',', '`'])
+        && !text.contains(char::is_whitespace)
+}
+
+impl Progress {
+    /// Its three lines, which [`Self::parse`] reads once [`Self::check`]
+    /// passed it.
+    #[must_use]
+    pub fn render(&self) -> String {
+        let outstanding = if self.outstanding.is_empty() {
+            "none".to_owned()
+        } else {
+            self.outstanding.join(", ")
+        };
+        let Responsible { run, machine } = &self.responsible;
+        format!(
+            "{PHASE}{}\n{OUTSTANDING}{outstanding}\n{RUN}{run} on {machine}\n",
+            self.position
+        )
+    }
+
+    /// Refuse what can't be written so that it reads back.
+    ///
+    /// # Errors
+    /// Names the part that is out of form.
+    pub fn check(&self) -> Result<(), String> {
+        if !self.position.exists() {
+            return Err(format!("there is no {}", self.position));
+        }
+        if let Some(bad) = self.outstanding.iter().find(|one| !is_reference(one)) {
+            return Err(format!("`{bad}` is no reference to outstanding work"));
+        }
+        let Responsible { run, machine } = &self.responsible;
+        if is_token(run) && is_token(machine) {
+            Ok(())
+        } else {
+            Err(format!("`{run} on {machine}` names no run on a machine"))
+        }
+    }
+
+    /// Refuse to write this in the place of `written`, what the epic holds:
+    /// `None` before the first checkpoint, which begins with the children.
+    ///
+    /// # Errors
+    /// Refuses another run or machine, and a move that is not legal.
+    pub fn follows(&self, written: Option<&Self>) -> Result<(), String> {
+        let before = match written {
+            Some(written) => {
+                written.responsible.answers(&self.responsible)?;
+                written.position
+            }
+            None => Position::START,
+        };
+        if before == self.position {
+            Ok(())
+        } else {
+            before.may_become(self.position)
+        }
+    }
+
+    /// Read them from a `state` block's content, above its first table.
+    ///
+    /// # Errors
+    /// A line missing, there twice or of another form: a state of protocol 3
+    /// always has all three, so an unreadable one is never a new epic's.
+    pub fn parse(content: &str) -> Result<Self, String> {
+        let one = |key: &str| {
+            let mut found = content
+                .lines()
+                .map(str::trim)
+                .take_while(|line| !line.starts_with("```"))
+                .filter_map(|line| line.strip_prefix(key));
+            match (found.next(), found.next()) {
+                (Some(value), None) => Ok(value.trim()),
+                (None, _) => Err(format!("the epic's state has no `{}` line", key.trim())),
+                (Some(_), Some(_)) => {
+                    Err(format!("the epic's state has two `{}` lines", key.trim()))
+                }
+            }
+        };
+        let phase = one(PHASE)?;
+        let position = position(phase)
+            .ok_or_else(|| format!("the epic's state has the unknown phase `{phase}`"))?;
+        let outstanding = match one(OUTSTANDING)? {
+            "none" => Vec::new(),
+            list => list.split(", ").map(str::to_owned).collect(),
+        };
+        let run = one(RUN)?;
+        let (run, machine) = run
+            .split_once(" on ")
+            .ok_or_else(|| format!("the epic's state names no run in `{run}`"))?;
+        let progress = Self {
+            position,
+            outstanding,
+            responsible: Responsible {
+                run: run.to_owned(),
+                machine: machine.to_owned(),
+            },
+        };
+        progress.check()?;
+        Ok(progress)
+    }
+}
+
+/// The position that `text` displays.
+fn position(text: &str) -> Option<Position> {
+    let words: Vec<&str> = text.split(' ').collect();
+    let [phase, "cycle", cycle, "round", round] = words[..] else {
+        return None;
+    };
+    let position = Position {
+        phase: Phase::parse(phase)?,
+        cycle: cycle.parse().ok()?,
+        round: round.parse().ok()?,
+    };
+    (position.to_string() == text).then_some(position)
+}
+
+#[cfg(test)]
+#[path = "phases/tests.rs"]
+pub(super) mod tests;

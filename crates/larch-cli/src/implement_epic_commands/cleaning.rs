@@ -111,7 +111,8 @@ pub(super) fn scratch_roots(run: &Run) -> Vec<PathBuf> {
     if let Some(parent) = run.dir.parent() {
         let (mut siblings, _) = roots_in(parent, &run.epic());
         siblings.retain(|path| {
-            fs::canonicalize(path).is_ok_and(|real| real != own) && pin_of(path) == Ok(Pin::Two)
+            fs::canonicalize(path).is_ok_and(|real| real != own)
+                && matches!(pin_of(path), Ok(Pin::At(_)))
         });
         roots.extend(siblings);
     }
@@ -1680,7 +1681,7 @@ pub(super) fn clean_at_end(dir: &Path, epic: &str) -> Vec<String> {
         };
         // Its clones are no other larch's to delete.
         let foreign = match pin_of(root) {
-            Ok(Pin::Two) => None,
+            Ok(Pin::At(_)) => None,
             Ok(_) => Some("its run is of protocol 1".to_owned()),
             Err(why) => Some(why),
         };

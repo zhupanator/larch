@@ -11,7 +11,8 @@
 //! names the one write it belongs to and that write's part count.
 
 use super::limit::StateLimit;
-use super::protocol;
+use super::phases::Progress;
+use super::protocol::{self, Runs};
 use super::reformat::fenced_blocks;
 use super::settings::limits;
 use super::table::{
@@ -141,6 +142,8 @@ pub struct DurableState {
     /// The line naming the steps a migration from protocol 1 moved
     /// (protocol 2, #9141): `Migrated from protocol 1 at <UTC>: <steps>`.
     pub migrated: Option<String>,
+    /// Where the epic stands (protocol 3): always there under it.
+    pub progress: Option<Progress>,
 }
 
 fn fence_for(text: &str) -> String {
@@ -189,6 +192,10 @@ fn render_tables(state: &DurableState, protocol: u8) -> String {
     {
         text.push_str(line);
         text.push_str("\n\n");
+    }
+    if let Some(progress) = &state.progress {
+        text.push_str(&progress.render());
+        text.push('\n');
     }
     if state.no_skill_steps {
         text.push_str(NO_SKILL_STEPS_LINE);
@@ -247,36 +254,45 @@ pub fn parse_state_for(content: &str, protocol: u8) -> Result<DurableState, Stri
         } else {
             None
         },
+        progress: protocol::keeps_phases(protocol)
+            .then(|| Progress::parse(content))
+            .transpose()?,
     })
 }
 
 /// The state block's first line under protocol 2.
 pub const PROTOCOL_LINE: &str = "Protocol: 2";
 
+/// The state block's first line under `protocol`, from protocol 2 on.
+fn protocol_line(protocol: u8) -> String {
+    format!("Protocol: {protocol}")
+}
+
 /// Render the `state` block's content for a run of `protocol`: protocol 2
-/// puts [`PROTOCOL_LINE`] first and writes its tables' headers; `Protocol: 1`
+/// puts [`protocol_line`] first and writes its tables' headers; `Protocol: 1`
 /// is never written.
 #[must_use]
 pub fn render_state_for(state: &DurableState, protocol: u8) -> String {
     let text = render_tables(state, protocol);
     if protocol::heads_its_state(protocol) {
-        format!("{PROTOCOL_LINE}\n\n{text}")
+        format!("{}\n\n{text}", protocol_line(protocol))
     } else {
         text
     }
 }
 
-/// [`render_state_for`] under protocol 2, with the line naming the writer's
-/// `version` after [`PROTOCOL_LINE`]; a version larch can't read writes none.
+/// [`render_state_for`] from protocol 2 on, with the line naming the writer's
+/// `version` after [`protocol_line`]; a version larch can't read writes none.
 #[must_use]
-pub fn render_state_written(state: &DurableState, version: &str) -> String {
-    let text = render_tables(state, 2);
+pub fn render_state_written(state: &DurableState, protocol: u8, version: &str) -> String {
     if version == super::version::UNKNOWN {
-        format!("{PROTOCOL_LINE}\n\n{text}")
+        render_state_for(state, protocol)
     } else {
         format!(
-            "{PROTOCOL_LINE}\n\n{}\n\n{text}",
-            super::version::written_line(version)
+            "{}\n\n{}\n\n{}",
+            protocol_line(protocol),
+            super::version::written_line(version),
+            render_tables(state, protocol)
         )
     }
 }
@@ -370,13 +386,12 @@ pub fn state_protocol(content: &str) -> Result<u8, String> {
     let Some(number) = first.and_then(|line| line.strip_prefix("Protocol:")) else {
         return Ok(1);
     };
-    match number.trim() {
-        "1" => Ok(1),
-        "2" => Ok(2),
-        other => Err(format!(
-            "this epic's records are protocol {other}, newer than this larch reads"
-        )),
-    }
+    let number = number.trim();
+    number
+        .parse()
+        .ok()
+        .filter(|protocol: &u8| *protocol != 0 && protocol.to_string() == number)
+        .ok_or_else(|| format!("the epic's state block names the unknown protocol `{number}`"))
 }
 
 /// Refuse a body whose block marks don't pair (protocol 2): for each body
@@ -422,35 +437,42 @@ pub fn check_pair(body: &str, name: &str) -> Result<(), String> {
 /// # Errors
 /// Refuses marks that don't pair, records of protocol 1 or an unknown one, a
 /// block whose parts [`parts::unfold`] has not put back, or a malformed table.
-pub fn read_state(body: &str) -> Result<Option<DurableState>, String> {
+pub fn read_state(body: &str, runs: &Runs) -> Result<Option<DurableState>, String> {
     check_pairs(body)?;
     let Some(content) = read_block(body, "state") else {
         return Ok(None);
     };
-    check_protocol(body)?;
+    let Some(protocol) = check_protocol(body, runs)? else {
+        return Ok(None);
+    };
     if parts::has_list(&content) {
         return Err(
             "the state block lists overflow parts: it is read only after `parts::unfold` puts them back"
                 .to_owned(),
         );
     }
-    parse_state_for(&content, 2).map(Some)
+    parse_state_for(&content, protocol).map(Some)
 }
 
 /// Refuse an epic whose `body` holds the records of a protocol this larch
-/// doesn't write: larch 58's, protocol 1, or a newer larch's. A body with no
-/// state block passes, and one whose block is folded is judged as it is.
+/// doesn't write: larch 58's, protocol 1, a newer larch's or an unknown one.
+/// Else its protocol: `None` for a body with no state block. One whose block is
+/// folded is judged as it is.
 ///
 /// # Errors
 /// That refusal.
-pub fn check_protocol(body: &str) -> Result<(), String> {
-    match read_block(body, "state").map(|content| state_protocol(&content)) {
-        Some(Ok(1)) => Err(super::settings::protocol_1_refused(
-            "the epic's state block",
-        )),
-        Some(Err(why)) => Err(why),
-        Some(Ok(_)) | None => Ok(()),
-    }
+pub fn check_protocol(body: &str, runs: &Runs) -> Result<Option<u8>, String> {
+    let Some(content) = read_block(body, "state") else {
+        return Ok(None);
+    };
+    let protocol = state_protocol(&content).map_err(|why| {
+        format!(
+            "{why}: nothing was changed by this larch, {}. Mend the description by hand",
+            runs.version
+        )
+    })?;
+    runs.check("the epic's state block", protocol)?;
+    Ok(Some(protocol))
 }
 
 /// One row of the human-readable plan table.
@@ -652,7 +674,7 @@ pub fn render_blocks(
     let rows = plan_rows(&state.table, what, titles);
     let plan = render_plan(&rows);
     let mut content = if protocol::heads_its_state(protocol) {
-        render_state_written(state, version)
+        render_state_written(state, protocol, version)
     } else {
         render_state_for(state, protocol)
     };

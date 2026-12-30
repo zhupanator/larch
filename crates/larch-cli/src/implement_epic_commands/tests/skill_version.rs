@@ -363,7 +363,7 @@ mod skill_version_tests {
             let printed = start(&world, &root, checkout.root(), Some(2));
             assert_eq!(skill_line(&printed), "skill\t58.1.0", "no larch dev clone");
             checkout
-                .write("skills/implement/SKILL.md", b"x\n")
+                .write("crates/larch-core/Cargo.toml", b"x\n")
                 .expect("dev clone marker");
             let printed = start(&world, &root, checkout.root(), Some(2));
             assert_eq!(

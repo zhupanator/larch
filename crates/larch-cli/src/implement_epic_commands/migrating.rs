@@ -165,19 +165,20 @@ async fn answer_epic(
         .map_err(|error| error.to_string())?
         .body;
     let unfolded = parts::unfold(forge, epic, &before).await?;
-    let mut state = blocks::read_state(&unfolded)?
+    let mut state = blocks::read_state(&unfolded, &super::bindings::runs())?
         .ok_or_else(|| format!("{epic} has no state block: there is nothing to migrate"))?;
     let writer =
         blocks::read_block(&unfolded, "state").and_then(|content| blocks::read_writer(&content));
     let mut lines = Vec::new();
     apply_answer(forge, work, epic, &mut state, &request.answer, &mut lines).await?;
-    let mut content = blocks::render_state_written(&state, &Identity::running().version);
+    let mut content =
+        blocks::render_state_written(&state, state.table.protocol, &Identity::running().version);
     if let Some((key, started)) = writer {
         content = format!("{}\n{content}", blocks::writer_line(&key, &started));
     }
     // Made public before it is folded and hashed (#9784).
     let body = blocks::public_body(&blocks::write_block(&unfolded, "state", Some(&content))?)?;
-    blocks::read_state(&body)
+    blocks::read_state(&body, &super::bindings::runs())
         .map_err(|why| format!("the migrated records are not protocol 2's: {why}"))?;
     if !request.dry_run {
         write_body(forge, epic, &before, &body).await?;

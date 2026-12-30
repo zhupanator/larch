@@ -44,10 +44,54 @@ fn each_question_has_its_answer_under_each_protocol() {
     for (name, question) in brought_by_two {
         assert_eq!([1, 2, 3].map(question), [false, true, true], "{name}");
     }
+    let brought_by_three: [(&str, Question); 2] = [
+        ("keeps_phases", keeps_phases),
+        ("needs_first_checkpoint", needs_first_checkpoint),
+    ];
+    for (name, question) in brought_by_three {
+        assert_eq!([1, 2, 3].map(question), [false, false, true], "{name}");
+    }
     assert_eq!([2, 3].map(briefs), ["v2", "v2"]);
     let source = include_str!("../protocol.rs");
     let asked = source.matches("pub const fn ").count();
-    assert_eq!(asked, brought_by_two.len() + 1, "a question without a test");
+    assert_eq!(
+        asked,
+        brought_by_two.len() + brought_by_three.len() + 1,
+        "a question without a test"
+    );
+}
+
+#[test]
+fn an_epic_goes_on_only_in_a_larch_that_runs_its_protocol() {
+    let runs = |newest| Runs {
+        newest,
+        version: "1.2.3".to_owned(),
+    };
+    assert_eq!(ACTIVE, 2);
+    for (newest, protocol) in [(2, 2), (3, 2), (3, 3)] {
+        assert_eq!(runs(newest).check("it", protocol), Ok(()));
+    }
+    let old = runs(3).check("it", 1).expect_err("version 58's");
+    assert_eq!(old, protocol_1_refused("it"));
+    let newer = runs(2).check("it", 3).expect_err("newer");
+    for part in ["it is of protocol 3", "1.2.3", "Go on with it in a larch"] {
+        assert!(newer.contains(part), "{newer}");
+    }
+    let agreed = |records: &[(&str, Option<u8>)]| runs(3).agreed(records);
+    assert_eq!(agreed(&[("a", None), ("b", None)]), Ok(None));
+    assert_eq!(
+        agreed(&[("a", None), ("b", Some(2)), ("c", Some(2))]),
+        Ok(Some(2))
+    );
+    let two = agreed(&[("a", Some(2)), ("b", None), ("c", Some(3))]).expect_err("two");
+    for part in [
+        "a is of protocol 2",
+        "c of protocol 3",
+        "1.2.3",
+        "put it back",
+    ] {
+        assert!(two.contains(part), "{two}");
+    }
 }
 
 fn step(name: &str, state: StepState, blocked_by: &str, merge_after: &str) -> Step {

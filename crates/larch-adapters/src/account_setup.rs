@@ -296,7 +296,7 @@ impl SetupEngine<'_> {
     }
 
     fn document(&self) -> Result<Document, String> {
-        let read = read_source_file(self.user_home).map_err(|error| error.for_operator())?;
+        let read = read_source_file(self.user_home).map_err(|error| error.to_string())?;
         let (source, file) = read.unzip();
         let entries = match &source {
             None => Vec::new(),

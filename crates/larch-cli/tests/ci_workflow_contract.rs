@@ -3145,7 +3145,7 @@ fn codeql_scans_each_merge_and_no_pull_request() {
             "matrix:",
             "language: [actions, c-cpp, rust]",
             "env:",
-            "CODEQL_EXTRACTOR_RUST_OPTION_CARGO_CFG_OVERRIDES: \"-test,-feature=test-support\"",
+            "CODEQL_EXTRACTOR_RUST_OPTION_CARGO_CFG_OVERRIDES: \"-test\"",
             "CODEQL_EXTRACTOR_RUST_OPTION_CARGO_FEATURES: default",
             "steps:",
             "- uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1",
@@ -3155,6 +3155,7 @@ fn codeql_scans_each_merge_and_no_pull_request() {
             "with:",
             "languages: ${{ matrix.language }}",
             "build-mode: none",
+            "tools: linked",
             "config-file: ${{ matrix.language == 'rust' && './.github/codeql/rust.yml' || '' }}",
             &format!("- uses: github/codeql-action/analyze@{codeql}"),
             "id: scan",
@@ -3248,8 +3249,12 @@ fn the_rust_scan_leaves_out_test_code_alone() {
                 }
             }
         }
-        for line in text.lines().filter(|line| line.contains("include!(\"")) {
-            assert!(!line.contains("tests"), "{path}: {line}");
+        // Forms that `module_files` can't follow.
+        let mut attribute = false;
+        for line in text.lines().map(str::trim) {
+            attribute = line.starts_with("#[cfg_attr(") || attribute && !line.ends_with(")]");
+            assert!(!attribute || !line.contains("path = "), "{path}: {line}");
+            assert!(!line.contains("include!(\"") || !line.contains("tests"), "{path}: {line}");
         }
     }
     let below_a_test_module = |path: &str| {
@@ -3285,8 +3290,9 @@ fn the_rust_scan_leaves_out_test_code_alone() {
     }
 }
 
-/// The Rust scan asks for the default features, so it wouldn't see what a crate has
-/// under a feature that is off by default.
+/// The Rust scan reads the code with the default features and with `test-support`, which
+/// larch-cli's tests turn on. So it doesn't see what stands under another feature, or
+/// under the absence of one. The three places below are the known ones.
 #[test]
 fn the_rust_scan_turns_on_each_feature_that_ships() {
     let metadata = cargo_metadata::MetadataCommand::new()
@@ -3306,6 +3312,26 @@ fn the_rust_scan_turns_on_each_feature_that_ships() {
             );
         }
     }
+
+    let mut sources = Vec::new();
+    rust_sources(&repository_root().join("crates"), "crates", &mut sources);
+    let mut unseen = Vec::new();
+    for path in sources.iter().filter(|path| path.contains("/src/")) {
+        for line in read(path).lines().map(str::trim) {
+            let absent = line
+                .split_once("not(")
+                .is_some_and(|(_, rest)| rest.contains("feature = \""));
+            if absent && (line.starts_with("#[cfg") || line.contains("cfg!(")) {
+                unseen.push((path.clone(), line.to_owned()));
+            }
+        }
+    }
+    unseen.sort();
+    let known = (
+        "crates/larch-adapters/src/github/operations.rs".to_owned(),
+        "#[cfg(not(any(test, feature = \"test-support\")))]".to_owned(),
+    );
+    assert_eq!(unseen, vec![known; 3], "CodeQL doesn't scan this code");
 }
 
 /// The Rust scan fails if the extractor left out a file, or could read many of them
@@ -3357,11 +3383,10 @@ fn a_rust_scan_that_misses_code_fails() {
         output.status.success()
     };
     let whole = "work/larch/crates/one/src/lib.rs\nwork/registry/other.rs\n";
-    let log = |macros: usize, modules: usize| {
-        "x.rs:1:1: proc macro server error: y\n".repeat(macros / 2)
-            + &"x.rs:1:1: macro expansion failed for 'y'\n".repeat(macros.div_ceil(2))
-            + &"x.rs:1:1: semantic analyzer unavailable (not included)\n".repeat(modules)
-            + "total duration: 2min\n"
+    let log = |warnings: usize, modules: usize| {
+        "WARN x.rs:1:1: macro expansion failed for 'y'\n".repeat(warnings)
+            + &"INFO x.rs:1:1: semantic analyzer unavailable (not included)\n".repeat(modules)
+            + "INFO total duration: 2min\n"
     };
     assert!(checked(whole, &log(0, 0)));
     assert!(checked(whole, &log(10, 40)));
@@ -3369,7 +3394,65 @@ fn a_rust_scan_that_misses_code_fails() {
     assert!(!checked("", &log(0, 0)));
     assert!(!checked(whole, &log(11, 0)));
     assert!(!checked(whole, &log(0, 41)));
+    for lost in [
+        "ERROR Failed to write trap file for: x.rs: y\n",
+        "WARN unable to archive x.rs: y\n",
+    ] {
+        assert!(!checked(whole, &(lost.to_owned() + &log(0, 0))), "{lost}");
+    }
     assert!(!checked(whole, ""), "a log without the extractor's own end");
+}
+
+/// The alerts are read only once the results of this commit are in, from each scan.
+#[test]
+fn the_alerts_of_an_earlier_scan_are_not_taken_for_this_one() {
+    let answered = |analyses: &[(&str, &str, &str)], status: u8| {
+        let directory = tempfile::tempdir().expect("directory");
+        let root = directory.path();
+        let list: Vec<_> = analyses
+            .iter()
+            .map(|(commit, category, error)| {
+                format!(r#"{{"commit_sha":"{commit}","category":"/language:{category}","error":"{error}"}}"#)
+            })
+            .collect();
+        fs::write(root.join("answer"), format!("[{}]", list.join(","))).expect("answer");
+        larch_test_support::write_program(
+            &root.join("gh"),
+            &format!(
+                "#!/bin/bash\n\
+                 [ \"$*\" = 'api repos/o/r/code-scanning/analyses?ref=refs/heads/main&per_page=100' ] || exit 9\n\
+                 echo 'secret: from gh' >&2\ncat answer\nexit {status}\n"
+            ),
+        );
+        larch_test_support::write_program(&root.join("sleep"), "#!/bin/bash\n");
+        let path = std::env::var_os("PATH").expect("PATH");
+        let paths = std::iter::once(root.to_owned()).chain(std::env::split_paths(&path));
+        let script = step_script(CODEQL, "Wait for the results of this commit");
+        let output = isolated("bash", root)
+            .args(["-c", &script])
+            .env("PATH", std::env::join_paths(paths).expect("PATH"))
+            .env("RUNNER_TEMP", root)
+            .env("GITHUB_REPOSITORY", "o/r")
+            .env("GITHUB_SHA", "new")
+            .output()
+            .expect("wait");
+        assert_eq!(String::from_utf8_lossy(&output.stderr), "");
+        let text = String::from_utf8(output.stdout).expect("UTF-8");
+        assert!(!text.contains("secret"), "{text}");
+        assert_eq!(text.is_empty(), output.status.success());
+        output.status.success()
+    };
+    let all = [
+        ("new", "actions", ""),
+        ("new", "c-cpp", ""),
+        ("new", "rust", ""),
+    ];
+    assert!(answered(&all, 0));
+    assert!(!answered(&all, 1), "a failed request");
+    assert!(!answered(&all[..2], 0), "the Rust results are missing");
+    for rust in [("old", "rust", ""), ("new", "rust", "refused")] {
+        assert!(!answered(&[all[0], all[1], rust], 0), "{rust:?}");
+    }
 }
 
 /// The Rust files below `directory`, by their path in the repository.

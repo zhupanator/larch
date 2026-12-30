@@ -63,6 +63,10 @@ impl Rule for SelfDisarmableGateRule {
         DESCRIPTION
     }
 
+    fn checks_each_file_alone(&self) -> bool {
+        true
+    }
+
     fn check(&self, repository: &Repository) -> Result<RuleOutput, LintError> {
         let selector = PathSelector::new(&["**/*.rs"], &[])?;
         let mut findings = Vec::new();

@@ -20,6 +20,8 @@ use regex::{Captures, Regex};
 pub struct ContainsPinsScan {
     /// Number of drifted literals discovered.
     pub defects: usize,
+    /// Number of literals that were looked up in their files.
+    pub checked: usize,
     /// `DEFECT: ...` lines, in encounter order (Python prints these to stdout).
     pub stdout_lines: Vec<String>,
     /// `SKIPPED_NON_CANONICAL`/`UNRESOLVED_VAR` lines (Python prints to stderr).
@@ -292,6 +294,7 @@ fn resolve_and_check(
         scan.stderr_lines.push(unresolved_line(lctx, var));
         return;
     };
+    scan.checked += 1;
     if !content.contains(literal) {
         scan.stdout_lines.push(format!(
             "DEFECT: {}:{}: literal '{literal}' not found in {target_rel}",
@@ -462,6 +465,20 @@ mod tests {
             fs::create_dir_all(parent).expect("parent");
         }
         fs::write(path, contents).expect("write");
+    }
+
+    #[test]
+    fn only_a_pin_with_a_file_counts_as_checked() {
+        let (_guard, root) = repo();
+        write(&root, "target.txt", "alpha");
+        write(
+            &root,
+            "scripts/test-a.sh",
+            "TARGET=\"$REPO_ROOT/target.txt\"\ncontains \"$TARGET\" 'alpha' 'a'\ncontains \"$OTHER\" 'beta' 'b'\n",
+        );
+        let scan = scan_contains_pins(&root, None);
+        assert_eq!((scan.checked, scan.defects), (1, 0));
+        assert_eq!(scan.stderr_lines.len(), 1);
     }
 
     #[test]

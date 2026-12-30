@@ -389,6 +389,7 @@ mod tests {
     use crate::fake::FakeHost;
     use crate::git::receipt_of;
     use crate::pins::{GIVER, PROOF_HEADS};
+    use crate::sets::Tests;
     use std::cell::{Cell, RefCell};
 
     const HEAD: &str = "1111111111111111111111111111111111111111";
@@ -413,7 +414,7 @@ mod tests {
             if let Some(text) = change(line, looked) {
                 return Some((Some(0), text));
             }
-            let receipt = receipt_of(TREE);
+            let receipt = receipt_of(TREE, Tests::All);
             let text = match line {
                 // The token of the workflow may not read the runs.
                 _ if line.contains("/actions/") => panic!("{line}"),
@@ -452,7 +453,7 @@ mod tests {
     }
 
     fn no_receipt(line: &str) -> bool {
-        line.contains("ls-remote") && line.contains(&receipt_of(TREE))
+        line.contains("ls-remote") && line.contains(&receipt_of(TREE, Tests::All))
     }
 
     #[test]
@@ -736,7 +737,9 @@ mod tests {
                     _ if line.contains("refs/pull/7/merge") => {
                         format!("{MERGE}\trefs/pull/7/merge")
                     }
-                    _ if line.contains("ls-remote") => format!("{HEAD}\t{}", receipt_of(TREE)),
+                    _ if line.contains("ls-remote") => {
+                        format!("{HEAD}\t{}", receipt_of(TREE, Tests::All))
+                    }
                     _ if line.contains("check-runs -f") => {
                         posts.set(posts.get() + 1);
                         if posts.get() == lost {

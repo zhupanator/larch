@@ -5,7 +5,7 @@
 #[cfg(test)]
 mod trip_outcomes_tests {
     use super::super::{
-        block_on, lines,
+        block_on, in_turn, lines,
         loop_ledger::loop_ledger_tests::{Loop, finished, value},
         names,
     };
@@ -638,81 +638,79 @@ mod trip_outcomes_tests {
     /// Acceptance 3: each end but one that goes on names one command.
     #[test]
     fn each_end_of_an_invocation_names_one_terminal_command() {
-        for kind in KINDS {
-            for (verdict, asks, why, cancel, first, command) in [
-                ("next", false, "x", false, "start\t", None),
-                (
-                    "next",
-                    false,
-                    "x",
-                    true,
-                    "stop\tcancelled\t",
-                    Some("lifecycle-cancel"),
-                ),
-                (
-                    "blocked",
-                    true,
-                    "x",
-                    false,
-                    "ask\tblocked\tx",
-                    Some("lifecycle-early-return"),
-                ),
-                (
-                    "blocked",
-                    true,
-                    "failed: x",
-                    false,
-                    "ask\tblocked\tfailed: x",
-                    Some("lifecycle-failure"),
-                ),
-                (
-                    "blocked",
-                    true,
-                    "x",
-                    true,
-                    "stop\tcancelled\t",
-                    Some("lifecycle-cancel"),
-                ),
-                (
-                    "blocked",
-                    false,
-                    "x",
-                    false,
-                    "stop\tblocked\tx",
-                    Some("lifecycle-failure"),
-                ),
-                (
-                    "denied",
-                    false,
-                    "x",
-                    false,
-                    "stop\tdenied\tx",
-                    Some("lifecycle-failure"),
-                ),
-                // An end already reached stands.
-                (
-                    "denied",
-                    false,
-                    "x",
-                    true,
-                    "stop\tdenied\tx",
-                    Some("lifecycle-failure"),
-                ),
-            ] {
-                let looped = Loop::new(kind);
-                let run = begin(&looped, 1);
-                if asks {
-                    ask(&run);
-                }
-                let file = hand_back(&looped, 1, &run, verdict, why);
-                let printed = end(&looped, cancel);
-                assert!(printed[0].starts_with(first), "{printed:?}");
-                assert_eq!(terminals(&printed), Vec::from_iter(command), "{printed:?}");
-                if command.is_some() {
-                    assert!(printed.last().expect("last").starts_with("terminal\t"));
-                    let resume = printed.iter().find(|line| line.starts_with("resume\t"));
-                    assert!(resume.expect("resume").contains(&file), "{printed:?}");
-                }
+        for (kind, (verdict, asks, why, cancel, first, command)) in in_turn([
+            ("next", false, "x", false, "start\t", None),
+            (
+                "next",
+                false,
+                "x",
+                true,
+                "stop\tcancelled\t",
+                Some("lifecycle-cancel"),
+            ),
+            (
+                "blocked",
+                true,
+                "x",
+                false,
+                "ask\tblocked\tx",
+                Some("lifecycle-early-return"),
+            ),
+            (
+                "blocked",
+                true,
+                "failed: x",
+                false,
+                "ask\tblocked\tfailed: x",
+                Some("lifecycle-failure"),
+            ),
+            (
+                "blocked",
+                true,
+                "x",
+                true,
+                "stop\tcancelled\t",
+                Some("lifecycle-cancel"),
+            ),
+            (
+                "blocked",
+                false,
+                "x",
+                false,
+                "stop\tblocked\tx",
+                Some("lifecycle-failure"),
+            ),
+            (
+                "denied",
+                false,
+                "x",
+                false,
+                "stop\tdenied\tx",
+                Some("lifecycle-failure"),
+            ),
+            // An end already reached stands.
+            (
+                "denied",
+                false,
+                "x",
+                true,
+                "stop\tdenied\tx",
+                Some("lifecycle-failure"),
+            ),
+        ]) {
+            let looped = Loop::new(kind);
+            let run = begin(&looped, 1);
+            if asks {
+                ask(&run);
+            }
+            let file = hand_back(&looped, 1, &run, verdict, why);
+            let printed = end(&looped, cancel);
+            assert!(printed[0].starts_with(first), "{printed:?}");
+            assert_eq!(terminals(&printed), Vec::from_iter(command), "{printed:?}");
+            if command.is_some() {
+                assert!(printed.last().expect("last").starts_with("terminal\t"));
+                let resume = printed.iter().find(|line| line.starts_with("resume\t"));
+                assert!(resume.expect("resume").contains(&file), "{printed:?}");
             }
         }
     }

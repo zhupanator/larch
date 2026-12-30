@@ -329,7 +329,7 @@ fn record_anew(
     // Its state is saved, so each forge step before that was made.
     let mut saved = false;
     if let Some(kept) = unfinished::own(run, step)?
-        && let Some(row) = run.saved_table()?.get(step)
+        && let Some(row) = run.table_on_disk()?.get(step)
     {
         saved = kept.saved(row);
         if saved {

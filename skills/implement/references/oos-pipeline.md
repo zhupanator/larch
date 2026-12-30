@@ -121,8 +121,8 @@ Each persisted row carries one verified created or recovered issue URL. The URL 
 ## Focused tests
 
 ```text
-cargo test --locked --package larch-cli --bin larch oos_file_commands::tests
-cargo test --locked --package larch-cli --bin larch oos_commands::tests
+cargo test --locked --package larch-cli --lib oos_file_commands::tests
+cargo test --locked --package larch-cli --lib oos_commands::tests
 cargo test --locked --package larch-core --lib issue::oos_
 make oos-disposition-gate-bash-harness
 ```

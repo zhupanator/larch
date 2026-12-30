@@ -14,7 +14,7 @@ use syn::{
 
 use crate::{
     Finding, LintError, PathSelector, Repository, Rule, RuleMetadata, RuleOutput,
-    suppression::reason as suppression_reason,
+    suppression::reason as suppression_reason, syntax::RustSyntax,
 };
 
 const TEMPFILE_DIR_NAME: &str = "tempfile-dir";
@@ -57,6 +57,10 @@ impl Rule for TempfileDirRule {
         TEMPFILE_DIR_DESCRIPTION
     }
 
+    fn checks_each_file_alone(&self) -> bool {
+        true
+    }
+
     fn check(&self, repository: &Repository) -> Result<RuleOutput, LintError> {
         let selector = PathSelector::new(RUST_SOURCES, RUST_TESTS)?;
         let mut findings = Vec::new();
@@ -65,12 +69,10 @@ impl Rule for TempfileDirRule {
                 continue;
             }
             let source = repository.read_utf8(path)?;
-            let file = syn::parse_file(&source).map_err(|error| {
-                LintError::new(format!("{}: invalid Rust syntax: {error}", path.as_str()))
-            })?;
-            let aliases = TempfileAliases::from_file(&file);
+            let syntax = RustSyntax::parse(path.as_str(), &source)?;
+            let aliases = TempfileAliases::from_file(syntax.file());
             let mut visitor = PolicyVisitor::new(&source, path.as_str(), aliases);
-            visitor.visit_file(&file);
+            visitor.visit_file(syntax.file());
             findings.extend(visitor.tempfile_findings()?);
         }
         Ok(RuleOutput::from_findings(findings))
@@ -86,17 +88,19 @@ impl Rule for TmpdirFallbackRule {
         TMPDIR_FALLBACK_DESCRIPTION
     }
 
+    fn checks_each_file_alone(&self) -> bool {
+        true
+    }
+
     fn check(&self, repository: &Repository) -> Result<RuleOutput, LintError> {
         let selector = PathSelector::new(RUST_SOURCES, RUST_TESTS)?;
         let mut findings = Vec::new();
         for path in selector.select(repository) {
             let source = repository.read_utf8(path)?;
-            let file = syn::parse_file(&source).map_err(|error| {
-                LintError::new(format!("{}: invalid Rust syntax: {error}", path.as_str()))
-            })?;
-            let aliases = TempfileAliases::from_file(&file);
+            let syntax = RustSyntax::parse(path.as_str(), &source)?;
+            let aliases = TempfileAliases::from_file(syntax.file());
             let mut visitor = PolicyVisitor::new(&source, path.as_str(), aliases);
-            visitor.visit_file(&file);
+            visitor.visit_file(syntax.file());
             findings.extend(visitor.tmpdir_findings()?);
         }
         Ok(RuleOutput::from_findings(findings))

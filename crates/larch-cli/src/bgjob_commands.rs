@@ -21,6 +21,7 @@ use larch_adapters::{
         read_completed_result, read_result, recover_abandoned_entry, recover_claimed_slot,
         remove_result_residue,
     },
+    remove_session_tmpdir,
     session_jobs::{canonical, registered_in, unread_under},
 };
 use larch_core::{
@@ -30,36 +31,39 @@ use larch_core::{
     BGJOB_STDOUT_TAIL_KEY, BGJOB_WAIT_DEFAULT_CHUNK_S, BGJOB_WAIT_HARD_DEADLINE_GRACE_S,
     BGJOB_WAIT_LEASE_TTL_S, BGJOB_WAIT_MAX_CHUNK_S, BgjobError, DaemonStatus, DaemonTermination,
     ENV_BGJOB_CAFFEINATE, EVIDENCE_NOT_STORED, JobSpec, JobStopRequest, LaunchGate,
-    MonitorLivenessState, ORDINARY_STOP_GRACE, OwnerIdentity, PROBE_ATTEMPTS, ParseOptions,
-    ProcessBirthIdentity, ProcessIdentityHost, RecordedProcessIdentity, RegistryEntry, RegistryRow,
-    SlotLock, ValidationResult, bgjob_dir, check_monitor_liveness, checked_dir, child_liveness,
+    MonitorLivenessState, OwnerIdentity, PROBE_ATTEMPTS, ParseOptions, ProcessBirthIdentity,
+    ProcessIdentityHost, RecordedProcessIdentity, RegistryEntry, RegistryRow, SlotLock,
+    ValidationResult, bgjob_dir, check_monitor_liveness, checked_dir, child_liveness,
     clear_completion_residue, collect_process_group_members_checked, daemon_liveness,
     daemon_poll_interval_s, daemon_status_path, daemon_status_rows, ensure_under, entry_stop_grace,
     epic_stop_grace_from_env, epoch_now, finish_completion_transaction, is_epic_command,
     is_same_job, iter_entries, job_groups, log_paths, log_tail_bytes, merge_rows, ordered_rows,
-    orphan_diagnostic, owner_grace_s, owner_pid_candidate, parse_daemon_status,
-    parse_single_kv_row, patience, phase_barrier, prepare_completion_transaction,
-    private_atomic_write, read_confined_regular_tail, read_confined_result_env, read_for_at,
-    read_live_process_identity, read_merge_result_env, read_process_identity, read_row,
-    refresh_wait_lease, registry_path, registry_root, render_rows, request_stop, resolve_run_id,
-    result_env_path, result_rows, startup_ack_timeout_s, startup_env_path, startup_in_progress,
-    startup_rows, stop_is_requested, unlink_entry, validate_merge_result_env, validate_run_id,
-    validate_slug, validate_terminal_stdout_key, validate_timing_overrides, wait_lease_is_fresh_at,
-    worker_status_path, write_entry, write_merge_result_env as write_merge_result_env_file,
+    ordinary_stop_grace, orphan_diagnostic, owner_grace_s, owner_pid_candidate,
+    parse_daemon_status, parse_single_kv_row, patience, phase_barrier,
+    prepare_completion_transaction, private_atomic_write, read_confined_regular_tail,
+    read_confined_result_env, read_for_at, read_live_process_identity, read_merge_result_env,
+    read_process_identity, read_row, refresh_wait_lease, registry_path, registry_root, render_rows,
+    request_stop, resolve_run_id, result_env_path, result_rows, startup_ack_timeout_s,
+    startup_env_path, startup_in_progress, startup_rows, stop_is_requested, unlink_entry,
+    validate_merge_result_env, validate_run_id, validate_slug, validate_terminal_stdout_key,
+    validate_timing_overrides, wait_lease_is_fresh_at, worker_status_path, write_entry,
+    write_merge_result_env as write_merge_result_env_file,
 };
 use nix::{
     sys::signal::{Signal, killpg},
     unistd::{Pid, dup2_stderr, dup2_stdin, getpgid, setsid},
 };
 use std::{
+    cell::Cell,
     env,
     ffi::{OsStr, OsString},
     fs::{self, File},
-    io::{BufRead as _, BufReader, Write as _},
+    io::{BufRead as _, BufReader, ErrorKind, Read as _, Write as _},
     os::{
-        fd::AsFd,
+        fd::{AsFd, OwnedFd},
         unix::{
             fs::PermissionsExt as _,
+            net::UnixStream,
             process::{CommandExt as _, ExitStatusExt as _},
         },
     },
@@ -93,7 +97,11 @@ const IDENTITY_CAPTURE_SLEEP: Duration = Duration::from_millis(50);
 const CHILD_REAP_TIMEOUT: Duration = Duration::from_secs(5);
 const DAEMON_STATUS_READ_GRACE: Duration = Duration::from_secs(1);
 const DAEMON_STATUS_READ_POLL: Duration = Duration::from_millis(10);
+/// Between two looks at a worker that is about to end.
+const WORKER_END_POLL: Duration = Duration::from_millis(5);
 const MIN_POLL_SLEEP: f64 = 0.05;
+/// Between two looks of a pausing wait at the job's result, which start nothing.
+const RESULT_POLL: Duration = Duration::from_millis(50);
 const STOP_POLL: Duration = Duration::from_millis(100);
 const DAEMON_CALLER: &str = "bgjob-daemon";
 const REAP_CALLER: &str = "bgjob-reap";
@@ -113,7 +121,26 @@ const DISPLACED: &str = "registry-displaced";
 
 struct SpawnedWorker {
     child: Child,
-    gate: Option<ChildStdin>,
+    /// The daemon's end of the worker's stdin. It opens the worker's gate, and
+    /// reads as ended once the worker is gone.
+    gate: UnixStream,
+}
+
+/// Pause for `limit`, or until the worker at the other end of `gate` is gone.
+///
+/// The kernel closes a worker's files a moment before it can be reaped, so one
+/// whose files are closed already gets a short pause. macOS then also refuses
+/// the time limit.
+fn pause_for_end(host: &dyn ProcessIdentityHost, gate: &mut UnixStream, limit: Duration) {
+    if !limit.is_zero() && gate.set_read_timeout(Some(limit)).is_ok() {
+        match gate.read(&mut [0]) {
+            Err(error) if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
+                return;
+            }
+            _ => {}
+        }
+    }
+    host.sleep(limit.min(WORKER_END_POLL));
 }
 
 struct SpawnedDaemonMonitor {
@@ -225,7 +252,7 @@ pub fn start(arguments: &[OsString]) -> ExitCode {
             })
             .map_or_else(|_| ExitCode::from(2), |()| ExitCode::SUCCESS);
     }
-    match launch_in_new_tmpdir(parsed, launch) {
+    match launch_in_new_tmpdir(parsed, launch, remove_session_tmpdir) {
         Ok(output) => {
             print!("{output}");
             ExitCode::SUCCESS
@@ -241,14 +268,16 @@ pub fn start(arguments: &[OsString]) -> ExitCode {
 ///
 /// Arguments not in their form, and a job that could not be launched.
 pub fn start_output(arguments: &[OsString]) -> Result<String, String> {
-    launch_in_new_tmpdir(parse_start(arguments)?, launch)
+    launch_in_new_tmpdir(parse_start(arguments)?, launch, remove_session_tmpdir)
 }
 
 /// Launch, in a directory made for the job when `--new-tmpdir` asks for one.
-/// Its `BGJOB_TMPDIR` row comes first, and a refused launch leaves none behind.
+/// Its `BGJOB_TMPDIR` row comes first. After a failed launch `remove` takes the
+/// directory away, unless a job that may live is still registered in it.
 fn launch_in_new_tmpdir(
     mut parsed: StartArguments,
     launch: impl FnOnce(&StartArguments) -> Result<String, String>,
+    remove: impl FnOnce(&Path) -> Result<(), String>,
 ) -> Result<String, String> {
     if parsed.new_tmpdir.is_empty() {
         return launch(&parsed);
@@ -261,8 +290,12 @@ fn launch_in_new_tmpdir(
         .to_str()
         .ok_or("invalid-argument-encoding")?
         .clone_into(&mut parsed.tmpdir);
-    let output = launch(&parsed)?;
-    let _kept = made.keep();
+    let made = made.keep();
+    let output = launch(&parsed).inspect_err(|_| {
+        if let Err(why) = remove(&made) {
+            eprintln!("bgjob: {why}");
+        }
+    })?;
     Ok(format!("BGJOB_TMPDIR={}\n{output}", parsed.tmpdir))
 }
 
@@ -467,7 +500,7 @@ fn stop_once(host: &dyn ProcessIdentityHost, parsed: &StopArguments) -> Result<S
         }
         thread::sleep(STOP_POLL);
     }
-    let grace = entry_stop_grace(&entry)?.unwrap_or(ORDINARY_STOP_GRACE);
+    let grace = entry_stop_grace(&entry)?.unwrap_or_else(ordinary_stop_grace);
     if !asked {
         request_stop(&entry).map_err(|error| one_line(&error))?;
     }
@@ -1457,6 +1490,7 @@ fn write_daemon_termination(
     if !root.is_dir() {
         return Ok(());
     }
+    phase_barrier("before-termination-gate").map_err(|error| one_line(&error))?;
     // The monitor has removed the row by now unless it failed, so only the gate
     // keeps a removal of the session directory from running at the same time.
     let _gate = enter_launch()?;
@@ -1551,7 +1585,7 @@ fn daemon_body(spec: &JobSpec, gate: LaunchGate) -> Result<(), String> {
     phase_barrier("after-acknowledgement").map_err(|error| one_line(&error))?;
     let _ = fs::remove_file(&startup);
     drop(slot);
-    match monitor(spec, &mut worker.child, &mut entry, &registry, &host) {
+    match monitor(spec, &mut worker, &mut entry, &registry, &host) {
         Ok(()) => Ok(()),
         Err(message) => {
             // Registration succeeded before the gate opened. A later error
@@ -1690,11 +1724,12 @@ fn kill_direct_child_group(child: &mut Child) {
 
 fn spawn_job(spec: &JobSpec, stdout: File, stderr: File) -> std::io::Result<SpawnedWorker> {
     let executable = env::current_exe()?;
+    let (gate, theirs) = UnixStream::pair()?;
     let mut command = without_credentials(Command::new(executable), Needs::NestedLarch); // lint-subprocess-via-runner: ok the detached worker intentionally owns the long-running job process group
     command
         .args(["bgjob", "start"])
         .args(&spec.command)
-        .stdin(Stdio::piped())
+        .stdin(Stdio::from(OwnedFd::from(theirs)))
         .stdout(Stdio::from(stdout))
         .stderr(Stdio::from(stderr))
         .env_remove(ENV_DAEMON_ROLE)
@@ -1704,23 +1739,14 @@ fn spawn_job(spec: &JobSpec, stdout: File, stderr: File) -> std::io::Result<Spaw
         .env(ENV_WORKER_TMPDIR, &spec.tmpdir)
         .env(ENV_WORKER_STEP, &spec.step);
     command.process_group(0);
-    let mut child = command.spawn()?;
-    let gate = child
-        .stdin
-        .take()
-        .ok_or_else(|| std::io::Error::other("worker gate unavailable"))?;
-    Ok(SpawnedWorker {
-        child,
-        gate: Some(gate),
-    })
+    let child = command.spawn()?;
+    Ok(SpawnedWorker { child, gate })
 }
 
 fn release_worker(worker: &mut SpawnedWorker) -> Result<(), String> {
-    let Some(mut gate) = worker.gate.take() else {
-        return Err("worker-gate-unavailable".to_owned());
-    };
-    gate.write_all(WORKER_GATE.as_bytes())
-        .and_then(|()| gate.flush())
+    worker
+        .gate
+        .write_all(WORKER_GATE.as_bytes())
         .map_err(|error| one_line(&error))
 }
 
@@ -1942,7 +1968,7 @@ fn worker_result_token(spec: &JobSpec, status: std::process::ExitStatus) -> Stri
 
 fn monitor(
     spec: &JobSpec,
-    child: &mut Child,
+    worker: &mut SpawnedWorker,
     entry: &mut RegistryEntry,
     registry: &Path,
     host: &SystemProcessIdentityHost,
@@ -1970,7 +1996,7 @@ fn monitor(
         // the real missing-pid recovery window `wait` must handle without a
         // process panic or a silent terminal-envelope loss.
         phase_barrier("before-worker-reap").map_err(|error| one_line(&error))?;
-        match child.try_wait() {
+        match worker.child.try_wait() {
             Ok(Some(status)) => {
                 phase_barrier("after-leader-exit").map_err(|error| one_line(&error))?;
                 break (
@@ -2010,13 +2036,14 @@ fn monitor(
                 BGJOB_WAIT_LEASE_TTL_S,
                 step.wall_time_s,
             ) {
-                host.sleep(poll);
+                let _ = phase_barrier("orphan-kept-by-lease");
+                pause_for_end(host, &mut worker.gate, poll);
                 continue;
             }
             append_orphan_diagnostic(spec, validation, step.owner_failure_count);
             break (MonitorTerminal::Teardown(BGJOB_RC_ORPHANED), elapsed);
         }
-        host.sleep(poll);
+        pause_for_end(host, &mut worker.gate, poll);
     };
     let (rc_token, teardown_reason) = match terminal {
         MonitorTerminal::Exited(rc) => (rc, "child-exited"),
@@ -2034,7 +2061,7 @@ fn monitor(
         reason: teardown_reason,
         caller: DAEMON_CALLER,
     };
-    let ended = end_job(host, child, entry, registry, &request);
+    let ended = end_job(host, &mut worker.child, entry, registry, &request);
     if let Err(reason) = ended {
         append_teardown_diagnostic(spec, teardown_reason, &reason);
         // Retain the registry and omit a terminal result: daemon-death
@@ -2099,7 +2126,7 @@ struct TeardownRequest<'a> {
 fn stop_grace(entry: &RegistryEntry) -> Duration {
     entry
         .teardown_grace_ms
-        .map_or(ORDINARY_STOP_GRACE, Duration::from_millis)
+        .map_or_else(ordinary_stop_grace, Duration::from_millis)
 }
 
 /// End every process group of a job within its one grace, and prove it.
@@ -2242,9 +2269,10 @@ fn wait_once(
     let deadline = host.monotonic_now().saturating_add(chunk);
     let hard_deadline =
         deadline.saturating_add(Duration::from_secs(BGJOB_WAIT_HARD_DEADLINE_GRACE_S));
+    let result = || read_completed_result(&tmpdir, &result_path, &step);
+    let told = Cell::new(false);
     let pause = || {
-        let left = deadline.saturating_sub(host.monotonic_now());
-        host.sleep(poll_sleep(parsed.poll_interval_s, left));
+        pause_for_result(host, deadline, parsed.poll_interval_s, &told, &result);
     };
     // The first look at the daemon has the hard deadline, so that a wait of no
     // seconds still sees one that is dead. Each later one ends with the wait.
@@ -2260,7 +2288,7 @@ fn wait_once(
         // Refresh before every poll so an ephemeral start-time owner cannot
         // orphan a job the orchestrator is still waiting on (#8639).
         refresh_wait_lease(&tmpdir, &step).map_err(|error| one_line(&error))?;
-        let completed = read_completed_result(&tmpdir, &result_path, &step);
+        let completed = result();
         let (registry, row) = read_for_at(&tmpdir, &step, run_id.as_deref(), registry_root)
             .map_err(|error| one_line(&error))?;
         let entry = match row {
@@ -2308,9 +2336,7 @@ fn wait_once(
         let is_epic = !matches!(entry_stop_grace(&entry), Ok(None));
         // A daemon that could not be checked is waited for like a live one.
         let daemon = daemon_liveness(host, &entry);
-        if let Some(rows) = &completed
-            && daemon.live
-        {
+        if let (Some(rows), true) = (&completed, daemon.live) {
             return Ok(done_rows(rows));
         }
         if daemon.gone {
@@ -2339,7 +2365,9 @@ fn wait_once(
                 BgjobRecoveryOutcome::Gone => {
                     // Another cleaner may have finished or a normal result
                     // may have appeared. Re-enter through the result read
-                    // rather than publishing a terminal state.
+                    // rather than publishing a terminal state. The row left
+                    // since the last look, so a result counts anew.
+                    told.set(false);
                     pause();
                     continue;
                 }
@@ -2395,6 +2423,33 @@ fn startup_marker_live(tmpdir: &Path, step: &str) -> bool {
         return false;
     };
     startup_in_progress(&rows, step, epoch_now())
+}
+
+/// Sleep until the next look, or until the completed result is there. That ends one
+/// pause alone, which `told` keeps: a wait that goes on needs something else to
+/// change.
+fn pause_for_result<T>(
+    host: &dyn ProcessIdentityHost,
+    deadline: Duration,
+    poll_interval_s: f64,
+    told: &Cell<bool>,
+    result: &dyn Fn() -> Option<T>,
+) {
+    let now = host.monotonic_now();
+    let until = now + poll_sleep(poll_interval_s, deadline.saturating_sub(now));
+    loop {
+        let left = until.saturating_sub(host.monotonic_now());
+        if left.is_zero() {
+            return;
+        }
+        if told.get() {
+            return host.sleep(left);
+        }
+        if result().is_some() {
+            return told.set(true);
+        }
+        host.sleep(left.min(RESULT_POLL));
+    }
 }
 
 fn poll_sleep(poll_interval_s: f64, left: Duration) -> Duration {
@@ -2631,7 +2686,7 @@ pub fn stop_jobs_under(
                 scope.spawn(handed_on(move || {
                     let grace = match grace.map_or_else(|| entry_stop_grace(entry), |g| Ok(Some(g)))
                     {
-                        Ok(grace) => grace.unwrap_or(ORDINARY_STOP_GRACE),
+                        Ok(grace) => grace.unwrap_or_else(ordinary_stop_grace),
                         Err(why) => return JobStop::NotAsked(why),
                     };
                     stop_entry(path, entry, grace, caller, reason)
@@ -2701,13 +2756,13 @@ fn stop_entry_with(
 #[cfg(test)]
 mod tests {
     use super::{
-        CAFFEINATE_PATH, JobStop, MIN_POLL_SLEEP, StartArguments, WaitArguments, build_spec,
-        daemon_arguments, dead_rows, done_rows, finish_start, inherited_owner, kill_and_reap,
-        one_line, open_verified_log, owner_from_rows, owner_rows, parse_start, parse_wait,
-        parse_write_merge_result_env, poll_sleep, read_completed_result, read_merge_text,
-        read_result, reap_entries, remove_result_residue, stop_entry_with,
-        validate_worker_program_with_path, wait_once, wait_output_at, wait_rows, wall_epoch,
-        worker_command_for, write_result,
+        CAFFEINATE_PATH, JobStop, MIN_POLL_SLEEP, RESULT_POLL, StartArguments, WORKER_END_POLL,
+        WaitArguments, build_spec, daemon_arguments, dead_rows, done_rows, finish_start,
+        inherited_owner, kill_and_reap, one_line, open_verified_log, owner_from_rows, owner_rows,
+        parse_start, parse_wait, parse_write_merge_result_env, pause_for_end, pause_for_result,
+        poll_sleep, read_completed_result, read_merge_text, read_result, reap_entries,
+        remove_result_residue, stop_entry_with, validate_worker_program_with_path, wait_once,
+        wait_output_at, wait_rows, wall_epoch, worker_command_for, write_result,
     };
     use larch_core::{
         BGJOB_ELAPSED_KEY, BGJOB_RC_KEY, BGJOB_WAIT_DEFAULT_CHUNK_S, BGJOB_WAIT_MAX_CHUNK_S,
@@ -2722,13 +2777,14 @@ mod tests {
     };
     use nix::{sys::signal::killpg, unistd::Pid};
     use std::{
+        cell::Cell,
         env,
         ffi::{OsStr, OsString},
         fs,
-        os::unix::process::CommandExt as _,
+        os::unix::{net::UnixStream, process::CommandExt as _},
         path::{Path, PathBuf},
         process::{Child, Command},
-        time::Duration,
+        time::{Duration, Instant},
     };
 
     fn owner() -> RecordedProcessIdentity {
@@ -2845,6 +2901,56 @@ mod tests {
         assert_eq!(output, wait_rows(limit));
         assert_eq!(host.monotonic_now(), Duration::from_secs(10));
         assert!(row.exists() && host.signals().is_empty());
+    }
+
+    /// A result ends one pause, also one that came between the wait's look and
+    /// its pause (#10263). Reading it costs time, which is no reason to go past
+    /// the limit.
+    #[test]
+    fn a_completed_result_ends_one_pause() {
+        let limit = Duration::from_secs(600);
+        let read = Duration::from_millis(3);
+        for (complete_from, heard) in [
+            (Duration::ZERO, read),
+            (Duration::from_millis(60), (RESULT_POLL + read) * 2 + read),
+            (Duration::MAX, limit),
+        ] {
+            let host = FakeProcessHost::new(&[]);
+            let told = Cell::new(false);
+            let result = || {
+                host.sleep(read);
+                (host.monotonic_now() >= complete_from).then_some(())
+            };
+            pause_for_result(&host, Duration::MAX, 600.0, &told, &result);
+            let took = host.monotonic_now();
+            assert!(
+                took >= heard && took <= heard + read,
+                "{complete_from:?} {took:?}"
+            );
+            pause_for_result(&host, Duration::MAX, 600.0, &told, &result);
+            let next = host.monotonic_now().saturating_sub(took);
+            assert!(
+                next >= limit && next <= limit + read,
+                "{complete_from:?} {next:?}"
+            );
+        }
+    }
+
+    /// The daemon's pause ends with its worker, which is then about to be
+    /// reaped (#10263).
+    #[test]
+    fn the_daemons_pause_ends_with_the_worker() {
+        let host = FakeProcessHost::new(&[]);
+        let (mut gate, worker) = UnixStream::pair().expect("gate");
+        let (began, limit) = (Instant::now(), Duration::from_millis(5));
+        pause_for_end(&host, &mut gate, limit);
+        assert!(began.elapsed() >= limit, "the worker lives");
+        assert_eq!(host.monotonic_now(), Duration::ZERO);
+        drop(worker);
+        for looks in 1..=2 {
+            pause_for_end(&host, &mut gate, Duration::from_secs(600));
+            assert_eq!(host.monotonic_now(), WORKER_END_POLL * looks);
+        }
     }
 
     /// #10074: probes that pass their time limit under heavy load neither keep
@@ -3006,25 +3112,35 @@ mod tests {
             assert_eq!(line(extra).expect_err("refused"), token);
         }
         let parsed = || line(&["--new-tmpdir", "larch-test-job"]).expect("a usable line");
+        let registry = tempfile::tempdir().expect("registry");
         let mut made = std::path::PathBuf::new();
         let mut run = |outcome: Result<String, String>| {
-            super::launch_in_new_tmpdir(parsed(), |parsed| {
+            let launch = |parsed: &StartArguments| {
                 made = parsed.tmpdir.clone().into();
                 assert!(made.is_dir());
                 outcome
+            };
+            super::launch_in_new_tmpdir(parsed(), launch, |made| {
+                larch_adapters::remove_session_tmpdir_in(made, registry.path())
             })
             .map(|output| (output, made.clone()))
             .map_err(|error| (error, made.clone()))
         };
-        let (error, gone) = run(Err("slot-occupied".to_owned())).expect_err("refused");
-        assert_eq!(error, "slot-occupied");
-        assert!(!gone.exists(), "a refused launch leaves no directory");
+        let (error, gone) = run(Err("daemon-start-failed".to_owned())).expect_err("failed");
+        assert_eq!(error, "daemon-start-failed");
+        assert!(!gone.exists(), "a failed launch leaves no directory");
         let (output, kept) = run(Ok("STARTED\n".to_owned())).expect("started");
         assert_eq!(
             output,
             format!("BGJOB_TMPDIR={}\nSTARTED\n", kept.display())
         );
         std::fs::remove_dir(kept).expect("the kept directory");
+
+        // A row that can't be read may be of the job that did not answer.
+        std::fs::write(registry.path().join("run-s.env"), "torn").expect("row");
+        let (error, kept) = run(Err("daemon-start-failed".to_owned())).expect_err("failed");
+        assert_eq!(error, "daemon-start-failed");
+        std::fs::remove_dir(kept).expect("the directory of a job that may live");
     }
 
     #[test]

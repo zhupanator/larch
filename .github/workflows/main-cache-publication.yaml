@@ -8,7 +8,9 @@ on:
 
 concurrency:
   group: main-cache-publication
-  cancel-in-progress: true
+  # A new cache takes seven minutes, and merges can come every three. So a run goes
+  # on to its end, and of those that wait the newest is next.
+  cancel-in-progress: false
 
 permissions:
   contents: read

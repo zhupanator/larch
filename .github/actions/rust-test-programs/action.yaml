@@ -8,6 +8,10 @@ inputs:
   fetched:
     description: The outcome of the caller's own fetch, which has a time limit. A step in here can't have one.
     required: true
+  toolchain:
+    description: Whether to install Rust and the test tools as well. A job that only starts larch needs neither.
+    required: false
+    default: "true"
 
 runs:
   using: composite
@@ -16,7 +20,8 @@ runs:
       if: inputs.fetched != 'success'
       shell: bash
       run: rm -rf -- "$RUNNER_TEMP/rust-test-programs"
-    # Without a run ID the action sees only the artifacts of its own run.
+    # Without a run ID the action sees only the artifacts of its own run. The
+    # toolchain may be what can't be fetched, and rustup can install it.
     - name: Download the Rust test programs of this run
       if: inputs.fetched != 'success'
       uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
@@ -27,15 +32,26 @@ runs:
     - name: Unpack the Rust test programs
       env:
         PROGRAMS: ${{ inputs.programs }}
+        TOOLCHAIN: ${{ inputs.toolchain }}
       shell: bash
       run: |
         set -euo pipefail
-        # Some tests start Cargo or rustc.
-        rustc --version &
-        toolchain=$!
         source="$RUNNER_TEMP/rust-test-programs"
         target="$GITHUB_WORKSPACE/target/llvm-cov-target"
         mkdir -p "$target" "$HOME/.cargo/bin"
+        # The toolchain of this run, unpacked beside the programs. Without it, or with
+        # one that isn't whole, rustup installs it, which takes seven seconds longer.
+        if [ "$TOOLCHAIN" = false ]; then
+          :
+        elif (cd "$source" && sha256sum --check --strict toolchain.sha256) \
+          && [ "$(< "$source/toolchain.commit")" = "$GITHUB_SHA" ]; then
+          toolchains="$(rustup show home)/toolchains"
+          mkdir -p "$toolchains"
+          printf 'exec tar --zstd -xf "$1" -C "$2"\n' > "$RUNNER_TEMP/unpack-toolchain.sh"
+          bash "$RUNNER_TEMP/rust-toolchain-aside.sh" "$RUNNER_TEMP/unpack-toolchain.sh" "$source/toolchain.tar.zst" "$toolchains"
+        else
+          bash "$RUNNER_TEMP/rust-toolchain-aside.sh" "$RUNNER_TEMP/rust-toolchain.sh"
+        fi
         IFS='|' read -r -a parts <<< "$PROGRAMS"
         binaries=()
         for part in "${parts[@]}"; do
@@ -53,8 +69,9 @@ runs:
           cmp "$RUNNER_TEMP/$part-cargo.json" "$RUNNER_TEMP/${parts[0]}-cargo.json"
           binaries+=("$RUNNER_TEMP/$part-binaries.json")
         done
-        wait "$toolchain"
-        tar --zstd -xf "$source/${parts[0]}.tools.tar.zst" -C "$HOME/.cargo/bin"
+        if [ "$TOOLCHAIN" != false ]; then
+          tar --zstd -xf "$source/${parts[0]}.tools.tar.zst" -C "$HOME/.cargo/bin"
+        fi
         cp "$RUNNER_TEMP/${parts[0]}-cargo.json" "$target/nextest/cargo-metadata.json"
         # One list of test programs for nextest, so that a shard is one hash
         # partition of all tests, however many archives there are.
@@ -76,3 +93,8 @@ runs:
             | if $found == $wanted then empty else error("test programs: missing \($wanted - $found), unknown \($found - $wanted)") end
           ' "$target/nextest/cargo-metadata.json"
         fi
+    # Some tests start Cargo or rustc.
+    - uses: ./.github/actions/rust-toolchain
+      if: inputs.toolchain != 'false'
+      with:
+        step: wait

@@ -1,0 +1,67 @@
+name: Rust toolchain
+description: Install the toolchain of rust-toolchain.toml, with llvm-tools, beside the steps that follow.
+
+# Without this the first `rustc` or `cargo` of a job installs it, and the job
+# waits for about ten seconds.
+inputs:
+  step:
+    description: "`start` to install, or `later` if `rust-test-programs` unpacks the toolchain of this run; `wait` before the first step that needs it."
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Start to install the Rust toolchain
+      if: inputs.step == 'start' || inputs.step == 'later'
+      env:
+        STEP: ${{ inputs.step }}
+      shell: bash
+      run: |
+        set -euo pipefail
+        cat > "$RUNNER_TEMP/rust-toolchain.sh" <<'SCRIPT'
+        set -euo pipefail
+        channel="$(sed -n 's/^channel = "\([0-9.]*\)"$/\1/p' rust-toolchain.toml)"
+        test -n "$channel" || { printf 'rust-toolchain.toml names no version\n'; exit 1; }
+        [ "${1:-}" != again ] || rustup toolchain uninstall "$channel" || true
+        exec rustup toolchain install "$channel" --no-self-update --profile minimal \
+          --component clippy,rustfmt,llvm-tools-preview
+        SCRIPT
+        # Two installs at one time leave a toolchain without some programs. pip, for
+        # one, asks `rustc` for its version, and that would start the second.
+        printf 'RUSTUP_AUTO_INSTALL=0\n' >> "$GITHUB_ENV"
+        : > "$RUNNER_TEMP/rust-toolchain.log"
+        # The runner ends no process of a finished step before the end of the job.
+        # `timeout` ends the install with all its processes.
+        cat > "$RUNNER_TEMP/rust-toolchain-aside.sh" <<'SCRIPT'
+        nohup bash -c '
+          status=0
+          timeout --signal=KILL 120 bash "$@" || status=$?
+          printf "%s\n" "$status" > "$0.part"
+          mv "$0.part" "$0.status"
+        ' "$RUNNER_TEMP/rust-toolchain" "$@" >> "$RUNNER_TEMP/rust-toolchain.log" 2>&1 < /dev/null &
+        SCRIPT
+        [ "$STEP" = later ] || bash "$RUNNER_TEMP/rust-toolchain-aside.sh" "$RUNNER_TEMP/rust-toolchain.sh"
+    - name: Wait for the Rust toolchain
+      if: inputs.step == 'wait'
+      shell: bash
+      run: |
+        set -euo pipefail
+        # A job that didn't start it here gets it from the first command that needs it.
+        [ -e "$RUNNER_TEMP/rust-toolchain.log" ] || { rustc --version; exit; }
+        # Longer than the install may take, so none runs any more after this.
+        for ((tenths = 0; tenths < 1400; tenths++)); do
+          [ ! -e "$RUNNER_TEMP/rust-toolchain.status" ] || break
+          sleep 0.1
+        done
+        cat "$RUNNER_TEMP/rust-toolchain.log"
+        test -e "$RUNNER_TEMP/rust-toolchain.status" || {
+          printf '::error::the install of the toolchain neither ended nor could be stopped\n'
+          exit 1
+        }
+        whole() { cargo --version && rustc --version; }
+        if [ "$(< "$RUNNER_TEMP/rust-toolchain.status")" != 0 ] || ! whole; then
+          printf '::warning::the toolchain did not arrive whole beside the other steps; installing it again\n'
+          bash "$RUNNER_TEMP/rust-toolchain.sh" again
+          whole
+        fi
+        printf 'RUSTUP_AUTO_INSTALL=1\n' >> "$GITHUB_ENV"

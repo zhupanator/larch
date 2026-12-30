@@ -1,8 +1,10 @@
 //! Pure CI failure collection, log distillation, and main-health policy.
 
 use crate::{
-    WorkflowJob, WorkflowLogArchive, WorkflowRun, github_actions::bounded_workflow_log_archive,
-    logging_util::sanitize_diagnostic_line, redaction::redact,
+    WorkflowJob, WorkflowLogArchive, WorkflowRun,
+    github_actions::{archived_job, bounded_workflow_log_archive},
+    logging_util::sanitize_diagnostic_line,
+    redaction::redact,
 };
 use regex::Regex;
 use std::{collections::HashMap, fmt::Write as _, io::Read as _, sync::LazyLock};
@@ -147,8 +149,8 @@ pub fn sanitize_job_list(text: &str) -> String {
 
 /// Render a workflow log archive as the frozen `job\tstep\tline` stream.
 ///
-/// Only entries owned by a failed job are rendered. The job is the archive
-/// entry's first path component and the step is the remaining file stem with
+/// Only entries owned by a failed job are rendered. The job is the one whose
+/// folder holds the archive entry, by its name on GitHub, and the step is the remaining file stem with
 /// any leading `N_` ordinal removed, which is the shape the distill parser
 /// consumed from the retired `gh run view --log-failed` reader.
 ///
@@ -179,12 +181,12 @@ pub fn render_failed_job_log(
         let Ok(name) = entry.name() else {
             break;
         };
-        let Some((job, step)) = archive_entry_labels(&name) else {
+        let Some((folder, step)) = archive_entry_labels(&name) else {
             continue;
         };
-        if !failed_jobs.contains(&job) {
+        let Some(job) = archived_job(&folder, failed_jobs) else {
             continue;
-        }
+        };
         let mut body = Vec::new();
         if entry.read_to_end(&mut body).is_err() {
             break;

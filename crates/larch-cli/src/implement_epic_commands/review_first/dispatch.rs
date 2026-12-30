@@ -39,6 +39,7 @@ use larch_core::{
         inputs::{self, Inputs},
         panel_pins::{Cli, Role},
         preparation::{finishing, sorting_due, untriaged},
+        reread::forget,
         reviewed::reviewer_file,
         rounds,
         sorting::record::{self, Batch},
@@ -650,6 +651,7 @@ pub(super) fn conduct(
         .map_err(failed)?;
     // A job started beside a live one waits here, then finds its answers.
     let _held = HeldFile::lock(file).map_err(failed)?;
+    forget();
     let mut asked: Vec<String> = Vec::new();
     let mut last = UNANSWERED_EXIT;
     loop {

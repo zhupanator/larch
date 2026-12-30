@@ -21,6 +21,7 @@ use larch_core::implement_epic::{
     ledger::BROKEN,
     looping::NOTICE_LINES,
     records::{Anomaly, parse_anomalies},
+    reread::forget,
     table::{is_issue_ref, one_line},
 };
 use std::{
@@ -149,6 +150,8 @@ pub fn hold_run(run: &Run) -> Result<LedgerLock, String> {
             .join()
             .map_err(|_| "the run's ledger lock can't be taken".to_owned())?
     })
+    // The thread that took it forgot only its own.
+    .inspect(|_| forget())
 }
 
 fn file_of(entry: &str) -> &'static str {

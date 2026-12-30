@@ -40,8 +40,8 @@ on:
   # candidate SHA before GitHub advances main.
   merge_group:
     types: [checks_requested]
-  # Each merge runs everything once more, in the `after-merge` job, and
-  # `receipt-recall` looks at the checks of the open pull requests.
+  # Each merge runs everything once more, in the `after-merge`, `rust-full` and
+  # `rust-coverage` jobs, and `receipt-recall` looks at the checks of the open pull requests.
   push:
     branches:
       - main
@@ -73,8 +73,9 @@ env:
   SEGMENT_DOWNLOAD_TIMEOUT_MINS: "2"
 
 jobs:
-  # Everything, once, on Linux, after each merge. All jobs but this and the next
-  # check pull requests and merge groups instead.
+  # After each merge everything runs once, on Linux: this, and the `rust-full` jobs
+  # and `rust-coverage` below, which run all tests. The other jobs check pull
+  # requests and merge groups instead.
   after-merge:
     if: github.event_name == 'push'
     uses: ./.github/workflows/after-merge.yaml
@@ -260,24 +261,27 @@ jobs:
           "$residual_bash_reader" --root "$GITHUB_WORKSPACE" \
             | xargs -0 -r -n 1 -P "$max_parallel" shellcheck -x --exclude=SC2329 --
 
-  # Regression harness shards (the `test-*` bash scripts in Makefile). Runs
-  # as a parallel matrix in parallel with the `lint` and `shellcheck` jobs so
-  # a harness failure can be diagnosed and re-run without waiting on
-  # pre-commit, and vice versa. No Python interpreter is required.
+  # Regression harness shards (the `test-*` bash scripts in Makefile), with the
+  # larch and the tests of larch-lint that this run builds whatever changed. All
+  # of them take seconds, so there is one shard. No Python interpreter is required.
   test-harnesses:
-    if: github.event_name != 'push'
+    needs: [rust-full-integration-programs, rust-full-other-programs]
+    # The gate below refuses a skipped shard.
+    if: always() && github.event_name != 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
-    # Both shards build larch. This profile matches the published dependencies.
-    env:
-      CARGO_INCREMENTAL: "0"
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_PROFILE_TEST_DEBUG: "0"
+        shard: [1]
     steps:
+      - name: Require the build
+        env:
+          BUILD_RESULT: ${{ needs.rust-full-integration-programs.result }}
+          TESTS_RESULT: ${{ needs.rust-full-other-programs.result }}
+        run: |
+          [ "$BUILD_RESULT" = success ] || { echo "::error::the build of larch ended with $BUILD_RESULT"; exit 1; }
+          [ "$TESTS_RESULT" = success ] || { echo "::error::the build of larch-lint's tests ended with $TESTS_RESULT"; exit 1; }
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
@@ -285,46 +289,40 @@ jobs:
             /*
             !/larch-logs/
           sparse-checkout-cone-mode: false
-      - id: main-cache-keys
-        uses: ./.github/actions/main-cache-keys
-      # Restore the trusted dependency caches, but leave the current checkout's
-      # executable to Cargo so a cached workspace product can never run
-      # candidate code.
-      - name: Restore Cargo inputs for test harnesses
-        id: cargo-inputs-cache
-        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+      - uses: ./.github/actions/rust-toolchain
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-          key: ${{ steps.main-cache-keys.outputs.cargo-inputs }}
-      - name: Restore Rust lint dependencies for test harnesses
-        id: rust-lint-deps-cache
-        uses: ./.github/actions/restore-rust-lint-deps
+          step: later
+      - name: Fetch the Rust test programs of this run
+        id: programs
+        timeout-minutes: 1
+        continue-on-error: true
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          key: ${{ steps.main-cache-keys.outputs.rust-lint-deps }}
-          fallback-key: ${{ steps.main-cache-keys.outputs.rust-lint-deps-fallback }}
-      - name: Run Rust hook harness (shard 1 of 2)
-        if: matrix.shard == 1
-        id: rust-hook-bootstrap
+          pattern: rust-test-programs-@(integration|other|toolchain)
+          path: ${{ runner.temp }}/rust-test-programs
+          merge-multiple: true
+      - uses: ./.github/actions/rust-test-programs
+        with:
+          programs: integration|other
+          fetched: ${{ steps.programs.outcome }}
+      # All harnesses run even when one failed, so one run names every failure. Some
+      # look for `target/debug/larch`, and `-o` keeps make from building it again.
+      - name: Run test harnesses
         env:
-          LARCH_BINARY: ""
+          CLAUDE_PLUGIN_ROOT: ${{ github.workspace }}
+          LARCH_BINARY: ${{ github.workspace }}/target/debug/larch
+          LLVM_PROFILE_FILE: ${{ runner.temp }}/uncounted-%4m.profraw
         run: |
           set -euo pipefail
-          make test-harnesses-${{ matrix.shard }}
-          printf 'seconds=%s\n' "$SECONDS" >> "$GITHUB_OUTPUT"
-      - name: Run test harnesses (shards other than 1)
-        if: matrix.shard != 1
-        run: make test-harnesses-${{ matrix.shard }}
-      - name: Record Rust hook harness cache timing metadata
-        if: always() && matrix.shard == 1
-        run: |
-          {
-            echo "## Rust hook harness cache timing metadata"
-            echo "- cargo_inputs_cache_hit: ${{ steps.cargo-inputs-cache.outputs.cache-hit }}"
-            echo "- rust_lint_deps_cache_hit: ${{ steps.rust-lint-deps-cache.outputs.cache-hit }}"
-            echo "- rust_bootstrap_seconds: ${{ steps.rust-hook-bootstrap.outputs.seconds }}"
-          } >> "$GITHUB_STEP_SUMMARY"
+          programs="$GITHUB_WORKSPACE/target/llvm-cov-target"
+          mkdir -p target/debug
+          ln "$programs/debug/larch" "$LARCH_BINARY"
+          text_tests="$(jq -er '."rust-binaries"."larch-lint::integration"."binary-path"' "$programs/nextest/binaries-metadata.json")"
+          text_tests="$programs/${text_tests#*/llvm-cov-target/}"
+          test -x "$text_tests"
+          # Cargo starts each test through this runner too.
+          make --keep-going -o build-larch-cli test-harnesses-${{ matrix.shard }} \
+            CARGO_TEXT_TESTS="$GITHUB_WORKSPACE/crates/larch-test-support/isolation/run-test.sh $text_tests"
 
   # Aggregate gate so branch protection can require the whole test-harnesses
   # matrix via one stable check, regardless of shard count.
@@ -335,7 +333,7 @@ jobs:
     name: test-harnesses-gate
     needs: [test-harnesses]
     if: always() && github.event_name != 'push'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - name: Require all test-harnesses shards to pass
         run: |
@@ -412,10 +410,11 @@ jobs:
         with:
           persist-credentials: false
           # The typed selector proves ancestry and reads the candidate diff.
-          # Supplying full history through the checkout action means the
-          # workflow never mutates Git history itself; unavailable proof still
-          # selects the existing full lane.
-          fetch-depth: 0
+          # Supplying history through the checkout action means the workflow
+          # never mutates Git history itself. All branches and tags took 14 s.
+          # The base is normally the first parent of the tested merge. When it
+          # is out of reach, the missing proof still selects the full lane.
+          fetch-depth: 100
           ref: ${{ github.sha }}
       - name: Check out the trusted PR-base selector
         id: selector-base
@@ -484,7 +483,7 @@ jobs:
           selector_result="$RUNNER_TEMP/rust-ci-selection.json"
           selector_root="$GITHUB_WORKSPACE/.rust-ci-selector-base"
           selector_binary="$RUNNER_TEMP/trusted-main-rust-policy/larch"
-          selector_history_source=full-history-checkout
+          selector_history_source=depth-100-checkout
           selector_history_milliseconds=0
           selector_command_milliseconds=0
           fallback_selection() {
@@ -683,6 +682,11 @@ jobs:
       PARTIAL_PACKAGES_JSON: ${{ needs.rust-selection.outputs.partial_packages || '[]' }}
       RUST_CI_MODE: ${{ github.event_name == 'pull_request' && needs.rust-selection.result == 'success' && needs.rust-selection.outputs.mode || 'full' }}
     steps:
+      # Linux otherwise makes tar wait for the disk while it unpacks the caches.
+      - name: Let files be written to the disk later
+        run: |
+          sudo sysctl vm.dirty_ratio=80 vm.dirty_background_ratio=60 \
+            || printf '::warning::the settings for writing to the disk stay as they are; the check takes longer\n'
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
@@ -690,13 +694,12 @@ jobs:
             /*
             !/larch-logs/
           sparse-checkout-cone-mode: false
+      - uses: ./.github/actions/rust-toolchain
+        if: env.RUST_CI_MODE != 'skip'
+        with:
+          step: start
       - id: main-cache-keys
         uses: ./.github/actions/main-cache-keys
-      - name: Install pinned Rust toolchain
-        run: |
-          rustc --version
-          cargo --version
-          rustup component list --installed
       # Cargo inputs are restored by every Rust lane. An exact merge-group miss
       # may stage a candidate, but the separate trusted main publisher is the
       # only production cache writer.
@@ -716,12 +719,30 @@ jobs:
         with:
           key: ${{ steps.main-cache-keys.outputs.rust-lint-deps }}
           fallback-key: ${{ steps.main-cache-keys.outputs.rust-lint-deps-fallback }}
-      - name: Check Rust formatting
+      # What rustc remembers of checking a recent main, as in
+      # rust-coverage-build.yaml. The check after a merge starts from nothing.
+      - name: Restore the compile state of main
+        id: state
+        if: env.RUST_CI_MODE == 'full' && github.event_name == 'pull_request'
+        timeout-minutes: 1
+        continue-on-error: true
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ~/.cache/larch-compile-state
+          key: ${{ steps.main-cache-keys.outputs.compile-state }}clippy-newest
+          restore-keys: ${{ steps.main-cache-keys.outputs.compile-state }}clippy-
+      - uses: ./.github/actions/check-compile-state
+        if: steps.state.outcome != 'skipped'
+      - uses: ./.github/actions/rust-toolchain
         if: env.RUST_CI_MODE != 'skip'
-        run: make rust-fmt
-      - name: Run Clippy with warnings denied
+        with:
+          step: wait
+      - name: Check Rust formatting and run Clippy with warnings denied
         if: env.RUST_CI_MODE == 'full'
-        run: make rust-clippy
+        uses: ./.github/actions/rust-clippy
+      - name: Check Rust formatting
+        if: env.RUST_CI_MODE == 'partial'
+        run: make rust-fmt
       - name: Run selected Clippy with warnings denied
         if: env.RUST_CI_MODE == 'partial'
         run: |
@@ -745,7 +766,7 @@ jobs:
           printf '%s\n' 'Rust formatting and Clippy are not needed: the trusted selection proved a supplementary-only diff.' \
             >> "$GITHUB_STEP_SUMMARY"
       - name: Prune workspace artifacts from Rust lint cache
-        if: env.RUST_CI_MODE == 'full'
+        if: github.event_name == 'merge_group'
         run: cargo clean --workspace
       - name: Build larch for main-cache candidate staging
         if: >-
@@ -834,18 +855,87 @@ jobs:
             /*
             !/larch-logs/
           sparse-checkout-cone-mode: false
-      # cargo-deny-action v2.1.5 bundles cargo-deny 0.22.2. Pin the full SHA so
+      # The release that cargo-deny-action v2.1.5, the check after a merge, puts
+      # into the container that it builds first. The checksum pins it, so
       # dependency policy cannot change without a reviewed workflow edit.
       - name: Check Rust dependency policy
         if: env.RUST_CI_MODE == 'full'
-        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa
-        with:
-          arguments: --locked --all-features
+        env:
+          CARGO_DENY_VERSION: "0.22.2"
+          CARGO_DENY_ARCHIVE_SHA256: "9f831cfb5d03a5093c0810091a7bd3b5e4724a1288cbe5718d8ce8cef2590adf"
+        run: |
+          set -euo pipefail
+          release="cargo-deny-${CARGO_DENY_VERSION}-x86_64-unknown-linux-musl"
+          archive="$RUNNER_TEMP/cargo-deny.tar.gz"
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+            --retry 5 --retry-max-time 120 --retry-all-errors --connect-timeout 10 --max-time 120 --max-filesize 33554432 \
+            --output "$archive" \
+            "https://github.com/EmbarkStudios/cargo-deny/releases/download/${CARGO_DENY_VERSION}/${release}.tar.gz"
+          printf '%s  %s\n' "$CARGO_DENY_ARCHIVE_SHA256" "$archive" | sha256sum --check --strict -
+          tar -xzf "$archive" -C "$RUNNER_TEMP" --strip-components=1 -- "$release/cargo-deny"
+          "$RUNNER_TEMP/cargo-deny" --log-level warn --manifest-path ./Cargo.toml --locked --all-features check
       - name: Record dependency policy skip ownership
         if: env.RUST_CI_MODE != 'full'
         run: |
           set -euo pipefail
           printf '%s\n' 'Dependency policy is unchanged by the selected non-full diff.' >> "$GITHUB_STEP_SUMMARY"
+
+  # An accelerator: rustup unpacks for ten seconds, and this archive takes one. The
+  # jobs that run test programs take it if it is there, and else ask rustup. So no
+  # job waits for this one, and no check needs it.
+  rust-toolchain:
+    name: rust-toolchain
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      # No fault here makes the run red: then there is no archive, and rustup is asked.
+      - continue-on-error: true
+        uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            /.github/actions/
+            /rust-toolchain.toml
+          sparse-checkout-cone-mode: false
+      - continue-on-error: true
+        uses: ./.github/actions/rust-toolchain
+        with:
+          step: start
+      - uses: ./.github/actions/rust-toolchain
+        id: installed
+        continue-on-error: true
+        timeout-minutes: 2
+        with:
+          step: wait
+      - name: Pack the toolchain
+        id: pack
+        if: steps.installed.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 1
+        run: |
+          set -euo pipefail
+          # Asked here, where rust-toolchain.toml lies. Elsewhere it is another one.
+          toolchain="$(rustc --print sysroot)"
+          tools="$(dirname "$(rustc --print target-libdir)")/bin"
+          "$tools/llvm-profdata" --version
+          "$tools/llvm-cov" --version
+          cargo --version
+          mkdir "$RUNNER_TEMP/packed"
+          cd "$RUNNER_TEMP/packed"
+          tar -cf - -C "$(dirname "$toolchain")" --exclude=share "$(basename "$toolchain")" \
+            | zstd -T0 -1 -q -o toolchain.tar.zst
+          sha256sum toolchain.tar.zst > toolchain.sha256
+          printf '%s\n' "$GITHUB_SHA" > toolchain.commit
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: steps.pack.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 1
+        with:
+          name: rust-test-programs-toolchain
+          path: ${{ runner.temp }}/packed/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
 
   # Every merge-group and manual run takes the full path. Pull requests enter it
   # whenever selection is full or selection infrastructure cannot prove a
@@ -854,11 +944,11 @@ jobs:
   # Compiling is most of it, and rustc works on a crate with little more than one
   # core. So three machines compile a part of the test programs each, and start
   # before the selection has decided. The other jobs run what they built, and
-  # compile nothing. When the selection is not full, nothing uses the builds, but
-  # the gates still ask for them: a red job is never passed over.
+  # compile nothing. When the selection is not full, no shard of the tests runs,
+  # but contains-pins, agent-sync and the harnesses use the builds, and the gates
+  # still ask for them: a red job is never passed over.
   rust-full-unit-programs:
     name: rust-full unit programs
-    if: github.event_name != 'push'
     uses: ./.github/workflows/rust-coverage-build.yaml
     with:
       role: programs
@@ -867,7 +957,6 @@ jobs:
 
   rust-full-integration-programs:
     name: rust-full integration programs
-    if: github.event_name != 'push'
     uses: ./.github/workflows/rust-coverage-build.yaml
     with:
       role: programs
@@ -876,7 +965,6 @@ jobs:
 
   rust-full-other-programs:
     name: rust-full other programs
-    if: github.event_name != 'push'
     uses: ./.github/workflows/rust-coverage-build.yaml
     with:
       role: programs
@@ -887,7 +975,7 @@ jobs:
   rust-full-doctests:
     name: rust-full doctests
     needs: [rust-selection]
-    if: always() && github.event_name != 'push' && (github.event_name != 'pull_request' || needs.rust-selection.result != 'success' || needs.rust-selection.outputs.mode == 'full')
+    if: always() && (github.event_name != 'pull_request' || needs.rust-selection.result != 'success' || needs.rust-selection.outputs.mode == 'full')
     uses: ./.github/workflows/rust-coverage-build.yaml
     with:
       role: doctests
@@ -1004,23 +1092,26 @@ jobs:
           if-no-files-found: error
           overwrite: false
 
-  # Each shard runs one hash partition of all tests and hands its counters to
-  # `rust-coverage`.
+  # The tests of each build run as soon as that build is there. A shard runs one hash
+  # partition of them, and hands its counters to `rust-coverage`. These are the tests
+  # of `unit`; the two jobs below take the same steps for the others.
   rust-full-shards:
     name: rust-full shard ${{ matrix.shard }}
-    needs: [rust-selection, rust-full-unit-programs, rust-full-integration-programs, rust-full-other-programs]
-    if: always() && github.event_name != 'push' && (github.event_name != 'pull_request' || needs.rust-selection.result != 'success' || needs.rust-selection.outputs.mode == 'full') && needs.rust-full-unit-programs.result == 'success' && needs.rust-full-integration-programs.result == 'success' && needs.rust-full-other-programs.result == 'success'
+    needs: [rust-selection, rust-full-unit-programs]
+    if: always() && (github.event_name != 'pull_request' || needs.rust-selection.result != 'success' || needs.rust-selection.outputs.mode == 'full') && needs.rust-full-unit-programs.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
     env:
       NEXTEST_TEST_THREADS: "16"
       COVERAGE_SHARD_INDEX: ${{ matrix.shard }}
-      COVERAGE_SHARD_COUNT: "16"
-    steps:
+      COVERAGE_SHARD_COUNT: "12"
+      COVERAGE_PROGRAMS: unit
+      COVERAGE_SHARD: shard-${{ matrix.shard }}
+    steps: &shard-steps
       - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
         with:
           persist-credentials: false
@@ -1028,13 +1119,22 @@ jobs:
             /*
             !/larch-logs/
           sparse-checkout-cone-mode: false
+      - uses: ./.github/actions/rust-toolchain
+        with:
+          step: later
       # `checks run-relevant` spawns `pre-commit`; install it so the coverage
       # run can exercise that path (#8616).
       - uses: actions/setup-python@v6
         with:
           python-version: "3.11"
-      - name: Install pre-commit for relevant-checks coverage
-        run: python -m pip install pre-commit
+      - name: Start to install pre-commit for relevant-checks coverage
+        run: |
+          (
+            status=0
+            python -m pip install pre-commit || status=$?
+            printf '%s\n' "$status" > "$RUNNER_TEMP/pre-commit.part"
+            mv "$RUNNER_TEMP/pre-commit.part" "$RUNNER_TEMP/pre-commit.status"
+          ) > "$RUNNER_TEMP/pre-commit.log" 2>&1 < /dev/null &
       # One fetch in 150 took 212 s, where 15 are usual. After a minute the action
       # below fetches again, without a limit.
       - name: Fetch the Rust test programs of this run
@@ -1043,16 +1143,21 @@ jobs:
         continue-on-error: true
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          pattern: rust-test-programs-@(unit|integration|other)
+          pattern: rust-test-programs-@(${{ env.COVERAGE_PROGRAMS }}|toolchain)
           path: ${{ runner.temp }}/rust-test-programs
           merge-multiple: true
       - uses: ./.github/actions/rust-test-programs
         with:
-          programs: unit|integration|other
+          programs: ${{ env.COVERAGE_PROGRAMS }}
           fetched: ${{ steps.programs.outcome }}
       - name: Run this shard's tests
         run: |
           set -euo pipefail
+          for ((tenths = 0; tenths < 1200; tenths++)); do
+            [ ! -e "$RUNNER_TEMP/pre-commit.status" ] || break
+            sleep 0.1
+          done
+          [ "$(cat "$RUNNER_TEMP/pre-commit.status")" = 0 ] || { cat "$RUNNER_TEMP/pre-commit.log"; exit 1; }
           target="$GITHUB_WORKSPACE/target/llvm-cov-target"
           # With %4m the processes of one executable share four files and merge
           # their counters into them under a lock.
@@ -1064,30 +1169,86 @@ jobs:
             --cargo-metadata "$target/nextest/cargo-metadata.json" \
             --workspace-remap "$GITHUB_WORKSPACE" --target-dir-remap "$target" \
             --test-threads "$NEXTEST_TEST_THREADS" \
-            --status-level slow --final-status-level slow \
-            --partition "hash:$COVERAGE_SHARD_INDEX/$COVERAGE_SHARD_COUNT"
-      - name: Pack this shard's coverage counters
+            --status-level slow --final-status-level slow --color never \
+            --partition "hash:$COVERAGE_SHARD_INDEX/$COVERAGE_SHARD_COUNT" 2>&1 \
+            | tee "$RUNNER_TEMP/tests.log"
+      # For programs that read a red run: one line for each failed test, with its
+      # test program, a tab and its name.
+      - name: List the failed tests
+        if: failure()
         run: |
           set -euo pipefail
-          cd target/llvm-cov-target
-          tar --zstd -cf "$RUNNER_TEMP/profiles.tar.zst" -- *.profraw
+          # The output of a test may look like a summary too. The last one counts.
+          awk '
+            /^ *Summary \[/ { split("", failed); summary = 1; next }
+            summary && /^ *[A-Z][A-Z0-9 +-]* \[ *[0-9.]+s\] (\( *[0-9]+\/ *[0-9]+\) )?[A-Za-z0-9_:\/-]+ [A-Za-z0-9_:-]+$/ \
+              && !/^ *(PASS|SLOW|LEAK|FLAKY) / { failed[$(NF - 1) "\t" $NF] }
+            END { for (test in failed) print test }
+          ' "$RUNNER_TEMP/tests.log" | sort > "$RUNNER_TEMP/failed-tests.tsv"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: failure()
         with:
-          name: rust-coverage-profiles-shard-${{ matrix.shard }}
-          path: ${{ runner.temp }}/profiles.tar.zst
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 1
+          name: failed-tests-${{ env.COVERAGE_SHARD }}
+          path: ${{ runner.temp }}/failed-tests.tsv
+          if-no-files-found: ignore
+          retention-days: 14
+      - uses: ./.github/actions/rust-coverage-counters
+        with:
+          source: ${{ env.COVERAGE_SHARD }}
 
-  # The whole runs of /implement-epic answer git from stored answers, and tests
-  # copy stored git repositories. This job makes both anew with the installed git
-  # and compares. It adds nothing to the coverage.
-  rust-full-whole-run-git:
-    name: rust-full whole-run-git
-    needs: [rust-selection, rust-full-unit-programs, rust-full-other-programs]
-    if: always() && github.event_name != 'push' && (github.event_name != 'pull_request' || needs.rust-selection.result != 'success' || needs.rust-selection.outputs.mode == 'full') && needs.rust-full-unit-programs.result == 'success' && needs.rust-full-other-programs.result == 'success'
+  rust-full-integration-shards:
+    name: rust-full integration shard ${{ matrix.shard }}
+    needs: [rust-selection, rust-full-integration-programs]
+    if: always() && (github.event_name != 'pull_request' || needs.rust-selection.result != 'success' || needs.rust-selection.outputs.mode == 'full') && needs.rust-full-integration-programs.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6]
+    env:
+      NEXTEST_TEST_THREADS: "16"
+      COVERAGE_SHARD_INDEX: ${{ matrix.shard }}
+      COVERAGE_SHARD_COUNT: "6"
+      COVERAGE_PROGRAMS: integration
+      COVERAGE_SHARD: integration-shard-${{ matrix.shard }}
+    steps: *shard-steps
+
+  rust-full-other-shards:
+    name: rust-full other shard ${{ matrix.shard }}
+    needs: [rust-selection, rust-full-other-programs]
+    if: always() && (github.event_name != 'pull_request' || needs.rust-selection.result != 'success' || needs.rust-selection.outputs.mode == 'full') && needs.rust-full-other-programs.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    env:
+      NEXTEST_TEST_THREADS: "16"
+      COVERAGE_SHARD_INDEX: ${{ matrix.shard }}
+      COVERAGE_SHARD_COUNT: "4"
+      COVERAGE_PROGRAMS: other
+      COVERAGE_SHARD: other-shard-${{ matrix.shard }}
+    steps: *shard-steps
+
+  # The whole runs of /implement-epic answer git from stored answers, and tests
+  # copy stored git repositories. These jobs make both anew with the installed git.
+  # They compare the repositories, and `rust-coverage` compares the answers, since
+  # that takes those of all parts. They add nothing to the coverage.
+  rust-full-whole-run-git:
+    name: rust-full whole-run-git ${{ matrix.part }}
+    needs: [rust-selection, rust-full-unit-programs, rust-full-other-programs]
+    if: always() && (github.event_name != 'pull_request' || needs.rust-selection.result != 'success' || needs.rust-selection.outputs.mode == 'full') && needs.rust-full-unit-programs.result == 'success' && needs.rust-full-other-programs.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        # As many as `rust-coverage` expects in RUST_WHOLE_RUN_GIT_PARTS.
+        part: [1, 2, 3]
+    env:
+      WHOLE_RUN_GIT_PART: ${{ matrix.part }}/${{ strategy.job-total }}
     steps:
       - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
         with:
@@ -1096,22 +1257,25 @@ jobs:
             /*
             !/larch-logs/
           sparse-checkout-cone-mode: false
+      - uses: ./.github/actions/rust-toolchain
+        with:
+          step: later
       - name: Fetch the Rust test programs of this run
         id: programs
         timeout-minutes: 1
         continue-on-error: true
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          pattern: rust-test-programs-@(unit|other)
+          pattern: rust-test-programs-@(unit|other|toolchain)
           path: ${{ runner.temp }}/rust-test-programs
           merge-multiple: true
       - uses: ./.github/actions/rust-test-programs
         with:
           programs: unit|other
           fetched: ${{ steps.programs.outcome }}
-      - name: Compare the stored git answers of the whole runs
+      - name: Collect the git answers of the whole runs
         env:
-          LARCH_COLLECT_GIT: ${{ runner.temp }}/whole-run-git.txt
+          LARCH_COLLECT_GIT: ${{ runner.temp }}/whole-run-git-${{ matrix.part }}.txt
           LLVM_PROFILE_FILE: ${{ runner.temp }}/larch-git-%4m.profraw
         run: |
           set -euo pipefail
@@ -1120,11 +1284,16 @@ jobs:
             --binaries-metadata "$target/nextest/binaries-metadata.json" \
             --cargo-metadata "$target/nextest/cargo-metadata.json" \
             --workspace-remap "$GITHUB_WORKSPACE" --target-dir-remap "$target" \
-            --status-level slow \
-            -E 'package(larch-cli) & kind(bin) & test(/::whole_run::/)'
-          "$target/debug/store-git" whole-run check "$LARCH_COLLECT_GIT"
+            --status-level slow --partition "hash:$WHOLE_RUN_GIT_PART" \
+            -E 'package(larch-cli) & kind(lib) & test(/::whole_run::/)'
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: whole-run-git-${{ matrix.part }}
+          path: ${{ runner.temp }}/whole-run-git-${{ matrix.part }}.txt
+          if-no-files-found: error
+          retention-days: 1
       - name: Compare the stored git repositories with new ones
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.part == 1 }}
         env:
           LLVM_PROFILE_FILE: ${{ runner.temp }}/larch-git-%4m.profraw
         run: target/llvm-cov-target/debug/store-git check
@@ -1134,7 +1303,7 @@ jobs:
   rust-full-policy:
     name: rust-full policy
     needs: [rust-selection, rust-full-integration-programs]
-    if: always() && github.event_name != 'push' && (github.event_name != 'pull_request' || needs.rust-selection.result != 'success' || needs.rust-selection.outputs.mode == 'full') && needs.rust-full-integration-programs.result == 'success'
+    if: always() && (github.event_name != 'pull_request' || needs.rust-selection.result != 'success' || needs.rust-selection.outputs.mode == 'full') && needs.rust-full-integration-programs.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -1145,20 +1314,26 @@ jobs:
             /*
             !/larch-logs/
           sparse-checkout-cone-mode: false
+      - uses: ./.github/actions/rust-toolchain
+        with:
+          step: later
       - name: Fetch the Rust test programs of this run
         id: programs
         timeout-minutes: 1
         continue-on-error: true
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          pattern: rust-test-programs-@(integration)
+          pattern: rust-test-programs-@(integration|toolchain)
           path: ${{ runner.temp }}/rust-test-programs
           merge-multiple: true
       - uses: ./.github/actions/rust-test-programs
+        id: ready
         with:
           programs: integration
           fetched: ${{ steps.programs.outcome }}
-      - name: Run repository policy and plugin validation with the coverage executable
+      # The steps after the scan run even when it failed, so one run names
+      # everything that is wrong.
+      - name: Run repository policy with the coverage executable
         env:
           CLAUDE_PLUGIN_ROOT: ${{ github.workspace }}
           LARCH_BINARY: ${{ github.workspace }}/target/llvm-cov-target/debug/larch
@@ -1168,21 +1343,17 @@ jobs:
           test -x "$LARCH_BINARY"
           scripts/larch.sh --version
           scripts/larch.sh lint all --timing-file "$RUNNER_TEMP/rust-repository-policy-rules-16.tsv"
-          # This call is no part of the coverage.
-          LLVM_PROFILE_FILE="$RUNNER_TEMP/larch-coverage-validation-%p.profraw" \
-            scripts/larch.sh release plugin-runtime --output "$RUNNER_TEMP/plugin"
-      - name: Pack the coverage counters
-        run: |
-          set -euo pipefail
-          cd target/llvm-cov-target
-          tar --zstd -cf "$RUNNER_TEMP/profiles.tar.zst" -- *.profraw
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      # This call is no part of the coverage.
+      - name: Validate the plugin with the coverage executable
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        env:
+          CLAUDE_PLUGIN_ROOT: ${{ github.workspace }}
+          LARCH_BINARY: ${{ github.workspace }}/target/llvm-cov-target/debug/larch
+          LLVM_PROFILE_FILE: ${{ runner.temp }}/larch-coverage-validation-%p.profraw
+        run: scripts/larch.sh release plugin-runtime --output "$RUNNER_TEMP/plugin"
+      - uses: ./.github/actions/rust-coverage-counters
         with:
-          name: rust-coverage-profiles-policy
-          path: ${{ runner.temp }}/profiles.tar.zst
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 1
+          source: policy
       - name: Upload Rust repository policy rule timings
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
@@ -1190,6 +1361,7 @@ jobs:
           path: ${{ runner.temp }}/rust-repository-policy-rules-*.tsv
           if-no-files-found: error
       - name: Run bootstrap integration with the coverage executable
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         env:
           LARCH_TEST_RUST_BINARY: ${{ github.workspace }}/target/llvm-cov-target/debug/larch
           LLVM_PROFILE_FILE: ${{ runner.temp }}/larch-bootstrap-%p.profraw
@@ -1199,7 +1371,12 @@ jobs:
           read -r LARCH_TEST_RUST_BINARY_SHA256 _ < <(sha256sum "$LARCH_TEST_RUST_BINARY")
           export LARCH_TEST_RUST_BINARY_SHA256
           bash scripts/test-rust-integration-consumer.sh
-          LARCH_BINARY="$LARCH_TEST_RUST_BINARY" make test-findings-classification
+      - name: Run findings classification with the coverage executable
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        env:
+          LARCH_BINARY: ${{ github.workspace }}/target/llvm-cov-target/debug/larch
+          LLVM_PROFILE_FILE: ${{ runner.temp }}/larch-findings-%p.profraw
+        run: make test-findings-classification
 
   # The partial path has a strict package closure but still builds the CLI from
   # the candidate, validates repository policy and plugin projection, and runs
@@ -1373,19 +1550,114 @@ jobs:
           printf '## Rust compilation skipped\n\nTrusted-main repository policy, plugin projection validation, and bootstrap integration completed against a matching Rust-input identity.\n' \
             >> "$GITHUB_STEP_SUMMARY"
 
+  # `rust-coverage` is the last job of a run. What it needs of the test programs is
+  # made here meanwhile, beside the shards: the sections with the coverage map, and
+  # the two LLVM programs. So it needs neither a toolchain nor whole test programs.
+  rust-full-report-programs:
+    name: rust-full report programs
+    needs: [rust-selection, rust-full-unit-programs, rust-full-integration-programs, rust-full-other-programs]
+    if: always() && (github.event_name != 'pull_request' || needs.rust-selection.result != 'success' || needs.rust-selection.outputs.mode == 'full') && needs.rust-full-unit-programs.result == 'success' && needs.rust-full-integration-programs.result == 'success' && needs.rust-full-other-programs.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      RUST_COVERAGE_IGNORE_REGEX: '(^|/)(crates/larch-test-support|tests|fixtures)(/|$)|/build\.rs$'
+    steps:
+      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            /*
+            !/larch-logs/
+          sparse-checkout-cone-mode: false
+      - uses: ./.github/actions/rust-toolchain
+        with:
+          step: later
+      - name: Fetch the Rust test programs of this run
+        id: programs
+        timeout-minutes: 1
+        continue-on-error: true
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: rust-test-programs-@(unit|integration|other|toolchain)
+          path: ${{ runner.temp }}/rust-test-programs
+          merge-multiple: true
+      - uses: ./.github/actions/rust-test-programs
+        with:
+          programs: unit|integration|other
+          fetched: ${{ steps.programs.outcome }}
+      - name: Keep what the coverage report needs
+        run: |
+          set -euo pipefail
+          target="$GITHUB_WORKSPACE/target/llvm-cov-target"
+          tools="$(dirname "$(rustc --print target-libdir)")/bin"
+          export KIT="$RUNNER_TEMP/rust-coverage-report" REAL_LLVM_COV="$tools/llvm-cov"
+          mkdir -p "$KIT/bin" "$KIT/lib" "$KIT/programs" "$KIT/repository"
+          # cargo-llvm-cov takes the folder of a program for one only where
+          # Cargo's `fingerprint` lies beside it, and no archive holds that.
+          for out in "$target"/debug/build/larch*/*/out; do
+            mkdir -p "$out/../fingerprint"
+          done
+          # cargo-llvm-cov picks the programs of a report. This one, of a single small
+          # run, is made to learn its call of llvm-cov, and to compare below.
+          LLVM_PROFILE_FILE="$target/larch-0.profraw" "$target/debug/larch" --version
+          cat > "$RUNNER_TEMP/llvm-cov" <<'SCRIPT'
+          #!/bin/bash
+          printf '%s\n' "$@" > "$KIT/arguments"
+          exec "$REAL_LLVM_COV" "$@"
+          SCRIPT
+          chmod +x "$RUNNER_TEMP/llvm-cov"
+          LLVM_COV="$RUNNER_TEMP/llvm-cov" LLVM_PROFDATA="$tools/llvm-profdata" \
+            cargo llvm-cov report --ignore-filename-regex "$RUST_COVERAGE_IGNORE_REGEX" \
+            --lcov --output-path "$RUNNER_TEMP/whole.info"
+          grep -qxF -- "-instr-profile=$target/larch.profdata" "$KIT/arguments"
+          awk 'object { print; object = 0 } $0 == "-object" { object = 1 }' "$KIT/arguments" > "$KIT/objects"
+          test -s "$KIT/objects"
+          # Paths from here, which the last job uses in the same way.
+          if grep -v '^target/llvm-cov-target/' "$KIT/objects"; then exit 1; fi
+          while IFS= read -r object; do
+            mkdir -p "$KIT/programs/$(dirname "$object")"
+            "$tools/llvm-objcopy" --only-section=__llvm_covfun --only-section=__llvm_covmap \
+              --only-section=__llvm_prf_names "$object" "$KIT/programs/$object"
+          done < "$KIT/objects"
+          cp "$tools/llvm-cov" "$tools/llvm-profdata" "$KIT/bin/"
+          ldd "$tools/llvm-cov" "$tools/llvm-profdata" | awk '$1 ~ /^libLLVM/ { print $3 }' | sort -u > "$RUNNER_TEMP/libraries"
+          while IFS= read -r library; do cp -L "$library" "$KIT/lib/"; done < "$RUNNER_TEMP/libraries"
+          cp "$target/debug/store-git" "$target/nextest/cargo-metadata.json" "$KIT/"
+          # What `store-git` compares with, and the folder that it looks from. The
+          # last job checks nothing out.
+          cp --parents crates/larch-test-support/Cargo.toml test_data/git/whole-run.txt "$KIT/repository/"
+          printf '%s\n' "$GITHUB_SHA" > "$KIT/commit"
+          # The kept sections must give the same report as the whole programs.
+          mapfile -t arguments < "$KIT/arguments"
+          (cd "$KIT/programs" && LD_LIBRARY_PATH="$KIT/lib" "$KIT/bin/llvm-cov" "${arguments[@]}") > "$RUNNER_TEMP/kept.info"
+          grep -q '^LF:' "$RUNNER_TEMP/whole.info"
+          # cargo-llvm-cov leaves out the last line end.
+          printf '\n' >> "$RUNNER_TEMP/whole.info"
+          cmp "$RUNNER_TEMP/whole.info" "$RUNNER_TEMP/kept.info"
+          tar --zstd -cf "$RUNNER_TEMP/rust-coverage-report.tar.zst" -C "$KIT" .
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: rust-coverage-report
+          path: ${{ runner.temp }}/rust-coverage-report.tar.zst
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
   # Publish the protected rust-coverage status directly from the selected
   # producer path. Full mode also makes one report from the counters of every
   # shard and of the policy scan, and applies the 88% line gate to it.
   rust-coverage:
     name: rust-coverage
-    needs: [rust-selection, rust-full-unit-programs, rust-full-integration-programs, rust-full-other-programs, rust-full-doctests, rust-full-shards, rust-full-policy, rust-full-whole-run-git, rust-full-cache-candidates, rust-partial, rust-skip]
-    if: always() && github.event_name != 'push'
+    needs: [rust-selection, rust-full-unit-programs, rust-full-integration-programs, rust-full-other-programs, rust-full-doctests, rust-full-shards, rust-full-integration-shards, rust-full-other-shards, rust-full-policy, rust-full-whole-run-git, rust-full-report-programs, rust-full-cache-candidates, rust-partial, rust-skip]
+    if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     env:
       RUST_COVERAGE_MIN_LINES: "88.000"
-      RUST_COVERAGE_SHARD_COUNT: "16"
-      RUST_COVERAGE_IGNORE_REGEX: '(^|/)(crates/larch-test-support|tests|fixtures)(/|$)|/build\.rs$'
+      RUST_COVERAGE_SHARD_COUNT: "12"
+      RUST_INTEGRATION_SHARD_COUNT: "6"
+      RUST_OTHER_SHARD_COUNT: "4"
+      RUST_WHOLE_RUN_GIT_PARTS: "3"
     outputs:
       mode: ${{ steps.verify-mode.outputs.mode }}
     steps:
@@ -1395,11 +1667,14 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           FULL_POLICY_RESULT: ${{ needs.rust-full-policy.result }}
           FULL_SHARDS_RESULT: ${{ needs.rust-full-shards.result }}
+          FULL_INTEGRATION_SHARDS_RESULT: ${{ needs.rust-full-integration-shards.result }}
+          FULL_OTHER_SHARDS_RESULT: ${{ needs.rust-full-other-shards.result }}
           FULL_UNIT_RESULT: ${{ needs.rust-full-unit-programs.result }}
           FULL_INTEGRATION_RESULT: ${{ needs.rust-full-integration-programs.result }}
           FULL_OTHER_RESULT: ${{ needs.rust-full-other-programs.result }}
           FULL_DOCTESTS_RESULT: ${{ needs.rust-full-doctests.result }}
           FULL_WHOLE_RUN_GIT_RESULT: ${{ needs.rust-full-whole-run-git.result }}
+          FULL_REPORT_PROGRAMS_RESULT: ${{ needs.rust-full-report-programs.result }}
           CACHE_CANDIDATES_RESULT: ${{ needs.rust-full-cache-candidates.result }}
           PARTIAL_RESULT: ${{ needs.rust-partial.result }}
           SELECTION_MODE: ${{ needs.rust-selection.outputs.mode }}
@@ -1411,7 +1686,7 @@ jobs:
             mode="$SELECTION_MODE"
           else
             mode=full
-            printf '::warning::rust-selection result=%s; requiring the full Rust path.\n' "$SELECTION_RESULT"
+            [ "$EVENT_NAME" = push ] || printf '::warning::rust-selection result=%s; requiring the full Rust path.\n' "$SELECTION_RESULT"
           fi
           test "$FULL_UNIT_RESULT" = success || { printf '::error::rust-full unit programs result=%s\n' "$FULL_UNIT_RESULT"; exit 1; }
           test "$FULL_INTEGRATION_RESULT" = success || { printf '::error::rust-full integration programs result=%s\n' "$FULL_INTEGRATION_RESULT"; exit 1; }
@@ -1422,8 +1697,11 @@ jobs:
           case "$mode" in
             full)
               test "$FULL_SHARDS_RESULT" = success || { printf '::error::rust-full shard result=%s\n' "$FULL_SHARDS_RESULT"; exit 1; }
+              test "$FULL_INTEGRATION_SHARDS_RESULT" = success || { printf '::error::rust-full integration shard result=%s\n' "$FULL_INTEGRATION_SHARDS_RESULT"; exit 1; }
+              test "$FULL_OTHER_SHARDS_RESULT" = success || { printf '::error::rust-full other shard result=%s\n' "$FULL_OTHER_SHARDS_RESULT"; exit 1; }
               test "$FULL_POLICY_RESULT" = success || { printf '::error::rust-full policy result=%s\n' "$FULL_POLICY_RESULT"; exit 1; }
               test "$FULL_WHOLE_RUN_GIT_RESULT" = success || { printf '::error::rust-full whole-run-git result=%s\n' "$FULL_WHOLE_RUN_GIT_RESULT"; exit 1; }
+              test "$FULL_REPORT_PROGRAMS_RESULT" = success || { printf '::error::rust-full report programs result=%s\n' "$FULL_REPORT_PROGRAMS_RESULT"; exit 1; }
               test "$FULL_DOCTESTS_RESULT" = success || { printf '::error::rust-full doctests result=%s\n' "$FULL_DOCTESTS_RESULT"; exit 1; }
               test "$PARTIAL_RESULT" = skipped || { printf '::error::rust-partial result=%s\n' "$PARTIAL_RESULT"; exit 1; }
               test "$SKIP_RESULT" = skipped || { printf '::error::rust-skip result=%s\n' "$SKIP_RESULT"; exit 1; }
@@ -1431,84 +1709,92 @@ jobs:
             partial)
               test "$PARTIAL_RESULT" = success || { printf '::error::rust-partial result=%s\n' "$PARTIAL_RESULT"; exit 1; }
               test "$FULL_SHARDS_RESULT" = skipped || { printf '::error::rust-full shard result=%s\n' "$FULL_SHARDS_RESULT"; exit 1; }
+              test "$FULL_INTEGRATION_SHARDS_RESULT" = skipped || { printf '::error::rust-full integration shard result=%s\n' "$FULL_INTEGRATION_SHARDS_RESULT"; exit 1; }
+              test "$FULL_OTHER_SHARDS_RESULT" = skipped || { printf '::error::rust-full other shard result=%s\n' "$FULL_OTHER_SHARDS_RESULT"; exit 1; }
               test "$FULL_POLICY_RESULT" = skipped || { printf '::error::rust-full policy result=%s\n' "$FULL_POLICY_RESULT"; exit 1; }
               test "$FULL_WHOLE_RUN_GIT_RESULT" = skipped || { printf '::error::rust-full whole-run-git result=%s\n' "$FULL_WHOLE_RUN_GIT_RESULT"; exit 1; }
+              test "$FULL_REPORT_PROGRAMS_RESULT" = skipped || { printf '::error::rust-full report programs result=%s\n' "$FULL_REPORT_PROGRAMS_RESULT"; exit 1; }
               test "$FULL_DOCTESTS_RESULT" = skipped || { printf '::error::rust-full doctests result=%s\n' "$FULL_DOCTESTS_RESULT"; exit 1; }
               test "$SKIP_RESULT" = skipped || { printf '::error::rust-skip result=%s\n' "$SKIP_RESULT"; exit 1; }
               ;;
             skip)
               test "$SKIP_RESULT" = success || { printf '::error::rust-skip result=%s\n' "$SKIP_RESULT"; exit 1; }
               test "$FULL_SHARDS_RESULT" = skipped || { printf '::error::rust-full shard result=%s\n' "$FULL_SHARDS_RESULT"; exit 1; }
+              test "$FULL_INTEGRATION_SHARDS_RESULT" = skipped || { printf '::error::rust-full integration shard result=%s\n' "$FULL_INTEGRATION_SHARDS_RESULT"; exit 1; }
+              test "$FULL_OTHER_SHARDS_RESULT" = skipped || { printf '::error::rust-full other shard result=%s\n' "$FULL_OTHER_SHARDS_RESULT"; exit 1; }
               test "$FULL_POLICY_RESULT" = skipped || { printf '::error::rust-full policy result=%s\n' "$FULL_POLICY_RESULT"; exit 1; }
               test "$FULL_WHOLE_RUN_GIT_RESULT" = skipped || { printf '::error::rust-full whole-run-git result=%s\n' "$FULL_WHOLE_RUN_GIT_RESULT"; exit 1; }
+              test "$FULL_REPORT_PROGRAMS_RESULT" = skipped || { printf '::error::rust-full report programs result=%s\n' "$FULL_REPORT_PROGRAMS_RESULT"; exit 1; }
               test "$FULL_DOCTESTS_RESULT" = skipped || { printf '::error::rust-full doctests result=%s\n' "$FULL_DOCTESTS_RESULT"; exit 1; }
               test "$PARTIAL_RESULT" = skipped || { printf '::error::rust-partial result=%s\n' "$PARTIAL_RESULT"; exit 1; }
               ;;
             *) printf '::error::invalid Rust CI mode=%s\n' "$mode"; exit 1 ;;
           esac
           printf 'mode=%s\n' "$mode" >> "$GITHUB_OUTPUT"
-      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
-        if: steps.verify-mode.outputs.mode == 'full'
-        with:
-          persist-credentials: false
-          sparse-checkout: |
-            /*
-            !/larch-logs/
-          sparse-checkout-cone-mode: false
-      - name: Fetch the Rust test programs of this run
-        id: programs
-        if: steps.verify-mode.outputs.mode == 'full'
-        timeout-minutes: 1
-        continue-on-error: true
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with:
-          pattern: rust-test-programs-@(unit|integration|other)
-          path: ${{ runner.temp }}/rust-test-programs
-          merge-multiple: true
-      - uses: ./.github/actions/rust-test-programs
-        if: steps.verify-mode.outputs.mode == 'full'
-        with:
-          programs: unit|integration|other
-          fetched: ${{ steps.programs.outcome }}
-      - name: Download the coverage counters of this run
+      - name: Download the counters, the git answers and the programs for the report
         if: steps.verify-mode.outputs.mode == 'full'
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          pattern: rust-coverage-profiles-*
-          path: ${{ runner.temp }}/rust-coverage-profiles
-      - name: Install llvm-tools component
+          pattern: "@(rust-coverage-report|rust-coverage-profiles-*|whole-run-git-*)"
+          path: ${{ runner.temp }}/results
+      - name: Compare the stored git answers of the whole runs
         if: steps.verify-mode.outputs.mode == 'full'
-        run: rustup component add llvm-tools-preview
+        run: |
+          set -euo pipefail
+          kit="$RUNNER_TEMP/rust-coverage-report"
+          mkdir "$kit"
+          tar --zstd -xf "$RUNNER_TEMP/results/rust-coverage-report/rust-coverage-report.tar.zst" -C "$kit"
+          test "$(< "$kit/commit")" = "$GITHUB_SHA" || {
+            printf '::error::the programs for the report are of another commit\n'
+            exit 1
+          }
+          cp -r "$kit/repository/." "$GITHUB_WORKSPACE/"
+          for ((part = 1; part <= RUST_WHOLE_RUN_GIT_PARTS; part++)); do
+            cat "$RUNNER_TEMP/results/whole-run-git-$part/whole-run-git-$part.txt"
+          done > "$RUNNER_TEMP/whole-run-git.txt"
+          LLVM_PROFILE_FILE="$RUNNER_TEMP/larch-git-%4m.profraw" \
+            "$kit/store-git" whole-run check "$RUNNER_TEMP/whole-run-git.txt"
       - name: Report Rust coverage and enforce the line gate
         if: steps.verify-mode.outputs.mode == 'full'
         run: |
           set -euo pipefail
-          profiles="$RUNNER_TEMP/rust-coverage-profiles"
+          results="$RUNNER_TEMP/results"
+          kit="$RUNNER_TEMP/rust-coverage-report"
           target="$GITHUB_WORKSPACE/target/llvm-cov-target"
           sources=(policy)
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            # On main the tests alone have to reach the floor.
+            sources=()
+            rm -r -- "$results/rust-coverage-profiles-policy"
+          fi
           for ((shard = 1; shard <= RUST_COVERAGE_SHARD_COUNT; shard++)); do
             sources+=("shard-$shard")
           done
-          test "$(find "$profiles" -mindepth 1 -maxdepth 1 | wc -l)" -eq "${#sources[@]}" || {
+          for ((shard = 1; shard <= RUST_INTEGRATION_SHARD_COUNT; shard++)); do
+            sources+=("integration-shard-$shard")
+          done
+          for ((shard = 1; shard <= RUST_OTHER_SHARD_COUNT; shard++)); do
+            sources+=("other-shard-$shard")
+          done
+          test "$(find "$results" -mindepth 1 -maxdepth 1 -name 'rust-coverage-profiles-*' | wc -l)" -eq "${#sources[@]}" || {
             printf '::error::expected the counters of %s jobs\n' "${#sources[@]}"
             exit 1
           }
+          counters=()
           for source in "${sources[@]}"; do
-            archive="$profiles/rust-coverage-profiles-$source/profiles.tar.zst"
-            test -f "$archive" || { printf '::error::no counters of %s\n' "$source"; exit 1; }
-            # The jobs' files have the same names.
-            tar --zstd -xf "$archive" -C "$target" --transform "s|^|$source-|"
+            merged="$results/rust-coverage-profiles-$source/$source.profdata"
+            test -f "$merged" || { printf '::error::no counters of %s\n' "$source"; exit 1; }
+            counters+=("$merged")
           done
-          # cargo-llvm-cov takes the folder of a program for one only where
-          # Cargo's `fingerprint` lies beside it, and no archive holds that.
-          for out in "$target"/debug/build/larch*/*/out; do
-            mkdir -p "$out/../fingerprint"
-          done
+          # The call that cargo-llvm-cov made in the job `rust-full report programs`.
+          export LD_LIBRARY_PATH="$kit/lib"
+          mkdir -p "$target"
+          "$kit/bin/llvm-profdata" merge -sparse -o "$target/larch.profdata" "${counters[@]}"
+          mapfile -t arguments < "$kit/arguments"
           report="$RUNNER_TEMP/lcov.info"
-          cargo llvm-cov report --ignore-filename-regex "$RUST_COVERAGE_IGNORE_REGEX" \
-            --lcov --output-path "$report"
+          (cd "$kit/programs" && "$kit/bin/llvm-cov" "${arguments[@]}") > "$report"
           # Without the counters of a program its lines would be missing, not red.
-          crates="$(jq -er '.workspace_members as $members | .packages[] | select(.id | IN($members[])) | .manifest_path | split("/")[-2] | select(. != "larch-test-support")' "$target/nextest/cargo-metadata.json")"
+          crates="$(jq -er '.workspace_members as $members | .packages[] | select(.id | IN($members[])) | .manifest_path | split("/")[-2] | select(. != "larch-test-support")' "$kit/cargo-metadata.json")"
           test -n "$crates"
           while IFS= read -r crate; do
             grep -q "^SF:.*/crates/$crate/src/" "$report" || {
@@ -1775,9 +2061,9 @@ jobs:
   # passing accidentally.
   rust-gate:
     name: rust-gate
-    needs: [rust-lint, rust-deny, rust-full-unit-programs, rust-full-integration-programs, rust-full-other-programs, rust-full-doctests, rust-full-shards, rust-full-policy, rust-full-whole-run-git, rust-partial, rust-skip]
+    needs: [rust-lint, rust-deny, rust-full-unit-programs, rust-full-integration-programs, rust-full-other-programs, rust-full-doctests, rust-full-shards, rust-full-integration-shards, rust-full-other-shards, rust-full-policy, rust-full-whole-run-git, rust-full-report-programs, rust-partial, rust-skip]
     if: always() && github.event_name != 'push'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - name: Require every Rust lane to pass
         run: |
@@ -1789,8 +2075,11 @@ jobs:
           full_other_result="${{ needs.rust-full-other-programs.result }}"
           full_doctests_result="${{ needs.rust-full-doctests.result }}"
           full_shards_result="${{ needs.rust-full-shards.result }}"
+          full_integration_shards_result="${{ needs.rust-full-integration-shards.result }}"
+          full_other_shards_result="${{ needs.rust-full-other-shards.result }}"
           full_policy_result="${{ needs.rust-full-policy.result }}"
           full_git_result="${{ needs.rust-full-whole-run-git.result }}"
+          full_report_result="${{ needs.rust-full-report-programs.result }}"
           partial_result="${{ needs.rust-partial.result }}"
           skip_result="${{ needs.rust-skip.result }}"
           [ "$lint_result" = success ] || { echo "::error::rust-lint result=$lint_result"; exit 1; }
@@ -1802,32 +2091,38 @@ jobs:
             "rust-full other programs $full_other_result"; do
             [ "${lane##* }" = success ] || { echo "::error::${lane% *} result=${lane##* }"; exit 1; }
           done
-          for lane in "rust-full shard $full_shards_result" "rust-full policy $full_policy_result" \
-            "rust-full whole-run-git $full_git_result" "rust-full doctests $full_doctests_result" \
+          for lane in "rust-full shard $full_shards_result" \
+            "rust-full integration shard $full_integration_shards_result" \
+            "rust-full other shard $full_other_shards_result" "rust-full policy $full_policy_result" \
+            "rust-full whole-run-git $full_git_result" "rust-full report programs $full_report_result" \
+            "rust-full doctests $full_doctests_result" \
             "rust-partial $partial_result" "rust-skip $skip_result"; do
             case "${lane##* }" in
               failure|cancelled) echo "::error::${lane% *} result=${lane##* }"; exit 1 ;;
             esac
           done
-          case "$full_shards_result:$full_policy_result:$full_git_result:$full_doctests_result:$partial_result:$skip_result" in
-            success:success:success:success:skipped:skipped|skipped:skipped:skipped:skipped:success:skipped|skipped:skipped:skipped:skipped:skipped:success) ;;
+          tests="$full_shards_result:$full_integration_shards_result:$full_other_shards_result"
+          case "$tests:$full_policy_result:$full_git_result:$full_report_result:$full_doctests_result:$partial_result:$skip_result" in
+            success:success:success:success:success:success:success:skipped:skipped|skipped:skipped:skipped:skipped:skipped:skipped:skipped:success:skipped|skipped:skipped:skipped:skipped:skipped:skipped:skipped:skipped:success) ;;
             *)
-              printf '::error::invalid Rust producer results: shards=%s policy=%s whole-run-git=%s doctests=%s partial=%s skip=%s\n' \
-                "$full_shards_result" "$full_policy_result" "$full_git_result" "$full_doctests_result" "$partial_result" "$skip_result"
+              printf '::error::invalid Rust producer results: shards=%s policy=%s whole-run-git=%s report-programs=%s doctests=%s partial=%s skip=%s\n' \
+                "$tests" "$full_policy_result" "$full_git_result" "$full_report_result" "$full_doctests_result" "$partial_result" "$skip_result"
               exit 1
               ;;
           esac
 
   contains-pins:
-    if: github.event_name != 'push'
+    needs: [rust-full-integration-programs]
+    # GitHub counts a skipped check as passed, so these always run.
+    if: always() && github.event_name != 'push'
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    # This profile matches the published dependencies.
-    env:
-      CARGO_INCREMENTAL: "0"
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_PROFILE_TEST_DEBUG: "0"
+    timeout-minutes: 10
     steps:
+      - name: Require the build
+        env:
+          BUILD_RESULT: ${{ needs.rust-full-integration-programs.result }}
+        run: |
+          [ "$BUILD_RESULT" = success ] || { echo "::error::the build of larch ended with $BUILD_RESULT"; exit 1; }
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
@@ -1835,27 +2130,26 @@ jobs:
             /*
             !/larch-logs/
           sparse-checkout-cone-mode: false
-      - id: main-cache-keys
-        uses: ./.github/actions/main-cache-keys
-      - name: Install pinned Rust toolchain
-        run: |
-          rustc --version
-          cargo --version
-      - name: Restore Rust lint dependencies
-        uses: ./.github/actions/restore-rust-lint-deps
+      - name: Fetch the Rust test programs of this run
+        id: programs
+        timeout-minutes: 1
+        continue-on-error: true
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          key: ${{ steps.main-cache-keys.outputs.rust-lint-deps }}
-          fallback-key: ${{ steps.main-cache-keys.outputs.rust-lint-deps-fallback }}
-      - name: Build larch executable
-        run: |
-          set -euo pipefail
-          cargo build --package larch-cli --bin larch --all-features --locked
-          test -x "$GITHUB_WORKSPACE/target/debug/larch"
+          pattern: rust-test-programs-@(integration)
+          path: ${{ runner.temp }}/rust-test-programs
+          merge-multiple: true
+      - uses: ./.github/actions/rust-test-programs
+        with:
+          programs: integration
+          fetched: ${{ steps.programs.outcome }}
+          toolchain: false
       - name: Run contains-pin scanner
-        run: |
-          set -euo pipefail
-          CLAUDE_PLUGIN_ROOT="$GITHUB_WORKSPACE" LARCH_BINARY="$GITHUB_WORKSPACE/target/debug/larch" \
-            "$GITHUB_WORKSPACE/scripts/larch.sh" checks contains-pins
+        env:
+          CLAUDE_PLUGIN_ROOT: ${{ github.workspace }}
+          LARCH_BINARY: ${{ github.workspace }}/target/llvm-cov-target/debug/larch
+          LLVM_PROFILE_FILE: ${{ runner.temp }}/uncounted-%4m.profraw
+        run: scripts/larch.sh checks contains-pins --every-pin
 
   # Dedicated gitleaks gate — runs two sequential scans: (1) working-tree
   # scan (`--no-git`; formerly run inside the `lint` pre-commit hook, moved
@@ -1986,14 +2280,17 @@ jobs:
   # Generator and local metadata drift checks. Uses a sparse checkout because
   # Legacy larch-logs fixtures are not part of the generated runtime surface.
   agent-sync:
-    if: github.event_name != 'push'
+    needs: [rust-full-integration-programs]
+    # GitHub counts a skipped check as passed, so these always run.
+    if: always() && github.event_name != 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    env:
-      CARGO_INCREMENTAL: "0"
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_PROFILE_TEST_DEBUG: "0"
     steps:
+      - name: Require the build
+        env:
+          BUILD_RESULT: ${{ needs.rust-full-integration-programs.result }}
+        run: |
+          [ "$BUILD_RESULT" = success ] || { echo "::error::the build of larch ended with $BUILD_RESULT"; exit 1; }
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
@@ -2001,39 +2298,28 @@ jobs:
             /*
             !/larch-logs/
           sparse-checkout-cone-mode: false
-      - id: main-cache-keys
-        uses: ./.github/actions/main-cache-keys
-      - name: Restore Cargo inputs
-        id: cargo-inputs-cache
-        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+      - name: Fetch the Rust test programs of this run
+        id: programs
+        timeout-minutes: 1
+        continue-on-error: true
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-          key: ${{ steps.main-cache-keys.outputs.cargo-inputs }}
-      - name: Restore Rust lint dependencies
-        id: rust-lint-deps-cache
-        uses: ./.github/actions/restore-rust-lint-deps
+          pattern: rust-test-programs-@(integration)
+          path: ${{ runner.temp }}/rust-test-programs
+          merge-multiple: true
+      - uses: ./.github/actions/rust-test-programs
         with:
-          key: ${{ steps.main-cache-keys.outputs.rust-lint-deps }}
-          fallback-key: ${{ steps.main-cache-keys.outputs.rust-lint-deps-fallback }}
+          programs: integration
+          fetched: ${{ steps.programs.outcome }}
+          toolchain: false
       # The canonical Rust rule owns the same checked reviewer surfaces and
       # security-on-enumeration semantics as the retired shell assertion.
       - name: Run generated and reviewer metadata checks
-        id: agent-sync-rust-bootstrap
-        run: |
-          set -euo pipefail
-          make agent-sync
-          printf 'seconds=%s\n' "$SECONDS" >> "$GITHUB_OUTPUT"
-      - name: Record agent-sync cache timing metadata
-        if: always()
-        run: |
-          {
-            echo "## Agent sync cache timing metadata"
-            echo "- cargo_inputs_cache_hit: ${{ steps.cargo-inputs-cache.outputs.cache-hit }}"
-            echo "- rust_lint_deps_cache_hit: ${{ steps.rust-lint-deps-cache.outputs.cache-hit }}"
-            echo "- rust_bootstrap_seconds: ${{ steps.agent-sync-rust-bootstrap.outputs.seconds }}"
-          } >> "$GITHUB_STEP_SUMMARY"
+        env:
+          CLAUDE_PLUGIN_ROOT: ${{ github.workspace }}
+          LARCH_BINARY: ${{ github.workspace }}/target/llvm-cov-target/debug/larch
+          LLVM_PROFILE_FILE: ${{ runner.temp }}/uncounted-%4m.profraw
+        run: make agent-sync CARGO_RUN_LARCH="$LARCH_BINARY"
 
   # Verified secret scan of every commit that the PR adds. Kept separate from
   # `agent-sync` so generated-file checks can use sparse checkout without

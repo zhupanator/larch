@@ -35,6 +35,7 @@ mod run_log;
 mod snapshot_util;
 mod stored_answers;
 mod stored_git;
+mod test_sets;
 mod vendor;
 
 #[cfg(unix)]
@@ -47,7 +48,7 @@ pub use design::{
     DesignSessionBuilder, DesignSessionSnapshot, DesignSessionState, DesignStdoutField,
     DesignStdoutSnapshot,
 };
-pub use environment::TestEnvironment;
+pub use environment::{TestEnvironment, coverage_profile};
 pub use epic_forge::{EpicScenarioWorld, FakeEpicForge, run_epic_forge_scenarios};
 pub use filesystem::TestWorkspace;
 #[cfg(unix)]
@@ -102,6 +103,7 @@ pub use run_log::{
 };
 pub use stored_answers::{StoredAnswers, packed_objects};
 pub use stored_git::{FORMATTER, StoredGit, archive_differences, sorted_config};
+pub use test_sets::{listed_tests, wrong_marks};
 pub use vendor::{
     VENDOR_FIXTURE_SCRIPT_FILE, VendorBinarySet, VendorChunk, VendorContractFixture,
     VendorFixtureError, VendorProcessHarness, VendorRunOptions, VendorScript, VendorStream,

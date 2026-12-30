@@ -96,9 +96,9 @@ impl BuildFailure {
 ///
 /// Cargo reuses this work when [`build`] runs in the same directory with the
 /// same environment, so both take them from the same functions. The early build
-/// has no `identity`, because the release commits do not exist yet. Only
-/// `larch-cli` reads them, so only that crate has to be compiled again once they
-/// do. With an `identity`, this compiles everything `build` will need, and so
+/// has no `identity`, because the release commits do not exist yet. Only the
+/// thin executable of `larch-cli` reads them, so only that has to be compiled
+/// again once they do. With an `identity`, this compiles everything `build` will need, and so
 /// proves that work from an earlier build is usable.
 ///
 /// # Errors

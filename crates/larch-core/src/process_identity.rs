@@ -1323,12 +1323,18 @@ pub fn confirm_process_group_absent(
 /// launch to end, before it gives up: `usual`, which only a debug build lets a
 /// test shorten.
 #[must_use]
-#[allow(unexpected_cfgs)] // `cargo llvm-cov` supplies the coverage-only test cfg.
 pub fn patience(usual: Duration) -> Duration {
+    capped_by_test(ENV_TEST_PATIENCE_S, usual)
+}
+
+/// `usual`, or the seconds in the variable `name` when they are fewer and this
+/// is a debug or coverage build.
+#[allow(unexpected_cfgs)] // `cargo llvm-cov` supplies the coverage-only test cfg.
+pub fn capped_by_test(name: &str, usual: Duration) -> Duration {
     if !cfg!(any(debug_assertions, coverage)) {
         return usual;
     }
-    std::env::var(ENV_TEST_PATIENCE_S)
+    std::env::var(name)
         .ok()
         .and_then(|raw| raw.parse().ok())
         .and_then(|seconds| Duration::try_from_secs_f64(seconds).ok())

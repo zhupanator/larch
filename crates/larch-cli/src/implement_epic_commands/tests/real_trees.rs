@@ -11,7 +11,7 @@
 #[cfg(test)]
 mod real_trees_tests {
     use super::super::{
-        block_on,
+        FakeWorkspace, block_on, in_turn,
         lifts_landing::lifts_landing_tests::{By, Lifting},
         names, reviewed_at,
         reviewed_gate::reviewed_gate_tests::Gate,
@@ -19,7 +19,7 @@ mod real_trees_tests {
     use crate::implement_epic_commands::{
         CheckWorkerArgs, LandArgs, Outcome, ReviewedArgs,
         checks::{self, ChecksArgs},
-        landing::{land_verb, record_landing},
+        landing::{land_given, land_verb, record_landing},
         lift_carry::{Bare, resolved_paths},
         locks::set_test_locks,
         programs::{set_test_programs, with_test_programs},
@@ -46,7 +46,7 @@ mod real_trees_tests {
         AnsweringRunner, AskedCommand, ProcessOutputBuilder, RecordedGit, StoredGit,
     };
     use std::{
-        collections::BTreeMap,
+        collections::{BTreeMap, BTreeSet},
         fs,
         path::{Path, PathBuf},
         sync::{Arc, LazyLock},
@@ -347,57 +347,55 @@ mod real_trees_tests {
     }
 
     /// Every caller's answer about `head`, for a change reviewed, and an
-    /// approval lifted, at `reviewed`.
-    fn everywhere(case: Case, reviewed: &str, head: &str, want: Want) {
+    /// approval lifted, at `reviewed`. Its callers show each answer on both forges.
+    fn everywhere(case: Case, kind: ForgeKind, reviewed: &str, head: &str, want: Want) {
         compared(case, reviewed, head, want);
-        for kind in KINDS {
-            // Lifted at the reviewed head, where a landing authorizes first, no
-            // verdict needs a `lift-carry`. The reverse is no use: a head that
-            // took `main` in is the same change, but not the other way round.
-            let step = moved_lifted(case, kind, reviewed, reviewed, head);
-            let pr = step.pr.as_str();
-            let findings = step.world.run.dir.join("steps/s1/findings-1.md");
-            let before = fs::read_to_string(&findings).expect("round file");
-            assert_eq!(gate(&step, &[pr], &[head]), want, "{kind:?}: the gate");
-            let after = fs::read_to_string(&findings).expect("round file");
-            assert_eq!(after, before, "a run's own round files serve as they are");
+        // Lifted at the reviewed head, where a landing authorizes first, no
+        // verdict needs a `lift-carry`. The reverse is no use: a head that
+        // took `main` in is the same change, but not the other way round.
+        let step = moved_lifted(case, kind, reviewed, reviewed, head);
+        let pr = step.pr.as_str();
+        let findings = step.world.run.dir.join("steps/s1/findings-1.md");
+        let before = fs::read_to_string(&findings).expect("round file");
+        assert_eq!(gate(&step, &[pr], &[head]), want, "{kind:?}: the gate");
+        let after = fs::read_to_string(&findings).expect("round file");
+        assert_eq!(after, before, "a run's own round files serve as they are");
 
-            let line = land_check(&step, &[pr], &[reviewed]);
-            let expected = match want {
-                Want::Same => "approval ",
-                Want::Changed => "blocked head-moved ",
-                Want::Unread => "blocked the heads can't be compared: ",
-            };
-            assert!(line.starts_with(expected), "{kind:?}: land --check: {line}");
+        let line = land_check(&step, &[pr], &[reviewed]);
+        let expected = match want {
+            Want::Same => "approval ",
+            Want::Changed => "blocked head-moved ",
+            Want::Unread => "blocked the heads can't be compared: ",
+        };
+        assert!(line.starts_with(expected), "{kind:?}: land --check: {line}");
 
-            let output = format!("head {pr} {head} -\nblocked tries 5\n");
-            let recorded = record_landing(step.world.dyn_forge(), &step.world.run, "s1", &output);
-            let recorded = block_on(recorded);
-            assert_eq!(recorded.is_err(), want == Want::Unread, "{recorded:?}");
-            let table = step.world.run.table().expect("table");
-            let kept = if want == Want::Same { head } else { reviewed };
-            assert_eq!(
-                table.get("s1").expect("s1").head,
-                [kept],
-                "{kind:?}: record"
-            );
+        let output = format!("head {pr} {head} -\nblocked tries 5\n");
+        let recorded = record_landing(step.world.dyn_forge(), &step.world.run, "s1", &output);
+        let recorded = block_on(recorded);
+        assert_eq!(recorded.is_err(), want == Want::Unread, "{recorded:?}");
+        let table = step.world.run.table().expect("table");
+        let kept = if want == Want::Same { head } else { reviewed };
+        assert_eq!(
+            table.get("s1").expect("s1").head,
+            [kept],
+            "{kind:?}: record"
+        );
 
-            let step = moved_lifted(case, kind, reviewed, reviewed, head);
-            let line = last(&step.land());
-            let expected = match want {
-                Want::Same => "merged s1".to_owned(),
-                Want::Changed => format!("conflict {pr} {head} doesn't make the reviewed change"),
-                Want::Unread => format!("blocked {pr} {head}: its change can't be read: "),
-            };
-            assert!(line.starts_with(&expected), "{kind:?}: land: {line}");
+        let step = moved_lifted(case, kind, reviewed, reviewed, head);
+        let line = last(&step.land());
+        let expected = match want {
+            Want::Same => "merged s1".to_owned(),
+            Want::Changed => format!("conflict {pr} {head} doesn't make the reviewed change"),
+            Want::Unread => format!("blocked {pr} {head}: its change can't be read: "),
+        };
+        assert!(line.starts_with(&expected), "{kind:?}: land: {line}");
 
-            // Only an equal tree reuses the lift with no `lift-carry`.
-            if want == Want::Same {
-                let step = lifting(case, kind, reviewed, head);
-                let record = step.world.run.dir.join("steps/s1/carry-1.txt");
-                assert_eq!(last(&step.land()), "merged s1", "{kind:?}: lift");
-                assert!(step.lifted() && !record.exists(), "{kind:?}: lift");
-            }
+        // Only an equal tree reuses the lift with no `lift-carry`.
+        if want == Want::Same {
+            let step = lifting(case, kind, reviewed, head);
+            let record = step.world.run.dir.join("steps/s1/carry-1.txt");
+            assert_eq!(last(&step.land()), "merged s1", "{kind:?}: lift");
+            assert!(step.lifted() && !record.exists(), "{kind:?}: lift");
         }
     }
 
@@ -431,13 +429,18 @@ mod real_trees_tests {
     fn larch_reads_the_stored_commits_as_git_does() {
         let stored = Stored::new();
         let git = LocalGit::open(&stored.repo).expect("open");
-        let repository = GixRepository::open(&stored.repo).expect("open");
+        let repository = GixRepository::open_ignoring_environment(&stored.repo).expect("open");
         let id = |name: &str| {
             let found = repository.resolve_revision(&Revision::new(name));
             found.expect("a commit")
         };
         let hex = |ids: &[ObjectId]| ids.iter().map(ObjectId::to_hex).collect::<Vec<_>>();
         let mut read = BTreeMap::new();
+        // Each question opens the repository again, so a commit's id is looked
+        // up once, and the comparison's own words for an answer once for each
+        // number of bases.
+        let mut ids = BTreeMap::new();
+        let mut worded = BTreeSet::new();
         for (key, said) in &*ANSWERS {
             let words: Vec<&str> = key.split(' ').collect();
             let (kind, one) = (words[0], words[1]);
@@ -453,14 +456,25 @@ mod real_trees_tests {
                 }
                 "bases" => {
                     let other = words[2];
-                    let bases = repository.merge_bases(&id(one), &id(other));
+                    for name in [one, other] {
+                        ids.entry(name).or_insert_with(|| id(name));
+                    }
+                    let bases = repository.merge_bases(&ids[one], &ids[other]);
                     let mut bases = hex(&bases.expect("bases"));
                     bases.sort();
                     assert_eq!(bases, *said, "{one} {other}");
-                    let recorded = Recorded.merge_base(one, other);
-                    assert_eq!(git.merge_base(one, other).ok(), recorded.ok());
+                    let first = worded.insert(said.len());
+                    if first {
+                        let recorded = Recorded.merge_base(one, other);
+                        assert_eq!(git.merge_base(one, other).ok(), recorded.ok());
+                    }
                     for (up, down) in [(one, other), (other, one)] {
-                        assert_eq!(git.is_ancestor(up, down), Recorded.is_ancestor(up, down));
+                        let recorded = Recorded.is_ancestor(up, down);
+                        let found = repository.is_ancestor(&ids[up], &ids[down]);
+                        assert_eq!(found.expect("read"), recorded.clone().expect("recorded"));
+                        if first {
+                            assert_eq!(git.is_ancestor(up, down), recorded);
+                        }
                     }
                 }
                 _ => {}
@@ -469,6 +483,7 @@ mod real_trees_tests {
         for kind in ["ref", "commit", "bases"] {
             assert!(read[kind] > 40, "{read:?}");
         }
+        assert_eq!(worded, BTreeSet::from([1, 2]));
     }
 
     /// The paths a reviewer must read of a merge resolved by hand.
@@ -494,23 +509,23 @@ mod real_trees_tests {
     fn an_edit_moved_between_identical_contexts_is_another_change_everywhere() {
         let case = Case("moved");
         let [reviewed, head, again] = case.ids(["reviewed", "head", "again"]);
-        everywhere(case, &reviewed, &head, Want::Changed);
+        everywhere(case, ForgeKind::GitHub, &reviewed, &head, Want::Changed);
         // The same tree on the same base, committed again, is the change.
-        everywhere(case, &reviewed, &again, Want::Same);
+        everywhere(case, ForgeKind::GitLab, &reviewed, &again, Want::Same);
     }
 
     #[test]
     fn reordered_additions_reuse_no_answer() {
         let case = Case("reordered");
         let [reviewed, head] = case.ids(["reviewed", "head"]);
-        everywhere(case, &reviewed, &head, Want::Changed);
+        everywhere(case, ForgeKind::GitLab, &reviewed, &head, Want::Changed);
     }
 
     #[test]
     fn a_clean_update_or_rebase_is_the_same_change_and_a_kept_mode_and_binary_too() {
-        for case in [Case("merged"), Case("rebased")] {
+        for (kind, case) in in_turn([Case("merged"), Case("rebased")]) {
             let [reviewed, head] = case.ids(["reviewed", "head"]);
-            everywhere(case, &reviewed, &head, Want::Same);
+            everywhere(case, kind, &reviewed, &head, Want::Same);
         }
         let case = Case("merged");
         fetched(case, &case.id("reviewed"), &case.id("head"), Want::Same);
@@ -830,6 +845,111 @@ mod real_trees_tests {
         }
     }
 
+    /// A step agreed at `reviewed` whose landing conflicted, below its cap; its
+    /// owner merged the target in and answers with `head`.
+    fn conflicted(
+        case: Case,
+        kind: ForgeKind,
+        [reviewed, head]: [&String; 2],
+        by: &str,
+    ) -> Lifting {
+        let step = moved(case, kind, reviewed, head);
+        history(case, &step, &[reviewed, head]);
+        let output = format!("conflict {} the forge reports a conflict\n", step.pr);
+        let recorded = block_on(record_landing(
+            step.world.dyn_forge(),
+            &step.world.run,
+            "s1",
+            &output,
+        ))
+        .expect("land-record");
+        assert!(
+            recorded
+                .iter()
+                .any(|line| line.contains("owner s1 why=conflict")),
+            "{recorded:?}"
+        );
+        let answer = format!("## 1. fixed in {head}: resolved by {by}; both kept\n");
+        write(&step, "answers-2.md", &answer);
+        step
+    }
+
+    /// The owner's own landing of its PR at `head`: the last line.
+    fn owner_lands(step: &Lifting, head: &str) -> String {
+        set_test_locks(Some(step.world.run.dir.join("locks")));
+        let landed = block_on(land_given(
+            step.world.dyn_forge(),
+            &step.world.pace,
+            &step.world.run,
+            &FakeWorkspace::default(),
+            "s1",
+            Some((vec![step.pr.clone()], vec![head.to_owned()])),
+        ));
+        set_test_locks(None);
+        last(&landed.expect("land"))
+    }
+
+    /// An ordinary conflict at landing, below the cap: the owner's landing of
+    /// the resolved head is refused for its change, not for the step's state,
+    /// until the round's one check has read it.
+    #[test]
+    fn a_conflict_resolved_below_the_cap_lands_after_its_one_check() {
+        let case = Case("conflict");
+        let [reviewed, head] = case.ids(["reviewed", "head"]);
+        for kind in KINDS {
+            let step = conflicted(case, kind, [&reviewed, &head], "owner");
+            let line = owner_lands(&step, &head);
+            assert!(
+                line.starts_with("blocked no review of "),
+                "{kind:?}: {line}"
+            );
+            assert!(
+                line.contains(&format!("whose change {head} doesn't make")),
+                "{kind:?}: {line}"
+            );
+            let dir = step.world.run.step_dir("s1").expect("dir");
+            let dir = dir.display().to_string();
+            let check = |verb: &str| {
+                let args = [
+                    "checks", verb, "--dir", &dir, "--round", "2", "--into", "3", "codex",
+                ];
+                let cli = ChecksCli::try_parse_from(args).expect("parses");
+                checks::checks(&cli.args).expect(verb).lines
+            };
+            assert_eq!(check("after"), ["codex 1"]);
+            let answer = format!("heads: {head}\nsettled: 1\nlater: none\n");
+            write(&step, "findings-3-codex.md", &answer);
+            assert!(
+                owner_lands(&step, &head).starts_with("blocked no review of "),
+                "answered, not merged"
+            );
+            assert_eq!(check("merge")[0], "wrote findings-3.md");
+            assert_eq!(owner_lands(&step, &head), "merged s1", "{kind:?}");
+        }
+    }
+
+    /// A conflict of table rows alone, merged by `rows`, lands with no check:
+    /// the comparison takes the merge for the reviewed change, as the replay of
+    /// these commits does (`a_conflict_of_table_rows_alone_is_the_same_change`).
+    #[test]
+    fn a_conflict_of_table_rows_lands_with_no_check() {
+        let case = Case("rows");
+        let [reviewed, head] = case.ids(["reviewed", "head"]);
+        for kind in KINDS {
+            let step = conflicted(case, kind, [&reviewed, &head], "rows");
+            step.world.forge.state().tree_judge = Some(|source, pairs| {
+                if !matches!(&source.target, Target::Branch(name) if name == "main") {
+                    return Err("another target".to_owned());
+                }
+                let rows = Case("rows").ids(["reviewed", "head"]);
+                Ok(pairs
+                    .iter()
+                    .position(|(reviewed, head)| [reviewed, head] == [&rows[0], &rows[1]]))
+            });
+            assert_eq!(owner_lands(&step, &head), "merged s1", "{kind:?}");
+        }
+    }
+
     /// #9910: a fix pushed on a resolution by hand is the last fix, and the
     /// resolution's own round is answered with the merge under it.
     #[test]
@@ -979,7 +1099,7 @@ mod real_trees_tests {
     fn a_resolved_conflict_is_another_change() {
         let case = Case("conflict");
         let [reviewed, head] = case.ids(["reviewed", "head"]);
-        everywhere(case, &reviewed, &head, Want::Changed);
+        everywhere(case, ForgeKind::GitHub, &reviewed, &head, Want::Changed);
         fetched(case, &reviewed, &head, Want::Changed);
     }
 
@@ -999,14 +1119,14 @@ mod real_trees_tests {
     fn a_missing_object_or_an_ambiguous_base_is_no_answer() {
         let case = Case("edited");
         let (missing, head) = ("1".repeat(40), case.id("head"));
-        everywhere(case, &missing, &head, Want::Unread);
+        everywhere(case, ForgeKind::GitHub, &missing, &head, Want::Unread);
         fetched(case, &missing, &head, Want::Unread);
 
         // `main` and `topic` each took the other's commit in.
         let case = Case("ambiguous");
         let [reviewed, head, main] = case.ids(["reviewed", "head", "main"]);
         assert_eq!(Recorded::bases(&main, &head).expect("bases").len(), 2);
-        everywhere(case, &reviewed, &head, Want::Unread);
+        everywhere(case, ForgeKind::GitLab, &reviewed, &head, Want::Unread);
     }
 
     /// A round file may name anything as a head: a ref of the temporary

@@ -116,6 +116,13 @@ async fn read(forge: &dyn RunForge, run: &Run, step: &Step) -> Result<Read, Stri
             step.mr.len()
         ));
     }
+    let Some(issue) = step.issue.clone() else {
+        return Err(format!("`{name}` has no issue"));
+    };
+    // What is published at the end is read first, so that nothing changes when
+    // the issue can't be read.
+    let comments = forge.comments(&issue).await;
+    comments.map_err(|error| format!("cannot read {issue}'s comments: {error}"))?;
     let (changes, _) = reviewing::current(forge, &step.mr).await?;
     for change in &changes {
         if change.state != ChangeState::Merged {
@@ -154,7 +161,7 @@ async fn read(forge: &dyn RunForge, run: &Run, step: &Step) -> Result<Read, Stri
         merges.push(Merge::new(pr, &change.head, read, &unread));
     }
     let mut facts = Facts {
-        issue: step.issue.clone().unwrap_or_else(|| "none".to_owned()),
+        issue,
         merges,
         open: reading.open.clone(),
         gate: None,

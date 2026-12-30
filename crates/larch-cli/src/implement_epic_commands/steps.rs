@@ -2734,9 +2734,9 @@ pub fn settle_two(
             ));
         }
         // Used up here, the acceptance would end nothing (#10275).
-        if answer.is_some_and(says_accept_unread)
-            && let Some(step) = unreviewed::asks_of(&row.why)
-        {
+        let accepts = answer.is_some_and(says_accept_unread);
+        let accepted = unreviewed::asks_of(&row.why).filter(|_| accepts);
+        if let Some(step) = accepted {
             if withdrawn.is_none_or(|why| why.trim().is_empty()) {
                 return Err(format!(
                     "waiting-settle refused: {reference} accepts a merge no reviewer read: `settle-merged --step {step}` settles it, or --withdrawn <why> takes the question back"
@@ -2753,7 +2753,7 @@ pub fn settle_two(
         let table = run.table()?;
         let has = |step: &str| table.get(step).is_some();
         let (row, mut logs) = waiting::settle_recorded(&mut rows, reference, answer, &now, &has)?;
-        if let (None, Some(why)) = (answer, withdrawn) {
+        if let Some(why) = withdrawn.filter(|_| answer.is_none() || accepted.is_some()) {
             let text = format!("{reference} withdrawn: {}", one_line(why));
             let step = logs.first().map_or("-", |log| log.step.as_str()).to_owned();
             logs.push(waiting::LogLine {

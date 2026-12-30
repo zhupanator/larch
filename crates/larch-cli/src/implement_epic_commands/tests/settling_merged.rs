@@ -13,7 +13,7 @@ mod settling_merged_tests {
         settling_merged::settle_at, steps,
     };
     use larch_core::implement_epic::{
-        blocks,
+        blocks, checks,
         forge::{ChangeState, ForgeKind},
         origins::Input,
         table::{Review, StateTable, Step, StepKind, StepState},
@@ -82,18 +82,47 @@ mod settling_merged_tests {
                 );
             }
             drop(state);
-            let dir = fixture.dir();
-            reviewed_at(&dir, &sha('a'));
-            let check = format!(
-                "heads: {}\nsettled: none\nlater: none\n\n## 1. blocking: it loses a row\n",
-                sha('b')
+            fixture.reviewed(&sha('a'));
+            fixture.check(
+                &sha('b'),
+                "none",
+                "## 1. blocking: it loses a row (open after round 2)\nstill\n",
             );
-            fs::write(dir.join("findings-2.md"), check).expect("check");
             fixture
         }
 
         fn dir(&self) -> PathBuf {
             self.run.step_dir("s1").expect("dir")
+        }
+
+        /// Round 1 read `heads` and found that a row is lost.
+        fn reviewed(&self, heads: &str) {
+            reviewed_at(&self.dir(), heads);
+            let found = format!("heads: {heads}\n\n## 1. blocking: it loses a row\nx\n");
+            self.file("findings-1-codex.md", &found);
+            self.file("findings-1.md", &found);
+        }
+
+        /// Round 2, codex's check of round 1, read `heads`; `checks merge`
+        /// makes its list.
+        fn check(&self, heads: &str, settled: &str, open: &str) {
+            let text = format!("heads: {heads}\nsettled: {settled}\nlater: none\n{open}");
+            self.file("findings-2-codex.md", &text);
+            let files = [
+                "findings-1.md",
+                "findings-1-codex.md",
+                "findings-2-codex.md",
+            ]
+            .map(|name| {
+                let text = fs::read_to_string(self.dir().join(name)).expect("file");
+                (name.to_owned(), text)
+            });
+            let list = checks::merge(1, 2, &["codex".to_owned()], &files.into()).expect("check");
+            self.file("findings-2.md", &list.text);
+        }
+
+        fn file(&self, name: &str, text: &str) {
+            fs::write(self.dir().join(name), text).expect("file");
         }
 
         fn settle(&self) -> Result<Outcome, String> {
@@ -256,9 +285,7 @@ mod settling_merged_tests {
         assert_eq!(lines(fixture.settle())[0], "waiting q3 added");
         fixture.answer("q3", YES);
         // The facts moved after the answer: another question, unanswered.
-        let mut check = fs::read_to_string(fixture.dir().join("findings-2.md")).expect("check");
-        check.push_str("## 2. blocking: and a column\n");
-        fs::write(fixture.dir().join("findings-2.md"), &check).expect("check");
+        fixture.file("findings-3-codex.md", "## 1. blocking: and a column\n");
         let asked = lines(fixture.settle());
         assert_eq!(asked[0], "waiting q4 added");
         assert!(asked[1].starts_with("stale q3"), "{asked:?}");
@@ -268,11 +295,12 @@ mod settling_merged_tests {
         let listed = fixture.run.waiting().expect("waiting");
         steps::settle_two(&fixture.run, "q3", None, Some("stale"), &pace).expect("stale");
         assert_eq!(fixture.row("s1").state, StepState::Review);
+        let log = fs::read_to_string(fixture.dir().join("log.md")).expect("log");
+        assert!(log.contains("q3 withdrawn: stale"), "{log}");
         // The session is lost before a checkpoint, so the next one has the
         // question again, and the facts are as they were: it stays taken back.
         fixture.run.save_waiting(&listed).expect("waiting");
-        let old = check.replace("## 2. blocking: and a column\n", "");
-        fs::write(fixture.dir().join("findings-2.md"), old).expect("check");
+        fs::remove_file(fixture.dir().join("findings-3-codex.md")).expect("file");
         fixture.refuses("q3 was taken back");
     }
 
@@ -310,7 +338,9 @@ mod settling_merged_tests {
                 fixture.refuses("is not merged");
             }
             set(ChangeState::Merged);
-            for call in ["read_change", "commits_between"] {
+            lines(fixture.settle());
+            fixture.answer("q1", YES);
+            for call in ["read_change", "commits_between", "comments"] {
                 forge.state().denied.insert(call.to_owned());
                 fixture.refuses("");
                 forge.state().denied.remove(call);
@@ -320,7 +350,9 @@ mod settling_merged_tests {
             fixture.refuses("its owner may be at work");
             fixture.run.write("running", "").expect("running");
             // Read whole, with nothing open: a hand-back's, not the operator's.
-            fs::remove_file(fixture.dir().join("findings-2.md")).expect("check");
+            for name in ["findings-2.md", "findings-2-codex.md"] {
+                fs::remove_file(fixture.dir().join(name)).expect("check");
+            }
             reviewed_at(&fixture.dir(), &sha('d'));
             fixture.refuses("a review agreed to all that merged");
         }
@@ -345,12 +377,12 @@ mod settling_merged_tests {
         table.steps[0].mr.push(second);
         table.steps[0].head.push(sha('5'));
         fixture.run.save_table(&table).expect("table");
-        reviewed_at(&fixture.dir(), &format!("{},{}", sha('b'), sha('4')));
-        let check = format!("heads: -,{}\nsettled: 1\nlater: none\n", sha('5'));
-        fs::write(fixture.dir().join("findings-2.md"), check).expect("check");
+        fixture.reviewed(&format!("{},{}", sha('b'), sha('4')));
+        fixture.check(&format!("-,{}", sha('5')), "1", "");
         lines(fixture.settle());
         let why = fixture.run.waiting().expect("waiting").remove(0).why;
         assert!(why.contains("cccccccccccc,dddddddddddd ("), "{why}");
+        assert!(why.contains("round.number: none."), "{why}");
         assert!(
             why.contains(&format!("merged at {}, no commit unread", sha('5'))),
             "{why}"

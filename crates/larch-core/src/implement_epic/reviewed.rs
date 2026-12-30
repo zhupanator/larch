@@ -13,6 +13,10 @@
 //! last fix instead of the head read, and a merge of the target resolved by
 //! hand past the last reading is held until a reviewer reads it (#9910).
 
+mod last;
+
+pub use last::{LastReading, last_reading};
+
 use super::calls::Calls;
 use super::caps::{self, LastFix, REVIEW_CAP};
 use super::checks::Files;
@@ -283,68 +287,6 @@ pub async fn answered_heads<F: RunForge + ?Sized>(
             Vec::new(),
         ),
     })
-}
-
-/// What a step's trusted files show of its review, whether or not it agreed.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct LastReading {
-    /// The head of each PR that a review or check read last, whole and
-    /// uncontradicted. A PR a round had only as merged was not read in it.
-    pub heads: Vec<Option<String>>,
-    /// The last list's blocking findings, answered or not, that no reviewer
-    /// closed, as `<round>.<number>`, with `-decided` where the owner decided
-    /// one; `round-<n>` for a later round with no list.
-    pub open: Vec<String>,
-}
-
-/// Read what `step`'s files show of its last reading (#10275). It is no
-/// verdict: whatever is in doubt counts as not read, or as open.
-#[must_use]
-pub fn last_reading(step: &Step<'_>) -> LastReading {
-    let names: Vec<String> = step.files.keys().cloned().collect();
-    let rows = step
-        .rows()
-        .ok()
-        .filter(|_| Local::call_made(step, &names).is_ok());
-    let mut heads = vec![None; step.prs.len()];
-    let mut files = step.files.clone();
-    while let Some(rows) = &rows
-        && heads.contains(&None)
-        && let Ok((round, _, read)) = Local::read_heads(&files, rows, 0, heads.len())
-    {
-        let whole = inputs::of_round(&files, round)
-            .is_ok_and(|record| super::agreement::whole(step, record.as_ref()));
-        if whole && inputs::read_in(&files, round, step.prs).is_ok() {
-            for (head, read) in heads.iter_mut().zip(read) {
-                if head.is_none() && read != "-" {
-                    *head = Some(read);
-                }
-            }
-        }
-        files.retain(|name, _| {
-            reviewer_file(name)
-                .map(|(round, _)| round)
-                .or_else(|| list_round(name))
-                .is_none_or(|of| of < round)
-        });
-    }
-    let files = step.files;
-    let last = names.iter().filter_map(|name| list_round(name)).max();
-    let mut open = Vec::new();
-    if let Some(last) = last {
-        for (number, blocking, ..) in findings(&files[&format!("findings-{last}.md")]) {
-            if blocking {
-                let decided = Decision::closing(files, last, number).is_some();
-                let decided = if decided { "-decided" } else { "" };
-                open.push(format!("{last}.{number}{decided}"));
-            }
-        }
-    }
-    let ran = review_rounds(&names, |name| files.get(name).cloned());
-    if let Some(newest) = ran.last().filter(|newest| Some(**newest) > last) {
-        open.push(format!("round-{newest}"));
-    }
-    LastReading { heads, open }
 }
 
 /// `step`'s heads, a `-` read from the forge.

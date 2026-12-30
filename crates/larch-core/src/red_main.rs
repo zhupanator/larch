@@ -52,6 +52,9 @@ static LINE_NOISE: LazyLock<Regex> = LazyLock::new(|| {
 pub struct FailureKey {
     pub job: String,
     pub test: String,
+    /// The name holds the test's program, so it is this test in any job. A
+    /// target of make or a plain name can be another thing in another job.
+    pub is_unique: bool,
 }
 
 impl FailureKey {
@@ -59,6 +62,7 @@ impl FailureKey {
         Self {
             job: ANY.to_owned(),
             test: ANY.to_owned(),
+            is_unique: false,
         }
     }
 }
@@ -75,17 +79,21 @@ fn shown(name: &str) -> String {
     format!("{cut}…")
 }
 
-/// The failed test that `line` names, if any.
-fn failed_test(line: &str, after_summary: bool) -> Option<String> {
+/// Whether a step has written nextest's summary, and its failed tests, each
+/// with whether its name is unique.
+type StepTests = (bool, BTreeSet<(String, bool)>);
+
+/// The failed test that `line` names, if any, and whether its name is unique.
+fn failed_test(line: &str, after_summary: bool) -> Option<(String, bool)> {
     if let Some(found) = NEXTEST.captures(line) {
         let status = &found["status"];
         let passed = status.contains("PASS")
             || ["SLOW", "LEAK", "FLAKY"].contains(&status.split(' ').next().unwrap_or_default());
-        return (after_summary && !passed).then(|| found["test"].to_owned());
+        return (after_summary && !passed).then(|| (found["test"].to_owned(), true));
     }
     let found = FAILED.captures(line)?;
     let test = found.name("cargo").or_else(|| found.name("make"))?;
-    Some(test.as_str().to_owned())
+    Some((test.as_str().to_owned(), false))
 }
 
 /// The failures of `failed_jobs`, by a log of `job\tstep\tline` rows as
@@ -97,7 +105,7 @@ fn failed_test(line: &str, after_summary: bool) -> Option<String> {
 /// a name in `-gate`, counts when it is alone.
 #[must_use]
 pub fn failure_keys(failed_jobs: &[String], log: &str) -> BTreeSet<FailureKey> {
-    let mut steps: BTreeMap<(&str, &str), (bool, BTreeSet<String>)> = BTreeMap::new();
+    let mut steps: BTreeMap<(&str, &str), StepTests> = BTreeMap::new();
     let mut errors: BTreeMap<(&str, &str), Vec<String>> = BTreeMap::new();
     for row in log.lines() {
         let mut fields = row.splitn(3, '\t');
@@ -130,21 +138,35 @@ pub fn failure_keys(failed_jobs: &[String], log: &str) -> BTreeSet<FailureKey> {
     let mut keys: BTreeSet<_> = steps
         .into_iter()
         .flat_map(|((job, _), (_, tests))| {
-            tests.into_iter().map(|test| FailureKey {
+            tests.into_iter().map(|(test, is_unique)| FailureKey {
                 job: job.to_owned(),
                 test,
+                is_unique,
             })
         })
         .collect();
     let whole = |job: &str| FailureKey {
         job: job.to_owned(),
         test: ANY.to_owned(),
+        is_unique: false,
     };
-    let repeats = |job: &str| {
-        let mut own = errors.iter().filter(|((of, _), _)| *of == job);
-        own.next().is_some_and(|((_, step), messages)| {
-            github_reported_needs(&[(*step).to_owned()], messages).is_some()
-        }) && own.next().is_none()
+    // Each job that it names has to be another failed one, by its name or as
+    // one of a matrix.
+    let failed = |need: &str, gate: &str| {
+        failed_jobs.iter().any(|job| {
+            job != gate
+                && job
+                    .strip_prefix(need)
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
+        })
+    };
+    let repeats = |gate: &str| {
+        let mut own = errors.iter().filter(|((job, _), _)| *job == gate);
+        let needs = own.next().and_then(|((_, step), messages)| {
+            github_reported_needs(&[(*step).to_owned()], messages)
+        });
+        own.next().is_none()
+            && needs.is_some_and(|needs| needs.iter().all(|need| failed(need, gate)))
     };
     let gate = |job: &String| job.ends_with("-gate") || repeats(job);
     let only_gates = failed_jobs.iter().all(gate);
@@ -174,8 +196,10 @@ pub enum MainState {
     /// attempt, the jobs of the earlier ones tell whether main is good.
     Green {
         run: WorkflowRun,
-        /// Those of the runs before it that failed at least once, newest
-        /// first. Green after them proves no repair: the test may be flaky.
+        /// Those of the runs before it that failed or were tried again,
+        /// newest first; the jobs of the earlier attempts tell whether one of
+        /// these failed. Green after a failure proves no repair: the test may
+        /// be flaky.
         failed_before: Vec<WorkflowRun>,
     },
     /// The newest run with a result failed.
@@ -278,6 +302,7 @@ mod tests {
         FailureKey {
             job: job.to_owned(),
             test: test.to_owned(),
+            is_unique: test.starts_with("larch-"),
         }
     }
 
@@ -415,6 +440,9 @@ mod tests {
             keys.into_iter().collect::<Vec<_>>(),
             [key("rust-coverage", "*")]
         );
+        // The job it names isn't among the failed ones, so its word counts.
+        let policy = ["rust-full policy", "rust-coverage"].map(str::to_owned);
+        assert_eq!(failure_keys(&policy, &alone).len(), 2);
         // A fault of its own counts, even beside the repeated one.
         let own = log + &format!("\n{gate}##[error]coverage is below 88%");
         assert_eq!(failure_keys(&failed, &own).len(), 2);

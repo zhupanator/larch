@@ -25,8 +25,8 @@ pub enum ClaimWrite {
     Written,
     /// Somebody else changed it first. Read it again.
     Lost,
-    /// It is gone, but GitHub didn't say by whose change. What the caller does
-    /// after a removal must bear being done twice.
+    /// It was removed, but GitHub didn't say by whose change. What the caller
+    /// does after a removal must bear being done twice.
     Gone,
     /// This login may not write to the repository.
     Refused(String),
@@ -82,28 +82,36 @@ impl GitHubRunForge<'_> {
         let mutation = "mutation($i:UpdateRefsInput!){updateRefs(input:$i){clientMutationId}}";
         let sent = self.graphql(mutation, json!({"i": input})).await;
         let now = self.claim_commit(project).await?;
-        if now == next {
-            // A commit is one writer's own, but nothing is nobody's.
-            let said = |data: &Value| data.get("updateRefs").is_some_and(Value::is_object);
-            return Ok(if next.is_some() || sent.as_ref().is_ok_and(said) {
-                ClaimWrite::Written
-            } else {
-                ClaimWrite::Gone
-            });
+        if now.as_deref() == before {
+            return match sent {
+                Err(error) if error.kind == FailureKind::Denied => {
+                    Ok(ClaimWrite::Refused(error.detail))
+                }
+                Err(error) => Err(error),
+                Ok(_) => Err(failure(
+                    FailureKind::Other,
+                    format!("{CLAIM_REF} of {project} did not change"),
+                )),
+            };
         }
-        if now.as_deref() != before {
-            return Ok(ClaimWrite::Lost);
+        let said = |data: &Value| data.get("updateRefs").is_some_and(Value::is_object);
+        if sent.as_ref().is_ok_and(said) || (next.is_some() && now == next) {
+            return Ok(ClaimWrite::Written);
         }
-        match sent {
-            Err(error) if error.kind == FailureKind::Denied => {
-                Ok(ClaimWrite::Refused(error.detail))
+        // The answer was a refusal or was lost. Each record's commit has the
+        // one before as its parent, so one replaced since is in the history.
+        let in_history = async |earlier: Option<&str>| match (now.as_deref(), earlier) {
+            (Some(now), Some(earlier)) => {
+                let contained = self.contains_commit(project, now, earlier).await;
+                contained.unwrap_or(false)
             }
-            Err(error) => Err(error),
-            Ok(_) => Err(failure(
-                FailureKind::Other,
-                format!("{CLAIM_REF} of {project} did not change"),
-            )),
-        }
+            _ => false,
+        };
+        Ok(match next {
+            Some(next) if in_history(Some(&next)).await => ClaimWrite::Written,
+            None if !in_history(before).await => ClaimWrite::Gone,
+            _ => ClaimWrite::Lost,
+        })
     }
 
     /// Whether `commit` has `contained` in its history.
@@ -232,6 +240,26 @@ mod tests {
                 "{sent}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn a_change_that_was_replaced_at_once_was_still_made() {
+        let ok = json!({"data": {"updateRefs": {"clientMutationId": null}}});
+        let mut told = change(ok.clone());
+        told.push(points_to("theirs"));
+        let (written, _) = write(told, Some("old"), Some("{}")).await;
+        assert_eq!(written, Ok(ClaimWrite::Written));
+
+        let mut lost_answer = change_with(0, ok);
+        lost_answer.push(points_to("theirs"));
+        lost_answer.push((
+            "GET",
+            "/repos/o/r/compare/mine...theirs",
+            200,
+            json!({"status": "ahead"}),
+        ));
+        let (written, log) = write(lost_answer, Some("old"), Some("{}")).await;
+        assert_eq!(written, Ok(ClaimWrite::Written), "{log:#?}");
     }
 
     #[tokio::test]

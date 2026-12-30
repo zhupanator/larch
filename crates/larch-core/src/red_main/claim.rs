@@ -21,7 +21,8 @@ const MAX_MERGES: usize = 20;
 #[serde(deny_unknown_fields)]
 pub struct Claim {
     version: u32,
-    /// Counts the owners. It never goes back, so an old owner is known.
+    /// For the name of a repair's branch, so none is used twice. An owner is
+    /// known by its token alone, because others can raise this too.
     pub generation: u32,
     pub owner: Option<Owner>,
     pub repair: Repair,
@@ -144,27 +145,39 @@ impl Incident {
         self.failures.iter().any(|own| own.meets(failure))
     }
 
-    /// Add `more`. An incident with too many failures stands for all.
+    /// Add `more`. Too many failures become their jobs, too many jobs one.
     fn join(&mut self, more: impl IntoIterator<Item = Failure>) {
         self.failures.extend(more);
+        if self.failures.len() > MAX_FAILURE_KEYS {
+            let mut jobs = BTreeSet::new();
+            self.failures.retain(|one| jobs.insert(one.job.clone()));
+            for failure in &mut self.failures {
+                ANY.clone_into(&mut failure.test);
+                if let Some((job, _)) = failure.shown.split_once(": ") {
+                    failure.shown = job.to_owned();
+                }
+            }
+        }
         if self.failures.len() > MAX_FAILURE_KEYS {
             self.failures = vec![Failure::from(&FailureKey::any())];
         }
     }
 
     fn add_merge(&mut self, commit: &str) {
-        if !self.merge_commits.iter().any(|own| own == commit) {
+        let known = self.merge_commits.iter().any(|own| own == commit);
+        if !known && self.merge_commits.len() < MAX_MERGES {
             self.merge_commits.push(commit.to_owned());
         }
-        // Whoever repairs one failure this often goes by the newest ones.
-        let over = self.merge_commits.len().saturating_sub(MAX_MERGES);
-        self.merge_commits.drain(..over);
     }
 
+    /// Whether a run that contains `contained` contains every repair. With a
+    /// full list some may be missing, so a person has to close its issue.
     fn is_contained(&self, contained: &BTreeSet<&str>) -> bool {
-        self.merge_commits
-            .iter()
-            .all(|commit| contained.contains(commit.as_str()))
+        self.merge_commits.len() < MAX_MERGES
+            && self
+                .merge_commits
+                .iter()
+                .all(|commit| contained.contains(commit.as_str()))
     }
 
     fn is_sound(&self) -> bool {
@@ -410,7 +423,10 @@ pub fn decide(
     // A run that is tried again says nothing before it ends, and an older one
     // nothing about a failure that was seen since.
     let decides = match reading {
-        Reading::Green { run, .. } => claim.incidents.iter().all(|one| run >= one.run),
+        Reading::Green { run, retried } => claim
+            .incidents
+            .iter()
+            .all(|one| run > one.run || (retried && run == one.run)),
         Reading::Red { red, .. } => red.run.status.eq_ignore_ascii_case("completed"),
     };
     // Nor does a run say anything about a repair that it doesn't contain.
@@ -736,12 +752,17 @@ mod tests {
     fn the_record_stays_bounded_and_loses_no_failure() {
         let mut claim = claimed();
         for id in 0..40 {
-            let test = format!("t{id}");
-            if let Some(next) = on_red(&claim, &[&test], &[], &me(B, 1)).record {
+            let (test, incident) = (format!("t{id}"), format!("{id:032x}"));
+            let observer = Me {
+                incident: &incident,
+                ..me(B, 1)
+            };
+            if let Some(next) = on_red(&claim, &[&test], &[], &observer).record {
                 claim = next;
             }
         }
-        assert_eq!(claim.incidents.len(), 20);
+        let ids: BTreeSet<_> = claim.incidents.iter().map(|one| &one.id).collect();
+        assert_eq!((claim.incidents.len(), ids.len()), (20, 20));
         assert_eq!(
             Claim::parse(&claim.render().expect("JSON")).as_ref(),
             Some(&claim)
@@ -755,7 +776,23 @@ mod tests {
         assert_eq!(whole.incidents[0].failures.len(), 1);
         let last = claim.incidents.last().expect("one");
         assert_eq!(last.failures.len(), 1);
-        assert_eq!(last.failures[0].shown, "more failures than are listed");
+        assert_eq!(
+            (&*last.failures[0].test, &*last.failures[0].shown),
+            ("*", "tests")
+        );
+        // The whole of one job hides no other job.
+        let lint = BTreeSet::from([FailureKey {
+            job: "lint".to_owned(),
+            test: "*".to_owned(),
+        }]);
+        let reading = Reading::Red {
+            red: &red(),
+            keys: &lint,
+        };
+        let next = decide(&claim, reading, &BTreeSet::new(), &me(B, 1));
+        let next = next.record.expect("another job");
+        let last = next.incidents.last().expect("one");
+        assert_eq!(last.failures[1].shown, "lint");
     }
 
     #[test]
@@ -860,6 +897,16 @@ mod tests {
         let green = decide(&second, GREEN, &BTreeSet::from([LATER]), &me(A, 2));
         assert_eq!(green.resolved.len(), 1);
         assert_eq!(green.resolved[0].failures, second.incidents[1].failures);
+
+        // One repaired too often to remember every merge is closed by hand.
+        let mut often = second;
+        for id in 0..30 {
+            often.incidents[0].add_merge(&format!("{id:040x}"));
+        }
+        let all = often.clone();
+        let green = decide(&often, GREEN, &all.merge_commits(), &me(A, 2));
+        assert_eq!(green.resolved.len(), 1);
+        assert_eq!(green.record.expect("kept").incidents.len(), 1);
     }
 
     #[test]
@@ -882,8 +929,9 @@ mod tests {
             red: &retried,
             keys: &keys,
         };
+        // The success of an attempt before the failed one.
         let older = Reading::Green {
-            run: 6,
+            run: 7,
             retried: false,
         };
         for reading in [again, older] {

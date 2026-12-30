@@ -362,13 +362,18 @@ fn the_stored_git_data_is_compared_once_before_and_after_a_merge() {
     assert_contains_all(
         &section(&workflow, "\n  rust-full-whole-run-git:"),
         &[
-            "programs: unit|other\n",
+            "programs: unit\n",
             "-E 'package(larch-cli) & kind(lib) & test(/::whole_run::/)'",
             "        part: [1, 2, 3]\n",
             "WHOLE_RUN_GIT_PART: ${{ matrix.part }}/${{ strategy.job-total }}\n",
-            "--partition \"hash:$WHOLE_RUN_GIT_PART\"",
+            "--partition \"slice:$WHOLE_RUN_GIT_PART\"",
             "path: ${{ runner.temp }}/whole-run-git-${{ matrix.part }}.txt\n          if-no-files-found: error\n",
-            "matrix.part == 1 }}\n",
+        ],
+    );
+    assert_contains_all(
+        &section(&workflow, "\n  rust-full-shards:"),
+        &[
+            "if: ${{ !cancelled() && env.COVERAGE_SHARD == 'other-shard-1' }}\n",
             "run: target/llvm-cov-target/debug/store-git check\n",
         ],
     );
@@ -435,7 +440,7 @@ fn the_shards_run_all_programs_that_this_run_built_and_one_report_holds_the_floo
             // Tests that share coverage files keep the report from reading one
             // file for each process.
             "LLVM_PROFILE_FILE=\"$target/larch-%4m.profraw\"",
-            "--partition \"hash:$COVERAGE_SHARD_INDEX/$COVERAGE_SHARD_COUNT\"",
+            "--partition \"slice:$COVERAGE_SHARD_INDEX/$COVERAGE_SHARD_COUNT\"",
             "uses: ./.github/actions/rust-coverage-counters\n        with:\n          source: ${{ env.COVERAGE_SHARD }}\n",
         ],
     );
@@ -1921,9 +1926,6 @@ fn the_after_merge_checks_leave_nothing_out() {
             "make --keep-going -o build-larch-cli -o test-prompt-text test-harnesses\n",
             "scripts/larch.sh generate check\n",
             "scripts/larch.sh checks contains-pins --every-pin\n",
-            "make rust-fmt\n",
-            "make rust-clippy\n",
-            "uses: EmbarkStudios/cargo-deny-action@",
             "make lint-only\n",
             "shellcheck -x --exclude=SC2329 --\n",
             "agent-lint --pedantic .\n",
@@ -1938,6 +1940,29 @@ fn the_after_merge_checks_leave_nothing_out() {
         "      - name: Run the harness of prompts and documents\n        run: make test-prompt-text\n"
     ));
     assert!(!prompts.contains(" if: ") && !prompts.contains("continue-on-error"));
+
+    // An input could turn the action into the publisher of the compile state,
+    // which checks no format.
+    let lint = section(&workflow, "\n  rust-lint:");
+    assert!(lint.ends_with(concat!(
+        "      - name: Check Rust formatting and run Clippy with warnings denied\n",
+        "        if: ${{ !cancelled() }}\n",
+        "        uses: ./.github/actions/rust-clippy\n",
+    )));
+    assert!(!lint.contains("compile-state") && !lint.contains("continue-on-error"));
+    assert!(!lint.contains("\n    if: "));
+    assert_contains_all(
+        &read(".github/actions/rust-clippy/action.yaml"),
+        &[
+            "    required: false\n    default: \"false\"\n",
+            "checks=(make --keep-going --jobs=2 --output-sync=target rust-fmt rust-clippy)\n",
+        ],
+    );
+    let deny = section(&workflow, "\n  rust-deny:");
+    assert!(deny.contains(
+        "      - name: Check Rust dependency policy\n        uses: EmbarkStudios/cargo-deny-action@"
+    ));
+    assert!(!deny.contains(" if: ") && !deny.contains("continue-on-error"));
 
     let policy = section(&read(".github/workflows/ci.yaml"), "\n  rust-full-policy:");
     assert_contains_all(
@@ -1962,7 +1987,8 @@ fn the_after_merge_checks_leave_nothing_out() {
 
     // Tools that start at once collide while they install the toolchain.
     for (id, job) in jobs(&workflow) {
-        if id == "secrets" {
+        if ["rust-deny", "secrets", "secrets-verified"].contains(&id.as_str()) {
+            assert!(!job.contains("cargo ") && !job.contains("make "), "{id}");
             continue;
         }
         let steps = job.split("\n      - ").skip(1).collect::<Vec<_>>();
@@ -1997,7 +2023,24 @@ fn a_push_to_main_runs_all_tests_of_programs_built_from_nothing() {
     for word in ["-E ", "--filter", "--skip", "--run-ignored", "event_name"] {
         assert!(!run.contains(word), "the shards leave tests out: {word}");
     }
-    assert!(run.contains("--partition \"hash:$COVERAGE_SHARD_INDEX/$COVERAGE_SHARD_COUNT\""));
+    // nextest's own configuration could leave tests out too. It orders them alone.
+    let nextest: toml::Table = read(".config/nextest.toml").parse().expect("nextest.toml");
+    let [(name, profiles)] = &nextest.iter().collect::<Vec<_>>()[..] else {
+        panic!("only profiles: {nextest:?}");
+    };
+    assert_eq!(name.as_str(), "profile");
+    for (name, profile) in profiles.as_table().expect("profiles") {
+        let profile = profile.as_table().expect(name);
+        assert_eq!(profile.keys().collect::<Vec<_>>(), ["overrides"], "{name}");
+        for row in profile["overrides"].as_array().expect("overrides") {
+            let keys = row.as_table().expect("override").keys().collect::<Vec<_>>();
+            assert_eq!(keys, ["filter", "priority"]);
+        }
+    }
+    // The step that names the heavy tests lists what its own shard ran.
+    let split = "--partition \"slice:$COVERAGE_SHARD_INDEX/$COVERAGE_SHARD_COUNT\"";
+    assert!(run.contains(split));
+    assert_eq!((shards.matches(split).count(), shards.matches("--partition").count()), (2, 2));
     assert_contains_all(&shards, &["programs: ${{ env.COVERAGE_PROGRAMS }}\n"]);
     let coverage = section(&ci, "\n  rust-coverage:");
     for job in &RUST_JOBS_OF_MAIN[..10] {
@@ -2018,7 +2061,6 @@ fn the_toolchain_is_installed_beside_other_steps() {
     let ci = read(".github/workflows/ci.yaml");
     for id in [
         "rust-full-shards",
-        "rust-full-whole-run-git",
         "rust-full-policy",
         "test-harnesses",
         "rust-full-report-programs",
@@ -2037,6 +2079,8 @@ fn the_toolchain_is_installed_beside_other_steps() {
     assert_contains_all(
         &rest,
         &[
+            // Every shard fetches it, so its size counts.
+            "! cmp -s \"$library\" \"$twin\" || ln -f \"$twin\" \"$library\"\n",
             "sha256sum toolchain.tar.zst > toolchain.sha256\n",
             "printf '%s\\n' \"$GITHUB_SHA\" > toolchain.commit\n",
             "name: rust-test-programs-toolchain\n",
@@ -2210,14 +2254,29 @@ fn the_after_merge_checks_accept_only_the_larch_of_their_commit() {
 #[test]
 fn the_after_merge_secret_scans_read_the_full_history() {
     let workflow = read(AFTER_MERGE);
-    let (_, secrets) = jobs(&workflow)
-        .into_iter()
-        .find(|(id, _)| id == "secrets")
-        .expect("secrets job");
+    let jobs = jobs(&workflow);
+    let scan = |scanner: &str| {
+        let (id, job) = jobs
+            .iter()
+            .find(|(_, job)| job.contains(scanner))
+            .unwrap_or_else(|| panic!("no job has {scanner}"));
+        // `larch red-main` reads no log of a job with this word in its name.
+        assert!(id.contains("secret"), "{id}");
+        assert!(!job.contains("continue-on-error"), "{id}");
+        assert!(
+            !job.lines()
+                .any(|line| line.starts_with("    name: ") || line.starts_with("    if: ")),
+            "{id}"
+        );
+        assert!(job.contains("          fetch-depth: 0\n"), "{id}");
+        job
+    };
+    scan("uses: ./.github/actions/gitleaks-bootstrap\n");
+    let secrets = scan("uses: trufflesecurity/trufflehog@");
     assert_contains_all(
-        &secrets,
+        secrets,
         &[
-            "          fetch-depth: 0\n",
+            "      - name: Scan the full history with TruffleHog\n        if: ${{ !cancelled() }}\n        uses: trufflesecurity/",
             "          head: ${{ github.sha }}\n",
             "          extra_args: --only-verified\n",
         ],

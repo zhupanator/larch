@@ -14,8 +14,8 @@ env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
   SEGMENT_DOWNLOAD_TIMEOUT_MINS: "2"
 
-# Pull requests share the limit on jobs at one time, so there are few jobs, and
-# each step of a job runs even when an earlier check in it failed.
+# What takes long has a machine of its own, so that the tests of `CI` end last. Each
+# step of a job runs even when an earlier check in it failed.
 jobs:
   # The one build of `larch` in the plain profile. `checks` uses it.
   build:
@@ -200,13 +200,23 @@ jobs:
         with:
           key: ${{ steps.main-cache-keys.outputs.rust-lint-deps }}
           fallback-key: ${{ steps.main-cache-keys.outputs.rust-lint-deps-fallback }}
-      - name: Check Rust formatting
-        run: make rust-fmt
-      - name: Run Clippy with warnings denied
+      # From nothing: no step here restores the compile state of main.
+      - name: Check Rust formatting and run Clippy with warnings denied
         if: ${{ !cancelled() }}
-        run: make rust-clippy
+        uses: ./.github/actions/rust-clippy
+
+  rust-deny:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            /*
+            !/larch-logs/
+          sparse-checkout-cone-mode: false
       - name: Check Rust dependency policy
-        if: ${{ !cancelled() }}
         uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa
         with:
           arguments: --locked --all-features
@@ -287,7 +297,8 @@ jobs:
         if: ${{ !cancelled() }}
         run: lintlang scan agents .claude/agents skills .claude/skills --min-severity high --fail-on fail
 
-  # Both secret scans, over every commit that main holds.
+  # The two secret scans, over every commit that main holds. `larch red-main` reads
+  # no log of a job with `secret` in its name.
   secrets:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -364,8 +375,16 @@ jobs:
           # Git can't do that for more than two parents.
           scan_history "--diff-merges=first-parent --min-parents=3 HEAD"
           printf 'seconds=%s\n' "$SECONDS" >> "$GITHUB_OUTPUT"
+
+  secrets-verified:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
       - name: Pre-pull trufflehog image (exponential-backoff retry)
-        if: ${{ !cancelled() }}
         run: |
           set -euo pipefail
           img="ghcr.io/trufflesecurity/trufflehog:3.100.1"

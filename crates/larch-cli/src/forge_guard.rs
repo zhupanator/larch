@@ -11,20 +11,20 @@
 //! guarded.
 
 use crate::programs::programs;
-use crate::{AuditEpicCommand, Domain, EpicCommand, IssueCommand};
+use crate::{AuditEpicCommand, Domain, EpicCommand, IssueCommand, later::Later};
 use larch_adapters::runtime::{Cancellation, LarchRuntime};
 use larch_core::forge::ForgeGuardError;
 use std::env;
 
 /// Return whether `domain` belongs to a forge command family that works only on GitHub.
 pub const fn forge_scoped(domain: &Domain) -> bool {
-    if let Domain::Issue(command) = domain {
+    if let Domain::Issue(Later(command)) = domain {
         return !issue_verb_ported(command);
     }
-    if let Domain::Epic(command) = domain {
+    if let Domain::Epic(Later(command)) = domain {
         return !epic_verb_ported(command);
     }
-    if let Domain::AuditEpic(command) = domain {
+    if let Domain::AuditEpic(Later(command)) = domain {
         return !audit_epic_verb_ported(command);
     }
     matches!(

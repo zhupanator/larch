@@ -243,7 +243,7 @@ fn skill_documentation_fails_closed_for_missing_symlinked_and_non_utf8_inputs() 
             "docs/skills.md: required documentation file is missing",
         ));
 
-    let symlinked = TempRepo::new();
+    let symlinked = TempRepo::with_git();
     symlinked.write("README-source.md", b"# source\n");
     fs::remove_file(symlinked.path().join("README.md")).expect("remove README");
     std::os::unix::fs::symlink("README-source.md", symlinked.path().join("README.md"))

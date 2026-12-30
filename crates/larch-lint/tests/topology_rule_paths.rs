@@ -18,7 +18,7 @@ fn write_topology(repository: &TempRepo, row: &[u8]) {
 
 #[test]
 fn accepts_a_tracked_authority_that_contains_its_value() {
-    let repository = TempRepo::new();
+    let repository = TempRepo::with_git();
     write_topology(
         &repository,
         b"# comment\n\nkey\tneedle\tcomposition\tskills/authority.md\n",
@@ -88,7 +88,7 @@ fn reports_tsv_and_path_grammar_failures() {
 
 #[test]
 fn rejects_an_authority_that_resolves_outside_the_repository() {
-    let repository = TempRepo::new();
+    let repository = TempRepo::with_git();
     let outside = tempfile::NamedTempFile::new().expect("outside authority");
     fs::write(outside.path(), b"needle\n").expect("write outside authority");
     let link = repository.path().join("skills/authority.md");

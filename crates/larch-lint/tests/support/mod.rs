@@ -104,9 +104,11 @@ impl Git for PlainFiles {
 }
 
 fn plain_root(cwd: &Path) -> Option<PathBuf> {
-    cwd.ancestors()
-        .find(|folder| folder.join(COMMITTED).is_file())
-        .map(Path::to_owned)
+    let real = |folder: &Path| folder.join(".git").exists();
+    let root = cwd
+        .ancestors()
+        .find(|folder| real(folder) || folder.join(COMMITTED).is_file())?;
+    (!real(root)).then(|| root.to_owned())
 }
 
 fn git_of(cwd: &Path) -> &'static dyn Git {
@@ -404,9 +406,12 @@ fn the_plain_listing_is_that_of_git() {
         paths.sort();
         paths
     };
-    let [plain, real] = [TempRepo::new(), TempRepo::with_git()].map(|repository| {
+    let [plain, real] = [
+        (TempRepo::new(), &PlainFiles as &dyn Git),
+        (TempRepo::with_git(), &GitCli),
+    ]
+    .map(|(repository, git)| {
         let root = repository.path().canonicalize().expect("fixture root");
-        let git = git_of(&root);
         let mut seen = vec![
             sorted(git.tracked_paths(&root)),
             sorted(git.committed_paths(&root)),

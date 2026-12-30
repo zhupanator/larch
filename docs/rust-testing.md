@@ -161,8 +161,10 @@ hook, credential, worktree, interruption, recovery, and `git fsck` fixtures.
 
 An integration test of `larch-lint` that asks what a rule says uses
 `TempRepo::new()`: a folder without a repository, whose files the helper lists
-where the lint would ask Git. A test that asks which files Git tracks, ignores or
-has in its index, or which folder is the root, uses `TempRepo::with_git()`.
+where the lint would ask Git. It lists every file and knows no `.gitignore`. A test
+that asks which files Git tracks, ignores or has in its index, what the lint does
+with a tracked symlink, which folder is the root, or how it ends when Git fails,
+uses `TempRepo::with_git()`.
 `the_plain_listing_is_that_of_git` holds the two together.
 
 ## Prepared git repositories

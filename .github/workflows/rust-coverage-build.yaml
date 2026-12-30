@@ -98,18 +98,8 @@ jobs:
           path: ~/.cache/larch-compile-state
           key: ${{ steps.main-cache-keys.outputs.compile-state }}${{ inputs.programs }}-newest
           restore-keys: ${{ steps.main-cache-keys.outputs.compile-state }}${{ inputs.programs }}-
-      # rustc compares sources, but would link an object file as it finds it. The
-      # cache action can also call a broken unpacking a miss and leave files behind.
-      - name: Remove a compile state that is not whole
+      - uses: ./.github/actions/check-compile-state
         if: steps.state.outcome != 'skipped'
-        run: |
-          set -euo pipefail
-          state="$HOME/.cache/larch-compile-state"
-          if [ -e "$state" ] && ! (cd "$state" && sha256sum --check --strict --quiet SHA256SUMS \
-            && test "$(find . -type f ! -name SHA256SUMS | wc -l)" = "$(wc -l < SHA256SUMS)"); then
-            printf '::warning::the compile state of main came broken; building without it\n'
-            rm -rf -- "$state"
-          fi
       - uses: ./.github/actions/rust-toolchain
         with:
           step: wait

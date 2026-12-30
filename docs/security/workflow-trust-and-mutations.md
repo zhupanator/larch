@@ -1016,8 +1016,9 @@ matrix cell of the three shard jobs, and the parallel `rust-full-policy` produce
 Those jobs take the programs of their own run and commit alone. The aggregate
 requires the coverage counters of each of them before it applies the combined
 line gate to one report. The builds start before the selection has decided, and
-must succeed in every mode. The aggregate also requires the doctests and the
-comparison with the installed Git. The separately required `rust-gate`
+must succeed in every mode. The aggregate also requires the doctests, the
+comparison with the installed Git, and the job that prepares the programs for the
+report, whose commit it checks. The separately required `rust-gate`
 validates lint, dependency policy, the doctests, the comparison with the
 installed Git, and the raw producer-result shape without
 waiting for `rust-coverage`; either required status fails closed. An
@@ -1030,7 +1031,8 @@ safe pull-request override because it can only force that same full path.
 ### Validation receipts
 
 `make validate` checks a commit on a developer's Mac and pushes the ref
-`refs/larch-validated/v1/<tree id>`. The receipt guards against forgetting a
+`refs/larch-validated/v1-<tests>/<tree id>`, which names the tests that ran. Only
+a receipt of all tests, `v1-all`, can answer for a pull request. The receipt guards against forgetting a
 check, not against forging one: anyone who can push to the repository can write
 such a ref for any tree. It is no evidence against a malicious author, and no
 reader may treat it as such.

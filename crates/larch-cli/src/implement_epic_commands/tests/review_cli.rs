@@ -2977,57 +2977,67 @@ pub(super) mod review_cli_tests {
     /// or without: a new session answers, on the PR before its answer.
     #[test]
     fn a_local_answer_of_an_unverified_session_is_answered_again() {
-        for kind in GITHUB {
-            for (recorded, lost) in [(true, false), (false, false), (true, true)] {
-                let setup = setup(kind);
-                let clone = setup.clone();
-                let pr = setup.prs[0].clone();
-                let mut args = setup.args(&clone, "review", "1");
-                let carried = ["session-codex.md".to_owned()];
-                if recorded && !lost {
-                    setup.step_file("session-codex.md", &format!("{THREAD}\n"));
-                    write_carried(&setup.dir(), &carried).expect("carried");
-                    let outcome = setup.outcome(&args);
-                    assert_eq!(last(&outcome), "wrote findings-1-codex.md");
-                    let resumed = format!("exec resume {THREAD} ");
-                    assert!(setup.last_codex_call().starts_with(&resumed));
-                } else {
-                    setup.prepare_codex(false);
-                    write_carried(&setup.dir(), &carried).expect("carried");
-                }
-                let writer = ".findings-1-codex.md.writer";
-                assert_eq!(read(&setup.dir(), writer), format!("codex {THREAD}\n"));
-                if !recorded {
-                    fs::remove_file(setup.dir().join(writer)).expect("no record");
-                }
-                if lost {
-                    setup.step_file(".session-codex.lost", &format!("{THREAD}\n"));
-                }
+        local_answered_again(true, false);
+    }
 
-                setup.thread(OTHER);
-                args.post = Some(pr.clone());
-                args.attempt = Some("2".to_owned());
-                let outcome = setup.outcome(&args);
-                let aside = format!(".findings-1-codex.md.set-aside-{THREAD}");
-                assert_eq!(
-                    outcome.lines[0],
-                    format!(
-                        "set aside findings-1-codex.md as {aside}: session {THREAD} wrote it, the PR's is none yet"
-                    )
-                );
-                assert_eq!(last(&outcome), "wrote findings-1-codex.md");
-                assert!(!setup.last_codex_call().starts_with("exec resume"));
-                assert!(setup.dir().join(&aside).exists());
-                assert_eq!(read(&setup.dir(), writer), format!("codex {OTHER}\n"));
-                let bodies = setup.round_bodies(&pr);
-                assert_eq!(bodies.len(), 2, "{bodies:?}");
-                assert!(
-                    bodies[0].contains("session-codex-1.md") && bodies[0].contains(OTHER),
-                    "{bodies:?}"
-                );
-                assert!(bodies[1].contains("findings-1-codex.md"), "{bodies:?}");
-            }
+    #[test]
+    fn a_local_answer_with_no_record_of_its_writer_is_answered_again() {
+        local_answered_again(false, false);
+    }
+
+    #[test]
+    fn a_local_answer_of_a_lost_session_is_answered_again() {
+        local_answered_again(true, true);
+    }
+
+    fn local_answered_again(recorded: bool, lost: bool) {
+        let setup = setup(ForgeKind::GitHub);
+        let clone = setup.clone();
+        let pr = setup.prs[0].clone();
+        let mut args = setup.args(&clone, "review", "1");
+        let carried = ["session-codex.md".to_owned()];
+        if recorded && !lost {
+            setup.step_file("session-codex.md", &format!("{THREAD}\n"));
+            write_carried(&setup.dir(), &carried).expect("carried");
+            let outcome = setup.outcome(&args);
+            assert_eq!(last(&outcome), "wrote findings-1-codex.md");
+            let resumed = format!("exec resume {THREAD} ");
+            assert!(setup.last_codex_call().starts_with(&resumed));
+        } else {
+            setup.prepare_codex(false);
+            write_carried(&setup.dir(), &carried).expect("carried");
         }
+        let writer = ".findings-1-codex.md.writer";
+        assert_eq!(read(&setup.dir(), writer), format!("codex {THREAD}\n"));
+        if !recorded {
+            fs::remove_file(setup.dir().join(writer)).expect("no record");
+        }
+        if lost {
+            setup.step_file(".session-codex.lost", &format!("{THREAD}\n"));
+        }
+
+        setup.thread(OTHER);
+        args.post = Some(pr.clone());
+        args.attempt = Some("2".to_owned());
+        let outcome = setup.outcome(&args);
+        let aside = format!(".findings-1-codex.md.set-aside-{THREAD}");
+        assert_eq!(
+            outcome.lines[0],
+            format!(
+                "set aside findings-1-codex.md as {aside}: session {THREAD} wrote it, the PR's is none yet"
+            )
+        );
+        assert_eq!(last(&outcome), "wrote findings-1-codex.md");
+        assert!(!setup.last_codex_call().starts_with("exec resume"));
+        assert!(setup.dir().join(&aside).exists());
+        assert_eq!(read(&setup.dir(), writer), format!("codex {OTHER}\n"));
+        let bodies = setup.round_bodies(&pr);
+        assert_eq!(bodies.len(), 2, "{bodies:?}");
+        assert!(
+            bodies[0].contains("session-codex-1.md") && bodies[0].contains(OTHER),
+            "{bodies:?}"
+        );
+        assert!(bodies[1].contains("findings-1-codex.md"), "{bodies:?}");
     }
 
     /// #9786: a recorded failure stays, whatever the session is: a carried one
@@ -4689,38 +4699,45 @@ pub(super) mod review_cli_tests {
     /// #9181 acceptance 6: a first call whose read-back finds another run's
     /// session sets its own answer aside and fails for its retry.
     #[test]
-    fn a_first_answer_beside_another_runs_session_is_set_aside() {
-        for kind in KINDS {
-            let setup = setup(kind);
-            let clone = setup.clone();
-            let pr = setup.prs[0].clone();
-            let mut args = setup.args(&clone, "review", "1");
-            args.post = Some(pr.clone());
-            // A first call whose read-back finds another run's session:
-            // its answer set aside, exit 2; the retry answers in that one.
-            setup.post_first(&pr, "session-codex.md", &format!("{OTHER}\n"));
-            args.round = Some("4".to_owned());
-            args.attempt = Some("1".to_owned());
-            let outcome = setup.outcome(&args);
-            assert_eq!(outcome.code, 2, "{:?}", outcome.lines);
-            assert_eq!(
-                last(&outcome),
-                format!(
-                    "failed set aside findings-4-codex.md as .findings-4-codex.md.set-aside-{THREAD}: session {THREAD} wrote it, the PR's is {OTHER}"
-                )
-            );
-            assert_eq!(setup.on_pr(&pr, "findings-4-codex.md"), 0);
-            setup.thread(OTHER);
-            args.attempt = Some("2".to_owned());
-            let outcome = setup.outcome(&args);
-            assert_eq!(last(&outcome), "wrote findings-4-codex.md");
-            assert!(
-                setup
-                    .last_codex_call()
-                    .starts_with(&format!("exec resume {OTHER} "))
-            );
-            assert_eq!(setup.on_pr(&pr, "findings-4-codex.md"), 1);
-        }
+    fn a_first_answer_beside_another_runs_session_is_set_aside_on_github() {
+        first_answer_set_aside(ForgeKind::GitHub);
+    }
+
+    #[test]
+    fn a_first_answer_beside_another_runs_session_is_set_aside_on_gitlab() {
+        first_answer_set_aside(ForgeKind::GitLab);
+    }
+
+    fn first_answer_set_aside(kind: ForgeKind) {
+        let setup = setup(kind);
+        let clone = setup.clone();
+        let pr = setup.prs[0].clone();
+        let mut args = setup.args(&clone, "review", "1");
+        args.post = Some(pr.clone());
+        // A first call whose read-back finds another run's session:
+        // its answer set aside, exit 2; the retry answers in that one.
+        setup.post_first(&pr, "session-codex.md", &format!("{OTHER}\n"));
+        args.round = Some("4".to_owned());
+        args.attempt = Some("1".to_owned());
+        let outcome = setup.outcome(&args);
+        assert_eq!(outcome.code, 2, "{:?}", outcome.lines);
+        assert_eq!(
+            last(&outcome),
+            format!(
+                "failed set aside findings-4-codex.md as .findings-4-codex.md.set-aside-{THREAD}: session {THREAD} wrote it, the PR's is {OTHER}"
+            )
+        );
+        assert_eq!(setup.on_pr(&pr, "findings-4-codex.md"), 0);
+        setup.thread(OTHER);
+        args.attempt = Some("2".to_owned());
+        let outcome = setup.outcome(&args);
+        assert_eq!(last(&outcome), "wrote findings-4-codex.md");
+        assert!(
+            setup
+                .last_codex_call()
+                .starts_with(&format!("exec resume {OTHER} "))
+        );
+        assert_eq!(setup.on_pr(&pr, "findings-4-codex.md"), 1);
     }
 
     /// #9181 acceptance 7: with the PR's comments unreadable, a resumed
@@ -5241,8 +5258,12 @@ pub(super) mod review_cli_tests {
     }
 
     #[test]
-    fn a_kept_answer_settles_an_inputs_post_listed_late_in_a_continuation() {
+    fn a_kept_answer_settles_an_inputs_post_listed_late_in_a_continuation_on_github() {
         inputs_post_settled(ForgeKind::GitHub, true);
+    }
+
+    #[test]
+    fn a_kept_answer_settles_an_inputs_post_listed_late_in_a_continuation_on_gitlab() {
         inputs_post_settled(ForgeKind::GitLab, true);
     }
 
@@ -6479,15 +6500,8 @@ pub(super) mod review_cli_tests {
         let setup = setup(kind);
         let clone = setup.clone();
         let pr = setup.prs[0].clone();
-        let mut args = setup.args(&clone, "review", "1");
-        args.post = Some(pr.clone());
         let first = one_turn_total("review", "1", 1);
-        if kind == ForgeKind::GitHub {
-            let posted = setup.outcome(&args).lines;
-            assert!(posted.contains(&format!("posted {first}")), "{posted:?}");
-        } else {
-            setup.prepare_codex(true);
-        }
+        setup.prepare_codex(true);
 
         let run_b = setup.successor("run-b");
         let fetched = setup.fetch_into(&run_b);
@@ -6957,6 +6971,25 @@ pub(super) mod review_cli_tests {
         assert_eq!(last(&round("4")), "wrote findings-4-codex.md");
         setup.usage(&turn(160, 0, 16));
         assert_eq!(last(&round("5")), "wrote findings-5-codex.md");
+        assert_eq!(
+            counts(&setup),
+            [
+                ["≥0", "≥0"],
+                ["150", "15"],
+                ["≥0", "≥0"],
+                ["≥0", "≥0"],
+                ["10", "1"],
+            ]
+        );
+    }
+
+    #[test]
+    fn a_failure_counts_nothing_and_a_new_thread_its_whole_first_total() {
+        let setup = setup(ForgeKind::GitHub);
+        let clone = setup.clone();
+        let round = |n: &str| setup.outcome(&setup.args(&clone, "review", n));
+        setup.usage(&turn(160, 0, 16));
+        assert_eq!(last(&round("5")), "wrote findings-5-codex.md");
         // A failure before any turn, in the thread that has a baseline.
         setup.exits("codex", 1, "no such model");
         assert_eq!(last(&round("6")), "failed exit 1: no such model");
@@ -6970,23 +7003,15 @@ pub(super) mod review_cli_tests {
         .expect("thread");
         setup.usage(&turn(120, 0, 12));
         assert_eq!(last(&round("7")), "wrote findings-7-codex.md");
+        assert_eq!(counts(&setup), [["160", "16"], ["0", "0"], ["120", "12"]]);
+    }
+
+    /// The input and the output tokens of each call's row.
+    fn counts(setup: &Setup) -> Vec<[String; 2]> {
         let rows = setup.rows();
-        let counts: Vec<[&str; 2]> = rows
-            .iter()
-            .map(|row| [row["input"].as_str(), row["output"].as_str()])
-            .collect();
-        assert_eq!(
-            counts,
-            [
-                ["≥0", "≥0"],
-                ["150", "15"],
-                ["≥0", "≥0"],
-                ["≥0", "≥0"],
-                ["10", "1"],
-                ["0", "0"],
-                ["120", "12"],
-            ]
-        );
+        rows.iter()
+            .map(|row| [row["input"].clone(), row["output"].clone()])
+            .collect()
     }
 
     /// #9783 acceptance 1: a reviewer's own check and one it stands in for
@@ -7834,15 +7859,43 @@ pub(super) mod review_cli_tests {
 
             // A key that is the session's own id: no call, no row, no post.
             args.round = Some("3".to_owned());
-            let state = || (setup.rows(), setup.bodies(&setup.prs[0]));
+            let started = setup.record.with_extension("started");
+            let state = || {
+                let started = fs::read_to_string(&started).expect("the calls started");
+                (started, setup.rows(), setup.bodies(&setup.prs[0]))
+            };
             let before = state();
+            assert_eq!(before.0.lines().count(), 2, "{}", before.0);
             let refused = try_call(&setup.world, &setup.programs, THREAD, &args);
             assert_eq!(
                 refused.expect_err("refused"),
                 "the id of the session to resume holds the call's key"
             );
             assert_eq!(state(), before);
+            no_sentinel(&setup.world, &said);
+        }
+    }
 
+    /// #9785 acceptance 1 to 3: a call that fails, the lost session's among
+    /// them, and its retry in a new one have Codex' key where there is one.
+    #[test]
+    fn a_failed_call_and_its_retry_have_codexs_key() {
+        use super::super::spied_clis::{OPENAI, Spied, call, no_sentinel};
+        let openai = ("OPENAI_API_KEY", OPENAI);
+        for kind in GITHUB {
+            let setup = setup(kind);
+            let clone = setup.clone();
+            let mut said = Vec::new();
+            let mut run = |key: &str, args: &ReviewCliArgs| {
+                let outcome = call(&setup.world, &setup.programs, key, args);
+                said.extend(outcome.lines.clone());
+                last(&outcome).to_owned()
+            };
+            setup.prepare_codex(true);
+            let mut args = setup.args(&clone, "review", "3");
+            args.post = Some(setup.prs[0].clone());
+            let spied = Spied::default();
+            spied.on(&setup.programs, "codex");
             let out = "Not logged in";
             for (error, key, why) in [
                 (out, OPENAI, "not logged in (codex): OPENAI_API_KEY"),

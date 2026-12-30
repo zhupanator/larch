@@ -189,6 +189,7 @@ impl Rule for WorkspaceDependencyPolicyRule {
 impl Rule for TestLayoutRule {
     fn name(&self) -> &'static str { TEST_LAYOUT_NAME }
     fn description(&self) -> &'static str { TEST_LAYOUT_DESCRIPTION }
+    fn checks_each_file_alone(&self) -> bool { true }
 
     fn check(&self, repository: &Repository) -> Result<RuleOutput, LintError> {
         let selector = PathSelector::new(RUST_SOURCES, &[])?;

@@ -130,7 +130,7 @@ WHOLE_RUN_GIT := $(CURDIR)/target/whole-run-git.txt
 store-whole-run-git check-whole-run-git:
 	mkdir -p target
 	rm -f "$(WHOLE_RUN_GIT)"
-	LARCH_COLLECT_GIT="$(WHOLE_RUN_GIT)" cargo test --quiet --locked --package larch-cli --bin larch whole_run
+	LARCH_COLLECT_GIT="$(WHOLE_RUN_GIT)" cargo test --quiet --locked --package larch-cli --lib whole_run
 	cargo run --quiet --locked --package larch-test-support --bin store-git -- \
 		whole-run $(if $(filter store%,$@),write,check) "$(WHOLE_RUN_GIT)"
 
@@ -155,14 +155,17 @@ VALIDATE_PINS := crates/larch-validate/src/pins.rs .github/workflows/requirement
 VALIDATE_TOOLS = $(HOME)/.cache/larch-validate/tools/$$(cat $(VALIDATE_PINS) | cksum | cut -d' ' -f1)
 VALIDATE_RUN = LARCH_VALIDATE_TOOLS="$(VALIDATE_TOOLS)" PATH="$(VALIDATE_TOOLS)/bin:$$PATH" $(VALIDATE_DRIVER)
 
-$(VALIDATE_DRIVER): $(wildcard crates/larch-validate/src/*.rs) crates/larch-core/src/credential_names.rs crates/larch-core/data/credential-names.mk rust-toolchain.toml
+# TESTS=all takes the tests too that are left to GitHub.
+VALIDATE_TESTS = $(if $(TESTS),--tests $(TESTS))
+
+$(VALIDATE_DRIVER): $(wildcard crates/larch-validate/src/*.rs) crates/larch-validate/test-sets.tsv crates/larch-core/src/credential_names.rs crates/larch-core/data/credential-names.mk rust-toolchain.toml
 	@mkdir -p target/validate
 	@rustc --edition=2024 --crate-name larch_validate crates/larch-validate/src/main.rs -o $(VALIDATE_DRIVER).$$PPID && mv $(VALIDATE_DRIVER).$$PPID $(VALIDATE_DRIVER)
 
 # Start in the background, or join an equal request. ARGS takes `--measure`,
 # `--threads N` and `--progress DIR`.
 validate: $(VALIDATE_DRIVER)
-	@$(VALIDATE_RUN) start $(if $(PR),--pr $(PR)) $(ARGS)
+	@$(VALIDATE_RUN) start $(if $(PR),--pr $(PR)) $(VALIDATE_TESTS) $(ARGS)
 
 # A branch from before #10056 took the watcher of pull requests out still starts
 # its supervisor, which runs this target of main every 30 s and never ends by
@@ -179,14 +182,14 @@ validate-watch-worker:
 	fi
 
 validate-wait: $(VALIDATE_DRIVER)
-	@$(VALIDATE_RUN) wait
+	@$(VALIDATE_RUN) wait $(VALIDATE_TESTS)
 
 validate-tools: $(VALIDATE_DRIVER)
 	@$(VALIDATE_RUN) tools
 
 # For use while working. It gives no receipt.
 validate-quick: $(VALIDATE_DRIVER)
-	@$(VALIDATE_RUN) quick
+	@$(VALIDATE_RUN) quick $(VALIDATE_TESTS)
 
 # THE way to start a whole test binary, a suite or a loop of runs on a Mac
 # (docs/heavy-runs.md): NAME=unit RUN='cargo test ...', and LIMIT=<seconds> to
@@ -253,19 +256,19 @@ test-harnesses: test-harnesses-1
 test-harnesses-1: test-hook-anti-read-poll test-prompt-template-invariants test-gate-b-apply-mode test-read-result-env test-token-vendor-scrapers test-external-tool-registry test-resolve-upstream-larch-repo test-cache-root-validation test-architectural-guidelines-step test-check-stale-plugin oos-disposition-gate-bash-harness write-final-report-bash-harness step-7a-bash-harness test-prompt-text flush-execution-issues-bash-harness test-fluff-analysis-corpus
 
 test-redact:
-	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --bin larch redact_commands::tests
+	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --lib redact_commands::tests
 
 test-scrub-log-secrets:
-	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --bin larch redact_commands::tests
+	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --lib redact_commands::tests
 
 test-redact-tmpdir-paths:
-	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --bin larch redact_commands::tests
+	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --lib redact_commands::tests
 
 test-reviewer-prune:
 	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --test integration review_commands::reviewer_prune
 
 test-lib-prune-decision:
-	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --bin larch review_core_commands
+	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --lib review_core_commands
 	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --test integration review_core_contract::
 
 test-append-tool-failure:
@@ -278,16 +281,16 @@ test-collect-agent-results:
 	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --test integration collector_commands::
 
 test-analyze:
-	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --bin larch analyze_issues_commands
+	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --lib analyze_issues_commands
 
 test-fluff-analysis:
-	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --bin larch fluff_analysis_commands::tests
+	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --lib fluff_analysis_commands::tests
 
 test-difficulty-calibration:
 	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --test integration difficulty_commands::
 
 test-voter-calibration:
-	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --bin larch voter_calibration_commands::tests
+	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --lib voter_calibration_commands::tests
 
 test-fluff-analysis-corpus:
 	$(HARNESS_MARK) --label $@ -- bash skills/fluff-analysis/scripts/test-fluff-analysis-corpus.sh
@@ -320,7 +323,7 @@ test-plan-review-scope-anchor:
 	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --test integration plan_review_loop_commands::tests::utility_and_persistence
 
 test-lib-scope-anchor-handoff:
-	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --bin larch rendering_commands::tests
+	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --lib rendering_commands::tests
 
 test-check-stale-plugin:
 	$(HARNESS_MARK) --label $@ -- bash scripts/test-check-stale-plugin.sh
@@ -330,16 +333,16 @@ test-cache-root-validation:
 	$(HARNESS_MARK) --label $@ -- bash scripts/test-cache-root-validation.sh
 
 test-finalize-sanity-check:
-	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --bin larch implement_finalize_commands::tests
+	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --lib implement_finalize_commands::tests
 
 test-token-tally:
-	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --bin larch in_process_tests::token::
+	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --lib in_process_tests::token::
 
 test-token-ledger:
-	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --bin larch in_process_tests::token::
+	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --lib in_process_tests::token::
 
 test-token-report:
-	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --bin larch in_process_tests::token::
+	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --lib in_process_tests::token::
 	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --test integration token_commands::report_
 
 test-token-report-dedup:
@@ -352,7 +355,7 @@ test-render-cost-line-realism:
 	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-core --test integration token_cost::
 
 test-token-report-summary-format:
-	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --bin larch in_process_tests::token::report_renders_recorded_json_markdown_and_compact_modes
+	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --lib in_process_tests::token::report_renders_recorded_json_markdown_and_compact_modes
 
 test-timing-ledger:
 	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --test integration timing::
@@ -373,7 +376,7 @@ test-token-vendor-scrapers:
 
 test-token-claude-source:
 	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --test integration token_commands::claude_source_
-	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --bin larch in_process_tests::token::claude_source_
+	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --lib in_process_tests::token::claude_source_
 
 test-verify-skill-called:
 	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --test integration -- developer_tooling_commands::verify_skill_called
@@ -398,12 +401,12 @@ test-release-set-version:
 	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --test integration release_version::
 
 test-release-finish:
-	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --bin larch release_publish::tests
+	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --lib release_publish::tests
 
 # This Rust-only entry point is a standalone alias, not a test-harnesses
 # prerequisite.
 test-promote-release:
-	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --bin larch release_publish::tests::promotion
+	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --lib release_publish::tests::promotion
 
 
 test-git-push:
@@ -422,7 +425,7 @@ test-design-structure:
 
 test-design-pause-resume:
 	$(HARNESS_MARK) --label $@ -- cargo test --quiet --locked --package larch-core --lib design::pause::
-	$(HARNESS_MARK) --label $@ -- cargo test --quiet --locked --package larch-cli --bin larch design_pause_commands::
+	$(HARNESS_MARK) --label $@ -- cargo test --quiet --locked --package larch-cli --lib design_pause_commands::
 
 test-decompose-panel-dispatch:
 	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --test integration decompose::panel_
@@ -434,32 +437,32 @@ test-decompose-file-issues:
 	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --test integration decompose::
 
 test-design-step2b-drafter:
-	$(HARNESS_MARK) --label $@ -- cargo test --quiet --locked --package larch-cli --bin larch design_step2b_commands::
+	$(HARNESS_MARK) --label $@ -- cargo test --quiet --locked --package larch-cli --lib design_step2b_commands::
 
 test-design-driver:
-	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --bin larch design_step1_commands::tests
+	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --lib design_step1_commands::tests
 
 test-design-clarify:
-	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --bin larch clarify_orchestrator::tests
+	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --lib clarify_orchestrator::tests
 
 test-design-publish:
 	$(HARNESS_MARK) --label $@ -- cargo test --quiet --locked --package larch-core --lib design::publish::
-	$(HARNESS_MARK) --label $@ -- cargo test --quiet --locked --package larch-cli --bin larch design_publish_commands::
+	$(HARNESS_MARK) --label $@ -- cargo test --quiet --locked --package larch-cli --lib design_publish_commands::
 	$(HARNESS_MARK) --label $@ -- cargo test --quiet --locked --package larch-cli --test integration design_publish_parity::
 
 test-design-postplan-emit:
-	$(HARNESS_MARK) --label $@ -- cargo test --quiet --locked --package larch-cli --bin larch design_step2b_commands::
+	$(HARNESS_MARK) --label $@ -- cargo test --quiet --locked --package larch-cli --lib design_step2b_commands::
 
 test-read-result-env:
 	$(HARNESS_MARK) --label $@ -- bash scripts/test-read-result-env.sh
 
 test-invoke-plan-validator:
-	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --bin larch plan_quality_commands::tests
+	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --lib plan_quality_commands::tests
 
 test-file-design-oos:
 	$(HARNESS_MARK) --label $@ -- cargo test --locked -p larch-core --lib design::oos
-	$(HARNESS_MARK) --label $@ -- cargo test --locked -p larch-cli --bin larch design_oos_commands
-	$(HARNESS_MARK) --label $@ -- cargo test --locked -p larch-cli --bin larch design_settle_commands
+	$(HARNESS_MARK) --label $@ -- cargo test --locked -p larch-cli --lib design_oos_commands
+	$(HARNESS_MARK) --label $@ -- cargo test --locked -p larch-cli --lib design_settle_commands
 
 # Rust-owned design log-publish (#8592); archive selection filter coverage.
 test-design-log-publish:
@@ -475,23 +478,23 @@ test-gate-b-apply-mode:
 	$(HARNESS_MARK) --label $@ -- bash skills/design/scripts/test-gate-b-apply-mode.sh
 
 test-trailer-helpers:
-	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --bin larch plan_quality_commands::tests
+	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --lib plan_quality_commands::tests
 
 test-emit-design-plan-preview:
 	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --test integration plan_review_loop_commands::tests::preview_and_finalize
 test-check-plan-size:
-	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --bin larch plan_quality_commands::tests
+	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --lib plan_quality_commands::tests
 
 test-auto-fix-plan-commands:
 	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --test integration plan_quality_coverage::auto_fix
 
 
 test-parse-plan-commands:
-	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --bin larch plan_quality_commands::tests
+	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --lib plan_quality_commands::tests
 
 
 test-validate-plan-commands:
-	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --bin larch plan_quality_commands::tests
+	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --lib plan_quality_commands::tests
 
 test-tally-plan-review:
 	$(HARNESS_MARK) --label $@ -- cargo test --quiet --locked --package larch-cli --test integration plan_review_commands::tests::degraded_tally_modes_preserve_the_frozen_contract
@@ -542,7 +545,7 @@ test-finalize-plan:
 	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --test integration plan_review_loop_commands::tests::preview_and_finalize
 
 test-step0b-router-flag-recovery:
-	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --bin larch design_commands::tests
+	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --lib design_commands::tests
 
 # This Rust-only entry point is a standalone alias, not a test-harnesses
 # prerequisite.
@@ -563,7 +566,7 @@ test-implement-structure:
 
 
 # Behavioral authority moved to Rust with #8178: the five `oos` verbs are
-# covered by `cargo test --package larch-cli --bin larch oos_commands` and
+# covered by `cargo test --package larch-cli --lib oos_commands` and
 # `cargo test --package larch-core --lib issue::oos`, which the Rust CI job
 # already runs. This aggregate keeps the delegation smoke.
 test-oos-disposition-gate: oos-disposition-gate-bash-harness
@@ -593,7 +596,7 @@ test-prompt-text:
 # Focused Rust aliases for the Rust-owned harness. The
 # rust-full-shards jobs own their complete CI coverage.
 test-run-step2-dispatch:
-	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --bin larch implement_step2_commands::commands_tests::run_dispatch
+	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --lib implement_step2_commands::commands_tests::run_dispatch
 
 test-step2-dispatch:
 	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --test integration implement_step2_dispatch::
@@ -613,7 +616,7 @@ test-stall-recovery-report-3:
 	$(HARNESS_MARK) --label $@ -- cargo test --locked -p larch-adapters stall_recovery
 
 test-stall-recovery-report-4:
-	$(HARNESS_MARK) --label $@ -- cargo test --locked -p larch-cli --bin larch stall_recovery_file_report::tests
+	$(HARNESS_MARK) --label $@ -- cargo test --locked -p larch-cli --lib stall_recovery_file_report::tests
 
 test-stall-recovery-report-5:
 	$(HARNESS_MARK) --label $@ -- cargo test --locked -p larch-cli --test integration stall_recovery_reporting::file_report_honors_the_test_mutation_deny_before_github_setup
@@ -624,7 +627,7 @@ test-resolve-upstream-larch-repo:
 # This Rust-only entry point is a standalone alias, not a test-harnesses
 # prerequisite.
 test-step-18b-final-report:
-	$(HARNESS_MARK) --label $@ -- cargo test -p larch-cli --bin larch final_report_commands
+	$(HARNESS_MARK) --label $@ -- cargo test -p larch-cli --lib final_report_commands
 
 # This Rust-only entry point is a standalone alias, not a test-harnesses
 # prerequisite.
@@ -661,21 +664,21 @@ test-run-external-agent-args:
 	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --test integration agent_commands::run_external_agent_rejects_invalid_arguments_before_creating_sidecars
 
 test-implement-finalize:
-	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --bin larch implement_finalize_commands::tests
+	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --lib implement_finalize_commands::tests
 
 test-implement-bootstrap:
-	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --bin larch implement_bootstrap_continuation::tests
+	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --lib implement_bootstrap_continuation::tests
 	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --test integration clean_install::bootstrap_invoke_clean_install_runs_native_plan_coder_and_tail
 
 test-implement-bootstrap-invoke:
-	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --bin larch bootstrap_commands::tests
+	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --lib bootstrap_commands::tests
 	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --test integration clean_install::bootstrap_invoke_stdout_is_pinned_for_fresh_and_resume_paths
 
 test-parse-bootstrap-routing-envelope:
-	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --bin larch bootstrap_commands::tests
+	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --lib bootstrap_commands::tests
 
 # Behavioral authority moved to Rust with #8176: the verbs are covered by
-# `cargo test --package larch-cli --bin larch execution_issue_commands`, which
+# `cargo test --package larch-cli --lib execution_issue_commands`, which
 # the Rust CI job already runs. This aggregate keeps the delegation smoke.
 test-flush-execution-issues: flush-execution-issues-bash-harness
 
@@ -693,7 +696,7 @@ step-7a-bash-harness:
 
 
 test-post-tracking-issue:
-	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --bin larch post_issue_
+	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --lib post_issue_
 
 test-commit-implementation:
 	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --test integration implement_commit_route::commit_
@@ -721,10 +724,10 @@ write-final-report-bash-harness:
 	$(HARNESS_MARK) --label $@ -- bash skills/implement/scripts/test-write-final-report.sh
 
 test-token-cost:
-	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --bin larch in_process_tests::token::cost_and_render_cost_line_preserve_cli_contracts
+	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --lib in_process_tests::token::cost_and_render_cost_line_preserve_cli_contracts
 
 test-render-cost-line:
-	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --bin larch in_process_tests::token::cost_and_render_cost_line_preserve_cli_contracts
+	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --lib in_process_tests::token::cost_and_render_cost_line_preserve_cli_contracts
 
 test-harness-shards-coverage:
 	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-lint --test integration harness_shards::
@@ -739,7 +742,7 @@ test-gather-context:
 	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --test integration review_commands::gather_context
 
 test-review-core:
-	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --bin larch review_core_commands
+	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --lib review_core_commands
 	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --test integration review_core_contract::
 
 test-dispatch-panel-core:
@@ -846,13 +849,13 @@ test-larch-logs-batches:
 	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --test integration run_log_entry::
 
 test-compose-plan-goals-test:
-	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --bin larch plan_quality_commands::tests
+	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --lib plan_quality_commands::tests
 
 test-compose-collector-failure-log:
 	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --test integration agent_commands::compose_collector_failure_log_redacts_and_writes_sections
 
 test-compute-pr-line-counts:
-	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --bin larch token_commands::tests::pr_line_fetch_aggregates_the_typed_service_response
+	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --lib token_commands::tests::pr_line_fetch_aggregates_the_typed_service_response
 
 test-compose-review-findings:
 	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --test integration review_compose_contract::
@@ -964,41 +967,41 @@ setup:
 .PHONY: test-design-stage-terminal-state test-design-failure-report test-design-step-final-summary test-design-step3-review test-design-step3b-tail test-design-step3b-entry test-design-step3-entry test-design-small-session-entries test-design-step0-init test-design-step5c test-design-step6 test-design-step-validator-autofix
 
 test-design-stage-terminal-state:
-	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --bin larch design_terminal_commands::tests
+	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --lib design_terminal_commands::tests
 
 test-design-failure-report:
-	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --bin larch design_terminal_commands::tests
+	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --lib design_terminal_commands::tests
 
 test-design-step-final-summary:
-	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --bin larch design_terminal_commands::tests
+	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --lib design_terminal_commands::tests
 
 test-design-step3-review:
 	$(HARNESS_MARK) --label $@-rust -- cargo test --locked --package larch-cli --test integration plan_review_loop_commands::tests::normalize
-	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --bin larch plan_review_step3_review::
+	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --lib plan_review_step3_review::
 
 test-design-step3b-tail:
-	$(HARNESS_MARK) --label $@ -- cargo test --quiet --locked --package larch-cli --bin larch design_step3_commands::
+	$(HARNESS_MARK) --label $@ -- cargo test --quiet --locked --package larch-cli --lib design_step3_commands::
 
 test-design-step3b-entry:
-	$(HARNESS_MARK) --label $@ -- cargo test --quiet --locked --package larch-cli --bin larch design_step2b_commands::
+	$(HARNESS_MARK) --label $@ -- cargo test --quiet --locked --package larch-cli --lib design_step2b_commands::
 
 test-design-step3-entry:
-	$(HARNESS_MARK) --label $@ -- cargo test --quiet --locked --package larch-cli --bin larch design_step3_commands::
+	$(HARNESS_MARK) --label $@ -- cargo test --quiet --locked --package larch-cli --lib design_step3_commands::
 
 test-design-small-session-entries:
 	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --test integration plan_review_loop_commands::tests::normalize_and_session_entry
 
 test-design-step0-init:
-	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --bin larch design_step0_commands::tests
+	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --lib design_step0_commands::tests
 
 test-design-step5c:
-	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --bin larch design_finalize_commands::tests
+	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --lib design_finalize_commands::tests
 
 test-design-step6:
-	$(HARNESS_MARK) --label $@-rust -- cargo test --locked --package larch-cli --bin larch design_finalize_commands::tests
+	$(HARNESS_MARK) --label $@-rust -- cargo test --locked --package larch-cli --lib design_finalize_commands::tests
 
 test-design-step-validator-autofix:
 	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --test integration plan_quality_coverage::validator_autofix
 
 test-design-step1d5:
-	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --bin larch design_step1_commands::tests
+	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --lib design_step1_commands::tests

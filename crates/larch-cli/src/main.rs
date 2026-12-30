@@ -12,11 +12,13 @@ use std::{
     time::Duration,
 };
 
+use crate::object_store_commands::GcsArguments;
 use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
-use larch_cli::object_store_commands::{self, GcsArguments};
 use larch_core::{ChangeKind, RepositoryStatus, StatusOptions, private_atomic_write};
 
 use crate::{argparse_compat::python_io_error, implement_epic_commands::programs};
+
+extern crate self as larch_cli;
 
 mod accounts_commands;
 mod admission_commands;
@@ -60,6 +62,7 @@ mod collector_commands;
 mod commands;
 mod debate_commands;
 mod debate_publication_commands;
+pub mod debate_state;
 mod decompose_commands;
 mod design_commands;
 mod design_dialectic_commands;
@@ -80,6 +83,7 @@ mod diagram_commands;
 mod difficulty_calibration_commands;
 mod difficulty_commands;
 mod dirty_tree_commands;
+pub mod object_store_commands;
 // Naming it links the guard that fails a unit test which starts a program.
 #[cfg(test)]
 use larch_unit_test_starts as _;
@@ -5305,7 +5309,14 @@ fn arguments() -> Result<Vec<OsString>, String> {
     Ok(given)
 }
 
-fn main() -> ExitCode {
+/// Run larch. `projection` and `source` are the release commits that the
+/// executable was built with.
+///
+/// # Panics
+///
+/// Panics if clap contradicts itself, and at a second call in one process.
+pub fn main(projection: Option<&'static str>, source: Option<&'static str>) -> ExitCode {
+    implement_epic_commands::version::set_built(projection, source);
     let metadata = larch_adapters::build_metadata();
     let arguments = match arguments() {
         Ok(arguments) => arguments,

@@ -162,7 +162,7 @@ There are four pre-commit-driven paths:
   `Main cache publication` workflow: it populates exact cache misses but does
   not rerun tests, coverage, or secret scans. It runs Clippy only to compile
   the lint dependencies on a miss. The `Main compile state` workflow also runs
-  then, and saves what rustc remembers of main's test programs after each merge that changes them.
+  then, and saves what rustc remembers of main's test programs, and Clippy's of its crates, after each merge that changes them. When a pull request selects all Rust checks, its `rust-lint` starts from it. In that mode, with a state or without, `rust-lint` checks again from nothing when a check fails.
   Its cache inventory and
   candidate-verification boundary are documented in
   [Supply Chain, Credentials, and Services](security/supply-chain-credentials-and-services.md#ci-tool-bootstrap-and-caches).
@@ -191,9 +191,10 @@ of its commit for the Rust tests, and `contains-pins` uses the same one.
 
 ## Validation on the Mac
 
-`make validate` runs every check of this page and all tests on one commit, and
+`make validate` runs every check of this page and the tests on one commit, and
 publishes a receipt. `make validate-quick` runs the linters on the changed files,
-Clippy and the tests of the affected packages. See [Validation on the Mac](validate.md).
+Clippy and the tests of the affected packages. Both leave the slowest tests to
+GitHub. See [Validation on the Mac](validate.md).
 
 ## Shellcheck Engine
 
@@ -483,7 +484,7 @@ The PR creation surface now lives in `scripts/larch.sh pr create`. `make validat
 | `make test-redact-tmpdir-paths` | Run the Rust `redact_parity` integration suite, covering tmpdir and operator-path redaction together with every `redact` command contract. This Cargo-backed target is a standalone local alias; the `rust-full-shards` jobs own the required CI coverage. |
 | `make test-check-clean-tree` | Run Rust CLI coverage for `bin/larch git clean-tree`, the shared working-tree cleanliness predicate. Exercises clean, tracked-dirty, and untracked worktrees with the `--fail-closed` form. Focused local target; required CI ownership is [rust-full-shards](rust-testing.md#bash-shard-cargo-target-ownership). |
 | `make test-check-main-sync` | Run focused Rust integration coverage for `git check-main-sync`. Exercises in-sync, not-on-main, blocked ahead commits, missing `origin/main`, bad args, and CLI stdout contracts. This Cargo-backed target is a standalone local alias; the `rust-full-shards` jobs own the required CI coverage. |
-| `cargo test --locked --package larch-cli --bin larch hook_commands::tests::` | Run focused Rust coverage for the advisory hook owners: exact health and Stop envelopes, dirty trees, managed stashes, interrupted Git state, unmerged branches, stalled-run sentinels, sparse-cone drift, active-run boundaries, audit confinement, and detached cleanup ordering. The full Rust suite owns required CI coverage. |
+| `cargo test --locked --package larch-cli --lib hook_commands::tests::` | Run focused Rust coverage for the advisory hook owners: exact health and Stop envelopes, dirty trees, managed stashes, interrupted Git state, unmerged branches, stalled-run sentinels, sparse-cone drift, active-run boundaries, audit confinement, and detached cleanup ordering. The full Rust suite owns required CI coverage. |
 | `crates/larch-cli/tests/review_and_fix_commands.rs` | Focused Rust coverage for the migrated `review-and-fix` repair surface: no-findings output, untracked-baseline change detection, Step 5 preflight envelope persistence, captured-status normalization, and self-review delta-only commits. |
 | `make test-implement-launchers` | Run the Rust implement and Claude fix launcher suite for `agent launch-codex-implement`, `agent launch-cursor-implement`, `agent launch-claude-lint-fix`, and `agent launch-claude-review-fix`: argument refusal order, session-directory confinement, prompt composition with the architectural knowledge block, the token-budget cap artifacts, and the Claude envelope branches. A standalone alias, not a `make lint` prerequisite. |
 | `make test-run-step2-dispatch` | Run the focused Rust unit tests for `scripts/larch.sh implement run-dispatch`, including required arguments, durable parent/child adapter routing, `--answers` completed-result replacement, telemetry, and result-env publication. A standalone alias; the `rust-full-shards` jobs own the complete Rust suite in CI. |

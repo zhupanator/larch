@@ -17,6 +17,7 @@ use std::path::Path;
 use crate::checks::counted;
 use crate::host::{Kind, Step};
 use crate::pins::TEST_THREADS;
+use crate::sets::{Mark, skipping};
 
 /// Starts each test program, as `.cargo/config.toml` says.
 pub const RUNNER: &str = "crates/larch-test-support/isolation/run-test.sh";
@@ -39,7 +40,7 @@ pub const LIST: [&str; 9] = [
 /// The programs that take long, the longest first. They get all threads that a
 /// program may have. A name that no longer fits costs time and nothing else.
 const LONGEST: [&str; 3] = [
-    "larch-cli/larch",
+    "larch-cli/larch_cli",
     "larch-cli/integration",
     "larch-adapters/integration",
 ];
@@ -95,6 +96,8 @@ pub struct Suite<'a> {
     pub built: &'a Path,
     /// How many tests may run at a time, in all programs together.
     pub threads: u32,
+    /// The tests that this run leaves out.
+    pub left_out: &'a [Mark<'a>],
 }
 
 /// A program as Cargo would start it.
@@ -224,10 +227,14 @@ fn compare(built: &[String], run: &[String]) -> Result<(), String> {
     }
 }
 
-/// How many tests a program ran, if it reports that all it has went well. A test
-/// can start the program again, whose own lines then stand between the first and
-/// the last.
-pub fn all_tests(output: &str) -> Result<u64, String> {
+/// How many tests a program ran, if it reports that all it has went well but for
+/// `left_out`, the number of names that it was to skip. A test can start the program
+/// again, whose own lines then stand between the first and the last.
+///
+/// The names are whole and each is there once, so each can leave out one test at
+/// most. If as many are left out as there are names, every name is a test's, and
+/// all other tests ran.
+pub fn all_tests(output: &str, left_out: usize) -> Result<u64, String> {
     let has: u64 = output
         .lines()
         .find_map(|line| {
@@ -250,13 +257,18 @@ pub fn all_tests(output: &str) -> Result<u64, String> {
         Some(0),
         Some(ignored),
         Some(measured),
-        Some(0),
+        Some(filtered),
     ] = counts
     else {
         return Err(format!("it did not pass all its tests: {last}"));
     };
     if !last.starts_with("ok. ") {
         return Err(format!("it did not pass: {last}"));
+    }
+    if filtered != left_out as u64 {
+        return Err(format!(
+            "it was to leave out {left_out} tests of test-sets.tsv, which may name one that is not there: {last}"
+        ));
     }
     if passed + ignored + measured == has {
         Ok(has)
@@ -283,9 +295,14 @@ fn name_of(one: &Recorded) -> Result<String, String> {
     }
 }
 
+/// `package/target` without the hash.
+fn target_of(name: &str) -> &str {
+    name.rsplit_once('-').map_or(name, |(target, _hash)| target)
+}
+
 /// Its place among the long ones.
 fn rank(name: &str) -> usize {
-    let target = name.rsplit_once('-').map_or(name, |(target, _hash)| target);
+    let target = target_of(name);
     let place = LONGEST.iter().position(|long| *long == target);
     place.unwrap_or(LONGEST.len())
 }
@@ -307,8 +324,21 @@ impl Suite<'_> {
         let small = (long / 2).max(1);
         let runner = self.root.join(RUNNER).display().to_string();
         let mut programs = Vec::new();
+        let mut marked: Vec<&str> = self.left_out.iter().map(|mark| mark.program).collect();
+        marked.dedup();
         for one in listed {
             let name = name_of(&one).map_err(Unlisted::Failed)?;
+            let marks = self.left_out.iter();
+            let marks: Vec<&Mark> = marks
+                .filter(|mark| mark.program == target_of(&name))
+                .collect();
+            if !marks.is_empty() {
+                // Each marked program is there once. A count of the marks alone
+                // would take one of them twice for another that is not there.
+                let place = marked.iter().position(|one| *one == target_of(&name));
+                let twice = || Unlisted::Failed(format!("the build has {name} twice"));
+                marked.remove(place.ok_or_else(twice)?);
+            }
             let threads = if rank(&name) < LONGEST.len() {
                 long
             } else {
@@ -318,12 +348,17 @@ impl Suite<'_> {
                 .with_env(&one.env)
                 .of_kind(Kind::Tests {
                     threads,
-                    counted: true,
+                    left_out: Some(marks.len()),
                 });
             step.argv.extend(one.command);
             step.argv
                 .extend(["--test-threads".to_owned(), threads.to_string()]);
+            step.argv.extend(skipping(marks));
             programs.push(step);
+        }
+        if let Some(gone) = marked.first() {
+            let why = format!("test-sets.tsv names {gone}, which the build does not have");
+            return Err(Unlisted::Failed(why));
         }
         programs.sort_by_key(|program| rank(&program.name));
         let mut doctests = LIST[..6].to_vec();
@@ -332,7 +367,7 @@ impl Suite<'_> {
         // Each crate has its own count of them.
         let kind = Kind::Tests {
             threads: small,
-            counted: false,
+            left_out: None,
         };
         programs.push(counted("doctests", self.root, &doctests).of_kind(kind));
         self.mark_as_cleaned()?;
@@ -452,6 +487,16 @@ mod tests {
         text: &str,
         threads: u32,
     ) -> (tempfile::TempDir, Result<Vec<Step>, Unlisted>) {
+        listed_without(built, text, threads, &[])
+    }
+
+    /// The same for a run that leaves out some tests.
+    fn listed_without(
+        built: &str,
+        text: &str,
+        threads: u32,
+        left_out: &[Mark],
+    ) -> (tempfile::TempDir, Result<Vec<Step>, Unlisted>) {
         let home = tempfile::tempdir().expect("home");
         let messages = home.path().join("built.json");
         fs::write(&messages, built).expect("messages");
@@ -459,6 +504,7 @@ mod tests {
             root: home.path(),
             built: &messages,
             threads,
+            left_out,
         };
         let steps = suite.programs(text);
         (home, steps)
@@ -477,7 +523,7 @@ mod tests {
         let all = [
             "core/core-1",
             "larch-cli/integration-2",
-            "larch-cli/larch-3",
+            "larch-cli/larch_cli-3",
         ];
         let (home, steps) = listed(&messages(&all), &printed(&all), 16);
         let steps = steps.expect("programs");
@@ -488,7 +534,7 @@ mod tests {
         assert_eq!(
             started,
             [
-                ("larch-cli/larch-3", 8),
+                ("larch-cli/larch_cli-3", 8),
                 ("larch-cli/integration-2", 8),
                 ("core/core-1", 4),
                 ("doctests", 4)
@@ -513,8 +559,47 @@ mod tests {
     }
 
     #[test]
+    fn only_the_program_of_a_test_that_is_left_out_skips_it() {
+        let all = ["larch-cli/larch_cli-3", "larch-cli/integration-2"];
+        let mark = |program, test| Mark {
+            program,
+            test,
+            on_mac: false,
+        };
+        let marks = [
+            mark("larch-cli/larch_cli", "a::b"),
+            mark("larch-cli/larch_cli", "c"),
+        ];
+        let (_home, steps) = listed_without(&messages(&all), &printed(&all), 8, &marks);
+        let steps = steps.expect("programs");
+        let words = "--test-threads 8 --exact --skip a::b --skip c";
+        assert!(steps[0].argv.join(" ").ends_with(words));
+        let left_out: Vec<_> = steps
+            .iter()
+            .map(|step| match step.kind {
+                Kind::Tests { left_out, .. } => left_out,
+                _ => panic!("{} is no program of tests", step.name),
+            })
+            .collect();
+        assert_eq!(left_out, [Some(2), Some(0), None]);
+        let mut others = steps[1..].iter().flat_map(|step| &step.argv);
+        assert!(others.all(|word| word != "--skip"));
+
+        let gone = [mark("larch-cli/gone", "a::b")];
+        let (_home, steps) = listed_without(&messages(&all), &printed(&all), 8, &gone);
+        assert!(matches!(steps, Err(Unlisted::Failed(why)) if why.contains("larch-cli/gone")));
+        let twice = ["larch-cli/larch_cli-3", "larch-cli/larch_cli-4"];
+        let marks = [
+            mark("larch-cli/gone", "a"),
+            mark("larch-cli/larch_cli", "c"),
+        ];
+        let (_home, steps) = listed_without(&messages(&twice), &printed(&twice), 8, &marks);
+        assert!(matches!(steps, Err(Unlisted::Failed(why)) if why.contains("twice")));
+    }
+
+    #[test]
     fn whoever_wants_one_test_at_a_time_gets_that() {
-        let all = ["larch-cli/larch-3", "core/core-1"];
+        let all = ["larch-cli/larch_cli-3", "core/core-1"];
         let (_home, steps) = listed(&messages(&all), &printed(&all), 1);
         let steps = steps.expect("programs");
         assert!(steps.iter().all(|step| step.kind.threads() == 1));
@@ -532,6 +617,7 @@ mod tests {
             root: home.path(),
             built: home.path(),
             threads: 8,
+            left_out: &[],
         };
         assert_eq!(suite.mark_as_cleaned(), Ok(()));
         assert_eq!(fs::read_dir(&elsewhere).expect("elsewhere").count(), 0);
@@ -614,11 +700,11 @@ mod tests {
     #[test]
     fn a_program_passes_only_if_it_reports_all_its_tests_as_passed() {
         let nested = "running 9 tests\nrunning 1 test\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 8 filtered out\ntest result: ok. 7 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 1s\n";
-        assert_eq!(all_tests(nested), Ok(9));
+        assert_eq!(all_tests(nested, 0), Ok(9));
         let cases = [
             (
                 nested.replace("0 filtered out; fin", "1 filtered out; fin"),
-                "all its tests",
+                "leave out 0 tests",
             ),
             (
                 nested.replace("ok. 7 passed; 0", "ok. 6 passed; 1"),
@@ -630,9 +716,13 @@ mod tests {
             (String::new(), "nowhere"),
         ];
         for (output, why) in cases {
-            let told = all_tests(&output).expect_err("no pass");
+            let told = all_tests(&output, 0).expect_err("no pass");
             assert!(told.contains(why), "{why}: {told}");
         }
+        let some = nested.replace("0 filtered out; fin", "2 filtered out; fin");
+        assert_eq!(all_tests(&some, 2), Ok(9));
+        // A name that is no test's leaves out nothing.
+        assert!(all_tests(&some, 3).is_err() && all_tests(&some, 1).is_err());
     }
 
     #[test]

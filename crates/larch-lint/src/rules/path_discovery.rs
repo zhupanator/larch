@@ -27,7 +27,8 @@ pub(super) fn selected_rust_sources(
 ) -> Result<Vec<&RepoPath>, LintError> {
     let selector = PathSelector::new(&["**/*.rs"], &["**/target/**"])?;
     let paths = selector.select(repository);
-    let Some(package_prefixes) = workspace_package_prefixes(repository.root())? else {
+    let package_prefixes = repository.fact(|| workspace_package_prefixes(repository.root()).map(PackagePrefixes))?;
+    let Some(package_prefixes) = &package_prefixes.0 else {
         return Ok(paths);
     };
     Ok(paths
@@ -53,6 +54,9 @@ pub(super) fn read_rust_syntax(
     let syntax = crate::syntax::RustSyntax::parse(path.as_str(), &source)?;
     Ok((source.to_string(), syntax))
 }
+
+/// The directories of the workspace's packages, if there is a workspace.
+struct PackagePrefixes(Option<BTreeSet<String>>);
 
 fn workspace_package_prefixes(root: &Path) -> Result<Option<BTreeSet<String>>, LintError> {
     let manifest = root.join("Cargo.toml");

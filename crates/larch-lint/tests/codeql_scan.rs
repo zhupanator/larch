@@ -5,6 +5,7 @@ use std::{collections::BTreeSet, fs, path::Path, sync::LazyLock};
 use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 use regex::Regex;
 use syn::{
+    ext::IdentExt as _,
     Attribute, Expr, ExprLit, ItemMod, Lit, LitStr, Macro, Meta, Token,
     punctuated::Punctuated,
     visit::{self, Visit},
@@ -36,13 +37,13 @@ fn rust_files(directory: &str, found: &mut BTreeSet<String>) {
 
 /// What takes in a file, or asks for a feature, inside a macro's input.
 static HIDDEN: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"\bmod \w+ ;|\binclude ! |# \[cfg.*\bfeature = ").expect("a pattern")
+    Regex::new(r"\bmod [^{};]*;|\binclude ! |# \[path\b|# \[cfg.*\bfeature = ").expect("a pattern")
 });
 
 /// Without these words a file neither takes in another one nor asks for a feature, and
 /// needs no parsing.
 static WORDS: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"\bmod\s+\w+\s*[;/]|\binclude!|\bfeature\s*=").expect("a pattern")
+    Regex::new(r"\bmod\s[^{};]*;|\binclude\b|\bpath\s*=|\bfeature\b").expect("a pattern")
 });
 
 /// The files that the scan leaves out, after a look at the whole configuration.
@@ -147,7 +148,11 @@ struct Reader {
     absent_features: Vec<String>,
 }
 
-fn read_source(path: &str, text: &str) -> Reader {
+/// Nothing for a file without the `WORDS`.
+fn read_source(path: &str, text: &str) -> Option<Reader> {
+    if !WORDS.is_match(text) {
+        return None;
+    }
     let (directory, file) = path.rsplit_once('/').expect("a path");
     let stem = file.strip_suffix(".rs").expect("a Rust file");
     let is_root =
@@ -167,7 +172,7 @@ fn read_source(path: &str, text: &str) -> Reader {
     };
     let file = syn::parse_file(text).unwrap_or_else(|error| panic!("{path}: {error}"));
     reader.visit_file(&file);
-    reader
+    Some(reader)
 }
 
 impl<'ast> Visit<'ast> for Reader {
@@ -185,12 +190,13 @@ impl<'ast> Visit<'ast> for Reader {
         let given: Vec<_> = module.attrs.iter().flat_map(|one| given_paths(&one.meta)).collect();
         let below = if self.nested { &self.folder } else { &self.directory };
         let given: Vec<_> = given.iter().map(|path| joined(below, path)).collect();
-        let own = format!("{}/{}", self.folder, module.ident);
+        let own = format!("{}/{}", self.folder, module.ident.unraw());
         if module.content.is_none() {
             let files = given.into_iter().chain([format!("{own}.rs"), format!("{own}/mod.rs")]);
             self.taken.extend(files.map(|file| (file, self.test_only)));
         } else {
-            self.folder = given.into_iter().next().unwrap_or(own);
+            assert!(given.is_empty(), "{}: the folder of mod {}", self.path, module.ident);
+            self.folder = own;
             self.nested = true;
         }
         visit::visit_item_mod(self, module);
@@ -230,11 +236,9 @@ fn the_rust_scan_leaves_out_test_code_alone() {
     let mut test_modules = Vec::new();
     let mut absent_features = Vec::new();
     for path in files.iter().filter(|path| !left_out.is_match(path)) {
-        let text = read(path);
-        if !WORDS.is_match(&text) {
+        let Some(reader) = read_source(path, &read(path)) else {
             continue;
-        }
-        let reader = read_source(path, &text);
+        };
         for (file, test_only) in reader.taken {
             if files.contains(&file) && left_out.is_match(&file) {
                 assert!(test_only, "{path} ships {file}, which the scan leaves out");
@@ -318,8 +322,9 @@ fn the_rust_scan_reads_each_target_and_feature_that_ships() {
 #[test]
 fn a_file_taken_in_is_found_in_each_form() {
     let taken = |text: &str| {
-        let taken = read_source("crates/one/src/two.rs", text).taken;
-        taken
+        let reader = read_source("crates/one/src/two.rs", text).expect("a file to read");
+        reader
+            .taken
             .into_iter()
             .filter(|(file, _)| !file.ends_with("/mod.rs"))
             .collect::<Vec<_>>()
@@ -327,6 +332,7 @@ fn a_file_taken_in_is_found_in_each_form() {
     for (text, file, test_only) in [
         ("mod a;", "crates/one/src/two/a.rs", false),
         ("pub(crate) mod a; // Shared.", "crates/one/src/two/a.rs", false),
+        ("pub mod r#a;", "crates/one/src/two/a.rs", false),
         ("#[cfg(test)]\nmod a;", "crates/one/src/two/a.rs", true),
         ("#[cfg(all(unix, test))]\nmod a;", "crates/one/src/two/a.rs", true),
         ("#[cfg(any(unix, test))]\nmod a;", "crates/one/src/two/a.rs", false),
@@ -346,7 +352,10 @@ fn a_file_taken_in_is_found_in_each_form() {
 
 #[test]
 fn an_absent_feature_is_found_in_each_form() {
-    let absent = |text: &str| read_source("crates/one/src/two.rs", text).absent_features.len();
+    let absent = |text: &str| {
+        let reader = read_source("crates/one/src/two.rs", text).expect("a file to read");
+        reader.absent_features.len()
+    };
     for text in [
         "#[cfg(not(feature = \"a\"))]\nfn b() {}",
         "#[cfg(all(\n    unix,\n    not(feature = \"a\")\n))]\nfn b() {}",
@@ -356,4 +365,20 @@ fn an_absent_feature_is_found_in_each_form() {
         assert_eq!(absent(text), 1, "{text}");
     }
     assert_eq!(absent("#[cfg(all(not(unix), feature = \"a\"))]\nfn b() {}"), 0);
+}
+
+#[test]
+fn a_file_taken_in_out_of_sight_is_refused() {
+    for text in [
+        "macro_rules! a {\n    ($name:ident, $file:literal) => {\n        #[path = $file]\n        \
+         mod $name;\n    };\n}",
+        "a! {\n    mod b;\n}",
+        "a! {\n    include!(\"b.rs\");\n}",
+        "include!(concat!(\"b\", \".rs\"));",
+        "#[cfg_attr(unix, path = \"../tests\")]\nmod b {\n    mod a;\n}",
+        "#[path = concat!(\"b\", \".rs\")]\nmod b;",
+    ] {
+        let read = std::panic::catch_unwind(|| read_source("crates/one/src/two.rs", text));
+        assert!(read.is_err(), "{text}");
+    }
 }

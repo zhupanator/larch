@@ -1024,27 +1024,10 @@ pub fn view(args: &StepOnlyArgs) -> Verb {
         Ok(files) => lines.extend(files.iter().map(|file| format!("unposted {file}"))),
         Err(why) => unread.push(format!("damaged the record of posts: {why}")),
     }
-    let recorded = last_of_each(&dir.join("checks")).unwrap_or_else(|why| {
-        unread.push(format!("damaged the record of checks: {why}"));
-        Vec::new()
-    });
-    lines.extend(recorded.iter().filter_map(|(_, open)| open.clone()));
-    // Only a check with no record is told by its last note, which is no verdict.
-    let mut noted = BTreeMap::new();
-    for line in log.lines() {
-        if let Some((name, end)) = line
-            .split_once(" note: ran ")
-            .and_then(|(_, text)| text.split_once(": "))
-            && !recorded.iter().any(|(check, _)| check == name)
-        {
-            noted.insert(name, end);
-        }
+    match check_lines(dir, &log) {
+        Ok(checks) => lines.extend(checks),
+        Err(why) => unread.push(format!("damaged the record of checks: {why}")),
     }
-    lines.extend(
-        noted
-            .iter()
-            .map(|(name, end)| format!("noted {name}: {end}")),
-    );
     if let Some(made) = made {
         if !made.is_of(step, &made.owner, &row.mr, &row.head) {
             unread.push(format!(
@@ -1066,6 +1049,28 @@ pub fn view(args: &StepOnlyArgs) -> Verb {
         ));
     }
     Ok(Outcome::ok(lines))
+}
+
+/// The checks of the step whose last run failed or never ended, by their
+/// launch records. Only a check with no record is told by its last note in
+/// `log`, which is no verdict.
+fn check_lines(dir: &Path, log: &str) -> Result<Vec<String>, String> {
+    let recorded = last_of_each(&dir.join("checks"))?;
+    let mut noted = BTreeMap::new();
+    for line in log.lines() {
+        if let Some((name, end)) = line
+            .split_once(" note: ran ")
+            .and_then(|(_, text)| text.split_once(": "))
+            && !recorded.iter().any(|(check, _)| check == name)
+        {
+            noted.insert(name, end);
+        }
+    }
+    let noted = noted
+        .into_iter()
+        .map(|(name, end)| format!("noted {name}: {end}"));
+    let open = recorded.iter().filter_map(|(_, open)| open.clone());
+    Ok(open.chain(noted).collect())
 }
 
 /// Whether an owner before the newest was started after the hand-back that

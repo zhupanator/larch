@@ -516,8 +516,8 @@ pub(in crate::implement_epic_commands::tests) mod recovering_tests {
                 step: "s1".to_owned(),
             }));
             if begun {
-                let had = Advance::new("1".to_owned(), "advance-1".to_owned(), made);
-                keep(ADVANCE_FILE, serde_json::to_string(&had).expect("text"));
+                let cut = Advance::new("1".to_owned(), "advance-1".to_owned(), made);
+                keep(ADVANCE_FILE, serde_json::to_string(&cut).expect("text"));
             }
             assert!(lines(next(&old)).contains(&"advance s1".to_owned()));
             // The broken session's checkpoint holds the record.

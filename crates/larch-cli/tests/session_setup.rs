@@ -660,9 +660,9 @@ fn ordinary_post_creation_failure_removes_its_unpublished_session_directory() {
 #[test]
 fn closed_stdout_pipe_fails_without_publishing_or_stranding_a_session() {
     let sandbox = Sandbox::new();
-    // A pipe whose reader is closed can still have one: on macOS a program that starts
-    // at the same moment can inherit it (#10293). This output is ended for everyone.
-    let (_reader, writer) = std::os::unix::net::UnixStream::pair().expect("a pair of sockets");
+    // The output must be closed for every holder, which a closed pipe end doesn't give
+    // on macOS (#10293).
+    let (mut reader, writer) = std::os::unix::net::UnixStream::pair().expect("a pair of sockets");
     writer
         .shutdown(std::net::Shutdown::Write)
         .expect("end the output before the start");
@@ -683,8 +683,10 @@ fn closed_stdout_pipe_fails_without_publishing_or_stranding_a_session() {
     let output = child
         .wait_with_output()
         .expect("wait for closed stdout setup");
-    let (stdout, stderr) = output_text(&output);
+    let (_, stderr) = output_text(&output);
     assert_eq!(output.status.code(), Some(1), "{stderr}");
+    let mut stdout = String::new();
+    std::io::Read::read_to_string(&mut reader, &mut stdout).expect("read what was said");
     assert_eq!(stdout, "");
     assert!(
         stderr.starts_with("session-setup.sh: failed to publish session setup:"),

@@ -123,6 +123,7 @@ impl Machine {
         let mut command = Command::new(program.as_ref());
         command
             .env_clear()
+            .envs(larch_test_support::coverage_profile())
             .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
             .env("HOME", self.path(""))
             .env("XDG_STATE_HOME", self.path("state"))

@@ -1012,7 +1012,7 @@ authorization token. The stable required `rust-coverage` status accepts only
 all successful full-mode producers or one successful alternative
 (`rust-partial` or `rust-skip`), with every unselected producer skipped. In
 full mode it requires the three builds of the test programs, every
-`rust-full-shards` matrix cell, and the parallel `rust-full-policy` producer.
+matrix cell of the three shard jobs, and the parallel `rust-full-policy` producer.
 Those jobs take the programs of their own run and commit alone. The aggregate
 requires the coverage counters of each of them before it applies the combined
 line gate to one report. The builds start before the selection has decided, and

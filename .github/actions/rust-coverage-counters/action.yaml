@@ -19,6 +19,12 @@ runs:
         tools="$(dirname "$(rustc --print target-libdir)")/bin"
         "$tools/llvm-profdata" merge -sparse -o "$RUNNER_TEMP/$SOURCE.profdata" \
           target/llvm-cov-target/*.profraw
+        # Empty files would merge without an error too.
+        shown="$("$tools/llvm-profdata" show "$RUNNER_TEMP/$SOURCE.profdata")"
+        [[ "$shown" == *"Maximum function count: "[1-9]* ]] || {
+          printf '::error::%s counted nothing\n' "$SOURCE"
+          exit 1
+        }
     - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
       with:
         name: rust-coverage-profiles-${{ inputs.source }}

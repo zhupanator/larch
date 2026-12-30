@@ -861,6 +861,45 @@ jobs:
           set -euo pipefail
           printf '%s\n' 'Dependency policy is unchanged by the selected non-full diff.' >> "$GITHUB_STEP_SUMMARY"
 
+  # An accelerator: rustup unpacks for ten seconds, and this archive takes one. The
+  # jobs that run test programs take it if it is there, and else ask rustup. So no
+  # job waits for this one, and no check needs it.
+  rust-toolchain:
+    name: rust-toolchain
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            /.github/actions/
+            /rust-toolchain.toml
+          sparse-checkout-cone-mode: false
+      - uses: ./.github/actions/rust-toolchain
+        with:
+          step: start
+      - uses: ./.github/actions/rust-toolchain
+        with:
+          step: wait
+      - name: Pack the toolchain
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/packed"
+          cd "$RUNNER_TEMP/packed"
+          toolchain="$(rustc --print sysroot)"
+          tar -cf - -C "$(dirname "$toolchain")" --exclude=share "$(basename "$toolchain")" \
+            | zstd -T0 -3 -q -o toolchain.tar.zst
+          sha256sum toolchain.tar.zst > toolchain.sha256
+          printf '%s\n' "$GITHUB_SHA" > toolchain.commit
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: rust-test-programs-toolchain
+          path: ${{ runner.temp }}/packed/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
   # Every merge-group and manual run takes the full path. Pull requests enter it
   # whenever selection is full or selection infrastructure cannot prove a
   # narrower path.
@@ -1044,7 +1083,7 @@ jobs:
           sparse-checkout-cone-mode: false
       - uses: ./.github/actions/rust-toolchain
         with:
-          step: start
+          step: later
       # `checks run-relevant` spawns `pre-commit`; install it so the coverage
       # run can exercise that path (#8616).
       - uses: actions/setup-python@v6
@@ -1066,7 +1105,7 @@ jobs:
         continue-on-error: true
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          pattern: rust-test-programs-${{ env.COVERAGE_PROGRAMS }}
+          pattern: rust-test-programs-@(${{ env.COVERAGE_PROGRAMS }}|toolchain)
           path: ${{ runner.temp }}/rust-test-programs
           merge-multiple: true
       - uses: ./.github/actions/rust-test-programs
@@ -1182,14 +1221,14 @@ jobs:
           sparse-checkout-cone-mode: false
       - uses: ./.github/actions/rust-toolchain
         with:
-          step: start
+          step: later
       - name: Fetch the Rust test programs of this run
         id: programs
         timeout-minutes: 1
         continue-on-error: true
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          pattern: rust-test-programs-@(unit|other)
+          pattern: rust-test-programs-@(unit|other|toolchain)
           path: ${{ runner.temp }}/rust-test-programs
           merge-multiple: true
       - uses: ./.github/actions/rust-test-programs
@@ -1239,14 +1278,14 @@ jobs:
           sparse-checkout-cone-mode: false
       - uses: ./.github/actions/rust-toolchain
         with:
-          step: start
+          step: later
       - name: Fetch the Rust test programs of this run
         id: programs
         timeout-minutes: 1
         continue-on-error: true
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          pattern: rust-test-programs-@(integration)
+          pattern: rust-test-programs-@(integration|toolchain)
           path: ${{ runner.temp }}/rust-test-programs
           merge-multiple: true
       - uses: ./.github/actions/rust-test-programs
@@ -1494,14 +1533,14 @@ jobs:
           sparse-checkout-cone-mode: false
       - uses: ./.github/actions/rust-toolchain
         with:
-          step: start
+          step: later
       - name: Fetch the Rust test programs of this run
         id: programs
         timeout-minutes: 1
         continue-on-error: true
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          pattern: rust-test-programs-@(unit|integration|other)
+          pattern: rust-test-programs-@(unit|integration|other|toolchain)
           path: ${{ runner.temp }}/rust-test-programs
           merge-multiple: true
       - uses: ./.github/actions/rust-test-programs

@@ -21,7 +21,7 @@ runs:
       if: inputs.fetched != 'success'
       uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
       with:
-        pattern: rust-test-programs-@(${{ inputs.programs }})
+        pattern: rust-test-programs-@(${{ inputs.programs }}|toolchain)
         path: ${{ runner.temp }}/rust-test-programs
         merge-multiple: true
     - name: Unpack the Rust test programs
@@ -33,6 +33,16 @@ runs:
         source="$RUNNER_TEMP/rust-test-programs"
         target="$GITHUB_WORKSPACE/target/llvm-cov-target"
         mkdir -p "$target" "$HOME/.cargo/bin"
+        # The toolchain of this run, unpacked beside the programs. Without it, or with
+        # one that isn't whole, rustup installs it, which takes seven seconds longer.
+        if (cd "$source" && sha256sum --check --strict toolchain.sha256) \
+          && [ "$(< "$source/toolchain.commit")" = "$GITHUB_SHA" ]; then
+          mkdir -p "$HOME/.rustup/toolchains"
+          printf 'exec tar --zstd -xf "$1" -C "$HOME/.rustup/toolchains"\n' > "$RUNNER_TEMP/unpack-toolchain.sh"
+          bash "$RUNNER_TEMP/rust-toolchain-aside.sh" "$RUNNER_TEMP/unpack-toolchain.sh" "$source/toolchain.tar.zst"
+        else
+          bash "$RUNNER_TEMP/rust-toolchain-aside.sh" "$RUNNER_TEMP/rust-toolchain.sh"
+        fi
         IFS='|' read -r -a parts <<< "$PROGRAMS"
         binaries=()
         for part in "${parts[@]}"; do

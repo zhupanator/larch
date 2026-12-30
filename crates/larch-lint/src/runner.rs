@@ -334,8 +334,13 @@ pub fn run<'rule>(
     let rules: Vec<&dyn Rule> = rules.into_iter().collect();
     let completed = run_rules(repository, &rules);
     let mut report = LintReport::default();
-    for completed_rule in completed {
-        let output = completed_rule.result?;
+    for (rule, completed_rule) in rules.iter().zip(completed) {
+        let output = match completed_rule.result {
+            // Of several errors the rule reports the one that it finds first in
+            // the whole repository, which a part can't tell.
+            Err(_) if rule.checks_each_file_alone() => rule.check(repository)?,
+            result => result?,
+        };
         report.findings.extend(output.findings);
         report.warnings.extend(output.warnings);
         report.contract_lines.extend(output.contract_lines);
@@ -425,17 +430,12 @@ fn run_rules(repository: &Repository, rules: &[&dyn Rule]) -> Vec<CompletedRule>
         .into_inner()
         .expect("rule completion lock is not poisoned");
     completed.sort_by_key(|task| (task.index, task.part));
-    join_parts(repository, rules, completed)
+    join_parts(rules, completed)
 }
 
 /// Join what a rule said about each part, in the order of the parts. A rule that
-/// failed on a part runs once more on the whole repository, so that of several
-/// errors it reports the one that it always did.
-fn join_parts(
-    repository: &Repository,
-    rules: &[&dyn Rule],
-    tasks: Vec<CompletedTask>,
-) -> Vec<CompletedRule> {
+/// failed on a part has failed.
+fn join_parts(rules: &[&dyn Rule], tasks: Vec<CompletedTask>) -> Vec<CompletedRule> {
     let mut joined: Vec<(usize, Duration, Result<RuleOutput, LintError>)> = Vec::new();
     for task in tasks {
         match joined.last_mut() {
@@ -459,10 +459,7 @@ fn join_parts(
         .map(|(index, elapsed, result)| CompletedRule {
             name: rules[index].name(),
             elapsed_milliseconds: elapsed.as_millis(),
-            result: match result {
-                Err(_) if rules[index].checks_each_file_alone() => rules[index].check(repository),
-                result => result,
-            },
+            result,
         })
         .collect()
 }

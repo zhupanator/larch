@@ -5,6 +5,7 @@
 //! This module decides what the next record is; it reads and writes nothing.
 
 use super::{ANY, FailureKey, MAX_FAILURE_KEYS, RedRun, shown};
+use crate::WorkflowRun;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use std::{collections::BTreeSet, fmt::Write as _};
@@ -90,6 +91,23 @@ pub struct Change {
     pub generation: u32,
 }
 
+/// One attempt of a run. Later ones are greater.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Seen {
+    pub run: u64,
+    pub attempt: u32,
+}
+
+impl From<&WorkflowRun> for Seen {
+    fn from(run: &WorkflowRun) -> Self {
+        Self {
+            run: run.database_id,
+            attempt: run.attempt,
+        }
+    }
+}
+
 /// One failure with an issue of its own.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -98,21 +116,22 @@ pub struct Incident {
     pub id: String,
     pub issue: Option<u64>,
     pub failures: Vec<Failure>,
-    /// The newest red run with it. An older run proves nothing about it.
-    pub run: u64,
+    /// The newest red run with it. An older one proves nothing about it.
+    pub seen: Seen,
     pub first_red: String,
     pub last_green: Option<String>,
     /// The merged repairs since it began. Only a run with all proves it.
     pub merge_commits: Vec<String>,
 }
 
-/// A [`FailureKey`] in the record: hashes to compare, and a name to show.
+/// A [`FailureKey`] in the record: hashes to compare, and names to show.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Failure {
     job: String,
     test: String,
-    pub shown: String,
+    shown_job: String,
+    shown_test: String,
 }
 
 impl From<&FailureKey> for Failure {
@@ -127,12 +146,25 @@ impl From<&FailureKey> for Failure {
         Self {
             job: compared(&key.job),
             test: compared(&key.test),
-            shown: key.display(),
+            shown_job: shown(&key.job),
+            shown_test: shown(&key.test),
         }
     }
 }
 
 impl Failure {
+    /// The name in one bounded line without secrets.
+    #[must_use]
+    pub fn display(&self) -> String {
+        if self.job == ANY {
+            "more failures than are listed".to_owned()
+        } else if self.test == ANY {
+            self.shown_job.clone()
+        } else {
+            format!("{}: {}", self.shown_job, self.shown_test)
+        }
+    }
+
     /// Whether two readings can be of one failure.
     fn meets(&self, other: &Self) -> bool {
         let same = |one: &str, two: &str| one == two || one == ANY || two == ANY;
@@ -153,9 +185,7 @@ impl Incident {
             self.failures.retain(|one| jobs.insert(one.job.clone()));
             for failure in &mut self.failures {
                 ANY.clone_into(&mut failure.test);
-                if let Some((job, _)) = failure.shown.split_once(": ") {
-                    failure.shown = job.to_owned();
-                }
+                ANY.clone_into(&mut failure.shown_test);
             }
         }
         if self.failures.len() > MAX_FAILURE_KEYS {
@@ -235,7 +265,8 @@ impl Claim {
             .filter(Self::is_sound)?;
         for incident in &mut claim.incidents {
             for failure in &mut incident.failures {
-                failure.shown = shown(&failure.shown);
+                failure.shown_job = shown(&failure.shown_job);
+                failure.shown_test = shown(&failure.shown_test);
             }
         }
         Some(claim)
@@ -285,7 +316,7 @@ impl Claim {
     /// become one new incident. A job that names no test says nothing new of an
     /// incident that it meets.
     fn add(&mut self, red: &RedRun, keys: &BTreeSet<FailureKey>, id: &str) {
-        let run = red.run.database_id;
+        let seen = Seen::from(&red.run);
         let mut unmet = Vec::new();
         for failure in keys.iter().map(Failure::from) {
             let known = |incident: &Incident| incident.failures.contains(&failure);
@@ -301,7 +332,7 @@ impl Claim {
             }
             let mut joins = is_new.then(|| failure.clone());
             for incident in met {
-                incident.run = incident.run.max(run);
+                incident.seen = incident.seen.max(seen);
                 incident.join(joins.take());
             }
         }
@@ -311,7 +342,7 @@ impl Claim {
         if self.incidents.len() >= MAX_INCIDENTS
             && let Some(last) = self.incidents.last_mut()
         {
-            last.run = last.run.max(run);
+            last.seen = last.seen.max(seen);
             last.join(unmet);
             return;
         }
@@ -319,7 +350,7 @@ impl Claim {
             id: id.to_owned(),
             issue: None,
             failures: Vec::new(),
-            run,
+            seen,
             first_red: red.first_red.clone(),
             last_green: red.last_green.clone(),
             merge_commits: Vec::new(),
@@ -363,7 +394,7 @@ impl Me<'_> {
 #[derive(Clone, Copy, Debug)]
 pub enum Reading<'a> {
     Green {
-        run: u64,
+        seen: Seen,
         /// The failed run itself succeeded when GitHub's own failure was run
         /// again, so nothing is left to repair.
         retried: bool,
@@ -423,10 +454,7 @@ pub fn decide(
     // A run that is tried again says nothing before it ends, and an older one
     // nothing about a failure that was seen since.
     let decides = match reading {
-        Reading::Green { run, retried } => claim
-            .incidents
-            .iter()
-            .all(|one| run > one.run || (retried && run == one.run)),
+        Reading::Green { seen, .. } => claim.incidents.iter().all(|one| seen > one.seen),
         Reading::Red { red, .. } => red.run.status.eq_ignore_ascii_case("completed"),
     };
     // Nor does a run say anything about a repair that it doesn't contain.
@@ -503,7 +531,8 @@ pub fn decide(
 #[cfg(test)]
 mod tests {
     use super::{
-        Answer, Change, Claim, Decision, Failure, Incident, Me, Reading, Repair, Skill, decide,
+        Answer, Change, Claim, Decision, Failure, Incident, Me, Reading, Repair, Seen, Skill,
+        decide,
     };
     use crate::{
         WorkflowRun,
@@ -521,7 +550,7 @@ mod tests {
     const HEAD: &str = "eadeadeadeadeadeadeadeadeadeadeadeadead0";
 
     const GREEN: Reading<'static> = Reading::Green {
-        run: 8,
+        seen: Seen { run: 8, attempt: 1 },
         retried: false,
     };
 
@@ -708,7 +737,7 @@ mod tests {
     #[test]
     fn a_run_older_than_the_failure_proves_nothing() {
         let old = Reading::Green {
-            run: 6,
+            seen: Seen { run: 6, attempt: 1 },
             retried: false,
         };
         let late = decide(&claimed(), old, &BTreeSet::new(), &me(B, 500));
@@ -735,9 +764,11 @@ mod tests {
             .expect("taken");
         assert_eq!(Claim::parse(&next.render().expect("JSON")), Some(next));
         let secret = format!("ghp_{}", "a".repeat(36));
-        let text = sound.replace("tests: x", &format!("a\\n{secret}{}", "y".repeat(400)));
+        let long = format!(r#""shown_test":"a\n{secret}{}""#, "y".repeat(400));
+        let text = sound.replace(r#""shown_test":"x""#, &long);
+        assert_ne!(text, sound);
         let read = Claim::parse(&text).expect("cleaned");
-        let name = &read.incidents[0].failures[0].shown;
+        let name = &read.incidents[0].failures[0].shown_test;
         assert!(!name.contains(&secret) && !name.contains('\n'), "{name}");
         assert!(name.chars().count() <= 160, "{name}");
 
@@ -777,7 +808,7 @@ mod tests {
         let last = claim.incidents.last().expect("one");
         assert_eq!(last.failures.len(), 1);
         assert_eq!(
-            (&*last.failures[0].test, &*last.failures[0].shown),
+            (&*last.failures[0].test, &*last.failures[0].display()),
             ("*", "tests")
         );
         // The whole of one job hides no other job.
@@ -792,7 +823,7 @@ mod tests {
         let next = decide(&claim, reading, &BTreeSet::new(), &me(B, 1));
         let next = next.record.expect("another job");
         let last = next.incidents.last().expect("one");
-        assert_eq!(last.failures[1].shown, "lint");
+        assert_eq!(last.failures[1].display(), "lint");
     }
 
     #[test]
@@ -857,7 +888,7 @@ mod tests {
         let retried = decide(
             &claim,
             Reading::Green {
-                run: 7,
+                seen: Seen { run: 7, attempt: 2 },
                 retried: true,
             },
             &BTreeSet::new(),
@@ -931,7 +962,7 @@ mod tests {
         };
         // The success of an attempt before the failed one.
         let older = Reading::Green {
-            run: 7,
+            seen: Seen { run: 7, attempt: 1 },
             retried: false,
         };
         for reading in [again, older] {
@@ -951,7 +982,7 @@ mod tests {
             })
         };
         let (one, two) = (failure("1"), failure("2"));
-        assert_eq!(one.shown, two.shown);
+        assert_eq!(one.display(), two.display());
         assert!(!one.meets(&two));
     }
 }

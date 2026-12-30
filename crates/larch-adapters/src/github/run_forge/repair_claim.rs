@@ -49,8 +49,8 @@ impl GitHubRunForge<'_> {
     /// Replace the record that `before` names by `after`, or remove it.
     ///
     /// `known` is any commit of the repository; the record's commit takes its
-    /// tree. GitHub refuses a change with a general error, so the ref itself
-    /// says who won.
+    /// tree. GitHub refuses a change with a general error, so without its yes
+    /// the ref itself says who won.
     ///
     /// # Errors
     /// When GitHub can't be asked, or the ref is as before and nobody won.
@@ -81,6 +81,10 @@ impl GitHubRunForge<'_> {
         let input = json!({"repositoryId": text(&repository, "node_id"), "refUpdates": [update]});
         let mutation = "mutation($i:UpdateRefsInput!){updateRefs(input:$i){clientMutationId}}";
         let sent = self.graphql(mutation, json!({"i": input})).await;
+        let said = |data: &Value| data.get("updateRefs").is_some_and(Value::is_object);
+        if sent.as_ref().is_ok_and(said) {
+            return Ok(ClaimWrite::Written);
+        }
         let now = self.claim_commit(project).await?;
         if now.as_deref() == before {
             return match sent {
@@ -94,22 +98,24 @@ impl GitHubRunForge<'_> {
                 )),
             };
         }
-        let said = |data: &Value| data.get("updateRefs").is_some_and(Value::is_object);
-        if sent.as_ref().is_ok_and(said) || (next.is_some() && now == next) {
+        if next.is_some() && now == next {
             return Ok(ClaimWrite::Written);
         }
         // The answer was a refusal or was lost. Each record's commit has the
         // one before as its parent, so one replaced since is in the history.
         let in_history = async |earlier: Option<&str>| match (now.as_deref(), earlier) {
             (Some(now), Some(earlier)) => {
-                let contained = self.contains_commit(project, now, earlier).await;
-                contained.unwrap_or(false)
+                match self.contains_commit(project, now, earlier).await {
+                    // Two records without a common beginning.
+                    Err(error) if error.kind == FailureKind::NotFound => Ok(false),
+                    contained => contained,
+                }
             }
-            _ => false,
+            _ => Ok(false),
         };
         Ok(match next {
-            Some(next) if in_history(Some(&next)).await => ClaimWrite::Written,
-            None if !in_history(before).await => ClaimWrite::Gone,
+            Some(next) if in_history(Some(&next)).await? => ClaimWrite::Written,
+            None if !in_history(before).await? => ClaimWrite::Gone,
             _ => ClaimWrite::Lost,
         })
     }
@@ -245,11 +251,6 @@ mod tests {
     #[tokio::test]
     async fn a_change_that_was_replaced_at_once_was_still_made() {
         let ok = json!({"data": {"updateRefs": {"clientMutationId": null}}});
-        let mut told = change(ok.clone());
-        told.push(points_to("theirs"));
-        let (written, _) = write(told, Some("old"), Some("{}")).await;
-        assert_eq!(written, Ok(ClaimWrite::Written));
-
         let mut lost_answer = change_with(0, ok);
         lost_answer.push(points_to("theirs"));
         lost_answer.push((
@@ -260,6 +261,23 @@ mod tests {
         ));
         let (written, log) = write(lost_answer, Some("old"), Some("{}")).await;
         assert_eq!(written, Ok(ClaimWrite::Written), "{log:#?}");
+    }
+
+    #[tokio::test]
+    async fn a_removal_is_not_taken_for_done_while_the_history_is_unreadable() {
+        let refused = json!({"errors": [{"message": "Something went wrong"}]});
+        let compare = "/repos/o/r/compare/old...theirs";
+        for (status, answer, result) in [
+            (200, json!({"status": "ahead"}), Some(ClaimWrite::Lost)),
+            (404, json!({"message": "Not Found"}), Some(ClaimWrite::Gone)),
+            (403, json!({"message": "Forbidden"}), None),
+        ] {
+            let mut answers = change(refused.clone()).split_off(2);
+            answers.push(points_to("theirs"));
+            answers.push(("GET", compare, status, answer));
+            let (written, log) = write(answers, Some("old"), None).await;
+            assert_eq!(written.ok(), result, "{status}: {log:#?}");
+        }
     }
 
     #[tokio::test]
@@ -284,9 +302,9 @@ mod tests {
             let mut removal = change_with(status, sent.clone()).split_off(2);
             removal.push(("GET", REF, 404, json!({"message": "Not Found"})));
             let (written, log) = write(removal, Some("old"), None).await;
-            assert_eq!(written, Ok(result));
-            let last = log.last().expect("a last read");
-            assert!(last.contains(REF), "{log:#?}");
+            assert_eq!(written, Ok(result.clone()));
+            let read = log.last().is_some_and(|last| last.contains(REF));
+            assert_eq!(read, result != ClaimWrite::Written, "{log:#?}");
             assert!(
                 log.iter()
                     .any(|line| line.contains(&format!(r#""afterOid":"{nothing}""#))),

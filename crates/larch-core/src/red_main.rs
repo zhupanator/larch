@@ -58,18 +58,6 @@ impl FailureKey {
             test: ANY.to_owned(),
         }
     }
-
-    /// The name in one bounded line without secrets.
-    #[must_use]
-    pub fn display(&self) -> String {
-        if self.job == ANY {
-            return "more failures than are listed".to_owned();
-        }
-        if self.test == ANY {
-            return shown(&self.job);
-        }
-        shown(&format!("{}: {}", self.job, self.test))
-    }
 }
 
 /// Untrusted `name` in one bounded line without secrets.
@@ -381,13 +369,12 @@ mod tests {
     #[test]
     fn a_shown_name_is_one_short_line_without_a_secret() {
         let secret = format!("ghp_{}", "a".repeat(36));
-        let shown = key("job", &format!("`x`\n{secret} {}", "y".repeat(400))).display();
+        let shown = super::shown(&format!("`x`\n{secret} {}", "y".repeat(400)));
         assert!(
             !shown.contains(&secret) && !shown.contains(['`', '\n']),
             "{shown}"
         );
         assert_eq!(shown.chars().count(), 160);
-        assert_eq!(key("lint", "*").display(), "lint");
     }
 
     #[test]

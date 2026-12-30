@@ -295,7 +295,11 @@ impl Run<'_> {
         // Now nothing writes to the logs any more.
         if let Ok(Some(End::Late { during })) = &mut ended {
             let ran: Vec<String> = ran.iter().map(|(name, log)| hung(name, log)).collect();
-            *during = ran.join("; ");
+            *during = if ran.is_empty() {
+                "the end of its last program".to_owned()
+            } else {
+                ran.join("; ")
+            };
         }
         let left: Vec<String> = stopped.into_iter().filter_map(Result::err).collect();
         Report {

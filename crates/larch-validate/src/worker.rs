@@ -548,6 +548,7 @@ impl Worker<'_> {
         }
         Err(match (self.failed(&failures)?, also) {
             (Stop::Failed(first), Some(why)) => Stop::Failed(format!("{first}\n{why}")),
+            (Stop::Broken(first), Some(why)) => Stop::Broken(format!("{first}\n{why}")),
             (failed, _) => failed,
         })
     }
@@ -852,17 +853,20 @@ mod tests {
 
     #[test]
     fn a_validation_that_hangs_fails_and_gives_its_turn_away() {
-        for broken in ["", "checks contains-pins"] {
+        for (broken, hangs, first) in [
+            ("", "lint all", "FAIL stopped"),
+            ("checks contains-pins", "lint all", "FAIL contains-pins"),
+            (
+                "--all-features fetch",
+                "validate-linters",
+                "MACHINE advisories",
+            ),
+        ] {
             let scene = scene(false, broken);
-            scene.host.lasting.replace(vec![("lint all", 100_000)]);
+            scene.host.lasting.replace(vec![(hangs, 100_000)]);
             let (next, _alive) = scene.queue.add("y", Class::Validation, 1).expect("request");
             let status = result(&scene, true);
-            let first = if broken.is_empty() {
-                "stopped"
-            } else {
-                "contains-pins"
-            };
-            assert!(status.starts_with(&format!("FAIL {first}")), "{status}");
+            assert!(status.starts_with(first), "{status}");
             assert!(status.contains("stopped after 15 minutes"), "{status}");
             assert!(!scene.host.was_asked("git push"));
             let now = scene.host.clock.get();

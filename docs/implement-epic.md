@@ -604,6 +604,8 @@ A checkpoint composes the body unfolded. When it is over the limit, it folds, st
 
 Each checkpoint starts again from the unfolded body, so a body that fits again is written unfolded. The size is measured before anything is posted, with each listing's id written as 20 digits, the longest a forge gives. A body over the limit fully folded is refused with exit 1, `the epic body would be <size> <characters|bytes> with the state tables and finished plan rows folded, over <limit>: the epic is left as it is`, and nothing is posted or written. The checkpoint prints `body <size>/<limit> <characters|bytes> fold <none|state|state+plan>` right after its `checkpoint` line.
 
+**Room for new steps** (#10051). `draft`, `add`, `found` and `split-start` first compose the description as the next checkpoint would, with the new rows and the titles of the issues still to be filed, and fold it as above. When it doesn't fit even so, they exit 1 with `no room for the new steps, so nothing is filed or added: <why>`, the refusal above with both figures. No issue is filed, no comment posted and no row added. Shorten the epic's own text, then run the same command again.
+
 A part list has one line per comment, in the block the part came from:
 
 ```text
@@ -716,6 +718,22 @@ Tab-separated with a header, `-` for empty:
 | `capped` | findings still open after 2 rounds |
 | `red_after` | CI runs that failed after agreement (accumulates across owners and sessions) |
 | `note` | one line, no `\|`. Carries step instructions such as `never rebased`, `commits kept`, `reformat paths: <paths>`, `reformat failed: <why>`, `skill: <name> [<args>]`, or `left: <what it waits for>` |
+
+<a id="shared-notes"></a>**Notes that steps share** (#10051). A note that several steps need is kept once, in a line of its own before the table's header, in `state.tsv` and in the epic's `state.tsv` block alike:
+
+```text
+shared <name> <16 hex digits of the text's SHA-256> <text>
+```
+
+A tab stands between the four cells.
+
+- **Membership.** A step's `note` cell names a shared note as `|<name>|`, at the place where its text belongs, beside the step's own text and in the order wanted. Only a cell that names one has it. A name holds letters, digits, `.`, `_` and `-`. A table without shared notes is written as before.
+- **One reading.** The table's reader puts each text in its place, so every reader has the whole note: the checks, the scheduler, the directives (`reformat paths:`, `never rebased`) and each brief. Nothing reads a cell that names a note without its text.
+- **Commands.** `shared-note --name <name> --file <file>` stores a text, or changes it. `--steps <steps>`, or `--open` for every step not finished, names it in those steps: in place of its text where a note has it, else after the note. With `--off` it is taken out of them. `set` and `add` name one as `|<name>|` in the note they write, and `set` refuses a note that lacks a shared note the step names: only `--off` takes one out. `shared-note --gather` moves the passages that several notes repeat into shared notes named `common-<n>`, with every step's whole note the same to the byte. Nothing moves without that command.
+- **What a shared note can't hold.** A `|`, text that redaction would change, or one of larch's records of a single step (`holds:`, an accepted review, a split's mark and the like).
+- **Changes.** A changed text reaches each step that names the note and isn't finished. A `done` or `dropped` step keeps the text it ran with, stored as `<name>@<n>`, and so the audit shows it. The next checkpoint tells the change on the epic: `shared note <name> named by <steps>`, `shared note <name> changed for <steps>`. For an agent at work it is an amended note like any other.
+- **Faults.** A named note that is missing, stored twice, or no longer matches its digest holds the steps that name it, never with a shorter note. `next` prints ``held `<step>` is held, since its note can't be made whole: <why>`` and starts nothing for them; `brief`, `land` and the other verbs of one step refuse with the same words; other steps go on. The cell stays as it was written. `draft` reports it as a `fault`.
+- **Older versions.** A larch without shared notes refuses such a table, `start-run` included, before any agent starts: ``the header names an unknown column `shared` ``.
 
 A new row's counters (`rounds`, `blocking`, `other`, `capped`, `red_after`) are `0`.
 
@@ -2625,7 +2643,7 @@ The loop driver's text is `SKILL.md` ([The loop driver](#the-loop-driver)). It k
 
 ### Commands
 
-`larch implement-epic <verb> --help` documents each verb. Run: `start-run`, `draft`, `show`, `split`, `split-start`, `step`, `set`, `add`, `next`. Owners and workers: `brief`, `log`, `deadline`, `record`, `stop-jobs`, `recover`, `check-worker`, `round`, `round-post`, `round-fetch`, `round-adopt`, `round-review`, `round-count`, `settle`, `checks`, `decide`, `reviewed`, `clone`, `fixer-check`. CI and landing: `ci-wait`, `land`, `land-record`, `clean`, `post-merge`. Script steps: `reformat-do`, `reformat-check`, `reformat-record`, `chore`. Skill steps: `skill-record`, `reports`. Watching and cost: `watch`, `context`, `wait`, `await-file`, `price`, `tripwire`, `table`. Findings: `found`, `move`, `anomaly`. Epic: `checkpoint`, `record-session`, `sync`, `reopen`, `waiting-add`, `waiting-check`, `waiting-settle`, `settle-merged`, `waiting-show`, `continuation`, `continuation-read`, `finish`, `rule`. Loop: `loop-start`, `loop-end`, `loop-relocate`, `loop-answer`, `loop-grant`, `loop-hold`, `loop-word`, `loop-report`, `inbox`, `migrate`. Conflicts: `rows`, `merge-target`, `resolution`, `lift-carry`. Reviewers: `reviewers`, `panel`, `review-cli`. Work outside steps: `work-round`.
+`larch implement-epic <verb> --help` documents each verb. Run: `start-run`, `draft`, `show`, `split`, `split-start`, `step`, `set`, `add`, `shared-note`, `next`. Owners and workers: `brief`, `log`, `deadline`, `record`, `stop-jobs`, `recover`, `check-worker`, `round`, `round-post`, `round-fetch`, `round-adopt`, `round-review`, `round-count`, `settle`, `checks`, `decide`, `reviewed`, `clone`, `fixer-check`. CI and landing: `ci-wait`, `land`, `land-record`, `clean`, `post-merge`. Script steps: `reformat-do`, `reformat-check`, `reformat-record`, `chore`. Skill steps: `skill-record`, `reports`. Watching and cost: `watch`, `context`, `wait`, `await-file`, `price`, `tripwire`, `table`. Findings: `found`, `move`, `anomaly`. Epic: `checkpoint`, `record-session`, `sync`, `reopen`, `waiting-add`, `waiting-check`, `waiting-settle`, `settle-merged`, `waiting-show`, `continuation`, `continuation-read`, `finish`, `rule`. Loop: `loop-start`, `loop-end`, `loop-relocate`, `loop-answer`, `loop-grant`, `loop-hold`, `loop-word`, `loop-report`, `inbox`, `migrate`. Conflicts: `rows`, `merge-target`, `resolution`, `lift-carry`. Reviewers: `reviewers`, `panel`, `review-cli`. Work outside steps: `work-round`.
 
 Exit codes: 0 success; 1 refused (the reason on stderr); 3 the tripwire tripped, or for `rows` conflicts are left, or for `post-merge` a wait still unsettled at its limit (ask again), or `record` stopped by a forge failure (its `unrecorded` line; run it again); 4 the session cannot be priced, or for `reviewed` the step is blocked; 5 an owner is late. `wait` has codes of its own ([What a wait answers](#what-a-wait-answers)).
 

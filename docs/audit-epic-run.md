@@ -190,6 +190,7 @@ Dollars are known (`12.30`), at least (`≥ 12.30`) or unknown (`?`), as [the co
 | `agent-moments.tsv` | `session agent item role description time moment context` |
 | `agent-reads.tsv` | `session agent item role description source reads lines characters whole part again` |
 
+- **State** has each step's whole note, with the text of the [notes that steps share](implement-epic.md#shared-notes) in its place. A finished step has the text it ran with. A note that can't be made whole is a fault, and its cell is shown as written.
 - **Sessions** are in start order. `started` to `note` come from the session's own row of protocol 2's session table. `requests`, `over200k`, `rewrites`, `driver` and `total` add the loop driver's row, when that row has figures.
 - **A version-58 session** has no session row. `started` is its key's time, `ended` its agents' latest `last`, and `requests`, `driver`, `agents` and `total` are summed from its agent rows. Every other column is `-`.
 - **Dollars** keep the places of the record: 4 under protocol 2, 2 under version 58.

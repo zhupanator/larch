@@ -4440,6 +4440,33 @@ migration_issue = 10291
 clean_install_test = "clean-install-red-main-enter"
 
 [[commands]]
+domain = "red-main"
+verb = "give-up"
+machine_stdout = true
+owner = "rust"
+planning_issue = 10291
+migration_issue = 10291
+clean_install_test = "clean-install-red-main-give-up"
+
+[[commands]]
+domain = "red-main"
+verb = "land"
+machine_stdout = true
+owner = "rust"
+planning_issue = 10291
+migration_issue = 10291
+clean_install_test = "clean-install-red-main-land"
+
+[[commands]]
+domain = "red-main"
+verb = "review"
+machine_stdout = true
+owner = "rust"
+planning_issue = 10291
+migration_issue = 10291
+clean_install_test = "clean-install-red-main-review"
+
+[[commands]]
 domain = "redact"
 verb = "scrub-log-secrets"
 machine_stdout = false

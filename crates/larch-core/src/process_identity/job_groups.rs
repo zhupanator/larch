@@ -140,6 +140,8 @@ pub struct JobGroups<'a> {
     /// When the one grace ends, once it runs.
     deadline: Option<Duration>,
     survivor: Option<i32>,
+    /// Makes the place of the evidence anew, where the caller can do that.
+    remake_place: Option<&'a dyn Fn()>,
     /// The members of each group that the last look found alive, when all of these
     /// groups are proven the job's.
     members: Vec<Vec<i32>>,
@@ -171,6 +173,7 @@ impl<'a> JobGroups<'a> {
             earlier_term_ms: None,
             deadline: None,
             survivor: None,
+            remake_place: None,
             members: Vec::new(),
         };
         for record in stored.unwrap_or_default() {
@@ -244,27 +247,7 @@ impl<'a> JobGroups<'a> {
         if self.unreadable {
             return Err("stop-evidence-unreadable".to_owned());
         }
-        let started = host.monotonic_now();
-        // Look before the TERM: a wrapper that dies of it takes with it the
-        // only link to a child that left the session.
-        let mut had_one_more = false;
-        let mut look = loop {
-            request.in_time(host)?;
-            match self.look(host) {
-                Err(reason)
-                    if host.monotonic_now()
-                        >= started.saturating_add(TERMINATE_CONFIRM_TIMEOUT) =>
-                {
-                    if !one_more_look(&reason, &mut had_one_more) {
-                        return Err(reason);
-                    }
-                }
-                Err(_) => {
-                    self.rest(host, None);
-                }
-                live => break live,
-            }
-        };
+        let mut look = Ok(self.first_look(host, request)?);
         request.in_time(host)?;
         self.deadline = self.earlier_term_ms.map(|first| {
             let spent = Duration::from_millis(wall_ms(host).saturating_sub(first));
@@ -286,7 +269,7 @@ impl<'a> JobGroups<'a> {
         }
         let asking = host.monotonic_now();
         let mut unverified = 0;
-        had_one_more = false;
+        let mut had_one_more = false;
         loop {
             tick();
             if let Ok(live) = &look {
@@ -347,6 +330,44 @@ impl<'a> JobGroups<'a> {
             look = self.look(host);
         }
         Ok(())
+    }
+
+    /// The look before the TERM: a wrapper that dies of it takes with it the only
+    /// link to a child that left the session.
+    fn first_look(
+        &mut self,
+        host: &dyn ProcessIdentityHost,
+        request: &JobStopRequest<'_>,
+    ) -> Result<Vec<LiveGroup>, String> {
+        let started = host.monotonic_now();
+        let mut had_one_more = false;
+        loop {
+            request.in_time(host)?;
+            match self.look(host) {
+                Err(reason)
+                    if host.monotonic_now()
+                        >= started.saturating_add(TERMINATE_CONFIRM_TIMEOUT) =>
+                {
+                    if !one_more_look(&reason, &mut had_one_more) {
+                        return Err(reason);
+                    }
+                }
+                Err(reason) => {
+                    if let (true, Some(remake)) = (reason == EVIDENCE_NOT_STORED, self.remake_place)
+                    {
+                        remake();
+                    }
+                    self.rest(host, None);
+                }
+                Ok(live) => return Ok(live),
+            }
+        }
+    }
+
+    /// Before each new try of a stop that has signaled nobody yet, because it can't
+    /// store its evidence, call `remake`.
+    pub fn remake_place_with(&mut self, remake: &'a dyn Fn()) {
+        self.remake_place = Some(remake);
     }
 
     /// Prove that no group of the job has a member left, within the usual
@@ -1842,6 +1863,50 @@ mod tests {
         table.remove(&[SESSION, DAEMON, 40]);
         assert_eq!(table.stop(&worker, &daemon), "terminated");
         assert_eq!(table.signaled(), [(WORKER, Term), (CLI, Term)]);
+    }
+
+    /// A stop without its registry signals nobody. It goes on at its next look when
+    /// there is one again: here made by its caller, there by somebody else.
+    #[test]
+    fn a_stop_goes_on_as_soon_as_its_registry_is_back() {
+        for is_the_callers in [true, false] {
+            let table = job(Some(0), Some(0));
+            let (worker, daemon) = (table.identity(WORKER), table.identity(DAEMON));
+            let registry = table.evidence_path();
+            let registry = registry.parent().expect("registry");
+            let back = Duration::from_secs(1);
+            // The caller's first tries fail as well.
+            let tries = Cell::new(0);
+            let remake = || {
+                tries.set(tries.get() + 1);
+                if is_the_callers && tries.get() == 3 {
+                    std::fs::create_dir_all(registry).expect("a new registry");
+                }
+            };
+            std::fs::remove_dir_all(registry).expect("no registry");
+            table
+                .storable_from
+                .set(if is_the_callers { Duration::MAX } else { back });
+            let mut groups = table.groups(&worker, &daemon);
+            if is_the_callers {
+                groups.remake_place_with(&remake);
+            }
+            let request = JobStopRequest {
+                log_path: None,
+                caller: "test",
+                reason: "timeout",
+                grace: GRACE,
+                until: None,
+            };
+            assert_eq!(groups.stop(&table, &request, &mut || {}), Ok(()));
+            assert_eq!(table.signaled(), [(WORKER, Term), (CLI, Term)]);
+            let last = if is_the_callers {
+                JOB_GROUPS_POLL * 4
+            } else {
+                back + JOB_GROUPS_POLL
+            };
+            assert!(table.now.get() < last, "{:?}", table.now);
+        }
     }
 
     /// The registry goes once the worker had its TERM. The second try knows

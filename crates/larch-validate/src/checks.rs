@@ -733,6 +733,80 @@ esac
         assert_eq!(left_out, [rust_tests]);
     }
 
+    /// Without this a validation would wait for itself, and a release for a queue.
+    #[test]
+    fn make_asks_for_a_turn_only_on_a_mac_and_outside_of_one() {
+        let _alone = starts();
+        let recipes = |setting: &str, target: &str| {
+            let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+            let script = format!("env -u LARCH_TURN -u GITHUB_ACTIONS {setting} make -n {target}");
+            let step = Step::new("x", &root, &["sh", "-ec", &script]);
+            let host = Machine {
+                own_groups: true,
+                answer_within: CALL,
+            };
+            let (code, said) = host.capture(&step).expect("an end");
+            assert_eq!(code, Some(0), "{said}");
+            said
+        };
+        for (target, class) in [
+            ("rust-lint", "larch-validate shared -- "),
+            ("rust-clippy", "larch-validate shared -- "),
+            ("rust-build", "larch-validate shared -- "),
+            ("test-redact", "larch-validate shared -- "),
+            ("quick RUN=x", "larch-validate shared"),
+            ("rust-test", "larch-validate heavy --shown "),
+            ("test-harnesses", "larch-validate heavy --shown "),
+            ("release-driver", ""),
+            ("rebalance-tests", ""),
+            ("rust-check", ""),
+        ] {
+            let asks = recipes("", target);
+            let expected = cfg!(target_os = "macos") && !class.is_empty();
+            assert_eq!(asks.contains("larch-validate"), expected, "{asks}");
+            assert!(!expected || asks.contains(class), "{asks}");
+            assert_eq!(recipes("GITHUB_ACTIONS=false LARCH_TURN=", target), asks);
+            for setting in ["LARCH_TURN=held", "GITHUB_ACTIONS=true"] {
+                let asks = recipes(setting, target);
+                assert!(!asks.contains("larch-validate"), "{setting}: {asks}");
+            }
+        }
+    }
+
+    /// The turn comes before the timer, and only for a harness that runs Cargo.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_harness_that_runs_cargo_waits_for_its_turn_before_the_timer() {
+        let _alone = starts();
+        let home = tempfile::tempdir().expect("home");
+        let driver = home.path().join("driver");
+        std::fs::write(&driver, "#!/bin/sh\nprintf '<%s>' \"$@\"\n").expect("a driver");
+        let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+        std::fs::set_permissions(&driver, mode).expect("its mode");
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let script =
+            "env -u LARCH_TURN -u GITHUB_ACTIONS make -k -j 2 VALIDATE_DRIVER=\"$1\" test-redact";
+        let step = Step::new(
+            "x",
+            &root,
+            &["sh", "-ec", script, "x", &driver.display().to_string()],
+        );
+        let host = Machine {
+            own_groups: true,
+            answer_within: CALL,
+        };
+        let (code, said) = host.capture(&step).expect("an end");
+        assert_eq!(code, Some(0), "{said}");
+        let asked = said
+            .split_once("<shared><--><sh><-c><timer=")
+            .expect("the driver")
+            .1;
+        assert!(
+            asked.contains("<--label><test-redact><--><cargo><test>"),
+            "{asked}"
+        );
+    }
+
     #[test]
     fn steps_that_run_at_the_same_time_have_their_own_places() {
         let steps = every_step();

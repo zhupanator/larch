@@ -58,10 +58,7 @@ pub fn output(command: &Command, input: &[u8]) -> Output {
     );
     let scope = Scope {
         arguments,
-        environment: command
-            .get_envs()
-            .filter_map(|(name, value)| Some((name.to_owned(), value?.to_owned())))
-            .collect(),
+        environment: changed(BTreeMap::new(), command),
         folder: command
             .get_current_dir()
             .expect("a folder set for the command")
@@ -71,9 +68,8 @@ pub fn output(command: &Command, input: &[u8]) -> Output {
         errors: Vec::new(),
     };
     let outer = SCOPE.replace(Some(scope));
-    assert!(outer.is_none(), "a command runs inside another");
     let code = crate::guarded(cli, larch_adapters::build_metadata());
-    let scope = SCOPE.take().expect("the scope set above");
+    let scope = SCOPE.replace(outer).expect("the scope set above");
     let code = (0..=u8::MAX)
         .find(|value| ExitCode::from(*value) == code)
         .expect("an exit code of one byte");
@@ -82,6 +78,44 @@ pub fn output(command: &Command, input: &[u8]) -> Output {
         stdout: scope.output,
         stderr: scope.errors,
     }
+}
+
+/// `environment` with what is set and removed on `command`.
+fn changed(
+    mut environment: BTreeMap<OsString, OsString>,
+    command: &Command,
+) -> BTreeMap<OsString, OsString> {
+    for (name, value) in command.get_envs() {
+        match value {
+            Some(value) => environment.insert(name.to_owned(), value.to_owned()),
+            None => environment.remove(name),
+        };
+    }
+    environment
+}
+
+/// As the one outside the tests, but where a command runs in the test's thread
+/// and starts its own program again, that runs there too: with the variables it
+/// inherits, those that `command` changes, and no input.
+pub fn nested_output(command: &mut Command) -> io::Result<Output> {
+    let inherited = SCOPE.with_borrow(|scope| {
+        let scope = scope.as_ref()?;
+        assert_eq!(
+            command.get_program(),
+            scope.arguments[0],
+            "a case that starts another program needs the real larch"
+        );
+        Some((scope.environment.clone(), scope.folder.clone()))
+    });
+    let Some((environment, folder)) = inherited else {
+        return command.output();
+    };
+    let mut nested = Command::new(command.get_program()); // lint-subprocess-via-runner: ok it only describes a command
+    nested
+        .args(command.get_args())
+        .envs(changed(environment, command))
+        .current_dir(command.get_current_dir().unwrap_or(&folder));
+    Ok(output(&nested, b""))
 }
 
 pub fn print(text: &str) {

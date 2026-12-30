@@ -6,9 +6,9 @@
 //! Wall-clock values arrive through one injected [`BusinessClock`], so tests
 //! pin time instead of sleeping.
 
+use crate::process_scope::{env, eprintln, print, println};
 use std::{
     collections::BTreeMap,
-    env,
     ffi::OsString,
     fs,
     io::Write as _,

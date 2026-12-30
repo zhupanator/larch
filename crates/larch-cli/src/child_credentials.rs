@@ -4,11 +4,11 @@
 //! A shell can hold a credential that larch has never heard of, and a child
 //! inherits all of them unless it is started through [`without_credentials`].
 
-use std::{env, process::Command}; // lint-subprocess-via-runner: ok it changes a command and starts none
+use std::process::Command; // lint-subprocess-via-runner: ok it changes a command and starts none
 
 use larch_core::credential_names::is_credential;
 
-use crate::runtime_entrypoint::VERIFIED_LARCH_CONTEXT;
+use crate::{process_scope::env, runtime_entrypoint::VERIFIED_LARCH_CONTEXT};
 
 /// The credentials that a program can't work without.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -157,8 +157,8 @@ pub(super) fn local(
 /// # Errors
 /// As [`local`].
 pub(super) fn last_reading(run: &Run, step: &Step) -> Result<LastReading, String> {
-    let (files, usage, _, _) = inputs(step, &run.step_dir(&step.name)?)?;
-    let texts = (usage.as_deref(), None);
+    let (files, usage, recheck, _) = inputs(step, &run.step_dir(&step.name)?)?;
+    let texts = (usage.as_deref(), recheck.as_deref());
     Ok(reviewed::last_reading(&judged(
         step,
         &files,

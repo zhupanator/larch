@@ -1325,12 +1325,21 @@ async fn another_change(
     note: &str,
     changes: &[ChangeRequest],
 ) -> Option<String> {
+    // An acceptance of a merge covers its very head, whatever head was agreed on.
+    for change in changes {
+        let (pr, head) = (&change.reference, &change.head);
+        if unreviewed::accepted(note, pr, head) == Some(false) {
+            return Some(format!(
+                "{pr} merged at {head}, not at the head the operator accepted"
+            ));
+        }
+    }
     let step = step_prs(prs, heads);
     for (pr, agreed) in prs.iter().zip(heads).filter(|(_, at)| is_sha(at)) {
         let Some(change) = changes.iter().find(|change| change.reference == *pr) else {
             continue;
         };
-        if unreviewed::accepted(note, pr, &change.head) {
+        if unreviewed::accepted(note, pr, &change.head).is_some() {
             continue;
         }
         let merge = (pr.as_str(), agreed.as_str(), change.head.as_str());

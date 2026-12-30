@@ -288,9 +288,14 @@ pub fn apply(
 ) -> Result<Effect, String> {
     let mut copy = table.clone();
     let protocol = copy.protocol;
-    if protocol == 2 && *op == Op::Close {
+    // Out of review it closes nothing: the step's own state says why first.
+    let closes = *op == Op::Close
+        && copy
+            .get(name)
+            .is_some_and(|step| step.state != StepState::Review);
+    let left = super::split::unmerged_parts(&copy, name);
+    if protocol == 2 && closes {
         // A split's issue stays open until every part has merged (#9165).
-        let left = super::split::unmerged_parts(&copy, name);
         if !left.is_empty() {
             return Err(format!(
                 "close refused: parts {} not merged",
@@ -318,6 +323,9 @@ pub fn apply(
         }
     } else {
         transition(step, op)?;
+    }
+    if matches!(op, Op::SettleMerged(_)) && !left.is_empty() {
+        step.state = StepState::Merged;
     }
     if protocol == 2 && *op == Op::Start && step.kind == StepKind::Skill {
         // PR states an earlier attempt read are not confirmed by this one, and

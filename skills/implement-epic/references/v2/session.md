@@ -232,4 +232,4 @@ summary: <run>/summary.md at done, or none
 why: <one line>
 ```
 
-Then the report: steps by state, children by status, merges with URLs, what waits with URLs, issues filed, the epic's state, anomalies, which CLI is out, `merged in the window` lines, each step the operator accepted unreviewed with its unread commits as its note names them, and the spend with its two averages (the `price` lines `spend`, `finished`, `started`).
+Then the report: steps by state, children by status, merges with URLs, what waits with URLs, issues filed, the epic's state, anomalies, which CLI is out, `merged in the window` lines, each step the operator accepted unreviewed with the unread commits and open findings its note names, and the spend with its two averages (the `price` lines `spend`, `finished`, `started`).

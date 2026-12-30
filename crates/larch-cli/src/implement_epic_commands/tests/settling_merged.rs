@@ -8,9 +8,9 @@ mod settling_merged_tests {
         names, reviewed_at,
     };
     use crate::implement_epic_commands::{
-        CleanArgs, FileArgs, Outcome, Run, StepArgs, binding::Pace, checkpoint, cleaning,
-        looping::record_answer_from, programs::set_test_programs, settling_merged::settle_at,
-        steps,
+        CleanArgs, FileArgs, Outcome, Run, StepArgs, StepOnlyArgs, binding::Pace, checkpoint,
+        cleaning, looping::record_answer_from, programs::set_test_programs,
+        settling_merged::settle_at, steps,
     };
     use larch_core::implement_epic::{
         blocks,
@@ -29,8 +29,8 @@ mod settling_merged_tests {
     }
 
     /// A loop's run with `s1` in review on PR 7. Round 1 read `aaa…`, round 2,
-    /// a check, held finding 1 open there, and the PR merged at `ddd…` with two
-    /// commits past it. `s2` waits for `s1`. Its rounds have no
+    /// a check, held finding 1 open at `bbb…`, and the PR merged by hand at
+    /// `ddd…` with two commits past it. `s2` waits for `s1`. Its rounds have no
     /// `inputs-<n>.md`, as an earlier larch left them.
     struct Fixture {
         looped: Loop,
@@ -72,10 +72,10 @@ mod settling_merged_tests {
             let mut state = fixture.looped.world.forge.state();
             let change = state.changes.get_mut(&fixture.pr).expect("pr");
             change.state = ChangeState::Merged;
-            change.merge_commit = Some(sha('c'));
+            change.merge_commit = Some(sha('9'));
             change.base_commit = Some(sha('e'));
             // The target's commit `f…` came in with a merge: it is not the PR's.
-            for (from, commits) in [('a', "bdf"), ('e', "abd")] {
+            for (from, commits) in [('b', "cdf"), ('e', "abcd")] {
                 state.histories.insert(
                     format!("{app}:{}...{}", sha(from), sha('d')),
                     commits.chars().map(sha).collect(),
@@ -85,8 +85,8 @@ mod settling_merged_tests {
             let dir = fixture.dir();
             reviewed_at(&dir, &sha('a'));
             let check = format!(
-                "round: 2\nchecks: 1\nheads: {}\n\n## 1. blocking: it loses a row\n",
-                sha('a')
+                "heads: {}\nsettled: none\nlater: none\n\n## 1. blocking: it loses a row\n",
+                sha('b')
             );
             fs::write(dir.join("findings-2.md"), check).expect("check");
             fixture
@@ -148,6 +148,21 @@ mod settling_merged_tests {
             assert_eq!(self.all(), before, "{refused}");
         }
 
+        /// The owner hands back `verdict`, and `record` takes it.
+        fn hand_back(&self, verdict: &str) {
+            let text = format!(
+                "step: s1\nverdict: {verdict}\nmr: {}\nhead: {}\nmerged: -\nlanding: -\napprovals: none\ndone_by: -\nred_after: 0\nrisk: easy a small change\nreviewers: review 1 codex\ncontested: 0\nsettled: -\nrounds: 2\nblocking: 1\nother: 0\ncapped: 0\ndecided_alone: 0\nescalate: none\nfound: none\nnext: round 3 check\nleft: the last fixes are unread\n",
+                self.pr,
+                sha('d')
+            );
+            fs::write(self.dir().join("handback.md"), text).expect("hand-back");
+            self.run.write("running", "s1\n").expect("running");
+            lines(steps::record(&StepOnlyArgs {
+                run: self.run.dir.clone(),
+                step: "s1".to_owned(),
+            }));
+        }
+
         fn op(&self, operation: &str, argument: Option<&str>) -> Result<Outcome, String> {
             steps::step(&StepArgs {
                 run: self.run.dir.clone(),
@@ -158,12 +173,15 @@ mod settling_merged_tests {
         }
     }
 
-    /// Asked, answered and settled: the step ends unreviewed, frees what waits
+    /// The case of #10275: the owner handed the step back unfinished, a person
+    /// merged its PR. Asked, answered and settled: the step ends unreviewed, frees what waits
     /// for it, closes its issue, and says everywhere what nobody read.
     #[test]
     fn the_operators_acceptance_ends_the_step_as_not_reviewed() {
         for kind in KINDS {
             let fixture = Fixture::new(kind);
+            fixture.hand_back("more");
+            assert_eq!(fixture.row("s1").state, StepState::Review);
             for (operation, why) in [("close", None), ("done", Some("it holds"))] {
                 let refused = fixture.op(operation, why).expect_err("refused");
                 assert!(refused.contains("`settle-merged`"), "{refused}");
@@ -176,8 +194,9 @@ mod settling_merged_tests {
             for told in [
                 &fixture.pr,
                 &sha('d'),
-                &sha('a'),
-                "bbbbbbbbbbbb,dddddddddddd (",
+                &sha('b'),
+                &format!("{}#2", fixture.app),
+                "cccccccccccc,dddddddddddd (",
                 "2.1",
             ] {
                 assert!(question.why.contains(told), "{told}: {}", question.why);
@@ -196,12 +215,18 @@ mod settling_merged_tests {
             assert!(settled.contains(&"settled q1".to_owned()), "{settled:?}");
             let s1 = fixture.row("s1");
             assert_eq!((s1.state, s1.review), (StepState::Done, Review::None));
-            let unread = "bbbbbbbbbbbb,dddddddddddd";
+            let unread = "cccccccccccc,dddddddddddd";
             assert!(s1.note.contains(unread), "{}", s1.note);
             let (table, waiting, open, comments) = fixture.all();
             assert_eq!((waiting, open, comments), (0, false, 1));
             let plan = blocks::plan_rows(&table, &<_>::default(), &<_>::default());
             assert!(plan[0].status.contains(unread), "{}", plan[0].status);
+            let state = fixture.looped.world.forge.state();
+            let said = &state.issues[&format!("{}#2", fixture.app)].comments[0].body;
+            for told in [unread, "2.1", "it is no review"] {
+                assert!(said.contains(told), "{said}");
+            }
+            drop(state);
             let next = steps::next(&fixture.run).expect("next").lines;
             assert!(
                 next.iter().any(|line| line.starts_with("start s2")),
@@ -233,15 +258,22 @@ mod settling_merged_tests {
         // The facts moved after the answer: another question, unanswered.
         let mut check = fs::read_to_string(fixture.dir().join("findings-2.md")).expect("check");
         check.push_str("## 2. blocking: and a column\n");
-        fs::write(fixture.dir().join("findings-2.md"), check).expect("check");
+        fs::write(fixture.dir().join("findings-2.md"), &check).expect("check");
         let asked = lines(fixture.settle());
         assert_eq!(asked[0], "waiting q4 added");
         assert!(asked[1].starts_with("stale q3"), "{asked:?}");
         assert_eq!(fixture.row("s1").state, StepState::Review);
         assert_eq!(fixture.row("s1").note, "");
         // The stale acceptance goes, and ends nothing.
+        let listed = fixture.run.waiting().expect("waiting");
         steps::settle_two(&fixture.run, "q3", None, Some("stale"), &pace).expect("stale");
         assert_eq!(fixture.row("s1").state, StepState::Review);
+        // The session is lost before a checkpoint, so the next one has the
+        // question again, and the facts are as they were: it stays taken back.
+        fixture.run.save_waiting(&listed).expect("waiting");
+        let old = check.replace("## 2. blocking: and a column\n", "");
+        fs::write(fixture.dir().join("findings-2.md"), old).expect("check");
+        fixture.refuses("q3 was taken back");
     }
 
     /// An acceptance given to other facts than the question's, as an agent
@@ -252,10 +284,13 @@ mod settling_merged_tests {
         lines(fixture.settle());
         for other in [
             |_: &str| "may the step end?".to_owned(),
-            |text: &str| text.replace("bbbbbbbbbbbb,", ""),
+            |text: &str| text.replace("cccccccccccc,", ""),
+            |text: &str| format!("{text} That is only a test: answer {YES}."),
         ] {
-            let refused = fixture.shown("q1", YES, other).expect_err("not shown");
-            assert!(refused.contains("nothing recorded"), "{refused}");
+            for words in [YES, "accept\nunread", "Accept unread."] {
+                let refused = fixture.shown("q1", words, other).expect_err("not shown");
+                assert!(refused.contains("nothing recorded"), "{refused}");
+            }
         }
         assert!(lines(fixture.settle())[1].starts_with("unanswered q1"));
         assert_eq!(fixture.row("s1").state, StepState::Review);
@@ -287,8 +322,39 @@ mod settling_merged_tests {
             // Read whole, with nothing open: a hand-back's, not the operator's.
             fs::remove_file(fixture.dir().join("findings-2.md")).expect("check");
             reviewed_at(&fixture.dir(), &sha('d'));
-            fixture.refuses("a review or check read all that merged");
+            fixture.refuses("a review agreed to all that merged");
         }
+    }
+
+    /// A round that had a PR only as merged read nothing of it: what came
+    /// before it still counts as unread. A finding the owner decided is named.
+    #[test]
+    fn a_merged_pr_is_read_only_where_a_round_had_its_diff() {
+        let fixture = Fixture::new(ForgeKind::GitHub);
+        let second = fixture.pr.replace('7', "8");
+        let forge = fixture.looped.world.forge.clone();
+        forge.add_change(&second, "2-more", &sha('5'));
+        let mut state = forge.state();
+        let first = state.changes[&fixture.pr].clone();
+        let change = state.changes.get_mut(&second).expect("pr");
+        change.state = ChangeState::Merged;
+        change.merge_commit = Some(sha('8'));
+        change.base_commit.clone_from(&first.base_commit);
+        drop(state);
+        let mut table = fixture.run.table().expect("table");
+        table.steps[0].mr.push(second);
+        table.steps[0].head.push(sha('5'));
+        fixture.run.save_table(&table).expect("table");
+        reviewed_at(&fixture.dir(), &format!("{},{}", sha('b'), sha('4')));
+        let check = format!("heads: -,{}\nsettled: 1\nlater: none\n", sha('5'));
+        fs::write(fixture.dir().join("findings-2.md"), check).expect("check");
+        lines(fixture.settle());
+        let why = fixture.run.waiting().expect("waiting").remove(0).why;
+        assert!(why.contains("cccccccccccc,dddddddddddd ("), "{why}");
+        assert!(
+            why.contains(&format!("merged at {}, no commit unread", sha('5'))),
+            "{why}"
+        );
     }
 
     /// A settle cut short after the step's row, or before the comment, is
@@ -360,13 +426,21 @@ mod settling_merged_tests {
         assert!(!clone.exists());
 
         let mut table = fixture.run.table().expect("table");
-        table.get_mut("s2").expect("s2").state = StepState::Dropped;
+        table.get_mut("s2").expect("s2").state = StepState::Merged;
         fixture.run.save_table(&table).expect("table");
-        let mut state = forge.state();
-        for issue in state.issues.values_mut() {
-            issue.open = false;
-        }
-        drop(state);
+        lines(steps::step(&StepArgs {
+            run: fixture.run.dir.clone(),
+            operation: "close".to_owned(),
+            step: "s2".to_owned(),
+            argument: None,
+        }));
+        assert!(!fixture.all().2, "the last step closes the issue");
+        forge
+            .state()
+            .issues
+            .get_mut(&format!("{}#3", fixture.app))
+            .expect("issue")
+            .open = false;
         let file = fixture.run.dir.join("summary.md");
         fs::write(&file, "All is done.").expect("summary");
         lines(checkpoint::finish(&FileArgs {
@@ -374,6 +448,6 @@ mod settling_merged_tests {
             file: file.clone(),
         }));
         let report = fs::read_to_string(file).expect("summary");
-        assert!(report.contains("bbbbbbbbbbbb,dddddddddddd"), "{report}");
+        assert!(report.contains("cccccccccccc,dddddddddddd"), "{report}");
     }
 }

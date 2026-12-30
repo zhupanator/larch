@@ -2734,13 +2734,15 @@ pub fn settle_two(
             ));
         }
         // Used up here, the acceptance would end nothing (#10275).
-        if withdrawn.is_none()
-            && answer.is_some_and(says_accept_unread)
+        if answer.is_some_and(says_accept_unread)
             && let Some(step) = unreviewed::asks_of(&row.why)
         {
-            return Err(format!(
-                "waiting-settle refused: {reference} accepts a merge no reviewer read: `settle-merged --step {step}` settles it"
-            ));
+            if withdrawn.is_none_or(|why| why.trim().is_empty()) {
+                return Err(format!(
+                    "waiting-settle refused: {reference} accepts a merge no reviewer read: `settle-merged --step {step}` settles it, or --withdrawn <why> takes the question back"
+                ));
+            }
+            super::operator_answers::mark_withdrawn(run, &row)?;
         }
         if row.kind == WaitingKind::Person {
             // The work may still be outstanding: only the step's end lets go

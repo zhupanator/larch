@@ -9,7 +9,7 @@ use super::{
     elsewhere::{self, Elsewhere, Standing},
     lift::{note_parts, note_without, with_note},
     operator_answers::ACCEPT_UNREAD,
-    table::{StateTable, Step},
+    table::{StateTable, Step, one_line},
     timeline::is_full_sha,
     waiting::question_number,
 };
@@ -18,9 +18,7 @@ use std::fmt::Write as _;
 /// The verb that asks and settles.
 pub const VERB: &str = "settle-merged";
 const ENTRY: &str = "merged unreviewed ";
-/// How many of a PR's unread commits are named, by [`SHORT`] digits each: the
-/// two full heads name the rest.
-const NAMED: usize = 20;
+/// How many digits name an unread commit: the question binds the full heads.
 const SHORT: usize = 12;
 
 /// One merged PR as its reviews left it.
@@ -31,27 +29,19 @@ pub struct Merge {
     pub head: String,
     /// The head a review or check read last, if any did.
     pub read: Option<String>,
-    /// The commits none read: the first [`NAMED`], shortened, then `+<n>` for
-    /// `n` more.
+    /// The commits none read, by [`SHORT`] digits.
     commits: Vec<String>,
 }
 
 impl Merge {
     #[must_use]
     pub fn new(pr: &str, head: &str, read: Option<&str>, unread: &[String]) -> Self {
-        let mut commits: Vec<String> = unread
-            .iter()
-            .take(NAMED)
-            .map(|id| id.chars().take(SHORT).collect())
-            .collect();
-        if unread.len() > NAMED {
-            commits.push(format!("+{}", unread.len() - NAMED));
-        }
+        let short = |id: &String| id.chars().take(SHORT).collect();
         Self {
             pr: pr.to_owned(),
             head: head.to_owned(),
             read: read.map(str::to_owned),
-            commits,
+            commits: unread.iter().map(short).collect(),
         }
     }
 
@@ -73,21 +63,23 @@ impl Merge {
 /// What the operator is asked to accept.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Facts {
+    /// The step's issue, which the acceptance may close.
+    pub issue: String,
     pub merges: Vec<Merge>,
-    /// Each blocking finding still open, `<round>.<number>`, and `round-<n>`
-    /// for a round whose answers have no list.
+    /// Each blocking finding no reviewer closed, as
+    /// [`super::reviewed::LastReading`] names it.
     pub open: Vec<String>,
+    /// Why the reviewed gate blocks a step with no commit unread and nothing
+    /// open.
+    pub gate: Option<String>,
 }
 
 impl Facts {
-    /// Whether a review covers all that merged, so there is nothing to accept.
+    /// Whether no commit is unread and no finding open.
     #[must_use]
-    pub fn covered(&self) -> bool {
-        self.open.is_empty()
-            && self
-                .merges
-                .iter()
-                .all(|merge| merge.read.is_some() && merge.commits.is_empty())
+    pub fn all_read(&self) -> bool {
+        let read = |merge: &Merge| merge.read.is_some() && merge.commits.is_empty();
+        self.open.is_empty() && self.merges.iter().all(read)
     }
 
     /// The question about `step`. Only these words, whole, ask it.
@@ -99,8 +91,16 @@ impl Facts {
         } else {
             self.open.join(",")
         };
+        // As the epic shows it, so that the next session asks the same.
+        let gate = self.gate.as_deref().map_or_else(String::new, |why| {
+            let why = one_line(why).replace('|', "/");
+            let why = crate::redact_issue_description_outbound(&why)
+                .unwrap_or_else(|_| "see `reviewed`".to_owned());
+            format!(" The reviewed gate blocks it: {why}.")
+        });
         format!(
-            "{VERB} {step}: {}. Blocking findings open, as round.number: {open}. Accept this merge without a review of it? \"{ACCEPT_UNREAD}\" ends the step, recorded as not reviewed; \"hold\" or any other answer leaves it in review.",
+            "{VERB} {step}: its issue is {}. {}. Blocking findings no reviewer closed, as round.number: {open}.{gate} Accept this merge without a review of it? \"{ACCEPT_UNREAD}\" ends the step, recorded as not reviewed; \"hold\" or any other answer leaves it in review.",
+            self.issue,
             merges.join("; ")
         )
     }
@@ -110,11 +110,21 @@ impl Facts {
     pub fn accepted(&self, question: &str) -> Vec<Accepted> {
         let entry = |merge: &Merge| Accepted {
             merge: merge.clone(),
+            issue: self.issue.clone(),
             open: self.open.clone(),
             question: question.to_owned(),
         };
         self.merges.iter().map(entry).collect()
     }
+}
+
+/// Whether the host showed the operator `question`, asked as `reference`, and
+/// nothing else: a text around it could change what the answer means.
+#[must_use]
+pub fn shown_alone(shown: &str, reference: &str, question: &str) -> bool {
+    shown
+        .split_whitespace()
+        .eq(format!("{reference}: {question}").split_whitespace())
 }
 
 /// The step a question of [`Facts::question`] is about.
@@ -131,6 +141,8 @@ pub fn asks_of(question: &str) -> Option<&str> {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Accepted {
     pub merge: Merge,
+    /// The issue the question named.
+    pub issue: String,
     open: Vec<String>,
     /// The ref of the question whose answer accepted it.
     pub question: String,
@@ -149,7 +161,8 @@ impl Accepted {
             }
         };
         format!(
-            "{ENTRY}{pr} {head} read {} commits {} open {} accepted {}",
+            "{ENTRY}{pr} {head} of {} read {} commits {} open {} accepted {}",
+            self.issue,
             self.merge.read.as_deref().unwrap_or("-"),
             list(commits),
             list(&self.open),
@@ -162,6 +175,8 @@ impl Accepted {
         let [
             pr,
             head,
+            "of",
+            issue,
             "read",
             read,
             "commits",
@@ -183,6 +198,7 @@ impl Accepted {
                 read: (read != "-").then(|| read.to_owned()),
                 commits: list(commits),
             },
+            issue: issue.to_owned(),
             open: list(open),
             question: question.to_owned(),
         })
@@ -191,7 +207,7 @@ impl Accepted {
     /// What of the merge no reviewer saw repaired or read, in a few words.
     fn missing(&self) -> String {
         let mut text = if self.merge.commits.is_empty() {
-            "every commit read".to_owned()
+            "not agreed by its review".to_owned()
         } else {
             format!("no review of {}", self.merge.commits.join(","))
         };
@@ -207,10 +223,13 @@ pub fn all(note: &str) -> impl Iterator<Item = Accepted> {
     note_parts(note).filter_map(Accepted::parse)
 }
 
-/// Whether the operator accepted `pr`'s merge at `head`, and at no other.
+/// Whether the operator accepted `pr`'s merge at `head`; `None` when `note`
+/// keeps no acceptance of that PR.
 #[must_use]
-pub fn accepted(note: &str, pr: &str, head: &str) -> bool {
-    all(note).any(|entry| entry.merge.pr == pr && entry.merge.head.eq_ignore_ascii_case(head))
+pub fn accepted(note: &str, pr: &str, head: &str) -> Option<bool> {
+    all(note)
+        .find(|entry| entry.merge.pr == pr)
+        .map(|entry| entry.merge.head.eq_ignore_ascii_case(head))
 }
 
 /// `text` in place of `note`, whose accepted merges stay as they were and are
@@ -271,7 +290,7 @@ pub fn lines(step: &Step) -> Vec<String> {
             let open = if entry.open.is_empty() {
                 String::new()
             } else {
-                format!("; blocking findings open: {}", entry.open.join(","))
+                format!("; blocking findings no reviewer closed: {}", entry.open.join(","))
             };
             format!(
                 "Not reviewed: step {}: {}{open}. The operator accepted that ({}); it is no review.",
@@ -314,8 +333,10 @@ mod tests {
     fn facts(head: char) -> Facts {
         let unread = [sha('c'), sha(head)];
         Facts {
+            issue: "acme/app#1".to_owned(),
             merges: vec![Merge::new(PR, &sha(head), Some(&sha('a')), &unread)],
             open: vec!["3.1".to_owned()],
+            gate: None,
         }
     }
 
@@ -349,6 +370,9 @@ mod tests {
         let mut other = facts('d');
         other.open.clear();
         assert_ne!(asked, other.question("s1"));
+        let mut other = facts('d');
+        other.issue = "acme/app#9".to_owned();
+        assert_ne!(asked, other.question("s1"));
         assert!(asked.contains("cccccccccccc,dddddddddddd") && asked.contains("3.1"));
         assert_eq!(asks_of("Whether settle-merged s1: x"), None);
         // The next session reads it back from the epic as it was asked.
@@ -366,15 +390,18 @@ mod tests {
     }
 
     #[test]
-    fn what_a_review_covers_needs_no_acceptance() {
+    fn what_the_gate_alone_blocks_is_said() {
         let merge = |read: Option<&str>, unread: &[String]| Facts {
+            issue: "acme/app#1".to_owned(),
             merges: vec![Merge::new(PR, &sha('d'), read, unread)],
             open: Vec::new(),
+            gate: Some("a | b".to_owned()),
         };
-        assert!(merge(Some(&sha('d')), &[]).covered());
-        assert!(!merge(Some(&sha('a')), &[sha('d')]).covered());
-        assert!(!merge(None, &[]).covered());
-        assert!(!facts('d').covered());
+        let read = merge(Some(&sha('d')), &[]);
+        assert!(read.all_read() && read.question("s1").contains("blocks it: a / b."));
+        assert!(!merge(Some(&sha('a')), &[sha('d')]).all_read());
+        assert!(!merge(None, &[]).all_read());
+        assert!(!facts('d').all_read());
     }
 
     #[test]
@@ -383,10 +410,9 @@ mod tests {
         let step = table.get("s1").expect("s1");
         assert_eq!((step.state, step.review), (StepState::Done, Review::None));
         assert!(table.freed("s1"));
-        assert!(accepted(&step.note, PR, &sha('d')));
-        assert!(
-            !accepted(&step.note, PR, &sha('a')) && !accepted(&step.note, "acme/app#4", &sha('d'))
-        );
+        assert_eq!(accepted(&step.note, PR, &sha('d')), Some(true));
+        assert_eq!(accepted(&step.note, PR, &sha('a')), Some(false));
+        assert_eq!(accepted(&step.note, "acme/app#4", &sha('d')), None);
         assert!(step.note.starts_with("left behind ; merged unreviewed "));
         let status = plan_status(step, "Done");
         assert!(status.contains("no review of cccccccccccc,dddddddddddd, findings 3.1 open"));
@@ -403,6 +429,13 @@ mod tests {
         assert_eq!(table.steps[0].state, StepState::Merged);
         assert_eq!(table.steps[0].review, Review::None);
         assert!(table.freed("s1"));
+    }
+
+    /// So it is when only the split's own words name the parts.
+    #[test]
+    fn a_split_whose_parts_have_not_merged_is_not_done() {
+        let table = settled("split: part 1 of the split posted on acme/app#1; parts s2");
+        assert_eq!(table.steps[0].state, StepState::Merged);
     }
 
     #[test]

@@ -206,8 +206,9 @@ fn line_ends(text: &str) -> impl Iterator<Item = (usize, usize)> + '_ {
     let mut index = 0;
     std::iter::from_fn(move || {
         while let Some(byte) = bytes.get(index) {
-            // Every boundary begins with one of these bytes in UTF-8. Only then
-            // is its character read, for bodies are large and read often.
+            // Every boundary begins with one of these bytes in UTF-8, and none
+            // of them is a later byte of a character. Only then is a character
+            // read, for bodies are large and read often.
             if !matches!(byte, 0x0a..=0x1e | 0xc2 | 0xe2) {
                 index += 1;
                 continue;

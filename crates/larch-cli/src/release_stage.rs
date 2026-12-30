@@ -160,18 +160,6 @@ pub fn build_assets(version: &str, repo: &str, source_commit: &str) -> ExitCode 
     )
 }
 
-pub fn validate_draft(version: &str, repo: &str, pr: &str, source_commit: &str) -> ExitCode {
-    release_common::command(
-        ProductionServices::new(),
-        |services| validate_candidate_with(services, version, repo, pr, source_commit, true),
-        |_| {
-            emit_kv("TAG", &format!("v{version}"));
-            emit_kv("SOURCE_COMMIT", source_commit);
-            emit_kv("DRAFT_ASSETS_VALID", "true");
-        },
-    )
-}
-
 pub fn validate_candidate_assets(
     version: &str,
     repo: &str,
@@ -2280,7 +2268,7 @@ mod tests {
     }
 
     #[test]
-    fn validate_draft_rejects_merge_commit_drift_incomplete_assets_and_digest_failure() {
+    fn a_draft_with_a_moved_merge_missing_assets_or_a_wrong_digest_is_refused() {
         let drift = FakeServices {
             pr: ReleaseCandidatePullRequest {
                 state: ReleaseCandidatePullRequestState::Merged,

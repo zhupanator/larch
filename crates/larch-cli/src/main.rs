@@ -2538,8 +2538,6 @@ enum ReleaseCommand {
     Stage(StageReleaseArguments),
     /// Validate the final release asset allowlist.
     ValidateAssets(ValidateAssetsArguments),
-    /// Validate the candidate-bound draft and complete asset set.
-    ValidateDraft(ValidateDraftArguments),
 }
 
 #[derive(Subcommand)]
@@ -2728,6 +2726,9 @@ struct FinishReleaseArguments {
     /// Default: the commit of the local tag.
     #[arg(long)]
     source_commit: Option<String>,
+    /// Go on with a Release that an earlier call may have published already.
+    #[arg(long)]
+    resume: bool,
 }
 
 #[derive(Args)]
@@ -2760,19 +2761,6 @@ struct StageReleaseArguments {
     /// creating a draft.
     #[arg(long)]
     dry_run: bool,
-}
-
-#[derive(Args)]
-struct ValidateDraftArguments {
-    #[arg(long)]
-    version: String,
-    #[arg(long = "repo")]
-    repository: String,
-    #[arg(long)]
-    pr: String,
-    /// Default: the commit of the local tag.
-    #[arg(long)]
-    source_commit: Option<String>,
 }
 
 #[derive(Args)]
@@ -4332,6 +4320,7 @@ fn run_release(
                     &arguments.repository,
                     &arguments.pr,
                     &commit,
+                    arguments.resume,
                 ),
                 Err(error) => release_common::exit(Err(error)),
             })
@@ -4376,18 +4365,6 @@ fn run_release(
                 verify_attestations: arguments.verify_attestations,
             },
         )),
-        ReleaseCommand::ValidateDraft(arguments) => {
-            let commit = release_steps::tagged_commit(&arguments.version, arguments.source_commit);
-            Ok(match commit {
-                Ok(commit) => release_stage::validate_draft(
-                    &arguments.version,
-                    &arguments.repository,
-                    &arguments.pr,
-                    &commit,
-                ),
-                Err(error) => release_common::exit(Err(error)),
-            })
-        }
     }
 }
 

@@ -1056,6 +1056,11 @@ land their steps, so they may merge a repair too.
   issue for a failure that turned green without a proven repair. It adds to an
   issue only if its author may write to the repository, and never replaces what
   is written there.
+- A red run of the workflow `CodeQL` is of another kind. Its job `findings` names
+  new alerts, and an alert can be a false alarm that a person has to dismiss. The
+  command files one ordinary issue with the numbers of the alerts, once `main` is
+  green otherwise. Nobody claims it, and no merge waits for it. The text of an
+  alert is not public, and the command doesn't read it.
 - If every failed job failed on GitHub's own machines, it runs these jobs again,
   once for each run.
 - A login that may not write claims nothing, and its session goes on.

@@ -425,6 +425,17 @@ fn the_stored_git_data_is_compared_once_before_and_after_a_merge() {
     );
 }
 
+/// The text without what lets the first two fetches of the test programs fail, and
+/// leaves out the second after a good first.
+fn without_fetches(text: &str) -> String {
+    let left_out = "        id: programs-again\n        if: steps.programs.outcome != 'success'\n";
+    let fetch = "        continue-on-error: true\n        uses: actions/download-artifact@";
+    assert_eq!(text.matches(left_out).count(), 1);
+    assert_eq!(text.matches(fetch).count(), 2);
+    text.replace(left_out, "")
+        .replace(fetch, "        uses: actions/download-artifact@")
+}
+
 #[test]
 fn the_shards_run_all_programs_that_this_run_built_and_one_report_holds_the_floor() {
     let workflow = read(".github/workflows/ci.yaml");
@@ -433,15 +444,28 @@ fn the_shards_run_all_programs_that_this_run_built_and_one_report_holds_the_floo
     let coverage = section(&workflow, "\n  rust-coverage:");
     let kept = section(&workflow, "\n  rust-full-report-programs:");
 
-    // One fetch in 150 took minutes. Each has a limit, and the action fetches
-    // again after a red one.
-    let uses = workflow.matches("uses: ./.github/actions/rust-test-programs\n").count();
-    assert_eq!(uses, 7);
-    for text in [
-        "        timeout-minutes: 1\n        continue-on-error: true\n        uses: actions/download-artifact@",
-        "          fetched: ${{ steps.programs.outcome }}\n",
-    ] {
-        assert_eq!(workflow.matches(text).count(), uses, "{text}");
+    // Some fetches hang. Two have a limit of their own, and the action makes the
+    // last one within its own limit. Only that one makes the job red.
+    let from_nothing = read(".github/workflows/main-from-nothing.yaml");
+    for (workflow, uses) in [(&workflow, 7), (&from_nothing, 1)] {
+        for (text, count) in [
+            ("uses: ./.github/actions/rust-test-programs\n", uses),
+            (
+                "        id: programs\n        timeout-minutes: 1\n        continue-on-error: true\n        uses: actions/download-artifact@",
+                uses,
+            ),
+            (
+                "        id: programs-again\n        if: steps.programs.outcome != 'success'\n        timeout-minutes: 1\n        continue-on-error: true\n        uses: actions/download-artifact@",
+                uses,
+            ),
+            ("        timeout-minutes: 4\n        with:\n          programs: ", uses),
+            (
+                "          fetched: ${{ steps.programs-again.outcome == 'success' && 'success' || steps.programs.outcome }}\n",
+                uses,
+            ),
+        ] {
+            assert_eq!(workflow.matches(text).count(), count, "{text}");
+        }
     }
     assert_eq!(
         programs.matches("if: inputs.fetched != 'success'\n").count(),
@@ -567,14 +591,14 @@ fn the_checks_that_run_the_built_larch_fail_without_it() {
                 command,
             ],
         );
-        // Only the fetch may fail, since the next step makes it again.
-        assert_eq!(job.matches("continue-on-error").count(), 1, "{id}");
-        assert!(
-            job.contains(
-                "        continue-on-error: true\n        uses: actions/download-artifact@"
-            )
+        // Only the first two fetches may fail, since the next step makes another.
+        let job_without_fetches = without_fetches(&job);
+        assert!(!job_without_fetches.contains("continue-on-error"), "{id}");
+        assert_eq!(
+            job_without_fetches.matches(" if:").count(),
+            1,
+            "{id}: no step is left out"
         );
-        assert_eq!(job.matches(" if:").count(), 1, "{id}: no step is left out");
         // The first step refuses each build that did not succeed.
         let (_, first) = job.split_once("    steps:\n").expect("steps");
         let step = first.split("\n      - ").next().expect("a step");
@@ -2424,6 +2448,38 @@ fn main_starts_from_the_compile_state_of_an_earlier_commit_alone() {
     assert!(!kept("no date", Some("2026-12-30T06:15:56Z")));
 }
 
+/// The steps of a shard in `Main from nothing`, against those in `CI`.
+fn shard_steps_are_those_of_ci(steps: &str, ci: &str) {
+    // Nothing may stand between the archive and its tests.
+    let (_, rest) = steps
+        .split_once("      - uses: ./.github/actions/rust-test-programs\n")
+        .expect("programs");
+    assert_eq!(
+        rest,
+        "        timeout-minutes: 4\n        with:\n          programs: ${{ env.COVERAGE_PROGRAMS }}\n          toolchain: started\n          fetched: ${{ steps.programs-again.outcome == 'success' && 'success' || steps.programs.outcome }}\n      - name: Run this shard's tests\n        uses: ./.github/actions/rust-test-shard"
+    );
+    // The steps are those of `CI` up to the tests, but for the toolchain:
+    // this run packs none, and starts to install it at once.
+    let (ci, _) = ci
+        .split_once("      - uses: ./.github/actions/rust-coverage-counters\n")
+        .expect("counters");
+    assert_eq!(
+        steps.replace("*fetch", "*programs").replace("&fetch", "&programs"),
+        ci.trim_end()
+            .replace("*programs-2", "*programs")
+            .replace("&programs-2", "&programs")
+            .replace(
+                "rust-test-programs-@(${{ env.COVERAGE_PROGRAMS }}|toolchain)",
+                "rust-test-programs-${{ env.COVERAGE_PROGRAMS }}"
+            )
+            .replace("          step: later\n", "          step: start\n")
+            .replace(
+                "          fetched: ",
+                "          toolchain: started\n          fetched: "
+            )
+    );
+}
+
 /// Beside `CI`, each merge starts a run that builds the tests without main's compile
 /// state and runs all of them. The next merge can't cancel it, and nothing in it
 /// may be left out or fail unseen.
@@ -2454,7 +2510,7 @@ fn each_merge_starts_a_run_of_all_tests_built_from_nothing() {
         "event_name",
         "|| true",
     ] {
-        assert!(!workflow.contains(word), "{word}");
+        assert!(!without_fetches(&workflow).contains(word), "{word}");
     }
     assert_eq!(workflow.matches("permissions:").count(), 1);
     let mut wanted = Vec::new();
@@ -2502,20 +2558,7 @@ fn each_merge_starts_a_run_of_all_tests_built_from_nothing() {
             "\n    name: rust-full {name} ${{{{ matrix.shard }}}}\n    needs: [{build}-programs]\n    runs-on: "
         )));
         if build == "unit" {
-            // Nothing may stand between the archive and its tests.
-            let (setup, rest) = steps
-                .split_once("      - uses: ./.github/actions/rust-test-programs\n")
-                .expect("programs");
-            assert_eq!(
-                rest,
-                "        with:\n          programs: ${{ env.COVERAGE_PROGRAMS }}\n          fetched: none\n      - name: Run this shard's tests\n        uses: ./.github/actions/rust-test-shard"
-            );
-            // `CI` fetches the archive in a step of its own, with a time limit.
-            let ci = settings(&ci, "\n  rust-full-shards:").1;
-            let (before, _) = ci
-                .split_once("      - name: Fetch the Rust test programs of this run\n")
-                .expect("fetch");
-            assert_eq!(setup, before);
+            shard_steps_are_those_of_ci(&steps, &settings(&ci, "\n  rust-full-shards:").1);
         } else {
             assert_eq!(steps, "*shard-steps");
         }
@@ -2602,6 +2645,9 @@ fn the_toolchain_is_installed_beside_other_steps() {
         &[
             "sha256sum --check --strict toolchain.sha256) \\\n          && [ \"$(< \"$source/toolchain.commit\")\" = \"$GITHUB_SHA\" ]; then\n",
             "pattern: rust-test-programs-@(${{ inputs.programs }})\n",
+            // Two installs at one time leave a toolchain without some programs.
+            "        TOOLCHAIN: ${{ inputs.toolchain }}\n",
+            "if [ \"$TOOLCHAIN\" = false ] || [ \"$TOOLCHAIN\" = started ]; then\n          :\n        elif ",
             "        else\n          bash \"$RUNNER_TEMP/rust-toolchain-aside.sh\" \"$RUNNER_TEMP/rust-toolchain.sh\"\n",
             "rust-toolchain\n      if: inputs.toolchain != 'false'\n      with:\n        step: wait\n",
         ],

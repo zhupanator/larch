@@ -273,8 +273,9 @@ dismiss the alert with its reason; then the next run is green, or this one when
 `findings` runs again. A new alert in test code is a warning of the run; one that
 is older than the workflow is not named, also when it opens again. The log is
 public and the alerts are not, so it gives their numbers only. `/implement-epic`
-reads this run in its `post-merge` check; `larch ci main-health` reads the
-workflow `CI` unless it is given another one.
+reads this run in its `post-merge` check. `larch red-main enter` files an issue
+with the numbers of new alerts. `larch ci main-health` doesn't read it, so no merge
+waits for it.
 
 Three jobs of each run build the coverage-instrumented test programs and `larch`
 from the checked-out commit. Each uploads an archive with the commit, SHA-256

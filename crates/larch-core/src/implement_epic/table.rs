@@ -11,7 +11,7 @@
 //! `issue found_in against filed adopt`, `waiting.tsv` takes `author` rows,
 //! and `blocked_by` and `merge_after` take `<step>:agreed` items.
 
-use super::is_token;
+use super::{is_token, protocol};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
@@ -293,7 +293,7 @@ impl Step {
             self.red_after.to_string(),
             cell(&self.note),
         ];
-        if protocol == 2 {
+        if protocol::has_named_records(protocol) {
             cells.push(
                 self.decided_alone
                     .map_or_else(|| "-".to_owned(), |n| n.to_string()),
@@ -445,7 +445,7 @@ fn check_text(column: &str, text: &str) -> Result<(), String> {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct StateTable {
     pub steps: Vec<Step>,
-    /// 1 or 2.
+    /// The protocol whose rules it follows.
     pub protocol: u8,
 }
 
@@ -493,7 +493,6 @@ impl StateTable {
     /// # Errors
     /// Refuses a wrong header or a malformed row.
     pub fn parse_rows_for(text: &str, protocol: u8) -> Result<Self, String> {
-        let protocol = if protocol == 2 { 2 } else { 1 };
         let rows = rows_for(text, &STATE_COLUMNS, &STATE_TABLE, protocol)?;
         let steps = rows
             .iter()
@@ -514,7 +513,7 @@ impl StateTable {
     /// Render `state.tsv` as a writer of `protocol` writes it.
     #[must_use]
     pub fn render_for(&self, protocol: u8) -> String {
-        let columns: &[&str] = if protocol == 2 {
+        let columns: &[&str] = if protocol::has_named_records(protocol) {
             &STATE_COLUMNS_V2
         } else {
             &STATE_COLUMNS
@@ -530,7 +529,9 @@ impl StateTable {
     pub fn freed(&self, item: &str) -> bool {
         let (name, agreed) = reference_step(item);
         self.get(name).is_some_and(|step| {
-            if self.protocol == 2 && super::elsewhere::open(&step.note).is_some() {
+            if protocol::waits_for_other_heads(self.protocol)
+                && super::elsewhere::open(&step.note).is_some()
+            {
                 false
             } else if agreed {
                 step.state.has_agreed()
@@ -588,7 +589,7 @@ impl StateTable {
             validate_row(step, protocol)?;
         }
         for step in &self.steps {
-            if protocol == 2 {
+            if protocol::waits_by_event(protocol) {
                 check_items(step, "is blocked by", &step.blocked_by, &names)?;
                 check_items(step, "merges after", &step.merge_after, &names)?;
                 continue;
@@ -605,7 +606,7 @@ impl StateTable {
                 }
             }
         }
-        if protocol == 2 {
+        if protocol::waits_by_event(protocol) {
             return self.find_event_cycle().map_or(Ok(()), |cycle| {
                 Err(format!(
                     "its steps wait for each other in a circle: {}",
@@ -766,7 +767,7 @@ fn validate_row(step: &Step, protocol: u8) -> Result<(), String> {
     if !step.head.is_empty() && step.head.len() != step.mr.len() {
         return Err(format!("step `{}`: one head per PR", step.name));
     }
-    if protocol == 2 && step.kind == StepKind::Skill {
+    if protocol::records_pr_states(protocol) && step.kind == StepKind::Skill {
         if let Some(head) = step
             .head
             .iter()
@@ -902,7 +903,9 @@ pub fn parse_waiting_for(text: &str, protocol: u8) -> Result<Vec<WaitingRow>, St
         .into_iter()
         .map(|cells| {
             let kind = WaitingKind::parse(&cells[0])
-                .filter(|kind| protocol == 2 || *kind != WaitingKind::Author)
+                .filter(|kind| {
+                    protocol::has_named_records(protocol) || *kind != WaitingKind::Author
+                })
                 .ok_or_else(|| format!("unknown waiting kind `{}`", cells[0]))?;
             Ok(WaitingRow {
                 kind,
@@ -947,7 +950,7 @@ pub fn parse_found(text: &str) -> Result<Vec<FoundRow>, String> {
 /// Refuses a wrong header or a malformed row.
 pub fn parse_found_for(text: &str, protocol: u8) -> Result<Vec<FoundRow>, String> {
     let rows = rows_for(text, &FOUND_COLUMNS, &FOUND_TABLE, protocol)?;
-    if protocol != 2 {
+    if !protocol::has_named_records(protocol) {
         return Ok(rows
             .into_iter()
             .map(|cells| FoundRow::new(&cells[0], &cells[1], optional(&cells[2]).as_deref()))
@@ -987,7 +990,7 @@ pub fn render_found(rows: &[FoundRow]) -> String {
 /// Render `found.tsv` as a writer of `protocol` writes it.
 #[must_use]
 pub fn render_found_for(rows: &[FoundRow], protocol: u8) -> String {
-    if protocol != 2 {
+    if !protocol::has_named_records(protocol) {
         return render_rows(
             &FOUND_COLUMNS,
             rows.iter().map(|row| {
@@ -1113,7 +1116,7 @@ fn rows_for(
     declared: &[Column],
     protocol: u8,
 ) -> Result<Vec<Vec<String>>, String> {
-    if protocol == 2 {
+    if protocol::has_named_records(protocol) {
         parse_rows_by_name(text, declared)
     } else {
         parse_rows(text, fixed)

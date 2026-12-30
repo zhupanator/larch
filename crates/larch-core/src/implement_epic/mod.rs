@@ -59,6 +59,7 @@
 //! * [`caps`]: protocol 2's caps on a finding's and a step's rounds, and a
 //!   finding decided alone (#9189).
 //! * [`settings`]: the configuration (section 2, Configuration).
+//! * [`protocol`]: what each protocol does, asked by behavior (#9548).
 //! * [`records`]: every session's comments read back, for `/audit-epic-run`
 //!   and the commands that price a session again (#9128).
 //! * [`version`]: which larch a protocol-2 session ran, and the
@@ -115,6 +116,7 @@ pub mod panel_answer;
 pub mod panel_pins;
 pub mod panel_sessions;
 pub mod preparation;
+pub mod protocol;
 pub mod publishing;
 pub mod records;
 pub mod reformat;

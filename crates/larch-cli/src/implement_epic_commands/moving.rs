@@ -762,9 +762,10 @@ fn readable(dir: &Path, epic: &str, body: &str) -> Result<(), String> {
     protocol_two_state(epic, body)?;
     ledger::choose_continuation(dir, epic, None, &rows, body)?;
     looping::read_template(
-        &looping::session_template(Path::new(
-            &super::bindings::env("CLAUDE_PLUGIN_ROOT").unwrap_or_default(),
-        ))?,
+        &looping::session_template(
+            Path::new(&super::bindings::env("CLAUDE_PLUGIN_ROOT").unwrap_or_default()),
+            2,
+        )?,
         Path::new(&super::bindings::env("CLAUDE_PLUGIN_ROOT").unwrap_or_default()),
     )
     .map(|_| ())

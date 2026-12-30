@@ -3,6 +3,7 @@
 //! Faults refuse the draft; warnings accept it but ask the driver to read the
 //! issue and split the step, or say why it holds.
 
+use super::protocol;
 use super::scheduler::paced_project;
 use super::table::{StateTable, StepKind, StepState, project_of};
 use std::collections::{BTreeMap, BTreeSet};
@@ -72,7 +73,7 @@ pub fn check(
             .issue
             .as_ref()
             .is_some_and(|issue| chore_issues.contains(issue));
-        let exempt = protocol == 2 && step.state.is_finished();
+        let exempt = protocol::spares_finished_chores(protocol) && step.state.is_finished();
         match (step.kind, on_chore) {
             _ if exempt => {}
             (StepKind::Chore, false) => check

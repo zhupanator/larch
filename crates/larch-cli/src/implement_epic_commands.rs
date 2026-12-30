@@ -97,6 +97,7 @@ mod tests;
 use clap::{Args, Subcommand};
 use larch_core::implement_epic::{
     ops::RunLists,
+    protocol,
     settings::{self, Settings},
     table::{
         FoundRow, MovedRow, StateTable, Step, WaitingRow, parse_found_for, parse_list,
@@ -1903,7 +1904,7 @@ fn refuse_protocol_one(command: &ImplementEpicCommand) -> Result<(), String> {
     use ImplementEpicCommand as C;
     let removed = |what: &str| Err(settings::protocol_1_refused(what));
     match command {
-        C::StartRun(StartRunArgs { protocol: 1, .. }) => {
+        C::StartRun(args) if !protocol::runs(args.protocol) => {
             return removed("a run started without `--protocol 2`");
         }
         C::Round(RoundArgs { dir: Some(_), .. }) => return removed("`round --dir`"),
@@ -1962,10 +1963,14 @@ fn check_loop_pin(dir: &Path) -> Result<(), String> {
 pub fn check_pin(dir: &Path) -> Result<(), String> {
     let path = dir.join("protocol");
     let found = match fs::read_to_string(&path) {
-        Ok(text) => match text.strip_suffix('\n').unwrap_or(&text) {
-            "2" => return Ok(()),
-            other => format!("holds `{}`", other.escape_debug()),
-        },
+        Ok(text) => {
+            let pin = text.strip_suffix('\n').unwrap_or(&text);
+            let exact = |protocol: u8| protocol::runs(protocol) && pin == protocol.to_string();
+            if pin.parse().is_ok_and(exact) {
+                return Ok(());
+            }
+            format!("holds `{}`", pin.escape_debug())
+        }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => "is missing".to_owned(),
         Err(error) => return Err(format!("{}: {error}", path.display())),
     };

@@ -3,6 +3,7 @@
 
 use super::found::{FoundKind, found_step};
 use super::ops::{RunLists, add_step, remove};
+use super::protocol;
 use super::reports::{FollowUp, cell, follow_ups_cell, parse_follow_ups};
 use super::table::{
     MovedRow, StateTable, StepKind, StepState, WaitingKind, WaitingRow, project_of,
@@ -112,7 +113,9 @@ pub fn parse(text: &str, step: &str) -> Result<SkillHandback, String> {
 pub fn parse_for(text: &str, step: &str, protocol: u8) -> Result<SkillHandback, String> {
     let mut fields = std::collections::BTreeMap::new();
     for (key, value) in super::handback::key_value_lines(text)? {
-        if !(KEYS_1.contains(&key) || (protocol == 2 && KEYS_2.contains(&key))) {
+        if !(KEYS_1.contains(&key)
+            || (protocol::has_named_records(protocol) && KEYS_2.contains(&key)))
+        {
             return Err(format!("unknown key `{key}`"));
         }
         if fields.insert(key.to_owned(), value.to_owned()).is_some() {

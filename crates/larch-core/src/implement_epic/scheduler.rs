@@ -21,6 +21,7 @@
 
 use super::advance::Standing;
 use super::limit::Room;
+use super::protocol;
 use super::table::{
     StateTable, Step, StepKind, StepState, WaitingKind, WaitingRow, project_of, reference_step,
 };
@@ -75,7 +76,9 @@ const PR_MERGED: &str = "merged";
 pub fn held<'a>(table: &'a StateTable, waiting: &'a [WaitingRow]) -> BTreeSet<&'a str> {
     let mut held = BTreeSet::new();
     for step in table.steps.iter().filter(|step| {
-        table.protocol == 2 && step.kind == StepKind::Person && !step.state.is_finished()
+        protocol::holds_by_note(table.protocol)
+            && step.kind == StepKind::Person
+            && !step.state.is_finished()
     }) {
         // Another person step may hold this one, whatever the table's order.
         let holds = person_holds(&step.note).into_iter().flatten();
@@ -107,7 +110,8 @@ pub fn unfreed_blockers<'a>(table: &StateTable, step: &'a Step) -> Vec<&'a str> 
     step.blocked_by
         .iter()
         .filter(|item| {
-            !(table.freed(item) || (table.protocol == 2 && project_freed(table, step, item)))
+            !(table.freed(item)
+                || (protocol::frees_by_project(table.protocol) && project_freed(table, step, item)))
         })
         .map(String::as_str)
         .collect()
@@ -118,7 +122,7 @@ pub fn unfreed_blockers<'a>(table: &StateTable, step: &'a Step) -> Vec<&'a str> 
 /// alone.
 #[must_use]
 pub fn unmet(table: &StateTable, step: &Step) -> Option<String> {
-    if table.protocol == 2 {
+    if protocol::checks_blockers_at_landing(table.protocol) {
         let unfree = unfreed_blockers(table, step);
         if !unfree.is_empty() {
             return Some(format!("blocked_by {}", unfree.join(",")));
@@ -351,7 +355,6 @@ fn refuse_skill_steps(inputs: Inputs<'_>) -> Result<(), String> {
 /// Refuses a skill step in a run marked as having none.
 pub fn next(inputs: Inputs<'_>) -> Result<Vec<String>, String> {
     let table = inputs.table;
-    let v2 = table.protocol == 2;
     let (held, recovering) = with_recovering(held(table, inputs.waiting), inputs);
     let running: BTreeSet<&str> = inputs.running.iter().map(String::as_str).collect();
     let with_agent = table
@@ -361,17 +364,18 @@ pub fn next(inputs: Inputs<'_>) -> Result<Vec<String>, String> {
         .filter(|step| !inputs.operations.contains_key(&step.name))
         .count();
     let mut slots = inputs.agents.saturating_sub(with_agent);
-    let mut pacing = (v2 && !inputs.caps.is_empty()).then(|| Pacing::new(table, inputs.caps));
+    let mut pacing = (protocol::paces_projects(table.protocol) && !inputs.caps.is_empty())
+        .then(|| Pacing::new(table, inputs.caps));
     let mut room = inputs
         .limit
-        .filter(|_| v2)
+        .filter(|_| protocol::limits_runs(table.protocol))
         .map(|limit| Room::new(table, limit.n, limit.counted, &running));
     let mut drain_held = false;
     let mut lines = Vec::new();
     let mut acted = false;
     refuse_skill_steps(inputs)?;
     let mut order: Vec<usize> = (0..table.steps.len()).collect();
-    if v2 {
+    if protocol::ranks_slots_by_state(table.protocol) {
         order.sort_by_key(|&index| slot_rank(table.steps[index].state));
     }
     for index in order {
@@ -387,15 +391,12 @@ pub fn next(inputs: Inputs<'_>) -> Result<Vec<String>, String> {
             lines.extend(line.map(|line| (index, line)));
             continue;
         }
-        let blockers_free = if v2 {
-            unfreed_blockers(table, step).is_empty()
-        } else {
-            freed(table, &step.blocked_by)
-        };
+        let blockers_free = unfreed_blockers(table, step).is_empty();
         let mut context = StepContext {
             ready: blockers_free && !held.contains(name),
             held: held.contains(name),
-            landable: freed(table, &step.merge_after) && (!v2 || blockers_free),
+            landable: freed(table, &step.merge_after)
+                && (blockers_free || !protocol::checks_blockers_at_landing(table.protocol)),
             protocol: table.protocol,
         };
         let paced = pacing
@@ -417,7 +418,7 @@ pub fn next(inputs: Inputs<'_>) -> Result<Vec<String>, String> {
             if let Some(room) = room.as_mut().filter(|_| fresh) {
                 room.start(step);
             }
-            acted |= if v2 {
+            acted |= if protocol::ignores_waiting_closes(table.protocol) {
                 counts(step, &line)
             } else {
                 !line.starts_with("close ")
@@ -440,7 +441,7 @@ pub fn next(inputs: Inputs<'_>) -> Result<Vec<String>, String> {
             .filter(|_| reached && recovering == 0)
             .map(|limit| limit.n)
     });
-    lines.push(if v2 {
+    lines.push(if protocol::weighs_work_under_way(table.protocol) {
         verdict_v2(inputs, &running, &held, acted, limited, recovering)
     } else {
         verdict(inputs, &running, acted)
@@ -511,7 +512,9 @@ fn action(step: &Step, context: StepContext, draining: bool, slots: &mut usize) 
         StepState::Merged if !context.held => Some(format!("close {name}")),
         // An earlier session started it and nothing holds it now: the session
         // agent reads its PRs, then closes it or starts its agent again.
-        StepState::Doing if context.protocol == 2 && step.kind == StepKind::Skill => {
+        StepState::Doing
+            if protocol::closes_skill_steps(context.protocol) && step.kind == StepKind::Skill =>
+        {
             (!context.held).then(|| format!("close {name}"))
         }
         StepState::Todo | StepState::Doing | StepState::Review if context.ready => {

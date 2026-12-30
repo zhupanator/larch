@@ -11,6 +11,7 @@
 //! names the one write it belongs to and that write's part count.
 
 use super::limit::StateLimit;
+use super::protocol;
 use super::reformat::fenced_blocks;
 use super::settings::limits;
 use super::table::{
@@ -166,14 +167,26 @@ pub fn render_state(state: &DurableState) -> String {
 /// The `state` block's tables as a writer of `protocol` writes them.
 fn render_tables(state: &DurableState, protocol: u8) -> String {
     let mut text = String::new();
-    if let Some(kept) = state.limit.as_ref().filter(|_| protocol == 2) {
+    if let Some(kept) = state
+        .limit
+        .as_ref()
+        .filter(|_| protocol::heads_its_state(protocol))
+    {
         text.push_str(&super::limit::render_state_lines(kept));
         text.push('\n');
-    } else if let Some(line) = state.broken_limit.as_ref().filter(|_| protocol == 2) {
+    } else if let Some(line) = state
+        .broken_limit
+        .as_ref()
+        .filter(|_| protocol::heads_its_state(protocol))
+    {
         text.push_str(line);
         text.push_str("\n\n");
     }
-    if let Some(line) = state.migrated.as_ref().filter(|_| protocol == 2) {
+    if let Some(line) = state
+        .migrated
+        .as_ref()
+        .filter(|_| protocol::heads_its_state(protocol))
+    {
         text.push_str(line);
         text.push_str("\n\n");
     }
@@ -214,7 +227,7 @@ pub fn parse_state_for(content: &str, protocol: u8) -> Result<DurableState, Stri
             .next()
             .unwrap_or_default()
     };
-    let limit = if protocol == 2 {
+    let limit = if protocol::heads_its_state(protocol) {
         super::limit::state_line(content)
     } else {
         Ok(None)
@@ -229,7 +242,7 @@ pub fn parse_state_for(content: &str, protocol: u8) -> Result<DurableState, Stri
             .any(|line| line.trim() == NO_SKILL_STEPS_LINE),
         broken_limit: limit.as_ref().err().cloned(),
         limit: limit.ok().flatten(),
-        migrated: if protocol == 2 {
+        migrated: if protocol::heads_its_state(protocol) {
             super::migrate::read_migrated_line(content)
         } else {
             None
@@ -246,7 +259,7 @@ pub const PROTOCOL_LINE: &str = "Protocol: 2";
 #[must_use]
 pub fn render_state_for(state: &DurableState, protocol: u8) -> String {
     let text = render_tables(state, protocol);
-    if protocol == 2 {
+    if protocol::heads_its_state(protocol) {
         format!("{PROTOCOL_LINE}\n\n{text}")
     } else {
         text
@@ -639,7 +652,7 @@ pub fn render_blocks(
 ) -> Rendered {
     let rows = plan_rows(&state.table, what, titles);
     let plan = render_plan(&rows);
-    let mut content = if protocol == 2 {
+    let mut content = if protocol::heads_its_state(protocol) {
         render_state_written(state, version)
     } else {
         render_state_for(state, protocol)

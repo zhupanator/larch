@@ -3,6 +3,7 @@
 //! The loop driver keeps its context tiny: it runs one helper, reads its
 //! output and one hand-back per session, and never reads a state table.
 
+use super::protocol;
 use super::table::{WaitingKind, WaitingRow};
 
 /// A session's verdict.
@@ -107,7 +108,9 @@ pub fn parse_session_for(text: &str, n: u32, protocol: u8) -> Result<SessionHand
         ));
     }
     let verdict = SessionVerdict::parse(values[1])
-        .filter(|verdict| protocol == 2 || *verdict != SessionVerdict::Limit)
+        .filter(|verdict| {
+            protocol::has_named_records(protocol) || *verdict != SessionVerdict::Limit
+        })
         .ok_or_else(|| format!("unknown verdict `{}`", values[1]))?;
     let path = |value: &str| (value != "none" && !value.is_empty()).then(|| value.to_owned());
     let handback = SessionHandback {

@@ -33,6 +33,7 @@ use larch_core::implement_epic::{
         parse_session,
     },
     origins::{Input, answering},
+    protocol,
     settings::{Settings, loop_pid_setting, probe_limits, protocol_setting, reviewers_setting},
     table::{WaitingKind, parse_waiting_for},
     version,
@@ -56,16 +57,21 @@ fn sessions(dir: &Path) -> u32 {
         .unwrap_or(0)
 }
 
-/// Protocol 2's session brief template under the plugin `root`.
+/// The session brief template of `protocol` under the plugin `root`.
 ///
 /// # Errors
-/// Refuses a larch whose skill has no protocol-2 session brief.
-pub fn session_template(root: &Path) -> Result<PathBuf, String> {
-    let path = root.join("skills/implement-epic/references/v2/session.md");
+/// Refuses a larch whose skill has no session brief of that protocol.
+pub fn session_template(root: &Path, protocol: u8) -> Result<PathBuf, String> {
+    let path = root
+        .join("skills/implement-epic/references")
+        .join(protocol::briefs(protocol))
+        .join("session.md");
     if path.is_file() {
         Ok(path)
     } else {
-        Err("protocol 2 has no session brief in this larch".to_owned())
+        Err(format!(
+            "protocol {protocol} has no session brief in this larch"
+        ))
     }
 }
 
@@ -438,7 +444,7 @@ fn start_two(
     stops: &dyn Stops,
     panel: &dyn StartPanel,
 ) -> Result<Vec<String>, String> {
-    let template = read_template(&session_template(site.root)?, site.root)?;
+    let template = read_template(&session_template(site.root, 2)?, site.root)?;
     let transcript = transcript()?;
     let settings = Settings::from_lookup(lookup)?;
     let prices = price_table(&settings)?;

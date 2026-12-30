@@ -518,6 +518,37 @@ fn the_cache_candidates_are_staged_with_an_executable_that_the_prune_leaves() {
     }
 }
 
+/// rustc uses main's compile state only for a build with the same settings.
+#[test]
+fn main_alone_saves_its_compile_state_and_compiles_like_a_pull_request() {
+    let state = read(".github/workflows/main-compile-state.yaml");
+    assert_contains_all(
+        &state,
+        &[
+            "on:\n  push:\n    branches:\n      - main\n  workflow_dispatch:\n\n",
+            "cancel-in-progress: false\n",
+            "permissions:\n  contents: read\n",
+            "    if: github.ref == 'refs/heads/main'\n",
+            "if: github.ref == 'refs/heads/main' && steps.build.outcome == 'success'\n        uses: actions/cache/save@",
+            // Post-merge checks read every run of a push to main.
+            "        timeout-minutes: 15\n        continue-on-error: true\n",
+        ],
+    );
+    assert_eq!(state.matches("actions/cache/save@").count(), 1);
+    assert!(!state.contains("permissions:\n      ") && !state.contains("secrets."));
+    let settings = |text: &str| {
+        text.lines()
+            .filter(|line| line.find(|letter| letter != ' ') == Some(6) && line.contains(": \""))
+            .filter(|line| !line.contains("CARGO_INCREMENTAL") && !line.contains("_CACHE_ENABLED"))
+            .filter(|line| !line.contains("COVERAGE_PUBLISH_STATE"))
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    let build = settings(&read(COVERAGE_BUILD));
+    assert!(build.len() > 15);
+    assert_eq!(settings(&state), build);
+}
+
 #[test]
 fn only_the_main_publisher_saves_rust_dependency_caches() {
     let ci = read(".github/workflows/ci.yaml") + &read(AFTER_MERGE) + &read(COVERAGE_BUILD);

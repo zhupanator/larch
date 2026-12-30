@@ -109,6 +109,15 @@
       "publication_event": "trusted-main"
     },
     {
+      "id": "compile-state",
+      "key_output": "compile-state",
+      "key_inputs": ["everything of coverage-target", "part of the test programs", "UTC hour"],
+      "producer": "main-compile-state",
+      "validation": "rustc compares its state with the sources by content",
+      "maximum_bytes": null,
+      "publication_event": "trusted-main"
+    },
+    {
       "id": "rust-policy",
       "key_output": "rust-policy",
       "key_inputs": ["runner OS", "runner architecture", "Cargo.lock", "Cargo.toml", "crates/**/Cargo.toml", "rust-toolchain.toml", "build.rs", "crates/**/*.rs", ".cargo/**"],

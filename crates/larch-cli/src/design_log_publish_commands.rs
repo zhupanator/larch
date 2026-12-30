@@ -139,21 +139,25 @@ fn parse_arguments(arguments: &[OsString]) -> Option<LogPublishRequest> {
 }
 
 fn emit_log_publish_result(result: &LogPublishResult) {
-    println!(
-        "PUBLISH_OK={}",
-        if result.publish_ok { "true" } else { "false" }
-    );
-    println!("PR_NUMBER=");
-    println!("PR_URL=");
+    println!("{}", log_publish_rows(result).join("\n"));
+}
+
+fn log_publish_rows(result: &LogPublishResult) -> Vec<String> {
+    let mut rows = vec![
+        format!("PUBLISH_OK={}", result.publish_ok),
+        "PR_NUMBER=".to_owned(),
+        "PR_URL=".to_owned(),
+    ];
     if !result.remote_key.is_empty() {
-        println!("REMOTE_KEY={}", result.remote_key);
+        rows.push(format!("REMOTE_KEY={}", result.remote_key));
     }
     if !result.cache_dir.is_empty() {
-        println!("CACHE_DIR={}", result.cache_dir);
+        rows.push(format!("CACHE_DIR={}", result.cache_dir));
     }
     if let Some(scrub) = &result.secret_scrub_violations {
-        println!("SECRET_SCRUB_VIOLATIONS={scrub}");
+        rows.push(format!("SECRET_SCRUB_VIOLATIONS={scrub}"));
     }
+    rows
 }
 
 fn output_streams(output: &larch_core::ProcessOutput) -> (i32, String, String) {
@@ -1303,19 +1307,29 @@ mod tests {
     }
 
     #[test]
-    fn emit_log_publish_result_is_callable() {
-        emit_log_publish_result(&LogPublishResult {
+    fn a_publish_result_names_only_what_there_is() {
+        let whole = log_publish_rows(&LogPublishResult {
             publish_ok: true,
             exit_code: 0,
             remote_key: "k".to_owned(),
             cache_dir: "c".to_owned(),
             secret_scrub_violations: Some("0".to_owned()),
         });
-        emit_log_publish_result(&LogPublishResult {
+        let expected = [
+            "PUBLISH_OK=true",
+            "PR_NUMBER=",
+            "PR_URL=",
+            "REMOTE_KEY=k",
+            "CACHE_DIR=c",
+            "SECRET_SCRUB_VIOLATIONS=0",
+        ];
+        assert_eq!(whole, expected);
+        let failed = log_publish_rows(&LogPublishResult {
             publish_ok: false,
             exit_code: 1,
             ..LogPublishResult::default()
         });
+        assert_eq!(failed, ["PUBLISH_OK=false", "PR_NUMBER=", "PR_URL="]);
     }
 
     fn sample_request(dir: &Path, dry_run: bool) -> LogPublishRequest {
@@ -1396,8 +1410,15 @@ mod tests {
         let snapshot = dir.path().join("claude-source.env");
         fs::write(&snapshot, "TRANSCRIPT_PATH=/tmp/x\n").unwrap();
         let source_env = dir.path().join("source-env.sh");
-        // Likely fails without a full session context; either outcome covers branches.
-        let _ = refresh_design_source_env(&request, &source_env, &snapshot, "5c");
+        // A unit test has no plugin root, so no larch can be started.
+        assert!(!refresh_design_source_env(
+            &request,
+            &source_env,
+            &snapshot,
+            "5c"
+        ));
+        let issues = fs::read_to_string(dir.path().join("execution-issues.md")).unwrap();
+        assert!(issues.contains("source-env-refresh-failed"), "{issues}");
     }
 
     #[test]
@@ -1469,12 +1490,18 @@ mod tests {
     }
 
     #[test]
-    fn render_final_summary_before_copy_tolerates_missing_python_driver() {
+    fn a_failed_render_before_the_copy_leaves_no_stale_summary() {
         let dir = TempDir::new().unwrap();
         let request = sample_request(dir.path(), false);
-        // May succeed or fail depending on plugin/python availability; both
-        // branches are acceptable coverage of the helper.
-        let _ = render_final_summary_before_copy(&request, "approved");
+        fs::write(dir.path().join("final-summary.md"), "stale\n").unwrap();
+        // A unit test has no plugin root, so no larch can be started.
+        assert!(!render_final_summary_before_copy(&request, "approved"));
+        assert!(!dir.path().join("final-summary.md").exists());
+        let log = dir
+            .path()
+            .join("render-final-summary.approved.pre-publish.stdout.log");
+        let log = fs::read_to_string(log).unwrap();
+        assert!(log.starts_with("render-final-summary failed: "), "{log}");
     }
 
     #[test]

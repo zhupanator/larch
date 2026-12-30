@@ -723,6 +723,14 @@ static STEP2_CHILD_ENVIRONMENT: Mutex<Vec<(ChildEnvironment, OsString)>> = Mutex
 
 /// Resolve this dispatch's session identity and publish it to every child path.
 fn publish_step2_child_environment(tmpdir: &Path) {
+    let rows = step2_child_rows(tmpdir);
+    publish_session_environment(rows.clone());
+    *STEP2_CHILD_ENVIRONMENT
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = rows;
+}
+
+fn step2_child_rows(tmpdir: &Path) -> Vec<(ChildEnvironment, OsString)> {
     let mut rows = vec![(ChildEnvironment::ImplementTmpdir, tmpdir.as_os_str().into())];
     let session_id = fs::read_to_string(tmpdir.join("session-id")).unwrap_or_default();
     let session_id = session_id.trim();
@@ -739,10 +747,7 @@ fn publish_step2_child_environment(tmpdir: &Path) {
             claude_source.into_os_string(),
         ));
     }
-    publish_session_environment(rows.clone());
-    *STEP2_CHILD_ENVIRONMENT
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner) = rows;
+    rows
 }
 
 /// Run one already-owned `larch` verb with this dispatch's session identity.
@@ -1932,10 +1937,15 @@ mod impl_tests {
             format!("{:?}", emit_bailed(&state, "some-reason", true)),
             format!("{:?}", ExitCode::SUCCESS)
         );
+        let with = emitted();
+        assert_eq!(with[..2], ["STATUS=bailed", "REASON=some-reason"]);
         assert_eq!(
             format!("{:?}", emit_bailed(&state, "some-reason", false)),
             format!("{:?}", ExitCode::SUCCESS)
         );
+        let mut without = with;
+        without.retain(|row| !row.starts_with("MANIFEST="));
+        assert_eq!(emitted(), without);
     }
 
     #[test]
@@ -2348,13 +2358,20 @@ mod impl_tests {
     }
 
     #[test]
-    fn publish_step2_child_environment_reads_session_identity_files() {
+    fn the_step2_child_environment_has_the_session_identity_of_the_files() {
         let tmpdir = tempfile::tempdir().expect("tmpdir");
+        let folder = (ChildEnvironment::ImplementTmpdir, tmpdir.path().into());
+        assert_eq!(step2_child_rows(tmpdir.path()), [folder.clone()]);
         test_write_fixture(&tmpdir.path().join("session-id"), "abc123\n");
         test_write_fixture(&tmpdir.path().join("claude-source.env"), "SOURCE=x\n");
-        // Exercises the session-id and claude-source.env row paths; the
-        // published rows land in a cross-test global, so this intentionally
-        // does not assert on shared state.
-        publish_step2_child_environment(tmpdir.path());
+        let source = tmpdir.path().join("claude-source.env");
+        assert_eq!(
+            step2_child_rows(tmpdir.path()),
+            [
+                folder,
+                (ChildEnvironment::LarchTokenSessionId, "abc123".into()),
+                (ChildEnvironment::LarchClaudeSourceFile, source.into()),
+            ]
+        );
     }
 }

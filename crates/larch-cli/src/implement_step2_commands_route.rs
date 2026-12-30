@@ -1346,6 +1346,8 @@ mod route_tests {
         let state = test_dispatch_state(&tmpdir, &repo_root, "codex");
         let code = emit_manifest_invalid_or_recover(&state, "", None);
         assert_eq!(format!("{code:?}"), format!("{:?}", ExitCode::SUCCESS));
+        let rows = emitted();
+        assert_eq!(rows[..2], ["STATUS=bailed", "REASON=manifest-schema-invalid"]);
     }
 
     #[test]
@@ -1501,6 +1503,7 @@ mod route_tests {
                 format!("{:?}", ExitCode::SUCCESS),
                 "status={status}"
             );
+            assert_eq!(emitted()[0], format!("STATUS={status}"));
         }
     }
 
@@ -1513,6 +1516,10 @@ mod route_tests {
         let coverage = sample_coverage(&"a".repeat(64), false);
         let code = emit_terminal_contract(&state, "complete", &object, Some(&coverage), 3, true);
         assert_eq!(format!("{code:?}"), format!("{:?}", ExitCode::SUCCESS));
+        let rows = emitted();
+        assert!(rows.contains(&"STATUS=complete".to_owned()), "{rows:?}");
+        assert!(rows.contains(&"WARN_PLAN_FILES_UNTOUCHED_COUNT=3".to_owned()), "{rows:?}");
+        assert!(rows.contains(&"PLAN_COVERAGE_BAND=LOW".to_owned()), "{rows:?}");
     }
 
     #[test]
@@ -1527,13 +1534,16 @@ mod route_tests {
         let object = Map::new();
         let code = emit_terminal_contract(&state, "complete", &object, None, 0, false);
         assert_eq!(format!("{code:?}"), format!("{:?}", ExitCode::SUCCESS));
+        let rows = emitted();
+        assert!(rows.contains(&"STATUS=bailed".to_owned()), "{rows:?}");
+        assert!(rows.contains(&"REASON=completion-retry-state-invalid".to_owned()), "{rows:?}");
     }
 
     #[test]
     fn coverage_rows_forwards_to_the_scope_disposition_contract() {
         let coverage = sample_coverage(&"a".repeat(64), false);
         let rows = coverage_rows(&coverage);
-        assert_ne!(rows, [] as [(&str, std::string::String); 0]);
+        assert!(rows.contains(&("PLAN_COVERAGE_BAND", "LOW".to_owned())), "{rows:?}");
     }
 
     // -- quota detection -------------------------------------------------------

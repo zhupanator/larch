@@ -1640,6 +1640,8 @@ mod tests {
         )
         .expect("child");
         assert_eq!(code, std::process::ExitCode::SUCCESS);
+        let merged = fs::read_to_string(&merge).expect("merge env");
+        assert!(merged.contains("NEXT_ACTION=continue\n"), "{merged}");
         clear_hooks();
     }
 

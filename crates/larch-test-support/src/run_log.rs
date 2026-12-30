@@ -1,21 +1,19 @@
-//! Isolated run-log fixtures, report snapshots, and a reporting parity oracle.
+//! Isolated run-log fixtures and a reporting parity oracle.
 //!
 //! Test-only helpers. Builds offline corpora under owned temporary roots and never
 //! changes process-global environment or working directory.
 
 use std::{
     collections::BTreeMap,
-    fmt::{self, Write as _},
+    fmt::Write as _,
     fs, io,
     path::{Path, PathBuf},
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 use larch_core::{DuplicatePolicy, KvDocument, ParseOptions};
 
 use crate::{
     BoundedBytes, ExecutionSnapshot, SnapshotEntry, SnapshotEntryKind, TestWorkspace,
-    filesystem::validate_relative,
     snapshot_util::{
         file_mode, fnv1a, hex, path_bytes, redact_matching_lines, replace_all, sorted_children,
     },
@@ -23,7 +21,6 @@ use crate::{
 
 const SNAPSHOT_ENTRY_LIMIT: usize = 4096;
 const RUN_LOG_SNAPSHOT_SCHEMA: u32 = 1;
-const REPORT_SNAPSHOT_SCHEMA: u32 = 1;
 const DEFAULT_RUN_ID: &str = "11111111-2222-4333-8444-555555555555";
 const DEFAULT_SKILL: &str = "implement";
 const STORAGE_ORIGIN_ID: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -175,13 +172,6 @@ impl RunLogTree {
             .join(STORAGE_ORIGIN_ID)
             .join(&self.skill)
             .join(&self.run_id)
-    }
-
-    #[must_use]
-    pub fn object_store(&self) -> LocalObjectStore {
-        LocalObjectStore {
-            root: self.root().join("object-store"),
-        }
     }
 
     fn materialize(&self, fixture: RunLogFixture) -> io::Result<()> {
@@ -373,9 +363,9 @@ impl RunLogTree {
             "larch/{}/run-logs/{}/{}",
             self.client_repo, self.skill, archive_name
         );
-        self.object_store()
-            .upload_create(&remote_key, archive_bytes)
-            .map_err(io::Error::other)?;
+        let object = self.root().join("object-store").join(&remote_key);
+        fs::create_dir_all(object.parent().unwrap_or(&object))?;
+        fs::write(object, archive_bytes)?;
         fs::create_dir_all(self.pending_run_dir())?;
         fs::write(self.pending_run_dir().join(&archive_name), archive_bytes)?;
         fs::write(
@@ -462,187 +452,6 @@ impl RunLogTree {
     }
 }
 
-/// Local filesystem double for run-log object-store behavior.
-#[derive(Clone, Debug)]
-pub struct LocalObjectStore {
-    root: PathBuf,
-}
-
-/// Normalized object metadata returned by the local double.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ObjectMetadata {
-    pub key: String,
-    pub size: u64,
-    pub etag: String,
-}
-
-/// Closed error kinds matching the run-log object-store contract.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ObjectStoreErrorKind {
-    AlreadyExists,
-    NotFound,
-    InvalidResponse,
-    LocalIo,
-}
-
-/// Object-store double failure.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ObjectStoreError {
-    kind: ObjectStoreErrorKind,
-    message: String,
-}
-
-impl ObjectStoreError {
-    #[must_use]
-    pub const fn kind(&self) -> ObjectStoreErrorKind {
-        self.kind
-    }
-
-    #[must_use]
-    pub fn message(&self) -> &str {
-        &self.message
-    }
-}
-
-impl fmt::Display for ObjectStoreError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(formatter, "{:?}: {}", self.kind, self.message)
-    }
-}
-
-impl std::error::Error for ObjectStoreError {}
-
-impl From<io::Error> for ObjectStoreError {
-    fn from(error: io::Error) -> Self {
-        Self {
-            kind: ObjectStoreErrorKind::LocalIo,
-            message: error.to_string(),
-        }
-    }
-}
-
-impl LocalObjectStore {
-    #[must_use]
-    pub fn root(&self) -> &Path {
-        &self.root
-    }
-
-    /// List at most one object under the tool/client repository prefix.
-    ///
-    /// # Errors
-    /// Returns local I/O failures.
-    pub fn preflight_prefix(&self, prefix: &str) -> Result<Vec<ObjectMetadata>, ObjectStoreError> {
-        Ok(self.list(prefix)?.into_iter().take(1).collect())
-    }
-
-    /// List every object under `prefix`.
-    ///
-    /// # Errors
-    /// Returns local I/O failures or rejects keys outside the store root.
-    pub fn list(&self, prefix: &str) -> Result<Vec<ObjectMetadata>, ObjectStoreError> {
-        validate_object_prefix(prefix)?;
-        let mut objects = Vec::new();
-        if self.root.exists() {
-            collect_objects(&self.root, &self.root, prefix, &mut objects)?;
-            objects.sort_by(|left, right| left.key.cmp(&right.key));
-        }
-        Ok(objects)
-    }
-
-    /// Create an object only when absent.
-    ///
-    /// # Errors
-    /// Returns `AlreadyExists` when the key is present, or local I/O failures.
-    pub fn upload_create(
-        &self,
-        key: &str,
-        bytes: impl AsRef<[u8]>,
-    ) -> Result<ObjectMetadata, ObjectStoreError> {
-        let path = self.path_for(key)?;
-        if path.exists() {
-            return Err(ObjectStoreError {
-                kind: ObjectStoreErrorKind::AlreadyExists,
-                message: format!("object already exists: {key}"),
-            });
-        }
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        let bytes = bytes.as_ref();
-        fs::write(&path, bytes)?;
-        Ok(ObjectMetadata {
-            key: key.to_owned(),
-            size: bytes.len() as u64,
-            etag: format!("{:016x}", fnv1a(bytes)),
-        })
-    }
-
-    /// Return metadata for one exact key.
-    ///
-    /// # Errors
-    /// Returns `NotFound` or local I/O failures.
-    pub fn metadata(&self, key: &str) -> Result<ObjectMetadata, ObjectStoreError> {
-        let path = self.path_for(key)?;
-        let metadata = fs::metadata(&path).map_err(|error| {
-            if error.kind() == io::ErrorKind::NotFound {
-                ObjectStoreError {
-                    kind: ObjectStoreErrorKind::NotFound,
-                    message: format!("object not found: {key}"),
-                }
-            } else {
-                ObjectStoreError::from(error)
-            }
-        })?;
-        let bytes = fs::read(&path)?;
-        Ok(ObjectMetadata {
-            key: key.to_owned(),
-            size: metadata.len(),
-            etag: format!("{:016x}", fnv1a(&bytes)),
-        })
-    }
-
-    /// Download one object into a private sibling temporary file, then rename.
-    ///
-    /// # Errors
-    /// Returns `NotFound`, rejects non-absolute destinations, or local I/O failures.
-    pub fn download(&self, key: &str, destination: &Path) -> Result<(), ObjectStoreError> {
-        if !destination.is_absolute() {
-            return Err(ObjectStoreError {
-                kind: ObjectStoreErrorKind::InvalidResponse,
-                message: "download destination must be absolute".to_owned(),
-            });
-        }
-        let source = self.path_for(key)?;
-        if !source.is_file() {
-            return Err(ObjectStoreError {
-                kind: ObjectStoreErrorKind::NotFound,
-                message: format!("object not found: {key}"),
-            });
-        }
-        let parent = destination.parent().ok_or_else(|| ObjectStoreError {
-            kind: ObjectStoreErrorKind::InvalidResponse,
-            message: "download destination requires a parent directory".to_owned(),
-        })?;
-        fs::create_dir_all(parent)?;
-        let temporary = parent.join(format!(
-            ".{}.download-{}",
-            destination
-                .file_name()
-                .and_then(|name| name.to_str())
-                .unwrap_or("object"),
-            unique_suffix()
-        ));
-        fs::copy(&source, &temporary)?;
-        fs::rename(&temporary, destination)?;
-        Ok(())
-    }
-
-    fn path_for(&self, key: &str) -> Result<PathBuf, ObjectStoreError> {
-        validate_object_key(key)?;
-        Ok(self.root.join(key))
-    }
-}
-
 /// Bounded semantic snapshot of a run-log tree.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RunLogSnapshot {
@@ -692,70 +501,6 @@ impl RunLogSnapshot {
             writeln!(output, "{key}={value}").expect("String write");
         }
         render_entries(&mut output, &self.entries);
-        output
-    }
-}
-
-/// Snapshot of a rendered report: exact machine fields plus normalized prose.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ReportSnapshot {
-    pub schema: u32,
-    pub machine_fields: BTreeMap<String, String>,
-    pub prose: BoundedBytes,
-}
-
-impl ReportSnapshot {
-    /// Capture machine fields and normalized prose from report files under `run_dir`.
-    ///
-    /// # Errors
-    /// Returns filesystem errors while reading report inputs.
-    pub fn capture(run_dir: &Path, root: &Path) -> io::Result<Self> {
-        let mut machine_fields = BTreeMap::new();
-        for name in [
-            "token-report.json",
-            "timing-report.json",
-            "difficulty-rating.json",
-            "plan-review-tally.json",
-            "code-review-tally.json",
-            "manifest.json",
-        ] {
-            let path = run_dir.join(name);
-            if path.is_file() {
-                extract_flat_fields(&fs::read(&path)?, name, &mut machine_fields);
-            }
-        }
-        let mut prose = Vec::new();
-        for name in ["final-report.md", "final-summary.md", "run-statistics.md"] {
-            let path = run_dir.join(name);
-            if path.is_file() {
-                prose.extend_from_slice(name.as_bytes());
-                prose.push(b'\n');
-                prose.extend_from_slice(&fs::read(path)?);
-                prose.push(b'\n');
-            }
-        }
-        Ok(Self {
-            schema: REPORT_SNAPSHOT_SCHEMA,
-            machine_fields,
-            prose: BoundedBytes::new(&normalize_bytes(&prose, root, true)),
-        })
-    }
-
-    /// Render a stable text form for checked-in review.
-    #[must_use]
-    pub fn render(&self) -> String {
-        let mut output = format!("larch-report-snapshot-v{}\n", self.schema);
-        writeln!(
-            output,
-            "[machine_fields] count={}",
-            self.machine_fields.len()
-        )
-        .expect("String write");
-        for (key, value) in &self.machine_fields {
-            writeln!(output, "{key}={value}").expect("String write");
-        }
-        write!(output, "[prose] ").expect("String write");
-        render_bytes(&mut output, "body", &self.prose);
         output
     }
 }
@@ -845,35 +590,6 @@ impl ReportingParityOracle {
                 &format!("{:016x}", fnv1a(right.render().as_bytes())),
             );
         }
-        differences
-    }
-
-    /// Compare two report snapshots: machine fields exactly, prose after normalization.
-    #[must_use]
-    pub fn compare_reports(
-        &self,
-        left: &ReportSnapshot,
-        right: &ReportSnapshot,
-    ) -> Vec<ParityDifference> {
-        let mut differences = Vec::new();
-        push_diff(
-            &mut differences,
-            "schema",
-            &left.schema.to_string(),
-            &right.schema.to_string(),
-        );
-        push_diff(
-            &mut differences,
-            "machine_fields",
-            &format!("{:?}", left.machine_fields),
-            &format!("{:?}", right.machine_fields),
-        );
-        push_diff(
-            &mut differences,
-            "prose",
-            &hex(&left.prose.bytes),
-            &hex(&right.prose.bytes),
-        );
         differences
     }
 }
@@ -1000,7 +716,7 @@ fn collect_path(root: &Path, path: &Path, entries: &mut Vec<SnapshotEntry>) -> i
         path: path_bytes(relative),
         kind,
         mode: file_mode(&metadata),
-        contents: BoundedBytes::new(&normalize_bytes(&contents, root, false)),
+        contents: BoundedBytes::new(&normalize_bytes(&contents, root)),
     });
     if kind == SnapshotEntryKind::Directory {
         for child in sorted_children(path)? {
@@ -1033,149 +749,8 @@ fn copy_tree(source: &Path, destination: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn collect_objects(
-    store_root: &Path,
-    current: &Path,
-    prefix: &str,
-    output: &mut Vec<ObjectMetadata>,
-) -> Result<(), ObjectStoreError> {
-    for child in sorted_children(current)? {
-        let metadata = fs::symlink_metadata(&child)?;
-        if metadata.file_type().is_symlink() {
-            return Err(ObjectStoreError {
-                kind: ObjectStoreErrorKind::InvalidResponse,
-                message: "object store rejects symlink members".to_owned(),
-            });
-        }
-        if metadata.is_dir() {
-            collect_objects(store_root, &child, prefix, output)?;
-            continue;
-        }
-        let relative = child
-            .strip_prefix(store_root)
-            .map_err(|_| ObjectStoreError {
-                kind: ObjectStoreErrorKind::InvalidResponse,
-                message: "object key escaped store root".to_owned(),
-            })?;
-        let key = relative
-            .components()
-            .map(|component| component.as_os_str().to_string_lossy())
-            .collect::<Vec<_>>()
-            .join("/");
-        if !key.starts_with(prefix) {
-            continue;
-        }
-        let bytes = fs::read(&child)?;
-        output.push(ObjectMetadata {
-            key,
-            size: bytes.len() as u64,
-            etag: format!("{:016x}", fnv1a(&bytes)),
-        });
-    }
-    Ok(())
-}
-
-fn validate_object_key(key: &str) -> Result<(), ObjectStoreError> {
-    if key.is_empty()
-        || key.starts_with('/')
-        || key.contains('\\')
-        || key
-            .split('/')
-            .any(|segment| segment.is_empty() || segment == "." || segment == "..")
-    {
-        return Err(ObjectStoreError {
-            kind: ObjectStoreErrorKind::InvalidResponse,
-            message: format!("invalid object key: {key}"),
-        });
-    }
-    validate_relative(Path::new(key)).map_err(|error| ObjectStoreError {
-        kind: ObjectStoreErrorKind::InvalidResponse,
-        message: error.to_string(),
-    })
-}
-
-fn validate_object_prefix(prefix: &str) -> Result<(), ObjectStoreError> {
-    let trimmed = prefix.trim_end_matches('/');
-    if trimmed.is_empty() {
-        return Err(ObjectStoreError {
-            kind: ObjectStoreErrorKind::InvalidResponse,
-            message: format!("invalid object prefix: {prefix}"),
-        });
-    }
-    validate_object_key(trimmed)
-}
-
-fn extract_flat_fields(bytes: &[u8], source: &str, fields: &mut BTreeMap<String, String>) {
-    let text = String::from_utf8_lossy(bytes);
-    for raw in text.split([',', '{', '}', '\n']) {
-        let part = raw.trim().trim_end_matches(',');
-        let Some((key, value)) = part.split_once(':') else {
-            continue;
-        };
-        let key = key.trim().trim_matches('"');
-        let value = value.trim().trim_matches(',');
-        if key.is_empty() || value.starts_with('{') || value.starts_with('[') {
-            continue;
-        }
-        fields.insert(
-            format!("{source}.{key}"),
-            value.trim_matches('"').to_owned(),
-        );
-    }
-}
-
-fn normalize_bytes(input: &[u8], root: &Path, timestamps: bool) -> Vec<u8> {
-    let mut replaced = replace_all(input, &path_bytes(root), b"<ROOT>");
-    replaced = redact_lines(&replaced);
-    if timestamps {
-        normalize_timestamps(&replaced)
-    } else {
-        replaced
-    }
-}
-
-fn normalize_timestamps(input: &[u8]) -> Vec<u8> {
-    let mut output = Vec::with_capacity(input.len());
-    let mut index = 0;
-    while index < input.len() {
-        if let Some(end) = match_rfc3339(input, index) {
-            output.extend_from_slice(b"<TIMESTAMP>");
-            index = end;
-        } else {
-            output.push(input[index]);
-            index += 1;
-        }
-    }
-    output
-}
-
-fn match_rfc3339(bytes: &[u8], start: usize) -> Option<usize> {
-    if start + 20 > bytes.len() {
-        return None;
-    }
-    let slice = &bytes[start..];
-    let ok = slice[0..4].iter().all(u8::is_ascii_digit)
-        && slice[4] == b'-'
-        && slice[5..7].iter().all(u8::is_ascii_digit)
-        && slice[7] == b'-'
-        && slice[8..10].iter().all(u8::is_ascii_digit)
-        && slice[10] == b'T'
-        && slice[11..13].iter().all(u8::is_ascii_digit)
-        && slice[13] == b':'
-        && slice[14..16].iter().all(u8::is_ascii_digit)
-        && slice[16] == b':'
-        && slice[17..19].iter().all(u8::is_ascii_digit);
-    if !ok {
-        return None;
-    }
-    let mut end = start + 19;
-    if end < bytes.len() && bytes[end] == b'.' {
-        end += 1;
-        while end < bytes.len() && bytes[end].is_ascii_digit() {
-            end += 1;
-        }
-    }
-    (end < bytes.len() && bytes[end] == b'Z').then_some(end + 1)
+fn normalize_bytes(input: &[u8], root: &Path) -> Vec<u8> {
+    redact_lines(&replace_all(input, &path_bytes(root), b"<ROOT>"))
 }
 
 fn redact_lines(input: &[u8]) -> Vec<u8> {
@@ -1225,12 +800,6 @@ fn render_bytes(output: &mut String, name: &str, bytes: &BoundedBytes) {
         bytes.truncated
     )
     .expect("String write");
-}
-
-fn unique_suffix() -> u128 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |duration| duration.as_nanos())
 }
 
 const TOKEN_REPORT: &str =
@@ -1449,23 +1018,6 @@ mod tests {
     }
 
     #[test]
-    fn report_snapshot_keeps_machine_fields_and_normalizes_prose() {
-        let (tree, _snapshot) = capture(RunLogFixture::CommittedTerminal);
-        let report = ReportSnapshot::capture(&tree.run_dir(), tree.root()).expect("report");
-        assert_eq!(report.schema, REPORT_SNAPSHOT_SCHEMA);
-        assert_eq!(
-            report.machine_fields.get("token-report.json.input_tokens"),
-            Some(&"120".to_owned())
-        );
-        assert!(report.render().starts_with("larch-report-snapshot-v1\n"));
-        assert!(
-            !report
-                .render()
-                .contains(tree.root().to_string_lossy().as_ref())
-        );
-    }
-
-    #[test]
     fn reporting_parity_oracle_accepts_equivalent_trees() {
         let left = RunLogTree::builder(RunLogFixture::TokenTimingProgress)
             .build()
@@ -1483,70 +1035,6 @@ mod tests {
             "{:?}",
             oracle.compare_run_logs(&left_snap, &right_snap)
         );
-        let left_report =
-            ReportSnapshot::capture(&left.run_dir(), left.root()).expect("left report");
-        let right_report =
-            ReportSnapshot::capture(&right.run_dir(), right.root()).expect("right report");
-        assert_eq!(
-            oracle.compare_reports(&left_report, &right_report),
-            [] as [crate::run_log::ParityDifference; 0]
-        );
-    }
-
-    #[test]
-    fn object_store_double_stays_offline_and_create_only() {
-        let workspace = TestWorkspace::new().expect("workspace");
-        let store = LocalObjectStore {
-            root: workspace.root().join("object-store"),
-        };
-        let key = "larch/larch/run-logs/implement/demo.tar.gz";
-        let first = store.upload_create(key, b"archive").expect("upload");
-        assert_eq!(first.size, 7);
-        assert_eq!(
-            store.upload_create(key, b"other").expect_err("dup").kind(),
-            ObjectStoreErrorKind::AlreadyExists
-        );
-        assert_eq!(
-            store
-                .preflight_prefix("larch/larch/")
-                .expect("preflight")
-                .len(),
-            1
-        );
-        assert_eq!(store.metadata(key).expect("meta").etag, first.etag);
-        assert_eq!(
-            store
-                .metadata("larch/larch/missing.tar.gz")
-                .expect_err("missing")
-                .kind(),
-            ObjectStoreErrorKind::NotFound
-        );
-    }
-
-    #[test]
-    fn object_store_download_uses_atomic_promote() {
-        let workspace = TestWorkspace::new().expect("workspace");
-        let store = LocalObjectStore {
-            root: workspace.root().join("object-store"),
-        };
-        store
-            .upload_create("larch/larch/run-logs/design/a.tar.gz", b"payload")
-            .expect("upload");
-        assert_eq!(
-            store
-                .download(
-                    "larch/larch/run-logs/design/a.tar.gz",
-                    Path::new("relative.bin")
-                )
-                .expect_err("relative")
-                .kind(),
-            ObjectStoreErrorKind::InvalidResponse
-        );
-        let destination = workspace.path("downloads/a.tar.gz").expect("dest");
-        store
-            .download("larch/larch/run-logs/design/a.tar.gz", &destination)
-            .expect("download");
-        assert_eq!(fs::read(destination).expect("read"), b"payload");
     }
 
     #[test]

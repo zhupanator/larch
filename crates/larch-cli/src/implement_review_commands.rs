@@ -1429,41 +1429,9 @@ fn record_step5_handoff_timing(tmpdir: &Path, final_round_num: &str) {
             (ChildEnvironment::DesignTmpdir, OsString::new()),
         ],
     );
-    let round_start_file = tmpdir
-        .join(format!("round-{final_round_num}"))
-        .join("round-start-s");
-    if !round_start_file.is_file() {
+    let Some((round_decimal, start_s)) = step5_round_to_record(tmpdir, final_round_num) else {
         return;
-    }
-    let start_s = fs::read_to_string(&round_start_file)
-        .unwrap_or_default()
-        .trim()
-        .to_owned();
-    if !is_digits(&start_s) {
-        return;
-    }
-    let ledger = tmpdir.join("timing-ledger.tsv");
-    let round_num: u64 = match final_round_num.parse() {
-        Ok(value) => value,
-        Err(_) => return,
     };
-    let round_decimal = round_num.to_string();
-    if ledger.is_file()
-        && let Ok(text) = fs::read_to_string(&ledger)
-    {
-        for line in text.lines() {
-            let cols: Vec<&str> = line.split('\t').collect();
-            if cols.len() >= 7
-                && cols[1] == "round"
-                && cols[3] == "implement"
-                && cols[4] == "Step 5 — code review"
-                && cols[5] == round_decimal
-                && cols[6] == start_s
-            {
-                return;
-            }
-        }
-    }
     let round_dir = tmpdir.join(format!("round-{final_round_num}"));
     let (accepted, rejected) = step5_round_timing_counts(&round_dir);
     let end_s = SystemTime::now()
@@ -1500,6 +1468,46 @@ fn record_step5_handoff_timing(tmpdir: &Path, final_round_num: &str) {
             ),
         ],
     );
+}
+
+/// The number and the start of a round that the ledger doesn't have yet.
+fn step5_round_to_record(tmpdir: &Path, final_round_num: &str) -> Option<(String, String)> {
+    let round_start_file = tmpdir
+        .join(format!("round-{final_round_num}"))
+        .join("round-start-s");
+    if !round_start_file.is_file() {
+        return None;
+    }
+    let start_s = fs::read_to_string(&round_start_file)
+        .unwrap_or_default()
+        .trim()
+        .to_owned();
+    if !is_digits(&start_s) {
+        return None;
+    }
+    let ledger = tmpdir.join("timing-ledger.tsv");
+    let round_num: u64 = match final_round_num.parse() {
+        Ok(value) => value,
+        Err(_) => return None,
+    };
+    let round_decimal = round_num.to_string();
+    if ledger.is_file()
+        && let Ok(text) = fs::read_to_string(&ledger)
+    {
+        for line in text.lines() {
+            let cols: Vec<&str> = line.split('\t').collect();
+            if cols.len() >= 7
+                && cols[1] == "round"
+                && cols[3] == "implement"
+                && cols[4] == "Step 5 — code review"
+                && cols[5] == round_decimal
+                && cols[6] == start_s
+            {
+                return None;
+            }
+        }
+    }
+    Some((round_decimal, start_s))
 }
 
 fn step5_round_timing_counts(round_dir: &Path) -> (u64, u64) {
@@ -2399,7 +2407,12 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let tmp = TempDir::new().unwrap();
         let _guard = arm_plugin_root(&dir);
-        install_test_larch(|_c, _r, _a| Ok(out(0, "STEP=step5\nBGJOB_RC=0\n")));
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&calls);
+        install_test_larch(move |_c, _r, args| {
+            sink.lock().unwrap().push(args.to_vec());
+            Ok(out(4, "STEP=step5\nBGJOB_RC=0\n"))
+        });
         let spec = AdapterSpec {
             tmpdir: tmp.path().to_path_buf(),
             step: STEP5_REVIEW_STEP,
@@ -2410,14 +2423,27 @@ mod tests {
             initial_merge_rows: vec![("A".to_owned(), "1".to_owned())],
             repo_root: Some(tmp.path().to_path_buf()),
         };
-        let _ = run_adapter(&spec).unwrap();
+        assert_eq!(run_adapter(&spec), Ok(ExitCode::from(4)));
+        let calls = calls.lock().unwrap();
+        let [call] = &calls[..] else {
+            panic!("one call: {calls:?}");
+        };
+        let call: Vec<_> = call.iter().map(|arg| arg.to_str().unwrap()).collect();
+        assert_eq!(call[..4], ["bgjob", "adapt", "--step", STEP5_REVIEW_STEP]);
+        for pair in [["--budget-s", "600"], ["--initial-merge-row", "A=1"]] {
+            assert!(call.windows(2).any(|two| two == pair), "{call:?}");
+        }
+        assert_eq!(
+            call[call.len() - 3..],
+            ["implement", "step-5-review", "--bgjob-child"]
+        );
     }
 
     #[test]
     fn run_parent_flow_prints_bgjob_error_on_failure() {
-        let ok = run_parent_flow(|| Ok(exit_code(0)));
-        let _ = ok;
-        let _ = run_parent_flow(|| Err("boom".to_owned()));
+        assert_eq!(run_parent_flow(|| Ok(ExitCode::from(3))), ExitCode::from(3));
+        let failed = run_parent_flow(|| Err("boom".to_owned()));
+        assert_eq!(failed, ExitCode::from(2));
     }
 
     #[test]
@@ -2455,10 +2481,17 @@ mod tests {
             "DIFFICULTY_OVERRIDE=HARD\n",
         )
         .unwrap();
-        install_test_larch(|_c, _r, _a| Ok(out(0, "REVIEW=done\n")));
-        // larch_env is not hooked and fails fast on the bogus root; the worker
-        // still exercises banner + command assembly + difficulty branch.
-        let (_rc, _out) = step5_review_worker(tmp.path());
+        // The hook sees the review; the mark before it fails fast on the bogus root.
+        install_test_larch(|_c, _r, args| {
+            let words: Vec<_> = args.iter().map(|arg| arg.to_str().unwrap()).collect();
+            assert_eq!(words[..2], ["review-and-fix", "step5"]);
+            assert_eq!(words[words.len() - 2..], ["--difficulty", "HARD"]);
+            Ok(out(0, "REVIEW=done\n"))
+        });
+        assert_eq!(
+            step5_review_worker(tmp.path()),
+            (0, "REVIEW=done\n".to_owned())
+        );
     }
 
     #[test]
@@ -2670,9 +2703,14 @@ mod tests {
     fn step6_entry_worker_force_checks_goes_straight_to_composite() {
         let tmp = TempDir::new().unwrap();
         let _guard = arm_plugin_root(&tmp);
-        install_test_larch(|_c, _r, _a| Ok(out(0, "NEXT_ACTION=continue\n")));
-        let (rc, _text) = step6_entry_worker("false", "true", tmp.path());
-        assert_eq!(rc, 0);
+        install_test_larch(|_c, _r, args| {
+            assert_eq!(args[..2], os(&["implement", "checks-commit-route"]));
+            Ok(out(0, "NEXT_ACTION=continue\n"))
+        });
+        assert_eq!(
+            step6_entry_worker("false", "true", tmp.path()),
+            (0, "NEXT_ACTION=continue\n".to_owned())
+        );
     }
 
     #[test]
@@ -2771,9 +2809,8 @@ mod tests {
             "ACCEPTED_COUNT=1\nREJECTED_COUNT=0\n",
         )
         .unwrap();
-        // No timing-ledger.tsv => proceeds to the record-round leg (larch_env
-        // fails fast on the bogus root, but the ledger-scan branch is exercised).
-        record_step5_handoff_timing(tmp.path(), "2");
+        let round = ("2".to_owned(), "1000".to_owned());
+        assert_eq!(step5_round_to_record(tmp.path(), "2"), Some(round));
     }
 
     #[test]
@@ -2785,7 +2822,11 @@ mod tests {
         fs::write(round.join("round-start-s"), "2000\n").unwrap();
         let ledger_row = "ts\tround\tx\timplement\tStep 5 — code review\t3\t2000\n";
         fs::write(tmp.path().join("timing-ledger.tsv"), ledger_row).unwrap();
-        record_step5_handoff_timing(tmp.path(), "3");
+        assert_eq!(step5_round_to_record(tmp.path(), "3"), None);
+        // Another start is another round.
+        fs::write(round.join("round-start-s"), "2001\n").unwrap();
+        let round = ("3".to_owned(), "2001".to_owned());
+        assert_eq!(step5_round_to_record(tmp.path(), "3"), Some(round));
     }
 
     #[test]
@@ -2793,11 +2834,11 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         let _guard = arm_plugin_root(&tmp);
         // Unknown flag => argv bail envelope.
-        let _ = step7a(&os(&["--nope"]));
+        assert_eq!(step7a(&os(&["--nope"])), ExitCode::from(2));
         // Missing tmpdir => missing-implement-tmpdir bail (env is unset here).
         // Guard against an ambient value leaking in from the shell.
         if env::var_os("IMPLEMENT_TMPDIR").is_none() {
-            let _ = step7a(&os(&["--issue-number", "42"]));
+            assert_eq!(step7a(&os(&["--issue-number", "42"])), ExitCode::from(2));
         }
     }
 
@@ -2820,7 +2861,7 @@ mod tests {
         });
         let tmpdir = canonical.to_string_lossy().into_owned();
         // bgjob-launch path.
-        let _ = step7a(&os(&[
+        let launched = step7a(&os(&[
             "--implement-tmpdir",
             &tmpdir,
             "--issue-number",
@@ -2830,8 +2871,12 @@ mod tests {
             "--bgjob-launch",
             "true",
         ]));
+        assert_eq!(launched, ExitCode::SUCCESS);
+        let merge_env = format!("bgjob/{STEP7A_STEP}.merge.env");
+        assert!(canonical.join(merge_env).is_file());
         // run path (bgjob-launch defaults to false).
-        let _ = step7a(&os(&["--implement-tmpdir", &tmpdir, "--run-id", "r1"]));
+        let run = step7a(&os(&["--implement-tmpdir", &tmpdir, "--run-id", "r1"]));
+        assert_eq!(run, ExitCode::SUCCESS);
     }
 
     #[test]

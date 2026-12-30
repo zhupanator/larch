@@ -437,7 +437,6 @@ larch-cli/larch_cli	implement_epic_commands::tests::lifts::lifts_tests::a_settle
 larch-cli/larch_cli	implement_epic_commands::tests::lifts::lifts_tests::every_settle_logs_a_missing_ask_before_its_answer	github	0.36 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::lifts::lifts_tests::runs_of_one_loop_keep_each_others_marks	github	0.33 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::lifts_landing::lifts_landing_tests::a_conflict_round_s_head_with_no_carry_record_runs_lift_carry	github	0.32 s of processor time
-larch-cli/larch_cli	implement_epic_commands::tests::lifts_landing::lifts_landing_tests::a_revocation_while_the_landing_waits_for_the_lock_is_withdrawn	mac	cheap; its count varies, as its landing asks for the lock without a pause
 larch-cli/larch_cli	implement_epic_commands::tests::limited_run::limited_run_tests::a_contradicted_or_malformed_limit_line_is_unknown_and_kept	github	0.59 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::limited_run::limited_run_tests::a_first_count_cut_short_between_its_records_lets_the_next_go_on	github	0.37 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::limited_run::limited_run_tests::a_limit_line_damaged_on_the_forge_alone_is_kept_and_unknown	github	1.01 s of processor time

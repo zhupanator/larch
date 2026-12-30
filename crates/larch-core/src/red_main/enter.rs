@@ -180,21 +180,27 @@ enum Read {
     },
 }
 
-/// Read the default branch and decide what the session does. `reported` holds
-/// the attempts whose failures this machine has dealt with.
+/// Whether the session with this owner's token has surely ended.
+pub type IsGone<'a> = &'a (dyn Fn(&str) -> bool + Sync);
+
+/// Read the default branch and decide what the session does.
+///
+/// `reported` holds the attempts whose failures this machine has dealt with. `is_gone` tells of
+/// an owner's token whether this machine proves that its session has ended.
 ///
 /// # Errors
 /// When GitHub can't be asked. Then nothing is known, and the session goes on.
 pub async fn enter(
     forge: &dyn RepairForge,
     me: &Me<'_>,
+    is_gone: IsGone<'_>,
     reported: &mut BTreeSet<Seen>,
 ) -> Result<Entered, Failure> {
     for _ in 0..TRIES {
         // The record comes first, so that it isn't newer than the runs.
         let stored = forge.read_claim().await?;
         let runs = forge.runs().await?;
-        if let Some(entered) = enter_once(forge, me, reported, stored, &runs).await? {
+        if let Some(entered) = enter_once(forge, me, is_gone, reported, stored, &runs).await? {
             return Ok(entered);
         }
     }
@@ -208,12 +214,18 @@ pub async fn enter(
 async fn enter_once(
     forge: &dyn RepairForge,
     me: &Me<'_>,
+    is_gone: IsGone<'_>,
     reported: &mut BTreeSet<Seen>,
     stored: Option<StoredClaim>,
     runs: &[PushRun],
 ) -> Result<Option<Entered>, Failure> {
     let read = read_main(forge, runs).await?;
     let before = parsed(stored.as_ref())?;
+    let owner = before.as_ref().and_then(|claim| claim.owner.as_ref());
+    let me = &Me {
+        owner_gone: owner.is_some_and(|owner| is_gone(&owner.token)),
+        ..*me
+    };
     let (run, reading, waits) = match &read {
         Read::NoRuns => return Ok(Some(Entered::new(Entry::NoRuns, None, before))),
         Read::Unknown => return Ok(Some(Entered::new(Entry::Unknown, None, before))),
@@ -253,7 +265,7 @@ async fn enter_once(
     } = decide(&claim, reading, &contained, me);
     let next = record.unwrap_or_else(|| claim.clone());
     let next = (next.owner.is_some() || !next.incidents.is_empty()).then_some(next);
-    if next != before || (next.is_none() && stored.is_some()) {
+    if next != before {
         let commit = stored.as_ref().map(|stored| stored.commit.as_str());
         let text = next.as_ref().map(rendered).transpose()?;
         match forge
@@ -272,7 +284,7 @@ async fn enter_once(
         }
     }
     for incident in &resolved {
-        close(forge, incident, id.unwrap_or_default()).await?;
+        close(forge, incident, run.database_id).await?;
     }
     if !unproven.is_empty() {
         release(forge, &unproven).await?;

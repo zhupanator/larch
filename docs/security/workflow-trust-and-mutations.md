@@ -1028,6 +1028,36 @@ scheduled, merge-queue, and unknown events continue to run the full lane. The
 `full-rust-ci` label is a
 safe pull-request override because it can only force that same full path.
 
+### The claim on the repair of a red default branch
+
+`larch red-main enter` reads the push runs of the `CI` workflow on the default
+branch. When the newest result is red, one session claims the repair. The claim
+is the message of a commit under the ref `refs/larch-repair/v1`. GitHub changes
+the ref only if it still points where the writer read it, so of two sessions one
+wins.
+
+- Whoever can push to the repository can write, replace or delete the ref, as
+  with the branches themselves. A session reads it as data: a record that larch
+  would never write is refused, and nothing in it is run or merged without
+  asking GitHub about the pull request, its head and the commits of a run.
+- The record is public in a public repository. It holds the names of the failed
+  jobs and tests, redacted and cut, numbers of runs, issues and pull requests,
+  commits, times, and a hash that stands for the owner's session. Which process
+  that is stays in a private file in larch's state directory. A log is read
+  for the names alone, and no job whose name contains `secret` is read.
+- The command files one issue for a failure that it claims, and one ordinary
+  issue for a failure that turned green without a proven repair. It adds to an
+  issue only if its author may write to the repository, and never replaces what
+  is written there.
+- If every failed job failed on GitHub's own machines, it runs these jobs again,
+  once for each run.
+- A login that may not write claims nothing, and its session goes on.
+
+The ref is removed when nobody repairs and every repair is proven or given up.
+To take a claim away by hand, or before larch is no longer used in a repository,
+delete it with `git push origin :refs/larch-repair/v1`. The next session starts
+again from GitHub's runs.
+
 ### Validation receipts
 
 `make validate` checks a commit on a developer's Mac and pushes the ref

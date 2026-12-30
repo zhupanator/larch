@@ -154,6 +154,7 @@ mod push_network;
 mod push_rebase;
 mod rebalance_tests;
 mod rebalance_tests_workflow;
+mod red_main_commands;
 mod redact_commands;
 mod rejected_analysis_commands;
 mod release_assets;
@@ -304,6 +305,9 @@ enum Domain {
     /// Fail-closed Rust CI selection, history helpers, and main-cache candidates.
     #[command(subcommand)]
     Ci(CiCommand),
+    /// One session repairs a red default branch, and the others go on.
+    #[command(subcommand, name = "red-main")]
+    RedMain(red_main_commands::RedMainCommand),
     /// Step 8 architectural assessment materialize/submit/report helpers.
     #[command(subcommand, name = "architectural-assessment")]
     ArchitecturalAssessment(ArchitecturalAssessmentCommand),
@@ -3082,6 +3086,7 @@ fn run(
         }
         Domain::CiTiming(command) => Ok(ci_timing::run(command)),
         Domain::Ci(command) => Ok(ci_selection::run(command)),
+        Domain::RedMain(command) => Ok(red_main_commands::run(command)),
         Domain::ArchitecturalAssessment(command) => Ok(match command {
             ArchitecturalAssessmentCommand::Materialize(arguments) => {
                 architectural_assessment_commands::materialize_command(&arguments.arguments)

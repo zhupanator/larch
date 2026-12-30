@@ -66,6 +66,7 @@ use ci_pages::{
 };
 mod producers;
 use producers::{ACTIONS_APP, JudgedRuns, classic_checks, other_checks, ruleset_checks, unnamed};
+pub mod red_main;
 pub mod repair_claim;
 mod workflow_runs;
 use workflow_runs::{
@@ -1671,6 +1672,16 @@ impl<'a> GitHubRunForge<'a> {
     }
 
     async fn write_title(&self, reference: &str, title: &str) -> Result<(), Failure> {
+        self.write_issue(reference, Some(title), "").await
+    }
+
+    /// Change an issue's title if one is given, and add `more` to its body.
+    async fn write_issue(
+        &self,
+        reference: &str,
+        title: Option<&str>,
+        more: &str,
+    ) -> Result<(), Failure> {
         let (repository, number) = parts(reference)?;
         let snapshot = self
             .owner()
@@ -1683,7 +1694,15 @@ impl<'a> GitHubRunForge<'a> {
                 return Err(self.owner_failure(&repository, error, other).await);
             }
         };
-        if snapshot.title == title {
+        let title = title.filter(|title| *title != snapshot.title);
+        let mut fields = BTreeSet::new();
+        if title.is_some() {
+            fields.insert(IssueMutationField::Title);
+        }
+        if !more.is_empty() {
+            fields.insert(IssueMutationField::Body);
+        }
+        if fields.is_empty() {
             return Ok(());
         }
         let request = IssueMutationRequest {
@@ -1691,9 +1710,9 @@ impl<'a> GitHubRunForge<'a> {
             issue: number,
             expected_updated_at: snapshot.updated_at,
             expected_state: snapshot.state,
-            fields: BTreeSet::from([IssueMutationField::Title]),
-            title: Some(title.to_owned()),
-            body: None,
+            fields,
+            title: title.map(str::to_owned),
+            body: (!more.is_empty()).then(|| format!("{}{more}", snapshot.body)),
             labels: None,
             marker: None,
             lease: None,
@@ -2048,44 +2067,14 @@ impl<'a> GitHubRunForge<'a> {
         default_branch: bool,
     ) -> Result<RunChecks, Failure> {
         let workflow = text(&run, "name");
-        let mut checks = Vec::new();
-        let mut cancelled = BTreeSet::new();
-        let mut gates = BTreeMap::new();
-        for job in self.run_jobs(repository, &run).await? {
-            let failed = text(&job, "conclusion") == "failure";
-            let waited = text(&job, "conclusion") == "cancelled" && unstarted(&job);
-            let annotations = if failed || waited || cancelled_checkout(&job).is_some() {
-                self.annotations(repository, &job).await?
-            } else {
-                Vec::new()
-            };
-            let messages: Vec<String> = annotations
-                .iter()
-                .map(|annotation| text(annotation, "message"))
-                .collect();
-            let mut check = if default_branch {
-                default_job_check(&workflow, &job, &messages)
-            } else {
-                job_check(&workflow, &job, &messages)
-            };
-            // GitHub can give a job no page of its own.
-            if check.url.is_empty() {
-                check.url = text(&run, "html_url");
-            }
-            if failed
-                && check.infra.is_none()
-                && let Some((steps, messages)) = gate_report(&job, &annotations)
-            {
-                if let Some(needs) = github_reported_needs(&steps, &messages) {
-                    gates.insert(check.job.clone(), needs);
-                }
-                if github_cancelled_needs(&steps, &messages) {
-                    cancelled.insert(check.job.clone());
-                }
-            }
-            checks.push(check);
+        let jobs = self.run_jobs(repository, &run).await?;
+        let (mut checks, mut cancelled) = self
+            .job_checks(repository, &workflow, jobs, default_branch)
+            .await?;
+        // GitHub can give a job no page of its own.
+        for check in checks.iter_mut().filter(|check| check.url.is_empty()) {
+            check.url = text(&run, "html_url");
         }
-        inherit_infra(&mut checks, &gates);
         let own = run_check(&workflow, &run);
         if text(&run, "status") == "waiting" {
             let waits = |check: &Check| check.state == CheckState::WaitingApproval;
@@ -2117,6 +2106,52 @@ impl<'a> GitHubRunForge<'a> {
             cancelled,
             own,
         })
+    }
+
+    /// The checks of a run's `jobs`, and those of them that failed because
+    /// others were cancelled.
+    async fn job_checks(
+        &self,
+        repository: &GitHubRepositoryRef,
+        workflow: &str,
+        jobs: Vec<Value>,
+        default_branch: bool,
+    ) -> Result<(Vec<Check>, BTreeSet<String>), Failure> {
+        let mut checks = Vec::new();
+        let mut cancelled = BTreeSet::new();
+        let mut gates = BTreeMap::new();
+        for job in jobs {
+            let failed = text(&job, "conclusion") == "failure";
+            let waited = text(&job, "conclusion") == "cancelled" && unstarted(&job);
+            let annotations = if failed || waited || cancelled_checkout(&job).is_some() {
+                self.annotations(repository, &job).await?
+            } else {
+                Vec::new()
+            };
+            let messages: Vec<String> = annotations
+                .iter()
+                .map(|annotation| text(annotation, "message"))
+                .collect();
+            let check = if default_branch {
+                default_job_check(workflow, &job, &messages)
+            } else {
+                job_check(workflow, &job, &messages)
+            };
+            if failed
+                && check.infra.is_none()
+                && let Some((steps, messages)) = gate_report(&job, &annotations)
+            {
+                if let Some(needs) = github_reported_needs(&steps, &messages) {
+                    gates.insert(check.job.clone(), needs);
+                }
+                if github_cancelled_needs(&steps, &messages) {
+                    cancelled.insert(check.job.clone());
+                }
+            }
+            checks.push(check);
+        }
+        inherit_infra(&mut checks, &gates);
+        Ok((checks, cancelled))
     }
 
     /// The jobs of the latest attempt of a workflow `run`.

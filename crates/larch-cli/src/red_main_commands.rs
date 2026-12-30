@@ -1,0 +1,309 @@
+//! `larch red-main`: whoever starts work looks whether the default branch is
+//! red, and one session repairs it (#10291).
+
+use crate::{
+    blocker_commands::resolve_repo_for,
+    github_service::{ServiceFailure, with_github_service_policy},
+    implement_epic_commands::bindings::larch_state_dir,
+};
+use clap::{Args, Subcommand, ValueEnum};
+use larch_adapters::{
+    SystemProcessIdentityHost,
+    github::{GitHubRepair, GitHubRunForge},
+};
+use larch_core::{
+    ENV_LARCH_CLAUDE_PID, GitHubTransportPolicy, ProcessIdentityHost, RecordedProcessIdentity,
+    private_atomic_write, read_live_process_identity,
+    red_main::{
+        claim::{Me, Seen, Skill, short_hash},
+        enter::{Entered, Entry, enter},
+    },
+    validate_process_identity,
+};
+use std::{
+    collections::BTreeSet,
+    env,
+    fmt::Write as _,
+    fs,
+    os::unix::fs::DirBuilderExt as _,
+    path::{Path, PathBuf},
+    process::ExitCode,
+};
+
+/// The attempts of runs that this machine has dealt with.
+const REPORTED_FILE: &str = "reported.json";
+const REPORTED_KEPT: usize = 200;
+/// The most failures that the answer names.
+const SHOWN_FAILURES: usize = 10;
+
+#[derive(Subcommand)]
+pub enum RedMainCommand {
+    /// Read the default branch, and claim its repair if it is red and free.
+    Enter(EnterArguments),
+}
+
+#[derive(Args)]
+pub struct EnterArguments {
+    /// The repository as owner/name; the one of this directory by default.
+    #[arg(long)]
+    repo: Option<String>,
+    /// The skill that asks.
+    #[arg(long, value_enum)]
+    skill: SkillArgument,
+    /// This run may merge a pull request.
+    #[arg(long)]
+    may_merge: bool,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum SkillArgument {
+    Implement,
+    Design,
+    ImplementEpic,
+}
+
+impl From<SkillArgument> for Skill {
+    fn from(skill: SkillArgument) -> Self {
+        match skill {
+            SkillArgument::Implement => Self::Implement,
+            SkillArgument::Design => Self::Design,
+            SkillArgument::ImplementEpic => Self::ImplementEpic,
+        }
+    }
+}
+
+/// Run the command. Without an answer from GitHub it says so and succeeds:
+/// nobody's work waits because main can't be read.
+pub fn run(command: RedMainCommand) -> ExitCode {
+    let RedMainCommand::Enter(arguments) = command;
+    match enter_command(&arguments) {
+        Ok(entered) => print!("{}", answer(&entered)),
+        Err(error) => print!(
+            "RED_MAIN={}\nRED_MAIN_DETAIL={}\n",
+            Entry::Unknown.as_str(),
+            larch_core::sanitize_diagnostic_line(&error)
+        ),
+    }
+    ExitCode::SUCCESS
+}
+
+fn enter_command(arguments: &EnterArguments) -> Result<Entered, String> {
+    let project = resolve_repo_for(arguments.repo.as_deref())
+        .ok_or("no repository: give --repo owner/name")?;
+    let sessions = Sessions {
+        // GitHub takes a name in any case.
+        directory: larch_state_dir()?
+            .join("red-main")
+            .join(short_hash(&project.to_ascii_lowercase())),
+    };
+    let host = SystemProcessIdentityHost::new;
+    let token = sessions.start(&host(), &env::var(ENV_LARCH_CLAUDE_PID).unwrap_or_default())?;
+    let mut reported = sessions.reported();
+    let known = reported.len();
+    let now = jiff::Timestamp::now();
+    let me = Me {
+        token: &token,
+        skill: arguments.skill.into(),
+        may_merge: arguments.may_merge,
+        owner_gone: false,
+        incident: &short_hash(&format!("{token} {now}")),
+        now: now.as_second(),
+    };
+    let is_gone = |token: &str| sessions.is_gone(&host(), token);
+    let entered = with_github_service_policy(
+        GitHubTransportPolicy::epic(),
+        async |service, cancellation| {
+            let forge = GitHubRunForge::new(service, cancellation);
+            let repair = GitHubRepair::new(&forge, &project, me.now);
+            enter(&repair, &me, &is_gone, &mut reported)
+                .await
+                .map_err(|error| error.detail)
+        },
+    );
+    // What was dealt with before an error doesn't have to be read again.
+    if reported.len() != known {
+        sessions.keep_reported(&reported)?;
+    }
+    let entered = entered.map_err(ServiceFailure::into_detail)?;
+    let owner = entered.claim.as_ref().and_then(|own| own.owner.as_ref());
+    sessions.clean(&host(), owner.map(|owner| owner.token.as_str()));
+    Ok(entered)
+}
+
+/// The answer as `KEY=value` lines.
+fn answer(entered: &Entered) -> String {
+    let mut text = format!("RED_MAIN={}\n", entered.entry.as_str());
+    let mut line = |key: &str, value: &str| {
+        let _ = writeln!(text, "RED_MAIN_{key}={value}");
+    };
+    if let Some(run) = entered.run {
+        line("RUN", &run.to_string());
+    }
+    let is_mine = entered.entry == Entry::Mine;
+    if let Some(branch) = entered.branch().filter(|_| is_mine) {
+        line("BRANCH", &branch);
+    }
+    if let Some(change) = entered.change() {
+        line("CHANGE", &change.number.to_string());
+        line("HEAD", &change.head);
+    }
+    let incidents = entered.claim.iter().flat_map(|claim| &claim.incidents);
+    let issues: Vec<_> = incidents
+        .clone()
+        .filter_map(|incident| incident.issue)
+        .map(|issue| issue.to_string())
+        .collect();
+    if !issues.is_empty() {
+        line("ISSUES", &issues.join(","));
+    }
+    for failure in incidents
+        .flat_map(|incident| &incident.failures)
+        .take(SHOWN_FAILURES)
+    {
+        line("FAILURE", &failure.display());
+    }
+    text
+}
+
+/// The sessions of this machine that asked about one repository. Each has a
+/// file with its process, named by its token.
+struct Sessions {
+    directory: PathBuf,
+}
+
+impl Sessions {
+    /// Write down the session of process `pid`, and return its token. The same
+    /// process always gets the same one.
+    fn start(&self, host: &dyn ProcessIdentityHost, pid: &str) -> Result<String, String> {
+        let process = pid
+            .parse::<i32>()
+            .ok()
+            .filter(|pid| *pid > 0)
+            .and_then(|pid| read_live_process_identity(host, pid, ""))
+            .ok_or_else(|| format!("{ENV_LARCH_CLAUDE_PID} names no process of a session"))?;
+        let born = process
+            .birth_identity
+            .as_ref()
+            .ok_or("the session's process has no birth time")?
+            .wire_value();
+        let token = short_hash(&format!(
+            "{} {born} {}",
+            process.pid,
+            self.directory.display()
+        ));
+        let text = serde_json::to_string(&process).map_err(|error| error.to_string())?;
+        self.write(&token, &text)?;
+        Ok(token)
+    }
+
+    /// Whether the session with `token` was one of this machine and has ended.
+    fn is_gone(&self, host: &dyn ProcessIdentityHost, token: &str) -> bool {
+        fs::read_to_string(self.directory.join(token))
+            .ok()
+            .and_then(|text| serde_json::from_str::<RecordedProcessIdentity>(&text).ok())
+            .is_some_and(|process| validate_process_identity(host, &process).proves_gone(&process))
+    }
+
+    /// Remove the files of sessions that have ended, but for the claim's owner.
+    fn clean(&self, host: &dyn ProcessIdentityHost, owner: Option<&str>) {
+        let files = fs::read_dir(&self.directory).into_iter().flatten();
+        for file in files.flatten() {
+            let name = file.file_name().to_string_lossy().into_owned();
+            if name != REPORTED_FILE && Some(name.as_str()) != owner && self.is_gone(host, &name) {
+                let _ = fs::remove_file(file.path());
+            }
+        }
+    }
+
+    fn reported(&self) -> BTreeSet<Seen> {
+        fs::read_to_string(self.directory.join(REPORTED_FILE))
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_default()
+    }
+
+    fn keep_reported(&self, reported: &BTreeSet<Seen>) -> Result<(), String> {
+        let newest: Vec<_> = reported.iter().rev().take(REPORTED_KEPT).collect();
+        let text = serde_json::to_string(&newest).map_err(|error| error.to_string())?;
+        self.write(REPORTED_FILE, &text)
+    }
+
+    fn write(&self, name: &str, text: &str) -> Result<(), String> {
+        make_private(&self.directory)?;
+        private_atomic_write(&self.directory.join(name), text, &self.directory)
+            .map_err(|error| error.to_string())
+    }
+}
+
+fn make_private(directory: &Path) -> Result<(), String> {
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(directory)
+        .map_err(|error| format!("cannot make larch's state directory: {error}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Sessions, answer};
+    use larch_core::red_main::{
+        claim::{Seen, short_hash},
+        enter::{Entered, Entry},
+    };
+    use larch_test_support::{FAKE_CHILD_PID, FAKE_DAEMON_PID, FakeProcess, FakeProcessHost};
+    use std::{collections::BTreeSet, fs, os::unix::fs::PermissionsExt as _};
+
+    #[test]
+    fn a_session_keeps_its_token_until_its_process_ends() {
+        let root = tempfile::tempdir().expect("a directory");
+        let sessions = Sessions {
+            directory: root.path().join("red-main/r"),
+        };
+        let [own, other] = [FAKE_DAEMON_PID, FAKE_CHILD_PID];
+        let both = &FakeProcessHost::new(&[(own, FakeProcess::Live), (other, FakeProcess::Live)]);
+        let one = &FakeProcessHost::new(&[(own, FakeProcess::Live)]);
+        let start = |pid: i32| sessions.start(both, &pid.to_string()).expect("a token");
+        let (token, ended) = (start(own), start(other));
+        assert_eq!(start(own), token);
+        assert_ne!(ended, token);
+        assert!(!sessions.is_gone(both, &ended));
+        assert!(sessions.is_gone(one, &ended));
+        assert!(!sessions.is_gone(one, &token));
+        // Another machine's session proves nothing here.
+        assert!(!sessions.is_gone(one, &short_hash("another")));
+        let file = sessions.directory.join(&ended);
+        let mode = |path| fs::metadata(path).expect("a file").permissions().mode() & 0o777;
+        assert_eq!((mode(&file), mode(&sessions.directory)), (0o600, 0o700));
+        sessions.clean(one, Some(&ended));
+        assert!(file.exists());
+        sessions.clean(one, None);
+        assert!(!file.exists() && sessions.directory.join(token).exists());
+        assert!(sessions.start(one, "").is_err() && sessions.start(one, "0").is_err());
+    }
+
+    #[test]
+    fn the_newest_reported_runs_are_kept() {
+        let root = tempfile::tempdir().expect("a directory");
+        let sessions = Sessions {
+            directory: root.path().join("r"),
+        };
+        assert_eq!(sessions.reported(), BTreeSet::new());
+        let all: BTreeSet<_> = (1..=201).map(|run| Seen { run, attempt: 1 }).collect();
+        sessions.keep_reported(&all).expect("a file");
+        let kept = sessions.reported();
+        assert_eq!(
+            (kept.len(), kept.first().map(|seen| seen.run)),
+            (200, Some(2))
+        );
+    }
+
+    #[test]
+    fn a_green_main_is_one_word_and_its_run() {
+        let entered = Entered {
+            entry: Entry::Green,
+            run: Some(7),
+            claim: None,
+        };
+        assert_eq!(answer(&entered), "RED_MAIN=green\nRED_MAIN_RUN=7\n");
+    }
+}

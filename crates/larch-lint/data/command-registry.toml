@@ -4431,6 +4431,15 @@ planning_issue = 8342
 migration_issue = 8342
 
 [[commands]]
+domain = "red-main"
+verb = "enter"
+machine_stdout = true
+owner = "rust"
+planning_issue = 10291
+migration_issue = 10291
+clean_install_test = "clean-install-red-main-enter"
+
+[[commands]]
 domain = "redact"
 verb = "scrub-log-secrets"
 machine_stdout = false

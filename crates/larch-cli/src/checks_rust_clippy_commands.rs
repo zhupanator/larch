@@ -798,8 +798,8 @@ mod tests {
             manifest_path: "crates/larch-cli/Cargo.toml".to_owned(),
             root_path: "crates/larch-cli".to_owned(),
             targets: vec![
-                target("larch-cli", &["lib"], "crates/larch-cli/src/lib.rs"),
-                target("larch", &["bin"], "crates/larch-cli/src/main.rs"),
+                target("larch-cli", &["lib"], "crates/larch-cli/src/main.rs"),
+                target("larch", &["bin"], "crates/larch-cli/src/bin/larch.rs"),
                 target("integration", &["test"], "crates/larch-cli/tests/main.rs"),
             ],
         }
@@ -865,7 +865,7 @@ mod tests {
 
     #[test]
     fn library_source_selects_package_defaults() {
-        let plan = plan_over(&[cli_package()], &["crates/larch-cli/src/lib.rs"]);
+        let plan = plan_over(&[cli_package()], &["crates/larch-cli/src/main.rs"]);
         assert!(!plan.workspace);
         assert_eq!(
             plan.selected_targets(),
@@ -915,7 +915,7 @@ mod tests {
         let plan = plan_over(
             &[cli_package()],
             &[
-                "crates/larch-cli/src/lib.rs",
+                "crates/larch-cli/src/main.rs",
                 "crates/larch-cli/tests/clean_install.rs",
             ],
         );

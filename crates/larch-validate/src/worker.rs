@@ -238,8 +238,8 @@ impl Worker<'_> {
     /// changed or renamed, with the directories of these files, where a new file
     /// would show. No check changes one, so another value is an edit, also one
     /// that was taken back since. The top directory and those with a `Cargo.toml`
-    /// are left out: builds write into the first, and the tests of a package run
-    /// in the others and leave coverage profiles there.
+    /// are left out: builds write into the first, and `old-profiles` removes the
+    /// coverage profiles that earlier runs left in the others.
     fn stamps(&self) -> Result<Stamps, String> {
         let files = self.git().files()?;
         let mut names: BTreeSet<PathBuf> = files.into_iter().map(PathBuf::from).collect();

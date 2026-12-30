@@ -173,7 +173,7 @@ fn the_file_calls_of_a_test_are_counted() {
         let file = std::env::temp_dir().join(format!("larch-{name}-{}", std::process::id()));
         let end = probe(name)
             .env("LARCH_FILE_COUNTS", &file)
-            .env("NEXTEST_BINARY_ID", "larch-cli::bin/larch")
+            .env("NEXTEST_BINARY_ID", "larch-cli")
             .env("NEXTEST_TEST_NAME", name)
             .output();
         assert!(end.expect("start the probe").status.success());
@@ -188,7 +188,7 @@ fn the_file_calls_of_a_test_are_counted() {
     // Nobody would miss the line of a child, so one that can't be written fails.
     let end = probe("probe_nothing")
         .env("LARCH_FILE_COUNTS", "/dev/full")
-        .env("NEXTEST_BINARY_ID", "larch-cli::bin/larch")
+        .env("NEXTEST_BINARY_ID", "larch-cli")
         .env("NEXTEST_TEST_NAME", "probe_nothing")
         .output();
     assert_eq!(end.expect("start the probe").status.code(), Some(101));

@@ -48,7 +48,7 @@ pub use design::{
     DesignSessionBuilder, DesignSessionSnapshot, DesignSessionState, DesignStdoutField,
     DesignStdoutSnapshot,
 };
-pub use environment::TestEnvironment;
+pub use environment::{TestEnvironment, coverage_profile};
 pub use epic_forge::{EpicScenarioWorld, FakeEpicForge, run_epic_forge_scenarios};
 pub use filesystem::TestWorkspace;
 #[cfg(unix)]

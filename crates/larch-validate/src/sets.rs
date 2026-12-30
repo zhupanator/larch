@@ -128,7 +128,7 @@ mod tests {
         let marks = marks(TEST_SETS).expect("the list");
         // In each of these programs a test demands that its marks name tests.
         // Another one needs such a test before it gets marks.
-        let checked = ["larch-cli/larch", "larch-cli/integration"];
+        let checked = ["larch-cli/larch_cli", "larch-cli/integration"];
         assert!(marks.iter().all(|mark| checked.contains(&mark.program)));
         assert_eq!(left_out(Tests::All), Ok(Vec::new()));
         let left_out = left_out(Tests::Mac).expect("marks");

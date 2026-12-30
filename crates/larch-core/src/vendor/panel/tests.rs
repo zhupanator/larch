@@ -418,6 +418,7 @@ mod panel_tests {
             ("", ""),
             ("", "stream disconnected before completion"),
             ("", "thread resume failed: host not found"),
+            ("", "connection reset by peer"),
             ("", "thread 'main' panicked: configuration file not found"),
             ("", "resuming the session\nerror: host not found"),
             ("", "session\nnot found"),

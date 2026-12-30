@@ -115,7 +115,7 @@ static void tell(void) {
 
 __attribute__((constructor)) static void start(void) {
   const char *program = getenv("NEXTEST_BINARY_ID");
-  if (!getenv("LARCH_FILE_COUNTS") || !program || strcmp(program, "larch-cli::bin/larch")) return;
+  if (!getenv("LARCH_FILE_COUNTS") || !program || strcmp(program, "larch-cli")) return;
   process = getpid();
   if (atexit(tell)) abort();
 }

@@ -69,7 +69,11 @@ fn judge<'a>(tests: &'a str, counts: &str, sets: &str) -> Result<Judged<'a>, Str
     }
     let marked: Vec<&str> = sets
         .lines()
-        .filter_map(|line| line.strip_prefix("larch-cli/larch\t")?.split('\t').next())
+        .filter_map(|line| {
+            line.strip_prefix("larch-cli/larch_cli\t")?
+                .split('\t')
+                .next()
+        })
         .collect();
     let mut judged = Judged::default();
     for test in tests.lines() {
@@ -151,7 +155,7 @@ mod tests {
     use std::{env, fs, process};
 
     const SETS: &str =
-        "larch-cli/larch\ta::marked\tgithub\tslow\nother/other\ta::plain\tgithub\tslow\n";
+        "larch-cli/larch_cli\ta::marked\tgithub\tslow\nother/other\ta::plain\tgithub\tslow\n";
 
     /// The warnings, and the tests over the limit.
     fn of<'a>(tests: &'a str, counts: &str) -> (Vec<String>, Vec<&'a str>) {

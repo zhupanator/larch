@@ -478,10 +478,7 @@ pub fn render_timed(
     if verdict == CiVerdict::Green {
         lines.extend(slow_lines(checks, base));
     }
-    if verdict == CiVerdict::Red
-        && !fetch_changed
-        && failed.iter().all(|check| check.infra.is_some())
-    {
+    if verdict == CiVerdict::Red && !fetch_changed && is_all_infra(checks) {
         lines.push(format!("infra {url}"));
     }
     lines
@@ -517,6 +514,22 @@ pub fn measured(checks: &[Check]) -> BTreeMap<String, u64> {
             Some((check.label(), seconds))
         })
         .collect()
+}
+
+/// Whether every failure is one of the infrastructure. Only then a red's text
+/// depends on `fetch_changed`.
+#[must_use]
+pub fn is_all_infra(checks: &[Check]) -> bool {
+    let mut failed = checks.iter().filter(|check| check.failed());
+    failed.all(|check| check.infra.is_some())
+}
+
+/// Whether a check ran long enough for a `slow` line, whatever its time in the
+/// base branch was. If none did, a green's text doesn't depend on `base`.
+#[must_use]
+pub fn may_be_slow(checks: &[Check]) -> bool {
+    let mut seconds = checks.iter().filter_map(Check::duration);
+    seconds.any(|seconds| seconds > limits::SLOW_SECONDS)
 }
 
 fn slow_lines(checks: &[Check], base: &BTreeMap<String, u64>) -> Vec<String> {
@@ -2232,6 +2245,37 @@ mod tests {
             adopted(&rows[..2], "7", HEAD, 960).map(|row| row.id.as_str()),
             Some("1")
         );
+    }
+
+    /// Where the text of a verdict is said not to depend on a read, it doesn't.
+    #[test]
+    fn no_line_is_lost_without_the_reads_that_a_text_does_not_need() {
+        let mut green = done("a", Conclusion::Success);
+        for seconds in 0..400 {
+            green.completed = green.started.map(|started| started + seconds);
+            let checks = [green.clone()];
+            let needed = may_be_slow(&checks);
+            assert_eq!(needed, seconds > 120, "{seconds}");
+            let none = slow_lines(&checks, &BTreeMap::new());
+            for before in 0..200 {
+                let base = BTreeMap::from([(green.label(), before)]);
+                assert!(needed || slow_lines(&checks, &base) == none, "{seconds}");
+            }
+        }
+        let mut infra = done("b", Conclusion::Failure);
+        infra.infra = Some(NO_RUNNER.to_owned());
+        let red = done("c", Conclusion::Failure);
+        for (checks, all) in [
+            (vec![infra.clone()], true),
+            (vec![infra.clone(), green], true),
+            (vec![infra, red.clone()], false),
+            (vec![red], false),
+        ] {
+            assert_eq!(is_all_infra(&checks), all);
+            let text =
+                |changed| render(CiVerdict::Red, &checks, &[], &BTreeMap::new(), "P", changed);
+            assert_eq!(text(false) != text(true), all);
+        }
     }
 
     #[test]

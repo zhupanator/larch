@@ -6,7 +6,7 @@
 use super::{
     binding::Pace,
     landing::{
-        CI_UNSTARTED, CiResult, CiStop, CiStopKind, fetch_related, is_at, late_branch, patient,
+        CI_UNSTARTED, CiResult, CiStop, CiStopKind, is_at, late_branch, patient, verdict_reads,
     },
 };
 use larch_core::implement_epic::{
@@ -355,20 +355,15 @@ impl<'a> Waiter<'a> {
         };
         match decision {
             Decision::Final(verdict) => {
-                let base = if verdict == CiVerdict::Green {
-                    self.forge
-                        .base_durations(&self.project, &change.base)
-                        .await
-                        .unwrap_or_default()
-                } else {
-                    BTreeMap::new()
-                };
-                let diff = self
-                    .forge
-                    .diff(&self.project, &change.base, self.head)
-                    .await
-                    .unwrap_or_default();
-                let fetch_changed = diff.keys().any(|path| fetch_related(path));
+                let (base, fetch_changed) = verdict_reads(
+                    self.forge,
+                    &self.project,
+                    &change.base,
+                    self.head,
+                    verdict,
+                    checks,
+                )
+                .await;
                 let mut lines = ci::render_timed(
                     verdict,
                     checks,

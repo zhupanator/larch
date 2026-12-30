@@ -298,7 +298,9 @@ measurement and a commit on no branch keep their place for themselves.
 
 A worker holds a file lock for
 its whole life, so a dead one is noticed without trusting a pid, and the next
-worker stops the programs that it left. A git or gh call that takes over 5
+worker stops the programs that it left. That also holds for one that wrote its
+result but could not stop its programs: the next begins once that worker is dead
+and they are stopped. A git or gh call that takes over 5
 minutes is stopped with what it started and fails the request, so it can't hold
 the queue.
 

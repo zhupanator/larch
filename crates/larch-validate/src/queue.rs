@@ -235,7 +235,9 @@ impl Queue {
     }
 
     /// Whether every request asked before this one has ended. The dead ones
-    /// among them are returned, for their programs have to be stopped first.
+    /// among them are returned, for their programs have to be stopped first. One
+    /// that has a result but could not stop its programs holds the turn until its
+    /// worker is dead too.
     pub fn turn(&self, request: &Request) -> Result<(bool, Vec<Request>), String> {
         let mut dead = Vec::new();
         for earlier in self.requests()? {
@@ -243,7 +245,7 @@ impl Queue {
                 break;
             }
             if earlier.is_alive()? {
-                if earlier.status().is_none() {
+                if earlier.status().is_none() || earlier.path("children").exists() {
                     return Ok((false, dead));
                 }
             } else if earlier.path("children").exists() {
@@ -276,6 +278,24 @@ mod tests {
         fs::write(first.path("children"), "1\tnow").expect("children");
         drop(first_alive);
         assert_eq!(queue.turn(&second).expect("turn"), (true, vec![first]));
+    }
+
+    #[test]
+    fn a_result_does_not_give_the_turn_away_while_programs_are_left() {
+        let (_home, queue) = queue();
+        let (first, first_alive) = queue.add("one").expect("first");
+        let (second, _second_alive) = queue.add("two").expect("second");
+        fs::write(first.path("children"), "1\tnow").expect("children");
+        first.end("FAIL they still run\n").expect("end");
+        assert_eq!(queue.turn(&second).expect("turn"), (false, vec![]));
+
+        drop(first_alive);
+        assert_eq!(
+            queue.turn(&second).expect("turn"),
+            (true, vec![first.clone()])
+        );
+        fs::remove_file(first.path("children")).expect("stopped");
+        assert_eq!(queue.turn(&second).expect("turn"), (true, vec![]));
     }
 
     fn ask(request: &Request, pid: &str, asker: &str) {

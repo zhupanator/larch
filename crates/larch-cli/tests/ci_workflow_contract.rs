@@ -2120,8 +2120,8 @@ fn each_merge_starts_a_run_of_all_tests_built_from_nothing() {
         read(path)
             .lines()
             .filter(|line| !line.trim_start().starts_with('#'))
-            .map(|line| format!("{line}\n"))
-            .collect::<String>()
+            .collect::<Vec<_>>()
+            .join("\n")
     };
     let workflow = plain(FROM_NOTHING);
     assert_contains_all(

@@ -240,7 +240,7 @@ async fn enter_once(
     stored: Option<StoredClaim>,
     runs: &[PushRun],
 ) -> Result<Option<Entered>, Failure> {
-    let Some(read) = read_main(forge, runs).await? else {
+    let Some(read) = read_main(forge, runs, stored.is_some()).await? else {
         return Ok(None);
     };
     let before = parsed(stored.as_ref())?;
@@ -331,7 +331,7 @@ async fn enter_once(
         }
     }
     if entry == Entry::Green && entered.problem.is_none() {
-        entered.problem = report(forge, &read, runs, reported).await;
+        entered.problem = report(forge, &read, runs, entered.claim.as_ref(), reported).await;
     }
     Ok(Some(entered))
 }
@@ -342,8 +342,11 @@ async fn report(
     forge: &dyn RepairForge,
     read: &Read,
     runs: &[PushRun],
+    claim: Option<&Claim>,
     reported: &mut BTreeSet<Seen>,
 ) -> Option<String> {
+    // What GitHub doesn't list any more needs no memory.
+    reported.retain(|seen| runs.iter().any(|own| own.run.database_id == seen.run));
     let Read::Green {
         run, failed_before, ..
     } = read
@@ -358,7 +361,7 @@ async fn report(
     // The oldest first, before it is too old to be reported.
     let failed = again.into_iter().chain(failed_before).filter(is_recent);
     let failed: Vec<_> = failed.rev().collect();
-    let done = filing::report(forge, &failed, reported).await;
+    let done = filing::report(forge, &failed, claim, reported).await;
     done.err().map(|error| error.detail)
 }
 
@@ -396,13 +399,12 @@ async fn contains(forge: &dyn RepairForge, commit: &str, other: &str) -> Result<
     }
 }
 
-/// The attempts of `run` before `end` with failed jobs, newest first.
+/// The newest attempt of `run` before `end` with failed jobs, and these jobs.
 async fn failed_before(
     forge: &dyn RepairForge,
     run: &WorkflowRun,
     end: u32,
-) -> Result<Vec<(Seen, Vec<FailedJob>)>, Failure> {
-    let mut failed = Vec::new();
+) -> Result<Option<(Seen, Vec<FailedJob>)>, Failure> {
     for attempt in (1..end).rev() {
         let seen = Seen {
             run: run.database_id,
@@ -410,10 +412,23 @@ async fn failed_before(
         };
         let jobs = forge.failed_jobs(seen).await?;
         if !jobs.is_empty() {
-            failed.push((seen, jobs));
+            return Ok(Some((seen, jobs)));
         }
     }
-    Ok(failed)
+    Ok(None)
+}
+
+/// Whether nothing but GitHub's own failures came before the newest attempt of
+/// `run`.
+async fn is_retried(forge: &dyn RepairForge, run: &WorkflowRun) -> Result<bool, Failure> {
+    let mut end = run.attempt;
+    while let Some((seen, jobs)) = failed_before(forge, run, end).await? {
+        if !only_infra(&jobs) {
+            return Ok(false);
+        }
+        end = seen.attempt;
+    }
+    Ok(end < run.attempt)
 }
 
 pub(super) fn only_infra(jobs: &[FailedJob]) -> bool {
@@ -445,7 +460,11 @@ pub(super) async fn keys_of(
 }
 
 /// Read main, `None` when a run changed since `runs` were read.
-async fn read_main(forge: &dyn RepairForge, runs: &[PushRun]) -> Result<Option<Read>, Failure> {
+async fn read_main(
+    forge: &dyn RepairForge,
+    runs: &[PushRun],
+    is_claimed: bool,
+) -> Result<Option<Read>, Failure> {
     let mut runs: Vec<_> = runs.iter().map(|own| own.run.clone()).collect();
     loop {
         let mut red = match main_state(&runs) {
@@ -455,10 +474,9 @@ async fn read_main(forge: &dyn RepairForge, runs: &[PushRun]) -> Result<Option<R
                 run,
                 failed_before: earlier,
             } => {
-                let failed = failed_before(forge, &run, run.attempt).await?;
                 return Ok(Some(Read::Green {
-                    // One real failure among them is no matter of a retry.
-                    retried: !failed.is_empty() && failed.iter().all(|(_, jobs)| only_infra(jobs)),
+                    // It matters to a claim alone.
+                    retried: is_claimed && is_retried(forge, &run).await?,
                     run,
                     failed_before: earlier,
                 }));
@@ -468,11 +486,7 @@ async fn read_main(forge: &dyn RepairForge, runs: &[PushRun]) -> Result<Option<R
         let (seen, jobs) = if red.is_final() {
             let seen = Seen::from(&red);
             (seen, forge.failed_jobs(seen).await?)
-        } else if let Some(failed) = failed_before(forge, &red.run, red.run.attempt)
-            .await?
-            .into_iter()
-            .next()
-        {
+        } else if let Some(failed) = failed_before(forge, &red.run, red.run.attempt).await? {
             failed
         } else {
             // It was cancelled before it was tried again, so it says nothing.

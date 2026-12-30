@@ -32,7 +32,6 @@ use std::{
 
 /// The attempts of runs that this machine has dealt with.
 const REPORTED_FILE: &str = "reported.json";
-const REPORTED_KEPT: usize = 200;
 /// The most failures that the answer names.
 const SHOWN_FAILURES: usize = 10;
 
@@ -99,7 +98,7 @@ fn enter_command(arguments: &EnterArguments) -> Result<Entered, String> {
     let host = SystemProcessIdentityHost::new;
     let token = sessions.start(&host(), &env::var(ENV_LARCH_CLAUDE_PID).unwrap_or_default())?;
     let mut reported = sessions.reported();
-    let known = reported.len();
+    let known = reported.clone();
     let now = jiff::Timestamp::now();
     let me = Me {
         token: &token,
@@ -121,7 +120,7 @@ fn enter_command(arguments: &EnterArguments) -> Result<Entered, String> {
         },
     );
     // What was dealt with before an error doesn't have to be read again.
-    if reported.len() != known {
+    if reported != known {
         sessions.keep_reported(&reported)?;
     }
     let entered = entered.map_err(ServiceFailure::into_detail)?;
@@ -226,8 +225,7 @@ impl Sessions {
     }
 
     fn keep_reported(&self, reported: &BTreeSet<Seen>) -> Result<(), String> {
-        let newest: Vec<_> = reported.iter().rev().take(REPORTED_KEPT).collect();
-        let text = serde_json::to_string(&newest).map_err(|error| error.to_string())?;
+        let text = serde_json::to_string(reported).map_err(|error| error.to_string())?;
         self.write(REPORTED_FILE, &text)
     }
 
@@ -285,19 +283,15 @@ mod tests {
     }
 
     #[test]
-    fn the_newest_reported_runs_are_kept() {
+    fn the_reported_attempts_are_read_back() {
         let root = tempfile::tempdir().expect("a directory");
         let sessions = Sessions {
             directory: root.path().join("r"),
         };
         assert_eq!(sessions.reported(), BTreeSet::new());
-        let all: BTreeSet<_> = (1..=201).map(|run| Seen { run, attempt: 1 }).collect();
+        let all = BTreeSet::from([Seen { run: 7, attempt: 2 }, Seen { run: 9, attempt: 1 }]);
         sessions.keep_reported(&all).expect("a file");
-        let kept = sessions.reported();
-        assert_eq!(
-            (kept.len(), kept.first().map(|seen| seen.run)),
-            (200, Some(2))
-        );
+        assert_eq!(sessions.reported(), all);
     }
 
     #[test]

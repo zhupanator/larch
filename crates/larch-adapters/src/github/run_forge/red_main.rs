@@ -1,13 +1,13 @@
 //! GitHub for [`larch_core::red_main::enter`] (#10291).
 
 use super::{
-    AUTHORIZATION, Conclusion, GitHubRunForge, encode_path_segment, failure, job_entry, parts,
-    repository, route, text,
+    AUTHORIZATION, Conclusion, GitHubRunForge, Method, encode_path_segment, failure, job_entry,
+    parts, repository, route, text,
 };
 use crate::github::issue_mutation::IssueMutationOwner;
 use larch_core::{
     GitHubActionsErrorKind, GitHubActionsService as _, GitHubCloseReason, GitHubIssueState,
-    GitHubMutationOutcome, MAIN_HEALTH_DEFAULT_WORKFLOW, WorkflowRun,
+    MAIN_HEALTH_DEFAULT_WORKFLOW, WorkflowRun,
     implement_epic::{
         ci::CheckState,
         forge::{AccessTier, Failure, FailureKind, RunFuture},
@@ -162,41 +162,35 @@ impl<'a> GitHubRepair<'a> {
 
     async fn run_again(&self, seen: Seen) -> Result<Retry, Failure> {
         let repository = repository(self.project)?;
-        let route = route(&repository, &format!("actions/runs/{}", seen.run));
+        let run = route(&repository, &format!("actions/runs/{}", seen.run));
         let is_newest = async || {
-            let run = self.forge.get(&route).await?;
-            let attempt = run.get("run_attempt").and_then(Value::as_u64);
+            let answer = self.forge.get(&run).await?;
+            let attempt = answer.get("run_attempt").and_then(Value::as_u64);
             attempt
                 .map(|attempt| attempt == u64::from(seen.attempt))
-                .ok_or_else(|| failure(FailureKind::Other, format!("{route} names no attempt")))
+                .ok_or_else(|| failure(FailureKind::Other, format!("{run} names no attempt")))
         };
         if !is_newest().await? {
             return Ok(Retry::Already);
         }
-        let sent = self
-            .forge
-            .service
-            .rerun_workflow(&repository, seen.run, true, self.forge.cancellation)
-            .await;
-        if let Ok(GitHubMutationOutcome::Accepted | GitHubMutationOutcome::Reconciled) = sent {
+        // One request, right after that look, and never sent again.
+        let again = format!("{run}/rerun-failed-jobs");
+        let sent = self.forge.exchange(Method::Post, &again, None).await;
+        if let Ok((201, _)) = sent {
             return Ok(Retry::Started);
         }
         if !is_newest().await? {
             return Ok(Retry::Already);
         }
-        match sent {
-            Err(error)
-                if error.kind() == GitHubActionsErrorKind::Authorization
-                    || error.kind() == GitHubActionsErrorKind::Response =>
-            {
-                Ok(Retry::Refused)
-            }
-            Err(error) => Err(failure(FailureKind::Other, error.to_string())),
-            Ok(_) => Err(failure(
-                FailureKind::Other,
-                format!("GitHub didn't say whether it runs {route} again"),
-            )),
+        let (status, value) = sent?;
+        let is_limited = text(&value, "message")
+            .to_lowercase()
+            .contains("rate limit");
+        if matches!(status, 403 | 404 | 409 | 410 | 422) && !is_limited {
+            return Ok(Retry::Refused);
         }
+        let detail = format!("{again} returned {status}");
+        Err(failure(FailureKind::Other, detail))
     }
 
     async fn change_now(&self, number: u64) -> Result<ChangeNow, Failure> {
@@ -324,9 +318,11 @@ impl<'a> GitHubRepair<'a> {
         let reference = self.issue_name(number);
         let (repository, number) = parts(&reference)?;
         let answer = self.forge.issue_answer(&repository, number).await?;
-        // A full issue still says what failed, and a person has to read it.
         let is_full = text(&answer, "body").len() + more.len() > MAX_BODY;
-        let more = if is_full { "" } else { more };
+        if is_full {
+            self.forge.write_issue(&reference, title, "").await?;
+            return self.forge.post_comment(&reference, more).await.map(|_| ());
+        }
         self.forge.write_issue(&reference, title, more).await
     }
 }
@@ -608,11 +604,15 @@ mod tests {
             (403, 3, Some(Retry::Already)),
             // GitHub took it or not, and shows no new attempt.
             (500, 2, None),
+            (0, 2, None),
+            (0, 3, Some(Retry::Already)),
         ] {
             let sent = ("POST", RERUN, status, json!({}));
-            let answers = vec![run(2), run(2), sent, run(after), run(after)];
+            let answers = vec![run(2), sent, run(after)];
             let (retry, log) = ask!(answers, |own| own.retry(SEEN));
             assert_eq!(retry.ok(), result, "{status}: {log:#?}");
+            let posts = log.iter().filter(|sent| sent.starts_with("POST"));
+            assert_eq!(posts.count(), 1, "{log:#?}");
         }
     }
 

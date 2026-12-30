@@ -645,6 +645,78 @@ mod enter_tests {
     }
 
     #[test]
+    fn two_issues_that_a_crash_left_become_one_at_the_end() {
+        for proven in [true, false] {
+            let (a, b) = (session("a"), session("b"));
+            let fake = verifying(&a);
+            fake.state(|state| {
+                let (title, mut own) = state.issues[0].clone();
+                own.number = 101;
+                state.issues.push((title, own));
+            });
+            fake.change_claim(|claim| {
+                // Nor was the number of the first one recorded.
+                claim.incidents[0].issue = None;
+                if !proven {
+                    claim.repair = Repair::Working;
+                }
+            });
+            fake.green(4);
+            assert_eq!(fake.enter(&b.at(2 * 60 * 60)).entry, Entry::Green);
+            assert_eq!(fake.claim(), None);
+            let issues = fake.issues();
+            let open: Vec<_> = issues.iter().map(|(_, own)| own.open).collect();
+            assert_eq!(open, [!proven, false]);
+            assert_eq!(issues[0].0.starts_with("[BUG]"), !proven);
+        }
+    }
+
+    #[test]
+    fn what_a_living_owner_has_claimed_is_not_reported_by_another() {
+        let (fake, a, b) = (Fake::default(), session("a"), session("b"));
+        fake.red(2, "x::bin one");
+        fake.state(|state| state.issue_errors = 1);
+        fake.enter(&a.at(0));
+        assert_eq!(fake.issues(), []);
+        fake.green(3);
+        fake.enter(&b.at(1));
+        assert_eq!(fake.issues(), []);
+        fake.enter(&b.at(60 * 60));
+        assert_eq!(fake.issues().len(), 1);
+        fake.enter(&session("c").at(60 * 60));
+        assert_eq!(fake.issues().len(), 1);
+    }
+
+    #[test]
+    fn a_recorded_issue_that_is_no_longer_larchs_is_replaced() {
+        let (fake, a) = (Fake::default(), session("a"));
+        fake.red(2, "x::bin one");
+        fake.enter(&a.at(0));
+        fake.state(|state| state.issues[0].1.body = "something else".to_owned());
+        let claim = fake.enter(&a.at(1)).claim.expect("a claim");
+        assert_eq!(claim.incidents[0].issue, Some(101));
+        assert_eq!(fake.issues()[0].1.body, "something else");
+    }
+
+    #[test]
+    fn a_later_attempt_of_a_reported_run_is_another_failure() {
+        let (fake, a) = (Fake::default(), session("a"));
+        let mut reported = BTreeSet::new();
+        fake.red(2, "x::bin one");
+        fake.green(3);
+        fake.enter_with(&a.at(0), &mut reported);
+        fake.state(|state| {
+            state.issues[0].1.open = false;
+            let run = &mut state.runs[1].run;
+            assert_eq!(run.database_id, 2);
+            run.attempt = 2;
+        });
+        fake.fail(2, 2, &[("tests", false, "x::bin one")]);
+        fake.enter_with(&a.at(1), &mut reported);
+        assert_eq!(fake.issues().len(), 2);
+    }
+
+    #[test]
     fn a_retry_that_turns_green_proves_nothing_about_a_test_that_failed_before() {
         let (fake, a) = (Fake::default(), session("a"));
         fake.red(2, "x::bin one");

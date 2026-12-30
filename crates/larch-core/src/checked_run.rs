@@ -8,18 +8,14 @@
 mod answer;
 mod command;
 mod reading;
-mod standing;
-#[cfg(test)]
-mod standing_tests;
 #[cfg(test)]
 mod tests;
 
 pub use answer::{ANSWER_BYTES, LineSource, about, one_line, page, render, several};
 pub use command::{CheckCommand, CheckKind, CheckProgram};
 pub use reading::{Block, BlockClass, HookCounts, Reader, Reading, Stream, TestCounts};
-pub use standing::{Demand, Demanded, Launch, Standing, Subject, earlier_pass, owed, standing};
 
-use answer::{NAME_CHARS, WHY_CHARS};
+pub(crate) use answer::{NAME_CHARS, WHY_CHARS};
 use serde::{Deserialize, Serialize};
 
 /// The status of `checks run` when the check itself exited 0 and that is no
@@ -46,11 +42,6 @@ pub const EXIT_UNSUPPORTED: u8 = 2;
 pub const EXIT_NO_RECORD: u8 = 3;
 /// `checks find` knows several records that may be the launch's.
 pub const EXIT_AMBIGUOUS: u8 = 4;
-
-/// `checks owed`: nothing is missing, and a check rests on the owner's word.
-pub const EXIT_VOUCHED: u8 = 7;
-/// `checks owed`: a demanded check isn't shown to have passed.
-pub const EXIT_MISSING: u8 = 8;
 
 /// How the check itself ended.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -148,6 +139,20 @@ impl Verdict {
 /// The version of [`CheckStart`] and [`CheckRecord`].
 pub const CHECK_SCHEMA_VERSION: u32 = 1;
 
+/// What a check looks at, beside its own words (#10467).
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct Subject {
+    /// The tree of the commit checked out, without any change beside it.
+    pub tree: String,
+    /// Where in the checkout the check runs, empty for its top.
+    pub directory: String,
+    /// The digest of the tools and settings it runs with.
+    pub tools: String,
+    /// The commits by which it chooses its files, for a check that does so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<String>,
+}
+
 /// What a check was started as, recorded before it starts.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct CheckStart {
@@ -204,6 +209,9 @@ pub struct CheckRecord {
     /// Whether the start's subject was still the same when the check had ended.
     #[serde(default)]
     pub held: bool,
+    /// Whether its owner may say what an output that larch doesn't know shows.
+    #[serde(default)]
+    pub vouchable: bool,
     /// The record of the run that this launch counts on, having run nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repeats: Option<String>,

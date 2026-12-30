@@ -96,7 +96,7 @@ fn matching(Asked { start, place, .. }: &Asked) -> Result<Vec<PathBuf>, String> 
 ///
 /// # Errors
 /// Names a record that can't be read.
-pub(super) fn launches(checks: &Path) -> Result<Vec<(CheckStart, PathBuf)>, String> {
+pub fn launches(checks: &Path) -> Result<Vec<(CheckStart, PathBuf)>, String> {
     let failed = |place: &Path, error: io::Error| format!("{}: {error}", place.display());
     let starting = match open_file(&checks.join(LOCK_FILE)) {
         Ok(starting) => starting,

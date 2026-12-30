@@ -69,6 +69,7 @@ pub struct Reading {
     pub tests: Option<TestCounts>,
     pub hooks: Option<HookCounts>,
     verdict: Option<(Verdict, String)>,
+    vouchable: bool,
 }
 
 impl Reading {
@@ -80,6 +81,14 @@ impl Reading {
         } else {
             Some(self.failures)
         }
+    }
+
+    /// Whether the owner may say what the output of a check that exited 0 shows.
+    /// What larch knows of it must hold nothing bad, nothing hidden and no sign
+    /// that nothing ran.
+    #[must_use]
+    pub const fn may_be_vouched(&self) -> bool {
+        self.vouchable
     }
 
     /// What the output proves of a check that exited 0.
@@ -632,7 +641,24 @@ impl Reader {
             self.reading.failures = self.error_summaries;
         }
         self.reading.verdict = Some(self.verdict());
+        self.reading.vouchable = self.vouchable();
         self.reading
+    }
+
+    fn vouchable(&self) -> bool {
+        if self.key_open {
+            return false;
+        }
+        // Of any other target larch knows no line, so none of them counts.
+        if self.kind == CheckKind::Make && !self.rust_check {
+            return true;
+        }
+        let nothing_ran = self.reading.tests.is_some_and(|tests| tests.passed == 0)
+            || self.reading.hooks.is_some_and(|hooks| hooks.passed == 0);
+        self.reading.unknown.is_some()
+            && self.contradiction.is_none()
+            && self.reading.failures == 0
+            && !nothing_ran
     }
 
     fn verdict(&self) -> (Verdict, String) {

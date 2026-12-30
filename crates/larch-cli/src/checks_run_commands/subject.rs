@@ -1,10 +1,13 @@
-//! What a check looks at (#10467): the tree of a commit without any change, and
-//! a digest of the tools and settings that it runs with.
+//! What a check looks at (#10467): the tree of a commit without any change, the
+//! commits by which the check chooses its files, and a digest of the tools and
+//! settings that it runs with.
 
 use super::CALLER_ENVIRONMENT;
+use crate::changed_files;
 use larch_adapters::GixRepository;
 use larch_core::{
-    ChildEnvironment, RepositoryRead as _, Revision, StatusOptions, checked_run::Subject, hex_lower,
+    ChildEnvironment, Head, ObjectId, RepositoryRead as _, Revision, StatusOptions,
+    checked_run::Subject, hex_lower,
 };
 use sha2::{Digest as _, Sha256};
 use std::{
@@ -15,76 +18,174 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// What else of the environment can change what a check does. The rest of what a
-/// child gets names a session or a terminal.
-const SETTINGS: [ChildEnvironment; 5] = [
-    ChildEnvironment::Path,
-    ChildEnvironment::Home,
-    ChildEnvironment::Lang,
-    ChildEnvironment::LcAll,
-    ChildEnvironment::LcCtype,
+/// What a check gets of the environment that changes no result: a session's
+/// sockets and terminal, its turn in the queue, and where the build output goes.
+const NO_SETTINGS: [ChildEnvironment; 5] = [
+    ChildEnvironment::SshAuthSock,
+    ChildEnvironment::SshAgentPid,
+    ChildEnvironment::GpgTty,
+    ChildEnvironment::Asap,
+    ChildEnvironment::CargoTargetDir,
 ];
 
-/// The subject of a check in `directory` of the checkout, or `None` when the
-/// checkout holds a change, an untracked file, or can't be read. Then no result
-/// counts for a tree.
-pub(super) fn subject(repository: &GixRepository, directory: &Path) -> Option<Subject> {
-    let status = repository
+/// The commit checked out.
+pub(super) fn head_of(repository: &GixRepository) -> Option<ObjectId> {
+    match repository.head().ok()? {
+        Head::Symbolic { target, .. } | Head::Detached { target } => Some(target),
+        Head::Unborn { .. } => None,
+    }
+}
+
+/// The subject of a check of `words` in `directory` of the checkout at
+/// `repo_root`, or `None` when the checkout holds a change, an untracked file, or
+/// can't be read. Then no result counts for a tree.
+pub(super) fn live(
+    repository: &GixRepository,
+    repo_root: &Path,
+    directory: &Path,
+    words: &[String],
+) -> Option<Subject> {
+    let status = (repository
         .known_local_status(&StatusOptions::default())
-        .ok()??;
+        .ok())??;
     if status.is_dirty() {
         return None;
     }
-    Some(Subject {
-        tree: tree_of(repository, "HEAD")?,
-        directory: directory.to_str()?.to_owned(),
-        tools: tools(),
+    of_commit(
+        repository,
+        &head_of(repository)?,
+        repo_root,
+        directory,
+        words,
+    )
+    .ok()
+}
+
+/// The subject that a check of `words` in `directory` has on `commit`.
+///
+/// # Errors
+/// Names the part that can't be told.
+pub fn of_commit(
+    repository: &GixRepository,
+    commit: &ObjectId,
+    repo_root: &Path,
+    directory: &Path,
+    words: &[String],
+) -> Result<Subject, String> {
+    Ok(Subject {
+        tree: tree_of(repository, commit).ok_or("the commit's tree can't be read")?,
+        directory: directory
+            .to_str()
+            .ok_or("the directory's name isn't UTF-8")?
+            .to_owned(),
+        tools: tools(&repo_root.join(directory)),
+        base: base(repository, commit, words)?,
     })
 }
 
-/// The tree of the commit that `revision` names.
-pub(super) fn tree_of(repository: &GixRepository, revision: &str) -> Option<String> {
-    let revision = Revision::new(format!("{revision}^{{tree}}"));
-    let tree = repository.resolve_revision(&revision).ok()?;
-    Some(tree.to_hex())
+/// The tree of `commit`.
+pub fn tree_of(repository: &GixRepository, commit: &ObjectId) -> Option<String> {
+    let revision = Revision::new(format!("{}^{{tree}}", commit.to_hex()));
+    Some(repository.resolve_revision(&revision).ok()?.to_hex())
 }
 
-/// A digest of the executables on `PATH`, the Rust toolchains, the settings that
-/// the tools read from the home directory, and the environment of a check. It
-/// goes by size and time of change, so an update of any tool makes another one.
-pub(super) fn tools() -> String {
+/// The commits by which a check of `words` on `commit` chooses its files. Cargo
+/// and agent-lint take them from the tree. `pre-commit` names commits. A make
+/// target, or a program that larch doesn't know, may ask what differs from the
+/// default branch.
+fn base(
+    repository: &GixRepository,
+    commit: &ObjectId,
+    words: &[String],
+) -> Result<Option<String>, String> {
+    match words.first().map(String::as_str) {
+        Some("cargo" | "agent-lint") => Ok(None),
+        Some("pre-commit") => {
+            let mut found = Vec::new();
+            for (at, word) in words.iter().enumerate() {
+                for option in ["--from-ref", "--to-ref"] {
+                    let given = match word.strip_prefix(option) {
+                        Some("") => words.get(at + 1).map(String::as_str),
+                        Some(rest) => rest.strip_prefix('='),
+                        None => None,
+                    };
+                    let Some(name) = given else { continue };
+                    // `HEAD` is the commit asked about, whatever is checked out.
+                    let real = name.strip_prefix("HEAD").map_or_else(
+                        || name.to_owned(),
+                        |rest| format!("{}{rest}", commit.to_hex()),
+                    );
+                    let id = repository
+                        .resolve_revision(&Revision::new(format!("{real}^{{commit}}")))
+                        .map_err(|_| format!("{name} names no commit here"))?;
+                    found.push(format!("{option}={}", id.to_hex()));
+                }
+            }
+            Ok((!found.is_empty()).then(|| found.join(" ")))
+        }
+        _ => match changed_files::default_merge_base(repository, commit) {
+            Ok(base) => Ok(Some(base.to_hex())),
+            // Without a default branch only larch's own check can't choose.
+            Err(why) if words == ["make", "rust-check"] => Err(why.to_string()),
+            Err(_) => Ok(Some("none".to_owned())),
+        },
+    }
+}
+
+/// A digest of the files on `PATH`, the programs and libraries of the Rust
+/// toolchains, the settings of Cargo, rustup and Git, and the environment of a
+/// check in `directory`. A tool goes by size and time of change, so an update of
+/// any makes another digest. A setting goes by its text, so that a successor's
+/// clone with equal ones has the same.
+fn tools(directory: &Path) -> String {
     let mut digest = Sha256::new();
     digest.update(env!("CARGO_PKG_VERSION"));
-    let target = ChildEnvironment::CargoTargetDir;
-    for key in SETTINGS.iter().chain(&CALLER_ENVIRONMENT) {
-        // Where the build output goes changes no result.
-        if *key != target {
-            add(&mut digest, key.name().as_bytes());
-            add(
-                &mut digest,
-                env::var_os(key.name()).unwrap_or_default().as_bytes(),
-            );
+    let environment = ChildEnvironment::production()
+        .chain(CALLER_ENVIRONMENT)
+        .filter(|key| !NO_SETTINGS.contains(key));
+    for key in environment {
+        add(&mut digest, key.name().as_bytes());
+        // One that is set to nothing isn't one that is absent.
+        match env::var_os(key.name()) {
+            Some(value) => add(&mut digest, value.as_bytes()),
+            None => digest.update([0xff]),
         }
     }
-    let path = env::var_os("PATH").unwrap_or_default();
-    for directory in env::split_paths(&path) {
-        add_directory(&mut digest, &directory);
+    for entry in env::split_paths(&env::var_os("PATH").unwrap_or_default()) {
+        add_directory(&mut digest, &entry);
     }
     let home = env::var_os("HOME").map_or_default(PathBuf::from);
     let place =
         |name: &str, usual: &str| env::var_os(name).map_or_else(|| home.join(usual), PathBuf::from);
     let rustup = place("RUSTUP_HOME", ".rustup");
-    add_directory(&mut digest, &rustup.join("toolchains"));
-    add_directory(&mut digest, &rustup.join("update-hashes"));
+    let toolchains = rustup.join("toolchains");
+    for toolchain in names(&toolchains) {
+        // A linked toolchain can be rebuilt in its place.
+        for part in ["bin", "lib"] {
+            add_directory(&mut digest, &toolchains.join(&toolchain).join(part));
+        }
+    }
     let cargo = place("CARGO_HOME", ".cargo");
-    for file in [
+    let above = directory.ancestors().flat_map(|above| {
+        [
+            ".cargo/config.toml",
+            ".cargo/config",
+            "rust-toolchain.toml",
+            "rust-toolchain",
+        ]
+        .map(|name| above.join(name))
+    });
+    for file in above.chain([
         rustup.join("settings.toml"),
         cargo.join("config.toml"),
         cargo.join("config"),
         home.join(".gitconfig"),
         place("XDG_CONFIG_HOME", ".config").join("git/config"),
-    ] {
-        add_file(&mut digest, &file);
+    ]) {
+        if let Ok(text) = fs::read(&file) {
+            add(&mut digest, file.file_name().unwrap_or_default().as_bytes());
+            add(&mut digest, &text);
+        }
     }
     hex_lower(&digest.finalize())
 }
@@ -94,7 +195,8 @@ fn add(digest: &mut Sha256, bytes: &[u8]) {
     digest.update(bytes);
 }
 
-fn add_directory(digest: &mut Sha256, directory: &Path) {
+/// The names in `directory`, sorted.
+fn names(directory: &Path) -> Vec<OsString> {
     let mut names: Vec<OsString> = fs::read_dir(directory)
         .into_iter()
         .flatten()
@@ -102,20 +204,16 @@ fn add_directory(digest: &mut Sha256, directory: &Path) {
         .map(|entry| entry.file_name())
         .collect();
     names.sort_unstable();
-    for name in names {
-        add_file(digest, &directory.join(name));
-    }
+    names
 }
 
-/// The file that `path` leads to, by its size and its last change.
-fn add_file(digest: &mut Sha256, path: &Path) {
-    add(digest, path.as_os_str().as_bytes());
-    if let Ok(data) = fs::metadata(path) {
-        // A directory's own time also changes with files that no tool reads.
-        if data.is_file()
-            || path
-                .parent()
-                .is_some_and(|parent| parent.ends_with("toolchains"))
+/// The files in `directory`, each by its size and its last change.
+fn add_directory(digest: &mut Sha256, directory: &Path) {
+    for name in names(directory) {
+        let path = directory.join(name);
+        add(digest, path.as_os_str().as_bytes());
+        if let Ok(data) = fs::metadata(&path)
+            && data.is_file()
         {
             for number in [data.ino(), data.size()] {
                 digest.update(number.to_le_bytes());

@@ -24,15 +24,16 @@ use std::{
 use clap::Args;
 use larch_adapters::{GixRepository, ProcessSinks, runtime::LarchRuntime};
 use larch_core::{
-    ChildEnvironment, ExternalProgram, Head, ProcessError, ProcessErrorKind, ProcessOutput,
+    ChildEnvironment, ExternalProgram, ObjectId, ProcessError, ProcessErrorKind, ProcessOutput,
     ProcessRequest, RepositoryRead as _,
     checked_run::{
-        CHECK_SCHEMA_VERSION, CheckCommand, CheckEnd, CheckProgram, CheckRecord, CheckStart,
-        CheckState, EXIT_REFUSED, EXIT_UNPROVEN, EXIT_UNSUPPORTED, LineSource, Reader, Reading,
-        Stream, Subject, Verdict, about, earlier_pass, judge, one_line, page, render,
+        CHECK_SCHEMA_VERSION, CheckCommand, CheckEnd, CheckRecord, CheckStart, CheckState,
+        EXIT_REFUSED, EXIT_UNPROVEN, EXIT_UNSUPPORTED, LineSource, Reader, Reading, Stream,
+        Subject, Verdict, about, judge, one_line, page, render,
     },
     durable::flush,
     private_key_line, redact_output_line, redact_secrets_streaming,
+    review_engine::checks::earlier_pass,
 };
 use nix::fcntl::{FcntlArg, FdFlag, OFlag, fcntl};
 
@@ -40,14 +41,22 @@ use crate::{
     child_process::{ShutdownScope, keep_exit_code, shutdown_exit_code},
     implement_epic_commands::urgent::step_urgency,
     programs::programs,
+    review_engine_commands::checks::recorded,
 };
 
 mod find;
-mod owed;
 mod subject;
 
 pub use find::{find, last_of_each};
-pub use owed::{OwedArguments, VouchArguments, owed, vouch};
+
+/// What the owners of other commands on the same records take from here.
+pub mod records {
+    pub use super::{
+        Place, RESULT_FILE, asked_place, canonical_directory, check_directory, emit,
+        find::launches, open_file, redact, reserve, result_of, start_of, state_of, told,
+        write_json,
+    };
+}
 
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
 /// Longest line read whole, so that a secret is never cut in two. The rest of a
@@ -74,7 +83,7 @@ const CALLER_ENVIRONMENT: [ChildEnvironment; 10] = [
 ];
 
 const START_FILE: &str = "start.json";
-const RESULT_FILE: &str = "result.json";
+pub const RESULT_FILE: &str = "result.json";
 const LOCK_FILE: &str = "lock";
 const STDOUT_FILE: &str = "stdout.log";
 const STDERR_FILE: &str = "stderr.log";
@@ -132,7 +141,7 @@ fn launch_name(name: &str) -> Result<String, String> {
     }
 }
 
-fn emit(text: &str) -> bool {
+pub fn emit(text: &str) -> bool {
     let mut stdout = io::stdout().lock();
     stdout
         .write_all(text.as_bytes())
@@ -157,7 +166,7 @@ impl From<String> for Refusal {
 }
 
 /// `why` as a caller may read it: redacted, on one line and short.
-fn told(why: &str) -> String {
+pub fn told(why: &str) -> String {
     redact(why, false).map_or_else(
         |_| "the reason holds a secret".to_owned(),
         |(why, _)| one_line(&why, 1_000),
@@ -191,7 +200,7 @@ pub fn run(arguments: &RunArguments) -> ExitCode {
 pub fn answer(arguments: &RunArguments) -> Result<(String, u8), Refusal> {
     let prepared = prepare(arguments)?;
     if arguments.once
-        && let Some(answer) = prepared.repeat()?
+        && let Some(answer) = prepared.repeat()
     {
         return Ok(answer);
     }
@@ -214,7 +223,7 @@ pub fn page_of(directory: &Path, from: u64) -> Result<String, String> {
 }
 
 /// What the files of the check in `directory` tell of it. Changes nothing.
-fn state_of(directory: &Path) -> Result<CheckState, String> {
+pub fn state_of(directory: &Path) -> Result<CheckState, String> {
     let failed = |error: io::Error| format!("{}: {error}", directory.display());
     let real = check_directory(directory).map_err(failed)?;
     if let Some(record) = result_of(&real).map_err(failed)? {
@@ -235,7 +244,7 @@ fn state_of(directory: &Path) -> Result<CheckState, String> {
     })
 }
 
-fn result_of(directory: &Path) -> io::Result<Option<CheckRecord>> {
+pub fn result_of(directory: &Path) -> io::Result<Option<CheckRecord>> {
     match open_file(&directory.join(RESULT_FILE)) {
         Ok(file) => Ok(Some(serde_json::from_reader(file)?)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
@@ -244,7 +253,7 @@ fn result_of(directory: &Path) -> io::Result<Option<CheckRecord>> {
 }
 
 /// The real path of `directory`, which has to be a check's.
-fn check_directory(directory: &Path) -> io::Result<PathBuf> {
+pub fn check_directory(directory: &Path) -> io::Result<PathBuf> {
     let real = directory.canonicalize()?;
     if real.parent().and_then(Path::file_name) == Some("checks".as_ref()) {
         Ok(real)
@@ -273,7 +282,7 @@ fn create_file(path: &Path) -> io::Result<File> {
         .open(path)
 }
 
-fn open_file(path: &Path) -> io::Result<File> {
+pub fn open_file(path: &Path) -> io::Result<File> {
     let file = OpenOptions::new()
         .read(true)
         .custom_flags((OFlag::O_NOFOLLOW | OFlag::O_NONBLOCK).bits())
@@ -287,7 +296,7 @@ fn open_file(path: &Path) -> io::Result<File> {
 
 /// Write `value` whole or not at all. A failure leaves nothing behind that a
 /// later write could meet.
-fn write_json(directory: &Path, name: &str, value: &impl serde::Serialize) -> io::Result<()> {
+pub fn write_json(directory: &Path, name: &str, value: &impl serde::Serialize) -> io::Result<()> {
     let mut file = tempfile::NamedTempFile::new_in(directory)?; // lint-tempfile-dir: ok the check's own private directory
     file.write_all(&serde_json::to_vec_pretty(value)?)?;
     flush(file.as_file())?;
@@ -311,7 +320,7 @@ struct Prepared {
     _lock: File,
 }
 
-fn canonical_directory(path: &Path, name: &str) -> Result<PathBuf, String> {
+pub fn canonical_directory(path: &Path, name: &str) -> Result<PathBuf, String> {
     if !path.is_absolute() {
         return Err(format!("{name} {} is not absolute", path.display()));
     }
@@ -335,49 +344,73 @@ struct Asked {
 
 /// A checkout, a directory in it and a private directory outside it.
 #[derive(Debug)]
-struct Place {
-    repository: GixRepository,
-    repo_root: PathBuf,
+pub struct Place {
+    pub repository: GixRepository,
+    pub repo_root: PathBuf,
     working_directory: PathBuf,
     /// Where the records are.
-    checks: PathBuf,
+    pub checks: PathBuf,
 }
 
 impl Place {
     /// What a check of `words` starts as here and now.
-    fn start(&self, words: Vec<String>, launch: Option<String>) -> CheckStart {
-        let head = self
-            .repository
-            .head()
-            .ok()
-            .and_then(|head| match head {
-                Head::Symbolic { target, .. } | Head::Detached { target } => Some(target.to_hex()),
-                Head::Unborn { .. } => None,
-            })
-            .unwrap_or_else(|| "-".to_owned());
+    pub fn start(&self, words: Vec<String>, launch: Option<String>) -> CheckStart {
+        let mut start = self.plain_start(words, launch);
+        start.subject = self.subject(&start.command);
+        start
+    }
+
+    /// The same without a look at the checkout's files.
+    fn plain_start(&self, words: Vec<String>, launch: Option<String>) -> CheckStart {
         CheckStart {
             schema_version: CHECK_SCHEMA_VERSION,
             command: words,
             repo_root: self.repo_root.display().to_string(),
             working_directory: self.working_directory.display().to_string(),
-            head,
+            head: self.head(),
             started_at: SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .unwrap_or_default()
                 .as_secs(),
             launch,
-            subject: self.subject(),
+            subject: None,
         }
     }
 
-    /// What a check here looks at now.
-    fn subject(&self) -> Option<Subject> {
+    fn head(&self) -> String {
+        subject::head_of(&self.repository).map_or_else(|| "-".to_owned(), |head| head.to_hex())
+    }
+
+    pub fn at_top(&self) -> bool {
+        self.working_directory == self.repo_root
+    }
+
+    pub fn tree_of(&self, commit: &ObjectId) -> Option<String> {
+        subject::tree_of(&self.repository, commit)
+    }
+
+    /// What a check of `words` here looks at now.
+    fn subject(&self, words: &[String]) -> Option<Subject> {
         let directory = self.working_directory.strip_prefix(&self.repo_root).ok()?;
-        subject::subject(&self.repository, directory)
+        subject::live(&self.repository, &self.repo_root, directory, words)
+    }
+
+    /// What a check of `words` in `directory` looks at on `commit`.
+    pub fn subject_on(
+        &self,
+        commit: &ObjectId,
+        directory: &Path,
+        words: &[String],
+    ) -> Result<Subject, String> {
+        subject::of_commit(&self.repository, commit, &self.repo_root, directory, words)
     }
 }
 
-fn asked_place(repo_root: &Path, directory: Option<&Path>, tmpdir: &Path) -> Result<Place, String> {
+pub fn asked_place(
+    repo_root: &Path,
+    directory: Option<&Path>,
+    tmpdir: &Path,
+) -> Result<Place, String> {
     let repo_root = canonical_directory(repo_root, "--repo-root")?;
     let repository = GixRepository::discover(&repo_root)
         .ok()
@@ -420,23 +453,18 @@ fn asked_place(repo_root: &Path, directory: Option<&Path>, tmpdir: &Path) -> Res
 }
 
 fn asked(arguments: &RunArguments) -> Result<Asked, Refusal> {
-    let command = CheckCommand::parse(&arguments.check).map_err(|why| Refusal {
+    let unsupported = |why| Refusal {
         exit: EXIT_UNSUPPORTED,
         why,
-    })?;
+    };
+    CheckCommand::parse(&arguments.check).map_err(unsupported)?;
     let place = asked_place(
         &arguments.repo_root,
         arguments.directory.as_deref(),
         &arguments.tmpdir,
     )?;
-    if command.program() == CheckProgram::Make && place.working_directory != place.repo_root {
-        return Err(Refusal {
-            exit: EXIT_UNSUPPORTED,
-            why: "make: it runs in the checkout's top directory alone; another one has another makefile"
-                .to_owned(),
-        });
-    }
-    let start = place.start(command.words().to_vec(), arguments.launch.clone());
+    let command = CheckCommand::parse_in(&arguments.check, place.at_top()).map_err(unsupported)?;
+    let start = place.plain_start(command.words().to_vec(), arguments.launch.clone());
     Ok(Asked {
         command,
         start,
@@ -450,6 +478,7 @@ fn prepare(arguments: &RunArguments) -> Result<Prepared, Refusal> {
         start,
         place,
     } = asked(arguments)?;
+    let start = place.start(start.command, start.launch);
     let (directory, lock) = reserve(&place.checks, &start)?;
     Ok(Prepared {
         command,
@@ -464,7 +493,7 @@ fn prepare(arguments: &RunArguments) -> Result<Prepared, Refusal> {
 
 /// Make the check's directory, the first free number, once no equal check is
 /// under way.
-fn reserve(checks: &Path, start: &CheckStart) -> Result<(PathBuf, File), String> {
+pub fn reserve(checks: &Path, start: &CheckStart) -> Result<(PathBuf, File), String> {
     let failed = |error: io::Error| format!("{}: {error}", checks.display());
     match fs::DirBuilder::new().mode(0o700).create(checks) {
         Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(failed(error)),
@@ -527,7 +556,7 @@ fn numbered(checks: &Path) -> io::Result<Vec<(u64, PathBuf)>> {
     Ok(found)
 }
 
-fn start_of(directory: &Path) -> io::Result<CheckStart> {
+pub fn start_of(directory: &Path) -> io::Result<CheckStart> {
     open_file(&directory.join(START_FILE)).and_then(|file| Ok(serde_json::from_reader(file)?))
 }
 
@@ -597,6 +626,7 @@ fn settle_with(lock: &File, directory: &Path, start: &CheckStart) -> Result<(), 
         hooks: None,
         warnings: 0,
         held: false,
+        vouchable: false,
         repeats: None,
     };
     write_json(directory, RESULT_FILE, &record)
@@ -646,7 +676,7 @@ impl<W: Write> Write for LogSink<W> {
 /// A redactor of one line that carries whether a private key is open.
 type Redact = dyn Fn(&str, bool) -> Result<(String, bool), String>;
 
-fn redact(line: &str, in_key: bool) -> Result<(String, bool), String> {
+pub fn redact(line: &str, in_key: bool) -> Result<(String, bool), String> {
     let redacted = redact_output_line(line, in_key);
     // A changed line must hold nothing more to redact, and no line a key's mark.
     if private_key_line(redacted.text()).is_some()
@@ -743,27 +773,23 @@ fn end_of(result: ChildEnd) -> Ended {
 
 impl Prepared {
     /// Count on an earlier pass of this check on this tree, if there is one: its
-    /// result stands for this launch too, and nothing runs.
-    fn repeat(&self) -> Result<Option<(String, u8)>, String> {
-        let checks = self.directory.parent().unwrap_or(&self.directory);
-        // An earlier record that can't be read may be a later failure.
-        let mut launches = owed::recorded(checks)?;
+    /// result stands for this launch too, and nothing runs. Whatever keeps larch
+    /// from telling that is no reason to refuse: then the check runs.
+    fn repeat(&self) -> Option<(String, u8)> {
+        let mut launches = recorded(&self.place.checks).ok()?;
         let own = self.directory.display().to_string();
         launches.retain(|launch| launch.directory != own);
-        let Some((passed, first)) = earlier_pass(&self.start, &launches) else {
-            return Ok(None);
-        };
+        let (passed, first) = earlier_pass(&self.start, &launches)?;
         let record = CheckRecord {
             start: self.start.clone(),
             repeats: Some(first.to_owned()),
             ..passed.clone()
         };
-        write_json(&self.directory, RESULT_FILE, &record)
-            .map_err(|error| format!("{}: {error}", self.directory.display()))?;
-        Ok(Some((
+        write_json(&self.directory, RESULT_FILE, &record).ok()?;
+        Some((
             render(&record, &Reading::default(), &own, None),
             record.exit,
-        )))
+        ))
     }
 
     fn run(&self, redact: &Redact) -> (String, u8) {
@@ -844,7 +870,9 @@ impl Prepared {
             tests: reading.tests,
             hooks: reading.hooks,
             warnings: reading.warnings,
-            held: self.start.subject.is_some() && self.start.subject == self.place.subject(),
+            held: self.start.subject.is_some()
+                && self.start.subject == self.place.subject(&self.start.command),
+            vouchable: reading.may_be_vouched(),
             repeats: None,
         };
         if let Err(error) = write_json(&self.directory, RESULT_FILE, &record) {

@@ -78,6 +78,7 @@ mod checked_run_tests {
             hooks: reading.hooks,
             warnings: reading.warnings,
             held: false,
+            vouchable: reading.may_be_vouched(),
             repeats: None,
         }
     }

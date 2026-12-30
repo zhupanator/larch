@@ -197,6 +197,7 @@ mod review_commands;
 mod review_compose_commands;
 mod review_core_commands;
 mod review_dispatch_panel;
+mod review_engine_commands;
 mod review_findings_commands;
 mod review_loop_identity_commands;
 mod review_tally_commands;
@@ -1404,10 +1405,10 @@ enum ChecksCommand {
     Show(checks_run_commands::ShowArguments),
     /// Say what the output of an unverified check shows, by its owner's word.
     #[command(name = "vouch")]
-    Vouch(checks_run_commands::VouchArguments),
+    Vouch(review_engine_commands::checks::VouchArguments),
     /// Tell how the checks that a repository demands stand for a commit's tree.
     #[command(name = "owed")]
-    Owed(checks_run_commands::OwedArguments),
+    Owed(review_engine_commands::checks::OwedArguments),
     /// Assert that pinned `contains` literals are present in their targets.
     #[command(name = "contains-pins", disable_help_flag = true)]
     ContainsPins(RawCompatibilityArguments),
@@ -3389,10 +3390,10 @@ fn run(
             Ok(checks_run_commands::show(&arguments))
         }
         Domain::Checks(Later(ChecksCommand::Vouch(arguments))) => {
-            Ok(checks_run_commands::vouch(&arguments))
+            Ok(review_engine_commands::checks::vouch(&arguments))
         }
         Domain::Checks(Later(ChecksCommand::Owed(arguments))) => {
-            Ok(checks_run_commands::owed(&arguments))
+            Ok(review_engine_commands::checks::owed(&arguments))
         }
         Domain::Checks(Later(ChecksCommand::FixerEvidence(arguments))) => Ok(
             checks_lint_fix_commands::checks_fixer_evidence(&arguments.arguments),

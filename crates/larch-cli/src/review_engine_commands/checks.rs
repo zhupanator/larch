@@ -2,13 +2,15 @@
 //! demands stand for one tree, and the owner's word for an output that larch
 //! doesn't know. Neither runs a check.
 
-use super::{
-    RESULT_FILE, Refusal, asked_place, canonical_directory, check_directory, emit, find::launches,
-    open_file, reserve, result_of, start_of, state_of, subject, told, write_json,
+use crate::checks_run_commands::records::{
+    RESULT_FILE, asked_place, canonical_directory, check_directory, emit, launches, open_file,
+    redact, reserve, result_of, start_of, state_of, told, write_json,
 };
 use clap::Args;
-use larch_core::checked_run::{
-    CheckCommand, CheckEnd, CheckRecord, CheckStart, Demanded, Launch, Verdict, owed as answer,
+use larch_core::{
+    RepositoryRead as _, Revision,
+    checked_run::{CheckCommand, CheckEnd, CheckRecord, EXIT_UNPROVEN, Subject, Verdict},
+    review_engine::checks::{Demanded, Launch, may_be_vouched, owed as answer},
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -90,20 +92,35 @@ fn finish(name: &str, result: Result<(String, u8), String>) -> ExitCode {
     }
 }
 
-pub(super) fn standing(arguments: &OwedArguments) -> Result<(String, u8), String> {
+fn standing(arguments: &OwedArguments) -> Result<(String, u8), String> {
     let place = asked_place(&arguments.repo_root, None, &arguments.tmpdir)?;
-    let tree = subject::tree_of(&place.repository, &arguments.head)
-        .ok_or_else(|| format!("{} names no commit of the checkout", arguments.head))?;
+    let commit = place
+        .repository
+        .resolve_revision(&Revision::new(format!("{}^{{commit}}", arguments.head)))
+        .map_err(|_| format!("{} names no commit of the checkout", arguments.head))?;
+    let tree = place
+        .tree_of(&commit)
+        .ok_or_else(|| format!("the tree of {} can't be read", arguments.head))?;
     let text = fs::read_to_string(&arguments.demanded)
         .map_err(|error| format!("{}: {error}", arguments.demanded.display()))?;
     let demanded =
         Demanded::parse(&text).map_err(|why| format!("{}: {why}", arguments.demanded.display()))?;
+    let subjects: Vec<Result<Subject, String>> = (demanded.checks.iter())
+        .map(|demand| place.subject_on(&commit, Path::new(&demand.directory), &demand.words))
+        .collect();
     let launches = recorded(&place.checks)?;
-    Ok(answer(&demanded, &tree, &subject::tools(), &launches))
+    let (text, exit) = answer(&demanded, &tree, &subjects, &launches);
+    // The owner wrote most of it, so it may hold what no agent should read.
+    let mut shown = String::new();
+    for line in text.lines() {
+        shown.push_str(&redact(line, false)?.0);
+        shown.push('\n');
+    }
+    Ok((shown, exit))
 }
 
 /// Every check started in `checks`, in order.
-pub(super) fn recorded(checks: &Path) -> Result<Vec<Launch>, String> {
+pub fn recorded(checks: &Path) -> Result<Vec<Launch>, String> {
     launches(checks)?
         .into_iter()
         .map(|(_, directory)| {
@@ -128,7 +145,7 @@ fn word_in(directory: &Path) -> io::Result<Option<String>> {
     }
 }
 
-pub(super) fn vouched(arguments: &VouchArguments) -> Result<String, String> {
+fn vouched(arguments: &VouchArguments) -> Result<String, String> {
     let text = told(arguments.text.trim());
     if text.is_empty() || text.chars().count() > WORD_CHARS {
         return Err(format!("--text takes 1 to {WORD_CHARS} characters"));
@@ -143,7 +160,7 @@ pub(super) fn vouched(arguments: &VouchArguments) -> Result<String, String> {
     let record = result_of(&directory)
         .map_err(failed)?
         .ok_or_else(|| format!("{} has no result", directory.display()))?;
-    record.may_be_vouched()?;
+    may_be_vouched(&record)?;
     if word_in(&directory).map_err(failed)?.is_some() {
         return Err(format!(
             "{} has the owner's word already",
@@ -165,14 +182,17 @@ fn by_hand(arguments: &VouchArguments) -> Result<PathBuf, String> {
     let (Some(repo_root), Some(tmpdir)) = (&arguments.repo_root, &arguments.tmpdir) else {
         return Err("--repo-root and --tmpdir are missing".to_owned());
     };
-    if CheckCommand::parse(&arguments.words).is_ok() {
-        return Err("`checks run` supports this check: run it there".to_owned());
+    let words = &arguments.words;
+    // Every agent of the step reads the words.
+    let line = words.join(" ");
+    if line.lines().count() != 1 || redact(&line, false)?.0 != line {
+        return Err("the check's words hold a secret or more than one line".to_owned());
     }
     let place = asked_place(repo_root, arguments.directory.as_deref(), tmpdir)?;
-    let start = CheckStart {
-        launch: None,
-        ..place.start(arguments.words.clone(), None)
-    };
+    if CheckCommand::parse_in(words, place.at_top()).is_ok() {
+        return Err("`checks run` supports this check: run it there".to_owned());
+    }
+    let start = place.start(words.clone(), None);
     if start.subject.is_none() {
         return Err(
             "the checkout has changes that no commit holds, so the run counts for no tree"
@@ -186,7 +206,7 @@ fn by_hand(arguments: &VouchArguments) -> Result<PathBuf, String> {
         end: CheckEnd::Exited(0),
         verdict: Verdict::Unverified,
         why: "it was run by hand, and larch saw nothing of it".to_owned(),
-        exit: super::EXIT_UNPROVEN,
+        exit: EXIT_UNPROVEN,
         log_complete: false,
         stdout_bytes: 0,
         stderr_bytes: 0,
@@ -194,15 +214,10 @@ fn by_hand(arguments: &VouchArguments) -> Result<PathBuf, String> {
         hooks: None,
         warnings: 0,
         held: true,
+        vouchable: true,
         repeats: None,
     };
     write_json(&directory, RESULT_FILE, &record)
         .map_err(|error| format!("{}: {error}", directory.display()))?;
     canonical_directory(&directory, "the record")
-}
-
-impl From<Refusal> for String {
-    fn from(refusal: Refusal) -> Self {
-        refusal.why
-    }
 }

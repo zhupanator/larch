@@ -244,27 +244,7 @@ impl<'a> JobGroups<'a> {
         if self.unreadable {
             return Err("stop-evidence-unreadable".to_owned());
         }
-        let started = host.monotonic_now();
-        // Look before the TERM: a wrapper that dies of it takes with it the
-        // only link to a child that left the session.
-        let mut had_one_more = false;
-        let mut look = loop {
-            request.in_time(host)?;
-            match self.look(host) {
-                Err(reason)
-                    if host.monotonic_now()
-                        >= started.saturating_add(TERMINATE_CONFIRM_TIMEOUT) =>
-                {
-                    if !one_more_look(&reason, &mut had_one_more) {
-                        return Err(reason);
-                    }
-                }
-                Err(_) => {
-                    self.rest(host, None);
-                }
-                live => break live,
-            }
-        };
+        let mut look = Ok(self.first_look(host, request)?);
         request.in_time(host)?;
         self.deadline = self.earlier_term_ms.map(|first| {
             let spent = Duration::from_millis(wall_ms(host).saturating_sub(first));
@@ -286,7 +266,7 @@ impl<'a> JobGroups<'a> {
         }
         let asking = host.monotonic_now();
         let mut unverified = 0;
-        had_one_more = false;
+        let mut had_one_more = false;
         loop {
             tick();
             if let Ok(live) = &look {
@@ -347,6 +327,38 @@ impl<'a> JobGroups<'a> {
             look = self.look(host);
         }
         Ok(())
+    }
+
+    /// The look before the TERM: a wrapper that dies of it takes with it the only
+    /// link to a child that left the session.
+    fn first_look(
+        &mut self,
+        host: &dyn ProcessIdentityHost,
+        request: &JobStopRequest<'_>,
+    ) -> Result<Vec<LiveGroup>, String> {
+        let started = host.monotonic_now();
+        let mut had_one_more = false;
+        loop {
+            request.in_time(host)?;
+            match self.look(host) {
+                // Nobody was signaled yet, and the caller can make the registry anew.
+                Err(reason) if reason == EVIDENCE_NOT_STORED && self.evidence.has_no_place() => {
+                    return Err(reason);
+                }
+                Err(reason)
+                    if host.monotonic_now()
+                        >= started.saturating_add(TERMINATE_CONFIRM_TIMEOUT) =>
+                {
+                    if !one_more_look(&reason, &mut had_one_more) {
+                        return Err(reason);
+                    }
+                }
+                Err(_) => {
+                    self.rest(host, None);
+                }
+                Ok(live) => return Ok(live),
+            }
+        }
     }
 
     /// Prove that no group of the job has a member left, within the usual
@@ -929,6 +941,7 @@ mod tests {
     };
     use std::{
         cell::{Cell, OnceCell, RefCell},
+        os::unix::fs::PermissionsExt as _,
         path::{Path, PathBuf},
         time::Duration,
     };
@@ -1099,9 +1112,11 @@ mod tests {
                 .get_or_init(|| tempfile::tempdir().expect("evidence"))
                 .path()
                 .join("registry");
-            if self.now.get() >= self.storable_from.get() {
-                std::fs::create_dir_all(&directory).expect("registry");
-            }
+            std::fs::create_dir_all(&directory).expect("registry");
+            let is_storable = self.now.get() >= self.storable_from.get();
+            let mode = if is_storable { 0o700 } else { 0o500 };
+            std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(mode))
+                .expect("mode");
             directory.join("stop.jsonl")
         }
 
@@ -1841,6 +1856,36 @@ mod tests {
         let (worker, daemon) = (table.identity(WORKER), table.identity(DAEMON));
         table.remove(&[SESSION, DAEMON, 40]);
         assert_eq!(table.stop(&worker, &daemon), "terminated");
+        assert_eq!(table.signaled(), [(WORKER, Term), (CLI, Term)]);
+    }
+
+    /// Without its registry a stop signals nobody and says so at once. In a new one it
+    /// goes on.
+    #[test]
+    fn a_stop_that_never_had_its_registry_does_not_wait_for_one() {
+        let table = job(Some(0), Some(0));
+        let (worker, daemon) = (table.identity(WORKER), table.identity(DAEMON));
+        let registry = table.evidence_path();
+        let registry = registry.parent().expect("registry");
+        let mut groups = table.groups(&worker, &daemon);
+        let mut stop = || {
+            let request = JobStopRequest {
+                log_path: None,
+                caller: "test",
+                reason: "timeout",
+                grace: GRACE,
+                until: None,
+            };
+            groups.stop(&table, &request, &mut || {})
+        };
+        std::fs::remove_dir_all(registry).expect("no registry");
+        assert_eq!(stop(), Err(EVIDENCE_NOT_STORED.to_owned()));
+        assert_eq!(
+            (table.now.get(), table.signaled()),
+            (Duration::ZERO, vec![])
+        );
+        std::fs::create_dir_all(registry).expect("a new registry");
+        assert_eq!(stop(), Ok(()));
         assert_eq!(table.signaled(), [(WORKER, Term), (CLI, Term)]);
     }
 

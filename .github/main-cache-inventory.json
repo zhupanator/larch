@@ -3,7 +3,12 @@
     {
       "id": "pip-lint",
       "key_output": "pip-lint",
-      "key_inputs": ["runner OS", "runner architecture", "Python 3.11", ".github/workflows/requirements-lint.txt"],
+      "key_inputs": [
+        "runner OS",
+        "runner architecture",
+        "Python 3.11",
+        ".github/workflows/requirements-lint.txt"
+      ],
       "producer": "main-cache-lint",
       "validation": "pinned requirements install",
       "maximum_bytes": null,
@@ -12,7 +17,12 @@
     {
       "id": "pip-shellcheck",
       "key_output": "pip-shellcheck",
-      "key_inputs": ["runner OS", "runner architecture", "Python 3.11", ".pre-commit-config.yaml"],
+      "key_inputs": [
+        "runner OS",
+        "runner architecture",
+        "Python 3.11",
+        ".pre-commit-config.yaml"
+      ],
       "producer": "main-cache-lint",
       "validation": "pinned shellcheck wheel install",
       "maximum_bytes": null,
@@ -21,7 +31,9 @@
     {
       "id": "pre-commit-hook-environments",
       "key_output": "pre-commit",
-      "key_inputs": [".pre-commit-config.yaml"],
+      "key_inputs": [
+        ".pre-commit-config.yaml"
+      ],
       "producer": "main-cache-lint",
       "validation": "pre-commit install-hooks",
       "maximum_bytes": null,
@@ -30,7 +42,12 @@
     {
       "id": "pip-agent-linters",
       "key_output": "pip-agent-linters",
-      "key_inputs": ["runner OS", "runner architecture", "Python 3.11", ".github/workflows/requirements-agent-linters.txt"],
+      "key_inputs": [
+        "runner OS",
+        "runner architecture",
+        "Python 3.11",
+        ".github/workflows/requirements-agent-linters.txt"
+      ],
       "producer": "main-cache-agent-tools",
       "validation": "pinned requirements install",
       "maximum_bytes": null,
@@ -39,7 +56,10 @@
     {
       "id": "agent-lint",
       "key_output": "agent-lint",
-      "key_inputs": ["runner OS", "agent-lint version"],
+      "key_inputs": [
+        "runner OS",
+        "agent-lint version"
+      ],
       "producer": "main-cache-agent-tools",
       "validation": "checksum and version verification",
       "maximum_bytes": null,
@@ -48,7 +68,10 @@
     {
       "id": "agnix",
       "key_output": "agnix",
-      "key_inputs": ["runner OS", "agnix version"],
+      "key_inputs": [
+        "runner OS",
+        "agnix version"
+      ],
       "producer": "main-cache-agent-tools",
       "validation": "checksum and version verification",
       "maximum_bytes": null,
@@ -57,7 +80,12 @@
     {
       "id": "gitleaks",
       "key_output": "gitleaks",
-      "key_inputs": ["runner OS", "runner architecture", "gitleaks version", "gitleaks binary SHA-256"],
+      "key_inputs": [
+        "runner OS",
+        "runner architecture",
+        "gitleaks version",
+        "gitleaks binary SHA-256"
+      ],
       "producer": "main-cache-gitleaks",
       "validation": "pinned archive, binary checksum, and version verification",
       "maximum_bytes": null,
@@ -66,7 +94,15 @@
     {
       "id": "cargo-inputs",
       "key_output": "cargo-inputs",
-      "key_inputs": ["freshness metadata schema", "runner OS", "runner architecture", "Cargo.lock", "Cargo.toml", "crates/**/Cargo.toml", "rust-toolchain.toml"],
+      "key_inputs": [
+        "freshness metadata schema",
+        "runner OS",
+        "runner architecture",
+        "Cargo.lock",
+        "Cargo.toml",
+        "crates/**/Cargo.toml",
+        "rust-toolchain.toml"
+      ],
       "producer": "main-cache-rust-promotion",
       "validation": "exact successful merge-group artifact manifest",
       "maximum_bytes": null,
@@ -75,7 +111,15 @@
     {
       "id": "rust-lint-deps",
       "key_output": "rust-lint-deps",
-      "key_inputs": ["freshness metadata schema", "runner OS", "runner architecture", "rust-toolchain.toml", "Cargo.lock and Cargo.toml without the workspace version", "crates/*/Cargo.toml", ".cargo/config.toml"],
+      "key_inputs": [
+        "freshness metadata schema",
+        "runner OS",
+        "runner architecture",
+        "rust-toolchain.toml",
+        "Cargo.lock and Cargo.toml without the workspace version",
+        "crates/*/Cargo.toml",
+        ".cargo/config.toml"
+      ],
       "producer": "main-cache-rust-lint-deps, or main-cache-rust-promotion when main has a merge queue",
       "validation": "pruned build of the main checkout, or exact successful merge-group artifact manifest",
       "maximum_bytes": null,
@@ -84,7 +128,11 @@
     {
       "id": "cargo-nextest",
       "key_output": "cargo-nextest",
-      "key_inputs": ["runner OS", "runner architecture", "cargo-nextest version"],
+      "key_inputs": [
+        "runner OS",
+        "runner architecture",
+        "cargo-nextest version"
+      ],
       "producer": "main-cache-rust-promotion",
       "validation": "checksum-verified merge-group artifact manifest",
       "maximum_bytes": null,
@@ -93,7 +141,11 @@
     {
       "id": "cargo-llvm-cov",
       "key_output": "cargo-llvm-cov",
-      "key_inputs": ["runner OS", "runner architecture", "cargo-llvm-cov version"],
+      "key_inputs": [
+        "runner OS",
+        "runner architecture",
+        "cargo-llvm-cov version"
+      ],
       "producer": "main-cache-rust-promotion",
       "validation": "checksum-verified merge-group artifact manifest",
       "maximum_bytes": null,
@@ -102,16 +154,65 @@
     {
       "id": "coverage-target",
       "key_output": "coverage-target",
-      "key_inputs": ["key prefix", "schema", "runner OS", "runner architecture", "target triple", "cargo-llvm-cov version", "test profile", "feature mode", "linker", "rust-toolchain.toml", "Cargo.lock and Cargo.toml without the workspace version", "crates/*/Cargo.toml", ".cargo/config.toml"],
+      "key_inputs": [
+        "key prefix",
+        "schema",
+        "runner OS",
+        "runner architecture",
+        "target triple",
+        "cargo-llvm-cov version",
+        "test profile",
+        "feature mode",
+        "linker",
+        "rust-toolchain.toml",
+        "Cargo.lock and Cargo.toml without the workspace version",
+        "crates/*/Cargo.toml",
+        ".cargo/config.toml"
+      ],
       "producer": "main-cache-coverage-target, or main-cache-rust-promotion when main has a merge queue",
       "validation": "pruned, no-symlink build of the main checkout, or merge-group artifact manifest",
       "maximum_bytes": 2000000000,
       "publication_event": "trusted-main"
     },
     {
+      "id": "compile-state",
+      "key_output": "compile-state",
+      "key_inputs": [
+        "key prefix",
+        "schema",
+        "runner OS",
+        "runner architecture",
+        "target triple",
+        "cargo-llvm-cov version",
+        "test profile",
+        "feature mode",
+        "linker",
+        "rust-toolchain.toml",
+        "Cargo.lock and Cargo.toml without the workspace version",
+        "crates/*/Cargo.toml",
+        ".cargo/config.toml",
+        "part of the test programs",
+        "UTC hour"
+      ],
+      "producer": "main-compile-state",
+      "validation": "rustc compares its state with the sources by content",
+      "maximum_bytes": null,
+      "publication_event": "trusted-main"
+    },
+    {
       "id": "rust-policy",
       "key_output": "rust-policy",
-      "key_inputs": ["runner OS", "runner architecture", "Cargo.lock", "Cargo.toml", "crates/**/Cargo.toml", "rust-toolchain.toml", "build.rs", "crates/**/*.rs", ".cargo/**"],
+      "key_inputs": [
+        "runner OS",
+        "runner architecture",
+        "Cargo.lock",
+        "Cargo.toml",
+        "crates/**/Cargo.toml",
+        "rust-toolchain.toml",
+        "build.rs",
+        "crates/**/*.rs",
+        ".cargo/**"
+      ],
       "producer": "main-cache-rust-promotion",
       "validation": "checksum, version, Rust-input identity, and merge-group artifact manifest",
       "maximum_bytes": null,

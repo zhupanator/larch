@@ -515,7 +515,9 @@ fn main_alone_saves_its_compile_state_and_compiles_like_a_pull_request() {
             "cancel-in-progress: false\n",
             "permissions:\n  contents: read\n",
             "    if: github.ref == 'refs/heads/main'\n",
-            "if: success() && github.ref == 'refs/heads/main' && steps.saved.outputs.cache-hit != 'true'\n        uses: actions/cache/save@",
+            "if: github.ref == 'refs/heads/main' && steps.build.outcome == 'success'\n        uses: actions/cache/save@",
+            // Post-merge checks read every run of a push to main.
+            "        continue-on-error: true\n",
         ],
     );
     assert_eq!(state.matches("actions/cache/save@").count(), 1);

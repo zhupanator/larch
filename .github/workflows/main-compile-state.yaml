@@ -89,8 +89,12 @@ jobs:
           path: ~/.cache/larch-compile-state
           key: ${{ steps.state.outputs.key }}
           lookup-only: true
-      - uses: ./.github/actions/rust-coverage
+      # Without a state pull requests only compile longer, so a red build is no
+      # red run of main. `CI` compiles the same code and says what is wrong.
+      - id: build
+        uses: ./.github/actions/rust-coverage
         if: steps.saved.outputs.cache-hit != 'true'
+        continue-on-error: true
         env:
           CARGO_INPUTS_CACHE_KEY: ${{ steps.main-cache-keys.outputs.cargo-inputs }}
           CARGO_LLVM_COV_CACHE_KEY: ${{ steps.main-cache-keys.outputs.cargo-llvm-cov }}
@@ -99,8 +103,11 @@ jobs:
           COVERAGE_TARGET_CACHE_FALLBACK_KEY: ${{ steps.main-cache-keys.outputs.coverage-target-fallback }}
           RUST_POLICY_INPUTS_SHA256: ${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/**/Cargo.toml', 'rust-toolchain.toml', 'build.rs', 'crates/**/*.rs', '.cargo/**') }}
       - name: Save the compile state of main
-        if: success() && github.ref == 'refs/heads/main' && steps.saved.outputs.cache-hit != 'true'
+        if: github.ref == 'refs/heads/main' && steps.build.outcome == 'success'
         uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: ~/.cache/larch-compile-state
           key: ${{ steps.state.outputs.key }}
+      - name: Say that no compile state was saved
+        if: steps.build.outcome == 'failure'
+        run: printf '::warning::the build of the %s test programs failed, so no compile state was saved\n' "$COVERAGE_PROGRAMS"

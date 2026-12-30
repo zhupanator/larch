@@ -787,7 +787,8 @@ fn global_input_trigger(path: &str) -> Option<&'static str> {
         | "crates/larch-cli/src/ci_policy_candidate_commands.rs" => {
             Some("global-input:rust-ci-workflow")
         }
-        "crates/larch-cli/src/ci_selection.rs"
+        "crates/larch-cli/src/bin/larch.rs"
+        | "crates/larch-cli/src/ci_selection.rs"
         | "crates/larch-cli/src/html.rs"
         | "crates/larch-cli/src/main.rs"
         | "crates/larch-core/src/redaction.rs" => Some("global-input:rust-selector"),

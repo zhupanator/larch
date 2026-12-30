@@ -5,7 +5,7 @@ binary, a suite, a benchmark, a loop of test runs, or the deletion of large
 folders. Start each one like this, whatever it is for:
 
 ```bash
-make heavy NAME=unit RUN='cargo test -p larch-cli --bin larch -- --test-threads 8'
+make heavy NAME=unit RUN='cargo test -p larch-cli --lib -- --test-threads 8'
 make heavy NAME=again LIMIT=60 RUN='for i in 1 2 3 4 5; do cargo test -p larch-cli one_test || exit 1; done'
 ```
 

@@ -1208,7 +1208,7 @@ jobs:
             --cargo-metadata "$target/nextest/cargo-metadata.json" \
             --workspace-remap "$GITHUB_WORKSPACE" --target-dir-remap "$target" \
             --status-level slow --partition "hash:$WHOLE_RUN_GIT_PART" \
-            -E 'package(larch-cli) & kind(bin) & test(/::whole_run::/)'
+            -E 'package(larch-cli) & kind(lib) & test(/::whole_run::/)'
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: whole-run-git-${{ matrix.part }}
@@ -2074,7 +2074,7 @@ jobs:
         run: |
           set -euo pipefail
           CLAUDE_PLUGIN_ROOT="$GITHUB_WORKSPACE" LARCH_BINARY="$GITHUB_WORKSPACE/target/debug/larch" \
-            "$GITHUB_WORKSPACE/scripts/larch.sh" checks contains-pins
+            "$GITHUB_WORKSPACE/scripts/larch.sh" checks contains-pins --every-pin
 
   # Dedicated gitleaks gate — runs two sequential scans: (1) working-tree
   # scan (`--no-git`; formerly run inside the `lint` pre-commit hook, moved

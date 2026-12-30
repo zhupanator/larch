@@ -276,6 +276,21 @@ mod owner_lift_tests {
         lands(&looped, &run, &pr);
     }
 
+    /// The session's lift question for `pr`, bound to its agreed head: its ref.
+    fn ask_lift(run: &Run, pr: &str, why: &str) -> String {
+        let added = lines(waiting_add(&WaitingAddArgs {
+            run: run.dir.clone(),
+            kind: "question".to_owned(),
+            reference: "-".to_owned(),
+            holds: "s1".to_owned(),
+            why: format!("{pr} owes only an approval ({why}). Lift it?"),
+            lift: Some(pr.to_owned()),
+        }));
+        let question = added[0].strip_prefix("waiting ");
+        let question = question.and_then(|rest| rest.strip_suffix(" added"));
+        question.expect("question").to_owned()
+    }
+
     /// The operator holds every lift after the grant that freed the step: the
     /// landing calls no lift, and the question with the PR and its head goes to
     /// the operator at the session's end.
@@ -324,19 +339,7 @@ mod owner_lift_tests {
                     .strip_suffix(&format!(" {url}"))
             })
             .expect("the approval line of the PR");
-        let added = lines(waiting_add(&WaitingAddArgs {
-            run: run.dir.clone(),
-            kind: "question".to_owned(),
-            reference: "-".to_owned(),
-            holds: "s1".to_owned(),
-            why: format!("{pr} owes only an approval ({why}). Lift it?"),
-            lift: Some(pr.clone()),
-        }));
-        let question = added[0]
-            .strip_prefix("waiting ")
-            .and_then(|rest| rest.strip_suffix(" added"))
-            .expect("question")
-            .to_owned();
+        let question = ask_lift(&run, &pr, why);
         // Nothing the operator said before the hold settles it.
         let refused = waiting_settle(&WaitingSettleArgs {
             run: run.dir.clone(),

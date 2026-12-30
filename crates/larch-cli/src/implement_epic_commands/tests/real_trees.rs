@@ -922,7 +922,10 @@ mod real_trees_tests {
         let [reviewed, head] = case.ids(["reviewed", "head"]);
         for kind in KINDS {
             let step = conflicted(case, kind, [&reviewed, &head], "rows");
-            step.world.forge.state().tree_judge = Some(|_, pairs| {
+            step.world.forge.state().tree_judge = Some(|source, pairs| {
+                if !matches!(&source.target, Target::Branch(name) if name == "main") {
+                    return Err("another target".to_owned());
+                }
                 let rows = Case("rows").ids(["reviewed", "head"]);
                 Ok(pairs
                     .iter()

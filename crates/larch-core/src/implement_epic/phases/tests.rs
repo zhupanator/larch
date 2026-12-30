@@ -1,5 +1,5 @@
 #[cfg(test)]
-mod phases_tests {
+pub mod phases_tests {
     use super::super::*;
 
     fn every() -> Vec<Position> {

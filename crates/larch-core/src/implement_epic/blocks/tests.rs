@@ -292,7 +292,7 @@ mod blocks_tests {
     fn a_state_of_protocol_three_holds_its_phase_and_needs_a_larch_that_runs_it() {
         let mut state = DurableState {
             table: table(),
-            progress: Some(crate::implement_epic::phases::tests::progress()),
+            progress: Some(crate::implement_epic::phases::tests::phases_tests::progress()),
             ..DurableState::default()
         };
         state.table.protocol = 3;

@@ -314,7 +314,7 @@ fn instrumented(places: &Places) -> Vec<Step> {
              scripts/larch.sh lint rule topology-rule-paths
              scripts/larch.sh lint rule focus-area-enum",
         ),
-        own("contains-pins", "scripts/larch.sh checks contains-pins"),
+        own("contains-pins", "scripts/larch.sh checks contains-pins --every-pin"),
         own(
             "plugin",
             "scripts/larch.sh --version; scripts/larch.sh release plugin-runtime --output \"$1\"",

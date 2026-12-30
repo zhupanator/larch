@@ -1549,7 +1549,7 @@ fn the_after_merge_checks_leave_nothing_out() {
             "  workflow_call:\n",
             "make --keep-going -o build-larch-cli test-harnesses\n",
             "scripts/larch.sh generate check\n",
-            "scripts/larch.sh checks contains-pins\n",
+            "scripts/larch.sh checks contains-pins --every-pin\n",
             "make rust-fmt\n",
             "make rust-clippy\n",
             "uses: EmbarkStudios/cargo-deny-action@",

@@ -617,7 +617,7 @@ fn only_the_builds_of_test_programs_and_clippy_use_the_parallel_front_end() {
         "*clippy-driver) RUSTC_BOOTSTRAP=1 exec \"$@\" -Zthreads=8 -Zallow-features= -Fstable-features ;;\n"
     ));
     assert!(clippy.contains("timeout --signal=KILL 300 \"${checks[@]}\"\n"));
-    for word in ["RUSTC_BOOTSTRAP", "-Zthreads"] {
+    for word in ["RUSTC_BOOTSTRAP=", "-Zthreads"] {
         assert_eq!(action.matches(word).count(), 1);
         assert_eq!(clippy.matches(word).count(), 1);
     }
@@ -661,7 +661,7 @@ fn clippy_runs(
     );
     executable(
         &bin.join("clippy-driver"),
-        "#!/bin/bash\necho \"${RUSTC_BOOTSTRAP:-stable} $*\" >> driver\n\
+        "#!/bin/bash\necho \"${RUSTC_BOOTSTRAP-stable} $*\" >> driver\n\
          [ -f target ] || { mkdir -p target/debug/incremental && echo new > target/debug/incremental/new; }\n",
     );
     // macOS has none.
@@ -698,10 +698,7 @@ fn clippy_checks_again_from_nothing_after_a_failure() {
         let driver = fs::read_to_string(root.path().join("driver")).expect("driver");
         let parallel = "1 rustc -Zthreads=8 -Zallow-features= -Fstable-features";
         let expected = [parallel, "stable rustc"];
-        assert_eq!(
-            driver.lines().collect::<Vec<_>>(),
-            expected[..runs.1.len()]
-        );
+        assert_eq!(driver.lines().collect::<Vec<_>>(), expected[..runs.1.len()]);
         runs
     };
     assert_eq!(runs(true, 0), (true, vec!["1 parallel old".into()]));

@@ -463,8 +463,13 @@ fn every_direct_cleanup_keeps_the_directory_of_a_registered_job() {
     for direct in ["implement", "session"] {
         let step = format!("cleanup-{direct}");
         let tmpdir = owned_session(&sandbox, &step);
-        assert_started(start_script(&sandbox, &step, &tmpdir, "60", own_pid(), NESTED));
-        written_pid(&tmpdir.join("written"));
+        let barriers = sandbox.session(&format!("barriers-{direct}"));
+        fs::write(barriers.join("after-term.armed"), "").expect("arm barrier");
+        let script = format!("{NESTED} until [ -e \"$2.go\" ]; do sleep 0.02; done");
+        let mut start = start_script(&sandbox, &step, &tmpdir, AMPLE_BUDGET_S, own_pid(), &script);
+        start.env(ENV_TEST_BGJOB_PHASE_BARRIER_DIR, &barriers);
+        assert_started(start);
+        let nested = written_pid(&tmpdir.join("written"));
         let row = registry_row(&sandbox, &step);
         let clean = || {
             if direct == "implement" {
@@ -477,13 +482,23 @@ fn every_direct_cleanup_keeps_the_directory_of_a_registered_job() {
                 .output()
                 .expect("cleanup-tmpdir")
         };
-        let kept = clean();
-        assert!(!kept.status.success(), "{kept:?}");
-        assert!(text(&kept.stderr).contains("still registered"), "{kept:?}");
-        assert!(tmpdir.join("session-id").is_file(), "{direct} removed it");
-        assert!(read_entry(&row).is_some(), "{direct} left an unreadable row");
+        for state in ["running", "ending"] {
+            if state == "ending" {
+                // The job's own process ends, and its daemon is held before it
+                // kills the child that is left.
+                fs::write(tmpdir.join("written.go"), "").expect("end the leader");
+                wait_for_file(&barriers.join("after-term.reached"), "the daemon's stop");
+            }
+            let kept = clean();
+            assert!(!kept.status.success(), "{state}: {kept:?}");
+            assert!(text(&kept.stderr).contains("still registered"), "{state}: {kept:?}");
+            assert!(tmpdir.join("session-id").is_file(), "{direct} removed it");
+            assert!(read_entry(&row).is_some(), "{direct} left an unreadable row");
+            assert!(runs(nested), "{direct} ended the job: {state}");
+        }
 
         fs::remove_file(tmpdir.join("written")).expect("end the job");
+        fs::write(barriers.join("after-term.release"), "").expect("release barrier");
         let settled = wait_until_settled(&sandbox, &step, &tmpdir);
         assert!(settled.contains("BGJOB_RC=0"), "{settled}");
         let deadline = Instant::now() + DEADLINE;

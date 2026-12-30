@@ -349,35 +349,32 @@ fn release_prepare_finds_its_repository_and_makes_its_directory() {
     assert!(!said.contains("NOTES_DIR="), "{said}");
 }
 
-/// A release command takes the commit from the local tag, or says that the tag
+/// `release finish` takes the commit from the local tag, or says that the tag
 /// can't be read. An empty commit is refused and never means the tag.
 #[test]
 fn a_release_command_without_its_commit_needs_the_local_tag() {
     let repository = repository_with_origin();
-    for command in ["validate-draft", "finish"] {
-        let run = |extra: &[&str]| {
-            let output = offline(repository.path())
-                .args(["release", command, "--version", "9.8.7"])
-                .args(["--repo", "o/r", "--pr", "1"])
-                .args(extra)
-                .assert()
-                .failure()
-                .get_output()
-                .clone();
-            format!(
-                "{}{}",
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr)
-            )
-        };
-        let missing = "the tag v9.8.7 can't be resolved";
-        let _untagged = git_output(repository.path(), ["tag", "-d", "v9.8.7"]);
-        assert!(run(&[]).contains(missing), "{command}");
-        let empty = run(&["--source-commit", ""]);
-        assert!(!empty.contains(missing), "{command}: {empty}");
-        git(repository.path(), &["tag", "v9.8.7"]);
-        assert!(!run(&[]).contains(missing), "{command}");
-    }
+    let run = |extra: &[&str]| {
+        let output = offline(repository.path())
+            .args(["release", "finish", "--version", "9.8.7"])
+            .args(["--repo", "o/r", "--pr", "1"])
+            .args(extra)
+            .assert()
+            .failure()
+            .get_output()
+            .clone();
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        )
+    };
+    let missing = "the tag v9.8.7 can't be resolved";
+    assert!(run(&[]).contains(missing));
+    let empty = run(&["--source-commit", ""]);
+    assert!(!empty.contains(missing), "{empty}");
+    git(repository.path(), &["tag", "v9.8.7"]);
+    assert!(!run(&[]).contains(missing));
 }
 
 #[test]

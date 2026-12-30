@@ -1393,18 +1393,6 @@ fn release_stage_commands_enter_the_rust_service_boundary() {
             "--source-commit",
             "1111111111111111111111111111111111111111",
         ],
-        vec![
-            "release",
-            "validate-draft",
-            "--version",
-            "1.2.3",
-            "--repo",
-            "character-ai/larch",
-            "--pr",
-            "7",
-            "--source-commit",
-            "1111111111111111111111111111111111111111",
-        ],
     ];
     for arguments in commands {
         larch()

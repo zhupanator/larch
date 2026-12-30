@@ -6,7 +6,7 @@ inputs:
     description: The parts to unpack, joined by `|`.
     required: true
   fetched:
-    description: The outcome of the caller's own fetch, which has a time limit. A step in here can't have one.
+    description: The outcome of the caller's own fetches, which have a time limit. A step in here can't have one, so the caller limits this action as a whole.
     required: true
   toolchain:
     description: Whether to install Rust as well. A job that only starts what was built needs none.

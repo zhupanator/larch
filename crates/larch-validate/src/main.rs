@@ -71,8 +71,9 @@ fn dispatch(arguments: &[String]) -> Result<(), String> {
     match verb.as_str() {
         "start" => start(&machine, &root, &Options::parse(rest)?)?,
         "wait" => println!("{}", wait(&machine, &root, tests_of(rest)?)?),
-        "quick" => quick::run(&machine, &root, memory_limit_kib()?, tests_of(rest)?)?,
-        "heavy" => heavy(rest)?,
+        "quick" => detached("quick-worker", rest, "the quick run has no pass, see above")?,
+        "quick-worker" => quick_worker(&root, rest)?,
+        "heavy" => detached("heavy-worker", rest, "the heavy run has no pass, see above")?,
         "heavy-worker" => heavy_worker(&root, rest)?,
         "tools" => tools::install(&machine, &tools::directory()?, &root)?,
         "check" => report::check(&machine, &root, rest)?,
@@ -84,13 +85,14 @@ fn dispatch(arguments: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// Have a worker of its own process group do a heavy run, and wait for it. Ctrl-C
-/// or a caller's time limit ends this process, and then the worker stops the run.
-fn heavy(arguments: &[String]) -> Result<(), String> {
+/// Have a worker of its own process group do a heavy or quick run, and wait for it.
+/// Ctrl-C or a caller's time limit ends this process, and then the worker stops the
+/// run.
+fn detached(worker: &str, arguments: &[String], no_pass: &str) -> Result<(), String> {
     let myself = std::env::current_exe().map_err(|error| error.to_string())?;
     let mut command = Command::new(myself); // lint-subprocess-via-runner: ok the worker outlives its parent, in a crate without dependencies
     command
-        .arg("heavy-worker")
+        .arg(worker)
         .args(arguments)
         .stdin(Stdio::piped())
         .process_group(0);
@@ -102,8 +104,27 @@ fn heavy(arguments: &[String]) -> Result<(), String> {
     if status.success() {
         Ok(())
     } else {
-        Err("the heavy run has no pass, see above".to_owned())
+        Err(no_pass.to_owned())
     }
+}
+
+/// Whether the process that started this worker still runs: it holds the other end of
+/// the worker's standard input.
+fn asker() -> impl Fn() -> bool {
+    let asker = std::thread::spawn(|| std::io::copy(&mut std::io::stdin(), &mut std::io::sink()));
+    move || !asker.is_finished()
+}
+
+/// The worker of `quick`, in its own process group.
+fn quick_worker(root: &Path, arguments: &[String]) -> Result<(), String> {
+    let options = Options::parse(arguments)?;
+    let class = options.of_quick()?;
+    let host = Machine {
+        own_groups: true,
+        answer_within: host::CALL,
+    };
+    let (queue, limit) = (open_queue()?, memory_limit_kib()?);
+    quick::run(&host, root, &queue, limit, options.tests, class, &asker())
 }
 
 /// The worker of `heavy`, in its own process group.
@@ -121,16 +142,13 @@ fn heavy_worker(root: &Path, arguments: &[String]) -> Result<(), String> {
         own_groups: true,
         answer_within: host::CALL,
     };
-    // The asker holds the other end, so this ends with it.
-    let asker = std::thread::spawn(|| std::io::copy(&mut std::io::stdin(), &mut std::io::sink()));
-    let wanted = || !asker.is_finished();
     let one = heavy::Asked {
         name,
         limit_s,
         clean,
         argv: &argv,
     };
-    let told = heavy::run(&host, &wanted, &open_queue()?, root, &one)?;
+    let told = heavy::run(&host, &asker(), &open_queue()?, root, &one)?;
     println!("{told}");
     Ok(())
 }
@@ -207,18 +225,37 @@ impl Options {
         }
     }
 
+    /// The class of a quick run, which takes no other options.
+    fn of_quick(&self) -> Result<Class, String> {
+        let known = Self {
+            tests: self.tests,
+            repair: self.repair,
+            asap: self.asap,
+            ..Self::default()
+        };
+        if *self != known {
+            return Err(
+                "usage: larch-validate quick [--tests mac|all] [--repair] [--asap]".to_owned(),
+            );
+        }
+        Ok(match self.class() {
+            Class::Validation => Class::Quick,
+            urgent => urgent,
+        })
+    }
+
     /// The pull request to check after a pass. Only all tests answer for one.
     fn answered(&self) -> Option<u64> {
         self.pr.filter(|_| self.tests == Tests::All)
     }
 }
 
-/// What `quick` is to run, and `wait` to wait for.
+/// What `wait` is to wait for.
 fn tests_of(arguments: &[String]) -> Result<Tests, String> {
     match arguments {
         [] => Ok(Tests::default()),
         [option, name] if option == "--tests" => Tests::named(name),
-        _ => Err("usage: larch-validate quick|wait [--tests mac|all]".to_owned()),
+        _ => Err("usage: larch-validate wait [--tests mac|all]".to_owned()),
     }
 }
 
@@ -555,6 +592,12 @@ mod tests {
             let words: Vec<String> = words.split_whitespace().map(ToOwned::to_owned).collect();
             let options = Options::parse(&words).expect("options");
             assert_eq!(options.class(), class, "{words:?}");
+            let quick = match class {
+                Class::Validation => Ok(Class::Quick),
+                _ if options.measure => Err(()),
+                urgent => Ok(urgent),
+            };
+            assert_eq!(options.of_quick().map_err(drop), quick, "{words:?}");
         }
     }
 

@@ -142,8 +142,8 @@ The target builds the driver of the present checkout, which fetches
 `origin/main`, moves the checkout, and builds the driver again there. It refuses
 a source that is no commit of `origin/main`, and a checkout with uncommitted or
 ignored source files or with files that Git does not check. It also refuses to
-overwrite an ignored file that the source tracks: move that file away. If the present
-checkout can't be built, run
+overwrite an ignored file that the source tracks. The command in its error names that
+file: move it away. If the present checkout can't be built, run
 `git checkout --no-overwrite-ignore --detach "$DRIVER_SOURCE"` first.
 
 Continue only after `DRIVER_READY`. Cargo compiles nothing when the driver

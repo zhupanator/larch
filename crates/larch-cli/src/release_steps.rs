@@ -13,8 +13,8 @@ use std::{
 };
 
 use larch_adapters::{
-    AddRequest, CheckoutRequest, CommitMessage, CommitRequest, GitCliError, GitPath, GitRef,
-    GixRepository, WorktreePath, WorktreeRequest, runtime::Cancellation,
+    AddRequest, CheckoutRequest, CommitMessage, CommitRequest, GitPath, GitRef, GixRepository,
+    WorktreePath, WorktreeRequest, runtime::Cancellation,
 };
 use larch_core::{
     GitHubRepositoryRef, RELEASE_REPOSITORY, RepositoryRead as _, Revision, SafeText,
@@ -331,11 +331,9 @@ pub fn driver_source(commit: &str) -> Step {
             CheckoutRequest::DetachKeepingIgnored { target },
             &git.cancellation,
         ))
-        .map_err(|error| match &error {
-            GitCliError::Failed(result) => {
-                format!("{error}{}", in_the_way(result.safe_stderr().as_str()))
-            }
-            _ => error.to_string(),
+        .map_err(|error| {
+            // What Git printed isn't repeated: a hook can print there too.
+            format!("{error}. `git checkout --no-overwrite-ignore --detach {commit}` shows the reason, such as a file in the way.")
         })?;
     require_committed_source(&checkout.root)?;
     let built = without_credentials(Command::new("make"), Needs::Nothing) // lint-subprocess-via-runner: ok the Makefile owns how the driver is built
@@ -348,18 +346,6 @@ pub fn driver_source(commit: &str) -> Step {
     }
     println!("DRIVER_READY={commit}");
     Ok(())
-}
-
-/// The files that Git refused to overwrite. A hook can print to the same stream,
-/// and nothing of that is repeated.
-fn in_the_way(stderr: &str) -> String {
-    stderr
-        .lines()
-        .skip_while(|line| !line.ends_with(" would be overwritten by checkout:"))
-        .skip(1)
-        .map_while(|line| line.strip_prefix('\t'))
-        .map(|file| format!("; `{file}` would be overwritten"))
-        .collect()
 }
 
 /// Refuse a checkout whose files differ from its commit. Git reports neither an

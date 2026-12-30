@@ -290,6 +290,67 @@ pub mod patch_commands_tests {
         }
     }
 
+    /// An installed release and two copies of it, with the first fix and with both, as
+    /// [`Fixture::for_epics`] builds them. They are built once in a test process, for
+    /// tests of what is done with a copy.
+    pub struct Built {
+        directory: RunFolder,
+        release: Release,
+        copies: [Copy; 2],
+    }
+
+    impl Built {
+        /// The copies are below `state`.
+        pub fn below(state: &Path) -> Self {
+            let (directory, (release, manifests)) = prepared("", |directory| {
+                let fixture = Fixture::for_epics(directory);
+                let manifests = [fixture.one_fix(), fixture.both_fixes()].map(|copy| {
+                    // It names the folder, so each test writes its own.
+                    fs::remove_file(copy.folder.with_file_name(copy::RECEIPT)).expect("receipt");
+                    copy.manifest
+                });
+                copy_tree(&fixture.installed(), &directory.join("installed"));
+                (fixture.release(), manifests)
+            });
+            let patches = state.join("larch/patches");
+            fs::create_dir_all(state.join("larch")).expect("state");
+            fs::rename(directory.path().join("larch/patches"), &patches).expect("copies");
+            let copies = manifests.map(|manifest| {
+                let folder = patches.join(&manifest.id).join(copy::RUNTIME);
+                let bytes = fs::read(folder.join(copy::MANIFEST)).expect("manifest");
+                let executable = &manifest.files[EXECUTABLE].sha256;
+                let text = copy::receipt(&folder, &sha256_bytes(&bytes), executable);
+                let receipt = folder.with_file_name(copy::RECEIPT);
+                fs::write(&receipt, text.expect("receipt")).expect("receipt");
+                fs::set_permissions(&receipt, fs::Permissions::from_mode(0o600)).expect("mode");
+                Copy { folder, manifest }
+            });
+            Self {
+                directory,
+                release,
+                copies,
+            }
+        }
+
+        pub fn installed(&self) -> PathBuf {
+            let path = self.directory.path().join("installed");
+            path.canonicalize().expect("installed release")
+        }
+
+        /// The commits that the release and its copies are of.
+        pub fn release(&self) -> Release {
+            self.release.clone()
+        }
+
+        pub const fn one_fix(&self) -> &Copy {
+            &self.copies[0]
+        }
+
+        pub const fn both_fixes(&self) -> &Copy {
+            &self.copies[1]
+        }
+    }
+
     /// What a [`Fixture`] begins with in `directory`: its base and the merged fixes.
     fn build_release(directory: &Path, skill: Option<&Path>) -> (Base, Vec<String>) {
         let repo = directory.join("repo");

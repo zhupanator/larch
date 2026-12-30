@@ -335,8 +335,8 @@ fn the_required_rust_checks_always_run_and_name_the_job_that_failed() {
     }
 }
 
-/// One job compares the stored answers and repositories of git, before a merge and
-/// after it.
+/// Git's stored answers and repositories are compared once, before a merge and after
+/// it. The parts of the whole runs together run all of them.
 #[test]
 fn the_stored_git_data_is_compared_once_before_and_after_a_merge() {
     let workflow = read(".github/workflows/ci.yaml");
@@ -345,8 +345,20 @@ fn the_stored_git_data_is_compared_once_before_and_after_a_merge() {
         &[
             "programs: unit|other\n",
             "-E 'package(larch-cli) & kind(lib) & test(/::whole_run::/)'",
-            "\"$target/debug/store-git\" whole-run check \"$LARCH_COLLECT_GIT\"",
+            "        part: [1, 2, 3]\n",
+            "WHOLE_RUN_GIT_PART: ${{ matrix.part }}/${{ strategy.job-total }}\n",
+            "--partition \"hash:$WHOLE_RUN_GIT_PART\"",
+            "path: ${{ runner.temp }}/whole-run-git-${{ matrix.part }}.txt\n          if-no-files-found: error\n",
+            "matrix.part == 1 }}\n",
             "run: target/llvm-cov-target/debug/store-git check\n",
+        ],
+    );
+    assert_contains_all(
+        &section(&workflow, "\n  rust-coverage:"),
+        &[
+            "      RUST_WHOLE_RUN_GIT_PARTS: \"3\"\n",
+            "part <= RUST_WHOLE_RUN_GIT_PARTS",
+            "debug/store-git whole-run check \"$RUNNER_TEMP/whole-run-git.txt\"\n",
         ],
     );
     assert!(!read(AFTER_MERGE).contains("stored-git"));

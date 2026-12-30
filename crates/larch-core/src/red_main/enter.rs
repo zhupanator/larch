@@ -346,6 +346,10 @@ async fn enter_once(
 /// Let a repaired `incident` cover the failed runs that came between the last
 /// one seen and the first that has its repair. That one and all later ones stay
 /// to be reported, also where the branch was set back in between.
+///
+/// One case is accepted: a run with the repair fails, the branch is set back,
+/// and a session sees a red run there before it is restored. A closed issue
+/// speaks for everything up to its last run, so that failure isn't reported.
 async fn cover(
     forge: &dyn RepairForge,
     read: &Read,

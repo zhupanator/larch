@@ -2115,12 +2115,20 @@ fn a_push_to_main_runs_all_tests_of_programs_built_from_nothing() {
 /// may be left out or fail unseen.
 #[test]
 fn each_merge_starts_a_run_of_all_tests_built_from_nothing() {
-    let workflow = read(FROM_NOTHING);
+    // A comment could end a section early, or hide what follows it.
+    let plain = |path: &str| {
+        read(path)
+            .lines()
+            .filter(|line| !line.trim_start().starts_with('#'))
+            .map(|line| format!("{line}\n"))
+            .collect::<String>()
+    };
+    let workflow = plain(FROM_NOTHING);
     assert_contains_all(
         &workflow,
         &[
             "name: Main from nothing\n",
-            "\non:\n  push:\n    branches:\n      - main\n  # For a branch with a planted fault.\n  workflow_dispatch:\n\npermissions:\n  contents: read\n\nenv:\n",
+            "\non:\n  push:\n    branches:\n      - main\n  workflow_dispatch:\n\npermissions:\n  contents: read\n\nenv:\n",
         ],
     );
     for word in [
@@ -2162,7 +2170,7 @@ fn each_merge_starts_a_run_of_all_tests_built_from_nothing() {
         );
         wanted.push(id.to_owned());
     }
-    let ci = read(".github/workflows/ci.yaml");
+    let ci = plain(".github/workflows/ci.yaml");
     let settings = |workflow: &str, heading: &str| {
         let job = section(workflow, heading);
         let (job, steps) = job.split_once("    steps: ").expect("steps");
@@ -2187,16 +2195,12 @@ fn each_merge_starts_a_run_of_all_tests_built_from_nothing() {
                 rest,
                 "        with:\n          programs: ${{ env.COVERAGE_PROGRAMS }}\n          fetched: none\n      - name: Run this shard's tests\n        uses: ./.github/actions/rust-test-shard"
             );
-            // The rest is the setup of `CI`, which also fetches the toolchain it packed.
+            // `CI` fetches the archive in a step of its own, with a time limit.
             let ci = settings(&ci, "\n  rust-full-shards:").1;
-            let plain = |steps: &str| {
-                steps
-                    .lines()
-                    .filter(|line| !line.trim_start().starts_with('#'))
-                    .map(|line| format!("{line}\n"))
-                    .collect::<String>()
-            };
-            assert!(plain(&ci).starts_with(&plain(setup)));
+            let (before, _) = ci
+                .split_once("      - name: Fetch the Rust test programs of this run\n")
+                .expect("fetch");
+            assert_eq!(setup, before);
         } else {
             assert_eq!(steps, "*shard-steps");
         }
@@ -2205,7 +2209,6 @@ fn each_merge_starts_a_run_of_all_tests_built_from_nothing() {
     let (_, all) = workflow.split_once("\njobs:\n").expect("jobs");
     let ids = all
         .lines()
-        .filter(|line| !line.trim_start().starts_with('#'))
         .filter(|line| !line.is_empty() && !line.starts_with("    "))
         .collect::<Vec<_>>();
     let wanted = wanted

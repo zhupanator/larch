@@ -157,16 +157,18 @@ pub(super) fn local(
 /// # Errors
 /// As [`local`].
 pub(super) fn last_reading(run: &Run, step: &Step) -> Result<LastReading, String> {
-    let (files, usage, recheck, _) = inputs(step, &run.step_dir(&step.name)?)?;
-    let texts = (usage.as_deref(), recheck.as_deref());
-    Ok(reviewed::last_reading(&judged(
+    let dir = run.step_dir(&step.name)?;
+    let (files, usage, recheck, _) = inputs(step, &dir)?;
+    let judged = judged(
         step,
         &files,
-        texts,
+        (usage.as_deref(), recheck.as_deref()),
         &step.mr,
         &[],
         migrated(run, step),
-    )))
+    );
+    let reserved = |round| super::merge_target::reserved_prs(&dir, round);
+    Ok(reviewed::last_reading(&judged, reserved))
 }
 
 /// The verdict of a step with a round file whose post is not confirmed: a later

@@ -572,13 +572,13 @@ fn checked_rounds(into: u32, files: &Files, list: &str) -> Result<Vec<u32>, Stri
 }
 
 /// The round whose findings the check in round `into` checked, when its list
-/// is what its checkers' files make ([`verify`]).
+/// is what its checkers' files make ([`verify`]). `None` also where two rounds
+/// fit: nothing then tells which it was.
 pub(super) fn checked_round(into: u32, files: &Files) -> Option<u32> {
     let list = files.get(&format!("findings-{into}.md"))?;
-    let rounds = checked_rounds(into, files, list).ok()?;
-    rounds
-        .into_iter()
-        .find(|round| made_of(files, *round, into, list).is_ok())
+    let mut rounds = checked_rounds(into, files, list).ok()?;
+    rounds.retain(|round| made_of(files, *round, into, list).is_ok());
+    <[u32; 1]>::try_from(rounds).ok().map(|[round]| round)
 }
 
 /// Hold round `into`'s `findings-<into>.md` to its checkers' files: it is what

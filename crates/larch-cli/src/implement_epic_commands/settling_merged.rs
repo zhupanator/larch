@@ -14,7 +14,7 @@ use super::{
     named_step,
     operator_answers::{settle_question, withdrawn},
     recording::StateLock,
-    recovering, reviewing, round_inputs,
+    recovering, reviewing, round_files, round_inputs,
     steps::{keep_count, note_once, post_comment_once, settle_reads, write_status},
     unfinished,
     waitlist::{ask_once_locked, finish_ask, log_missing},
@@ -135,7 +135,8 @@ async fn read(forge: &dyn RunForge, run: &Run, step: &Step) -> Result<Read, Stri
             ));
         }
     }
-    // The gate first fetches the rounds that this session lacks.
+    // This session may lack rounds, a fetch cut short having left some.
+    round_files::fetch_step(forge, run, name, &step.mr).await?;
     let heads: Vec<String> = changes.iter().map(|change| change.head.clone()).collect();
     let verdict = reviewing::gate(forge, run, step, &step.mr, &heads, true).await?;
     let dir = run.step_dir(name)?;

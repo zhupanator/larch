@@ -8,9 +8,9 @@ mod settling_merged_tests {
         names, reviewed_at,
     };
     use crate::implement_epic_commands::{
-        CleanArgs, FileArgs, Outcome, Run, StepArgs, StepOnlyArgs, binding::Pace, checkpoint,
-        cleaning, looping::record_answer_from, programs::set_test_programs,
-        settling_merged::settle_at, steps,
+        CleanArgs, FileArgs, Outcome, ReviewedArgs, Run, StepArgs, StepOnlyArgs, binding::Pace,
+        checkpoint, cleaning, looping::record_answer_from, programs::set_test_programs,
+        reviewing::reviewed, settling_merged::settle_at, steps,
     };
     use larch_core::implement_epic::{
         blocks, checks,
@@ -100,7 +100,12 @@ mod settling_merged_tests {
             reviewed_at(&self.dir(), heads);
             let found = format!("heads: {heads}\n\n## 1. blocking: it loses a row\nx\n");
             self.file("findings-1-codex.md", &found);
-            self.file("findings-1.md", &found);
+            self.file(
+                "triage-1.md",
+                "reviewers: codex\n\n## 1. accepted: it loses a row\nraised: codex-1\nseverity: blocking\nfix 1a (codex-1): keep it\n",
+            );
+            let list = "## 1. blocking: it loses a row\nFix 1a: keep it\nsettled: accepted\n";
+            self.file("findings-1.md", &format!("heads: {heads}\n\n{list}"));
         }
 
         /// Round 2, codex's check of round 1, read `heads`; `checks merge`
@@ -192,6 +197,20 @@ mod settling_merged_tests {
             }));
         }
 
+        /// What the reviewed gate says of the merged head: never a pass.
+        fn gate_blocks(&self) {
+            let gate = reviewed(&ReviewedArgs {
+                run: self.run.dir.clone(),
+                step: "s1".to_owned(),
+                prs: vec![self.pr.clone()],
+                heads: vec![sha('d')],
+                merged: Vec::new(),
+                fetch: false,
+            });
+            let gate = gate.expect("gate");
+            assert_eq!(gate.code, 4, "{:?}", gate.lines);
+        }
+
         fn op(&self, operation: &str, argument: Option<&str>) -> Result<Outcome, String> {
             steps::step(&StepArgs {
                 run: self.run.dir.clone(),
@@ -230,6 +249,7 @@ mod settling_merged_tests {
             ] {
                 assert!(question.why.contains(told), "{told}: {}", question.why);
             }
+            fixture.gate_blocks();
             // Asked once, however often it is run.
             assert_eq!(lines(fixture.settle())[0], "waiting q1 kept");
 
@@ -261,6 +281,7 @@ mod settling_merged_tests {
                 next.iter().any(|line| line.starts_with("start s2")),
                 "{next:?}"
             );
+            fixture.gate_blocks();
             // Run again it does nothing twice.
             let before = fixture.all();
             lines(fixture.settle());
@@ -378,11 +399,15 @@ mod settling_merged_tests {
         table.steps[0].head.push(sha('5'));
         fixture.run.save_table(&table).expect("table");
         fixture.reviewed(&format!("{},{}", sha('b'), sha('4')));
-        fixture.check(&format!("-,{}", sha('5')), "1", "");
+        fixture.check(
+            &format!("-,{}", sha('5')),
+            "1",
+            "## 2. blocking: a column (new)\nx\n",
+        );
         lines(fixture.settle());
         let why = fixture.run.waiting().expect("waiting").remove(0).why;
         assert!(why.contains("cccccccccccc,dddddddddddd ("), "{why}");
-        assert!(why.contains("round.number: none."), "{why}");
+        assert!(why.contains("round.number: 2.2."), "{why}");
         assert!(
             why.contains(&format!("merged at {}, no commit unread", sha('5'))),
             "{why}"

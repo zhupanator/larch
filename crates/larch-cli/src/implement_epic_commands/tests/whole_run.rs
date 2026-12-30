@@ -21,6 +21,7 @@ pub(in crate::implement_epic_commands::tests) mod harness;
 #[cfg(test)]
 mod host_calls;
 #[cfg(test)]
+mod merged_by_hand;
 mod migrated;
 #[cfg(test)]
 mod panel;

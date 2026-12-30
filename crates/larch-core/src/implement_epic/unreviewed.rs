@@ -66,7 +66,7 @@ pub struct Facts {
     /// The step's issue, which the acceptance may close.
     pub issue: String,
     pub merges: Vec<Merge>,
-    /// Each blocking finding no reviewer closed, as
+    /// Each blocking finding no check closed, as
     /// [`super::reviewed::LastReading`] names it.
     pub open: Vec<String>,
     /// Why the reviewed gate blocks a step with no commit unread and nothing
@@ -99,7 +99,7 @@ impl Facts {
             format!(" The reviewed gate blocks it: {why}.")
         });
         format!(
-            "{VERB} {step}: its issue is {}. {}. Blocking findings no reviewer closed, as round.number: {open}.{gate} Accept this merge without a review of it? \"{ACCEPT_UNREAD}\" ends the step, recorded as not reviewed; \"hold\" or any other answer leaves it in review.",
+            "{VERB} {step}: its issue is {}. {}. Blocking findings no check closed, as round.number: {open}.{gate} Accept this merge without a review of it? \"{ACCEPT_UNREAD}\" ends the step, recorded as not reviewed; \"hold\" or any other answer leaves it in review.",
             self.issue,
             merges.join("; ")
         )
@@ -290,7 +290,7 @@ pub fn lines(step: &Step) -> Vec<String> {
             let open = if entry.open.is_empty() {
                 String::new()
             } else {
-                format!("; blocking findings no reviewer closed: {}", entry.open.join(","))
+                format!("; blocking findings no check closed: {}", entry.open.join(","))
             };
             format!(
                 "Not reviewed: step {}: {}{open}. The operator accepted that ({}); it is no review.",

@@ -44,7 +44,7 @@ use larch_core::{
     IssueCreateRequest, IssueMutationField, IssueMutationLease, IssueMutationRequest,
     IssueMutationSnapshot, LIFECYCLE_PREFIXES, PLAN_MARKER, TrackingMetadata,
     cleanup_cache_sessions_root, compose_tracking_metadata, detect_lifecycle_prefix, emit_kv,
-    implementation_lease_is_expired, insert_signal_marker, parse_implementation_lease,
+    implementation_lease_may_be_taken_over, insert_signal_marker, parse_implementation_lease,
     parse_named_block, parse_receipt, receipt_marker_present, redact_run_log_payload,
     strip_lifecycle_prefix, timestamp, upsert_implementation_lease,
 };
@@ -786,6 +786,7 @@ fn tracking_lease_request(
         lease: Some(IssueMutationLease {
             run_id: request.run_id.to_owned(),
             marker: "implementation-lease".to_owned(),
+            takeover: false,
         }),
     }
 }
@@ -815,6 +816,7 @@ fn lease_mutation_request(
         lease: Some(IssueMutationLease {
             run_id: run_id.to_owned(),
             marker: "implementation-lease".to_owned(),
+            takeover: false,
         }),
     }
 }
@@ -863,10 +865,10 @@ fn initial_lease_mutation(
     // The repository admits one implementation runner at a time. A fresh
     // foreign lease still blocks ownership theft, but an expired lease is
     // stale state that the admitted runner must be able to reacquire.
-    if let Some(existing) = parse_implementation_lease(&before.body)
-        && (existing.run_id != request.run_id || existing.branch != request.branch)
-        && !implementation_lease_is_expired(&existing, Timestamp::now())
-    {
+    let takeover = parse_implementation_lease(&before.body).is_some_and(|existing| {
+        existing.run_id != request.run_id || existing.branch != request.branch
+    });
+    if takeover && !implementation_lease_may_be_taken_over(&before.body, Timestamp::now()) {
         return Err("implementation-lease-run-mismatch".to_owned());
     }
     let lease = ImplementationLease {
@@ -886,7 +888,7 @@ fn initial_lease_mutation(
         )
         .map_err(|refusal| refusal.envelope().0)?,
     );
-    let mutation = lease_mutation_request(
+    let mut mutation = lease_mutation_request(
         before,
         reference,
         issue,
@@ -894,6 +896,9 @@ fn initial_lease_mutation(
         request.run_id,
         Some(&title),
     );
+    if let Some(bound) = mutation.lease.as_mut() {
+        bound.takeover = takeover;
+    }
     Ok((mutation, lease, title))
 }
 
@@ -3338,6 +3343,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)] // One lease: resumed, refused, and taken over once expired.
     fn initial_lease_resume_reuses_only_the_matching_active_lease() {
         let reference =
             larch_core::GitHubRepositoryRef::new("owner", "repo").expect("valid repository");
@@ -3438,11 +3444,16 @@ mod tests {
             expected_labels_sha256: &expired_labels_sha256,
             ..request
         };
-        let (_mutation, reacquired, _title) =
+        let (mutation, reacquired, _title) =
             initial_lease_mutation(&expired_before, &reference, 7, &reacquire)
                 .expect("expired lease is reacquired");
         assert_eq!(reacquired.run_id, "run-8");
         assert_eq!(reacquired.branch, "feature/resumed");
+        assert_eq!(
+            larch_core::verify_authorized_body_change(&mutation, &mutation, &expired_before),
+            Ok(mutation.body.clone()),
+            "the guard of the write agrees"
+        );
     }
 
     #[test]

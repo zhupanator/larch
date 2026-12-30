@@ -1665,22 +1665,6 @@ fn cancelled_lines(mut lines: Vec<String>, valid: bool, resume: String) -> Vec<S
     ]
 }
 
-/// The settled ledger of the loop in `dir`, whose last session ends. Refused,
-/// before anything changes, where the run that session handed back, or the one
-/// its end finds when that hand-back is broken, has no pin to 2. What of
-/// a run can't be read is told by the end itself.
-fn ending_ledger(dir: &Path, epic: &str) -> Result<Vec<LedgerRow>, String> {
-    if let Some(last) = ledger(dir)?.last() {
-        let run = |named| session_run(dir, named, epic, last.session, &last.id);
-        let handed = handback_run(dir, last.session);
-        let handed = run(handed.as_deref()).ok().flatten();
-        if let Some(dir) = handed.or_else(|| run(None).ok().flatten()) {
-            check_pin(&dir)?;
-        }
-    }
-    settled_ledger(dir)
-}
-
 /// [`conclude`], or with `relocated` [`conclude_moved`].
 fn conclude_as(
     dir: &Path,
@@ -1692,7 +1676,7 @@ fn conclude_as(
 ) -> Result<(Vec<String>, Option<Terminal>), String> {
     let epic = read(dir, "epic").trim().to_owned();
     let _lock = hold_ledger(pace, dir).map_err(|why| format!("{why}: nothing ended"))?;
-    let mut rows = ending_ledger(dir, &epic)?;
+    let mut rows = settled_ledger(dir)?;
     let at = rows
         .len()
         .checked_sub(1)
@@ -1702,7 +1686,6 @@ fn conclude_as(
     let limited = loop_limit(dir, &epic, &rows);
     let grants = Evidence::<Grant>::read(dir)?;
     let cancel = cancel || stopped(dir, &rows)?.as_deref() == Some(CANCELLED);
-    remove_asked(dir)?;
     let now = EpicRead::new(&epic, epic_now, relocated.map(|(place, _)| place));
     let left = || match limited {
         Ok(None) => Ok(Left::Unlimited),
@@ -1722,6 +1705,10 @@ fn conclude_as(
     )?;
     let own = read.as_ref().ok().map(|back| Path::new(&back.run));
     let run = session_run(dir, own, &epic, n, &id)?;
+    if let Some(run) = &run {
+        check_pin(run)?;
+    }
+    remove_asked(dir)?;
     let keep = || keep_questions(dir, run.as_deref());
     let (mut lines, verdict, why, continuation) = match read {
         Err(why) => {

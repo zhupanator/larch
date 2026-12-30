@@ -20,7 +20,7 @@ mod phases_tests {
         forge::{Comment, ForgeKind},
         phases::{Phase, Position, Progress},
         settings::protocol_setting,
-        table::{StateTable, Step, StepKind},
+        table::{StateTable, Step, StepKind, StepState},
     };
     use std::{fs, path::PathBuf};
 
@@ -222,6 +222,7 @@ mod phases_tests {
                 let mut step = whole.steps[0].clone();
                 step.name = format!("s{n}");
                 step.issue = Some(format!("{}#{}", names(kind).app, n + 1));
+                step.state = StepState::Done;
                 whole.steps.push(step);
             }
             first.save_table(&whole).expect("table");

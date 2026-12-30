@@ -10,6 +10,7 @@ pub mod old_epics_tests {
     use crate::implement_epic_commands::{
         LoopRelocateArgs, MigrateArgs, Run,
         binding::Pace,
+        check_pin,
         checkpoint::checkpoint,
         looping::{end_loop, record_answer},
         migrating::migrate,
@@ -21,7 +22,7 @@ pub mod old_epics_tests {
     use larch_core::implement_epic::{
         blocks::{self, DurableState},
         forge::ForgeKind,
-        settings::{Settings, pin_refused, protocol_1_refused},
+        settings::{Settings, protocol_1_refused},
         table::{StateTable, Step, StepKind, WaitingKind},
     };
     use larch_test_support::BodyEdit;
@@ -119,8 +120,7 @@ pub mod old_epics_tests {
             put_pin(&pin, text);
             let files = tree(&looped.scratch());
             let refused = looped.start_in_scratch().expect_err("refused");
-            let why = pin_refused(&looped.dir().display().to_string(), found);
-            assert!(refused.contains(&why), "{refused}");
+            assert!(refused.contains(found), "{refused}");
             assert_eq!(tree(&looped.scratch()), files);
         }
         fs::write(&pin, "2\n").expect("pin");
@@ -128,10 +128,12 @@ pub mod old_epics_tests {
     }
 
     /// Pins that are not protocol 2's, and what the refusal says of them.
-    const DAMAGED: [(Option<&str>, &str); 5] = [
+    const DAMAGED: [(Option<&str>, &str); 7] = [
         (Some("1\n"), "holds `1`"),
-        (Some("3\n"), "holds `3`"),
+        (Some("3\n"), "is of protocol 3"),
         (Some("x\n"), "holds `x`"),
+        (Some("2\n\n"), "holds `2\\n`"),
+        (Some(" 2\n"), "holds ` 2`"),
         (Some(""), "holds ``"),
         (None, "is missing"),
     ];
@@ -154,7 +156,8 @@ pub mod old_epics_tests {
         for (text, found) in DAMAGED {
             put_pin(&dir.join("protocol"), text);
             let files = tree(&looped.scratch());
-            let refused = pin_refused(&dir.display().to_string(), found);
+            let refused = check_pin(&dir).expect_err("refused");
+            assert!(refused.contains(found), "{refused}");
             let relocated = LoopRelocateArgs {
                 dir: dir.clone(),
                 from: None,
@@ -226,6 +229,27 @@ pub mod old_epics_tests {
         }
     }
 
+    /// Of a session's two runs, the one that its end is of tells: with the
+    /// hand-back of the older rejected, that is the newer.
+    #[test]
+    fn loop_end_reads_the_pin_of_the_run_it_ends() {
+        for (text, found) in DAMAGED {
+            let looped = Loop::new(ForgeKind::GitHub);
+            let id = value(&looped.start(), "id").to_owned();
+            let runs = [looped.run(1, &id), looped.run(1, &id)];
+            looped.hand_back(1, "next", &runs[0], "/none.md", "none");
+            let pins = runs.map(|run| run.join("protocol"));
+            put_pin(&pins[1], text);
+            let files = tree(&looped.scratch());
+            let refused = looped.end_as(false).expect_err("refused");
+            assert!(refused.contains(found), "{text:?}: {refused}");
+            assert_eq!(tree(&looped.scratch()), files, "{text:?}");
+            fs::write(&pins[1], "2\n").expect("pin");
+            put_pin(&pins[0], text);
+            assert!(looped.end()[0].starts_with("start\tbroken\t"), "{text:?}");
+        }
+    }
+
     /// Another run of the epic with such a pin stops no loop whose own pin is
     /// fine: it starts, ends and cleans its own clones, and leaves that run's.
     #[test]
@@ -242,9 +266,10 @@ pub mod old_epics_tests {
             put_pin(&old.join("protocol"), text);
             let files = tree(&old);
             let run = done(&looped);
-            assert_eq!(looped.end()[0], "done", "{text:?}");
+            let ended = looped.end_as(false).expect("loop-end");
+            assert_eq!(ended[0], "done", "{text:?}");
             assert_eq!(tree(&old), files, "{text:?}");
-            assert!(!run.join("steps/s1/clones/own-1").exists(), "{text:?}");
+            assert!(!run.join("steps/s1/clones/own-1").exists(), "{ended:?}");
         }
     }
 

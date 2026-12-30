@@ -7,6 +7,7 @@ mod execution_issue_append;
 mod execution_issue_records;
 mod layout;
 mod lifecycle;
+mod log_lock;
 mod manifest;
 mod plan_goals;
 mod round;
@@ -41,6 +42,7 @@ pub use lifecycle::{
     LifecycleContext, LifecycleError, LifecycleOutcome, UNIVERSAL_EXECUTION_ISSUES,
     UNIVERSAL_FINAL_REPORT, UNIVERSAL_SESSION_TRANSCRIPT,
 };
+pub use log_lock::RunLogLock;
 pub use manifest::python_string;
 pub use manifest::{
     ManifestDocument, ManifestFormatVersion, ManifestReadError, ManifestReadErrorKind,

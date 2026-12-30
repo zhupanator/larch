@@ -280,6 +280,8 @@ mod protocol_tests {
             (None, "is missing"),
             (Some("1\n"), "holds `1`"),
             (Some("x\n"), "holds `x`"),
+            (Some("2\n\n"), "holds `2\\n`"),
+            (Some(" 2\n"), "holds ` 2`"),
             (Some("\n"), "holds ``"),
         ] {
             pin(text);

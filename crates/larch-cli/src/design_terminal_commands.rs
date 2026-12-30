@@ -41,6 +41,7 @@ use crate::{
     github_service::with_github_service,
     implement_child_seam::{delegate_larch_with_environment, delegate_larch_with_options},
     issue_mutation_support::format_reporter_mutation_refusal,
+    oos_commands::append_run_log_warning,
     voter_calibration_commands::resolve_like_python,
 };
 
@@ -2458,16 +2459,7 @@ fn safe_terminal_publish_detail(text: &str) -> String {
 
 fn record_terminal_summary_error(design_tmpdir: &Path, message: &str) -> i32 {
     println!("ERROR={message}");
-    // Best-effort execution issue append via the run-log owner.
-    let log = design_tmpdir.join("execution-issues.md");
-    let _ = fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&log)
-        .and_then(|mut file| {
-            use std::io::Write as _;
-            writeln!(file, "Warning: {message}")
-        });
+    append_run_log_warning(design_tmpdir, &format!("- {message}"));
     1
 }
 
@@ -2548,15 +2540,7 @@ fn render_final_summary_post_publish(design_tmpdir: &Path, ctx: &SummaryCtx) -> 
             output.status().code().unwrap_or(1)
         }
         Err(_error) => {
-            let log = design_tmpdir.join("execution-issues.md");
-            let _ = fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&log)
-                .and_then(|mut file| {
-                    use std::io::Write as _;
-                    writeln!(file, "Warning: render_final_summary_main failed")
-                });
+            append_run_log_warning(design_tmpdir, "- render_final_summary_main failed");
             1
         }
     }
@@ -2603,7 +2587,7 @@ mod tests {
         FailureCtx, SummaryCtx, classify_input, clean_status_token, failure_report_with,
         file_tier_a_after_compose, is_terminal_publish_outcome, kv_last_value,
         ledger_row_has_escalation_evidence, preferred_bgjob_result_input, read_result_env,
-        read_source_env_value, reconcile_failed_publish_tail_report,
+        read_source_env_value, reconcile_failed_publish_tail_report, record_terminal_summary_error,
         resolve_read_result_env_source, resolve_report_repo, stage_terminal_state_with,
         step_final_summary_with, upsert_final_summary_from_disk, valid_var_name,
         validated_publish_state, validated_salvage_publish_result,
@@ -3328,9 +3312,50 @@ mod tests {
         let code = run_final_summary(root, "approved");
         assert_eq!(code, std::process::ExitCode::from(1));
         let issues = fs::read_to_string(root.join("execution-issues.md")).expect("issues");
-        assert_eq!(issues, "Warning: render_final_summary_main failed\n");
+        assert_eq!(
+            issues,
+            "### Warnings\n\n- render_final_summary_main failed\n"
+        );
         assert!(!root.join(".design-step-final-summary-result.env").exists());
         clear_hooks();
+    }
+
+    #[test]
+    fn a_terminal_warning_waits_for_the_writer_of_the_ledger() {
+        let summary_error = |root: &Path| {
+            record_terminal_summary_error(root, "late");
+        };
+        let render_error = |root: &Path| {
+            install_larch(|_, _| Err("no larch".to_owned()));
+            let _failed = run_final_summary(root, "approved");
+            clear_hooks();
+        };
+        for (warn, entry) in [
+            (&summary_error as &(dyn Fn(&Path) + Sync), "- late"),
+            (&render_error, "- render_final_summary_main failed"),
+        ] {
+            let session = design_dir();
+            let root = session.root();
+            let log = root.join("execution-issues.md");
+            let held = larch_core::RunLogLock::acquire(&log).expect("lock");
+            std::thread::scope(|scope| {
+                let (started, start) = std::sync::mpsc::channel();
+                let warning = scope.spawn(move || {
+                    started.send(()).expect("told");
+                    warn(root);
+                });
+                start.recv().expect("started");
+                std::thread::sleep(std::time::Duration::from_millis(500));
+                assert!(!warning.is_finished(), "{entry}: it waits for the lock");
+                fs::write(&log, "### Warnings\n\n- early\n").expect("the holder's own write");
+                drop(held);
+            });
+            let issues = fs::read_to_string(&log).expect("issues");
+            assert!(
+                issues.contains("- early") && issues.contains(entry),
+                "{issues}"
+            );
+        }
     }
 
     #[test]

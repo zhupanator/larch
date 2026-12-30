@@ -768,12 +768,18 @@ mod lifts_tests {
             add(&run, "-", "s1", "Which way?", None).expect("question");
             record_answer(&dir, "q1", "Left.", None, &Pace::fake(0)).expect("answer");
             settle(&run, "q1", None).expect("settled");
-            let next = run.join("continue.md");
-            fs::write(&next, CONTINUATION).expect("continuation");
-            looped.hand_back(1, "next", &run, &next.display().to_string(), "none");
-            looped.end();
             let marks = file(&dir.join("settling"));
             assert!(marks.starts_with("q1\t"), "{marks}");
+            let hand_back = |n, run: &Path| {
+                let next = run.join("continue.md");
+                fs::write(&next, CONTINUATION).expect("continuation");
+                looped.hand_back(n, "next", run, &next.display().to_string(), "none");
+                looped.end();
+            };
+            hand_back(1, &run);
+            let id = value(&looped.start(), "id").to_owned();
+            hand_back(2, &looped.run(2, &id));
+            fs::write(dir.join("settling"), &marks).expect("settling");
             let wrote = payload_hash(&file(&run.join("epic.md")));
             let publishing = format!("{marks}body {wrote}\n");
             fs::write(run.join("publishing"), &publishing).expect("publishing");
@@ -781,7 +787,7 @@ mod lifts_tests {
                 fs::remove_file(run.join("protocol")).expect("no pin");
             }
             let before = tree(&run);
-            assert_eq!(value(&looped.start(), "session"), "2");
+            assert_eq!(value(&looped.start(), "session"), "3");
             if sound {
                 assert_eq!(file(&run.join("publishing")), "");
                 assert_eq!(file(&dir.join("settling")), "");

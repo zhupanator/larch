@@ -1046,6 +1046,9 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
         let own = looped.run(3, &third);
         waiting(&own, "Which way now?");
         let other = looped.world.scratch().join("t");
+        let its_loop = v2_loop_dir(&other, HOST, looped.epic);
+        fs::create_dir_all(&its_loop).expect("another loop");
+        fs::write(its_loop.join("protocol"), "2\n").expect("its pin");
         let elsewhere = lines(start_run(&StartRunArgs {
             scratch: other.clone(),
             epic: looped.epic.to_owned(),
@@ -1053,7 +1056,7 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
             protocol: 2,
             transcript: Some(looped.transcript.clone()),
             session_id: Some("20260102T030405Z-9f3a".to_owned()),
-            loop_dir: Some(v2_loop_dir(&other, HOST, looped.epic)),
+            loop_dir: Some(its_loop),
             limit: None,
         }));
         let elsewhere = PathBuf::from(elsewhere[0].strip_prefix("run ").expect("run line"));

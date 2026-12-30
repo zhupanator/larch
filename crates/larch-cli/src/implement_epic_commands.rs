@@ -1966,12 +1966,16 @@ pub fn check_pin(dir: &Path) -> Result<u8, String> {
     let path = dir.join("protocol");
     let what = dir.display().to_string();
     let found = match fs::read_to_string(&path) {
-        Ok(text) => match settings::parse_protocol(&text) {
-            Some(protocol) if !protocol::was_removed(protocol) => {
-                return bindings::runs().check(&what, protocol).map(|()| protocol);
+        Ok(text) => {
+            let pin = text.strip_suffix('\n').unwrap_or(&text);
+            let exact = |protocol: &u8| pin == protocol.to_string();
+            match pin.parse().ok().filter(exact) {
+                Some(protocol) if !protocol::was_removed(protocol) => {
+                    return bindings::runs().check(&what, protocol).map(|()| protocol);
+                }
+                _ => format!("holds `{}`", pin.escape_debug()),
             }
-            _ => format!("holds `{}`", text.trim()),
-        },
+        }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => "is missing".to_owned(),
         Err(error) => return Err(format!("{}: {error}", path.display())),
     };

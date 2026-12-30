@@ -420,8 +420,9 @@ pub use issue::{
     CANDIDATE_CAP, CandidateAllocation, CandidateRowDefect, CandidateRowDrop,
     IMPLEMENTATION_LEASE_STALE_AFTER_HOURS, ImplementationLease, InputMode, LeaseDefect,
     ParsedInput, ParsedItem, allocate_candidates, implementation_lease_age_hours,
-    implementation_lease_is_expired, parse_implementation_lease, parse_issue_input,
-    render_implementation_lease, upsert_implementation_lease,
+    implementation_lease_is_expired, implementation_lease_may_be_taken_over,
+    parse_implementation_lease, parse_issue_input, render_implementation_lease,
+    upsert_implementation_lease,
 };
 pub use issue::{
     DescriptionBlock, DescriptionWriter, EPIC_PROPOSAL_BLOCK_MARKER, FOREIGN_BLOCK_CHANGED,
@@ -589,7 +590,7 @@ pub use run_log::{
     LifecycleOutcome, ManifestDocument, ManifestFormatVersion, ManifestReadError,
     ManifestReadErrorKind, ManifestRecord, ManifestUpdate, ManifestV2Seed, ManifestWriteError,
     ReachabilityContext, RecordLabels, RedactionRefusal, ResidualSecretError, RoundNumber,
-    RoundNumberError, RunLogLayout, RunLogSlug, RunLogSlugError, RunLogSlugErrorKind,
+    RoundNumberError, RunLogLayout, RunLogLock, RunLogSlug, RunLogSlugError, RunLogSlugErrorKind,
     SHIP_OUTCOME_CUTOVER_VERSION, Sanitizer, UNIVERSAL_EXECUTION_ISSUES, UNIVERSAL_FINAL_REPORT,
     UNIVERSAL_SESSION_TRANSCRIPT, batch_contains_all_sections, compose_execution_issue,
     compose_failure_entry, condition_reached, execution_issue_body_keys, execution_issue_chunks,

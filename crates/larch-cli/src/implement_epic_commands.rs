@@ -101,6 +101,7 @@ use larch_core::implement_epic::{
         parse_moved_for, parse_waiting_for, render_found_for, render_list, render_moved,
         render_waiting,
     },
+    unreviewed,
 };
 use std::{
     fs,
@@ -2234,6 +2235,7 @@ impl Run {
     pub fn save_table(&self, table: &StateTable) -> Result<(), String> {
         let mut table = table.clone();
         unfinished::keep(self, &mut table, None)?;
+        self.keep_accepted(&mut table);
         self.save_table_whole(&table)
     }
 
@@ -2245,6 +2247,29 @@ impl Run {
     fn save_recorded(&self, table: &StateTable, step: &str) -> Result<(), String> {
         let mut table = table.clone();
         unfinished::keep(self, &mut table, Some(step))?;
+        self.keep_accepted(&mut table);
+        self.save_table_whole(&table)
+    }
+
+    /// Give each step the merges accepted without a review (#10275) that its
+    /// saved row has, and no other: a note is free text that many commands
+    /// write, and only [`Self::save_accepting`] adds one.
+    fn keep_accepted(&self, table: &mut StateTable) {
+        let saved = self.saved_table().unwrap_or_default();
+        for step in &mut table.steps {
+            let note = saved.get(&step.name).map_or("", |step| &step.note);
+            step.note = unreviewed::kept(note, &step.note);
+        }
+    }
+
+    /// Save a state with the accepted merges it has: what the operator's
+    /// answer just settled, or what the epic holds.
+    ///
+    /// # Errors
+    /// Refuses an invalid table, writing nothing.
+    fn save_accepting(&self, table: &StateTable) -> Result<(), String> {
+        let mut table = table.clone();
+        unfinished::keep(self, &mut table, None)?;
         self.save_table_whole(&table)
     }
 

@@ -325,6 +325,18 @@ pub(super) fn step_local(
     if *op == Op::Start {
         super::advancing::refuse_owner(run, named_step(&table, name)?)?;
     }
+    if *op == Op::Drop {
+        let rows = run.waiting()?;
+        let note = &named_step(&table, name)?.note;
+        for entry in unreviewed::all(note) {
+            if rows.iter().any(|row| row.reference == entry.question) {
+                return Err(format!(
+                    "drop refused: {} accepted {name}'s merge and is still listed: `settle-merged --step {name}` finishes it first",
+                    entry.question
+                ));
+            }
+        }
+    }
     let mut lists = run.lists();
     let counted = if *op == Op::Start {
         count_start(run, &table, &lists.running, name)?

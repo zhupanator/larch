@@ -572,6 +572,8 @@ mod settling_merged_tests {
         fixture.run.save_waiting(&waiting).expect("waiting");
         let late = steps::settle_two(&fixture.run, "q1", None, Some("late"), &Pace::fake(0));
         assert!(late.expect_err("ended").contains("already ended s1"));
+        let dropped = fixture.op("drop", None).expect_err("not finished");
+        assert!(dropped.contains("`settle-merged --step s1`"), "{dropped}");
         // Nor does it go in a new loop, which has no record of the answer.
         fs::remove_file(fixture.looped.dir().join("answered.tsv")).expect("answers");
         // An answer given to it since changes nothing.
@@ -594,25 +596,41 @@ mod settling_merged_tests {
         assert_eq!(log.matches("Not reviewed:").count(), 1, "{log}");
     }
 
-    /// A step that its review ended was accepted by nobody, also with a note
-    /// that only looks like an acceptance and its question still listed.
+    /// Nobody accepted a merge but by the settlement: no other command saves
+    /// an entry, whatever note it was given, or loses one. A step that its
+    /// review ended is not taken as accepted even with a whole entry, as a
+    /// table of an earlier larch might have it, its question still listed.
     #[test]
-    fn a_step_ended_by_its_review_is_not_taken_as_accepted() {
+    fn only_the_settlement_makes_a_merge_accepted() {
         let fixture = Fixture::new(ForgeKind::GitHub);
         lines(fixture.settle());
-        for note in [
-            String::new(),
-            format!("merged unreviewed {} {} accepted q1", fixture.pr, sha('d')),
-        ] {
-            let mut table = fixture.run.table().expect("table");
-            let step = table.get_mut("s1").expect("s1");
-            (step.state, step.review) = (StepState::Done, Review::Agreed);
-            step.note = note;
-            fixture.run.save_table(&table).expect("table");
-            fixture.refuses("it settles an issue step in review");
-            let log = fs::read_to_string(fixture.dir().join("log.md")).unwrap_or_default();
-            assert!(!log.contains("answer: q1"), "{log}");
-        }
+        let entry = format!(
+            "merged unreviewed {} {} of {}#2 read - commits - open - accepted q1",
+            fixture.pr,
+            sha('d'),
+            fixture.app
+        );
+        let mut table = fixture.run.table().expect("table");
+        let step = table.get_mut("s1").expect("s1");
+        (step.state, step.review) = (StepState::Done, Review::Agreed);
+        step.note = format!("left: a; {entry}; b, in step s2");
+        fixture.run.save_table(&table).expect("table");
+        let note = fixture.row("s1").note;
+        assert!(
+            note.contains("left: a") && !note.contains("accepted q1"),
+            "{note}"
+        );
+        fixture.refuses("it settles an issue step in review");
+
+        fixture.run.save_accepting(&table).expect("table");
+        assert!(fixture.row("s1").note.contains(&entry));
+        fixture.refuses("it settles an issue step in review");
+        table.get_mut("s1").expect("s1").note = "another".to_owned();
+        fixture.run.save_table(&table).expect("table");
+        let note = fixture.row("s1").note;
+        assert!(note.contains("another") && note.contains(&entry), "{note}");
+        let log = fs::read_to_string(fixture.dir().join("log.md")).unwrap_or_default();
+        assert!(!log.contains("answer: q1"), "{log}");
     }
 
     /// The issue closes with the last step that shares it, `clean` takes the

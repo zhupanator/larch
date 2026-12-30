@@ -240,6 +240,16 @@ pub fn rewritten(note: &str, text: &str) -> String {
     all(note).fold(own, |text, entry| with_note(&text, &entry.entry()))
 }
 
+/// `text`, a step's note about to be saved, with the entries of its `saved`
+/// note and no other.
+#[must_use]
+pub fn kept(saved: &str, text: &str) -> String {
+    if all(saved).eq(all(text)) {
+        return text.to_owned();
+    }
+    rewritten(saved, text)
+}
+
 /// `note` with `entries`. An entry of a merge at another head than the one
 /// once agreed on (#9788) is settled with them: this answer was about that
 /// very merge.

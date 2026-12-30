@@ -24,7 +24,7 @@ use larch_core::implement_epic::{
     operator_answers::{ACCEPT_UNREAD, says_accept_unread},
     ops::{Op, add, apply, remove, settled_effect},
     reviewed::{LastReading, Verdict},
-    table::{Step, StepKind, StepState, WaitingKind, WaitingRow, project_of},
+    table::{Review, Step, StepKind, StepState, WaitingKind, WaitingRow, project_of},
     timeline::is_full_sha,
     unreviewed::{self, Facts, Merge},
     utc_now,
@@ -51,7 +51,7 @@ pub fn settle_at(run: &Run, name: &str, pace: &Pace) -> Verb {
     let step = named_step(&run.table()?, name)?.clone();
     let settled_by = unreviewed::all(&step.note)
         .next()
-        .filter(|_| step.state.is_landed());
+        .filter(|_| step.state.is_landed() && step.review == Review::None);
     let mut lines = Vec::new();
     if let Some(entry) = settled_by {
         same_issue(&step)?;
@@ -330,7 +330,7 @@ fn answered(
             waiting::settle_recorded(&mut rows, reference, Some(ACCEPT_UNREAD), &now, &has)?;
         // The step first: a settle cut short finds its entry and writes the
         // rest, the question last.
-        run.save_table(&table)?;
+        run.save_accepting(&table)?;
         run.save_lists(&lists)?;
         log_missing(run, &logs, &row.since)?;
         for line in unreviewed::lines(named_step(&table, name)?) {

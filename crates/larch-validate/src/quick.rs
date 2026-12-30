@@ -451,8 +451,8 @@ fn goes_with(mark: &Mark, changed: &[String]) -> bool {
 /// measured with several quick runs at once.
 const ALL_PLACES: u32 = 16;
 
-/// How many places for test programs a quick run has beside others: they divide those of
-/// a validation, and each has at least what one program can take.
+/// How many places for test programs a quick run has beside others: they divide them, and
+/// each has at least what one program can take.
 fn places_of(runs: u32) -> u32 {
     (ALL_PLACES / runs.max(1)).max(TEST_THREADS)
 }

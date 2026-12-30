@@ -1115,7 +1115,9 @@ API, downloads, uploads and public release assets, have the same judge:
   of is refused.
 - Where `SSL_CERT_FILE` or `SSL_CERT_DIR` is set, and on every other system, the
   certificate must descend from a listed one: those that the two variables name,
-  otherwise the system's list.
+  or the system's list. A `SSL_CERT_DIR` that is set but empty names nothing, so
+  the system's list counts. Where no certificate can be loaded, no client is
+  built.
 
 The check covers the chain, the dates and the host name. Nothing switches it off,
 and nothing laxer follows a refusal: the server gets no request and no

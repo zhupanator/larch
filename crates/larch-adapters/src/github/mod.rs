@@ -184,9 +184,9 @@ pub struct OctocrabGitHubService {
 /// The GitHub service of a release command, with the two clients that only
 /// release assets need.
 ///
-/// Each client loads the system's certificates, which takes over a tenth of a
-/// second on a Mac, so other commands build [`OctocrabGitHubService`] alone. A
-/// release command builds all three before it changes anything.
+/// Other commands build [`OctocrabGitHubService`] alone: off a Mac, each client
+/// loads the system's certificates. A release command builds all three before it
+/// changes anything.
 pub struct OctocrabReleaseService {
     github: OctocrabGitHubService,
     /// Client for release-asset binary downloads. It omits the

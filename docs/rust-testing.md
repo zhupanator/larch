@@ -513,7 +513,9 @@ resolve DNS or contact a non-loopback address.
 Do not depend on an installed executable unless the test covers an approved
 executable compatibility boundary. The process adapter may invoke Git.
 `VendorProcessHarness` may invoke its Cargo-built fake vendors. Everything else
-uses `FakeProcessRunner`. Real Claude, Codex, Cursor, service credentials, and
+uses `FakeProcessRunner`. The tests of who judges GitHub's certificates
+(`crates/larch-adapters/src/github/certificates/tests.rs`) also call `openssl`, for
+an authority that is new for each run: LibreSSL 3.3 of macOS or OpenSSL 3. Real Claude, Codex, Cursor, service credentials, and
 remote endpoints belong only in explicit live-smoke runs.
 Tests that need vendor process timing use `VendorProcessHarness` with
 `TokioProcessRunner`. Never append the ambient `PATH`; a missing fake must fail

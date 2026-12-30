@@ -425,6 +425,85 @@ impl OctocrabGitHubService {
         }
     }
 
+    /// Dispatch a workflow, and return the id of the run that GitHub made for it.
+    ///
+    /// # Errors
+    /// Fails when GitHub refuses, or when its answer doesn't show whether it made a run.
+    pub async fn dispatch_workflow_run(
+        &self,
+        request: &WorkflowDispatchRequest,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<u64, GitHubActionsError> {
+        #[derive(Deserialize)]
+        struct Dispatched {
+            workflow_run_id: u64,
+        }
+        self.with_cancellation(cancellation, async move {
+            validate_selector(&request.workflow, "workflow")?;
+            validate_selector(&request.git_reference, "Git reference")?;
+            let _guard = self.mutation_lock.lock().await;
+            let route = format!(
+                "{}/actions/workflows/{}/dispatches",
+                repository_route(&request.repository),
+                encode_path_segment(&request.workflow)
+            );
+            let body = serde_json::json!({
+                "ref": request.git_reference,
+                "inputs": request.inputs,
+                "return_run_details": true,
+            });
+            let response = self
+                .client()
+                ._post(route, Some(&body))
+                .await
+                .map_err(|error| {
+                    self.error(GitHubActionsErrorKind::Transport, error.to_string())
+                })?;
+            if response.status() != StatusCode::OK {
+                return Err(self.status_error(response.status(), response.headers()));
+            }
+            let bytes = collect_bounded(
+                response.into_body(),
+                self.transport_policy().limits().body_bytes(),
+                GitHubActionsErrorKind::Response,
+            )
+            .await?;
+            let run: Dispatched = serde_json::from_slice(&bytes)
+                .map_err(|error| self.error(GitHubActionsErrorKind::Response, error.to_string()))?;
+            require_positive_id(run.workflow_run_id)?;
+            Ok(run.workflow_run_id)
+        })
+        .await
+    }
+
+    /// Ask GitHub to cancel a run. The run ends a while after that, so read it back.
+    ///
+    /// # Errors
+    /// Fails when GitHub refuses, as it does for a run that has ended.
+    pub async fn cancel_workflow_run(
+        &self,
+        repository: &GitHubRepositoryRef,
+        run_id: u64,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<GitHubMutationOutcome, GitHubActionsError> {
+        self.with_cancellation(cancellation, async move {
+            require_positive_id(run_id)?;
+            let _guard = self.mutation_lock.lock().await;
+            let route = format!(
+                "{}/actions/runs/{run_id}/cancel",
+                repository_route(repository)
+            );
+            match self.post_mutation(&route, StatusCode::ACCEPTED).await? {
+                MutationAttempt::Accepted => Ok(GitHubMutationOutcome::Accepted),
+                MutationAttempt::Uncertain(delay) => {
+                    wait_for_rate_limit(delay).await;
+                    Ok(GitHubMutationOutcome::Ambiguous)
+                }
+            }
+        })
+        .await
+    }
+
     async fn list_runs(
         &self,
         repository: &GitHubRepositoryRef,
@@ -1388,6 +1467,50 @@ mod tests {
                     .as_bytes(),
                 b"ZIP"
             );
+        });
+    }
+
+    #[test]
+    fn a_dispatched_run_is_named_and_can_be_cancelled() {
+        let runtime = crate::runtime::LarchRuntime::new().expect("runtime");
+        runtime.block_on(async {
+            let cancellation = crate::runtime::Cancellation::new();
+            let service = queued_service(vec![
+                response(200, "application/json", r#"{"workflow_run_id":7}"#),
+                response(204, "application/json", ""),
+                response(503, "application/json", ""),
+                response(202, "application/json", "{}"),
+                response(503, "application/json", ""),
+                response(409, "application/json", "{}"),
+            ]);
+            let request = WorkflowDispatchRequest {
+                repository: repository(),
+                workflow: "sign.yaml".to_owned(),
+                git_reference: "v1.2.3".to_owned(),
+                inputs: std::collections::BTreeMap::new(),
+            };
+            let run = service.dispatch_workflow_run(&request, &cancellation).await;
+            assert_eq!(run.expect("run"), 7);
+            for unknown in ["no run in the answer", "no clear answer"] {
+                service
+                    .dispatch_workflow_run(&request, &cancellation)
+                    .await
+                    .expect_err(unknown);
+            }
+            for expected in [
+                GitHubMutationOutcome::Accepted,
+                GitHubMutationOutcome::Ambiguous,
+            ] {
+                let outcome = service
+                    .cancel_workflow_run(&repository(), 7, &cancellation)
+                    .await
+                    .expect("cancel");
+                assert_eq!(outcome, expected);
+            }
+            service
+                .cancel_workflow_run(&repository(), 7, &cancellation)
+                .await
+                .expect_err("a run that has ended");
         });
     }
 

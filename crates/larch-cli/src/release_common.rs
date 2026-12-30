@@ -58,6 +58,14 @@ pub trait PostMergeReleaseServices {
 }
 
 impl ProductionReleaseServices {
+    /// Delete what a broken upload left in the draft of `tag`.
+    pub fn remove_unfinished_assets(&self, repo: &RepoSlug, tag: &str) -> Result<(), String> {
+        let transport = OctocrabReleaseTransport::new(&self.github, &self.cancellation);
+        self.runtime
+            .block_on(transport.remove_unfinished_assets(repo, tag))
+            .map_err(|error| error.to_string())
+    }
+
     pub fn new() -> Result<Self, String> {
         let cwd = env::current_dir().map_err(|error| error.to_string())?;
         let repository = GixRepository::discover(&cwd).map_err(|error| error.to_string())?;

@@ -35,6 +35,7 @@ fn repository(services: &ProductionReleaseServices) -> Result<RepoSlug, String> 
 
 impl Services for ProductionReleaseServices {
     fn release_is_draft(&self, tag: &str) -> Result<Option<bool>, String> {
+        self.remove_unfinished_assets(&repository(self)?, tag)?;
         self.release_operations(
             |operations, repo| {
                 self.runtime

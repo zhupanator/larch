@@ -72,8 +72,11 @@ pub const GIVER: &str = ".github/pull-request-checks";
 pub const PROOF_HEADS: &str = "receipt-proof/";
 
 /// How many tests one test program runs at a time, and all of them together.
+/// The two largest programs take 16 of the places. The other four are for programs that
+/// compute little and take long: with 16 places they started only when a large one had
+/// ended, and the step took 15 to 29 s longer on a Mac with 18 processors.
 pub const TEST_THREADS: u32 = 8;
-pub const ALL_TEST_THREADS: u32 = 16;
+pub const ALL_TEST_THREADS: u32 = 20;
 
 /// `fseventsd` past this many KiB stops a validation, and one below
 /// `RESUME_PERCENT` of it lets the next start.

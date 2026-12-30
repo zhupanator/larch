@@ -988,7 +988,15 @@ fn main_alone_saves_its_compile_state_and_compiles_like_a_pull_request() {
 
 #[test]
 fn only_the_main_publisher_saves_rust_dependency_caches() {
-    let ci = read(".github/workflows/ci.yaml") + &read(AFTER_MERGE) + &read(COVERAGE_BUILD);
+    let ci = [
+        ".github/workflows/ci.yaml",
+        AFTER_MERGE,
+        COVERAGE_BUILD,
+        FROM_NOTHING,
+        SHARD_TESTS,
+    ]
+    .map(read)
+    .concat();
     let publisher = read(".github/workflows/main-cache-publication.yaml");
     // Merges come faster than a new cache is made.
     assert!(publisher.contains("  cancel-in-progress: false\n"));
@@ -2116,18 +2124,24 @@ fn each_merge_starts_a_run_of_all_tests_built_from_nothing() {
         ],
     );
     for word in [
-        "\nconcurrency:",
+        "concurrency:",
         "continue-on-error",
         " if: ",
+        "exclude",
         "restore",
         "event_name",
         "|| true",
     ] {
         assert!(!workflow.contains(word), "{word}");
     }
+    assert_eq!(workflow.matches("permissions:").count(), 1);
     let mut wanted = Vec::new();
     for (id, name, role) in [
-        ("unit-programs", "unit programs", "programs\n      programs: unit"),
+        (
+            "unit-programs",
+            "unit programs",
+            "programs\n      programs: unit",
+        ),
         (
             "integration-programs",
             "integration programs",
@@ -2148,32 +2162,44 @@ fn each_merge_starts_a_run_of_all_tests_built_from_nothing() {
         );
         wanted.push(id.to_owned());
     }
-    for (build, job, counters, _) in SHARDS {
-        let id = job.to_owned();
-        let job = section(&workflow, &format!("\n  {id}:"));
-        let (_, matrix) = job.split_once("        shard: [").expect("matrix");
-        let (matrix, _) = matrix.split_once(']').expect("matrix");
-        let count = matrix.split(", ").count();
-        let whole = (1..=count).map(|n| n.to_string()).collect::<Vec<_>>();
-        assert_eq!(matrix, whole.join(", "), "{build}");
-        assert_contains_all(
-            &job,
-            &[
-                &format!("    needs: [{build}-programs]\n"),
-                "fail-fast: false\n",
-                "      COVERAGE_SHARD_INDEX: ${{ matrix.shard }}\n",
-                &format!("      COVERAGE_SHARD_COUNT: \"{count}\"\n"),
-                &format!("      COVERAGE_PROGRAMS: {build}\n"),
-                &format!("      COVERAGE_SHARD: {counters}-${{{{ matrix.shard }}}}\n"),
-            ],
-        );
-        let steps = if build == "unit" { "&" } else { "*" };
-        assert!(job.contains(&format!("    steps: {steps}shard-steps")));
-        wanted.push(id);
+    let ci = read(".github/workflows/ci.yaml");
+    let settings = |workflow: &str, heading: &str| {
+        let job = section(workflow, heading);
+        let (job, steps) = job.split_once("    steps: ").expect("steps");
+        let (_, settings) = job.split_once("    runs-on: ").expect("runner");
+        (settings.to_owned(), steps.trim_end().to_owned())
+    };
+    for (build, id, counters, _) in SHARDS {
+        let heading = format!("\n  {id}:");
+        // The runner, the partition and the environment are those of `CI`.
+        let (own, steps) = settings(&workflow, &heading);
+        assert_eq!(own, settings(&ci, &format!("\n  rust-full-{id}:")).0);
+        let name = counters.replace('-', " ");
+        assert!(section(&workflow, &heading).starts_with(&format!(
+            "\n    name: rust-full {name} ${{{{ matrix.shard }}}}\n    needs: [{build}-programs]\n    runs-on: "
+        )));
+        if build == "unit" {
+            let steps = steps
+                .lines()
+                .filter(|line| line.starts_with("      - ") || line.starts_with("        uses: "))
+                .collect::<Vec<_>>();
+            assert_eq!(
+                steps,
+                [
+                    "      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1",
+                    "      - uses: ./.github/actions/rust-toolchain",
+                    "      - uses: actions/setup-python@v6",
+                    "      - name: Start to install pre-commit for relevant-checks coverage",
+                    "      - uses: ./.github/actions/rust-test-programs",
+                    "      - name: Run this shard's tests",
+                    "        uses: ./.github/actions/rust-test-shard",
+                ]
+            );
+        } else {
+            assert_eq!(steps, "*shard-steps");
+        }
+        wanted.push(id.to_owned());
     }
-    assert!(section(&workflow, "\n  shards:").contains(
-        "programs: ${{ env.COVERAGE_PROGRAMS }}\n          fetched: none\n      - name: Run this shard's tests\n        uses: ./.github/actions/rust-test-shard"
-    ));
     let ids = jobs(&workflow).into_iter().map(|(id, _)| id);
     assert_eq!(ids.collect::<Vec<_>>(), wanted);
 }
@@ -2337,6 +2363,25 @@ fn a_red_shard_lists_its_failed_tests() {
         fs::read_to_string(folder.path().join("failed-tests.tsv")).expect("list"),
         "larch-cli\tsome::test\nlarch-cli::integration\tother::test\n\
          larch-core\tfourth\nlarch-lint\tthird\n"
+    );
+
+    // A red shard keeps the list, and no failure is swallowed on the way.
+    let tests = read(SHARD_TESTS);
+    assert!(!tests.contains("continue-on-error") && !tests.contains("|| true"));
+    assert_eq!(
+        tests
+            .matches("      run: |\n        set -euo pipefail\n")
+            .count(),
+        3
+    );
+    assert_contains_all(
+        &tests,
+        &[
+            "    - name: Run this shard's tests\n      shell: bash\n",
+            "    - name: Name the heavy unit tests\n      if: env.COVERAGE_PROGRAMS == 'unit'\n",
+            "    - name: List the failed tests\n      if: failure()\n",
+            "      if: failure()\n      with:\n        name: failed-tests-${{ env.COVERAGE_SHARD }}\n        path: ${{ runner.temp }}/failed-tests.tsv\n",
+        ],
     );
 
     // Without a summary the run was cut short, and its rows say nothing.

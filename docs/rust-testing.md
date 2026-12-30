@@ -757,7 +757,7 @@ follows:
   that is not enough. The action `rust-test-programs` checks its commit and
   checksums. Each cell then runs, with the action `rust-test-shard`, one `--partition slice:N/COUNT` of the archive's
   tests and uploads its coverage counters. In
-  `rust-full-report-programs` the same action joins the three archives, and fails
+  `rust-full-report-programs` the action `rust-test-programs` joins the three archives, and fails
   when a target of the workspace that has tests is in no archive or in two. That
   job works beside the shards and prepares the last one, `rust-coverage`: it
   keeps the sections with the coverage map of each program, LLVM's two programs,
@@ -840,8 +840,9 @@ nothing and runs all of them, in the same shards, to show a fault of
 [main's compile state](linting.md). It makes no coverage report and scans nothing.
 
 - No merge and no check waits for it.
-- A red one makes `main` red until a later one is green. `larch ci main-health`
-  doesn't read it yet, so look at it as well.
+- By the rule of this repository, a red one makes `main` red until a later one is
+  green. No program checks that yet: `larch ci main-health` reads `CI` alone, so
+  look at both runs.
 - Each commit has a run of its own, and the next merge cancels none.
 - A red shard uploads `failed-tests-<shard>` here too.
 - To see that it finds a fault, start it by hand on a branch that has one.

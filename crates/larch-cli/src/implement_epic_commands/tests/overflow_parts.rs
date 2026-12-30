@@ -733,20 +733,25 @@ pub(in crate::implement_epic_commands::tests) mod overflow_parts_tests {
     /// A part comment, `77`, of somebody who may not write the epic.
     fn add_strangers_part(world: &World) {
         let epic = epic(world);
-        let mut state = world.forge.state();
-        let issue = state.issues.get_mut(&epic).expect("epic");
-        issue.comments.push(Comment {
-            id: "77".to_owned(),
-            author: "stranger".to_owned(),
-            author_id: String::new(),
-            trusted: false,
-            body: format!(
-                "{}\nnot ours\n```text\nx\n```\n",
-                parts::part_marker("state", 1, 1)
-            ),
-            created_at: String::new(),
-            system: false,
-        });
+        world
+            .forge
+            .state()
+            .issues
+            .get_mut(&epic)
+            .expect("epic")
+            .comments
+            .push(Comment {
+                id: "77".to_owned(),
+                author: "stranger".to_owned(),
+                author_id: String::new(),
+                trusted: false,
+                body: format!(
+                    "{}\nnot ours\n```text\nx\n```\n",
+                    parts::part_marker("state", 1, 1)
+                ),
+                created_at: String::new(),
+                system: false,
+            });
     }
 
     fn continuation(lines: usize, width: usize) -> String {

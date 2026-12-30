@@ -579,13 +579,33 @@ fn a_build_reads_the_compile_state_of_main_and_can_do_without() {
             "restore-keys: ${{ steps.main-cache-keys.outputs.compile-state }}${{ inputs.programs }}-",
         ],
     );
+    let clippy = read(".github/workflows/ci.yaml");
+    let clippy = section(&clippy, "\n  rust-lint:");
+    let state = clippy
+        .split("\n      - ")
+        .find(|step| step.contains("id: state\n"))
+        .expect("restore step for Clippy");
     assert_contains_all(
-        &build,
+        state,
         &[
-            "        if: steps.state.outcome != 'skipped'\n",
+            "if: env.RUST_CI_MODE == 'full' && github.event_name == 'pull_request'\n",
+            "timeout-minutes: 1\n",
+            "continue-on-error: true\n",
+            "uses: actions/cache/restore@",
+            "restore-keys: ${{ steps.main-cache-keys.outputs.compile-state }}clippy-",
+        ],
+    );
+    for job in [&build, &clippy] {
+        assert!(job.contains(
+            "uses: ./.github/actions/check-compile-state\n        if: steps.state.outcome != 'skipped'\n"
+        ));
+    }
+    assert_contains_all(
+        &read(".github/actions/check-compile-state/action.yaml"),
+        &[
             "sha256sum --check --strict --quiet SHA256SUMS \\\n",
             "wc -l)\" = \"$(wc -l < SHA256SUMS)\"); then\n",
-            "            rm -rf -- \"$state\"\n",
+            "          rm -rf -- \"$state\"\n",
         ],
     );
     let action = read(".github/actions/rust-coverage/action.yaml");
@@ -614,7 +634,7 @@ fn a_build_reads_the_compile_state_of_main_and_can_do_without() {
 /// An unstable part of the compiler may build nothing that ships, and a hang or a
 /// crash of it ends in the second build.
 #[test]
-fn only_the_builds_of_test_programs_use_the_parallel_front_end() {
+fn only_the_builds_of_test_programs_and_clippy_use_the_parallel_front_end() {
     let path = ".github/actions/rust-coverage/action.yaml";
     let action = read(path);
     let programs = section(&action, "\n        compile_and_archive_programs() (");
@@ -625,8 +645,14 @@ fn only_the_builds_of_test_programs_use_the_parallel_front_end() {
             "RUSTC_BOOTSTRAP=1 exec timeout --signal=KILL 240 \"$@\" -Zthreads=%s -Zallow-features=",
         ],
     );
-    for word in ["RUSTC_BOOTSTRAP", "-Zthreads"] {
+    let clippy = read(".github/actions/rust-clippy/action.yaml");
+    assert!(clippy.contains(
+        "*clippy-driver) RUSTC_BOOTSTRAP=1 exec \"$@\" -Zthreads=8 -Zallow-features= -Fstable-features ;;\n"
+    ));
+    assert!(clippy.contains("timeout --signal=KILL 300 \"${checks[@]}\"\n"));
+    for word in ["RUSTC_BOOTSTRAP=", "-Zthreads"] {
         assert_eq!(action.matches(word).count(), 1);
+        assert_eq!(clippy.matches(word).count(), 1);
     }
     for other in [
         "Makefile",
@@ -637,6 +663,129 @@ fn only_the_builds_of_test_programs_use_the_parallel_front_end() {
         let text = read(other);
         assert!(!text.contains("RUSTC_BOOTSTRAP") && !text.contains("-Zthreads"));
     }
+}
+
+/// Runs the step of the rust-clippy action in `root` with a `make` that fails as
+/// often as told, and gives its success and what each run of `make` saw. That
+/// `make` starts Clippy's driver as Cargo does, which writes its arguments to
+/// `driver` and leaves something in the incremental folder.
+fn clippy_runs(
+    root: &Path,
+    publish: bool,
+    with_state: bool,
+    failures: usize,
+) -> (bool, Vec<String>) {
+    let bin = root.join("bin");
+    fs::create_dir(&bin).expect("bin");
+    if with_state {
+        fs::create_dir_all(root.join(".cache/larch-compile-state/incremental/old")).expect("state");
+    }
+    executable(
+        &bin.join("make"),
+        &format!(
+            "#!/bin/bash\necho \"$CARGO_INCREMENTAL ${{RUSTC_WRAPPER:+parallel }}$(ls target/debug/incremental 2>/dev/null || true)\" >> runs\n\
+             $RUSTC_WRAPPER bin/clippy-driver rustc\n\
+             [ \"$(wc -l < runs)\" -gt {failures} ]\n"
+        ),
+    );
+    executable(
+        &bin.join("cargo"),
+        "#!/bin/bash\n[ \"$*\" = 'clean --workspace' ]\n",
+    );
+    executable(
+        &bin.join("clippy-driver"),
+        "#!/bin/bash\necho \"${RUSTC_BOOTSTRAP-stable} $*\" >> driver\n\
+         [ -f target ] || { mkdir -p target/debug/incremental && echo new > target/debug/incremental/new; }\n",
+    );
+    // macOS has none.
+    executable(&bin.join("timeout"), "#!/bin/bash\nshift 2\nexec \"$@\"\n");
+    let path = std::env::var_os("PATH").expect("PATH");
+    let paths = std::iter::once(bin).chain(std::env::split_paths(&path));
+    let script = step_script(
+        ".github/actions/rust-clippy/action.yaml",
+        "Check the formatting and run Clippy",
+    );
+    let output = isolated("bash", root)
+        .args(["-c", &script])
+        .current_dir(root)
+        .env("PATH", std::env::join_paths(paths).expect("PATH"))
+        .env("HOME", root)
+        .env("RUNNER_TEMP", root)
+        .env("PUBLISH_STATE", publish.to_string())
+        .env("CARGO_INCREMENTAL", "0")
+        .output()
+        .expect("run Clippy step");
+    let runs = fs::read_to_string(root.join("runs")).expect("runs");
+    (
+        output.status.success(),
+        runs.lines().map(|run| run.trim_end().to_owned()).collect(),
+    )
+}
+
+/// What Clippy finds stays red, and a good change doesn't turn red by the state.
+#[test]
+fn clippy_checks_again_from_nothing_after_a_failure() {
+    let runs = |with_state, failures| {
+        let root = tempfile::tempdir().expect("directory");
+        let runs = clippy_runs(root.path(), false, with_state, failures);
+        let driver = fs::read_to_string(root.path().join("driver")).expect("driver");
+        let parallel = "1 rustc -Zthreads=8 -Zallow-features= -Fstable-features";
+        let expected = [parallel, "stable rustc"];
+        assert_eq!(driver.lines().collect::<Vec<_>>(), expected[..runs.1.len()]);
+        runs
+    };
+    assert_eq!(runs(true, 0), (true, vec!["1 parallel old".into()]));
+    assert_eq!(runs(false, 0), (true, vec!["0 parallel".into()]));
+    let twice = vec!["1 parallel old".into(), "0".into()];
+    assert_eq!(runs(true, 1), (true, twice.clone()));
+    assert_eq!(runs(true, 2), (false, twice));
+
+    // A state that can't be moved to its place, since a file is in the way.
+    let root = tempfile::tempdir().expect("directory");
+    fs::write(root.path().join("target"), "").expect("file");
+    let (_, seen) = clippy_runs(root.path(), false, true, 0);
+    assert_eq!(seen, ["0"]);
+}
+
+/// The state that main saves holds nothing but what rustc remembers, and a pull
+/// request's check starts from it with the same flags and settings.
+#[test]
+fn clippy_starts_from_the_state_that_main_published() {
+    let main = tempfile::tempdir().expect("directory");
+    let published = clippy_runs(main.path(), true, false, 0);
+    assert_eq!(published, (true, vec!["1 parallel".into()]));
+    let state = main.path().join(".cache/larch-compile-state");
+    let mut names: Vec<_> = fs::read_dir(&state)
+        .expect("state")
+        .map(|entry| entry.expect("entry").file_name())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["SHA256SUMS", "incremental"]);
+
+    let pull = tempfile::tempdir().expect("directory");
+    fs::create_dir(pull.path().join(".cache")).expect("cache");
+    fs::rename(&state, pull.path().join(".cache/larch-compile-state")).expect("restore");
+    let whole = step_script(
+        ".github/actions/check-compile-state/action.yaml",
+        "Remove a compile state that is not whole",
+    );
+    let check = isolated("bash", pull.path())
+        .args(["-c", &whole])
+        .env("HOME", pull.path())
+        .status();
+    assert!(check.expect("check").success());
+    let checked = clippy_runs(pull.path(), false, false, 0);
+    assert_eq!(checked, (true, vec!["1 parallel new".into()]));
+    let driver = |root: &Path| fs::read_to_string(root.join("driver")).expect("driver");
+    assert_eq!(driver(main.path()), driver(pull.path()));
+    // One action holds the settings of both.
+    assert_contains_all(
+        &read(".github/actions/rust-clippy/action.yaml"),
+        &[
+            "        CARGO_PROFILE_DEV_DEBUG: \"0\"\n        CARGO_PROFILE_TEST_DEBUG: \"0\"\n",
+            "        unset CARGO_PROFILE_TEST_OPT_LEVEL\n",
+        ],
+    );
 }
 
 /// rustc uses main's compile state only for a build with the same settings.
@@ -651,7 +800,7 @@ fn main_alone_saves_its_compile_state_and_compiles_like_a_pull_request() {
             "cancel-in-progress: false\n",
             "permissions:\n  contents: read\n",
             "    if: github.ref == 'refs/heads/main'\n",
-            "if: github.ref == 'refs/heads/main' && steps.build.outcome == 'success'\n        uses: actions/cache/save@",
+            "if: github.ref == 'refs/heads/main' && (steps.build.outcome == 'success' || steps.clippy.outcome == 'success')\n        uses: actions/cache/save@",
             // Post-merge checks read every run of a push to main.
             "        timeout-minutes: 15\n        continue-on-error: true\n",
         ],
@@ -991,6 +1140,12 @@ fn isolated(program: &str, directory: &Path) -> std::process::Command {
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_NOSYSTEM", "1");
     command
+}
+
+fn executable(program: &Path, text: &str) {
+    fs::write(program, text).expect("program");
+    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    fs::set_permissions(program, mode).expect("mode");
 }
 
 fn git(directory: &Path, arguments: &[&str]) -> String {
@@ -1772,14 +1927,10 @@ fn the_toolchain_is_installed_beside_other_steps() {
         ("cargo", ""),
         ("timeout", "shift 2; exec \"$@\""),
     ] {
-        let program = bin.join(name);
-        fs::write(
-            &program,
-            format!("#!/bin/sh\necho {name} $* >> calls\n{does}\n"),
-        )
-        .expect("program");
-        let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
-        fs::set_permissions(&program, mode).expect("mode");
+        executable(
+            &bin.join(name),
+            &format!("#!/bin/sh\necho {name} $* >> calls\n{does}\n"),
+        );
     }
     let file = |name: &str| folder.path().join(name);
     fs::write(

@@ -19,6 +19,8 @@ pub struct FakeHost {
     signalled: Rc<RefCell<BTreeSet<u32>>>,
     answer: RefCell<Option<Answer>>,
     pub asked: RefCell<Vec<String>>,
+    /// The directory of each of them.
+    pub places: RefCell<Vec<PathBuf>>,
     /// The settings given to the last program.
     pub env: RefCell<Vec<(String, String)>>,
     /// Whether the last program may sign in.
@@ -187,6 +189,7 @@ impl FakeHost {
     fn reply(&self, step: &Step) -> (Option<i32>, String) {
         let line = step.argv.join(" ");
         self.asked.borrow_mut().push(line.clone());
+        self.places.borrow_mut().push(step.cwd.clone());
         self.env.borrow_mut().clone_from(&step.env);
         self.signs_in.set(step.signs_in);
         assert!(!step.signs_in || step.argv[0] != "make", "{line}");

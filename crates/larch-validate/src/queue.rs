@@ -9,6 +9,7 @@
 //!   frees the lock when the worker ends in any way, so no pid is ever trusted.
 //! - `status`: the result, written whole and once. Its first word is `PASS`,
 //!   `FAIL` or `MACHINE`.
+//! - `clone`: the clone in whose folder the validation runs, see `trees.rs`.
 //! - `askers/`: the clone, branch and settings of each asker.
 //! - `wanted`: the identity it has now, if its asker went on to a later commit.
 //! - `class`: its `Class` as a number, and when it was asked. A request without it is
@@ -124,10 +125,22 @@ pub fn write_whole(path: &Path, text: &str) -> Result<(), String> {
         .map_err(|error| format!("{}: {error}", path.display()))
 }
 
-/// The larch-validate of the later commit that a request is for now, in its
-/// directory. The one in the clone can be built anew before the turn comes.
+/// The larch-validate of the commit that a request is for, in its directory. The one
+/// in the clone can be built anew before the turn comes.
 pub fn program_of(identity: &str) -> String {
     format!("larch-validate-{identity}")
+}
+
+/// Give `request` this process's program as the one of `identity`. The worker can be
+/// running the one that is there, so it gets another file.
+pub fn hand_program(request: &Request, identity: &str) -> Result<PathBuf, String> {
+    let program = request.path(&program_of(identity));
+    let new = request.path("program.new");
+    std::env::current_exe()
+        .and_then(|myself| fs::copy(myself, &new))
+        .and_then(|_| fs::rename(&new, &program))
+        .map_err(|error| format!("{}: {error}", program.display()))?;
+    Ok(program)
 }
 
 fn open_lock(path: &Path) -> Result<File, String> {
@@ -277,6 +290,24 @@ impl Queue {
         Ok(None)
     }
 
+    /// Whether a validation of `clone` waits or runs. The caller holds `lock`.
+    pub fn has_live_of(&self, clone: &Path) -> Result<bool, String> {
+        for request in self.requests()? {
+            if request.status().is_some() || !request.is_alive()? {
+                continue;
+            }
+            match fs::read_to_string(request.path("clone")) {
+                Ok(of) if Path::new(&of) == clone => return Ok(true),
+                Err(error) if error.kind() != ErrorKind::NotFound => {
+                    return Err(format!("{}: {error}", request.directory.display()));
+                }
+                // Without it, it is of an older larch-validate, or no validation.
+                _ => {}
+            }
+        }
+        Ok(false)
+    }
+
     /// Add a request that is asked `now`. The caller holds `lock`, and gives the
     /// returned `alive` lock to the worker it starts.
     pub fn add(&self, identity: &str, class: Class, now: u64) -> Result<(Request, File), String> {
@@ -331,12 +362,14 @@ impl Queue {
 
     /// The request of `asker` alone that waits, made one for `identity`: a clone
     /// went on to a later commit of its branch. It keeps its place and its worker,
-    /// and has the more urgent class of the two. The caller holds `lock`.
+    /// and has the more urgent class of the two. `give` hands it what the later commit
+    /// needs; when that fails it stays the earlier one's. The caller holds `lock`.
     pub fn renewed(
         &self,
         asker: &str,
         identity: &str,
         class: Class,
+        give: &dyn Fn(&Request) -> Result<(), String>,
     ) -> Result<Option<Request>, String> {
         for old in self.requests()? {
             if old.status().is_none()
@@ -344,10 +377,8 @@ impl Queue {
                 && old.is_only_of(asker)
                 && old.is_alive()?
             {
-                let program = old.path(&program_of(identity));
-                std::env::current_exe()
-                    .and_then(|myself| fs::copy(myself, &program))
-                    .map_err(|error| format!("{}: {error}", program.display()))?;
+                hand_program(&old, identity)?;
+                give(&old)?;
                 // First, so that no repair is ever left with too low a class.
                 old.raise(class)?;
                 write_whole(&old.path("wanted"), identity)?;
@@ -772,7 +803,11 @@ mod tests {
         request.raise(Class::Urgent).expect("raised");
         assert_eq!(request.class(), Some((Class::Urgent, 7)));
         request.raise(Class::Validation).expect("kept");
-        let renewed = |class| queue.renewed("mine", "x", class).expect("renewed");
+        let renewed = |class| {
+            queue
+                .renewed("mine", "x", class, &|_| Ok(()))
+                .expect("renewed")
+        };
         assert!(renewed(Class::Heavy).is_some());
         assert_eq!(request.class(), Some((Class::Urgent, 7)));
         assert!(renewed(Class::Repair).is_some());
@@ -791,7 +826,12 @@ mod tests {
         let (_home, queue) = queue();
         let (request, _alive) = add(&queue, Class::Validation, 0);
         ask(&request, "1", "mine");
-        let later = queue.renewed("mine", "later", Class::Validation);
+        // Whatever fails on the way, it stays the earlier one's.
+        let fails = |_: &Request| Err("no space".to_owned());
+        let why = queue.renewed("mine", "later", Class::Validation, &fails);
+        assert_eq!(why, Err("no space".to_owned()));
+        assert!(!request.path("wanted").exists());
+        let later = queue.renewed("mine", "later", Class::Validation, &|_| Ok(()));
         let later = later.expect("renewed").expect("the one that waits");
         let turn = || Ok(Turn::Begun("later".to_owned()));
         assert_eq!(queue.turn(&request, 0), turn());
@@ -811,10 +851,13 @@ mod tests {
         ask(&request, "1", "mine");
         let (other, _other_alive) = queue.add("other", Class::Validation, 0).expect("other");
         ask(&other, "2", "another");
-        assert_eq!(queue.renewed("a third", "two", Class::Validation), Ok(None));
+        assert_eq!(
+            queue.renewed("a third", "two", Class::Validation, &|_| Ok(())),
+            Ok(None)
+        );
 
         let renewed = queue
-            .renewed("mine", "two", Class::Validation)
+            .renewed("mine", "two", Class::Validation, &|_| Ok(()))
             .expect("renewed");
         let renewed = renewed.expect("the one that waits");
         assert_eq!(renewed.directory, request.directory);
@@ -824,12 +867,12 @@ mod tests {
         assert_eq!(queue.live("two"), Ok(Some(renewed)));
         // And back again.
         queue
-            .renewed("mine", "one", Class::Validation)
+            .renewed("mine", "one", Class::Validation, &|_| Ok(()))
             .expect("renewed");
         assert_eq!(queue.live("one"), Ok(Some(request.clone())));
         assert_eq!(queue.turn(&request, 0), Ok(Turn::Begun("one".to_owned())));
         assert_eq!(
-            queue.renewed("mine", "two", Class::Validation),
+            queue.renewed("mine", "two", Class::Validation, &|_| Ok(())),
             Ok(None),
             "it has begun"
         );
@@ -843,7 +886,7 @@ mod tests {
         let (request, alive) = queue.add("one", Class::Validation, 0).expect("one");
         let renewed = || {
             queue
-                .renewed("mine", "two", Class::Validation)
+                .renewed("mine", "two", Class::Validation, &|_| Ok(()))
                 .expect("renewed")
                 .is_some()
         };

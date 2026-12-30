@@ -167,7 +167,7 @@ lint-only:
 # Validation of a commit on the Mac (docs/validate.md). For larch development
 # only. The driver uses the standard library alone, so rustc builds it in
 # seconds, and the linters wait for no Cargo build.
-.PHONY: validate validate-watch-worker validate-wait validate-quick validate-tools validate-linters heavy quick
+.PHONY: validate validate-clean validate-watch-worker validate-wait validate-quick validate-tools validate-linters heavy quick
 VALIDATE_PINS := crates/larch-validate/src/pins.rs .github/workflows/requirements-lint.txt .github/workflows/requirements-agent-linters.txt
 # One directory for each set of versions, so that no version replaces another.
 VALIDATE_TOOLS = $(HOME)/.cache/larch-validate/tools/$$(cat $(VALIDATE_PINS) | cksum | cut -d' ' -f1)
@@ -206,6 +206,10 @@ validate-wait: $(VALIDATE_DRIVER)
 
 validate-tools: $(VALIDATE_DRIVER)
 	@$(VALIDATE_RUN) tools
+
+# Removes the folder in which this clone's validations run, with its build.
+validate-clean: $(VALIDATE_DRIVER)
+	@$(VALIDATE_RUN) heavy --clean validate-clean 60 $(VALIDATE_DRIVER) clean $(if $(LARCH_VALIDATE_STATE),"$(LARCH_VALIDATE_STATE)")
 
 # For use while working. It gives no receipt.
 validate-quick: $(VALIDATE_DRIVER)

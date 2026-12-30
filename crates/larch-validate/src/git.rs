@@ -57,7 +57,7 @@ impl<'a> Git<'a> {
         self.host.capture(&step)
     }
 
-    fn git(&self, arguments: &[&str]) -> Result<String, String> {
+    pub fn git(&self, arguments: &[&str]) -> Result<String, String> {
         match self.ask("git", arguments)? {
             (Some(0), text) => Ok(text.trim_end().to_owned()),
             (_, text) => Err(format!("git {} failed: {}", arguments[0], text.trim())),
@@ -196,10 +196,6 @@ impl<'a> Git<'a> {
         let files = self.git(&["ls-files", "-z"])?;
         let names = files.split_terminator('\0');
         Ok(names.map(ToOwned::to_owned).collect())
-    }
-
-    pub fn remote_url(&self) -> Result<String, String> {
-        self.git(&["remote", "get-url", REMOTE])
     }
 
     /// Where the commits that a push of `head` would add begin. It needs no fetch: an

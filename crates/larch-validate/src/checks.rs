@@ -745,7 +745,7 @@ esac
         let own = own_compiler().join(" ");
         let build = format!("test -p a b {own} --no-run\n");
         let tests = format!("test -p a b {own} -- --exact\n");
-        let again = if FRONT_END_THREADS > 0 { &build } else { "" };
+        let again = if FRONT_END_THREADS != 0 { &build } else { "" };
         for (body, code, calls) in [
             (
                 "case $* in *--exact) exit 7 ;; esac",
@@ -947,7 +947,9 @@ esac
             };
             let (code, said) = host.capture(&step).expect("an end");
             assert_eq!(code, Some(0), "{said}");
-            said
+            // The folder of a validation has the driver's name in its own path.
+            let root = root.canonicalize().expect("a directory");
+            said.replace(&root.display().to_string(), ".")
         };
         for (target, class) in [
             ("rust-lint", "larch-validate shared -- "),

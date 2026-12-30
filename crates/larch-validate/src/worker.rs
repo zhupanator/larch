@@ -20,6 +20,7 @@ use crate::report;
 use crate::run::{End, Failure, Report, Run, is_its_own, memory_kib};
 use crate::sets::{Tests, left_out};
 use crate::suite::{Suite, Unlisted};
+use crate::trees;
 
 /// Exists while the machine is not fit for a validation, with the reason.
 const HOLD: &str = "hold";
@@ -48,6 +49,9 @@ pub struct Worker<'a> {
     pub host: &'a dyn Host,
     pub queue: &'a Queue,
     pub request: Request,
+    /// Where it was asked, by a clone that can go on to something else.
+    pub clone: PathBuf,
+    /// The folder of the clone in which everything runs, see `trees.rs`.
     pub root: PathBuf,
     pub wanted: Checkout,
     pub settings: Settings,
@@ -128,7 +132,8 @@ impl Worker<'_> {
         }
         self.start_checks(&status);
         if status.starts_with("PASS") {
-            match self.git().prune(&self.wanted) {
+            // Another validation of the clone can have the folder by now.
+            match self.of_clone().prune(&self.wanted) {
                 Ok(0) => {}
                 Ok(count) => self.progress(&format!("removed {count} old receipts")),
                 Err(why) => self.progress(&format!("removed no old receipts: {why}")),
@@ -156,7 +161,7 @@ impl Worker<'_> {
                 self.progress(&format!("no check of #{number}, since there is no pass"));
                 continue;
             }
-            let started = report::start(&self.git(), number, &self.wanted.commit);
+            let started = report::start(&self.of_clone(), number, &self.wanted.commit);
             self.progress(&started.map_or_else(
                 |why| format!("the check of #{number} was not started: {why}"),
                 |()| format!("started the check of #{number}"),
@@ -168,15 +173,24 @@ impl Worker<'_> {
         Git::new(self.host, &self.root)
     }
 
+    fn of_clone(&self) -> Git<'_> {
+        Git::new(self.host, &self.clone)
+    }
+
     /// `found` gets what is seen of `fseventsd` before the checks.
     fn validate(&self, found: &mut Option<Result<Look, String>>) -> Result<String, Stop> {
         let mut paused = 0;
         self.wait_for_turn(&mut paused)?;
+        for line in trees::remove_left(self.queue) {
+            self.progress(&line);
+        }
         let look = fsevents::look(self.host);
         self.progress(&fsevents::line(None, &look));
         *found = Some(look);
         let began = self.host.now();
         for attempt in 0..=MACHINE_RETRIES {
+            // Also after a pause, in which nothing was looked at.
+            self.take_tree().map_err(Stop::Broken)?;
             match self.attempt(began) {
                 Err(Stop::Machine(why)) => {
                     write_whole(&self.queue.root.join(HOLD), &why)?;
@@ -186,12 +200,37 @@ impl Worker<'_> {
                     }
                     self.pause(&why, &mut paused)?;
                 }
-                ended => return ended,
+                Err(ended) => return Err(ended),
+                Ok(how) => {
+                    match trees::remove_old_build(self.queue, &self.clone) {
+                        Ok(false) => {}
+                        Ok(true) => self.progress("removed the old build in the clone"),
+                        Err(why) => self.progress(&why),
+                    }
+                    return Ok(how);
+                }
             }
         }
         Err(Stop::Failed(
             "the attempts ended without a result".to_owned(),
         ))
+    }
+
+    /// Bring the folder to the commit, now that nobody else has the turn.
+    fn take_tree(&self) -> Result<(), String> {
+        let program = std::env::current_exe().map_err(|error| error.to_string())?;
+        let commit = &self.wanted.commit;
+        if let Some(why) = trees::prepare(
+            self.host,
+            self.queue,
+            &self.clone,
+            &self.request,
+            commit,
+            &program,
+        )? {
+            self.progress(&format!("made the folder's repository anew: {why}"));
+        }
+        Ok(())
     }
 
     /// Use the receipt of the tree, or do every check and publish one.
@@ -304,10 +343,9 @@ impl Worker<'_> {
             _ => String::new(),
         };
         let commit = &self.wanted.commit;
-        let tests = self.settings.tests;
-        let (wait, again) = (tests.call("validate-wait"), tests.call("validate"));
+        let (folder, again) = (self.root.display(), self.settings.tests.call("validate"));
         Err(Stop::Failed(format!(
-            "the checkout was edited during the validation, so nothing is known of {commit}. Leave it alone until `{wait}` has answered, and run `{again}` again: {why}{also}"
+            "{folder} was edited during the validation, so nothing is known of {commit}. It is for validations alone; run `{again}` again: {why}{also}"
         )))
     }
 
@@ -610,6 +648,8 @@ mod tests {
 
     struct Scene {
         _home: Home,
+        clone: PathBuf,
+        /// Its folder, where the checks have to run.
         root: PathBuf,
         queue: Queue,
         request: Request,
@@ -667,14 +707,23 @@ mod tests {
                     format!("{COMMIT}\trefs/larch-validated/v1-all/{TREE}\n")
                 }
                 _ if line.ends_with("^{tree}") => TREE.to_owned(),
-                _ if line.starts_with("git rev-parse") => COMMIT.to_owned(),
+                _ if line.starts_with("git rev-parse") || line.ends_with(" rev-parse HEAD") => {
+                    COMMIT.to_owned()
+                }
                 _ => String::new(),
             };
             Some((Some(0), text))
         });
-        let root = home.path().to_owned();
+        let clone = home.path().join("clone");
+        fs::create_dir(&clone).expect("a clone");
+        let root = trees::tree(&queue, &clone);
+        fs::create_dir_all(root.join(".git")).expect("a repository");
+        let mark = root.with_file_name("clone");
+        fs::write(mark, clone.display().to_string()).expect("its mark");
+        fs::write(request.path(&format!("origin-{COMMIT}")), "x\nx\n").expect("its remote");
         Scene {
             _home: home,
+            clone,
             root,
             queue,
             request,
@@ -688,6 +737,7 @@ mod tests {
             host: &scene.host,
             queue: &scene.queue,
             request: scene.request.clone(),
+            clone: scene.clone.clone(),
             root: scene.root.clone(),
             wanted: Checkout {
                 commit: COMMIT.to_owned(),
@@ -728,6 +778,12 @@ mod tests {
         };
         assert_eq!(of("gitleaks detect --source .", &format!("..{COMMIT}")), 2);
         assert_eq!(of("git archive \"$2\"", COMMIT), 2);
+        // Nothing in the clone, but what comes after the turn: the next one may have the folder.
+        let places = scene.host.places.borrow();
+        let after = at("gh pr list").expect("the receipts are looked through");
+        assert!(after > push);
+        assert!(!places[..after].contains(&scene.clone));
+        assert!(!places[after..].contains(&scene.root));
     }
 
     #[test]
@@ -744,7 +800,9 @@ mod tests {
         // It keeps its turn, and no third commit takes it.
         assert!(scene.request.path("began").exists());
         assert_eq!(
-            scene.queue.renewed("mine", "third", Class::Validation),
+            scene
+                .queue
+                .renewed("mine", "third", Class::Validation, &|_| Ok(())),
             Ok(None)
         );
     }
@@ -990,8 +1048,9 @@ mod tests {
             let status = result(&scene, false);
             let case = format!("{edit}, {fails}, {receipt}: {status}");
             let same = ["a profile", "none"].contains(&edit);
-            let told = "FAIL the checkout was edited during the validation";
-            assert_eq!(status.starts_with(told), !same, "{case}");
+            let told = "was edited during the validation";
+            let edited = status.starts_with("FAIL ") && status.contains(told);
+            assert_eq!(edited, !same, "{case}");
             assert_eq!(status.starts_with("PASS"), same && !fails, "{case}");
             assert_eq!(status.contains(" failed, see "), fails, "{case}");
             let pushed = scene.host.was_asked("git push");

@@ -91,7 +91,8 @@ if [ -d /private/tmp ]; then
     rm -rf "$PRIVATE_TOKEN"
 fi
 
-UNRELATED="$REPO_ROOT/not-a-session-root"
+# Not below the checkout, which can itself lie below /tmp.
+UNRELATED="/not-a-session-root"
 
 rc=0
 "${TOKEN_CLI[@]}" lane-report --dir "$UNRELATED" >/dev/null 2>&1 || rc=$?

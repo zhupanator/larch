@@ -24,6 +24,7 @@ mod run;
 mod sets;
 mod suite;
 mod tools;
+mod trees;
 mod worker;
 
 use std::cell::Cell;
@@ -85,6 +86,7 @@ fn dispatch(arguments: &[String]) -> Result<(), String> {
         "check" => report::check(&machine, &root, rest)?,
         "recall" => report::recall(&machine, &root)?,
         "worker" => work(&root, rest)?,
+        "clean" => println!("{}", clean(&root, rest)?),
         "record" => suite::record(rest)?,
         _ => return Err(format!("unknown command {verb}")),
     }
@@ -329,22 +331,24 @@ fn start(host: &Machine, root: &Path, options: &Options) -> Result<(), String> {
     // The worker reads it too, but only its log would tell of a mistake.
     let limit = memory_limit_kib()?;
     let queue = open_queue()?;
+    let (commit, tree) = (&wanted.commit, &wanted.tree);
+    fs::create_dir_all(root.join("target/validate")).map_err(|error| error.to_string())?;
+    // The branch can leave the commit before the turn comes.
+    let asked = trees::Asked::take(host, root, commit)?;
     let mut hasher = DefaultHasher::new();
-    // The word keeps an older larch from joining: it would not raise the class.
+    // The word keeps an older larch from joining: it would run in the clone itself.
     let settings = (
-        "classes",
-        git.remote_url()?,
+        "folders",
+        &asked.origin,
         pins::CONTRACT,
         options.threads,
         options.tests.name(),
     );
     settings.hash(&mut hasher);
-    let (commit, tree) = (&wanted.commit, &wanted.tree);
     let mut identity = format!("{commit}-{:016x}-{tree}", hasher.finish());
     if options.measure {
         identity = format!("{identity}-measured-{}-{}", std::process::id(), host.now());
     }
-    fs::create_dir_all(root.join("target/validate")).map_err(|error| error.to_string())?;
     let lock = queue.lock()?;
     let branch = git.branch()?;
     // Another asker can have gone on to a later commit, which has to stay.
@@ -358,10 +362,13 @@ fn start(host: &Machine, root: &Path, options: &Options) -> Result<(), String> {
         let (threads, tests) = (options.threads, options.tests.name());
         // A request goes on as the program of the later commit, which must read
         // what this one hands it.
-        let contract = pins::CONTRACT;
-        format!("{root}\n{branch}\n{threads:?}\n{tools}\n{limit}\n{contract} {tests} classes")
+        let (contract, origin) = (pins::CONTRACT, &asked.origin);
+        format!(
+            "{root}\n{branch}\n{threads:?}\n{tools}\n{limit}\n{contract} {tests} folders\n{origin}"
+        )
     });
-    let renewed = |mine: &String| queue.renewed(mine, &identity, options.class());
+    let renewed =
+        |mine: &String| queue.renewed(mine, &identity, options.class(), &|old| asked.give(old));
     let (request, word) = if let Some(live) = queue.live(&identity)? {
         live.raise(options.class())?;
         note(&live, options, host, mine.as_deref())?;
@@ -371,7 +378,9 @@ fn start(host: &Machine, root: &Path, options: &Options) -> Result<(), String> {
         (waiting, "put in the place of an earlier commit:")
     } else {
         let (request, alive) = queue.add(&identity, options.class(), host.now())?;
+        asked.give(&request)?;
         note(&request, options, host, mine.as_deref())?;
+        write_whole(&request.path("clone"), &root.display().to_string())?;
         spawn(root, &request, alive, options)?;
         (request, "started")
     };
@@ -431,12 +440,12 @@ fn note(
 fn spawn(root: &Path, request: &Request, alive: File, options: &Options) -> Result<(), String> {
     let log = File::create(request.path("worker.log")).map_err(|error| error.to_string())?;
     let errors = log.try_clone().map_err(|error| error.to_string())?;
-    let myself = std::env::current_exe().map_err(|error| error.to_string())?;
+    let program = queue::hand_program(request, &request.identity)?;
     let threads = options
         .threads
         .unwrap_or(pins::ALL_TEST_THREADS)
         .to_string();
-    let mut command = Command::new(myself); // lint-subprocess-via-runner: ok the worker outlives its parent, in a crate without dependencies
+    let mut command = Command::new(program); // lint-subprocess-via-runner: ok the worker outlives its parent, in a crate without dependencies
     command
         .arg("worker")
         .arg(&request.directory)
@@ -468,8 +477,6 @@ fn work(root: &Path, arguments: &[String]) -> Result<(), String> {
         own_groups: true,
         answer_within: host::CALL,
     };
-    // The checkout is looked at once the turn has come: until then its asker can
-    // go on.
     let mut named = identity.split('-').map(ToOwned::to_owned);
     let (Some(commit), Some(_settings), Some(tree)) = (named.next(), named.next(), named.next())
     else {
@@ -487,7 +494,8 @@ fn work(root: &Path, arguments: &[String]) -> Result<(), String> {
         host: &host,
         queue: &queue,
         request,
-        root: root.to_owned(),
+        clone: root.to_owned(),
+        root: trees::tree(&queue, root),
         wanted,
         settings,
         signs,
@@ -515,6 +523,23 @@ fn work(root: &Path, arguments: &[String]) -> Result<(), String> {
 /// it would now ask for another run.
 const ASKED_BEFORE: &str = "target/validate/request";
 
+/// Remove the folder in which the validations of this clone run. As a clean-up of the
+/// queue, whose state directory can be named: a heavy run doesn't hand its settings on.
+fn clean(root: &Path, state: &[String]) -> Result<String, String> {
+    let queue = match state {
+        [] => open_queue()?,
+        [state] => Queue::open(PathBuf::from(state))?,
+        _ => return Err("usage: larch-validate clean [state directory]".to_owned()),
+    };
+    let folder = trees::tree(&queue, root);
+    let what = if trees::remove_of(&queue, root)? {
+        "removed"
+    } else {
+        "there is no"
+    };
+    Ok(format!("{what} {}", folder.display()))
+}
+
 /// Wait for the request that this clone asked, and say `WAIT` or `PASS`. A
 /// failure is the error.
 fn wait(host: &dyn Host, root: &Path, tests: Tests) -> Result<String, String> {
@@ -532,6 +557,11 @@ fn wait(host: &dyn Host, root: &Path, tests: Tests) -> Result<String, String> {
         // Look at the worker first: it writes the status before it ends.
         let alive = request.is_alive()?;
         let status = request.status();
+        // Last, since the clone can have asked for its next commit meanwhile.
+        let asked = fs::read_to_string(root.join(asked_by(tests)));
+        if asked.map_err(|error| format!("what was asked can't be read: {error}"))? != directory {
+            return Ok("WAIT this clone has asked for another validation now".to_owned());
+        }
         // With a result, the commit no longer changes.
         let now = Request::at(request.directory.clone()).ok_or("no request directory")?;
         if now.identity != request.identity {
@@ -584,7 +614,10 @@ fn tell(git: &Git, request: &Request, status: &str, tests: Tests) -> Result<Stri
         return told;
     }
     let again = tests.call("validate");
-    let other = format!("this result is not of {head}; run `{again}` again");
+    let passed = if told.is_ok() { "passed" } else { "ended" };
+    let other = format!(
+        "the validation of {commit} has {passed}. That is no result for {head}, where this clone is now: run `{again}` for it"
+    );
     Err(match told {
         Ok(_) => other,
         Err(why) => format!("{other}\n\n== The validation of {commit} ended with:\n{why}"),
@@ -752,7 +785,7 @@ mod tests {
         fs::write(request.path(worker::FAILED_TOO), "build failed\n").expect("another");
         host.answers(|_| Some((Some(0), HEAD.replace('1', "2"))));
         let why = wait(&host, clone.path(), Tests::Mac).expect_err("another commit");
-        assert!(why.contains("this result is not of 2222"), "{why}");
+        assert!(why.contains("That is no result for 2222"), "{why}");
         assert!(!why.contains("build failed"), "{why}");
 
         // The request has the identity of `HEAD`, but was for another commit.
@@ -761,14 +794,14 @@ mod tests {
         let pass = format!("PASS in 9 s\n{}{other}\n", worker::JUDGED);
         request.end(&pass).expect("end");
         let why = wait(&host, clone.path(), Tests::Mac).expect_err("another commit");
-        assert!(why.starts_with("this result is not of 1111"), "{why}");
+        assert!(why.contains("That is no result for 1111"), "{why}");
 
         let (clone, request, _alive, host) = asked();
         request.end("FAIL clippy failed\n").expect("end");
         fs::write(request.path(worker::FAILED_TOO), "build failed\n").expect("another");
         host.answers(|_| Some((Some(0), HEAD.replace('1', "2"))));
         let why = wait(&host, clone.path(), Tests::Mac).expect_err("another commit");
-        assert!(why.starts_with("this result is not of 2222"), "{why}");
+        assert!(why.contains("That is no result for 2222"), "{why}");
         let of = format!("== The validation of {HEAD} ended with:\nclippy failed\n");
         assert!(why.contains(&of) && why.contains("build failed"), "{why}");
     }

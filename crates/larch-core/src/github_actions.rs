@@ -149,9 +149,11 @@ fn render_archive(archive: &WorkflowLogArchive, failed_jobs: &[&str]) -> Result<
 /// `after-merge / tests`. Its folder has an underscore there.
 #[must_use]
 pub fn archived_job<'a, S: AsRef<str>>(folder: &str, jobs: &'a [S]) -> Option<&'a str> {
-    jobs.iter()
-        .map(AsRef::as_ref)
-        .find(|job| *job == folder || job.replace('/', "_") == folder)
+    let mut names = jobs.iter().map(AsRef::as_ref);
+    names
+        .clone()
+        .find(|job| *job == folder)
+        .or_else(|| names.find(|job| job.replace('/', "_") == folder))
 }
 
 /// Open a workflow log ZIP after enforcing the shared entry-count limit.

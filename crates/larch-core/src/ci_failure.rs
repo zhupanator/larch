@@ -149,8 +149,8 @@ pub fn sanitize_job_list(text: &str) -> String {
 
 /// Render a workflow log archive as the frozen `job\tstep\tline` stream.
 ///
-/// Only entries owned by a failed job are rendered. The job is the archive
-/// entry's first path component and the step is the remaining file stem with
+/// Only entries owned by a failed job are rendered. The job is the one whose
+/// folder holds the archive entry, by its name on GitHub, and the step is the remaining file stem with
 /// any leading `N_` ordinal removed, which is the shape the distill parser
 /// consumed from the retired `gh run view --log-failed` reader.
 ///

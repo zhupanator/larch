@@ -397,6 +397,14 @@ fn both_log_readers_find_the_failed_job_of_a_called_workflow() {
         render_failed_job_log(&logs, &[failed.to_owned()]).as_deref(),
         Some("after-merge / tests\tRun tests\tFAIL one\n")
     );
+    // A job that is called like the folder is the folder's own.
+    let literal = "after-merge _ tests";
+    for jobs in [[failed, literal], [literal, failed]] {
+        assert_eq!(
+            render_failed_job_log(&logs, &jobs.map(str::to_owned)).as_deref(),
+            Some("after-merge _ tests\tRun tests\tFAIL one\n")
+        );
+    }
 }
 
 #[test]

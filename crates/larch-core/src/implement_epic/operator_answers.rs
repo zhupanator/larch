@@ -414,6 +414,16 @@ pub fn says_post_again(answer: &str) -> bool {
     says(answer, POST_AGAIN)
 }
 
+/// The words that accept a merge with what no reviewer read (#10275).
+pub const ACCEPT_UNREAD: &str = "accept unread";
+
+/// Whether the operator's `answer` is exactly [`ACCEPT_UNREAD`], as
+/// [`says_lift`] reads its word. Anything else accepts nothing.
+#[must_use]
+pub fn says_accept_unread(answer: &str) -> bool {
+    says(answer, ACCEPT_UNREAD)
+}
+
 fn says(answer: &str, words: &str) -> bool {
     let trimmed = answer.trim();
     let word = trimmed

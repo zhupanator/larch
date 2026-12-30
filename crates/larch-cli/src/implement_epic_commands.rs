@@ -74,6 +74,7 @@ mod rows;
 mod rule;
 mod same;
 mod scripted;
+mod settling_merged;
 mod splitting;
 mod step_log;
 mod steps;
@@ -100,6 +101,7 @@ use larch_core::implement_epic::{
         parse_moved_for, parse_waiting_for, render_found_for, render_list, render_moved,
         render_waiting,
     },
+    unreviewed,
 };
 use std::{
     fs,
@@ -367,6 +369,15 @@ pub enum ImplementEpicCommand {
     /// Settle a waiting row (section 3, The waiting list).
     #[command(name = "waiting-settle")]
     WaitingSettle(WaitingSettleArgs),
+    /// Protocol 2: end an issue step in review whose PRs merged with what no
+    /// reviewer read, on the operator's word (#10275).
+    ///
+    /// The first call asks: it prints `waiting <q> added`. After `loop-answer`
+    /// recorded `accept unread`, run it again: it prints `settled <q>` and ends
+    /// the step, its review column `-`, naming the unread commits in its note
+    /// and on its issue. Any other answer changes nothing.
+    #[command(name = "settle-merged")]
+    SettleMerged(StepOnlyArgs),
     /// Print each waiting row in full; calls no forge and writes nothing.
     #[command(name = "waiting-show")]
     WaitingShow(RunArgs),
@@ -1948,6 +1959,7 @@ fn named_run(command: &ImplementEpicCommand) -> Option<&Path> {
         | C::ReformatRecord(ReformatRecordArgs { run, .. })
         | C::Chore(StepOnlyArgs { run, .. })
         | C::SkillRecord(StepOnlyArgs { run, .. })
+        | C::SettleMerged(StepOnlyArgs { run, .. })
         | C::Watch(WatchArgs { run, .. })
         | C::Found(FoundArgs { run, .. })
         | C::FoundSorted(StepOnlyArgs { run, .. })
@@ -2079,6 +2091,7 @@ fn dispatch_verb(command: ImplementEpicCommand) -> Verb {
         C::WaitingAdd(args) => steps::waiting_add(&args),
         C::WaitingCheck(args) => checkpoint::waiting_check(&args),
         C::WaitingSettle(args) => steps::waiting_settle(&args),
+        C::SettleMerged(args) => settling_merged::settle_merged(&args),
         C::WaitingShow(args) => waitlist::waiting_show(&args),
         C::Continuation(args) => steps::continuation(&args),
         C::ContinuationRead(args) => carrying::read(&args.run, args.file.as_deref()),
@@ -2222,6 +2235,7 @@ impl Run {
     pub fn save_table(&self, table: &StateTable) -> Result<(), String> {
         let mut table = table.clone();
         unfinished::keep(self, &mut table, None)?;
+        self.keep_accepted(&mut table)?;
         self.save_table_whole(&table)
     }
 
@@ -2233,6 +2247,54 @@ impl Run {
     fn save_recorded(&self, table: &StateTable, step: &str) -> Result<(), String> {
         let mut table = table.clone();
         unfinished::keep(self, &mut table, Some(step))?;
+        self.keep_accepted(&mut table)?;
+        self.save_table_whole(&table)
+    }
+
+    /// The state as `state.tsv` has it, empty when there is none yet.
+    ///
+    /// # Errors
+    /// Refuses a malformed table, or one that is there but can't be read.
+    fn kept_table(&self) -> Result<StateTable, String> {
+        let text = self.read_kept("state.tsv")?;
+        if text.is_empty() {
+            return Ok(StateTable::default());
+        }
+        StateTable::parse_for(&text, self.protocol()?)
+    }
+
+    /// Give each step the merges accepted without a review (#10275) that its
+    /// saved row has, and no other: a note is free text that many commands
+    /// write, and only [`Self::save_accepting`] adds one.
+    ///
+    /// # Errors
+    /// Refuses a table without a step that has one, and a saved table that
+    /// can't be read: nothing is lost by a write.
+    fn keep_accepted(&self, table: &mut StateTable) -> Result<(), String> {
+        let saved = self.kept_table()?;
+        let accepted = |step: &&Step| unreviewed::of(step).next().is_some();
+        for step in saved.steps.iter().filter(accepted) {
+            if table.get(&step.name).is_none() {
+                return Err(format!(
+                    "the new table lacks `{}`, whose merge the operator accepted: nothing saved",
+                    step.name
+                ));
+            }
+        }
+        for step in &mut table.steps {
+            step.note = unreviewed::kept(saved.get(&step.name), &step.note);
+        }
+        Ok(())
+    }
+
+    /// Save a state with the accepted merges it has: what the operator's
+    /// answer just settled, or what the epic holds.
+    ///
+    /// # Errors
+    /// Refuses an invalid table, writing nothing.
+    fn save_accepting(&self, table: &StateTable) -> Result<(), String> {
+        let mut table = table.clone();
+        unfinished::keep(self, &mut table, None)?;
         self.save_table_whole(&table)
     }
 

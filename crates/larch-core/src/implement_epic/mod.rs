@@ -138,6 +138,7 @@ pub mod step_panel;
 pub mod sync;
 pub mod table;
 pub mod timeline;
+pub mod unreviewed;
 pub mod version;
 pub mod waiting;
 pub mod watch;

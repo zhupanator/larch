@@ -74,6 +74,8 @@ pub const BGJOB_STDERR_TAIL_KEY: &str = "STDERR_TAIL";
 pub const ENV_TEST_BGJOB_OWNER_GRACE_S: &str = "LARCH_TEST_BGJOB_OWNER_GRACE_S";
 /// Cap in seconds on [`ordinary_stop_grace`], in debug and coverage builds only.
 pub const ENV_TEST_BGJOB_STOP_GRACE_S: &str = "LARCH_TEST_BGJOB_STOP_GRACE_S";
+/// Cap in seconds on a job's budget, in debug and coverage builds only.
+pub const ENV_TEST_BGJOB_BUDGET_S: &str = "LARCH_TEST_BGJOB_BUDGET_S";
 /// Test-only override for the daemon poll interval.
 pub const ENV_TEST_BGJOB_DAEMON_POLL_INTERVAL_S: &str = "LARCH_TEST_BGJOB_DAEMON_POLL_INTERVAL_S";
 /// Test-only override for the bounded daemon-start acknowledgement wait.
@@ -315,6 +317,14 @@ pub fn parse_timing_override(
         return Err(invalid());
     }
     Ok(value)
+}
+
+/// The time a job of `seconds` has until its daemon stops it. Only a debug or
+/// coverage build lets a test shorten it.
+#[must_use]
+pub fn job_budget(seconds: i64) -> Duration {
+    let seconds = u64::try_from(seconds.max(0)).unwrap_or(u64::MAX);
+    capped_by_test(ENV_TEST_BGJOB_BUDGET_S, Duration::from_secs(seconds))
 }
 
 /// The time a job other than an epic's has between its TERM and the KILL of

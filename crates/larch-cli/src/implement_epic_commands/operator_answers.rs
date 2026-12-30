@@ -26,11 +26,11 @@ use larch_core::implement_epic::{
     looping::recorded_entry,
     operator_answers::{
         ASKED, Answered, Bound, LEDGER_LOCK, Occurrence, grant_of, in_answers_md, lift_suffix,
-        parse_asked, shown_as,
+        parse_asked, says_accept_unread, shown_as,
     },
     origins::Input,
     table::WaitingRow,
-    utc_now,
+    unreviewed, utc_now,
 };
 use std::{
     fs,
@@ -121,6 +121,8 @@ struct Mark<'a> {
     used: &'a str,
     run: &'a str,
     lifts: bool,
+    /// The question was taken back, whatever its answer said (#10275).
+    withdrawn: bool,
 }
 
 impl<'a> Mark<'a> {
@@ -137,6 +139,7 @@ impl<'a> Mark<'a> {
             used,
             run: rest.first().copied().unwrap_or("-"),
             lifts: rest.get(1) == Some(&"lift"),
+            withdrawn: rest.get(1) == Some(&WITHDRAWN),
         })
     }
 
@@ -162,9 +165,48 @@ pub(super) fn mark_settle(
     lifts: bool,
 ) -> Result<(), String> {
     let (reference, since, question) = (&row.reference, &row.since, cell_text(&row.why));
-    let how = if lifts { "\tlift" } else { "" };
+    let how = if lifts {
+        "\tlift"
+    } else if withdrawn(dir, row)? {
+        "\twithdrawn"
+    } else {
+        ""
+    };
     let mark = format!("{reference}\t{since}\t{question}\t{used}\t{run}{how}\n");
     replace_marks(dir, reference, &mark)
+}
+
+/// The word of a mark whose question was taken back.
+const WITHDRAWN: &str = "withdrawn";
+
+/// Mark, before its settle writes anything, that `run` takes `row`'s question
+/// back though an answer is recorded: a session that takes the row over later
+/// must not act on that answer.
+///
+/// # Errors
+/// As [`mark_settle`].
+pub(super) fn mark_withdrawn(run: &Run, row: &WaitingRow) -> Result<(), String> {
+    let Some(dir) = loop_dir(run) else {
+        return Ok(());
+    };
+    let (reference, since, question) = (&row.reference, &row.since, cell_text(&row.why));
+    let own = run.dir.display();
+    let mark = format!("{reference}\t{since}\t{question}\t-\t{own}\t{WITHDRAWN}\n");
+    replace_marks(&dir, reference, &mark)
+}
+
+/// Whether [`mark_withdrawn`] marked this asking of `row`.
+///
+/// # Errors
+/// Names `settling` when it is there but can't be read.
+pub(super) fn withdrawn(dir: &Path, row: &WaitingRow) -> Result<bool, String> {
+    let text = read_ledger(&dir.join(SETTLING))?;
+    let question = cell_text(&row.why);
+    Ok(text.lines().filter_map(Mark::read).any(|mark| {
+        mark.withdrawn
+            && (mark.reference, mark.since) == (&row.reference, &row.since)
+            && shown_as(mark.question, &question)
+    }))
 }
 
 /// Whether a settle of `asked` that lifts was cut short: in `run`, or in any
@@ -593,10 +635,11 @@ pub fn record(
         let bound = binding
             .as_ref()
             .map(|bound| lift_suffix(&bound.pr, &bound.head));
+        let shown = shown_facts(inputs, reference, &found.question, answer)?;
         let recorded = answered.count(&found.asked) > 0;
         take_input(
             dir,
-            inputs,
+            shown.as_deref().unwrap_or(inputs),
             (found.asked.origin(), reference, answer),
             bound.as_deref().map(str::trim),
             recorded,
@@ -641,6 +684,34 @@ pub fn record(
     }
     lines.extend(ended.iter().map(|grant| format!("ended {grant}")));
     Ok(lines)
+}
+
+/// The `inputs` that may accept the merge a `question` of `settle-merged`
+/// states (#10275): the operator must have seen those very facts, and nothing
+/// around them. `None` when `answer`, read as a settle reads it, accepts none.
+///
+/// # Errors
+/// Says how to ask, when no input was given to exactly that.
+fn shown_facts(
+    inputs: &[Input],
+    reference: &str,
+    question: &str,
+    answer: &str,
+) -> Result<Option<Vec<Input>>, String> {
+    if unreviewed::asks_of(question).is_none() || !says_accept_unread(&cell_text(answer)) {
+        return Ok(None);
+    }
+    let alone = |input: &&Input| {
+        let shown = input.asked.as_deref();
+        shown.is_some_and(|shown| unreviewed::shown_alone(shown, reference, question))
+    };
+    let inputs: Vec<Input> = inputs.iter().filter(alone).cloned().collect();
+    if inputs.is_empty() {
+        return Err(format!(
+            "{reference} is accepted only as the answer to an AskUserQuestion whose question is its text whole and nothing else: nothing recorded; ask it as `{reference}: {question}`"
+        ));
+    }
+    Ok(Some(inputs))
 }
 
 /// Settle the question or person `row` of protocol 2, given its loop

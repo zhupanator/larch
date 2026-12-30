@@ -1031,6 +1031,8 @@ mod loop_driver_tests {
             let fixture = Fixture::new(kind, 1, &[0]);
             let run = &fixture.runs[0];
             run.write("protocol", "1\n").expect("protocol");
+            // A run of protocol 1 never had a table of the other form.
+            fs::remove_file(run.path("state.tsv")).expect("table");
             run.save_table(&StateTable::new(vec![Step::new(
                 "s1",
                 StepKind::Issue,

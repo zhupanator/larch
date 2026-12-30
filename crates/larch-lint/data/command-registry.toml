@@ -7409,6 +7409,15 @@ clean_install_test = "clean-install-implement-epic-waiting-settle"
 
 [[commands]]
 domain = "implement-epic"
+verb = "settle-merged"
+machine_stdout = false
+owner = "rust"
+planning_issue = 10275
+migration_issue = 10275
+clean_install_test = "clean-install-implement-epic-settle-merged"
+
+[[commands]]
+domain = "implement-epic"
 verb = "waiting-show"
 machine_stdout = false
 owner = "rust"

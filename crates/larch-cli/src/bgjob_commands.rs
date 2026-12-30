@@ -37,8 +37,8 @@ use larch_core::{
     clear_completion_residue, collect_process_group_members_checked, daemon_liveness,
     daemon_poll_interval_s, daemon_status_path, daemon_status_rows, ensure_under, entry_stop_grace,
     epic_stop_grace_from_env, epoch_now, finish_completion_transaction, is_epic_command,
-    is_same_job, iter_entries, job_groups, log_paths, log_tail_bytes, merge_rows, ordered_rows,
-    ordinary_stop_grace, orphan_diagnostic, owner_grace_s, owner_pid_candidate,
+    is_same_job, iter_entries, job_budget, job_groups, log_paths, log_tail_bytes, merge_rows,
+    ordered_rows, ordinary_stop_grace, orphan_diagnostic, owner_grace_s, owner_pid_candidate,
     parse_daemon_status, parse_single_kv_row, patience, phase_barrier,
     prepare_completion_transaction, private_atomic_write, read_confined_regular_tail,
     read_confined_result_env, read_for_at, read_live_process_identity, read_merge_result_env,
@@ -141,18 +141,19 @@ fn pause_for_end(
     asked: &dyn Fn() -> bool,
 ) {
     let began = Instant::now();
-    let mut left = limit;
-    while !left.is_zero() {
-        let part = left.min(STOP_LOOK);
-        if gate.set_read_timeout(Some(part)).is_err() {
+    loop {
+        let left = limit.saturating_sub(began.elapsed());
+        if left.is_zero() {
+            return;
+        }
+        if gate.set_read_timeout(Some(left.min(STOP_LOOK))).is_err() {
             break;
         }
         match gate.read(&mut [0]) {
             Err(error) if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
             _ => break,
         }
-        left = limit.saturating_sub(began.elapsed());
-        if left.is_zero() || asked() {
+        if asked() {
             return;
         }
     }
@@ -2005,7 +2006,7 @@ fn monitor(
             .map_err(|error| one_line(&error))?
             .max(0.0),
     );
-    let budget = Duration::from_secs(u64::try_from(spec.budget_s.max(0)).unwrap_or(u64::MAX));
+    let budget = job_budget(spec.budget_s);
     // A request that can't be read is left to the loop's own look, which ends the job.
     let is_asked = |entry: &RegistryEntry| matches!(stop_is_requested(entry), Ok(true));
     let mut monitor_state = MonitorLivenessState::new(host);
@@ -2984,6 +2985,10 @@ mod tests {
             looks.get() == 2
         });
         assert_eq!(looks.get(), 2);
+        assert!(
+            STOP_LOOK <= Duration::from_millis(250),
+            "a stop is heard soon"
+        );
         assert!(
             began.elapsed() >= STOP_LOOK * 2,
             "it pauses between two looks"

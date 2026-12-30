@@ -27,7 +27,7 @@ use larch_core::implement_epic::{
         recording::{RecordLine, digest},
     },
     limit,
-    operator_answers::answerable,
+    operator_answers::{answerable, says_accept_unread},
     ops::{ChildStatus, Effect, Op, add_step, apply, give_up, set_field, shared_status},
     reports, rounds, scheduler, settle as tally, skill_step, step_panel,
     sync::NotChild,
@@ -35,7 +35,7 @@ use larch_core::implement_epic::{
         FoundRow, MovedRow, StateTable, Step, StepKind, StepState, WaitingKind, WaitingRow, list,
         one_line, project_of, reference_parts, reference_step, render_list,
     },
-    timeline, utc_now, waiting, watch,
+    timeline, unreviewed, utc_now, waiting, watch,
 };
 use larch_core::{is_public_comment_of, redact_issue_description_outbound};
 use std::{
@@ -96,6 +96,14 @@ pub fn draft(args: &DraftArgs) -> Verb {
             step.decided_alone.get_or_insert(0);
         }
         let lock = StateLock::take(&run, "draft")?;
+        // Its work is no draft's, and the old rows would undo it.
+        let accepted = |step: &&Step| unreviewed::of(step).next().is_some();
+        if let Some(step) = run.kept_table()?.steps.iter().find(accepted) {
+            return Err(format!(
+                "draft refused: the operator accepted the merge of `{}`: nothing drafted",
+                step.name
+            ));
+        }
         run.save_table(&table)?;
         drop(lock);
         if no_skill_steps {
@@ -324,6 +332,20 @@ pub(super) fn step_local(
     let mut table = run.table()?;
     if *op == Op::Start {
         super::advancing::refuse_owner(run, named_step(&table, name)?)?;
+    }
+    if *op == Op::Drop {
+        let rows = run.waiting()?;
+        for entry in unreviewed::of(named_step(&table, name)?) {
+            let asks = |row: &WaitingRow| {
+                row.reference == entry.question && unreviewed::asked(row) == Some(name)
+            };
+            if rows.iter().any(asks) {
+                return Err(format!(
+                    "drop refused: {} accepted {name}'s merge and is still listed: `settle-merged --step {name}` finishes it first",
+                    entry.question
+                ));
+            }
+        }
     }
     let mut lists = run.lists();
     let counted = if *op == Op::Start {
@@ -2682,6 +2704,41 @@ pub fn waiting_settle(args: &WaitingSettleArgs) -> Verb {
     Ok(Outcome::ok(vec![format!("settled {}", row.reference)]))
 }
 
+/// Hold the question `row` to what `settle-merged` does with it (#10275):
+/// `accepts` says that its recorded answer accepts the merge. Whether it does.
+///
+/// # Errors
+/// Refuses it once its answer ended the step, whether or not this loop has the
+/// answer, and an acceptance that is not withdrawn: used up here, it would end
+/// nothing.
+fn keep_acceptance(
+    run: &Run,
+    row: &WaitingRow,
+    accepts: bool,
+    withdrawn: Option<&str>,
+) -> Result<bool, String> {
+    let reference = &row.reference;
+    let Some(step) = unreviewed::asked(row) else {
+        return Ok(false);
+    };
+    let table = run.table()?;
+    let ended = table.get(step).is_some_and(|step| {
+        let mut entries = unreviewed::of(step);
+        entries.any(|entry| entry.question == *reference)
+    });
+    if ended {
+        return Err(format!(
+            "waiting-settle refused: {reference} already ended {step}: `settle-merged --step {step}` finishes it"
+        ));
+    }
+    if accepts && withdrawn.is_none_or(|why| why.trim().is_empty()) {
+        return Err(format!(
+            "waiting-settle refused: {reference} accepts a merge no reviewer read: `settle-merged --step {step}` settles it, or --withdrawn <why> takes the question back"
+        ));
+    }
+    Ok(accepts)
+}
+
 /// Protocol 2's `waiting-settle` (#9159): a question row's answer is the
 /// operator's words `loop-answer` recorded in the loop's `answered.tsv`,
 /// taken and marked used under the loop's ledger lock; `--answer` is
@@ -2733,6 +2790,11 @@ pub fn settle_two(
                 "waiting-settle refused: the operator's answer to {reference} is not recorded; a question no longer asked is settled with --withdrawn <why>"
             ));
         }
+        let accepts = answer.is_some_and(says_accept_unread);
+        let accepted = keep_acceptance(run, &row, accepts, withdrawn)?;
+        if accepted {
+            super::operator_answers::mark_withdrawn(run, &row)?;
+        }
         if row.kind == WaitingKind::Person {
             // The work may still be outstanding: only the step's end lets go
             // of what it holds.
@@ -2742,7 +2804,7 @@ pub fn settle_two(
         let table = run.table()?;
         let has = |step: &str| table.get(step).is_some();
         let (row, mut logs) = waiting::settle_recorded(&mut rows, reference, answer, &now, &has)?;
-        if let (None, Some(why)) = (answer, withdrawn) {
+        if let Some(why) = withdrawn.filter(|_| answer.is_none() || accepted) {
             let text = format!("{reference} withdrawn: {}", one_line(why));
             let step = logs.first().map_or("-", |log| log.step.as_str()).to_owned();
             logs.push(waiting::LogLine {
@@ -2752,12 +2814,7 @@ pub fn settle_two(
         }
         // The row leaves last, right after its answer is used: a settle cut
         // short is made again, and writes only what is missing.
-        for log in &logs {
-            let written = super::waitlist::log_text(run, &log.step)?;
-            if !waiting::logged_since(&written, &row.since, &log.line) {
-                run.log(&log.step, &log.line)?;
-            }
-        }
+        super::waitlist::log_missing(run, &logs, &row.since)?;
         if answer.is_some() {
             settle_elsewhere(run, &row)?;
         }

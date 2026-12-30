@@ -144,6 +144,9 @@ fn begin(
 
 /// Run `command`; its report goes to standard output.
 pub fn run(command: AccountsCommand) -> ExitCode {
+    // Planted for a trial.
+    let planted = std::hint::black_box(41);
+    debug_assert_eq!(planted, 41);
     let interface = if matches!(command, AccountsCommand::Wizard(_)) {
         Interface::Terminal
     } else {

@@ -17,6 +17,8 @@ use std::{
 pub const ANY: &str = "*";
 /// The most failures one reading or one incident names.
 pub const MAX_FAILURE_KEYS: usize = 50;
+/// The job of a run that failed before it had one.
+const WHOLE_RUN: &str = "the workflow itself";
 const DISPLAY_CHARS: usize = 160;
 
 /// The line before nextest's last list of its results.
@@ -25,7 +27,7 @@ static SUMMARY: LazyLock<Regex> =
 /// One line of that list.
 static NEXTEST: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"^\s*(?P<status>[A-Z][A-Z0-9 +-]*) \[\s*[\d.]+s\] (?:\(\s*\d+/\s*\d+\) )?\s*(?P<test>\S+ \S+)\s*$",
+        r"^\s*(?P<status>[A-Z][A-Z0-9 +/-]*) \[\s*[\d.]+s\] (?:\(\s*\d+/\s*\d+\) )?\s*(?P<test>\S+ \S+)\s*$",
     )
     .expect("nextest pattern")
 });
@@ -136,18 +138,22 @@ pub fn failure_keys(failed_jobs: &[String], log: &str) -> BTreeSet<FailureKey> {
             })
         })
         .collect();
-    if keys.len() > MAX_FAILURE_KEYS {
-        keys.clear();
-    }
+    let whole = |job: &str| FailureKey {
+        job: job.to_owned(),
+        test: ANY.to_owned(),
+    };
     let gate = |job: &String| job.ends_with("-gate");
     let only_gates = failed_jobs.iter().all(gate);
     for job in failed_jobs.iter().filter(|job| only_gates || !gate(job)) {
         if !keys.iter().any(|key| &key.job == job) {
-            keys.insert(FailureKey {
-                job: job.clone(),
-                test: ANY.to_owned(),
-            });
+            keys.insert(whole(job));
         }
+    }
+    if keys.is_empty() {
+        keys.insert(whole(WHOLE_RUN));
+    }
+    if keys.len() > MAX_FAILURE_KEYS {
+        keys = keys.iter().map(|key| whole(&key.job)).collect();
     }
     if keys.len() > MAX_FAILURE_KEYS {
         keys = BTreeSet::from([FailureKey::any()]);
@@ -188,10 +194,11 @@ fn result(run: &WorkflowRun) -> Option<bool> {
     if run.head_sha.is_empty() {
         return None;
     }
+    let ended = run.status.eq_ignore_ascii_case("completed");
     let conclusion = run.conclusion.as_deref().unwrap_or_default();
     match conclusion.to_ascii_lowercase().as_str() {
-        "success" => Some(true),
-        "failure" | "timed_out" | "startup_failure" => Some(false),
+        "success" if ended => Some(true),
+        "failure" | "timed_out" | "startup_failure" if ended => Some(false),
         _ => (run.attempt > 1).then_some(false),
     }
 }
@@ -296,6 +303,11 @@ mod tests {
             ),
             row(tests, " FAIL + LEAK [   0.010s] ( 5/ 9) larch-core d"),
             row(tests, "   TRY 2 TMT [   0.010s] ( 6/ 9) larch-core e"),
+            row(tests, " FLKY-FL 2/2 [   0.010s] ( 8/ 9) larch-core g"),
+            row(
+                tests,
+                "   FLAKY 2/2 [   0.010s] ( 9/ 9) larch-core passed::flaky",
+            ),
             row(tests, "       XFAIL [   0.010s] ( 7/ 9) larch-core f"),
             row("doc", "test src/lib.rs - doc (line 3) ... FAILED"),
             row("doc", "test result: FAILED. 0 passed; 1 failed"),
@@ -333,6 +345,7 @@ mod tests {
                 key(tests, "larch-core d"),
                 key(tests, "larch-core e"),
                 key(tests, "larch-core f"),
+                key(tests, "larch-core g"),
                 key("cut short", "*"),
                 key("doc", "src/lib.rs - doc (line 3)"),
                 key("harnesses", "test-plan"),
@@ -353,13 +366,14 @@ mod tests {
                 .collect()
         };
         let failed = ["a", "b"].map(str::to_owned);
-        let log = [rows("a", 50), rows("b", 1)].concat().join("\n");
+        let log = rows("a", 50).join("\n");
         let keys = failure_keys(&failed, &log);
         assert_eq!(
             keys.into_iter().collect::<Vec<_>>(),
             [key("a", "*"), key("b", "*")]
         );
         let jobs: Vec<_> = (0..51).map(|id| format!("j{id}")).collect();
+        assert_eq!(failure_keys(&[], "").len(), 1, "a run without a job");
         let keys = failure_keys(&jobs, "");
         assert_eq!(keys.into_iter().collect::<Vec<_>>(), [key("*", "*")]);
     }

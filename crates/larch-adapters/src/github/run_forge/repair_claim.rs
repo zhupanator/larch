@@ -84,10 +84,11 @@ impl GitHubRunForge<'_> {
         let now = self.claim_commit(project).await?;
         if now == next {
             // A commit is one writer's own, but nothing is nobody's.
-            return Ok(if next.is_none() && sent.is_err() {
-                ClaimWrite::Gone
-            } else {
+            let said = |data: &Value| data.get("updateRefs").is_some_and(Value::is_object);
+            return Ok(if next.is_some() || sent.as_ref().is_ok_and(said) {
                 ClaimWrite::Written
+            } else {
+                ClaimWrite::Gone
             });
         }
         if now.as_deref() != before {
@@ -247,8 +248,12 @@ mod tests {
             "{log:#?}"
         );
 
-        for (status, result) in [(200, ClaimWrite::Written), (0, ClaimWrite::Gone)] {
-            let mut removal = change_with(status, ok.clone()).split_off(2);
+        for (status, sent, result) in [
+            (200, &ok, ClaimWrite::Written),
+            (0, &ok, ClaimWrite::Gone),
+            (200, &json!({}), ClaimWrite::Gone),
+        ] {
+            let mut removal = change_with(status, sent.clone()).split_off(2);
             removal.push(("GET", REF, 404, json!({"message": "Not Found"})));
             let (written, log) = write(removal, Some("old"), None).await;
             assert_eq!(written, Ok(result));

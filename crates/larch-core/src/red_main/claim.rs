@@ -14,6 +14,7 @@ pub const CLAIM_STALE_AFTER_MINUTES: u64 = 60;
 const RECORD_VERSION: u32 = 1;
 /// With [`MAX_FAILURE_KEYS`] this bounds the record.
 const MAX_INCIDENTS: usize = 20;
+const MAX_MERGES: usize = 20;
 
 /// The record. Without an owner nobody repairs.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -21,7 +22,7 @@ const MAX_INCIDENTS: usize = 20;
 pub struct Claim {
     version: u32,
     /// Counts the owners. It never goes back, so an old owner is known.
-    pub generation: u64,
+    pub generation: u32,
     pub owner: Option<Owner>,
     pub repair: Repair,
     /// The failures whose issues are open.
@@ -45,9 +46,17 @@ impl Default for Claim {
 pub struct Owner {
     /// The hash of a token that only the owner's machine has.
     pub token: String,
-    pub skill: String,
+    pub skill: Skill,
     /// The owner's last call, in seconds since 1970.
     pub seen: i64,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Skill {
+    Implement,
+    Design,
+    ImplementEpic,
 }
 
 /// How far the repair is.
@@ -77,7 +86,7 @@ pub struct Change {
     pub number: u64,
     pub head: String,
     /// The owner that made its branch.
-    pub generation: u64,
+    pub generation: u32,
 }
 
 /// One failure with an issue of its own.
@@ -92,8 +101,8 @@ pub struct Incident {
     pub run: u64,
     pub first_red: String,
     pub last_green: Option<String>,
-    /// Its repair, once merged. Only a run that contains it proves it.
-    pub merge_commit: Option<String>,
+    /// The merged repairs since it began. Only a run with all proves it.
+    pub merge_commits: Vec<String>,
 }
 
 /// A [`FailureKey`] in the record: hashes to compare, and a name to show.
@@ -143,29 +152,52 @@ impl Incident {
         }
     }
 
-    fn has_sound_words(&self) -> bool {
-        let words = [Some(&self.id), Some(&self.first_red)];
-        let commits = [self.last_green.as_ref(), self.merge_commit.as_ref()];
-        words
-            .into_iter()
-            .chain(commits)
-            .flatten()
-            .all(|text| word(text))
+    fn add_merge(&mut self, commit: &str) {
+        if !self.merge_commits.iter().any(|own| own == commit) {
+            self.merge_commits.push(commit.to_owned());
+        }
+        // Whoever repairs one failure this often goes by the newest ones.
+        let over = self.merge_commits.len().saturating_sub(MAX_MERGES);
+        self.merge_commits.drain(..over);
+    }
+
+    fn is_contained(&self, contained: &BTreeSet<&str>) -> bool {
+        self.merge_commits
+            .iter()
+            .all(|commit| contained.contains(commit.as_str()))
+    }
+
+    fn is_sound(&self) -> bool {
+        let mut commits = self
+            .merge_commits
+            .iter()
+            .chain(&self.last_green)
+            .chain([&self.first_red]);
+        let mut names = self
+            .failures
+            .iter()
+            .flat_map(|failure| [&failure.job, &failure.test]);
+        is_hash(&self.id)
+            && commits.all(|text| is_commit(text))
+            && names.all(|name| name == ANY || is_hash(name))
+            && self.merge_commits.len() <= MAX_MERGES
             && self.failures.len() <= MAX_FAILURE_KEYS
-            && self
-                .failures
-                .iter()
-                .flat_map(|failure| [&failure.job, &failure.test])
-                .all(|name| name == ANY || word(name))
     }
 }
 
-/// Whether `text` can be a hash, a commit, an id or a skill.
-fn word(text: &str) -> bool {
-    (1..=64).contains(&text.len())
-        && text
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+fn is_hex(text: &str) -> bool {
+    text.bytes()
+        .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// Whether `text` is of the kind that [`short_hash`] gives.
+fn is_hash(text: &str) -> bool {
+    text.len() == 32 && is_hex(text)
+}
+
+/// Whether `text` is a whole commit id, and no name that moves.
+fn is_commit(text: &str) -> bool {
+    matches!(text.len(), 40 | 64) && is_hex(text)
 }
 
 /// The hash by which a token or a name is compared.
@@ -200,18 +232,19 @@ impl Claim {
         let owner = self
             .owner
             .as_ref()
-            .is_none_or(|owner| word(&owner.token) && word(&owner.skill));
+            .is_none_or(|owner| is_hash(&owner.token));
         let repair = match &self.repair {
             Repair::Working => true,
-            Repair::Waiting { change, .. } | Repair::Submitted { change } => word(&change.head),
-            Repair::Verifying { merge_commit } => word(merge_commit),
+            Repair::Waiting { change, .. } | Repair::Submitted { change } => {
+                is_commit(&change.head)
+            }
+            Repair::Verifying { merge_commit } => is_commit(merge_commit),
         };
         self.version == RECORD_VERSION
-            && u32::try_from(self.generation).is_ok()
             && owner
             && repair
             && self.incidents.len() <= MAX_INCIDENTS
-            && self.incidents.iter().all(Incident::has_sound_words)
+            && self.incidents.iter().all(Incident::is_sound)
     }
 
     /// The commits whose presence in the run of a reading [`decide`] asks for.
@@ -221,10 +254,7 @@ impl Claim {
             Repair::Verifying { merge_commit } => Some(merge_commit),
             _ => None,
         };
-        let earlier = self
-            .incidents
-            .iter()
-            .filter_map(|one| one.merge_commit.as_ref());
+        let earlier = self.incidents.iter().flat_map(|one| &one.merge_commits);
         earlier.chain(verifying).map(String::as_str).collect()
     }
 
@@ -272,19 +302,21 @@ impl Claim {
             last.join(unmet);
             return;
         }
-        self.incidents.push(Incident {
+        let mut incident = Incident {
             id: id.to_owned(),
             issue: None,
-            failures: unmet,
+            failures: Vec::new(),
             run,
             first_red: red.first_red.clone(),
             last_green: red.last_green.clone(),
-            merge_commit: None,
-        });
+            merge_commits: Vec::new(),
+        };
+        incident.join(unmet);
+        self.incidents.push(incident);
     }
 
     fn give_to(&mut self, me: &Me<'_>) {
-        self.generation += 1;
+        self.generation = self.generation.saturating_add(1);
         self.owner = Some(me.owner());
     }
 }
@@ -294,11 +326,11 @@ impl Claim {
 pub struct Me<'a> {
     /// The hash of the token it has, or gets if it wins.
     pub token: &'a str,
-    pub skill: &'a str,
+    pub skill: Skill,
     pub may_merge: bool,
     /// This machine proves that the owner's process has ended.
     pub owner_gone: bool,
-    /// For a new incident.
+    /// For a new incident: random, and of the kind that [`short_hash`] gives.
     pub incident: &'a str,
     /// In seconds since 1970.
     pub now: i64,
@@ -308,7 +340,7 @@ impl Me<'_> {
     fn owner(&self) -> Owner {
         Owner {
             token: self.token.to_owned(),
-            skill: self.skill.to_owned(),
+            skill: self.skill,
             seen: self.now,
         }
     }
@@ -375,20 +407,25 @@ pub fn decide(
     if mine {
         next.owner = Some(me.owner());
     }
-    // A run without the repair says nothing about it, red or green.
-    let merged = match &claim.repair {
-        Repair::Verifying { merge_commit } => Some(contained.contains(merge_commit.as_str())),
-        _ => None,
+    // A run that is tried again says nothing before it ends, and an older one
+    // nothing about a failure that was seen since.
+    let decides = match reading {
+        Reading::Green { run, .. } => claim.incidents.iter().all(|one| run >= one.run),
+        Reading::Red { red, .. } => red.run.status.eq_ignore_ascii_case("completed"),
     };
+    // Nor does a run say anything about a repair that it doesn't contain.
+    let mut verified = false;
     if let Repair::Verifying { merge_commit } = &claim.repair
-        && merged == Some(true)
+        && decides
+        && contained.contains(merge_commit.as_str())
     {
+        verified = true;
         for incident in &mut next.incidents {
-            incident.merge_commit = Some(merge_commit.clone());
+            incident.add_merge(merge_commit);
         }
         next.repair = Repair::Working;
         // A further repair gets a branch of its own.
-        next.generation += 1;
+        next.generation = next.generation.saturating_add(1);
     }
     if let Reading::Red { red, keys } = reading {
         next.add(red, keys, me.incident);
@@ -418,22 +455,24 @@ pub fn decide(
                 held
             }
         }
-        (Repair::Working | Repair::Waiting { .. }, Reading::Green { run, retried }) => {
-            if claim.incidents.iter().any(|incident| run < incident.run) {
-                held
-            } else if merged.is_none() && mine && !retried {
-                // It may be a flaky test, so its owner goes on.
+        (_, Reading::Green { .. }) if !decides => held,
+        (Repair::Working | Repair::Waiting { .. }, Reading::Green { retried, .. }) => {
+            // It may be a flaky test, so a living owner goes on with what no
+            // merged repair of its own explains.
+            let ends = verified || free || (mine && retried);
+            resolved = next
+                .incidents
+                .extract_if(.., |incident| {
+                    (ends || !incident.merge_commits.is_empty()) && incident.is_contained(contained)
+                })
+                .collect();
+            if ends || (next.incidents.is_empty() && !resolved.is_empty()) {
+                next.owner = None;
+                next.repair = Repair::Working;
+            }
+            if mine && next.owner.is_some() {
                 Answer::Mine
             } else {
-                if merged.is_some() || mine || free {
-                    let proven = |incident: &mut Incident| {
-                        let commit = incident.merge_commit.as_deref();
-                        commit.is_none_or(|commit| contained.contains(commit))
-                    };
-                    resolved = next.incidents.extract_if(.., proven).collect();
-                    next.owner = None;
-                    next.repair = Repair::Working;
-                }
                 Answer::Green
             }
         }
@@ -448,13 +487,22 @@ pub fn decide(
 #[cfg(test)]
 mod tests {
     use super::{
-        Answer, Change, Claim, Decision, Failure, Incident, Me, Reading, Repair, decide, short_hash,
+        Answer, Change, Claim, Decision, Failure, Incident, Me, Reading, Repair, Skill, decide,
     };
     use crate::{
         WorkflowRun,
         red_main::{FailureKey, RedRun},
     };
     use std::collections::BTreeSet;
+
+    const A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    const C: &str = "cccccccccccccccccccccccccccccccc";
+    const NEW: &str = "dddddddddddddddddddddddddddddddd";
+    const BAD: &str = "badbadbadbadbadbadbadbadbadbadbadbadbad0";
+    const GOOD: &str = "600d600d600d600d600d600d600d600d600d600d";
+    const FIX: &str = "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1";
+    const HEAD: &str = "eadeadeadeadeadeadeadeadeadeadeadeadead0";
 
     const GREEN: Reading<'static> = Reading::Green {
         run: 8,
@@ -464,10 +512,10 @@ mod tests {
     fn me(token: &'static str, minutes: i64) -> Me<'static> {
         Me {
             token,
-            skill: "implement",
+            skill: Skill::Implement,
             may_merge: true,
             owner_gone: false,
-            incident: "new",
+            incident: NEW,
             now: minutes * 60,
         }
     }
@@ -478,13 +526,13 @@ mod tests {
                 database_id: 7,
                 status: "completed".to_owned(),
                 conclusion: Some("failure".to_owned()),
-                head_sha: "bad".to_owned(),
+                head_sha: BAD.to_owned(),
                 event: "push".to_owned(),
                 workflow_name: "CI".to_owned(),
                 attempt: 1,
             },
-            first_red: "bad".to_owned(),
-            last_green: Some("good".to_owned()),
+            first_red: BAD.to_owned(),
+            last_green: Some(GOOD.to_owned()),
         }
     }
 
@@ -510,7 +558,7 @@ mod tests {
 
     /// The record after `a` claimed the failure of test `x` at minute 0.
     fn claimed() -> Claim {
-        let first = on_red(&Claim::default(), &["x"], &[], &me("a", 0));
+        let first = on_red(&Claim::default(), &["x"], &[], &me(A, 0));
         assert_eq!(first.answer, Answer::Mine);
         first.record.expect("a claim is written")
     }
@@ -518,7 +566,7 @@ mod tests {
     fn change() -> Change {
         Change {
             number: 9,
-            head: "head".to_owned(),
+            head: HEAD.to_owned(),
             generation: 1,
         }
     }
@@ -541,7 +589,7 @@ mod tests {
     fn the_loser_of_a_race_reads_the_winners_claim() {
         let claim = claimed();
         assert_eq!((claim.generation, claim.incidents.len()), (1, 1));
-        let loser = on_red(&claim, &["x"], &[], &me("b", 0));
+        let loser = on_red(&claim, &["x"], &[], &me(B, 0));
         assert_eq!(loser.answer, Answer::Claimed);
         // Looking is no sign of life of the owner.
         assert_eq!(loser.record, None);
@@ -552,14 +600,14 @@ mod tests {
     fn a_silent_or_ended_owner_is_followed_and_its_issue_kept() {
         let claim = claimed();
         assert_eq!(
-            on_red(&claim, &["x"], &[], &me("b", 59)).answer,
+            on_red(&claim, &["x"], &[], &me(B, 59)).answer,
             Answer::Claimed
         );
         let gone = Me {
             owner_gone: true,
-            ..me("b", 1)
+            ..me(B, 1)
         };
-        for next in [me("b", 60), gone] {
+        for next in [me(B, 60), gone] {
             let taken = on_red(&claim, &["x"], &[], &next);
             let record = taken.record.expect("taken over");
             assert_eq!((taken.answer, record.generation), (Answer::Mine, 2));
@@ -567,52 +615,52 @@ mod tests {
             // The first owner comes back and is the owner no more.
             let back = Me {
                 now: next.now + 60,
-                ..me("a", 0)
+                ..me(A, 0)
             };
             assert_eq!(on_red(&record, &["x"], &[], &back).answer, Answer::Claimed);
         }
-        let renewed = on_red(&claim, &["x"], &[], &me("a", 59))
+        let renewed = on_red(&claim, &["x"], &[], &me(A, 59))
             .record
             .expect("renewed");
         assert_eq!(
-            on_red(&renewed, &["x"], &[], &me("b", 60)).answer,
+            on_red(&renewed, &["x"], &[], &me(B, 60)).answer,
             Answer::Claimed
         );
     }
 
     #[test]
     fn new_failures_join_the_incident_they_meet_or_get_their_own() {
-        let more = on_red(&claimed(), &["x", "y"], &[], &me("b", 1));
+        let more = on_red(&claimed(), &["x", "y"], &[], &me(B, 1));
         let two = more.record.expect("a second incident");
         assert_eq!(more.answer, Answer::Claimed);
         assert_eq!(two.owner, claimed().owner, "the same owner, not renewed");
         assert_eq!(two.incidents.len(), 2);
         // A job that names no test meets them and adds nothing.
-        assert_eq!(on_red(&two, &["*"], &[], &me("b", 1)).record, None);
+        assert_eq!(on_red(&two, &["*"], &[], &me(B, 1)).record, None);
     }
 
     #[test]
     fn only_a_run_with_the_repair_verifies_it() {
         let merged = Claim {
             repair: Repair::Verifying {
-                merge_commit: "fix".to_owned(),
+                merge_commit: FIX.to_owned(),
             },
             ..claimed()
         };
         // Older results change nothing, and nobody starts again.
-        let early = on_red(&merged, &["x"], &[], &me("b", 500));
+        let early = on_red(&merged, &["x"], &[], &me(B, 500));
         assert_eq!((early.answer, early.record), (Answer::Claimed, None));
         assert_eq!(
-            on_red(&merged, &["x"], &[], &me("a", 1)).answer,
+            on_red(&merged, &["x"], &[], &me(A, 1)).answer,
             Answer::Verifying
         );
-        let older = decide(&merged, GREEN, &BTreeSet::new(), &me("b", 500));
+        let older = decide(&merged, GREEN, &BTreeSet::new(), &me(B, 500));
         assert_eq!((older.record, older.resolved.len()), (None, 0));
 
-        let green = decide(&merged, GREEN, &BTreeSet::from(["fix"]), &me("b", 1));
+        let green = decide(&merged, GREEN, &BTreeSet::from([FIX]), &me(B, 1));
         let ended = green.record.expect("ended");
         let repaired = Incident {
-            merge_commit: Some("fix".to_owned()),
+            merge_commits: vec![FIX.to_owned()],
             ..merged.incidents[0].clone()
         };
         assert_eq!(
@@ -621,7 +669,7 @@ mod tests {
         );
         assert_eq!((ended.owner, ended.generation), (None, 2));
 
-        let other = on_red(&merged, &["z"], &["fix"], &me("a", 1))
+        let other = on_red(&merged, &["z"], &[FIX], &me(A, 1))
             .record
             .expect("red again");
         assert_eq!(
@@ -633,10 +681,10 @@ mod tests {
             "the next repair has a branch of its own"
         );
         // A later run without that merge proves only the other failure.
-        let gone = me("b", 500);
+        let gone = me(B, 500);
         let elsewhere = decide(&other, GREEN, &BTreeSet::new(), &gone);
         assert_eq!(elsewhere.resolved, other.incidents[1..]);
-        assert_eq!(other.merge_commits(), BTreeSet::from(["fix"]));
+        assert_eq!(other.merge_commits(), BTreeSet::from([FIX]));
         let whole = decide(&other, GREEN, &other.merge_commits(), &gone);
         assert_eq!(whole.resolved, other.incidents);
     }
@@ -647,7 +695,7 @@ mod tests {
             run: 6,
             retried: false,
         };
-        let late = decide(&claimed(), old, &BTreeSet::new(), &me("b", 500));
+        let late = decide(&claimed(), old, &BTreeSet::new(), &me(B, 500));
         assert_eq!((late.answer, late.record), (Answer::Claimed, None));
         assert_eq!(late.resolved, []);
     }
@@ -657,12 +705,19 @@ mod tests {
         let sound = claimed().render().expect("JSON");
         for (from, to) in [
             (r#""version":1"#, r#""version":2"#),
-            (r#""generation":1"#, r#""generation":18446744073709551615"#),
-            (r#""first_red":"bad""#, r#""first_red":"a b""#),
+            (r#""generation":1"#, r#""generation":4294967296"#),
+            (BAD, "main"),
+            (A, "sk-aaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
         ] {
             assert!(sound.contains(from), "{sound}");
             assert_eq!(Claim::parse(&sound.replace(from, to)), None, "{to}");
         }
+        let last = sound.replace(r#""generation":1"#, r#""generation":4294967295"#);
+        let last = Claim::parse(&last).expect("the last generation");
+        let next = on_red(&last, &["x"], &[], &me(B, 500))
+            .record
+            .expect("taken");
+        assert_eq!(Claim::parse(&next.render().expect("JSON")), Some(next));
         let secret = format!("ghp_{}", "a".repeat(36));
         let text = sound.replace("tests: x", &format!("a\\n{secret}{}", "y".repeat(400)));
         let read = Claim::parse(&text).expect("cleaned");
@@ -674,10 +729,7 @@ mod tests {
         let ahead = sound.replace(r#""seen":0"#, &format!(r#""seen":{}"#, i64::MAX));
         let ahead = Claim::parse(&ahead).expect("read");
         assert_ne!(ahead, claimed());
-        assert_eq!(
-            on_red(&ahead, &["x"], &[], &me("b", 1)).answer,
-            Answer::Mine
-        );
+        assert_eq!(on_red(&ahead, &["x"], &[], &me(B, 1)).answer, Answer::Mine);
     }
 
     #[test]
@@ -685,7 +737,7 @@ mod tests {
         let mut claim = claimed();
         for id in 0..40 {
             let test = format!("t{id}");
-            if let Some(next) = on_red(&claim, &[&test], &[], &me("b", 1)).record {
+            if let Some(next) = on_red(&claim, &[&test], &[], &me(B, 1)).record {
                 claim = next;
             }
         }
@@ -696,9 +748,11 @@ mod tests {
         );
         let many: Vec<_> = (100..160).map(|id| format!("t{id}")).collect();
         let many: Vec<_> = many.iter().map(String::as_str).collect();
-        let claim = on_red(&claim, &many, &[], &me("b", 1))
+        let claim = on_red(&claim, &many, &[], &me(B, 1)).record.expect("added");
+        let whole = on_red(&Claim::default(), &many, &[], &me(A, 0))
             .record
-            .expect("added");
+            .expect("new");
+        assert_eq!(whole.incidents[0].failures.len(), 1);
         let last = claim.incidents.last().expect("one");
         assert_eq!(last.failures.len(), 1);
         assert_eq!(last.failures[0].shown, "more failures than are listed");
@@ -710,12 +764,10 @@ mod tests {
             repair: Repair::Submitted { change: change() },
             ..claimed()
         };
-        let late = on_red(&sent, &["x"], &[], &me("b", 500));
+        let late = on_red(&sent, &["x"], &[], &me(B, 500));
         assert_eq!((late.answer, late.record), (Answer::Claimed, None));
         // Another failure is kept for the owner.
-        let other = on_red(&sent, &["z"], &[], &me("b", 1))
-            .record
-            .expect("kept");
+        let other = on_red(&sent, &["z"], &[], &me(B, 1)).record.expect("kept");
         assert_eq!((&other.repair, other.incidents.len()), (&sent.repair, 2));
     }
 
@@ -730,13 +782,13 @@ mod tests {
         };
         let designer = Me {
             may_merge: false,
-            ..me("b", 500)
+            ..me(B, 500)
         };
         assert_eq!(
             on_red(&ready, &["x"], &[], &designer).answer,
             Answer::Claimed
         );
-        let adopted = on_red(&ready, &["x"], &[], &me("b", 1));
+        let adopted = on_red(&ready, &["x"], &[], &me(B, 1));
         let record = adopted.record.expect("adopted");
         assert_eq!((adopted.answer, record.generation), (Answer::Mine, 2));
         let taken = Repair::Waiting {
@@ -745,10 +797,10 @@ mod tests {
         };
         assert_eq!(record.repair, taken, "the change keeps its own generation");
         // Nobody takes it from an owner who reviews it.
-        let third = on_red(&record, &["x"], &[], &me("c", 2));
+        let third = on_red(&record, &["x"], &[], &me(C, 2));
         assert_eq!((third.answer, third.record), (Answer::Claimed, None));
         assert_eq!(
-            on_red(&record, &["x"], &[], &me("c", 61)).answer,
+            on_red(&record, &["x"], &[], &me(C, 61)).answer,
             Answer::Mine
         );
     }
@@ -756,14 +808,14 @@ mod tests {
     #[test]
     fn green_by_another_change_ends_only_an_abandoned_claim() {
         let claim = claimed();
-        let alive = decide(&claim, GREEN, &BTreeSet::new(), &me("b", 1));
+        let alive = decide(&claim, GREEN, &BTreeSet::new(), &me(B, 1));
         assert_eq!((alive.answer, alive.record), (Answer::Green, None));
         // It may be a flaky test, so its owner goes on.
         assert_eq!(
-            decide(&claim, GREEN, &BTreeSet::new(), &me("a", 1)).answer,
+            decide(&claim, GREEN, &BTreeSet::new(), &me(A, 1)).answer,
             Answer::Mine
         );
-        let ended = decide(&claim, GREEN, &BTreeSet::new(), &me("b", 60));
+        let ended = decide(&claim, GREEN, &BTreeSet::new(), &me(B, 60));
         assert_eq!(ended.resolved, claim.incidents);
         let retried = decide(
             &claim,
@@ -772,19 +824,86 @@ mod tests {
                 retried: true,
             },
             &BTreeSet::new(),
-            &me("a", 1),
+            &me(A, 1),
         );
         assert_eq!(
             (retried.answer, retried.resolved),
             (Answer::Green, claim.incidents)
         );
-        let nothing = decide(&Claim::default(), GREEN, &BTreeSet::new(), &me("b", 0));
+        let nothing = decide(&Claim::default(), GREEN, &BTreeSet::new(), &me(B, 0));
         assert_eq!((nothing.answer, nothing.record), (Answer::Green, None));
     }
 
     #[test]
+    fn a_repair_is_proven_by_its_own_merge_and_the_later_ones() {
+        const LATER: &str = "2222222222222222222222222222222222222222";
+        let merged = |claim: Claim, commit: &str| Claim {
+            repair: Repair::Verifying {
+                merge_commit: commit.to_owned(),
+            },
+            ..claim
+        };
+        let first = merged(claimed(), FIX);
+        let other = on_red(&first, &["z"], &[FIX], &me(A, 1))
+            .record
+            .expect("other");
+
+        // Its owner goes on with the other failure, and the first one ends.
+        let green = decide(&other, GREEN, &BTreeSet::from([FIX]), &me(A, 2));
+        assert_eq!(green.resolved, other.incidents[..1]);
+        assert_eq!(green.answer, Answer::Mine);
+        assert_eq!(green.record.expect("kept").incidents, other.incidents[1..]);
+
+        // A history without the first repair proves the second alone.
+        let second = merged(other, LATER);
+        assert_eq!(second.merge_commits(), BTreeSet::from([FIX, LATER]));
+        let green = decide(&second, GREEN, &BTreeSet::from([LATER]), &me(A, 2));
+        assert_eq!(green.resolved.len(), 1);
+        assert_eq!(green.resolved[0].failures, second.incidents[1].failures);
+    }
+
+    #[test]
+    fn a_run_that_is_tried_again_or_older_ends_no_verification() {
+        let merged = Claim {
+            repair: Repair::Verifying {
+                merge_commit: FIX.to_owned(),
+            },
+            ..claimed()
+        };
+        let fix = BTreeSet::from([FIX]);
+        let mut retried = red();
+        retried.run.status = "in_progress".to_owned();
+        let failure = FailureKey {
+            job: "tests".to_owned(),
+            test: "x".to_owned(),
+        };
+        let keys = BTreeSet::from([failure]);
+        let again = Reading::Red {
+            red: &retried,
+            keys: &keys,
+        };
+        let older = Reading::Green {
+            run: 6,
+            retried: false,
+        };
+        for reading in [again, older] {
+            let seen = decide(&merged, reading, &fix, &me(B, 1));
+            assert_eq!((seen.answer, seen.record), (Answer::Claimed, None));
+            let owner = decide(&merged, reading, &fix, &me(A, 1));
+            assert_eq!(owner.answer, Answer::Verifying);
+        }
+    }
+
+    #[test]
     fn names_are_compared_by_their_whole_length() {
-        let long = "t".repeat(400);
-        assert_ne!(short_hash(&long), short_hash(&format!("{long}2")));
+        let failure = |end: &str| {
+            Failure::from(&FailureKey {
+                job: "j".repeat(200),
+                test: format!("{}{end}", "t".repeat(400)),
+            })
+        };
+        let (one, two) = (failure("1"), failure("2"));
+        assert_eq!(one.shown, two.shown);
+        assert!(!one.meets(&two));
     }
 }

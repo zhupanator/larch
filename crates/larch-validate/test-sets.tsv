@@ -8,26 +8,17 @@ larch-cli/integration	account_launchers::reviewer_probes	mac	the accounts of the
 larch-cli/integration	accounts::one_account_is_set_up_the_same_from_a_session_and_a_terminal	github	0.50 s from start to end, seven others beside it
 larch-cli/integration	agent_commands::gather_branch_context_prefers_origin_main_when_local_main_is_stale	github	1.04 s from start to end, seven others beside it
 larch-cli/integration	analyze_bugs_runtime::a_changed_python_test_is_run_and_its_end_is_told	mac	covers much code that no other test of the Mac does
-larch-cli/integration	audit_epic_run_panel::a_break_of_the_answers_form_is_a_failure	github	0.98 s from start to end, seven others beside it
 larch-cli/integration	audit_epic_run_panel::a_codex_review_is_staged_called_kept_and_written_once	github	1.34 s from start to end, seven others beside it
 larch-cli/integration	audit_epic_run_panel::a_judge_sorts_the_reviews_bugs_once_before_the_vote	github	1.80 s from start to end, seven others beside it
 larch-cli/integration	audit_epic_run_panel::a_kept_session_goes_on_only_in_the_home_that_holds_it	github	1.09 s from start to end, seven others beside it
 larch-cli/integration	audit_epic_run_panel::a_kept_session_goes_on_only_under_the_login_that_holds_it	github	1.61 s from start to end, seven others beside it
-larch-cli/integration	audit_epic_run_panel::a_lost_sessions_retry_starts_a_new_one	github	0.89 s from start to end, seven others beside it
 larch-cli/integration	audit_epic_run_panel::a_malformed_answer_gets_a_retry_and_a_substitute_and_then_goes_on_unfiltered	github	4.16 s from start to end, seven others beside it
-larch-cli/integration	audit_epic_run_panel::a_malformed_answers_retry_resumes_the_session	github	0.80 s from start to end, seven others beside it
-larch-cli/integration	audit_epic_run_panel::a_sonnet_review_with_no_finding_is_the_head_line_alone	github	0.67 s from start to end, seven others beside it
-larch-cli/integration	audit_epic_run_panel::a_stopped_call_is_a_failure_and_kills_its_cli	github	0.65 s from start to end, seven others beside it
-larch-cli/integration	audit_epic_run_panel::a_timeout_kills_the_cli_and_its_child_and_names_the_setting	github	1.69 s from start to end, seven others beside it
 larch-cli/integration	audit_epic_run_panel::a_vote_resumes_the_session_its_review_kept	github	2.43 s from start to end, seven others beside it
-larch-cli/integration	audit_epic_run_panel::a_vote_uses_the_discuss_pins_and_starts_a_session_where_none_was_kept	github	1.05 s from start to end, seven others beside it
 larch-cli/integration	audit_epic_run_panel::a_votes_failures_are_said_and_its_own_setting_named	github	2.07 s from start to end, seven others beside it
 larch-cli/integration	audit_epic_run_panel::every_failure_of_the_call_is_said_and_leaves_no_review	github	1.65 s from start to end, seven others beside it
 larch-cli/integration	audit_epic_run_panel::every_refusal_is_said_with_no_cli_called	github	0.50 s from start to end, seven others beside it
 larch-cli/integration	audit_epic_run_panel::four_first_calls_at_once_share_one_snapshot	github	0.67 s from start to end, seven others beside it
 larch-cli/integration	audit_epic_run_panel::sort_waits_for_the_reviews_and_has_nothing_to_do_without_a_bug	github	1.71 s from start to end, seven others beside it
-larch-cli/integration	audit_epic_run_panel::the_claude_reviewers_are_claude_with_read_only_tools_and_their_own_pins	github	1.23 s from start to end, seven others beside it
-larch-cli/integration	audit_epic_run_panel::the_probe_asks_for_the_reviews_model_alone	github	0.62 s from start to end, seven others beside it
 larch-cli/integration	audit_epic_run_panel::the_repository_the_callers_environment_names_is_never_read	github	0.66 s from start to end, seven others beside it
 larch-cli/integration	audit_runs::version_window_resolves_the_first_bump_after_the_instant	github	0.43 s from start to end, seven others beside it
 larch-cli/integration	bgjob::a_cancelled_wait_leaves_the_daemon_and_its_result_intact	github	0.71 s from start to end, seven others beside it

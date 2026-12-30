@@ -259,6 +259,7 @@ mod enter_tests {
                     let issue = KnownIssue {
                         number,
                         open: true,
+                        is_full: false,
                         body: body.to_owned(),
                     };
                     state.issues.push((title.to_owned(), issue));
@@ -685,6 +686,40 @@ mod enter_tests {
         assert_eq!(fake.issues().len(), 1);
         fake.enter(&session("c").at(60 * 60));
         assert_eq!(fake.issues().len(), 1);
+    }
+
+    #[test]
+    fn a_failure_that_the_owner_never_wrote_down_is_named_at_the_end() {
+        let (fake, a, b) = (Fake::default(), session("a"), session("b"));
+        let mut reported = BTreeSet::new();
+        // First the job fails without a test, then with one.
+        fake.run(2, 1, "completed", Some("failure"));
+        fake.fail(2, 1, &[("tests", false, "")]);
+        fake.enter(&a.at(0));
+        fake.red(3, "x::bin one");
+        fake.enter_with(&b.at(1), &mut reported);
+        fake.green(4);
+        fake.enter_with(&b.at(2), &mut reported);
+        fake.enter_with(&b.at(60 * 60 + 2), &mut reported);
+        let issues = fake.issues();
+        assert_eq!(issues.len(), 1);
+        assert!(issues[0].1.body.contains("x::bin one"), "{issues:?}");
+    }
+
+    #[test]
+    fn an_ordinary_twin_that_a_crash_left_is_closed_at_the_next_report() {
+        let (fake, a) = (Fake::default(), session("a"));
+        fake.red(2, "x::bin one");
+        fake.green(3);
+        fake.enter(&a.at(0));
+        fake.state(|state| {
+            let (title, mut own) = state.issues[0].clone();
+            own.number = 101;
+            state.issues.push((title, own));
+        });
+        fake.enter(&session("b").at(1));
+        let open: Vec<_> = fake.issues().iter().map(|(_, own)| own.open).collect();
+        assert_eq!(open, [true, false]);
     }
 
     #[test]

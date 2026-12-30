@@ -231,7 +231,7 @@ impl<'a> GitHubRepair<'a> {
         let body = text(row, "body");
         let is_outsider = !["OWNER", "MEMBER", "COLLABORATOR"]
             .contains(&text(row, "author_association").as_str());
-        if row.get("pull_request").is_some() || !body.contains(MARKER) || is_outsider {
+        if row.get("pull_request").is_some() || !body.starts_with(MARKER) || is_outsider {
             return Ok(None);
         }
         let author = row.get("user").and_then(super::account);
@@ -263,6 +263,7 @@ impl<'a> GitHubRepair<'a> {
         Ok(may_write.then(|| KnownIssue {
             number,
             open: text(row, "state") == "open",
+            is_full: body.len() > MAX_BODY - 5_000,
             body,
         }))
     }
@@ -549,13 +550,14 @@ mod tests {
             json!({"permission": permission, "role_name": permission,
                 "user": {"id": id, "login": login}})
         };
-        let marked = "x <!-- larch-red-main:1 -->";
+        let marked = "<!-- larch-red-main:1 -->\nx";
+        let quoted = "x\n<!-- larch-red-main:1 -->";
         let mut pull = issue(4, "OWNER", "ann", marked);
         pull["pull_request"] = json!({});
         let rows = json!([
             issue(1, "NONE", "stranger", marked),
             issue(2, "MEMBER", "ann", marked),
-            issue(3, "OWNER", "ann", "x"),
+            issue(3, "OWNER", "ann", quoted),
             pull,
             issue(5, "MEMBER", "reader", marked),
             issue(6, "MEMBER", "ann", marked),

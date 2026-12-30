@@ -8,7 +8,7 @@ use regex::Regex;
 use std::{fmt::Write as _, sync::LazyLock};
 
 const TITLE_CHARS: usize = 200;
-/// What an issue must hold to be one of these.
+/// How the body of each of these begins. Text that quotes one holds it later.
 pub const MARKER: &str = "<!-- larch-red-main:";
 
 static FAILURE: LazyLock<Regex> = LazyLock::new(|| {
@@ -27,8 +27,8 @@ pub enum Kind {
     Unrepaired,
 }
 
-/// The line that finds the issue again. It holds the incident's id alone, so
-/// it never changes.
+/// The first line, which finds the issue again. It holds the incident's id
+/// alone, so it never changes.
 #[must_use]
 pub fn marker(id: &str) -> String {
     format!("{MARKER}{id} -->")
@@ -70,14 +70,14 @@ pub const fn opening(kind: Kind) -> &'static str {
 /// The issue's body. `repository` is `owner/name` on github.com.
 #[must_use]
 pub fn body(kind: Kind, incident: &Incident, repository: &str) -> String {
-    let mut body = format!("{}\n**Failed**\n\n", opening(kind));
+    let (marker, opening) = (marker(&incident.id), opening(kind));
+    let mut body = format!("{marker}\n{opening}\n**Failed**\n\n");
     body.extend(incident.failures.iter().map(failure_line));
     let _ = write!(body, "\n{}", run_line(incident.seen, repository));
     let _ = writeln!(body, "- First red commit: {}", incident.first_red);
     if let Some(commit) = &incident.last_green {
         let _ = writeln!(body, "- Last green commit before it: {commit}");
     }
-    let _ = write!(body, "\n{}\n", marker(&incident.id));
     body
 }
 
@@ -165,7 +165,7 @@ mod tests {
         ] {
             assert!(text.contains(part), "{part}: {text}");
         }
-        assert!(text.ends_with(&format!("{}\n", marker(&one.id))));
+        assert!(text.starts_with(&format!("{}\n", marker(&one.id))));
         assert!(title(Kind::Emergency, &incident(3)).ends_with("a::t0 (+2)"));
         let text = body(Kind::Unrepaired, &one, "o/r");
         assert!(text.contains("nothing waits for it"), "{text}");
@@ -182,6 +182,6 @@ mod tests {
         assert!(read.iter().zip(&one.failures).all(|(a, b)| a.names(b)));
         assert!(!read[0].names(&one.failures[1]));
         assert_eq!(runs(&text), [one.seen]);
-        assert!(text.contains(&marker(&one.id)));
+        assert!(text.starts_with(&marker(&one.id)));
     }
 }

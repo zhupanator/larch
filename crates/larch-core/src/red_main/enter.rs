@@ -51,12 +51,14 @@ pub enum Retry {
     Refused,
 }
 
-/// An issue with [`MARKER`](super::issue::MARKER) whose author may write to the
+/// An issue that begins with [`MARKER`](super::issue::MARKER) and whose author may write to the
 /// repository.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct KnownIssue {
     pub number: u64,
     pub open: bool,
+    /// There is no room in the body, so what is added becomes a comment.
+    pub is_full: bool,
     pub body: String,
 }
 

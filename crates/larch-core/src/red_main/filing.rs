@@ -36,13 +36,14 @@ pub(super) async fn update(
             return Ok(None);
         };
         let mut next = before.clone();
+        let mut all = None;
         for ended in &next.ended {
-            end(forge, ended).await?;
+            end(forge, &mut all, ended).await?;
         }
         next.ended.clear();
         // The owner alone files an issue for what is to be repaired.
         if is_mine(&next) {
-            name_issues(forge, &mut next.incidents).await?;
+            name_issues(forge, &mut all, &mut next.incidents).await?;
         }
         if next == before {
             return Ok(now);
@@ -56,64 +57,83 @@ pub(super) async fn update(
     Ok(now)
 }
 
-/// Those of `issues` with the marker of `incident`, the first one first.
-fn own(issues: Vec<KnownIssue>, incident: &Incident) -> Vec<KnownIssue> {
-    let marker = issue::marker(&incident.id);
-    let mut own: Vec<_> = issues
-        .into_iter()
-        .filter(|own| own.body.contains(&marker))
-        .collect();
-    own.sort_by_key(|own| own.number);
-    own.dedup_by_key(|own| own.number);
-    own
+/// `issues` without twins, the first of which stays.
+///
+/// Two sessions can file one issue at the same moment, and one of them can end
+/// before it looks again. So the later ones are closed whenever they are seen.
+async fn without_twins(
+    forge: &dyn RepairForge,
+    mut issues: Vec<KnownIssue>,
+) -> Result<Vec<KnownIssue>, Failure> {
+    issues.sort_by_key(|own| own.number);
+    issues.dedup_by_key(|own| own.number);
+    let mut unique: Vec<KnownIssue> = Vec::new();
+    for own in issues {
+        let marker = |own: &KnownIssue| own.body.lines().next().map(str::to_owned);
+        let Some(first) = unique.iter().find(|first| marker(first) == marker(&own)) else {
+            unique.push(own);
+            continue;
+        };
+        if own.open {
+            let comment = format!("Another session filed #{} for this.", first.number);
+            forge.close_issue(own.number, false, &comment).await?;
+        }
+    }
+    Ok(unique)
 }
 
-/// The issue of `incident` among `issues`: the first with its marker.
-///
-/// Two sessions can file it at the same moment, and one of them can end before
-/// it looks again, so the later ones are closed whenever they are seen.
-async fn one_of(
+/// The issue of `incident` among `all`, which are read when they weren't yet.
+async fn find(
     forge: &dyn RepairForge,
-    issues: Vec<KnownIssue>,
+    all: &mut Option<Vec<KnownIssue>>,
     incident: &Incident,
 ) -> Result<Option<KnownIssue>, Failure> {
-    let mut own = own(issues, incident).into_iter();
-    let Some(first) = own.next() else {
-        return Ok(None);
-    };
-    for later in own.filter(|own| own.open) {
-        let comment = format!("Another session filed #{} for this.", first.number);
-        forge.close_issue(later.number, false, &comment).await?;
+    if all.is_none() {
+        *all = Some(without_twins(forge, forge.issues().await?).await?);
     }
-    Ok(Some(first))
+    let mut all = all.iter().flatten();
+    Ok(all.find(|own| is_of(own, incident)).cloned())
+}
+
+fn is_of(own: &KnownIssue, incident: &Incident) -> bool {
+    own.body.starts_with(&issue::marker(&incident.id))
+}
+
+/// The lines about failures of `incident` that its issue doesn't name yet.
+fn missing(own: &KnownIssue, incident: &Incident) -> String {
+    let named = issue::failures(&own.body);
+    let is_missing = |failure: &&Broken| !named.iter().any(|named| named.names(failure));
+    let missing = incident.failures.iter().filter(is_missing);
+    let lines: String = missing.map(issue::failure_line).collect();
+    if lines.is_empty() {
+        lines
+    } else {
+        format!("\n**Failed too**\n\n{lines}\n")
+    }
 }
 
 /// Give each incident an issue that names all its failures.
-async fn name_issues(forge: &dyn RepairForge, incidents: &mut [Incident]) -> Result<(), Failure> {
+async fn name_issues(
+    forge: &dyn RepairForge,
+    all: &mut Option<Vec<KnownIssue>>,
+    incidents: &mut [Incident],
+) -> Result<(), Failure> {
     for incident in incidents {
-        let marker = issue::marker(&incident.id);
         let recorded = match incident.issue {
             Some(number) => forge.issue(number).await?,
             None => None,
         };
         // A number whose issue isn't larch's any more is as good as none.
-        let Some(own) = recorded.filter(|own| own.body.contains(&marker)) else {
-            let known = one_of(forge, forge.issues().await?, incident).await?;
-            incident.issue = Some(match known {
+        let Some(own) = recorded.filter(|own| is_of(own, incident)) else {
+            incident.issue = Some(match find(forge, all, incident).await? {
                 Some(own) => own.number,
                 None => file(forge, Kind::Emergency, incident).await?,
             });
             continue;
         };
-        if !own.open {
-            continue;
-        }
-        let named = issue::failures(&own.body);
-        let is_missing = |failure: &&Broken| !named.iter().any(|named| named.names(failure));
-        let missing = incident.failures.iter().filter(is_missing);
-        let more: String = missing.map(issue::failure_line).collect();
-        if !more.is_empty() {
-            let more = format!("\n**Failed too**\n\n{more}");
+        let more = missing(&own, incident);
+        // A comment would be written again each time.
+        if own.open && !own.is_full && !more.is_empty() {
             forge.add_to_issue(own.number, None, &more).await?;
         }
     }
@@ -122,25 +142,34 @@ async fn name_issues(forge: &dyn RepairForge, incidents: &mut [Incident]) -> Res
 
 /// File the issue of `incident`, or find the one that somebody else filed.
 async fn file(forge: &dyn RepairForge, kind: Kind, incident: &Incident) -> Result<u64, Failure> {
-    if let Some(own) = one_of(forge, forge.newest_issues().await?, incident).await? {
-        return Ok(own.number);
+    let first = async || {
+        let newest = without_twins(forge, forge.newest_issues().await?).await?;
+        let own = newest.into_iter().find(|own| is_of(own, incident));
+        Ok::<_, Failure>(own.map(|own| own.number))
+    };
+    if let Some(number) = first().await? {
+        return Ok(number);
     }
     let title = issue::title(kind, incident);
     let body = issue::body(kind, incident, forge.repository());
     let number = forge.create_issue(&title, &body).await?;
-    let first = one_of(forge, forge.newest_issues().await?, incident).await?;
-    Ok(first.map_or(number, |first| first.number))
+    Ok(first().await?.unwrap_or(number))
 }
 
 /// Let the issue of an incident say that it is over.
-async fn end(forge: &dyn RepairForge, ended: &Ended) -> Result<(), Failure> {
+async fn end(
+    forge: &dyn RepairForge,
+    all: &mut Option<Vec<KnownIssue>>,
+    ended: &Ended,
+) -> Result<(), Failure> {
     let Ended { incident, proof } = ended;
-    // The record may lack its number, or there are two of it.
-    let mut known = forge.issues().await?;
-    if let Some(number) = incident.issue {
-        known.extend(forge.issue(number).await?);
+    // The record may lack its number, and the list may be cut.
+    let mut own = find(forge, all, incident).await?;
+    if let (None, Some(number)) = (&own, incident.issue) {
+        let recorded = forge.issue(number).await?;
+        own = recorded.filter(|own| is_of(own, incident));
     }
-    let Some(own) = one_of(forge, known, incident).await? else {
+    let Some(own) = own else {
         // A proven repair needs no new issue. But a failure must not vanish.
         if proof.is_none() {
             file(forge, Kind::Unrepaired, incident).await?;
@@ -149,23 +178,21 @@ async fn end(forge: &dyn RepairForge, ended: &Ended) -> Result<(), Failure> {
     };
     // The newest red run is named, so that no later reading takes an older one
     // for a new failure.
-    let is_seen = issue::runs(&own.body).contains(&incident.seen);
-    let seen = if is_seen {
-        String::new()
-    } else {
-        issue::run_line(incident.seen, forge.repository())
-    };
+    let mut more = missing(&own, incident);
+    if !issue::runs(&own.body).contains(&incident.seen) {
+        more.push_str(&issue::run_line(incident.seen, forge.repository()));
+    }
     let Some(green) = proof else {
         let opening = issue::opening(Kind::Unrepaired);
         if own.open && !own.body.contains(opening.trim_end()) {
             let title = issue::title(Kind::Unrepaired, incident);
-            let more = format!("\n{opening}\n{seen}");
+            let more = format!("\n{opening}{more}");
             forge.add_to_issue(own.number, Some(&title), &more).await?;
         }
         return Ok(());
     };
-    if !seen.is_empty() {
-        forge.add_to_issue(own.number, None, &seen).await?;
+    if !more.is_empty() {
+        forge.add_to_issue(own.number, None, &more).await?;
     }
     if !own.open {
         return Ok(());
@@ -226,7 +253,7 @@ pub(super) async fn report(
                 .flat_map(|incident| &incident.failures);
             failures.retain(|failure| !claimed.clone().any(|own| own.names(failure)));
             if known.is_none() {
-                known = Some(forge.issues().await?);
+                known = Some(without_twins(forge, forge.issues().await?).await?);
             }
             let known = known.get_or_insert_default();
             report_one(forge, known, &run.head_sha, seen, failures).await?;
@@ -285,6 +312,7 @@ async fn report_one(
     known.push(KnownIssue {
         number,
         open: true,
+        is_full: false,
         body: issue::body(Kind::Unrepaired, &incident, forge.repository()),
     });
     Ok(())

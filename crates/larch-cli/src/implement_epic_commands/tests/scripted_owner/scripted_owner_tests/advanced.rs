@@ -4,7 +4,7 @@
 
 use super::{
     Owner, check,
-    first_job::{clean_panel, ready},
+    first_job::{clean_panel, cut_off, ready},
     names,
 };
 use crate::implement_epic_commands::{
@@ -21,6 +21,7 @@ use larch_core::implement_epic::{
     settings::Settings,
 };
 use std::{
+    collections::BTreeMap,
     fs,
     panic::{AssertUnwindSafe, catch_unwind},
     path::PathBuf,
@@ -32,12 +33,35 @@ fn head(owner: &Owner) -> String {
     owner.world.forge.state().changes[&owner.pr].head.clone()
 }
 
+fn note(owner: &Owner) -> String {
+    let table = owner.world.run.table().expect("table");
+    table.get("s1").expect("s1").note.clone()
+}
+
+/// The session puts a new rule in the step's note.
+fn rule(run: &Run) {
+    let mut table = run.table().expect("table");
+    "a new rule".clone_into(&mut table.get_mut("s1").expect("s1").note);
+    run.save_table(&table).expect("table");
+}
+
+fn run_of(owner: &Owner) -> Run {
+    Run::open(&PathBuf::from(&owner.run)).expect("run")
+}
+
 /// The owner's hand-back at `next`, recorded, with its transfer.
 fn transferred(owner: &Owner) {
     let head = head(owner);
     let base = owner.world.forge.state().changes[&owner.pr].base.clone();
     let prs = vec![(owner.pr.clone(), head.clone(), base)];
-    let made = Transfer::new(("run", "s1", "s1 own"), prs, Vec::new(), EVIDENCE).expect("made");
+    let made = Transfer::new(
+        ("run", "s1", "s1 own"),
+        prs,
+        Vec::new(),
+        &note(owner),
+        EVIDENCE,
+    )
+    .expect("made");
     owner.write(TRANSFER_FILE, &serde_json::to_string(&made).expect("text"));
     let more = format!(
         "step: s1\nverdict: more\nmr: {}\nhead: {head}\nmerged: -\nlanding: -\napprovals: none\ndone_by: -\nred_after: 0\nrisk: -\nreviewers: -\ncontested: 0\nsettled: -\nrounds: 0\nblocking: -\nother: -\ncapped: 0\ndecided_alone: 0\nescalate: none\nfound: none\nnext: first review\nleft: none\n",
@@ -48,7 +72,13 @@ fn transferred(owner: &Owner) {
 }
 
 fn call(owner: &Owner, drop: Option<&str>, acting: &[&str]) -> Verb {
-    let acting = |_: &Run, _: &str| Ok(acting.iter().map(|who| (*who).to_owned()).collect());
+    let acting = || acting.iter().map(|who| (*who).to_owned()).collect();
+    call_while(owner, drop, &acting)
+}
+
+/// [`call`], `acting` asked for who may still act.
+fn call_while(owner: &Owner, drop: Option<&str>, acting: &dyn Fn() -> Vec<String>) -> Verb {
+    let acting = |_: &Run, _: &str| Ok(acting());
     owner.with_effects(|effects, root| {
         advance_at(
             &AdvanceArgs {
@@ -253,7 +283,7 @@ fn the_watch_sees_operations(kind: ForgeKind) {
     transferred(&owner);
     let waiting = ["watch: waiting"];
     assert_eq!(watch(&owner, 0), waiting);
-    let idle = ["idle s1 -: nothing takes its operation on: run `next`"];
+    let idle = ["idle s1 -: nothing took its operation on yet: run `next`"];
     assert_eq!(watch(&owner, 700), idle);
     assert_eq!(watch(&owner, 710), waiting);
     let draining = PathBuf::from(&owner.run).join("draining");
@@ -312,6 +342,12 @@ fn a_drain_in_the_ci_wait_holds_the_review(kind: ForgeKind) {
         (8, "held s1: the run drains")
     );
     assert_eq!(owner.cli_calls(), [0; 4]);
+    // The session, whose last work it was, hears of it and ends.
+    let idle = ["idle s1 advance-1: held s1: the run drains: run `next`"];
+    assert_eq!(watch(&owner, 0), idle);
+    assert_eq!(next(&owner).last().map(String::as_str), Some("drain 0"));
+    assert_eq!(watch(&owner, 10), ["watch: waiting"]);
+    assert_eq!(watch(&owner, 700), idle);
     fs::remove_file(&draining).expect("draining");
     let id = |owner: &Owner| {
         Advance::parse(&owner.read(ADVANCE_FILE))
@@ -415,7 +451,348 @@ fn an_unconfirmed_post_is_asked_about(kind: ForgeKind) {
     assert_eq!(owner.cli_calls()[..3], [1, 1, 0]);
 }
 
+/// A `gating_ci` read of the operation, which has begun, does `act` first.
+fn during_ci(owner: &Owner, act: impl FnOnce(&Run) + Send + 'static) {
+    let run = run_of(owner);
+    owner.at_call("gating_ci", owner.dir.join(ADVANCE_FILE), 0, move || {
+        act(&run);
+    });
+}
+
+fn held(done: &Outcome, why: &str) {
+    assert_eq!(done.code, 8, "{:?}", done.lines);
+    assert_eq!(done.lines, [format!("held s1: {why}")]);
+}
+
+const CHANGED: &str = "its handback.md changed after its record";
+
+/// A late owner's hand-back holds the operation whenever it comes, is written
+/// over by nothing, and once it is moved aside the same operation goes on.
+fn a_late_hand_back_holds_the_operation(kind: ForgeKind) {
+    let rewrite = |dir: &PathBuf| {
+        let file = dir.join("handback.md");
+        let text = fs::read_to_string(&file).expect("hand-back");
+        fs::write(file, text.replace("found: none", "found: x")).expect("hand-back");
+    };
+    for (when, calls) in [
+        ("owner", [0; 4]),
+        ("ci", [0; 4]),
+        // The panel is asked already: its answers are settled all the same.
+        ("review", [1, 1, 0, 0]),
+    ] {
+        let owner = clean_panel(kind);
+        transferred(&owner);
+        let dir = owner.dir.clone();
+        let ports = || {
+            if when == "owner" {
+                rewrite(&dir);
+            }
+            Vec::new()
+        };
+        let late = owner.dir.clone();
+        if when == "ci" {
+            during_ci(&owner, move |_| rewrite(&late));
+        } else if when == "review" {
+            let answer = owner.dir.join("findings-1-codex.md");
+            owner.at_call("post_comment", answer, 0, move || rewrite(&late));
+        }
+        held(&call_while(&owner, None, &ports).expect(when), CHANGED);
+        assert_eq!(owner.cli_calls(), calls, "{when}");
+        assert_eq!(handback(&owner, "found"), "x", "{when}");
+        let aside = owner.dir.join("handback-changed.md");
+        fs::rename(owner.dir.join("handback.md"), aside).expect("moved aside");
+        advance(&owner);
+        assert_eq!(handback(&owner, "verdict"), "agreed", "{when}");
+        assert_eq!(owner.cli_calls(), [1, 1, 0, 0], "{when}");
+    }
+}
+
+/// A drain in the wait for a CI that ends red takes no round, and a trip there
+/// calls no reviewer.
+fn a_hold_in_the_ci_wait_writes_nothing(kind: ForgeKind) {
+    let owner = clean_panel(kind);
+    transferred(&owner);
+    let red = vec![vec![check("test", Conclusion::Failure)]];
+    owner
+        .world
+        .forge
+        .script_checks(names(kind).app, &head(&owner), red);
+    during_ci(&owner, |run| run.write("draining", "\n").expect("drain"));
+    held(&advance(&owner), "the run drains");
+    // The session waits for nothing else, hears of it at once, and ends.
+    let idle = ["idle s1 advance-1: held s1: the run drains: run `next`"];
+    assert_eq!(watch(&owner, 0), idle);
+    assert_eq!(next(&owner).last().map(String::as_str), Some("drain 0"));
+    for file in ["round-1", "findings-1.md"] {
+        assert!(!owner.dir.join(file).exists(), "{file}");
+    }
+    let run = run_of(&owner);
+    fs::remove_file(run.dir.join("draining")).expect("draining");
+    advance(&owner);
+    assert_eq!(handback(&owner, "next"), "round 1 fix");
+
+    let owner = clean_panel(kind);
+    transferred(&owner);
+    during_ci(&owner, |run| run.write("tripped", "1\n").expect("trip"));
+    held(&advance(&owner), "the run's tripwire tripped");
+    assert_eq!(owner.cli_calls(), [0; 4]);
+    assert!(!owner.dir.join("round-1").exists());
+}
+
+/// A rule put in the step's note after the push is an owner's to read: before
+/// the panel is asked, and before its answers are settled.
+fn a_new_rule_is_an_owners(kind: ForgeKind) {
+    for (when, calls) in [("before", [0; 4]), ("ci", [0; 4]), ("review", [1, 1, 0, 0])] {
+        let owner = clean_panel(kind);
+        transferred(&owner);
+        let run = run_of(&owner);
+        match when {
+            "before" => rule(&run),
+            "ci" => during_ci(&owner, rule),
+            _ => {
+                let answer = owner.dir.join("findings-1-sonnet.md");
+                owner.at_call("post_comment", answer, 0, move || rule(&run));
+            }
+        }
+        advance(&owner);
+        assert_eq!(
+            handback(&owner, "next"),
+            "first review: the step's note changed since the owner's push",
+            "{when}"
+        );
+        assert_eq!(owner.cli_calls(), calls, "{when}");
+    }
+}
+
+/// A hand-back of `advance` that `record` refuses holds its step no more: a
+/// successor starts, whatever becomes of its own.
+fn a_refused_hand_back_gets_a_successor(kind: ForgeKind) {
+    let owner = clean_panel(kind);
+    transferred(&owner);
+    advance(&owner);
+    fs::remove_file(owner.dir.join("findings-1-sonnet.md")).expect("evidence");
+    let recorded = catch_unwind(AssertUnwindSafe(|| owner.s1("record", &[])));
+    assert!(recorded.is_err(), "the gate refuses it");
+    let after = next(&owner);
+    assert_eq!(after, ["review s1", "go"]);
+    assert_eq!(watch(&owner, 0), ["watch: waiting"]);
+    let template = super::references("v2/owner.md");
+    let words = ["--role", "owner", "--why", "other", "--template", &template];
+    let brief = owner.s1("brief", &words);
+    assert_eq!(brief[1], "description s1 own 2");
+    // Its own refusal takes the mark's place.
+    owner.write("refused", "0/0\t2026-01-01T00:00:00Z\n");
+    fs::remove_file(owner.dir.join("handback.md")).expect("hand-back");
+    let run = run_of(&owner);
+    let table = run.table().expect("table");
+    refuse_owner(&run, table.get("s1").expect("s1")).expect("no operation");
+}
+
+/// Whether a call that nobody knows the end of was spent is an owner's to say.
+fn an_uncertain_call_is_an_owners(kind: ForgeKind) {
+    for (which, who) in [("alone", "codex"), ("beside", "codex"), ("judge", "sort")] {
+        let owner = ready(kind);
+        transferred(&owner);
+        if which == "alone" {
+            owner.fails("sonnet", 2);
+        }
+        if which == "judge" {
+            owner.cut_during_judge();
+        } else {
+            owner.cut_during_call(1);
+        }
+        let cut = catch_unwind(AssertUnwindSafe(|| advance(&owner)));
+        assert!(cut.is_err(), "{which}");
+        advance(&owner);
+        assert_eq!(handback(&owner, "verdict"), "more", "{which}");
+        let said = handback(&owner, "next");
+        let start = format!("first review: uncertain {who} attempt 1 of ");
+        assert!(said.starts_with(&start), "{which}: {said}");
+        assert!(said.contains(&format!(" --spent {who}`")), "{said}");
+        let calls = owner.cli_calls();
+        assert_eq!((calls[0], calls[3]), (1, usize::from(which == "judge")));
+        owner.s1("record", &[]);
+    }
+}
+
+/// The `slow` lines of the green wait reach each reviewer, after a cut too.
+fn slow_jobs_reach_the_reviewers(kind: ForgeKind) {
+    let owner = clean_panel(kind);
+    transferred(&owner);
+    let mut slow = check("test", Conclusion::Success);
+    slow.completed = Some(4_000);
+    let app = names(kind).app;
+    owner
+        .world
+        .forge
+        .script_checks(app, &head(&owner), vec![vec![slow]]);
+    let base = BTreeMap::from([("ci/test".to_owned(), 10)]);
+    (owner.world.forge.state().durations).insert(app.to_owned(), base);
+    owner.cut_during_call(1);
+    let cut = catch_unwind(AssertUnwindSafe(|| advance(&owner)));
+    assert!(cut.is_err(), "the call is killed in its review");
+    // A later wait that has none takes none away.
+    owner.world.forge.state().durations.clear();
+    for name in ["codex", "sonnet"] {
+        let file = owner.dir.join(format!("brief-review-{name}-1.md"));
+        let _ = fs::remove_file(file);
+    }
+    advance(&owner);
+    for name in ["codex", "sonnet"] {
+        let brief = owner.read(&format!("brief-review-{name}-1.md"));
+        let line = "slow test-1 ci/test 4000 10 https://ci/test";
+        assert!(brief.contains(line), "{name}: {brief}");
+    }
+}
+
+/// `view` names a round file whose post was cut off, and one never posted.
+fn view_names_what_is_not_posted(kind: ForgeKind) {
+    let unposted = |owner: &Owner| -> Vec<String> {
+        let mut seen = owner.s1("view", &[]);
+        seen.retain(|line| line.starts_with("unposted "));
+        seen
+    };
+    let owner = ready(kind);
+    transferred(&owner);
+    advance(&owner);
+    assert_eq!(unposted(&owner), [] as [String; 0]);
+    owner.write("triage-1.md", "cut before its post\n");
+    assert_eq!(unposted(&owner), ["unposted triage-1.md"]);
+
+    let owner = clean_panel(kind);
+    transferred(&owner);
+    let red = vec![vec![check("test", Conclusion::Failure)]];
+    owner
+        .world
+        .forge
+        .script_checks(names(kind).app, &head(&owner), red);
+    let findings = owner.dir.join("findings-1.md");
+    owner.at_call("post_comment", findings, 0, || cut_off());
+    let cut = catch_unwind(AssertUnwindSafe(|| advance(&owner)));
+    assert!(cut.is_err(), "the call is killed at its post");
+    assert_eq!(unposted(&owner), ["unposted findings-1.md"]);
+    let owed = clean_panel(kind);
+    transferred(&owed);
+    owed.unposted(1);
+    let cut = catch_unwind(AssertUnwindSafe(|| advance(&owed)));
+    assert!(cut.is_err(), "the call is killed at its answer's post");
+    let seen = unposted(&owed);
+    let answer = "unposted findings-1-codex.md".to_owned();
+    assert!(seen.contains(&answer), "{seen:?}");
+}
+
+/// Acceptance 9: a record emptied or removed after the dispatch never reads as
+/// nothing outstanding.
+fn a_lost_record_is_named(kind: ForgeKind) {
+    let owner = clean_panel(kind);
+    transferred(&owner);
+    during_ci(&owner, |run| run.write("draining", "\n").expect("drain"));
+    held(&advance(&owner), "the run drains");
+    fs::remove_file(PathBuf::from(&owner.run).join("draining")).expect("draining");
+    let run = run_of(&owner);
+    let table = run.table().expect("table");
+    for name in [ADVANCE_FILE, TRANSFER_FILE, "next-phase"] {
+        let had = owner.read(name);
+        for emptied in [true, false] {
+            if emptied {
+                owner.write(name, "");
+            } else {
+                fs::remove_file(owner.dir.join(name)).expect(name);
+            }
+            let said = next(&owner);
+            if name == ADVANCE_FILE && !emptied {
+                // The transfer alone tells of it: it begins again.
+                assert!(said.contains(&"advance s1".to_owned()), "{said:?}");
+                continue;
+            }
+            let unsure = |line: &String| line.starts_with("uncertain s1 ") && line.contains(name);
+            assert!(said.iter().any(unsure), "{name}: {said:?}");
+            refuse_owner(&run, table.get("s1").expect("s1")).expect_err(name);
+            let seen = owner.s1("view", &[]);
+            let named = |line: &String| line.starts_with("uncertain the operation: ");
+            let named = seen.iter().any(|line| named(line) && line.contains(name));
+            assert!(named, "{name}: {seen:?}");
+        }
+        owner.write(name, &had);
+    }
+    advance(&owner);
+    assert_eq!(handback(&owner, "verdict"), "agreed");
+}
+
+/// `view` gives the phase of a partial implementation, calls one that a later
+/// owner went past contradictory, and tells checks by their records.
+fn view_tells_what_is_gone_by(kind: ForgeKind) {
+    let owner = ready(kind);
+    owner.write("next-phase", "implement the parser\n");
+    let checks = owner.dir.join("checks");
+    let root = owner.dir.display().to_string();
+    let record = |number: u32, command: &str, passed: Option<bool>| {
+        let dir = checks.join(number.to_string());
+        fs::create_dir_all(&dir).expect("check");
+        fs::write(checks.join("lock"), "").expect("lock");
+        fs::write(dir.join("lock"), "").expect("lock");
+        let words: Vec<&str> = command.split(' ').collect();
+        let mut start = serde_json::json!({
+            "schema_version": 1, "command": words, "repo_root": root,
+            "working_directory": root, "head": "-", "started_at": 1,
+        });
+        fs::write(dir.join("start.json"), start.to_string()).expect("start");
+        let Some(passed) = passed else {
+            return;
+        };
+        let end = serde_json::json!({
+            "seconds": 1, "end": {"exited": i32::from(!passed)},
+            "verdict": if passed { "passed" } else { "failed" }, "why": "",
+            "exit": u8::from(!passed), "log_complete": true, "stdout_bytes": 0,
+            "stderr_bytes": 0, "tests": null, "warnings": 0,
+        });
+        let cells = end.as_object().expect("cells").clone();
+        start.as_object_mut().expect("cells").extend(cells);
+        fs::write(dir.join("result.json"), start.to_string()).expect("result");
+    };
+    record(1, "make lint", Some(false));
+    record(2, "make lint", Some(true));
+    record(3, "cargo test", Some(true));
+    record(4, "cargo test", Some(false));
+    record(5, "make validate", None);
+    owner.log("note", "ran make lint: failed");
+    owner.log("note", "ran npm test: exit 0");
+    let seen = owner.s1("view", &[]);
+    let has = |start: &str| seen.iter().any(|line| line.starts_with(start));
+    for want in [
+        "next implement the parser",
+        "check failed: cargo test: ",
+        "check without a result: make validate; ",
+        "noted npm test: exit 0",
+    ] {
+        assert!(has(want), "{want}: {seen:?}");
+    }
+    assert!(!seen.iter().any(|line| line.contains("make lint")));
+
+    // The owner it was given to left no hand-back, and a third one looks.
+    for number in [2, 3] {
+        owner.write(&format!("brief-own-{number}.md"), "x\n");
+    }
+    owner.write("round-1", "x\n");
+    owner.write("round-2", "x\n");
+    owner.write("findings-2.md", "x\n");
+    let seen = owner.s1("view", &[]);
+    let has = |start: &str| seen.iter().any(|line| line.starts_with(start));
+    assert!(has("contradictory next-phase: `implement the parser` "));
+    assert!(!has("next "), "{seen:?}");
+    assert!(has("round 2: findings-2.md round-2"), "{seen:?}");
+}
+
 on_both! {
+    late_on_github late_on_gitlab a_late_hand_back_holds_the_operation;
+    hold_on_github hold_on_gitlab a_hold_in_the_ci_wait_writes_nothing;
+    rule_on_github rule_on_gitlab a_new_rule_is_an_owners;
+    refused_on_github refused_on_gitlab a_refused_hand_back_gets_a_successor;
+    uncertain_on_github uncertain_on_gitlab an_uncertain_call_is_an_owners;
+    slow_on_github slow_on_gitlab slow_jobs_reach_the_reviewers;
+    unposted_on_github unposted_on_gitlab view_names_what_is_not_posted;
+    lost_on_github lost_on_gitlab a_lost_record_is_named;
+    view_on_github view_on_gitlab view_tells_what_is_gone_by;
     drained_on_github drained_on_gitlab a_drain_in_the_ci_wait_holds_the_review;
     infra_on_github infra_on_gitlab an_infrastructure_red_is_escalated;
     reviewer_on_github reviewer_on_gitlab an_unavailable_reviewer_agrees_to_nothing;

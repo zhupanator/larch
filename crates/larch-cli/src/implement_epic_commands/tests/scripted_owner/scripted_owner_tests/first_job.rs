@@ -426,6 +426,16 @@ impl Owner {
         self.jobs.cut.set(Some(Cut::Unposted(number)));
     }
 
+    /// The next review's reviewer call `number` is cut off while its CLI runs.
+    pub(super) fn cut_during_call(&self, number: u32) {
+        self.jobs.cut.set(Some(Cut::During(number)));
+    }
+
+    /// The next review is cut off while its judge's CLI runs.
+    pub(super) fn cut_during_judge(&self) {
+        self.jobs.cut.set(Some(Cut::Judge));
+    }
+
     pub(super) fn first(&self, rest: &[&str]) -> Outcome {
         let mut argv = vec!["review-first", "--run", &self.run, "--step", "s1"];
         argv.extend_from_slice(rest);

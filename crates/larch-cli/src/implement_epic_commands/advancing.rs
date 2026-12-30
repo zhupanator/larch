@@ -8,30 +8,39 @@ use super::{
     bindings, file_names,
     landing::{CiResult, ci_wait_at},
     named_step, posting, read_file, read_optional_file,
-    recording::{RECORDED, UNRECORDED, UNSTOPPED, is_recorded, read_handback},
+    recording::{RECORDED, REFUSED, UNRECORDED, UNSTOPPED, is_recorded, read_handback},
     recovering::{loop_of, may_act},
-    replying::{newest_owner, newest_owner_of, open_fixers},
+    replying::{modified, newest_owner, newest_owner_of, open_fixers},
+    review_cli::sorting::UNCERTAIN_EXIT,
     review_first::{
         dispatch::{EFFECTS, Effects},
         review_first_at,
     },
-    reviewers, reviewing, round_files, round_inputs,
+    reviewers, reviewing,
+    round_files::{self, Context},
+    round_inputs,
     scripted::claim_script,
-    steps::{HANDBACK_RECORDED, scripted_steps},
+    steps::{outlives, scripted_steps},
     watching::{newest_progress, owner_context},
     write_atomic,
 };
-use crate::bgjob_commands::entries_left_under;
+use crate::{bgjob_commands::entries_left_under, checks_run_commands::last_of_each};
+use larch_adapters::remove_file_if_present;
 use larch_core::implement_epic::{
     advance::{
         ADVANCE_FILE, Advance, End, Ending, Filed, Phase as Part, Standing, TRANSFER_FILE,
         Transfer, handback, standing,
     },
-    brief::{NextPhase, Phase, Role},
+    brief::{NextPhase, Phase, Role, owner_brief_number},
     checks,
     ci::CiVerdict,
     forge::ChangeState,
-    handback::recording::{RecordLine, digest},
+    handback::{
+        Verdict,
+        recording::{RecordLine, digest, last_record},
+    },
+    read_optional,
+    rounds::round_of_any,
     scheduler,
     settings::reviewers_setting,
     step_panel,
@@ -39,11 +48,7 @@ use larch_core::implement_epic::{
     timeline::Tier,
     utc_now, waiting,
 };
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    fs,
-    path::Path,
-};
+use std::{collections::BTreeMap, fs, path::Path};
 
 /// Exit status of an operation that something holds: it goes on later.
 const HELD_EXIT: u8 = 8;
@@ -52,15 +57,26 @@ const HELD_EXIT: u8 = 8;
 const END_SECONDS: i64 = 600;
 const END_POLL_SECONDS: u64 = 15;
 
-/// The record `name` of the step, `None` without one.
+/// What the last `advance` of a step that ended with work left says of it: the
+/// owner whose transfer it had, its job and why, tab-separated.
+const LEFT_FILE: &str = "advance-left";
+/// The owner and job of what `watch` told of so.
+const TOLD_FILE: &str = "advance-told";
+/// The `slow` lines for the reviewers.
+const SLOW_FILE: &str = "advance-slow.md";
+const NEXT_PHASE: &str = "next-phase";
+
+/// The record `name` of the step, `None` without one. An empty one is damaged.
 fn kept<T>(
     dir: &Path,
     name: &str,
     parse: impl Fn(&str) -> Result<T, String>,
 ) -> Result<Option<T>, String> {
-    let text = read_optional_file(&dir.join(name))?;
-    if text.is_empty() {
+    let Some(text) = read_optional(&dir.join(name))? else {
         return Ok(None);
+    };
+    if text.trim().is_empty() {
+        return Err(format!("{name}: it is empty"));
     }
     parse(&text)
         .map(Some)
@@ -69,22 +85,29 @@ fn kept<T>(
 
 /// The transfer that the step's recorded hand-back leaves to be gone on with:
 /// its newest owner's, of the PRs and heads the state has. `None` for an
-/// ordinary hand-back, a push since, or an owner briefed since.
+/// ordinary hand-back, a push since, or an owner briefed since. The step's
+/// receipts say that it is recorded, since a later run carries them.
 fn due(dir: &Path, step: &Step) -> Result<Option<Transfer>, String> {
-    if !matches!(step.state, StepState::Doing | StepState::Review)
-        || !dir.join(HANDBACK_RECORDED).exists()
-        || dir.join(UNRECORDED).exists()
+    if !matches!(step.state, StepState::Doing | StepState::Review) || dir.join(UNRECORDED).exists()
     {
         return Ok(None);
     }
-    let phase = kept(dir, "next-phase", NextPhase::parse_file)?;
+    let receipts = read_optional_file(&dir.join(RECORDED))?;
+    let Some(last) = last_record(&receipts).filter(|last| last.verdict == Verdict::More.as_str())
+    else {
+        return Ok(None);
+    };
+    let phase = kept(dir, NEXT_PHASE, NextPhase::parse_file)?;
     if phase.is_none_or(|next| next.phase != Phase::FirstReview) {
         return Ok(None);
     }
     let Some(transfer) = kept(dir, TRANSFER_FILE, Transfer::parse)? else {
         return Ok(None);
     };
-    let (owner, _) = newest_owner_of(file_names(dir), dir, &step.name)?;
+    let (owner, briefed) = newest_owner_of(file_names(dir), dir, &step.name)?;
+    if last.when <= jiff::Timestamp::try_from(briefed).map_err(|error| error.to_string())? {
+        return Ok(None);
+    }
     let of = transfer.is_of(&step.name, &owner, &step.mr, &step.head);
     Ok(of.then_some(transfer))
 }
@@ -92,27 +115,44 @@ fn due(dir: &Path, step: &Step) -> Result<Option<Transfer>, String> {
 /// Where the operation of `step` stands; `live` says a live process has it.
 ///
 /// # Errors
-/// Names a record that is damaged, which never reads as nothing outstanding.
+/// Names a record that is damaged, or missing beside an operation that has not
+/// ended: neither reads as nothing outstanding.
 fn stands(dir: &Path, step: &Step, live: bool) -> Result<Option<Standing>, String> {
     let had = kept(dir, ADVANCE_FILE, Advance::parse)?;
-    let end = had.as_ref().and_then(|had| had.end.as_ref());
-    let filed = end.map_or(Ok(Filed::Missing), |end| filed(dir, end))?;
-    Ok(standing(
-        due(dir, step)?.as_ref(),
-        had.as_ref(),
-        live,
-        filed,
-    ))
+    let new = due(dir, step)?;
+    let mut became = Filed::Missing;
+    if let Some(had) = &had {
+        let (owner, _) = newest_owner_of(file_names(dir), dir, &step.name)?;
+        let newest = owner == had.transfer.owner;
+        became = match &had.end {
+            // The next owner was briefed only once it was recorded or refused.
+            Some(_) if !newest => Filed::Recorded,
+            Some(end) => filed(dir, end)?,
+            None => Filed::Missing,
+        };
+        if had.end.is_none() && newest {
+            for name in [TRANSFER_FILE, NEXT_PHASE] {
+                if !dir.join(name).exists() {
+                    return Err(format!(
+                        "{name} is missing, and the operation in {ADVANCE_FILE} has not ended"
+                    ));
+                }
+            }
+        }
+    }
+    Ok(standing(new.as_ref(), had.as_ref(), live, became))
 }
 
 /// What became of the hand-back of the ended operation `end`. The file itself
-/// tells while it is there; one written since is a later owner's, and then the
-/// receipts do.
+/// tells while it is there; when it was written since, the receipts and the
+/// mark of a refusal do.
 fn filed(dir: &Path, end: &End) -> Result<Filed, String> {
     let there = read_optional_file(&dir.join("handback.md"))?;
     if digest(there.as_bytes()) == end.digest {
         return Ok(if is_recorded(dir, &[dir.to_path_buf()])? {
             Filed::Recorded
+        } else if refused(dir, end)? {
+            Filed::Refused
         } else {
             Filed::There
         });
@@ -121,9 +161,60 @@ fn filed(dir: &Path, end: &End) -> Result<Filed, String> {
     let mut lines = receipts.lines().filter_map(RecordLine::parse);
     Ok(if lines.any(|line| line.digest == end.digest) {
         Filed::Recorded
+    } else if refused(dir, end)? {
+        Filed::Refused
     } else {
         Filed::Missing
     })
+}
+
+/// Whether `record` last refused the hand-back of `end`.
+fn refused(dir: &Path, end: &End) -> Result<bool, String> {
+    let mark = read_optional_file(&dir.join(REFUSED))?;
+    Ok(mark.split('\t').next() == Some(&end.digest))
+}
+
+/// What an `advance` that ended left undone: its job, and why.
+struct Left {
+    job: String,
+    why: String,
+}
+
+/// What the last `advance` of the due operation of `step` left, once no live
+/// job may have it; `None` for an operation that nothing began.
+fn left_by(dir: &Path, step: &Step) -> Result<Option<Left>, String> {
+    if live_jobs(dir)
+        .0
+        .iter()
+        .any(|job| job.starts_with("advance"))
+    {
+        return Ok(None);
+    }
+    let (owner, _) = newest_owner_of(file_names(dir), dir, &step.name)?;
+    let text = read_optional_file(&dir.join(LEFT_FILE))?;
+    let cells: Vec<&str> = text.trim_end().splitn(3, '\t').collect();
+    if let [of, job, why] = cells[..]
+        && of == owner
+    {
+        return Ok(Some(Left {
+            job: job.to_owned(),
+            why: why.to_owned(),
+        }));
+    }
+    let had = kept(dir, ADVANCE_FILE, Advance::parse)?;
+    Ok(had
+        .filter(|had| had.transfer.owner == owner)
+        .map(|had| Left {
+            job: had.job,
+            why: "it was cut off".to_owned(),
+        }))
+}
+
+/// Keep `why` the `advance` of `job` left work, for [`left_by`].
+fn keep_left(dir: &Path, step: &str, job: &str, why: &str) -> Result<(), String> {
+    let (owner, _) = newest_owner(dir, step)?;
+    let text = format!("{owner}\t{job}\t{}\n", one_line(why));
+    write_atomic(&dir.join(LEFT_FILE), &text)
 }
 
 /// Each issue step that goes on without an owner, and an `uncertain` line for
@@ -162,9 +253,12 @@ pub(super) fn operations(
 }
 
 /// What the session's watch says of the steps that go on without an owner:
-/// `advanced` for each hand-back to record, else, once in `wake` seconds, what
-/// nobody works on: a due operation whose step showed nothing new for as long
-/// and that nothing holds, and one whose records can't tell.
+/// `advanced` for each hand-back to record, and `idle` for each operation whose
+/// `advance` ended with work left, at once the first time, in a drain too.
+/// Else, once in `wake` seconds, what nobody works on: a due operation whose
+/// step showed nothing new for as long and that nothing holds, and one whose
+/// records can't tell. While the session ends only one that was begun counts,
+/// held or not, since the session may wait for nothing else.
 ///
 /// # Errors
 /// Fails on a file error.
@@ -179,40 +273,54 @@ pub(super) fn watched(
     }
     let table = run.table()?;
     let (found, unsure) = operations(run, &table, &scripted_steps(run, &table));
-    let ended: Vec<String> = found
+    let mut lines: Vec<String> = found
         .iter()
         .filter(|(_, standing)| **standing == Standing::Unrecorded)
         .map(|(step, _)| format!("advanced {step}: run `record --step {step}`"))
         .collect();
+    let ends = run.exists("draining") || run.exists("tripped");
+    let waiting = run.waiting()?;
+    let held = scheduler::held(&table, &waiting);
     let wake = i64::try_from(wake).unwrap_or(600);
-    if !ended.is_empty() || last_wake.is_some_and(|time| now - time < wake) {
-        return Ok(ended);
-    }
-    let held = scheduler::held(&table, &run.waiting()?)
-        .into_iter()
-        .map(str::to_owned)
-        .collect::<BTreeSet<_>>();
-    let mut lines: Vec<String> = unsure.into_iter().map(|(_, line)| line).collect();
-    for step in found
-        .iter()
-        .filter(|(step, standing)| **standing == Standing::Due && !held.contains(*step))
-        .map(|(step, _)| step)
-        .filter(|_| !run.exists("draining"))
-    {
+    let woken = last_wake.is_none_or(|time| now - time >= wake);
+    let mut idle = Vec::new();
+    for (step, _) in found.iter().filter(|(_, at)| **at == Standing::Due) {
         let dir = run.dir.join("steps").join(step);
-        if newest_progress(&dir).is_some_and(|time| now - time < wake) {
-            continue;
+        let left = left_by(&dir, named_step(&table, step)?)?;
+        if let Some(left) = &left {
+            let mark = format!("{step} {}\n", left.job);
+            if read_optional_file(&dir.join(TOLD_FILE))? != mark {
+                write_atomic(&dir.join(TOLD_FILE), &mark)?;
+                run.write("last-wake", &format!("{now}\n"))?;
+                lines.push(idle_line(step, &left.job, &left.why));
+                continue;
+            }
         }
-        let job =
-            kept(&dir, ADVANCE_FILE, Advance::parse)?.map_or_else(|| "-".to_owned(), |had| had.job);
-        lines.push(format!(
-            "idle {step} {job}: nothing takes its operation on: run `next`"
-        ));
+        let quiet = newest_progress(&dir).is_none_or(|time| now - time >= wake);
+        let counts = if ends {
+            left.is_some()
+        } else {
+            !held.contains(step.as_str())
+        };
+        if woken && quiet && counts {
+            idle.push(left.map_or_else(
+                || idle_line(step, "-", "nothing took its operation on yet"),
+                |left| idle_line(step, &left.job, &left.why),
+            ));
+        }
     }
-    if !lines.is_empty() {
-        run.write("last-wake", &format!("{now}\n"))?;
+    if lines.is_empty() && woken {
+        lines = unsure.into_iter().map(|(_, line)| line).collect();
+        lines.extend(idle);
+        if !lines.is_empty() {
+            run.write("last-wake", &format!("{now}\n"))?;
+        }
     }
     Ok(lines)
+}
+
+fn idle_line(step: &str, job: &str, why: &str) -> String {
+    format!("idle {step} {job}: {why}: run `next`")
 }
 
 /// Refuse an owner for a step that goes on without one.
@@ -316,7 +424,13 @@ pub fn transfer(args: &TransferArgs) -> Verb {
         .map(|((pr, head), target)| (pr.clone(), head.clone(), target))
         .collect();
     let name = run.dir.file_name().unwrap_or_default().to_string_lossy();
-    let made = Transfer::new((&name, step, &owner), prs, args.add.clone(), &text)?;
+    let made = Transfer::new(
+        (&name, step, &owner),
+        prs,
+        args.add.clone(),
+        &row.note,
+        &text,
+    )?;
     // Unread or small, the owner goes on: that is the route that always works.
     let reading = match owner_context(&run, step, args.transcripts.as_deref()) {
         Ok(reading) => reading,
@@ -388,19 +502,43 @@ pub(super) fn advance_at(args: &AdvanceArgs, ports: &Ports<'_>) -> Verb {
         Some(Standing::Unrecorded) => return Ok(advanced(step)),
         Some(Standing::Due | Standing::Live) => {}
     }
+    // What an earlier job left is this one's now.
+    for name in [LEFT_FILE, TOLD_FILE] {
+        remove_file_if_present(&dir.join(name))?;
+    }
+    let done = go_on(args, ports, (&run, &context), row);
+    let why = match &done {
+        Ok(outcome) if outcome.code == 0 => return done,
+        Ok(outcome) => outcome.lines.join("; "),
+        Err(why) => why.clone(),
+    };
+    match keep_left(dir, step, &args.job, &why) {
+        Ok(()) => done,
+        Err(also) => Err(format!("{why}; {also}")),
+    }
+}
+
+/// [`advance_at`] for the call that has the step, whose operation is due.
+fn go_on(
+    args: &AdvanceArgs,
+    ports: &Ports<'_>,
+    (run, context): (&Run, &Context),
+    row: &Step,
+) -> Verb {
+    let (step, dir) = (&args.step, &context.dir);
     let new = due(dir, row)?;
     let had = kept(dir, ADVANCE_FILE, Advance::parse)?
         .filter(|had| new.as_ref().is_none_or(|new| *new == had.transfer));
     if let Some(end) = had.as_ref().and_then(|had| had.end.as_ref()) {
         return file(step, dir, end);
     }
-    if let Some(why) = holds(&run, step, dir)? {
+    if let Some(why) = holds(run, step, dir)? {
         return Ok(held(step, &why));
     }
     let left = with_forge(&run.epic(), async |_, pace| {
         let start = pace.now();
         loop {
-            let left = (ports.acting)(&run, step)?;
+            let left = (ports.acting)(run, step)?;
             if left.is_empty() || pace.now() - start >= END_SECONDS {
                 return Ok(left);
             }
@@ -409,6 +547,10 @@ pub(super) fn advance_at(args: &AdvanceArgs, ports: &Ports<'_>) -> Verb {
     })?;
     if !left.is_empty() {
         return Ok(held(step, &format!("may still act: {}", left.join("; "))));
+    }
+    // The wait took time.
+    if let Some(why) = holds(run, step, dir)? {
+        return Ok(held(step, &why));
     }
     let mut kept = match (had, new) {
         (Some(had), _) => had,
@@ -420,7 +562,7 @@ pub(super) fn advance_at(args: &AdvanceArgs, ports: &Ports<'_>) -> Verb {
     };
     kept.job.clone_from(&args.job);
     let mut operation = Operation {
-        run: &run,
+        run,
         dir,
         ports,
         kept,
@@ -428,17 +570,16 @@ pub(super) fn advance_at(args: &AdvanceArgs, ports: &Ports<'_>) -> Verb {
     // Kept before any work, so that a cut leaves the operation to be found.
     operation.keep()?;
     operation.note("goes on without an owner")?;
-    let ending = if let Some(ending) = operation.pipeline()? {
-        ending
-    } else {
-        if let Some(why) = holds(&run, step, dir)? {
-            return Ok(held(step, &why));
+    let ending = match operation.pipeline()? {
+        Some(Halt::Held(why)) => return Ok(held(step, &why)),
+        Some(Halt::Ends(ending)) => ending,
+        None => {
+            operation.kept.phase = Part::Review;
+            operation.keep()?;
+            operation.review()?
         }
-        operation.kept.phase = Part::Review;
-        operation.keep()?;
-        operation.review()
     };
-    let rounds = round_files::review_rounds(&context)?.len();
+    let rounds = round_files::review_rounds(context)?.len();
     let text = handback(&operation.kept.transfer, &ending, rounds)?;
     let end = End {
         digest: digest(text.as_bytes()),
@@ -460,10 +601,16 @@ fn advanced(step: &str) -> Outcome {
     )])
 }
 
+/// Why nothing is written over a hand-back that no record read: a late owner's.
+const HANDBACK_CHANGED: &str = "its handback.md changed after its record";
+
 /// Why the step may start nothing now.
 fn holds(run: &Run, step: &str, dir: &Path) -> Result<Option<String>, String> {
     if run.exists("draining") {
         return Ok(Some("the run drains".to_owned()));
+    }
+    if run.exists("tripped") {
+        return Ok(Some("the run's tripwire tripped".to_owned()));
     }
     let (table, waiting) = (run.table()?, run.waiting()?);
     if scheduler::held(&table, &waiting).contains(step) {
@@ -475,8 +622,7 @@ fn holds(run: &Run, step: &str, dir: &Path) -> Result<Option<String>, String> {
         )));
     }
     let there = dir.join("handback.md").exists();
-    Ok((there && !is_recorded(dir, &[dir.to_path_buf()])?)
-        .then(|| "its handback.md changed after its record".to_owned()))
+    Ok((there && !is_recorded(dir, &[dir.to_path_buf()])?).then(|| HANDBACK_CHANGED.to_owned()))
 }
 
 /// The first of `<stem>-<k><end>` that is not in `dir`.
@@ -492,21 +638,17 @@ fn aside(dir: &Path, name: &str, to: &str) -> Result<(), String> {
     fs::rename(dir.join(name), dir.join(to)).map_err(|error| format!("{name}: {error}"))
 }
 
-/// Write the hand-back of `end`, first keeping aside one that no record read:
-/// a late owner's.
+/// Write the hand-back of `end`, unless one that no record read is there: once
+/// that is moved aside, the next call writes it.
 fn file(step: &str, dir: &Path, end: &End) -> Verb {
-    let mut lines = Vec::new();
     if dir.join("handback.md").exists() {
         let (_, bytes) = read_handback(dir)?;
         if digest(&bytes) != end.digest && !is_recorded(dir, &[dir.to_path_buf()])? {
-            let to = free(dir, "handback-changed", ".md")?;
-            aside(dir, "handback.md", &to)?;
-            lines.push(format!("changed {step} {to}"));
+            return Ok(held(step, HANDBACK_CHANGED));
         }
     }
     write_atomic(&dir.join("handback.md"), &end.handback)?;
-    lines.extend(advanced(step).lines);
-    Ok(Outcome::ok(lines))
+    Ok(advanced(step))
 }
 
 /// `advance --drop`: the ordinary route again, with the records kept aside.
@@ -525,6 +667,13 @@ fn set_aside(run: &Run, step: &str, dir: &Path, why: &str) -> Verb {
     let text = format!("advance dropped: {}", one_line(why));
     run.log(step, &waiting::log_line(&utc_now(), "note", &text))?;
     Ok(Outcome::ok(lines))
+}
+
+/// Why an operation stops before its review.
+enum Halt {
+    /// Something holds it, and it is kept as it is.
+    Held(String),
+    Ends(Ending),
 }
 
 /// An owner that starts at the first review, told why.
@@ -576,10 +725,32 @@ impl Operation<'_> {
         }))
     }
 
+    /// The ending when the step's note, which the session puts a new rule in,
+    /// is no longer what it was at the push: what that asks for is an owner's
+    /// to judge.
+    fn ruled(&self) -> Result<Option<Ending>, String> {
+        let made = &self.kept.transfer;
+        let table = self.run.table()?;
+        let same = made.has_note(&named_step(&table, &made.step)?.note);
+        Ok((!same).then(|| again("the step's note changed since the owner's push")))
+    }
+
+    /// What stops the operation after a wait, before anything is written.
+    fn stopped(&self) -> Result<Option<Halt>, String> {
+        if let Some(why) = holds(self.run, &self.kept.transfer.step, self.dir)? {
+            return Ok(Some(Halt::Held(why)));
+        }
+        Ok(self.ruled()?.map(Halt::Ends))
+    }
+
     /// The CI of each PR at its own head: `None` when all may be reviewed.
-    fn pipeline(&mut self) -> Result<Option<Ending>, String> {
+    fn pipeline(&mut self) -> Result<Option<Halt>, String> {
+        let ends = |why: &str| Ok(Some(Halt::Ends(again(why))));
+        if let Some(ending) = self.ruled()? {
+            return Ok(Some(Halt::Ends(ending)));
+        }
         if let Some(why) = self.moved()? {
-            return Ok(Some(again(&why)));
+            return ends(&why);
         }
         let made = &self.kept.transfer;
         let pairs: Vec<_> = (made.prs.iter().cloned())
@@ -594,32 +765,52 @@ impl Operation<'_> {
                 ended: false,
                 step: Some(self.kept.transfer.step.clone()),
             };
-            let mut result = match ci_wait_at(&words)? {
-                Ok(result) => result,
-                Err(stop) => return Ok(Some(again(&stop.why))),
-            };
+            let mut waited = ci_wait_at(&words)?;
             let runs = |line: &String| line.starts_with("running ");
-            if result.verdict == CiVerdict::Red && result.lines.iter().any(runs) {
+            if let Ok(result) = &waited
+                && result.verdict == CiVerdict::Red
+                && result.lines.iter().any(runs)
+            {
+                if let Some(halt) = self.stopped()? {
+                    return Ok(Some(halt));
+                }
                 // A job that still ran may fail too: one round has them all.
                 words.ended = true;
                 words.step = None;
-                result = match ci_wait_at(&words)? {
-                    Ok(result) => result,
-                    Err(stop) => return Ok(Some(again(&stop.why))),
-                };
+                waited = ci_wait_at(&words)?;
             }
+            if let Some(halt) = self.stopped()? {
+                return Ok(Some(halt));
+            }
+            let result = match waited {
+                Ok(result) => result,
+                Err(stop) => return ends(&stop.why),
+            };
             if let Some(ending) = self.told(&pr, &result)? {
-                return Ok(Some(ending));
+                return Ok(Some(Halt::Ends(ending)));
             }
         }
         // The waits took time: a review is of what the owner left.
-        Ok(self.moved()?.map(|why| again(&why)))
+        let moved = self.moved()?;
+        if let Some(halt) = self.stopped()? {
+            return Ok(Some(halt));
+        }
+        moved.map_or(Ok(None), |why| ends(&why))
     }
 
     /// What a CI wait on `pr` that ended in `result` leads to.
     fn told(&mut self, pr: &str, result: &CiResult) -> Result<Option<Ending>, String> {
         Ok(match result.verdict {
-            CiVerdict::Green | CiVerdict::None => None,
+            CiVerdict::Green | CiVerdict::None => {
+                // One gone on with has those of its first wait already.
+                for line in result.lines.iter().filter(|line| line.starts_with("slow ")) {
+                    if !self.kept.slow.contains(line) {
+                        self.kept.slow.push(line.clone());
+                    }
+                }
+                self.keep()?;
+                None
+            }
             CiVerdict::Manual => Some(again(&result.lines.join(" "))),
             CiVerdict::Conflict => {
                 let round = self.round("")?;
@@ -676,8 +867,16 @@ impl Operation<'_> {
     }
 
     /// The first review, by the same command an owner runs.
-    fn review(&self) -> Ending {
+    fn review(&self) -> Result<Ending, String> {
         let made = &self.kept.transfer;
+        let slow = self.kept.slow.join("\n");
+        let context_file = if slow.is_empty() {
+            None
+        } else {
+            let path = self.dir.join(SLOW_FILE);
+            write_atomic(&path, &format!("{slow}\n"))?;
+            Some(path)
+        };
         let call = |in_job| {
             review_first_at(
                 &ReviewFirstArgs {
@@ -685,7 +884,7 @@ impl Operation<'_> {
                     step: made.step.clone(),
                     prs: made.prs.clone(),
                     add: made.add.clone(),
-                    context_file: None,
+                    context_file: context_file.clone(),
                     spent: Vec::new(),
                     in_job,
                 },
@@ -696,13 +895,18 @@ impl Operation<'_> {
         // The first call makes the review here; the second, which starts no
         // job once all is collected, settles it.
         let outcome = match call(true) {
-            Ok(outcome) if outcome.code == 0 => call(false),
+            Ok(outcome) if outcome.code == 0 => {
+                if let Some(ending) = self.ruled()? {
+                    return Ok(ending);
+                }
+                call(false)
+            }
             ended => ended,
         };
-        match outcome {
+        Ok(match outcome {
             Ok(outcome) => reviewed(&outcome),
             Err(why) => asked(&why).unwrap_or_else(|| again(&why)),
-        }
+        })
     }
 }
 
@@ -738,6 +942,13 @@ fn reviewed(outcome: &Outcome) -> Ending {
     if let Some(round) = triage.filter(|_| outcome.code == 0) {
         return Ending::More(format!("round {round} triage"));
     }
+    // Whether such a call was spent is a judgment, so an owner makes it.
+    if outcome.code == UNCERTAIN_EXIT {
+        let calls: Vec<&str> = (lines.iter().map(String::as_str))
+            .filter(|line| line.starts_with("uncertain "))
+            .collect();
+        return again(&calls.join("; "));
+    }
     if outcome.code != 0 && last.starts_with("unanswered ") {
         return Ending::Escalate(format!("stuck no-reviewer {last}"));
     }
@@ -756,10 +967,16 @@ pub fn view(args: &StepOnlyArgs) -> Verb {
     let row = named_step(&table, step)?;
     let mut lines = vec![format!("step {step} {}", row.state)];
     let mut unread = Vec::new();
-    match kept(dir, "next-phase", NextPhase::parse_file) {
+    match kept(dir, NEXT_PHASE, NextPhase::parse_file) {
         Ok(Some(_)) => {
-            let text = read_optional_file(&dir.join("next-phase"))?;
-            lines.push(format!("next {}", one_line(&text)));
+            let text = one_line(&read_file(&dir.join(NEXT_PHASE))?);
+            if gone_by(dir)? {
+                unread.push(format!(
+                    "contradictory {NEXT_PHASE}: `{text}` is from before a later owner, who left no hand-back"
+                ));
+            } else {
+                lines.push(format!("next {text}"));
+            }
         }
         Ok(None) => unread.push("missing next-phase: no hand-back says what is left".to_owned()),
         Err(why) => unread.push(format!("damaged {why}")),
@@ -791,7 +1008,7 @@ pub fn view(args: &StepOnlyArgs) -> Verb {
     match stands(dir, row, false) {
         Ok(Some(at)) => lines.push(format!("operation {at:?}").to_lowercase()),
         Ok(None) => {}
-        Err(why) => unread.push(format!("damaged {why}")),
+        Err(why) => unread.push(format!("uncertain the operation: {why}")),
     }
     let (jobs, unseen) = live_jobs(dir);
     lines.extend(jobs.iter().map(|job| format!("job {job} may still run")));
@@ -799,22 +1016,35 @@ pub fn view(args: &StepOnlyArgs) -> Verb {
     for round in open_fixers(dir, step)? {
         lines.push(format!("fixer {step} fix {round} may run"));
     }
-    match posting::open_posts(dir) {
+    match round_line(dir) {
+        Ok(line) => lines.extend(line),
+        Err(why) => unread.push(format!("damaged the round files: {why}")),
+    }
+    match posting::unposted(dir) {
         Ok(files) => lines.extend(files.iter().map(|file| format!("unposted {file}"))),
         Err(why) => unread.push(format!("damaged the record of posts: {why}")),
     }
-    // Each check's last run counts.
-    let mut ran = BTreeMap::new();
+    let recorded = last_of_each(&dir.join("checks")).unwrap_or_else(|why| {
+        unread.push(format!("damaged the record of checks: {why}"));
+        Vec::new()
+    });
+    lines.extend(recorded.iter().filter_map(|(_, open)| open.clone()));
+    // Only a check with no record is told by its last note, which is no verdict.
+    let mut noted = BTreeMap::new();
     for line in log.lines() {
         if let Some((name, end)) = line
             .split_once(" note: ran ")
             .and_then(|(_, text)| text.split_once(": "))
+            && !recorded.iter().any(|(check, _)| check == name)
         {
-            ran.insert(name, end);
+            noted.insert(name, end);
         }
     }
-    let failed = ran.iter().filter(|(_, end)| !end.starts_with("passed"));
-    lines.extend(failed.map(|(name, end)| format!("check {name}: {end}")));
+    lines.extend(
+        noted
+            .iter()
+            .map(|(name, end)| format!("noted {name}: {end}")),
+    );
     if let Some(made) = made {
         if !made.is_of(step, &made.owner, &row.mr, &row.head) {
             unread.push(format!(
@@ -836,6 +1066,32 @@ pub fn view(args: &StepOnlyArgs) -> Verb {
         ));
     }
     Ok(Outcome::ok(lines))
+}
+
+/// Whether an owner before the newest was started after the hand-back that
+/// `next-phase` is from, so that its phase is gone by. The newest is the one
+/// that the phase was given to.
+fn gone_by(dir: &Path) -> Result<bool, String> {
+    let path = dir.join(NEXT_PHASE);
+    let written = modified(&path).ok_or_else(|| format!("{}: no time", path.display()))?;
+    let names = file_names(dir);
+    let mut briefs: Vec<(u32, &str)> = names
+        .iter()
+        .filter_map(|name| owner_brief_number(name).map(|n| (n, name.as_str())))
+        .collect();
+    briefs.sort_unstable();
+    briefs.pop();
+    Ok(!outlives(dir, written, &briefs))
+}
+
+/// The newest round and its files; `None` before the first.
+fn round_line(dir: &Path) -> Result<Option<String>, String> {
+    let mut names = round_files::names_in(dir)?;
+    let Some(round) = names.iter().filter_map(|name| round_of_any(name)).max() else {
+        return Ok(None);
+    };
+    names.retain(|name| round_of_any(name) == Some(round));
+    Ok(Some(format!("round {round}: {}", names.join(" "))))
 }
 
 /// The step's own files that say how its work went, `log.md` last.

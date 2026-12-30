@@ -42,6 +42,7 @@ use std::{
     collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
+    time::SystemTime,
 };
 
 pub fn draft(args: &DraftArgs) -> Verb {
@@ -1406,6 +1407,16 @@ fn owner_v2(
     Ok((number, line, start))
 }
 
+/// Whether a `next-phase` file `written` then is newer than each of the owner
+/// `briefs` in `dir`: no owner has gone past its phase since.
+pub(super) fn outlives(dir: &Path, written: SystemTime, briefs: &[(u32, &str)]) -> bool {
+    briefs.iter().all(|(_, name)| {
+        fs::metadata(dir.join(name))
+            .and_then(|meta| meta.modified())
+            .is_ok_and(|brief| written > brief)
+    })
+}
+
 /// Protocol 2: the start line a `next-phase` file gives a new owner started
 /// `--why more`, or `--why stale` when the file is newer than every other
 /// owner's brief in the step directory; `None` without one.
@@ -1424,11 +1435,7 @@ fn next_phase_start(
     };
     let counts = match why {
         Some("more") => true,
-        Some("stale") => briefs.iter().all(|(_, name)| {
-            fs::metadata(dir.join(name))
-                .and_then(|meta| meta.modified())
-                .is_ok_and(|brief| written > brief)
-        }),
+        Some("stale") => outlives(dir, written, briefs),
         _ => false,
     };
     if !counts {

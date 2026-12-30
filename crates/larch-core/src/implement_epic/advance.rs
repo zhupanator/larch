@@ -7,7 +7,7 @@
 //! operation, an [`Advance`], and ends in an ordinary hand-back. Neither record
 //! passes a gate: `record` checks that hand-back as it does an owner's.
 
-use super::timeline::is_full_sha;
+use super::{handback::recording::digest, timeline::is_full_sha};
 use serde::{Deserialize, Serialize};
 
 /// The owner's record of a completed push, in the step's directory.
@@ -45,12 +45,16 @@ pub struct Transfer {
     pub targets: Vec<String>,
     /// The reviewers a rule of the run adds.
     pub add: Vec<String>,
+    /// The digest of the step's note in the state table, which carries the
+    /// operator's rules of the step, as it was at the push.
+    pub note: String,
     /// The evidence, as [`evidence`] checked it.
     pub evidence: String,
 }
 
 impl Transfer {
-    /// A transfer of `prs`, each a reference, a head and a target branch.
+    /// A transfer of `prs`, each a reference, a head and a target branch, made
+    /// while the step's note was `note`.
     ///
     /// # Errors
     /// Names what of it is missing or out of form.
@@ -58,6 +62,7 @@ impl Transfer {
         (run, step, owner): (&str, &str, &str),
         prs: Vec<(String, String, String)>,
         add: Vec<String>,
+        note: &str,
         text: &str,
     ) -> Result<Self, String> {
         evidence(text)?;
@@ -70,6 +75,7 @@ impl Transfer {
             heads: Vec::new(),
             targets: Vec::new(),
             add,
+            note: digest(note.as_bytes()),
             evidence: text.to_owned(),
         };
         for (pr, head, target) in prs {
@@ -110,6 +116,12 @@ impl Transfer {
     #[must_use]
     pub fn is_of(&self, step: &str, owner: &str, prs: &[String], heads: &[String]) -> bool {
         self.step == step && self.owner == owner && self.prs == prs && self.heads == heads
+    }
+
+    /// Whether the step's note is still `note`, as at the push.
+    #[must_use]
+    pub fn has_note(&self, note: &str) -> bool {
+        self.note == digest(note.as_bytes())
     }
 
     /// What of the Done-when the PRs leave undone, on one line: the `left` of
@@ -186,6 +198,8 @@ pub struct Advance {
     pub phase: Phase,
     /// The round a red or a conflict took, so that it is taken once.
     pub round: Option<u32>,
+    /// The `slow` lines of the PRs' green CI waits, for the reviewers.
+    pub slow: Vec<String>,
     pub end: Option<End>,
 }
 
@@ -199,6 +213,7 @@ impl Advance {
             transfer,
             phase: Phase::Pipeline,
             round: None,
+            slow: Vec::new(),
             end: None,
         }
     }
@@ -233,6 +248,8 @@ pub enum Filed {
     Missing,
     There,
     Recorded,
+    /// `record` read it and refused it: its owner's successor goes on.
+    Refused,
 }
 
 /// Where a step's operation stands.
@@ -251,7 +268,7 @@ pub fn standing(
     match kept {
         _ if live && (kept.is_some() || transfer.is_some()) => Some(Standing::Live),
         Some(Advance { end: Some(_), .. }) => match filed {
-            Filed::Recorded => None,
+            Filed::Recorded | Filed::Refused => None,
             Filed::There => Some(Standing::Unrecorded),
             Filed::Missing => Some(Standing::Due),
         },
@@ -338,7 +355,14 @@ mod tests {
             head.repeat(40),
             "main".to_owned(),
         );
-        Transfer::new(("run", "s1", "s1 own"), vec![pr], Vec::new(), EVIDENCE).expect("transfer")
+        Transfer::new(
+            ("run", "s1", "s1 own"),
+            vec![pr],
+            Vec::new(),
+            "a rule",
+            EVIDENCE,
+        )
+        .expect("transfer")
     }
 
     #[test]
@@ -368,6 +392,8 @@ mod tests {
         assert!(made.is_of("s1", "s1 own", &made.prs, &made.heads));
         assert!(!made.is_of("s1", "s1 own 2", &made.prs, &made.heads));
         assert!(!made.is_of("s1", "s1 own", &made.prs, &["b".repeat(40)]));
+        assert!(made.has_note("a rule"));
+        assert!(!made.has_note("a rule; another"));
     }
 
     #[test]
@@ -395,6 +421,7 @@ mod tests {
             Some(Standing::Unrecorded)
         );
         assert_eq!(of(&kept, false, Filed::Recorded), None);
+        assert_eq!(of(&kept, false, Filed::Refused), None);
         // A later owner's transfer is an operation of its own.
         let second = transfer("b");
         assert_eq!(

@@ -6,6 +6,7 @@ use std::{
     env, fs,
     path::{Path, PathBuf},
     process::Command,
+    thread,
 };
 
 /// The harnesses that run a larch command which can start a vendor.
@@ -48,8 +49,17 @@ fn vendor_names() -> BTreeSet<&'static str> {
     .collect()
 }
 
+/// The harnesses share nothing, so they run side by side.
 #[test]
 fn the_harnesses_start_no_installed_vendor() {
+    thread::scope(|scope| {
+        for harness in HARNESSES {
+            scope.spawn(|| starts_no_installed_vendor(harness));
+        }
+    });
+}
+
+fn starts_no_installed_vendor(harness: &str) {
     let installed = tempfile::tempdir().expect("directory");
     let started = installed.path().join("started");
     for name in vendor_names() {
@@ -58,22 +68,20 @@ fn the_harnesses_start_no_installed_vendor() {
         larch_test_support::write_program(&program, &script);
     }
     let path = env::var("PATH").expect("PATH");
-    for harness in HARNESSES {
-        let output = Command::new("bash")
-            .arg(repository().join(harness))
-            .env("PATH", format!("{}:{path}", installed.path().display()))
-            .env("LARCH_BINARY", env!("CARGO_BIN_EXE_larch"))
-            .output()
-            .expect("a run");
-        let started = fs::read_to_string(&started).unwrap_or_default();
-        assert_eq!(started, "", "{harness} started an installed vendor");
-        assert!(
-            output.status.success(),
-            "{harness}: {}\n{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
-    }
+    let output = Command::new("bash")
+        .arg(repository().join(harness))
+        .env("PATH", format!("{}:{path}", installed.path().display()))
+        .env("LARCH_BINARY", env!("CARGO_BIN_EXE_larch"))
+        .output()
+        .expect("a run");
+    let started = fs::read_to_string(&started).unwrap_or_default();
+    assert_eq!(started, "", "{harness} started an installed vendor");
+    assert!(
+        output.status.success(),
+        "{harness}: {}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
 
 #[test]

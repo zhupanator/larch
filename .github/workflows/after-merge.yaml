@@ -200,11 +200,9 @@ jobs:
         with:
           key: ${{ steps.main-cache-keys.outputs.rust-lint-deps }}
           fallback-key: ${{ steps.main-cache-keys.outputs.rust-lint-deps-fallback }}
-      - name: Check Rust formatting
-        run: make rust-fmt
-      - name: Run Clippy with warnings denied
-        if: ${{ !cancelled() }}
-        run: make rust-clippy
+      # From nothing: no step here restores the compile state of main.
+      - name: Check Rust formatting and run Clippy with warnings denied
+        uses: ./.github/actions/rust-clippy
 
   rust-deny:
     runs-on: ubuntu-24.04

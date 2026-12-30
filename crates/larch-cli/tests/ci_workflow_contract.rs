@@ -530,16 +530,21 @@ fn a_build_reads_the_compile_state_of_main_and_can_do_without() {
     assert_contains_all(
         restore,
         &[
-            "if: inputs.role == 'programs'\n",
+            "if: inputs.role == 'programs' && inputs.target-cache\n",
             "timeout-minutes: 1\n",
             "continue-on-error: true\n",
             "uses: actions/cache/restore@",
             "restore-keys: ${{ steps.main-cache-keys.outputs.compile-state }}${{ inputs.programs }}-",
         ],
     );
-    assert!(build.contains(
-        "if: steps.state.outcome == 'failure'\n        run: rm -rf -- \"$HOME/.cache/larch-compile-state\""
-    ));
+    assert_contains_all(
+        &build,
+        &[
+            "        if: steps.state.outcome != 'skipped'\n",
+            "sha256sum --check --strict --quiet SHA256SUMS); then\n",
+            "            rm -rf -- \"$state\"\n",
+        ],
+    );
     let action = read(".github/actions/rust-coverage/action.yaml");
     let programs = section(&action, "\n        compile_and_archive_programs() (");
     let (_, again) = programs

@@ -516,7 +516,9 @@ runs:
             # Not Cargo's fingerprints: with them Cargo could take an old program
             # for a new one. rustc compares what it reads by content.
             mkdir -p "$HOME/.cache/larch-compile-state" &&
-            mv "$coverage_target_dir/debug/incremental" "$HOME/.cache/larch-compile-state/"
+            mv "$coverage_target_dir/debug/incremental" "$HOME/.cache/larch-compile-state/" &&
+            cd "$HOME/.cache/larch-compile-state" &&
+            find incremental -type f -print0 | xargs -0 sha256sum > SHA256SUMS
             exit
           fi &&
           programs="$RUNNER_TEMP/rust-test-programs" &&

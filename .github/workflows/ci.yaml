@@ -1073,8 +1073,8 @@ jobs:
           set -euo pipefail
           # The output of a test may look like a summary too. The last one counts.
           awk '
-            /^ *Summary \[/ { split("", failed); next }
-            /^ *[A-Z][A-Z0-9 +-]* \[ *[0-9.]+s\] (\( *[0-9]+\/ *[0-9]+\) )?[A-Za-z0-9_:\/-]+ [A-Za-z0-9_:-]+$/ \
+            /^ *Summary \[/ { split("", failed); summary = 1; next }
+            summary && /^ *[A-Z][A-Z0-9 +-]* \[ *[0-9.]+s\] (\( *[0-9]+\/ *[0-9]+\) )?[A-Za-z0-9_:\/-]+ [A-Za-z0-9_:-]+$/ \
               && !/^ *(PASS|SLOW|LEAK|FLAKY) / { failed[$(NF - 1) "\t" $NF] }
             END { for (test in failed) print test }
           ' "$RUNNER_TEMP/tests.log" | sort > "$RUNNER_TEMP/failed-tests.tsv"

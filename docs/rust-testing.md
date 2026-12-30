@@ -177,7 +177,7 @@ archive by its manifest.
   the first copy; only those with `@WORKSPACE@` are written for each test.
 - `make store-git` writes every archive with the installed `git`, and
   `make check-stored-git` compares them with new ones. CI runs the check in
-  `rust-full-whole-run-git` for pull requests, and in `rust-lint` after each merge. No test runs
+  `rust-full-whole-run-git`, for pull requests and after each merge. No test runs
   either.
 - `test_data/git/changes/` also holds `answers.txt`: what `git` answered about
   its commits, merge bases, merges and conflicts when it was stored. A test of
@@ -325,8 +325,8 @@ in process:
   writes the file.
 - `make check-whole-run-git` runs them so too, and compares: an answer that
   differs, is missing or is no longer asked for fails, and so do two answers to
-  one request. CI runs the comparison in `rust-full-whole-run-git` and
-  `rust-partial`, and after each merge in the coverage job. How
+  one request. CI runs the comparison in `rust-full-whole-run-git`, for pull
+  requests and after each merge, and in `rust-partial`. How
   git packs and compresses objects depends on its version, so objects are
   compared by their names and contents.
 - The lines are sorted by their keys. After a merge conflict in the file, keep
@@ -746,8 +746,8 @@ follows:
   coverage. The
   `merge_group` `checks_requested` trigger runs the same full, read-only path
   for a merge-queue candidate. Manual dispatches and merge-queue runs use the
-  full shard and policy path; a normal `main` push runs only trusted cache
-  publication. Pull requests use that full path when selection is `full` or
+  full shard and policy path, and so does a push to `main`, which also runs the
+  trusted cache publication. Pull requests use that full path when selection is `full` or
   selection cannot prove a narrower path.
 - `rust-partial` and `rust-skip` may be the selected producer only for pull
   requests. `rust-partial` runs the selector-proven package closure without a
@@ -1211,8 +1211,7 @@ A final production claim needs three comparable warm full-path successful
 direct URL and the results for every `rust-full shard N` cell, `rust-full
 policy`, `rust-coverage`, `rust-gate`, and
 the selected producer's bootstrap integration step.
-The jobs do not run after a merge now, so this evidence needs a workflow that
-runs them there. For every sample, link each build's coverage-timing TSV and the LCOV artifact. Record each job duration, cache hit
+For every sample, link each build's coverage-timing TSV and the LCOV artifact. Record each job duration, cache hit
 or miss, restored bytes and restore time, compile time, cache-save outcome and
 time, and end-to-end time. Keep warm exact hits separate from cold or miss
 samples. Report raw values and medians. A pull-request or manual run does not

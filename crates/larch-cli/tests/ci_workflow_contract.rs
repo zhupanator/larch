@@ -1659,6 +1659,17 @@ fn a_red_shard_lists_its_failed_tests() {
         "larch-cli::bin/larch\tsome::test\nlarch-cli::integration\tother::test\n\
          larch-core\tfourth\nlarch-lint\tthird\n"
     );
+
+    // Without a summary the run was cut short, and its rows say nothing.
+    let cut = "        FAIL [   0.010s] ( 3/ 9) larch-core early::line\n";
+    fs::write(folder.path().join("tests.log"), cut).expect("log");
+    let status = isolated("bash", folder.path())
+        .args(["-c", &list])
+        .env("RUNNER_TEMP", folder.path())
+        .status();
+    assert!(status.expect("bash").success());
+    let listed = fs::read_to_string(folder.path().join("failed-tests.tsv")).expect("list");
+    assert_eq!(listed, "");
 }
 
 /// The shared `larch` is refused when it is missing, altered or of another commit.

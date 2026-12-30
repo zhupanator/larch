@@ -1,4 +1,11 @@
 # program	test	set	reason
+larch-adapters/larch_adapters	git::repository::tests::one_walk_for_many_tips_answers_as_a_look_at_each	github	2.60 s of processor time; one walk against a look at each, in 15 histories
+larch-adapters/larch_adapters	git::tests::differential_checkout_family	github	2.04 s of processor time; larch against the installed git
+larch-adapters/larch_adapters	git::tests::differential_commit_and_trailers_family	github	0.44 s of processor time; larch against the installed git
+larch-adapters/larch_adapters	git::tests::differential_config_and_remote_family	github	0.62 s of processor time; larch against the installed git
+larch-adapters/larch_adapters	git::tests::differential_index_and_worktree_family	github	0.82 s of processor time; larch against the installed git
+larch-adapters/larch_adapters	git::tests::differential_submodule_family	github	2.24 s of processor time; larch against the installed git
+larch-adapters/larch_adapters	git::tests::differential_tag_family	github	0.67 s of processor time; larch against the installed git
 larch-cli/integration	account_launchers::a_launch_that_could_sign_in_otherwise_is_refused	github	0.61 s from start to end, seven others beside it
 larch-cli/integration	account_launchers::a_launch_through_another_command_keeps_the_account	github	3.74 s from start to end, seven others beside it
 larch-cli/integration	account_launchers::a_rotated_key_ends_a_probes_verdict	github	0.82 s from start to end, seven others beside it
@@ -642,3 +649,37 @@ larch-cli/larch_cli	release_stage::tests::build_projection_commit_with_git_handl
 larch-cli/larch_cli	release_stage::tests::build_projection_commit_with_git_shapes_the_commit_and_cleans_up	mac	covers much code that no other test of the Mac does
 larch-cli/larch_cli	release_worktree::tests::a_failed_build_with_changed_sources_or_unusable_output_is_not_used	mac	covers much code that no other test of the Mac does
 larch-cli/larch_cli	release_worktree::tests::an_early_build_with_foreign_files_is_not_used	mac	covers much code that no other test of the Mac does
+larch-test-support/in_process_fixtures	a_fixture_made_in_process_is_the_one_that_git_makes	github	4.02 s of processor time; the fixtures made in process against those of the installed git
+larch-test-support/in_process_git	a_clean_merge_is_the_one_of_git	github	2.69 s of processor time; the git of the tests against the installed one
+larch-test-support/in_process_git	a_clone_has_the_objects_that_no_ref_reaches	github	0.34 s of processor time; the git of the tests against the installed one
+larch-test-support/in_process_git	a_clone_has_the_refs_settings_and_files_of_git	github	1.39 s of processor time; the git of the tests against the installed one
+larch-test-support/in_process_git	a_clone_that_borrows_objects_reads_them_as_with_git	github	1.05 s of processor time; the git of the tests against the installed one
+larch-test-support/in_process_git	a_detached_worktree_is_added_listed_and_removed	github	0.96 s of processor time; the git of the tests against the installed one
+larch-test-support/in_process_git	a_diff_of_the_files_names_those_that_git_names	github	0.41 s of processor time; the git of the tests against the installed one
+larch-test-support/in_process_git	a_diff_of_the_index_counts_the_lines_that_git_counts	github	0.28 s of processor time; the git of the tests against the installed one
+larch-test-support/in_process_git	a_fetch_also_moves_the_branch_that_the_settings_follow	github	0.99 s of processor time; the git of the tests against the installed one
+larch-test-support/in_process_git	a_fetch_leaves_out_what_a_lender_has	github	0.59 s of processor time; the git of the tests against the installed one
+larch-test-support/in_process_git	a_merge_is_ended_by_a_commit_or_a_reset	github	0.84 s of processor time; the git of the tests against the installed one
+larch-test-support/in_process_git	a_push_goes_to_the_ref_that_git_chooses	github	0.56 s of processor time; the git of the tests against the installed one
+larch-test-support/in_process_git	a_remote_can_have_its_name_back	github	0.39 s of processor time; the git of the tests against the installed one
+larch-test-support/in_process_git	a_renamed_remote_takes_its_refs_and_branches_along	github	0.35 s of processor time; the git of the tests against the installed one
+larch-test-support/in_process_git	a_state_that_would_make_a_difference_is_refused	github	0.36 s of processor time; the git of the tests against the installed one
+larch-test-support/in_process_git	add_puts_files_into_the_index	github	0.56 s of processor time; the git of the tests against the installed one
+larch-test-support/in_process_git	branches_tags_and_refs_are_those_of_git	github	0.74 s of processor time; the git of the tests against the installed one
+larch-test-support/in_process_git	checkout_moves_head_and_the_files	github	0.89 s of processor time; the git of the tests against the installed one
+larch-test-support/in_process_git	commit_writes_the_commits_of_git	github	0.35 s of processor time; the git of the tests against the installed one
+larch-test-support/in_process_git	config_reads_and_writes_the_repositorys_settings	github	0.32 s of processor time; the git of the tests against the installed one
+larch-test-support/in_process_git	files_written_over_a_conflict_end_it	github	1.09 s of processor time; the git of the tests against the installed one
+larch-test-support/in_process_git	larchs_bare_clone_and_its_fetches_are_those_of_git	github	0.87 s of processor time; the git of the tests against the installed one
+larch-test-support/in_process_git	line_ending_attributes_change_nothing_where_no_line_ends_otherwise	github	0.32 s of processor time; the git of the tests against the installed one
+larch-test-support/in_process_git	push_and_fetch_move_the_refs_that_git_moves	github	1.13 s of processor time; the git of the tests against the installed one
+larch-test-support/in_process_git	remote_changes_the_settings	github	0.28 s of processor time; the git of the tests against the installed one
+larch-test-support/in_process_git	reset_moves_the_branch_and_what_it_is_asked_to	github	0.48 s of processor time; the git of the tests against the installed one
+larch-test-support/in_process_git	the_ours_strategy_never_fast_forwards	github	0.31 s of processor time; the git of the tests against the installed one
+larch-test-support/in_process_git	update_index_marks_entries	github	0.27 s of processor time; the git of the tests against the installed one
+larch-test-support/larch_test_support	git::tests::equivalent_fixtures_are_stable_without_process_mutation	github	0.31 s of processor time; fixtures and snapshots made with the installed git
+larch-test-support/larch_test_support	git::tests::named_fixture_matrix_captures_required_states	github	3.05 s of processor time; fixtures and snapshots made with the installed git
+larch-test-support/larch_test_support	git::tests::public_results_cover_success_failure_and_interruption	github	0.43 s of processor time; fixtures and snapshots made with the installed git
+larch-test-support/larch_test_support	git::tests::snapshot_distinguishes_unborn_detached_conflict_and_corruption	github	0.93 s of processor time; fixtures and snapshots made with the installed git
+larch-test-support/recorded_git	a_clone_copies_the_objects_that_another_has	github	1.01 s of processor time; the recorded answers against the installed git
+larch-test-support/recorded_git	the_installed_git_still_gives_each_recorded_answer	github	9.35 s of processor time; the recorded answers against the installed git

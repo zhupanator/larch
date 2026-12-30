@@ -144,9 +144,16 @@ fn a_quick_run_begins_and_a_validation_is_started_and_waited_for() {
     fs::write(clone.join("a"), "an edit\n").expect("file");
     drop(alive);
     let (passed, result) = larch_validate(home, &["wait"]);
-    assert!(passed && result.contains("covers this tree"), "{result}");
-    let seen = fs::read_to_string(home.join("tools/bin/seen")).expect("the scans");
-    assert_eq!(seen, "two\n".repeat(3));
+    let folder = fs::read_dir(home.join("state/trees")).expect("folders");
+    let folder = folder.map(|one| one.expect("a folder").path()).next();
+    let held = fs::read_to_string(folder.expect("one").join("tree/a"));
+    assert_eq!(held.expect("a"), "two\n");
+    // A validation runs this test in a sandbox, in which the scans can't have their own.
+    if !result.contains("Operation not permitted") {
+        assert!(passed && result.contains("covers this tree"), "{result}");
+        let seen = fs::read_to_string(home.join("tools/bin/seen")).expect("the scans");
+        assert_eq!(seen, "two\n".repeat(3));
+    }
 }
 
 /// A caller that reads nothing must not keep the turn from the others.

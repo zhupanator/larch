@@ -28,8 +28,9 @@ use larch_core::{
     MAIN_HEALTH_RUN_LIST_LIMIT, MAIN_HEALTH_WAIT_POLL_INTERVAL_SECONDS,
     MAIN_HEALTH_WAIT_TIMEOUT_SECONDS, MainHealthStatus, MainHealthWaitStep, ProcessCancellation,
     WorkflowRun, WorkflowRunFilters, bounded_detail, classify_failed_jobs, classify_main_health,
-    distill_digest, main_health_flap_status, main_health_wait_step, private_atomic_write,
-    render_failed_job_log, sanitize_diagnostic_line, sanitize_job_list,
+    distill_digest, main_health_beside, main_health_flap_status, main_health_wait_step,
+    private_atomic_write, red_main::WORKFLOWS, render_failed_job_log, sanitize_diagnostic_line,
+    sanitize_job_list,
 };
 use std::{
     env,
@@ -646,7 +647,45 @@ fn live_main_health(query: &MainHealthQuery, wait: Option<(u64, u64)>) -> MainHe
     .unwrap_or_else(|(_failure, detail)| MainHealthStatus::error(&detail))
 }
 
+/// The health that all workflows of main give, or the one that was asked for.
 async fn read_main_health(
+    service: &OctocrabGitHubService,
+    cancellation: &dyn ProcessCancellation,
+    query: &MainHealthQuery,
+) -> MainHealthStatus {
+    let status = read_workflow_health(service, cancellation, query).await;
+    let is_good = matches!(status.status.as_str(), "pass" | "skip");
+    if !is_good || query.workflow != MAIN_HEALTH_DEFAULT_WORKFLOW {
+        return status;
+    }
+    for workflow in &WORKFLOWS[1..] {
+        let filters = WorkflowRunFilters {
+            branch: Some(query.base_branch.clone()),
+            workflow: Some(workflow.file.to_owned()),
+            event: Some("push".to_owned()),
+            status: None,
+            commit: None,
+            limit: query.limit,
+        };
+        let runs = service
+            .list_workflow_runs(&query.repository, &filters, cancellation)
+            .await;
+        match runs {
+            Ok(mut runs) => {
+                runs.retain(|run| run.workflow_name == workflow.name);
+                if let Some(red) = main_health_beside(&runs) {
+                    return red;
+                }
+            }
+            // The repository doesn't have it.
+            Err(error) if is_missing(&error) => {}
+            Err(error) => return MainHealthStatus::error(&error.to_string()),
+        }
+    }
+    status
+}
+
+async fn read_workflow_health(
     service: &OctocrabGitHubService,
     cancellation: &dyn ProcessCancellation,
     query: &MainHealthQuery,
@@ -725,6 +764,10 @@ fn missing_named_workflow(error: &GitHubActionsError, workflow: &str, api_workfl
     if workflow != MAIN_HEALTH_DEFAULT_WORKFLOW || api_workflow.is_empty() {
         return false;
     }
+    is_missing(error)
+}
+
+fn is_missing(error: &GitHubActionsError) -> bool {
     error.kind() == GitHubActionsErrorKind::Response && error.to_string().contains("HTTP 404")
 }
 

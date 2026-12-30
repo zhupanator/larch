@@ -7,6 +7,7 @@ pub(in crate::red_main) mod enter_tests {
         WorkflowRun,
         implement_epic::forge::{Failure, FailureKind, RunFuture},
         red_main::{
+            WORKFLOWS,
             claim::{Change, Claim, ClaimWrite, Me, Repair, Seen, Skill, StoredClaim, short_hash},
             issue,
         },
@@ -58,6 +59,9 @@ pub(in crate::red_main) mod enter_tests {
         reads: usize,
     }
 
+    /// The first run of the second workflow.
+    const BESIDE: u64 = 1000;
+
     /// GitHub with one repository. Commits are numbers, and each run contains the
     /// commits up to its own.
     #[derive(Default)]
@@ -78,14 +82,21 @@ pub(in crate::red_main) mod enter_tests {
 
         /// Add the newest run, or change the one that is there.
         fn run(&self, id: u64, attempt: u32, status: &str, conclusion: Option<&str>) {
+            self.run_at(id, id, attempt, status, conclusion);
+        }
+
+        /// The same for the run of commit `at`. The runs from [`BESIDE`] on are
+        /// those of the second workflow.
+        fn run_at(&self, id: u64, at: u64, attempt: u32, status: &str, conclusion: Option<&str>) {
+            let workflow = &WORKFLOWS[usize::from(id >= BESIDE)];
             let run = PushRun {
                 run: WorkflowRun {
                     database_id: id,
                     status: status.to_owned(),
                     conclusion: conclusion.map(str::to_owned),
-                    head_sha: commit(id),
+                    head_sha: commit(at),
                     event: "push".to_owned(),
-                    workflow_name: "CI".to_owned(),
+                    workflow_name: workflow.name.to_owned(),
                     attempt,
                 },
                 is_recent: true,
@@ -396,7 +407,9 @@ pub(in crate::red_main) mod enter_tests {
         fake.green(4);
         // The failure is seen again before this session writes.
         let mut rival = fake.claim().expect("claim");
-        rival.incidents[0].seen = Seen { run: 5, attempt: 1 };
+        let seen = Seen { run: 5, attempt: 1 };
+        rival.incidents[0].seen = seen;
+        rival.incidents[0].workflows = BTreeMap::from([("CI".to_owned(), seen)]);
         fake.state(|state| state.rival = Some(rival));
         assert_eq!(fake.enter(&a.at(1)).entry, Entry::Verifying);
         assert!(fake.issues()[0].1.open);
@@ -423,6 +436,88 @@ pub(in crate::red_main) mod enter_tests {
         assert_eq!(fake.issues().len(), 1);
         assert_eq!(fake.enter(&a.at(2)).entry, Entry::Mine);
         assert_eq!(fake.issues().len(), 2);
+    }
+
+    #[test]
+    fn a_failure_of_another_workflow_is_proven_by_that_workflow() {
+        let (fake, a) = (Fake::default(), session("a"));
+        fake.green(2);
+        let beside = |id, at, conclusion| {
+            fake.run_at(id, at, 1, "completed", Some(conclusion));
+        };
+        beside(BESIDE + 1, 2, "failure");
+        fake.fail(BESIDE + 1, 1, &[("tests", false, "x::bin one")]);
+        let entered = fake.enter(&a.at(0));
+        assert_eq!(
+            (entered.entry, entered.run),
+            (Entry::Mine, Some(BESIDE + 1))
+        );
+        fake.change_claim(|claim| {
+            claim.incidents[0].in_repair = true;
+            claim.repair = Repair::Verifying {
+                merge_commit: commit(3),
+            };
+        });
+        // CI alone proves nothing about it.
+        fake.green(3);
+        fake.run_at(BESIDE + 2, 3, 1, "in_progress", None);
+        assert_eq!(fake.enter(&a.at(1)).entry, Entry::Verifying);
+        assert!(fake.issues()[0].1.open);
+        beside(BESIDE + 2, 3, "success");
+        assert_eq!(fake.enter(&a.at(2)).entry, Entry::Green);
+        assert_eq!(fake.claim(), None);
+        assert!(!fake.issues()[0].1.open);
+    }
+
+    #[test]
+    fn another_workflow_without_a_result_holds_up_nobody() {
+        let (fake, a) = (Fake::default(), session("a"));
+        fake.red(2, "x::bin one");
+        fake.enter(&a.at(0));
+        fake.change_claim(|claim| {
+            claim.incidents[0].in_repair = true;
+            claim.repair = Repair::Verifying {
+                merge_commit: commit(3),
+            };
+        });
+        fake.run_at(BESIDE + 1, 2, 1, "completed", Some("success"));
+        fake.run_at(BESIDE + 2, 3, 1, "in_progress", None);
+        fake.green(3);
+        assert_eq!(fake.enter(&a.at(1)).entry, Entry::Green);
+        assert_eq!(fake.claim(), None);
+    }
+
+    #[test]
+    fn the_same_test_red_in_two_workflows_is_one_emergency() {
+        let (fake, a) = (Fake::default(), session("a"));
+        fake.red(2, "x::bin one");
+        fake.run_at(BESIDE + 1, 2, 1, "completed", Some("failure"));
+        let failed = [
+            ("tests", false, "x::bin one"),
+            ("more", false, "x::bin two"),
+        ];
+        fake.fail(BESIDE + 1, 1, &failed);
+        assert_eq!(fake.enter(&a.at(0)).entry, Entry::Mine);
+        let claim = fake.claim().expect("a claim");
+        let shared = &claim.incidents[0];
+        assert_eq!((claim.incidents.len(), shared.workflows.len()), (2, 2));
+        assert_ne!(shared.id, claim.incidents[1].id);
+        assert_eq!(fake.issues().len(), 2);
+        // Both have to prove the repair.
+        fake.change_claim(|claim| {
+            for incident in &mut claim.incidents {
+                incident.in_repair = true;
+            }
+            claim.repair = Repair::Verifying {
+                merge_commit: commit(3),
+            };
+        });
+        fake.run_at(BESIDE + 2, 3, 1, "completed", Some("success"));
+        assert_eq!(fake.enter(&a.at(1)).entry, Entry::Verifying);
+        fake.green(3);
+        fake.green(4);
+        assert_eq!(fake.enter(&a.at(2)).entry, Entry::Green);
+        assert!(fake.issues().iter().all(|(_, own)| !own.open));
     }
 
     #[test]

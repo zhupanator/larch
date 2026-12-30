@@ -851,7 +851,12 @@ The caches are still published by `main-cache-publication.yaml`.
   its name.
 
 The jobs belong to the `CI` run, so `larch ci main-health` reads their result as
-that of any push run of `CI`. What installed versions do with it:
+that of any push run of `CI`. It reads the push runs of `Main from nothing` too,
+where a repository has that workflow, and so does `larch red-main`. Its newest
+run with a result decides: `main` is red from a failed run until a later one
+succeeds. A run that is under way or missing holds nothing up. The list of these
+workflows is `WORKFLOWS` in `crates/larch-core/src/red_main.rs`. What installed
+versions do with it:
 
 - `/implement --merge` waits up to 600 s for the run of the newest commit on
   `main` before it merges, and for the run of its own merge commit after that. A

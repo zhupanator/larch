@@ -7,7 +7,10 @@
 use super::{ANY, FailureKey, MAX_FAILURE_KEYS, RedRun, shown};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
-use std::{collections::BTreeSet, fmt::Write as _};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt::Write as _,
+};
 
 /// How long an owner on another machine may stay silent.
 pub const CLAIM_STALE_AFTER_MINUTES: u64 = 60;
@@ -15,6 +18,7 @@ const RECORD_VERSION: u32 = 1;
 /// With [`MAX_FAILURE_KEYS`] this bounds the record.
 const MAX_INCIDENTS: usize = 20;
 const MAX_MERGES: usize = 20;
+const MAX_WORKFLOWS: usize = 10;
 /// Those that await an update of their issue; the rest wait in `incidents`.
 const MAX_ENDED: usize = 2 * MAX_INCIDENTS;
 
@@ -147,6 +151,9 @@ pub struct Incident {
     /// Its merged repairs. A run with all proves it if it is green, and proves
     /// them wrong if the failure is in it again.
     pub merge_commits: Vec<String>,
+    /// The newest red run with it of each workflow. Each of these workflows has
+    /// to prove the repair.
+    pub workflows: BTreeMap<String, Seen>,
 }
 
 /// A [`FailureKey`] in the record: hashes to compare, and names to show.
@@ -244,7 +251,9 @@ impl Incident {
         }
     }
 
-    fn see(&mut self, seen: Seen) {
+    fn see(&mut self, seen: Seen, workflow: &str) {
+        let newest = self.workflows.entry(workflow.to_owned()).or_insert(seen);
+        *newest = seen.max(*newest);
         self.seen = self.seen.max(seen);
         self.began = self.began.min(seen.run);
     }
@@ -287,6 +296,8 @@ impl Incident {
             && names.all(|name| name == ANY || is_hash(name))
             && self.merge_commits.len() <= MAX_MERGES
             && self.failures.len() <= MAX_FAILURE_KEYS
+            && self.workflows.len() <= MAX_WORKFLOWS
+            && self.workflows.keys().all(|name| name.len() <= 100)
     }
 }
 
@@ -389,6 +400,7 @@ impl Claim {
         id: &str,
     ) {
         let seen = Seen::from(red);
+        let workflow = &red.run.workflow_name;
         let pending_failed = matches!(&self.repair, Repair::Verifying { merge_commit }
             if contained.contains(merge_commit.as_str()));
         let mut unmet = Vec::new();
@@ -401,7 +413,7 @@ impl Claim {
                     continue;
                 }
                 is_met = true;
-                incident.see(seen);
+                incident.see(seen, workflow);
                 if incident.is_contained(contained) {
                     incident.merge_commits.clear();
                 }
@@ -422,7 +434,7 @@ impl Claim {
         if self.incidents.len() >= MAX_INCIDENTS
             && let Some(last) = self.incidents.last_mut()
         {
-            last.see(seen);
+            last.see(seen, workflow);
             last.join(unmet);
             return;
         }
@@ -436,6 +448,7 @@ impl Claim {
             began: seen.run,
             in_repair: false,
             merge_commits: Vec::new(),
+            workflows: BTreeMap::from([(workflow.clone(), seen)]),
         };
         incident.join(unmet);
         self.incidents.push(incident);
@@ -541,6 +554,8 @@ pub enum Reading<'a> {
         /// The failed run itself succeeded when GitHub's own failure was run
         /// again, so nothing is left to repair.
         retried: bool,
+        /// The newest runs of the other workflows, green too.
+        beside: &'a [(String, Seen)],
     },
     Red {
         red: &'a RedRun,
@@ -601,7 +616,13 @@ pub fn decide(
     // A run that is tried again says nothing before it ends, and an older one
     // nothing about a failure that was seen since.
     let decides = match reading {
-        Reading::Green { seen, .. } => claim.incidents.iter().all(|one| seen > one.seen),
+        Reading::Green { seen, beside, .. } => {
+            let mut reds = claim.incidents.iter().flat_map(|one| &one.workflows);
+            reds.all(|(workflow, red)| {
+                let own = beside.iter().find(|(name, _)| name == workflow);
+                own.map_or(seen, |(_, seen)| *seen) > *red
+            })
+        }
         Reading::Red { red, .. } => red.is_final(),
     };
     // Nor does a run say anything about a repair that it doesn't contain.
@@ -649,7 +670,7 @@ pub fn decide(
             }
         }
         (_, Reading::Green { .. }) if !decides => held,
-        (Repair::Working | Repair::Waiting { .. }, Reading::Green { seen, retried }) => {
+        (Repair::Working | Repair::Waiting { .. }, Reading::Green { seen, retried, .. }) => {
             resolved = next
                 .incidents
                 .extract_if(.., |incident| {
@@ -710,6 +731,7 @@ mod tests {
     const GREEN: Reading<'static> = Reading::Green {
         seen: Seen { run: 8, attempt: 1 },
         retried: false,
+        beside: &[],
     };
 
     fn me(token: &'static str, minutes: i64) -> Me<'static> {
@@ -921,6 +943,7 @@ mod tests {
         let old = Reading::Green {
             seen: Seen { run: 6, attempt: 1 },
             retried: false,
+            beside: &[],
         };
         let late = decide(&claimed(), old, &BTreeSet::new(), &me(B, 500));
         assert_eq!((late.answer, late.record), (Answer::Claimed, None));
@@ -1075,6 +1098,7 @@ mod tests {
         let retry_of = |run| Reading::Green {
             seen: Seen { run, attempt: 2 },
             retried: true,
+            beside: &[],
         };
         // The retry of another run says nothing of this failure.
         let other = decide(&claim, retry_of(8), &BTreeSet::new(), &me(A, 1));
@@ -1162,6 +1186,7 @@ mod tests {
         let reading = Reading::Green {
             seen: Seen { run, attempt },
             retried,
+            beside: &[],
         };
         let green = decide(claim, reading, &BTreeSet::from([FIX]), &me(A, 2));
         let all = green.resolved.iter().flat_map(|one| &one.failures);
@@ -1208,6 +1233,7 @@ mod tests {
                 attempt: 1,
             },
             retried: false,
+            beside: &[],
         };
         let green = decide(&many, reading, &BTreeSet::from([FIX]), &me(A, 2));
         let resolved = green.resolved.iter().flat_map(|one| &one.failures);
@@ -1264,6 +1290,7 @@ mod tests {
         let older = Reading::Green {
             seen: Seen { run: 7, attempt: 1 },
             retried: false,
+            beside: &[],
         };
         for reading in [again, older] {
             let seen = decide(&merged, reading, &fix, &me(B, 1));
@@ -1284,6 +1311,7 @@ mod tests {
         let second = Reading::Green {
             seen: Seen { run: 7, attempt: 2 },
             retried: true,
+            beside: &[],
         };
         let ended = decide(&claim, second, &BTreeSet::new(), &me(B, 60));
         assert_eq!(ended.resolved, claim.incidents);

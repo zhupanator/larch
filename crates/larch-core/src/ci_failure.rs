@@ -4,6 +4,7 @@ use crate::{
     WorkflowJob, WorkflowLogArchive, WorkflowRun,
     github_actions::{archived_job, bounded_workflow_log_archive},
     logging_util::sanitize_diagnostic_line,
+    red_main::{MainState, main_state},
     redaction::redact,
 };
 use regex::Regex;
@@ -655,6 +656,19 @@ pub fn main_health_flap_status(run: &WorkflowRun, head_sha: &str) -> MainHealthS
     failure_status(run, head_sha, "same-sha repository failure later passed")
 }
 
+/// Report the failure of a workflow beside the first of [`WORKFLOWS`], by its
+/// push `runs`, newest first. One without a result holds nothing up.
+///
+/// [`WORKFLOWS`]: crate::red_main::WORKFLOWS
+#[must_use]
+pub fn main_health_beside(runs: &[WorkflowRun]) -> Option<MainHealthStatus> {
+    let MainState::Red(red) = main_state(runs) else {
+        return None;
+    };
+    let reason = format!("{} failed", red.run.workflow_name);
+    Some(failure_status(&red.run, &red.run.head_sha, &reason))
+}
+
 fn failure_status(run: &WorkflowRun, head_sha: &str, reason: &str) -> MainHealthStatus {
     MainHealthStatus {
         status: "fail".to_owned(),
@@ -740,6 +754,18 @@ mod tests {
             line(&mut log, item).expect("string write");
         }
         log
+    }
+
+    #[test]
+    fn a_workflow_beside_ci_counts_by_its_newest_result() {
+        let red = run(2, "completed", Some("failure"), "bad");
+        let under_way = run(3, "in_progress", None, "next");
+        let green = run(4, "completed", Some("success"), "good");
+        let status = main_health_beside(&[under_way.clone(), red.clone()]).expect("red");
+        assert_eq!((&*status.status, &*status.failed_run_id), ("fail", "2"));
+        assert_eq!(main_health_beside(&[green, under_way.clone(), red]), None);
+        assert_eq!(main_health_beside(&[under_way]), None);
+        assert_eq!(main_health_beside(&[]), None);
     }
 
     #[test]

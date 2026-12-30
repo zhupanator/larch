@@ -1995,6 +1995,20 @@ fn a_push_to_main_runs_all_tests_of_programs_built_from_nothing() {
     for word in ["-E ", "--filter", "--skip", "--run-ignored", "event_name"] {
         assert!(!run.contains(word), "the shards leave tests out: {word}");
     }
+    // nextest's own configuration could leave tests out too. It orders them alone.
+    let nextest: toml::Table = read(".config/nextest.toml").parse().expect("nextest.toml");
+    let [(name, profiles)] = &nextest.iter().collect::<Vec<_>>()[..] else {
+        panic!("only profiles: {nextest}");
+    };
+    assert_eq!(name.as_str(), "profile");
+    for (name, profile) in profiles.as_table().expect("profiles") {
+        let profile = profile.as_table().expect(name);
+        assert_eq!(profile.keys().collect::<Vec<_>>(), ["overrides"], "{name}");
+        for row in profile["overrides"].as_array().expect("overrides") {
+            let keys = row.as_table().expect("override").keys().collect::<Vec<_>>();
+            assert_eq!(keys, ["filter", "priority"]);
+        }
+    }
     assert!(run.contains("--partition \"slice:$COVERAGE_SHARD_INDEX/$COVERAGE_SHARD_COUNT\""));
     assert_contains_all(&shards, &["programs: ${{ env.COVERAGE_PROGRAMS }}\n"]);
     let coverage = section(&ci, "\n  rust-coverage:");

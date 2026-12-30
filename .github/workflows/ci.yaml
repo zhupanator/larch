@@ -917,16 +917,16 @@ jobs:
           # Asked here, where rust-toolchain.toml lies. Elsewhere it is another one.
           toolchain="$(rustc --print sysroot)"
           tools="$(dirname "$(rustc --print target-libdir)")/bin"
-          "$tools/llvm-profdata" --version
-          "$tools/llvm-cov" --version
-          cargo --version
-          mkdir "$RUNNER_TEMP/packed"
           # The compiler and the llvm-tools bring the same library of 208 MB each. The
           # archive takes it once, as tar does with hard links.
           for library in "$(dirname "$tools")"/lib/libLLVM.so.*; do
             twin="$toolchain/lib/${library##*/}"
             ! cmp -s "$library" "$twin" || ln -f "$twin" "$library"
           done
+          "$tools/llvm-profdata" --version
+          "$tools/llvm-cov" --version
+          cargo --version
+          mkdir "$RUNNER_TEMP/packed"
           cd "$RUNNER_TEMP/packed"
           tar -cf - -C "$(dirname "$toolchain")" --exclude=share "$(basename "$toolchain")" \
             | zstd -T0 -9 -q -o toolchain.tar.zst
@@ -1098,8 +1098,8 @@ jobs:
           if-no-files-found: error
           overwrite: false
 
-  # The tests of each build run as soon as that build is there. A shard runs one hash
-  # partition of them, and hands its counters to `rust-coverage`. These are the tests
+  # The tests of each build run as soon as that build is there. A shard runs one
+  # part of them, and hands its counters to `rust-coverage`. These are the tests
   # of `unit`; the two jobs below take the same steps for the others.
   rust-full-shards:
     name: rust-full shard ${{ matrix.shard }}

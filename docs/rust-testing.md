@@ -177,8 +177,8 @@ archive by its manifest.
   the first copy; only those with `@WORKSPACE@` are written for each test.
 - `make store-git` writes every archive with the installed `git`, and
   `make check-stored-git` compares them with new ones. CI runs the check in
-  the first of the `rust-full-other-shards`, for pull requests and after each
-  merge. No test runs either.
+  the first of the `rust-full-other-shards`, for pull requests in full mode and
+  after each merge. No test runs either.
 - `test_data/git/changes/` also holds `answers.txt`: what `git` answered about
   its commits, merge bases, merges and conflicts when it was stored. A test of
   code that asks whether two heads make the same change takes these answers. One

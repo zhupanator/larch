@@ -16,7 +16,6 @@ use crate::Cli;
 
 /// What one command reads and has written.
 struct Scope {
-    arguments: Vec<OsString>,
     environment: BTreeMap<OsString, OsString>,
     folder: PathBuf,
     input: Cursor<Vec<u8>>,
@@ -53,7 +52,6 @@ pub fn output(command: &Command, input: &[u8]) -> Output {
         "a command that first looks at the folder's forge needs the real program"
     );
     let scope = Scope {
-        arguments,
         environment: command
             .get_envs()
             .filter_map(|(name, value)| Some((name.to_owned(), value?.to_owned())))
@@ -68,7 +66,11 @@ pub fn output(command: &Command, input: &[u8]) -> Output {
     };
     let outer = SCOPE.replace(Some(scope));
     assert!(outer.is_none(), "a command runs inside another");
-    let code = crate::finish(crate::run(cli, larch_adapters::build_metadata()));
+    let code = crate::finish(crate::run(
+        cli,
+        larch_adapters::build_metadata(),
+        &arguments,
+    ));
     let scope = SCOPE.take().expect("the scope set above");
     let code = (0..=u8::MAX)
         .find(|value| ExitCode::from(*value) == code)
@@ -152,10 +154,6 @@ pub mod env {
     pub use std::env::{current_exe, split_paths};
 
     use super::scoped;
-
-    pub fn args_os() -> std::vec::IntoIter<OsString> {
-        scoped(|scope| scope.arguments.clone(), || env::args_os().collect()).into_iter()
-    }
 
     pub fn var_os(name: impl AsRef<OsStr>) -> Option<OsString> {
         let name = name.as_ref();

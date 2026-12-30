@@ -579,8 +579,8 @@ macro_rules! voting_commands {
             $variant(RawCompatibilityArguments),)+
         }
         impl VotingCommand {
-            fn run(self) -> ExitCode {
-                let arguments = process_scope::env::args_os().skip(3).collect::<Vec<_>>();
+            fn run(self, given: &[OsString]) -> ExitCode {
+                let arguments = given.iter().skip(3).cloned().collect::<Vec<_>>();
                 match self {
                     $(Self::$variant(_) => voting_commands::$handler(&arguments),)+
                 }
@@ -806,8 +806,8 @@ enum ResearchCommand {
 }
 
 impl ResearchCommand {
-    fn run(self) -> ExitCode {
-        let arguments = process_scope::env::args_os().skip(3).collect::<Vec<_>>();
+    fn run(self, given: &[OsString]) -> ExitCode {
+        let arguments = given.iter().skip(3).cloned().collect::<Vec<_>>();
         match self {
             Self::Banner(_) => research_commands::banner(&arguments),
             Self::RunPlanner(_) => research_commands::run_planner(&arguments),
@@ -845,8 +845,8 @@ enum EvalCommand {
 }
 
 impl EvalCommand {
-    fn run(self) -> ExitCode {
-        let arguments = process_scope::env::args_os().skip(3).collect::<Vec<_>>();
+    fn run(self, given: &[OsString]) -> ExitCode {
+        let arguments = given.iter().skip(3).cloned().collect::<Vec<_>>();
         match self {
             Self::ValidateResearchOutput(_) => {
                 eval_commands::validate_research_output_command(&arguments)
@@ -1618,9 +1618,9 @@ enum ClarifyCommand {
 }
 
 impl ClarifyCommand {
-    fn run(self) -> ExitCode {
+    fn run(self, given: &[OsString]) -> ExitCode {
         // Raw argv: the verbs own their `--flag value` parsing and error text.
-        let arguments = process_scope::env::args_os().skip(3).collect::<Vec<_>>();
+        let arguments = given.iter().skip(3).cloned().collect::<Vec<_>>();
         match self {
             Self::State(_) => clarify_commands::clarify_state_main(&arguments),
             Self::CommentFetch(_) => clarify_commands::clarify_comment_fetch_main(&arguments),
@@ -1798,10 +1798,10 @@ enum DesignCommand {
 }
 
 impl DesignCommand {
-    fn run(self) -> ExitCode {
+    fn run(self, given: &[OsString]) -> ExitCode {
         // Raw argv, not the clap-parsed compatibility vector: the Python
         // grammar treats `--` as a meaningful token, and clap would eat it.
-        let arguments = process_scope::env::args_os().skip(3).collect::<Vec<_>>();
+        let arguments = given.iter().skip(3).cloned().collect::<Vec<_>>();
         match self {
             Self::Prelude(_) => design_step0_commands::prelude(&arguments),
             Self::Clarify(_) => clarify_orchestrator::design_clarify_main(&arguments),
@@ -3011,10 +3011,12 @@ fn run_session(command: SessionCommand) -> ExitCode {
     }
 }
 
+/// `given` is the whole call, for the commands that read their words themselves.
 #[allow(clippy::too_many_lines, clippy::cognitive_complexity)] // Domain dispatch enumerates every Rust-owned command pair.
 fn run(
     cli: Cli,
     metadata: larch_core::BuildMetadata,
+    given: &[OsString],
 ) -> Result<ExitCode, larch_adapters::upgrade_larch::Failure> {
     match cli.domain {
         Domain::Agent(Later(command)) => Ok(agent_commands::run(command)),
@@ -3084,7 +3086,7 @@ fn run(
         Domain::Bgjob(Later(BgjobCommand::WriteMergeResultEnv(arguments))) => {
             Ok(bgjob_commands::write_merge_result_env(&arguments.arguments))
         }
-        Domain::Clarify(Later(command)) => Ok(command.run()),
+        Domain::Clarify(Later(command)) => Ok(command.run(given)),
         Domain::Cleanup(Later(CleanupCommand::Run(arguments))) => {
             Ok(cleanup_commands::run(&arguments.arguments))
         }
@@ -3250,19 +3252,19 @@ fn run(
         Domain::Patch(Later(command)) => Ok(patch_commands::run(command)),
         Domain::DirtyTree(Later(command)) => Ok(match command {
             DirtyTreeCommand::Baseline(arguments) => {
-                let raw = dirty_tree_raw_arguments("baseline");
+                let raw = dirty_tree_raw_arguments(given, "baseline");
                 dirty_tree_commands::baseline(raw.as_deref().unwrap_or(&arguments.arguments))
             }
             DirtyTreeCommand::Checkpoint(arguments) => {
-                let raw = dirty_tree_raw_arguments("checkpoint");
+                let raw = dirty_tree_raw_arguments(given, "checkpoint");
                 dirty_tree_commands::checkpoint(raw.as_deref().unwrap_or(&arguments.arguments))
             }
             DirtyTreeCommand::ScopeCheck(arguments) => {
-                let raw = dirty_tree_raw_arguments("scope-check");
+                let raw = dirty_tree_raw_arguments(given, "scope-check");
                 dirty_tree_commands::scope_check(raw.as_deref().unwrap_or(&arguments.arguments))
             }
             DirtyTreeCommand::ScopeMarker(arguments) => {
-                let raw = dirty_tree_raw_arguments("scope-marker");
+                let raw = dirty_tree_raw_arguments(given, "scope-marker");
                 dirty_tree_commands::scope_marker(raw.as_deref().unwrap_or(&arguments.arguments))
             }
         }),
@@ -3682,7 +3684,7 @@ fn run(
                 decompose_commands::aggregate_main(&arguments.arguments)
             }
         }),
-        Domain::Design(Later(command)) => Ok(command.run()),
+        Domain::Design(Later(command)) => Ok(command.run(given)),
         Domain::Scout(Later(command)) => Ok(match command {
             ScoutCommand::DynamicArchetypes(arguments) => {
                 scout_commands::dynamic_archetypes(&arguments.arguments)
@@ -4031,8 +4033,8 @@ fn run(
                 final_report_commands::step18b(&arguments.arguments)
             }
         }),
-        Domain::Research(Later(command)) => Ok(command.run()),
-        Domain::Eval(Later(command)) => Ok(command.run()),
+        Domain::Research(Later(command)) => Ok(command.run(given)),
+        Domain::Eval(Later(command)) => Ok(command.run(given)),
         Domain::ReportTokens(Later(command)) => Ok(match command {
             ReportTokensCommand::Analyze(arguments) => {
                 report_tokens_commands::analyze(&arguments.arguments)
@@ -4240,7 +4242,7 @@ fn run(
         Domain::RunLog(Later(RunLogCommand::Refresh(arguments))) => {
             Ok(run_log_flush_commands::refresh(&arguments.arguments))
         }
-        Domain::Voting(Later(command)) => Ok(command.run()),
+        Domain::Voting(Later(command)) => Ok(command.run(given)),
         Domain::UpgradeLarch(Later(command)) => match command {
             UpgradeLarchCommand::ReleaseStep7Root(arguments) => {
                 let version = arguments
@@ -4277,11 +4279,11 @@ fn run(
     }
 }
 
-fn dirty_tree_raw_arguments(command: &str) -> Option<Vec<OsString>> {
-    let mut values = env::args_os().skip(1);
-    (values.next()?.as_os_str() == OsStr::new("dirty-tree")).then_some(())?;
-    (values.next()?.as_os_str() == OsStr::new(command)).then_some(())?;
-    Some(values.collect())
+fn dirty_tree_raw_arguments(given: &[OsString], command: &str) -> Option<Vec<OsString>> {
+    let mut values = given.iter().skip(1);
+    (values.next()? == "dirty-tree").then_some(())?;
+    (values.next()? == command).then_some(())?;
+    Some(values.cloned().collect())
 }
 
 fn run_release(
@@ -5320,10 +5322,9 @@ fn finish(ended: Result<ExitCode, larch_adapters::upgrade_larch::Failure>) -> Ex
     }
 }
 
-/// The process's arguments, an `implement-epic` call's `--handle` put as the
+/// The arguments of a call, an `implement-epic` call's `--handle` put as the
 /// arguments it stands for.
-fn arguments() -> Result<Vec<OsString>, String> {
-    let mut given: Vec<OsString> = env::args_os().collect();
+fn arguments(mut given: Vec<OsString>) -> Result<Vec<OsString>, String> {
     if given
         .get(1)
         .is_some_and(|domain| domain == "implement-epic")
@@ -5342,8 +5343,21 @@ fn arguments() -> Result<Vec<OsString>, String> {
 /// Panics if clap contradicts itself, and at a second call in one process.
 pub fn main(projection: Option<&'static str>, source: Option<&'static str>) -> ExitCode {
     implement_epic_commands::version::set_built(projection, source);
+    let exit_code = answer(env::args_os().collect());
+    // A command whose child a shutdown signal ended may return before the
+    // watcher exits, with a code that names only the lost child.
+    child_process::final_exit_code().map_or(exit_code, ExitCode::from)
+}
+
+/// Run the command that `given` calls, the program's name first, and return its
+/// exit code. Several can run one after another in a process.
+///
+/// # Panics
+///
+/// Panics if clap contradicts itself.
+pub fn answer(given: Vec<OsString>) -> ExitCode {
     let metadata = larch_adapters::build_metadata();
-    let arguments = match arguments() {
+    let arguments = match arguments(given) {
         Ok(arguments) => arguments,
         Err(why) => {
             eprintln!("refused {why}");
@@ -5352,16 +5366,17 @@ pub fn main(projection: Option<&'static str>, source: Option<&'static str>) -> E
     };
     let matches = match Cli::command()
         .version(metadata.version())
-        .try_get_matches_from(arguments)
+        .try_get_matches_from(&arguments)
     {
         Ok(matches) => matches,
         Err(error) => {
-            let args: Vec<_> = env::args_os().collect();
-            if let Some(refusal) = audit_epic_run_commands::usage_refusal(&args, &error) {
+            if let Some(refusal) = audit_epic_run_commands::usage_refusal(&arguments, &error) {
                 eprintln!("{refusal}");
                 return ExitCode::FAILURE;
             }
-            error.exit()
+            // What `error.exit()` does, but for the end of the process.
+            let _ = error.print();
+            return ExitCode::from(u8::try_from(error.exit_code()).unwrap_or(2));
         }
     };
     let cli = Cli::from_arg_matches(&matches)
@@ -5372,8 +5387,5 @@ pub fn main(projection: Option<&'static str>, source: Option<&'static str>) -> E
         eprintln!("ERROR={error}");
         return ExitCode::FAILURE;
     }
-    let exit_code = finish(run(cli, metadata));
-    // A command whose child a shutdown signal ended may return before the
-    // watcher exits, with a code that names only the lost child.
-    child_process::final_exit_code().map_or(exit_code, ExitCode::from)
+    finish(run(cli, metadata, &arguments))
 }

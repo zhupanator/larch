@@ -117,8 +117,11 @@ so a command with no row and a row with no command each fail. `generate` and
 `stall-recovery` parse their verb from raw arguments and list none, so the test
 reads their verbs from their dispatch code instead.
 
-The shared clean-install matrix starts the built executable with each case's
-arguments and environment, and checks its exit status. `scripts/larch.sh` reads
+The shared clean-install matrix calls each case through `larch_cli::answer`, which
+is what the built executable's `main` calls, and checks its exit status. One process
+with the environment of an installed larch answers many cases, one after another. A
+case that needs an environment of its own, or whose command ends its process, starts
+the executable instead. `scripts/larch.sh` reads
 the words of `implement-epic` commands alone and passes on every other command
 unread, which a test of the script holds it to. So each `implement-epic` case,
 and four others, also go through it: they start without `bin/larch`, and the

@@ -1,7 +1,9 @@
 use std::{
-    env, fs,
+    env,
+    ffi::OsString,
+    fs,
     path::{Path, PathBuf},
-    process::{Command, Output, Stdio},
+    process::{Command, ExitCode, Output, Stdio},
     time::{Duration, SystemTime},
 };
 
@@ -10,7 +12,7 @@ use std::os::unix::fs::PermissionsExt as _;
 
 use larch_core::shell_quote;
 #[cfg(unix)]
-use larch_test_support::{program_text, write_program};
+use larch_test_support::{git, program_text, write_program};
 use sha2::{Digest as _, Sha256};
 use tempfile::TempDir;
 
@@ -32,7 +34,7 @@ impl CleanInstallCase {
     /// proves the dispatch reached it; the case pins that refusal's code rather
     /// than reaching the network or mutating a repository to reach `0`.
     #[allow(clippy::too_many_lines)] // One comment-rich clean-install dispatch table.
-    fn expected_exit(self) -> i32 {
+    fn expected_exit(self) -> u8 {
         match self.id {
             // The two issue-graph verbs now publish their complete authorization
             // grammar for `--help` and exit 0 through the default arm below.
@@ -3617,62 +3619,62 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
 const CLEAN_INSTALL_PARTITION_COUNT: usize = 12;
 
 #[test]
-fn rust_owned_selector_matrix_partition_0_dispatches_in_the_executable() {
+fn rust_owned_selector_matrix_partition_0_is_dispatched() {
     assert_clean_install_partition(0);
 }
 
 #[test]
-fn rust_owned_selector_matrix_partition_1_dispatches_in_the_executable() {
+fn rust_owned_selector_matrix_partition_1_is_dispatched() {
     assert_clean_install_partition(1);
 }
 
 #[test]
-fn rust_owned_selector_matrix_partition_2_dispatches_in_the_executable() {
+fn rust_owned_selector_matrix_partition_2_is_dispatched() {
     assert_clean_install_partition(2);
 }
 
 #[test]
-fn rust_owned_selector_matrix_partition_3_dispatches_in_the_executable() {
+fn rust_owned_selector_matrix_partition_3_is_dispatched() {
     assert_clean_install_partition(3);
 }
 
 #[test]
-fn rust_owned_selector_matrix_partition_4_dispatches_in_the_executable() {
+fn rust_owned_selector_matrix_partition_4_is_dispatched() {
     assert_clean_install_partition(4);
 }
 
 #[test]
-fn rust_owned_selector_matrix_partition_5_dispatches_in_the_executable() {
+fn rust_owned_selector_matrix_partition_5_is_dispatched() {
     assert_clean_install_partition(5);
 }
 
 #[test]
-fn rust_owned_selector_matrix_partition_6_dispatches_in_the_executable() {
+fn rust_owned_selector_matrix_partition_6_is_dispatched() {
     assert_clean_install_partition(6);
 }
 
 #[test]
-fn rust_owned_selector_matrix_partition_7_dispatches_in_the_executable() {
+fn rust_owned_selector_matrix_partition_7_is_dispatched() {
     assert_clean_install_partition(7);
 }
 
 #[test]
-fn rust_owned_selector_matrix_partition_8_dispatches_in_the_executable() {
+fn rust_owned_selector_matrix_partition_8_is_dispatched() {
     assert_clean_install_partition(8);
 }
 
 #[test]
-fn rust_owned_selector_matrix_partition_9_dispatches_in_the_executable() {
+fn rust_owned_selector_matrix_partition_9_is_dispatched() {
     assert_clean_install_partition(9);
 }
 
 #[test]
-fn rust_owned_selector_matrix_partition_10_dispatches_in_the_executable() {
+fn rust_owned_selector_matrix_partition_10_is_dispatched() {
     assert_clean_install_partition(10);
 }
 
 #[test]
-fn rust_owned_selector_matrix_partition_11_dispatches_in_the_executable() {
+fn rust_owned_selector_matrix_partition_11_is_dispatched() {
     assert_clean_install_partition(11);
 }
 
@@ -3692,10 +3694,11 @@ const THROUGH_THE_LAUNCHER: [&str; 4] = [
 
 /// Record what the executable answers to the launcher's two questions.
 ///
-/// The launcher asks them before every command. The wrapper repeats the answers,
-/// so all cases together start the executable once each for them.
+/// The launcher asks them before every command. The wrapper repeats the answers
+/// that lie beside it, so all launchers of a fixture, also those that larch starts,
+/// start the executable once each for them.
 fn record_launcher_answers(fixture: &CleanInstallFixture) -> PathBuf {
-    let answers = fixture.home.with_file_name("answers");
+    let answers = fixture.wrapper.with_file_name("answers");
     fs::create_dir(&answers).expect("create launcher answers");
     for question in ["--version", "bootstrap self-check"] {
         let output = Command::new(&fixture.binary)
@@ -3713,38 +3716,120 @@ fn record_launcher_answers(fixture: &CleanInstallFixture) -> PathBuf {
     answers
 }
 
-/// Each case starts the executable itself, as the launcher does. A launcher that
-/// every case went through took six programs for each, and did the same for all
-/// domains but one (#10063).
+/// The calls of a partition for the process that answers them all: each case's id,
+/// arguments and exit status.
+const CALLS: &str = "CLEAN_INSTALL_CALLS";
+
+/// Cases that end their process, so each starts the executable.
+const ENDS_ITS_PROCESS: [&str; 1] = ["clean-install-design-log-publish"];
+
+/// The folder that the cases run in, since an installed larch is not in larch's own
+/// repository. Two of them read all Markdown files of the one that they run in.
+fn small_repository(fixture: &CleanInstallFixture) -> PathBuf {
+    let repository = fixture.home.with_file_name("repository");
+    fs::create_dir(&repository).expect("create repository");
+    git(&repository, &["init", "--initial-branch=main"]);
+    git(&repository, &["remote", "add", "origin", "https://github.com/owner/project.git"]);
+    fs::write(repository.join("README.md"), "clean install\n").expect("write document");
+    git(&repository, &["add", "README.md"]);
+    git(&repository, &["commit", "-m", "initial"]);
+    repository
+}
+
+/// Neither the launcher nor a second larch may have been started.
+fn started_nothing(id: &str, events: &Path, installed: &Path) {
+    let events = fs::read_to_string(events).expect("read clean-install events");
+    assert_eq!(events, "", "{id} started larch again");
+    assert!(!installed.exists(), "{id}");
+}
+
+/// Answer each of the calls in this process, by what the executable's `main` calls.
+fn answer_calls(calls: &str) {
+    let calls: Vec<(String, Vec<String>, u8)> = serde_json::from_str(calls).expect("calls");
+    let events = PathBuf::from(env::var_os("CLEAN_INSTALL_EVENTS").expect("events"));
+    let installed = PathBuf::from(env::var_os("CLAUDE_PLUGIN_ROOT").expect("root"));
+    let installed = installed.join("bin/larch");
+    for (id, arguments, expected) in calls {
+        let given = std::iter::once("larch".into()).chain(arguments.into_iter().map(Into::into));
+        let code = larch_cli::answer(given.collect());
+        assert_eq!(code, ExitCode::from(expected), "{id}");
+        started_nothing(&id, &events, &installed);
+    }
+}
+
+/// One process with the environment of an installed larch answers all cases of the
+/// partition, one after another: starting the executable for each took most of
+/// their time (#10256). A case with an environment of its own, or one that ends its
+/// process, starts the executable. So do those that go through the launcher.
 fn assert_clean_install_partition(partition: usize) {
+    if let Some(calls) = env::var_os(CALLS) {
+        return answer_calls(&fs::read_to_string(calls).expect("read calls"));
+    }
     let fixture = clean_install_fixture();
+    let installed = fixture.root.join("bin/larch");
     fs::write(&fixture.events, b"").expect("clear clean-install event log");
-    for (index, case) in CLEAN_INSTALL_CASES.iter().copied().enumerate() {
-        if index % CLEAN_INSTALL_PARTITION_COUNT != partition {
-            continue;
-        }
-        let launcher = clean_install_command(&fixture, case, None);
-        let mut command = Command::new(&fixture.binary);
-        // After `/bin/bash larch.sh`.
-        command.args(launcher.get_args().skip(1));
-        for (name, value) in launcher.get_envs() {
+    let environment = |launcher: &Command| -> Vec<(OsString, Option<OsString>)> {
+        let set = launcher.get_envs();
+        set.map(|(name, value)| (name.to_owned(), value.map(ToOwned::to_owned)))
+            .collect()
+    };
+    let with = |mut command: Command, set: &[(OsString, Option<OsString>)]| {
+        for (name, value) in set {
             match value {
                 Some(value) => command.env(name, value),
                 None => command.env_remove(name),
             };
         }
-        let output = command.output().expect("run selector");
+        command
+    };
+    let shared = environment(&clean_install_command(&fixture, CLEAN_INSTALL_CASES[0], None));
+    let repository = small_repository(&fixture);
+    let mut calls = Vec::new();
+    for case in CLEAN_INSTALL_CASES
+        .iter()
+        .copied()
+        .skip(partition)
+        .step_by(CLEAN_INSTALL_PARTITION_COUNT)
+    {
+        let launcher = clean_install_command(&fixture, case, None);
+        // After `/bin/bash larch.sh`.
+        let arguments = launcher.get_args().skip(1);
+        let own = environment(&launcher);
+        if own == shared && !ENDS_ITS_PROCESS.contains(&case.id) {
+            let arguments: Vec<_> = arguments.map(|word| word.to_str().expect("UTF-8")).collect();
+            calls.push(serde_json::json!([case.id, arguments, case.expected_exit()]));
+            continue;
+        }
+        let mut command = with(Command::new(&fixture.binary), &own);
+        let output = command
+            .args(arguments)
+            .current_dir(&repository)
+            .output()
+            .expect("run selector");
         assert_eq!(
             output.status.code(),
-            Some(case.expected_exit()),
+            Some(i32::from(case.expected_exit())),
             "{} failed: {}",
             case.id,
             String::from_utf8_lossy(&output.stderr)
         );
-        let events = fs::read_to_string(&fixture.events).expect("read clean-install events");
-        assert_eq!(events, "", "{} started larch again", case.id);
-        assert!(!fixture.root.join("bin/larch").exists(), "{}", case.id);
+        started_nothing(case.id, &fixture.events, &installed);
     }
+    let list = fixture.home.with_file_name("calls.json");
+    fs::write(&list, serde_json::to_string(&calls).expect("calls")).expect("write calls");
+    let test = format!("clean_install::rust_owned_selector_matrix_partition_{partition}_is_dispatched");
+    let output = with(Command::new(env::current_exe().expect("test program")), &shared)
+        .args(["--exact", &test, "--nocapture"])
+        .env(CALLS, &list)
+        .current_dir(&repository)
+        .output()
+        .expect("answer the calls");
+    let said = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && said.contains("test result: ok. 1 passed"),
+        "{said}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
 
 /// What the launcher started, its two questions in a fixed order, for it asks them
@@ -3762,7 +3847,7 @@ fn launcher_starts(fixture: &CleanInstallFixture) -> Vec<String> {
 #[test]
 fn the_verified_clean_install_script_dispatches_what_it_is_given() {
     let fixture = clean_install_fixture();
-    let answers = record_launcher_answers(&fixture);
+    record_launcher_answers(&fixture);
     let mut ran = [0; 2];
     for case in CLEAN_INSTALL_CASES.iter().copied() {
         let read = case.domain == LAUNCHER_READS;
@@ -3772,12 +3857,11 @@ fn the_verified_clean_install_script_dispatches_what_it_is_given() {
         ran[usize::from(read)] += 1;
         fs::write(&fixture.events, b"").expect("clear clean-install event log");
         let output = clean_install_command(&fixture, case, None)
-            .env("CLEAN_INSTALL_ANSWERS", &answers)
             .output()
             .expect("run clean-install selector");
         assert_eq!(
             output.status.code(),
-            Some(case.expected_exit()),
+            Some(i32::from(case.expected_exit())),
             "{} failed: {}",
             case.id,
             String::from_utf8_lossy(&output.stderr)
@@ -4563,7 +4647,7 @@ fn bootstrap_invoke_clean_install_runs_native_plan_coder_and_tail() {
 #[cfg(unix)]
 #[test]
 fn bootstrap_invoke_tracking_path_defers_unpublished_sentinel_and_activates_lease() {
-    let tracking = tracking_bootstrap_fixture();
+    let tracking = fully_launched_tracking_fixture();
     let output =
         invoke_tracking_bootstrap(&tracking, "tracking-run-8358", "true", "true", None, false);
 
@@ -4584,7 +4668,7 @@ fn bootstrap_invoke_tracking_path_defers_unpublished_sentinel_and_activates_leas
     ] {
         assert!(stdout.contains(expected), "stdout: {stdout}");
     }
-    let branch = git_output(&tracking.repository, &["branch", "--show-current"]);
+    let branch = git(&tracking.repository, &["branch", "--show-current"]).trim().to_owned();
     assert_ne!(branch, "main");
     assert!(
         branch.starts_with("test-user/issue-8358-title-8358"),
@@ -4854,7 +4938,7 @@ fn installed_plan_check_refuses_an_invalid_plan_before_the_plan_write() {
 #[test]
 fn installed_admission_refuses_a_stale_receipt_before_the_lease() {
     let tracking = tracking_bootstrap_fixture();
-    let base = git_output(&tracking.repository, &["rev-parse", "HEAD"]);
+    let base = git(&tracking.repository, &["rev-parse", "HEAD"]).trim().to_owned();
     let receipts = tracking.fixture.root.join("receipt-preflight");
     fs::create_dir_all(&receipts).expect("create receipt preflight");
     fs::write(
@@ -4915,7 +4999,7 @@ fn installed_admission_command(tracking: &TrackingBootstrapFixture) -> Command {
             .chain(env::split_paths(&env::var_os("PATH").expect("PATH"))),
     )
     .expect("join fixture PATH");
-    let mut command = Command::new(tracking.fixture.root.join("scripts/larch.sh"));
+    let mut command = Command::new(&tracking.launcher);
     command
         .current_dir(&tracking.repository)
         .env("HOME", &tracking.fixture.home)
@@ -4932,6 +5016,7 @@ fn installed_admission_command(tracking: &TrackingBootstrapFixture) -> Command {
 #[cfg(unix)]
 struct TrackingBootstrapFixture {
     fixture: CleanInstallFixture,
+    launcher: PathBuf,
     repository: PathBuf,
     session: PathBuf,
     preflight: PathBuf,
@@ -4940,7 +5025,22 @@ struct TrackingBootstrapFixture {
 
 #[cfg(unix)]
 fn tracking_bootstrap_fixture() -> TrackingBootstrapFixture {
+    let mut tracking = fully_launched_tracking_fixture();
+    let own = tracking.launcher;
+    tracking.launcher = tracking.fixture.home.with_file_name("launcher.sh");
+    fs::rename(&own, &tracking.launcher).expect("keep the launcher");
+    write_program(&own, "#!/bin/sh\nexec \"$LARCH_BINARY\" \"$@\"\n");
+    tracking
+}
+
+/// The fixture whose launcher also stands where larch finds it for the
+/// commands, about 20, that it starts itself. In the other one a stand-in passes these on: each
+/// start of the launcher takes several times that of larch, it reads the words of
+/// none of these commands, and one test through all of them shows that it serves them.
+#[cfg(unix)]
+fn fully_launched_tracking_fixture() -> TrackingBootstrapFixture {
     let fixture = clean_install_fixture();
+    record_launcher_answers(&fixture);
 
     let session = fixture.root.join("bootstrap-tracking-session");
     fs::create_dir_all(&session).expect("create tracking session");
@@ -4950,7 +5050,7 @@ fn tracking_bootstrap_fixture() -> TrackingBootstrapFixture {
         .expect("enable tracking fixture responses");
 
     let repository = create_bootstrap_tracking_repository(&fixture.root);
-    let base_sha = git_output(&repository, &["rev-parse", "HEAD"]);
+    let base_sha = git(&repository, &["rev-parse", "HEAD"]).trim().to_owned();
     let issue_body = tracking_issue_body(&base_sha);
     fs::write(session.join("fixture-issue-body.md"), &issue_body)
         .expect("write post-admission issue body");
@@ -5003,6 +5103,7 @@ fn tracking_bootstrap_fixture() -> TrackingBootstrapFixture {
     );
 
     TrackingBootstrapFixture {
+        launcher: fixture.root.join("scripts/larch.sh"),
         fixture,
         repository,
         session,
@@ -5051,7 +5152,7 @@ fn invoke_tracking_bootstrap_mode(
         std::iter::once(tracking.fake_bin.clone()).chain(env::split_paths(&inherited_path)),
     )
     .expect("join fixture PATH");
-    let mut command = Command::new(tracking.fixture.root.join("scripts/larch.sh"));
+    let mut command = Command::new(&tracking.launcher);
     command
         .args([
             "bootstrap",
@@ -5096,62 +5197,26 @@ fn invoke_tracking_bootstrap_mode(
 fn create_bootstrap_tracking_repository(root: &Path) -> PathBuf {
     let origin = root.join("bootstrap-tracking-origin.git");
     let repository = root.join("bootstrap-tracking-repository");
-    git_success(root, &["init", "--bare", path_text(&origin)]);
-    git_success(
+    git(root, &["init", "--bare", path_text(&origin)]);
+    git(
         root,
         &["init", "--initial-branch=main", path_text(&repository)],
     );
-    git_success(
+    git(
         &repository,
         &["config", "user.email", "test@example.invalid"],
     );
-    git_success(&repository, &["config", "user.name", "Test User"]);
+    git(&repository, &["config", "user.name", "Test User"]);
     fs::write(repository.join("README.md"), "tracking fixture\n").expect("write tracked fixture");
-    git_success(&repository, &["add", "README.md"]);
-    git_success(&repository, &["commit", "-m", "initial"]);
-    git_success(
+    git(&repository, &["add", "README.md"]);
+    git(&repository, &["commit", "-m", "initial"]);
+    git(
         &repository,
         &["remote", "add", "origin", path_text(&origin)],
     );
-    git_success(&repository, &["push", "--set-upstream", "origin", "main"]);
-    git_success(&repository, &["fetch", "origin", "main"]);
+    git(&repository, &["push", "--set-upstream", "origin", "main"]);
+    git(&repository, &["fetch", "origin", "+refs/heads/main:refs/remotes/origin/main"]);
     repository
-}
-
-#[cfg(unix)]
-fn git_success(directory: &Path, arguments: &[&str]) {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(directory)
-        .args(arguments)
-        .output()
-        .expect("launch git fixture command");
-    assert!(
-        output.status.success(),
-        "git {:?} failed: {}",
-        arguments,
-        String::from_utf8_lossy(&output.stderr)
-    );
-}
-
-#[cfg(unix)]
-fn git_output(directory: &Path, arguments: &[&str]) -> String {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(directory)
-        .args(arguments)
-        .output()
-        .expect("launch git fixture query");
-    assert!(
-        output.status.success(),
-        "git {:?} failed: {}",
-        arguments,
-        String::from_utf8_lossy(&output.stderr)
-    );
-    String::from_utf8(output.stdout)
-        .expect("git output should be UTF-8")
-        .trim()
-        .to_owned()
 }
 
 #[cfg(unix)]
@@ -5444,8 +5509,8 @@ set -eu
 if [ -n "${CLEAN_INSTALL_EVENTS:-}" ]; then
   printf '%s\n' "$*" >> "$CLEAN_INSTALL_EVENTS"
 fi
-recorded_answer=${CLEAN_INSTALL_ANSWERS:-}/$*
-if [ -n "${CLEAN_INSTALL_ANSWERS:-}" ] && [ -f "$recorded_answer" ]; then
+recorded_answer=${0%/*}/answers/$*
+if [ -f "$recorded_answer" ]; then
   IFS= read -r answer < "$recorded_answer"
   printf '%s\n' "$answer"
   exit 0
@@ -5821,6 +5886,8 @@ fn clean_install_command(
         .env("LARCH_TEST_CACHE_HOME", &fixture.root)
         // The token reports read synchronized logs, so they need a bucket's name.
         .env("LARCH_STORAGE_BASE_URI", "s3://fixture-bucket/larch-tests")
+        // Else the lookup of credentials waits for a cloud's own address.
+        .env("AWS_EC2_METADATA_DISABLED", "true")
         .env("CLEAN_INSTALL_FAILURE", failure.unwrap_or_default());
     if let Some(root) = manifest_root {
         command.env("IMPLEMENT_TMPDIR", root);

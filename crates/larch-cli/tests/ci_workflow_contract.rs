@@ -825,6 +825,39 @@ fn a_build_reads_the_compile_state_of_main_and_can_do_without() {
     }
 }
 
+/// The doctests build the whole workspace with all features and start from the state of
+/// larch-cli's integration tests, which build larch-cli alone. With other features a
+/// crate is another one to rustc, and it compiles all that uses it from nothing.
+#[test]
+fn larch_cli_asks_for_every_feature_of_the_crates_it_uses() {
+    let metadata = cargo_metadata::MetadataCommand::new()
+        .current_dir(repository_root())
+        .no_deps()
+        .other_options(["--locked".to_owned(), "--offline".to_owned()])
+        .exec()
+        .expect("the workspace");
+    let (packages, default) = (&metadata.packages, "default".to_owned());
+    let larch_cli = packages.iter().find(|one| one.name == "larch-cli");
+    let uses = &larch_cli.expect("larch-cli").dependencies;
+    for package in packages {
+        let uses = || uses.iter().filter(|one| one.name == *package.name);
+        if uses().count() == 0 {
+            continue;
+        }
+        let mut asked = uses().flat_map(|one| &one.features).collect::<Vec<_>>();
+        if uses().any(|one| one.uses_default_features) {
+            asked.push(&default);
+        }
+        if asked.contains(&&default) {
+            asked.extend(package.features.get("default").into_iter().flatten());
+        }
+        let mut left = package.features.keys().collect::<Vec<_>>();
+        left.retain(|one| !asked.contains(one));
+        let name = &package.name;
+        assert!(left.is_empty(), "larch-cli doesn't ask {name} for {left:?}");
+    }
+}
+
 /// An unstable part of the compiler may build nothing that ships, and a hang or a
 /// crash of it ends in the second build.
 #[test]

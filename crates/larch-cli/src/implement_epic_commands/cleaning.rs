@@ -95,6 +95,12 @@ pub fn new_clone_dir(step_dir: &Path, word: &str) -> Result<PathBuf, String> {
     Err(format!("{}: no free clone name", parent.display()))
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many times this thread listed the runs of an epic.
+    pub static ROOTS_LISTED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The run directories that may hold this step's clones: this run and every
 /// directory beside it whose `epic` file names the same epic.
 pub(super) fn scratch_roots(run: &Run) -> Vec<PathBuf> {
@@ -111,6 +117,8 @@ pub(super) fn scratch_roots(run: &Run) -> Vec<PathBuf> {
 /// The directories in `parent` whose `epic` file names `epic`, by name, and a
 /// line for each place that could not be read, so may be one.
 pub(super) fn roots_in(parent: &Path, epic: &str) -> (Vec<PathBuf>, Vec<String>) {
+    #[cfg(test)]
+    ROOTS_LISTED.set(ROOTS_LISTED.get() + 1);
     let (mut roots, mut unread) = (Vec::new(), Vec::new());
     let entries = match fs::read_dir(parent) {
         Ok(entries) => entries,
@@ -207,6 +215,25 @@ fn clones_under(root: &Path, step: &str) -> Result<Vec<PathBuf>, String> {
         .map_err(|error| format!("kept {} {error}", path.display()))?;
     names.sort();
     Ok(names)
+}
+
+/// Whether a cleaning of `step` can find anything in `roots`: a clone, or a
+/// place it can't look into. It only spares a step with none the reads of a
+/// cleaning, which makes each of them anew before it deletes.
+fn has_clones(roots: &[PathBuf], step: &str) -> bool {
+    roots
+        .iter()
+        .any(|root| !clones_under(root, step).is_ok_and(|clones| clones.is_empty()))
+}
+
+/// Those of `steps` that [`has_clones`], each looked at in its turn. The runs
+/// are listed once: a step whose only clone is in a run made since waits for
+/// the next checkpoint.
+pub(super) fn with_clones<'a>(run: &Run, steps: &'a [Step]) -> impl Iterator<Item = &'a Step> {
+    let roots = scratch_roots(run);
+    steps
+        .iter()
+        .filter(move |step| has_clones(&roots, &step.name))
 }
 
 /// The step's clones under every scratch root, each to delete whole. Those of
@@ -1611,7 +1638,7 @@ pub(super) fn clean_at_end(dir: &Path, epic: &str) -> Vec<String> {
     if let Ok((run, table)) = &read {
         let settled = || table.steps.iter().filter(|step| is_settled(step.state));
         let done = with_forge(epic, async |forge, _| {
-            for step in settled() {
+            for step in settled().filter(|step| has_clones(&roots, &step.name)) {
                 let lines = clean_step_until(forge, run, &step.name, &[], Some(until))
                     .await
                     .unwrap_or_else(|why| vec![format!("kept {} {why}", step.name)]);

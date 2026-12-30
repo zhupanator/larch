@@ -18,6 +18,9 @@ runs:
         set -euo pipefail
         channel="$(sed -n 's/^channel = "\([0-9.]*\)"$/\1/p' rust-toolchain.toml)"
         test -n "$channel" || { printf '::error::rust-toolchain.toml names no version\n'; exit 1; }
+        # Two installs at one time leave a toolchain without some programs. pip, for
+        # one, asks `rustc` for its version, and that would start the second.
+        printf 'RUSTUP_AUTO_INSTALL=0\n' >> "$GITHUB_ENV"
         # The runner ends no process of a finished step before the end of the job.
         nohup bash -c '
           rustup toolchain install "$1" --no-self-update --profile minimal \
@@ -38,8 +41,12 @@ runs:
           sleep 0.1
         done
         cat "$RUNNER_TEMP/rust-toolchain.log"
-        if [ "$(cat "$RUNNER_TEMP/rust-toolchain.status" || true)" != 0 ]; then
-          printf '::warning::the toolchain did not arrive beside the other steps; installing it again\n'
-          rustup component add llvm-tools-preview
+        if [ "$(cat "$RUNNER_TEMP/rust-toolchain.status" || true)" != 0 ] || ! cargo --version; then
+          printf '::warning::the toolchain did not arrive whole beside the other steps; installing it again\n'
+          channel="$(sed -n 's/^channel = "\([0-9.]*\)"$/\1/p' rust-toolchain.toml)"
+          rustup toolchain uninstall "$channel"
+          rustup toolchain install "$channel" --no-self-update --profile minimal \
+            --component clippy,rustfmt,llvm-tools-preview
         fi
         rustc --version
+        printf 'RUSTUP_AUTO_INSTALL=1\n' >> "$GITHUB_ENV"

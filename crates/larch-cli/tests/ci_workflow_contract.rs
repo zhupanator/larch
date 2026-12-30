@@ -1662,7 +1662,7 @@ fn the_toolchain_is_installed_beside_other_steps() {
     let bin = folder.path().join("bin");
     fs::create_dir(&bin).expect("bin");
     let calls = folder.path().join("calls");
-    for (name, status) in [("rustup", 1), ("rustc", 0)] {
+    for (name, status) in [("rustup", 1), ("rustc", 0), ("cargo", 0)] {
         let program = bin.join(name);
         let script = format!(
             "#!/bin/sh\necho {name} \"$@\" >> '{}'\nexit {status}\n",
@@ -1681,6 +1681,7 @@ fn the_toolchain_is_installed_beside_other_steps() {
         let status = isolated("bash", folder.path())
             .args(["-c", &step_script(action, name)])
             .env("RUNNER_TEMP", folder.path())
+            .env("GITHUB_ENV", folder.path().join("env"))
             .env(
                 "PATH",
                 format!("{}:/usr/bin:/bin:/usr/sbin:/sbin", bin.display()),
@@ -1693,7 +1694,11 @@ fn the_toolchain_is_installed_beside_other_steps() {
     assert!(!step("Wait for the Rust toolchain"));
     let called = fs::read_to_string(calls).expect("calls");
     assert_eq!(called.matches("rustup toolchain install 1.").count(), 1);
-    assert!(called.ends_with("rustup component add llvm-tools-preview\n"));
+    let last = called.lines().last().expect("call");
+    assert!(last.starts_with("rustup toolchain uninstall 1."), "{last}");
+    // No other program may start a second install meanwhile.
+    let set = fs::read_to_string(folder.path().join("env")).expect("env");
+    assert_eq!(set, "RUSTUP_AUTO_INSTALL=0\n");
 }
 
 /// A program that reads a red run finds the failed tests' names in an artifact.

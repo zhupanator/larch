@@ -736,7 +736,11 @@ follows:
   small run. A job that no check needs,
   `rust-toolchain`, packs the toolchain once; the jobs above unpack it beside the
   test programs, or let rustup install it. `rust-full-doctests` compiles and runs the
-  doctests. `rust-full-policy` needs `larch` alone, so it starts before the
+  doctests. On a pull request it starts from main's compile state of the
+  integration tests, which has the same crates as libraries, when one is there. It
+  uses the parallel front end, as the builds above do. A failed compilation is
+  tried once more without both, a failed doctest never.
+  `rust-full-policy` needs `larch` alone, so it starts before the
   cells. It runs the single `larch lint all` scan, plugin projection validation
   and the bootstrap integration checks, and uploads its counters and per-rule
   timing artifacts. `rust-full-whole-run-git` makes

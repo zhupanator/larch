@@ -397,9 +397,12 @@ larch-cli/larch_cli	implement_epic_commands::tests::kept_installation::kept_inst
 larch-cli/larch_cli	implement_epic_commands::tests::kept_installation::kept_installation_tests::a_second_move_to_the_same_copy_is_cancelled_by_undo	github	0.52 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::kept_installation::kept_installation_tests::a_session_ran_the_copy_its_own_pin_names	github	0.44 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::kept_installation::kept_installation_tests::patch_use_moves_a_run_to_a_copy_of_its_release_and_back	github	1.00 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::landing_queue::landing_queue_tests::a_dead_waiters_ticket_is_passed_over_and_a_stopped_waiter_gives_up	mac	cheap; its count varies, as its landing asks for the lock without a pause
+larch-cli/larch_cli	implement_epic_commands::tests::landing_queue::landing_queue_tests::a_second_landing_waits_behind_the_holder_and_a_third_project_runs	mac	cheap; its count varies, as its landing asks for the lock without a pause
 larch-cli/larch_cli	implement_epic_commands::tests::landing_queue::landing_queue_tests::a_wait_past_its_limit_gives_up_and_leaves_the_step_agreed	github	0.79 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::landing_queue::landing_queue_tests::landings_take_the_lock_in_the_order_they_asked	mac	locks taken at the same time on macOS
 larch-cli/larch_cli	implement_epic_commands::tests::landing_queue::landing_queue_tests::three_takers_racing_a_dead_holders_lock_leave_it_to_one	mac	locks taken at the same time on macOS
+larch-cli/larch_cli	implement_epic_commands::tests::landing_v2::landing_v2_tests::a_step_changed_while_waiting_is_blocked_under_the_lock	mac	cheap; its count varies, as its landing asks for the lock without a pause
 larch-cli/larch_cli	implement_epic_commands::tests::lift_carry::lift_carry_tests::a_clean_merge_of_the_target_carries	github	0.36 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::lift_carry::lift_carry_tests::a_conflict_round_carries_only_on_a_clean_check	github	1.68 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::lift_carry::lift_carry_tests::a_reworded_commit_does_not_carry_and_the_new_question_names_it	github	0.26 s of processor time
@@ -668,6 +671,8 @@ larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_own
 larch-cli/larch_cli	implement_epic_commands::tests::skill_reports::skill_reports_tests::a_target_that_never_reports_is_stopped_after_48_waits	github	0.48 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::split_start::split_start_tests::split_start_on_github	github	0.27 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::split_start::split_start_tests::split_start_on_gitlab	github	0.26 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::timeline::timeline_tests::a_protocol_one_landing_keeps_version_58s_lines	mac	cheap; its count varies, as its landing asks for the lock without a pause
+larch-cli/larch_cli	implement_epic_commands::tests::timeline::timeline_tests::a_protocol_two_landing_notes_the_lock_wait_and_waits_on_ci_by_head	mac	cheap; its count varies, as its landing asks for the lock without a pause
 larch-cli/larch_cli	implement_epic_commands::tests::transcripts::transcript_tests::a_checkpoint_shows_what_the_transcripts_lack	github	0.24 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::trip_outcomes::trip_outcomes_tests::a_break_a_limit_and_done_name_one_terminal_command	github	0.29 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::trip_outcomes::trip_outcomes_tests::a_cancelled_loop_takes_no_grant_and_keeps_its_evidence	github	0.38 s of processor time

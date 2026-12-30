@@ -87,11 +87,30 @@ rust-clippy-binary:
 # larch's own crates skip optimization; that is most of the compile time. The
 # dependencies keep the release settings and so stay shared with other release
 # builds. The old executable goes first: a failed build must leave none to run.
+#
+# rustc gets 8 threads for larch's own crates, which about halves the build. They are
+# an unstable part of rustc, as in `make validate`, see `in_parallel` in
+# crates/larch-validate/src/checks.rs: so they have a time limit, allow no unstable
+# feature, and a build that failed is done as usual. Cargo starts the program below in
+# the place of rustc for this build alone. The archive that is published is built by
+# `larch release build-assets`, without any of this.
+RELEASE_DRIVER_RUSTC := target/release-driver-rustc
 RELEASE_DRIVER_CRATES := larch-adapters larch-cli larch-core larch-harness-mark larch-lint
 release-driver:
 	@rm -f target/release/larch
-	@cargo build --quiet --locked --release --package larch-cli --target-dir "$(CURDIR)/target" \
-		$(foreach crate,$(RELEASE_DRIVER_CRATES),--config 'profile.release.package.$(crate).opt-level=0')
+	@mkdir -p target
+	@printf '%s\n' '#!/bin/sh' '[ -z "$$LARCH_RUSTC_THREADS" ] ||' \
+		'    RUSTC_BOOTSTRAP=1 exec perl -e "alarm shift; exec @ARGV or exit 126" 240 "$$@" -Zthreads=8 -Zallow-features= -Fstable-features' \
+		'exec "$$@"' > $(RELEASE_DRIVER_RUSTC).$$$$ \
+		&& chmod +x $(RELEASE_DRIVER_RUSTC).$$$$ && mv -f $(RELEASE_DRIVER_RUSTC).$$$$ $(RELEASE_DRIVER_RUSTC)
+	@build() { \
+		cargo build --quiet --locked --release --package larch-cli --target-dir "$(CURDIR)/target" \
+			--config "build.rustc-workspace-wrapper='$(RELEASE_DRIVER_RUSTC)'" \
+			$(foreach crate,$(RELEASE_DRIVER_CRATES),--config 'profile.release.package.$(crate).opt-level=0'); \
+	}; \
+	unset LARCH_RUSTC_THREADS; \
+	(LARCH_RUSTC_THREADS=1; export LARCH_RUSTC_THREADS; build) \
+		|| { echo "the driver's build failed with 8 threads; now as usual" >&2; build; }
 
 # `/release` runs these two before it has a driver. The driver of this checkout
 # does the rest: it checks the flags and starts the lifecycle, or moves the

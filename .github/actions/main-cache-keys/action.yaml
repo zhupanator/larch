@@ -59,6 +59,9 @@ outputs:
   cargo-nextest:
     description: Exact cargo-nextest binary cache key.
     value: ${{ steps.keys.outputs.cargo-nextest }}
+  codeql-rust-deps:
+    description: Exact key of what the Rust scan of CodeQL downloads and compiles first.
+    value: ${{ steps.keys.outputs.codeql-rust-deps }}
   coverage-target:
     description: Exact coverage dependency cache key.
     value: ${{ steps.keys.outputs.coverage-target }}
@@ -102,6 +105,7 @@ runs:
         AGENT_LINT_VERSION: "4.0.9"
         AGNIX_VERSION: "0.62.1"
         CARGO_INPUTS_HASH: ${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml', 'crates/**/Cargo.toml') }}
+        CODEQL_HASH: ${{ hashFiles('.github/workflows/codeql.yaml') }}
         GITLEAKS_BINARY_SHA256: "88f91962aa2f93ac6ab281d553b9e125f5197bbbce38f9f2437f7299c32e5509"
         GITLEAKS_VERSION: "8.30.1"
         PIP_AGENT_LINTERS_HASH: ${{ hashFiles('.github/workflows/requirements-agent-linters.txt') }}
@@ -114,6 +118,7 @@ runs:
         set -euo pipefail
         for digest in \
           "$CARGO_INPUTS_HASH" \
+          "$CODEQL_HASH" \
           "$PIP_AGENT_LINTERS_HASH" \
           "$PIP_LINT_HASH" \
           "$PIP_SHELLCHECK_HASH" \
@@ -184,6 +189,7 @@ runs:
           printf 'cargo-inputs=cargo-inputs-v2-%s-%s-%s\n' "$RUNNER_OS" "$RUNNER_ARCH" "$CARGO_INPUTS_HASH"
           printf 'cargo-llvm-cov=cargo-llvm-cov-bin-v1-%s-%s-%s\n' "$RUNNER_OS" "$RUNNER_ARCH" "${{ inputs.cargo-llvm-cov-version }}"
           printf 'cargo-nextest=cargo-nextest-bin-v1-%s-%s-%s\n' "$RUNNER_OS" "$RUNNER_ARCH" "${{ inputs.cargo-nextest-version }}"
+          printf 'codeql-rust-deps=codeql-rust-deps-v1-%s-%s-%s-%s-%s\n' "$RUNNER_OS" "$RUNNER_ARCH" "$RUST_TOOLCHAIN_HASH" "$CODEQL_HASH" "$dependency_digest"
           printf 'coverage-target=%s%s\n' "$coverage_target_prefix" "$dependency_digest"
           printf 'coverage-target-fallback=%s\n' "$coverage_target_fallback"
           printf 'compile-state=compile-state-v7-%s%s-\n' "$coverage_target_prefix" "$dependency_digest"

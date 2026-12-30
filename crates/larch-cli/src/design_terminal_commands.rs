@@ -39,8 +39,8 @@ use crate::{
     design_step1_commands::append_failure_args,
     github_repository_resolution::repository_ref,
     github_service::with_github_service,
+    implement_child_seam::{delegate_larch_with_environment, delegate_larch_with_options},
     issue_mutation_support::format_reporter_mutation_refusal,
-    runtime_entrypoint::run_verified_larch_with_timeout,
     voter_calibration_commands::resolve_like_python,
 };
 
@@ -2393,7 +2393,7 @@ fn publish_terminal_final_summary(design_tmpdir: &Path, ctx: &SummaryCtx) -> (i3
     }
     let stdout_log = design_tmpdir.join("design-log-publish.terminal.stdout.log");
     let stderr_log = design_tmpdir.join("design-log-publish.terminal.stderr.log");
-    match run_verified_larch_with_timeout(&args, LOG_PUBLISH_TIMEOUT) {
+    match delegate_larch_with_options(&args, &[], LOG_PUBLISH_TIMEOUT) {
         Ok(output) => {
             let _ = fs::write(&stdout_log, output.stdout());
             let _ = fs::write(&stderr_log, output.stderr());
@@ -2542,7 +2542,7 @@ fn render_final_summary_post_publish(design_tmpdir: &Path, ctx: &SummaryCtx) -> 
     // #8581 flipped `design render-final-summary` to a Rust owner, so this
     // neighbor reaches it through the verified bootstrap with no retired
     // dispatcher fallback.
-    match crate::runtime_entrypoint::run_verified_larch(&args) {
+    match delegate_larch_with_environment(&args, &[]) {
         Ok(output) => {
             let _ = fs::write(&render_stdout, output.stdout());
             output.status().code().unwrap_or(1)
@@ -2595,6 +2595,7 @@ mod tests {
     use larch_test_support::{DesignFixture, DesignSession};
 
     use crate::design_step0_commands::{ChildOutcome, Step0Runner};
+    use crate::implement_child_seam::{clear_hooks, install_larch};
 
     use std::collections::HashMap;
 
@@ -2615,12 +2616,14 @@ mod tests {
     /// `handle_compose_outcome` branch without a live GitHub call.
     struct VerbRunner {
         answers: HashMap<String, (i32, String)>,
+        verbs: RefCell<Vec<String>>,
     }
 
     impl VerbRunner {
         fn new() -> Self {
             Self {
                 answers: HashMap::new(),
+                verbs: RefCell::default(),
             }
         }
 
@@ -2640,6 +2643,7 @@ mod tests {
             _merge_stderr: bool,
         ) -> ChildOutcome {
             let verb = args.get(1).cloned().unwrap_or_default();
+            self.verbs.borrow_mut().push(verb.clone());
             let (code, stdout) = self
                 .answers
                 .get(&verb)
@@ -3042,8 +3046,13 @@ mod tests {
         let session = design_dir();
         let root = session.root();
         fs::write(root.join("design-failure-terminal-report.env"), "X=1\n").expect("sentinel");
-        let code = failure_report_with(&fr_args(root, "failed-plan-write"), &VerbRunner::new());
+        // Without the sentinel this state is validated and reported.
+        let state = "FAILURE_OUTCOME=failed-plan-write\nSITE=2b\nTRIGGER=write\n";
+        fs::write(root.join("design-failure-terminal-state.env"), state).expect("state");
+        let runner = VerbRunner::new();
+        let code = failure_report_with(&fr_args(root, "failed-plan-write"), &runner);
         assert_eq!(code, ok());
+        assert_eq!(*runner.verbs.borrow(), [""; 0], "it reports nothing");
     }
 
     #[test]
@@ -3051,15 +3060,25 @@ mod tests {
         let session = design_dir();
         let root = session.root();
         fs::write(root.join("design-failure-escalation-success.env"), "X=1\n").expect("sentinel");
-        let code = failure_report_with(&fr_args(root, "approved"), &VerbRunner::new());
+        // Without the sentinel this escalation is reported.
+        fs::write(
+            root.join("design-failure-escalation-ledger.tsv"),
+            "site=step2\ttrigger=failed\n",
+        )
+        .expect("ledger");
+        let runner = VerbRunner::new();
+        let code = failure_report_with(&fr_args(root, "approved"), &runner);
         assert_eq!(code, ok());
+        assert_eq!(*runner.verbs.borrow(), [""; 0], "it reports nothing");
     }
 
     #[test]
     fn failure_report_approved_without_evidence_skips() {
         let session = design_dir();
-        let code = failure_report_with(&fr_args(session.root(), "approved"), &VerbRunner::new());
+        let runner = VerbRunner::new();
+        let code = failure_report_with(&fr_args(session.root(), "approved"), &runner);
         assert_eq!(code, ok());
+        assert_eq!(*runner.verbs.borrow(), [""; 0], "it reports nothing");
     }
 
     #[test]
@@ -3149,6 +3168,11 @@ mod tests {
         );
         let code = failure_report_with(&fr_args(root, "failed-plan-write"), &runner);
         assert_eq!(code, ok());
+        assert!(
+            root.join("design-failure-operator-action-chat.md")
+                .is_file()
+        );
+        assert!(!root.join("design-failure-terminal-report.env").exists());
     }
 
     #[test]
@@ -3191,6 +3215,11 @@ mod tests {
             VerbRunner::new().on("compose-report", 0, "STALL_RECOVERY_REPORT_STATUS=filed\n");
         let code = failure_report_with(&fr_args(root, "approved"), &runner);
         assert_eq!(code, ok());
+        let sentinel = fs::read_to_string(root.join("design-failure-escalation-success.env"));
+        assert_eq!(
+            sentinel.expect("sentinel"),
+            "STALL_RECOVERY_REPORT_STATUS=filed\n"
+        );
     }
 
     // ------------------------------------------------------------ step-final-summary
@@ -3205,6 +3234,14 @@ mod tests {
     /// step-final-summary with `--outcome` (which the wrapper maps to
     /// `SUMMARY_OUTCOME`).
     fn run_final_summary(root: &Path, outcome: &str) -> std::process::ExitCode {
+        run_final_summary_with(root, outcome, &VerbRunner::new())
+    }
+
+    fn run_final_summary_with(
+        root: &Path,
+        outcome: &str,
+        runner: &VerbRunner,
+    ) -> std::process::ExitCode {
         let senv = root.join("session-env.sh");
         fs::write(
             &senv,
@@ -3223,7 +3260,7 @@ mod tests {
                 "--outcome",
                 outcome,
             ]),
-            &VerbRunner::new(),
+            runner,
         )
     }
 
@@ -3267,27 +3304,45 @@ mod tests {
     }
 
     #[test]
-    fn step_final_summary_terminal_publish_runs_without_panic() {
+    fn step_final_summary_fails_when_the_terminal_publish_does() {
         let session = design_dir();
         let root = session.root();
         fs::write(root.join("final-summary.md"), "## summary\n").expect("summary");
-        // Terminal publish outcome exercises run_terminal_publish_final_summary.
-        let _ = run_final_summary(root, "cancelled-operator");
+        install_larch(|_, _| Err("no larch".to_owned()));
+        let code = run_final_summary(root, "cancelled-operator");
+        assert_eq!(code, std::process::ExitCode::from(1));
+        let issues = fs::read_to_string(root.join("execution-issues.md")).expect("issues");
+        assert!(
+            issues.contains("design log publish failed for terminal summary (exit 1)"),
+            "{issues}"
+        );
+        assert!(!root.join(".design-step-final-summary-result.env").exists());
+        clear_hooks();
     }
 
     #[test]
-    fn step_final_summary_rendered_path_runs_without_panic() {
+    fn step_final_summary_fails_when_an_approved_run_cannot_be_rendered() {
         let session = design_dir();
         let root = session.root();
-        let _ = run_final_summary(root, "approved");
+        install_larch(|_, _| Err("no larch".to_owned()));
+        let code = run_final_summary(root, "approved");
+        assert_eq!(code, std::process::ExitCode::from(1));
+        let issues = fs::read_to_string(root.join("execution-issues.md")).expect("issues");
+        assert_eq!(issues, "Warning: render_final_summary_main failed\n");
+        assert!(!root.join(".design-step-final-summary-result.env").exists());
+        clear_hooks();
     }
 
     #[test]
     fn step_final_summary_pause_requested_takes_pause_path() {
         let session = design_dir();
         let root = session.root();
+        fs::write(root.join("final-summary.md"), "## summary\n").expect("summary");
         fs::write(root.join(".pause-requested"), "").expect("pause");
-        let _ = run_final_summary(root, "approved");
+        let runner = VerbRunner::new().on("pause-save", 3, "");
+        let code = run_final_summary_with(root, "cancelled-clarify", &runner);
+        assert_eq!(code, std::process::ExitCode::from(3));
+        assert!(!root.join(".design-step-final-summary-result.env").exists());
     }
 
     // --------------------------------------- read / stage / failure-report gaps
@@ -3315,20 +3370,27 @@ mod tests {
     fn stage_preserves_existing_mismatched_state() {
         let session = design_dir();
         let root = session.root();
-        fs::write(
-            root.join("design-failure-terminal-state.env"),
-            "FAILURE_OUTCOME=other\nSITE=other\nTRIGGER=other\n",
-        )
-        .expect("state");
+        let state = root.join("design-failure-terminal-state.env");
+        let old = "FAILURE_OUTCOME=other\nSITE=other\nTRIGGER=other\n";
+        fs::write(&state, old).expect("state");
         let code = stage_terminal_state_with(&stage_valid(root), &VerbRunner::new());
         assert_eq!(code, ok());
+        assert_eq!(fs::read_to_string(&state).expect("state"), old);
     }
 
     #[test]
-    fn failure_report_failed_publish_tail_reconciles() {
+    fn failure_report_without_a_terminal_state_falls_back_to_the_chat() {
         let session = design_dir();
         let root = session.root();
-        let _ = failure_report_with(&fr_args(root, "failed-publish-tail"), &VerbRunner::new());
+        let code = failure_report_with(&fr_args(root, "failed-publish-tail"), &VerbRunner::new());
+        assert_eq!(code, ok());
+        let chat = fs::read_to_string(root.join("design-failure-chat-print.md")).expect("chat");
+        assert!(
+            chat.contains(
+                "| Outcome | `failed-publish-tail` |\n| Reason | `missing-terminal-state` |"
+            ),
+            "{chat}"
+        );
     }
 
     #[test]

@@ -175,9 +175,14 @@ catches a likely mistake, or because it covers much code.
   processes are stopped, keeps a cheap test on the Mac.
 - A test that exists only on macOS can't be left to GitHub, whose Linux wouldn't run
   it.
+- Before another program gets marks, give it a test
+  `each_marked_test_is_one_of_this_executable`, and name it in `the_list_is_right`
+  in `sets.rs`. A new package also goes into `MARKED` in `quick.rs`, and into
+  `SLOW_OF` there with the files whose change runs its slow tests.
 - After a rename, change the list. `each_listed_test_is_one_of_this_executable` and
   `each_marked_test_is_one_of_this_executable` fail on GitHub too when a mark names
-  no test, or an ignored one. Two pull requests can pass alone and still leave such
+  no test, or an ignored one. Only a `mac` line without a test passes there, since
+  Linux may not have the test. Two pull requests can pass alone and still leave such
   a mark on `main`, as any two changes can break together. Then every validation
   fails until the list is repaired.
 
@@ -188,7 +193,10 @@ others ran.
 
 `make validate-quick` also runs the slow integration tests of `larch-cli` in a
 changed file, and in one named after a changed command: a change in
-`src/git_commands.rs` runs all of `tests/git.rs` and `tests/git_*.rs`.
+`src/git_commands.rs` runs all of `tests/git.rs` and `tests/git_*.rs`. A change
+in `crates/larch-adapters/src/git/` or `crates/larch-test-support/` runs all slow
+tests of that package, and one in `test_data/git-answers/` those of
+`larch-test-support`.
 
 ## What covers macOS
 

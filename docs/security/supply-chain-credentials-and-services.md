@@ -226,8 +226,9 @@ history, and fails when it can't. Other events always fetch the full history.
 After each merge the jobs `secrets` and `secrets-verified` of
 `.github/workflows/after-merge.yaml` run the two scanners over every commit of
 `main`, with the same pins and checks. TruffleHog does it in three parts on machines of
-their own. Each begins at the commit where the one before ends, and the last one ends
-with the merged commit, so together they scan every commit.
+their own. Each begins after the commit where the one before ends, and the last one
+ends with the merged commit, so together they read every commit that one scan would.
+A part fails when its commits are not in that order.
 The gitleaks scanner itself remains a fixed
 Linux `v8.30.1` release with a fixed archive SHA-256 and extracted-binary
 SHA-256 in the workflow. The cache key binds the runner OS and architecture,

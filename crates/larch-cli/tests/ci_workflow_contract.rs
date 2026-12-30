@@ -2605,11 +2605,20 @@ fn the_after_merge_secret_scans_read_the_full_history() {
         // `larch red-main` reads no log of a job with this word in its name.
         assert!(id.contains("secret"), "{id}");
         assert!(!job.contains("continue-on-error"), "{id}");
-        let mut lines = job
+        // So it has no condition, and its name begins with its id.
+        let keys = job
             .lines()
-            .filter(|line| line.starts_with("    name:") || line.starts_with("    if:"));
-        let part = format!("    name: {id} ${{{{ matrix.part }}}}");
-        assert!(lines.all(|line| line == part), "{id}");
+            .filter_map(|line| line.strip_prefix("    "))
+            .filter(|line| !line.starts_with([' ', '#']))
+            .collect::<Vec<_>>();
+        let name = format!("name: {id} ${{{{ matrix.part }}}}");
+        let runner = "runs-on: ubuntu-24.04";
+        let wanted = if id == "secrets" {
+            vec![runner, "timeout-minutes: 30", "env:", "steps:"]
+        } else {
+            vec![&*name, runner, "timeout-minutes: 30", "strategy:", "steps:"]
+        };
+        assert_eq!(keys, wanted, "{id}");
         assert!(job.contains("          fetch-depth: 0\n"), "{id}");
         job
     };
@@ -2618,12 +2627,14 @@ fn the_after_merge_secret_scans_read_the_full_history() {
     assert_contains_all(
         secrets,
         &[
+            "      - name: Require the parts to be in order\n        run: |\n          if [ -n \"$BASE\" ]; then\n            git merge-base --is-ancestor \"$BASE\" \"$HEAD\"\n          fi\n        env:\n          BASE: ${{ matrix.base }}\n          HEAD: ${{ matrix.head || github.sha }}\n",
             "      - name: Scan this part of the history with TruffleHog\n        if: ${{ !cancelled() }}\n        uses: trufflesecurity/",
             "          base: ${{ matrix.base }}\n          head: ${{ matrix.head || github.sha }}\n          extra_args: --only-verified\n",
         ],
     );
     // The first part has no base, each other one begins where the one before ends,
-    // and the last ends with the commit of the run. So no commit is left out.
+    // and the last ends with the commit of the run. So no commit is left out. The step
+    // above refuses a wrong order.
     let (_, matrix) = secrets
         .split_once("      fail-fast: false\n      matrix:\n        include:\n")
         .expect("matrix");

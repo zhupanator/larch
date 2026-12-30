@@ -219,8 +219,8 @@ jobs:
 
   # Each part scans the commits of `head` that `base` doesn't have, and git works that
   # out. The base of a part is the head of the one before, so together they scan every
-  # commit. The two commits divide the text of the history in thirds. When the last
-  # part takes too long, choose newer ones; any two commits of main will do.
+  # commit that one scan would. The parts take about as long as each other. When the
+  # last one takes too long, choose two newer commits of main, the older one first.
   secrets-verified:
     name: secrets-verified ${{ matrix.part }}
     runs-on: ubuntu-24.04
@@ -254,6 +254,15 @@ jobs:
           done
           echo "::error::failed to pull $img after 5 attempts" >&2
           exit 1
+      # A base that isn't in the history of the head would leave commits out.
+      - name: Require the parts to be in order
+        run: |
+          if [ -n "$BASE" ]; then
+            git merge-base --is-ancestor "$BASE" "$HEAD"
+          fi
+        env:
+          BASE: ${{ matrix.base }}
+          HEAD: ${{ matrix.head || github.sha }}
       # Without a base this scans all that `head` holds. With neither, a push would
       # scan only its own commits.
       - name: Scan this part of the history with TruffleHog

@@ -5072,11 +5072,12 @@ pub(super) mod review_cli_tests {
         const SESSION: &str = "session-codex.md";
         const OTHER: &str = "019ae1c2-0000-7000-8000-000000000099";
         for kind in KINDS {
-            for case in ["none", "same", "another", "no record"] {
+            let cases: &[&str] = match kind {
+                ForgeKind::GitHub => &["none", "same", "another", "no record"],
                 // The other two cases read no comment.
-                if kind == ForgeKind::GitLab && matches!(case, "none" | "no record") {
-                    continue;
-                }
+                ForgeKind::GitLab => &["same", "another"],
+            };
+            for case in cases.iter().copied() {
                 let setup = setup(kind);
                 let clone = setup.clone();
                 let pr = setup.prs[0].clone();

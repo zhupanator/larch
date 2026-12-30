@@ -5070,67 +5070,68 @@ pub(super) mod review_cli_tests {
         const FILE: &str = "findings-1-codex.md";
         const SESSION: &str = "session-codex.md";
         const OTHER: &str = "019ae1c2-0000-7000-8000-000000000099";
-        for kind in KINDS {
-            let cases: &[&str] = match kind {
-                ForgeKind::GitHub => &["none", "same", "another", "no record"],
-                // Those in which another's comment decides.
-                ForgeKind::GitLab => &["same", "another"],
-            };
-            for case in cases.iter().copied() {
-                let setup = setup(kind);
-                let clone = setup.clone();
-                let pr = setup.prs[0].clone();
-                let mut args = setup.args(&clone, "review", "1");
-                args.post = Some(pr.clone());
-                setup.refuse_session_post();
-                assert_eq!(setup.outcome(&args).code, 5);
-                let answer = read(&setup.dir(), FILE);
-                fs::remove_file(setup.record.with_extension("started")).expect("started");
-                setup.forge_down(false);
-                fs::remove_file(setup.dir().join(SESSION)).expect("session");
-                if case == "no record" {
-                    setup.step_file(&format!("owed-{FILE}"), "-\n");
-                }
+        // On GitLab those in which a comment decides.
+        for (kind, case) in [
+            (ForgeKind::GitHub, "none"),
+            (ForgeKind::GitHub, "same"),
+            (ForgeKind::GitHub, "another"),
+            (ForgeKind::GitHub, "no record"),
+            (ForgeKind::GitLab, "same"),
+            (ForgeKind::GitLab, "another"),
+        ] {
+            let setup = setup(kind);
+            let clone = setup.clone();
+            let pr = setup.prs[0].clone();
+            let mut args = setup.args(&clone, "review", "1");
+            args.post = Some(pr.clone());
+            setup.refuse_session_post();
+            assert_eq!(setup.outcome(&args).code, 5);
+            let answer = read(&setup.dir(), FILE);
+            fs::remove_file(setup.record.with_extension("started")).expect("started");
+            setup.forge_down(false);
+            fs::remove_file(setup.dir().join(SESSION)).expect("session");
+            if case == "no record" {
+                setup.step_file(&format!("owed-{FILE}"), "-\n");
+            }
 
-                let run = setup.continued("run-b");
-                args.run = Some(run.dir.clone());
-                let dir = run.step_dir("s1").expect("dir");
-                match case {
-                    "same" => setup.own_comment(&pr, SESSION, &format!("{THREAD}\n")),
-                    "another" => setup.own_comment(&pr, SESSION, &format!("{OTHER}\n")),
-                    _ => {}
+            let run = setup.continued("run-b");
+            args.run = Some(run.dir.clone());
+            let dir = run.step_dir("s1").expect("dir");
+            match case {
+                "same" => setup.own_comment(&pr, SESSION, &format!("{THREAD}\n")),
+                "another" => setup.own_comment(&pr, SESSION, &format!("{OTHER}\n")),
+                _ => {}
+            }
+            let outcome = setup
+                .outcome_in(&run, &args, std::future::pending())
+                .expect("a call");
+            assert!(!setup.started(), "no CLI called");
+            assert_eq!(read(&dir, FILE), answer);
+            if matches!(case, "none" | "same") {
+                assert_eq!(last(&outcome), format!("kept {FILE}"), "{case}");
+                assert_eq!(read(&dir, SESSION), format!("{THREAD}\n"));
+                for file in [SESSION, FILE] {
+                    assert_eq!(setup.on_pr(&pr, file), 1, "{case} {file}");
                 }
-                let outcome = setup
-                    .outcome_in(&run, &args, std::future::pending())
-                    .expect("a call");
-                assert!(!setup.started(), "no CLI called");
-                assert_eq!(read(&dir, FILE), answer);
-                if matches!(case, "none" | "same") {
-                    assert_eq!(last(&outcome), format!("kept {FILE}"), "{case}");
-                    assert_eq!(read(&dir, SESSION), format!("{THREAD}\n"));
-                    for file in [SESSION, FILE] {
-                        assert_eq!(setup.on_pr(&pr, file), 1, "{case} {file}");
-                    }
-                } else {
-                    assert_eq!(last(&outcome), format!("unconfirmed {FILE}"), "{case}");
+            } else {
+                assert_eq!(last(&outcome), format!("unconfirmed {FILE}"), "{case}");
+                assert_eq!(outcome.code, 5, "{:?}", outcome.lines);
+                assert_eq!(setup.on_pr(&pr, FILE), 0, "{case}");
+                setup.held_for(&run, FILE);
+                if case == "another" {
+                    // Its fetch put the PR's session here: the same again.
+                    assert_eq!(read(&dir, SESSION), format!("{OTHER}\n"));
+                    let outcome = setup
+                        .outcome_in(&run, &args, std::future::pending())
+                        .expect("a call");
+                    assert_eq!(last(&outcome), format!("unconfirmed {FILE}"));
                     assert_eq!(outcome.code, 5, "{:?}", outcome.lines);
-                    assert_eq!(setup.on_pr(&pr, FILE), 0, "{case}");
+                    assert_eq!(read(&dir, FILE), answer);
+                    let writer = read(&dir, ".findings-1-codex.md.writer");
+                    assert_eq!(writer, format!("codex {THREAD}\n"));
+                    assert_eq!(setup.on_pr(&pr, FILE), 0);
+                    assert!(!setup.started(), "no CLI called");
                     setup.held_for(&run, FILE);
-                    if case == "another" {
-                        // Its fetch put the PR's session here: the same again.
-                        assert_eq!(read(&dir, SESSION), format!("{OTHER}\n"));
-                        let outcome = setup
-                            .outcome_in(&run, &args, std::future::pending())
-                            .expect("a call");
-                        assert_eq!(last(&outcome), format!("unconfirmed {FILE}"));
-                        assert_eq!(outcome.code, 5, "{:?}", outcome.lines);
-                        assert_eq!(read(&dir, FILE), answer);
-                        let writer = read(&dir, ".findings-1-codex.md.writer");
-                        assert_eq!(writer, format!("codex {THREAD}\n"));
-                        assert_eq!(setup.on_pr(&pr, FILE), 0);
-                        assert!(!setup.started(), "no CLI called");
-                        setup.held_for(&run, FILE);
-                    }
                 }
             }
         }

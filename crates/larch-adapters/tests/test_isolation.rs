@@ -311,10 +311,24 @@ fn a_test_commits_without_the_upkeep_of_git() {
 fn checkout_with_runner() -> (tempfile::TempDir, PathBuf, PathBuf) {
     let checkout = tempfile::tempdir().expect("checkout");
     let isolation = "crates/larch-test-support/isolation";
-    fs::create_dir_all(checkout.path().join(isolation)).expect("directory");
+    fs::create_dir_all(checkout.path().join(isolation).join("bin")).expect("directory");
     fs::create_dir(checkout.path().join("target")).expect("directory");
     let runner = checkout.path().join(isolation).join("run-test.sh");
-    fs::copy(repository().join(isolation).join("run-test.sh"), &runner).expect("runner");
+    // The runner starts nothing where one of these is missing.
+    for file in [
+        "run-test.sh",
+        "environment.txt",
+        "no-authority.pem",
+        "bin/agent",
+        "bin/claude",
+        "bin/codex",
+        "bin/cursor",
+        "bin/cursor-agent",
+        "bin/gh",
+    ] {
+        let copy = checkout.path().join(isolation).join(file);
+        fs::copy(repository().join(isolation).join(file), copy).expect("runner");
+    }
     let homes = checkout.path().join("target/test-home");
     (checkout, runner, homes)
 }

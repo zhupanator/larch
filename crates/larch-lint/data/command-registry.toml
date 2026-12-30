@@ -4440,6 +4440,33 @@ migration_issue = 10291
 clean_install_test = "clean-install-red-main-enter"
 
 [[commands]]
+domain = "red-main"
+verb = "give-up"
+machine_stdout = true
+owner = "rust"
+planning_issue = 10291
+migration_issue = 10291
+clean_install_test = "clean-install-red-main-give-up"
+
+[[commands]]
+domain = "red-main"
+verb = "land"
+machine_stdout = true
+owner = "rust"
+planning_issue = 10291
+migration_issue = 10291
+clean_install_test = "clean-install-red-main-land"
+
+[[commands]]
+domain = "red-main"
+verb = "review"
+machine_stdout = true
+owner = "rust"
+planning_issue = 10291
+migration_issue = 10291
+clean_install_test = "clean-install-red-main-review"
+
+[[commands]]
 domain = "redact"
 verb = "scrub-log-secrets"
 machine_stdout = false
@@ -7655,11 +7682,6 @@ kind = "ci"
 rust = ["ci prepare-rust-integration-artifact", "ci stage-main-cache-candidate", "lint all", "release plugin-runtime"]
 
 [[callers]]
-path = ".github/workflows/after-merge.yaml"
-kind = "ci"
-rust = ["checks contains-pins", "generate check"]
-
-[[callers]]
 path = ".github/workflows/ci.yaml"
 kind = "ci"
 rust = ["checks contains-pins", "ci rust-select", "ci rust-select-summary", "ci stage-main-cache-candidate", "ci stage-rust-policy-candidate", "lint all", "release plugin-runtime"]
@@ -7668,6 +7690,11 @@ rust = ["checks contains-pins", "ci rust-select", "ci rust-select-summary", "ci 
 path = ".github/workflows/main-cache-publication.yaml"
 kind = "ci"
 rust = ["ci promote-rust-policy-candidate", "ci verify-main-cache-candidate"]
+
+[[callers]]
+path = ".github/workflows/plain-larch.yaml"
+kind = "ci"
+rust = ["checks contains-pins", "generate check"]
 
 [[callers]]
 path = ".github/workflows/rust-release-assets.yaml"

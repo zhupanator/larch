@@ -152,6 +152,7 @@ crates/larch-cli/src/release_stage.rs	git-cli	#7671	typed-cli,typed-read
 crates/larch-cli/src/release_steps.rs	git-cli	#7671	typed-cli,typed-read
 crates/larch-cli/src/release_worktree.rs	git-cli	#7671	typed-cli,typed-read
 crates/larch-cli/src/rebalance_tests_workflow.rs	git-cli	#7671	typed-cli,typed-read
+crates/larch-cli/src/red_main_commands/repairing.rs	gix-read	#7671	typed-read
 crates/larch-cli/src/redact_commands.rs	git-cli	#7671	typed-cli
 crates/larch-cli/src/rejected_analysis_commands.rs	gix-read	#7671	typed-read
 crates/larch-cli/src/rendering_commands.rs	gix-read	#7671	typed-read

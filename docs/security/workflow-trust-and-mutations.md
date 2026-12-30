@@ -899,7 +899,8 @@ The [CI tool bootstrap and caches](supply-chain-credentials-and-services.md#ci-t
 section is the canonical cache-class and publication contract. The `CI`
 workflow validates pull requests, merge groups, and manual dispatches with
 read-only cache restores. A normal `main` push starts the separate trusted
-publisher, which refuses every other event and ref, has only `actions: read`
+publisher. It can also be started by hand on `main`, refuses every other event and
+ref, has only `actions: read`
 and `contents: read` permissions, and is serialized by its own newest-wins
 concurrency group. Validation events do not gain authority to publish a
 compiler-output cache or trusted policy cache.
@@ -1053,6 +1054,19 @@ wins.
 - If every failed job failed on GitHub's own machines, it runs these jobs again,
   once for each run.
 - A login that may not write claims nothing, and its session goes on.
+- `larch red-main land` merges a repair only while its session has the claim, with
+  the run's own right to merge, and only at the head that a reviewer agreed to. It
+  asks GitHub each time that the pull request is open, no draft, on this repair's
+  branch in this repository, goes to the default branch, and has no failed check
+  and no unfinished one that the branch may require. GitHub then merges that head
+  or nothing. It asks for no merge while a review is owed or GitHub calls the pull
+  request blocked, because an administrator's login would bypass the rule.
+- That agreement comes from `larch red-main review`, which starts one external
+  reviewer without the right to write, and it stays in a private file of the
+  session. An agreement in the claim or on GitHub counts for nothing, so whoever
+  takes a repair over has it reviewed again.
+- In a repository with a merge queue it asks to go to the front, and takes an
+  ordinary place if GitHub refuses that.
 
 The ref is removed when nobody repairs and every repair is proven or given up.
 To take a claim away by hand, or before larch is no longer used in a repository,

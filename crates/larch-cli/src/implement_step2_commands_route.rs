@@ -503,17 +503,23 @@ fn finalize_manifest_invalid_recovery(state: &DispatchState) {
         &state.tmpdir.join("recovery-metadata.json"),
         &format!("{text}\n"),
     );
-    emit_kv("STATUS", "claude_fallback");
-    emit_kv("TOOL", &state.tool_tag);
-    emit_rows(dispatch_artifact_rows(state));
-    emit_kv("ORCHESTRATOR_EDIT_AUTHORITY", "allowed");
-    emit_kv("RECOVERY_FROM", "manifest-schema-invalid");
-    emit_kv("RECOVERY_PRIOR_TOOL", &state.tool_tag);
-    emit_kv(
-        "RECOVERY_PATHS_FILE",
-        &state.recovery_paths_file.display().to_string(),
-    );
+    emit_rows(manifest_recovery_rows(state));
     clear_external_scout_state(&state.tmpdir);
+}
+
+fn manifest_recovery_rows(state: &DispatchState) -> ContractRows<'static> {
+    let mut rows = vec![
+        ("STATUS", "claude_fallback".to_owned()),
+        ("TOOL", state.tool_tag.clone()),
+    ];
+    rows.extend(dispatch_artifact_rows(state));
+    rows.extend([
+        ("ORCHESTRATOR_EDIT_AUTHORITY", "allowed".to_owned()),
+        ("RECOVERY_FROM", "manifest-schema-invalid".to_owned()),
+        ("RECOVERY_PRIOR_TOOL", state.tool_tag.clone()),
+        ("RECOVERY_PATHS_FILE", state.recovery_paths_file.display().to_string()),
+    ]);
+    rows
 }
 
 // ---------------------------------------------------------------------------
@@ -989,8 +995,7 @@ fn terminal_contract_rows<'a>(
                 }
                 Ok(None) => {}
                 Err(CompletionRetryInvalid) => {
-                    rows.extend(bailed_rows(state, COMPLETION_RETRY_STATE_INVALID, false));
-                    return rows;
+                    return bailed_rows(state, COMPLETION_RETRY_STATE_INVALID, false);
                 }
             }
         }
@@ -1558,8 +1563,29 @@ mod route_tests {
             "COMPLETION_RETRY_COUNT=not-a-number\n",
         );
         let rows = terminal_contract_rows(&state, "complete", &Map::new(), None, 0, false);
-        let bail = bailed_rows(&state, "completion-retry-state-invalid", false);
-        assert!(rows.ends_with(&bail), "{rows:?}");
+        let bail = [
+            ("STATUS", "bailed".to_owned()),
+            ("REASON", "completion-retry-state-invalid".to_owned()),
+            ("TOOL", "codex".to_owned()),
+            ("ORCHESTRATOR_EDIT_AUTHORITY", "forbidden".to_owned()),
+        ];
+        assert_eq!(rows, bail);
+    }
+
+    #[test]
+    fn manifest_recovery_reports_one_status_and_the_recovery_triplet() {
+        let tmpdir = tempfile::tempdir().expect("tmpdir");
+        let repo_root = tmpdir.path().join("repo");
+        let state = test_dispatch_state(&tmpdir, &repo_root, "codex");
+        let recovery = [
+            ("STATUS", "claude_fallback".to_owned()),
+            ("TOOL", "codex".to_owned()),
+            ("ORCHESTRATOR_EDIT_AUTHORITY", "allowed".to_owned()),
+            ("RECOVERY_FROM", "manifest-schema-invalid".to_owned()),
+            ("RECOVERY_PRIOR_TOOL", "codex".to_owned()),
+            ("RECOVERY_PATHS_FILE", state.recovery_paths_file.display().to_string()),
+        ];
+        assert_eq!(manifest_recovery_rows(&state), recovery);
     }
 
     #[test]

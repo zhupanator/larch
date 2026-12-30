@@ -424,7 +424,7 @@ fn an_orphaned_ordinary_job_ends_with_its_separately_grouped_child() {
     assert_no_result_before_the_end_of(&tmpdir, step, nested);
     let settled = wait_until_settled_within(HANGS, &sandbox, step, &tmpdir);
     assert!(settled.contains("BGJOB_RC=orphaned"), "{settled}");
-    assert!(!row.exists(), "a proven end retained the registry row");
+    assert_row_goes(&row, "a proven end retained the registry row");
 }
 
 #[test]

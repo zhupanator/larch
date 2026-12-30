@@ -587,7 +587,7 @@ test-architectural-guidelines-step:
 	$(HARNESS_MARK) --label $@ -- env LARCH_BINARY="$(HARNESS_LARCH)" bash skills/implement/scripts/test-architectural-guidelines-step.sh
 
 # The checks of prompts, documents and harnesses that need more than a pin. CI
-# gives the test program that it has built already.
+# gives a pull request's run the test program that it has built already.
 CARGO_TEXT_TESTS ?= cargo test --locked --package larch-lint --test integration --
 test-prompt-text:
 	$(HARNESS_MARK) --label $@ -- $(CARGO_TEXT_TESTS) prompt_text:: implement_fences:: harness_shards::

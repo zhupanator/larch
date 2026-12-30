@@ -1919,7 +1919,6 @@ fn the_after_merge_checks_leave_nothing_out() {
         &[
             "  workflow_call:\n",
             "make --keep-going -o build-larch-cli -o test-prompt-text test-harnesses\n",
-            "make test-prompt-text\n",
             "scripts/larch.sh generate check\n",
             "scripts/larch.sh checks contains-pins --every-pin\n",
             "make rust-fmt\n",
@@ -1932,6 +1931,13 @@ fn the_after_merge_checks_leave_nothing_out() {
             "lintlang scan agents .claude/agents skills .claude/skills --min-severity high --fail-on fail\n",
         ],
     );
+
+    // It runs the harness that the call above leaves out.
+    let prompts = section(&workflow, "\n  prompt-text:");
+    assert!(prompts.contains(
+        "      - name: Run the harness of prompts and documents\n        run: make test-prompt-text\n"
+    ));
+    assert!(!prompts.contains(" if: ") && !prompts.contains("continue-on-error"));
 
     let policy = section(&read(".github/workflows/ci.yaml"), "\n  rust-full-policy:");
     assert_contains_all(

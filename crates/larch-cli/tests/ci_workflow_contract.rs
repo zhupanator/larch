@@ -140,6 +140,22 @@ fn retired_python_ci_assets_stay_absent() {
     );
 }
 
+/// The dependency check of a pull request runs a release that it has verified,
+/// with the arguments of the check after a merge.
+#[test]
+fn the_dependency_check_runs_a_verified_release() {
+    let script = step_script(".github/workflows/ci.yaml", "Check Rust dependency policy");
+    let verified = script
+        .find("\"$CARGO_DENY_ARCHIVE_SHA256\" \"$archive\" | sha256sum --check --strict -\n")
+        .expect("checksum");
+    let unpacked = script.find("tar -xzf \"$archive\"").expect("unpack");
+    let run = script
+        .find("--manifest-path ./Cargo.toml --locked --all-features check")
+        .expect("check");
+    assert!(verified < unpacked && unpacked < run);
+    assert!(read(AFTER_MERGE).contains("arguments: --locked --all-features\n"));
+}
+
 #[test]
 fn trusted_base_cache_key_cutovers_fall_back_to_full_rust_ci() {
     let root = repository_root();

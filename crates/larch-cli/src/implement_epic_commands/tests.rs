@@ -202,8 +202,8 @@ pub fn check(name: &str, conclusion: Conclusion) -> Check {
     }
 }
 
-/// Each of `cases` once, on GitHub and GitLab in turn: for cases that differ in
-/// what the run's own files say, which larch reads the same on both forges.
+/// Each of `cases` once, on GitHub and GitLab in turn: for cases that larch must
+/// answer the same way on both forges.
 pub fn in_turn<T>(cases: impl IntoIterator<Item = T>) -> impl Iterator<Item = (ForgeKind, T)> {
     [ForgeKind::GitHub, ForgeKind::GitLab]
         .into_iter()

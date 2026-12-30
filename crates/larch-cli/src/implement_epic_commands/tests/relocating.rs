@@ -63,6 +63,8 @@ mod relocating_tests {
         old: PathBuf,
         run: PathBuf,
         number: String,
+        /// The limit the next session starts with.
+        limit: Option<&'static str>,
     }
 
     fn there(to: &str) -> Moved {
@@ -219,6 +221,7 @@ mod relocating_tests {
             old,
             run,
             number,
+            limit: limit.map(|_| "2"),
         }
     }
 
@@ -264,6 +267,19 @@ mod relocating_tests {
             fs::write(step.join("handback.md"), &text).expect("hand-back");
             fs::write(step.join("recording.md"), &text).expect("copy");
             fs::write(step.join("recording.json"), kept.render()).expect("recording");
+        }
+
+        /// The run's continuation: it names the step whose recording is open.
+        fn continuation(&self) -> String {
+            let step = self.run.join("steps/1");
+            if step.join("recording.json").exists() {
+                CONTINUATION.replace(
+                    "\nx\n#### I",
+                    &format!("\nCarry {}.\n#### I", step.display()),
+                )
+            } else {
+                CONTINUATION.to_owned()
+            }
         }
 
         /// Hand back the session with a continuation in form: no step has a
@@ -342,7 +358,10 @@ mod relocating_tests {
             let read = |name: &str| fs::read_to_string(self.run.join(name)).expect(name);
             for (name, text) in [
                 ("epic", format!("{epic}\n")),
-                ("continue.md", CONTINUATION.replace("a/app#8", "new/r#8")),
+                (
+                    "continue.md",
+                    self.continuation().replace("a/app#8", "new/r#8"),
+                ),
                 ("renamed.tsv", "a/app\tnew/r\t7\n".to_owned()),
                 ("steps/1/merge-sent.tsv", sent_merge("new/r#8")),
                 ("steps/1/handback.md", "mr: new/r#8\n".to_owned()),
@@ -373,11 +392,12 @@ mod relocating_tests {
                 Some("2"),
                 &[],
                 Some(&self.run.join("continue.md")),
-                None,
+                self.limit,
             );
             let started = started.expect("loop-start");
             assert_eq!(value(&started, "session"), "2");
-            let (run, _) = self.looped.run_limited(2, value(&started, "id"), None);
+            let since = self.limit.map(|_| value(&started, "limit"));
+            let (run, _) = self.looped.run_limited(2, value(&started, "id"), since);
             let state = fs::read_to_string(run.join("state.tsv")).expect("state");
             assert!(state.contains("new/r#5"), "{state}");
             drop(self);
@@ -486,71 +506,6 @@ mod relocating_tests {
         }
     }
 
-    /// Broken off after each write, the relocation of a limited session with a
-    /// continuation that the epic lacks names the same command to go on.
-    #[test]
-    fn a_break_never_loses_the_command_to_go_on() {
-        for writes in 1.. {
-            let stopped = stopped_with(false, Some("3"));
-            let file = stopped.run.join("continue.md").display().to_string();
-            stopped.hand_back("next");
-            set_test_break(Some(writes));
-            let told = stopped.relocate("new/r", false);
-            set_test_break(None);
-            let whole = told.is_ok();
-            let told = told.or_else(|_| stopped.relocate("new/r", false));
-            let told = told.expect("loop-relocate");
-            let resume = format!(
-                "resume\t/implement-epic new/r#{} {file} --limit <a new allowance>",
-                stopped.number
-            );
-            // After the last write only the answer was lost.
-            let already = told[0].starts_with("relocated already");
-            assert!(
-                already || told.last() == Some(&resume),
-                "{writes}: {told:?}"
-            );
-            if whole {
-                assert!(!already && writes > 18, "{writes} writes");
-                break;
-            }
-        }
-    }
-
-    /// Broken off after each write, the end of a session with none and the
-    /// recording that broke off are finished by the same command too.
-    #[test]
-    fn an_unended_session_and_its_recording_survive_a_break() {
-        for writes in 1.. {
-            let stopped = stopped_as(false);
-            stopped.leave_recording("a/app");
-            let step = stopped.run.join("steps/1");
-            let old = fs::metadata(step.join("handback.md")).expect("hand-back");
-            set_test_break(Some(writes));
-            let broken = stopped.relocate("new/r", false);
-            set_test_break(None);
-            let whole = broken.is_ok();
-            if !whole {
-                stopped.relocate("new/r", false).expect("again");
-            }
-            let read = |name: &str| fs::read_to_string(step.join(name)).expect(name);
-            let text = "mr: new/r#8\n";
-            assert_eq!(read("handback.md"), text, "after {writes}");
-            assert_eq!(read("recording.md"), text, "after {writes}");
-            let kept = Unfinished::parse(&read("recording.json")).expect("recording");
-            assert_eq!(kept.digest, digest(text.as_bytes()), "after {writes}");
-            assert_eq!(kept.moves, ["the comment on new/r#5"]);
-            assert_eq!(kept.rows[0].issue.as_deref(), Some("new/r#5"));
-            assert_eq!(kept.rows[1].mr, ["new/r#8"]);
-            if whole {
-                let now = fs::metadata(step.join("handback.md")).expect("hand-back");
-                assert_eq!(now.modified().ok(), old.modified().ok());
-                assert!(writes > 18, "{writes} writes");
-                break;
-            }
-        }
-    }
-
     /// What only the new name can settle is kept, and said.
     #[test]
     fn unsettled_writes_of_the_moved_repository_are_kept_and_said() {
@@ -613,33 +568,88 @@ mod relocating_tests {
         assert_eq!(kept.expect("hand-back"), text);
     }
 
-    /// The run goes on under the account it began with, and no other, also
-    /// when the relocation broke off.
+    /// Broken off after each write, the relocation of a limited session with no
+    /// end, a recording that broke off, a continuation that the epic lacks and
+    /// an account of its own: no session starts until the same command has
+    /// finished it, which names the command to go on, and the run goes on
+    /// under its account and no other.
     #[test]
-    fn the_account_of_the_run_goes_along() {
+    fn a_relocation_broken_off_is_finished_by_the_same_command() {
         let account = |epic: &str| EpicAccount::of_epic(epic).expect("record");
         for writes in 1.. {
-            let stopped = stopped();
-            let old = account(stopped.looped.epic);
-            old.bind(&under("work")).expect("bound");
+            let mut stopped = stopped_with(false, Some("3"));
+            stopped.leave_recording("a/app");
+            let file = stopped.run.join("continue.md");
+            fs::write(&file, stopped.continuation()).expect("continuation");
+            stopped.hand_back("next");
+            let old = stopped.looped.epic;
+            account(old).bind(&under("work")).expect("bound");
+            let step = stopped.run.join("steps/1");
+            let written = || {
+                let file = fs::metadata(step.join("handback.md")).expect("hand-back");
+                file.modified().expect("time")
+            };
+            let before = written();
             set_test_break(Some(writes));
-            let told = stopped.relocate("new/r", false);
+            let broken = stopped.relocate("new/r", false);
             set_test_break(None);
-            let whole = told.is_ok();
-            let told = told.or_else(|_| stopped.relocate("new/r", false));
-            let told = told.expect("loop-relocate");
+            let whole = broken.is_ok();
             let epic = format!("new/r#{}", stopped.number);
-            assert!(!whole || told.contains(&format!("account\t{epic}")));
+            if let Err(why) = &broken {
+                assert_eq!(why, "broken off", "after {writes}");
+                let shown = stopped.relocate("new/r", true).expect("dry run");
+                stopped.looped.epic = Box::leak(epic.clone().into_boxed_str());
+                if !shown[0].starts_with("relocated already") && stopped.looped.dir().exists() {
+                    let refused = stopped
+                        .looped
+                        .start_limited(&stopped.looped.scratch(), Some("2"), &[], None, None)
+                        .expect_err("not finished");
+                    let told = refused.contains("loop-relocate");
+                    assert!(told, "after {writes}: {refused}");
+                }
+                stopped.looped.epic = old;
+            }
+            let told = broken.or_else(|_| stopped.relocate("new/r", false));
+            let told = told.expect("loop-relocate");
+            let resume = format!(
+                "resume\t/implement-epic {epic} {} --limit <a new allowance>",
+                file.display()
+            );
+            // After the last write only the answer was lost.
+            let already = told[0].starts_with("relocated already");
+            assert!(
+                already || told.last() == Some(&resume),
+                "after {writes}: {told:?}"
+            );
+            let read = |name: &str| fs::read_to_string(step.join(name)).expect(name);
+            let text = "mr: new/r#8\n";
+            assert_eq!(read("recording.md"), text, "after {writes}");
+            let kept = Unfinished::parse(&read("recording.json")).expect("recording");
+            assert_eq!(kept.digest, digest(text.as_bytes()), "after {writes}");
+            assert_eq!(kept.moves, ["the comment on new/r#5"]);
+            assert_eq!(kept.rows[0].issue.as_deref(), Some("new/r#5"));
+            assert_eq!(kept.rows[1].mr, ["new/r#8"]);
             let now = account(&epic);
             now.check(&under("home")).expect_err("another account");
             now.check(&under("work")).expect("its own");
             // Nothing is left under the old name.
-            old.check(&under("home")).expect("no record");
+            account(old).check(&under("home")).expect("no record");
+            if whole {
+                assert!(told.contains(&format!("account\t{epic}")), "{told:?}");
+                assert_eq!(written(), before);
+                assert!(!already && writes > 18, "{writes} writes");
+            }
+            stopped.goes_on();
             if whole {
                 break;
             }
         }
-        // The same record at both names is one that moved already.
+    }
+
+    /// The same account's record at both names is one that moved already.
+    #[test]
+    fn an_account_record_at_both_names_moved_already() {
+        let account = |epic: &str| EpicAccount::of_epic(epic).expect("record");
         let stopped = stopped();
         let epic = format!("new/r#{}", stopped.number);
         for epic in [stopped.looped.epic, &epic] {
@@ -647,42 +657,6 @@ mod relocating_tests {
         }
         stopped.relocate("new/r", false).expect("loop-relocate");
         account(&epic).check(&under("home")).expect_err("another");
-    }
-
-    /// Broken off after each write, no session starts, and the same command
-    /// ends in the same place.
-    #[test]
-    fn a_relocation_broken_off_is_finished_by_the_same_command() {
-        for writes in 1.. {
-            let stopped = stopped();
-            set_test_break(Some(writes));
-            let broken = stopped.relocate("new/r", false);
-            set_test_break(None);
-            if broken.is_ok() {
-                assert!(writes > 16, "{writes} writes");
-                break;
-            }
-            assert_eq!(broken, Err("broken off".to_owned()), "after {writes}");
-            let mut stopped = stopped;
-            let old = stopped.looped.epic;
-            stopped.looped.epic = Box::leak(format!("new/r#{}", stopped.number).into_boxed_str());
-            if stopped.looped.dir().exists() {
-                let refused = stopped
-                    .looped
-                    .start_limited(&stopped.looped.scratch(), Some("2"), &[], None, None)
-                    .err();
-                // After the last write only the answer was lost.
-                if let Some(refused) = refused {
-                    let told = refused.contains("loop-relocate");
-                    assert!(told, "no `loop-relocate` after {writes} writes");
-                } else {
-                    continue;
-                }
-            }
-            stopped.looped.epic = old;
-            stopped.relocate("new/r", false).expect("again");
-            stopped.goes_on();
-        }
     }
 
     /// After `change`, the relocation to `to` is refused with `words`, and

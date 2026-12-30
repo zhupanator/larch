@@ -2566,6 +2566,9 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
         "scrub-submodule-paths",
     ),
     CleanInstallCase::new("clean-install-red-main-enter", "red-main", "enter"),
+    CleanInstallCase::new("clean-install-red-main-give-up", "red-main", "give-up"),
+    CleanInstallCase::new("clean-install-red-main-land", "red-main", "land"),
+    CleanInstallCase::new("clean-install-red-main-review", "red-main", "review"),
     CleanInstallCase::new("clean-install-redact-secrets", "redact", "secrets"),
     CleanInstallCase::new(
         "clean-install-redact-tmpdir-paths",

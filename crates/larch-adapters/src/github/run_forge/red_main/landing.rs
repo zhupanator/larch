@@ -70,9 +70,11 @@ impl GitHubRepair<'_> {
 fn merge_of(answer: MergeResult) -> Merge {
     match answer {
         MergeResult::Merged { commit, .. } => Merge::Merged { commit },
-        MergeResult::Queued | MergeResult::Unknown(_) => Merge::Asked,
-        // The next look sees the head that it was merged at.
-        MergeResult::MergedElsewhere(_) | MergeResult::HeadMoved => Merge::Asked,
+        // The next look sees another head too.
+        MergeResult::Queued
+        | MergeResult::Unknown(_)
+        | MergeResult::MergedElsewhere(_)
+        | MergeResult::HeadMoved => Merge::Asked,
         MergeResult::ReviewRequired(review) => Merge::Refused(review.why),
         MergeResult::Refused(why) | MergeResult::Conflict(why) | MergeResult::QueueRed(why) => {
             Merge::Refused(why)
@@ -165,6 +167,7 @@ mod tests {
     use larch_core::{
         implement_epic::{
             ci::{CheckState, Conclusion, Optional, missing_check},
+            ci_absence::Unshown,
             forge::{Gate, MergeResult, Review, ReviewKind},
         },
         red_main::{
@@ -266,7 +269,7 @@ mod tests {
             seconds: None,
             project: None,
             notes: Vec::new(),
-            unshown: Default::default(),
+            unshown: Unshown::default(),
         };
         let failed = Checks::Failed(vec!["required/tests".to_owned()]);
         for (one, expected) in [

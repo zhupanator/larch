@@ -1053,6 +1053,18 @@ wins.
 - If every failed job failed on GitHub's own machines, it runs these jobs again,
   once for each run.
 - A login that may not write claims nothing, and its session goes on.
+- `larch red-main land` merges a repair only while its session has the claim, with
+  the run's own right to merge, and only at the head that a reviewer agreed to. It
+  asks GitHub each time that the pull request is open, no draft, on this repair's
+  branch in this repository, goes to the default branch, and has no failed or
+  unfinished check. GitHub then merges that head or nothing. It never uses a right
+  to bypass the rules.
+- That agreement comes from `larch red-main review`, which starts one external
+  reviewer without the right to write, and it stays in a private file of the
+  session. An agreement in the claim or on GitHub counts for nothing, so whoever
+  takes a repair over has it reviewed again.
+- In a repository with a merge queue it asks to go to the front, and takes an
+  ordinary place if GitHub refuses that.
 
 The ref is removed when nobody repairs and every repair is proven or given up.
 To take a claim away by hand, or before larch is no longer used in a repository,

@@ -26,8 +26,8 @@ mod land_tests {
         }
 
         fn merge<'a>(&'a self, number: u64, head: &'a str) -> RunFuture<'a, Merge> {
-            let mut merges = self.merges.lock().expect("merges");
-            merges.push((number, head.to_owned()));
+            let merge = (number, head.to_owned());
+            self.merges.lock().expect("merges").push(merge);
             done(self.merge.clone())
         }
     }

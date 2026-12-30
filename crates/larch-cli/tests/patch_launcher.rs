@@ -280,10 +280,11 @@ fn the_launcher_refuses_changed_evidence_before_it_runs_the_copy() {
     fs::set_permissions(&receipt, fs::Permissions::from_mode(0o600)).expect("mode");
     assert_eq!(machine.calls(), "");
     assert_eq!(stdout(&mut machine.launch(folder)), "one half");
-    assert_eq!(
-        machine.calls(),
-        "--version\nbootstrap self-check\nanything\n"
-    );
+    // The launcher asks its two questions at once.
+    let calls = machine.calls();
+    let mut calls: Vec<_> = calls.lines().collect();
+    calls[..2].sort_unstable();
+    assert_eq!(calls, ["--version", "bootstrap self-check", "anything"]);
 }
 
 #[test]

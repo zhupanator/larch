@@ -2293,6 +2293,7 @@ fn a_new_code_scanning_alert_turns_main_red() {
         format!("{known}{{}}"),
         page(&[alert(r#""secret""#, "[]")]),
         page(&[alert("1.5", "[]")]),
+        page(&[alert("-7", "[]")]),
         page(&[alert("9223372036854775808", r#"["test"]"#)]),
         format!("{known}{known}"),
         page(&[alert("29", r#""not-a-test""#)]),

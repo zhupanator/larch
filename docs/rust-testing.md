@@ -831,15 +831,19 @@ that commit:
 - the same `rust-full` jobs and `rust-coverage` as for a pull request: all tests
   and doctests, the stored answers of git, the policy scan, plugin validation,
   bootstrap integration, findings classification, and the line floor;
+- `test-harnesses`, `agent-sync` and `contains-pins`, also as for a pull request, with
+  the `larch` of the integration build;
 - `after-merge`, which calls `.github/workflows/after-merge.yaml`: the linters,
-  format, Clippy, dependency policy, generated files, contains-pins, the
-  regression harnesses, and both secret scans over the full history;
+  format, Clippy, dependency policy, and both secret scans over the full history;
 - `receipt-recall` ([Validation on the Mac](validate.md)).
 
 Beside it, the same push starts `Main from nothing`
 (`.github/workflows/main-from-nothing.yaml`). It compiles the tests and doctests from
 nothing and runs all of them, in the same shards, to show a fault of
-[main's compile state](linting.md). It makes no coverage report and scans nothing.
+[main's compile state](linting.md). It also compiles `larch` in the plain profile and
+runs the harnesses, the check of generated files and the pins with it, since `CI` has
+only the `larch` built for the coverage. It makes no coverage report, and scans neither the
+policy nor for secrets.
 
 - No merge and no check waits for it.
 - By the rule of this repository, a red one makes `main` red until a later one is
@@ -854,8 +858,9 @@ state by `main-compile-state.yaml`.
 
 - Each commit has a concurrency group of its own, so the next merge cancels
   no run.
-- `build` compiles `larch` in the plain profile. The jobs that use it refuse it
-  when it is missing, when its checksum differs, or when it is of another commit.
+- In `Main from nothing`, `build` compiles `larch` in the plain profile. The jobs that
+  use it refuse it when it is missing, when its checksum differs, or when it is of
+  another commit.
 - The builds of the test programs start from [main's compile state](linting.md), as
   in a pull request, but only from one that was finished before this commit was
   made, so of an earlier commit. Without one they start from nothing. That takes
@@ -870,7 +875,7 @@ state by `main-compile-state.yaml`.
   `failed-tests.tsv` with a line for each failed test, its test program, a tab and
   its name.
 
-The jobs belong to the `CI` run, so `larch ci main-health` reads their result as
+The jobs of `CI` belong to one run, so `larch ci main-health` reads their result as
 that of any push run of `CI`. What installed versions do with it:
 
 - `/implement --merge` waits up to 600 s for the run of the newest commit on

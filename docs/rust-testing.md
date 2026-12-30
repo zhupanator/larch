@@ -848,15 +848,15 @@ post-change shard cohorts before it accepts the result.
 
 The Bash-harness matrix deliberately excludes Cargo-backed Make targets, except
 `test-prompt-text`: it checks the text of skills and documents, and
-`rust-full-shards` does not run for a pull request that changes only those. The
+The shards of `rust-full` do not run for a pull request that changes only those. The
 following focused local targets are covered by the stronger full-workspace
-execution in `rust-full-shards`, whose programs the three builds compile with
+execution in these shards, whose programs the three builds compile with
 `--all-features --locked`:
 
 Each listed Make recipe is the shared `$(HARNESS_MARK) --label $@ --` prefix
 followed by its table command; it has no other recipe lines.
 
-| Focused local Make target | Complete Cargo recipe | `rust-full-shards` nextest surface |
+| Focused local Make target | Complete Cargo recipe | nextest surface of the shards |
 | --- | --- | --- |
 | `test-collect-agent-results` | `cargo test --locked --package larch-cli --test integration collector_commands::` | `collector_commands` |
 | `test-analyze` | `cargo test --locked --package larch-cli --bin larch analyze_issues_commands` | `analyze_issues_commands` |

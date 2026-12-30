@@ -541,7 +541,8 @@ impl Worker<'_> {
         }
         if failures.is_empty() {
             // Another attempt would run beside what is left of this one.
-            return Err(Stop::Failed(left.unwrap_or_default()));
+            let both: Vec<String> = also.into_iter().chain(left).collect();
+            return Err(Stop::Failed(both.join("\n")));
         }
         if let Some(why) = left {
             self.progress(&why);
@@ -993,18 +994,24 @@ mod tests {
     /// Another attempt would run beside what the first one left.
     #[test]
     fn a_program_that_does_not_end_is_followed_by_no_other_attempt() {
-        let scene = scene(false, "");
-        scene.host.lasting.replace(vec![("rust-clippy", 90)]);
-        scene.host.grows_at.set(Some((20, MEMORY_LIMIT_KIB + 1)));
-        scene.host.immortal.set(true);
-        let status = result(&scene, false);
-        assert!(status.starts_with("FAIL "), "{status}");
-        assert!(status.contains("still run"), "{status}");
-        assert!(scene.queue.root.join(HOLD).exists());
-        assert!(scene.request.path("children").exists());
-        let asked = scene.host.asked.borrow();
-        let scans = asked.iter().filter(|line| line.contains("--remerge-diff"));
-        assert_eq!(scans.count(), 1);
+        for too_late in [false, true] {
+            let scene = scene(false, "");
+            let lasts = if too_late { 100_000 } else { 90 };
+            scene.host.lasting.replace(vec![("rust-clippy", lasts)]);
+            if !too_late {
+                scene.host.grows_at.set(Some((20, MEMORY_LIMIT_KIB + 1)));
+            }
+            scene.host.immortal.set(true);
+            let status = result(&scene, false);
+            assert!(status.starts_with("FAIL "), "{status}");
+            assert!(status.contains("still run"), "{status}");
+            assert_eq!(status.contains("stopped after 15"), too_late, "{status}");
+            assert_eq!(scene.queue.root.join(HOLD).exists(), !too_late);
+            assert!(scene.request.path("children").exists());
+            let asked = scene.host.asked.borrow();
+            let scans = asked.iter().filter(|line| line.contains("--remerge-diff"));
+            assert_eq!(scans.count(), 1);
+        }
     }
 
     /// Edit the clone at `root` in the way `edit`.

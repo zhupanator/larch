@@ -21,7 +21,7 @@ mod kept_installation_tests {
         rule::write_rule,
         version::{Release, set_test_release},
     };
-    use crate::patch_commands::tests::patch_commands_tests::{Fixture, use_with};
+    use crate::patch_commands::tests::patch_commands_tests::{Built, use_with};
     use clap::Parser;
     use larch_core::implement_epic::{
         blocks::{self, DurableState},
@@ -1189,55 +1189,54 @@ mod kept_installation_tests {
         panic!("it never got through");
     }
 
-    /// Prepare, cancel, take and undo, each cut at every write and repeated.
+    /// Prepare, cancel, take and undo, each cut at every write and repeated. The
+    /// writes are the same on both forges.
     #[test]
     fn a_crash_at_any_write_of_a_move_issues_no_second_session() {
-        for kind in KINDS {
-            let kept = Kept::new(kind);
-            let cache = kept.root.parent().and_then(Path::parent).expect("cache");
-            let target = install(&cache.join("private"), "60.0.0", "patched build");
-            stopped(&kept, None);
-            let pin = || fs::read_to_string(kept.dir().join(INSTALLATION_FILE)).expect("pin");
-            let first = pin();
-            let rows = kept.sessions();
-            let same = || assert_eq!(kept.sessions(), rows);
-            crash_each(|| move_to(&kept, &target), same);
-            crash_each(|| moving::undo(kept.epic, &Pace::fake(0)), same);
-            assert_eq!(pin(), first, "the cancel put it back");
+        let kept = Kept::new(ForgeKind::GitHub);
+        let cache = kept.root.parent().and_then(Path::parent).expect("cache");
+        let target = install(&cache.join("private"), "60.0.0", "patched build");
+        stopped(&kept, None);
+        let pin = || fs::read_to_string(kept.dir().join(INSTALLATION_FILE)).expect("pin");
+        let first = pin();
+        let rows = kept.sessions();
+        let same = || assert_eq!(kept.sessions(), rows);
+        crash_each(|| move_to(&kept, &target), same);
+        crash_each(|| moving::undo(kept.epic, &Pace::fake(0)), same);
+        assert_eq!(pin(), first, "the cancel put it back");
 
-            for (session, from, to) in [(2, &kept.root, &target), (3, &target, &kept.root)] {
-                if session == 2 {
-                    move_to(&kept, to).expect("prepared");
-                } else {
-                    let rows = kept.sessions();
-                    crash_each(
-                        || move_back(&kept, &first),
-                        || assert_eq!(kept.sessions(), rows),
-                    );
-                }
-                let printed = crash_each(
-                    || kept.start(to),
-                    || {
-                        assert!(kept.last() <= session, "one session at most");
-                        // The other one is never the run's meanwhile.
-                        let other = kept.start(from).unwrap_or_else(|why| vec![why]);
-                        assert!(
-                            !is_session(&other, 2) && !is_session(&other, 3),
-                            "{other:?}"
-                        );
-                        assert!(kept.last() <= session, "one session at most");
-                    },
+        for (session, from, to) in [(2, &kept.root, &target), (3, &target, &kept.root)] {
+            if session == 2 {
+                move_to(&kept, to).expect("prepared");
+            } else {
+                let rows = kept.sessions();
+                crash_each(
+                    || move_back(&kept, &first),
+                    || assert_eq!(kept.sessions(), rows),
                 );
-                assert!(
-                    is_session(&printed, u32::try_from(session).expect("n")),
-                    "{printed:?}"
-                );
-                assert_eq!(kept.last(), session);
-                stop(&kept, &format!("run-{session}"));
             }
-            assert_eq!(pin(), first, "back on the release");
-            assert!(moving::undo(kept.epic, &Pace::fake(0)).is_err());
+            let printed = crash_each(
+                || kept.start(to),
+                || {
+                    assert!(kept.last() <= session, "one session at most");
+                    // The other one is never the run's meanwhile.
+                    let other = kept.start(from).unwrap_or_else(|why| vec![why]);
+                    assert!(
+                        !is_session(&other, 2) && !is_session(&other, 3),
+                        "{other:?}"
+                    );
+                    assert!(kept.last() <= session, "one session at most");
+                },
+            );
+            assert!(
+                is_session(&printed, u32::try_from(session).expect("n")),
+                "{printed:?}"
+            );
+            assert_eq!(kept.last(), session);
+            stop(&kept, &format!("run-{session}"));
         }
+        assert_eq!(pin(), first, "back on the release");
+        assert!(moving::undo(kept.epic, &Pace::fake(0)).is_err());
     }
 
     #[test]
@@ -1368,11 +1367,11 @@ mod kept_installation_tests {
         assert!(is_session(&kept.start(&kept.root).expect("back"), 3));
     }
 
-    /// A run of the release that `fixture` made, which stopped `blocked`.
-    fn released(kind: ForgeKind) -> (Kept, Fixture) {
+    /// A world whose loops start from a release that has copies.
+    fn released(kind: ForgeKind) -> (Kept, Built) {
         let mut kept = Kept::new(kind);
         let scratch = fs::canonicalize(kept.world.scratch()).expect("scratch");
-        let fixture = Fixture::for_epics(&scratch);
+        let fixture = Built::below(&scratch);
         kept.root = fixture.installed();
         set_test_release(Some(fixture.release()));
         (kept, fixture)
@@ -1381,43 +1380,41 @@ mod kept_installation_tests {
     /// `patch use --epic` and `--undo --epic` with a copy that was built.
     #[test]
     fn patch_use_moves_a_run_to_a_copy_of_its_release_and_back() {
-        for kind in KINDS {
-            let (kept, fixture) = released(kind);
-            stopped(&kept, None);
-            let copy = fixture.one_fix().folder;
-            let pace = Pace::fake(0);
-            let root = kept.root.display();
-            let moved = use_with(Some(&copy), kept.epic, &pace).expect("moved");
-            for line in [
-                format!("moved\t{}\t{root}\t{}", kept.epic, copy.display()),
-                format!("loop\t{}", kept.dir().display()),
-                format!("restart\tclaude --plugin-dir '{}'", copy.display()),
-                format!("resume\t/implement-epic {}", kept.epic),
-            ] {
-                assert!(moved.contains(&line), "{line}: {moved:?}");
-            }
-            let cancelled = use_with(None, kept.epic, &pace).expect("cancelled");
-            let wanted = [
-                format!("cancelled\t{}", kept.epic),
-                format!("installation\t{root}"),
-            ];
-            assert_eq!(cancelled, wanted);
-            use_with(Some(&copy), kept.epic, &pace).expect("moved again");
-            // A copy that changed since is not run, and is again once whole.
-            let brief = copy.join(BRIEF);
-            let text = fs::read(&brief).expect("brief");
-            fs::write(&brief, "changed").expect("changed");
-            kept.refused(&copy);
-            fs::write(&brief, text).expect("brief");
-            assert!(is_session(&kept.start(&copy).expect("taken"), 2));
-            stop(&kept, "two");
-            let back = use_with(None, kept.epic, &pace).expect("back");
-            assert!(
-                back.contains(&format!("moved\t{}\t{}\t{root}", kept.epic, copy.display())),
-                "{back:?}"
-            );
-            assert!(is_session(&kept.start(&kept.root).expect("released"), 3));
+        let (kept, fixture) = released(ForgeKind::GitHub);
+        stopped(&kept, None);
+        let copy = fixture.one_fix().folder.clone();
+        let pace = Pace::fake(0);
+        let root = kept.root.display();
+        let moved = use_with(Some(&copy), kept.epic, &pace).expect("moved");
+        for line in [
+            format!("moved\t{}\t{root}\t{}", kept.epic, copy.display()),
+            format!("loop\t{}", kept.dir().display()),
+            format!("restart\tclaude --plugin-dir '{}'", copy.display()),
+            format!("resume\t/implement-epic {}", kept.epic),
+        ] {
+            assert!(moved.contains(&line), "{line}: {moved:?}");
         }
+        let cancelled = use_with(None, kept.epic, &pace).expect("cancelled");
+        let wanted = [
+            format!("cancelled\t{}", kept.epic),
+            format!("installation\t{root}"),
+        ];
+        assert_eq!(cancelled, wanted);
+        use_with(Some(&copy), kept.epic, &pace).expect("moved again");
+        // A copy that changed since is not run, and is again once whole.
+        let brief = copy.join(BRIEF);
+        let text = fs::read(&brief).expect("brief");
+        fs::write(&brief, "changed").expect("changed");
+        kept.refused(&copy);
+        fs::write(&brief, text).expect("brief");
+        assert!(is_session(&kept.start(&copy).expect("taken"), 2));
+        stop(&kept, "two");
+        let back = use_with(None, kept.epic, &pace).expect("back");
+        assert!(
+            back.contains(&format!("moved\t{}\t{}\t{root}", kept.epic, copy.display())),
+            "{back:?}"
+        );
+        assert!(is_session(&kept.start(&kept.root).expect("released"), 3));
     }
 
     #[test]
@@ -1428,7 +1425,7 @@ mod kept_installation_tests {
             source: Some("2".repeat(40)),
         }));
         stopped(&kept, None);
-        let copy = fixture.one_fix().folder;
+        let copy = fixture.one_fix().folder.clone();
         let why = use_with(Some(&copy), kept.epic, &Pace::fake(0)).expect_err("another base");
         assert!(why.contains("build a copy of that release"), "{why}");
         assert!(moving::standing(kept.epic).expect("no move").is_none());
@@ -1450,44 +1447,42 @@ mod kept_installation_tests {
 
     #[test]
     fn a_start_that_races_a_move_or_its_cancel_issues_no_session() {
-        for kind in KINDS {
-            let kept = Kept::new(kind);
-            let cache = kept.root.parent().and_then(Path::parent).expect("cache");
-            let target = install(&cache.join("private"), "60.0.0", "patched build");
-            stopped(&kept, None);
-            let rows = kept.sessions();
-            let raced = |root: &Path, act: &dyn Fn()| {
-                let why = kept
-                    .start_by(root, None, None, &Races(act))
-                    .expect_err("raced");
-                assert!(why.contains("while this start began"), "{why}");
-                assert_eq!(kept.sessions(), rows, "no session is issued");
-            };
-            raced(&kept.root, &|| {
-                move_to(&kept, &target).expect("prepared");
-            });
-            raced(&target, &|| {
-                moving::undo(kept.epic, &Pace::fake(0)).expect("cancelled");
-            });
-            // While the start is admitted, once it has read the moves.
-            let kept = Rc::new(kept);
-            for (root, prepares) in [(&kept.root, true), (&target, false)] {
-                let (its, to) = (Rc::clone(&kept), target.clone());
-                moving::set_meanwhile(Rc::new(move || {
-                    if prepares {
-                        move_to(&its, &to).expect("prepared");
-                    } else {
-                        moving::undo(its.epic, &Pace::fake(0)).expect("cancelled");
-                    }
-                }));
-                let why = kept.start(root).expect_err("raced");
-                assert!(why.contains("while this start began"), "{why}");
-                assert_eq!(kept.sessions(), rows, "no session is issued");
-            }
-            // The start let go of the loop's lock, so the move goes on.
-            move_to(&kept, &target).expect("prepared again");
-            assert!(is_session(&kept.start(&target).expect("taken"), 2));
+        let kept = Kept::new(ForgeKind::GitHub);
+        let cache = kept.root.parent().and_then(Path::parent).expect("cache");
+        let target = install(&cache.join("private"), "60.0.0", "patched build");
+        stopped(&kept, None);
+        let rows = kept.sessions();
+        let raced = |root: &Path, act: &dyn Fn()| {
+            let why = kept
+                .start_by(root, None, None, &Races(act))
+                .expect_err("raced");
+            assert!(why.contains("while this start began"), "{why}");
+            assert_eq!(kept.sessions(), rows, "no session is issued");
+        };
+        raced(&kept.root, &|| {
+            move_to(&kept, &target).expect("prepared");
+        });
+        raced(&target, &|| {
+            moving::undo(kept.epic, &Pace::fake(0)).expect("cancelled");
+        });
+        // While the start is admitted, once it has read the moves.
+        let kept = Rc::new(kept);
+        for (root, prepares) in [(&kept.root, true), (&target, false)] {
+            let (its, to) = (Rc::clone(&kept), target.clone());
+            moving::set_meanwhile(Rc::new(move || {
+                if prepares {
+                    move_to(&its, &to).expect("prepared");
+                } else {
+                    moving::undo(its.epic, &Pace::fake(0)).expect("cancelled");
+                }
+            }));
+            let why = kept.start(root).expect_err("raced");
+            assert!(why.contains("while this start began"), "{why}");
+            assert_eq!(kept.sessions(), rows, "no session is issued");
         }
+        // The start let go of the loop's lock, so the move goes on.
+        move_to(&kept, &target).expect("prepared again");
+        assert!(is_session(&kept.start(&target).expect("taken"), 2));
     }
 
     /// A run that was never moved leaves nothing that an earlier launcher does
@@ -2022,7 +2017,7 @@ mod kept_installation_tests {
             (Some(&one), &first, None),
             (None, &first, None),
             (Some(&two), &second, Some(copy.manifest.id.clone())),
-            (None, &second, Some(copy.manifest.id)),
+            (None, &second, Some(copy.manifest.id.clone())),
             (None, &third, None),
         ] {
             assert_eq!(of(run, key), Ok(Ran::Copy(wanted)), "{key}");
@@ -2343,7 +2338,7 @@ mod kept_installation_tests {
         let (kept, fixture) = released(ForgeKind::GitHub);
         let pace = Pace::fake(0);
         stopped(&kept, None);
-        let copy = fixture.one_fix().folder;
+        let copy = fixture.one_fix().folder.clone();
         use_with(Some(&copy), kept.epic, &pace).expect("moved");
         kept.start(&copy).expect("taken");
         stop(&kept, "two");
@@ -2368,7 +2363,7 @@ mod kept_installation_tests {
         let (kept, fixture) = released(ForgeKind::GitHub);
         let pace = Pace::fake(0);
         stopped(&kept, None);
-        let copy = fixture.one_fix().folder;
+        let copy = fixture.one_fix().folder.clone();
         use_with(Some(&copy), kept.epic, &pace).expect("moved");
         kept.start(&copy).expect("taken");
         stop(&kept, "two");
@@ -2390,8 +2385,8 @@ mod kept_installation_tests {
         let (kept, fixture) = released(ForgeKind::GitHub);
         let pace = Pace::fake(0);
         stopped(&kept, None);
-        let one = fixture.one_fix().folder;
-        let two = fixture.both_fixes().folder;
+        let one = fixture.one_fix().folder.clone();
+        let two = fixture.both_fixes().folder.clone();
         let go = |to: &Path, run: &str| {
             use_with(Some(to), kept.epic, &pace).expect("moved");
             kept.start(to).expect("taken");

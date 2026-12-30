@@ -24,6 +24,7 @@ use larch_core::{
         cost::cli::{LOST, USAGE_FILE, USAGE_HEADER, UsageRow, parse_usage_row},
         inputs,
         panel_pins::Role,
+        reread::forget,
     },
 };
 use sha2::{Digest as _, Sha256};
@@ -456,6 +457,7 @@ fn open_usage(dir: &Path) -> Result<HeldFile, String> {
         .write(true)
         .open(&path)
         .and_then(HeldFile::lock)
+        .inspect(|_| forget())
         .map_err(|error| format!("{}: {error}", path.display()))
 }
 

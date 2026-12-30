@@ -633,9 +633,11 @@ enum Settled {
 
 /// The state by the `runs` of one workflow, without those that say nothing.
 async fn settled(forge: &dyn RepairForge, mut runs: Vec<WorkflowRun>) -> Result<Settled, Failure> {
+    let had_runs = !runs.is_empty();
     loop {
         let red = match main_state(&runs) {
             MainState::Red(red) => red,
+            MainState::NoRuns if had_runs => return Ok(Settled::Other(MainState::Unknown)),
             other => return Ok(Settled::Other(other)),
         };
         if red.is_final() {

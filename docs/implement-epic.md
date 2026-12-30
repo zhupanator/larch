@@ -934,7 +934,7 @@ A run whose epic has no `Parallel:` line schedules as it did before pacing.
 
 The lines of the steps are a pure function of the run's state, made without an API call.
 
-On GitHub, `next` first asks `larch red-main enter` about each project of the run's steps, and prints a line for each red default branch before all others (#10291). It asks nothing in **drain** mode, and what it can't read holds nothing up.
+On GitHub, `next` first asks `larch red-main enter` about each project of the run's steps, and prints a line for each red default branch before all others (#10291). It asks nothing in **drain** mode, nor about a project whose repair this session gave up after two attempts, and what it can't read holds nothing up.
 
 - A step is **ready** when its `blocked_by` is free (**When a list is free** in [The scheduler](#the-scheduler)), the waiting list doesn't hold it, and it is not running.
 - Up to `AGENTS` (12) steps hold an agent at once, counting the steps this session started. An owner that is landing its step still holds its slot. Past the limit, ready steps wait in table order. A step added with "first" is row 1.

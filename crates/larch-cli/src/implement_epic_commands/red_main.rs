@@ -14,7 +14,7 @@ use larch_core::{
 };
 use std::collections::BTreeMap;
 
-/// The session makes this file once it gave up its repairs.
+/// The projects whose repair the session gave up, one a line.
 const LEFT: &str = "red-main-left";
 /// How long a landing waits for a green default branch, and between two looks.
 const WAIT_SECONDS: i64 = 3000;
@@ -30,8 +30,8 @@ pub fn before_steps(
     mut next: Outcome,
     enter: &dyn Fn(&str) -> Result<Entered, String>,
 ) -> Verb {
-    // A run that winds down begins nothing, nor one whose repairs failed.
-    if is_gitlab(&run.epic()) || run.exists("draining") || run.exists(LEFT) {
+    // A run that winds down begins nothing.
+    if is_gitlab(&run.epic()) || run.exists("draining") {
         return Ok(next);
     }
     if bindings::env(ENV_LARCH_CLAUDE_PID).is_none() {
@@ -40,12 +40,14 @@ pub fn before_steps(
     }
     let table = run.table()?;
     // GitHub takes a name in any case.
+    let left = run.read(LEFT).to_ascii_lowercase();
     let projects: BTreeMap<String, &str> = table
         .steps
         .iter()
         .flat_map(|step| step.issue.iter().chain(&step.mr))
         .filter_map(|reference| project_of(reference))
         .map(|project| (project.to_ascii_lowercase(), project))
+        .filter(|(name, _)| left.lines().all(|line| line.trim() != name))
         .collect();
     let mut lines = Vec::new();
     for project in projects.into_values() {

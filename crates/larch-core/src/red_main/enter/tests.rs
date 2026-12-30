@@ -632,6 +632,8 @@ pub(in crate::red_main) mod enter_tests {
         let fake = Fake::default();
         let red = || block_on(red_run(&fake));
         assert_eq!(red().expect("no runs"), None);
+        fake.run(1, 2, "in_progress", None);
+        assert!(red().is_err(), "the first try was cancelled");
         fake.run(1, 1, "in_progress", None);
         assert!(red().is_err());
         fake.green(2);

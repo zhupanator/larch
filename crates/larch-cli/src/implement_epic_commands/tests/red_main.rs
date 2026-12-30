@@ -67,12 +67,18 @@ mod red_main_tests {
 
     #[test]
     fn a_run_that_winds_down_and_gitlab_ask_nothing() {
-        let github = world(ForgeKind::GitHub);
-        github.run.write("draining", "").expect("draining");
-        let left = world(ForgeKind::GitHub);
-        left.run.write("red-main-left", "").expect("left");
-        for world in [github, left, world(ForgeKind::GitLab)] {
+        for (kind, file) in [(ForgeKind::GitHub, "draining"), (ForgeKind::GitLab, "note")] {
+            // A new world replaces the environment of the one before.
+            let world = world(kind);
+            world.run.write(file, "").expect("a file");
             assert_eq!(next(&world, &Ok(Entry::Mine)).1, [""; 0]);
         }
+    }
+
+    #[test]
+    fn a_project_whose_repair_was_given_up_is_left_and_no_other() {
+        let world = world(ForgeKind::GitHub);
+        world.run.write("red-main-left", "x/one\n").expect("left");
+        assert_eq!(next(&world, &Ok(Entry::Mine)).1, ["x/two"]);
     }
 }

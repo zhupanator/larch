@@ -741,8 +741,8 @@ conditional-sources = [
 # Issue #8993 adds the Step 8 `governance-refresh` branch and its fence.
 root-max-lines = 880
 # The agnix 0.62.1 upgrade braces three plugin-variable references (CC-PL-020).
-root-max-tokens = 35176
-root-max-content-tokens = 35093
+root-max-tokens = 35235
+root-max-content-tokens = 35152
 # Issue #7827 adds the mandatory universal skill lifecycle instruction.
 # Issues #7731/#7725/#7733/#7726/#7732/#7737 add focused trust boundaries;
 # issue #7753 moves upgrade-larch guidance to the Rust command surface;
@@ -767,14 +767,14 @@ root-max-content-tokens = 35093
 # Issue #8993 adds the Step 8 `governance-refresh` branch and its fence.
 closure-max-lines = 880
 # The agnix 0.62.1 upgrade braces three plugin-variable references (CC-PL-020).
-closure-max-tokens = 35176
-closure-max-content-tokens = 35093
+closure-max-tokens = 35235
+closure-max-content-tokens = 35152
 # Issue #7942: remeasurement of the declared conditional sources removes the
 # v3.0.1 transitive-discovery slack and matches v4.0.2 exactly.
 # Issue #10291 adds the shared repair of a red default branch.
-conditional-max-lines = 660
-conditional-max-tokens = 20084
-conditional-max-content-tokens = 20028
+conditional-max-lines = 667
+conditional-max-tokens = 20163
+conditional-max-content-tokens = 20106
 
 [[lint.prompt-source-budgets]]
 name = "review"

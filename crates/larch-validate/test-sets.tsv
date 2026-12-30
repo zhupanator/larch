@@ -661,12 +661,11 @@ larch-cli/larch	implement_epic_commands::tests::review_cli::review_cli_tests::an
 larch-cli/larch	implement_epic_commands::tests::review_cli::review_cli_tests::an_unwritable_writer_record_keeps_the_session_for_the_retry	pr	0.29 s of processor time
 larch-cli/larch	implement_epic_commands::tests::review_cli::review_cli_tests::another_sessions_answer_is_set_aside	pr	0.69 s of processor time
 larch-cli/larch	implement_epic_commands::tests::review_cli::review_cli_tests::each_call_has_only_its_own_clis_key	mac	a likely mistake: which key a program gets
-larch-cli/larch	implement_epic_commands::tests::review_cli::review_cli_tests::every_fault_of_a_check_fails_and_the_retry_is_written	pr	2.20 s of processor time
-larch-cli/larch	implement_epic_commands::tests::review_cli::review_cli_tests::every_fault_of_an_answer_fails_the_call_for_a_retry	pr	1.34 s of processor time
 larch-cli/larch	implement_epic_commands::tests::review_cli::review_cli_tests::of_two_first_calls_one_session_is_kept	pr	0.55 s of processor time
 larch-cli/larch	implement_epic_commands::tests::review_cli::review_cli_tests::one_contested_item_settles_in_its_first_round	pr	0.35 s of processor time
 larch-cli/larch	implement_epic_commands::tests::review_cli::review_cli_tests::opus_reviews_a_step_when_codex_and_sonnet_are_out	pr	1.41 s of processor time
 larch-cli/larch	implement_epic_commands::tests::review_cli::review_cli_tests::overlapping_resumes_are_kept_apart_and_counted_once	pr	0.51 s of processor time
+larch-cli/larch	implement_epic_commands::tests::review_cli::review_cli_tests::prepared::prepared_tests::a_prepared_review_is_what_its_calls_leave	pr	0.9 s of processor time
 larch-cli/larch	implement_epic_commands::tests::review_cli::review_cli_tests::sorting::sorting_tests::a_call_cut_off_in_a_passed_round_spends_no_attempt	pr	0.36 s of processor time
 larch-cli/larch	implement_epic_commands::tests::review_cli::review_cli_tests::sorting::sorting_tests::a_check_cut_off_after_its_usage_row_is_merged	pr	0.81 s of processor time
 larch-cli/larch	implement_epic_commands::tests::review_cli::review_cli_tests::sorting::sorting_tests::a_check_waits_for_each_checker_or_its_substitute	pr	0.51 s of processor time
@@ -865,6 +864,7 @@ larch-cli/larch	patch_commands::tests::patch_commands_tests::an_unfit_source_is_
 larch-cli/larch	patch_commands::tests::patch_commands_tests::an_unusable_copy_is_named_before_a_new_one_is_compiled	pr	0.43 s of processor time
 larch-cli/larch	patch_commands::tests::patch_commands_tests::an_unusable_copy_of_another_source_stays_and_blocks_no_build	pr	0.43 s of processor time
 larch-cli/larch	patch_commands::tests::patch_commands_tests::files_that_are_not_in_the_source_commit_never_reach_a_copy	pr	0.28 s of processor time
+larch-cli/larch	patch_commands::tests::patch_commands_tests::only_larchs_own_repository_says_what_is_merged	mac	cheap in a whole run, where other tests share its setup
 larch-cli/larch	patch_commands::tests::patch_commands_tests::the_same_source_is_built_once	pr	0.26 s of processor time
 larch-cli/larch	patch_commands::tests::patch_commands_tests::use_prints_the_exact_call_and_what_to_read_or_restart_for	pr	0.25 s of processor time
 larch-cli/larch	patch_commands::tests::patch_commands_tests::use_refuses_a_file_that_is_changed_missing_extra_or_linked	mac	links and modes on the file system of macOS

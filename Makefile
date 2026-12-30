@@ -86,7 +86,8 @@ rust-clippy-binary:
 # Build the driver that runs /release from this checkout. It is never shipped, so
 # larch's own crates skip optimization; that is most of the compile time. The
 # dependencies keep the release settings and so stay shared with other release
-# builds. The old executable goes first: a failed build must leave none to run.
+# builds. The old executable goes first: a failed build must leave none to run. So a
+# second build here takes the driver from a release that runs in this checkout.
 #
 # rustc gets 8 threads for larch's own crates, which about halves the build. They are
 # an unstable part of rustc, as in `make validate`, see `in_parallel` in

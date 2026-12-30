@@ -13,8 +13,8 @@ use std::{
 };
 
 use larch_adapters::{
-    AddRequest, CheckoutRequest, CommitMessage, CommitRequest, GitPath, GitRef, GixRepository,
-    WorktreePath, WorktreeRequest, runtime::Cancellation,
+    AddRequest, CheckoutRequest, CommitMessage, CommitRequest, GitCliError, GitPath, GitRef,
+    GixRepository, WorktreePath, WorktreeRequest, runtime::Cancellation,
 };
 use larch_core::{
     GitHubRepositoryRef, RELEASE_REPOSITORY, RepositoryRead as _, Revision, SafeText,
@@ -327,11 +327,15 @@ pub fn driver_source(commit: &str) -> Step {
     }
     let target = GitRef::new(commit).map_err(|error| error.to_string())?;
     git.runtime
-        .block_on(
-            git.git_cli()
-                .checkout(CheckoutRequest::Detach { target }, &git.cancellation),
-        )
-        .map_err(|error| error.to_string())?;
+        .block_on(git.git_cli().checkout(
+            CheckoutRequest::DetachKeepingIgnored { target },
+            &git.cancellation,
+        ))
+        .map_err(|error| match &error {
+            // Git names the files that are in the way.
+            GitCliError::Failed(result) => format!("{error}: {}", result.safe_stderr()),
+            _ => error.to_string(),
+        })?;
     require_committed_source(&checkout.root)?;
     let built = without_credentials(Command::new("make"), Needs::Nothing) // lint-subprocess-via-runner: ok the Makefile owns how the driver is built
         .args(["--silent", "release-driver"])

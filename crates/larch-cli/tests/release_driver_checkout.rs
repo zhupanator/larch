@@ -812,6 +812,17 @@ fn the_driver_is_never_built_from_uncommitted_or_unmerged_source() {
     refuse(&release.head(), "not a commit of origin/main");
     git(&release.checkout, &["reset", "-q", "--hard", &head]);
 
+    // The release has a file of a name that is ignored here.
+    let ignored = release.checkout.join(MERGED.0);
+    let exclude = release.checkout.join(".git/info/exclude");
+    write(&exclude, MERGED.0, 0o644);
+    fs::write(&ignored, "mine").expect("ignored file");
+    refuse(&release.release_sha, MERGED.0);
+    assert_eq!(release.head(), head);
+    assert_eq!(fs::read_to_string(&ignored).expect("kept"), "mine");
+    fs::remove_file(&ignored).expect("remove");
+    fs::remove_file(&exclude).expect("remove");
+
     // A hook of the checkout can add source too.
     let hook = release.root.join("hooks/post-checkout");
     write_program(&hook, "#!/bin/sh\ntouch generated.rs\n");
@@ -1109,10 +1120,13 @@ fn a_resumed_release_is_told_to_keep_its_source_and_its_lifecycle() {
     let skill = fs::read_to_string(workspace().join(".claude/skills/release/SKILL.md"))
         .expect("release skill");
     let words = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
-    let (_, rest) = skill.split_once("\n## Driver source\n").expect("section");
+    let (before, rest) = skill.split_once("\n## Driver source\n").expect("section");
+    let alone = "A checkout serves one `/release` at a time.";
+    assert!(words(before).contains(alone), "{alone}");
     let (source, steps) = rest.split_once("\n## ").expect("next section");
     let (source, steps) = (words(source), words(steps));
     for rule in [
+        "run `git checkout --no-overwrite-ignore --detach \"$DRIVER_SOURCE\"` first.",
         "If the driver itself is at fault, merge the fix and use that `main` commit instead.",
         "A session that resumes a run which has not ended keeps that run's lifecycle: after `DRIVER_READY` it goes on with the kept `CONTEXT_FILE`, its `RUN_ID`, and its repository root, and starts no other.",
         "only when that run has ended or its context file is lost.",

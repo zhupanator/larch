@@ -17,6 +17,10 @@ use larch_core::{
 use crate::programs::Programs;
 use crate::{git_command_runtime::GitCommandRuntime, github_repository_resolution};
 
+/// What was fetched as `origin`'s `main`. A tag or a local branch can have the
+/// short name `origin/main`, and Git would take that first.
+pub const ORIGIN_MAIN: &str = "refs/remotes/origin/main";
+
 pub struct ProductionReleaseServices {
     pub(crate) runtime: LarchRuntime,
     pub(crate) cancellation: Cancellation,

@@ -13,8 +13,6 @@ use larch_core::{
 
 use crate::{release_common, release_stage};
 
-const ORIGIN_MAIN: &str = "origin/main";
-
 /// The branch that `.claude-plugin/marketplace.json` pins the installed plugin
 /// projection to with its `git-subdir` `ref` field.
 ///
@@ -289,7 +287,7 @@ fn finish_with(
     if parents.first().map(String::as_str) != Some(merged_commit) {
         return Err("release candidate PR is not merged at the tagged commit".to_owned());
     }
-    if !services.is_ancestor(merged_commit, ORIGIN_MAIN)? {
+    if !services.is_ancestor(merged_commit, release_common::ORIGIN_MAIN)? {
         return Err("tagged release candidate is not an ancestor of origin/main".to_owned());
     }
     if services.plugin_version_at(merged_commit)? != version {
@@ -686,7 +684,9 @@ mod tests {
                 (PRIOR_PIN, SOURCE) => Ok(self.pin_fast_forward),
                 (SOURCE, NEWER_PIN) => Ok(true),
                 (SOURCE, _) | (NEWER_PIN | SIBLING_PIN, SOURCE) => Ok(false),
-                _ => Ok(self.ancestor),
+                // A local branch can have the short name.
+                (_, "refs/remotes/origin/main") => Ok(self.ancestor),
+                asked => Err(format!("unexpected ancestry question {asked:?}")),
             }
         }
         fn plugin_version_at(&self, _revision: &str) -> Result<String, String> {

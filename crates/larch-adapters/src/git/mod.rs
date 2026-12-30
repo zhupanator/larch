@@ -1198,6 +1198,12 @@ mod tests {
             },
             &["checkout", "--detach", "HEAD"],
         );
+        assert_argv(
+            &CheckoutRequest::DetachKeepingIgnored {
+                target: GitRef::new("HEAD").unwrap(),
+            },
+            &["checkout", "--no-overwrite-ignore", "--detach", "HEAD"],
+        );
         assert!(
             CheckoutRequest::Branch {
                 create: false,

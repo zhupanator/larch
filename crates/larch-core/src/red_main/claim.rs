@@ -637,6 +637,18 @@ pub fn decide(claim: &Claim, reading: Reading<'_>, me: &Me<'_>) -> Decision {
     if mine {
         next.owner = Some(me.owner());
     }
+    // Where a workflow has no run any more, nothing can prove a repair, so its
+    // failures end without a proof once nobody keeps the record.
+    let mut unproven = Vec::new();
+    if let Reading::Green(proofs) = reading
+        && free
+    {
+        let is_lost = |one: &mut Incident| {
+            let mut names = one.workflows.keys();
+            names.any(|name| !proofs.contains_key(name))
+        };
+        unproven.extend(next.incidents.extract_if(.., is_lost));
+    }
     // A run that is tried again says nothing before it ends, and an older one
     // nothing about a failure that was seen since.
     let decides = match reading {
@@ -649,7 +661,7 @@ pub fn decide(claim: &Claim, reading: Reading<'_>, me: &Me<'_>) -> Decision {
     // Nor does a run say anything about a repair that it doesn't contain.
     let contains = |commit: &str| match reading {
         Reading::Green(proofs) => {
-            let mut repaired = claim.incidents.iter().filter(|one| one.in_repair);
+            let mut repaired = next.incidents.iter().filter(|one| one.in_repair);
             proofs
                 .values()
                 .any(|proof| proof.contained.contains(commit))
@@ -679,24 +691,7 @@ pub fn decide(claim: &Claim, reading: Reading<'_>, me: &Me<'_>) -> Decision {
     {
         next.add(red, keys, contained, me.incident);
     }
-    // Where a workflow has no run any more, nothing proves the repair, so a
-    // record that nobody keeps ends without a proof.
-    let is_lost = |incident: &Incident| {
-        let mut names = incident.workflows.keys();
-        matches!(reading, Reading::Green(proofs) if names.any(|name| !proofs.contains_key(name)))
-    };
-    if free
-        && matches!(next.repair, Repair::Verifying { .. })
-        && next
-            .incidents
-            .iter()
-            .any(|one| one.in_repair && is_lost(one))
-    {
-        next.repair = Repair::Working;
-        next.renew_branch();
-    }
     let mut resolved = Vec::new();
-    let mut unproven = Vec::new();
     let held = if mine { Answer::Mine } else { Answer::Claimed };
     let answer = match (&mut next.repair, reading) {
         (Repair::Verifying { .. }, _) if mine => Answer::Verifying,
@@ -732,13 +727,11 @@ pub fn decide(claim: &Claim, reading: Reading<'_>, me: &Me<'_>) -> Decision {
                 })
                 .collect();
             // A living owner goes on with the others that can be proven.
-            unproven = next
-                .incidents
-                .extract_if(.., |incident| {
-                    (free && (incident.merge_commits.is_empty() || is_lost(incident)))
-                        || ((free || verified) && incident.is_beyond_proof())
-                })
-                .collect();
+            let ended = next.incidents.extract_if(.., |incident| {
+                (free && incident.merge_commits.is_empty())
+                    || ((free || verified) && incident.is_beyond_proof())
+            });
+            unproven.extend(ended);
             if free || (next.incidents.is_empty() && (verified || !resolved.is_empty())) {
                 next.owner = None;
                 next.repair = Repair::Working;
@@ -851,6 +844,34 @@ mod tests {
                 assert_eq!(later.answer, Answer::Green);
                 assert_eq!(later.record.expect("a record").owner, None);
             }
+        }
+    }
+
+    #[test]
+    fn a_workflow_that_is_gone_takes_no_proof_from_another() {
+        let mut claim = claimed();
+        let seen = claim.incidents[0].seen;
+        claim.incidents[0].in_repair = true;
+        let mut lost = claim.incidents[0].clone();
+        lost.id = B.to_owned();
+        lost.workflows = BTreeMap::from([("Second".to_owned(), seen)]);
+        claim.incidents.push(lost);
+        claim.repair = Repair::Verifying {
+            merge_commit: FIX.to_owned(),
+        };
+        for has_fix in [false, true] {
+            let proof = Proof {
+                seen: Seen { run: 8, attempt: 1 },
+                retried: false,
+                contained: has_fix.then(|| FIX.to_owned()).into_iter().collect(),
+            };
+            let proofs = BTreeMap::from([("CI".to_owned(), proof)]);
+            let green = super::decide(&claim, super::Reading::Green(&proofs), &me(B, 500));
+            assert_eq!(green.unproven, claim.incidents[1..]);
+            assert_eq!(green.resolved.len(), usize::from(has_fix));
+            let next = green.record.expect("a record");
+            assert_eq!(next.incidents.is_empty(), has_fix);
+            assert_eq!(next.repair == Repair::Working, has_fix);
         }
     }
 

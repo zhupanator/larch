@@ -124,12 +124,26 @@ impl Digest {
     }
 }
 
-/// The one review a record belongs to: a child's, or one cycle of an epic's.
+/// The one review a record belongs to: a child's, a cycle of an epic's, or a
+/// check after a cycle's searches. A check spends no round of a search, and its
+/// claims are its own.
 #[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub enum Unit {
-    Child { step: String },
-    Epic { cycle: u8 },
+    Child {
+        step: String,
+    },
+    Epic {
+        cycle: u8,
+    },
+    /// The check of a cycle's repairs.
+    Repairs {
+        cycle: u8,
+    },
+    /// The checks of the epic's resolution, after its last cycle.
+    Resolution,
+    /// The check of what landed late, before the epic closes.
+    Closing,
 }
 
 /// A round of the review of one unit of `subject`.
@@ -163,8 +177,8 @@ impl Place {
             Unit::Child { step } if !is_token(step) => {
                 return Err(format!("`{step}` is no step's name"));
             }
-            Unit::Child { .. } => {}
-            Unit::Epic { cycle } => within("cycle", *cycle)?,
+            Unit::Child { .. } | Unit::Resolution | Unit::Closing => {}
+            Unit::Epic { cycle } | Unit::Repairs { cycle } => within("cycle", *cycle)?,
         }
         within("round", self.round)
     }
@@ -181,6 +195,9 @@ impl fmt::Display for Place {
         match &self.unit {
             Unit::Child { step } => write!(f, "step {step}")?,
             Unit::Epic { cycle } => write!(f, "cycle {cycle}")?,
+            Unit::Repairs { cycle } => write!(f, "the repairs of cycle {cycle}")?,
+            Unit::Resolution => f.write_str("the resolution")?,
+            Unit::Closing => f.write_str("the closing")?,
         }
         write!(f, " of {}, round {}", self.subject, self.round)
     }
@@ -224,6 +241,27 @@ pub struct FindingRef {
 pub struct ClaimRef {
     pub place: Place,
     pub claim: ClaimId,
+}
+
+/// What a reviewer of an epic has to examine.
+#[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub enum Obligation {
+    /// By its name in the epic's inventory of requirements.
+    Requirement(String),
+    Interface(String),
+    /// What an earlier review handed on.
+    Carried(ItemId),
+}
+
+impl Obligation {
+    pub(super) fn check(&self) -> Result<(), String> {
+        match self {
+            Self::Requirement(name) => filled("coverage", "requirement", name),
+            Self::Interface(name) => filled("coverage", "interface", name),
+            Self::Carried(_) => Ok(()),
+        }
+    }
 }
 
 /// What a piece of evidence is.

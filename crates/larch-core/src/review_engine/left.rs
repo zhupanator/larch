@@ -4,8 +4,8 @@ use super::{
     record::Record,
     settled::Disagreement,
     subject::{
-        Assignment, Commit, Digest, Evidence, ItemId, Party, Place, Severity, check_evidence,
-        distinct, filled,
+        Assignment, Commit, Digest, Evidence, ItemId, Obligation, Party, Place, Severity,
+        check_evidence, distinct, filled,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -88,6 +88,8 @@ pub struct Open {
 pub struct Gap {
     pub reviewer: Party,
     pub assignment: Assignment,
+    /// What stays unexamined; the whole assignment when nothing is named.
+    pub what: Option<Obligation>,
     pub why: String,
 }
 
@@ -105,6 +107,11 @@ impl Left {
 impl Record for Left {
     const KIND: &'static str = "review-left";
     const VERSION: u32 = 1;
+    type Id = Place;
+
+    fn id(&self) -> Place {
+        self.place.clone()
+    }
 
     fn place(&self) -> &Place {
         &self.place
@@ -129,10 +136,15 @@ impl Record for Left {
         }
         distinct(
             "a gap",
-            self.gaps.iter().map(|it| (&it.reviewer, &it.assignment)),
+            self.gaps
+                .iter()
+                .map(|it| (&it.reviewer, &it.assignment, &it.what)),
         )?;
-        self.gaps
-            .iter()
-            .try_for_each(|gap| filled(&format!("{}'s gap", gap.reviewer), "reason", &gap.why))
+        self.gaps.iter().try_for_each(|gap| {
+            if let Some(what) = &gap.what {
+                what.check()?;
+            }
+            filled(&format!("{}'s gap", gap.reviewer), "reason", &gap.why)
+        })
     }
 }

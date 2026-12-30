@@ -8,7 +8,10 @@
 use super::{
     call::{CallId, Duty},
     record::Record,
-    subject::{ClaimId, FindingRef, Place, Revision, distinct, filled},
+    subject::{
+        Assignment, ClaimId, Evidence, FindingRef, Obligation, Party, Place, Revision,
+        check_evidence, distinct, filled,
+    },
 };
 use crate::implement_epic::sorting::Decision;
 use serde::{Deserialize, Serialize};
@@ -24,8 +27,31 @@ pub struct Inventory {
     /// The searches and checks that answered. Without one, no claim is no
     /// clean round.
     pub answered: Vec<CallId>,
+    /// Who examined what in an epic's review. None in a child's, where each
+    /// reviewer reads the whole change.
+    pub coverage: Vec<Coverage>,
     pub claims: Vec<Claim>,
     pub sorting: Sorting,
+}
+
+/// One obligation of one reviewer, and what came of it.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Coverage {
+    pub what: Obligation,
+    pub reviewer: Party,
+    pub assignment: Assignment,
+    pub result: Examined,
+}
+
+/// Whether an obligation was examined.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub enum Examined {
+    /// In an answered call, on this evidence.
+    Yes { evidence: Vec<Evidence> },
+    /// Where the reviewer looked and what is missing, or why no answer came.
+    No { why: String },
 }
 
 /// Findings of one place and one failure text.
@@ -132,9 +158,43 @@ fn check_calls(
     })
 }
 
+impl Inventory {
+    fn check_coverage(&self) -> Result<(), String> {
+        distinct(
+            "an obligation of one reviewer",
+            self.coverage
+                .iter()
+                .map(|it| (&it.what, &it.reviewer, &it.assignment)),
+        )?;
+        self.coverage.iter().try_for_each(|one| {
+            one.what.check()?;
+            let what = format!("{}'s coverage", one.reviewer);
+            match &one.result {
+                Examined::No { why } => filled(&what, "reason", why),
+                Examined::Yes { evidence } => {
+                    check_evidence(&what, evidence, true)?;
+                    let own = |call: &CallId| {
+                        call.reviewer == one.reviewer && call.assignment == one.assignment
+                    };
+                    if self.answered.iter().any(own) {
+                        Ok(())
+                    } else {
+                        Err(format!("{what} has no answered call"))
+                    }
+                }
+            }
+        })
+    }
+}
+
 impl Record for Inventory {
     const KIND: &'static str = "review-claims";
     const VERSION: u32 = 1;
+    type Id = Place;
+
+    fn id(&self) -> Place {
+        self.place.clone()
+    }
 
     fn place(&self) -> &Place {
         &self.place
@@ -151,6 +211,7 @@ impl Record for Inventory {
             &[Duty::Search, Duty::Check],
             true,
         )?;
+        self.check_coverage()?;
         distinct("a claim", self.claims.iter().map(|claim| &claim.id))?;
         for claim in &self.claims {
             let what = format!("claim {}", claim.id);

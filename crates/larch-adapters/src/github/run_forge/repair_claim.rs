@@ -5,32 +5,14 @@
 //! points where the writer read it, so of two writers one wins.
 
 use super::{GitHubRunForge, Method, compare_path, failure, success, text};
-use larch_core::implement_epic::forge::{Failure, FailureKind};
+use larch_core::{
+    implement_epic::forge::{Failure, FailureKind},
+    red_main::claim::{ClaimWrite, StoredClaim},
+};
 use serde_json::{Value, json};
 
 /// Where the record is. Gone while main is green and nobody repairs.
 pub const CLAIM_REF: &str = "refs/larch-repair/v1";
-
-/// The record as read.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct StoredClaim {
-    /// The commit that a change must still find.
-    pub commit: String,
-    pub text: String,
-}
-
-/// What became of a change of the record.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum ClaimWrite {
-    Written,
-    /// Somebody else changed it first. Read it again.
-    Lost,
-    /// It was removed, but GitHub didn't say by whose change. What the caller
-    /// does after a removal must bear being done twice.
-    Gone,
-    /// This login may not write to the repository.
-    Refused(String),
-}
 
 impl GitHubRunForge<'_> {
     /// Read the record, `None` when there is none.

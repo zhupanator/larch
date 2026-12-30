@@ -63,5 +63,6 @@ runs:
           printf '::warning::the toolchain did not arrive whole beside the other steps; installing it again\n'
           bash "$RUNNER_TEMP/rust-toolchain.sh" again
           whole
+          printf '0\n' > "$RUNNER_TEMP/rust-toolchain.status"
         fi
         printf 'RUSTUP_AUTO_INSTALL=1\n' >> "$GITHUB_ENV"

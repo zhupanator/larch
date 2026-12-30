@@ -101,8 +101,8 @@ fn failed_test(line: &str, after_summary: bool) -> Option<(String, bool)> {
 ///
 /// A job without a failed test in its log counts as a whole. So does each job
 /// when there are more tests than are kept, and a job about secrets, whose log
-/// isn't read. A job that only repeats the failure of others, by its log or by
-/// a name in `-gate`, counts when it is alone.
+/// isn't read. A job whose log only repeats the failure of others counts when
+/// it is alone.
 #[must_use]
 pub fn failure_keys(failed_jobs: &[String], log: &str) -> BTreeSet<FailureKey> {
     let mut steps: BTreeMap<(&str, &str), StepTests> = BTreeMap::new();
@@ -160,15 +160,14 @@ pub fn failure_keys(failed_jobs: &[String], log: &str) -> BTreeSet<FailureKey> {
                     .is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
         })
     };
-    let repeats = |gate: &str| {
-        let mut own = errors.iter().filter(|((job, _), _)| *job == gate);
+    let gate = |gate: &String| {
+        let mut own = errors.iter().filter(|((job, _), _)| job == gate);
         let needs = own.next().and_then(|((_, step), messages)| {
             github_reported_needs(&[(*step).to_owned()], messages)
         });
         own.next().is_none()
             && needs.is_some_and(|needs| needs.iter().all(|need| failed(need, gate)))
     };
-    let gate = |job: &String| job.ends_with("-gate") || repeats(job);
     let only_gates = failed_jobs.iter().all(gate);
     for job in failed_jobs.iter().filter(|job| only_gates || !gate(job)) {
         if !keys.iter().any(|key| &key.job == job) {
@@ -383,7 +382,6 @@ mod tests {
             "cut short",
             "doc",
             "harnesses",
-            "rust-gate",
         ]
         .map(str::to_owned);
 
@@ -403,11 +401,6 @@ mod tests {
                 key("doc", "src/lib.rs - doc (line 3)"),
                 key("harnesses", "test-plan"),
             ]
-        );
-        let gate = ["rust-gate".to_owned()];
-        assert_eq!(
-            failure_keys(&gate, "").into_iter().collect::<Vec<_>>(),
-            [key("rust-gate", "*")]
         );
     }
 

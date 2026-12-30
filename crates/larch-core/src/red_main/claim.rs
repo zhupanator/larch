@@ -122,13 +122,13 @@ pub struct Incident {
     pub seen: Seen,
     pub first_red: String,
     pub last_green: Option<String>,
-    /// The run with which it began.
+    /// The oldest run with it.
     pub began: u64,
     /// The change that the owner makes is for it too. The owner sets this when
     /// the change is ready; what fails later isn't repaired by it.
     pub in_repair: bool,
-    /// Its merged repairs since it was last seen in a run that contains them.
-    /// Only a run with all proves it.
+    /// Its merged repairs. A run with all proves it if it is green, and proves
+    /// them wrong if the failure is in it again.
     pub merge_commits: Vec<String>,
 }
 
@@ -190,8 +190,11 @@ impl Incident {
         self.failures.iter().any(|own| own.meets(failure))
     }
 
-    /// Add `more`. Too many failures become their jobs, too many jobs one.
-    fn join(&mut self, more: impl IntoIterator<Item = Failure>) {
+    /// Add `more` failures, for which no repair was made. Too many become their
+    /// jobs, too many jobs one.
+    fn join(&mut self, more: Vec<Failure>) {
+        self.in_repair = false;
+        self.merge_commits.clear();
         self.failures.extend(more);
         if self.failures.len() > MAX_FAILURE_KEYS {
             let mut jobs = BTreeSet::new();
@@ -204,6 +207,11 @@ impl Incident {
         if self.failures.len() > MAX_FAILURE_KEYS {
             self.failures = vec![Failure::from(&FailureKey::any())];
         }
+    }
+
+    fn see(&mut self, seen: Seen) {
+        self.seen = self.seen.max(seen);
+        self.began = self.began.min(seen.run);
     }
 
     fn add_merge(&mut self, commit: &str) {
@@ -327,8 +335,8 @@ impl Claim {
     ///
     /// A new test joins the oldest incident that it meets. Those that meet none
     /// become one new incident. A job that names no test says nothing new of an
-    /// incident that it meets. A run that fails with the repairs in it proves
-    /// that they were none.
+    /// incident that it meets. In doubt an incident loses the proof of its
+    /// repair, so that its issue stays open.
     fn add(
         &mut self,
         red: &RedRun,
@@ -340,23 +348,25 @@ impl Claim {
         let mut unmet = Vec::new();
         for failure in keys.iter().map(Failure::from) {
             let known = |incident: &Incident| incident.failures.contains(&failure);
-            let is_new = failure.test != ANY && !self.incidents.iter().any(known);
-            let mut met = self
-                .incidents
-                .iter_mut()
-                .filter(|incident| incident.meets(&failure))
-                .peekable();
-            if met.peek().is_none() {
-                unmet.push(failure);
-                continue;
-            }
-            let mut joins = is_new.then(|| failure.clone());
-            for incident in met {
-                incident.seen = incident.seen.max(seen);
-                if red.is_final() && incident.is_contained(contained) {
+            let mut is_new = failure.test != ANY && !self.incidents.iter().any(known);
+            let mut is_met = false;
+            for incident in &mut self.incidents {
+                if !incident.meets(&failure) {
+                    continue;
+                }
+                is_met = true;
+                incident.see(seen);
+                // The whole job may have failed for another reason than its test.
+                let again = failure.test != ANY || incident.failures.contains(&failure);
+                if again && incident.is_contained(contained) {
                     incident.merge_commits.clear();
                 }
-                incident.join(joins.take());
+                if std::mem::take(&mut is_new) {
+                    incident.join(vec![failure.clone()]);
+                }
+            }
+            if !is_met {
+                unmet.push(failure);
             }
         }
         if unmet.is_empty() {
@@ -365,7 +375,7 @@ impl Claim {
         if self.incidents.len() >= MAX_INCIDENTS
             && let Some(last) = self.incidents.last_mut()
         {
-            last.seen = last.seen.max(seen);
+            last.see(seen);
             last.join(unmet);
             return;
         }
@@ -1000,59 +1010,88 @@ mod tests {
         assert_eq!(green.record.expect("kept").incidents.len(), 1);
     }
 
-    #[test]
-    fn a_failure_during_or_after_the_repair_is_not_proven_by_it() {
-        let all = BTreeSet::from([FIX]);
-        // Seen in the retry of the repair's own run, before that ended.
-        let mut retried = red();
-        retried.run.conclusion = None;
-        retried.run.status = "in_progress".to_owned();
+    /// What `test` failing in `run` makes of `claim`.
+    fn after(claim: &Claim, run: WorkflowRun, test: &str, contained: &[&str]) -> Claim {
+        let red = RedRun { run, ..red() };
         let keys = BTreeSet::from([FailureKey {
             job: "tests".to_owned(),
-            test: "z".to_owned(),
-            is_unique: true,
+            test: test.to_owned(),
+            is_unique: test != "*",
         }]);
         let reading = Reading::Red {
-            red: &retried,
+            red: &red,
             keys: &keys,
         };
-        let early = decide(&verifying(claimed(), FIX), reading, &all, &me(B, 1));
-        let early = early.record.expect("kept");
-        let late = on_red(&early, &["z"], &[FIX], &me(A, 1))
-            .record
-            .expect("red");
-        let green = decide(&late, GREEN, &all, &me(A, 2));
-        assert_eq!(green.resolved.len(), 1);
-        assert_eq!(green.answer, Answer::Mine);
+        let contained = contained.iter().copied().collect();
+        let next = decide(claim, reading, &contained, &me(A, 1)).record;
+        next.expect("changed")
+    }
 
-        // The same failure again, with the repair in the run.
-        let again = on_red(&verifying(claimed(), FIX), &["x"], &[FIX], &me(A, 1));
-        let again = again.record.expect("no repair");
-        let green = decide(&again, GREEN, &all, &me(A, 2));
-        assert_eq!((green.answer, green.resolved), (Answer::Mine, vec![]));
+    fn numbered(run: u64) -> WorkflowRun {
+        WorkflowRun {
+            database_id: run,
+            ..red().run
+        }
+    }
+
+    fn tried_again(run: u64, status: &str) -> WorkflowRun {
+        WorkflowRun {
+            status: status.to_owned(),
+            conclusion: (status == "completed").then(|| "cancelled".to_owned()),
+            attempt: 2,
+            ..numbered(run)
+        }
+    }
+
+    /// The failures that a green run with the repair closes.
+    fn closes(claim: &Claim, run: u64, attempt: u32, retried: bool) -> Vec<String> {
+        let reading = Reading::Green {
+            seen: Seen { run, attempt },
+            retried,
+        };
+        let green = decide(claim, reading, &BTreeSet::from([FIX]), &me(A, 2));
+        let all = green.resolved.iter().flat_map(|one| &one.failures);
+        all.map(Failure::display).collect()
     }
 
     #[test]
-    fn the_retry_of_a_later_run_closes_no_earlier_failure() {
-        let mut later = red();
-        later.run.database_id = 8;
-        let keys = BTreeSet::from([FailureKey {
-            job: "tests".to_owned(),
-            test: "*".to_owned(),
-            is_unique: false,
-        }]);
-        let reading = Reading::Red {
-            red: &later,
-            keys: &keys,
-        };
-        let seen = decide(&claimed(), reading, &BTreeSet::new(), &me(A, 1));
-        let claim = seen.record.expect("seen again");
-        let green = Reading::Green {
-            seen: Seen { run: 8, attempt: 2 },
-            retried: true,
-        };
-        let green = decide(&claim, green, &BTreeSet::new(), &me(A, 2));
-        assert_eq!((green.answer, green.resolved), (Answer::Mine, vec![]));
+    fn a_repair_proves_only_what_it_was_made_for() {
+        // Seen in the retry of the repair's own run, before that ends well.
+        let early = after(
+            &verifying(claimed(), FIX),
+            tried_again(8, "in_progress"),
+            "z",
+            &[FIX],
+        );
+        assert_eq!(closes(&early, 9, 1, false), ["tests: x"]);
+        // The failure is back with the repair in the run, tried again or not.
+        let merged = after(&verifying(claimed(), FIX), numbered(8), "z", &[FIX]);
+        assert_eq!(closes(&merged, 9, 1, false), ["tests: x"]);
+        for run in [numbered(9), tried_again(9, "completed")] {
+            let again = after(&merged, run, "x", &[FIX]);
+            assert_eq!(closes(&again, 10, 1, false), Vec::<String>::new());
+        }
+        // The whole job may have failed for another reason.
+        let whole = after(&merged, numbered(9), "*", &[FIX]);
+        assert_eq!(closes(&whole, 10, 1, false), ["tests: x"]);
+        // What an incident gets later is not repaired.
+        let mut full = merged;
+        full.incidents.swap(0, 1);
+        full.incidents
+            .splice(0..0, vec![full.incidents[0].clone(); 18]);
+        let over = after(&full, numbered(9), "new", &[FIX]);
+        assert_eq!(over.incidents.len(), 20);
+        assert_eq!(closes(&over, 10, 1, false), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_retry_closes_only_what_no_other_run_has_shown() {
+        let first = after(&Claim::default(), numbered(8), "*", &[]);
+        assert_eq!(closes(&first, 8, 2, true), ["tests"]);
+        let earlier = after(&first, numbered(7), "x", &[]);
+        assert_eq!(closes(&earlier, 8, 2, true), Vec::<String>::new());
+        let later = after(&claimed(), numbered(8), "*", &[]);
+        assert_eq!(closes(&later, 8, 2, true), Vec::<String>::new());
     }
 
     #[test]

@@ -242,13 +242,14 @@ fn a_required_rust_check_refuses_each_job_that_did_not_do_its_work() {
         ),
         ("rust-full-other-programs", "rust-full other programs"),
     ];
-    const FULL: [(&str, &str); 6] = [
+    const FULL: [(&str, &str); 7] = [
         ("rust-full-doctests", "rust-full doctests"),
         ("rust-full-shards", "rust-full shard"),
         ("rust-full-integration-shards", "rust-full integration shard"),
         ("rust-full-other-shards", "rust-full other shard"),
         ("rust-full-policy", "rust-full policy"),
         ("rust-full-whole-run-git", "rust-full whole-run-git"),
+        ("rust-full-report-programs", "rust-full report programs"),
     ];
     const OTHER: [(&str, &str); 2] = [
         ("rust-partial", "rust-partial"),
@@ -376,7 +377,7 @@ fn the_stored_git_data_is_compared_once_before_and_after_a_merge() {
         &[
             "      RUST_WHOLE_RUN_GIT_PARTS: \"3\"\n",
             "part <= RUST_WHOLE_RUN_GIT_PARTS",
-            "debug/store-git whole-run check \"$RUNNER_TEMP/whole-run-git.txt\"\n",
+            "\"$kit/store-git\" whole-run check \"$RUNNER_TEMP/whole-run-git.txt\"\n",
         ],
     );
     assert!(!read(AFTER_MERGE).contains("stored-git"));
@@ -395,6 +396,7 @@ fn the_shards_run_all_programs_that_this_run_built_and_one_report_holds_the_floo
     let programs = read(".github/actions/rust-test-programs/action.yaml");
     let shards = section(&workflow, "\n  rust-full-shards:");
     let coverage = section(&workflow, "\n  rust-coverage:");
+    let kept = section(&workflow, "\n  rust-full-report-programs:");
 
     // One fetch in 150 took minutes. Each has a limit, and the action fetches
     // again after a red one.
@@ -411,7 +413,7 @@ fn the_shards_run_all_programs_that_this_run_built_and_one_report_holds_the_floo
         2
     );
     // Another run's artifact needs a run ID and a token.
-    for text in [&programs, &shards, &coverage] {
+    for text in [&programs, &shards, &kept, &coverage] {
         assert!(!text.contains("run-id:") && !text.contains("github-token:"));
     }
     assert_contains_all(
@@ -448,17 +450,29 @@ fn the_shards_run_all_programs_that_this_run_built_and_one_report_holds_the_floo
         &coverage,
         &[
             "RUST_COVERAGE_MIN_LINES: \"88.000\"",
-            "programs: unit|integration|other\n",
             "sources=(policy)",
             "shard <= RUST_COVERAGE_SHARD_COUNT",
             "-eq \"${#sources[@]}\"",
-            "cargo llvm-cov report --ignore-filename-regex \"$RUST_COVERAGE_IGNORE_REGEX\"",
+            "test \"$(< \"$kit/commit\")\" = \"$GITHUB_SHA\"",
+            "\"$kit/bin/llvm-cov\" \"${arguments[@]}\") > \"$report\"",
             "::error::the coverage report has no line of %s",
             "LC_ALL=C awk -F: -v minimum=\"$RUST_COVERAGE_MIN_LINES\"",
             "malformed || found_records != hit_records || found == 0 || hit > found",
             "rate = 100 * hit / found",
             "if (rate < minimum)",
             "name: rust-coverage-lcov",
+        ],
+    );
+    // cargo-llvm-cov picks the programs of the report among all that the run built,
+    // and what is kept of them has to give the same report as the whole ones.
+    assert_contains_all(
+        &kept,
+        &[
+            "programs: unit|integration|other\n",
+            "cargo llvm-cov report --ignore-filename-regex \"$RUST_COVERAGE_IGNORE_REGEX\"",
+            "printf '%s\\n' \"$@\" > \"$KIT/arguments\"",
+            "cmp \"$RUNNER_TEMP/whole.info\" \"$RUNNER_TEMP/kept.info\"",
+            "printf '%s\\n' \"$GITHUB_SHA\" > \"$KIT/commit\"",
         ],
     );
 }
@@ -660,6 +674,8 @@ fn main_alone_saves_its_compile_state_and_compiles_like_a_pull_request() {
 fn only_the_main_publisher_saves_rust_dependency_caches() {
     let ci = read(".github/workflows/ci.yaml") + &read(AFTER_MERGE) + &read(COVERAGE_BUILD);
     let publisher = read(".github/workflows/main-cache-publication.yaml");
+    // Merges come faster than a new cache is made.
+    assert!(publisher.contains("  cancel-in-progress: false\n"));
     let coverage_action = read(".github/actions/rust-coverage/action.yaml");
 
     // Validation restores caches and never writes one.
@@ -1493,7 +1509,7 @@ fn the_merge_queue_alone_picks_who_produces_rust_caches() {
 }
 
 /// The jobs of `CI` that run on a push to main as on a pull request.
-const RUST_JOBS_OF_MAIN: [&str; 10] = [
+const RUST_JOBS_OF_MAIN: [&str; 11] = [
     "rust-full-unit-programs",
     "rust-full-integration-programs",
     "rust-full-other-programs",
@@ -1503,6 +1519,7 @@ const RUST_JOBS_OF_MAIN: [&str; 10] = [
     "rust-full-other-shards",
     "rust-full-whole-run-git",
     "rust-full-policy",
+    "rust-full-report-programs",
     "rust-coverage",
 ];
 
@@ -1706,7 +1723,7 @@ fn a_push_to_main_runs_all_tests_of_programs_built_from_nothing() {
     assert!(run.contains("--partition \"hash:$COVERAGE_SHARD_INDEX/$COVERAGE_SHARD_COUNT\""));
     assert_contains_all(&shards, &["programs: ${{ env.COVERAGE_PROGRAMS }}\n"]);
     let coverage = section(&ci, "\n  rust-coverage:");
-    for job in &RUST_JOBS_OF_MAIN[..9] {
+    for job in &RUST_JOBS_OF_MAIN[..10] {
         assert!(coverage.contains(&format!("needs.{job}.result")), "{job}");
     }
     let build = read(COVERAGE_BUILD);
@@ -1725,6 +1742,7 @@ fn the_toolchain_is_installed_beside_other_steps() {
         "rust-full-shards",
         "rust-full-whole-run-git",
         "rust-full-policy",
+        "rust-full-report-programs",
     ] {
         let job = section(&ci, &format!("\n  {id}:"));
         let (_, rest) = job.split_once(start).expect(id);

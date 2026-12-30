@@ -366,9 +366,6 @@ pub fn start_loop(
             why
         }
     })?;
-    if located.new_loop && blocks::read_block(&body, "state").is_none() {
-        ledger::refuse_old_beside(&located.dir, site.epic)?;
-    }
     let Located {
         dir,
         new_loop,

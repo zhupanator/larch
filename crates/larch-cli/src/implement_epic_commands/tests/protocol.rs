@@ -4,18 +4,18 @@
 //! an unreadable state block as a fault. On both forges.
 #[cfg(test)]
 mod protocol_tests {
-    use super::super::{World, block_on, lines, names};
+    use super::super::{World, block_on, lines, names, old_epics::old_epics_tests::tree};
     use crate::audit_epic_run_commands::audited::audited;
     use crate::implement_epic_commands::{
         ImplementEpicCommand, StartRunArgs,
         bindings::runs,
         checkpoint::{checkpoint, start_run},
-        refuse_protocol_one,
+        dispatch, refuse_protocol_one,
     };
     use larch_core::implement_epic::{
         blocks::{self, DurableState},
         forge::ForgeKind,
-        settings::protocol_1_refused,
+        settings::{pin_refused, protocol_1_refused},
         table::{StateTable, Step, StepKind},
     };
     use std::{fs, path::Path};
@@ -213,7 +213,8 @@ mod protocol_tests {
     ];
 
     /// Verbs that name a loop directory (`LOOP`).
-    const LOOP_VERBS: [&str; 6] = [
+    const LOOP_VERBS: [&str; 7] = [
+        "start-run --scratch x --epic acme/app#1 --session 1 --protocol 2 --session-id 20260101T000000Z-0001 --loop LOOP",
         "loop-end --loop LOOP",
         "loop-answer --loop LOOP --reference q1 --answer go",
         "loop-hold --loop LOOP --words hold",
@@ -237,13 +238,16 @@ mod protocol_tests {
         });
         let parsed = Line::try_parse_from(std::iter::once("implement-epic").chain(argv))
             .unwrap_or_else(|error| panic!("{line}: {error}"));
-        refuse_protocol_one(&parsed.verb)
+        let said = refuse_protocol_one(&parsed.verb);
+        if said.is_err() {
+            assert_eq!(dispatch(parsed.verb).map(drop), said, "{line}");
+        }
+        said
     }
 
-    /// Every verb on a run or loop directory of protocol 1, with its `1` or
-    /// with no `protocol` file as larch 58 left it, gives the one refusal;
-    /// one of protocol 2 whose file is lost, empty or damaged gives what is
-    /// wrong with it, never protocol 1's rules; and one of protocol 2 passes.
+    /// Every verb on a run or loop directory whose `protocol` file holds
+    /// something else than `2`, or is lost, gives the one refusal and changes
+    /// nothing; so does a verb of a run whose loop has such a file.
     #[test]
     fn every_verb_reads_the_pin_of_its_run_and_loop() {
         let world = world(ForgeKind::GitHub);
@@ -272,36 +276,30 @@ mod protocol_tests {
         };
         pin(Some("2\n"));
         all(&|_| Ok(()));
-        for text in [None, Some("1\n")] {
+        for (text, found) in [
+            (None, "is missing"),
+            (Some("1\n"), "holds `1`"),
+            (Some("x\n"), "holds `x`"),
+            (Some("\n"), "holds ``"),
+        ] {
             pin(text);
-            all(&|dir| Err(protocol_1_refused(&dir.display().to_string())));
+            let files = tree(world.scratch());
+            all(&|dir| Err(pin_refused(&dir.display().to_string(), found)));
+            assert_eq!(tree(world.scratch()), files);
         }
-        for text in ["", "\n", "x\n", "4\n"] {
-            pin(Some(text));
-            all(&|dir| {
-                Err(format!(
-                    "{}: `{}` is not a protocol (1 or 2)",
-                    dir.join("protocol").display(),
-                    text.trim()
-                ))
-            });
-        }
+        // A later larch's says which larch this is.
         pin(Some("3\n"));
         all(&|dir| runs().check(&dir.display().to_string(), 3));
-        pin(None);
-        fs::write(run.join("transcript"), "").expect("transcript");
-        fs::write(looped.join("sessions.tsv"), "").expect("ledger");
-        all(&|dir| {
-            let name = if dir == run {
-                "transcript"
-            } else {
-                "sessions.tsv"
-            };
-            Err(format!(
-                "{} is of protocol 2, as its {name} shows, and lost its `protocol` file: nothing was changed. Put the file back, with the one line `2`",
-                dir.display()
-            ))
-        });
+        pin(Some("\n"));
+        fs::write(run.join("protocol"), "2\n").expect("pin");
+        let pairs = format!("loop\t{}\nloop_id\tl\n", looped.display());
+        fs::write(run.join("run.tsv"), pairs).expect("run");
+        for line in RUN_VERBS {
+            let refused = pin_refused(&looped.display().to_string(), "holds ``");
+            assert_eq!(checked(line, run, &looped), Err(refused), "{line}");
+        }
+        // Processes are stopped whatever became of the loop.
+        assert_eq!(checked("stop-jobs --run RUN", run, &looped), Ok(()));
     }
 
     /// Larch 58's calls themselves: a run started without `--protocol 2`, and

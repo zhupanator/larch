@@ -1896,13 +1896,11 @@ fn dispatch(command: ImplementEpicCommand) -> Verb {
     round_names::in_result(step, dispatch_verb(command))
 }
 
-/// The protocol check before each command: a run or loop of protocol 1, a new
-/// run asked for it, and version 58's `round --dir` are refused before
-/// anything is read further or written. Verbs that name neither check the
-/// epic's own records, and `loop-start` and `loop-relocate` what they find.
-///
-/// # Errors
-/// That refusal, or what is wrong with the `protocol` file.
+/// The protocol check before each command, the one place that refuses for all
+/// of them, before anything is read further or written: a run, its loop or a
+/// loop whose `protocol` file holds none that this larch runs, a new run asked for protocol 1,
+/// and version 58's `round --dir`. `loop-start`, `loop-relocate` and `migrate`
+/// check the loop they find.
 fn refuse_protocol_one(command: &ImplementEpicCommand) -> Result<(), String> {
     use ImplementEpicCommand as C;
     let removed = |what: &str| Err(settings::protocol_1_refused(what));
@@ -1917,8 +1915,15 @@ fn refuse_protocol_one(command: &ImplementEpicCommand) -> Result<(), String> {
         return check_loop_pin(dir);
     }
     // A path that is no run directory is left to the verb to refuse.
-    match named_run(command).map(Run::open) {
-        Some(Ok(run)) => run.protocol().map(drop),
+    let Some(Ok(run)) = named_run(command).map(Run::open) else {
+        return Ok(());
+    };
+    check_pin(&run.dir)?;
+    // Processes are stopped whatever became of the loop.
+    match loop_driver::loop_dir_of(&run) {
+        Some(dir) if dir.join("epic").is_file() && !matches!(command, C::StopJobs(_)) => {
+            check_pin(&dir).map(drop)
+        }
         _ => Ok(()),
     }
 }
@@ -1927,6 +1932,7 @@ fn refuse_protocol_one(command: &ImplementEpicCommand) -> Result<(), String> {
 fn named_loop(command: &ImplementEpicCommand) -> Option<&Path> {
     use ImplementEpicCommand as C;
     match command {
+        C::StartRun(args) => args.loop_dir.as_deref(),
         C::LoopEnd(args) => Some(&args.dir),
         C::LoopAnswer(args) => Some(&args.dir),
         C::LoopGrant(args) => Some(&args.dir),
@@ -1939,95 +1945,37 @@ fn named_loop(command: &ImplementEpicCommand) -> Option<&Path> {
     }
 }
 
-/// Refuse the loop directory `dir` unless it is protocol 2's.
+/// Refuse the loop directory `dir` unless this larch runs its protocol.
 ///
 /// # Errors
 /// That refusal, for a directory that is no loop's too.
 fn check_loop_pin(dir: &Path) -> Result<(), String> {
-    match pin_of(dir)? {
-        Pin::At(_) => Ok(()),
-        Pin::One if dir.join("epic").is_file() => {
-            Err(settings::protocol_1_refused(&dir.display().to_string()))
-        }
-        Pin::One => Err(format!("{} is no loop directory", dir.display())),
-        Pin::New => Err(format!("{} holds no session of a loop", dir.display())),
+    if !dir.join("epic").is_file() {
+        return Err(format!("{} is no loop directory", dir.display()));
     }
+    check_pin(dir).map(drop)
 }
 
-/// What a run or loop directory's `protocol` file says it is.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Pin {
-    /// A protocol that this larch runs, 2 or newer.
-    At(u8),
-    /// Protocol 1's: its file says so, or it has none and no file that only
-    /// protocol 2 writes.
-    One,
-    /// A loop directory made ready for its first session, which pins it.
-    New,
-}
-
-/// The files that only a session or a run of protocol 2 has. Any one of them
-/// shows that a directory with no `protocol` file lost it.
-const PROTOCOL_TWO_FILES: [&str; 5] = [
-    ledger::LEDGER,
-    ledger::RUN_TSV,
-    "transcript",
-    unfinished::KEPT_HERE,
-    larch_core::implement_epic::draft::PARALLEL_TSV,
-];
-
-/// The files a loop's directory may have before its first session: the
-/// installation it keeps, and what the migration of its epic wrote.
-const NEW_LOOP_FILES: [&str; 2] = [
-    larch_core::implement_epic::installation::INSTALLATION_FILE,
-    "migration.md",
-];
-
-/// What larch says of the directory `dir` of protocol 2 with no `protocol`
-/// file, whose file `name` shows what it is.
-fn lost_pin(dir: &Path, name: &str) -> String {
-    format!(
-        "{} is of protocol 2, as its {name} shows, and lost its `protocol` file: nothing was changed. Put the file back, with the one line `2`",
-        dir.display()
-    )
-}
-
-/// What the `protocol` file of the run or loop directory `dir` pins it to.
+/// The protocol of the run or loop directory `dir`, which its `protocol` file
+/// holds.
 ///
 /// # Errors
-/// Refuses a file that holds no protocol or one this larch doesn't run, and a directory of protocol
-/// 2 that lost its file: it is damaged, and no older larch may take it for a
-/// run of protocol 1.
-pub fn pin_of(dir: &Path) -> Result<Pin, String> {
+/// Refuses one of a protocol that this larch doesn't run, or whose file is
+/// lost or damaged, and the file error.
+pub fn check_pin(dir: &Path) -> Result<u8, String> {
     let path = dir.join("protocol");
-    let has = |name: &str| dir.join(name).exists();
-    match fs::read_to_string(&path) {
+    let what = dir.display().to_string();
+    let found = match fs::read_to_string(&path) {
         Ok(text) => match settings::parse_protocol(&text) {
-            Some(protocol) if protocol::was_removed(protocol) => Ok(Pin::One),
-            Some(protocol) => {
-                bindings::runs().check(&dir.display().to_string(), protocol)?;
-                Ok(Pin::At(protocol))
+            Some(protocol) if !protocol::was_removed(protocol) => {
+                return bindings::runs().check(&what, protocol).map(|()| protocol);
             }
-            None => Err(format!(
-                "{}: `{}` is not a protocol (1 or 2)",
-                path.display(),
-                text.trim()
-            )),
+            _ => format!("holds `{}`", text.trim()),
         },
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-            Err(format!("{}: {error}", path.display()))
-        }
-        Err(_) => {
-            if let Some(name) = PROTOCOL_TWO_FILES.iter().find(|name| has(name)) {
-                return Err(lost_pin(dir, name));
-            }
-            Ok(if NEW_LOOP_FILES.iter().any(|name| has(name)) {
-                Pin::New
-            } else {
-                Pin::One
-            })
-        }
-    }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => "is missing".to_owned(),
+        Err(error) => return Err(format!("{}: {error}", path.display())),
+    };
+    Err(settings::pin_refused(&what, &found))
 }
 
 /// The run directory a verb names.
@@ -2550,16 +2498,9 @@ impl Run {
     /// The run's protocol from `<run>/protocol`.
     ///
     /// # Errors
-    /// Refuses a run of protocol 1, and as [`pin_of`].
+    /// As [`check_pin`].
     pub fn protocol(&self) -> Result<u8, String> {
-        match pin_of(&self.dir)? {
-            Pin::At(protocol) => Ok(protocol),
-            Pin::One => Err(settings::protocol_1_refused(
-                &self.dir.display().to_string(),
-            )),
-            // A run is given its installation after its pin.
-            Pin::New => Err(lost_pin(&self.dir, NEW_LOOP_FILES[0])),
-        }
+        check_pin(&self.dir)
     }
 
     /// The run's settings, read through [`bindings::env`]. Unit tests share

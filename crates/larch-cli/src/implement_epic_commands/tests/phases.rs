@@ -193,15 +193,6 @@ mod phases_tests {
                 refused(&looped, &[what, &version], || checkpoint(&looped, &run));
             }
 
-            // Larch 58's records, with their number and as it left them.
-            for old in ["Protocol: 1", ""] {
-                set_body(&looped, &three.replace("Protocol: 3", old));
-                let old = ["of protocol 1", "61.4.0"];
-                refused(&looped, &old, || looped.start_in_scratch());
-                refused(&looped, &old, || start_run_of(&looped, 1, id, 3));
-                refused(&looped, &old, || checkpoint(&looped, &run));
-            }
-
             // The epic says 3, and its loop, its run or the call says 2.
             set_body(&looped, &three);
             looped.start();

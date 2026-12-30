@@ -3,7 +3,6 @@
 //!
 //! Every function here is pure; the CLI owns the files and the clock.
 
-use super::looping::{SessionVerdict, parse_session};
 use sha2::{Digest, Sha256};
 use std::fmt::Write as _;
 
@@ -220,38 +219,6 @@ pub fn broke_before(rows: &[LedgerRow], at: usize) -> bool {
     at > 0 && rows[at - 1].verdict == BROKEN && rows[at - 1].loop_id == rows[at].loop_id
 }
 
-/// Whether a version-58 loop is still running.
-///
-/// It reads the newest session `n` in `sessions` (none when the ledger is
-/// empty), that session's hand-back text (none when the file is missing),
-/// whether the `broken` marker is there, and whether `answers.md` is
-/// non-empty.
-#[must_use]
-pub fn v58_running(
-    newest: Option<u32>,
-    handback: Option<&str>,
-    broken: bool,
-    answered: bool,
-) -> bool {
-    let Some(n) = newest else {
-        return false;
-    };
-    let Some(text) = handback else {
-        return true;
-    };
-    if text.trim().is_empty() {
-        return broken;
-    }
-    match parse_session(text, n) {
-        Ok(handback) => match handback.verdict {
-            SessionVerdict::Next => true,
-            SessionVerdict::Blocked => answered,
-            _ => false,
-        },
-        Err(_) => broken,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -364,53 +331,5 @@ mod tests {
         assert!(ledger_running(&rows, false, false));
         assert!(!broke_before(&rows, 2));
         assert!(broke_before(&rows, 1));
-    }
-
-    fn v58(verdict: &str, summary: &str) -> String {
-        format!(
-            "session: 3\nverdict: {verdict}\nrun: /r\ncontinuation: /c\nsummary: {summary}\nwhy: w\n"
-        )
-    }
-
-    #[test]
-    fn a_version_58_loop_runs_by_its_newest_hand_back() {
-        assert!(!v58_running(None, None, false, false));
-        assert!(v58_running(Some(3), None, false, false), "no hand-back yet");
-        assert!(v58_running(
-            Some(3),
-            Some(&v58("next", "none")),
-            false,
-            false
-        ));
-        assert!(!v58_running(
-            Some(3),
-            Some(&v58("blocked", "none")),
-            false,
-            false
-        ));
-        assert!(v58_running(
-            Some(3),
-            Some(&v58("blocked", "none")),
-            false,
-            true
-        ));
-        assert!(!v58_running(
-            Some(3),
-            Some(&v58("done", "/s")),
-            false,
-            false
-        ));
-        assert!(!v58_running(
-            Some(3),
-            Some(&v58("tripwire", "none")),
-            false,
-            true
-        ));
-        assert!(!v58_running(Some(3), Some("junk\n"), false, false));
-        assert!(
-            v58_running(Some(3), Some("junk\n"), true, false),
-            "a first break"
-        );
-        assert!(v58_running(Some(3), Some(""), true, false));
     }
 }

@@ -19,14 +19,13 @@
 //! newest owner handed back anything but `more`.
 
 use super::{
-    CleanArgs, Outcome, Pin, Run, Verb,
+    CleanArgs, Outcome, Run, Verb,
     attempts::newest_landing,
     binding::with_forge,
-    bindings,
+    bindings, check_pin,
     clone::{Git, changed_names, failed, git_ref},
     fixing, ledger,
     leftover::{self, Item},
-    pin_of,
     removing::{Entry, Opened},
     replying, reviewing, round_inputs,
 };
@@ -111,8 +110,7 @@ pub(super) fn scratch_roots(run: &Run) -> Vec<PathBuf> {
     if let Some(parent) = run.dir.parent() {
         let (mut siblings, _) = roots_in(parent, &run.epic());
         siblings.retain(|path| {
-            fs::canonicalize(path).is_ok_and(|real| real != own)
-                && matches!(pin_of(path), Ok(Pin::At(_)))
+            fs::canonicalize(path).is_ok_and(|real| real != own) && check_pin(path).is_ok()
         });
         roots.extend(siblings);
     }
@@ -1679,12 +1677,8 @@ pub(super) fn clean_at_end(dir: &Path, epic: &str) -> Vec<String> {
                 continue;
             }
         };
-        // Its clones are no other larch's to delete.
-        let foreign = match pin_of(root) {
-            Ok(Pin::At(_)) => None,
-            Ok(_) => Some("its run is of protocol 1".to_owned()),
-            Err(why) => Some(why),
-        };
+        // Nothing is deleted of a run of another protocol or a damaged pin.
+        let foreign = check_pin(root).err();
         for step in steps {
             let clones = match clones_under(root, &step) {
                 Ok(clones) => clones,

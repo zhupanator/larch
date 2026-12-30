@@ -91,11 +91,7 @@ fn agree(args: &StartRunArgs, body: &str) -> Result<(), String> {
     let runs = super::bindings::runs();
     runs.check("the run asked for", args.protocol)?;
     let recorded = blocks::check_protocol(body, &runs)?;
-    let pinned = args.loop_dir.as_deref().map(super::pin_of).transpose()?;
-    let pinned = match pinned {
-        Some(super::Pin::At(protocol)) => Some(protocol),
-        _ => None,
-    };
+    let pinned = args.loop_dir.as_deref().map(super::check_pin).transpose()?;
     runs.agreed(&[
         ("the epic's state block", recorded),
         ("its loop", pinned),

@@ -61,7 +61,7 @@ pub(super) fn put_back<R: Record>(read: &Evidence<R>) {
 /// Whether the loop directory `dir` is of a protocol this larch runs, with its
 /// ledger.
 pub(super) fn protocol_two(dir: &Path) -> bool {
-    matches!(super::pin_of(dir), Ok(super::Pin::At(_))) && dir.join(LEDGER).exists()
+    super::check_pin(dir).is_ok() && dir.join(LEDGER).exists()
 }
 
 /// Whether a session of the loop in `dir` runs now: the ledger's last line

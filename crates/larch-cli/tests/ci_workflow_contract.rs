@@ -232,7 +232,10 @@ fn a_required_rust_check_refuses_each_job_that_did_not_do_its_work() {
         ("rust-full-policy", "rust-full policy"),
         ("rust-full-whole-run-git", "rust-full whole-run-git"),
     ];
-    const OTHER: [(&str, &str); 2] = [("rust-partial", "rust-partial"), ("rust-skip", "rust-skip")];
+    const OTHER: [(&str, &str); 2] = [
+        ("rust-partial", "rust-partial"),
+        ("rust-skip", "rust-skip"),
+    ];
     let workflow = read(".github/workflows/ci.yaml");
     let own = |gate| match gate {
         "rust-gate" => &[("rust-lint", "rust-lint"), ("rust-deny", "rust-deny")][..],
@@ -261,10 +264,7 @@ fn a_required_rust_check_refuses_each_job_that_did_not_do_its_work() {
                     "rust-partial" => mode == "partial",
                     "rust-skip" => mode == "skip",
                     "rust-full-cache-candidates" => mode == "merge group",
-                    _ => {
-                        ["full", "merge group"].contains(&mode)
-                            || !FULL.iter().any(|(id, _)| *id == job)
-                    }
+                    _ => ["full", "merge group"].contains(&mode) || !FULL.iter().any(|(id, _)| *id == job),
                 };
                 if runs { "success" } else { "skipped" }.to_owned()
             };
@@ -310,16 +310,16 @@ fn the_required_rust_checks_always_run_and_name_the_job_that_failed() {
     let workflow = read(".github/workflows/ci.yaml");
     for (id, needle) in [
         ("rust-coverage", "    if: always()\n"),
-        (
-            "rust-gate",
-            "    if: always() && github.event_name != 'push'\n",
-        ),
+        ("rust-gate", "    if: always() && github.event_name != 'push'\n"),
         ("rust-coverage", "::error::rust-full shard result=%s"),
         ("rust-gate", "::error::${lane% *} result=${lane##* }"),
     ] {
         assert_contains_all(
             &section(&workflow, &format!("\n  {id}:")),
-            &[&format!("name: {id}\n"), needle],
+            &[
+                &format!("name: {id}\n"),
+                needle,
+            ],
         );
     }
     assert!(!section(&workflow, "\n  rust-gate:").contains("rust-coverage"));
@@ -368,9 +368,7 @@ fn the_shards_run_all_programs_that_this_run_built_and_one_report_holds_the_floo
 
     // One fetch in 150 took minutes. Each has a limit, and the action fetches
     // again after a red one.
-    let uses = workflow
-        .matches("uses: ./.github/actions/rust-test-programs\n")
-        .count();
+    let uses = workflow.matches("uses: ./.github/actions/rust-test-programs\n").count();
     assert_eq!(uses, 7);
     for text in [
         "        timeout-minutes: 1\n        continue-on-error: true\n        uses: actions/download-artifact@",
@@ -379,9 +377,7 @@ fn the_shards_run_all_programs_that_this_run_built_and_one_report_holds_the_floo
         assert_eq!(workflow.matches(text).count(), uses, "{text}");
     }
     assert_eq!(
-        programs
-            .matches("if: inputs.fetched != 'success'\n")
-            .count(),
+        programs.matches("if: inputs.fetched != 'success'\n").count(),
         2
     );
     // Another run's artifact needs a run ID and a token.
@@ -828,7 +824,10 @@ fn rust_dependency_cache_consumers_match_the_published_profile() {
             id.as_str()
         })
         .collect::<Vec<_>>();
-    assert_eq!(consumers, ["rust-lint", "build", "rust-lint"]);
+    assert_eq!(
+        consumers,
+        ["rust-lint", "build", "rust-lint"]
+    );
     for id in ["rust-full-cache-candidates", "build"] {
         // The after-merge workflow has a `build` too.
         let (_, job) = coverage_builds
@@ -1220,10 +1219,7 @@ fn a_pull_request_checkout_shows_the_scanners_what_the_full_history_shows() {
     }
 
     // The second pull request starts further back than the first fetch reaches.
-    for (fork, shallow) in [
-        (PULL_REQUEST_MAIN - 10, "true"),
-        (PULL_REQUEST_MAIN - 110, "false"),
-    ] {
+    for (fork, shallow) in [(PULL_REQUEST_MAIN - 10, "true"), (PULL_REQUEST_MAIN - 110, "false")] {
         let temporary = tempfile::tempdir().expect("repositories");
         let remote = temporary.path().join("remote");
         let checkout = temporary.path().join("checkout");
@@ -1340,10 +1336,7 @@ fn merge_queue_lookup(answer: &str, failures: usize) -> (Option<String>, usize) 
     path.push(":");
     path.push(std::env::var_os("PATH").expect("PATH"));
     let result = isolated("bash", root)
-        .args([
-            "-c",
-            &step_script(MERGE_QUEUE_LOOKUP, "Look up the merge queue"),
-        ])
+        .args(["-c", &step_script(MERGE_QUEUE_LOOKUP, "Look up the merge queue")])
         .env("PATH", path)
         .env("GITHUB_REPOSITORY", "acme/tool")
         .env("GITHUB_OUTPUT", root.join("output"))
@@ -1365,7 +1358,8 @@ fn merge_queue_lookup(answer: &str, failures: usize) -> (Option<String>, usize) 
 #[test]
 fn the_publisher_reads_the_merge_queue_or_fails() {
     let none = r#"{"data":{"repository":{"ref":{"id":"REF_1"},"mergeQueue":null}}}"#;
-    let queue = r#"{"data":{"repository":{"ref":{"id":"REF_1"},"mergeQueue":{"id":"MQ_1"}}}}"#;
+    let queue =
+        r#"{"data":{"repository":{"ref":{"id":"REF_1"},"mergeQueue":{"id":"MQ_1"}}}}"#;
     assert_eq!(merge_queue_lookup(none, 0), (Some("false".into()), 1));
     assert_eq!(merge_queue_lookup(queue, 0), (Some("true".into()), 1));
     assert_eq!(merge_queue_lookup(none, 2), (Some("false".into()), 3));
@@ -1453,10 +1447,7 @@ fn rust_cache_jobs_that_run(queue: Option<&str>, all_hit: bool) -> Vec<String> {
             .replace("&&", " and ")
             .replace("||", " or ")
             .replace('\'', "\"");
-        assert!(
-            !filter.contains("needs.") && !filter.contains("github."),
-            "{id}: {filter}"
-        );
+        assert!(!filter.contains("needs.") && !filter.contains("github."), "{id}: {filter}");
         let output = std::process::Command::new("jq")
             .args(["-n", &filter])
             .output()

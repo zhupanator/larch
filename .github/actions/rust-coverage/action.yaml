@@ -521,7 +521,7 @@ runs:
           # such a hash. Paths are absolute, so none looks like the metadata.
           own_generics= && same_crate= &&
           if [ "$CARGO_INCREMENTAL" = 1 ]; then
-            own_generics=' -Zshare-generics=no -Ztime-passes' &&
+            own_generics=' -Zshare-generics=no -Zincremental-info' &&
             same_crate='set -o pipefail; id="$(printf "%s\n" "$@" | sed -E "s#([-=/])[0-9a-f]{16}([./]|\$)#\1\2#g" | sha256sum | cut -c1-16)" || exit; set -- "${@/#metadata=[0-9a-f]*/metadata=$id}"; printf "TRIAL %s %s\n" "$id" "$*" | sed -E "s#([-=/])[0-9a-f]{16}([./ ]|\$)#\1\2#g" >&2'
           fi &&
           front_end_threads=8 &&
@@ -588,7 +588,7 @@ runs:
           for a in o:
               if a not in n: t[a[0],"gone"]+=1
           for a,m in sorted(t.items()): print("TRIAL count",*a,m)
-          for a in sorted(e)[:200]: print("TRIAL object",*a)' "$RUNNER_TEMP/trial-before" "$RUNNER_TEMP/trial-after" &&
+          for a in [x for x in sorted(e) if "larch_cli" in x[0]][:40]: print("TRIAL object",*a)' "$RUNNER_TEMP/trial-before" "$RUNNER_TEMP/trial-after" &&
           if [ "${COVERAGE_PUBLISH_STATE:-false}" = true ]; then
             # Not Cargo's fingerprints: with them Cargo could take an old program
             # for a new one. rustc compares what it reads by content.

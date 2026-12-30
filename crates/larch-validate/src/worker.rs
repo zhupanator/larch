@@ -522,7 +522,7 @@ impl Worker<'_> {
         if failures.is_empty() && left.is_none() {
             return stop.map_or(Ok(()), Err);
         }
-        let mut also = None;
+        let mut also = Vec::new();
         match stop {
             // The next run has to wait for the memory all the same.
             Some(Stop::Machine(why)) => {
@@ -534,23 +534,27 @@ impl Worker<'_> {
             }
             Some(Stop::Failed(why)) => {
                 self.progress(&why);
-                also = Some(why);
+                also.push(why);
             }
             Some(Stop::Broken(why)) => self.progress(&why),
             None | Some(Stop::OnAnother(_)) => {}
         }
-        if failures.is_empty() {
-            // Another attempt would run beside what is left of this one.
-            let both: Vec<String> = also.into_iter().chain(left).collect();
-            return Err(Stop::Failed(both.join("\n")));
-        }
         if let Some(why) = left {
             self.progress(&why);
+            also.push(why);
         }
-        Err(match (self.failed(&failures)?, also) {
-            (Stop::Failed(first), Some(why)) => Stop::Failed(format!("{first}\n{why}")),
-            (Stop::Broken(first), Some(why)) => Stop::Broken(format!("{first}\n{why}")),
-            (failed, _) => failed,
+        if failures.is_empty() {
+            // Another attempt would run beside what is left of this one.
+            return Err(Stop::Failed(also.join("\n")));
+        }
+        let mut with = |first| {
+            also.insert(0, first);
+            also.join("\n")
+        };
+        Err(match self.failed(&failures)? {
+            Stop::Failed(first) => Stop::Failed(with(first)),
+            Stop::Broken(first) => Stop::Broken(with(first)),
+            other => other,
         })
     }
 
@@ -854,24 +858,25 @@ mod tests {
 
     #[test]
     fn a_validation_that_hangs_fails_and_gives_its_turn_away() {
-        for (broken, hangs, first) in [
-            ("", "lint all", "FAIL stopped"),
-            ("checks contains-pins", "lint all", "FAIL contains-pins"),
-            (
-                "--all-features fetch",
-                "validate-linters",
-                "MACHINE advisories",
-            ),
+        const PINS: &str = "checks contains-pins";
+        const FETCH: &str = "--all-features fetch";
+        for (broken, hangs, first, immortal) in [
+            ("", "lint all", "FAIL stopped", false),
+            (PINS, "lint all", "FAIL contains-pins", false),
+            (PINS, "lint all", "FAIL contains-pins", true),
+            (FETCH, "validate-linters", "MACHINE advisories", false),
         ] {
             let scene = scene(false, broken);
             scene.host.lasting.replace(vec![(hangs, 100_000)]);
+            scene.host.immortal.set(immortal);
             let (next, _alive) = scene.queue.add("y", Class::Validation, 1).expect("request");
             let status = result(&scene, true);
             assert!(status.starts_with(first), "{status}");
             assert!(status.contains("stopped after 15 minutes"), "{status}");
             assert!(!scene.host.was_asked("git push"));
-            let now = scene.host.clock.get();
-            assert!(matches!(scene.queue.turn(&next, now), Ok(Turn::Begun(_))));
+            assert_eq!(status.contains("still run"), immortal, "{status}");
+            let turn = scene.queue.turn(&next, scene.host.clock.get());
+            assert_eq!(matches!(turn, Ok(Turn::Begun(_))), !immortal);
         }
     }
 

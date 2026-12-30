@@ -5,7 +5,9 @@
 
 use super::{
     Owner, check,
-    first_job::{clean_panel, copy, cut_off, ready, restore, to_the_end},
+    first_job::{
+        before_the_sorting, clean_panel, copy, cut_off, ready, restore, sorted_from, to_the_end,
+    },
     git, last, names,
 };
 use crate::implement_epic_commands::Outcome;
@@ -38,7 +40,7 @@ fn collected(kind: ForgeKind) -> Owner {
 }
 
 /// The step as it is now: its directory and the PR's comments.
-struct Kept {
+pub(super) struct Kept {
     dir: PathBuf,
     comments: Vec<Comment>,
 }
@@ -48,7 +50,7 @@ fn comments(owner: &Owner) -> Vec<Comment> {
     state.changes[&owner.pr].comments.clone()
 }
 
-fn keep(owner: &Owner, name: &str) -> Kept {
+pub(super) fn keep(owner: &Owner, name: &str) -> Kept {
     let dir = owner.bin.join(name);
     copy(&owner.dir, &dir);
     Kept {
@@ -57,7 +59,7 @@ fn keep(owner: &Owner, name: &str) -> Kept {
     }
 }
 
-fn put_back(owner: &Owner, kept: &Kept) {
+pub(super) fn put_back(owner: &Owner, kept: &Kept) {
     restore(&kept.dir, &owner.dir);
     let comments = kept.comments.clone();
     (owner.world.forge.state().changes)
@@ -201,8 +203,10 @@ fn a_cut_log_goes_on(kind: ForgeKind) {
 /// Acceptance 3: records an owner made by an earlier brief, one or both, are
 /// used as they are.
 fn an_older_owners_records_stand(kind: ForgeKind) {
+    let owner = collected(kind);
+    let collection = keep(&owner, "collected");
     for both in [false, true] {
-        let owner = collected(kind);
+        put_back(&owner, &collection);
         let head = head(&owner);
         let triage = format!("heads: {head}\nreviewers: sonnet codex\n\n");
         owner.write("triage-1.md", &triage);
@@ -239,13 +243,8 @@ fn move_head(owner: &Owner) {
 /// not agreed.
 fn a_moved_head_is_not_agreed(kind: ForgeKind) {
     let owner = collected(kind);
-    move_head(&owner);
-    not_agreed(&owner, &owner.first(&[]), (4, "stale 1"));
-    for name in RECORDS {
-        assert!(!owner.dir.join(name).exists(), "{name}");
-    }
-
-    let owner = collected(kind);
+    let before = keep(&owner, "before-finish");
+    let had = head(&owner);
     let forge = Arc::clone(&owner.world.forge);
     let pr = owner.pr.clone();
     let there = owner.dir.join("findings-1.md");
@@ -255,6 +254,17 @@ fn a_moved_head_is_not_agreed(kind: ForgeKind) {
             .clone_into(&mut state.changes.get_mut(&pr).expect("pr").head);
     });
     not_agreed(&owner, &owner.first(&[]), (4, "stale 1"));
+
+    put_back(&owner, &before);
+    (owner.world.forge.state().changes)
+        .get_mut(&owner.pr)
+        .expect("pr")
+        .head = had;
+    move_head(&owner);
+    not_agreed(&owner, &owner.first(&[]), (4, "stale 1"));
+    for name in RECORDS {
+        assert!(!owner.dir.join(name).exists(), "{name}");
+    }
 }
 
 /// Acceptance 2: only green CI at the head read agrees, and the same command
@@ -293,8 +303,10 @@ fn only_a_waived_check_is_left_out(kind: ForgeKind) {
         optional: Optional::Proven,
         ..check(name, Conclusion::Success)
     };
+    let owner = collected(kind);
+    let before = keep(&owner, "before-finish");
     for lone in [false, true] {
-        let owner = collected(kind);
+        put_back(&owner, &before);
         let (project, head) = (names(kind).app, head(&owner));
         let forge = &owner.world.forge;
         let mut checks = vec![optional("scan, all")];
@@ -399,20 +411,25 @@ fn an_unconfirmed_record_is_not_agreed(kind: ForgeKind) {
 /// triage; a kept one, and every one of an answer no sorting may give, leave the
 /// owner the triage and no record.
 fn only_a_kept_claim_is_left(kind: ForgeKind) {
+    let (owner, before) = before_the_sorting(kind);
+    let judges = ["judge1", "judge2"].map(|judge| {
+        let path = owner.bin.join(format!("{judge}.says"));
+        let text = fs::read_to_string(&path).expect(judge);
+        (path, text)
+    });
     for (word, left) in [
         ("DISCARD | false", 0),
         ("FILE | older", 0),
         ("KEEP | harm", 1),
         ("DISCARD | harm", 2),
     ] {
-        let owner = ready(kind);
-        for judge in ["judge1", "judge2"] {
-            let path = owner.bin.join(format!("{judge}.says"));
-            let text = fs::read_to_string(&path).expect(judge);
-            let said = text.replace("B001 | KEEP | harm", &format!("B001 | {word}"));
-            fs::write(path, said).expect(judge);
-        }
-        let done = to_the_end(&owner);
+        let done = sorted_from(&owner, &before, || {
+            for (path, text) in &judges {
+                let said = text.replace("B001 | KEEP | harm", &format!("B001 | {word}"));
+                assert!(said.contains(word), "{text}");
+                fs::write(path, said).expect(word);
+            }
+        });
         assert_eq!(done.code, 0, "{word}: {:?}", done.lines);
         let claims = done.lines.iter().filter(|line| line.starts_with("## "));
         assert_eq!(claims.count(), left, "{word}: {:?}", done.lines);
@@ -525,18 +542,22 @@ fn no_record_is_not_agreed(kind: ForgeKind) {
     assert_eq!(logged(&owner, "agreed"), [] as [String; 0]);
 }
 
+// Of a finish, only the CI that it reads differs by forge.
 on_both! {
-    a_cut_finish_on_github a_cut_finish_on_gitlab a_cut_finish_goes_on;
-    a_cut_log_on_github a_cut_log_on_gitlab a_cut_log_goes_on;
-    older_records_on_github older_records_on_gitlab an_older_owners_records_stand;
-    a_moved_head_on_github a_moved_head_on_gitlab a_moved_head_is_not_agreed;
     ci_on_github ci_on_gitlab only_green_ci_agrees;
     a_waived_check_on_github a_waived_check_on_gitlab only_a_waived_check_is_left_out;
-    an_added_one_on_github an_added_one_on_gitlab an_added_reviewer_is_refused_after_the_collection;
-    unconfirmed_on_github unconfirmed_on_gitlab an_unconfirmed_record_is_not_agreed;
-    a_kept_claim_on_github a_kept_claim_on_gitlab only_a_kept_claim_is_left;
-    an_outage_on_github an_outage_on_gitlab an_outage_stays_in_the_record;
-    the_session_on_github the_session_on_gitlab a_step_the_session_lands_is_handed_back;
-    a_triage_on_github a_triage_on_gitlab a_triage_logs_its_own_line;
-    no_record_on_github no_record_on_gitlab no_record_is_not_agreed;
+}
+
+on_github! {
+    a_cut_finish_on_github a_cut_finish_goes_on;
+    a_cut_log_on_github a_cut_log_goes_on;
+    older_records_on_github an_older_owners_records_stand;
+    a_moved_head_on_github a_moved_head_is_not_agreed;
+    an_added_one_on_github an_added_reviewer_is_refused_after_the_collection;
+    unconfirmed_on_github an_unconfirmed_record_is_not_agreed;
+    a_kept_claim_on_github only_a_kept_claim_is_left;
+    an_outage_on_github an_outage_stays_in_the_record;
+    the_session_on_github a_step_the_session_lands_is_handed_back;
+    a_triage_on_github a_triage_logs_its_own_line;
+    no_record_on_github no_record_is_not_agreed;
 }

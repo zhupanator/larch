@@ -1,14 +1,27 @@
 # Rust Async Runtime
 
-Larch uses one Tokio runtime per `larch` process. `larch-cli` owns that runtime
-as part of the composition root. Synchronous command parsing may call
-`LarchRuntime::block_on` once, at the top level. Libraries and command handlers
-must stay asynchronous and must not create or nest runtimes.
+A synchronous `larch` command usually builds a `LarchRuntime` for a step that
+awaits something and drops it afterwards. A command with several such steps, for
+example the check of `origin` and then a GitHub call, builds several runtimes, one
+after the other. Some live longer and overlap with others: the signal listener of
+`session setup`, or the process probes that the daemon of a background job keeps.
+Asynchronous code must not block on a second runtime: that panics. A synchronous
+helper that needs one and may be called from asynchronous code runs it on a thread
+of its own, as `gitlab_origin` does.
+
+- `LarchRuntime::new` has a worker thread for each core, but at most four.
+  `TOKIO_WORKER_THREADS` has no effect on it. Workers run only spawned tasks.
+  `block_on` polls its own future on the calling thread, and `spawn_blocking` has
+  threads of its own. A spawned task must not block for long: it holds up one of
+  these few workers.
+- `LarchRuntime::current_thread` has no workers. Spawned tasks advance only
+  while `block_on` runs. Don't use it for a signal watcher that must work while
+  the command does something synchronous.
 
 ## Decision
 
-Use Tokio 1.53.0 with only the I/O utility, macros, process, runtime, signal,
-synchronization, test-time, and time features. Use `tokio-util` 0.7.18 for
+Use Tokio with only the file system, I/O utility, macros, process, runtime, signal,
+synchronization, test-time, and time features. Use `tokio-util` for
 hierarchical cancellation tokens. Both crates are maintained, pure Rust, MIT
 licensed, and support an older Rust version than larch requires.
 
@@ -107,8 +120,8 @@ runner must not run beside another start on a second thread.
 
 ## Deterministic tests
 
-Production uses the multi-thread runtime. Tests use
-`LarchRuntime::paused_current_thread`. Tokio advances paused time only when no
+Production uses `LarchRuntime::new` or `LarchRuntime::current_thread`. Tests of
+timeouts and cleanup use `LarchRuntime::paused_current_thread`. Tokio advances paused time only when no
 other work can make progress, so timeout and cleanup tests complete without
 wall-clock sleep. Inject futures and `ChildProcess` fakes at boundaries. Do not
 mock Tokio's scheduler or use global runtime state.

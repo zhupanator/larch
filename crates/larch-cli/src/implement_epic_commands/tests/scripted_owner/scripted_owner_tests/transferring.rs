@@ -124,8 +124,12 @@ fn a_reviewed_push_is_not_transferred(kind: ForgeKind) {
     refuses(&owner, "a review of step s1 ran already", |_| ());
 }
 
+// Of a transfer, only the reading of the PRs differs by forge.
 on_both! {
-    keeps_on_github keeps_on_gitlab an_owner_keeps_its_step;
     push_on_github push_on_gitlab only_a_completed_push_is_transferred;
-    reviewed_on_github reviewed_on_gitlab a_reviewed_push_is_not_transferred;
+}
+
+on_github! {
+    keeps_on_github an_owner_keeps_its_step;
+    reviewed_on_github a_reviewed_push_is_not_transferred;
 }

@@ -825,7 +825,7 @@ fn append_escalation_tool_failure(root: &TemporaryRoot, reason: &str) {
 
 #[rustfmt::skip]
 fn append_execution_issue(root: &TemporaryRoot, path: &Path, entry: &str) -> Result<(), ()> {
-    root.confine(&RunLogLock::path_for(path), PathIntent::Write).map_err(|_| ())?;
+    root.confine(RunLogLock::path_for(path), PathIntent::Write).map_err(|_| ())?;
     let _lock = RunLogLock::acquire(path).map_err(drop)?;
     let text = if path.exists() { let mut file = open_regular_nofollow(path).ok_or(())?; let mut bytes = Vec::new(); file.read_to_end(&mut bytes).map_err(|_| ())?; String::from_utf8_lossy(&bytes).into_owned() } else { String::new() };
     let rendered = render_execution_issue(&text, "Tool Failures", entry); atomic_write_utf8_in(root, path, &rendered, true, 0o600).map_err(|_| ())

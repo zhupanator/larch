@@ -2974,6 +2974,47 @@ fn a_cancelled_wait_leaves_the_daemon_and_its_result_intact() {
     assert_row_goes(&row, "the finished daemon left its registry row behind");
 }
 
+/// Both the daemon and a running wait would look again only after the test's
+/// patience, so the end itself has to wake them.
+#[test]
+fn a_running_wait_hears_of_the_jobs_end_between_two_looks() {
+    let mut sandbox = Sandbox::new();
+    let step = "heard";
+    let tmpdir = sandbox.session(step);
+    let end = tmpdir.join("end");
+    let owner = sandbox.sleeper();
+    sandbox
+        .larch()
+        .env("LARCH_TEST_BGJOB_DAEMON_POLL_INTERVAL_S", AMPLE_BUDGET_S)
+        .args(["bgjob", "start", "--step", step, "--tmpdir"])
+        .arg(&tmpdir)
+        .args(["--budget-s", AMPLE_BUDGET_S, "--owner-pid", &owner.to_string()])
+        .args(["--", "/bin/sh", "-c", "until [ -e \"$0\" ]; do sleep 0.02; done; exit 3"])
+        .arg(&end)
+        .assert()
+        .success();
+    let mut waiting = raw_larch(&sandbox)
+        .args(["bgjob", "wait", "--step", step, "--tmpdir"])
+        .arg(&tmpdir)
+        .args(["--max-wait-s", AMPLE_BUDGET_S, "--poll-interval-s", AMPLE_BUDGET_S])
+        .spawn()
+        .expect("running wait");
+    wait_for_file(&tmpdir.join("bgjob/heard.wait-lease.env"), "the running wait");
+    fs::write(&end, "").expect("end the job");
+
+    let deadline = Instant::now() + HANGS;
+    while waiting.try_wait().expect("the wait").is_none() {
+        if Instant::now() >= deadline {
+            waiting.kill().expect("end the wait");
+            panic!("the wait slept through the job's end");
+        }
+        sleep(QUICK_POLL);
+    }
+    let seen = waiting.wait_with_output().expect("wait output");
+    let seen = String::from_utf8_lossy(&seen.stdout).into_owned();
+    assert!(seen.starts_with("BGJOB_STATUS=DONE\nBGJOB_RC=3\n"), "{seen}");
+}
+
 fn stop(sandbox: &Sandbox, step: &str, tmpdir: &Path) -> AssertCommand {
     let mut command = sandbox.larch();
     command

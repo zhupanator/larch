@@ -1,8 +1,9 @@
 name: Build one part of the Rust tests
 
 # One machine for each part, since rustc works on a crate with little more than
-# one core. `CI` calls this for the test programs, which its shards then run, and
-# for the doctests, which Cargo compiles while it runs them.
+# one core. `CI` and `Main from nothing` call this for the test programs, which
+# their shards then run, and for the doctests, which Cargo compiles while it runs
+# them.
 on:
   workflow_call:
     inputs:
@@ -18,6 +19,11 @@ on:
       target-cache:
         description: Whether to restore the compiled dependencies
         required: true
+        type: boolean
+      from-nothing:
+        description: Whether to compile larch's own crates without main's compile state
+        required: false
+        default: false
         type: boolean
 
 permissions:
@@ -86,7 +92,7 @@ jobs:
         id: state
         # Not on main, on purpose: its run is the one that would show a fault of the
         # state, so its builds start from nothing.
-        if: contains(fromJSON('["programs", "doctests"]'), inputs.role) && inputs.target-cache && github.event_name != 'push'
+        if: contains(fromJSON('["programs", "doctests"]'), inputs.role) && inputs.target-cache && !inputs.from-nothing && github.event_name != 'push'
         timeout-minutes: 1
         continue-on-error: true
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0

@@ -755,7 +755,7 @@ follows:
   `rust-full-other-shards`. Their cells compile no test program. They fetch the archive
   of their build with a limit of one minute, and once more without a limit if
   that is not enough. The action `rust-test-programs` checks its commit and
-  checksums. Each cell then runs one `--partition slice:N/COUNT` of the archive's
+  checksums. Each cell then runs, with the action `rust-test-shard`, one `--partition slice:N/COUNT` of the archive's
   tests and uploads its coverage counters. In
   `rust-full-report-programs` the same action joins the three archives, and fails
   when a target of the workspace that has tests is in no archive or in two. That
@@ -834,6 +834,18 @@ that commit:
   regression harnesses, and both secret scans over the full history;
 - `receipt-recall` ([Validation on the Mac](validate.md)).
 
+Beside it, the same push starts `Main from nothing`
+(`.github/workflows/main-from-nothing.yaml`). It compiles the tests and doctests from
+nothing and runs all of them, in the same shards, to show a fault of
+[main's compile state](linting.md). It makes no coverage report and scans nothing.
+
+- No merge and no check waits for it.
+- A red one makes `main` red until a later one is green. `larch ci main-health`
+  doesn't read it yet, so look at it as well.
+- Each commit has a run of its own, and the next merge cancels none.
+- A red shard uploads `failed-tests-<shard>` here too.
+- To see that it finds a fault, start it by hand on a branch that has one.
+
 The caches are still published by `main-cache-publication.yaml`.
 
 - Each commit has a concurrency group of its own, so the next merge cancels
@@ -841,8 +853,7 @@ The caches are still published by `main-cache-publication.yaml`.
 - `build` compiles `larch` in the plain profile. The jobs that use it refuse it
   when it is missing, when its checksum differs, or when it is of another commit.
 - The builds of the test programs start from nothing here, not from
-  [main's compile state](linting.md). This is on purpose: it is the one run that
-  would show a fault of that state.
+  [main's compile state](linting.md), as in `Main from nothing`.
 - The floor holds for the tests alone here. In a pull request the lines that the
   policy scan executes count too.
 - A job runs its later checks even when an earlier one failed, and a red shard

@@ -1,12 +1,12 @@
 name: Fetch the Rust test programs
-description: Run the actions/download-artifact of rust-test-programs for each file, and a second time beside a slow one.
+description: Run the actions/download-artifact of rust-test-programs, and a second time beside a slow first one.
 inputs:
   pattern:
-    description: "`rust-test-programs-@(unit|toolchain)` or the name of one artifact"
+    description: As for actions/download-artifact, like the others
   path:
-    description: The folder for all files
+    description: A folder that doesn't exist yet
   merge-multiple:
-    description: Always `true`
+    description: Always true, for one folder with all files
 runs:
   using: node24
   main: fetch.js

@@ -919,6 +919,8 @@ jobs:
           set -euo pipefail
           # Asked here, where rust-toolchain.toml lies. Elsewhere it is another one.
           toolchain="$(rustc --print sysroot)"
+          tools="$(dirname "$(rustc --print target-libdir)")/bin"
+          "$tools/llvm-profdata" --version && "$tools/llvm-cov" --version && cargo --version
           mkdir "$RUNNER_TEMP/packed"
           cd "$RUNNER_TEMP/packed"
           tar -cf - -C "$(dirname "$toolchain")" --exclude=share "$(basename "$toolchain")" \

@@ -714,8 +714,8 @@ fn the_script_keeps_the_resume_line_of_an_earlier_release() {
         let ended = end();
         assert!(ended.status.success() && ended.stdout == said.as_bytes(), "{ended:?}");
         assert!(String::from_utf8_lossy(&ended.stderr).contains("cannot be written"), "{ended:?}");
+        // The next one finds no command to keep.
         fs::remove_dir(&resume).expect("resume");
-        end();
         ran(&sandbox);
     }
     // The run it stopped resumes with what it printed.
@@ -835,10 +835,10 @@ fn a_number_never_chooses_an_installation() {
         // No origin, an origin, a table of epic homes, a linked worktree.
         refused("1", "b/app#1");
         if own_loop {
-            assert_eq!(start("b/app#1").0, handover(&old));
-            assert_eq!(fs::read(other.join("sessions.tsv")).expect("ledger"), kept, "left as it was");
             let (_, why) = start("a/app#1");
             assert!(ran(&sandbox).starts_with("61.0.0 "), "{why}");
+            assert_eq!(start("b/app#1").0, handover(&old));
+            assert_eq!(fs::read(other.join("sessions.tsv")).expect("ledger"), kept, "left as it was");
             continue;
         }
         put(&git.join("config"), b"[remote \"origin\"]\n\turl = git@github.com:a/app.git\n");

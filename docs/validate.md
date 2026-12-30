@@ -81,7 +81,12 @@ profiles, which LLVM locks. Clippy and the coverage build have a build directory
 each, and both compile incrementally. The compiler state of the coverage build
 takes about 5 GB. Before each build, what was written last is kept up to 10,000 MiB,
 and the rest is removed. The build then adds its own.
-The tests wait for both, since some depend on time. The programs that run beside
+rustc reads and checks larch's own crates with 8 threads in the coverage build and in the
+build of `make validate-quick`. This is an unstable part of rustc, as in CI. So each call of
+the compiler ends after 240 s, and a failed build is repeated without it. `FRONT_END_THREADS`
+in `checks.rs` turns it off. Both builds keep their output apart from that of a plain
+`cargo test`: after a change, each kind compiles for itself.
+The tests wait for both builds, since some depend on time. The programs that run beside
 the tests use a copy of larch in `target/validate/built/`, since Cargo replaces its own when
 the tests start.
 

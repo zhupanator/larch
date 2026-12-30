@@ -170,6 +170,43 @@ fn coverage_settings(root: &Path) -> [(String, String); 5] {
     ]
 }
 
+/// How many threads the front end of rustc gets, in the builds of the tests alone. 0 turns
+/// this off. It is the one switch.
+const FRONT_END_THREADS: u32 = 8;
+
+/// Where the program is that Cargo starts in the place of rustc for the crates of larch.
+/// Cargo takes what comes from another path for another build. So this one and a plain
+/// `cargo test` keep their output side by side. If they shared it, each would throw the
+/// other's compiler state away, since the options are different.
+pub fn compiler(directory: &Path) -> (String, String) {
+    let program = directory.join("rustc").display().to_string();
+    pair("RUSTC_WORKSPACE_WRAPPER", program)
+}
+
+/// `argv`, which builds, with the threads. They are an unstable part of rustc, like in
+/// CI: this is why the compiler gets a time limit, and why a failed build is followed by
+/// one as usual. That one goes on from the same path, so it repeats what failed and
+/// what needs it, and nothing else. Look here when the toolchain changes.
+pub fn in_parallel(name: &str, root: &Path, argv: &[&str]) -> Step {
+    let script = r#"compiler() {
+        mkdir -p "${RUSTC_WORKSPACE_WRAPPER%/*}"
+        printf '#!/bin/sh\n%s\n' "$1" > "$RUSTC_WORKSPACE_WRAPPER"
+        chmod +x "$RUSTC_WORKSPACE_WRAPPER"
+    }
+    threads="$1"; shift
+    if [ "$threads" -gt 0 ]; then
+        compiler "RUSTC_BOOTSTRAP=1 exec perl -e 'alarm shift; exec @ARGV or exit 126' 240 \"\$@\" -Zthreads=$threads -Zallow-features="
+        if "$@"; then exit 0; fi
+        echo "the build failed with $threads threads; now as usual" >&2
+    fi
+    compiler 'exec "$@"'
+    exec "$@""#;
+    let threads = FRONT_END_THREADS.to_string();
+    let mut whole = vec!["sh", "-ec", script, "compile", &threads];
+    whole.extend_from_slice(argv);
+    Step::new(name, root, &whole)
+}
+
 /// How much compiler state of the coverage build is kept, in MiB, before a build
 /// adds its own. One build of larch has 4,800.
 const COMPILER_STATE_MIB: u64 = 10_000;
@@ -306,6 +343,13 @@ fn instrumented(places: &Places) -> Vec<Step> {
             .with_env(&uncounted)
             .after(&["build"])
     };
+    let own_compiler = [compiler(&root.join("target/validate"))];
+    let compile = in_parallel(
+        "build",
+        root,
+        &["sh", "-ec", build, "build", &larch, &programs],
+    );
+    let compile: Vec<&str> = compile.argv.iter().map(String::as_str).collect();
     vec![
         // Thousands of folders of ended test runs can take over a minute to
         // delete. It starts beside the build, and no test waits for it.
@@ -322,7 +366,8 @@ fn instrumented(places: &Places) -> Vec<Step> {
             .with_env(&[pair("CARGO_LLVM_COV_TARGET_DIR", &target)])
             .after(&FETCHES[..1]),
         old_compiler_state(root, COMPILER_STATE_MIB).after(&FETCHES[..1]),
-        counted("build", root, &["sh", "-ec", build, "build", &larch, &programs])
+        counted("build", root, &compile)
+            .with_env(&own_compiler)
             .after(&["old-profiles", "old-compiler-state"]),
         counted("policy-scan", root, &["scripts/larch.sh", "lint", "all"])
             .with_env(&runtime)
@@ -353,7 +398,7 @@ fn instrumented(places: &Places) -> Vec<Step> {
             "through_make -k -o test-prompt-text test-harnesses HARNESS_LARCH=\"$LARCH_BINARY\"",
         ),
         // It names the test programs, which then run in its place.
-        counted(TESTS, root, &suite::LIST).of_kind(Kind::Lists)
+        counted(TESTS, root, &suite::LIST).with_env(&own_compiler).of_kind(Kind::Lists)
         // Some tests depend on time, so nothing compiles beside them.
         .after(&["clippy", "build"]),
         Step::new(
@@ -563,6 +608,39 @@ esac
             assert_eq!(run("lost-profiles", ""), Some(1), "{directory}");
             assert_eq!(run("old-profiles", ""), Some(0));
             assert_eq!(profile.exists(), !goes, "{directory}");
+        }
+    }
+
+    /// A build that fails with the threads passes without them, and one that fails
+    /// without them too has failed.
+    #[test]
+    fn a_build_that_fails_with_the_threads_is_repeated_without_them() {
+        let _alone = starts();
+        let home = tempfile::tempdir().expect("home");
+        let rustc = home.path().join("compiler");
+        // What Cargo does: the wrapper gets the compiler and its arguments.
+        let cargo = "\"$RUSTC_WORKSPACE_WRAPPER\" \"$1\" 'a b'";
+        for (body, code, calls) in [
+            ("", 0, "a b -Zthreads=8 -Zallow-features= 1\n"),
+            (
+                "[ \"$#\" = 1 ] || kill -9 $$",
+                0,
+                "a b -Zthreads=8 -Zallow-features= 1\na b \n",
+            ),
+            ("exit 5", 5, "a b -Zthreads=8 -Zallow-features= 1\na b \n"),
+        ] {
+            let calls_file = home.path().join("calls");
+            let _ = fs::remove_file(&calls_file);
+            let script = "#!/bin/sh\necho \"$* $RUSTC_BOOTSTRAP\" >> \"${0%/*}/calls\"\n";
+            fs::write(&rustc, format!("{script}{body}\n")).expect("a compiler");
+            fs::set_permissions(&rustc, fs::Permissions::from_mode(0o755)).expect("mode");
+            let argv = ["sh", "-c", cargo, "cargo", &rustc.display().to_string()];
+            let step = in_parallel("build", home.path(), &argv).with_env(&[
+                compiler(&home.path().join("own")),
+                pair("RUSTC_BOOTSTRAP", ""),
+            ]);
+            assert_eq!(ended(&step), Some(code), "{body}");
+            assert_eq!(fs::read_to_string(&calls_file).expect("calls"), calls);
         }
     }
 
@@ -842,7 +920,11 @@ esac
         let own = Some("/clone/target/llvm-cov-target".to_owned());
         for name in ["build", "tests-and-doctests"] {
             assert_eq!(set(name, "CARGO_TARGET_DIR"), own);
+            // With another compiler Cargo would build all of larch again.
+            let compiler = Some("/clone/target/validate/rustc".to_owned());
+            assert_eq!(set(name, "RUSTC_WORKSPACE_WRAPPER"), compiler);
         }
+        assert_eq!(set("clippy", "RUSTC_WORKSPACE_WRAPPER"), None);
     }
 
     #[test]

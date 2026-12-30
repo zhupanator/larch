@@ -3,7 +3,11 @@
 //! `review-first` starts it with, and can be cut off at each point where a
 //! killed process would leave the round.
 
-use super::{Owner, git, implement, last, references};
+use super::{
+    Owner,
+    clean_first::{Kept, keep, put_back},
+    git, implement, last, references,
+};
 use crate::implement_epic_commands::{
     Outcome, ReviewCliArgs, ReviewFirstArgs, ReviewPanelArgs, SortFindingsArgs, Verb,
     review_cli::panel::{in_turn, noticed, review_panel_with},
@@ -622,8 +626,8 @@ pub(super) const RETRIED: Failing = (
 
 /// Acceptance 2: how often each reviewer fails, and what the round came to.
 fn failures_are_retried_then_stood_in_for(kind: ForgeKind) {
-    for failing in [
-        RETRIED,
+    // `with_real_programs` has the panel of [`RETRIED`].
+    let panels: [Failing; 3] = [
         (
             [0, 2, 0],
             [1, 2, 0, 1],
@@ -653,7 +657,8 @@ fn failures_are_retried_then_stood_in_for(kind: ForgeKind) {
             "1 ran - failed codex,sonnet,opus",
             2,
         ),
-    ] {
+    ];
+    for failing in panels {
         a_failing_panel(&ready(kind), failing);
     }
 }
@@ -721,40 +726,53 @@ fn a_post_nobody_knows_of_is_held(kind: ForgeKind) {
 /// Acceptance 3: a job cut off anywhere but at a post or in a CLI's own run goes on in
 /// another, and no CLI runs twice.
 fn a_cut_job_goes_on_with_no_second_call(kind: ForgeKind) {
-    for cut in [
-        Cut::AtOnce,
-        Cut::Before(1),
-        Cut::Usage(1),
-        Cut::After(1),
-        Cut::Before(2),
-        Cut::Usage(2),
-        Cut::After(2),
+    // Each job goes on where the last was cut off, and is cut off itself. A
+    // later job's first call is Sonnet's, once Codex's is made.
+    for cuts in [
+        &[
+            Cut::AtOnce,
+            Cut::Before(1),
+            Cut::Usage(1),
+            Cut::Before(1),
+            Cut::Usage(1),
+        ][..],
+        &[Cut::After(1), Cut::After(1)],
+        &[Cut::Before(2)],
     ] {
         let owner = ready(kind);
-        owner.jobs.cut.set(Some(cut));
-        let ended = to_the_end(&owner);
-        // The ended job's lines, once, with the way on.
-        assert_ne!(ended.code, 0, "{cut:?}: {:?}", ended.lines);
-        assert!(last(&ended.lines).starts_with("again: "), "{cut:?}");
-        let started = owner.first(&[]);
-        assert!(
-            last(&started.lines).starts_with("wait first-1-2\t"),
-            "{cut:?}: {:?}",
-            started.lines
-        );
-        let done = owner.first(&[]);
-        assert_eq!(done.code, 0, "{cut:?}: {:?}", done.lines);
+        let mut cut = cuts.iter().copied();
+        owner.jobs.cut.set(cut.next());
+        let mut done = to_the_end(&owner);
+        for number in 2..cuts.len() + 2 {
+            // The ended job's lines, once, with the way on.
+            assert_ne!(done.code, 0, "{cuts:?} {number}: {:?}", done.lines);
+            assert!(
+                last(&done.lines).starts_with("again: "),
+                "{cuts:?} {number}: {:?}",
+                done.lines
+            );
+            owner.jobs.cut.set(cut.next());
+            let started = owner.first(&[]);
+            assert!(
+                last(&started.lines).starts_with(&format!("wait first-1-{number}\t")),
+                "{cuts:?} {number}: {:?}",
+                started.lines
+            );
+            assert_eq!(owner.jobs.cut.get(), None, "{cuts:?} {number}: no cut");
+            done = owner.first(&[]);
+        }
+        assert_eq!(done.code, 0, "{cuts:?}: {:?}", done.lines);
         assert_eq!(
             owner.outcomes(&done),
             ["codex answered calls 1", "sonnet answered calls 1"],
-            "{cut:?}"
+            "{cuts:?}"
         );
-        assert_eq!(kept(&done), KEPT, "{cut:?}");
-        assert_eq!(owner.cli_calls(), [1, 1, 0, 1], "{cut:?}");
-        assert_eq!(owner.review_rows(), 2, "{cut:?}");
-        assert_eq!(owner.review_lines().len(), 1, "{cut:?}");
+        assert_eq!(kept(&done), KEPT, "{cuts:?}");
+        assert_eq!(owner.cli_calls(), [1, 1, 0, 1], "{cuts:?}");
+        assert_eq!(owner.review_rows(), 2, "{cuts:?}");
+        assert_eq!(owner.review_lines().len(), 1, "{cuts:?}");
         for name in ["findings-1-codex.md", "findings-1-sonnet.md"] {
-            assert_eq!(posted(&owner, name), 1, "{cut:?}: {name}");
+            assert_eq!(posted(&owner, name), 1, "{cuts:?}: {name}");
         }
     }
 }
@@ -990,36 +1008,39 @@ fn live_job(name: &str, verb: &str) -> LiveJob {
 /// record of a call, is waited for, and nothing starts beside it, whether or
 /// not its name begins as those of `review-first`'s own do.
 fn a_live_job_of_another_name_is_waited_for(kind: ForgeKind) {
-    for (name, verb) in [
+    let owner = ready(kind);
+    let others = [
         ("old-panel", "review-panel"),
         ("old-panel", "review-cli"),
         ("old-panel", "sort-findings"),
         ("first-review", "review-panel"),
-    ] {
-        let owner = ready(kind);
+    ];
+    for (name, verb) in others {
         let live = |job| owner.jobs.live.borrow_mut().push(job);
         live(live_job("ci-1", "land"));
         live(live_job(name, verb));
         let waiting = owner.first(&["--prs", &owner.pr]);
-        assert_eq!(waiting.code, 0, "{:?}", waiting.lines);
-        assert_eq!(waiting.lines.len(), 2, "{:?}", waiting.lines);
+        assert_eq!(waiting.code, 0, "{verb}: {:?}", waiting.lines);
+        assert_eq!(waiting.lines.len(), 2, "{verb}: {:?}", waiting.lines);
         assert!(waiting.lines[1].starts_with(&format!("wait {name}\twait --run ")));
-        assert!(owner.jobs.started.borrow().is_empty());
-        // One that started once the job had is seen before its first call.
+        assert!(owner.jobs.started.borrow().is_empty(), "{verb}");
         owner.jobs.live.borrow_mut().clear();
+    }
+    // One that started once the job had is seen before its first call.
+    for (number, (name, verb)) in (1..).zip(others) {
         owner.jobs.beside.replace(Some(live_job(name, verb)));
         owner.first(&["--prs", &owner.pr]);
-        assert_eq!(owner.jobs.started.borrow().len(), 1);
-        let printed = owner.read("bgjob/first-1-1.stdout.log");
+        assert_eq!(owner.jobs.started.borrow().len(), number, "{name} {verb}");
+        let printed = owner.read(&format!("bgjob/first-1-{number}.stdout.log"));
         assert!(printed.contains(&format!("\nwait {name}\t")), "{printed}");
-        assert_eq!(owner.cli_calls(), [0; 4]);
+        assert_eq!(owner.cli_calls(), [0; 4], "{name} {verb}");
         assert!(last(&owner.first(&[]).lines).starts_with(&format!("wait {name}\t")));
         owner.jobs.live.borrow_mut().clear();
-        assert_eq!(owner.first(&[]).code, 1);
-        owner.first(&[]);
-        assert_eq!(owner.first(&[]).code, 0);
-        assert_eq!(owner.cli_calls(), [1, 1, 0, 1]);
+        assert_eq!(owner.first(&[]).code, 1, "{name} {verb}");
     }
+    owner.first(&[]);
+    assert_eq!(owner.first(&[]).code, 0);
+    assert_eq!(owner.cli_calls(), [1, 1, 0, 1]);
 }
 
 /// Acceptance 3: while a lost call's row can't be put into the usage file,
@@ -1286,9 +1307,32 @@ fn goes_on_to_its_post(owner: &Owner, job: bool) {
     }
 }
 
+/// A round whose reviewers have answered and whose job was cut off before the
+/// sorting, for cases that differ from there on; `calls` counts from there.
+pub(super) fn before_the_sorting(kind: ForgeKind) -> (Owner, Kept) {
+    let owner = ready(kind);
+    owner.jobs.cut.set(Some(Cut::After(2)));
+    let ended = to_the_end(&owner);
+    assert!(last(&ended.lines).starts_with("again: "));
+    assert_eq!(owner.cli_calls(), [1, 1, 0, 0]);
+    let kept = keep(&owner, "before-sorting");
+    (owner, kept)
+}
+
+/// The next job of a round that [`before_the_sorting`] kept, and its end.
+pub(super) fn sorted_from(owner: &Owner, kept: &Kept, arm: impl FnOnce()) -> Outcome {
+    put_back(owner, kept);
+    let _ = fs::remove_file(owner.bin.join("calls"));
+    arm();
+    let started = owner.first(&[]);
+    assert!(last(&started.lines).starts_with("wait first-1-2\t"));
+    owner.first(&[])
+}
+
 /// Acceptance 3: there is no outcome while the sorting record or a call's
 /// file is not on the PR. Another job posts it, and nobody is called again.
 fn an_unconfirmed_record_holds_the_outcome(kind: ForgeKind) {
+    let (owner, before) = before_the_sorting(kind);
     // The file whose post fails: the one written before it, and the posts
     // between the two.
     for (after, skip, lands) in [
@@ -1297,10 +1341,9 @@ fn an_unconfirmed_record_holds_the_outcome(kind: ForgeKind) {
         ("sort-1.md", 0, false),
     ] {
         let case = format!("{after} {skip} {lands}");
-        let owner = ready(kind);
         let forge = Arc::clone(&owner.world.forge);
         let there = owner.dir.join(after);
-        owner.at_call("post_comment", there, skip, move || {
+        let fail = move || {
             if lands {
                 // It is there, and the PR can't be read to see it.
                 forge.state().landed_refusals = 1;
@@ -1309,22 +1352,24 @@ fn an_unconfirmed_record_holds_the_outcome(kind: ForgeKind) {
             } else {
                 forge.script_refusal("post_comment", FailureKind::Denied, "no");
             }
+        };
+        let ended = sorted_from(&owner, &before, || {
+            owner.at_call("post_comment", there, skip, fail);
         });
-        let ended = to_the_end(&owner);
         assert_ne!(ended.code, 0, "{case}: {:?}", ended.lines);
         assert!(last(&ended.lines).starts_with("again: "), "{case}");
         assert_eq!(owner.outcomes(&ended), [] as [String; 0], "{case}");
         assert_eq!(owner.review_lines(), [] as [String; 0], "{case}");
         let started = owner.first(&[]);
         assert!(
-            last(&started.lines).starts_with("wait first-1-2\t"),
+            last(&started.lines).starts_with("wait first-1-3\t"),
             "{case}: {:?}",
             started.lines
         );
         let done = owner.first(&[]);
         assert_eq!(done.code, 0, "{case}: {:?}", done.lines);
         assert_eq!(kept(&done), KEPT, "{case}");
-        assert_eq!(owner.cli_calls(), [1, 1, 0, 1], "{case}");
+        assert_eq!(owner.cli_calls(), [0, 0, 0, 1], "{case}");
         for name in ["sort-1.md", "sort-1-opus-1.md", "findings-1-codex.md"] {
             assert_eq!(posted(&owner, name), 1, "{case}: {name}");
         }
@@ -1369,6 +1414,7 @@ fn another_sorting_record_on_the_pr_holds_the_outcome(kind: ForgeKind) {
         /// Posted once the post was refused.
         Later,
     }
+    let (owner, before) = before_the_sorting(kind);
     for (other, name) in [
         (Other::Before, "sort-1.md"),
         (Other::Beside, "sort-1.md"),
@@ -1376,7 +1422,6 @@ fn another_sorting_record_on_the_pr_holds_the_outcome(kind: ForgeKind) {
         (Other::Before, "sort-1-opus-1.md"),
     ] {
         let case = format!("{other:?} {name}");
-        let owner = ready(kind);
         let (forge, pr, file) = (
             Arc::clone(&owner.world.forge),
             owner.pr.clone(),
@@ -1384,7 +1429,7 @@ fn another_sorting_record_on_the_pr_holds_the_outcome(kind: ForgeKind) {
         );
         let add = move || add_other(&forge, &pr, &file);
         let there = owner.dir.join("sort-1.md");
-        match other {
+        let arm = || match other {
             Other::Before => owner.at_call("comments", there, 0, add.clone()),
             Other::Beside => owner.at_call("post_comment", there, 1, add.clone()),
             Other::Later => {
@@ -1393,17 +1438,17 @@ fn another_sorting_record_on_the_pr_holds_the_outcome(kind: ForgeKind) {
                     forge.script_refusal("post_comment", FailureKind::Denied, "no");
                 });
             }
-        }
+        };
         let held = |done: &Outcome| {
             assert_ne!(done.code, 0, "{case}: {:?}", done.lines);
             assert_eq!(owner.outcomes(done), [] as [String; 0], "{case}");
             assert_eq!(owner.review_lines(), [] as [String; 0], "{case}");
         };
-        held(&to_the_end(&owner));
+        held(&sorted_from(&owner, &before, arm));
         if other == Other::Later {
             add();
         }
-        for number in [2, 3] {
+        for number in [3, 4] {
             let started = owner.first(&[]);
             let wait = format!("wait first-1-{number}\t");
             assert!(
@@ -1428,7 +1473,7 @@ fn another_sorting_record_on_the_pr_holds_the_outcome(kind: ForgeKind) {
         };
         assert_eq!(done.code, 0, "{case}: {:?}", done.lines);
         assert_eq!(kept(&done), KEPT, "{case}");
-        assert_eq!(owner.cli_calls(), [1, 1, 0, 1], "{case}");
+        assert_eq!(owner.cli_calls(), [0, 0, 0, 1], "{case}");
         for name in ["sort-1.md", "sort-1-opus-1.md"] {
             assert_eq!(posted(&owner, name), 1, "{case}: {name}");
         }

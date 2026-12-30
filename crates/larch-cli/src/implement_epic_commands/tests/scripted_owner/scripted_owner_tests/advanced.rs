@@ -504,6 +504,10 @@ fn a_late_hand_back_holds_the_operation(kind: ForgeKind) {
         held(&call_while(&owner, None, &ports).expect(when), CHANGED);
         assert_eq!(owner.cli_calls(), calls, "{when}");
         assert_eq!(handback(&owner, "found"), "x", "{when}");
+        if when == "owner" {
+            // Nothing has begun: the way on is that of the whole operation.
+            continue;
+        }
         let aside = owner.dir.join("handback-changed.md");
         fs::rename(owner.dir.join("handback.md"), aside).expect("moved aside");
         advance(&owner);

@@ -1433,7 +1433,7 @@ pub(in crate::implement_epic_commands::tests) mod scripted_driver_tests {
             ["anomaly P1 - for the debugger"]
         );
         let kept = fs::read_to_string(run.join("private-anomalies.md")).expect("private");
-        assert!(kept.contains(LEAK), "{kept}");
+        assert!(kept.contains(LEAK), "kept on this machine");
         let posted = || {
             let epic = looped.world.forge.state().issues[names(kind).epic].clone();
             let comments = epic.comments.into_iter().map(|comment| comment.body);
@@ -1443,18 +1443,25 @@ pub(in crate::implement_epic_commands::tests) mod scripted_driver_tests {
         let opened = Run::open(&run).expect("run");
         checkpoint(&looped, &opened).expect("checkpoint");
         let mut texts = vec![posted()];
-        assert!(!texts[0].contains("Filed as: larch/larch#7"), "{texts:?}");
+        assert!(
+            !texts[0].contains("Filed as: larch/larch#7"),
+            "not filed yet"
+        );
         anomaly(&["--entry", "A1", "--filed", "larch/larch#7"]);
         checkpoint(&looped, &opened).expect("checkpoint");
         hand_back(&looped, 1, &run, "next");
         let ended = looped.end();
-        assert_eq!(ended[0], format!("start\t{at}/continue.md"), "{ended:?}");
+        assert_eq!(
+            ended[0],
+            format!("start\t{at}/continue.md"),
+            "the end of a session `next`"
+        );
         texts.push(posted());
-        assert!(texts[1].contains("Filed as: larch/larch#7"), "{texts:?}");
+        assert!(texts[1].contains("Filed as: larch/larch#7"), "the filing");
         for text in texts {
-            assert!(text.contains("land fails"), "{text}");
+            assert!(text.contains("land fails"), "the report");
             for private in [LEAK, "private-anomalies", &at] {
-                assert!(!text.contains(private), "{private}: {text}");
+                assert!(!text.contains(private), "{private}");
             }
         }
         let after = looped.world.forge.state().issues.len();

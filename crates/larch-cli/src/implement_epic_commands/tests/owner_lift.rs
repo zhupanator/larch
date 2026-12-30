@@ -279,102 +279,122 @@ mod owner_lift_tests {
     /// The operator holds every lift after the grant that freed the step: the
     /// landing calls no lift, and the question with the PR and its head goes to
     /// the operator at the session's end.
-    #[test]
-    fn a_hold_after_the_grant_lifts_nothing_and_asks_again() {
-        for kind in KINDS {
-            let (looped, run, pr) = freed(kind, By::Grant);
-            assert_eq!(
-                end_all(&looped.dir(), "hold every lift", &Pace::fake(0)),
-                Ok(vec!["ended g1".to_owned()]),
-                "{kind:?}"
-            );
-            let landed = land_s1(&looped, &run);
-            assert_eq!(
-                landed.last(),
-                Some(&format!("review-required {pr} notapproved")),
-                "{kind:?}: {landed:?}"
-            );
-            let output = format!("{}\n", landed.join("\n"));
-            let recorded = block_on(record_landing(
-                looped.world.dyn_forge(),
-                &run,
-                "s1",
-                &output,
-            ))
-            .expect("land-record");
-            assert!(recorded.contains(&format!("approval {pr}")), "{recorded:?}");
-            set_test_locks(Some(looped.world.scratch().join("locks")));
-            let checked = land_verb(&LandArgs {
-                run: run.dir.clone(),
-                step: "s1".to_owned(),
-                prs: vec![pr.clone()],
-                heads: vec![head()],
-                check: true,
-            });
-            set_test_locks(None);
-            let checked = lines(checked);
-            assert!(
-                checked.iter().any(|line| line.starts_with("approval ")),
-                "{checked:?}"
-            );
-            let added = lines(waiting_add(&WaitingAddArgs {
-                run: run.dir.clone(),
-                kind: "question".to_owned(),
-                reference: "-".to_owned(),
-                holds: "s1".to_owned(),
-                why: format!("{pr} owes only an approval (review required). Lift it?"),
-                lift: Some(pr.clone()),
-            }));
-            let question = added[0]
-                .strip_prefix("waiting ")
-                .and_then(|rest| rest.strip_suffix(" added"))
-                .expect("question")
-                .to_owned();
-            // Nothing the operator said before the hold settles it.
-            waiting_settle(&WaitingSettleArgs {
-                run: run.dir.clone(),
-                reference: question.clone(),
-                answer: None,
-                lift: Some(pr.clone()),
-                withdrawn: None,
+    fn held_after_the_grant(kind: ForgeKind) {
+        let (looped, run, pr) = freed(kind, By::Grant);
+        assert_eq!(
+            end_all(&looped.dir(), "hold every lift", &Pace::fake(0)),
+            Ok(vec!["ended g1".to_owned()]),
+            "{kind:?}"
+        );
+        let landed = land_s1(&looped, &run);
+        assert_eq!(
+            landed.last(),
+            Some(&format!("review-required {pr} notapproved")),
+            "{kind:?}"
+        );
+        let output = format!("{}\n", landed.join("\n"));
+        let recorded = block_on(record_landing(
+            looped.world.dyn_forge(),
+            &run,
+            "s1",
+            &output,
+        ))
+        .expect("land-record");
+        assert!(
+            recorded.contains(&format!("approval {pr}")),
+            "{kind:?}: no approval line"
+        );
+        set_test_locks(Some(looped.world.scratch().join("locks")));
+        let checked = land_verb(&LandArgs {
+            run: run.dir.clone(),
+            step: "s1".to_owned(),
+            prs: vec![pr.clone()],
+            heads: vec![head()],
+            check: true,
+        });
+        set_test_locks(None);
+        let checked = lines(checked);
+        let url = block_on(looped.world.dyn_forge().read_change(&pr))
+            .expect("pr")
+            .url;
+        let why = checked
+            .iter()
+            .find_map(|line| {
+                line.strip_prefix("approval ")?
+                    .strip_suffix(&format!(" {url}"))
             })
-            .map(|outcome| outcome.lines)
-            .expect_err("the grant was ended");
-            assert!(
-                run.waiting()
-                    .expect("waiting")
-                    .iter()
-                    .any(|row| row.reference == question),
-                "{kind:?}"
-            );
-            assert_eq!(
-                next(&run).last().map(String::as_str),
-                Some("blocked"),
-                "{kind:?}"
-            );
-            checkpoint(&looped, &run).expect("checkpoint");
-            let continuation = run.dir.join("continue.md");
-            fs::write(
-                &continuation,
-                "#### Where the run stands\nx\n#### First\nx\n#### Instructions\nx\n",
-            )
-            .expect("continuation");
-            let continuation = continuation.display().to_string();
-            looped.hand_back(1, "blocked", &run.dir, &continuation, "none");
-            let ended = looped.end();
-            assert!(ended[0].starts_with("ask\tblocked\t"), "{ended:?}");
-            let named = format!("(lift {pr} at {})", head());
-            assert!(
-                ended
-                    .iter()
-                    .any(|line| line.starts_with("question\t") && line.contains(&named)),
-                "{kind:?}: {ended:?}"
-            );
-            let state = looped.world.forge.state();
-            assert!(!state.calls.iter().any(|call| call.starts_with("lift ")));
-            assert_eq!(state.changes[&pr].state, ChangeState::Open);
-            drop(state);
-        }
+            .expect("the approval line of the PR");
+        let added = lines(waiting_add(&WaitingAddArgs {
+            run: run.dir.clone(),
+            kind: "question".to_owned(),
+            reference: "-".to_owned(),
+            holds: "s1".to_owned(),
+            why: format!("{pr} owes only an approval ({why}). Lift it?"),
+            lift: Some(pr.clone()),
+        }));
+        let question = added[0]
+            .strip_prefix("waiting ")
+            .and_then(|rest| rest.strip_suffix(" added"))
+            .expect("question")
+            .to_owned();
+        // Nothing the operator said before the hold settles it.
+        let refused = waiting_settle(&WaitingSettleArgs {
+            run: run.dir.clone(),
+            reference: question.clone(),
+            answer: None,
+            lift: Some(pr.clone()),
+            withdrawn: None,
+        })
+        .map(|outcome| outcome.lines)
+        .expect_err("the grant was ended");
+        assert!(
+            refused.contains("no open standing grant of this loop names"),
+            "{kind:?}: refused for another reason"
+        );
+        assert!(
+            run.waiting()
+                .expect("waiting")
+                .iter()
+                .any(|row| row.reference == question),
+            "{kind:?}"
+        );
+        assert_eq!(
+            next(&run).last().map(String::as_str),
+            Some("blocked"),
+            "{kind:?}"
+        );
+        checkpoint(&looped, &run).expect("checkpoint");
+        let continuation = run.dir.join("continue.md");
+        fs::write(
+            &continuation,
+            "#### Where the run stands\nx\n#### First\nx\n#### Instructions\nx\n",
+        )
+        .expect("continuation");
+        let continuation = continuation.display().to_string();
+        looped.hand_back(1, "blocked", &run.dir, &continuation, "none");
+        let ended = looped.end();
+        assert!(ended[0].starts_with("ask\tblocked\t"), "{kind:?}");
+        let named = format!("(lift {pr} at {})", head());
+        assert!(
+            ended
+                .iter()
+                .any(|line| line.starts_with("question\t") && line.contains(&named)),
+            "{kind:?}: no question names the PR and its head"
+        );
+        let state = looped.world.forge.state();
+        assert!(!state.calls.iter().any(|call| call.starts_with("lift ")));
+        assert_eq!(state.changes[&pr].state, ChangeState::Open);
+        drop(state);
+    }
+
+    #[test]
+    fn a_hold_after_the_grant_lifts_nothing_on_github() {
+        held_after_the_grant(ForgeKind::GitHub);
+    }
+
+    #[test]
+    fn a_hold_after_the_grant_lifts_nothing_on_gitlab() {
+        held_after_the_grant(ForgeKind::GitLab);
     }
 
     #[test]

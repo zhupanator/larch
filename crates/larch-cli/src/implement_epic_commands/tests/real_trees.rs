@@ -832,7 +832,12 @@ mod real_trees_tests {
 
     /// A step agreed at `reviewed` whose landing conflicted, below its cap; its
     /// owner merged the target in and answers with `head`.
-    fn conflicted(case: Case, kind: ForgeKind, reviewed: &String, head: &String) -> Lifting {
+    fn conflicted(
+        case: Case,
+        kind: ForgeKind,
+        [reviewed, head]: [&String; 2],
+        by: &str,
+    ) -> Lifting {
         let step = moved(case, kind, reviewed, head);
         history(case, &step, &[reviewed, head]);
         let output = format!("conflict {} the forge reports a conflict\n", step.pr);
@@ -849,7 +854,7 @@ mod real_trees_tests {
                 .any(|line| line.contains("owner s1 why=conflict")),
             "{recorded:?}"
         );
-        let answer = format!("## 1. fixed in {head}: resolved by owner; both kept\n");
+        let answer = format!("## 1. fixed in {head}: resolved by {by}; both kept\n");
         write(&step, "answers-2.md", &answer);
         step
     }
@@ -877,7 +882,7 @@ mod real_trees_tests {
         let case = Case("conflict");
         let [reviewed, head] = case.ids(["reviewed", "head"]);
         for kind in KINDS {
-            let step = conflicted(case, kind, &reviewed, &head);
+            let step = conflicted(case, kind, [&reviewed, &head], "owner");
             let line = owner_lands(&step, &head);
             assert!(
                 line.starts_with("blocked no review of "),
@@ -908,22 +913,21 @@ mod real_trees_tests {
         }
     }
 
-    /// A conflict of table rows alone, merged by `rows`, is the reviewed
-    /// change: it lands with no check.
+    /// A conflict of table rows alone, merged by `rows`, lands with no check:
+    /// the comparison takes the merge for the reviewed change, as the replay of
+    /// these commits does (`a_conflict_of_table_rows_alone_is_the_same_change`).
     #[test]
     fn a_conflict_of_table_rows_lands_with_no_check() {
         let case = Case("rows");
         let [reviewed, head] = case.ids(["reviewed", "head"]);
-        let stored = Stored::new();
         for kind in KINDS {
-            let step = conflicted(case, kind, &reviewed, &head);
-            // Rows are merged by the replay, so this one reads the repository.
-            let source = stored.source(case, kind, &head);
-            let mut state = step.world.forge.state();
-            let settings = state.settings.get_mut(names(kind).lib);
-            settings.expect("project").clone_url = source.url;
-            state.tree_judge = Some(first_same);
-            drop(state);
+            let step = conflicted(case, kind, [&reviewed, &head], "rows");
+            step.world.forge.state().tree_judge = Some(|_, pairs| {
+                let rows = Case("rows").ids(["reviewed", "head"]);
+                Ok(pairs
+                    .iter()
+                    .position(|(reviewed, head)| [reviewed, head] == [&rows[0], &rows[1]]))
+            });
             assert_eq!(owner_lands(&step, &head), "merged s1", "{kind:?}");
         }
     }

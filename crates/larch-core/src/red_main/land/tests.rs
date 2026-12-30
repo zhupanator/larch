@@ -68,6 +68,10 @@ mod land_tests {
     }
 
     fn step(fake: &Fake, pull: &Pull, me: &Me<'_>) -> Landing {
+        step_of(fake, pull, me, false)
+    }
+
+    fn step_of(fake: &Fake, pull: &Pull, me: &Me<'_>, is_last: bool) -> Landing {
         let own = Own {
             token: me.token,
             now: me.now,
@@ -79,7 +83,7 @@ mod land_tests {
             head,
             generation,
         };
-        block_on(land(fake, pull, own, agreed, me.may_merge)).expect("an answer")
+        block_on(land(fake, pull, own, agreed, me.may_merge, is_last)).expect("an answer")
     }
 
     fn done_as(number: u64) -> Merge {
@@ -136,6 +140,22 @@ mod land_tests {
         fake.change_claim(|claim| claim.owner = None);
         assert_eq!(step(&fake, &pull, &a.at(1)), Landing::NotMine);
         assert_eq!(pull.merges(), 0);
+    }
+
+    #[test]
+    fn a_change_whose_checks_take_too_long_is_left_to_others() {
+        let (a, b) = (session("a"), session("b"));
+        let (fake, pull) = repair(&a, done_as(3));
+        pull.change(|look| look.checks = Checks::Waiting);
+        fake.state(|state| state.change = Some(ChangeNow::Open { head: commit(70) }));
+        assert!(matches!(
+            step_of(&fake, &pull, &a.at(1), true),
+            Landing::Ready(_)
+        ));
+        assert_eq!(pull.merges(), 0);
+        let next = fake.enter(&b.at(2));
+        assert_eq!(next.entry, Entry::Mine);
+        assert_eq!(next.change().map(|change| change.number), Some(7));
     }
 
     #[test]
@@ -242,7 +262,7 @@ mod land_tests {
             generation: fake.claim().expect("a claim").generation,
         };
         fake.change_claim(|claim| claim.generation += 2);
-        let landing = block_on(land(&fake, &pull, own, agreed, true));
+        let landing = block_on(land(&fake, &pull, own, agreed, true, false));
         assert!(matches!(landing, Ok(Landing::Unfit(_))), "{landing:?}");
         assert_eq!(pull.merges(), 0);
     }

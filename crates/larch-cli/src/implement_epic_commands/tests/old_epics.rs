@@ -126,10 +126,12 @@ pub mod old_epics_tests {
     }
 
     /// Pins that are not protocol 2's, and what the refusal says of them.
-    const DAMAGED: [(Option<&str>, &str); 5] = [
+    const DAMAGED: [(Option<&str>, &str); 7] = [
         (Some("1\n"), "holds `1`"),
         (Some("3\n"), "holds `3`"),
         (Some("x\n"), "holds `x`"),
+        (Some("2\n\n"), "holds `2\\n`"),
+        (Some(" 2\n"), "holds ` 2`"),
         (Some(""), "holds ``"),
         (None, "is missing"),
     ];
@@ -194,6 +196,27 @@ pub mod old_epics_tests {
                 assert_eq!(tree(&looped.scratch()), files, "{text:?}");
                 fs::write(looped.dir().join("session-1.md"), "junk\n").expect("hand-back");
             }
+        }
+    }
+
+    /// Of a session's two runs, the one that its end is of tells: with the
+    /// hand-back of the older rejected, that is the newer.
+    #[test]
+    fn loop_end_reads_the_pin_of_the_run_it_ends() {
+        for (text, found) in DAMAGED {
+            let looped = Loop::new(ForgeKind::GitHub);
+            let id = value(&looped.start(), "id").to_owned();
+            let runs = [looped.run(1, &id), looped.run(1, &id)];
+            looped.hand_back(1, "next", &runs[0], "/none.md", "none");
+            let pins = runs.map(|run| run.join("protocol"));
+            put_pin(&pins[1], text);
+            let files = tree(&looped.scratch());
+            let refused = looped.end_as(false).expect_err("refused");
+            assert!(refused.contains(found), "{text:?}: {refused}");
+            assert_eq!(tree(&looped.scratch()), files, "{text:?}");
+            fs::write(&pins[1], "2\n").expect("pin");
+            put_pin(&pins[0], text);
+            assert!(looped.end()[0].starts_with("start\tbroken\t"), "{text:?}");
         }
     }
 

@@ -1016,8 +1016,9 @@ matrix cell of the three shard jobs, and the parallel `rust-full-policy` produce
 Those jobs take the programs of their own run and commit alone. The aggregate
 requires the coverage counters of each of them before it applies the combined
 line gate to one report. The builds start before the selection has decided, and
-must succeed in every mode. The aggregate also requires the doctests and the
-comparison with the installed Git. The separately required `rust-gate`
+must succeed in every mode. The aggregate also requires the doctests, the
+comparison with the installed Git, and the job that prepares the programs for the
+report, whose commit it checks. The separately required `rust-gate`
 validates lint, dependency policy, the doctests, the comparison with the
 installed Git, and the raw producer-result shape without
 waiting for `rust-coverage`; either required status fails closed. An

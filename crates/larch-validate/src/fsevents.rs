@@ -20,12 +20,9 @@ const WITHIN: Duration = Duration::from_secs(5);
 /// From this many context switches on, a restart is advised: about half of what
 /// others saw when the growth began.
 pub const RESTART_SWITCHES: u64 = 80_000_000;
-/// `make heavy` starts nothing from here on. Like the limit above it is a guess
-/// until the cost of our loads is measured.
-pub const HEAVY_SWITCHES: u64 = RESTART_SWITCHES;
-/// `make heavy` starts nothing, and stops its run, when `fseventsd` has this
-/// much. A guess too: a healthy one was seen with 5 to 20 MB.
-pub const HEAVY_LIMIT_KIB: u64 = 200 * 1024;
+/// From this much on, `make heavy` warns that `fseventsd` isn't well. A guess: a
+/// healthy one was seen with 5 to 20 MB.
+pub const UNWELL_KIB: u64 = 60 * 1024;
 /// A line for each run, since old requests are removed.
 pub const HISTORY: &str = "fseventsd.log";
 

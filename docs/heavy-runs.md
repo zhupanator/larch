@@ -32,12 +32,13 @@ others; Apple has not confirmed it (#10207).
   before it, but for the urgent ones, and a validation if the last turn was a heavy
   run's. See [the
   order](validate.md#one-at-a-time).
-- It starts nothing when `fseventsd` has 200 MB of resident memory (RSS) or more,
-  or 80 million context switches since it started, or can't be read. It says
-  which. A healthy one has 5 to 20 MB.
-- It stops its own programs, and nothing else, when `fseventsd` has more than
-  200 MB, when `LIMIT` is over, or when the command itself is ended, by Ctrl-C
-  say. It looks every 5 s. A run that took over a second longer than `LIMIT` is no
+- It tells the state of `fseventsd` at the start and at the end, and never refuses
+  or stops a run because of it: the service breaks down slowly, which leaves time
+  for a restart. It advises to restart the Mac from 80 million context switches on,
+  and warns from 60 MB of resident memory (RSS) on. A healthy one has 5 to 20 MB. It
+  also says when it can't read them.
+- It stops its own programs, and nothing else, when `LIMIT` is over, or when the
+  command itself is ended, by Ctrl-C say. It looks every 5 s. A run that took over a second longer than `LIMIT` is no
   pass, also when it ended by itself.
 - It says what the run cost, and adds that line to
   `~/.cache/larch-validate/fseventsd.log`, where validations write theirs.
@@ -45,7 +46,7 @@ others; Apple has not confirmed it (#10207).
   settings, as in a validation. Put a setting into `RUN`: `RUN='RUST_LOG=debug cargo ...'`.
 - It needs no root rights. On Linux it only runs the command.
 
-The limits stand in `crates/larch-validate/src/fsevents.rs`. They are guesses
+Both figures stand in `crates/larch-validate/src/fsevents.rs`. They are guesses
 until the cost of our runs is measured.
 
 `make validate` and `make validate-quick` don't go through it. Both have a

@@ -104,84 +104,84 @@ mod transferred_tests {
     }
 
     /// Acceptance 6: a merge whose answer was lost is found on the forge and
-    /// sent once.
+    /// sent once. On one forge: `a_lost_answer_is_settled_by_the_pr_itself` has
+    /// both.
     #[test]
     fn an_uncertain_merge_of_a_transferred_step_is_sent_once() {
-        for kind in FORGES {
-            opened(kind, false, |owner, head| {
-                let session = owner.session;
-                advanced(owner, head);
-                let world = &session.harness.world;
-                world.forge.state().lost_merges.insert(owner.pr.to_owned());
-                assert_eq!(pass(session), ["land s1", "go"]);
-                let (last, recorded) = landed(session, owner.pr, head);
-                assert!(last.starts_with("merged"), "{last}");
-                assert!(
-                    recorded.iter().any(|line| line.starts_with("landed ")),
-                    "{recorded:?}"
-                );
-                assert_eq!(merges(session, owner.pr), 1);
-            });
-        }
+        let kind = ForgeKind::GitLab;
+        opened(kind, false, |owner, head| {
+            let session = owner.session;
+            advanced(owner, head);
+            let world = &session.harness.world;
+            world.forge.state().lost_merges.insert(owner.pr.to_owned());
+            assert_eq!(pass(session), ["land s1", "go"]);
+            let (last, recorded) = landed(session, owner.pr, head);
+            assert!(last.starts_with("merged"), "{last}");
+            assert!(
+                recorded.iter().any(|line| line.starts_with("landed ")),
+                "{recorded:?}"
+            );
+            assert_eq!(merges(session, owner.pr), 1);
+        });
     }
 
     /// Acceptance 6: two PRs, the second on the first's branch, are reviewed
-    /// and agreed in the owner's order at their own heads.
+    /// and agreed in the owner's order at their own heads. On GitLab alone:
+    /// there a head's checks are read by its own merge request.
     #[test]
     fn a_transferred_stack_is_agreed_in_its_order() {
-        for kind in FORGES {
-            opened(kind, false, |owner, head| {
-                let (session, first) = (owner.session, owner.pr);
-                let (harness, n) = (session.harness, names(kind));
-                let clones = fs::read_dir(session.step_dir("s1").join("clones"));
-                let clone: PathBuf = clones
-                    .expect("clones")
-                    .next()
-                    .expect("one")
-                    .expect("one")
-                    .path();
-                git(&clone, &["checkout", "--quiet", "-b", "5-top"]);
-                commit(&clone, "top.txt", "top\n");
-                let second = format!("{}{}8", n.app, n.change);
-                harness
-                    .world
-                    .forge
-                    .add_change(&second, "5-top", &commit_at(&clone, "HEAD"));
-                let top = push(harness, &clone, &second);
-                let mut state = harness.world.forge.state();
-                let below = state.changes[first].branch.clone();
-                state.branches.insert(
-                    format!("{}:{below}", n.app),
-                    Branch {
-                        head: head.to_owned(),
-                        protected: false,
-                        default: false,
-                    },
-                );
-                let change = state.changes.get_mut(&second).expect("pr");
-                change.base = below;
-                change.base_commit = Some(head.to_owned());
-                change.merge_base = Some(head.to_owned());
-                "Part of #5.\n".clone_into(&mut change.description);
-                drop(state);
-                let (prs, heads) = (format!("{first},{second}"), format!("{head},{top}"));
-                let both = Owner {
-                    session,
-                    step: "s1",
-                    pr: &prs,
-                };
-                advanced(&both, &heads);
-                let text = fs::read_to_string(session.step_dir("s1").join("handback.md"));
-                let text = text.expect("hand-back");
-                for want in [
-                    "verdict: agreed".to_owned(),
-                    format!("mr: {first}, {second}"),
-                    format!("head: {head}, {top}"),
-                ] {
-                    assert!(text.lines().any(|line| line == want), "{want}: {text}");
-                }
-                assert_eq!(pass(session), ["land s1", "go"]);
-            });
-        }
+        let kind = ForgeKind::GitLab;
+        opened(kind, false, |owner, head| {
+            let (session, first) = (owner.session, owner.pr);
+            let (harness, n) = (session.harness, names(kind));
+            let clones = fs::read_dir(session.step_dir("s1").join("clones"));
+            let clone: PathBuf = clones
+                .expect("clones")
+                .next()
+                .expect("one")
+                .expect("one")
+                .path();
+            git(&clone, &["checkout", "--quiet", "-b", "5-top"]);
+            commit(&clone, "top.txt", "top\n");
+            let second = format!("{}{}8", n.app, n.change);
+            harness
+                .world
+                .forge
+                .add_change(&second, "5-top", &commit_at(&clone, "HEAD"));
+            let top = push(harness, &clone, &second);
+            let mut state = harness.world.forge.state();
+            let below = state.changes[first].branch.clone();
+            state.branches.insert(
+                format!("{}:{below}", n.app),
+                Branch {
+                    head: head.to_owned(),
+                    protected: false,
+                    default: false,
+                },
+            );
+            let change = state.changes.get_mut(&second).expect("pr");
+            change.base = below;
+            change.base_commit = Some(head.to_owned());
+            change.merge_base = Some(head.to_owned());
+            "Part of #5.\n".clone_into(&mut change.description);
+            drop(state);
+            let (prs, heads) = (format!("{first},{second}"), format!("{head},{top}"));
+            let both = Owner {
+                session,
+                step: "s1",
+                pr: &prs,
+            };
+            advanced(&both, &heads);
+            let text = fs::read_to_string(session.step_dir("s1").join("handback.md"));
+            let text = text.expect("hand-back");
+            for want in [
+                "verdict: agreed".to_owned(),
+                format!("mr: {first}, {second}"),
+                format!("head: {head}, {top}"),
+            ] {
+                assert!(text.lines().any(|line| line == want), "{want}: {text}");
+            }
+            assert_eq!(pass(session), ["land s1", "go"]);
+        });
     }
 }

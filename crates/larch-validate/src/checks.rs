@@ -213,15 +213,7 @@ pub fn counted(name: &str, root: &Path, argv: &[&str]) -> Step {
 /// took a figure of 90% down to 74%. So the report gets a directory, `$1`, with
 /// links to the right ones. An incomplete list or a missing program ends the
 /// step, since the unused lines of a program left out would not count.
-///
-/// A program of the build that was started without `LLVM_PROFILE_FILE` wrote its
-/// profile into its working directory, so what it ran isn't in the figure. Such a
-/// profile in a crate ends the step too (#10281).
 const REPORT_OF_ONE_BUILD: &str = r#"counted="$1" built="$2"; shift 2
-    lost="$(find ./crates -name 'default_*.profraw')"
-    test -z "$lost" || {
-        echo "started without LLVM_PROFILE_FILE, so not counted:"; echo "$lost"; exit 1
-    }
     rm -rf "$counted"; mkdir -p "$counted/debug"
     awk '
         $0 == "{\"reason\":\"build-finished\",\"success\":true}" { ended = 1 }
@@ -241,6 +233,21 @@ const REPORT_OF_ONE_BUILD: &str = r#"counted="$1" built="$2"; shift 2
     ln -s "$PWD"/target/llvm-cov-target/*.profraw "$counted/"
     CARGO_TARGET_DIR="$counted" CARGO_LLVM_COV_TARGET_DIR="$counted" exec "$@"
 "#;
+
+/// Removes the profiles that an earlier run left in the top directory and in those
+/// of the crates, where no edit is seen by the time of a directory.
+const OLD_PROFILES: &str = "
+    find . ./crates/* -maxdepth 1 -type f -name 'default_*.profraw' -exec rm -f {} +
+    exec cargo llvm-cov clean --profraw-only";
+
+/// Ends with a failure when a program of the build was started without
+/// `LLVM_PROFILE_FILE`: it wrote its profile into its working directory, and what it
+/// ran isn't in the figure (#10281).
+const LOST_PROFILES: &str = r#"lost="$(find . \( -path ./target -o -path ./.git \) -prune \
+        -o -name 'default_*.profraw' -print)"
+    test -z "$lost" || {
+        echo "started without LLVM_PROFILE_FILE, so not counted:"; echo "$lost"; exit 1
+    }"#;
 
 /// A regular expression for what lies below a directory.
 fn below(directory: &str) -> String {
@@ -308,12 +315,7 @@ fn instrumented(places: &Places) -> Vec<Step> {
         Step::new(
             "old-profiles",
             root,
-            &[
-                "sh",
-                "-ec",
-                "find ./crates -name 'default_*.profraw' -exec rm -f {} +
-                 exec cargo llvm-cov clean --profraw-only",
-            ],
+            &["sh", "-ec", OLD_PROFILES],
         )
             .with_env(profiles)
             // Whatever build directory the caller's Cargo is set to.
@@ -365,6 +367,16 @@ fn instrumented(places: &Places) -> Vec<Step> {
         )
         .with_env(profiles)
         .after(&["policy-scan", "tests-and-doctests"]),
+        // Each of these runs a program of the build.
+        Step::new("lost-profiles", root, &["sh", "-ec", LOST_PROFILES]).after(&[
+            "policy-scan",
+            "agent-sync",
+            "contains-pins",
+            "plugin",
+            "bootstrap",
+            "shell-harnesses",
+            "tests-and-doctests",
+        ]),
         Step::new(
             "test-homes",
             root,
@@ -543,11 +555,15 @@ esac
         assert_eq!(run("coverage", ""), Some(0));
 
         // Nor does what a program ran that kept its profile to itself.
-        let profile = home.path().join("crates/one/default_1_0_2.profraw");
-        fs::write(&profile, "").expect("a profile");
-        assert_eq!(run("coverage", ""), Some(1));
-        assert_eq!(run("old-profiles", ""), Some(0));
-        assert!(!profile.exists());
+        for (directory, goes) in [(".", true), ("crates/one", true), ("crates/one/src", false)] {
+            assert_eq!(run("lost-profiles", ""), Some(0), "{directory}");
+            let profile = home.path().join(directory).join("default_1_0_2.profraw");
+            fs::create_dir_all(profile.parent().expect("parent")).expect("directory");
+            fs::write(&profile, "").expect("a profile");
+            assert_eq!(run("lost-profiles", ""), Some(1), "{directory}");
+            assert_eq!(run("old-profiles", ""), Some(0));
+            assert_eq!(profile.exists(), !goes, "{directory}");
+        }
     }
 
     #[test]
@@ -667,6 +683,9 @@ esac
             ("coverage", "policy-scan"),
             ("coverage", "tests-and-doctests"),
             ("tests-and-doctests", "clippy"),
+            ("lost-profiles", "tests-and-doctests"),
+            ("lost-profiles", "shell-harnesses"),
+            ("lost-profiles", "bootstrap"),
             ("test-homes", "tests-and-doctests"),
             // Some harnesses have a home there too.
             ("test-homes", "shell-harnesses"),

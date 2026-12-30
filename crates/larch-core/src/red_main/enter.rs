@@ -4,8 +4,8 @@
 use super::{
     FailureKey, MainState, RedRun,
     claim::{
-        Answer, CLAIM_STALE_AFTER_MINUTES, Change, Claim, ClaimWrite, Decision, Me, Reading,
-        Repair, Seen, StoredClaim, decide,
+        Answer, CLAIM_STALE_AFTER_MINUTES, Change, Claim, ClaimWrite, Decision, Incident, Me,
+        Reading, Repair, Seen, StoredClaim, decide,
     },
     failure_keys, filing, main_state,
 };
@@ -288,7 +288,8 @@ async fn enter_once(
     } = decide(&claim, reading, &contained, me);
     let mut next = record.unwrap_or_else(|| claim.clone());
     let proof = Some(run.database_id);
-    for incident in resolved {
+    for mut incident in resolved {
+        cover(forge, &read, &mut incident).await?;
         next.end(incident, proof);
     }
     for incident in unproven {
@@ -330,10 +331,39 @@ async fn enter_once(
             Err(error) => entered.problem = Some(error.detail),
         }
     }
-    if entry == Entry::Green && entered.problem.is_none() {
-        entered.problem = report(forge, &read, runs, entered.claim.as_ref(), reported).await;
+    // While a claim is open, its owner may still prove a repair.
+    if entry == Entry::Green && entered.claim.is_none() && entered.problem.is_none() {
+        entered.problem = report(forge, &read, runs, reported).await;
     }
     Ok(Some(entered))
+}
+
+/// Let a repaired `incident` cover the failed runs that came after the last one
+/// seen and don't contain its repair. One that does stays to be reported.
+async fn cover(
+    forge: &dyn RepairForge,
+    read: &Read,
+    incident: &mut Incident,
+) -> Result<(), Failure> {
+    let Read::Green { failed_before, .. } = read else {
+        return Ok(());
+    };
+    for run in failed_before {
+        let seen = Seen {
+            run: run.database_id,
+            attempt: run.attempt,
+        };
+        if seen <= incident.seen {
+            break;
+        }
+        for commit in &incident.merge_commits {
+            if *commit != run.head_sha && !contains(forge, &run.head_sha, commit).await? {
+                incident.seen = seen;
+                return Ok(());
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Report what failed lately on a main that is green again, and return why that
@@ -342,7 +372,6 @@ async fn report(
     forge: &dyn RepairForge,
     read: &Read,
     runs: &[PushRun],
-    claim: Option<&Claim>,
     reported: &mut BTreeSet<Seen>,
 ) -> Option<String> {
     // What GitHub doesn't list any more needs no memory.
@@ -361,7 +390,7 @@ async fn report(
     // The oldest first, before it is too old to be reported.
     let failed = again.into_iter().chain(failed_before).filter(is_recent);
     let failed: Vec<_> = failed.rev().collect();
-    let done = filing::report(forge, &failed, claim, reported).await;
+    let done = filing::report(forge, &failed, reported).await;
     done.err().map(|error| error.detail)
 }
 

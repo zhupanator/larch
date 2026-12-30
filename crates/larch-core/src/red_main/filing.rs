@@ -172,16 +172,17 @@ async fn end(
         let recorded = forge.issue(number).await?;
         own = recorded.filter(|own| is_of(own, incident));
     }
-    let Some(own) = own.filter(|own| own.open || proof.is_some()) else {
-        // A proven repair needs no new issue. But a failure must not vanish,
-        // and whoever closed the issue didn't know what failed later.
+    let Some(own) = own else {
+        // A proven repair needs no new issue. But a failure must not vanish.
         if proof.is_none() {
-            let (known, failures) = (all.get_or_insert_default(), incident.failures.clone());
-            let commit = &incident.first_red;
-            report_one(forge, known, commit, incident.seen, failures).await?;
+            file(forge, Kind::Unrepaired, incident).await?;
         }
         return Ok(());
     };
+    // What failed after somebody closed it is reported attempt by attempt.
+    if !own.open && proof.is_none() {
+        return Ok(());
+    }
     let mut more = missing_lines(&own, incident);
     if !issue::runs(&own.body).contains(&incident.seen) {
         more.push_str(&issue::run_line(incident.seen, forge.repository()));
@@ -212,12 +213,10 @@ async fn end(
 }
 
 /// Report the failures of `runs`, oldest first, which are green or behind a
-/// green one. `reported` holds the attempts that are dealt with. The failures
-/// of a `claim` are its owner's matter.
+/// green one. `reported` holds the attempts that are dealt with.
 pub(super) async fn report(
     forge: &dyn RepairForge,
     runs: &[&WorkflowRun],
-    claim: Option<&Claim>,
     reported: &mut BTreeSet<Seen>,
 ) -> Result<(), Failure> {
     let mut known = None;
@@ -250,12 +249,7 @@ pub(super) async fn report(
             }
             left -= 1;
             let keys = keys_of(forge, seen, &jobs).await?;
-            let mut failures: Vec<_> = keys.iter().map(Broken::from).collect();
-            let claimed = claim
-                .iter()
-                .flat_map(|claim| &claim.incidents)
-                .flat_map(|incident| &incident.failures);
-            failures.retain(|failure| !claimed.clone().any(|own| own.names(failure)));
+            let failures = keys.iter().map(Broken::from).collect();
             if known.is_none() {
                 known = Some(without_twins(forge, forge.issues().await?).await?);
             }

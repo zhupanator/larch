@@ -691,27 +691,55 @@ mod enter_tests {
     fn a_failure_that_the_owner_never_wrote_down_is_named_at_the_end() {
         for is_closed in [false, true] {
             for first in ["", "x::bin one"] {
-                name_it_at_the_end(is_closed, first);
+                for is_seen in [false, true] {
+                    name_it_at_the_end(is_closed, first, is_seen);
+                }
             }
         }
     }
 
-    /// The job fails with test `first`, and then with test one.
-    fn name_it_at_the_end(is_closed: bool, first: &'static str) {
+    /// The job fails with test `first`, and then with test one, which is seen
+    /// by another session or by none.
+    fn name_it_at_the_end(is_closed: bool, first: &'static str, is_seen: bool) {
         let (fake, a, b) = (Fake::default(), session("a"), session("b"));
         let mut reported = BTreeSet::new();
         fake.red(2, first);
         fake.enter(&a.at(0));
         fake.state(|state| state.issues[0].1.open = !is_closed);
         fake.red(3, "x::bin one");
-        fake.enter_with(&b.at(1), &mut reported);
+        if is_seen {
+            fake.enter_with(&b.at(1), &mut reported);
+        }
         fake.green(4);
-        fake.enter_with(&b.at(2), &mut reported);
-        fake.enter_with(&b.at(60 * 60 + 2), &mut reported);
+        for now in [2, 60 * 60 + 2, 60 * 60 + 3] {
+            fake.enter_with(&b.at(now), &mut reported);
+        }
         let issues = fake.issues();
-        assert_eq!(issues.len(), 1 + usize::from(is_closed));
-        let (_, last) = issues.last().expect("an issue");
-        assert!(last.open && last.body.contains("x::bin one"), "{issues:?}");
+        let named = |(_, own): &&(String, KnownIssue)| {
+            let runs = issue::runs(&own.body);
+            own.open && own.body.contains("x::bin one") && runs.iter().any(|own| own.run == 3)
+        };
+        assert_eq!(issues.iter().filter(named).count(), 1, "{issues:?}");
+    }
+
+    #[test]
+    fn a_red_run_that_nobody_saw_before_the_repair_is_covered_by_it() {
+        for (head, count) in [(3, 1), (5, 2)] {
+            let a = session("a");
+            let fake = verifying(&a);
+            fake.change_claim(|claim| {
+                claim.repair = Repair::Verifying {
+                    merge_commit: commit(4),
+                };
+            });
+            // Run 3 lacks the repair, and run 5 has it.
+            fake.red(head, "x::bin one");
+            fake.green(6);
+            assert_eq!(fake.enter(&a.at(1)).entry, Entry::Green);
+            let issues = fake.issues();
+            assert_eq!(issues.len(), count, "{issues:?}");
+            assert!(!issues[0].1.open);
+        }
     }
 
     #[test]

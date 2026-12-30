@@ -25,7 +25,7 @@ pub struct LastReading {
     /// The blocking findings, answered or not, that no check closed, as
     /// `<round>.<number>`, with `-decided` where the owner decided one. For a
     /// round with no list, or one that its reviewers' answers don't make,
-    /// `round-<n>` too, and its reviewers' own, `<round>.<reviewer>.<number>`.
+    /// `round-<n>` too, and its reviewers' own, `<round>.<reviewer>.<number>`. `unknown` where no round is known.
     pub open: Vec<String>,
 }
 
@@ -132,6 +132,10 @@ fn left_open(step: &Step<'_>, reserved: &impl Fn(u32) -> Vec<String>) -> Vec<Str
         .keys()
         .filter_map(|name| reviewer_round(name).or_else(|| list_round(name)))
         .collect();
+    // As in a new session, for a step whose rounds nobody posted.
+    if rounds.is_empty() {
+        return vec!["unknown".to_owned()];
+    }
     // What a check settled, or holds open in its own list under its number.
     let mut closed = BTreeSet::new();
     let mut whole = BTreeSet::new();

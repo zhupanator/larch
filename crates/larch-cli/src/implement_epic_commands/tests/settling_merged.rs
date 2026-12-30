@@ -14,9 +14,10 @@ mod settling_merged_tests {
     };
     use larch_core::implement_epic::{
         blocks, checks,
-        forge::{ChangeState, ForgeKind},
-        inputs::{Inputs, PrInput, SORTING},
+        forge::{ChangeState, Comment, ForgeKind},
+        inputs::{Inputs, PrInput, SORTING, ended_call},
         origins::Input,
+        rounds::compose_protocol_two_comment,
         table::{Review, StateTable, Step, StepKind, StepState},
     };
     use larch_test_support::{RecordedGit, git, prepared};
@@ -456,6 +457,69 @@ mod settling_merged_tests {
             why.contains(&format!("merged at {}, no commit unread", sha('5'))),
             "{why}"
         );
+    }
+
+    /// A later session has nothing of the step on disk: what the PR's comments
+    /// hold is asked about as before, and without them it is unknown.
+    #[test]
+    fn a_new_session_asks_from_the_prs_comments_or_says_unknown() {
+        for kind in KINDS {
+            let fixture = Fixture::new(kind);
+            let asked = || {
+                let lines = lines(fixture.settle());
+                assert!(lines[0].starts_with("waiting "), "{lines:?}");
+                fixture
+                    .run
+                    .waiting()
+                    .expect("waiting")
+                    .pop()
+                    .expect("one")
+                    .why
+            };
+            assert!(asked().contains(&sha('b')));
+            // `review-cli` posts with a review that its call ended.
+            let record = fs::read_to_string(fixture.dir().join(Inputs::file(1))).expect("record");
+            let times = ("2026-12-29T10:00:00Z", "2026-12-29T10:05:00Z");
+            let (ended, text) = ended_call(&record, (1, "codex"), ("codex", 1), times, "ok");
+            fixture.file(&ended, &text);
+            let files = [
+                "inputs-1.md",
+                &ended,
+                "findings-1-codex.md",
+                "triage-1.md",
+                "findings-1.md",
+                "inputs-2.md",
+                "findings-2-codex.md",
+                "findings-2.md",
+            ]
+            .map(|name| {
+                let text = fs::read_to_string(fixture.dir().join(name)).expect("file");
+                compose_protocol_two_comment("s1", name, "x", &text).expect("body")
+            });
+            fs::remove_dir_all(fixture.dir()).expect("the step's files");
+            let unknown = asked();
+            for told in [
+                "read: aaaaaaaaaaaa,bbbbbbbbbbbb,cccccccccccc,dddddddddddd (no review or check of it is recorded)",
+                "round.number: unknown.",
+            ] {
+                assert!(unknown.contains(told), "{told}: {unknown}");
+            }
+            let mut state = fixture.looped.world.forge.state();
+            let change = state.changes.get_mut(&fixture.pr).expect("pr");
+            change
+                .comments
+                .extend(files.into_iter().zip(100..).map(|(body, id)| Comment {
+                    id: id.to_string(),
+                    author: "run-bot".to_owned(),
+                    author_id: String::new(),
+                    trusted: true,
+                    body,
+                    created_at: String::new(),
+                    system: false,
+                }));
+            drop(state);
+            assert_eq!(lines(fixture.settle())[0], "waiting q1 kept");
+        }
     }
 
     /// What was read counts by the diff it was read in: a PR moved to another

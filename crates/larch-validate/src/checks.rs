@@ -213,7 +213,15 @@ pub fn counted(name: &str, root: &Path, argv: &[&str]) -> Step {
 /// took a figure of 90% down to 74%. So the report gets a directory, `$1`, with
 /// links to the right ones. An incomplete list or a missing program ends the
 /// step, since the unused lines of a program left out would not count.
+///
+/// A program of the build that was started without `LLVM_PROFILE_FILE` wrote its
+/// profile into its working directory, so what it ran isn't in the figure. Such a
+/// profile in a crate ends the step too (#10281).
 const REPORT_OF_ONE_BUILD: &str = r#"counted="$1" built="$2"; shift 2
+    lost="$(find ./crates -name 'default_*.profraw')"
+    test -z "$lost" || {
+        echo "started without LLVM_PROFILE_FILE, so not counted:"; echo "$lost"; exit 1
+    }
     rm -rf "$counted"; mkdir -p "$counted/debug"
     awk '
         $0 == "{\"reason\":\"build-finished\",\"success\":true}" { ended = 1 }
@@ -297,7 +305,16 @@ fn instrumented(places: &Places) -> Vec<Step> {
         Step::new("old-test-folders", root, &[RUNNER, "--clean-folders"]).after(&SCANS),
         // Profiles are this run's alone. The build is kept, with the programs
         // of earlier ones: `REPORT_OF_ONE_BUILD` leaves those out.
-        Step::new("old-profiles", root, &["cargo", "llvm-cov", "clean", "--profraw-only"])
+        Step::new(
+            "old-profiles",
+            root,
+            &[
+                "sh",
+                "-ec",
+                "find ./crates -name 'default_*.profraw' -exec rm -f {} +
+                 exec cargo llvm-cov clean --profraw-only",
+            ],
+        )
             .with_env(profiles)
             // Whatever build directory the caller's Cargo is set to.
             .with_env(&[pair("CARGO_LLVM_COV_TARGET_DIR", &target)])
@@ -478,8 +495,8 @@ esac
             request: &request,
         };
         let tools = home.path().join("tools");
-        for new in [&request, &tools] {
-            fs::create_dir(new).expect("directory");
+        for new in [&request, &tools, &home.path().join("crates/one")] {
+            fs::create_dir_all(new).expect("directory");
         }
         let cargo = tools.join("cargo");
         fs::write(&cargo, CARGO).expect("a cargo");
@@ -524,6 +541,13 @@ esac
         }
         fs::write(&list, whole).expect("a list");
         assert_eq!(run("coverage", ""), Some(0));
+
+        // Nor does what a program ran that kept its profile to itself.
+        let profile = home.path().join("crates/one/default_1_0_2.profraw");
+        fs::write(&profile, "").expect("a profile");
+        assert_eq!(run("coverage", ""), Some(1));
+        assert_eq!(run("old-profiles", ""), Some(0));
+        assert!(!profile.exists());
     }
 
     #[test]

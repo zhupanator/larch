@@ -1276,7 +1276,8 @@ eligible merge-group miss. The documented pre-consolidation run measured 3–8 s
 restore, 8–12 s for tool setup, 172 s for the former post-report repository
 validation, and 0 s for the intentionally skipped cache publication. Those historical
 timings are not comparable with the covered policy phase; use the policy
-artifact for current per-rule evidence.
+artifact for current per-rule evidence. The rules that check each file alone share
+the parsed files, and the first of them that asks for a file bears its parse.
 
 Cargo registry and Git inputs use a restore-only cache action in every Rust
 lane. The validation workflow never saves a production cache. When `main` has no

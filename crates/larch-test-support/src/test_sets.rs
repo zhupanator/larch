@@ -27,8 +27,15 @@ pub fn listed_tests(arguments: &[&str]) -> BTreeSet<String> {
 /// ignored: it would run nowhere, and no count shows it. A test that Linux doesn't
 /// have can't be left to GitHub, but can have a line that says why it stays on the
 /// Mac. This starts the executable once.
+///
+/// # Panics
+/// When this executable has another name than `program`, as after a rename.
 #[must_use]
 pub fn wrong_marks(program: &str, tests: &BTreeSet<String>) -> Vec<String> {
+    let executable = env::current_exe().expect("test executable");
+    let name = executable.file_stem().and_then(|name| name.to_str());
+    let target = name.and_then(|name| Some(name.rsplit_once('-')?.0));
+    assert_eq!(target, program.split('/').nth(1), "renamed: {program}");
     let ignored = listed_tests(&["--ignored"]);
     SETS.lines()
         .filter_map(|line| {

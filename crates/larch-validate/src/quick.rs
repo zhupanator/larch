@@ -67,7 +67,12 @@ pub fn affected(
                     file.starts_with(&directory) && name.contains(file_name(path))
                 })
             };
-            if is_for_all(path) || path.starts_with(&directory) || outside && is_named() {
+            let is_slow_of = || {
+                let mut slow = SLOW_OF.iter();
+                slow.any(|(of, folder)| of == package && path.starts_with(folder))
+            };
+            let is_its_own = path.starts_with(&directory) || is_slow_of();
+            if is_for_all(path) || is_its_own || outside && is_named() {
                 affected.insert(package.clone());
                 untested.truncate(before);
             }
@@ -437,9 +442,10 @@ fn is_of(mark: &Mark, package: &str) -> bool {
 }
 
 /// Of these packages all slow tests run when a file of these folders is changed.
-const SLOW_OF: [(&str, &str); 2] = [
+const SLOW_OF: [(&str, &str); 3] = [
     ("larch-adapters", "crates/larch-adapters/src/git/"),
     ("larch-test-support", "crates/larch-test-support/"),
+    ("larch-test-support", "test_data/git-answers/"),
 ];
 
 /// Whether a slow test runs for this change: by `SLOW_OF`, and an integration test of
@@ -751,8 +757,13 @@ mod tests {
         ];
         let packages = packages.map(|(name, needs)| (name.to_owned(), needs));
         let (affected, _) = affected(&[TEST_SETS.to_owned()], &packages, &[]);
-        let checked = MARKED.into_iter().chain(["larch-validate"]);
-        assert_eq!(Vec::from_iter(affected), Vec::from_iter(checked));
+        let checked = [
+            "larch-adapters",
+            "larch-cli",
+            "larch-test-support",
+            "larch-validate",
+        ];
+        assert_eq!(Vec::from_iter(affected), checked);
     }
 
     #[test]
@@ -832,6 +843,12 @@ mod tests {
         assert!(!runs(adapters, "crates/larch-adapters/src/github/mod.rs"));
         assert!(runs(support, "crates/larch-test-support/src/git.rs"));
         assert!(!runs(support, "crates/larch-adapters/src/git/ops.rs"));
+        // Nothing else compares an answer with the installed git.
+        let answers = "test_data/git-answers/same.json";
+        let packages = [("larch-test-support".to_owned(), vec![])];
+        let (affected, untested) = affected(&[answers.to_owned()], &packages, &[]);
+        assert!(runs(support, answers) && affected.contains("larch-test-support"));
+        assert_eq!(untested, [""; 0]);
         for (_, folder) in SLOW_OF {
             let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
             assert!(root.join(folder).is_dir(), "{folder}");

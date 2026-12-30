@@ -11,11 +11,6 @@ pub const RECEIPTS: &str = "refs/larch-validated";
 pub const REMOTE: &str = "origin";
 pub const MAIN: &str = "origin/main";
 
-/// The coverage limit and exclusions of `.github/workflows/ci.yaml`.
-pub const MIN_LINES: &str = "88.000";
-pub const COVERAGE_IGNORE: &str =
-    r"(^|/)(crates/larch-test-support|tests|fixtures)(/|$)|/build\.rs$";
-
 /// What decides how a commit is validated, with the scripts that a step starts
 /// to judge it. A merge of `main` that changes one of these needs a validation
 /// of its own.
@@ -50,20 +45,20 @@ pub const VALIDATION: &[&str] = &[
 /// How many merges of `main` a receipt may lie behind a head.
 pub const MERGES: usize = 50;
 
-/// The required checks that a receipt answers: all but the two secret scans.
-pub const REPORTED: [&str; 9] = [
+/// The required checks that a receipt answers: all but the two secret scans, and
+/// `rust-coverage`, since a validation measures no coverage.
+pub const REPORTED: [&str; 8] = [
     "agent-lint",
     "agent-sync",
     "contains-pins",
     "lint",
     "lint-local",
-    "rust-coverage",
     "rust-gate",
     "shellcheck",
     "test-harnesses-gate",
 ];
 /// The one that holds back a merge: it is given last, and taken back.
-pub const FAILED: &str = "rust-coverage";
+pub const FAILED: &str = "rust-gate";
 /// Says who gives them on a pull request: `ci`, whose jobs then have these
 /// names, or `receipt`. Only `main`'s copy counts, so no branch can choose.
 pub const GIVER: &str = ".github/pull-request-checks";
@@ -111,7 +106,7 @@ pub struct Release {
 }
 
 /// The tools of CI, for the Mac that validates.
-pub const RELEASES: [Release; 5] = [
+pub const RELEASES: [Release; 4] = [
     Release {
         name: "agent-lint",
         version: "4.0.9",
@@ -135,14 +130,6 @@ pub const RELEASES: [Release; 5] = [
         sha256: "901e729e66a544985d85762b75d6e109e06a67372c8176a4faf7ef30ec2468cd",
         member: "cargo-deny-0.22.2-aarch64-apple-darwin/cargo-deny",
         version_arguments: &["--version"],
-    },
-    Release {
-        name: "cargo-llvm-cov",
-        version: "0.8.7",
-        url: "https://github.com/taiki-e/cargo-llvm-cov/releases/download/v0.8.7/cargo-llvm-cov-aarch64-apple-darwin.tar.gz",
-        sha256: "3efee732ed7e9a653e20d96c930e0ec799901289cce90f46bb20f627e2c0d2e9",
-        member: "cargo-llvm-cov",
-        version_arguments: &["llvm-cov", "--version"],
     },
     Release {
         name: "gitleaks",
@@ -180,14 +167,8 @@ mod tests {
 
     #[test]
     fn the_limits_and_versions_are_those_of_ci() {
-        for expected in [
-            format!("RUST_COVERAGE_MIN_LINES: \"{MIN_LINES}\""),
-            format!("RUST_COVERAGE_IGNORE_REGEX: '{COVERAGE_IGNORE}'"),
-            format!("CARGO_LLVM_COV_VERSION: \"{}\"", version("cargo-llvm-cov")),
-            format!("GITLEAKS_VERSION: \"{}\"", version("gitleaks")),
-        ] {
-            assert!(WORKFLOW.contains(&expected), "ci.yaml lacks {expected}");
-        }
+        let scan = format!("GITLEAKS_VERSION: \"{}\"", version("gitleaks"));
+        assert!(WORKFLOW.contains(&scan), "ci.yaml lacks {scan}");
         for expected in [
             format!("AGENT_LINT_VERSION: \"{}\"", version("agent-lint")),
             format!("AGNIX_VERSION: \"{}\"", version("agnix")),

@@ -2,13 +2,12 @@
 //! cheap to dear: a failure ends only what comes after it, see `run.rs`.
 //!
 //! Steps that don't need each other run at the same time, so no two of them may
-//! write the same file, but for coverage profiles, which LLVM locks. Clippy and the coverage build have a build directory
+//! write the same file. Clippy and the build of the tests have a build directory
 //! each, and what runs larch besides the tests has a copy of it.
 
 use std::path::Path;
 
 use crate::host::{Kind, Step};
-use crate::pins::{COVERAGE_IGNORE, MIN_LINES};
 use crate::suite::{self, RUNNER};
 
 /// What Cargo said about the build, in the request's directory.
@@ -16,6 +15,11 @@ pub const BUILT: &str = "built.json";
 
 /// The step that stands for all test programs and the doctests.
 pub const TESTS: &str = "tests-and-doctests";
+
+/// Where a validation builds larch and all its tests, with all features. It holds no
+/// counters for coverage, which GitHub measures alone. A build with them is never in here:
+/// Cargo could take its programs for those of this one.
+pub const BUILD: &str = "target/all-features";
 
 /// Where a run keeps what it makes besides build output.
 pub struct Places<'a> {
@@ -129,8 +133,8 @@ fn dependencies(places: &Places, head: &str) -> Vec<Step> {
     ]
 }
 
-/// The checks that need no coverage build. They judge what was fetched.
-fn uninstrumented(places: &Places) -> Vec<Step> {
+/// The checks that need no build of the tests. They judge what was fetched.
+fn unbuilt(places: &Places) -> Vec<Step> {
     let root = places.root;
     let plain = [
         pair("CARGO_PROFILE_DEV_DEBUG", "0"),
@@ -158,13 +162,10 @@ fn uninstrumented(places: &Places) -> Vec<Step> {
     ]
 }
 
-/// Settings of `cargo llvm-cov` for a build directory of its own.
-fn coverage_settings(root: &Path) -> [(String, String); 5] {
-    let target = root.join("target/llvm-cov-target").display().to_string();
+/// Settings of the build in `BUILD`, and of what runs from it.
+fn build_settings(root: &Path) -> [(String, String); 4] {
     [
-        // Processes of one program share four files, see the coverage action.
-        pair("LLVM_PROFILE_FILE_NAME", "larch-%4m.profraw"),
-        pair("CARGO_TARGET_DIR", target),
+        pair("CARGO_TARGET_DIR", root.join(BUILD).display().to_string()),
         // A build after a small change is much shorter so. It leaves
         // compiler state behind, see `old_compiler_state`.
         pair("CARGO_INCREMENTAL", "1"),
@@ -280,7 +281,7 @@ pub fn quick_test(root: &Path, argv: &[&str]) -> Option<Step> {
     Some(Step::new("command", root, &whole))
 }
 
-/// How much compiler state of the coverage build is kept, in MiB, before a build
+/// How much compiler state of the build of the tests is kept, in MiB, before a build
 /// adds its own. One build of larch has 4,800.
 const COMPILER_STATE_MIB: u64 = 10_000;
 
@@ -289,7 +290,7 @@ const COMPILER_STATE_MIB: u64 = 10_000;
 /// version of larch or of a dependency gives crates new names, and the old ones
 /// stay. Trouble says nothing about the code, so it ends with 126.
 fn old_compiler_state(root: &Path, mebibytes: u64) -> Step {
-    let script = "state=./target/llvm-cov-target/debug/incremental
+    let script = "state=\"./$2/debug/incremental\"
          mkdir -p \"$state\" && cd \"$state\" && crates=\"$(ls -t)\" || exit 126
          printf '%s\\n' \"$crates\" | { kept=0; while IFS= read -r one; do
              [ -n \"$one\" ] || continue
@@ -301,70 +302,20 @@ fn old_compiler_state(root: &Path, mebibytes: u64) -> Step {
     Step::new(
         "old-compiler-state",
         root,
-        &["sh", "-ec", script, "state", &kibibytes],
+        &["sh", "-ec", script, "state", &kibibytes, BUILD],
     )
 }
 
-/// A program that builds or runs with coverage and counts for the figure, in
-/// the environment that `cargo llvm-cov show-env` prints for a shell. Its
-/// marker is taken out, since it tells cargo-llvm-cov to run nothing itself.
-pub fn counted(name: &str, root: &Path, argv: &[&str]) -> Step {
-    let script = "settings=\"$(cargo llvm-cov show-env --sh)\"; eval \"$settings\"; \
-         unset CARGO_LLVM_COV_SHOW_ENV; test -n \"$LLVM_PROFILE_FILE\"; exec \"$@\"";
-    let mut whole = vec!["sh", "-ec", script, "coverage"];
-    whole.extend_from_slice(argv);
-    Step::new(name, root, &whole).with_env(&coverage_settings(root))
+/// Cargo with the build in `BUILD`.
+pub fn from_build(name: &str, root: &Path, argv: &[&str]) -> Step {
+    Step::new(name, root, argv).with_env(&build_settings(root))
 }
-
-/// Runs a report on the programs that Cargo named in `$2`, and on this run's
-/// profiles. `cargo llvm-cov report` counts every program of the workspace that
-/// it finds in its directory. A change of a dependency can give programs new
-/// names, and the old ones stay: their lines counted beside the new ones, and
-/// took a figure of 90% down to 74%. So the report gets a directory, `$1`, with
-/// links to the right ones. An incomplete list or a missing program ends the
-/// step, since the unused lines of a program left out would not count.
-const REPORT_OF_ONE_BUILD: &str = r#"counted="$1" built="$2"; shift 2
-    rm -rf "$counted"; mkdir -p "$counted/debug"
-    awk '
-        $0 == "{\"reason\":\"build-finished\",\"success\":true}" { ended = 1 }
-        /"reason":"compiler-artifact"/ && !/"executable":null/ {
-            if (!match($0, /"executable":"[^"\\]+"/)) { unclear = 1; exit }
-            print substr($0, RSTART + 14, RLENGTH - 15); named = 1
-        }
-        END { if (unclear || !ended || !named) exit 1; print "end" }
-    ' "$built" > "$counted/programs" || { echo "$built is no whole list of programs"; exit 1; }
-    ended=
-    while IFS= read -r program; do
-        case "$program" in end) ended=1; continue ;; esac
-        test -f "$program" && test -x "$program" || { echo "$program is gone"; exit 1; }
-        ln -s "$program" "$counted/debug/"
-    done < "$counted/programs"
-    test -n "$ended"
-    ln -s "$PWD"/target/llvm-cov-target/*.profraw "$counted/"
-    CARGO_TARGET_DIR="$counted" CARGO_LLVM_COV_TARGET_DIR="$counted" exec "$@"
-"#;
-
-/// Removes the profiles that an earlier run left in the top directory and in those
-/// of the crates, where no edit is seen by the time of a directory. Trouble says
-/// nothing about the code, so it ends with 126.
-const OLD_PROFILES: &str = "
-    find . ./crates/* -mindepth 1 -maxdepth 1 -type f -name 'default_*.profraw' -exec rm -f {} + \
-        && cargo llvm-cov clean --profraw-only || exit 126";
-
-/// Ends with a failure when a program of the build was started without
-/// `LLVM_PROFILE_FILE`: it wrote its profile into its working directory, and what it
-/// ran isn't in the figure (#10281).
-const LOST_PROFILES: &str = r#"lost="$(find . \( -path ./target -o -path ./.git \) -prune \
-        -o -type f -name 'default_*.profraw' -print)"
-    test -z "$lost" || {
-        echo "started without LLVM_PROFILE_FILE, so not counted:"; echo "$lost"; exit 1
-    }"#;
 
 /// Runs `$2` and on, the call that lists the tests, and then gives them the kept larch,
 /// `$1`, in place of the copy that Cargo has made once more. A larch that isn't the same
 /// byte for byte stays: the tests start the one of this build.
 const LIST_AND_KEEP: &str = r#"kept="$1"; shift; "$@"
-    now=target/llvm-cov-target/debug/larch
+    now=target/all-features/debug/larch
     if cmp -s "$kept" "$now"; then ln -f "$kept" "$now.kept"; mv -f "$now.kept" "$now"; fi"#;
 
 /// Starts each new test program that the build names in `$1` once, for its list of tests.
@@ -384,63 +335,33 @@ const FIRST_STARTS: &str = r#"set -f; IFS='
         done
     done"#;
 
-/// A regular expression for what lies below a directory.
-fn below(directory: &str) -> String {
-    let mut all = String::from("^");
-    for letter in directory.chars() {
-        if letter.is_ascii_punctuation() && !matches!(letter, '/' | '_' | '-') {
-            all.push('\\');
-        }
-        all.push(letter);
-    }
-    all + "/"
-}
-
-/// Everything that uses the one coverage build, with that build.
+/// Everything that uses the one build of the tests, with that build.
 ///
 /// On a Mac, Cargo removes `debug/larch` and copies it there again whenever it
 /// starts, also when nothing has changed. So whatever runs larch beside the
 /// tests has a file of its own. It is kept as long as Cargo's is the same byte for
 /// byte: macOS checks a new file for seconds at its first start. Another larch
 /// replaces it by a new file, since macOS ends a program whose file was written over.
-fn instrumented(places: &Places) -> Vec<Step> {
+fn built(places: &Places) -> Vec<Step> {
     let root = places.root;
     let larch = root.join("target/validate/built/larch");
     let larch = larch.display().to_string();
-    // Cargo names the programs of this build in `$2`, for the coverage report and the first
-    // starts, which look for the same end.
+    // Cargo names the programs of this build in `$2`, for the first starts,
+    // which look for the same end.
     let build = "cargo test --workspace --all-features --locked --no-run \
              \"$3\" \"$4\" --message-format=json-render-diagnostics > \"$2\"
          grep -qxF '{\"reason\":\"build-finished\",\"success\":true}' \"$2\"
-         mkdir -p \"${1%/*}\"; built=target/llvm-cov-target/debug/larch
+         mkdir -p \"${1%/*}\"; built=target/all-features/debug/larch
          cmp -s \"$built\" \"$1\" || ln -f \"$built\" \"$1\"";
     let plugin = places.request.join("plugin").display().to_string();
     let programs = places.request.join(BUILT).display().to_string();
-    let report = places.request.join("lcov.info").display().to_string();
-    let counted_only = root.join("target/validate/counted").display().to_string();
-    // By itself the report leaves out only what lies in its own directory, not
-    // the sources that a build made in the build's.
-    let target = root.join("target/llvm-cov-target").display().to_string();
-    let ignore = format!("{COVERAGE_IGNORE}|{}", below(&target));
-    let profiles = &coverage_settings(root)[..1];
     let runtime = [
         pair("CLAUDE_PLUGIN_ROOT", root.display().to_string()),
         pair("LARCH_BINARY", &larch),
     ];
-    // CI counts the policy scan and the tests. What else runs the same program
-    // keeps its profiles out of the figure.
-    let uncounted = [pair(
-        "LLVM_PROFILE_FILE",
-        places
-            .request
-            .join("uncounted-%4m.profraw")
-            .display()
-            .to_string(),
-    )];
     let own = |name: &str, script: &str| {
         with_make(name, places, script, &[&plugin])
             .with_env(&runtime)
-            .with_env(&uncounted)
             .after(&["build"])
     };
     let [config, wrapper] = &own_compiler();
@@ -459,26 +380,15 @@ fn instrumented(places: &Places) -> Vec<Step> {
         // Thousands of folders of ended test runs can take over a minute to
         // delete. It starts beside the build, and no test waits for it.
         Step::new("old-test-folders", root, &[RUNNER, "--clean-folders"]).after(&SCANS),
-        // Profiles are this run's alone. The build is kept, with the programs
-        // of earlier ones: `REPORT_OF_ONE_BUILD` leaves those out.
-        Step::new(
-            "old-profiles",
-            root,
-            &["sh", "-ec", OLD_PROFILES],
-        )
-            .with_env(profiles)
-            // Whatever build directory the caller's Cargo is set to.
-            .with_env(&[pair("CARGO_LLVM_COV_TARGET_DIR", &target)]),
         old_compiler_state(root, COMPILER_STATE_MIB),
-        counted("build", root, &compile)
+        from_build("build", root, &compile)
             .after(&SCANS)
             .after(&FETCHES[..1])
-            .after(&["old-profiles", "old-compiler-state"]),
+            .after(&["old-compiler-state"]),
         // Beside the build, and no test waits for it.
         Step::new("first-starts", root, &["sh", "-ec", FIRST_STARTS, "starts", &programs, RUNNER])
-            .with_env(&uncounted)
             .after(&SCANS),
-        counted("policy-scan", root, &["scripts/larch.sh", "lint", "all"])
+        Step::new("policy-scan", root, &["scripts/larch.sh", "lint", "all"])
             .with_env(&runtime)
             .after(&["build"]),
         own(
@@ -496,6 +406,7 @@ fn instrumented(places: &Places) -> Vec<Step> {
             "bootstrap",
             "sum=\"$(shasum -a 256 \"$LARCH_BINARY\")\"
              LARCH_TEST_RUST_BINARY=\"$LARCH_BINARY\" LARCH_TEST_RUST_BINARY_SHA256=\"${sum%% *}\" \\
+                 LARCH_TEST_RUST_BINARY_COUNTS=no \\
                  bash scripts/test-rust-integration-consumer.sh
              through_make test-findings-classification",
         ),
@@ -507,31 +418,9 @@ fn instrumented(places: &Places) -> Vec<Step> {
             "through_make -k -o test-prompt-text test-harnesses HARNESS_LARCH=\"$LARCH_BINARY\"",
         ),
         // It names the test programs, which then run in its place.
-        counted(TESTS, root, &kept).of_kind(Kind::Lists)
+        from_build(TESTS, root, &kept).of_kind(Kind::Lists)
         // Some tests depend on time, so nothing compiles beside them.
         .after(&["clippy", "build"]),
-        Step::new(
-            "coverage",
-            root,
-            &[
-                "sh", "-ec", REPORT_OF_ONE_BUILD, "report", &counted_only, &programs,
-                "cargo", "llvm-cov", "report", "--ignore-filename-regex", &ignore,
-                "--fail-under-lines", MIN_LINES, "--lcov", "--output-path", &report,
-            ],
-        )
-        .with_env(profiles)
-        .after(&["policy-scan", "tests-and-doctests"]),
-        // Each of these runs a program of the build.
-        Step::new("lost-profiles", root, &["sh", "-ec", LOST_PROFILES]).after(&[
-            "policy-scan",
-            "agent-sync",
-            "contains-pins",
-            "plugin",
-            "bootstrap",
-            "shell-harnesses",
-            "tests-and-doctests",
-            "first-starts",
-        ]),
         Step::new(
             "test-homes",
             root,
@@ -546,8 +435,8 @@ pub fn all(places: &Places, base: &str, head: &str) -> Vec<Step> {
     let mut steps = secret_scans(places, base, head);
     steps.push(linters(places, false).after(&SCANS));
     steps.extend(dependencies(places, head));
-    steps.extend(uninstrumented(places));
-    steps.extend(instrumented(places));
+    steps.extend(unbuilt(places));
+    steps.extend(built(places));
     steps
 }
 
@@ -619,108 +508,6 @@ mod tests {
         }
     }
 
-    /// A `cargo` that builds one program, named after `$BUILD`, unless it is
-    /// there. As with the real one, a report counts every program below `debug`
-    /// but those in an `out` without a `fingerprint` beside it.
-    const CARGO: &str = r#"#!/bin/sh
-target="$PWD/target/llvm-cov-target"
-case "$*" in
-*show-env*) echo "export LLVM_PROFILE_FILE='$target/larch.profraw'" ;;
-test*)
-    unit="$target/debug/build/larch-cli/$BUILD"; new="$unit/out/larch-$BUILD"
-    [ -e "$new" ] || {
-        mkdir -p "$unit/out" "$unit/fingerprint"
-        echo > "$new"; echo > "$target/debug/larch"; chmod +x "$new" "$target/debug/larch"
-        echo "$BUILD" >> compiled
-    }
-    echo > "$target/larch.profraw"
-    case "$*" in *--message-format=json*)
-        echo '{"reason":"compiler-artifact","filenames":["/libx.rlib"],"executable":null,"fresh":true}'
-        for one in "$new" "$target/debug/larch"; do
-            echo "{\"reason\":\"compiler-artifact\",\"executable\":\"$one\",\"fresh\":true}"
-        done
-        echo '{"reason":"build-finished","success":true}' ;;
-    esac ;;
-*report*)
-    for last; do :; done
-    cd "${CARGO_LLVM_COV_TARGET_DIR:-$target}"
-    { ls ./*.profraw; find debug ! -type d -exec test -x {} ';' -print | while read -r one; do
-        case "$one" in */out/*) [ -d "${one%/out/*}/fingerprint" ] || continue ;; esac
-        echo "$one"
-    done; } | sed 's,.*/,,' | sort > "$last" ;;
-esac
-"#;
-
-    /// It needs real programs, for what it tests is the scripts of two steps.
-    #[test]
-    fn the_coverage_counts_the_programs_of_this_build_alone() {
-        let _alone = starts();
-        let home = tempfile::tempdir().expect("home");
-        let request = home.path().join("request");
-        let places = Places {
-            root: home.path(),
-            request: &request,
-        };
-        let tools = home.path().join("tools");
-        for new in [&request, &tools, &home.path().join("crates/one")] {
-            fs::create_dir_all(new).expect("directory");
-        }
-        let cargo = tools.join("cargo");
-        fs::write(&cargo, CARGO).expect("a cargo");
-        fs::set_permissions(&cargo, fs::Permissions::from_mode(0o755)).expect("mode");
-        let path = std::env::var("PATH").expect("a path");
-        let path = format!("{}:{path}", tools.display());
-        let run = |name: &str, build: &str| {
-            let mut steps = instrumented(&places).into_iter();
-            let step = steps.find(|step| step.name == name).expect("a step");
-            ended(&step.with_env(&[pair("PATH", &path), pair("BUILD", build)]))
-        };
-        let report = || fs::read_to_string(request.join("lcov.info")).expect("a report");
-
-        assert_eq!(run("build", "a1"), Some(0));
-        assert_eq!(run("coverage", ""), Some(0));
-        assert_eq!(report(), "larch\nlarch-a1\nlarch.profraw\n");
-        // A dependency has changed, and the directory is used again.
-        assert_eq!(run("build", "b2"), Some(0));
-        assert_eq!(run("coverage", ""), Some(0));
-        assert_eq!(report(), "larch\nlarch-b2\nlarch.profraw\n");
-        // Back to the first: its build is still there and counts again.
-        assert_eq!(run("build", "a1"), Some(0));
-        assert_eq!(run("coverage", ""), Some(0));
-        assert_eq!(report(), "larch\nlarch-a1\nlarch.profraw\n");
-
-        let compiled = fs::read_to_string(home.path().join("compiled"));
-        assert_eq!(compiled.expect("the builds"), "a1\nb2\n");
-
-        // Lines that nobody can count don't pass for covered ones.
-        let list = request.join("built.json");
-        let whole = fs::read_to_string(&list).expect("the programs");
-        let end = "{\"reason\":\"build-finished\",\"success\":true}\n";
-        let unclear = "{\"reason\":\"compiler-artifact\",\"executable\":\"/a\\\"b\"}\n";
-        for (broken, why) in [
-            (whole.replace(end, ""), "cut off"),
-            (format!("{unclear}{whole}"), "a name with an escape"),
-            (end.to_owned(), "no program"),
-            (whole.replace("larch-a1", "larch-c3"), "a missing program"),
-        ] {
-            fs::write(&list, broken).expect("a list");
-            assert_eq!(run("coverage", ""), Some(1), "{why}");
-        }
-        fs::write(&list, whole).expect("a list");
-        assert_eq!(run("coverage", ""), Some(0));
-
-        // Nor does what a program ran that kept its profile to itself.
-        for (directory, goes) in [(".", true), ("crates/one", true), ("crates", false)] {
-            assert_eq!(run("lost-profiles", ""), Some(0), "{directory}");
-            let profile = home.path().join(directory).join("default_1_0_2.profraw");
-            fs::create_dir_all(profile.parent().expect("parent")).expect("directory");
-            fs::write(&profile, "").expect("a profile");
-            assert_eq!(run("lost-profiles", ""), Some(1), "{directory}");
-            assert_eq!(run("old-profiles", ""), Some(0));
-            assert_eq!(profile.exists(), !goes, "{directory}");
-        }
-    }
-
     /// On a Mac each call of Cargo makes `debug/larch` a new file. The tests get the kept
     /// one, and never another larch than Cargo's, whatever is planted there.
     #[test]
@@ -730,14 +517,13 @@ esac
         let home = tempfile::tempdir().expect("home");
         let root = home.path();
         let request = root.join("request");
-        let debug = root.join("target/llvm-cov-target/debug");
+        let debug = root.join(BUILD).join("debug");
         for new in [&request, &debug, &root.join("tools")] {
             fs::create_dir_all(new).expect("directory");
         }
-        let cargo = "#!/bin/sh\ncase \"$*\" in\n*show-env*) echo export LLVM_PROFILE_FILE=x ;;\n\
-             *) rm -f target/llvm-cov-target/debug/larch\n\
+        let cargo = "#!/bin/sh\nrm -f target/all-features/debug/larch\n\
              echo '{\"reason\":\"build-finished\",\"success\":true}'\n\
-             cp source target/llvm-cov-target/debug/larch ;;\nesac\n";
+             cp source target/all-features/debug/larch\n";
         let tool = root.join("tools/cargo");
         fs::write(&tool, cargo).expect("a cargo");
         fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).expect("mode");
@@ -748,7 +534,7 @@ esac
             request: &request,
         };
         let run = |name: &str| {
-            let mut steps = instrumented(&places).into_iter();
+            let mut steps = built(&places).into_iter();
             let step = steps.find(|step| step.name == name).expect("a step");
             assert_eq!(ended(&step.with_env(&[pair("PATH", &path)])), Some(0));
         };
@@ -795,8 +581,7 @@ esac
         let root = home.path();
         let runner = root.join(RUNNER);
         fs::create_dir_all(runner.parent().expect("parent")).expect("directory");
-        let script =
-            "#!/bin/sh\necho \"${1##*/} $2 ${LLVM_PROFILE_FILE##*/}\" >> started\nexit 1\n";
+        let script = "#!/bin/sh\necho \"${1##*/} $2\" >> started\nexit 1\n";
         fs::write(&runner, script).expect("a runner");
         fs::set_permissions(&runner, fs::Permissions::from_mode(0o755)).expect("mode");
         // In the words of Cargo.
@@ -806,14 +591,14 @@ esac
             ) + "\n"
         };
         let end = |passed: bool| format!(r#"{{"reason":"build-finished","success":{passed}}}"#);
-        let line = |name: &str| format!("{name} --list uncounted-%4m.profraw\n");
+        let line = |name: &str| format!("{name} --list\n");
         let started = || fs::read_to_string(root.join("started")).unwrap_or_default();
         let list = root.join(BUILT);
         let places = Places {
             root,
             request: root,
         };
-        let mut steps = instrumented(&places).into_iter();
+        let mut steps = built(&places).into_iter();
         let step = steps.find(|step| step.name == "first-starts");
         let step = step.expect("a step");
         std::thread::scope(|scope| {
@@ -923,7 +708,7 @@ esac
             let other = pair("CDPATH", other.display().to_string());
             ended(&old_compiler_state(home.path(), mebibytes).with_env(&[other]))
         };
-        let below = "target/llvm-cov-target/debug/incremental";
+        let below = "target/all-features/debug/incremental";
         let state = home.path().join(below);
         let crates = |state: &Path| {
             let left = |name: &&str| state.join(name).exists();
@@ -972,11 +757,6 @@ esac
         assert_eq!(keep(1), Some(126), "no failure of the code");
     }
 
-    #[test]
-    fn what_lies_below_a_directory_is_named_from_its_start() {
-        assert_eq!(below("/a b/c.d+/x-y_z"), r"^/a b/c\.d\+/x-y_z/");
-    }
-
     fn every_step() -> Vec<Step> {
         let places = Places {
             root: Path::new("/clone"),
@@ -1007,7 +787,7 @@ esac
                     step.name
                 );
             }
-            let few = ["crates", "old-profiles", "old-compiler-state"];
+            let few = ["crates", "old-compiler-state"];
             let beside = SCANS.iter().chain(&few).any(|one| *one == step.name);
             let after = before(&steps, &step.name);
             assert_eq!(!beside, SCANS.iter().all(|one| after.contains(*one)));
@@ -1022,23 +802,15 @@ esac
             ("dependency-policy", "advisories"),
             ("clippy", "crates"),
             ("build", "crates"),
-            // The profiles of the build are among those counted.
-            ("build", "old-profiles"),
             // It must not remove what the build is writing.
             ("build", "old-compiler-state"),
             ("shell-harnesses", "build"),
             ("tests-and-doctests", "build"),
-            ("coverage", "policy-scan"),
-            ("coverage", "tests-and-doctests"),
             ("tests-and-doctests", "clippy"),
-            ("lost-profiles", "tests-and-doctests"),
-            ("lost-profiles", "shell-harnesses"),
-            ("lost-profiles", "bootstrap"),
             ("test-homes", "tests-and-doctests"),
             // Some harnesses have a home there too.
             ("test-homes", "shell-harnesses"),
             ("test-homes", "first-starts"),
-            ("lost-profiles", "first-starts"),
         ] {
             assert!(before(&steps, name).contains(needs), "{name}: {needs}");
         }
@@ -1171,7 +943,6 @@ esac
         // Cargo replaces its own copy of larch when the tests start.
         let larch = Some("/clone/target/validate/built/larch".to_owned());
         assert_eq!(set("policy-scan", "LARCH_BINARY"), larch);
-        let uncounted = Some("/request/uncounted-%4m.profraw".to_owned());
         for name in [
             "agent-sync",
             "contains-pins",
@@ -1180,8 +951,6 @@ esac
             "shell-harnesses",
         ] {
             assert_eq!(set(name, "LARCH_BINARY"), larch, "{name}");
-            // LLVM locks a file that programs share.
-            assert_eq!(set(name, "LLVM_PROFILE_FILE"), uncounted, "{name}");
             let ends = Some(format!("/request/make/{name}"));
             assert_eq!(set(name, "MAKE_ENDS"), ends);
         }
@@ -1191,7 +960,7 @@ esac
         }
         // Without the setting Cargo builds in `target`.
         assert_eq!(set("clippy", "CARGO_TARGET_DIR"), None);
-        let own = Some("/clone/target/llvm-cov-target".to_owned());
+        let own = Some("/clone/target/all-features".to_owned());
         for name in ["build", "tests-and-doctests"] {
             assert_eq!(set(name, "CARGO_TARGET_DIR"), own);
             // With another compiler Cargo would build all of larch again.
@@ -1200,13 +969,18 @@ esac
         }
     }
 
+    /// GitHub measures it alone, in `rust-coverage`.
     #[test]
-    fn nothing_but_the_tests_and_the_policy_scan_adds_to_the_coverage() {
-        let counted: Vec<String> = every_step()
-            .into_iter()
-            .filter(|step| step.argv.iter().any(|word| word.contains("show-env")))
-            .map(|step| step.name)
-            .collect();
-        assert_eq!(counted, ["build", "policy-scan", "tests-and-doctests"]);
+    fn no_step_builds_or_runs_with_counters_for_coverage() {
+        for step in every_step() {
+            let words = step
+                .argv
+                .iter()
+                .chain(step.env.iter().map(|(name, _)| name));
+            for word in words {
+                let word = word.to_lowercase();
+                assert!(!word.contains("llvm"), "{}: {word}", step.name);
+            }
+        }
     }
 }

@@ -19,6 +19,7 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use crate::checks::BUILD;
 use crate::git::Git;
 use crate::host::Host;
 use crate::queue::{Queue, Request, write_whole};
@@ -35,7 +36,8 @@ const GONE: &str = ".gone";
 /// that nobody holds, and no other test may start a program while they wait.
 const LOCKED: Duration = Duration::from_millis(if cfg!(test) { 10 } else { 1000 });
 
-/// The coverage build of a larch-validate that still ran in the clone itself.
+/// The build of a larch-validate that still measured coverage: in the folder, or before
+/// that in the clone itself.
 const OLD_BUILD: &str = "target/llvm-cov-target";
 
 /// In a request: the addresses to fetch from and to push to, and what its commit adds to
@@ -346,12 +348,12 @@ pub fn prepare(
     };
     let target = own.tree.join(TARGET);
     let tools = target.join("validate");
-    let coverage = target.join("llvm-cov-target");
-    for one in [&target, &tools, &coverage] {
+    let build = own.tree.join(BUILD);
+    for one in [&target, &tools, &build] {
         have_directory(one)?;
         remove_links(one)?;
     }
-    let debug = coverage.join("debug");
+    let debug = build.join("debug");
     if debug.exists() {
         remove_links(&debug)?;
     }
@@ -362,16 +364,25 @@ pub fn prepare(
     Ok(anew)
 }
 
-/// Remove the coverage build in the clone itself, once its folder has a whole one, of which
-/// `larch` is among the last.
+/// Remove the builds with coverage of the clone, once its folder has a whole one without, of
+/// which `larch` is among the last.
 pub fn remove_old_build(queue: &Queue, clone: &Path) -> Result<bool, String> {
-    let old = clone.join(OLD_BUILD);
-    let stands = tree(queue, clone).join(OLD_BUILD).join("debug/larch");
-    let own = [clone, &clone.join(TARGET), &old];
-    if !stands.is_file() || !own.into_iter().all(is_directory) {
+    let own = tree(queue, clone);
+    if !own.join(BUILD).join("debug/larch").is_file() {
         return Ok(false);
     }
-    remove(&old).map(|()| true)
+    let mut removed = false;
+    for root in [clone, &own] {
+        let old = root.join(OLD_BUILD);
+        if [root, &root.join(TARGET), &old]
+            .into_iter()
+            .all(is_directory)
+        {
+            remove(&old)?;
+            removed = true;
+        }
+    }
+    Ok(removed)
 }
 
 /// Remove a folder that has its mark. The mark goes last, so that a removal that is broken
@@ -582,7 +593,7 @@ mod tests {
         assert!(!tree.join(".git/hooks").exists());
 
         // The build stays and the rest goes. Some of it takes a new repository.
-        let build = tree.join("target/llvm-cov-target/debug");
+        let build = tree.join(BUILD).join("debug");
         fs::create_dir_all(&build).expect("directory");
         let git = tree.join(".git");
         let elsewhere = scene.home.join("elsewhere");
@@ -658,15 +669,19 @@ mod tests {
         assert_eq!(scene.prepare(&asked), Ok(None));
 
         // The build of an older larch-validate goes once this one has its own.
-        let old = clone.join(OLD_BUILD);
-        fs::create_dir_all(&old).expect("directory");
+        let old = [clone.join(OLD_BUILD), folder.join(TREE).join(OLD_BUILD)];
+        for old in &old {
+            fs::create_dir_all(old).expect("directory");
+        }
         assert_eq!(remove_old_build(queue, clone), Ok(false));
-        let debug = folder.join(TREE).join(OLD_BUILD).join("debug");
+        let debug = folder.join(TREE).join(BUILD).join("debug");
         fs::create_dir_all(&debug).expect("directory");
         assert_eq!(remove_old_build(queue, clone), Ok(false));
         fs::write(debug.join("larch"), "").expect("file");
         assert_eq!(remove_old_build(queue, clone), Ok(true));
-        assert!(!old.exists() && clone.join("a").exists());
+        assert!(!old.iter().any(|old| old.exists()) && clone.join("a").exists());
+        assert!(debug.join("larch").exists());
+        assert_eq!(remove_old_build(queue, clone), Ok(false));
 
         assert!(remove_left(queue).is_empty() && folder.exists());
         let (request, alive) = queue.add("x", Class::Validation, 0).expect("request");

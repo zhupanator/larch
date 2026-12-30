@@ -13,7 +13,7 @@
 
 use std::collections::BTreeSet;
 
-use cargo_metadata::{DependencyKind, MetadataCommand};
+use cargo_metadata::DependencyKind;
 use syn::{
     parse::Parser,
     punctuated::Punctuated,
@@ -89,15 +89,7 @@ impl Rule for PackageLayeringRule {
         {
             return Ok(RuleOutput::clean());
         }
-        let mut command = MetadataCommand::new();
-        for name in crate::repository::withheld() {
-            command.env_remove(name);
-        }
-        let metadata = command
-            .current_dir(repository.root())
-            .no_deps()
-            .exec() // lint-subprocess-via-runner: ok reads Cargo's own metadata
-            .map_err(|error| LintError::new(format!("cannot read Cargo workspace metadata: {error}")))?;
+        let metadata = super::path_discovery::workspace_metadata(repository)?;
         let workspace_names: BTreeSet<_> = metadata
             .workspace_packages()
             .into_iter()

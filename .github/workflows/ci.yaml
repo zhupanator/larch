@@ -261,24 +261,27 @@ jobs:
           "$residual_bash_reader" --root "$GITHUB_WORKSPACE" \
             | xargs -0 -r -n 1 -P "$max_parallel" shellcheck -x --exclude=SC2329 --
 
-  # Regression harness shards (the `test-*` bash scripts in Makefile). Runs
-  # as a parallel matrix in parallel with the `lint` and `shellcheck` jobs so
-  # a harness failure can be diagnosed and re-run without waiting on
-  # pre-commit, and vice versa. No Python interpreter is required.
+  # Regression harness shards (the `test-*` bash scripts in Makefile), with the
+  # larch and the tests of larch-lint that this run builds whatever changed. All
+  # of them take seconds, so there is one shard. No Python interpreter is required.
   test-harnesses:
-    if: github.event_name != 'push'
+    needs: [rust-full-integration-programs, rust-full-other-programs]
+    # The gate below refuses a skipped shard.
+    if: always() && github.event_name != 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
-    # Both shards build larch. This profile matches the published dependencies.
-    env:
-      CARGO_INCREMENTAL: "0"
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_PROFILE_TEST_DEBUG: "0"
+        shard: [1]
     steps:
+      - name: Require the build
+        env:
+          BUILD_RESULT: ${{ needs.rust-full-integration-programs.result }}
+          TESTS_RESULT: ${{ needs.rust-full-other-programs.result }}
+        run: |
+          [ "$BUILD_RESULT" = success ] || { echo "::error::the build of larch ended with $BUILD_RESULT"; exit 1; }
+          [ "$TESTS_RESULT" = success ] || { echo "::error::the build of larch-lint's tests ended with $TESTS_RESULT"; exit 1; }
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
@@ -286,46 +289,40 @@ jobs:
             /*
             !/larch-logs/
           sparse-checkout-cone-mode: false
-      - id: main-cache-keys
-        uses: ./.github/actions/main-cache-keys
-      # Restore the trusted dependency caches, but leave the current checkout's
-      # executable to Cargo so a cached workspace product can never run
-      # candidate code.
-      - name: Restore Cargo inputs for test harnesses
-        id: cargo-inputs-cache
-        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+      - uses: ./.github/actions/rust-toolchain
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-          key: ${{ steps.main-cache-keys.outputs.cargo-inputs }}
-      - name: Restore Rust lint dependencies for test harnesses
-        id: rust-lint-deps-cache
-        uses: ./.github/actions/restore-rust-lint-deps
+          step: later
+      - name: Fetch the Rust test programs of this run
+        id: programs
+        timeout-minutes: 1
+        continue-on-error: true
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          key: ${{ steps.main-cache-keys.outputs.rust-lint-deps }}
-          fallback-key: ${{ steps.main-cache-keys.outputs.rust-lint-deps-fallback }}
-      - name: Run Rust hook harness (shard 1 of 2)
-        if: matrix.shard == 1
-        id: rust-hook-bootstrap
+          pattern: rust-test-programs-@(integration|other|toolchain)
+          path: ${{ runner.temp }}/rust-test-programs
+          merge-multiple: true
+      - uses: ./.github/actions/rust-test-programs
+        with:
+          programs: integration|other
+          fetched: ${{ steps.programs.outcome }}
+      # All harnesses run even when one failed, so one run names every failure. Some
+      # look for `target/debug/larch`, and `-o` keeps make from building it again.
+      - name: Run test harnesses
         env:
-          LARCH_BINARY: ""
+          CLAUDE_PLUGIN_ROOT: ${{ github.workspace }}
+          LARCH_BINARY: ${{ github.workspace }}/target/debug/larch
+          LLVM_PROFILE_FILE: ${{ runner.temp }}/uncounted-%4m.profraw
         run: |
           set -euo pipefail
-          make test-harnesses-${{ matrix.shard }}
-          printf 'seconds=%s\n' "$SECONDS" >> "$GITHUB_OUTPUT"
-      - name: Run test harnesses (shards other than 1)
-        if: matrix.shard != 1
-        run: make test-harnesses-${{ matrix.shard }}
-      - name: Record Rust hook harness cache timing metadata
-        if: always() && matrix.shard == 1
-        run: |
-          {
-            echo "## Rust hook harness cache timing metadata"
-            echo "- cargo_inputs_cache_hit: ${{ steps.cargo-inputs-cache.outputs.cache-hit }}"
-            echo "- rust_lint_deps_cache_hit: ${{ steps.rust-lint-deps-cache.outputs.cache-hit }}"
-            echo "- rust_bootstrap_seconds: ${{ steps.rust-hook-bootstrap.outputs.seconds }}"
-          } >> "$GITHUB_STEP_SUMMARY"
+          programs="$GITHUB_WORKSPACE/target/llvm-cov-target"
+          mkdir -p target/debug
+          ln "$programs/debug/larch" "$LARCH_BINARY"
+          text_tests="$(jq -er '."rust-binaries"."larch-lint::integration"."binary-path"' "$programs/nextest/binaries-metadata.json")"
+          text_tests="$programs/${text_tests#*/llvm-cov-target/}"
+          test -x "$text_tests"
+          # Cargo starts each test through this runner too.
+          make --keep-going -o build-larch-cli test-harnesses-${{ matrix.shard }} \
+            CARGO_TEXT_TESTS="$GITHUB_WORKSPACE/crates/larch-test-support/isolation/run-test.sh $text_tests"
 
   # Aggregate gate so branch protection can require the whole test-harnesses
   # matrix via one stable check, regardless of shard count.
@@ -336,7 +333,7 @@ jobs:
     name: test-harnesses-gate
     needs: [test-harnesses]
     if: always() && github.event_name != 'push'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - name: Require all test-harnesses shards to pass
         run: |
@@ -883,6 +880,63 @@ jobs:
           set -euo pipefail
           printf '%s\n' 'Dependency policy is unchanged by the selected non-full diff.' >> "$GITHUB_STEP_SUMMARY"
 
+  # An accelerator: rustup unpacks for ten seconds, and this archive takes one. The
+  # jobs that run test programs take it if it is there, and else ask rustup. So no
+  # job waits for this one, and no check needs it.
+  rust-toolchain:
+    name: rust-toolchain
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      # No fault here makes the run red: then there is no archive, and rustup is asked.
+      - continue-on-error: true
+        uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            /.github/actions/
+            /rust-toolchain.toml
+          sparse-checkout-cone-mode: false
+      - continue-on-error: true
+        uses: ./.github/actions/rust-toolchain
+        with:
+          step: start
+      - uses: ./.github/actions/rust-toolchain
+        id: installed
+        continue-on-error: true
+        timeout-minutes: 2
+        with:
+          step: wait
+      - name: Pack the toolchain
+        id: pack
+        if: steps.installed.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 1
+        run: |
+          set -euo pipefail
+          # Asked here, where rust-toolchain.toml lies. Elsewhere it is another one.
+          toolchain="$(rustc --print sysroot)"
+          tools="$(dirname "$(rustc --print target-libdir)")/bin"
+          "$tools/llvm-profdata" --version
+          "$tools/llvm-cov" --version
+          cargo --version
+          mkdir "$RUNNER_TEMP/packed"
+          cd "$RUNNER_TEMP/packed"
+          tar -cf - -C "$(dirname "$toolchain")" --exclude=share "$(basename "$toolchain")" \
+            | zstd -T0 -1 -q -o toolchain.tar.zst
+          sha256sum toolchain.tar.zst > toolchain.sha256
+          printf '%s\n' "$GITHUB_SHA" > toolchain.commit
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: steps.pack.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 1
+        with:
+          name: rust-test-programs-toolchain
+          path: ${{ runner.temp }}/packed/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
   # Every merge-group and manual run takes the full path. Pull requests enter it
   # whenever selection is full or selection infrastructure cannot prove a
   # narrower path.
@@ -890,8 +944,9 @@ jobs:
   # Compiling is most of it, and rustc works on a crate with little more than one
   # core. So three machines compile a part of the test programs each, and start
   # before the selection has decided. The other jobs run what they built, and
-  # compile nothing. When the selection is not full, nothing uses the builds, but
-  # the gates still ask for them: a red job is never passed over.
+  # compile nothing. When the selection is not full, no shard of the tests runs,
+  # but contains-pins, agent-sync and the harnesses use the builds, and the gates
+  # still ask for them: a red job is never passed over.
   rust-full-unit-programs:
     name: rust-full unit programs
     uses: ./.github/workflows/rust-coverage-build.yaml
@@ -1066,7 +1121,7 @@ jobs:
           sparse-checkout-cone-mode: false
       - uses: ./.github/actions/rust-toolchain
         with:
-          step: start
+          step: later
       # `checks run-relevant` spawns `pre-commit`; install it so the coverage
       # run can exercise that path (#8616).
       - uses: actions/setup-python@v6
@@ -1088,7 +1143,7 @@ jobs:
         continue-on-error: true
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          pattern: rust-test-programs-${{ env.COVERAGE_PROGRAMS }}
+          pattern: rust-test-programs-@(${{ env.COVERAGE_PROGRAMS }}|toolchain)
           path: ${{ runner.temp }}/rust-test-programs
           merge-multiple: true
       - uses: ./.github/actions/rust-test-programs
@@ -1236,14 +1291,14 @@ jobs:
           sparse-checkout-cone-mode: false
       - uses: ./.github/actions/rust-toolchain
         with:
-          step: start
+          step: later
       - name: Fetch the Rust test programs of this run
         id: programs
         timeout-minutes: 1
         continue-on-error: true
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          pattern: rust-test-programs-@(unit|other)
+          pattern: rust-test-programs-@(unit|other|toolchain)
           path: ${{ runner.temp }}/rust-test-programs
           merge-multiple: true
       - uses: ./.github/actions/rust-test-programs
@@ -1293,14 +1348,14 @@ jobs:
           sparse-checkout-cone-mode: false
       - uses: ./.github/actions/rust-toolchain
         with:
-          step: start
+          step: later
       - name: Fetch the Rust test programs of this run
         id: programs
         timeout-minutes: 1
         continue-on-error: true
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          pattern: rust-test-programs-@(integration)
+          pattern: rust-test-programs-@(integration|toolchain)
           path: ${{ runner.temp }}/rust-test-programs
           merge-multiple: true
       - uses: ./.github/actions/rust-test-programs
@@ -1548,14 +1603,14 @@ jobs:
           sparse-checkout-cone-mode: false
       - uses: ./.github/actions/rust-toolchain
         with:
-          step: start
+          step: later
       - name: Fetch the Rust test programs of this run
         id: programs
         timeout-minutes: 1
         continue-on-error: true
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          pattern: rust-test-programs-@(unit|integration|other)
+          pattern: rust-test-programs-@(unit|integration|other|toolchain)
           path: ${{ runner.temp }}/rust-test-programs
           merge-multiple: true
       - uses: ./.github/actions/rust-test-programs
@@ -2040,7 +2095,7 @@ jobs:
     name: rust-gate
     needs: [rust-lint, rust-deny, rust-full-unit-programs, rust-full-integration-programs, rust-full-other-programs, rust-full-doctests, rust-full-shards, rust-full-integration-shards, rust-full-other-shards, rust-full-policy, rust-full-whole-run-git, rust-full-report-programs, rust-partial, rust-skip]
     if: always() && github.event_name != 'push'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - name: Require every Rust lane to pass
         run: |
@@ -2089,15 +2144,17 @@ jobs:
           esac
 
   contains-pins:
-    if: github.event_name != 'push'
+    needs: [rust-full-integration-programs]
+    # GitHub counts a skipped check as passed, so these always run.
+    if: always() && github.event_name != 'push'
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    # This profile matches the published dependencies.
-    env:
-      CARGO_INCREMENTAL: "0"
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_PROFILE_TEST_DEBUG: "0"
+    timeout-minutes: 10
     steps:
+      - name: Require the build
+        env:
+          BUILD_RESULT: ${{ needs.rust-full-integration-programs.result }}
+        run: |
+          [ "$BUILD_RESULT" = success ] || { echo "::error::the build of larch ended with $BUILD_RESULT"; exit 1; }
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
@@ -2105,27 +2162,26 @@ jobs:
             /*
             !/larch-logs/
           sparse-checkout-cone-mode: false
-      - id: main-cache-keys
-        uses: ./.github/actions/main-cache-keys
-      - name: Install pinned Rust toolchain
-        run: |
-          rustc --version
-          cargo --version
-      - name: Restore Rust lint dependencies
-        uses: ./.github/actions/restore-rust-lint-deps
+      - name: Fetch the Rust test programs of this run
+        id: programs
+        timeout-minutes: 1
+        continue-on-error: true
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          key: ${{ steps.main-cache-keys.outputs.rust-lint-deps }}
-          fallback-key: ${{ steps.main-cache-keys.outputs.rust-lint-deps-fallback }}
-      - name: Build larch executable
-        run: |
-          set -euo pipefail
-          cargo build --package larch-cli --bin larch --all-features --locked
-          test -x "$GITHUB_WORKSPACE/target/debug/larch"
+          pattern: rust-test-programs-@(integration)
+          path: ${{ runner.temp }}/rust-test-programs
+          merge-multiple: true
+      - uses: ./.github/actions/rust-test-programs
+        with:
+          programs: integration
+          fetched: ${{ steps.programs.outcome }}
+          toolchain: false
       - name: Run contains-pin scanner
-        run: |
-          set -euo pipefail
-          CLAUDE_PLUGIN_ROOT="$GITHUB_WORKSPACE" LARCH_BINARY="$GITHUB_WORKSPACE/target/debug/larch" \
-            "$GITHUB_WORKSPACE/scripts/larch.sh" checks contains-pins --every-pin
+        env:
+          CLAUDE_PLUGIN_ROOT: ${{ github.workspace }}
+          LARCH_BINARY: ${{ github.workspace }}/target/llvm-cov-target/debug/larch
+          LLVM_PROFILE_FILE: ${{ runner.temp }}/uncounted-%4m.profraw
+        run: scripts/larch.sh checks contains-pins --every-pin
 
   # Dedicated gitleaks gate — runs two sequential scans: (1) working-tree
   # scan (`--no-git`; formerly run inside the `lint` pre-commit hook, moved
@@ -2256,14 +2312,17 @@ jobs:
   # Generator and local metadata drift checks. Uses a sparse checkout because
   # Legacy larch-logs fixtures are not part of the generated runtime surface.
   agent-sync:
-    if: github.event_name != 'push'
+    needs: [rust-full-integration-programs]
+    # GitHub counts a skipped check as passed, so these always run.
+    if: always() && github.event_name != 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    env:
-      CARGO_INCREMENTAL: "0"
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_PROFILE_TEST_DEBUG: "0"
     steps:
+      - name: Require the build
+        env:
+          BUILD_RESULT: ${{ needs.rust-full-integration-programs.result }}
+        run: |
+          [ "$BUILD_RESULT" = success ] || { echo "::error::the build of larch ended with $BUILD_RESULT"; exit 1; }
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
@@ -2271,39 +2330,28 @@ jobs:
             /*
             !/larch-logs/
           sparse-checkout-cone-mode: false
-      - id: main-cache-keys
-        uses: ./.github/actions/main-cache-keys
-      - name: Restore Cargo inputs
-        id: cargo-inputs-cache
-        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+      - name: Fetch the Rust test programs of this run
+        id: programs
+        timeout-minutes: 1
+        continue-on-error: true
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-          key: ${{ steps.main-cache-keys.outputs.cargo-inputs }}
-      - name: Restore Rust lint dependencies
-        id: rust-lint-deps-cache
-        uses: ./.github/actions/restore-rust-lint-deps
+          pattern: rust-test-programs-@(integration)
+          path: ${{ runner.temp }}/rust-test-programs
+          merge-multiple: true
+      - uses: ./.github/actions/rust-test-programs
         with:
-          key: ${{ steps.main-cache-keys.outputs.rust-lint-deps }}
-          fallback-key: ${{ steps.main-cache-keys.outputs.rust-lint-deps-fallback }}
+          programs: integration
+          fetched: ${{ steps.programs.outcome }}
+          toolchain: false
       # The canonical Rust rule owns the same checked reviewer surfaces and
       # security-on-enumeration semantics as the retired shell assertion.
       - name: Run generated and reviewer metadata checks
-        id: agent-sync-rust-bootstrap
-        run: |
-          set -euo pipefail
-          make agent-sync
-          printf 'seconds=%s\n' "$SECONDS" >> "$GITHUB_OUTPUT"
-      - name: Record agent-sync cache timing metadata
-        if: always()
-        run: |
-          {
-            echo "## Agent sync cache timing metadata"
-            echo "- cargo_inputs_cache_hit: ${{ steps.cargo-inputs-cache.outputs.cache-hit }}"
-            echo "- rust_lint_deps_cache_hit: ${{ steps.rust-lint-deps-cache.outputs.cache-hit }}"
-            echo "- rust_bootstrap_seconds: ${{ steps.agent-sync-rust-bootstrap.outputs.seconds }}"
-          } >> "$GITHUB_STEP_SUMMARY"
+        env:
+          CLAUDE_PLUGIN_ROOT: ${{ github.workspace }}
+          LARCH_BINARY: ${{ github.workspace }}/target/llvm-cov-target/debug/larch
+          LLVM_PROFILE_FILE: ${{ runner.temp }}/uncounted-%4m.profraw
+        run: make agent-sync CARGO_RUN_LARCH="$LARCH_BINARY"
 
   # Verified secret scan of every commit that the PR adds. Kept separate from
   # `agent-sync` so generated-file checks can use sparse checkout without

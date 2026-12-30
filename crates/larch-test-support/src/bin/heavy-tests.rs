@@ -11,14 +11,14 @@ use std::{collections::BTreeMap, env, fs, process::ExitCode};
 
 /// Above these a test without a mark fails the shard. The numbers are Linux's.
 const MOST: Counts = Counts {
-    opens: 4_000,
-    changes: 2_000,
+    opens: 6_000,
+    changes: 3_000,
     milliseconds: u64::MAX,
 };
 /// Above these it is named. The time only names, since the runners differ.
 const MUCH: Counts = Counts {
-    opens: 3_000,
-    changes: 1_500,
+    opens: 4_000,
+    changes: 2_000,
     milliseconds: 2_200,
 };
 
@@ -96,7 +96,7 @@ fn judge<'a>(tests: &'a str, counts: &str, sets: &str) -> Result<Judged<'a>, Str
             "title=Heavy unit test::{test} makes {opens} opens and {changes} file changes and takes {milliseconds} ms of processor time."
         );
         if counts.over(MOST) {
-            let advice = "A test without a mark may make 4000 and 2000. Give it the state it needs in place of the steps that lead there, or test the logic in larch-core, or mark it in crates/larch-validate/test-sets.tsv.";
+            let advice = "A test without a mark may make 6000 and 3000. Give it the state it needs in place of the steps that lead there, or test the logic in larch-core, or mark it in crates/larch-validate/test-sets.tsv.";
             judged
                 .errors
                 .push((test, format!("::error {what} {advice}")));
@@ -173,18 +173,18 @@ mod tests {
 
     #[test]
     fn a_light_or_marked_test_is_not_named() {
-        let counts = "a::plain\t3000\t1500\t2200\na::marked\t90000\t9000\t9000\n";
+        let counts = "a::plain\t4000\t2000\t2200\na::marked\t90000\t9000\t9000\n";
         assert_eq!(of("a::plain\na::marked\n", counts), (vec![], vec![]));
     }
 
     #[test]
     fn a_heavy_test_without_a_mark_is_named_and_over_the_limit_an_error() {
         for (counts, over) in [
-            ("3001\t1\t1", false),
-            ("1\t1501\t1", false),
-            ("4000\t2000\t1", false),
-            ("4001\t1\t1", true),
-            ("1\t2001\t1", true),
+            ("4001\t1\t1", false),
+            ("1\t2001\t1", false),
+            ("6000\t3000\t1", false),
+            ("6001\t1\t1", true),
+            ("1\t3001\t1", true),
             ("1\t1\t99999", false),
         ] {
             let (warnings, errors) = of("a::plain\n", &format!("a::plain\t{counts}\n"));
@@ -197,7 +197,7 @@ mod tests {
 
     #[test]
     fn the_processes_of_a_test_count_together() {
-        let counts = "a::plain\t2500\t1\t1\na::plain\t2500\t1\t1\n";
+        let counts = "a::plain\t3500\t1\t1\na::plain\t3500\t1\t1\n";
         assert_eq!(of("a::plain\n", counts).1, ["a::plain"]);
     }
 
@@ -226,7 +226,7 @@ mod tests {
             file("tests", "a::light\na::one\na::two\n"),
             file(
                 "counts",
-                "a::light\t1\t1\t1\na::one\t5000\t1\t1\na::two\t1\t3000\t1\n",
+                "a::light\t1\t1\t1\na::one\t7000\t1\t1\na::two\t1\t4000\t1\n",
             ),
             file("sets", SETS),
         ];

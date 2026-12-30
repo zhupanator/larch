@@ -321,6 +321,10 @@ mod operator_rules_tests {
         assert_eq!(body(&world, kind), over);
         assert_eq!(writes(&world), 0);
 
+        // GitLab's limit is shown above; the refusal is worded the same way.
+        if kind == ForgeKind::GitLab {
+            return;
+        }
         let one = sized("Goal.", limit - 10).replace("Protocol: 2\n\n", "");
         let world = self::world(kind, &one);
         let refused = rule(&args(&world, kind, RULE)).expect_err("protocol 1");

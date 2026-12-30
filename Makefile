@@ -25,7 +25,7 @@ CARGO_DENY_VERSION ?= 0.22.2
 # so the timer can emit a cold-or-warm bootstrap diagnostic before the child.
 HARNESS_MARK ?= sh -c 'timer=target/harness-mark/larch-harness-mark; LARCH_HARNESS_BOOTSTRAP_START_NS="$$(date +%s)000000000"; if test ! -x "$$timer" || test Makefile -nt "$$timer" || test crates/larch-harness-mark/src/main.rs -nt "$$timer" || test crates/larch-harness-mark/src/harness_mark.rs -nt "$$timer"; then LARCH_HARNESS_BOOTSTRAP_KIND=cold; else LARCH_HARNESS_BOOTSTRAP_KIND=warm; fi; export LARCH_HARNESS_BOOTSTRAP_START_NS LARCH_HARNESS_BOOTSTRAP_KIND; if test "$$LARCH_HARNESS_BOOTSTRAP_KIND" = cold; then mkdir -p target/harness-mark || exit 1; build_directory=$$(mktemp -d target/harness-mark/.build.XXXXXX) || exit 1; if ! rustc --edition=2024 --crate-name larch_harness_mark crates/larch-harness-mark/src/main.rs -o "$$build_directory/larch-harness-mark"; then rmdir "$$build_directory" || true; exit 1; fi; if ! mv "$$build_directory/larch-harness-mark" "$$timer"; then rmdir "$$build_directory" || true; exit 1; fi; rmdir "$$build_directory" || true; fi; exec "$$timer" "$$@"' --
 
-.PHONY: lint lint-only test-harnesses test-harnesses-1 test-harnesses-2 shellcheck markdownlint jsonlint actionlint agent-lint agnix gitleaks trufflehog setup test-redact test-scrub-log-secrets test-redact-tmpdir-paths test-append-tool-failure test-append-execution-issue test-collect-agent-results test-blocker test-audit-runs test-check-clean-tree test-check-main-sync test-check-scope-reduction-marker test-plan-review-scope-anchor test-persist-retally-step3-env test-lib-scope-anchor-handoff test-check-stale-plugin test-cache-root-validation test-finalize-sanity-check test-verify-skill-called test-hook-anti-read-poll test-classify-bump test-git-push test-lint-no-raw-stderr-after-quiet-init test-lint-readability-preamble test-design-structure test-decompose-panel-dispatch test-decompose-aggregator test-decompose-file-issues test-design-driver test-design-clarify test-design-publish test-design-postplan-emit test-invoke-plan-validator test-file-design-oos test-emit-plan test-gate-b-dedup-plan test-trailer-helpers test-emit-design-plan-preview test-check-plan-size test-parse-plan-commands test-validate-plan-commands test-step3-review-cap test-run-step3-review test-plan-review-loop test-tally-plan-review test-finalize-plan test-step0b-router-flag-recovery test-scout-plan-archetypes-wrapper test-dispatch-plan-review-panel test-phantom-probe-with-warn test-implement-structure test-oos-disposition-gate test-implement-preflight test-implement-fence-shape test-architectural-guidelines-step test-prompt-text test-step2-dispatch test-refresh-run-logs  test-run-negotiation-round test-launch-claude-subprocess test-launch-claude-review test-dispatch-with-waterfall test-run-external-agent test-run-external-agent-args test-implement-bootstrap test-implement-bootstrap-invoke test-implement-finalize test-flush-execution-issues test-post-tracking-issue test-commit-implementation test-review-and-fix-commit-fixes test-generate-code-flow-diagram test-review-and-fix-write-rejected test-step-16-17 test-write-final-report write-final-report-rust-harness write-final-report-bash-harness test-step-18b-final-report test-token-cost test-render-cost-line test-harness-shards-coverage test-research-structure test-review-structure test-gather-context test-gather-branch-context test-review-core test-dispatch-panel-core test-dispatch-panel-core-dynamic test-dispatch-panel-reuse test-dispatch-panel-limits test-scout-dynamic-archetypes test-dispatch-plan-voters test-collect-findings test-aggregate-findings test-prune-nit-findings test-tally-code-votes test-check-reviewer-failure-threshold test-dispatch-code-voters test-emit-tally test-log-phase test-review-and-fix test-review-and-fix-dispatch test-review-and-fix-convergence test-review-and-fix-parsers test-tracking-issue-write test-larch-log test-capture-session-transcript test-larch-logs-manifest test-larch-logs-batches test-compose-plan-goals-test test-compose-collector-failure-log test-tracking-issue-summary test-tracking-issue-read-sentinel test-compose-review-findings test-token-tally test-token-ledger test-token-report test-timing-ledger test-token-vendor-scrapers test-token-claude-source test-review-and-fix-check-changes test-check-mid-run-dirty-tree test-check-phantom-dirty test-check-reviewers test-degraded-tools-gate test-external-tool-registry test-get-issue-context eval-research test-wait-for-reviewers test-classify-diff-mode test-analyze test-compute-pr-line-counts test-review-and-fix-step5 test-run-step2-dispatch test-prompt-template-invariants test-verify-run-log-completeness test-design-log-publish test-fluff-analysis
+.PHONY: lint lint-only test-harnesses test-harnesses-1 shellcheck markdownlint jsonlint actionlint agent-lint agnix gitleaks trufflehog setup test-redact test-scrub-log-secrets test-redact-tmpdir-paths test-append-tool-failure test-append-execution-issue test-collect-agent-results test-blocker test-audit-runs test-check-clean-tree test-check-main-sync test-check-scope-reduction-marker test-plan-review-scope-anchor test-persist-retally-step3-env test-lib-scope-anchor-handoff test-check-stale-plugin test-cache-root-validation test-finalize-sanity-check test-verify-skill-called test-hook-anti-read-poll test-classify-bump test-git-push test-lint-no-raw-stderr-after-quiet-init test-lint-readability-preamble test-design-structure test-decompose-panel-dispatch test-decompose-aggregator test-decompose-file-issues test-design-driver test-design-clarify test-design-publish test-design-postplan-emit test-invoke-plan-validator test-file-design-oos test-emit-plan test-gate-b-dedup-plan test-trailer-helpers test-emit-design-plan-preview test-check-plan-size test-parse-plan-commands test-validate-plan-commands test-step3-review-cap test-run-step3-review test-plan-review-loop test-tally-plan-review test-finalize-plan test-step0b-router-flag-recovery test-scout-plan-archetypes-wrapper test-dispatch-plan-review-panel test-phantom-probe-with-warn test-implement-structure test-oos-disposition-gate test-implement-preflight test-implement-fence-shape test-architectural-guidelines-step test-prompt-text test-step2-dispatch test-refresh-run-logs  test-run-negotiation-round test-launch-claude-subprocess test-launch-claude-review test-dispatch-with-waterfall test-run-external-agent test-run-external-agent-args test-implement-bootstrap test-implement-bootstrap-invoke test-implement-finalize test-flush-execution-issues test-post-tracking-issue test-commit-implementation test-review-and-fix-commit-fixes test-generate-code-flow-diagram test-review-and-fix-write-rejected test-step-16-17 test-write-final-report write-final-report-rust-harness write-final-report-bash-harness test-step-18b-final-report test-token-cost test-render-cost-line test-harness-shards-coverage test-research-structure test-review-structure test-gather-context test-gather-branch-context test-review-core test-dispatch-panel-core test-dispatch-panel-core-dynamic test-dispatch-panel-reuse test-dispatch-panel-limits test-scout-dynamic-archetypes test-dispatch-plan-voters test-collect-findings test-aggregate-findings test-prune-nit-findings test-tally-code-votes test-check-reviewer-failure-threshold test-dispatch-code-voters test-emit-tally test-log-phase test-review-and-fix test-review-and-fix-dispatch test-review-and-fix-convergence test-review-and-fix-parsers test-tracking-issue-write test-larch-log test-capture-session-transcript test-larch-logs-manifest test-larch-logs-batches test-compose-plan-goals-test test-compose-collector-failure-log test-tracking-issue-summary test-tracking-issue-read-sentinel test-compose-review-findings test-token-tally test-token-ledger test-token-report test-timing-ledger test-token-vendor-scrapers test-token-claude-source test-review-and-fix-check-changes test-check-mid-run-dirty-tree test-check-phantom-dirty test-check-reviewers test-degraded-tools-gate test-external-tool-registry test-get-issue-context eval-research test-wait-for-reviewers test-classify-diff-mode test-analyze test-compute-pr-line-counts test-review-and-fix-step5 test-run-step2-dispatch test-prompt-template-invariants test-verify-run-log-completeness test-design-log-publish test-fluff-analysis
 
 .PHONY: test-findings-classification test-review-findings-classification test-review-and-fix-step5-starting-round test-file-bug-structure test-learn-from-bugs-structure
 .PHONY: test-prompt-template-invariants
@@ -239,7 +239,8 @@ validate-lint-lintlang:
 # Bash regression-harness shards (#1294, #1585, #1911, #2080, #2252, #2262, #2291, #2349, #2366,
 # #2386, #5429 — originally 20 shards mixing pytest wrappers with bash scripts; collapsed to 6, then 5
 # bash-only shards after pruning 193 pytest-wrapper targets; then to two
-# measured Bash-only shards after empty cells accumulated).
+# measured Bash-only shards after empty cells accumulated; then to one, since CI
+# gives them a built larch and all take seconds).
 # Each test-harnesses-N rule below stays on a single physical line (no `\` continuations); the
 # test `crates/larch-lint/tests/harness_shards.rs` reads these lines literally.
 # Shard members must be direct Bash leaves (recipe-bearing test-* or *-bash-harness
@@ -250,11 +251,9 @@ validate-lint-lintlang:
 # Public aggregates and language-specific leaves stay out of shard lists; run
 # them through their focused local targets.
 # New bash harnesses get appended to one shard line.
-test-harnesses: test-harnesses-1 test-harnesses-2
+test-harnesses: test-harnesses-1
 
-test-harnesses-1: test-hook-anti-read-poll
-
-test-harnesses-2: test-prompt-template-invariants test-gate-b-apply-mode test-read-result-env test-token-vendor-scrapers test-external-tool-registry test-resolve-upstream-larch-repo test-cache-root-validation test-architectural-guidelines-step test-check-stale-plugin oos-disposition-gate-bash-harness write-final-report-bash-harness step-7a-bash-harness test-prompt-text flush-execution-issues-bash-harness test-fluff-analysis-corpus
+test-harnesses-1: test-hook-anti-read-poll test-prompt-template-invariants test-gate-b-apply-mode test-read-result-env test-token-vendor-scrapers test-external-tool-registry test-resolve-upstream-larch-repo test-cache-root-validation test-architectural-guidelines-step test-check-stale-plugin oos-disposition-gate-bash-harness write-final-report-bash-harness step-7a-bash-harness test-prompt-text flush-execution-issues-bash-harness test-fluff-analysis-corpus
 
 test-redact:
 	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --lib redact_commands::tests
@@ -586,9 +585,11 @@ test-implement-fence-shape:
 test-architectural-guidelines-step:
 	$(HARNESS_MARK) --label $@ -- env LARCH_BINARY="$(HARNESS_LARCH)" bash skills/implement/scripts/test-architectural-guidelines-step.sh
 
-# The checks of prompts, documents and harnesses that need more than a pin.
+# The checks of prompts, documents and harnesses that need more than a pin. CI
+# gives the test program that it has built already.
+CARGO_TEXT_TESTS ?= cargo test --locked --package larch-lint --test integration --
 test-prompt-text:
-	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-lint --test integration -- prompt_text:: implement_fences:: harness_shards::
+	$(HARNESS_MARK) --label $@ -- $(CARGO_TEXT_TESTS) prompt_text:: implement_fences:: harness_shards::
 
 
 
@@ -914,10 +915,12 @@ test-gather-branch-context:
 test-run-external-agent:
 	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --test integration agent_commands::run_external_agent
 
+# CI gives the larch that it has built already.
+CARGO_RUN_LARCH ?= cargo run --quiet --locked --package larch-cli --
 agent-sync:
-	cargo run --quiet --locked --package larch-cli -- generate check
-	cargo run --quiet --locked --package larch-cli -- lint rule topology-rule-paths
-	cargo run --quiet --locked --package larch-cli -- lint rule focus-area-enum
+	$(CARGO_RUN_LARCH) generate check
+	$(CARGO_RUN_LARCH) lint rule topology-rule-paths
+	$(CARGO_RUN_LARCH) lint rule focus-area-enum
 
 # Opt-in /research evaluation harness (closes #419 under umbrella #413). NOT a
 # lint prerequisite — runs ~20 questions × ~30-60s each, costs real tokens.

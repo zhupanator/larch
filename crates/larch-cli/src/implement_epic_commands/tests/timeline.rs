@@ -277,27 +277,6 @@ mod timeline_tests {
     }
 
     #[test]
-    fn a_protocol_one_landing_keeps_version_58s_lines() {
-        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
-            let (world, project, pr) = agreed(kind, "lockwait-one");
-            let log = land_behind_a_holder(&world, &project, "landing lock held by");
-            let epic = world.run.epic();
-            assert!(
-                log.contains(&format!(
-                    " wait: landing lock held by {} s9 of {epic}\n",
-                    std::process::id()
-                )),
-                "{log}"
-            );
-            assert!(
-                log.contains(&format!(" wait: CI on {pr} {HEAD}\n")),
-                "{log}"
-            );
-            assert!(!log.contains("landing: "), "{log}");
-        }
-    }
-
-    #[test]
     fn a_checkpoint_copies_a_hand_written_line_and_readers_skip_other_sections() {
         for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
             let (world, _, _) = agreed(kind, "checkpoint");

@@ -54,6 +54,7 @@ mod merge_in;
 mod merge_target;
 mod migration;
 mod move_out;
+mod old_epics;
 mod operator_rules;
 mod overflow_parts;
 mod own_closes;
@@ -102,7 +103,6 @@ mod timeline;
 mod transcripts;
 mod trip_outcomes;
 mod tripwire_v2;
-mod v58_fixtures;
 mod waitlist_v2;
 mod whole_run;
 mod work_outside;
@@ -127,7 +127,6 @@ use std::{
 /// A workspace whose results the test chooses.
 #[derive(Default)]
 pub struct FakeWorkspace {
-    pub merge_clean: bool,
     pub formatted: Formatted,
     pub differs: Vec<String>,
     /// Why the formatters fail on the merge base.
@@ -151,10 +150,6 @@ impl Workspace for FakeWorkspace {
                 .clone()
                 .ok_or_else(|| "no merge-in scripted".to_owned()),
         ))
-    }
-
-    fn merge_in<'a>(&'a self, _: &'a str, _: &'a str, _: &'a str) -> LocalFuture<'a, bool> {
-        Box::pin(std::future::ready(Ok(self.merge_clean)))
     }
 
     fn format_branch<'a>(
@@ -278,6 +273,7 @@ impl World {
         // Plain writes: nobody else knows this folder yet.
         std::fs::write(run.path("epic"), format!("{epic}\n")).expect("epic");
         std::fs::write(run.path("session"), "1 20260101T000000Z\n").expect("session");
+        std::fs::write(run.path("protocol"), "2\n").expect("protocol");
         Self {
             forge,
             run,

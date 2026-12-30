@@ -6,7 +6,7 @@
 mod child_issues_tests {
     use super::super::{World, block_on, lines, names};
     use crate::implement_epic_commands::{
-        AddArgs, FoundArgs, Outcome, ReopenArgs, SplitArgs, StepArgs,
+        AddArgs, Outcome, ReopenArgs, SplitArgs, StepArgs,
         checkpoint::{checkpoint, finish_epic, reopen, sync_children},
         steps,
     };
@@ -601,56 +601,6 @@ mod child_issues_tests {
         }
     }
 
-    /// #9356: protocol 1's `found` at the child limit marks the epic once and
-    /// adds no question row; the next sync tries no add.
-    fn found_at_the_limit(kind: ForgeKind) {
-        let world = at_the_limit(kind, 1);
-        let body = world.scratch().join("finding.md");
-        std::fs::write(&body, "A bug.").expect("body");
-        let printed = lines(steps::found(&FoundArgs {
-            run: world.run.dir.clone(),
-            kind: "bug".to_owned(),
-            step: "s1".to_owned(),
-            // Another project: the fake numbers a new issue past the app's children.
-            project: names(kind).lib.to_owned(),
-            title: "Base leaks".to_owned(),
-            body_file: body,
-            ..FoundArgs::default()
-        }));
-        let filed = world.run.found().expect("found");
-        assert_eq!(filed.len(), 1, "{printed:?}");
-        let found = filed[0].issue.clone();
-        // Protocol 1's found.tsv has no `adopt` column: the epic's mark records it.
-        assert!(
-            printed.contains(&format!("differs s1 {found} not adopted: child limit")),
-            "{printed:?}"
-        );
-        assert!(
-            world.run.waiting().expect("waiting").is_empty(),
-            "no question holds s1: {printed:?}"
-        );
-        assert_eq!(marks(&world, &found), 1);
-        assert_eq!(world.forge.state().issues[&found].parent, None);
-
-        let synced = block_on(sync_children(world.dyn_forge(), &world.run)).expect("sync");
-        assert!(
-            synced.contains(&format!("unadopted {found} child limit")),
-            "{synced:?}"
-        );
-        assert!(
-            world.run.waiting().expect("waiting").is_empty(),
-            "{synced:?}"
-        );
-        assert_eq!(marks(&world, &found), 1);
-    }
-
-    #[test]
-    fn protocol_ones_found_at_the_child_limit_holds_no_step() {
-        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
-            found_at_the_limit(kind);
-        }
-    }
-
     /// #9356: `split` at the child limit records the new issue on the step,
     /// marks the epic once, and succeeds, so a rerun files no duplicate.
     fn split_at_the_limit(kind: ForgeKind, protocol: u8) {
@@ -834,18 +784,6 @@ mod child_issues_tests {
                 "{written:?}"
             );
             assert!(kept, "protocol 1 keeps the block without --epic-closed");
-        }
-    }
-
-    #[test]
-    fn done_is_an_unknown_operation_under_protocol_one() {
-        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
-            let world = world(kind, 1);
-            table(&world, kind, &[("s2", Some(2), StepState::Todo, false)]);
-            assert_eq!(
-                step(&world, "done", "s2", Some(WHY)).map(|outcome| outcome.lines),
-                Err("unknown operation `done`".to_owned())
-            );
         }
     }
 }

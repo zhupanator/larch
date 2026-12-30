@@ -5,12 +5,10 @@
 //! new options and `stop-jobs`.
 #[cfg(test)]
 mod reply_left_tests {
-    use super::super::{World, lines, names, v58_fixtures::v58_fixture_tests};
+    use super::super::{World, lines, names};
     use crate::{
         bgjob_commands::JobStop,
-        implement_epic_commands::{
-            Outcome, RecordArgs, Run, StopJobsArgs, checkpoint::start_run, replying,
-        },
+        implement_epic_commands::{Outcome, RecordArgs, Run, replying},
     };
     use larch_core::implement_epic::{
         forge::ForgeKind,
@@ -582,54 +580,6 @@ mod reply_left_tests {
     fn the_sweep_prints_each_job_stopped_and_each_unanswered_on_both_forges() {
         for kind in KINDS {
             swept(kind);
-        }
-    }
-
-    /// Acceptance 9: protocol 1 on a resumed version-58 fixture with its
-    /// owner brief refuses `--reply` and `--check`, and records as before.
-    #[test]
-    fn protocol_one_refuses_the_reply_and_the_check() {
-        for kind in KINDS {
-            let n = names(kind);
-            let fixture = v58_fixture_tests::fixture_dir(kind, "live");
-            let world = v58_fixture_tests::load(kind, &fixture);
-            let started = lines(start_run(&v58_fixture_tests::start_run_v58(
-                &world.scratch().join("s2"),
-                n.epic,
-                2,
-                &[],
-            )));
-            let run = Run {
-                dir: started[0].strip_prefix("run ").expect("run line").into(),
-            };
-            assert_eq!(run.protocol(), Ok(1));
-            let dir = run.step_dir("s2").expect("dir");
-            fs::write(dir.join("brief-own.md"), "# Step owner: s2 own\n").expect("brief");
-            let pr2 = format!("{}{}12", n.app, n.change);
-            let handback = format!(
-                "step: s2\nverdict: escalate\nmr: {pr2}\nhead: b2b2b2b\nmerged: -\nlanding: -\ndone_by: -\nred_after: 1\nrounds: 3\nblocking: 2\nother: 1\ncapped: 1\nescalate: infra ci down\nfound: none\n"
-            );
-            for check in [false, true] {
-                let fault =
-                    record_with(&run, "s2", Some(&handback), check).expect_err("protocol 1");
-                assert!(fault.contains("protocol 2's"), "{fault}");
-            }
-            assert!(!dir.join("handback.md").exists());
-            for step in [None, Some("typo".to_owned())] {
-                let fault = replying::stop_jobs(&StopJobsArgs {
-                    run: run.dir.clone(),
-                    step,
-                })
-                .map(|_| ())
-                .expect_err("protocol 1");
-                assert!(fault.contains("protocol 2's"), "{fault}");
-            }
-            assert!(!run.dir.join("steps").join("typo").exists());
-            fs::write(dir.join("handback.md"), &handback).expect("handback");
-            assert_eq!(
-                lines(record_with(&run, "s2", None, false)),
-                ["escalate infra ci down", "next escalate"]
-            );
         }
     }
 }

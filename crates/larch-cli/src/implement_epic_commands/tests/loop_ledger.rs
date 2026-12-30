@@ -1,24 +1,23 @@
 //! Protocol 2's loop directory, session ledger, start and end (#9157), on
 //! both fake forges where the forge matters: which directory a `loop-start`
 //! takes, the session's id and binding, `sessions.tsv`, the continuation, the
-//! panel's admission, and `loop-end`'s reading of a hand-back. Protocol 1
-//! keeps version 58's lines.
+//! panel's admission, and `loop-end`'s reading of a hand-back.
 #[cfg(test)]
 pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
     use super::super::{World, lines, names, panel};
     use crate::implement_epic_commands::{
-        Run, StartRunArgs, WaitingSettleArgs,
+        Run, StartRunArgs,
         binding::{Pace, with_forge},
         bindings::bindings_dir,
         checkpoint::start_run,
         debugging::from_debugger,
         ledger::{self, RUN_TSV, read_pairs, v2_loop_dir},
         looping::{
-            ENDED_FILE, LoopPlace, Stops, end_loop, end_printed, epic_locks, loop_dir,
-            record_answer, start_loop,
+            LoopPlace, Stops, end_loop, end_printed, epic_locks, loop_dir, record_answer,
+            start_loop,
         },
         reviewers::StartPanel,
-        steps::{settle_two, waiting_settle},
+        steps::settle_two,
         watching::limit_cents,
     };
     use larch_core::implement_epic::{
@@ -33,7 +32,7 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
         looping::raise_line,
         operator_answers::{ANSWERED, ANSWERED_HEADER, ASKED_HEADER, BOUND, BOUND_HEADER},
         panel_pins::{Cli, ReviewerProbe},
-        settings::{Settings, protocol_1_loop_removed, protocol_1_removed},
+        settings::Settings,
         table::StepState,
     };
     use sha2::{Digest, Sha256};
@@ -196,8 +195,13 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
         }
 
         pub(in crate::implement_epic_commands::tests) fn start(&self) -> Vec<String> {
+            self.start_in_scratch().expect("loop-start")
+        }
+
+        pub(in crate::implement_epic_commands::tests) fn start_in_scratch(
+            &self,
+        ) -> Result<Vec<String>, String> {
             self.start_in(&self.scratch(), Some("2"), &[], None)
-                .expect("loop-start")
         }
 
         pub(in crate::implement_epic_commands::tests) fn end(&self) -> Vec<String> {
@@ -363,7 +367,6 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
         files
     }
 
-    /// Acceptance 1: protocol 1 keeps version 58's lines and files.
     /// #9212 acceptance 3: `LARCH_IMPLEMENT_EPIC_PROTOCOL=1` is refused with
     /// the removal message, writing no loop directory.
     #[test]
@@ -372,7 +375,7 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
         let looped = Loop::new(kind);
         assert_eq!(
             looped.start_in(&looped.scratch(), Some("1"), &[], None),
-            Err(protocol_1_removed("-"))
+            Err("LARCH_IMPLEMENT_EPIC_PROTOCOL=1 asks for protocol 1, larch 58's, which is removed: unset it or set it to 2".to_owned())
         );
         assert!(!looped.old_dir().exists());
         assert!(!looped.dir().exists());
@@ -404,120 +407,6 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
         );
         assert!(!looped.dir().join("protocol").exists());
         assert!(!looped.old_dir().join("protocol").exists());
-    }
-
-    /// Acceptance 11 (#9156), kept by #9212: a loop pinned to protocol 1
-    /// ends at done with version 58's lines: `done`, then the summary file
-    /// as written, and nothing more (no blank line, no table).
-    #[test]
-    fn protocol_one_ends_at_done_with_version_58s_lines() {
-        let kind = ForgeKind::GitHub;
-        let looped = Loop::new(kind);
-        v58_dir(&looped, None, false, false, Some("1\n"));
-        fs::write(looped.old_dir().join("sessions"), "1\n").expect("sessions");
-        let old = looped.old_dir();
-        let summary = looped.scratch().join("summary.md");
-        fs::write(&summary, "FYI: Epic done: u\nAll done.\n").expect("summary");
-        fs::write(
-            old.join("session-1.md"),
-            format!(
-                "session: 1\nverdict: done\nrun: /r\ncontinuation: /c\nsummary: {}\nwhy: w\n",
-                summary.display()
-            ),
-        )
-        .expect("hand-back");
-        let printed = end_loop(&old, &|_| None, &Pace::fake(0)).expect("loop-end");
-        assert_eq!(printed, ["done", "FYI: Epic done: u", "All done."]);
-    }
-
-    fn v58_dir(
-        looped: &Loop,
-        handback: Option<&str>,
-        broken: bool,
-        answers: bool,
-        pin: Option<&str>,
-    ) {
-        let old = looped.old_dir();
-        fs::create_dir_all(&old).expect("old");
-        fs::write(old.join("epic"), format!("{}\n", looped.epic)).expect("epic");
-        fs::write(old.join("sessions"), "1\n3\n").expect("sessions");
-        if let Some(text) = handback {
-            fs::write(old.join("session-3.md"), text).expect("hand-back");
-        }
-        if broken {
-            fs::write(old.join("broken"), "\n").expect("broken");
-        }
-        if answers {
-            fs::write(old.join("answers.md"), "## q1\ngo\n").expect("answers");
-        }
-        if let Some(pin) = pin {
-            fs::write(old.join("protocol"), pin).expect("pin");
-        }
-    }
-
-    fn v58_handback(verdict: &str) -> String {
-        let summary = if verdict == "done" { "/s.md" } else { "none" };
-        format!(
-            "session: 3\nverdict: {verdict}\nrun: /r\ncontinuation: /c\nsummary: {summary}\nwhy: w\n"
-        )
-    }
-
-    /// #9212 rule 6: a version-58 loop still running is refused its next
-    /// session and marked ended, so the next start is a new protocol-2 loop;
-    /// an ended one, one already marked ended, or a protocol-2 trial loop,
-    /// is left as it is.
-    #[test]
-    fn a_version_58_loop_still_running_is_refused_and_ended() {
-        let kind = ForgeKind::GitHub;
-        let running = [
-            (None, false, false),
-            (Some(v58_handback("next")), false, false),
-            (Some(v58_handback("blocked")), false, true),
-            (Some("junk\n".to_owned()), true, false),
-        ];
-        for (handback, broken, answers) in running {
-            let looped = Loop::new(kind);
-            v58_dir(&looped, handback.as_deref(), broken, answers, None);
-            assert_eq!(
-                looped.start_in(&looped.scratch(), None, &[], None),
-                Err(protocol_1_loop_removed("-", looped.epic))
-            );
-            let ended = fs::read_to_string(looped.old_dir().join(ENDED_FILE)).expect("ended");
-            assert!(ended.starts_with("refused - "), "{ended}");
-            assert!(
-                ended.ends_with("Z\n") && ended.lines().count() == 1,
-                "{ended}"
-            );
-            assert!(!looped.dir().exists());
-            let printed = looped.start();
-            assert_eq!(printed[0], "protocol\t2", "{printed:?}");
-            assert!(looped.old_dir().exists(), "the old directory stays");
-        }
-        let ended = [
-            (Some(v58_handback("done")), None),
-            (Some(v58_handback("tripwire")), None),
-            (Some(v58_handback("blocked")), None),
-            (Some("junk\n".to_owned()), None),
-            (None, Some("2\n")),
-        ];
-        for (handback, pin) in ended {
-            let looped = Loop::new(kind);
-            v58_dir(&looped, handback.as_deref(), false, false, pin);
-            let before = listing(&looped.old_dir());
-            let printed = looped.start();
-            assert_eq!(printed[0], "protocol\t2", "{printed:?}");
-            assert_eq!(value(&printed, "loop"), looped.dir().display().to_string());
-            assert_eq!(listing(&looped.old_dir()), before, "left as it is");
-        }
-        // An `ended` file ends the loop whatever its newest hand-back says.
-        let looped = Loop::new(kind);
-        v58_dir(&looped, Some(&v58_handback("next")), false, false, None);
-        fs::write(
-            looped.old_dir().join(ENDED_FILE),
-            "refused 59.0.0 2026-12-19T00:00:00Z\n",
-        )
-        .expect("ended");
-        assert_eq!(looped.start()[0], "protocol\t2");
     }
 
     /// Acceptance 3: two epics never share a directory; another epic's is
@@ -958,44 +847,36 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
     /// Rule 3: a step's file not named by its whole path.
     const BARE: &str = "#### Where the run stands\nx\n#### First\nCarry steps/s3/fix.patch.\n#### Instructions\nx\n";
 
-    /// Session 1 hands back `next` with `text` kept in its run, pinned to
-    /// `protocol`: the file and `loop-end`'s lines.
-    fn ended(kind: ForgeKind, text: &str, protocol: &str) -> (String, Vec<String>) {
+    /// Session 1 hands back `next` with `text` kept in its run: the file and
+    /// `loop-end`'s lines.
+    fn ended(kind: ForgeKind, text: &str) -> (String, Vec<String>) {
         let looped = Loop::new(kind);
         let id = value(&looped.start(), "id").to_owned();
         let run = looped.run(1, &id);
-        fs::write(run.join("protocol"), protocol).expect("protocol");
         let file = run.join("continue.md");
         fs::write(&file, text).expect("continuation");
         looped.hand_back(1, "next", &run, &file.display().to_string(), "none");
         (file.display().to_string(), looped.end())
     }
 
-    /// A new loop's first start given `text`, kept in a run pinned to
-    /// `protocol`, or with none outside any run: the file and the start.
-    fn given(
-        kind: ForgeKind,
-        text: &str,
-        protocol: Option<&str>,
-    ) -> (String, Result<Vec<String>, String>) {
+    /// A new loop's first start given `text`, kept in a run or outside any:
+    /// the file and the start.
+    fn given(kind: ForgeKind, text: &str, in_a_run: bool) -> (String, Result<Vec<String>, String>) {
         let looped = Loop::new(kind);
-        let dir = match protocol {
-            Some(protocol) => {
-                let printed = lines(start_run(&StartRunArgs {
-                    scratch: looped.scratch(),
-                    epic: looped.epic.to_owned(),
-                    session: 1,
-                    protocol: 2,
-                    transcript: Some(looped.transcript.clone()),
-                    session_id: None,
-                    loop_dir: None,
-                    limit: None,
-                }));
-                let run = PathBuf::from(printed[0].strip_prefix("run ").expect("run line"));
-                fs::write(run.join("protocol"), protocol).expect("protocol");
-                run
-            }
-            None => looped.scratch(),
+        let dir = if in_a_run {
+            let printed = lines(start_run(&StartRunArgs {
+                scratch: looped.scratch(),
+                epic: looped.epic.to_owned(),
+                session: 1,
+                protocol: 2,
+                transcript: Some(looped.transcript.clone()),
+                session_id: None,
+                loop_dir: None,
+                limit: None,
+            }));
+            PathBuf::from(printed[0].strip_prefix("run ").expect("run line"))
+        } else {
+            looped.scratch()
         };
         fs::create_dir_all(&dir).expect("dir");
         let file = dir.join("given.md");
@@ -1005,43 +886,28 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
     }
 
     /// #9168: `loop-end` and a given continuation are checked as
-    /// `continuation` checks them. Protocol 2 refuses a heading with no text
-    /// and a bare step path; protocol 1 keeps version 58's check.
+    /// `continuation` checks them: a heading with no text and a bare step path
+    /// are refused.
     #[test]
-    fn continuations_are_checked_by_the_runs_protocol() {
+    fn continuations_are_checked_wherever_they_come_from() {
         let kind = ForgeKind::GitHub;
         for (text, why) in [
             (NO_TEXT, "`#### Where the run stands` has no text under it"),
             (BARE, "steps/s3/fix.patch"),
         ] {
-            let (file, printed) = ended(kind, text, "2\n");
+            let (file, printed) = ended(kind, text);
             assert!(
                 printed[0].starts_with(&format!("start\tbroken\t{file}: "))
                     && printed[0].contains(why),
                 "{printed:?}"
             );
-            for protocol in [Some("2\n"), None] {
-                let (file, started) = given(kind, text, protocol);
+            for in_a_run in [true, false] {
+                let (file, started) = given(kind, text, in_a_run);
                 let refused = started.expect_err("refused");
                 assert!(
                     refused.starts_with(&format!("{file}: ")) && refused.contains(why),
-                    "{kind:?} {protocol:?}: the file or `{why}` is not in the refusal"
+                    "{kind:?} {in_a_run}: the file or `{why}` is not in the refusal"
                 );
-            }
-
-            let today = blocks::check_continuation(text);
-            let (file, printed) = ended(kind, text, "1\n");
-            assert_eq!(
-                printed[0],
-                match &today {
-                    Ok(()) => format!("start\t{file}"),
-                    Err(why) => format!("start\tbroken\t{file}: {why}"),
-                }
-            );
-            let (file, started) = given(kind, text, Some("1\n"));
-            match &today {
-                Ok(()) => assert_eq!(value(&started.expect("start"), "continuation"), file),
-                Err(why) => assert_eq!(started, Err(format!("{file}: {why}"))),
             }
         }
     }
@@ -1357,29 +1223,6 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
             assert!(row.contains("\tLift o/r#5?\t"), "{answered}");
             assert!(grant(&looped, q, "lift", Some("lift")).is_err(), "twice");
         }
-    }
-
-    /// #9202 acceptance 7: under protocol 1 `--grant` is refused.
-    #[test]
-    fn protocol_one_refuses_a_grant() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        fs::write(dir.path().join("asked.tsv"), "q1\tWhich?\n").expect("asked");
-        assert!(record_answer(dir.path(), "q1", "lift", Some("lift"), &Pace::fake(0)).is_err());
-        assert!(!dir.path().join("answers.md").exists());
-    }
-
-    /// Under protocol 1 an `answers.md` that is there but can't be read
-    /// refuses the answer, naming it, and is left as it was.
-    #[test]
-    fn protocol_one_refuses_an_unreadable_answers_md() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        fs::write(dir.path().join("asked.tsv"), "q1\tWhich?\n").expect("asked");
-        let answers = dir.path().join("answers.md");
-        fs::write(&answers, b"\xff\xfe\n").expect("answers");
-        let error = record_answer(dir.path(), "q1", "Use v2.", None, &Pace::fake(0))
-            .expect_err("unreadable");
-        assert!(error.contains("answers.md"), "{error}");
-        assert_eq!(fs::read(&answers).expect("kept"), b"\xff\xfe\n");
     }
 
     /// Under protocol 2 an `answered.tsv`, `answers.md` or `bound.tsv` that
@@ -1964,24 +1807,6 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
         );
     }
 
-    /// Acceptance 10: under protocol 1, `waiting-settle` logs the answer as
-    /// given, as version 58 did.
-    #[test]
-    fn protocol_one_settles_as_version_58() {
-        let looped = Loop::new(ForgeKind::GitHub);
-        let run = looped.world.run.dir.clone();
-        waiting(&run, &[("question", "q1", "Which way?")]);
-        let settled = lines(waiting_settle(&WaitingSettleArgs {
-            run: run.clone(),
-            reference: "q1".to_owned(),
-            answer: Some("go".to_owned()),
-            lift: None,
-            withdrawn: None,
-        }));
-        assert_eq!(settled, ["settled q1"]);
-        assert!(file(&run, "log.md").ends_with(" answer: q1: go\n"));
-    }
-
     // ---- The operator's tripwire limit (#9155) ------------------------------
 
     fn set_limit(run: &Path, amount: &str) -> Vec<String> {
@@ -2136,35 +1961,6 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
                 "start\tbroken\trun {} is not session 2's",
                 elsewhere.display()
             )]
-        );
-    }
-
-    /// Acceptance 12: a protocol-1 loop's tripwire stop prints version 58's
-    /// lines, with no `tripped` or `raise` line.
-    #[test]
-    fn protocol_one_prints_no_tripped_or_raise_line() {
-        let kind = ForgeKind::GitHub;
-        let looped = Loop::new(kind);
-        v58_dir(
-            &looped,
-            Some(&v58_handback("tripwire")),
-            false,
-            false,
-            Some("1\n"),
-        );
-        let pid = std::process::id().to_string();
-        let printed = end_loop(
-            &looped.old_dir(),
-            &|name| (name == "LARCH_IMPLEMENT_EPIC_LOOP_PID").then(|| pid.clone()),
-            &Pace::fake(0),
-        )
-        .expect("loop-end");
-        assert_eq!(
-            printed,
-            [
-                "stop tripwire w".to_owned(),
-                format!("resume /implement-epic {}", looped.epic)
-            ]
         );
     }
 }

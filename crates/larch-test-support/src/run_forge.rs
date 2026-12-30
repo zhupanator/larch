@@ -2158,7 +2158,7 @@ impl RunForge for FakeRunForge {
                 .calls
                 .push(format!("update {change} {head} rebase={may_rebase}"));
             let result = scripted.unwrap_or_else(|| {
-                UpdateResult::Updated(format!("{}e", &head[..head.len().min(6)]))
+                UpdateResult::Updated(format!("{}e", &head[..head.len().saturating_sub(1)]))
             });
             let item = state
                 .changes

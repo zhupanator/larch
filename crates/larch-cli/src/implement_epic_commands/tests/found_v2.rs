@@ -426,24 +426,6 @@ mod found_v2_tests {
         }
     }
 
-    /// Protocol 1's `found` counts a refused add of a child as adoption too.
-    fn protocol_one_adopts_a_child(kind: ForgeKind) {
-        for (failure, text) in REFUSED_CHILD {
-            let world = world(kind, 1);
-            world.forge.script_refusal("add_child", failure, text);
-            let mut bug = on_a_child(&world, kind);
-            bug.against = None;
-            bug.issue = None;
-            let five = issue(kind, 5);
-            assert_eq!(
-                lines(found(&bug)),
-                [format!("commented {five}"), format!("found bug {five} -")]
-            );
-            assert_eq!(marked(&world, kind, &five), 0);
-            assert_eq!(world.run.waiting().expect("waiting").len(), 0);
-        }
-    }
-
     /// Acceptances 7 and 8: a timeout, or a refusal of another kind whatever
     /// its text says, leaves `adopt` at `-`, asks nothing, and the next
     /// checkpoint adopts the issue.
@@ -476,34 +458,6 @@ mod found_v2_tests {
         }
     }
 
-    /// Acceptance 10: protocol 1's `found`, as version 58's.
-    fn protocol_one_is_unchanged(kind: ForgeKind) {
-        let world = world(kind, 1);
-        let mut bug = args(&world, kind, "A leak");
-        assert_eq!(
-            found(&bug).map(|outcome| outcome.lines),
-            Err("`--against` is protocol 2's".to_owned())
-        );
-        bug.against = None;
-        world
-            .forge
-            .script_refusal("add_child", FailureKind::Timeout, "timed out");
-        let printed = lines(found(&bug));
-        assert_eq!(printed.len(), 2, "{printed:?}");
-        assert!(
-            printed[0].starts_with("differs s2 ") && printed[0].contains(" not adopted: "),
-            "{printed:?}"
-        );
-        assert!(printed[1].starts_with("found bug "), "{printed:?}");
-        assert!(found_text(&world).starts_with("issue\tstep\tbug_of\n"));
-        assert!(found_text(&world).ends_with("\ts2\t-\n"));
-        let waiting = world.run.waiting().expect("waiting");
-        assert_eq!(waiting.len(), 1, "a failed adoption is a question");
-        let again = lines(found(&bug));
-        assert!(again[0].starts_with("commented "), "{again:?}");
-        assert!(again[1].ends_with(" -"), "{again:?}");
-    }
-
     fn every_case(kind: ForgeKind) {
         files_a_bug_with_its_columns(kind);
         refuses_before_filing(kind);
@@ -513,9 +467,7 @@ mod found_v2_tests {
         at_the_child_limit(kind);
         an_issue_already_a_child_is_adopted(kind);
         an_issue_with_another_parent_is_not_adopted(kind);
-        protocol_one_adopts_a_child(kind);
         a_passing_failure_is_tried_again(kind);
-        protocol_one_is_unchanged(kind);
     }
 
     #[test]

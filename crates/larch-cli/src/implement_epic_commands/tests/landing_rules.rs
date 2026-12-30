@@ -2,7 +2,10 @@
 #[cfg(test)]
 mod landing_rules_tests {
     use super::super::{FakeWorkspace, World, block_on, check, names};
-    use crate::implement_epic_commands::landing::{ci_wait, land, record_landing};
+    use crate::implement_epic_commands::{
+        gating::gated_wait,
+        landing::{land, record_landing},
+    };
     use larch_core::implement_epic::{
         ci::{CheckState, Conclusion},
         forge::{
@@ -25,33 +28,40 @@ mod landing_rules_tests {
         )])
     }
 
-    /// A world with one agreed step on one PR at `abcdef1`, green CI.
+    /// The reviewed head, the one the fake forge gives it with the base brought
+    /// in, and another.
+    const HEAD: &str = "abcdef0123456789abcdef0123456789abcdef01";
+    const UPDATED: &str = "abcdef0123456789abcdef0123456789abcdef0e";
+    const OTHER: &str = "1234567123456712345671234567123456712345";
+
+    /// A world with one agreed step on one PR at [`HEAD`], reviewed, green CI.
     fn agreed(kind: ForgeKind, repo: &str) -> (World, String) {
         let names = names(kind);
         let world = World::new(kind, names.epic);
         let project = format!("{}-{repo}", names.lib);
         let pr = format!("{project}{}7", names.change);
         world.forge.add_project(&project);
-        world.forge.add_change(&pr, "feature", "abcdef1");
+        world.forge.add_change(&pr, "feature", HEAD);
         world.forge.add_issue(&format!("{project}#2"), "Do it", "");
         world
             .forge
             .state()
             .diffs
-            .insert("abcdef1".to_owned(), change_of("x"));
+            .insert(HEAD.to_owned(), change_of("x"));
         world.forge.script_checks(
             &project,
-            "abcdef1",
+            HEAD,
             vec![vec![check("test", Conclusion::Success)]],
         );
         let mut step = Step::new("s1", StepKind::Issue, Some(&format!("{project}#2")));
         step.state = StepState::Agreed;
         step.mr = vec![pr.clone()];
-        step.head = vec!["abcdef1".to_owned()];
+        step.head = vec![HEAD.to_owned()];
         world
             .run
             .save_table(&StateTable::new(vec![step]))
             .expect("table");
+        super::super::reviewed_at(&world.run.step_dir("s1").expect("dir"), HEAD);
         (world, pr)
     }
 
@@ -64,44 +74,6 @@ mod landing_rules_tests {
             "s1",
         ))
         .expect("land")
-    }
-
-    #[test]
-    fn protocol_1_prints_review_required_for_an_owed_approval_and_lifts_nothing() {
-        let (world, pr) = agreed(ForgeKind::GitLab, "owed");
-        let project = pr.split('!').next().expect("project").to_owned();
-        {
-            let mut state = world.forge.state();
-            state.owed.insert(pr.clone(), true);
-            state.lift_projects.insert(
-                project,
-                larch_test_support::FakeLiftProject {
-                    host: "forge.test".to_owned(),
-                    id: 42,
-                    settings: vec![larch_core::implement_epic::forge::ApprovalSetting {
-                        name: "rule Security".to_owned(),
-                        value: "2".to_owned(),
-                        lifted: "0".to_owned(),
-                        rest: String::new(),
-                        branches: Vec::new(),
-                        mr_rule: false,
-                        satisfied: false,
-                    }],
-                    ..larch_test_support::FakeLiftProject::default()
-                },
-            );
-        }
-        assert_eq!(
-            landed(&world).last().map(String::as_str),
-            Some(format!("review-required {pr} not_approved").as_str())
-        );
-        let calls = world.forge.state().calls.clone();
-        assert!(
-            !calls
-                .iter()
-                .any(|call| call.starts_with("write approval") || call.starts_with("save title")),
-            "{calls:?}"
-        );
     }
 
     #[test]
@@ -151,7 +123,7 @@ mod landing_rules_tests {
             assert!(
                 lines
                     .iter()
-                    .any(|line| line.starts_with(&format!("head {pr} abcdef1 ")))
+                    .any(|line| line.starts_with(&format!("head {pr} {HEAD} ")))
             );
             let recorded = block_on(record_landing(
                 world.dyn_forge(),
@@ -196,7 +168,7 @@ mod landing_rules_tests {
             let project = pr.split(['#', '!']).next().expect("project").to_owned();
             world.forge.script_checks(
                 &project,
-                "abcdefe",
+                UPDATED,
                 vec![vec![check("test", Conclusion::Success)]],
             );
             let lines = landed(&world);
@@ -208,7 +180,7 @@ mod landing_rules_tests {
             assert!(
                 lines
                     .iter()
-                    .any(|line| line.starts_with(&format!("head {pr} abcdefe "))),
+                    .any(|line| line.starts_with(&format!("head {pr} {UPDATED} "))),
                 "{lines:?}"
             );
             let calls = world.forge.state().calls.clone();
@@ -216,7 +188,7 @@ mod landing_rules_tests {
             assert!(
                 calls
                     .iter()
-                    .any(|call| call == &format!("update {pr} abcdef1 rebase={rebase}")),
+                    .any(|call| call == &format!("update {pr} {HEAD} rebase={rebase}")),
                 "{calls:?}"
             );
 
@@ -244,12 +216,12 @@ mod landing_rules_tests {
     fn a_new_head_lands_only_with_the_same_change() {
         for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
             let (world, pr) = agreed(kind, "pushed");
-            world.forge.state().changes.get_mut(&pr).expect("pr").head = "1234567".to_owned();
+            world.forge.state().changes.get_mut(&pr).expect("pr").head = OTHER.to_owned();
             world
                 .forge
                 .state()
                 .diffs
-                .insert("1234567".to_owned(), change_of("y"));
+                .insert(OTHER.to_owned(), change_of("y"));
             let lines = landed(&world);
             assert_eq!(
                 lines.last().map(String::as_str),
@@ -257,16 +229,16 @@ mod landing_rules_tests {
             );
 
             let (world, pr) = agreed(kind, "adopted");
-            world.forge.state().changes.get_mut(&pr).expect("pr").head = "1234567".to_owned();
+            world.forge.state().changes.get_mut(&pr).expect("pr").head = OTHER.to_owned();
             world
                 .forge
                 .state()
                 .diffs
-                .insert("1234567".to_owned(), change_of("x"));
+                .insert(OTHER.to_owned(), change_of("x"));
             let project = pr.split(['#', '!']).next().expect("project").to_owned();
             world.forge.script_checks(
                 &project,
-                "1234567",
+                OTHER,
                 vec![vec![check("test", Conclusion::Success)]],
             );
             let lines = landed(&world);
@@ -291,7 +263,7 @@ mod landing_rules_tests {
                     .get("s1")
                     .expect("s1")
                     .head,
-                ["1234567"]
+                [OTHER]
             );
         }
     }
@@ -330,9 +302,7 @@ mod landing_rules_tests {
 
             let (world, pr) = agreed(kind, "noci");
             let project = pr.split(['#', '!']).next().expect("project").to_owned();
-            world
-                .forge
-                .script_checks(&project, "abcdef1", vec![Vec::new()]);
+            world.forge.script_checks(&project, HEAD, vec![Vec::new()]);
             world
                 .forge
                 .state()
@@ -387,7 +357,7 @@ mod landing_rules_tests {
             let project = pr.split(['#', '!']).next().expect("project").to_owned();
             world.forge.script_checks(
                 &project,
-                "abcdef1",
+                HEAD,
                 vec![vec![check("test", Conclusion::Failure)]],
             );
             let lines = landed(&world);
@@ -427,8 +397,6 @@ mod landing_rules_tests {
             );
             let template = dir.join("owner-template.md");
             std::fs::write(&template, "{{start_line}}\n").expect("template");
-            // #9212: only protocol 2 fills an owner's brief.
-            world.run.write("protocol", "2\n").expect("protocol");
             let brief = crate::implement_epic_commands::steps::brief_at(
                 &crate::implement_epic_commands::BriefArgs {
                     run: world.run.dir.clone(),
@@ -487,42 +455,6 @@ mod landing_rules_tests {
         }
     }
 
-    /// Protocol 1 keeps its conflict round after agreement (#9190): the
-    /// fixer's round of version 58's text, no check after agreement.
-    #[test]
-    fn a_protocol_one_conflict_round_keeps_its_text() {
-        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
-            let (world, pr) = agreed(kind, "conflict");
-            world.forge.state().merges.insert(
-                pr.clone(),
-                [MergeResult::Conflict("dirty".to_owned())].into(),
-            );
-            let line = format!("conflict {pr} dirty");
-            assert_eq!(landed(&world).last(), Some(&line));
-            let recorded = block_on(record_landing(world.dyn_forge(), &world.run, "s1", &line))
-                .expect("record");
-            assert!(
-                recorded.contains(&"owner s1 why=conflict".to_owned()),
-                "{recorded:?}"
-            );
-            assert_eq!(
-                std::fs::read_to_string(
-                    world.run.step_dir("s1").expect("dir").join("findings-1.md")
-                )
-                .expect("findings"),
-                format!(
-                    "## 1. blocking: {pr} conflicts at landing\ndirty\nFix: merge the default branch in, never rewriting history.\n"
-                )
-            );
-            let dir = world.run.step_dir("s1").expect("dir");
-            assert_eq!(
-                std::fs::read_to_string(dir.join("fix-round")).expect("marker"),
-                "1\n"
-            );
-            assert!(!dir.join("round-1").exists(), "protocol 1 reserves nothing");
-        }
-    }
-
     /// Protocol 2's land-record writes the round's record lines first
     /// (#9195): a conflict's findings name the target and source branches and
     /// forbid a rebase; a red has one item per failed job before the heads,
@@ -531,10 +463,6 @@ mod landing_rules_tests {
     fn a_protocol_two_round_after_agreement_writes_its_record() {
         for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
             let (world, pr) = agreed(kind, "conflict2");
-            let mut table = world.run.table().expect("table");
-            table.protocol = 2;
-            world.run.save_table(&table).expect("table");
-            std::fs::write(world.run.dir.join("protocol"), "2\n").expect("protocol");
             let line = format!("conflict {pr} dirty");
             let recorded = block_on(record_landing(world.dyn_forge(), &world.run, "s1", &line))
                 .expect("record");
@@ -547,7 +475,7 @@ mod landing_rules_tests {
             assert_eq!(
                 std::fs::read_to_string(dir.join("findings-1.md")).expect("findings"),
                 format!(
-                    "heads: abcdef1\n## 1. blocking: a conflict with {base}\ndirty\nFix: merge {base} into feature; never a rebase or a force-push.\n"
+                    "heads: {HEAD}\n## 1. blocking: a conflict with {base}\ndirty\nFix: merge {base} into feature; never a rebase or a force-push.\n"
                 )
             );
             let red_after = |world: &World| {
@@ -562,18 +490,16 @@ mod landing_rules_tests {
             assert_eq!(red_after(&world), 0, "a conflict adds nothing");
 
             let (world, pr) = agreed(kind, "red2");
-            let mut table = world.run.table().expect("table");
-            table.protocol = 2;
-            world.run.save_table(&table).expect("table");
-            std::fs::write(world.run.dir.join("protocol"), "2\n").expect("protocol");
             let output = format!(
-                "failed test-1 ci/test failure https://ci/1\nhead {pr} abcdef1 -\nred {pr} failed https://ci"
+                "failed test-1 ci/test failure https://ci/1\nhead {pr} {HEAD} -\nred {pr} failed https://ci"
             );
             block_on(record_landing(world.dyn_forge(), &world.run, "s1", &output)).expect("record");
             let dir = world.run.step_dir("s1").expect("dir");
             assert_eq!(
                 std::fs::read_to_string(dir.join("findings-1.md")).expect("findings"),
-                "heads: abcdef1\n## 1. blocking: the job ci/test failed\nfailed test-1 ci/test failure https://ci/1\n"
+                format!(
+                    "heads: {HEAD}\n## 1. blocking: the job ci/test failed\nfailed test-1 ci/test failure https://ci/1\n"
+                )
             );
             assert_eq!(red_after(&world), 1);
 
@@ -581,18 +507,14 @@ mod landing_rules_tests {
             // line: the one finding still takes the failed job's form, which
             // `checks after` accepts.
             let (world, pr) = agreed(kind, "red3");
-            let mut table = world.run.table().expect("table");
-            table.protocol = 2;
-            world.run.save_table(&table).expect("table");
-            std::fs::write(world.run.dir.join("protocol"), "2\n").expect("protocol");
-            let output = format!("head {pr} abcdef1 -\nred {pr} failed https://queue");
+            let output = format!("head {pr} {HEAD} -\nred {pr} failed https://queue");
             block_on(record_landing(world.dyn_forge(), &world.run, "s1", &output)).expect("record");
             let dir = world.run.step_dir("s1").expect("dir");
             let findings = std::fs::read_to_string(dir.join("findings-1.md")).expect("findings");
             assert_eq!(
                 findings,
                 format!(
-                    "heads: abcdef1\n## 1. blocking: the job pipeline failed\nred {pr} failed https://queue\n"
+                    "heads: {HEAD}\n## 1. blocking: the job pipeline failed\nred {pr} failed https://queue\n"
                 )
             );
             let files = larch_core::implement_epic::checks::Files::from([(
@@ -798,7 +720,7 @@ mod landing_rules_tests {
                     hook.expect("the hook").0();
                     let mut state = forge.state();
                     let change = state.changes.get_mut(&reference).expect("pr");
-                    change.head = "abcdef1".to_owned();
+                    change.head = HEAD.to_owned();
                     change.merge_commit = revision;
                     drop(state);
                 };
@@ -828,7 +750,7 @@ mod landing_rules_tests {
                 drop(state);
                 let lines = landed(&world);
                 assert_eq!(lines.last().map(String::as_str), Some("already-merged s1"));
-                assert!(lines.contains(&format!("head {pr} abcdef1 {commit}")));
+                assert!(lines.contains(&format!("head {pr} {HEAD} {commit}")));
                 assert!(!sent_file(&world).exists());
             }
         }
@@ -867,7 +789,7 @@ mod landing_rules_tests {
                 let (world, pr) = agreed(kind, "elsewhere");
                 merges_elsewhere(&world, &pr, queue, answer.clone());
                 let at = "d".repeat(40);
-                let blocked = format!("blocked {pr} merged at {at}, not at abcdef1");
+                let blocked = format!("blocked {pr} merged at {at}, not at {HEAD}");
                 for _ in 0..3 {
                     assert_eq!(landed(&world).last(), Some(&blocked), "{answer:?}");
                     assert!(sent_file(&world).exists(), "{answer:?}");
@@ -964,7 +886,7 @@ mod landing_rules_tests {
                 hook.expect("the hook").0();
                 let mut state = forge.state();
                 let change = state.changes.get_mut(&reference).expect("pr");
-                change.head = "abcdef1".to_owned();
+                change.head = HEAD.to_owned();
                 change.merge_commit = Some("3e6".to_owned());
                 drop(state);
             };
@@ -985,7 +907,7 @@ mod landing_rules_tests {
     fn a_settled_answer_takes_only_the_forge_s_evidence() {
         let settled = |world: &World, pr: &str, call, answer: &MergeResult| {
             let sent = Ok(answer.clone());
-            let settled = settle_merge(world.dyn_forge(), pr, "abcdef1", call, sent);
+            let settled = settle_merge(world.dyn_forge(), pr, HEAD, call, sent);
             block_on(settled).expect("settled")
         };
         for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
@@ -1159,14 +1081,22 @@ mod landing_rules_tests {
         running.state = CheckState::Running;
         world.forge.script_checks(
             &project,
-            "abcdef1",
+            HEAD,
             vec![
                 vec![infra],
                 vec![running],
                 vec![check("build", Conclusion::Success)],
             ],
         );
-        let result = block_on(ci_wait(world.dyn_forge(), &world.pace, &pr, "abcdef1")).expect("ci");
+        let result = block_on(gated_wait(
+            world.dyn_forge(),
+            &world.pace,
+            &pr,
+            HEAD,
+            false,
+            &mut Vec::new(),
+        ))
+        .expect("ci");
         assert!(
             result.lines[0].starts_with("green success"),
             "{:?}",
@@ -1180,9 +1110,14 @@ mod landing_rules_tests {
             "{:?}",
             result.lines
         );
-        assert!(
-            block_on(ci_wait(world.dyn_forge(), &world.pace, &pr, "0000000")).is_err(),
-            "a moved head fails"
-        );
+        let moved = block_on(gated_wait(
+            world.dyn_forge(),
+            &world.pace,
+            &pr,
+            OTHER,
+            false,
+            &mut Vec::new(),
+        ));
+        assert!(moved.is_err(), "a moved head fails");
     }
 }

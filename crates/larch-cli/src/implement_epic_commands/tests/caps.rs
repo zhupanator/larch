@@ -466,7 +466,7 @@ mod caps_tests {
     }
 
     #[test]
-    fn decide_refuses_what_no_panel_kept_and_protocol_one() {
+    fn decide_refuses_what_no_panel_kept() {
         for kind in KINDS {
             let (world, pr) = world(kind);
             kept_and_short(&world);
@@ -475,9 +475,6 @@ mod caps_tests {
             assert!(fault.contains("kept by no panel round"), "{fault}");
             assert!(!dir(&world).join("decided-7.md").exists());
             assert_eq!(bodies(&world, &pr), Vec::<String>::new());
-            world.run.write("protocol", "1\n").expect("protocol");
-            let fault = decide(&args(&world, "x")).expect_err("protocol 1");
-            assert!(fault.contains("decide is protocol 2's"), "{fault}");
         }
     }
 

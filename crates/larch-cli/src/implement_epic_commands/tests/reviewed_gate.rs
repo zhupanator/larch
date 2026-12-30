@@ -861,28 +861,4 @@ pub(in crate::implement_epic_commands::tests) mod reviewed_gate_tests {
             assert!(next().iter().all(|line| line != "land s1"), "{:?}", next());
         }
     }
-
-    /// Acceptance 15: a protocol-1 run records an agreed hand-back with no
-    /// review files, and lands, as before.
-    #[test]
-    fn protocol_one_records_and_lands_with_no_gate_on_both_forges() {
-        for kind in KINDS {
-            let head = sha('a');
-            let gate = Gate::of(kind, StepState::Review, &head, false);
-            gate.file(
-                "handback.md",
-                &format!(
-                    "step: s1\nverdict: agreed\nmr: {}\nhead: {head}\nmerged: -\nlanding: -\ndone_by: -\nred_after: 0\nrounds: 1\nblocking: 0\nother: 0\ncapped: 0\nescalate: none\nfound: none\n",
-                    gate.pr
-                ),
-            );
-            let recorded = lines(steps::record(&StepOnlyArgs {
-                run: gate.world.run.dir.clone(),
-                step: "s1".to_owned(),
-            }));
-            assert_eq!(recorded.last().map(String::as_str), Some("next agreed"));
-            assert_eq!(gate.state(), StepState::Agreed);
-            assert_eq!(gate.land().last().map(String::as_str), Some("merged s1"));
-        }
-    }
 }

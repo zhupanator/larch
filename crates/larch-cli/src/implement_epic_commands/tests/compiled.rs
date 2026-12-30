@@ -229,15 +229,10 @@ pub(super) mod compiled_tests {
     }
 
     #[test]
-    fn protocol_one_refuses_compiled_as_an_unknown_kind_and_checks_counts_as_before() {
+    fn compiled_takes_the_step_directory_of_a_run() {
         let world = world("");
         let dir = world.run.dir.join("steps").join("s1");
-        assert_eq!(
-            compiled(&dir, 1),
-            Err("--kind compiled is protocol 2's".to_owned())
-        );
-        assert_eq!(notes(&dir), Vec::<String>::new());
-        // A protocol-1 findings file also shows its review (#9302).
+        // A findings file also shows its review (#9302).
         write(
             &dir,
             "findings-1-codex.md",

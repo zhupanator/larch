@@ -35,13 +35,6 @@ mod continuation_v2_tests {
     }
 
     #[test]
-    fn protocol_one_keeps_version_58s_check() {
-        let (_temp, run) = run(1);
-        assert_eq!(check(&run, OLD), Ok(()));
-        assert_eq!(run.read("continue.md"), OLD);
-    }
-
-    #[test]
     fn protocol_two_checks_form_and_paths() {
         let (_temp, run) = run(2);
         let refused = check(&run, OLD).expect_err("old form");

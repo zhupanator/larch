@@ -333,8 +333,11 @@ pub fn start_loop(
             .map(|view| (view.open, view.body))
             .map_err(|error| error.to_string())
     })?;
-    // An old epic is refused before anything of it is read further.
-    blocks::check_protocol(&body)?;
+    // An old epic is refused before anything of it is read further; one that
+    // is closed needs no larch at all, as is said below.
+    if open {
+        blocks::check_protocol(&body)?;
+    }
     let host = epic_host(site.epic)?;
     let two_dir = ledger::v2_loop_dir(site.scratch, &host, site.epic);
     let kept = installation::Start {

@@ -9,7 +9,7 @@ mod cost_table_tests {
     };
     use crate::implement_epic_commands::{
         FileArgs, Run, TableArgs,
-        checkpoint::{finish, finish_epic, web_host},
+        checkpoint::{finish, web_host},
         cost_table::{done_lines, table_lines, table_verb},
     };
     use larch_core::implement_epic::{
@@ -671,31 +671,6 @@ per 1,000 lines, the shared in                                         283.50";
             ),
         ] {
             assert_eq!(web_host(kind, url), host, "{url}");
-        }
-    }
-
-    /// Acceptance 11: protocol 1's summary is version 58's, the file as written.
-    #[test]
-    fn protocol_one_writes_version_58s_summary() {
-        for kind in KINDS {
-            let n = names(kind);
-            let world = done_world(kind, 1);
-            let text = format!("{}Summary: Shipped.", header(kind));
-            let outcome =
-                block_on(finish_epic(world.dyn_forge(), &world.run, &text)).expect("finish");
-            assert_eq!(outcome.code, 0, "{:?}", outcome.lines);
-            let host = if kind == ForgeKind::GitHub {
-                "https://github.com".to_owned()
-            } else {
-                format!("https://forge.test/{}", n.epic)
-            };
-            assert_eq!(
-                world.run.read("summary.md"),
-                format!(
-                    "FYI: Epic done: https://forge.test/{}\n[EPIC] Ship it\nChild Issues: 1\nAffected Repos:\n{host}/{}\nSummary: {text}\n",
-                    n.epic, n.app
-                )
-            );
         }
     }
 

@@ -312,33 +312,5 @@ mod checks_tests {
             0,
             "the merged file is the round's own"
         );
-        let v1 = self::world("");
-        let dir = v1.run.step_dir("s1").expect("step");
-        assert_eq!(
-            checked(&dir, "findings-2-cursor.md", 2, 0, None),
-            Err("--kind checked is protocol 2's".to_owned())
-        );
-        let v58 = steps::check_worker(&CheckWorkerArgs {
-            prs: None,
-            file: Some(dir.join("findings-1-codex.md")),
-            kind: "findings".to_owned(),
-            counts: Some("1,3".to_owned()),
-            dir: None,
-            round: None,
-            run: None,
-            step: None,
-            fixed: None,
-            disputed: None,
-            later: None,
-            findings: None,
-            decisions: None,
-            blocking: None,
-            not_blocking: Some(3),
-            only: None,
-        });
-        assert_eq!(
-            v58,
-            Err("--blocking, --not-blocking and --only are protocol 2's --kind checked".to_owned())
-        );
     }
 }

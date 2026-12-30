@@ -284,7 +284,10 @@ pub(in crate::implement_epic_commands::tests) mod scripted_driver_tests {
                 looped.start_limited(&looped.scratch(), Some("1"), &[], None, Some("3")),
             ) {
                 Act::Stop(why) => {
-                    assert!(why.starts_with("protocol 1 was removed in larch "), "{why}");
+                    assert!(
+                        why.contains("asks for protocol 1, larch 58's, which is removed"),
+                        "{why}"
+                    );
                 }
                 Act::Go(printed) => panic!("loop-start ran: {printed:?}"),
                 Act::Relay(why) => panic!("a refused loop-start went on: {why}"),

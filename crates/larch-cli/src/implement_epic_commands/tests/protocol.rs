@@ -1,8 +1,7 @@
 //! The run's protocol meeting the epic's records (#9140, rules 6, 7, 9, 10):
-//! a protocol-2 checkpoint writes `Protocol: 2`, a session of the other
-//! protocol is refused, an unknown protocol and unpaired marks are refused by
-//! every reader, and `/audit-epic-run` reports an unreadable state block
-//! as a fault. On both forges.
+//! a checkpoint writes `Protocol: 2`, protocol 1, an unknown protocol and
+//! unpaired marks are refused by every reader, and `/audit-epic-run` reports
+//! an unreadable state block as a fault. On both forges.
 #[cfg(test)]
 mod protocol_tests {
     use super::super::{World, block_on, lines, names};
@@ -10,16 +9,15 @@ mod protocol_tests {
     use crate::implement_epic_commands::{
         ImplementEpicCommand, StartRunArgs,
         checkpoint::{checkpoint, start_run},
-        looping::steps_line,
         refuse_protocol_one,
-        version::Identity,
     };
     use larch_core::implement_epic::{
         blocks::{self, DurableState},
         forge::ForgeKind,
-        settings::protocol_1_removed,
+        settings::protocol_1_refused,
         table::{StateTable, Step, StepKind},
     };
+    use std::{fs, path::Path};
 
     const BROKEN: &str = "the epic's state block is broken: its begin and end marks don't pair. Mend the description by hand";
     const NEWER: &str = "this epic's records are protocol 9, newer than this larch reads";
@@ -49,62 +47,19 @@ mod protocol_tests {
         world.forge.state().issues.get_mut(epic).expect("epic").body = body.to_owned();
     }
 
-    /// `body` with the first two columns of its `state.tsv` swapped.
-    fn reorder(body: &str) -> String {
-        let mut inside = false;
-        let mut out = String::new();
-        for line in body.lines() {
-            if line.trim() == "```state.tsv" {
-                inside = true;
-            } else if line.trim() == "```" {
-                inside = false;
-            } else if inside {
-                let mut cells: Vec<&str> = line.split('\t').collect();
-                cells.swap(0, 1);
-                out.push_str(&cells.join("\t"));
-                out.push('\n');
-                continue;
-            }
-            out.push_str(line);
-            out.push('\n');
-        }
-        out
-    }
-
-    /// Rule 7 holds whatever the protocol-2 columns' order: a protocol-1
-    /// session on `good` with its `state.tsv` columns reordered is refused,
-    /// writing nothing.
-    fn refuses_reordered(world: &World, epic: &str, good: &str) {
-        let reordered = reorder(good);
-        assert_ne!(reordered, good);
-        set_body(world, epic, &reordered);
-        assert_eq!(
-            start(world, epic, "one-reordered", 1),
-            Err(
-                "this epic's records are protocol 2; a protocol-1 session cannot write them"
-                    .to_owned()
-            )
-        );
-        assert!(!world.scratch().join("one-reordered").exists());
-        set_body(world, epic, good);
-    }
-
-    /// `start-run` of session 2 under `protocol` into the scratch `name`.
-    fn second(world: &World, epic: &str, name: &str, protocol: u8) -> StartRunArgs {
-        StartRunArgs {
+    /// `start-run` of session 2 into the scratch `name`.
+    fn start(world: &World, epic: &str, name: &str) -> Result<Vec<String>, String> {
+        start_run(&StartRunArgs {
             scratch: world.scratch().join(name),
             epic: epic.to_owned(),
             session: 2,
-            protocol,
+            protocol: 2,
             transcript: None,
             session_id: None,
             loop_dir: None,
             limit: None,
-        }
-    }
-
-    fn start(world: &World, epic: &str, name: &str, protocol: u8) -> Result<Vec<String>, String> {
-        start_run(&second(world, epic, name, protocol)).map(|outcome| outcome.lines)
+        })
+        .map(|outcome| outcome.lines)
     }
 
     fn run_checkpoint(world: &World) -> Result<Vec<String>, String> {
@@ -148,7 +103,6 @@ mod protocol_tests {
 
         // Protocol 2's first checkpoint writes `Protocol: 2` first in the
         // block, past the hidden writer line (#9144).
-        world.run.write("protocol", "2\n").expect("protocol");
         let table = StateTable::new(vec![Step::new(
             "s1",
             StepKind::Issue,
@@ -166,20 +120,9 @@ mod protocol_tests {
             )),
             "{state}"
         );
-        assert_eq!(steps_line(&good, 2), Ok("steps 1 0 0 0 0 0 1 0".to_owned()));
-
-        // A protocol-1 session is refused on protocol-2 records, writing nothing.
-        assert_eq!(
-            start(&world, n.epic, "one", 1),
-            Err(
-                "this epic's records are protocol 2; a protocol-1 session cannot write them"
-                    .to_owned()
-            )
-        );
-        assert!(!world.scratch().join("one").exists());
-        refuses_reordered(&world, n.epic, &good);
         assert!(
-            lines(start_run(&second(&world, n.epic, "two", 2)))
+            start(&world, n.epic, "two")
+                .expect("start-run")
                 .contains(&"state loaded".to_owned())
         );
         // The audit reads protocol-2 records: no state fault (the bare run
@@ -193,26 +136,19 @@ mod protocol_tests {
         set_body(&world, n.epic, &broken);
         assert_eq!(run_checkpoint(&world), Err(BROKEN.to_owned()));
         assert_eq!(body(&world, n.epic), broken);
-        assert_eq!(start(&world, n.epic, "broken", 2), Err(BROKEN.to_owned()));
-        // `loop-start` fails with the reader's message, not `steps none`.
-        assert_eq!(steps_line(&broken, 2), Err(BROKEN.to_owned()));
+        assert_eq!(start(&world, n.epic, "broken"), Err(BROKEN.to_owned()));
         let faults = state_faults(&world, n.epic, "audit-broken");
         assert!(faults.contains(BROKEN), "{faults}");
 
         // Records of an unknown protocol: refused by every reader.
         let newer = good.replace("Protocol: 2", "Protocol: 9");
         set_body(&world, n.epic, &newer);
-        for protocol in [1, 2] {
-            assert_eq!(
-                start(&world, n.epic, &format!("newer-{protocol}"), protocol),
-                Err(NEWER.to_owned())
-            );
-            assert_eq!(steps_line(&newer, protocol), Err(NEWER.to_owned()));
-        }
+        assert_eq!(start(&world, n.epic, "newer"), Err(NEWER.to_owned()));
         let faults = state_faults(&world, n.epic, "audit-newer");
         assert!(faults.contains("it declares protocol 9"), "{faults}");
 
-        // A protocol-2 session on protocol-1 records waits for the migration.
+        // Protocol 1's records are refused by the checkpoint and the start,
+        // which make nothing and leave the body alone.
         let old = blocks::write_block(
             &good,
             "state",
@@ -223,16 +159,11 @@ mod protocol_tests {
         )
         .expect("protocol-1 state");
         set_body(&world, n.epic, &old);
-        assert_eq!(
-            start(&world, n.epic, "migrate", 2),
-            Err("protocol-1 records: the first loop-start of a protocol-2 loop, or `implement-epic migrate`, moves them to protocol 2 first".to_owned())
-        );
-        assert!(!world.scratch().join("migrate").exists());
+        let refused = Err(protocol_1_refused("the epic's state block"));
+        assert_eq!(start(&world, n.epic, "old"), refused);
+        assert!(!world.scratch().join("old").exists());
+        assert_eq!(run_checkpoint(&world), refused);
         assert_eq!(body(&world, n.epic), old);
-        assert!(
-            lines(start_run(&second(&world, n.epic, "v58", 1)))
-                .contains(&"state loaded".to_owned())
-        );
     }
 
     #[derive(clap::Parser)]
@@ -241,16 +172,15 @@ mod protocol_tests {
         verb: ImplementEpicCommand,
     }
 
-    /// Rule 5's named verbs, then `checks` on a step directory, then
-    /// `start-run` without `--protocol 2` and version 58's `round --dir`:
-    /// `RUN`, `DIR` (a step directory), `FILE`, `SCRATCH` and `HEAD` stand
-    /// for their paths and values.
-    const RULE_5: [&str; 24] = [
+    /// Verbs that name a run (`RUN`) or a step directory of it (`DIR`);
+    /// `FILE` and `HEAD` stand for a path and a value.
+    const RUN_VERBS: [&str; 30] = [
         "next --run RUN",
         "brief --run RUN --step s1 --role owner --template FILE",
         "step --run RUN start s1",
         "watch --run RUN",
         "ci-wait --run RUN --pr acme/app#7 --head HEAD",
+        "post-merge --run RUN --pr acme/app#7 --commit HEAD",
         "land --run RUN --step s1",
         "land-record --run RUN --step s1 --file FILE",
         "round --run RUN --step s1",
@@ -260,51 +190,135 @@ mod protocol_tests {
         "reformat-check --run RUN --step s1",
         "chore --run RUN --step s1",
         "skill-record --run RUN --step s1",
+        "record --run RUN --step s1",
+        "checkpoint --run RUN",
+        "waiting-check --run RUN",
+        "clean --run RUN --step s1",
+        "clone --run RUN --step s1",
         "found --run RUN --kind bug --step s1 --project acme/app --title t --body-file FILE",
         "waiting-add --run RUN --kind question --why w",
         "continuation --run RUN --file FILE",
+        "finish --run RUN",
         "checks plan --dir DIR --round 1 codex",
         "checks merge --dir DIR --round 1 --into 2 codex",
         "checks after --dir DIR --round 1 --into 2 codex",
         "checks exhausted --dir DIR --round 1 --into 2",
         "checks red --dir DIR --round 2 --ci FILE",
-        "start-run --scratch SCRATCH --epic acme/app#1 --session 1",
-        "round --dir DIR",
+        "log --run RUN --step s1 --phase note --text x",
     ];
 
-    /// #9212 rule 5 at the protocol check: each of [`RULE_5`] against a run
-    /// pinned to 1 gets the removal message; against a protocol-2 run, each
-    /// but the last two passes the check.
-    #[test]
-    fn a_run_pinned_to_1_is_refused_every_verb_rule_5_names() {
+    /// Verbs that name a loop directory (`LOOP`).
+    const LOOP_VERBS: [&str; 6] = [
+        "loop-end --dir LOOP",
+        "loop-answer --dir LOOP",
+        "loop-hold --dir LOOP",
+        "loop-word --dir LOOP merged",
+        "loop-report --dir LOOP",
+        "move-check --at LOOP",
+    ];
+
+    /// What the check before every verb says of `line`.
+    fn checked(line: &str, run: &Path, looped: &Path) -> Result<(), String> {
         use clap::Parser;
-        let world = world(ForgeKind::GitHub);
-        let run = world.run.dir.display().to_string();
-        let dir = world.run.dir.join("steps/s1").display().to_string();
-        let file = world.scratch().join("x.md").display().to_string();
-        let scratch = world.scratch().display().to_string();
+        let step = run.join("steps/s1");
         let head = "a".repeat(40);
-        let check = |line: &str| {
-            let argv = line.split(' ').map(|token| match token {
-                "RUN" => run.as_str(),
-                "DIR" => dir.as_str(),
-                "FILE" => file.as_str(),
-                "SCRATCH" => scratch.as_str(),
-                "HEAD" => head.as_str(),
-                other => other,
-            });
-            let parsed = Line::try_parse_from(std::iter::once("implement-epic").chain(argv))
-                .unwrap_or_else(|error| panic!("{line}: {error}"));
-            refuse_protocol_one(&parsed.verb)
+        let argv = line.split(' ').map(|token| match token {
+            "RUN" => run.to_str().expect("run"),
+            "DIR" => step.to_str().expect("step"),
+            "LOOP" => looped.to_str().expect("loop"),
+            "FILE" => "x.md",
+            "HEAD" => head.as_str(),
+            other => other,
+        });
+        let parsed = Line::try_parse_from(std::iter::once("implement-epic").chain(argv))
+            .unwrap_or_else(|error| panic!("{line}: {error}"));
+        refuse_protocol_one(&parsed.verb)
+    }
+
+    /// Every verb on a run or loop directory of protocol 1, with its `1` or
+    /// with no `protocol` file as larch 58 left it, gives the one refusal;
+    /// one of protocol 2 whose file is lost, empty or damaged gives what is
+    /// wrong with it, never protocol 1's rules; and one of protocol 2 passes.
+    #[test]
+    fn every_verb_reads_the_pin_of_its_run_and_loop() {
+        let world = world(ForgeKind::GitHub);
+        let run = world.run.dir.as_path();
+        let looped = world.scratch().join("implement-epic-loop-1");
+        fs::create_dir_all(&looped).expect("loop");
+        fs::write(looped.join("epic"), "acme/app#1\n").expect("epic");
+        fs::write(looped.join("sessions"), "1\n").expect("sessions");
+        let pin = |text: Option<&str>| {
+            for dir in [run, &looped] {
+                let file = dir.join("protocol");
+                match text {
+                    Some(text) => fs::write(&file, text).expect("pin"),
+                    None if file.exists() => fs::remove_file(&file).expect("no pin"),
+                    None => {}
+                }
+            }
         };
-        let removed = protocol_1_removed(&Identity::running().version);
-        for line in RULE_5 {
-            assert_eq!(check(line), Err(removed.clone()), "{line}");
+        let all = |expected: &dyn Fn(&Path) -> Result<(), String>| {
+            for line in RUN_VERBS {
+                assert_eq!(checked(line, run, &looped), expected(run), "{line}");
+            }
+            for line in LOOP_VERBS {
+                assert_eq!(checked(line, run, &looped), expected(&looped), "{line}");
+            }
+        };
+        all(&|_| Ok(()));
+        for text in [None, Some("1\n")] {
+            pin(text);
+            all(&|dir| Err(protocol_1_refused(&dir.display().to_string())));
         }
-        world.run.write("protocol", "2\n").expect("protocol");
-        for line in &RULE_5[..RULE_5.len() - 2] {
-            assert_eq!(check(line), Ok(()), "{line}");
+        for text in ["", "\n", "x\n", "3\n"] {
+            pin(Some(text));
+            all(&|dir| {
+                Err(format!(
+                    "{}: `{}` is not a protocol (1 or 2)",
+                    dir.join("protocol").display(),
+                    text.trim()
+                ))
+            });
         }
+        pin(None);
+        fs::write(run.join("slots.tsv"), "").expect("slots");
+        fs::write(looped.join("ledger.tsv"), "").expect("ledger");
+        all(&|dir| {
+            let name = if dir == run {
+                "slots.tsv"
+            } else {
+                "ledger.tsv"
+            };
+            Err(format!(
+                "{} is of protocol 2, as its {name} shows, and lost its `protocol` file: nothing was changed. Put the file back, with the one line `2`",
+                dir.display()
+            ))
+        });
+    }
+
+    /// Larch 58's calls themselves: a run started without `--protocol 2`, and
+    /// `round --dir`.
+    #[test]
+    fn larch_58_s_calls_are_refused() {
+        let none = Path::new("none");
+        for (line, what) in [
+            (
+                "start-run --scratch none --epic acme/app#1 --session 1",
+                "a run started without `--protocol 2`",
+            ),
+            (
+                "start-run --scratch none --epic acme/app#1 --session 1 --protocol 1",
+                "a run started without `--protocol 2`",
+            ),
+            ("round --dir none", "`round --dir`"),
+        ] {
+            assert_eq!(
+                checked(line, none, none),
+                Err(protocol_1_refused(what)),
+                "{line}"
+            );
+        }
+        assert!(!none.exists());
     }
 
     /// #10100: each list of a stack's heads or merges may start with the `-`

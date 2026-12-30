@@ -30,8 +30,6 @@ mod plan_to_done;
 #[cfg(test)]
 mod play;
 #[cfg(test)]
-mod protocol_one;
-#[cfg(test)]
 mod recorded;
 #[cfg(test)]
 mod records;
@@ -65,7 +63,5 @@ mod scenario_j;
 mod served;
 #[cfg(test)]
 mod stored_answers;
-#[cfg(test)]
-mod switch;
 #[cfg(test)]
 mod transferred;

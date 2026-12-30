@@ -442,43 +442,6 @@ mod scheduler_v2_tests {
         }
     }
 
-    #[test]
-    fn protocol_one_lands_on_merge_after_alone() {
-        for kind in KINDS {
-            let world = world(
-                kind,
-                1,
-                &[
-                    ("s4", "issue", issue(kind, "app", 2), "-", "-"),
-                    ("s5", "issue", issue(kind, "app", 3), "s4", "-"),
-                ],
-            );
-            let (pr4, pr5) = (pr(kind, "app", 11), pr(kind, "app", 12));
-            op(&world, "start", "s4");
-            change(&world, "s4", &pr4, "a1a1a1a");
-            agreed(&world, "s4", &pr4, "a1a1a1a");
-            land_step(&world, "s4");
-            op(&world, "start", "s5");
-            change(&world, "s5", &pr5, "b2b2b2b");
-            agreed(&world, "s5", &pr5, "b2b2b2b");
-            // A revert takes s4 back; protocol 1 lands s5 all the same.
-            let mut table = world.run.table().expect("table");
-            table.get_mut("s4").expect("s4").state =
-                larch_core::implement_epic::table::StepState::Review;
-            world.run.save_table(&table).expect("save");
-            assert_eq!(next(&world), ["review s4", "land s5", "go"]);
-            land_step(&world, "s5");
-            assert!(
-                !world
-                    .run
-                    .dir
-                    .join("steps/s5")
-                    .join(HANDBACK_RECORDED)
-                    .exists()
-            );
-        }
-    }
-
     // ---- Pacing (#9163) -----------------------------------------------------
 
     /// The epic's `Parallel:` line capping its app project at `n`.

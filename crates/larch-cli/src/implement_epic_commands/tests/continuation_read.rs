@@ -561,15 +561,4 @@ mod continuation_read_tests {
             );
         }
     }
-
-    #[test]
-    fn a_protocol_one_run_carries_nothing() {
-        let temp = tempfile::tempdir().expect("tmp");
-        let run = Run {
-            dir: temp.path().join("r1"),
-        };
-        fs::create_dir_all(&run.dir).expect("run");
-        run.write("epic", &format!("{EPIC}\n")).expect("epic");
-        assert!(carrying::read(&run.dir, None).is_err());
-    }
 }

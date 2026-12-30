@@ -15,8 +15,7 @@ mod prices_tests {
     use larch_core::implement_epic::{
         blocks,
         cost::{
-            AGENTS_HEADER, CHECKPOINTS_HEADER, ROWS_HEADER, SESSION_HEADER, cli, parse_drain,
-            prices::Billing,
+            AGENTS_HEADER, CHECKPOINTS_HEADER, SESSION_HEADER, cli, parse_drain, prices::Billing,
         },
         forge::ForgeKind,
         settings::Settings,
@@ -96,14 +95,6 @@ mod prices_tests {
                     .next()
             })
             .map(str::to_owned)
-    }
-
-    fn the_agent_row(costs: &str) -> String {
-        costs
-            .lines()
-            .find(|line| line.ends_with("\tsession 1"))
-            .expect("the session agent's row")
-            .to_owned()
     }
 
     /// A protocol-2 agents table row by column name: the session agent's.
@@ -328,61 +319,6 @@ mod prices_tests {
             } else {
                 assert_eq!(record, "\n");
             }
-        }
-    }
-
-    /// Acceptance 11: protocol 1 keeps version 58's comment, its driver
-    /// lines thinned by the wall clock, and `checkpoint --late`.
-    #[test]
-    fn protocol_one_keeps_driver_lines_and_late_on_both_forges() {
-        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
-            let n = names(kind);
-            let world = world(kind, None);
-            assert_eq!(
-                noted(&world, &at_context(&world, 150_000), false, None),
-                Ok(0)
-            );
-            assert_eq!(
-                noted(&world, &at_context(&world, 160_000), false, None),
-                Ok(0)
-            );
-            // Both fall in one wall-clock window: the run keeps the first
-            // driver line, and the comment shows it and the latest.
-            assert_eq!(world.run.read("driver-lines").lines().count(), 1);
-            let costs = costs_comment(&world, n.epic).expect("costs comment");
-            assert!(costs.contains(&format!("\n{ROWS_HEADER}\n")), "{costs}");
-            assert!(!costs.contains("table "), "{costs}");
-            let drivers = costs.lines().filter(|line| line.starts_with("driver "));
-            assert_eq!(drivers.count(), 2, "{costs}");
-            assert_eq!(
-                noted(&world, &at_context(&world, 170_000), true, None),
-                Ok(0)
-            );
-            let costs = costs_comment(&world, n.epic).expect("costs comment");
-            assert!(
-                !costs.contains("\ntripwire "),
-                "a late checkpoint drops the averages: {costs}"
-            );
-            assert!(costs.contains("\ncontext 170000 ok\n"), "{costs}");
-        }
-    }
-
-    #[test]
-    fn protocol_one_prices_as_version_58() {
-        for (kind, protocol) in [(ForgeKind::GitHub, None), (ForgeKind::GitLab, Some(1))] {
-            let world = world(kind, protocol);
-            let dir = transcripts(&world, "claude-haiku-5-5");
-            let (written, code) = run_checkpoint(&world, &dir);
-            assert_eq!(code, 0, "{written:?}");
-            let costs = costs_comment(&world, names(kind).epic).expect("costs comment");
-            assert!(!costs.contains("prices read"), "{costs}");
-            assert!(costs.contains(&format!("\n{ROWS_HEADER}\n")), "{costs}");
-            assert!(!costs.contains("table agents"), "{costs}");
-            // Only 1-hour writes carry the surcharge, and there are none.
-            assert!(
-                the_agent_row(&costs).ends_with("\t0.51\tsession 1"),
-                "{costs}"
-            );
         }
     }
 

@@ -3358,7 +3358,8 @@ fn a_rust_scan_that_misses_code_fails() {
     };
     let whole = "work/larch/crates/one/src/lib.rs\nwork/registry/other.rs\n";
     let log = |macros: usize, modules: usize| {
-        "x.rs:1:1: macro expansion failed for 'y'\n".repeat(macros)
+        "x.rs:1:1: proc macro server error: y\n".repeat(macros / 2)
+            + &"x.rs:1:1: macro expansion failed for 'y'\n".repeat(macros.div_ceil(2))
             + &"x.rs:1:1: semantic analyzer unavailable (not included)\n".repeat(modules)
             + "total duration: 2min\n"
     };

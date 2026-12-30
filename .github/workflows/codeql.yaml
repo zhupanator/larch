@@ -74,7 +74,7 @@ jobs:
           missing="$(wc -l < "$RUNNER_TEMP/missing" | tr -d ' ')"
           cat "$DATABASE"/log/database-trace-command-*.log > "$RUNNER_TEMP/extraction"
           grep -q 'total duration' "$RUNNER_TEMP/extraction"
-          macros="$(grep -c 'macro expansion failed' "$RUNNER_TEMP/extraction" || true)"
+          macros="$(grep -cE 'macro expansion failed|macro server error' "$RUNNER_TEMP/extraction" || true)"
           modules="$(grep -c 'semantic analyzer unavailable' "$RUNNER_TEMP/extraction" || true)"
           printf '%s files missing, %s macros failed, %s files without their module\n' "$missing" "$macros" "$modules"
           [ "$missing" -eq 0 ] && [ "$macros" -le 10 ] && [ "$modules" -le 40 ]

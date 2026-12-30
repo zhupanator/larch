@@ -276,6 +276,8 @@ mod protocol_tests {
             (Some("1\n"), "holds `1`"),
             (Some("3\n"), "holds `3`"),
             (Some("x\n"), "holds `x`"),
+            (Some("2\n\n"), "holds `2\\n`"),
+            (Some(" 2\n"), "holds ` 2`"),
             (Some("\n"), "holds ``"),
         ] {
             pin(text);

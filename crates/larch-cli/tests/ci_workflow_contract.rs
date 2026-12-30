@@ -741,14 +741,6 @@ fn a_build_reads_the_compile_state_of_main_and_can_do_without() {
             "uses: ./.github/actions/check-compile-state\n        if: steps.state.outcome != 'skipped'\n"
         ));
     }
-    assert_contains_all(
-        &read(".github/actions/check-compile-state/action.yaml"),
-        &[
-            "sha256sum --check --strict --quiet SHA256SUMS \\\n",
-            "wc -l)\" = \"$(wc -l < SHA256SUMS)\"); then\n",
-            "          rm -rf -- \"$state\"\n",
-        ],
-    );
     let action = read(".github/actions/rust-coverage/action.yaml");
     let function = |start: &str| {
         let text = section(&action, &format!("\n        {start}\n"));
@@ -952,6 +944,45 @@ fn clippy_starts_from_the_state_that_main_published() {
             "        unset CARGO_PROFILE_TEST_OPT_LEVEL\n",
         ],
     );
+}
+
+/// A build must not start from a state that lacks a file, or has a changed or an
+/// unknown one, wherever in the list of the checksums it is.
+#[test]
+fn a_compile_state_that_is_not_whole_is_removed() {
+    let script = step_script(
+        ".github/actions/check-compile-state/action.yaml",
+        "Remove a compile state that is not whole",
+    );
+    let kept = |files: u32, damage: &str| {
+        let home = tempfile::tempdir().expect("directory");
+        let state = home.path().join(".cache/larch-compile-state");
+        fs::create_dir_all(state.join("incremental")).expect("state");
+        let files_and_sums = "for ((i = 1; i <= $1; i++)); do echo $i > \"incremental/a $i\"; done
+            sha256sum incremental/* > SHA256SUMS";
+        let status = isolated("bash", &state)
+            .args(["-ec", &format!("{files_and_sums}\n{damage}"), "bash", &files.to_string()])
+            .status();
+        assert!(status.expect("state").success());
+        let check = isolated("bash", home.path())
+            .args(["-c", &script])
+            .env("HOME", home.path())
+            .status();
+        assert!(check.expect("check").success());
+        state.exists()
+    };
+    assert!(kept(3, ""));
+    // One process checks a hundred files. This fault is not in the last one's.
+    assert!(!kept(101, "echo x > 'incremental/a 1'"));
+    for damage in [
+        "echo x > 'incremental/a 1'",
+        "echo x > 'incremental/a 3'",
+        "rm 'incremental/a 3'",
+        "echo x > incremental/new",
+        "rm SHA256SUMS",
+    ] {
+        assert!(!kept(3, damage), "{damage}");
+    }
 }
 
 /// rustc uses main's compile state only for a build with the same settings.

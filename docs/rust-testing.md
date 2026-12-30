@@ -1327,8 +1327,9 @@ family in its own test entrypoint without removing a success or failure case.
 The clean-install matrix uses deterministic, isolated partitions that together
 cover every route once.
 
-Every job that builds for coverage publishes a compact `rust-coverage-timings-*` TSV artifact
-and a GitHub step summary. The dedicated policy job and combined benchmark jobs
+Every job that builds for coverage publishes a GitHub step summary and, apart from
+the builds of the test programs, a compact `rust-coverage-timings-*` TSV artifact.
+The dedicated policy job and combined benchmark jobs
 also publish a `rust-repository-policy-rule-timings-*` artifact. The coverage
 TSV records cache restore, tool setup, profile cleanup, compilation, doctests,
 tests, repository policy, report, plugin validation, each end-to-end total, and

@@ -78,13 +78,18 @@ fn call(owner: &Owner, drop: Option<&str>, acting: &[&str]) -> Verb {
 
 /// [`call`], `acting` asked for who may still act.
 fn call_while(owner: &Owner, drop: Option<&str>, acting: &dyn Fn() -> Vec<String>) -> Verb {
+    call_as(owner, "advance-1", drop, acting)
+}
+
+/// [`call_while`], as the job `job`.
+fn call_as(owner: &Owner, job: &str, drop: Option<&str>, acting: &dyn Fn() -> Vec<String>) -> Verb {
     let acting = |_: &Run, _: &str| Ok(acting());
     owner.with_effects(|effects, root| {
         advance_at(
             &AdvanceArgs {
                 run: PathBuf::from(&owner.run),
                 step: "s1".to_owned(),
-                job: "advance-1".to_owned(),
+                job: job.to_owned(),
                 drop: drop.map(str::to_owned),
             },
             &Ports {
@@ -719,6 +724,106 @@ fn a_lost_record_is_named(kind: ForgeKind) {
     assert_eq!(handback(&owner, "verdict"), "agreed");
 }
 
+/// A receipt lost after the dispatch holds the step, `view` names it, and no
+/// successor is briefed over the operation.
+fn a_lost_receipt_is_named(kind: ForgeKind) {
+    let owner = clean_panel(kind);
+    transferred(&owner);
+    during_ci(&owner, |run| run.write("draining", "\n").expect("drain"));
+    held(&advance(&owner), "the run drains");
+    fs::remove_file(PathBuf::from(&owner.run).join("draining")).expect("draining");
+    let had = owner.read("recorded.tsv");
+    let line = had.trim_end().rsplit_once('\t').expect("receipt").0;
+    let earlier = format!("{line}\t2020-01-01T00:00:00Z\n");
+    let template = super::references("v2/owner.md");
+    let words = ["--role", "owner", "--why", "other", "--template", &template];
+    for (what, text) in [
+        ("removed", None),
+        ("emptied", Some(String::new())),
+        ("corrupt", Some(format!("{had}cut\toff\n"))),
+        ("an earlier owner's", Some(earlier)),
+    ] {
+        match text {
+            None => fs::remove_file(owner.dir.join("recorded.tsv")).expect(what),
+            Some(text) => owner.write("recorded.tsv", &text),
+        }
+        let said = next(&owner);
+        let unsure =
+            |line: &String| line.starts_with("uncertain s1 ") && line.contains("recorded.tsv");
+        assert!(said.iter().any(unsure), "{what}: {said:?}");
+        let starts = |line: &String| line.starts_with("start ") || line.starts_with("review ");
+        assert!(!said.iter().any(starts), "{what}: {said:?}");
+        let seen = owner.s1("view", &[]);
+        let named = |line: &String| {
+            line.starts_with("uncertain the operation: ") && line.contains("recorded.tsv")
+        };
+        assert!(seen.iter().any(named), "{what}: {seen:?}");
+        let why = call_start(&owner);
+        assert!(why.contains("recorded.tsv"), "{what}: {why}");
+        let briefed = catch_unwind(AssertUnwindSafe(|| owner.s1("brief", &words)));
+        assert!(briefed.is_err(), "{what}: a successor is briefed");
+        assert!(!owner.dir.join("brief-own-2.md").exists(), "{what}");
+    }
+    owner.write("recorded.tsv", &had);
+    advance(&owner);
+    assert_eq!(handback(&owner, "verdict"), "agreed");
+}
+
+/// A call killed in its wait for the owner's end, the first or a later one, is
+/// told of by its own job in a drain, which then ends.
+fn a_call_cut_in_the_owner_wait_is_told(kind: ForgeKind) {
+    let owner = clean_panel(kind);
+    transferred(&owner);
+    let draining = PathBuf::from(&owner.run).join("draining");
+    let cut_in_wait = |job: &str| {
+        let acting = || {
+            fs::write(&draining, "\n").expect("draining");
+            cut_off()
+        };
+        let cut = catch_unwind(AssertUnwindSafe(|| call_as(&owner, job, None, &acting)));
+        assert!(cut.is_err(), "{job} is killed in its wait");
+        let idle = [format!("idle s1 {job}: it was cut off: run `next`")];
+        assert_eq!(watch(&owner, 0), idle);
+        assert_eq!(watch(&owner, 0), ["watch: waiting"]);
+        assert_eq!(next(&owner).last().map(String::as_str), Some("drain 0"));
+        fs::remove_file(&draining).expect("draining");
+    };
+    cut_in_wait("advance-1");
+    assert!(!owner.dir.join(ADVANCE_FILE).exists());
+    // One that began the operation, so that its record names it.
+    during_ci(&owner, |run| run.write("draining", "\n").expect("drain"));
+    let done = call_as(&owner, "advance-2", None, &Vec::new).expect("held");
+    held(&done, "the run drains");
+    fs::remove_file(&draining).expect("draining");
+    cut_in_wait("advance-3");
+    advance(&owner);
+    assert_eq!(handback(&owner, "verdict"), "agreed");
+    assert!(!owner.dir.join("advance-left").exists());
+}
+
+/// In a drain with a held operation and an owner past its deadline, each is
+/// told once in every wake interval.
+fn a_held_operation_hides_no_late_owner(kind: ForgeKind) {
+    let owner = clean_panel(kind);
+    transferred(&owner);
+    during_ci(&owner, |run| run.write("draining", "\n").expect("drain"));
+    held(&advance(&owner), "the run drains");
+    let run = run_of(&owner);
+    let dir = run.dir.join("steps/s2");
+    fs::create_dir_all(&dir).expect("s2");
+    // Due long ago, with no progress since what it was given time for.
+    fs::write(dir.join("deadline"), "1 10 1 9999999999\n").expect("deadline");
+    let running = run.read("running");
+    run.write("running", &format!("{running}s2\n"))
+        .expect("running");
+    let idle = ["idle s1 advance-1: held s1: the run drains: run `next`"];
+    for ahead in [0, 700, 1400, 2100] {
+        assert_eq!(watch(&owner, ahead), idle, "{ahead}");
+        assert_eq!(watch(&owner, ahead), ["late s2 -"], "{ahead}");
+        assert_eq!(watch(&owner, ahead + 10), ["watch: waiting"], "{ahead}");
+    }
+}
+
 /// `view` gives the phase of a partial implementation, calls one that a later
 /// owner went past contradictory, and tells checks by their records.
 fn view_tells_what_is_gone_by(kind: ForgeKind) {
@@ -792,6 +897,9 @@ on_both! {
     slow_on_github slow_on_gitlab slow_jobs_reach_the_reviewers;
     unposted_on_github unposted_on_gitlab view_names_what_is_not_posted;
     lost_on_github lost_on_gitlab a_lost_record_is_named;
+    receipt_on_github receipt_on_gitlab a_lost_receipt_is_named;
+    killed_on_github killed_on_gitlab a_call_cut_in_the_owner_wait_is_told;
+    overdue_on_github overdue_on_gitlab a_held_operation_hides_no_late_owner;
     view_on_github view_on_gitlab view_tells_what_is_gone_by;
     drained_on_github drained_on_gitlab a_drain_in_the_ci_wait_holds_the_review;
     infra_on_github infra_on_gitlab an_infrastructure_red_is_escalated;

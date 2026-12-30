@@ -1721,7 +1721,7 @@ pub async fn watch_once(
         // The steps that go on without an owner are watched with the owners
         // (#9828).
         if two {
-            let lines = super::advancing::watched(run, now, last_wake, settings.wake_seconds)?;
+            let lines = super::advancing::watched(run, now, settings.wake_seconds)?;
             if !lines.is_empty() {
                 return Ok(Outcome::ok(lines));
             }

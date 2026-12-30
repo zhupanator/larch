@@ -57,13 +57,18 @@ const HELD_EXIT: u8 = 8;
 const END_SECONDS: i64 = 600;
 const END_POLL_SECONDS: u64 = 15;
 
-/// What the last `advance` of a step that ended with work left says of it: the
-/// owner whose transfer it had, its job and why, tab-separated.
+/// What the last `advance` of a step that left work says of it: the owner whose
+/// transfer it had, its job and why, tab-separated. Kept from the call's start,
+/// so that a killed one is told of too.
 const LEFT_FILE: &str = "advance-left";
+const CUT_OFF: &str = "it was cut off";
 /// The owner and job of what `watch` told of so.
 const TOLD_FILE: &str = "advance-told";
 /// The `slow` lines for the reviewers.
 const SLOW_FILE: &str = "advance-slow.md";
+/// When `watch` last told of an operation, in the run's directory: apart from
+/// the late owners' `last-wake`, so that neither notice puts off the other.
+const LAST_IDLE: &str = "last-idle";
 const NEXT_PHASE: &str = "next-phase";
 
 /// The record `name` of the step, `None` without one. An empty one is damaged.
@@ -122,7 +127,7 @@ fn stands(dir: &Path, step: &Step, live: bool) -> Result<Option<Standing>, Strin
     let new = due(dir, step)?;
     let mut became = Filed::Missing;
     if let Some(had) = &had {
-        let (owner, _) = newest_owner_of(file_names(dir), dir, &step.name)?;
+        let (owner, briefed) = newest_owner_of(file_names(dir), dir, &step.name)?;
         let newest = owner == had.transfer.owner;
         became = match &had.end {
             // The next owner was briefed only once it was recorded or refused.
@@ -137,6 +142,14 @@ fn stands(dir: &Path, step: &Step, live: bool) -> Result<Option<Standing>, Strin
                         "{name} is missing, and the operation in {ADVANCE_FILE} has not ended"
                     ));
                 }
+            }
+            // It began on this owner's receipt, so one was there.
+            let receipts = read_optional_file(&dir.join(RECORDED))?;
+            let since = jiff::Timestamp::try_from(briefed).map_err(|error| error.to_string())?;
+            if last_record(&receipts).is_none_or(|last| last.when <= since) {
+                return Err(format!(
+                    "{RECORDED} is missing or damaged: its last line is no receipt of {owner}, and the operation in {ADVANCE_FILE} has not ended"
+                ));
             }
         }
     }
@@ -206,7 +219,7 @@ fn left_by(dir: &Path, step: &Step) -> Result<Option<Left>, String> {
         .filter(|had| had.transfer.owner == owner)
         .map(|had| Left {
             job: had.job,
-            why: "it was cut off".to_owned(),
+            why: CUT_OFF.to_owned(),
         }))
 }
 
@@ -255,19 +268,14 @@ pub(super) fn operations(
 /// What the session's watch says of the steps that go on without an owner:
 /// `advanced` for each hand-back to record, and `idle` for each operation whose
 /// `advance` ended with work left, at once the first time, in a drain too.
-/// Else, once in `wake` seconds, what nobody works on: a due operation whose
-/// step showed nothing new for as long and that nothing holds, and one whose
-/// records can't tell. While the session ends only one that was begun counts,
-/// held or not, since the session may wait for nothing else.
+/// Else, once in `wake` seconds by [`LAST_IDLE`], what nobody works on: a due
+/// operation whose step showed nothing new for as long and that nothing holds,
+/// and one whose records can't tell. While the session ends only one that was
+/// begun counts, held or not, since the session may wait for nothing else.
 ///
 /// # Errors
 /// Fails on a file error.
-pub(super) fn watched(
-    run: &Run,
-    now: i64,
-    last_wake: Option<i64>,
-    wake: u64,
-) -> Result<Vec<String>, String> {
+pub(super) fn watched(run: &Run, now: i64, wake: u64) -> Result<Vec<String>, String> {
     if !run.exists("state.tsv") {
         return Ok(Vec::new());
     }
@@ -282,7 +290,8 @@ pub(super) fn watched(
     let waiting = run.waiting()?;
     let held = scheduler::held(&table, &waiting);
     let wake = i64::try_from(wake).unwrap_or(600);
-    let woken = last_wake.is_none_or(|time| now - time >= wake);
+    let last: Option<i64> = run.read(LAST_IDLE).trim().parse().ok();
+    let woken = last.is_none_or(|time| now - time >= wake);
     let mut idle = Vec::new();
     for (step, _) in found.iter().filter(|(_, at)| **at == Standing::Due) {
         let dir = run.dir.join("steps").join(step);
@@ -291,7 +300,7 @@ pub(super) fn watched(
             let mark = format!("{step} {}\n", left.job);
             if read_optional_file(&dir.join(TOLD_FILE))? != mark {
                 write_atomic(&dir.join(TOLD_FILE), &mark)?;
-                run.write("last-wake", &format!("{now}\n"))?;
+                run.write(LAST_IDLE, &format!("{now}\n"))?;
                 lines.push(idle_line(step, &left.job, &left.why));
                 continue;
             }
@@ -313,7 +322,7 @@ pub(super) fn watched(
         lines = unsure.into_iter().map(|(_, line)| line).collect();
         lines.extend(idle);
         if !lines.is_empty() {
-            run.write("last-wake", &format!("{now}\n"))?;
+            run.write(LAST_IDLE, &format!("{now}\n"))?;
         }
     }
     Ok(lines)
@@ -502,13 +511,15 @@ pub(super) fn advance_at(args: &AdvanceArgs, ports: &Ports<'_>) -> Verb {
         Some(Standing::Unrecorded) => return Ok(advanced(step)),
         Some(Standing::Due | Standing::Live) => {}
     }
-    // What an earlier job left is this one's now.
-    for name in [LEFT_FILE, TOLD_FILE] {
-        remove_file_if_present(&dir.join(name))?;
-    }
+    // What an earlier job left is this one's now, from before any wait.
+    keep_left(dir, step, &args.job, CUT_OFF)?;
+    remove_file_if_present(&dir.join(TOLD_FILE))?;
     let done = go_on(args, ports, (&run, &context), row);
     let why = match &done {
-        Ok(outcome) if outcome.code == 0 => return done,
+        Ok(outcome) if outcome.code == 0 => {
+            remove_file_if_present(&dir.join(LEFT_FILE))?;
+            return done;
+        }
         Ok(outcome) => outcome.lines.join("; "),
         Err(why) => why.clone(),
     };

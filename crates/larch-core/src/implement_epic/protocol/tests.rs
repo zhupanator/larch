@@ -184,6 +184,7 @@ mod protocol_tests {
         |match\s+[&(*]*[\w.]*protocol(\(\))?\??\s*[{,]
         |matches!\(\s*[&(*]*[\w.]*protocol\b
         |if\s+let\s+\(?\d.*=.*protocol\b
+        |protocol\([^)]*\)\s*(==|!=)\s*Some\(\d
         |\bprotocol:\s*\d+\s*,\s*\.\.\s*\}",
         )
         .expect("regex")
@@ -207,6 +208,7 @@ mod protocol_tests {
             "matches!(table.protocol, 2 | 3)",
             "if let (2, Some(x)) = (table.protocol, &y) {",
             "context.protocol >= 2",
+            "if parse_protocol(&text) == Some(2) {",
             "C::StartRun(StartRunArgs { protocol: 1, .. }) => {",
         ] {
             assert!(pattern.is_match(shown), "{shown}");

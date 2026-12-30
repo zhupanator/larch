@@ -282,6 +282,22 @@ mod landing_rules_tests {
                     .any(|call| call == &format!("ready {pr}"))
             );
 
+            if kind == ForgeKind::GitHub {
+                let (world, pr) = agreed(kind, "keep");
+                let mut table = world.run.table().expect("table");
+                table.steps[0].note = "commits kept".to_owned();
+                world.run.save_table(&table).expect("table");
+                let project = pr.split('#').next().expect("project");
+                let mut state = world.forge.state();
+                let settings = state.settings.get_mut(project).expect("settings");
+                settings.methods = vec![larch_core::implement_epic::settings::MergeMethod::Squash];
+                drop(state);
+                assert_eq!(
+                    landed(&world).last().map(String::as_str),
+                    Some("blocked the repo allows no merge commit and the step keeps its commits")
+                );
+            }
+
             let (world, pr) = agreed(kind, "noci");
             let project = pr.split(['#', '!']).next().expect("project").to_owned();
             world.forge.script_checks(&project, HEAD, vec![Vec::new()]);

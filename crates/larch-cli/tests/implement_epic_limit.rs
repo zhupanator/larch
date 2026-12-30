@@ -121,7 +121,7 @@ fn start_run_refuses_a_limit_of_another_form_once() {
 }
 
 #[test]
-fn a_loop_of_version_58_is_refused_once_and_left() {
+fn a_loop_of_no_protocol_is_refused_once_and_left() {
     let sandbox = TempDir::new().expect("sandbox");
     let old = sandbox.path().join("implement-epic").join("loop-a-app-1");
     std::fs::create_dir_all(&old).expect("old loop");
@@ -136,7 +136,7 @@ fn a_loop_of_version_58_is_refused_once_and_left() {
         (Some(1), "terminal\tlifecycle-failure\n")
     );
     assert!(
-        stderr.starts_with(&format!("refused {dir} is of protocol 1, larch 58's,"))
+        stderr.starts_with(&format!("refused {dir}: its `protocol` file is missing, and this larch runs protocol 2 alone: nothing was changed."))
             && stderr.lines().count() == 1,
         "{stderr}"
     );

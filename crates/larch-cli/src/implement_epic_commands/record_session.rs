@@ -354,16 +354,6 @@ fn spent_shown(members: &Members) -> String {
     })
 }
 
-/// With no run to tell the protocol, refuse the session of an `epic` whose
-/// records are of another one.
-async fn check_epic(forge: &dyn RunForge, run: Option<&Run>, epic: &str) -> Result<(), String> {
-    if run.is_some() {
-        return Ok(());
-    }
-    let view = forge.read_epic(epic).await;
-    blocks::check_protocol(&view.map_err(|error| error.to_string())?.body)
-}
-
 pub fn record_session(args: &RecordSessionArgs) -> Verb {
     check_note(&args.note)?;
     let epic = normalize_epic(&args.epic)?;
@@ -409,7 +399,6 @@ pub fn record_session(args: &RecordSessionArgs) -> Verb {
         .and_then(transcript_id)
         .map(str::to_owned);
     with_forge(&epic, async |forge, pace| {
-        check_epic(forge, run.as_ref(), &epic).await?;
         let comments = session_comments(forge, &epic).await?;
         let (earlier, unread) = earlier_costs(&comments, &key, run.is_some())?;
         let kept = earlier.as_ref().map(|(costs, _)| costs);

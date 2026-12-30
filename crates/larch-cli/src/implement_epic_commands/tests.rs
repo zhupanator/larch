@@ -555,7 +555,7 @@ mod protocol_tests {
         let run = Run {
             dir: temp.path().to_path_buf(),
         };
-        assert!(run.protocol().is_err_and(|why| why.contains("protocol 1")));
+        assert!(run.protocol().is_err_and(|why| why.contains("is missing")));
         run.write("protocol", "2\n").expect("write");
         assert_eq!(run.protocol(), Ok(2));
         run.write("protocol", "9\n").expect("write");

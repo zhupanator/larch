@@ -8,11 +8,11 @@
 //! it can't read, so a last session with no end is ended here first.
 
 use super::{
-    LoopRelocateArgs, Outcome, Pin, Run, Verb,
+    LoopRelocateArgs, Outcome, Run, Verb,
     account::EpicAccount,
     all_file_names, allowance,
     binding::{Pace, epic_host, normalize_epic, with_forge},
-    check_loop_pin,
+    check_loop_pin, check_pin,
     cleaning::{self, CLONES},
     clone::{Git, failed},
     granting, installation,
@@ -20,7 +20,7 @@ use super::{
     ledger::{self, LEDGER, RUN_TSV, Unread, ledger, read_pairs},
     locks,
     migrating::write_body,
-    moving, pin_of, posting, real_path, recording, recovering, unfinished, write_atomic,
+    moving, posting, real_path, recording, recovering, unfinished, write_atomic,
 };
 use larch_adapters::{
     GitRemote, GitUrl, GixRepository, RemoteMutationRequest, runtime::LarchRuntime,
@@ -215,14 +215,8 @@ fn at_rest(dir: &Path, epic: &str, step: bool) -> Result<(Vec<PathBuf>, Option<u
     }
     // A loop of the epic is no run, whatever it is of.
     roots.retain(|root| !root.join(LEDGER).exists());
-    // What version 58 left of the epic stays as it is; a run that lost its pin
-    // refuses the move.
-    for root in std::mem::take(&mut roots) {
-        if pin_of(&root)? != Pin::One {
-            roots.push(root);
-        }
-    }
     for root in &roots {
+        check_pin(root)?;
         let run = Run { dir: root.clone() };
         let (_, key) = run.session();
         let own: Vec<_> = rows.iter().filter(|row| row.id == key).cloned().collect();

@@ -5,7 +5,7 @@
 use super::installation_refusal::{Recovery, pin_evidence};
 use super::ledger::{LEDGER, RUN_TSV, choose_continuation, ledger, place_holding, read_pairs};
 use super::version::Release;
-use super::{ImplementEpicCommand, Pin, Run, named_run, pin_of, real_path, write_atomic};
+use super::{ImplementEpicCommand, Run, check_pin, named_run, real_path, write_atomic};
 #[cfg(not(test))]
 use crate::child_credentials::{Needs, without_credentials};
 use larch_core::{
@@ -988,7 +988,7 @@ fn place(command: &ImplementEpicCommand) -> Result<Option<Place>, String> {
     let of_loop = |dir: &Path| {
         // Any one of protocol 2's own files marks its loop.
         let two = dir.join(LEDGER).exists() || dir.join(INSTALLATION_FILE).exists();
-        Ok((two || pin_of(dir)? == Pin::Two).then(|| Place {
+        Ok((two || check_pin(dir).is_ok()).then(|| Place {
             run: None,
             dir: Some(dir.to_owned()),
         }))

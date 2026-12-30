@@ -133,6 +133,7 @@ mod issue_input_commands;
 mod issue_mutation_support;
 mod issue_wire_commands;
 mod kill_background;
+mod later;
 mod launcher_support;
 mod learn_from_bugs_commands;
 mod merge_commands;
@@ -236,6 +237,7 @@ use developer_tooling_commands::{ResidualBashCommand, VerifyCommand};
 use external_defaults_commands::ExternalDefaultsCommand;
 use git_commands::GitCommand;
 use implement_epic_commands::ImplementEpicCommand;
+use later::Later;
 use patch_commands::PatchCommand;
 use plan_review_commands::PlanReviewCommand;
 use rebalance_tests::RebalanceTestsCommand;
@@ -262,292 +264,292 @@ struct Cli {
 enum Domain {
     /// `/implement` entry admission, preflight, and fork bootstrap.
     #[command(subcommand)]
-    Admission(AdmissionCommand),
+    Admission(Later<AdmissionCommand>),
     /// Vendor-agent launch and diagnostic commands.
     #[command(subcommand)]
-    Agent(AgentCommand),
+    Agent(Later<AgentCommand>),
     /// Review pipeline commands.
     #[command(subcommand)]
-    Review(ReviewCommand),
+    Review(Later<ReviewCommand>),
     /// Repair code-review findings.
     #[command(subcommand, name = "review-and-fix")]
-    ReviewAndFix(ReviewAndFixCommand),
+    ReviewAndFix(Later<ReviewAndFixCommand>),
     /// Plan-review workflow commands.
     #[command(subcommand, name = "plan-review")]
-    PlanReview(PlanReviewCommand),
+    PlanReview(Later<PlanReviewCommand>),
     /// Issue blocker discovery.
     #[command(subcommand)]
-    Blocker(BlockerCommand),
+    Blocker(Later<BlockerCommand>),
     /// Native issue blocked-by dependency mutations.
     #[command(subcommand, name = "block-issue")]
-    BlockIssue(BlockIssueCommand),
+    BlockIssue(Later<BlockIssueCommand>),
     /// Recorded voter-calibration fixture replay commands.
     #[command(subcommand, name = "calibration-replay")]
-    CalibrationReplay(CalibrationReplayCommand),
+    CalibrationReplay(Later<CalibrationReplayCommand>),
     /// Internal bootstrap commands used before installation completes.
     #[command(subcommand, hide = true)]
-    Bootstrap(BootstrapCommand),
+    Bootstrap(Later<BootstrapCommand>),
     /// The `/design` clarification round-trip: state, comments, and labels.
     #[command(subcommand)]
-    Clarify(ClarifyCommand),
+    Clarify(Later<ClarifyCommand>),
     /// Remove stale larch session directories and pointers.
     #[command(subcommand)]
-    Cleanup(CleanupCommand),
+    Cleanup(Later<CleanupCommand>),
     /// Durable background-job compatibility commands.
     #[command(subcommand)]
-    Bgjob(BgjobCommand),
+    Bgjob(Later<BgjobCommand>),
     /// Collect GitHub Actions timing inputs and resolve trusted source runs.
     #[command(subcommand)]
-    CiTiming(CiTimingCommand),
+    CiTiming(Later<CiTimingCommand>),
     /// `/implement` checks-loop attribution reads.
     #[command(subcommand)]
-    Checks(ChecksCommand),
+    Checks(Later<ChecksCommand>),
     /// Fail-closed Rust CI selection, history helpers, and main-cache candidates.
     #[command(subcommand)]
-    Ci(CiCommand),
+    Ci(Later<CiCommand>),
     /// One session repairs a red default branch, and the others go on.
     #[command(subcommand, name = "red-main")]
-    RedMain(red_main_commands::RedMainCommand),
+    RedMain(Later<red_main_commands::RedMainCommand>),
     /// Step 8 architectural assessment materialize/submit/report helpers.
     #[command(subcommand, name = "architectural-assessment")]
-    ArchitecturalAssessment(ArchitecturalAssessmentCommand),
+    ArchitecturalAssessment(Later<ArchitecturalAssessmentCommand>),
     /// Prepare repository architectural guidelines for design and implementation gates.
     #[command(subcommand, name = "architectural-guidelines")]
-    ArchitecturalGuidelines(ArchitecturalPreparationCommand),
+    ArchitecturalGuidelines(Later<ArchitecturalPreparationCommand>),
     /// Prepare repository architectural invariants for design and implementation gates.
     #[command(subcommand, name = "architectural-invariants")]
-    ArchitecturalInvariants(ArchitecturalPreparationCommand),
+    ArchitecturalInvariants(Later<ArchitecturalPreparationCommand>),
     /// Audit one managed epic and reconcile its exhaustive corrective batch.
     #[command(subcommand, name = "audit-epic", alias = "audit-umbrella")]
-    AuditEpic(AuditEpicCommand),
+    AuditEpic(Later<AuditEpicCommand>),
     /// Drive one epic's plan of steps to done across fresh sessions (`/implement-epic`).
     #[command(subcommand, name = "implement-epic")]
-    ImplementEpic(ImplementEpicCommand),
+    ImplementEpic(Later<ImplementEpicCommand>),
     /// Audit an epic's `/implement-epic` runs and vote on skill changes (`/audit-epic-run`).
     #[command(subcommand, name = "audit-epic-run")]
-    AuditEpicRun(AuditEpicRunCommand),
+    AuditEpicRun(Later<AuditEpicRunCommand>),
     /// Resolve a skill's name and review the repair of a skill's bug (`/run-and-debug`).
     #[command(subcommand, name = "run-and-debug")]
-    RunAndDebug(RunAndDebugCommand),
+    RunAndDebug(Later<RunAndDebugCommand>),
     /// Build, verify and list local patched copies of the installed release.
     #[command(subcommand)]
-    Patch(PatchCommand),
+    Patch(Later<PatchCommand>),
     /// Durable two-round debate protocol commands.
     #[command(subcommand)]
-    Debate(DebateCommand),
+    Debate(Later<DebateCommand>),
     /// Working-tree checkpoint and scope compatibility commands.
     #[command(subcommand)]
-    DirtyTree(DirtyTreeCommand),
+    DirtyTree(Later<DirtyTreeCommand>),
     /// `/design` Split-path decomposition and panel commands.
     #[command(subcommand)]
-    Decompose(DecomposeCommand),
+    Decompose(Later<DecomposeCommand>),
     /// `/design` Step 0 argv parsing, routing, and run-params initialization.
     #[command(subcommand)]
-    Design(DesignCommand),
+    Design(Later<DesignCommand>),
     /// Difficulty rating, record, panel, and label commands.
     #[command(subcommand)]
-    Difficulty(DifficultyCommand),
+    Difficulty(Later<DifficultyCommand>),
     /// Retrospective predicted-versus-realized difficulty analysis.
     #[command(subcommand, name = "difficulty-calibration")]
-    DifficultyCalibration(DifficultyCalibrationCommand),
+    DifficultyCalibration(Later<DifficultyCalibrationCommand>),
     /// The `/implement` execution-issue ledger lifecycle.
     #[command(subcommand, name = "execution-issues")]
-    ExecutionIssues(ExecutionIssuesCommand),
+    ExecutionIssues(Later<ExecutionIssuesCommand>),
     /// External tool default readers.
     #[command(subcommand, name = "external-defaults")]
-    ExternalDefaults(ExternalDefaultsCommand),
+    ExternalDefaults(Later<ExternalDefaultsCommand>),
     /// Non-production commands that exercise dispatcher wiring.
     #[command(subcommand)]
-    Example(ExampleCommand),
+    Example(Later<ExampleCommand>),
     /// The `/fluff-analysis` review-fluff report.
     #[command(subcommand, name = "fluff-analysis")]
-    FluffAnalysis(FluffAnalysisCommand),
+    FluffAnalysis(Later<FluffAnalysisCommand>),
     /// Configure an upstream/fork open-source checkout.
     #[command(subcommand, name = "forked-repo")]
-    ForkedRepo(ForkedRepoCommand),
+    ForkedRepo(Later<ForkedRepoCommand>),
     /// Local Git repository commands.
     #[command(subcommand)]
-    Git(GitSubcommand),
+    Git(Later<GitSubcommand>),
     /// Pull-request merge and merge-queue commands.
     #[command(subcommand)]
-    Merge(MergeCommand),
+    Merge(Later<MergeCommand>),
     /// Advisory Claude Code hook commands.
     #[command(subcommand)]
-    Hook(HookCommand),
+    Hook(Later<HookCommand>),
     /// `/implement` bootstrap, preflight, scout, recovery, and step checks.
     #[command(subcommand)]
-    Implement(ImplementCommand),
+    Implement(Later<ImplementCommand>),
     /// Post-ship rebase, push, local cleanup, and terminal teardown.
     #[command(subcommand, name = "implement-finalize")]
-    ImplementFinalize(ImplementFinalizeCommand),
+    ImplementFinalize(Later<ImplementFinalizeCommand>),
     /// Ship pre-driver routing, state, result, and rebase-repair commands.
     #[command(subcommand)]
-    Ship(ShipCommand),
+    Ship(Later<ShipCommand>),
     /// GitHub issue reads and issue-body wire helpers.
     #[command(subcommand)]
-    Issue(IssueCommand),
+    Issue(Later<IssueCommand>),
     /// The `larch:plan` issue-body block carrying the `/design` handoff.
     #[command(subcommand, name = "plan-block")]
-    PlanBlock(PlanBlockCommand),
+    PlanBlock(Later<PlanBlockCommand>),
     /// Refresh the durable plan-receipt identity.
     #[command(subcommand, name = "plan-receipt")]
-    PlanReceipt(PlanReceiptCommand),
+    PlanReceipt(Later<PlanReceiptCommand>),
     /// Set up, check and repair the accounts larch signs in with.
     // Not `Accounts`: CodeQL takes a variant of that name for account data, and
     // so every command's parsed arguments for a secret.
     #[command(subcommand, name = "accounts")]
-    SignIn(accounts_commands::AccountsCommand),
+    SignIn(Later<accounts_commands::AccountsCommand>),
     /// Inspect the installed larch and external tool health.
     Status(StatusArguments),
     /// One named `larch:<marker>` issue-body block.
     #[command(subcommand, name = "named-block")]
-    NamedBlock(NamedBlockCommand),
+    NamedBlock(Later<NamedBlockCommand>),
     /// Implementation-plan readers.
     #[command(subcommand)]
-    Plan(PlanCommand),
+    Plan(Later<PlanCommand>),
     /// Pull-request summary composition.
     #[command(subcommand)]
-    Pr(PrCommand),
+    Pr(Later<PrCommand>),
     /// Dynamic reviewer archetype scouting and manifest filtering.
     #[command(subcommand)]
-    Scout(ScoutCommand),
+    Scout(Later<ScoutCommand>),
     /// The tracking issue's lifecycle: reads, comments, titles, and summaries.
     #[command(subcommand, name = "tracking-issue")]
-    TrackingIssue(TrackingIssueCommand),
+    TrackingIssue(Later<TrackingIssueCommand>),
     /// Implementation tracking-comment composition and publication.
     #[command(subcommand)]
-    Tracking(TrackingCommand),
+    Tracking(Later<TrackingCommand>),
     /// Pre-`/design` issue verification: evidence, probes, and the one write.
     #[command(subcommand)]
-    Triage(TriageCommand),
+    Triage(Later<TriageCommand>),
     /// Durable `/epic` preparation, record state, and completion proof.
     #[command(subcommand, alias = "umbrella")]
-    Epic(EpicCommand),
+    Epic(Later<EpicCommand>),
     /// Envelopes that mark fetched text as data, never instructions.
     #[command(subcommand)]
-    Untrusted(UntrustedCommand),
+    Untrusted(Later<UntrustedCommand>),
     /// Exact `KEY=value` stream readers.
     #[command(subcommand)]
-    Kv(KvCommand),
+    Kv(Later<KvCommand>),
     /// Repository policy lint commands.
     Lint(larch_lint::LintArguments),
     /// Plugin metadata commands.
     #[command(subcommand)]
-    Plugin(PluginCommand),
+    Plugin(Later<PluginCommand>),
     /// Clone-scoped progress breadcrumbs and the larch statusline.
     #[command(subcommand)]
-    Progress(ProgressCommand),
+    Progress(Later<ProgressCommand>),
     /// Regenerate or verify committed developer artifacts.
     #[command(disable_help_flag = true)]
     Generate(RawCompatibilityArguments),
     /// Generic ASCII Gantt rendering.
     #[command(subcommand)]
-    Gantt(GanttCommand),
+    Gantt(Later<GanttCommand>),
     /// Generate the committed-diff Mermaid code-flow diagram.
     #[command(subcommand)]
-    Diagram(DiagramCommand),
+    Diagram(Later<DiagramCommand>),
     /// Rust-owned runtime prompt and view renderers.
     #[command(subcommand)]
-    Render(RenderCommand),
+    Render(Later<RenderCommand>),
     /// Validate and relay the `/design` plan-review scope anchor.
     #[command(subcommand, name = "scope-anchor")]
-    ScopeAnchor(ScopeAnchorCommand),
+    ScopeAnchor(Later<ScopeAnchorCommand>),
     /// Mermaid safety checks.
     #[command(subcommand)]
-    Mermaid(MermaidCommand),
+    Mermaid(Later<MermaidCommand>),
     /// Shared issue-comment diagram publication.
     #[command(subcommand)]
-    Diagrams(DiagramsCommand),
+    Diagrams(Later<DiagramsCommand>),
     /// Issue-backlog report rendering.
     #[command(subcommand, name = "analyze-issues")]
-    AnalyzeIssues(AnalyzeIssuesCommand),
+    AnalyzeIssues(Later<AnalyzeIssuesCommand>),
     /// Run-log audit preflight, titles, advisory, mapping, scanning, and closure.
     #[command(subcommand, name = "audit-runs")]
-    AuditRuns(AuditRunsCommand),
+    AuditRuns(Later<AuditRunsCommand>),
     /// Bounded filed-bug evidence and verification commands.
     #[command(subcommand, name = "analyze-bugs")]
-    AnalyzeBugs(AnalyzeBugsCommand),
+    AnalyzeBugs(Later<AnalyzeBugsCommand>),
     /// Recover verified rejected code-review findings from run logs.
     #[command(subcommand, name = "rejected-analysis")]
-    RejectedAnalysis(RejectedAnalysisCommand),
+    RejectedAnalysis(Later<RejectedAnalysisCommand>),
     /// Prepare compact bug-learning evidence and maintain its durable marker.
     #[command(subcommand, name = "learn-from-bugs")]
-    LearnFromBugs(LearnFromBugsCommand),
+    LearnFromBugs(Later<LearnFromBugsCommand>),
     /// Inspect recent first-parent merges for possible unfiled bugs.
     #[command(subcommand, name = "validate-merged")]
-    ValidateMerged(ValidateMergedCommand),
+    ValidateMerged(Later<ValidateMergedCommand>),
     /// Narrow provider transports used by Rust-owned run-log workflows.
     #[command(subcommand)]
-    ObjectStore(ObjectStoreCommand),
+    ObjectStore(Later<ObjectStoreCommand>),
     /// Composition, capping, ordering, and disposition of a run's OOS batch.
     #[command(subcommand)]
-    Oos(OosCommand),
+    Oos(Later<OosCommand>),
     /// Release-maintenance commands.
     #[command(subcommand)]
-    Release(ReleaseCommand),
+    Release(Later<ReleaseCommand>),
     /// Repository-scoped developer commands.
     #[command(subcommand)]
-    Repo(RepoCommand),
+    Repo(Later<RepoCommand>),
     /// List retained Bash paths from the residual manifest.
     #[command(subcommand, name = "residual-bash")]
-    ResidualBash(ResidualBashCommand),
+    ResidualBash(Later<ResidualBashCommand>),
     /// Terminal `/implement` final-report composition and publication.
     #[command(subcommand, name = "final-report")]
-    FinalReport(FinalReportCommand),
+    FinalReport(Later<FinalReportCommand>),
     /// Token-cost analysis over the synchronized run-log corpus.
     #[command(subcommand, name = "report-tokens")]
-    ReportTokens(ReportTokensCommand),
+    ReportTokens(Later<ReportTokensCommand>),
     /// The `/research` preparation commands: banner, planner, findings, citations.
     #[command(subcommand)]
-    Research(ResearchCommand),
+    Research(Later<ResearchCommand>),
     /// The `/research` evaluation commands: output validation and the eval harness.
     #[command(subcommand)]
-    Eval(EvalCommand),
+    Eval(Later<EvalCommand>),
     /// CI test-rebalance planning, verification, and checked orchestration.
     #[command(subcommand, name = "rebalance-tests")]
-    RebalanceTests(RebalanceTestsCommand),
+    RebalanceTests(Later<RebalanceTestsCommand>),
     /// Secret, path, log, and submodule-finding redaction commands.
     #[command(subcommand)]
-    Redact(RedactCommand),
+    Redact(Later<RedactCommand>),
     /// Session state compatibility commands.
     #[command(subcommand)]
-    Session(SessionCommand),
+    Session(Later<SessionCommand>),
     /// Slack announcement helpers.
     #[command(subcommand)]
-    Slack(SlackCommand),
+    Slack(Later<SlackCommand>),
     /// Stall-recovery state and validation commands.
     #[command(name = "stall-recovery", disable_help_flag = true)]
     StallRecovery(RawCompatibilityArguments),
     /// Pack and rewrite deterministic test-shard assignments.
     #[command(subcommand)]
-    TestShard(TestShardCommand),
+    TestShard(Later<TestShardCommand>),
     /// Small side-effect verification helpers.
     #[command(subcommand)]
-    Verify(VerifyCommand),
+    Verify(Later<VerifyCommand>),
     /// Timing-ledger marks, records, dumps, and reports.
     #[command(subcommand)]
-    Timing(TimingCommand),
+    Timing(Later<TimingCommand>),
     /// Token-ledger marks, vendor rows, dumps, and lane telemetry.
     #[command(subcommand, name = "token")]
-    Token(TokenCommand),
+    Token(Later<TokenCommand>),
     /// GitHub workflow helper commands.
     #[command(subcommand)]
-    Gh(GhCommand),
+    Gh(Later<GhCommand>),
     /// Push commands with typed Git network operations.
     #[command(subcommand)]
-    Push(PushSubcommand),
+    Push(Later<PushSubcommand>),
     /// Committed run-log identity and layout helpers.
     #[command(subcommand, name = "run-log")]
-    RunLog(RunLogCommand),
+    RunLog(Later<RunLogCommand>),
     /// Vote parsing, tally state, panel rendering, and parse-rate checks.
     #[command(subcommand)]
-    Voting(VotingCommand),
+    Voting(Later<VotingCommand>),
     /// Voter calibration snapshot and analyzer commands.
     #[command(subcommand, name = "voter-calibration")]
-    VoterCalibration(VoterCalibrationCommand),
+    VoterCalibration(Later<VoterCalibrationCommand>),
     /// Upgrade the installed larch plugin and executable.
     #[command(subcommand)]
-    UpgradeLarch(UpgradeLarchCommand),
+    UpgradeLarch(Later<UpgradeLarchCommand>),
 }
 
 #[derive(Subcommand)]
@@ -3015,26 +3017,28 @@ fn run(
     metadata: larch_core::BuildMetadata,
 ) -> Result<ExitCode, larch_adapters::upgrade_larch::Failure> {
     match cli.domain {
-        Domain::Agent(command) => Ok(agent_commands::run(command)),
-        Domain::Review(command) => Ok(review_commands::run(command)),
-        Domain::ReviewAndFix(command) => Ok(review_and_fix_commands::run(command)),
-        Domain::CalibrationReplay(CalibrationReplayCommand::RebuildBallot(arguments)) => Ok(
+        Domain::Agent(Later(command)) => Ok(agent_commands::run(command)),
+        Domain::Review(Later(command)) => Ok(review_commands::run(command)),
+        Domain::ReviewAndFix(Later(command)) => Ok(review_and_fix_commands::run(command)),
+        Domain::CalibrationReplay(Later(CalibrationReplayCommand::RebuildBallot(arguments))) => Ok(
             calibration_commands::rebuild_ballot_command(&arguments.arguments),
         ),
-        Domain::CalibrationReplay(CalibrationReplayCommand::RunReplay(arguments)) => Ok(
+        Domain::CalibrationReplay(Later(CalibrationReplayCommand::RunReplay(arguments))) => Ok(
             calibration_commands::run_replay_command(&arguments.arguments),
         ),
-        Domain::CalibrationReplay(CalibrationReplayCommand::ValidateManifest(arguments)) => Ok(
-            calibration_commands::validate_manifest_command(&arguments.arguments),
-        ),
-        Domain::VoterCalibration(VoterCalibrationCommand::Snapshot(arguments)) => Ok(
+        Domain::CalibrationReplay(Later(CalibrationReplayCommand::ValidateManifest(arguments))) => {
+            Ok(calibration_commands::validate_manifest_command(
+                &arguments.arguments,
+            ))
+        }
+        Domain::VoterCalibration(Later(VoterCalibrationCommand::Snapshot(arguments))) => Ok(
             calibration_commands::voter_calibration_snapshot(&arguments.arguments),
         ),
-        Domain::VoterCalibration(VoterCalibrationCommand::Analyze(arguments)) => {
+        Domain::VoterCalibration(Later(VoterCalibrationCommand::Analyze(arguments))) => {
             Ok(voter_calibration_commands::analyze(&arguments.arguments))
         }
-        Domain::PlanReview(command) => Ok(plan_review_commands::run(command)),
-        Domain::Redact(command) => Ok(match command {
+        Domain::PlanReview(Later(command)) => Ok(plan_review_commands::run(command)),
+        Domain::Redact(Later(command)) => Ok(match command {
             RedactCommand::Secrets(arguments) => redact_commands::secrets(&arguments.arguments),
             RedactCommand::TmpdirPaths(arguments) => {
                 redact_commands::tmpdir_paths(&arguments.arguments)
@@ -3046,48 +3050,48 @@ fn run(
                 redact_commands::scrub_submodule_paths(&arguments.arguments)
             }
         }),
-        Domain::Bootstrap(BootstrapCommand::Invoke(arguments)) => {
+        Domain::Bootstrap(Later(BootstrapCommand::Invoke(arguments))) => {
             Ok(bootstrap_commands::invoke(&arguments.arguments))
         }
-        Domain::Bootstrap(BootstrapCommand::ParseRouting(arguments)) => {
+        Domain::Bootstrap(Later(BootstrapCommand::ParseRouting(arguments))) => {
             Ok(bootstrap_commands::parse_routing(&arguments.arguments))
         }
-        Domain::Bootstrap(BootstrapCommand::ResolveNonInteractive(arguments)) => Ok(
+        Domain::Bootstrap(Later(BootstrapCommand::ResolveNonInteractive(arguments))) => Ok(
             bootstrap_commands::resolve_non_interactive(&arguments.arguments),
         ),
-        Domain::Bootstrap(BootstrapCommand::SelfCheck) => {
+        Domain::Bootstrap(Later(BootstrapCommand::SelfCheck)) => {
             println!("{}", larch_core::bootstrap_self_check(metadata));
             Ok(ExitCode::SUCCESS)
         }
-        Domain::Bgjob(BgjobCommand::Adapt(arguments)) => {
+        Domain::Bgjob(Later(BgjobCommand::Adapt(arguments))) => {
             Ok(bgjob_adapt::adapt(&arguments.arguments))
         }
-        Domain::Bgjob(BgjobCommand::Start(arguments)) => {
+        Domain::Bgjob(Later(BgjobCommand::Start(arguments))) => {
             Ok(bgjob_commands::start(&arguments.arguments))
         }
-        Domain::Bgjob(BgjobCommand::Wait(arguments)) => {
+        Domain::Bgjob(Later(BgjobCommand::Wait(arguments))) => {
             Ok(bgjob_commands::wait(&arguments.arguments))
         }
-        Domain::Bgjob(BgjobCommand::Stop(arguments)) => {
+        Domain::Bgjob(Later(BgjobCommand::Stop(arguments))) => {
             Ok(bgjob_commands::stop(&arguments.arguments))
         }
-        Domain::Bgjob(BgjobCommand::Status(arguments)) => {
+        Domain::Bgjob(Later(BgjobCommand::Status(arguments))) => {
             Ok(bgjob_commands::status(&arguments.arguments))
         }
-        Domain::Bgjob(BgjobCommand::Reap(arguments)) => {
+        Domain::Bgjob(Later(BgjobCommand::Reap(arguments))) => {
             Ok(bgjob_commands::reap(&arguments.arguments))
         }
-        Domain::Bgjob(BgjobCommand::WriteMergeResultEnv(arguments)) => {
+        Domain::Bgjob(Later(BgjobCommand::WriteMergeResultEnv(arguments))) => {
             Ok(bgjob_commands::write_merge_result_env(&arguments.arguments))
         }
-        Domain::Clarify(command) => Ok(command.run()),
-        Domain::Cleanup(CleanupCommand::Run(arguments)) => {
+        Domain::Clarify(Later(command)) => Ok(command.run()),
+        Domain::Cleanup(Later(CleanupCommand::Run(arguments))) => {
             Ok(cleanup_commands::run(&arguments.arguments))
         }
-        Domain::CiTiming(command) => Ok(ci_timing::run(command)),
-        Domain::Ci(command) => Ok(ci_selection::run(command)),
-        Domain::RedMain(command) => Ok(red_main_commands::run(command)),
-        Domain::ArchitecturalAssessment(command) => Ok(match command {
+        Domain::CiTiming(Later(command)) => Ok(ci_timing::run(command)),
+        Domain::Ci(Later(command)) => Ok(ci_selection::run(command)),
+        Domain::RedMain(Later(command)) => Ok(red_main_commands::run(command)),
+        Domain::ArchitecturalAssessment(Later(command)) => Ok(match command {
             ArchitecturalAssessmentCommand::Materialize(arguments) => {
                 architectural_assessment_commands::materialize_command(&arguments.arguments)
             }
@@ -3103,7 +3107,7 @@ fn run(
                 architectural_assessment_commands::sanitize_detail_command(&arguments.arguments)
             }
         }),
-        Domain::ArchitecturalGuidelines(command) => Ok(match command {
+        Domain::ArchitecturalGuidelines(Later(command)) => Ok(match command {
             ArchitecturalPreparationCommand::Read(arguments) => {
                 architectural_preparation_commands::read_command(
                     larch_core::AssessmentKind::Guidelines,
@@ -3171,7 +3175,7 @@ fn run(
                 )
             }
         }),
-        Domain::ArchitecturalInvariants(command) => Ok(match command {
+        Domain::ArchitecturalInvariants(Later(command)) => Ok(match command {
             ArchitecturalPreparationCommand::Read(arguments) => {
                 architectural_preparation_commands::read_command(
                     larch_core::AssessmentKind::Invariants,
@@ -3239,12 +3243,12 @@ fn run(
                 )
             }
         }),
-        Domain::AuditEpic(command) => Ok(audit_epic_commands::run(command)),
-        Domain::ImplementEpic(command) => Ok(implement_epic_commands::run(command)),
-        Domain::AuditEpicRun(command) => Ok(audit_epic_run_commands::run(command)),
-        Domain::RunAndDebug(command) => Ok(run_and_debug_commands::run(command)),
-        Domain::Patch(command) => Ok(patch_commands::run(command)),
-        Domain::DirtyTree(command) => Ok(match command {
+        Domain::AuditEpic(Later(command)) => Ok(audit_epic_commands::run(command)),
+        Domain::ImplementEpic(Later(command)) => Ok(implement_epic_commands::run(command)),
+        Domain::AuditEpicRun(Later(command)) => Ok(audit_epic_run_commands::run(command)),
+        Domain::RunAndDebug(Later(command)) => Ok(run_and_debug_commands::run(command)),
+        Domain::Patch(Later(command)) => Ok(patch_commands::run(command)),
+        Domain::DirtyTree(Later(command)) => Ok(match command {
             DirtyTreeCommand::Baseline(arguments) => {
                 let raw = dirty_tree_raw_arguments("baseline");
                 dirty_tree_commands::baseline(raw.as_deref().unwrap_or(&arguments.arguments))
@@ -3262,7 +3266,7 @@ fn run(
                 dirty_tree_commands::scope_marker(raw.as_deref().unwrap_or(&arguments.arguments))
             }
         }),
-        Domain::Oos(command) => Ok(match command {
+        Domain::Oos(Later(command)) => Ok(match command {
             OosCommand::MaterializeManifest(arguments) => {
                 oos_commands::materialize_manifest(&arguments.arguments)
             }
@@ -3282,17 +3286,19 @@ fn run(
                 oos_commands::normalize_header(&arguments.arguments)
             }
         }),
-        Domain::Difficulty(command) => Ok(command.run()),
-        Domain::DifficultyCalibration(DifficultyCalibrationCommand::Analyze(arguments)) => Ok(
-            difficulty_calibration_commands::analyze(&arguments.arguments),
-        ),
-        Domain::FluffAnalysis(FluffAnalysisCommand::Analyze(arguments)) => {
+        Domain::Difficulty(Later(command)) => Ok(command.run()),
+        Domain::DifficultyCalibration(Later(DifficultyCalibrationCommand::Analyze(arguments))) => {
+            Ok(difficulty_calibration_commands::analyze(
+                &arguments.arguments,
+            ))
+        }
+        Domain::FluffAnalysis(Later(FluffAnalysisCommand::Analyze(arguments))) => {
             Ok(fluff_analysis_commands::analyze(&arguments.arguments))
         }
-        Domain::ForkedRepo(ForkedRepoCommand::Setup(arguments)) => {
+        Domain::ForkedRepo(Later(ForkedRepoCommand::Setup(arguments))) => {
             Ok(forked_repo_commands::setup(&arguments.arguments))
         }
-        Domain::Debate(command) => Ok(match command {
+        Domain::Debate(Later(command)) => Ok(match command {
             DebateCommand::Init(arguments) => debate_commands::init(&arguments.arguments),
             DebateCommand::RoundPrep(arguments) => {
                 debate_commands::round_prep(&arguments.arguments)
@@ -3340,7 +3346,7 @@ fn run(
             DebateCommand::AbortRun(arguments) => debate_commands::abort_run(&arguments.arguments),
             DebateCommand::InitRun(arguments) => debate_commands::init_run(&arguments.arguments),
         }),
-        Domain::ExecutionIssues(command) => Ok(match command {
+        Domain::ExecutionIssues(Later(command)) => Ok(match command {
             ExecutionIssuesCommand::Append(arguments) => {
                 execution_issue_commands::append(&arguments.arguments)
             }
@@ -3354,45 +3360,51 @@ fn run(
                 execution_issue_commands::refresh(&arguments.arguments)
             }
         }),
-        Domain::ExternalDefaults(command) => Ok(external_defaults_commands::run(command)),
-        Domain::Example(ExampleCommand::Echo(arguments)) => {
+        Domain::ExternalDefaults(Later(command)) => Ok(external_defaults_commands::run(command)),
+        Domain::Example(Later(ExampleCommand::Echo(arguments))) => {
             println!("{}", larch_core::example::echo(&arguments.message));
             Ok(ExitCode::SUCCESS)
         }
-        Domain::Admission(AdmissionCommand::ForkEnv(arguments)) => {
+        Domain::Admission(Later(AdmissionCommand::ForkEnv(arguments))) => {
             Ok(admission_commands::fork_env(&arguments.arguments))
         }
-        Domain::Admission(AdmissionCommand::Gate(arguments)) => {
+        Domain::Admission(Later(AdmissionCommand::Gate(arguments))) => {
             Ok(admission_commands::gate(&arguments.arguments))
         }
-        Domain::Admission(AdmissionCommand::Preflight(arguments)) => {
+        Domain::Admission(Later(AdmissionCommand::Preflight(arguments))) => {
             Ok(admission_commands::preflight(&arguments.arguments))
         }
-        Domain::Checks(ChecksCommand::RustClippy(arguments)) => Ok(
+        Domain::Checks(Later(ChecksCommand::RustClippy(arguments))) => Ok(
             checks_rust_clippy_commands::rust_clippy(&arguments.arguments),
         ),
-        Domain::Checks(ChecksCommand::SelfEditLog(arguments)) => Ok(
+        Domain::Checks(Later(ChecksCommand::SelfEditLog(arguments))) => Ok(
             checks_identity_commands::self_edit_log(&arguments.arguments),
         ),
-        Domain::Checks(ChecksCommand::RunRelevant(arguments)) => Ok(
+        Domain::Checks(Later(ChecksCommand::RunRelevant(arguments))) => Ok(
             checks_run_relevant_commands::checks_run_relevant(&arguments.arguments),
         ),
-        Domain::Checks(ChecksCommand::Run(arguments)) => Ok(checks_run_commands::run(&arguments)),
-        Domain::Checks(ChecksCommand::Find(arguments)) => Ok(checks_run_commands::find(&arguments)),
-        Domain::Checks(ChecksCommand::Show(arguments)) => Ok(checks_run_commands::show(&arguments)),
-        Domain::Checks(ChecksCommand::FixerEvidence(arguments)) => Ok(
+        Domain::Checks(Later(ChecksCommand::Run(arguments))) => {
+            Ok(checks_run_commands::run(&arguments))
+        }
+        Domain::Checks(Later(ChecksCommand::Find(arguments))) => {
+            Ok(checks_run_commands::find(&arguments))
+        }
+        Domain::Checks(Later(ChecksCommand::Show(arguments))) => {
+            Ok(checks_run_commands::show(&arguments))
+        }
+        Domain::Checks(Later(ChecksCommand::FixerEvidence(arguments))) => Ok(
             checks_lint_fix_commands::checks_fixer_evidence(&arguments.arguments),
         ),
-        Domain::Checks(ChecksCommand::LintFix(arguments)) => Ok(
+        Domain::Checks(Later(ChecksCommand::LintFix(arguments))) => Ok(
             checks_lint_fix_commands::checks_lint_fix(&arguments.arguments),
         ),
-        Domain::Checks(ChecksCommand::RepairLoop(arguments)) => Ok(
+        Domain::Checks(Later(ChecksCommand::RepairLoop(arguments))) => Ok(
             checks_lint_fix_commands::checks_repair_loop(&arguments.arguments),
         ),
-        Domain::Checks(ChecksCommand::ContainsPins(arguments)) => Ok(
+        Domain::Checks(Later(ChecksCommand::ContainsPins(arguments))) => Ok(
             checks_run_relevant_commands::check_contains_pins(&arguments.arguments),
         ),
-        Domain::Implement(command) => Ok(match command {
+        Domain::Implement(Later(command)) => Ok(match command {
             ImplementCommand::Cleanup(arguments) => {
                 implement_finalize_commands::cleanup(&arguments.arguments)
             }
@@ -3496,7 +3508,7 @@ fn run(
                 implement_terminal_commands::step_19(&arguments.arguments)
             }
         }),
-        Domain::ImplementFinalize(command) => Ok(match command {
+        Domain::ImplementFinalize(Later(command)) => Ok(match command {
             ImplementFinalizeCommand::Postbump(arguments) => implement_finalize_commands::command(
                 implement_finalize_commands::FinalizePhase::Postbump,
                 &arguments.arguments,
@@ -3510,7 +3522,7 @@ fn run(
                 &arguments.arguments,
             ),
         }),
-        Domain::Ship(command) => Ok(match command {
+        Domain::Ship(Later(command)) => Ok(match command {
             ShipCommand::Pr(arguments) => ship_pr_commands::pr(&arguments.arguments),
             ShipCommand::ReconcileManualMerge(arguments) => {
                 ship_recovery_commands::reconcile_manual_merge(&arguments.arguments)
@@ -3537,48 +3549,50 @@ fn run(
                 ship_commands::write_result_env(&arguments.arguments)
             }
         }),
-        Domain::Blocker(BlockerCommand::AllOpen(arguments)) => {
+        Domain::Blocker(Later(BlockerCommand::AllOpen(arguments))) => {
             Ok(blocker_commands::all_open(&arguments.arguments))
         }
-        Domain::BlockIssue(BlockIssueCommand::AddBlockedBy(arguments)) => Ok(
+        Domain::BlockIssue(Later(BlockIssueCommand::AddBlockedBy(arguments))) => Ok(
             issue_dependency_commands::block_issue_add(&arguments.arguments),
         ),
-        Domain::BlockIssue(BlockIssueCommand::RemoveBlockedBy(arguments)) => Ok(
+        Domain::BlockIssue(Later(BlockIssueCommand::RemoveBlockedBy(arguments))) => Ok(
             issue_dependency_commands::block_issue_remove(&arguments.arguments),
         ),
-        Domain::Git(command) => run_git(command).map_err(command_failure),
-        Domain::Merge(MergeCommand::Pr(arguments)) => Ok(merge_commands::pr(&arguments.arguments)),
-        Domain::Merge(MergeCommand::Wait(arguments)) => {
+        Domain::Git(Later(command)) => run_git(command).map_err(command_failure),
+        Domain::Merge(Later(MergeCommand::Pr(arguments))) => {
+            Ok(merge_commands::pr(&arguments.arguments))
+        }
+        Domain::Merge(Later(MergeCommand::Wait(arguments))) => {
             Ok(merge_commands::wait(&arguments.arguments))
         }
-        Domain::Hook(HookCommand::AntiReadPoll(arguments)) => {
+        Domain::Hook(Later(HookCommand::AntiReadPoll(arguments))) => {
             Ok(hook_commands::anti_read_poll(&arguments.arguments))
         }
-        Domain::Hook(HookCommand::AuditEditWrite(arguments)) => {
+        Domain::Hook(Later(HookCommand::AuditEditWrite(arguments))) => {
             Ok(hook_commands::audit_edit_write(&arguments.arguments))
         }
-        Domain::Hook(HookCommand::BlockSubmoduleEdit(arguments)) => {
+        Domain::Hook(Later(HookCommand::BlockSubmoduleEdit(arguments))) => {
             Ok(hook_commands::block_submodule_edit(&arguments.arguments))
         }
-        Domain::Hook(HookCommand::CleanupSessionstart(arguments)) => {
+        Domain::Hook(Later(HookCommand::CleanupSessionstart(arguments))) => {
             Ok(hook_commands::cleanup_sessionstart(&arguments.arguments))
         }
-        Domain::Hook(HookCommand::DenyEditWrite(arguments)) => {
+        Domain::Hook(Later(HookCommand::DenyEditWrite(arguments))) => {
             Ok(hook_commands::deny_edit_write(&arguments.arguments))
         }
-        Domain::Hook(HookCommand::DenyRunInBackground(arguments)) => {
+        Domain::Hook(Later(HookCommand::DenyRunInBackground(arguments))) => {
             Ok(hook_commands::deny_run_in_background(&arguments.arguments))
         }
-        Domain::Hook(HookCommand::SessionstartHealth(arguments)) => {
+        Domain::Hook(Later(HookCommand::SessionstartHealth(arguments))) => {
             Ok(hook_commands::sessionstart_health(&arguments.arguments))
         }
-        Domain::Hook(HookCommand::SessionstartStatusline(arguments)) => {
+        Domain::Hook(Later(HookCommand::SessionstartStatusline(arguments))) => {
             Ok(hook_commands::sessionstart_statusline(&arguments.arguments))
         }
-        Domain::Hook(HookCommand::StopFailClose(arguments)) => {
+        Domain::Hook(Later(HookCommand::StopFailClose(arguments))) => {
             Ok(hook_commands::stop_fail_close(&arguments.arguments))
         }
-        Domain::Issue(command) => Ok(match command {
+        Domain::Issue(Later(command)) => Ok(match command {
             IssueCommand::AddBlockedBy(arguments) => {
                 issue_dependency_commands::add_blocked_by(&arguments.arguments)
             }
@@ -3631,7 +3645,7 @@ fn run(
                 issue_create_commands::write_sentinel(&arguments.arguments)
             }
         }),
-        Domain::PlanBlock(command) => Ok(match command {
+        Domain::PlanBlock(Later(command)) => Ok(match command {
             PlanBlockCommand::Read(arguments) => {
                 issue_wire_commands::plan_block_read(&arguments.arguments)
             }
@@ -3642,13 +3656,13 @@ fn run(
                 issue_wire_commands::plan_block_write(&arguments.arguments)
             }
         }),
-        Domain::PlanReceipt(PlanReceiptCommand::Refresh(arguments)) => Ok(
+        Domain::PlanReceipt(Later(PlanReceiptCommand::Refresh(arguments))) => Ok(
             migration_governance_commands::plan_receipt_refresh(&arguments.arguments),
         ),
-        Domain::NamedBlock(NamedBlockCommand::Write(arguments)) => {
+        Domain::NamedBlock(Later(NamedBlockCommand::Write(arguments))) => {
             Ok(issue_wire_commands::named_block_write(&arguments.arguments))
         }
-        Domain::Decompose(command) => Ok(match command {
+        Domain::Decompose(Later(command)) => Ok(match command {
             DecomposeCommand::Prepare(arguments) => {
                 decompose_commands::prepare_main(&arguments.arguments)
             }
@@ -3668,8 +3682,8 @@ fn run(
                 decompose_commands::aggregate_main(&arguments.arguments)
             }
         }),
-        Domain::Design(command) => Ok(command.run()),
-        Domain::Scout(command) => Ok(match command {
+        Domain::Design(Later(command)) => Ok(command.run()),
+        Domain::Scout(Later(command)) => Ok(match command {
             ScoutCommand::DynamicArchetypes(arguments) => {
                 scout_commands::dynamic_archetypes(&arguments.arguments)
             }
@@ -3680,7 +3694,7 @@ fn run(
                 scout_commands::filter_manifest(&arguments.arguments)
             }
         }),
-        Domain::Plan(command) => Ok(match command {
+        Domain::Plan(Later(command)) => Ok(match command {
             PlanCommand::ScopePaths(arguments) => {
                 issue_wire_commands::scope_paths(&arguments.arguments)
             }
@@ -3718,7 +3732,7 @@ fn run(
                 design_step1_commands::step1_log(&arguments.arguments)
             }
         }),
-        Domain::Pr(command) => Ok(match command {
+        Domain::Pr(Later(command)) => Ok(match command {
             PrCommand::CreateBranch(arguments) => pr_commands::create_branch(&arguments.arguments),
             PrCommand::Create(arguments) => pr_commands::create(&arguments.arguments),
             PrCommand::BodyUpdate(arguments) => pr_commands::body_update(&arguments.arguments),
@@ -3728,7 +3742,7 @@ fn run(
                 pr_commands::compose_summary(&arguments.arguments)
             }
         }),
-        Domain::TrackingIssue(command) => Ok(match command {
+        Domain::TrackingIssue(Later(command)) => Ok(match command {
             TrackingIssueCommand::Read(arguments) => {
                 tracking_issue_commands::read(&arguments.arguments)
             }
@@ -3748,15 +3762,15 @@ fn run(
                 tracking_issue_commands::upsert_summary(&arguments.arguments)
             }
         }),
-        Domain::Tracking(TrackingCommand::PostIssue(arguments)) => {
+        Domain::Tracking(Later(TrackingCommand::PostIssue(arguments))) => {
             Ok(tracking_issue_commands::post_issue(&arguments.arguments))
         }
-        Domain::Triage(command) => Ok(match command {
+        Domain::Triage(Later(command)) => Ok(match command {
             TriageCommand::Inspect(arguments) => triage_commands::inspect(&arguments.arguments),
             TriageCommand::Probe(arguments) => triage_commands::probe(&arguments.arguments),
             TriageCommand::Apply(arguments) => triage_commands::apply(&arguments.arguments),
         }),
-        Domain::Epic(command) => Ok(match command {
+        Domain::Epic(Later(command)) => Ok(match command {
             EpicCommand::Prepare(arguments) => epic_commands::prepare(&arguments.arguments),
             EpicCommand::PersistProposal(arguments) => {
                 epic_commands::persist_proposal(&arguments.arguments)
@@ -3792,7 +3806,7 @@ fn run(
                 epic_forge_commands::gitlab_finish(&arguments.arguments)
             }
         }),
-        Domain::Untrusted(command) => Ok(match command {
+        Domain::Untrusted(Later(command)) => Ok(match command {
             UntrustedCommand::ContentBlock(arguments) => {
                 issue_wire_commands::untrusted_content_block(&arguments.arguments)
             }
@@ -3806,38 +3820,40 @@ fn run(
                 issue_wire_commands::untrusted_xml_escape_attr(&arguments.arguments)
             }
         }),
-        Domain::Kv(KvCommand::Get(arguments)) => Ok(state_commands::kv_get(&arguments.arguments)),
+        Domain::Kv(Later(KvCommand::Get(arguments))) => {
+            Ok(state_commands::kv_get(&arguments.arguments))
+        }
         Domain::Lint(arguments) => match arguments.into_dispatch() {
             larch_lint::LintDispatch::Gitleaks(arguments) => Ok(gitleaks::run(&arguments)),
             larch_lint::LintDispatch::Native(arguments) => {
                 Ok(ExitCode::from(larch_lint::run_cli(arguments).as_u8()))
             }
         },
-        Domain::Plugin(PluginCommand::ReadVersion(arguments)) => {
+        Domain::Plugin(Later(PluginCommand::ReadVersion(arguments))) => {
             Ok(release_prepare::read_plugin_version(&arguments.args))
         }
-        Domain::Plugin(PluginCommand::ResolveRepository(arguments)) => {
+        Domain::Plugin(Later(PluginCommand::ResolveRepository(arguments))) => {
             Ok(release_prepare::resolve_plugin_repository(&arguments.args))
         }
-        Domain::ObjectStore(ObjectStoreCommand::Gcs(arguments)) => {
+        Domain::ObjectStore(Later(ObjectStoreCommand::Gcs(arguments))) => {
             Ok(object_store_commands::run(&arguments))
         }
         Domain::Generate(arguments) => Ok(rendering_commands::generate(&arguments.arguments)),
-        Domain::Gantt(GanttCommand::Render(arguments)) => {
+        Domain::Gantt(Later(GanttCommand::Render(arguments))) => {
             Ok(rendering_commands::gantt_render(&arguments.arguments))
         }
-        Domain::Diagram(DiagramCommand::CodeFlow(arguments)) => {
+        Domain::Diagram(Later(DiagramCommand::CodeFlow(arguments))) => {
             Ok(diagram_commands::code_flow(&arguments.arguments))
         }
-        Domain::Render(command) => Ok(dispatch_render(command)),
-        Domain::ScopeAnchor(command) => Ok(dispatch_scope_anchor(command)),
-        Domain::Mermaid(MermaidCommand::Sanitize(arguments)) => {
+        Domain::Render(Later(command)) => Ok(dispatch_render(command)),
+        Domain::ScopeAnchor(Later(command)) => Ok(dispatch_scope_anchor(command)),
+        Domain::Mermaid(Later(MermaidCommand::Sanitize(arguments))) => {
             Ok(diagram_commands::mermaid_sanitize(&arguments.arguments))
         }
-        Domain::Diagrams(DiagramsCommand::Upsert(arguments)) => {
+        Domain::Diagrams(Later(DiagramsCommand::Upsert(arguments))) => {
             Ok(diagram_commands::diagrams_upsert(&arguments.arguments))
         }
-        Domain::AnalyzeIssues(command) => Ok(match command {
+        Domain::AnalyzeIssues(Later(command)) => Ok(match command {
             AnalyzeIssuesCommand::Fetch(arguments) => {
                 analyze_issues_commands::fetch(&arguments.arguments)
             }
@@ -3851,7 +3867,7 @@ fn run(
                 rendering_commands::render_chart(&arguments.arguments)
             }
         }),
-        Domain::AuditRuns(command) => Ok(match command {
+        Domain::AuditRuns(Later(command)) => Ok(match command {
             AuditRunsCommand::Preflight(arguments) => {
                 audit_runs_commands::preflight(&arguments.arguments)
             }
@@ -3896,7 +3912,7 @@ fn run(
                 audit_runs_commands::comment(&arguments.arguments)
             }
         }),
-        Domain::AnalyzeBugs(command) => Ok(match command {
+        Domain::AnalyzeBugs(Later(command)) => Ok(match command {
             AnalyzeBugsCommand::Prefetch(arguments) => {
                 analyze_bugs_commands::prefetch(&arguments.arguments)
             }
@@ -3910,7 +3926,7 @@ fn run(
                 analyze_bugs_commands::report(&arguments.arguments)
             }
         }),
-        Domain::RejectedAnalysis(command) => Ok(match command {
+        Domain::RejectedAnalysis(Later(command)) => Ok(match command {
             RejectedAnalysisCommand::Prepare(arguments) => {
                 rejected_analysis_commands::prepare(&arguments.arguments)
             }
@@ -3924,7 +3940,7 @@ fn run(
                 rejected_analysis_commands::record(&arguments.arguments)
             }
         }),
-        Domain::LearnFromBugs(command) => Ok(match command {
+        Domain::LearnFromBugs(Later(command)) => Ok(match command {
             LearnFromBugsCommand::CheckProposals(arguments) => {
                 learn_from_bugs_commands::check_proposals(&arguments.arguments)
             }
@@ -3956,7 +3972,7 @@ fn run(
                 learn_from_bugs_commands::filing_deps(&arguments.arguments)
             }
         }),
-        Domain::ValidateMerged(command) => Ok(match command {
+        Domain::ValidateMerged(Later(command)) => Ok(match command {
             ValidateMergedCommand::Prepare(arguments) => {
                 validate_merged_commands::prepare(&arguments.arguments)
             }
@@ -3973,7 +3989,7 @@ fn run(
                 validate_merged_commands::write_state(&arguments.arguments)
             }
         }),
-        Domain::Progress(command) => Ok(match command {
+        Domain::Progress(Later(command)) => Ok(match command {
             ProgressCommand::Activate(arguments) => {
                 progress_commands::activate(&arguments.arguments)
             }
@@ -4002,10 +4018,12 @@ fn run(
                 progress_commands::write_implement_round_meta(&arguments.arguments)
             }
         }),
-        Domain::Release(command) => run_release(command),
-        Domain::Repo(command) => Ok(repo_size_commands::run(command)),
-        Domain::ResidualBash(command) => Ok(developer_tooling_commands::run_residual_bash(command)),
-        Domain::FinalReport(command) => Ok(match command {
+        Domain::Release(Later(command)) => run_release(command),
+        Domain::Repo(Later(command)) => Ok(repo_size_commands::run(command)),
+        Domain::ResidualBash(Later(command)) => {
+            Ok(developer_tooling_commands::run_residual_bash(command))
+        }
+        Domain::FinalReport(Later(command)) => Ok(match command {
             FinalReportCommand::Write(arguments) => {
                 final_report_commands::write(&arguments.arguments)
             }
@@ -4013,20 +4031,20 @@ fn run(
                 final_report_commands::step18b(&arguments.arguments)
             }
         }),
-        Domain::Research(command) => Ok(command.run()),
-        Domain::Eval(command) => Ok(command.run()),
-        Domain::ReportTokens(command) => Ok(match command {
+        Domain::Research(Later(command)) => Ok(command.run()),
+        Domain::Eval(Later(command)) => Ok(command.run()),
+        Domain::ReportTokens(Later(command)) => Ok(match command {
             ReportTokensCommand::Analyze(arguments) => {
                 report_tokens_commands::analyze(&arguments.arguments)
             }
         }),
-        Domain::RebalanceTests(command) => Ok(rebalance_tests::run(&command)),
-        Domain::Session(command) => Ok(run_session(command)),
-        Domain::Slack(command) => Ok(slack_commands::run(command)),
+        Domain::RebalanceTests(Later(command)) => Ok(rebalance_tests::run(&command)),
+        Domain::Session(Later(command)) => Ok(run_session(command)),
+        Domain::Slack(Later(command)) => Ok(slack_commands::run(command)),
         Domain::StallRecovery(arguments) => Ok(stall_recovery_commands::run(&arguments.arguments)),
-        Domain::TestShard(command) => Ok(test_shards::run(command)),
-        Domain::Verify(command) => Ok(developer_tooling_commands::run_verify(command)),
-        Domain::Timing(command) => Ok(match command {
+        Domain::TestShard(Later(command)) => Ok(test_shards::run(command)),
+        Domain::Verify(Later(command)) => Ok(developer_tooling_commands::run_verify(command)),
+        Domain::Timing(Later(command)) => Ok(match command {
             TimingCommand::Mark(arguments) => timing_commands::mark(&arguments.arguments),
             TimingCommand::RecordVendorTask(arguments) => {
                 timing_commands::record_vendor_task(&arguments.arguments)
@@ -4046,7 +4064,7 @@ fn run(
                 timing_commands::task_kinds(&arguments.arguments)
             }
         }),
-        Domain::Token(command) => Ok(match command {
+        Domain::Token(Later(command)) => Ok(match command {
             TokenCommand::Mark(arguments) => token_commands::mark(&arguments.arguments),
             TokenCommand::CheckBudget(arguments) => {
                 token_commands::check_budget(&arguments.arguments)
@@ -4101,127 +4119,129 @@ fn run(
                 token_measurement_commands::measure_references_heatmap(&arguments.arguments)
             }
         }),
-        Domain::Gh(GhCommand::WorkflowPath) => {
+        Domain::Gh(Later(GhCommand::WorkflowPath)) => {
             print!("{}", larch_core::workflow_path());
             Ok(ExitCode::SUCCESS)
         }
-        Domain::Gh(GhCommand::RemoteRepo(arguments)) => Ok(run_remote_repo(&arguments)),
-        Domain::Gh(GhCommand::ResolveRepo(arguments)) => Ok(run_resolve_repo(&arguments)),
-        Domain::Gh(GhCommand::RunLogs(arguments)) => Ok(run_logs(&arguments)),
-        Domain::Push(PushSubcommand::Branch(arguments)) => {
+        Domain::Gh(Later(GhCommand::RemoteRepo(arguments))) => Ok(run_remote_repo(&arguments)),
+        Domain::Gh(Later(GhCommand::ResolveRepo(arguments))) => Ok(run_resolve_repo(&arguments)),
+        Domain::Gh(Later(GhCommand::RunLogs(arguments))) => Ok(run_logs(&arguments)),
+        Domain::Push(Later(PushSubcommand::Branch(arguments))) => {
             Ok(push_network::branch(&arguments.args))
         }
-        Domain::Push(PushSubcommand::Force(arguments)) => Ok(push_network::force(
+        Domain::Push(Later(PushSubcommand::Force(arguments))) => Ok(push_network::force(
             arguments.expected_remote_oid.as_deref(),
         )),
-        Domain::Push(PushSubcommand::Rebase(arguments)) => Ok(push_rebase::rebase(&arguments.args)),
-        Domain::Push(PushSubcommand::CheckpointProbe(arguments)) => {
+        Domain::Push(Later(PushSubcommand::Rebase(arguments))) => {
+            Ok(push_rebase::rebase(&arguments.args))
+        }
+        Domain::Push(Later(PushSubcommand::CheckpointProbe(arguments))) => {
             Ok(push_rebase::checkpoint_probe(&arguments.args))
         }
-        Domain::RunLog(RunLogCommand::StoragePreflight(arguments)) => {
+        Domain::RunLog(Later(RunLogCommand::StoragePreflight(arguments))) => {
             Ok(run_log_commands::storage_preflight(&arguments.arguments))
         }
-        Domain::RunLog(RunLogCommand::Archive(arguments)) => {
+        Domain::RunLog(Later(RunLogCommand::Archive(arguments))) => {
             Ok(run_log_commands::archive(&arguments.arguments))
         }
-        Domain::RunLog(RunLogCommand::Manifest(arguments)) => {
+        Domain::RunLog(Later(RunLogCommand::Manifest(arguments))) => {
             Ok(run_log_commands::manifest(&arguments.arguments))
         }
-        Domain::RunLog(RunLogCommand::Materialize(arguments)) => {
+        Domain::RunLog(Later(RunLogCommand::Materialize(arguments))) => {
             Ok(run_log_commands::materialize(&arguments.arguments))
         }
-        Domain::RunLog(RunLogCommand::CleanupImplementLogs(arguments)) => Ok(
+        Domain::RunLog(Later(RunLogCommand::CleanupImplementLogs(arguments))) => Ok(
             run_log_cleanup_commands::cleanup_implement_logs(&arguments.arguments),
         ),
-        Domain::SignIn(command) => Ok(accounts_commands::run(command)),
+        Domain::SignIn(Later(command)) => Ok(accounts_commands::run(command)),
         Domain::Status(StatusArguments {
             command: Some(StatusCommand::Check(arguments)),
         }) => Ok(status_commands::check(&arguments.arguments)),
         Domain::Status(StatusArguments { command: None }) => Ok(status_commands::check(&[])),
-        Domain::RunLog(RunLogCommand::Publish(arguments)) => {
+        Domain::RunLog(Later(RunLogCommand::Publish(arguments))) => {
             Ok(run_log_publication_commands::publish(&arguments.arguments))
         }
-        Domain::RunLog(RunLogCommand::LifecycleStart(arguments)) => {
+        Domain::RunLog(Later(RunLogCommand::LifecycleStart(arguments))) => {
             Ok(run_lifecycle_commands::start(&arguments))
         }
-        Domain::RunLog(RunLogCommand::LifecycleFinalize(arguments)) => {
+        Domain::RunLog(Later(RunLogCommand::LifecycleFinalize(arguments))) => {
             Ok(run_lifecycle_commands::terminal(
                 &arguments,
                 "finalize",
                 larch_core::LifecycleOutcome::Success,
             ))
         }
-        Domain::RunLog(RunLogCommand::LifecycleFailure(arguments)) => {
+        Domain::RunLog(Later(RunLogCommand::LifecycleFailure(arguments))) => {
             Ok(run_lifecycle_commands::terminal(
                 &arguments,
                 "failure",
                 larch_core::LifecycleOutcome::Failure,
             ))
         }
-        Domain::RunLog(RunLogCommand::LifecycleCancel(arguments)) => {
+        Domain::RunLog(Later(RunLogCommand::LifecycleCancel(arguments))) => {
             Ok(run_lifecycle_commands::terminal(
                 &arguments,
                 "cancel",
                 larch_core::LifecycleOutcome::Cancelled,
             ))
         }
-        Domain::RunLog(RunLogCommand::LifecycleEarlyReturn(arguments)) => {
+        Domain::RunLog(Later(RunLogCommand::LifecycleEarlyReturn(arguments))) => {
             Ok(run_lifecycle_commands::terminal(
                 &arguments,
                 "early-return",
                 larch_core::LifecycleOutcome::EarlyReturn,
             ))
         }
-        Domain::RunLog(RunLogCommand::Init(arguments)) => {
+        Domain::RunLog(Later(RunLogCommand::Init(arguments))) => {
             Ok(run_log_entry_commands::init(&arguments.arguments))
         }
-        Domain::RunLog(RunLogCommand::Write(arguments)) => {
+        Domain::RunLog(Later(RunLogCommand::Write(arguments))) => {
             Ok(run_log_entry_commands::write(&arguments.arguments))
         }
-        Domain::RunLog(RunLogCommand::WriteRound(arguments)) => {
+        Domain::RunLog(Later(RunLogCommand::WriteRound(arguments))) => {
             Ok(run_log_entry_commands::write_round(&arguments.arguments))
         }
-        Domain::RunLog(RunLogCommand::Append(arguments)) => {
+        Domain::RunLog(Later(RunLogCommand::Append(arguments))) => {
             Ok(run_log_entry_commands::append(&arguments.arguments))
         }
-        Domain::RunLog(RunLogCommand::AppendEntry(arguments)) => {
+        Domain::RunLog(Later(RunLogCommand::AppendEntry(arguments))) => {
             Ok(run_log_entry_commands::append_entry(&arguments.arguments))
         }
-        Domain::RunLog(RunLogCommand::AppendFailure(arguments)) => {
+        Domain::RunLog(Later(RunLogCommand::AppendFailure(arguments))) => {
             Ok(run_log_entry_commands::append_failure(&arguments.arguments))
         }
-        Domain::RunLog(RunLogCommand::Exists(arguments)) => {
+        Domain::RunLog(Later(RunLogCommand::Exists(arguments))) => {
             Ok(run_log_entry_commands::exists(&arguments.arguments))
         }
-        Domain::RunLog(RunLogCommand::VerifyCompleteness(arguments)) => Ok(
+        Domain::RunLog(Later(RunLogCommand::VerifyCompleteness(arguments))) => Ok(
             run_log_entry_commands::verify_completeness(&arguments.arguments),
         ),
-        Domain::RunLog(RunLogCommand::ValidateRunId(arguments)) => {
+        Domain::RunLog(Later(RunLogCommand::ValidateRunId(arguments))) => {
             Ok(run_log_commands::validate_run_id(&arguments.arguments))
         }
-        Domain::RunLog(RunLogCommand::PublishBreadcrumbs(arguments)) => {
+        Domain::RunLog(Later(RunLogCommand::PublishBreadcrumbs(arguments))) => {
             Ok(run_log_commands::publish_breadcrumbs(&arguments.arguments))
         }
-        Domain::RunLog(RunLogCommand::Sync(arguments)) => {
+        Domain::RunLog(Later(RunLogCommand::Sync(arguments))) => {
             Ok(run_log_publication_commands::sync(&arguments.arguments))
         }
-        Domain::RunLog(RunLogCommand::RenderSessionTranscript(arguments)) => Ok(
+        Domain::RunLog(Later(RunLogCommand::RenderSessionTranscript(arguments))) => Ok(
             run_log_commands::render_session_transcript(&arguments.arguments),
         ),
-        Domain::RunLog(RunLogCommand::Checkpoint(arguments)) => {
+        Domain::RunLog(Later(RunLogCommand::Checkpoint(arguments))) => {
             Ok(run_log_flush_commands::checkpoint(&arguments.arguments))
         }
-        Domain::RunLog(RunLogCommand::CaptureTranscript(arguments)) => Ok(
+        Domain::RunLog(Later(RunLogCommand::CaptureTranscript(arguments))) => Ok(
             run_log_flush_commands::capture_transcript(&arguments.arguments),
         ),
-        Domain::RunLog(RunLogCommand::PrepareTerminalSnapshot(arguments)) => Ok(
+        Domain::RunLog(Later(RunLogCommand::PrepareTerminalSnapshot(arguments))) => Ok(
             run_log_flush_commands::prepare_terminal_snapshot(&arguments.arguments),
         ),
-        Domain::RunLog(RunLogCommand::Refresh(arguments)) => {
+        Domain::RunLog(Later(RunLogCommand::Refresh(arguments))) => {
             Ok(run_log_flush_commands::refresh(&arguments.arguments))
         }
-        Domain::Voting(command) => Ok(command.run()),
-        Domain::UpgradeLarch(command) => match command {
+        Domain::Voting(Later(command)) => Ok(command.run()),
+        Domain::UpgradeLarch(Later(command)) => match command {
             UpgradeLarchCommand::ReleaseStep7Root(arguments) => {
                 let version = arguments
                     .current_version

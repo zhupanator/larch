@@ -23,7 +23,7 @@ pub(super) mod review_cli_tests {
             restricting,
             review_cli::{
                 CallSetup, call_environment, context::of_round, review_cli, review_cli_verb,
-                test_waits, under_account,
+                signed_in, test_waits,
             },
             reviewers::{EpicPanel, StartPanel, append_log, probe_bound},
             reviewing::reviewed,
@@ -8602,7 +8602,7 @@ pub(super) mod review_cli_tests {
             assert!(!given.codex_env_key);
             let pins = super::super::spied_clis::known_pins();
             let limits = cli_limits(|_| None).expect("limits");
-            under_account(
+            signed_in(
                 &self.setup.run,
                 &args,
                 Cli::Codex,

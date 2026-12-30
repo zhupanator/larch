@@ -474,6 +474,33 @@ fn reviewer_probes() {
     }
 }
 
+/// What a probe says goes to the session that started it, so it names neither
+/// an account nor what `LARCH_ACCOUNT` holds.
+#[test]
+fn a_refused_probe_names_no_account() {
+    let operator = Operator::new();
+    let file = operator.root.join(".config/larch/larch.toml");
+    let accounts = fs::read_to_string(&file).expect("accounts");
+    let said = |selector: &str, why: &str| {
+        let output = operator.run(selector, "agent check-reviewers");
+        assert_eq!(operator.calls(), [""; 0]);
+        let said = [output.stdout, output.stderr].concat();
+        let said = String::from_utf8_lossy(&said).into_owned();
+        assert_eq!(said.matches(why).count(), 1, "{said}");
+        for name in ["private", "corporate", "elsewhere", "stray"] {
+            assert!(!said.contains(name), "{name}: {said}");
+        }
+    };
+    said("elsewhere", "has no account of the name in LARCH_ACCOUNT");
+    write(&file, &format!("{accounts}stray = 1\n"));
+    said("private", "unknown field in an account");
+    write(&file, &format!("stray = 1\n{accounts}"));
+    said("private", "unknown setting");
+    write(&file, &accounts);
+    fs::remove_dir_all(operator.root.join("private/claude")).expect("removed");
+    said("private", "Claude directory is missing");
+}
+
 const GENERAL: &str = "--output @/work/out.txt --timeout 30 --capture-stdout --";
 
 #[test]

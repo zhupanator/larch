@@ -74,7 +74,9 @@ pub(super) fn cut_off() -> ! {
     resume_unwind(Box::new(CUT));
 }
 
-/// Copy all of `from` but the clones into `to`.
+/// Copy all of `from` but the clones into `to`, each file with its own time:
+/// [`fs::copy`] keeps that on macOS and not on Linux, and the owner's brief is
+/// told from what came after it by its time.
 pub(super) fn copy(from: &Path, to: &Path) {
     fs::create_dir_all(to).expect("copy");
     for entry in fs::read_dir(from).expect("dir").flatten() {
@@ -85,7 +87,11 @@ pub(super) fn copy(from: &Path, to: &Path) {
         if entry.file_type().expect("type").is_dir() {
             copy(&entry.path(), &target);
         } else {
-            fs::copy(entry.path(), target).expect("copy");
+            fs::copy(entry.path(), &target).expect("copy");
+            let kept = entry.metadata().and_then(|from| from.modified());
+            fs::File::open(target)
+                .and_then(|file| file.set_modified(kept?))
+                .expect("time");
         }
     }
 }
@@ -108,6 +114,11 @@ pub(super) fn restore(from: &Path, dir: &Path) {
 impl Owner {
     /// `review-first` with its job run inline and its panel by the fakes.
     pub(super) fn review_first(&self, args: &ReviewFirstArgs) -> Verb {
+        self.with_effects(|effects, root| review_first_at(args, Some(root), effects))
+    }
+
+    /// `run` with the job run inline and the panel by the fakes.
+    pub(super) fn with_effects(&self, run: impl FnOnce(&Effects<'_>, &str) -> Verb) -> Verb {
         let start = |dir: &Path, name: &str, words: &[String]| {
             self.run_job(dir, name, words);
             Ok(format!("BGJOB_STATUS=STARTED\nBGJOB_STEP={name}\n"))
@@ -130,7 +141,9 @@ impl Owner {
             clone: &clone,
             panel: &panel,
         };
-        review_first_at(args, Some(&references("../../..")), &effects)
+        crate::implement_epic_commands::programs::with_test_programs(self.programs.clone(), || {
+            run(&effects, &references("../../.."))
+        })
     }
 
     /// Run the job `name` by its command's words, and leave the files a job
@@ -413,6 +426,22 @@ impl Owner {
         fs::write(self.bin.join(format!("{name}.fails")), "x\n".repeat(times)).expect(name);
     }
 
+    /// The next review's reviewer call `number` is cut off at the post of its
+    /// answer, which nobody knows the end of.
+    pub(super) fn unposted(&self, number: u32) {
+        self.jobs.cut.set(Some(Cut::Unposted(number)));
+    }
+
+    /// The next review's reviewer call `number` is cut off while its CLI runs.
+    pub(super) fn cut_during_call(&self, number: u32) {
+        self.jobs.cut.set(Some(Cut::During(number)));
+    }
+
+    /// The next review is cut off while its judge's CLI runs.
+    pub(super) fn cut_during_judge(&self) {
+        self.jobs.cut.set(Some(Cut::Judge));
+    }
+
     pub(super) fn first(&self, rest: &[&str]) -> Outcome {
         let mut argv = vec!["review-first", "--run", &self.run, "--step", "s1"];
         argv.extend_from_slice(rest);
@@ -462,6 +491,53 @@ impl Owner {
             .filter(|row| row.contains("\treview\t"))
             .count()
     }
+
+    /// The records here that Codex's first call of the round ended.
+    fn first_calls_records(&self) -> Vec<String> {
+        fs::read_dir(&self.dir)
+            .expect("dir")
+            .flatten()
+            .map(|entry| entry.file_name().into_string().expect("name"))
+            .filter(|name| name.starts_with("inputs-1-codex-codex-1-"))
+            .collect()
+    }
+
+    /// Put Codex's one call of the round at an earlier time, in its usage row
+    /// and its ended-call file, the two that name it, before anything posts
+    /// them: records give a call's start in whole seconds, and the next call's
+    /// is to be a later one. The new name of the file.
+    fn first_call_was_earlier(&self) -> String {
+        const THEN: &str = "2026-01-02T00:00:00Z";
+        let mut ended = self.first_calls_records();
+        let name = ended.pop().expect("the ended call");
+        assert!(ended.is_empty(), "{ended:?}");
+        let now = self.read(&name);
+        let of = |key: &str| {
+            let mut lines = now.lines();
+            lines
+                .find_map(|line| line.strip_prefix(key))
+                .expect("a time")
+                .to_owned()
+        };
+        let (start, end) = (of("start: "), of("end: "));
+        let record = self.read("inputs-1.md");
+        let ended = |start: &str, end: &str| {
+            inputs::ended_call(&record, (1, "codex"), ("codex", 1), (start, end), "ok")
+        };
+        assert_eq!(ended(&start, &end), (name.clone(), now));
+        let (file, text) = ended(THEN, THEN);
+        fs::remove_file(self.dir.join(name)).expect("the ended call");
+        self.write(&file, &text);
+        let usage = self.read("cli-usage.tsv");
+        let times = format!("\t{start}\t{end}\t");
+        assert_eq!(usage.matches(&times).count(), 1, "{usage}");
+        let (before, after) = usage.split_once(&times).expect("its row");
+        // The field before the times is the seconds between them.
+        let (before, _) = before.rsplit_once('\t').expect("its seconds");
+        let earlier = format!("{before}\t0\t{THEN}\t{THEN}\t{after}");
+        self.write("cli-usage.tsv", &earlier);
+        file
+    }
 }
 
 /// An owner whose PR waits for its first review, by the counting fakes.
@@ -478,10 +554,15 @@ pub(super) fn ready_by(owner: Owner) -> Owner {
 
 /// The start's one action, and then the outcome.
 pub(super) fn to_the_end(owner: &Owner) -> Outcome {
+    start(owner);
+    owner.first(&[])
+}
+
+/// The start's one action.
+fn start(owner: &Owner) {
     let started = owner.first(&["--prs", &owner.pr]);
     assert_eq!(started.code, 0, "{:?}", started.lines);
     assert!(last(&started.lines).starts_with("wait first-1-1\twait --run "));
-    owner.first(&[])
 }
 
 const KEPT: [&str; 1] = ["## codex-1: blocking: X loses its last line"];
@@ -1403,7 +1484,10 @@ fn an_owed_answer_with_a_key_mark_is_replaced(kind: ForgeKind) {
     ] {
         let owner = ready(kind);
         owner.jobs.cut.set(Some(Cut::Unposted(1)));
-        to_the_end(&owner);
+        start(&owner);
+        // Before the next call, which posts the records that it finds.
+        let earlier = owner.first_call_was_earlier();
+        owner.first(&[]);
         let good = owner.read(FILE);
         let marked = good.replace("X loses", &format!("X matches `{begin}` and loses"));
         assert_ne!(marked, good);
@@ -1412,8 +1496,6 @@ fn an_owed_answer_with_a_key_mark_is_replaced(kind: ForgeKind) {
         if carried {
             write_carried(&owner.dir, &[FILE.to_owned()]).expect("carried");
         }
-        // Starts are whole seconds, and the next call's is a later one.
-        std::thread::sleep(std::time::Duration::from_millis(1_100));
         owner.jobs.cut.set(cut);
         let started = owner.first(&[]);
         assert!(
@@ -1421,6 +1503,7 @@ fn an_owed_answer_with_a_key_mark_is_replaced(kind: ForgeKind) {
             "{carried} {cut:?}: {:?}",
             started.lines
         );
+        assert_eq!(owner.first_calls_records(), [earlier], "{carried} {cut:?}");
         let mut done = owner.first(&[]);
         if cut == Some(Cut::During(1)) {
             // Whether the lost call was paid for only the owner can say.
@@ -1483,28 +1566,33 @@ fn a_failed_clone_spends_no_call(kind: ForgeKind) {
     assert_eq!(owner.cli_calls(), [1, 1, 0, 1]);
 }
 
+// The collection asks no forge which one it is. What both show is a whole
+// review and a post that is read back.
 on_both! {
     one_entry_on_github one_entry_on_gitlab one_entry_collects_the_panel;
-    failures_on_github failures_on_gitlab failures_are_retried_then_stood_in_for;
-    a_cut_job_on_github a_cut_job_on_gitlab a_cut_job_goes_on_with_no_second_call;
     a_lost_reply_on_github a_lost_reply_on_gitlab a_lost_reply_is_no_second_post;
-    a_post_on_github a_post_on_gitlab a_post_nobody_knows_of_is_held;
-    uncertain_on_github uncertain_on_gitlab an_uncertain_call_is_never_made_again_by_itself;
-    a_replaced_session_on_github a_replaced_session_on_gitlab a_replaced_session_is_noted;
-    a_spent_retry_on_github a_spent_retry_on_gitlab a_spent_retry_leaves_the_reviewer_out;
-    an_older_review_on_github an_older_review_on_gitlab an_older_review_asks_only_who_is_left;
-    a_failed_clone_on_github a_failed_clone_on_gitlab a_failed_clone_spends_no_call;
-    no_panel_on_github no_panel_on_gitlab a_round_with_no_panel_anywhere_asks_for_one;
-    unsorted_on_github unsorted_on_gitlab an_older_review_is_not_sorted;
-    a_row_alone_on_github a_row_alone_on_gitlab a_failed_attempt_with_a_row_alone_is_not_made_again;
-    another_name_on_github another_name_on_gitlab a_live_job_of_another_name_is_waited_for;
-    unrecorded_on_github unrecorded_on_gitlab a_charge_that_is_not_recorded_holds_every_call;
-    a_last_charge_on_github a_last_charge_on_gitlab a_whole_panel_waits_for_its_last_charge;
-    a_cut_row_on_github a_cut_row_on_gitlab a_row_cut_short_is_made_whole_first;
-    another_record_on_github another_record_on_gitlab another_sorting_record_on_the_pr_holds_the_outcome;
-    a_judge_on_github a_judge_on_gitlab an_uncertain_judge_is_not_asked_again_by_itself;
-    a_clean_review_on_github a_clean_review_on_gitlab a_clean_review_stays_open_while_a_post_is_owed;
-    unconfirmed_on_github unconfirmed_on_gitlab an_unconfirmed_record_holds_the_outcome;
-    a_key_mark_on_github a_key_mark_on_gitlab an_owed_answer_with_a_key_mark_is_replaced;
-    a_saved_answer_on_github a_saved_answer_on_gitlab a_saved_answer_of_a_lost_call_is_used;
+}
+
+on_github! {
+    failures_on_github failures_are_retried_then_stood_in_for;
+    a_cut_job_on_github a_cut_job_goes_on_with_no_second_call;
+    a_post_on_github a_post_nobody_knows_of_is_held;
+    uncertain_on_github an_uncertain_call_is_never_made_again_by_itself;
+    a_replaced_session_on_github a_replaced_session_is_noted;
+    a_spent_retry_on_github a_spent_retry_leaves_the_reviewer_out;
+    an_older_review_on_github an_older_review_asks_only_who_is_left;
+    a_failed_clone_on_github a_failed_clone_spends_no_call;
+    no_panel_on_github a_round_with_no_panel_anywhere_asks_for_one;
+    unsorted_on_github an_older_review_is_not_sorted;
+    a_row_alone_on_github a_failed_attempt_with_a_row_alone_is_not_made_again;
+    another_name_on_github a_live_job_of_another_name_is_waited_for;
+    unrecorded_on_github a_charge_that_is_not_recorded_holds_every_call;
+    a_last_charge_on_github a_whole_panel_waits_for_its_last_charge;
+    a_cut_row_on_github a_row_cut_short_is_made_whole_first;
+    another_record_on_github another_sorting_record_on_the_pr_holds_the_outcome;
+    a_judge_on_github an_uncertain_judge_is_not_asked_again_by_itself;
+    a_clean_review_on_github a_clean_review_stays_open_while_a_post_is_owed;
+    unconfirmed_on_github an_unconfirmed_record_holds_the_outcome;
+    a_key_mark_on_github an_owed_answer_with_a_key_mark_is_replaced;
+    a_saved_answer_on_github a_saved_answer_of_a_lost_call_is_used;
 }

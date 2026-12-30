@@ -525,18 +525,22 @@ fn no_record_is_not_agreed(kind: ForgeKind) {
     assert_eq!(logged(&owner, "agreed"), [] as [String; 0]);
 }
 
+// Of a finish, only the CI that it reads differs by forge.
 on_both! {
-    a_cut_finish_on_github a_cut_finish_on_gitlab a_cut_finish_goes_on;
-    a_cut_log_on_github a_cut_log_on_gitlab a_cut_log_goes_on;
-    older_records_on_github older_records_on_gitlab an_older_owners_records_stand;
-    a_moved_head_on_github a_moved_head_on_gitlab a_moved_head_is_not_agreed;
     ci_on_github ci_on_gitlab only_green_ci_agrees;
     a_waived_check_on_github a_waived_check_on_gitlab only_a_waived_check_is_left_out;
-    an_added_one_on_github an_added_one_on_gitlab an_added_reviewer_is_refused_after_the_collection;
-    unconfirmed_on_github unconfirmed_on_gitlab an_unconfirmed_record_is_not_agreed;
-    a_kept_claim_on_github a_kept_claim_on_gitlab only_a_kept_claim_is_left;
-    an_outage_on_github an_outage_on_gitlab an_outage_stays_in_the_record;
-    the_session_on_github the_session_on_gitlab a_step_the_session_lands_is_handed_back;
-    a_triage_on_github a_triage_on_gitlab a_triage_logs_its_own_line;
-    no_record_on_github no_record_on_gitlab no_record_is_not_agreed;
+}
+
+on_github! {
+    a_cut_finish_on_github a_cut_finish_goes_on;
+    a_cut_log_on_github a_cut_log_goes_on;
+    older_records_on_github an_older_owners_records_stand;
+    a_moved_head_on_github a_moved_head_is_not_agreed;
+    an_added_one_on_github an_added_reviewer_is_refused_after_the_collection;
+    unconfirmed_on_github an_unconfirmed_record_is_not_agreed;
+    a_kept_claim_on_github only_a_kept_claim_is_left;
+    an_outage_on_github an_outage_stays_in_the_record;
+    the_session_on_github a_step_the_session_lands_is_handed_back;
+    a_triage_on_github a_triage_logs_its_own_line;
+    no_record_on_github no_record_is_not_agreed;
 }

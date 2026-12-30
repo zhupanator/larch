@@ -36,10 +36,23 @@ mod scripted_owner_tests {
             }
         )*};
     }
+
+    /// Each case on GitHub alone: what a forge decides in it, like green CI, is
+    /// shown on both by a case of [`on_both`].
+    macro_rules! on_github {
+        ($($github:ident $case:ident;)*) => {$(
+            #[test]
+            fn $github() {
+                $case(ForgeKind::GitHub);
+            }
+        )*};
+    }
+    mod advanced;
     mod checked;
     mod clean_first;
     mod first_job;
     mod programs;
+    mod transferring;
     mod with_real_programs;
     use first_job::Jobs;
 
@@ -1020,17 +1033,18 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
     }
 
     #[test]
-    fn a_clean_later_review_lands_with_nothing_more_to_write() {
-        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
-            a_later_review(kind, true);
-        }
+    fn a_clean_later_review_lands_with_nothing_more_to_write_on_github() {
+        a_later_review(ForgeKind::GitHub, true);
+    }
+
+    #[test]
+    fn a_clean_later_review_lands_with_nothing_more_to_write_on_gitlab() {
+        a_later_review(ForgeKind::GitLab, true);
     }
 
     #[test]
     fn a_later_review_with_a_finding_left_does_not_land() {
-        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
-            a_later_review(kind, false);
-        }
+        a_later_review(ForgeKind::GitHub, false);
     }
 
     #[test]
@@ -1168,10 +1182,5 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
     #[test]
     fn past_the_limits_a_fixer_fixes_and_a_successor_goes_on_on_github() {
         a_fixer_then_a_successor(ForgeKind::GitHub);
-    }
-
-    #[test]
-    fn past_the_limits_a_fixer_fixes_and_a_successor_goes_on_on_gitlab() {
-        a_fixer_then_a_successor(ForgeKind::GitLab);
     }
 }

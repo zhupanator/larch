@@ -1428,6 +1428,19 @@ close` of an agreed step asks for the same merges. A merge at another head than 
 agreed one is no review of that head. Unless it makes the same change, the step
 holds what waits for it until the operator's answer is recorded.
 
+An owner's `transfer.json` and its evidence are claims too. They authorize
+nothing and pass no gate: `advance` compares each PR's state, head and target
+with the forge before and after CI, ends at an owner when the step's note
+changed since the push, runs the ordinary first review, and its
+hand-back goes through `record` and `land` as an owner's does. `advance` starts
+only once the harness's records show that no agent of the step may still act,
+and one lock lets one call work on a step. A drain, a tripped tripwire or a
+`handback.md` changed after its record stops it after each wait, before it
+writes or posts. A damaged, empty or lost `transfer.json`, `advance.json` or
+`next-phase` holds the step until it is put right or set aside with
+`advance --drop`. The evidence stays in the step's directory and must hold no
+secret or private finding.
+
 While a step is open, `/implement-epic` deletes only the `target` directory at
 the top of an ended agent's clone, and only when cargo marked it and git tracks
 nothing in it (#9467). It does so in the same places and with the same symlink

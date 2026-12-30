@@ -2209,6 +2209,56 @@ mod tests {
         stopper.join().expect("stopper");
     }
 
+    /// Each child has three tasks for its pipes besides the task that waits for
+    /// it, so these need several times as many tasks as a runtime has workers.
+    #[cfg(unix)]
+    #[test]
+    fn a_stop_ends_more_children_than_the_runtime_has_workers() {
+        let place = tempfile::tempdir().expect("place");
+        let places: Vec<_> = (0..8)
+            .map(|child| place.path().join(child.to_string()))
+            .collect();
+        let cancellation = Cancellation::new();
+        LarchRuntime::new().expect("runtime").block_on(async {
+            let mut children = tokio::task::JoinSet::new();
+            for place in &places {
+                std::fs::create_dir(place).expect("folder");
+                let request = server(place, "echo $$PPID > started");
+                let stop = cancellation.child();
+                children
+                    .spawn(async move { TokioProcessRunner::default().run(request, &stop).await });
+            }
+            let started = |place: &std::path::PathBuf| {
+                std::fs::read_to_string(place.join("started"))
+                    .is_ok_and(|text| text.ends_with('\n'))
+            };
+            time::timeout(Duration::from_mins(1), async {
+                while !places.iter().all(started) {
+                    let early = children.try_join_next();
+                    assert!(early.is_none(), "ended before the stop: {early:?}");
+                    time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("every child starts");
+            cancellation.cancel();
+            for end in children.join_all().await {
+                assert_eq!(
+                    end.expect_err("stopped").kind(),
+                    ProcessErrorKind::Cancelled
+                );
+            }
+        });
+        for place in places {
+            let pid = std::fs::read_to_string(place.join("started")).expect("process");
+            let pid = nix::unistd::Pid::from_raw(pid.trim().parse().expect("process ID"));
+            assert_eq!(
+                nix::sys::signal::kill(pid, None),
+                Err(nix::errno::Errno::ESRCH)
+            );
+        }
+    }
+
     /// Each child names its open files. With another's pipe it names more than
     /// the first, which started alone.
     ///

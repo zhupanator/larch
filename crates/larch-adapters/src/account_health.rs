@@ -218,9 +218,6 @@ pub struct AccountAdmission {
     pub warnings: Vec<String>,
     /// The evidence of each usable login's identity. Private.
     pub identities: BTreeMap<&'static str, String>,
-    /// Why no account could be selected, with the labels it is about: for the
-    /// operator's own terminal, and never for a log or a brief.
-    pub for_operator: Option<String>,
 }
 
 impl AccountAdmission {
@@ -286,10 +283,7 @@ pub async fn admit_vendors(
     evidence: Option<&Path>,
     ask: &Ask<'_>,
 ) -> AccountAdmission {
-    let mut admission = AccountAdmission {
-        for_operator: decision.as_ref().err().map(AccountError::for_operator),
-        ..AccountAdmission::default()
-    };
+    let mut admission = AccountAdmission::default();
     let mut present = Vec::new();
     for vendor in vendors {
         match require_account(decision, *vendor) {

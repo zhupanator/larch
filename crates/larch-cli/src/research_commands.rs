@@ -704,6 +704,7 @@ fn connect_real(url: &str, pinned: &str, timeout: u64) -> Result<u16, &'static s
     };
     let client = reqwest::blocking::Client::builder() // lint-service-ownership: ok citation validator owns its pinned-IP HEAD client; SSRF guards run before this call
         .redirect(reqwest::redirect::Policy::none()) // lint-service-ownership: ok pinned-IP HEAD request refuses redirects to preserve the SSRF guarantee
+        .no_proxy() // the request goes to the pinned address alone
         .timeout(Duration::from_secs(timeout.max(1)))
         .resolve(&parts.host, SocketAddr::new(ip, parts.port))
         .build()
@@ -917,6 +918,12 @@ mod tests {
     use std::{
         cell::Cell,
         collections::BTreeMap,
+        env,
+        io::ErrorKind,
+        net::TcpListener,
+        process::Command,
+        sync::mpsc,
+        thread,
         time::{Duration, Instant},
     };
 
@@ -1575,6 +1582,48 @@ fenced body
         let (addresses, refusal) = super::resolve_public_ips("localhost", 443, 2, None);
         assert_eq!(addresses, [] as [std::string::String; 0]);
         assert_eq!(refusal, Some("ssrf-private-resolved"));
+    }
+
+    /// In a process whose environment names a proxy, the request goes to the
+    /// pinned address, and nothing to the proxy.
+    #[test]
+    fn the_request_goes_to_the_pinned_address_whatever_proxy_is_named() {
+        const NAME: &str = "the_request_goes_to_the_pinned_address_whatever_proxy_is_named";
+        const CHILD: &str = "LARCH_TEST_PROXY_NAMED";
+        let _starts = larch_unit_test_starts::starting_programs_here_or_in_child(CHILD);
+        let listen = || TcpListener::bind("127.0.0.1:0").expect("a local port");
+        if env::var_os(CHILD).is_some() {
+            let pinned = listen();
+            let port = pinned.local_addr().expect("address").port();
+            let (reached, reports) = mpsc::channel();
+            // It hangs up, which ends the request.
+            thread::spawn(move || reached.send(pinned.accept().is_ok()));
+            let url = format!("https://cited.example:{port}/");
+            let answer = super::connect_real(&url, "127.0.0.1", 5);
+            assert_eq!(answer, Err("network-error"));
+            assert_eq!(reports.try_recv(), Ok(true));
+            return;
+        }
+        let proxy = listen();
+        proxy.set_nonblocking(true).expect("no waiting");
+        let address = format!("http://{}", proxy.local_addr().expect("address"));
+        let (_, module) = module_path!().split_once("::").expect("a crate's module");
+        let mut command = Command::new(env::current_exe().expect("test executable")); // lint-subprocess-via-runner: ok test-only child with an environment of its own
+        command
+            .args([&format!("{module}::{NAME}"), "--exact"])
+            .env(CHILD, "1")
+            .env_remove("NO_PROXY")
+            .env_remove("no_proxy");
+        for name in ["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"] {
+            command.env(name, &address);
+        }
+        let output = command.output().expect("the test in its child");
+        let both = [output.stdout, output.stderr].concat();
+        let text = String::from_utf8_lossy(&both);
+        let asked = proxy.accept().map(|_| ()).map_err(|error| error.kind());
+        assert_eq!(asked, Err(ErrorKind::WouldBlock), "{text}");
+        assert!(output.status.success(), "{text}");
+        assert!(text.contains("1 passed"), "{text}");
     }
 
     #[test]

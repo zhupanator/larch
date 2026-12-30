@@ -118,7 +118,7 @@ The native dependencies beyond those of the TLS and parser crates:
   which CI builds. The crates are MIT or Apache-2.0; libgit2 itself is GPL-2.0 with
   an exception that allows linking it into any program.
 
-- `larch-unit-test-starts` holds one C file that stands in for functions of the C
+- `larch-unit-test-starts` holds C files that stand in for functions of the C
   library in the unit test executable of `larch-cli`, and fails a test that starts a
   program (#10149). Rust can do that only with `unsafe`, which the workspace forbids.
   It needs a C compiler and the system's C library, and nothing else. Its targets

@@ -1721,10 +1721,11 @@ async fn given_up(
 /// A process the leader left behind can hold a pipe open after the leader
 /// exits, so the deadline and a cancellation bound this wait too. Then the
 /// leader's process group, which lives while any member does, gets TERM, then
-/// KILL after the grace. After a cancellation that `interrupted` the child it
-/// has had both, and gets no more: its number may be another's by now. Pipes
-/// still open after one more grace are abandoned. The kind says why the wait was
-/// cut off: what `interrupted` the child, or else what ended the wait.
+/// KILL after the grace. If the group has been ended before, by what
+/// `interrupted` the child or by [`reap_left_behind`], a cancellation signals it
+/// no more: its number may be another's by now. Pipes still open after one more
+/// grace are abandoned. The kind says why the wait was cut off: what
+/// `interrupted` the child, or else what ended the wait.
 async fn finish_streams(
     child: &mut OwnedChild,
     streams: Captures,
@@ -1741,7 +1742,8 @@ async fn finish_streams(
         kind = given_up => interrupted.unwrap_or(kind),
     };
     // Signals are best effort: the bounded waits below decide the outcome.
-    let signals = interrupted != Some(ProcessErrorKind::Cancelled);
+    let group_ended = interrupted.is_some() || request.reaps_group_on_exit();
+    let signals = kind != ProcessErrorKind::Cancelled || !group_ended;
     if signals {
         let _term = child.request_shutdown();
     }
@@ -2532,13 +2534,15 @@ mod tests {
                     time::sleep(Duration::from_millis(5)).await;
                 }
             });
-            tokio::select! {
+            let started = tokio::select! {
                 early = &mut call => panic!("ended before the stop: {early:?}"),
-                started = started => started.expect("the program gets there"),
-            }
+                started = started => started,
+            };
             cancellation.cancel();
             let since = std::time::Instant::now();
-            (call.await.expect_err("stopped"), since.elapsed())
+            let error = call.await.expect_err("stopped");
+            started.expect("the program gets there");
+            (error, since.elapsed())
         })
     }
 
@@ -2592,8 +2596,8 @@ mod tests {
     fn a_stopped_call_keeps_the_output_that_comes_soon_after() {
         let place = tempfile::tempdir().expect("place"); // lint-tempfile-dir: ok a test's own directory
         let left = LeftBehind(place.path());
-        // It ends a moment after `make`.
-        let then = "select(undef, undef, undef, 0.02) until -s \"child\"; open(F, \"child\"); my $$child = <F>; select(undef, undef, undef, 0.02) while kill(0, $$child); select(undef, undef, undef, 0.2); print \"late\\n\"";
+        // It ends a moment after `make`, and by itself.
+        let then = "select(undef, undef, undef, 0.02) until -s \"child\"; open(F, \"child\"); my $$child = <F>; select(undef, undef, undef, 0.02) while kill(0, $$child); select(undef, undef, undef, 0.2); unlink(\"pid\"); print \"late\\n\"";
         let recipe = LeftBehind::recipe(then, "exec sleep 600");
         let grace = Duration::from_mins(1);
         let request = made(place.path(), &recipe, Duration::from_mins(5), grace, 4096);

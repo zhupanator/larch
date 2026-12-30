@@ -313,7 +313,8 @@ runs:
         test ! -L "$llvm_cov_tmp/cargo-llvm-cov"
         install -m 0755 "$llvm_cov_tmp/cargo-llvm-cov" "$HOME/.cargo/bin/cargo-llvm-cov"
     # The first step here that runs `cargo`. A caller may install beside the caches.
-    - uses: ./.github/actions/rust-toolchain
+    - id: wait-toolchain
+      uses: ./.github/actions/rust-toolchain
       with:
         step: wait
     - name: Verify pinned coverage tools
@@ -342,7 +343,7 @@ runs:
         set -euo pipefail
         started="${COVERAGE_TOOL_SETUP_STARTED:?}"
         finished="$(date +%s)"
-        outcomes="nextest-install=${{ steps.install-nextest.outcome }};llvm-cov-install=${{ steps.install-llvm-cov.outcome }};verify=${{ steps.verify-coverage-tools.outcome }};llvm-tools=${{ steps.install-llvm-tools.outcome }}"
+        outcomes="nextest-install=${{ steps.install-nextest.outcome }};llvm-cov-install=${{ steps.install-llvm-cov.outcome }};toolchain=${{ steps.wait-toolchain.outcome }};verify=${{ steps.verify-coverage-tools.outcome }};llvm-tools=${{ steps.install-llvm-tools.outcome }}"
         case "$outcomes" in
           *failure*) outcome=failure ;;
           *"verify=skipped"*|*"llvm-tools=skipped"*) outcome=skipped ;;

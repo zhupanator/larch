@@ -688,10 +688,13 @@ async fn settle(forge: &dyn RepairForge, mut claim: Claim, me: &Me<'_>) -> Resul
                 };
             }
         }
-        // Its new owner works on it, and has it reviewed again.
-        ChangeNow::Open { head } if taken && !left => {
+        // Its living owner works on it, and has it reviewed again.
+        ChangeNow::Open { head } if (taken || submitted) && !left => {
             let change = Change { head, ..change };
-            claim.repair = Repair::Waiting { change, taken };
+            claim.repair = Repair::Waiting {
+                change,
+                taken: true,
+            };
         }
         // It isn't the reviewed change any more, so a new one is made.
         ChangeNow::Open { .. } | ChangeNow::Merged { .. } | ChangeNow::Closed => {

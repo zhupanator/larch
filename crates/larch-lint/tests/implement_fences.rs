@@ -82,7 +82,7 @@ fn has_control_logic(command: &str) -> bool {
 fn before_launcher_problems(commands: &[String]) -> Option<Vec<String>> {
     let command = commands.join(" ");
     let start = if command.contains("red-main enter") {
-        r#"LARCH_CLAUDE_PID="$PPID" "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" red-main enter "#
+        r#"LARCH_CLAUDE_PID="$PPID" "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" red-main enter --skill implement"#
     } else if command.contains("larch.sh") && command.contains("implement preflight") {
         r#""${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" implement preflight "#
     } else if command.contains("skills/implement/scripts/step-0-bootstrap.sh")

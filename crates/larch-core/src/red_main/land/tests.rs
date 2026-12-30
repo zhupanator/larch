@@ -168,6 +168,21 @@ mod land_tests {
     }
 
     #[test]
+    fn a_change_that_left_the_queue_stays_its_owners_while_it_is_repaired() {
+        let (a, b) = (session("a"), session("b"));
+        let (fake, pull) = repair(&a, Merge::Asked);
+        fake.state(|state| state.change = Some(ChangeNow::Open { head: commit(70) }));
+        assert!(matches!(step(&fake, &pull, &a.at(1)), Landing::Waiting(_)));
+        pull.change(|look| look.checks = Checks::Failed(vec!["tests".to_owned()]));
+        assert!(matches!(step(&fake, &pull, &a.at(2)), Landing::Unfit(_)));
+        fake.state(|state| state.change = Some(ChangeNow::Open { head: commit(71) }));
+        assert_eq!(fake.enter(&b.at(3)).entry, Entry::Claimed);
+        let own = fake.enter(&a.at(4));
+        assert_eq!(own.entry, Entry::Mine);
+        assert_eq!(own.change().map(|change| change.number), Some(7));
+    }
+
+    #[test]
     fn a_wait_renews_the_claim_only_when_it_is_old() {
         let a = session("a");
         let (fake, pull) = repair(&a, done_as(3));

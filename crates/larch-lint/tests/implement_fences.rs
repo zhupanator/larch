@@ -5,7 +5,7 @@ use super::prompt_text::{IMPLEMENT_SKILL, assert_none, read, regex};
 
 const LAUNCHER: &str = r#""$HOME/.cache/larch/sessions/implement-run-$PPID.sh" "#;
 /// Fences that run before the launcher exists, and those that go through it.
-const EXPECTED_BEFORE_LAUNCHER: usize = 2;
+const EXPECTED_BEFORE_LAUNCHER: usize = 3;
 const EXPECTED_LAUNCHER: usize = 32;
 const BEST_EFFORT_TIMING: &str = r#""$HOME/.cache/larch/sessions/implement-run-$PPID.sh" scripts/larch.sh timing telemetry-mark --implement-tmpdir "$IMPLEMENT_TMPDIR" --label "Step 5 — code review" || true"#;
 const TELEMETRY_MARK: &str = "scripts/larch.sh timing telemetry-mark";
@@ -81,7 +81,9 @@ fn has_control_logic(command: &str) -> bool {
 )]
 fn before_launcher_problems(commands: &[String]) -> Option<Vec<String>> {
     let command = commands.join(" ");
-    let start = if command.contains("larch.sh") && command.contains("implement preflight") {
+    let start = if command.contains("red-main enter") {
+        r#"LARCH_CLAUDE_PID="$PPID" "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" red-main enter "#
+    } else if command.contains("larch.sh") && command.contains("implement preflight") {
         r#""${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" implement preflight "#
     } else if command.contains("skills/implement/scripts/step-0-bootstrap.sh")
         && command.contains("--mode initial")

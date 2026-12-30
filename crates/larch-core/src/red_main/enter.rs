@@ -57,8 +57,6 @@ pub enum Retry {
 pub struct KnownIssue {
     pub number: u64,
     pub open: bool,
-    /// There is no room in the body, so what is added becomes a comment.
-    pub is_full: bool,
     pub body: String,
 }
 

@@ -7,6 +7,9 @@ use super::claim::{Failure, Incident, Seen};
 use regex::Regex;
 use std::{fmt::Write as _, sync::LazyLock};
 
+/// GitHub refuses a body of more than 65536 characters. What would make one
+/// longer than this becomes a comment.
+pub const MAX_BODY: usize = 60_000;
 const TITLE_CHARS: usize = 200;
 /// How the body of each of these begins. Text that quotes one holds it later.
 pub const MARKER: &str = "<!-- larch-red-main:";

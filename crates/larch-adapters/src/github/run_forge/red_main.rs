@@ -15,7 +15,7 @@ use larch_core::{
     red_main::{
         claim::{ClaimWrite, Seen, StoredClaim},
         enter::{ChangeNow, FailedJob, KnownIssue, PushRun, RepairForge, Retry},
-        issue::MARKER,
+        issue::{MARKER, MAX_BODY},
     },
     render_failed_job_log,
 };
@@ -28,8 +28,6 @@ const WORKFLOW_FILE: &str = "ci.yaml";
 const RECENT_SECONDS: i64 = 24 * 60 * 60;
 /// How many pages of 100 closed issues are read, the last changed first.
 const CLOSED_PAGES: usize = 3;
-/// GitHub refuses a body of more than 65536 characters.
-const MAX_BODY: usize = 60_000;
 
 /// One repository on GitHub.
 pub struct GitHubRepair<'a> {
@@ -263,7 +261,6 @@ impl<'a> GitHubRepair<'a> {
         Ok(may_write.then(|| KnownIssue {
             number,
             open: text(row, "state") == "open",
-            is_full: body.len() > MAX_BODY - 5_000,
             body,
         }))
     }

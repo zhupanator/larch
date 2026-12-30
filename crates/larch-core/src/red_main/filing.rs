@@ -7,7 +7,7 @@ use super::{
     issue::{self, Kind},
 };
 use crate::{WorkflowRun, implement_epic::forge::Failure};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 
 /// The most attempts that one call reports. The next call goes on.
 const REPORTS: usize = 3;
@@ -67,19 +67,21 @@ async fn without_twins(
 ) -> Result<Vec<KnownIssue>, Failure> {
     issues.sort_by_key(|own| own.number);
     issues.dedup_by_key(|own| own.number);
-    let mut unique: Vec<KnownIssue> = Vec::new();
+    let mut unique = BTreeMap::new();
     for own in issues {
-        let marker = |own: &KnownIssue| own.body.lines().next().map(str::to_owned);
-        let Some(first) = unique.iter().find(|first| marker(first) == marker(&own)) else {
-            unique.push(own);
-            continue;
-        };
-        if own.open {
-            let comment = format!("Another session filed #{} for this.", first.number);
-            forge.close_issue(own.number, false, &comment).await?;
+        let marker = own.body.lines().next().unwrap_or_default().to_owned();
+        match unique.entry(marker) {
+            Entry::Vacant(place) => {
+                place.insert(own);
+            }
+            Entry::Occupied(first) if own.open => {
+                let comment = format!("Another session filed #{} for this.", first.get().number);
+                forge.close_issue(own.number, false, &comment).await?;
+            }
+            Entry::Occupied(_) => {}
         }
     }
-    Ok(unique)
+    Ok(unique.into_values().collect())
 }
 
 /// The issue of `incident` among `all`, which are read when they weren't yet.
@@ -99,12 +101,18 @@ fn is_of(own: &KnownIssue, incident: &Incident) -> bool {
     own.body.starts_with(&issue::marker(&incident.id))
 }
 
-/// The lines about failures of `incident` that its issue doesn't name yet.
-fn missing(own: &KnownIssue, incident: &Incident) -> String {
+/// The failures of `incident` that its issue doesn't name yet.
+fn missing(own: &KnownIssue, incident: &Incident) -> Vec<Broken> {
     let named = issue::failures(&own.body);
-    let is_missing = |failure: &&Broken| !named.iter().any(|named| named.names(failure));
-    let missing = incident.failures.iter().filter(is_missing);
-    let lines: String = missing.map(issue::failure_line).collect();
+    let mut missing = incident.failures.clone();
+    missing.retain(|failure| !named.iter().any(|named| named.names(failure)));
+    missing
+}
+
+/// The text that names them.
+fn missing_lines(own: &KnownIssue, incident: &Incident) -> String {
+    let missing = missing(own, incident);
+    let lines: String = missing.iter().map(issue::failure_line).collect();
     if lines.is_empty() {
         lines
     } else {
@@ -131,9 +139,10 @@ async fn name_issues(
             });
             continue;
         };
-        let more = missing(&own, incident);
-        // A comment would be written again each time.
-        if own.open && !own.is_full && !more.is_empty() {
+        let more = missing_lines(&own, incident);
+        // What has no room in the body would be a new comment each time.
+        let has_room = own.body.len() + more.len() <= issue::MAX_BODY;
+        if own.open && has_room && !more.is_empty() {
             forge.add_to_issue(own.number, None, &more).await?;
         }
     }
@@ -178,7 +187,17 @@ async fn end(
     };
     // The newest red run is named, so that no later reading takes an older one
     // for a new failure.
-    let mut more = missing(&own, incident);
+    let new = missing(&own, incident);
+    if !own.open && proof.is_none() && !new.is_empty() {
+        // Whoever closed the issue didn't know of these.
+        let rest = Incident {
+            id: short_hash(&format!("{} went on", incident.id)),
+            failures: new,
+            ..incident.clone()
+        };
+        return file(forge, Kind::Unrepaired, &rest).await.map(|_| ());
+    }
+    let mut more = missing_lines(&own, incident);
     if !issue::runs(&own.body).contains(&incident.seen) {
         more.push_str(&issue::run_line(incident.seen, forge.repository()));
     }
@@ -312,7 +331,6 @@ async fn report_one(
     known.push(KnownIssue {
         number,
         open: true,
-        is_full: false,
         body: issue::body(Kind::Unrepaired, &incident, forge.repository()),
     });
     Ok(())

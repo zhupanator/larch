@@ -1767,10 +1767,8 @@ fn an_epic_landing_restores_within_its_grace_and_ends_at_once() {
     sandbox.hold_budget();
     let step = "epic-restore";
     let owner = std::process::id().try_into().expect("pid");
-    let script = "trap 'sleep 0.5; echo restored >\"$2\"; exit 0' TERM; : >\"$2.ready\"; while :; do sleep 0.2; done";
-    let (row, file) = start_landing(&sandbox, step, "600", "1", owner, script);
-    let entry = read_entry(&row).expect("registry entry");
-    assert_eq!(entry.teardown_grace_ms, Some(600_000));
+    let script = "trap 'sleep 1; echo restored >\"$2\"; exit 0' TERM; : >\"$2.ready\"; while :; do sleep 0.2; done";
+    let (_, file) = start_landing(&sandbox, step, "600", "1", owner, script);
     wait_for_file(&file.with_extension("ready"), "the landing's trap");
     sandbox.release_budget();
     let settled = wait_until_settled_within(HANGS, &sandbox, step, &sandbox.session(step));

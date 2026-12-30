@@ -597,6 +597,15 @@ failure keeps the static reason. Hooks still never download or install an execut
 does not intercept the explicit `--preflight-release` or
 `--latest-stable-version` actions.
 
+An upgrade's `--preflight-release` keeps the archive that it verified in
+`CLAUDE_PLUGIN_DATA/preflighted`, a directory of mode 0700 that holds one archive
+at most, when it can. The installation after it copies that file into its own
+private staging instead of downloading the archive again. The place gives the file no trust: the
+installation still downloads the manifest and the checksums, and makes every check
+above on the copy, which is the file that it unpacks. A symlink, another file type
+or a file over 256 MiB is not taken, and an archive whose digest is not in the checksum file
+is dropped and downloaded. An archive built on the Mac never gets there.
+
 The staged binary must pass `--version` and compact-JSON
 `larch bootstrap self-check`. A same-directory rename installs it atomically.
 An existing regular binary retains a hard-link rollback through post-install
@@ -808,8 +817,8 @@ larch wrote, and only adds the refusal of the home directory. The file's mode
 stays. One that differs or can't be read is named and left alone. A
 failure there is reported and stops neither.
 
-Bootstrap cleanup removes only its current staging directory and lock under
-`${CLAUDE_PLUGIN_DATA}`, or its current same-filesystem binary stage. The
+Bootstrap cleanup removes only its current staging directory and lock, and the
+`preflighted` directory above, under `${CLAUDE_PLUGIN_DATA}`, or its current same-filesystem binary stage. The
 dev-only `/release` flow builds its driver from the release's source and routes it
 through `scripts/larch.sh` with the validated `LARCH_BINARY` override. Its
 internal `--plugin-root` argument keeps upgrade state bound to the separately

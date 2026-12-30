@@ -14,7 +14,7 @@ use crate::git::Git;
 use crate::host::{Host, Step};
 use crate::pins::TEST_THREADS;
 use crate::queue::{Class, QUICK, Queue, Request, Turn, try_lock};
-use crate::run::{End, Failure, Report, Run, TURN};
+use crate::run::{End, Failure, Report, Run, TURN, tell};
 use crate::sets::{Mark, Tests, left_out, skipping};
 
 /// The list of the test sets. A test of this package checks the names in it.
@@ -162,7 +162,7 @@ impl<'a> Place<'a> {
         match self.queue.turn(&self.request, now)? {
             Turn::Begun(_) => {
                 let waited = now.saturating_sub(waits.since);
-                println!("its turn has come after {waited} s");
+                tell(&format!("its turn has come after {waited} s"));
                 return Ok(true);
             }
             Turn::Ended => {
@@ -176,7 +176,7 @@ impl<'a> Place<'a> {
             }
             Turn::Waits(words) => {
                 if words != waits.told || now >= waits.say_at {
-                    println!("{words}");
+                    tell(&words);
                     waits.told = words;
                     waits.say_at = now + SAYS_S;
                 }
@@ -209,10 +209,10 @@ pub fn run(
     };
     let (affected, untested) = affected(&changed, &packages(root)?, &named);
     if !untested.is_empty() {
-        println!(
+        tell(&format!(
             "no test is run for these, which no package holds or names: {}",
             untested.join(", ")
-        );
+        ));
     }
     let directory = root.join("target/validate/quick");
     fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
@@ -235,21 +235,21 @@ pub fn run(
     };
     let mut steps = vec![checks::linters(&places, true)];
     if affected.is_empty() {
-        println!("no changed file affects a package, so there is nothing to compile");
+        tell("no changed file affects a package, so there is nothing to compile");
     } else {
         let list: Vec<&str> = affected.iter().map(String::as_str).collect();
-        println!("affected packages: {}", list.join(", "));
+        tell(&format!("affected packages: {}", list.join(", ")));
         let mut left_out = left_out(tests)?;
         left_out.retain(|mark| affected.iter().any(|name| is_of(mark, name)));
         let slow = left_out.len();
         left_out.retain(|mark| !goes_with(mark, &changed));
         if slow > 0 {
             let near = slow - left_out.len();
-            println!(
+            tell(&format!(
                 "slow tests: {near} run, of changed test files and of changed commands; {} are \
                  left to GitHub, see docs/validate.md; TESTS=all runs them",
                 left_out.len()
-            );
+            ));
         }
         steps.extend(compiled(root, &affected, &left_out));
     }
@@ -260,7 +260,7 @@ pub fn run(
             .map_or(&directory, |one| &one.request.directory),
         logs: directory.clone(),
         memory_limit_kib,
-        say: &|line| println!("{line}"),
+        say: &tell,
         programs: &|_| Err("no step here lists test programs".to_owned().into()),
         places: TEST_THREADS,
         goes_on: &|_| wanted(),
@@ -271,7 +271,7 @@ pub fn run(
             place.as_ref().map_or(Ok(true), Place::has_turn)
         },
     };
-    println!("logs: {}", directory.display());
+    tell(&format!("logs: {}", directory.display()));
     let Report {
         failures,
         end,
@@ -295,7 +295,9 @@ pub fn run(
         counted(&String::from_utf8_lossy(&log))
             .unwrap_or_else(|| "how many tests ran is not known".to_owned())
     };
-    println!("PASS: {ran}. This is no full validation and gives no receipt; run `make validate`");
+    tell(&format!(
+        "PASS: {ran}. This is no full validation and gives no receipt; run `make validate`"
+    ));
     Ok(())
 }
 

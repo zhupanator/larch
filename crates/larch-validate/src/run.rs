@@ -9,6 +9,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -62,6 +63,12 @@ pub enum End {
     },
     /// A program could not be started or looked after.
     Trouble(String),
+}
+
+/// Say it to who waits. `println!` would panic when they are gone and nobody reads any
+/// more, and then nothing would stop the programs of the run.
+pub fn tell(line: &str) {
+    let _ = writeln!(std::io::stdout(), "{line}");
 }
 
 /// A step that needs this waits until the run `has_turn`.

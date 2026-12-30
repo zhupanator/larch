@@ -844,6 +844,3 @@ mod tests {
         assert_eq!(example::echo("library wiring"), "library wiring");
     }
 }
-
-#[cfg(test)]
-compile_error!("a trial");

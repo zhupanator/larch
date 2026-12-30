@@ -74,7 +74,7 @@ assert_file_not_contains() {
 
 assert_stdout_contains() {
     local label="$1" needle="$2"
-    if printf '%s\n' "$OUT" | grep -Fq -- "$needle"; then
+    if grep -Fq -- "$needle" <<< "$OUT"; then
         pass "$label"
     else
         fail "$label — missing stdout <$needle>; got <$OUT>"

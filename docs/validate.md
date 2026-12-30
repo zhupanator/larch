@@ -225,6 +225,7 @@ place of the names after `--`:
 |---|---|
 | Starting, listing and stopping processes, pipes, open files | `cargo test -p larch-adapters --lib -- process`, `cargo test -p larch-adapters --test integration -- process_identity`, `cargo test -p larch-core --lib -- process_identity` |
 | Background jobs and their end | `cargo test -p larch-cli --test integration -- bgjob`, `cargo test -p larch-cli --test integration -- implement_epic_stop_jobs`, `cargo test -p larch-cli --lib -- caffeinate_wrap` |
+| Locks of Git and of the launcher | `cargo test -p larch-cli --test integration -- a_stale_index_lock_is_removed_without_lsof a_second_launch_waits_for_the_lock` |
 | Certificates | `cargo test -p larch-adapters --lib -- certificates` |
 | Reading files again, exclusive rename | `cargo test -p larch-core --lib -- reread publish`, `cargo test -p larch-cli --lib -- a_lock_taken_forgets` |
 | Installation, `scripts/larch.sh`, Bash 3.2 | `cargo test -p larch-cli --test integration -- clean_install patch_launcher session_setup` |

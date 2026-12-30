@@ -92,8 +92,11 @@ CONTEXT_FILE=$(read_kv "$START_ENV" CONTEXT_FILE)
 [ "$(read_kv "$FINAL_ENV" LIFECYCLE_TERMINALIZED)" = true ] \
     || fail "lifecycle finalize did not report terminalization"
 
-set -- "$PROFILE_DIR"/larch-rust-*.profraw
-[ -f "$1" ] || fail "coverage-built Rust executable did not write a profile"
+# A validation on a Mac tests a larch without counters. GitHub's has them.
+if [ "${LARCH_TEST_RUST_BINARY_COUNTS:-yes}" != no ]; then
+    set -- "$PROFILE_DIR"/larch-rust-*.profraw
+    [ -f "$1" ] || fail "coverage-built Rust executable did not write a profile"
+fi
 if find "$CLIENT_REPO" -type f -name 'default_*.profraw' -print -quit | grep -q .; then
     fail "Rust coverage escaped into the client repository"
 fi

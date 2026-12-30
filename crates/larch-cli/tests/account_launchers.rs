@@ -15,7 +15,8 @@ use assert_cmd::Command as AssertCommand;
 use larch_test_support::git;
 use tempfile::TempDir;
 
-const LABELS: [&str; 2] = ["private", "corporate"];
+/// In the order that larch reads them, which is by name.
+const LABELS: [&str; 2] = ["corporate", "private"];
 
 /// Everything an operator's shell may hold that signs a vendor in otherwise.
 const EXCLUDED: [&str; 11] = [
@@ -493,7 +494,7 @@ fn a_launch_that_could_sign_in_otherwise_is_refused() {
     operator.refuses(another, "changed after this command");
 
     // The same call under the login it was confirmed with, then another's.
-    operator.launches_under(&["private"], "codex", "hello", &codex);
+    operator.launches_under(&LABELS, "codex", "hello", &codex);
     write(&operator.root.join("who"), "9");
     write(
         &operator.root.join("private/codex/auth.json"),

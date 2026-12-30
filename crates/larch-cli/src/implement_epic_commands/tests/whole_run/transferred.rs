@@ -126,11 +126,11 @@ mod transferred_tests {
     }
 
     /// Acceptance 6: two PRs, the second on the first's branch, are reviewed
-    /// and agreed in the owner's order at their own heads. No step of it looks at
-    /// the forge, so it runs on one.
+    /// and agreed in the owner's order at their own heads. On GitLab alone:
+    /// there a head's checks are read by its own merge request.
     #[test]
     fn a_transferred_stack_is_agreed_in_its_order() {
-        let kind = ForgeKind::GitHub;
+        let kind = ForgeKind::GitLab;
         opened(kind, false, |owner, head| {
             let (session, first) = (owner.session, owner.pr);
             let (harness, n) = (session.harness, names(kind));

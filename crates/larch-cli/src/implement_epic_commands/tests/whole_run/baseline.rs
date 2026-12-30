@@ -29,7 +29,12 @@ pub mod baseline_tests {
         forge::ForgeKind,
         table::{Step, StepKind},
     };
-    use std::{collections::BTreeMap, fs, sync::OnceLock, thread};
+    use std::{
+        collections::{BTreeMap, BTreeSet},
+        fs,
+        sync::OnceLock,
+        thread,
+    };
 
     const FORGES: [ForgeKind; 2] = [ForgeKind::GitHub, ForgeKind::GitLab];
 
@@ -422,8 +427,10 @@ pub mod baseline_tests {
     fn summed(listings: &[&str]) -> BTreeMap<String, i64> {
         let mut calls = BTreeMap::new();
         for listing in listings {
+            let mut own = BTreeSet::new();
             for line in listed(listing).lines() {
                 let (times, call) = line.split_once(' ').expect("a call");
+                assert!(own.insert(call.to_owned()), "twice in a listing: {call}");
                 *calls.entry(call.to_owned()).or_default() += times.parse::<i64>().expect("times");
             }
         }

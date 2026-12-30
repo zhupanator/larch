@@ -603,8 +603,8 @@ fn wait_for(
         }
         // With a result, the commit no longer changes.
         let now = Request::at(request.directory.clone()).ok_or("no request directory")?;
-        // It is empty once the queue has cleared the request away.
-        if !now.identity.is_empty() && now.identity != request.identity {
+        // It is another one too once the queue has cleared the request away.
+        if now.identity != request.identity && request.directory.exists() {
             return Ok(Ok(
                 "WAIT its place in the queue has a later commit now".to_owned()
             ));

@@ -1918,6 +1918,7 @@ fn the_toolchain_is_installed_beside_other_steps() {
             "sha256sum toolchain.tar.zst > toolchain.sha256\n",
             "printf '%s\\n' \"$GITHUB_SHA\" > toolchain.commit\n",
             "name: rust-test-programs-toolchain\n",
+            "if: steps.pack.outcome == 'success'\n",
         ],
     );
     let programs = read(".github/actions/rust-test-programs/action.yaml");
@@ -1925,6 +1926,7 @@ fn the_toolchain_is_installed_beside_other_steps() {
         &programs,
         &[
             "sha256sum --check --strict toolchain.sha256) \\\n          && [ \"$(< \"$source/toolchain.commit\")\" = \"$GITHUB_SHA\" ]; then\n",
+            "pattern: rust-test-programs-@(${{ inputs.programs }})\n",
             "        else\n          bash \"$RUNNER_TEMP/rust-toolchain-aside.sh\" \"$RUNNER_TEMP/rust-toolchain.sh\"\n",
             "rust-toolchain\n      with:\n        step: wait\n",
         ],

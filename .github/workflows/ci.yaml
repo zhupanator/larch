@@ -901,10 +901,15 @@ jobs:
       - uses: ./.github/actions/rust-toolchain
         with:
           step: start
+      # No fault here makes the run red: then there is no archive, and rustup is asked.
       - uses: ./.github/actions/rust-toolchain
+        continue-on-error: true
         with:
           step: wait
       - name: Pack the toolchain
+        id: pack
+        continue-on-error: true
+        timeout-minutes: 1
         run: |
           set -euo pipefail
           # Asked here, where rust-toolchain.toml lies. Elsewhere it is another one.
@@ -916,6 +921,9 @@ jobs:
           sha256sum toolchain.tar.zst > toolchain.sha256
           printf '%s\n' "$GITHUB_SHA" > toolchain.commit
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: steps.pack.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 1
         with:
           name: rust-test-programs-toolchain
           path: ${{ runner.temp }}/packed/

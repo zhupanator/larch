@@ -1,6 +1,8 @@
 //! `larch red-main`: whoever starts work looks whether the default branch is
 //! red, and one session repairs it (#10291).
 
+mod repairing;
+
 use crate::{
     blocker_commands::resolve_repo_for,
     github_service::{ServiceFailure, with_github_service_policy},
@@ -39,6 +41,12 @@ const SHOWN_FAILURES: usize = 10;
 pub enum RedMainCommand {
     /// Read the default branch, and claim its repair if it is red and free.
     Enter(EnterArguments),
+    /// Have one reviewer read this session's repair in its worktree.
+    Review(repairing::ReviewArguments),
+    /// Merge this session's reviewed repair once its checks are good.
+    Land(repairing::LandArguments),
+    /// Leave the repair to the next session that asks.
+    GiveUp(repairing::GiveUpArguments),
 }
 
 #[derive(Args)]
@@ -73,12 +81,23 @@ impl From<SkillArgument> for Skill {
 
 /// Run the command. Without an answer from GitHub it says so and succeeds:
 /// nobody's work waits because main can't be read.
-pub fn run(command: RedMainCommand) -> ExitCode {
-    let RedMainCommand::Enter(arguments) = command;
-    match enter_command(&arguments) {
-        Ok(entered) => print!("{}", answer(&entered)),
+pub fn run(command: &RedMainCommand) -> ExitCode {
+    let (key, answer) = match command {
+        RedMainCommand::Enter(arguments) => {
+            ("RED_MAIN", enter_command(arguments).map(|own| answer(&own)))
+        }
+        RedMainCommand::Review(arguments) => {
+            ("RED_MAIN_REVIEW", repairing::review_command(arguments))
+        }
+        RedMainCommand::Land(arguments) => ("RED_MAIN_LAND", repairing::land_command(arguments)),
+        RedMainCommand::GiveUp(arguments) => {
+            ("RED_MAIN_CLAIM", repairing::give_up_command(arguments))
+        }
+    };
+    match answer {
+        Ok(text) => print!("{text}"),
         Err(error) => print!(
-            "RED_MAIN={}\nRED_MAIN_DETAIL={}\n",
+            "{key}={}\nRED_MAIN_DETAIL={}\n",
             Entry::Unknown.as_str(),
             larch_core::sanitize_diagnostic_line(&error)
         ),
@@ -87,16 +106,8 @@ pub fn run(command: RedMainCommand) -> ExitCode {
 }
 
 fn enter_command(arguments: &EnterArguments) -> Result<Entered, String> {
-    let project = resolve_repo_for(arguments.repo.as_deref())
-        .ok_or("no repository: give --repo owner/name")?;
-    let sessions = Sessions {
-        // GitHub takes a name in any case.
-        directory: larch_state_dir()?
-            .join("red-main")
-            .join(short_hash(&project.to_ascii_lowercase())),
-    };
+    let (project, sessions, token) = Sessions::open(arguments.repo.as_deref())?;
     let host = SystemProcessIdentityHost::new;
-    let token = sessions.start(&host(), &env::var(ENV_LARCH_CLAUDE_PID).unwrap_or_default())?;
     let mut reported = sessions.reported();
     let known = reported.clone();
     let now = jiff::Timestamp::now();
@@ -174,6 +185,21 @@ struct Sessions {
 }
 
 impl Sessions {
+    /// The repository, its sessions, and the token of this one.
+    fn open(repo: Option<&str>) -> Result<(String, Self, String), String> {
+        let project = resolve_repo_for(repo).ok_or("no repository: give --repo owner/name")?;
+        let sessions = Self {
+            // GitHub takes a name in any case.
+            directory: larch_state_dir()?
+                .join("red-main")
+                .join(short_hash(&project.to_ascii_lowercase())),
+        };
+        let host = SystemProcessIdentityHost::new();
+        let pid = env::var(ENV_LARCH_CLAUDE_PID).unwrap_or_default();
+        let token = sessions.start(&host, &pid)?;
+        Ok((project, sessions, token))
+    }
+
     /// Write down the session of process `pid`, and return its token. The same
     /// process always gets the same one.
     fn start(&self, host: &dyn ProcessIdentityHost, pid: &str) -> Result<String, String> {
@@ -213,6 +239,7 @@ impl Sessions {
             let name = file.file_name().to_string_lossy().into_owned();
             if name != REPORTED_FILE && Some(name.as_str()) != owner && self.is_gone(host, &name) {
                 let _ = fs::remove_file(file.path());
+                let _ = fs::remove_dir_all(self.directory.join(format!("{name}.d")));
             }
         }
     }

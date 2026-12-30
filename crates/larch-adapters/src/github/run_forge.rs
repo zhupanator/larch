@@ -2310,6 +2310,30 @@ impl<'a> GitHubRunForge<'a> {
         Ok(merge_result(status, &value))
     }
 
+    /// Put the pull request that GitHub describes as `value` into the merge
+    /// queue, in front of the others if `jumps`.
+    async fn enqueue_read(
+        &self,
+        value: &Value,
+        head: &str,
+        jumps: bool,
+    ) -> Result<MergeResult, Failure> {
+        let mutation = if jumps {
+            "mutation($id:ID!,$head:GitObjectID){enqueuePullRequest(input:{pullRequestId:$id,expectedHeadOid:$head,jump:true}){mergeQueueEntry{state}}}"
+        } else {
+            "mutation($id:ID!,$head:GitObjectID){enqueuePullRequest(input:{pullRequestId:$id,expectedHeadOid:$head}){mergeQueueEntry{state}}}"
+        };
+        let variables = json!({"id": text(value, "node_id"), "head": head});
+        let body = json!({"query": mutation, "variables": variables});
+        match self.json(Method::Post, "/graphql", Some(&body)).await {
+            Ok(answer) => enqueue_result(&answer),
+            Err(error) if error.kind == FailureKind::Rejected => {
+                Ok(MergeResult::Refused(error.detail))
+            }
+            Err(error) => Err(error),
+        }
+    }
+
     async fn update(&self, reference: &str, head: &str) -> Result<UpdateResult, Failure> {
         let (repository, number) = parts(reference)?;
         let body = json!({"expected_head_sha": head});
@@ -3650,16 +3674,7 @@ impl GitHubRunForge<'_> {
 
     async fn enqueue(&self, change: &str, head: &str) -> Result<MergeResult, Failure> {
         let (_, value) = self.change(change).await?;
-        let mutation = "mutation($id:ID!,$head:GitObjectID){enqueuePullRequest(input:{pullRequestId:$id,expectedHeadOid:$head}){mergeQueueEntry{state}}}";
-        let variables = json!({"id": text(&value, "node_id"), "head": head});
-        let body = json!({"query": mutation, "variables": variables});
-        match self.json(Method::Post, "/graphql", Some(&body)).await {
-            Ok(answer) => enqueue_result(&answer),
-            Err(error) if error.kind == FailureKind::Rejected => {
-                Ok(MergeResult::Refused(error.detail))
-            }
-            Err(error) => Err(error),
-        }
+        self.enqueue_read(&value, head, false).await
     }
 
     async fn queued(&self, change: &str) -> Result<bool, Failure> {

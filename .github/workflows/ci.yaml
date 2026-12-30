@@ -1595,9 +1595,13 @@ jobs:
           chmod +x "$RUNNER_TEMP/llvm-cov"
           LLVM_COV="$RUNNER_TEMP/llvm-cov" LLVM_PROFDATA="$tools/llvm-profdata" \
             cargo llvm-cov report --ignore-filename-regex "$RUST_COVERAGE_IGNORE_REGEX" \
-            --lcov --output-path "$RUNNER_TEMP/whole.info" &
+            --lcov --output-path "$RUNNER_TEMP/whole.info" || {
+              echo failed > "$RUNNER_TEMP/called"
+              exit 1
+            } &
           whole=$!
-          read -r -t 60 -u 3 || { printf '::error::cargo-llvm-cov called no llvm-cov\n'; exit 1; }
+          read -r -t 60 -u 3 called
+          test -z "$called"
           grep -qxF -- "-instr-profile=$target/larch.profdata" "$KIT/arguments"
           awk 'object { print; object = 0 } $0 == "-object" { object = 1 }' "$KIT/arguments" > "$KIT/objects"
           test -s "$KIT/objects"
@@ -1609,6 +1613,7 @@ jobs:
               --only-section=__llvm_covmap --only-section=__llvm_prf_names "$1" "$KIT/programs/$1"
           }
           export -f keep
+          # shellcheck disable=SC2016
           xargs -d '\n' -n 1 -P 4 bash -euo pipefail -c 'keep "$1"' keep < "$KIT/objects"
           cp "$tools/llvm-cov" "$tools/llvm-profdata" "$KIT/bin/"
           ldd "$tools/llvm-cov" "$tools/llvm-profdata" | awk '$1 ~ /^libLLVM/ { print $3 }' | sort -u > "$RUNNER_TEMP/libraries"

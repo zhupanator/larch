@@ -325,7 +325,8 @@ in process:
   writes the file.
 - `make check-whole-run-git` runs them so too, and compares: an answer that
   differs, is missing or is no longer asked for fails, and so do two answers to
-  one request. CI runs the comparison in `rust-full-whole-run-git`, for pull
+  one request. CI collects the answers in the three parts of
+  `rust-full-whole-run-git` and compares them all in `rust-coverage`, for pull
   requests and after each merge, and in `rust-partial`. How
   git packs and compresses objects depends on its version, so objects are
   compared by their names and contents.
@@ -762,6 +763,7 @@ follows:
   client repository.
 - All coverage phases write to `larch-%4m.profraw`: the processes of one
   executable share four files and merge their counters into them under a lock.
+  Each shard then merges its files into one, and `rust-coverage` merges those.
   With a file for each process, the report took one to four minutes to read
   them.
 - `rust-coverage-benchmark` runs only when a manual dispatch sets

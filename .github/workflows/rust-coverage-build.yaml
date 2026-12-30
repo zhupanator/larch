@@ -66,6 +66,9 @@ jobs:
             /*
             !/larch-logs/
           sparse-checkout-cone-mode: false
+      - uses: ./.github/actions/rust-toolchain
+        with:
+          step: start
       - name: Start Rust coverage job timing
         run: |
           set -euo pipefail
@@ -98,6 +101,9 @@ jobs:
             printf '::warning::the compile state of main came broken; building without it\n'
             rm -rf -- "$state"
           fi
+      - uses: ./.github/actions/rust-toolchain
+        with:
+          step: wait
       - uses: ./.github/actions/rust-coverage
         env:
           CARGO_INPUTS_CACHE_KEY: ${{ steps.main-cache-keys.outputs.cargo-inputs }}

@@ -107,17 +107,18 @@ impl GitHubRepair<'_> {
     ) -> Result<Vec<MergeMethod>, Failure> {
         let repository = repository(self.project)?;
         let rulesets = self.forge.rulesets_of(&repository, base).await?;
-        let protection = match self.forge.protection_of(&repository, base, "").await {
-            // Only an administrator may read it, and nobody else may bypass it.
-            Err(error) if matches!(error.kind, FailureKind::Denied | FailureKind::NotFound) => None,
-            answer => answer?,
-        };
-        let is_linear = rulesets
-            .iter()
-            .map(|ruleset| &ruleset.gates)
-            .chain(protection.iter().map(|own| &own.gates))
-            .flatten()
-            .any(|gate| gate == LINEAR_HISTORY);
+        let protection = self.forge.protection_of(&repository, base, "").await;
+        // Who may bypass a protection can't always read it.
+        let is_unread = matches!(&protection, Err(error)
+            if matches!(error.kind, FailureKind::Denied | FailureKind::NotFound));
+        let protection = if is_unread { None } else { protection? };
+        let is_linear = is_unread
+            || rulesets
+                .iter()
+                .map(|ruleset| &ruleset.gates)
+                .chain(protection.iter().map(|own| &own.gates))
+                .flatten()
+                .any(|gate| gate == LINEAR_HISTORY);
         methods.retain(|method| {
             let allows = |ruleset: &Ruleset| {
                 let named = ruleset.merge_methods.as_ref();
@@ -390,10 +391,12 @@ mod tests {
         let protected = json!({"enforce_admins": {"enabled": false},
             "required_linear_history": {"enabled": true}});
         let reader = || (403, json!({"message": "Resource not accessible"}));
+        let unprotected = (404, json!({"message": "Branch not protected"}));
         for (own, protection, method) in [
             (json!([]), reader(), Some("squash")),
             (json!([only("rebase")]), reader(), Some("rebase")),
-            (json!([only("merge")]), reader(), Some("merge")),
+            (json!([only("merge")]), unprotected, Some("merge")),
+            (json!([only("merge")]), reader(), None),
             (json!([only("merge"), linear]), reader(), None),
             (json!([only("merge")]), (200, protected), None),
         ] {
@@ -418,7 +421,8 @@ mod tests {
             if let Some(method) = method {
                 let commit = COMMIT.to_owned();
                 assert_eq!(merge, Ok(Merge::Merged { commit }));
-                assert!(sent.len() == 1 && sent[0].contains(method), "{sent:?}");
+                let named = format!(r#""merge_method":"{method}""#);
+                assert!(sent.len() == 1 && sent[0].contains(&named), "{sent:?}");
             } else {
                 let why = "no merge method is allowed".to_owned();
                 assert_eq!((merge, sent.len()), (Ok(Merge::Refused(why)), 0), "{own}");

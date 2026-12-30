@@ -328,11 +328,11 @@ fn verify_skill_called_covers_commit_delta_mode() {
 const RUSTC_ONCE: &str = r#"#!/bin/sh
 PATH="${PATH#*:}"
 for output; do :; done
-asked="$*"
-asked="${asked%"$output"}"
-if [ ! -e "$BUILT_READER" ] || [ "$(cat "$BUILT_READER.asked")" != "$asked" ]; then
+asked() { while [ $# -gt 1 ]; do printf '%s\0' "$1"; shift; done; }
+asked "$@" >"$BUILT_READER.now"
+if [ ! -e "$BUILT_READER" ] || ! cmp -s "$BUILT_READER.now" "$BUILT_READER.asked"; then
   rustc "$@" && mv "$output" "$BUILT_READER" || exit
-  printf '%s' "$asked" >"$BUILT_READER.asked"
+  mv "$BUILT_READER.now" "$BUILT_READER.asked"
 fi
 ln -s "$BUILT_READER" "$output"
 "#;

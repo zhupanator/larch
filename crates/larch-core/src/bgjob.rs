@@ -3791,6 +3791,35 @@ mod tests {
     }
 
     #[test]
+    fn a_job_is_live_only_for_its_run_with_a_fresh_heartbeat_and_a_proven_process() {
+        let sandbox = tempfile::tempdir().expect("tempdir");
+        let registry = sandbox.path().join("registry");
+        let mut job = entry(sandbox.path(), None);
+        job.daemon = live_identity(11);
+        job.child = live_identity(12);
+        job.heartbeat_epoch = epoch_now();
+        let is_live = |job: &RegistryEntry, run_id: &str, live: bool| {
+            write_entry_at(job, Some(&registry)).expect("row");
+            let host = LivenessHost {
+                live,
+                current_pid: 0,
+                probe_error_pid: None,
+            };
+            has_live_entry_at(&host, &env::current_dir().expect("cwd"), run_id, &registry)
+        };
+        assert!(is_live(&job, "run-1", true));
+        assert!(!is_live(&job, "another-run", true));
+        assert!(!is_live(&job, "run-1", false));
+        let mut old = job.clone();
+        old.heartbeat_epoch -= super::BGJOB_HEARTBEAT_STALE_AFTER_S + 60;
+        assert!(!is_live(&old, "run-1", true));
+        // A row from before birth identities proves no process to be its own.
+        job.daemon.birth_identity = None;
+        job.child.birth_identity = None;
+        assert!(!is_live(&job, "run-1", true));
+    }
+
+    #[test]
     fn internal_registry_helpers_preserve_identity_and_liveness_rules() {
         let sandbox = tempfile::tempdir().expect("tempdir");
         let tmpdir = checked_dir(sandbox.path(), "tmpdir", true).expect("tmpdir");
@@ -3832,22 +3861,7 @@ mod tests {
             &live_host, &tmpdir, "bad/run", &registry
         ));
         let entries = iter_entries_at(&registry);
-        assert_eq!(entries, vec![(path.clone(), Some(record.clone()))]);
-        let is_live = |host: &LivenessHost, run_id: &str| {
-            has_live_entry_at(host, &env::current_dir().expect("cwd"), run_id, &registry)
-        };
-        assert!(!is_live(&live_host, "another-run"));
-        assert!(!is_live(&missing_host, &record.run_id));
-        let mut old = record.clone();
-        old.heartbeat_epoch -= super::BGJOB_HEARTBEAT_STALE_AFTER_S + 60;
-        write_entry_at(&old, Some(&registry)).expect("old heartbeat");
-        assert!(!is_live(&live_host, &record.run_id));
-        // A row from before birth identities proves no process to be its own.
-        let mut legacy = record.clone();
-        legacy.daemon.birth_identity = None;
-        legacy.child.birth_identity = None;
-        write_entry_at(&legacy, Some(&registry)).expect("legacy row");
-        assert!(!is_live(&live_host, &record.run_id));
+        assert_eq!(entries, vec![(path, Some(record.clone()))]);
 
         let rows = identity_rows("TEST", Some(&record.daemon));
         assert_eq!(rows.len(), 6);

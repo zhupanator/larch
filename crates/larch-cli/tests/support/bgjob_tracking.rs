@@ -6,6 +6,29 @@ use nix::sys::signal::Signal;
 use std::os::unix::process::CommandExt as _;
 use std::process::Output;
 
+/// Ends what is left of a job, its daemon first, when its test ends or fails.
+struct EndOf(RegistryEntry);
+
+impl Drop for EndOf {
+    fn drop(&mut self) {
+        let host = SystemProcessIdentityHost::new();
+        let end = |pid: i32, group: bool| {
+            let pid = nix::unistd::Pid::from_raw(pid);
+            let _ = if group {
+                nix::sys::signal::killpg(pid, Signal::SIGKILL)
+            } else {
+                nix::sys::signal::kill(pid, Signal::SIGKILL)
+            };
+        };
+        if larch_core::daemon_liveness(&host, &self.0).live {
+            end(self.0.daemon.pid, false);
+        }
+        if larch_core::child_liveness(&host, &self.0).live {
+            end(self.0.child.pgid, true);
+        }
+    }
+}
+
 /// Let the daemons that look at `barriers` stop at `phase`.
 fn arm(barriers: &Path, phase: &str) {
     fs::write(barriers.join(format!("{phase}.armed")), "").expect("arm barrier");
@@ -19,15 +42,19 @@ fn release(barriers: &Path, phase: &str) {
 /// gone, and until then a reap says which row it keeps, why, and what helps.
 #[test]
 fn reap_removes_a_row_without_its_session_only_once_its_job_is_gone() {
-    let sandbox = Sandbox::new();
+    let mut sandbox = Sandbox::new();
     let tmpdir = sandbox.session("stranded");
-    let mut worker = Command::new("/bin/sleep")
+    let worker = Command::new("/bin/sleep")
         .arg("600")
         .process_group(0)
+        .stdin(Stdio::null())
         .stdout(Stdio::null())
+        .stderr(Stdio::null())
         .spawn()
         .expect("worker");
     let pid = i32::try_from(worker.id()).expect("pid");
+    // The sandbox ends it, also when this test fails.
+    sandbox.children.push(worker);
     wait_for_program(pid, "sleep");
     let child = read_process_identity(&SystemProcessIdentityHost::new(), pid, "");
     let child = child.expect("identity");
@@ -38,15 +65,16 @@ fn reap_removes_a_row_without_its_session_only_once_its_job_is_gone() {
     };
     let row = write_entry_at(&entry, Some(&sandbox.registry())).expect("row");
     fs::remove_dir_all(&tmpdir).expect("no session");
-    let reap = || {
-        let output = raw_larch(&sandbox).args(["bgjob", "reap"]).output();
+    let reap = |sandbox: &Sandbox| {
+        let output = raw_larch(sandbox)
+            .args(["bgjob", "reap"])
+            .env(ENV_TEST_PATIENCE_S, LITTLE_PATIENCE_S)
+            .output();
         output.expect("bgjob reap")
     };
 
-    let kept = reap();
+    let kept = reap(&sandbox);
     let alive = runs(pid);
-    worker.kill().expect("end the worker");
-    worker.wait().expect("the worker's end");
     assert_eq!(kept.status.code(), Some(2), "{kept:?}");
     let said = text(&kept.stdout);
     let told = said.lines().find_map(|line| line.strip_prefix("BGJOB_KEPT="));
@@ -56,7 +84,10 @@ fn reap_removes_a_row_without_its_session_only_once_its_job_is_gone() {
     }
     assert!(alive && row.exists(), "{kept:?}");
 
-    let reaped = reap();
+    let mut worker = sandbox.children.pop().expect("the worker");
+    worker.kill().expect("end the worker");
+    worker.wait().expect("the worker's end");
+    let reaped = reap(&sandbox);
     assert_eq!(text(&reaped.stdout), "BGJOB_REAPED=1\n", "{reaped:?}");
     assert!(reaped.status.success() && !row.exists());
 }
@@ -94,6 +125,7 @@ fn adapt_publishes_the_finished_work_of_a_dead_daemon_and_never_repeats_it() {
     let started = ask();
     assert!(started.status.success(), "{started:?}");
     let row = registry_row(&sandbox, step);
+    let _end = EndOf(read_entry(&row).expect("row"));
     let nested = written_pid(&tmpdir.join("written"));
     wait_for_file(&barriers.join("before-worker-reap.reached"), "the daemon");
     let status = tmpdir.join(format!("bgjob/{step}.worker-status.env"));
@@ -147,10 +179,12 @@ fn a_recovered_result_has_no_row_of_an_earlier_attempt() {
 
         arm(&barriers, "before-worker-reap");
         start_with_ledger(&sandbox, step, &barriers, &format!("echo '{second}'"));
+        let entry = read_entry(&registry_row(&sandbox, step)).expect("row");
+        let _end = EndOf(entry.clone());
         let status = tmpdir.join(format!("bgjob/{step}.worker-status.env"));
         wait_for_file(&barriers.join("before-worker-reap.reached"), "the daemon");
         wait_for_file(&status, "the worker's exit");
-        kill_daemon(&read_entry(&registry_row(&sandbox, step)).expect("row"));
+        kill_daemon(&entry);
 
         let result = result_env_path(&tmpdir, step).expect("result path");
         if second.is_empty() {
@@ -196,19 +230,6 @@ impl Drop for ReadOnly {
     }
 }
 
-/// Ends the job of a test that failed. One that has ended is left as it is.
-struct EndOf<'a>(&'a RegistryEntry);
-
-impl Drop for EndOf<'_> {
-    fn drop(&mut self) {
-        let host = SystemProcessIdentityHost::new();
-        if larch_core::child_liveness(&host, self.0).live {
-            let group = nix::unistd::Pid::from_raw(self.0.child.pgid);
-            let _ = nix::sys::signal::killpg(group, Signal::SIGKILL);
-        }
-    }
-}
-
 /// Wait for the mark of the next look of the job's daemon. A daemon that ended
 /// makes none, so this fails as soon as it is gone.
 fn wait_for_look(mark: &Path, entry: &RegistryEntry) {
@@ -238,7 +259,7 @@ fn a_job_whose_heartbeat_cannot_be_written_stays_supervised_and_in_its_budget() 
         .env(ENV_TEST_BGJOB_BUDGET_S, LITTLE_BUDGET_S);
     assert_started(start);
     let entry = read_entry(&registry_row(&sandbox, step)).expect("row");
-    let _end = EndOf(&entry);
+    let _end = EndOf(entry.clone());
     wait_for_look(&barriers.join("heartbeat-checked.reached"), &entry);
     let read_only = ReadOnly::new(sandbox.registry());
     release(&barriers, "heartbeat-checked");
@@ -274,7 +295,7 @@ fn a_row_that_can_be_written_again_is_renewed_after_one_note() {
         let row = fs::metadata(&row).expect("row");
         row.modified().expect("time of the row")
     };
-    let _end = EndOf(&entry);
+    let _end = EndOf(entry.clone());
     let look = |count: u32| {
         let mark = barriers.join("before-worker-reap.reached");
         for _ in 0..count {

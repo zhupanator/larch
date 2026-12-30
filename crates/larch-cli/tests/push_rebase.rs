@@ -33,7 +33,7 @@ fn init_repo(root: &Path) -> PathBuf {
     repo
 }
 
-/// Write a file and commit it with the installed `git`.
+/// Write a file and commit it.
 fn commit(repo: &Path, path: &str, contents: &str, message: &str) {
     write(repo, path, contents);
     git(repo, &["add", path]);

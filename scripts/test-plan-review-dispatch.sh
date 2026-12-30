@@ -173,11 +173,13 @@ grep -qx 'DISPATCH_OK=true' <<<"$voter_output"
 grep -qx 'VOTER_1_RETRIED=false' <<<"$voter_output"
 row_count="$(jq -R 'select(length>0) | fromjson' "$design/plan-voter-slots.ndjson" | jq -s 'length')"
 [[ "$row_count" -eq 3 ]]
+# Two lines for each prompt: its path and the size that the row claims.
 payloads="$(jq -r -R 'select(length>0) | fromjson | . as $row
   | if (.prompt_files | keys | sort) == ["claude","codex","cursor"] then .prompt_files else error("other prompts") end
-  | keys[] | [$row.prompt_files[.], $row.payload_files[.]] | @tsv' "$design/plan-voter-slots.ndjson")"
-[[ "$(wc -l <<<"$payloads")" -eq 9 ]]
-while IFS=$'\t' read -r prompt want; do
+  | keys[] | $row.prompt_files[.],
+    ($row.payload_files[.] | if type == "number" then . else error("no size") end)' "$design/plan-voter-slots.ndjson")"
+[[ "$(wc -l <<<"$payloads")" -eq 18 ]]
+while IFS= read -r prompt && IFS= read -r want; do
   got="$(tr -d '[:space:]' <"${prompt}.payload-bytes")"
   [[ "${got:-0}" -eq "$want" ]]
 done <<<"$payloads"

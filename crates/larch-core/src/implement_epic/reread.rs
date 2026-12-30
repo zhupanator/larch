@@ -9,7 +9,8 @@
 //! the file's `Sign`, a risk the operator took (#10169).
 //!
 //! A command that has taken a lock calls [`forget`], so what it checks again
-//! under the lock comes from the disk. Each function that takes one does so.
+//! under the lock comes from the disk. Each function that takes one does
+//! so, but for the lock of a step's log, which guards that file alone.
 //!
 //! Only the files declared below are read so. Any other name, a new file's too,
 //! is read in full each time. Never declare a lock, a writer's mark, a `carried`

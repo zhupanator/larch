@@ -1824,9 +1824,8 @@ mod round_files_tests {
                 assert!(taken.expect("lock"));
             },
         ];
-        evidence_files(&dir).expect("files");
-        if !keeps(&file) {
-            // The tests' folder is on another file system than APFS.
+        let system = nix::sys::statfs::statfs(&dir).expect("file system");
+        if system.filesystem_type_name() != "apfs" {
             return;
         }
         for lock in locks {

@@ -518,6 +518,56 @@ fn the_cache_candidates_are_staged_with_an_executable_that_the_prune_leaves() {
     }
 }
 
+/// The state only saves time: without it, or with a broken one, the same programs
+/// are built, and only from what main saved.
+#[test]
+fn a_build_reads_the_compile_state_of_main_and_can_do_without() {
+    let build = read(COVERAGE_BUILD);
+    let restore = build
+        .split("\n      - ")
+        .find(|step| step.contains("id: state\n"))
+        .expect("restore step");
+    assert_contains_all(
+        restore,
+        &[
+            "if: inputs.role == 'programs' && inputs.target-cache\n",
+            "timeout-minutes: 1\n",
+            "continue-on-error: true\n",
+            "uses: actions/cache/restore@",
+            "restore-keys: ${{ steps.main-cache-keys.outputs.compile-state }}${{ inputs.programs }}-",
+        ],
+    );
+    assert_contains_all(
+        &build,
+        &[
+            "        if: steps.state.outcome != 'skipped'\n",
+            "sha256sum --check --strict --quiet SHA256SUMS \\\n",
+            "wc -l)\" = \"$(wc -l < SHA256SUMS)\"); then\n",
+            "            rm -rf -- \"$state\"\n",
+        ],
+    );
+    let action = read(".github/actions/rust-coverage/action.yaml");
+    let programs = section(&action, "\n        compile_and_archive_programs() (");
+    let (_, again) = programs
+        .split_once("{ compile || {")
+        .expect("second build after a failed one");
+    let mut rest = again;
+    for step in [
+        "export CARGO_INCREMENTAL=0 &&",
+        "cargo clean --workspace",
+        "rm -rf -- \"$coverage_target_dir/debug/incremental\" &&",
+        "compile\n",
+    ] {
+        rest = rest
+            .split_once(step)
+            .unwrap_or_else(|| panic!("missing or misplaced {step:?}"))
+            .1;
+    }
+    for workflow in ["rust-release-assets.yaml", "after-merge.yaml"] {
+        assert!(!read(&format!(".github/workflows/{workflow}")).contains("compile-state"));
+    }
+}
+
 /// rustc uses main's compile state only for a build with the same settings.
 #[test]
 fn main_alone_saves_its_compile_state_and_compiles_like_a_pull_request() {

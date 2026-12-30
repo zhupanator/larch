@@ -19,8 +19,9 @@ mod round_files_tests {
         posting,
         publishing::establish,
         round_files::{
-            RoundLock, post_and_adopt, read_carried, round, round_adopt, round_count, round_fetch,
-            round_post, round_review, set_test_before_lock, trusted_files, write_carried,
+            RoundLock, evidence_files, post_and_adopt, read_carried, round, round_adopt,
+            round_count, round_fetch, round_post, round_review, set_test_before_lock, trusted_by,
+            trusted_files, write_carried, write_verified,
         },
         steps::{settle, waiting_add},
         waitlist::ask_once,
@@ -30,6 +31,7 @@ mod round_files_tests {
         forge::{Account, Comment, FailureKind, ForgeKind, RunForge},
         inputs::{Inputs, PrInput},
         panel_pins::Role,
+        read_evidence,
         rounds::{compose_comment, compose_protocol_two_comment, parse_comment},
         table::{StateTable, Step, StepKind, StepState},
     };
@@ -1742,6 +1744,98 @@ mod round_files_tests {
         .expect("files");
         assert_eq!(files.get(copy).map(String::as_str), Some("posted"));
         assert_eq!(reads, 3);
+    }
+
+    /// The gate's files are read again only when `lstat` shows a change (#10169):
+    /// it still sees each text larch or another program wrote, of the same size
+    /// too, and a posted text that took a copy's place between its two reads of
+    /// the list.
+    #[test]
+    fn the_gate_sees_each_change_of_the_evidence() {
+        let (world, _, _) = world(ForgeKind::GitHub);
+        let (dir, file) = (dir(&world), "findings-1-codex.md");
+        let gate = || evidence_files(&dir).expect("files").remove(file);
+        for text in ["first.", "second", "third.", "fourth"] {
+            write_verified(&dir, file, text).expect("written by larch");
+            assert_eq!(
+                [gate(), gate()],
+                [Some(text.to_owned()), Some(text.to_owned())]
+            );
+            let other = text.to_uppercase();
+            fs::write(dir.join(file), &other).expect("written by another");
+            assert_eq!(gate(), Some(other));
+        }
+        fs::remove_file(dir.join(file)).expect("removed");
+        assert_eq!(gate(), None);
+
+        write_carried(&dir, &[]).expect("empty list");
+        fs::write(dir.join(file), "copied").expect("copy");
+        assert_eq!(gate().as_deref(), Some("copied"));
+        let mut reads = 0;
+        let list = || {
+            reads += 1;
+            if reads == 2 {
+                write_verified(&dir, file, "posted").expect("posted");
+                write_carried(&dir, &[]).expect("verified");
+            }
+            read_carried(&dir)
+        };
+        let files = trusted_by(&dir, list, read_evidence).expect("files");
+        assert_eq!(files.get(file).map(String::as_str), Some("posted"));
+        assert_eq!(reads, 3);
+
+        for state in ["one", "two", "six"] {
+            world.run.write("finished", state).expect("write");
+            assert_eq!([(); 2].map(|()| world.run.read("finished")), [state; 2]);
+        }
+    }
+
+    /// Under each lock the files are read from the disk again (#10169), and the
+    /// list of carried copies always is.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_lock_taken_forgets_what_was_read_before() {
+        use crate::implement_epic_commands::{debugging, locks, recording::StateLock};
+        use larch_core::implement_epic::reread::keeps;
+
+        let (world, _, _) = world(ForgeKind::GitHub);
+        let dir = dir(&world);
+        let (file, state) = (
+            dir.join("findings-1-codex.md"),
+            world.run.dir.join("state.tsv"),
+        );
+        fs::write(&file, "text").expect("evidence");
+        write_carried(&dir, &[]).expect("empty list");
+        let other = dir.join("an-epic.write");
+        let locks: [&dyn Fn(); 5] = [
+            &|| drop(RoundLock::take(&dir, "a test", 1.0).expect("round lock")),
+            &|| drop(StateLock::take(&world.run, "a test").expect("state lock")),
+            // Taken on a thread of its own.
+            &|| drop(debugging::hold_run(&world.run).expect("ledger lock")),
+            &|| {
+                let taken = locks::try_lock(&other, &locks::write_line("a", "test", "-"));
+                assert!(taken.expect("lock"));
+            },
+            // The lock before is taken over from its dead holder.
+            &|| {
+                let dead = format!("{} a test", locks::stand_ins::gone_pid());
+                fs::write(&other, &dead).expect("dead holder");
+                let taken = locks::try_lock(&other, &locks::write_line("a", "test", "-"));
+                assert!(taken.expect("lock"));
+            },
+        ];
+        let system = nix::sys::statfs::statfs(&dir).expect("file system");
+        if system.filesystem_type_name() != "apfs" {
+            return;
+        }
+        for lock in locks {
+            evidence_files(&dir).expect("files");
+            world.run.table().expect("table");
+            assert!(keeps(&file) && keeps(&state));
+            assert!(!keeps(&dir.join("carried")));
+            lock();
+            assert!(!keeps(&file) && !keeps(&state));
+        }
     }
 
     #[test]

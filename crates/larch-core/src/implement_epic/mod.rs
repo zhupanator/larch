@@ -119,6 +119,7 @@ pub mod records;
 pub mod reformat;
 pub mod relocation;
 pub mod reports;
+pub mod reread;
 pub mod reviewed;
 pub mod rounds;
 pub mod rows;
@@ -226,7 +227,7 @@ pub fn read_evidence(path: &std::path::Path) -> Result<Option<String>, String> {
         Ok(entry) if !entry.is_file() => return Err(bad(&"it is no regular file")),
         Ok(_) => {}
     }
-    std::fs::read_to_string(path)
+    reread::read_unchanged(path)
         .map(Some)
         .map_err(|error| bad(&error))
 }

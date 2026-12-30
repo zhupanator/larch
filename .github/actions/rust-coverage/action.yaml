@@ -493,13 +493,32 @@ runs:
           environment="$(cargo llvm-cov show-env --sh)" &&
           eval "$environment" &&
           unset CARGO_LLVM_COV_SHOW_ENV &&
-          cargo nextest run "${selection[@]}" --all-features --locked \
-            --target-dir "$coverage_target_dir" --no-run &&
+          state="$HOME/.cache/larch-compile-state/incremental" &&
+          if [ "${COVERAGE_PUBLISH_STATE:-false}" != true ] && [ -d "$state" ]; then
+            mkdir -p "$coverage_target_dir/debug" &&
+            mv "$state" "$coverage_target_dir/debug/" &&
+            export CARGO_INCREMENTAL=1
+          fi &&
+          compile() {
+            cargo nextest run "${selection[@]}" --all-features --locked \
+              --target-dir "$coverage_target_dir" --no-run
+          } &&
+          { compile || {
+            # A state that came broken must not turn a good change red.
+            [ "$CARGO_INCREMENTAL" = 1 ] && [ "${COVERAGE_PUBLISH_STATE:-false}" != true ] &&
+            printf '::warning::the build with the compile state of main failed; building without it\n' &&
+            export CARGO_INCREMENTAL=0 &&
+            cargo clean --workspace --target-dir "$coverage_target_dir" &&
+            rm -rf -- "$coverage_target_dir/debug/incremental" &&
+            compile
+          }; } &&
           if [ "${COVERAGE_PUBLISH_STATE:-false}" = true ]; then
             # Not Cargo's fingerprints: with them Cargo could take an old program
             # for a new one. rustc compares what it reads by content.
             mkdir -p "$HOME/.cache/larch-compile-state" &&
-            mv "$coverage_target_dir/debug/incremental" "$HOME/.cache/larch-compile-state/"
+            mv "$coverage_target_dir/debug/incremental" "$HOME/.cache/larch-compile-state/" &&
+            cd "$HOME/.cache/larch-compile-state" &&
+            find incremental -type f -print0 | xargs -0 sha256sum > SHA256SUMS
             exit
           fi &&
           programs="$RUNNER_TEMP/rust-test-programs" &&

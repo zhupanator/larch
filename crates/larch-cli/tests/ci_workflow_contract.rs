@@ -947,14 +947,14 @@ fn a_compile_state_that_is_not_whole_is_removed() {
         ".github/actions/check-compile-state/action.yaml",
         "Remove a compile state that is not whole",
     );
-    let kept = |damage: &str| {
+    let kept = |files: u32, damage: &str| {
         let home = tempfile::tempdir().expect("directory");
         let state = home.path().join(".cache/larch-compile-state");
         fs::create_dir_all(state.join("incremental")).expect("state");
-        let make = "for i in {1..3}; do echo $i > \"incremental/a $i\"; done
+        let make = "for ((i = 1; i <= $1; i++)); do echo $i > \"incremental/a $i\"; done
             sha256sum incremental/* > SHA256SUMS";
         let made = isolated("bash", &state)
-            .args(["-ec", &format!("{make}\n{damage}")])
+            .args(["-ec", &format!("{make}\n{damage}"), "make", &files.to_string()])
             .status();
         assert!(made.expect("make").success());
         let check = isolated("bash", home.path())
@@ -964,7 +964,9 @@ fn a_compile_state_that_is_not_whole_is_removed() {
         assert!(check.expect("check").success());
         state.exists()
     };
-    assert!(kept(""));
+    assert!(kept(3, ""));
+    // One process checks a hundred files. This fault is not in the last one's.
+    assert!(!kept(101, "echo x > 'incremental/a 1'"));
     for damage in [
         "echo x > 'incremental/a 1'",
         "echo x > 'incremental/a 3'",
@@ -972,7 +974,7 @@ fn a_compile_state_that_is_not_whole_is_removed() {
         "echo x > incremental/new",
         "rm SHA256SUMS",
     ] {
-        assert!(!kept(damage), "{damage}");
+        assert!(!kept(3, damage), "{damage}");
     }
 }
 

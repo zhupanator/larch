@@ -42,6 +42,18 @@ pub const WORKFLOWS: [Workflow; 2] = [
     },
 ];
 
+/// Scans the default branch for weak code.
+///
+/// Its red is of another kind: the code works, the alert may be a false alarm that only a person can dismiss, and each
+/// run is red until then. So nobody claims it and no merge waits: it gets one
+/// ordinary issue.
+pub const SCAN: Workflow = Workflow {
+    name: "CodeQL",
+    file: "codeql.yaml",
+};
+/// The job of [`SCAN`] that fails while a new alert is open.
+pub const SCAN_JOB: &str = "findings";
+
 /// The test of a [`FailureKey`] whose job names none, and the job of one that
 /// stands for more failures than are kept.
 pub const ANY: &str = "*";
@@ -61,11 +73,13 @@ static NEXTEST: LazyLock<Regex> = LazyLock::new(|| {
     )
     .expect("nextest pattern")
 });
-/// A failed test of `cargo test`, or the target at which make stopped.
+/// A failed test of `cargo test`, the target at which make stopped, or an alert
+/// that [`SCAN_JOB`] names by its number.
 static FAILED: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
         r"^\s*test (?P<cargo>\S.*?) \.\.\. FAILED\s*$",
         r"|^make(?:\[\d+\])?: \*\*\* \[(?:[^\]]*: )?(?P<make>[^\]\s:]+)\] Error \d+\s*$",
+        r"|^##\[error\](?P<alert>new alert \d+): ",
     ))
     .expect("failed test pattern")
 });
@@ -122,7 +136,9 @@ fn failed_test(line: &str, after_summary: bool) -> Option<(String, bool)> {
         return (after_summary && !passed).then(|| (found["test"].to_owned(), true));
     }
     let found = FAILED.captures(line)?;
-    let test = found.name("cargo").or_else(|| found.name("make"))?;
+    let test = ["cargo", "make", "alert"]
+        .iter()
+        .find_map(|kind| found.name(kind))?;
     Some((test.as_str().to_owned(), false))
 }
 

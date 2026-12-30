@@ -14,7 +14,7 @@ use larch_core::{
         forge::{AccessTier, Failure, FailureKind, RunFuture},
     },
     red_main::{
-        WORKFLOWS, Workflow,
+        SCAN, WORKFLOWS, Workflow,
         claim::{ClaimWrite, Seen, StoredClaim},
         enter::{ChangeNow, FailedJob, KnownIssue, PushRun, RepairForge, Retry},
         issue::{MARKER, MAX_BODY},
@@ -54,7 +54,8 @@ impl<'a> GitHubRepair<'a> {
         format!("{}#{number}", self.project)
     }
 
-    async fn push_runs(&self) -> Result<Vec<PushRun>, Failure> {
+    /// The push runs of the default branch of each of `workflows`.
+    async fn push_runs(&self, workflows: &[Workflow]) -> Result<Vec<PushRun>, Failure> {
         let (repository, value) = self.forge.repo(self.project).await?;
         let branch = text(&value, "default_branch");
         if branch.is_empty() {
@@ -63,8 +64,8 @@ impl<'a> GitHubRepair<'a> {
         }
         let branch = encode_path_segment(&branch);
         let mut runs = Vec::new();
-        for workflow in WORKFLOWS {
-            runs.extend(self.runs_of(&repository, workflow, &branch).await?);
+        for workflow in workflows {
+            runs.extend(self.runs_of(&repository, *workflow, &branch).await?);
         }
         Ok(runs)
     }
@@ -350,7 +351,11 @@ impl RepairForge for GitHubRepair<'_> {
     }
 
     fn runs(&self) -> RunFuture<'_, Vec<PushRun>> {
-        Box::pin(self.push_runs())
+        Box::pin(self.push_runs(&WORKFLOWS))
+    }
+
+    fn scans(&self) -> RunFuture<'_, Vec<PushRun>> {
+        Box::pin(self.push_runs(&[SCAN]))
     }
 
     fn failed_jobs(&self, seen: Seen) -> RunFuture<'_, Vec<FailedJob>> {
@@ -490,6 +495,7 @@ mod tests {
     #[tokio::test]
     async fn the_other_workflows_are_read_where_there_are_any() {
         const NOTHING: &str = "/repos/o/r/actions/workflows/main-from-nothing.yaml/runs";
+        const SCANS: &str = "/repos/o/r/actions/workflows/codeql.yaml/runs";
         let list = |id, name| json!({"workflow_runs": [run(id, name, "2026-12-01T10:00:00Z")]});
         let answers = vec![
             repo(),
@@ -500,6 +506,9 @@ mod tests {
         let runs = runs.expect("runs").into_iter();
         let runs: Vec<_> = runs.map(|own| own.run.workflow_name).collect();
         assert_eq!(runs, ["CI", "Main from nothing"]);
+        let answers = vec![repo(), ("GET", SCANS, 200, list(7, "CodeQL"))];
+        let (runs, _) = ask!(answers, |own| own.scans());
+        assert_eq!(runs.expect("runs")[0].run.database_id, 7);
     }
 
     #[tokio::test]

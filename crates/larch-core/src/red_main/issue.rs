@@ -28,6 +28,8 @@ pub enum Kind {
     Emergency,
     /// It turned green without a proven repair. Nothing waits for this one.
     Unrepaired,
+    /// The scan of the default branch has new alerts. Nothing waits for them.
+    Alerts,
 }
 
 /// The first line, which finds the issue again. It holds the incident's id
@@ -43,6 +45,7 @@ pub fn title(kind: Kind, incident: &Incident) -> String {
     let start = match kind {
         Kind::Emergency => "Emergency main fix",
         Kind::Unrepaired => "[BUG] Failed on main, then green without a proven repair",
+        Kind::Alerts => "Code scanning on main",
     };
     let first = incident.failures.first().map(Failure::display);
     let mut title = format!("{start}: {}", first.unwrap_or_default());
@@ -66,6 +69,9 @@ pub const fn opening(kind: Kind) -> &'static str {
         }
         Kind::Unrepaired => {
             "This failed on the default branch, which is green again. Larch knows of no proven repair, so it may be flaky. Nobody has claimed it, and nothing waits for it.\n"
+        }
+        Kind::Alerts => {
+            "The scan of the default branch has new alerts. The log of its run links to them. What an alert says is not public, so write nothing about a real weakness here. Fix the code, or let a person with that right dismiss a false alarm with its reason. The run stays red until then. Nobody has claimed it, and nothing waits for it.\n"
         }
     }
 }

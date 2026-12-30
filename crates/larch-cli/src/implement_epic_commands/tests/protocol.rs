@@ -281,13 +281,13 @@ mod protocol_tests {
             });
         }
         pin(None);
-        fs::write(run.join("slots.tsv"), "").expect("slots");
-        fs::write(looped.join("ledger.tsv"), "").expect("ledger");
+        fs::write(run.join("transcript"), "").expect("transcript");
+        fs::write(looped.join("sessions.tsv"), "").expect("ledger");
         all(&|dir| {
             let name = if dir == run {
-                "slots.tsv"
+                "transcript"
             } else {
-                "ledger.tsv"
+                "sessions.tsv"
             };
             Err(format!(
                 "{} is of protocol 2, as its {name} shows, and lost its `protocol` file: nothing was changed. Put the file back, with the one line `2`",

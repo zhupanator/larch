@@ -253,14 +253,15 @@ For full Rust coverage shards, use the same dev skill with an explicit target
 count:
 
 ```bash
-"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" rebalance-tests run --kind rust --n-rust-shards 16
+"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" rebalance-tests run --kind rust --n-rust-shards 12
 ```
 
 Rust mode reads complete jobs-API cohorts for the configured
-`rust-full-shards` matrix. The legacy monolithic `rust-full` job is a valid
+`rust-full-shards` matrix, which runs the unit tests of `larch-cli`. The shards of
+the other two builds keep their number. The legacy monolithic `rust-full` job is a valid
 one-shard baseline. A resize updates the matrix, producer count, and
 `rust-coverage` gate's test-report count in one atomic workflow write. The
-policy job's counters remain the one additional input of the report. Verification
+counters of those other shards and of the policy job remain inputs of the report. Verification
 requires every expected shard in every dispatched run, then rejects a slowest
 shard above the approved baseline cap or `--max-rust-shard-wall-clock`
 (default 600s). Missing, skipped, duplicate, or incomplete job rows stop the

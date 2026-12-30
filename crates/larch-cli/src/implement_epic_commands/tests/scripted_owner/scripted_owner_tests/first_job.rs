@@ -726,39 +726,36 @@ fn a_post_nobody_knows_of_is_held(kind: ForgeKind) {
 /// Acceptance 3: a job cut off anywhere but at a post or in a CLI's own run goes on in
 /// another, and no CLI runs twice.
 fn a_cut_job_goes_on_with_no_second_call(kind: ForgeKind) {
-    // Each job goes on where the last was cut off, and is cut off itself. A
-    // later job's first call is Sonnet's, once Codex's is made.
+    // Each job goes on where the last was cut off, and is cut off itself, with
+    // so many CLIs of Codex and Sonnet started by then. A job's first call is
+    // Codex's also when its answer is there.
     for cuts in [
         &[
-            Cut::AtOnce,
-            Cut::Before(1),
-            Cut::Usage(1),
-            Cut::Before(1),
-            Cut::Usage(1),
+            (Cut::AtOnce, [0, 0]),
+            (Cut::Before(1), [0, 0]),
+            (Cut::Usage(1), [1, 0]),
+            (Cut::Before(2), [1, 0]),
+            (Cut::Usage(2), [1, 1]),
         ][..],
-        &[Cut::After(1), Cut::After(1)],
-        &[Cut::Before(2)],
+        &[(Cut::After(1), [1, 0]), (Cut::After(2), [1, 1])],
     ] {
         let owner = ready(kind);
-        let mut cut = cuts.iter().copied();
-        owner.jobs.cut.set(cut.next());
+        owner.jobs.cut.set(Some(cuts[0].0));
         let mut done = to_the_end(&owner);
-        for number in 2..cuts.len() + 2 {
+        for (number, (cut, [codex, sonnet])) in (2..).zip(cuts) {
+            assert_eq!(owner.jobs.cut.get(), None, "{cut:?} was not reached");
+            assert_eq!(owner.cli_calls(), [*codex, *sonnet, 0, 0], "{cut:?}");
             // The ended job's lines, once, with the way on.
-            assert_ne!(done.code, 0, "{cuts:?} {number}: {:?}", done.lines);
-            assert!(
-                last(&done.lines).starts_with("again: "),
-                "{cuts:?} {number}: {:?}",
-                done.lines
-            );
-            owner.jobs.cut.set(cut.next());
+            assert_ne!(done.code, 0, "{cut:?}: {:?}", done.lines);
+            assert!(last(&done.lines).starts_with("again: "), "{cut:?}");
+            let next = cuts.get(number - 1).map(|(cut, _)| *cut);
+            owner.jobs.cut.set(next);
             let started = owner.first(&[]);
             assert!(
                 last(&started.lines).starts_with(&format!("wait first-1-{number}\t")),
-                "{cuts:?} {number}: {:?}",
+                "{cut:?}: {:?}",
                 started.lines
             );
-            assert_eq!(owner.jobs.cut.get(), None, "{cuts:?} {number}: no cut");
             done = owner.first(&[]);
         }
         assert_eq!(done.code, 0, "{cuts:?}: {:?}", done.lines);
@@ -1520,6 +1517,19 @@ fn a_saved_answer_of_a_lost_call_is_used(kind: ForgeKind) {
 fn an_owed_answer_with_a_key_mark_is_replaced(kind: ForgeKind) {
     const FILE: &str = "findings-1-codex.md";
     let begin = ["-----BEGIN ", "PRIVATE KEY-----"].concat();
+    let owner = ready(kind);
+    owner.jobs.cut.set(Some(Cut::Unposted(1)));
+    start(&owner);
+    // Before the next call, which posts the records that it finds.
+    let earlier = owner.first_call_was_earlier();
+    owner.first(&[]);
+    let good = owner.read(FILE);
+    let marked = good.replace("X loses", &format!("X matches `{begin}` and loses"));
+    assert_ne!(marked, good);
+    owner.write(FILE, &marked);
+    let _ = fs::remove_dir_all(owner.dir.join("posting").join(FILE));
+    let before = keep(&owner, "marked");
+    let calls = fs::read(owner.bin.join("calls")).expect("calls");
     for (carried, cut) in [
         (false, None),
         (true, None),
@@ -1527,17 +1537,8 @@ fn an_owed_answer_with_a_key_mark_is_replaced(kind: ForgeKind) {
         (false, Some(Cut::Answered(1))),
         (true, Some(Cut::During(1))),
     ] {
-        let owner = ready(kind);
-        owner.jobs.cut.set(Some(Cut::Unposted(1)));
-        start(&owner);
-        // Before the next call, which posts the records that it finds.
-        let earlier = owner.first_call_was_earlier();
-        owner.first(&[]);
-        let good = owner.read(FILE);
-        let marked = good.replace("X loses", &format!("X matches `{begin}` and loses"));
-        assert_ne!(marked, good);
-        owner.write(FILE, &marked);
-        let _ = fs::remove_dir_all(owner.dir.join("posting").join(FILE));
+        put_back(&owner, &before);
+        fs::write(owner.bin.join("calls"), &calls).expect("calls");
         if carried {
             write_carried(&owner.dir, &[FILE.to_owned()]).expect("carried");
         }
@@ -1548,7 +1549,12 @@ fn an_owed_answer_with_a_key_mark_is_replaced(kind: ForgeKind) {
             "{carried} {cut:?}: {:?}",
             started.lines
         );
-        assert_eq!(owner.first_calls_records(), [earlier], "{carried} {cut:?}");
+        assert_eq!(owner.jobs.cut.get(), None, "{carried} {cut:?}");
+        assert_eq!(
+            owner.first_calls_records(),
+            [earlier.as_str()],
+            "{carried} {cut:?}"
+        );
         let mut done = owner.first(&[]);
         if cut == Some(Cut::During(1)) {
             // Whether the lost call was paid for only the owner can say.

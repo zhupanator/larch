@@ -886,11 +886,11 @@ conditional-sources = [
   "skills/implement-epic/references/v2/owner-cases.md",
 ]
 root-max-lines = 169
-root-max-tokens = 8484
-root-max-content-tokens = 8476
+root-max-tokens = 8501
+root-max-content-tokens = 8493
 closure-max-lines = 169
-closure-max-tokens = 8484
-closure-max-content-tokens = 8476
+closure-max-tokens = 8501
+closure-max-content-tokens = 8493
 conditional-max-lines = 45
 conditional-max-tokens = 1258
 conditional-max-content-tokens = 1254
@@ -903,11 +903,11 @@ roots = [
 ]
 conditional-sources = ["skills/implement-epic/references/v2/bug-report.md"]
 root-max-lines = 94
-root-max-tokens = 3074
-root-max-content-tokens = 3067
+root-max-tokens = 3095
+root-max-content-tokens = 3088
 closure-max-lines = 94
-closure-max-tokens = 3074
-closure-max-content-tokens = 3067
+closure-max-tokens = 3095
+closure-max-content-tokens = 3088
 conditional-max-lines = 19
 conditional-max-tokens = 449
 conditional-max-content-tokens = 447

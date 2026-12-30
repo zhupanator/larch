@@ -313,6 +313,10 @@ class the order asked:
 - After 10 minutes of waiting a validation counts as class 4, and after 30 minutes
   a heavy run or measurement does. So no quick run or validation that is asked later
   goes before it. Classes 1 to 3 still can.
+- While a validation waits, no heavy run or measurement follows directly on another
+  one, however long it has waited: the first validation goes before it. Clean-ups and
+  quick runs between the two don't count. The rule is new, so a request of an older
+  larch-validate can still go by the old order.
 - `make validate-wait` says the class of the request and of all that stand before it.
 - A request of a larch-validate from before the classes is passed by nobody, and
   passes nobody. So never do two run at once.
@@ -321,10 +325,13 @@ class the order asked:
 - A clone that has the classes but no turns for quick runs takes one for a
   validation.
 
-`make validate-quick` stays in the foreground. Its linters run while it waits, and a
+`make validate-quick` ends only when its run has ended, and the wait for its turn can
+take many minutes. An agent runs it as a background job, never in the foreground with a
+limit of a few minutes: the limit would end it while it waits, and its place would be
+lost. In `/implement-epic` it is a check that runs as a job. Its linters run while it waits, and a
 failed one ends it, so that it leaves the queue. It says `waiting for its turn as a
 quick run, 2 before it: ...` when that changes and once a minute, and `its turn has
-come after 95 s` before it compiles. A caller with a time limit counts from there. When
+come after 95 s` before it compiles. When
 the command is ended or killed, its worker stops what it started and leaves the queue
 within seconds. A run with nothing to compile takes no place. Never start one inside `RUN` of
 `make heavy`: each would wait for the other.

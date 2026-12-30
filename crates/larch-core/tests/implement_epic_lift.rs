@@ -1464,6 +1464,7 @@ fn left_report(lines: &[&str]) -> LiftReport {
         },
         lines: lines.iter().map(|line| (*line).to_owned()).collect(),
         left_lifted: true,
+        left_at: Some(Ok(PR.to_owned())),
         merge_failure: None,
         again: false,
     }
@@ -1498,6 +1499,45 @@ fn a_setting_left_lifted_files_an_issue_and_a_second_comments_on_it() {
     assert_eq!(issues.len(), 1, "{issues:?}");
     assert_eq!(issues[0].2.len(), 1, "one comment: {issues:?}");
     assert!(issues[0].2[0].contains("(step `s2`)"));
+}
+
+/// Its project moved while the settings were lifted, and another one has its old
+/// path when the issue is due.
+#[test]
+fn the_issue_of_a_lift_left_behind_is_filed_in_the_project_that_moved() {
+    for readable in [true, false] {
+        let world = world();
+        world.forge.state().fail_times.insert("write_approval".to_owned(), 1);
+        world.forge.state().pass_first.insert("write_approval".to_owned(), 1);
+        let forge = Arc::clone(&world.forge);
+        world.before("merge", move || {
+            move_and_reuse(&forge, "g/p", "g/new");
+            forge.add_project("g/new");
+            if !readable {
+                forge.state().failing.insert("project_by_id".to_owned());
+            }
+        });
+        let report = world.lift();
+        assert!(report.left_lifted, "{report:?}");
+        assert_eq!(world.forge.state().lift_projects["g/new"].settings[0].value, "0");
+        let (line, unfiled) =
+            block_on(end_left_lifted(&*world.forge, "s1", PR, &report)).expect("left");
+        let state = world.forge.state();
+        let issues: Vec<_> = state.issues.keys().cloned().collect();
+        drop(state);
+        assert!(filed(&world, SETTING_TITLE).is_empty(), "the other project: {issues:?}");
+        if readable {
+            assert!(line.starts_with("blocked left-lifted g/new!12: rule Security 0 "), "{line}");
+            assert!(line.contains("; issue https://forge.test/g/new#"), "{line}");
+            assert_eq!((issues.len(), unfiled), (1, None), "{issues:?}");
+        } else {
+            assert!(line.starts_with("blocked left-lifted !12: rule Security 0 "), "{line}");
+            assert!(line.ends_with("; issue not filed"), "{line}");
+            assert!(issues.is_empty(), "{issues:?}");
+            let why = unfiled.expect("a reason");
+            assert!(why.starts_with("the MR's project isn't known: project 42 on "), "{why}");
+        }
+    }
 }
 
 #[test]

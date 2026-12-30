@@ -159,6 +159,10 @@ pub fn known<T>(figure: Option<T>, form: impl FnOnce(T) -> String) -> String {
 /// `text` on one line, its tabs and line breaks as spaces.
 #[must_use]
 pub fn fold(text: &str) -> String {
+    // Nearly every cell has none, and one character is a fast search.
+    if !['\n', '\r', '\t'].iter().any(|&end| text.contains(end)) {
+        return text.to_owned();
+    }
     text.replace("\r\n", " ").replace(['\n', '\r', '\t'], " ")
 }
 

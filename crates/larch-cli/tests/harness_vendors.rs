@@ -3,10 +3,9 @@
 use larch_core::{VendorProgram, account_vendor};
 use std::{
     collections::BTreeSet,
-    env, fs,
+    fs,
     path::{Path, PathBuf},
     process::Command,
-    thread,
 };
 
 /// The harnesses that run a larch command which can start a vendor.
@@ -15,6 +14,8 @@ const HARNESSES: [&str; 3] = [
     "scripts/test-prompt-template-invariants.sh",
     "scripts/test-token-vendor-scrapers.sh",
 ];
+
+const NO_VENDOR: &str = "crates/larch-test-support/isolation/no-vendor.sh";
 
 /// What such a command looks like after `larch.sh`.
 const VENDOR_COMMANDS: [&str; 5] = [
@@ -49,39 +50,55 @@ fn vendor_names() -> BTreeSet<&'static str> {
     .collect()
 }
 
-/// The harnesses share nothing, so they run side by side.
+/// Each harness runs with the others in `make test-harnesses`, through
+/// `no-vendor.sh`, which fails when it starts an installed vendor.
 #[test]
-fn the_harnesses_start_no_installed_vendor() {
-    thread::scope(|scope| {
-        for harness in HARNESSES {
-            scope.spawn(|| starts_no_installed_vendor(harness));
-        }
-    });
+fn each_harness_runs_where_a_started_vendor_is_found() {
+    let makefile = fs::read_to_string(repository().join("Makefile")).expect("Makefile");
+    let all = makefile
+        .lines()
+        .filter(|line| line.starts_with("test-harnesses-"))
+        .flat_map(str::split_whitespace)
+        .collect::<BTreeSet<_>>();
+    for harness in HARNESSES {
+        let runs = makefile
+            .lines()
+            .zip(makefile.lines().skip(1))
+            .filter(|(_, line)| line.contains(harness) && !line.trim_start().starts_with('#'))
+            .collect::<Vec<_>>();
+        let [(rule, recipe)] = runs[..] else {
+            panic!("{harness} runs elsewhere too: {runs:?}")
+        };
+        assert!(
+            recipe.ends_with(&format!(
+                " env LARCH_BINARY=\"$(HARNESS_LARCH)\" {NO_VENDOR} bash {harness}"
+            )),
+            "{recipe}"
+        );
+        let (target, _) = rule.split_once(':').expect("a rule");
+        assert!(all.contains(target), "{target}");
+    }
 }
 
-fn starts_no_installed_vendor(harness: &str) {
-    let installed = tempfile::tempdir().expect("directory");
-    let started = installed.path().join("started");
+#[test]
+fn a_started_vendor_fails_its_harness() {
+    let run = |script: &str| {
+        let output = Command::new(repository().join(NO_VENDOR))
+            .args(["sh", "-c", script])
+            .output()
+            .expect("a run");
+        let said = String::from_utf8_lossy(&output.stderr).into_owned();
+        (output.status.code(), said)
+    };
     for name in vendor_names() {
-        let program = installed.path().join(name);
-        let script = format!("#!/bin/sh\necho \"$0 $*\" >> '{}'\n", started.display());
-        larch_test_support::write_program(&program, &script);
+        let (code, said) = run(&format!("{name} --version; exit 0"));
+        assert_eq!(code, Some(1), "{name}: {said}");
+        assert!(said.ends_with(&format!(":\n{name} --version\n")), "{said}");
     }
-    let path = env::var("PATH").expect("PATH");
-    let output = Command::new("bash")
-        .arg(repository().join(harness))
-        .env("PATH", format!("{}:{path}", installed.path().display()))
-        .env("LARCH_BINARY", env!("CARGO_BIN_EXE_larch"))
-        .output()
-        .expect("a run");
-    let started = fs::read_to_string(&started).unwrap_or_default();
-    assert_eq!(started, "", "{harness} started an installed vendor");
-    assert!(
-        output.status.success(),
-        "{harness}: {}\n{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
+    let (code, said) = run("codex exec; exit 143");
+    assert_eq!(code, Some(143), "{said}");
+    assert!(said.contains("started an installed vendor"), "{said}");
+    assert_eq!(run("exit 3"), (Some(3), String::new()));
 }
 
 #[test]
@@ -105,7 +122,11 @@ fn every_harness_that_can_start_a_vendor_is_checked_above() {
         .map(|path| path.strip_prefix(&root).expect("inside").to_path_buf())
         .collect::<Vec<_>>();
     found.sort();
-    assert_eq!(found, HARNESSES.map(PathBuf::from), "add the harness above and isolate it");
+    assert_eq!(
+        found,
+        HARNESSES.map(PathBuf::from),
+        "add the harness above, isolate it, and run it through no-vendor.sh"
+    );
 }
 
 fn is_harness(path: &Path) -> bool {

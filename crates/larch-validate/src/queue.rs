@@ -14,7 +14,12 @@
 //! - `class`: its `Class` as a number, and when it was asked. A request without it is
 //!   of an older larch-validate, which starts once every one asked before has ended.
 //! - `began`: its turn has come, so its commit stays.
+//! - `alternates`: its larch-validate puts it before a heavy run that
+//!   would follow on another.
 //! - `progress`, `logs/`, `children`, `deadlines/`, `keep/`: see their writers.
+//!
+//! `last-turn` beside `requests/` says whether the last turn was that of a heavy run.
+//! Clean-ups and quick runs leave it as it is.
 
 use std::fs::{self, File, TryLockError};
 use std::io::ErrorKind;
@@ -305,6 +310,7 @@ impl Queue {
         let request = Request::at(directory).ok_or("a request without a number")?;
         let alive =
             try_lock(&request.path("alive"))?.ok_or("another worker has the new request")?;
+        write_whole(&request.path("alternates"), "")?;
         request.write_class(class, now)?;
         Ok((request, alive))
     }
@@ -396,6 +402,23 @@ impl Queue {
             return Ok(Turn::Left(left));
         }
         line.sort_by_key(|(place, ..)| *place);
+        // While a validation waits, no heavy run follows on another. Only the first of
+        // them has to know this: whoever stood before that heavy run stays there. With
+        // an older one, or a request without a class between, it and the heavy run would
+        // wait for each other.
+        let first = |class| {
+            line.iter().position(|((waits, ..), one, _)| {
+                *waits && one.class().is_some_and(|(of, _)| of == class)
+            })
+        };
+        if fs::read_to_string(self.root.join("last-turn")).is_ok_and(|last| last == "heavy")
+            && let (Some(heavy), Some(validation)) = (first(Class::Heavy), first(Class::Validation))
+            && heavy < validation
+            && line[heavy].0.1 == line[validation].0.1
+            && line[validation].1.path("alternates").exists()
+        {
+            line[heavy..=validation].rotate_right(1);
+        }
         let mine = line.iter().position(|(_, one, _)| *one == me);
         let before = &line[..mine.ok_or("the worker does not hold its lock")?];
         let shares = me.is_quick()
@@ -404,6 +427,13 @@ impl Queue {
                 .iter()
                 .all(|((waits, ..), one, _)| !waits && one.is_quick());
         if before.is_empty() || shares {
+            // A clean-up is short, and up to four quick runs begin in any order.
+            match me.class() {
+                Some((Class::CleanUp, _)) => {}
+                _ if me.is_quick() => {}
+                Some((Class::Heavy, _)) => write_whole(&self.root.join("last-turn"), "heavy")?,
+                _ => write_whole(&self.root.join("last-turn"), "validation")?,
+            }
             write_whole(&me.path("began"), "")?;
             return Ok(Turn::Begun(me.identity));
         }
@@ -509,6 +539,67 @@ mod tests {
         assert_eq!(run.class(), Some((Class::Quick, 7)));
         let (other, _other_alive) = add(&queue, Class::Validation, 7);
         assert_eq!(other.class(), Some((Class::Validation, 7)));
+    }
+
+    /// The heavy runs of an evening waited over half an hour, and then all of them went
+    /// before the validations, one after the other.
+    #[test]
+    fn no_heavy_run_follows_on_another_while_a_validation_waits() {
+        let (_home, queue) = queue();
+        let (begun, begun_alive) = add(&queue, Class::Heavy, 0);
+        assert!(begins(&queue, &begun, 0));
+        let heavy: Vec<_> = (0..2).map(|_| add(&queue, Class::Heavy, 0)).collect();
+        let now = HEAVY_WAITS_S;
+        let (first, _first_alive) = add(&queue, Class::Validation, now);
+        let (second, _second_alive) = add(&queue, Class::Validation, now);
+        let (run, _run_alive) = quick(&queue, Class::Quick, now);
+        begun.end("PASS\n").expect("end");
+        drop(begun_alive);
+        // More clean-ups than ended requests are kept.
+        for _ in 0..=KEPT + 1 {
+            let (clean, _clean_alive) = add(&queue, Class::CleanUp, now);
+            assert!(begins(&queue, &clean, now));
+            clean.end("PASS\n").expect("end");
+        }
+        assert!(!begun.directory.exists(), "its result is no longer kept");
+        for (one, _) in &heavy {
+            assert!(waits(&queue, one, now), "a clean-up is no turn");
+        }
+        assert!(
+            waits(&queue, &run, now),
+            "it was asked after the heavy runs"
+        );
+        assert!(begins(&queue, &first, now));
+        first.end("PASS\n").expect("end");
+        assert!(
+            waits(&queue, &second, now),
+            "the heavy run has its turn too"
+        );
+        assert!(begins(&queue, &heavy[0].0, now));
+        heavy[0].0.end("PASS\n").expect("end");
+        assert!(waits(&queue, &heavy[1].0, now));
+        assert!(begins(&queue, &second, now));
+        second.end("PASS\n").expect("end");
+        assert!(begins(&queue, &heavy[1].0, now));
+    }
+
+    /// Such a validation waits for a heavy run that has waited long, and a request
+    /// without a class waits for all that were asked before it. If the heavy run waited
+    /// for them, the queue would stand still.
+    #[test]
+    fn a_heavy_run_waits_for_nothing_that_waits_for_it() {
+        for older in ["alternates", "class"] {
+            let (_home, queue) = queue();
+            let (first, _first_alive) = add(&queue, Class::Heavy, 0);
+            assert!(begins(&queue, &first, 0));
+            let (next, _next_alive) = add(&queue, Class::Heavy, 0);
+            let (old, _old_alive) = add(&queue, Class::Validation, HEAVY_WAITS_S);
+            let (new, _new_alive) = add(&queue, Class::Validation, HEAVY_WAITS_S);
+            fs::remove_file(old.path(older)).expect("of an older larch-validate");
+            first.end("PASS\n").expect("end");
+            assert!(waits(&queue, &new, HEAVY_WAITS_S), "{older}");
+            assert!(begins(&queue, &next, HEAVY_WAITS_S), "{older}");
+        }
     }
 
     /// Many agents ask for quick runs, and nobody reads their results here.

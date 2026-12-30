@@ -217,6 +217,9 @@ pub enum RuleDispatchPriority {
     Early,
 }
 
+/// Reads the facts of a rule from the files of one part of the repository.
+pub type Preparation = fn(&Repository);
+
 /// A larch policy rule.
 pub trait Rule: Sync {
     /// Return the unique command-line rule name.
@@ -242,6 +245,16 @@ pub trait Rule: Sync {
     /// files or a missing file that is reported once rules this out.
     fn checks_each_file_alone(&self) -> bool {
         false
+    }
+
+    /// For a rule that compares files: what reads its facts from each file that a
+    /// part of the repository lists, into `Repository::file_fact`.
+    ///
+    /// The runner calls it for the parts, beside the rules that check each file
+    /// alone, so that they share one parse. [`Self::check`] asks for the same facts
+    /// and reads those that are missing, so its result doesn't depend on this.
+    fn preparation(&self) -> Option<Preparation> {
+        None
     }
 
     /// Check one validated repository snapshot.
@@ -363,7 +376,8 @@ pub fn run<'rule>(
 enum Task {
     /// One rule for the whole repository.
     Rule(usize),
-    /// Every rule that checks each file alone, for one part of the repository.
+    /// Every rule that checks each file alone, and every preparation, for one part
+    /// of the repository.
     Part(usize),
 }
 
@@ -381,22 +395,32 @@ fn run_rules(repository: &Repository, rules: &[&dyn Rule]) -> Vec<CompletedRule>
     let alone: Vec<usize> = (0..rules.len())
         .filter(|index| rules[*index].checks_each_file_alone())
         .collect();
-    let parts = if alone.is_empty() {
+    let prepared: Vec<(usize, Preparation)> = rules
+        .iter()
+        .enumerate()
+        .filter_map(|(index, rule)| Some((index, rule.preparation()?)))
+        .collect();
+    let is_prepared = |index: &usize| prepared.iter().any(|(rule, _)| rule == index);
+    let parts = if alone.is_empty() && prepared.is_empty() {
         Vec::new()
     } else {
         repository.parts(PART_BYTES)
     };
-    let schedule: Vec<Task> = schedule_rule_indices(rules)
+    let (last, first): (Vec<usize>, Vec<usize>) = schedule_rule_indices(rules)
         .into_iter()
         .filter(|index| !alone.contains(index))
+        .partition(is_prepared);
+    let schedule: Vec<Task> = first
+        .into_iter()
         .map(Task::Rule)
         .chain((0..parts.len()).map(Task::Part))
+        .chain(last.into_iter().map(Task::Rule))
         .collect();
     let next = AtomicUsize::new(0);
     let completed = Mutex::new(Vec::new());
-    let check = |index: usize, part: usize, repository: &Repository| {
+    let timed = |index: usize, part: usize, work: &dyn Fn() -> Result<RuleOutput, LintError>| {
         let started = Instant::now();
-        let result = rules[index].check(repository);
+        let result = work();
         completed
             .lock()
             .expect("rule completion lock is not poisoned")
@@ -413,12 +437,18 @@ fn run_rules(repository: &Repository, rules: &[&dyn Rule]) -> Vec<CompletedRule>
                 while let Some(task) = schedule.get(next.fetch_add(1, Ordering::Relaxed)) {
                     match task {
                         Task::Rule(index) => {
-                            check(*index, 0, repository);
+                            timed(*index, 0, &|| rules[*index].check(repository));
                             forget_spans();
                         }
                         Task::Part(part) => parse_each_file_once(|| {
                             for index in &alone {
-                                check(*index, *part, &parts[*part]);
+                                timed(*index, *part, &|| rules[*index].check(&parts[*part]));
+                            }
+                            for (index, prepare) in &prepared {
+                                timed(*index, *part, &|| {
+                                    prepare(&parts[*part]);
+                                    Ok(RuleOutput::clean())
+                                });
                             }
                         }),
                     }
@@ -542,7 +572,10 @@ pub fn render_error(error: &LintError, output: &mut impl std::io::Write) -> Exit
 
 #[cfg(test)]
 mod tests {
-    use std::path::{Path, PathBuf};
+    use std::{
+        path::{Path, PathBuf},
+        sync::atomic::{AtomicUsize, Ordering},
+    };
 
     use super::{Finding, LintError, Rule, RuleDispatchPriority, RuleOutput, RuleRegistry};
     use crate::repository::{Git, Repository};
@@ -706,6 +739,78 @@ mod tests {
         let errors = &["c.rs", "a.rs"];
         assert_eq!(run(true, errors), Err(LintError::new("c.rs fails")));
         assert_eq!(run(true, errors), run(false, errors));
+    }
+
+    /// Counts the items of all files, and how often it read a file for that.
+    struct CountedItems;
+
+    static ITEM_READS: AtomicUsize = AtomicUsize::new(0);
+    static PREPARED_PARTS: AtomicUsize = AtomicUsize::new(0);
+
+    fn items(repository: &Repository) -> Result<usize, LintError> {
+        let mut count = 0;
+        for path in repository.paths() {
+            count += *repository.file_fact(path, || {
+                ITEM_READS.fetch_add(1, Ordering::Relaxed);
+                let read = RustSyntax::parse(path.as_str(), &repository.read_utf8(path)?)?;
+                Ok(read.file().items.len())
+            })?;
+        }
+        Ok(count)
+    }
+
+    impl Rule for CountedItems {
+        fn name(&self) -> &'static str {
+            "counted-items"
+        }
+
+        fn description(&self) -> &'static str {
+            "fixture rule that compares files"
+        }
+
+        fn preparation(&self) -> Option<fn(&Repository)> {
+            Some(|part| {
+                assert_eq!(part.paths().len(), 1);
+                let _ = items(part);
+                PREPARED_PARTS.fetch_add(1, Ordering::Relaxed);
+            })
+        }
+
+        fn check(&self, repository: &Repository) -> Result<RuleOutput, LintError> {
+            let message = format!("{} items", items(repository)?);
+            Ok(RuleOutput::from_findings(vec![Finding::new(
+                "all", 1, message,
+            )]))
+        }
+    }
+
+    #[test]
+    fn a_prepared_rule_sees_the_whole_repository_and_reads_each_file_once() {
+        let temporary = tempfile::tempdir().expect("tempdir");
+        let write = |name: &str, start: &str| {
+            let source = format!("{start}//{}\n", "x".repeat(super::PART_BYTES));
+            std::fs::write(temporary.path().join(name), source).expect("write fixture");
+        };
+        write("a.rs", "mod m;\n");
+        write("b.rs", "mod m;\nmod n;\n");
+        write("c.rs", "mod m;\n");
+        let git = ThreeFiles(temporary.path().to_path_buf());
+        let run = || {
+            let repository = Repository::discover(&git, temporary.path()).expect("discover");
+            super::run(&repository, [&CountedItems as &dyn Rule])
+        };
+
+        let report = run().expect("report");
+        assert_eq!(report.findings(), [Finding::new("all", 1, "4 items")]);
+        assert_eq!(report.rule_timings().len(), 1);
+        assert_eq!(ITEM_READS.load(Ordering::Relaxed), 3);
+        assert_eq!(PREPARED_PARTS.load(Ordering::Relaxed), 3);
+
+        // A file that fails fails the rule, and the first one names the error.
+        write("b.rs", "mod {\n");
+        write("c.rs", "mod {\n");
+        let error = run().expect_err("broken files").to_string();
+        assert!(error.starts_with("b.rs: "), "{error}");
     }
 
     struct ThreeFiles(PathBuf);

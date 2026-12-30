@@ -45,6 +45,8 @@ pub const TERMINATE_CONFIRM_TIMEOUT: Duration = Duration::from_secs(5);
 pub const ENV_TEST_PATIENCE_S: &str = "LARCH_TEST_PATIENCE_S";
 /// Delay between process-group absence probes after signaling.
 pub const TERMINATE_CONFIRM_POLL: Duration = Duration::from_millis(50);
+/// How often a wait for the end of known processes asks the kernel for them.
+const END_POLL: Duration = Duration::from_millis(5);
 
 /// Design Step 3 loop identity sidecar basename.
 pub const DESIGN_STEP3_LOOP_IDENTITY_FILE: &str = ".step3-loop-identity.json";
@@ -1397,8 +1399,38 @@ pub fn confirm_process_group_absent_by(
                 validation: last,
             };
         }
-        host.sleep(TERMINATE_CONFIRM_POLL);
+        let poll = host.monotonic_now().saturating_add(TERMINATE_CONFIRM_POLL);
+        let known = if last.ok {
+            vec![vec![recorded.pid]]
+        } else {
+            Vec::new()
+        };
+        rest_until_gone(host, &known, poll);
         last = validate_process_identity_with_policy(host, recorded, policy);
+    }
+}
+
+/// Sleep until `end`, or until the kernel says that nobody of one of `groups` is there:
+/// whether that ended the sleep. An ended process may have left children: this proves
+/// no absence, it only tells when to look for it.
+fn rest_until_gone(host: &dyn ProcessIdentityHost, groups: &[Vec<i32>], end: Duration) -> bool {
+    loop {
+        let left = end.saturating_sub(host.monotonic_now());
+        if left.is_zero() {
+            return false;
+        }
+        host.sleep(if groups.is_empty() {
+            left
+        } else {
+            left.min(END_POLL)
+        });
+        let is_gone = |pid: &i32| {
+            host.probe_process_birth_identity(*pid) == ProcessBirthIdentityProbeOutput::Missing
+                || host.process_is_zombie(*pid)
+        };
+        if groups.iter().any(|group| group.iter().all(is_gone)) {
+            return true;
+        }
     }
 }
 

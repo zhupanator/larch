@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use std::pin::Pin;
 
 use super::disk;
+use super::left::LeftBehind;
 use super::{
     ApprovalsLock, INTERRUPTED, LiftPlace, LiftSettings, LiftState, Outcome, PausedMr,
     RecordedSetting, ReportLine, RestoreWord, SettingRestore, Stop, cap, count_lift, first_note,
@@ -534,6 +535,12 @@ impl Lifting<'_, '_> {
         left
     }
 
+    /// The MR by the path that its project has now.
+    async fn present_change(&self) -> Result<String, String> {
+        let project = present_path(self.run.lift, &self.state).await?;
+        Ok(format!("{project}!{}", self.iid))
+    }
+
     /// Whether no setting was changed: the window opens before the first write.
     const fn lifted_nothing(&self) -> bool {
         self.state.window_opened.is_none() || self.untouched.len() == self.state.settings.len()
@@ -942,13 +949,18 @@ pub async fn merge_lifting_approval(run: &LiftRun<'_>, request: &LiftRequest<'_>
             None,
         ),
     };
-    LiftReport {
+    let mut report = LiftReport {
         result,
         lines: texts(&lines),
         left_lifted: left,
+        left_at: None,
         merge_failure,
         again,
+    };
+    if LeftBehind::of(&report).is_some() {
+        report.left_at = Some(lifting.present_change().await);
     }
+    report
 }
 
 /// What `approvals restore` did for one state file: its word and its lines.
@@ -1039,11 +1051,7 @@ pub async fn restore_state(run: &LiftRun<'_>, path: &Path) -> Result<Restored, S
     }
     if left {
         // Its project may have moved again, and the report names the MR.
-        let now = present_path(run.lift, &lifting.state).await;
-        lifting.change = now.map_or_else(
-            |_| String::new(),
-            |project| format!("{project}!{}", lifting.iid),
-        );
+        lifting.change = lifting.present_change().await.unwrap_or_default();
         let paused: Vec<u64> = lifting
             .state
             .outstanding_paused()
@@ -1077,12 +1085,13 @@ pub async fn recover(run: &LiftRun<'_>, change: &str) -> Recovery {
     match restore_project(run, change, &mut lines).await {
         Ok(None) => Recovery::Clear(lines),
         Ok(Some(change)) => Recovery::Left {
-            change,
             report: LiftReport {
                 lines,
                 left_lifted: true,
+                left_at: Some(Ok(change.clone())),
                 ..LiftReport::none("left lifted by an earlier run")
             },
+            change,
         },
         Err(why) => Recovery::Unknown { lines, why },
     }

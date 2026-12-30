@@ -29,7 +29,8 @@ others; Apple has not confirmed it (#10207).
 - It takes its turn in the queue of `make validate`, so one heavy thing runs on
   the Mac at a time, over all clones and sessions. Without `CLEAN=1` it goes after
   the validations and quick runs, and after 30 minutes of waiting no later one goes
-  before it, but for the urgent ones. See [the
+  before it, but for the urgent ones, and a validation if the last turn was a heavy
+  run's. See [the
   order](validate.md#one-at-a-time).
 - It starts nothing when `fseventsd` has 200 MB of resident memory (RSS) or more,
   or 80 million context switches since it started, or can't be read. It says

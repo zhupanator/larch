@@ -78,7 +78,7 @@ impl Panel {
     /// `home/variables`.
     fn fake(&self, name: &str, branches: &[(&str, &str)]) {
         let mut body = format!(
-            "#!/bin/sh\necho \"{name} $*\" >> \"$HOME/calls\"\necho \"{name}\" $(env | cut -d= -f1 | sort) >> \"$HOME/variables\"\ncase \"$1 $2\" in\n"
+            "#!/bin/bash\necho \"{name} $*\" >> \"$HOME/calls\"\necho \"{name}\" $(compgen -e) >> \"$HOME/variables\"\ncase \"$1 $2\" in\n"
         );
         for (arguments, script) in branches {
             let _ = write!(body, "\"{arguments}\")\n{script}\n;;\n");
@@ -484,20 +484,19 @@ fn all_recorded_and_gone(panel: &Panel, status: &str, names: &[&str]) -> bool {
     all
 }
 
-/// Probe a Codex whose status is `status` with limits of 2 seconds and more,
+/// Probe a Codex whose status is `status` with limits of half a second and more,
 /// until it has recorded each of `names` within one. On a loaded machine the
 /// limit can come before the fake is up: that probe proves no kill, so another
 /// is made with twice the time. The processes any probe recorded must be gone,
 /// and the next CLI probed all the same.
 fn assert_cut_off(status: &str, names: &[&str]) {
-    for seconds in [2, 4, 8, 16, 32, 64] {
+    for limit in ["0.5", "1", "2", "4", "8", "16", "32", "64"] {
         let panel = Panel::new();
         panel.codex(status, CODEX_MODELS);
         panel.warm();
-        let limit = seconds.to_string();
         let started = Instant::now();
         let (code, lines, _) = panel.run(&[
-            ("LARCH_IMPLEMENT_EPIC_PROBE_SECONDS", &limit),
+            ("LARCH_IMPLEMENT_EPIC_PROBE_SECONDS", limit),
             ("LARCH_IMPLEMENT_EPIC_GRACE_SECONDS", "0.2"),
         ]);
         let elapsed = started.elapsed();
@@ -505,7 +504,7 @@ fn assert_cut_off(status: &str, names: &[&str]) {
         // Well before the sleeps end on their own.
         assert!(elapsed < Duration::from_secs(400));
         let line =
-            format!("reviewer codex unavailable codex login status timed out after {seconds}s");
+            format!("reviewer codex unavailable codex login status timed out after {limit}s");
         assert_eq!((code, &lines[0]), (0, &line), "{status}");
         let late = lines[1..].iter().any(|line| line.contains("timed out"));
         if !all_recorded || late {

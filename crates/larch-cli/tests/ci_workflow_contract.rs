@@ -848,7 +848,7 @@ fn clippy_runs(
     if with_state {
         fs::create_dir_all(root.join(".cache/larch-compile-state/incremental/old")).expect("state");
     }
-    executable(
+    larch_test_support::write_program(
         &bin.join("make"),
         &format!(
             "#!/bin/bash\necho \"$CARGO_INCREMENTAL ${{RUSTC_WRAPPER:+parallel }}$(ls target/debug/incremental 2>/dev/null || true)\" >> runs\n\
@@ -856,17 +856,17 @@ fn clippy_runs(
              [ \"$(wc -l < runs)\" -gt {failures} ]\n"
         ),
     );
-    executable(
+    larch_test_support::write_program(
         &bin.join("cargo"),
         "#!/bin/bash\n[ \"$*\" = 'clean --workspace' ]\n",
     );
-    executable(
+    larch_test_support::write_program(
         &bin.join("clippy-driver"),
         "#!/bin/bash\necho \"${RUSTC_BOOTSTRAP-stable} $*\" >> driver\n\
          [ -f target ] || { mkdir -p target/debug/incremental && echo new > target/debug/incremental/new; }\n",
     );
     // macOS has none.
-    executable(&bin.join("timeout"), "#!/bin/bash\nshift 2\nexec \"$@\"\n");
+    larch_test_support::write_program(&bin.join("timeout"), "#!/bin/bash\nshift 2\nexec \"$@\"\n");
     let path = std::env::var_os("PATH").expect("PATH");
     let paths = std::iter::once(bin).chain(std::env::split_paths(&path));
     let script = step_script(
@@ -1350,12 +1350,6 @@ fn isolated(program: &str, directory: &Path) -> std::process::Command {
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_NOSYSTEM", "1");
     command
-}
-
-fn executable(program: &Path, text: &str) {
-    fs::write(program, text).expect("program");
-    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
-    fs::set_permissions(program, mode).expect("mode");
 }
 
 fn git(directory: &Path, arguments: &[&str]) -> String {
@@ -2443,7 +2437,7 @@ fn the_toolchain_is_installed_beside_other_steps() {
         ("cargo", ""),
         ("timeout", "shift 2; exec \"$@\""),
     ] {
-        executable(
+        larch_test_support::write_program(
             &bin.join(name),
             &format!("#!/bin/sh\necho {name} $* >> calls\n{does}\n"),
         );
@@ -2861,7 +2855,7 @@ fn a_new_code_scanning_alert_turns_main_red() {
         let directory = tempfile::tempdir().expect("directory");
         let root = directory.path();
         fs::write(root.join("answer"), pages).expect("answer");
-        executable(
+        larch_test_support::write_program(
             &root.join("gh"),
             &format!(
                 "#!/bin/bash\n\

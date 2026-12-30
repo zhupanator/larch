@@ -846,3 +846,4 @@ mod tests {
         assert_eq!(example::echo("library wiring"), "library wiring");
     }
 }
+// For a measurement: makes every program new.

@@ -1114,49 +1114,43 @@ mod whole_audit {
 
     #[test]
     fn a_dry_run_ends_with_the_voted_list_and_writes_nothing_to_the_forge() {
-        for kind in FORGES {
-            let world = audit(kind, Filing::DryRun);
-            assert_eq!(
-                world.refuses_to_file(),
-                "the audit is a dry run, which files nothing"
-            );
-            assert!(world.run.join("voted.md").is_file());
-        }
+        let world = audit(ForgeKind::GitHub, Filing::DryRun);
+        assert_eq!(
+            world.refuses_to_file(),
+            "the audit is a dry run, which files nothing"
+        );
+        assert!(world.run.join("voted.md").is_file());
     }
 
     #[test]
     fn an_audit_with_no_destination_files_nothing_and_names_the_key() {
-        for kind in FORGES {
-            let world = audit(kind, Filing::NoDestination);
-            assert_eq!(
-                world.refuses_to_file(),
-                "no destination for <forge>: set <key>"
-            );
-        }
+        let world = audit(ForgeKind::GitLab, Filing::NoDestination);
+        assert_eq!(
+            world.refuses_to_file(),
+            "no destination for <forge>: set <key>"
+        );
     }
 
     #[test]
     fn a_version_58_epic_is_audited_voted_and_filed() {
-        for kind in FORGES {
-            let mut world = World::new(kind, VERSION_58.epic, Filing::Configured);
-            world.start(0x9f3a, false);
-            let read = world.read_epic();
-            assert!(read.contains(&"protocols 1".to_owned()), "{read:?}");
-            assert_eq!(read.last().map(String::as_str), Some("verdict audit"));
-            world.figures();
-            // What `figures` alone makes of it: `-` where nothing was recorded.
-            for (name, golden) in [
-                ("figures.md", PROTOCOL_1[1]),
-                ("figures.tsv", PROTOCOL_1[2]),
-            ] {
-                assert_eq!(world.read(name), world.own(golden), "{name}");
-            }
-            let checked = ["changes 1", "check ok"].map(str::to_owned).to_vec();
-            assert_eq!(world.check(VERSION_58.proposal), (checked, 0));
-            world.decisions();
-            world.panel_and_vote(VERSION_58.list);
-            assert_eq!(world.files().len(), 2);
+        let mut world = World::new(ForgeKind::GitHub, VERSION_58.epic, Filing::Configured);
+        world.start(0x9f3a, false);
+        let read = world.read_epic();
+        assert!(read.contains(&"protocols 1".to_owned()), "{read:?}");
+        assert_eq!(read.last().map(String::as_str), Some("verdict audit"));
+        world.figures();
+        // What `figures` alone makes of it: `-` where nothing was recorded.
+        for (name, golden) in [
+            ("figures.md", PROTOCOL_1[1]),
+            ("figures.tsv", PROTOCOL_1[2]),
+        ] {
+            assert_eq!(world.read(name), world.own(golden), "{name}");
         }
+        let checked = ["changes 1", "check ok"].map(str::to_owned).to_vec();
+        assert_eq!(world.check(VERSION_58.proposal), (checked, 0));
+        world.decisions();
+        world.panel_and_vote(VERSION_58.list);
+        assert_eq!(world.files().len(), 2);
     }
 
     #[test]

@@ -239,7 +239,6 @@ larch-cli/integration	release_assets::the_bootstrap_installs_only_releases_of_th
 larch-cli/integration	release_assets::validate_rejects_malformed_manifest_records_and_non_ascii_checksums	github	1.06 s from start to end, seven others beside it
 larch-cli/integration	release_assets::validate_rejects_manifest_checksum_and_extra_assets	github	1.05 s from start to end, seven others beside it
 larch-cli/integration	release_driver_checkout::a_candidate_without_its_baseline_or_source_is_not_begun	github	2.64 s from start to end, seven others beside it
-larch-cli/integration	release_driver_checkout::a_failed_build_leaves_no_driver_to_run	mac	a likely mistake: the fixture of a release
 larch-cli/integration	release_driver_checkout::a_failed_ci_wait_does_not_reach_the_merge	github	3.68 s from start to end, seven others beside it
 larch-cli/integration	release_driver_checkout::a_failed_copy_leaves_no_complete_record_of_an_abandoned_candidate	github	3.36 s from start to end, seven others beside it
 larch-cli/integration	release_driver_checkout::a_failed_stage_does_not_reach_the_asset_job	github	3.83 s from start to end, seven others beside it
@@ -252,9 +251,11 @@ larch-cli/integration	release_driver_checkout::a_resumed_release_rebuilds_the_dr
 larch-cli/integration	release_driver_checkout::an_earlier_candidate_and_its_record_are_left_alone	github	1.65 s from start to end, seven others beside it
 larch-cli/integration	release_driver_checkout::an_empty_baseline_stages_nothing_and_leaves_no_earlier_stage	github	1.91 s from start to end, seven others beside it
 larch-cli/integration	release_driver_checkout::approval_is_skipped_only_when_the_arguments_say_so	github	4.32 s from start to end, seven others beside it
-larch-cli/integration	release_driver_checkout::cleanup_handles_a_vanished_worktree_and_keeps_uncommitted_work	github	4.31 s from start to end, seven others beside it
+larch-cli/integration	release_driver_checkout::cleanup_handles_a_vanished_worktree	github	4.31 s from start to end, seven others beside it
+larch-cli/integration	release_driver_checkout::cleanup_keeps_uncommitted_work	github	4.31 s from start to end, seven others beside it
 larch-cli/integration	release_driver_checkout::cleanup_removes_the_worktree_and_branch_and_then_needs_no_driver	github	2.05 s from start to end, seven others beside it
 larch-cli/integration	release_driver_checkout::recorded_notes_and_pr_list_change_together	github	2.02 s from start to end, seven others beside it
+larch-cli/integration	release_driver_checkout::the_driver_is_never_built_from_source_that_git_does_not_show	github	3.47 s from start to end, seven others beside it
 larch-cli/integration	release_driver_checkout::the_driver_is_never_built_from_uncommitted_or_unmerged_source	github	3.47 s from start to end, seven others beside it
 larch-cli/integration	release_driver_checkout::the_local_install_is_refreshed_or_warned_about_and_its_state_is_kept	github	2.86 s from start to end, seven others beside it
 larch-cli/integration	release_driver_checkout::the_release_branch_is_cut_beside_a_checkout_that_keeps_its_driver	github	2.04 s from start to end, seven others beside it
@@ -584,6 +585,7 @@ larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_own
 larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::a_scripted_owner_lands_its_step_on_gitlab	github	1.45 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::advanced::killed_on_github	github	0.65 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::advanced::late_on_github	github	9249 opens and 2407 file changes
+larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::advanced::overdue_on_github	github	0.12 to 0.20 s of processor time, close to the limit
 larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::advanced::receipt_on_github	github	0.65 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::advanced::reviewer_on_github	github	8057 opens and 1858 file changes
 larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::advanced::uncertain_on_github	github	10182 opens and 2889 file changes

@@ -219,6 +219,47 @@ fn with_threads(threads: u32, name: &str, root: &Path, argv: &[&str]) -> Step {
     Step::new(name, root, &whole)
 }
 
+/// The command of `make quick`, if it is one `cargo test` without anything of the shell:
+/// built with the threads, so that it goes on from what `make validate-quick` has built.
+/// The tests run once, whichever way the build passed.
+pub fn quick_test(root: &Path, argv: &[&str]) -> Option<Step> {
+    let ["sh", "-c", command] = argv else {
+        return None;
+    };
+    let plain = |letter: char| letter.is_ascii_alphanumeric() || " -_=:/.,+".contains(letter);
+    let words: Vec<&str> = command.split(' ').filter(|word| !word.is_empty()).collect();
+    let end = words.iter().position(|word| *word == "--");
+    let (cargo, tests) = words.split_at(end.unwrap_or(words.len()));
+    // Cargo builds no doctest by itself, and a release build stays as it is.
+    let other = [
+        "--doc",
+        "--release",
+        "-r",
+        "--profile",
+        "--no-run",
+        "--config",
+    ];
+    if !command.chars().all(plain)
+        || !cargo.starts_with(&["cargo", "test"])
+        || cargo
+            .iter()
+            .any(|word| other.contains(word) || word.starts_with("--profile="))
+    {
+        return None;
+    }
+    let own = own_compiler();
+    let own = own.each_ref().map(String::as_str);
+    let build = in_parallel("build", root, &[cargo, &own, &["--no-run"]].concat());
+    let script = format!(
+        "config=\"$1\"; own=\"$2\"; shift 2; \"$@\" && exec {} \"$config\" \"$own\" {}",
+        cargo.join(" "),
+        tests.join(" "),
+    );
+    let mut whole = vec!["sh", "-c", &script, "test", own[0], own[1]];
+    whole.extend(build.argv.iter().map(String::as_str));
+    Some(Step::new("command", root, &whole))
+}
+
 /// How much compiler state of the coverage build is kept, in MiB, before a build
 /// adds its own. One build of larch has 4,800.
 const COMPILER_STATE_MIB: u64 = 10_000;
@@ -652,6 +693,49 @@ esac
             let step = with_threads(threads, "build", home.path(), &[&own, &rustc, "a b"]);
             let step = step.with_env(&[pair("RUSTC_BOOTSTRAP", "")]);
             assert_eq!(ended(&step), Some(code), "{threads} {body}");
+            assert_eq!(fs::read_to_string(&told).expect("calls"), calls);
+        }
+    }
+
+    #[test]
+    fn a_cargo_test_of_make_quick_is_built_first_and_any_other_command_is_left_alone() {
+        let _alone = starts();
+        let home = tempfile::tempdir().expect("home");
+        let asked = |command: &str| quick_test(home.path(), &["sh", "-c", command]);
+        for other in [
+            "cargo build",
+            "cargo test --release",
+            "cargo test --profile=x",
+            "cargo test --doc",
+            "cargo test a; cargo test b",
+            "X=1 cargo test a",
+            "cargo test 'a b'",
+        ] {
+            assert_eq!(asked(other), None, "{other}");
+        }
+        assert_eq!(quick_test(home.path(), &["cargo", "test"]), None);
+
+        let cargo = home.path().join("cargo");
+        let path = std::env::var("PATH").expect("a path");
+        let path = format!("{}:{path}", home.path().display());
+        let own = own_compiler().join(" ");
+        let build = format!("test -p a b {own} --no-run\n");
+        let tests = format!("test -p a b {own} -- --exact\n");
+        for (body, code, calls) in [
+            (
+                "case $* in *--exact) exit 7 ;; esac",
+                7,
+                format!("{build}{tests}"),
+            ),
+            ("exit 5", 5, format!("{build}{build}")),
+        ] {
+            let told = home.path().join("calls");
+            let _ = fs::remove_file(&told);
+            let script = format!("#!/bin/sh\necho \"$*\" >> \"${{0%/*}}/calls\"\n{body}\n");
+            fs::write(&cargo, script).expect("a cargo");
+            fs::set_permissions(&cargo, fs::Permissions::from_mode(0o755)).expect("mode");
+            let step = asked("cargo test -p a b -- --exact").expect("a step");
+            assert_eq!(ended(&step.with_env(&[pair("PATH", &path)])), Some(code));
             assert_eq!(fs::read_to_string(&told).expect("calls"), calls);
         }
     }

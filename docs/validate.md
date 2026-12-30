@@ -85,7 +85,9 @@ rustc reads and checks larch's own crates with 8 threads in the coverage build a
 build of `make validate-quick`. This is an unstable part of rustc, as in CI. So such a
 call of the compiler ends after 240 s, and a failed build is repeated without it. `FRONT_END_THREADS`
 in `checks.rs` turns it off. Both builds keep their output apart from that of a plain
-`cargo test`: after a change, each kind compiles for itself.
+`cargo test`: after a change, each kind compiles for itself, and the second one takes up to
+7 GB in `target`. So use `make validate-quick` or `make quick RUN='cargo test ...'`, which
+share theirs where the packages and features are the same.
 The tests wait for both builds, since some depend on time. The programs that run beside
 the tests use a copy of larch in `target/validate/built/`, since Cargo replaces its own when
 the tests start.

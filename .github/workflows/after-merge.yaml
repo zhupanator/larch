@@ -217,9 +217,27 @@ jobs:
           scan_history "--diff-merges=first-parent --min-parents=3 HEAD"
           printf 'seconds=%s\n' "$SECONDS" >> "$GITHUB_OUTPUT"
 
+  # Each part scans the commits of `head` that `base` doesn't have, and git works that
+  # out. The base of a part is the head of the one before, so together they scan every
+  # commit. The two commits divide the text of the history in thirds. When the last
+  # part takes too long, choose newer ones; any two commits of main will do.
   secrets-verified:
+    name: secrets-verified ${{ matrix.part }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: 1
+            base: ""
+            head: e9d5fe5b215b34900e64742b36c3b4e8a8a66eb7
+          - part: 2
+            base: e9d5fe5b215b34900e64742b36c3b4e8a8a66eb7
+            head: e220fb8708487192957af8630149a89306b79021
+          - part: 3
+            base: e220fb8708487192957af8630149a89306b79021
+            head: ""
     steps:
       - uses: actions/checkout@v6
         with:
@@ -236,13 +254,14 @@ jobs:
           done
           echo "::error::failed to pull $img after 5 attempts" >&2
           exit 1
-      # A head without a base scans the full history. By default a push scans
-      # only its own commits.
-      - name: Scan the full history with TruffleHog
+      # Without a base this scans all that `head` holds. With neither, a push would
+      # scan only its own commits.
+      - name: Scan this part of the history with TruffleHog
         if: ${{ !cancelled() }}
         uses: trufflesecurity/trufflehog@4ef51f69ca6347aaa76a5e64a87eac9c0c909f71
         with:
           version: 3.100.1
           path: ./
-          head: ${{ github.sha }}
+          base: ${{ matrix.base }}
+          head: ${{ matrix.head || github.sha }}
           extra_args: --only-verified

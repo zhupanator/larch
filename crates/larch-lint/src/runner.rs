@@ -745,6 +745,7 @@ mod tests {
     struct CountedItems;
 
     static ITEM_READS: AtomicUsize = AtomicUsize::new(0);
+    static PREPARED_PARTS: AtomicUsize = AtomicUsize::new(0);
 
     fn items(repository: &Repository) -> Result<usize, LintError> {
         let mut count = 0;
@@ -771,6 +772,7 @@ mod tests {
             Some(|part| {
                 assert_eq!(part.paths().len(), 1);
                 let _ = items(part);
+                PREPARED_PARTS.fetch_add(1, Ordering::Relaxed);
             })
         }
 
@@ -802,6 +804,7 @@ mod tests {
         assert_eq!(report.findings(), [Finding::new("all", 1, "4 items")]);
         assert_eq!(report.rule_timings().len(), 1);
         assert_eq!(ITEM_READS.load(Ordering::Relaxed), 3);
+        assert_eq!(PREPARED_PARTS.load(Ordering::Relaxed), 3);
 
         // A file that fails fails the rule, and the first one names the error.
         write("b.rs", "mod {\n");

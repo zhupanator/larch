@@ -1707,9 +1707,7 @@ fn conclude_as(
     )?;
     let own = read.as_ref().ok().map(|back| Path::new(&back.run));
     let run = session_run(dir, own, &epic, n, &id)?;
-    if let Some(run) = &run {
-        check_pin(run)?;
-    }
+    run.as_deref().map(check_pin).transpose()?;
     remove_asked(dir)?;
     let keep = || keep_questions(dir, run.as_deref());
     let (mut lines, verdict, why, continuation) = match read {

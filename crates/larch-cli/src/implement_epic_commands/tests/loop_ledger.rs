@@ -1050,7 +1050,7 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
         fs::create_dir_all(&its_loop).expect("another loop");
         fs::write(its_loop.join("protocol"), "2\n").expect("its pin");
         let elsewhere = lines(start_run(&StartRunArgs {
-            scratch: other.clone(),
+            scratch: other,
             epic: looped.epic.to_owned(),
             session: 3,
             protocol: 2,

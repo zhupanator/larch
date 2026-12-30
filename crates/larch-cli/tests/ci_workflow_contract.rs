@@ -456,7 +456,7 @@ fn the_checks_that_run_the_built_larch_fail_without_it() {
             "agent-sync",
             &["integration"],
             "llvm-cov-target/debug/larch",
-            "        run: make agent-sync HARNESS_LARCH=\"$LARCH_BINARY\"\n",
+            "        run: make agent-sync CARGO_RUN_LARCH=\"$LARCH_BINARY\"\n",
         ),
         (
             "test-harnesses",
@@ -512,7 +512,7 @@ fn the_checks_that_run_the_built_larch_fail_without_it() {
         &makefile,
         &[
             "\nCARGO_TEXT_TESTS ?= cargo test --locked --package larch-lint --test integration --\n",
-            "\nagent-sync: build-larch-cli\n\t\"$(HARNESS_LARCH)\" generate check\n",
+            "\nCARGO_RUN_LARCH ?= cargo run --quiet --locked --package larch-cli --\nagent-sync:\n\t$(CARGO_RUN_LARCH) generate check\n",
         ],
     );
     let shards = makefile

@@ -767,7 +767,7 @@ test-dispatch-plan-voters:
 	cargo build --locked --package larch-cli
 	$(HARNESS_MARK) --label $@ -- env LARCH_BINARY="$(CURDIR)/target/debug/larch" bash scripts/test-plan-review-dispatch.sh
 
-# `make validate` and CI give the larch they have built already.
+# `make validate` gives the larch it has built already.
 HARNESS_LARCH ?= $(CURDIR)/target/debug/larch
 build-larch-cli:
 	$(if $(filter $(CURDIR)/target/debug/larch,$(HARNESS_LARCH)),cargo build --locked --package larch-cli,test -x "$(HARNESS_LARCH)")
@@ -912,10 +912,12 @@ test-gather-branch-context:
 test-run-external-agent:
 	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --test integration agent_commands::run_external_agent
 
-agent-sync: build-larch-cli
-	"$(HARNESS_LARCH)" generate check
-	"$(HARNESS_LARCH)" lint rule topology-rule-paths
-	"$(HARNESS_LARCH)" lint rule focus-area-enum
+# CI gives the larch that it has built already.
+CARGO_RUN_LARCH ?= cargo run --quiet --locked --package larch-cli --
+agent-sync:
+	$(CARGO_RUN_LARCH) generate check
+	$(CARGO_RUN_LARCH) lint rule topology-rule-paths
+	$(CARGO_RUN_LARCH) lint rule focus-area-enum
 
 # Opt-in /research evaluation harness (closes #419 under umbrella #413). NOT a
 # lint prerequisite — runs ~20 questions × ~30-60s each, costs real tokens.

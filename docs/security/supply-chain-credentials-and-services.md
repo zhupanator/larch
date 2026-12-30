@@ -92,7 +92,7 @@ download after two minutes and deletes a partly extracted dependency cache
 before it compiles.
 
 The `agent-sync`, `contains-pins`, and `test-harnesses` jobs restore no cache
-and compile nothing. They run the `larch` that the same run built of the same
+and compile none of its Rust packages. They run the `larch` that the same run built of the same
 commit, which `rust-test-programs` checks by commit and checksum. When that
 build did not succeed, they fail.
 

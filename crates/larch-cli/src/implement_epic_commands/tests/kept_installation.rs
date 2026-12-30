@@ -65,6 +65,8 @@ mod kept_installation_tests {
         /// `--scratch` of its loops.
         scratch: PathBuf,
         epic: &'static str,
+        /// Whether its starts are given `--asap`.
+        asap: std::cell::Cell<bool>,
     }
 
     impl Kept {
@@ -88,6 +90,7 @@ mod kept_installation_tests {
                 root,
                 scratch,
                 epic: n.epic,
+                asap: std::cell::Cell::new(false),
             };
             Self::run_from(&kept.root);
             kept
@@ -129,6 +132,7 @@ mod kept_installation_tests {
                     root,
                     workdir: scratch,
                     limit,
+                    asap: self.asap.get(),
                     debugged: false,
                 },
                 given,
@@ -1008,6 +1012,13 @@ mod kept_installation_tests {
             );
             assert!(why.contains(&resume), "{why}");
             assert!(!why.contains("loop-end"), "{why}");
+            kept.asap.set(true);
+            let urgent = kept.refused(&kept.root);
+            assert!(
+                urgent.contains(&resume.replace("--limit 2", "--limit 2 --asap")),
+                "{urgent}"
+            );
+            kept.asap.set(false);
             let given = kept
                 .start_with(&kept.root, Some(&file), Some("5"))
                 .expect_err("refused");

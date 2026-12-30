@@ -660,12 +660,13 @@ conditional-sources = [
   "skills/design/references/decompose-panel.md",
   "skills/design/references/dialectic-clarifier.md",
   "skills/design/references/validator-failure.md",
+  "skills/shared/red-main.md",
 ]
 # Issue #9013 replaces wrapper basenames with explicit verified-entrypoint and
 # PID-keyed session invocations. These values match the reviewed v4.0.2 report.
-root-max-lines = 694
-root-max-tokens = 26588
-root-max-content-tokens = 26534
+root-max-lines = 708
+root-max-tokens = 26724
+root-max-content-tokens = 26669
 # Issue #7827 adds the mandatory universal skill lifecycle instruction.
 # I-Runtime-1 specifies the mechanically enforced Rust entrypoint boundary.
 # Issue #7780 documents the executable-plan / force-admission contract in
@@ -675,9 +676,9 @@ root-max-content-tokens = 26534
 # Issue #7942: agent-lint v4.0.2 excludes `${CLAUDE_PLUGIN_ROOT}/...`
 # references from discovery through its `$`/`{` path filter, so the eager
 # closure equals the root set.
-closure-max-lines = 694
-closure-max-tokens = 26588
-closure-max-content-tokens = 26534
+closure-max-lines = 708
+closure-max-tokens = 26724
+closure-max-content-tokens = 26669
 # Issue #7936: the prior 661/18524/18465 conditional caps carried an
 # agent-lint v3.0.1 measurement artifact, not smaller reviewed content:
 # brainstorm.md and dialectic-clarifier.md (both branch-gated loads) were
@@ -716,9 +717,10 @@ closure-max-content-tokens = 26534
 # Issue #10080 writes the optional issue number and the resume round without
 # expansions that Claude Code refuses on Bash 3.2, adding four measured
 # conditional tokens.
-conditional-max-lines = 779
-conditional-max-tokens = 19801
-conditional-max-content-tokens = 19733
+# Issue #10291 adds the shared repair of a red default branch.
+conditional-max-lines = 837
+conditional-max-tokens = 20847
+conditional-max-content-tokens = 20775
 
 [[lint.prompt-source-budgets]]
 name = "implement"
@@ -734,14 +736,15 @@ conditional-sources = [
   "skills/implement/references/conflict-resolution.md",
   "skills/implement/references/stall-recovery.md",
   "skills/implement/references/epic-partition.md",
+  "skills/shared/red-main.md",
 ]
 # Issue #7942: current implement root content is smaller than the prior
 # reviewed cap. These values match the pinned v4.0.2 report exactly.
 # Issue #8993 adds the Step 8 `governance-refresh` branch and its fence.
-root-max-lines = 886
+root-max-lines = 881
 # The agnix 0.62.1 upgrade braces three plugin-variable references (CC-PL-020).
-root-max-tokens = 35458
-root-max-content-tokens = 35376
+root-max-tokens = 35354
+root-max-content-tokens = 35271
 # Issue #7827 adds the mandatory universal skill lifecycle instruction.
 # Issues #7731/#7725/#7733/#7726/#7732/#7737 add focused trust boundaries;
 # issue #7753 moves upgrade-larch guidance to the Rust command surface;
@@ -764,15 +767,16 @@ root-max-content-tokens = 35376
 # Issue #7942: v4.0.2 applies the same filtered discovery semantics to the
 # implement closure, so it equals the root set.
 # Issue #8993 adds the Step 8 `governance-refresh` branch and its fence.
-closure-max-lines = 886
+closure-max-lines = 881
 # The agnix 0.62.1 upgrade braces three plugin-variable references (CC-PL-020).
-closure-max-tokens = 35458
-closure-max-content-tokens = 35376
+closure-max-tokens = 35354
+closure-max-content-tokens = 35271
 # Issue #7942: remeasurement of the declared conditional sources removes the
 # v3.0.1 transitive-discovery slack and matches v4.0.2 exactly.
-conditional-max-lines = 622
-conditional-max-tokens = 19384
-conditional-max-content-tokens = 19335
+# Issue #10291 adds the shared repair of a red default branch.
+conditional-max-lines = 667
+conditional-max-tokens = 20236
+conditional-max-content-tokens = 20179
 
 [[lint.prompt-source-budgets]]
 name = "review"
@@ -852,11 +856,11 @@ roots = [
   "skills/shared/run-lifecycle.md",
 ]
 root-max-lines = 366
-root-max-tokens = 7222
-root-max-content-tokens = 7192
+root-max-tokens = 7323
+root-max-content-tokens = 7294
 closure-max-lines = 366
-closure-max-tokens = 7222
-closure-max-content-tokens = 7192
+closure-max-tokens = 7323
+closure-max-content-tokens = 7294
 
 [[lint.prompt-source-budgets]]
 name = "epic-session"
@@ -865,12 +869,12 @@ conditional-sources = [
   "skills/shared/bgjob-wait.md",
   "skills/implement-epic/references/v2/debugged.md",
 ]
-root-max-lines = 235
-root-max-tokens = 14090
-root-max-content-tokens = 14075
-closure-max-lines = 235
-closure-max-tokens = 14090
-closure-max-content-tokens = 14075
+root-max-lines = 238
+root-max-tokens = 14509
+root-max-content-tokens = 14494
+closure-max-lines = 238
+closure-max-tokens = 14509
+closure-max-content-tokens = 14494
 conditional-max-lines = 163
 conditional-max-tokens = 3664
 conditional-max-content-tokens = 3654

@@ -488,10 +488,13 @@ runs:
         # rustc's parallel front end, for larch's own crates in test builds alone, and
         # the restored compile state of main. The front end is still unstable, hence
         # the time limit against a hang and the second build after a failed one. 0
-        # turns it off. The many codegen units keep each one small: a change then
-        # compiles a few of 2,500 objects of larch-cli again, not half of 256. A state
-        # only fits a build with the same settings, so a change of one needs a new
-        # version in the state's key.
+        # turns it off. RUSTC_BOOTSTRAP would let `#![feature]` pass, which stable rustc
+        # refuses. `-Zallow-features=` refuses the unstable ones, `-Fstable-features` the
+        # ones that are stable by now, as in the rust-clippy action.
+        # The many codegen units keep each one small: a change then compiles a few of
+        # 2,500 objects of larch-cli again, not half of 256. A state only fits a build
+        # with the same settings, so a change of one needs a new version in the state's
+        # key.
         start_from_state() {
           state="$HOME/.cache/larch-compile-state/incremental" &&
           if [ "${COVERAGE_PUBLISH_STATE:-false}" != true ] && [ -d "$state" ] &&
@@ -505,12 +508,21 @@ runs:
           # unstable too. After a change of rust-toolchain.toml, look at the run of
           # `Main compile state`: if rustc no longer knows the option, it warns that no
           # state was saved, and pull requests go on building from nothing.
-          own_generics= &&
-          if [ "$CARGO_INCREMENTAL" = 1 ]; then own_generics=' -Zshare-generics=no'; fi &&
+          # Cargo gives each crate an identity that depends on its version, and rustc
+          # keeps what it remembers under it. A release would lose all of it. So the
+          # identity comes from the arguments without the hashes that Cargo makes from
+          # the version. They stand after `=`, `-` or `/`. What differs between two
+          # builds of one crate, such as a feature, stays in it: no name of larch's has
+          # such a hash. Paths are absolute, so none looks like the metadata.
+          own_generics= && same_crate= &&
+          if [ "$CARGO_INCREMENTAL" = 1 ]; then
+            own_generics=' -Zshare-generics=no' &&
+            same_crate='set -o pipefail; id="$(printf "%s\n" "$@" | sed -E "s#([-=/])[0-9a-f]{16}([./]|\$)#\1\2#g" | sha256sum | cut -c1-16)" || exit; set -- "${@/#metadata=[0-9a-f]*/metadata=$id}"'
+          fi &&
           front_end_threads=8 &&
           if [ "$front_end_threads" -gt 0 ]; then
-            printf '#!/bin/bash\nRUSTC_BOOTSTRAP=1 exec timeout --signal=KILL 240 "$@" -Zthreads=%s -Zallow-features= -Ccodegen-units=4000%s\n' \
-              "$front_end_threads" "$own_generics" > "$RUNNER_TEMP/rustc-parallel" &&
+            printf '#!/bin/bash\n%s\nRUSTC_BOOTSTRAP=1 exec timeout --signal=KILL 240 "$@" -Zthreads=%s -Zallow-features= -Fstable-features -Ccodegen-units=4000%s\n' \
+              "$same_crate" "$front_end_threads" "$own_generics" > "$RUNNER_TEMP/rustc-parallel" &&
             chmod +x "$RUNNER_TEMP/rustc-parallel" &&
             export RUSTC_WORKSPACE_WRAPPER="$RUNNER_TEMP/rustc-parallel"
           fi

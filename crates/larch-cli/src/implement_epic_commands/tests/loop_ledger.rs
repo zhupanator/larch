@@ -183,6 +183,7 @@ pub(in crate::implement_epic_commands::tests) mod loop_ledger_tests {
                     root: self.root.path(),
                     workdir: scratch,
                     limit,
+                    asap: false,
                     debugged: from_debugger(self.parent.borrow().as_deref())?,
                 },
                 given,

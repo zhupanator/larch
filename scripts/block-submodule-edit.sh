@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # Fail-closed PreToolUse shim for the Rust submodule edit guard.
 # set -e is omitted so every delegation failure can emit the deny fallback.
 

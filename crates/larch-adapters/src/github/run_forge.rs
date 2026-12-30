@@ -3530,6 +3530,12 @@ impl GitHubRunForge<'_> {
         Ok(!required.checks.is_empty())
     }
 
+    async fn red_main(&self, project: &str) -> Result<Option<u64>, Failure> {
+        // The age of a run, which needs the time, doesn't matter here.
+        let main = red_main::GitHubRepair::new(self, project, 0);
+        larch_core::red_main::enter::red_run(&main).await
+    }
+
     async fn update_branch(
         &self,
         change: &str,

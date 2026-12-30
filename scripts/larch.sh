@@ -1,6 +1,9 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # Install the release-matched Rust executable when needed, then replace this
 # process with it. Keep this bootstrap compatible with macOS Bash 3.2.
+# It names the system's Bash: `env` is one more program, and may find a newer
+# Bash on PATH, which starts and forks more slowly. This runs before every
+# command and hook.
 set -eEuo pipefail
 
 readonly RELEASE_REPO="zhupanator/larch"
@@ -27,7 +30,7 @@ lock_dir=""
 lock_held=false
 sha_command=""
 # What `check_run_pins` reads and finds of an `implement-epic` command.
-epic_run="" epic_loop="" epic_scratch="" epic_epic="" epic_continuation="" epic_limit="" epic_key=""
+epic_run="" epic_loop="" epic_scratch="" epic_epic="" epic_continuation="" epic_limit="" epic_asap="" epic_key=""
 held_dir="" held_loop="" held_how="" held_pin="" moved_pin="" kept_root=""
 # What `load_move` reads of an epic's newest move.
 move_stage="" move_ran="" move_loop="" move_root="" move_sha="" move_cancel=""
@@ -852,6 +855,7 @@ real_directory() {
 
 # What the command `loop-end` kept in the loop $1's `resume` file names after
 # the epic: its $2, `continuation` or `limit`. Empty when it names none.
+# Whether it ends with ` --asap`, `is_urgent` tells.
 resumed() {
     local rest="" limit=""
     rest="$(first_line "$1/resume")"
@@ -859,12 +863,20 @@ resumed() {
         "/implement-epic "*" "*) rest="${rest#/implement-epic }"; rest=" ${rest#* }" ;;
         *) return 0 ;;
     esac
+    rest="${rest% --asap}"
     case "$rest" in *" --limit "*) limit="${rest##* --limit }"; rest="${rest% --limit *}" ;; esac
     if [ "$2" = limit ]; then
         printf '%s\n' "$limit"
     else
         printf '%s\n' "${rest# }"
     fi
+}
+
+# Whether the loop in $1 was started with `--asap`: its `asap` file holds its id.
+is_urgent() {
+    local id=""
+    id="$(first_line "$1/asap")"
+    [ -n "$id" ] && [ "$id" = "$(first_line "$1/loop")" ]
 }
 
 # How the epic argument $1 names the epic $2, whose loop directory is $3:
@@ -1078,6 +1090,7 @@ read_epic_options() {
             --epic) epic_epic="$value" ;;
             --continuation) epic_continuation="$value" ;;
             --limit) epic_limit="$value" ;;
+            --asap) epic_asap=" --asap" ;;
             --key) epic_key="$value" ;;
         esac
         shift
@@ -1162,7 +1175,7 @@ refuse_pinned() {
     local why="$4"
     local rejected="${5:-true}"
     local pin="${moved_pin:-$dir/installation.tsv}"
-    local root="" epic="" start="" resume="" restore="" session="" asked="" matched="" file="$epic_continuation" limit="$epic_limit"
+    local root="" epic="" start="" resume="" restore="" session="" asked="" matched="" file="$epic_continuation" limit="$epic_limit" asap="$epic_asap"
     root="$(tab_value "$pin" root)"
     epic="$(first_line "$dir/epic")"
     epic="${epic:-<epic>}"
@@ -1178,7 +1191,8 @@ refuse_pinned() {
         file="${file:-$(resumed "$loop" continuation)}"
         limit="${limit:-$(resumed "$loop" limit)}"
     fi
-    start="/implement-epic $epic${file:+ $file}${limit:+ --limit $limit}"
+    if is_urgent "$loop"; then asap=" --asap"; fi
+    start="/implement-epic $epic${file:+ $file}${limit:+ --limit $limit}$asap"
     resume="resume with \`claude --plugin-dir $root\`"
     if [ "$session" = - ]; then
         session="$(awk -F '\t' 'END { print $1 }' "$loop/sessions.tsv")"
@@ -1376,7 +1390,7 @@ EOF_LOOPS
 # the run before it does. An epic argument that does not say whose epic it is,
 # is left to larch, which checks the same once it has resolved it.
 check_moves() {
-    local verb="$1" records="" record="" epic="" loop="" run="$epic_run" shown="" of="" of_loop="" of_dir="" by="" bound="" give_up="" words=""
+    local verb="$1" records="" record="" epic="" loop="" run="$epic_run" shown="" of="" of_loop="" of_dir="" by="" bound="" give_up="" words="" asap=""
     records="$(records_of_command "$verb")"
     [ -n "$records" ] || return 0
     find_sha_command
@@ -1414,7 +1428,9 @@ check_moves() {
                 refuse_moved "the run of $epic: larch cannot tell which installation it moved to. Put $record and the ledger $move_loop/sessions.tsv back as they were${give_up}"
                 ;;
             prepared)
-                [ "$verb" = loop-start ] || refuse_moved "the run of $epic is to go on with larch at $move_root, and its next session is not started: start it with \`claude --plugin-dir $move_root\` and \`/implement-epic $epic\`, or cancel the move with \`larch patch use $move_cancel --epic $epic\`"
+                asap=""
+                if is_urgent "$move_loop"; then asap=" --asap"; fi
+                [ "$verb" = loop-start ] || refuse_moved "the run of $epic is to go on with larch at $move_root, and its next session is not started: start it with \`claude --plugin-dir $move_root\` and \`/implement-epic $epic$asap\`, or cancel the move with \`larch patch use $move_cancel --epic $epic\`"
                 ;;
         esac
         if [ "$move_ran" = before ] || { [ -n "$shown" ] && [ "$move_ran" = none ] && [ "$move_stage" = taken ]; }; then

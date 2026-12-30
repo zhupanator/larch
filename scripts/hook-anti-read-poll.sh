@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # Claude Code PostToolUse hook wrapper for repeated Read polling.
 # set -e intentionally omitted: hooks must never block tool use.
 

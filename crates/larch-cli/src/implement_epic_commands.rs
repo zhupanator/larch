@@ -57,6 +57,7 @@ mod publishing;
 mod record_session;
 mod recording;
 mod recovering;
+mod red_main;
 mod relocating;
 mod removing;
 mod replying;
@@ -79,6 +80,7 @@ mod splitting;
 mod step_log;
 mod steps;
 mod unfinished;
+pub mod urgent;
 pub mod version;
 mod waitlist;
 pub mod watching;
@@ -1692,6 +1694,9 @@ pub struct LoopStartArgs {
     /// Protocol 2: start a limited run of at most this many steps (#9161).
     #[arg(long)]
     limit: Option<String>,
+    /// The checks of the loop's runs are urgent, from here on (#10413).
+    #[arg(long)]
+    asap: bool,
     /// The lifecycle context of the skill that invoked this one: under
     /// `/run-and-debug` the session reports larch's bugs as it works (#9915).
     #[arg(long)]
@@ -2034,7 +2039,11 @@ fn dispatch_verb(command: ImplementEpicCommand) -> Verb {
         C::Step(args) => steps::step(&args),
         C::Set(args) => steps::set(&args),
         C::Add(args) => steps::add(&args),
-        C::Next(args) => steps::next(&Run::open(&args.run)?),
+        C::Next(args) => {
+            let run = Run::open(&args.run)?;
+            let enter = &crate::red_main_commands::enter_for_epic;
+            red_main::before_steps(&run, steps::next(&run)?, enter)
+        }
         C::Brief(args) => steps::brief(&args),
         C::Log(args) => steps::log(&args),
         C::Deadline(args) => steps::deadline(&args),

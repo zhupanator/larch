@@ -250,6 +250,7 @@ fn a_start_refuses_a_slot_it_cannot_verify() {
     let run_id = read_entry(&row).expect("row").run_id;
     fs::write(tmpdir.join("written"), "").expect("end the job");
     wait_until_settled(&sandbox, "unverifiable", &tmpdir);
+    assert_row_goes(&row, "the ended run kept its row");
 
     let (other, live) = unprovable_row(&mut sandbox, "unverifiable", &tmpdir);
     let mut entry = read_entry(&other).expect("row");
@@ -425,7 +426,7 @@ fn an_orphaned_ordinary_job_ends_with_its_separately_grouped_child() {
     owner.wait().expect("reap owner");
 
     assert_no_result_before_the_end_of(&tmpdir, step, nested);
-    let settled = wait_until_settled_within(HANGS, &sandbox, step, &tmpdir);
+    let settled = wait_until_settled(&sandbox, step, &tmpdir);
     assert!(settled.contains("BGJOB_RC=orphaned"), "{settled}");
     assert_row_goes(&row, "a proven end retained the registry row");
 }

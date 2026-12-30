@@ -15,6 +15,7 @@ use std::{
 
 use larch_adapters::UNCOMMITTED_SESSION_SETUP_MARKER;
 use larch_core::{KvDocument, ParseOptions};
+use larch_test_support::write_program;
 use tempfile::TempDir;
 
 const PUBLICATION_PAUSE_MARKER: &str = ".larch-session-setup-publication-paused";
@@ -978,6 +979,42 @@ fn pointer_publication_holds_the_deletion_lease_until_cleanup_can_recheck() {
     let (cleanup_stdout, cleanup_stderr) = output_text(&cleanup_output);
     assert!(cleanup_output.status.success(), "{cleanup_stderr}");
     assert!(candidate.is_dir(), "{cleanup_stdout}");
+}
+
+#[cfg(unix)]
+#[test]
+fn only_the_flag_of_a_run_makes_what_its_launcher_starts_urgent() {
+    let sandbox = Sandbox::new();
+    let session = sandbox.path("cache/larch/sessions/claude-implement-urgent");
+    fs::create_dir_all(&session).expect("session directory");
+    let text = session.to_string_lossy().into_owned();
+    let cwd = sandbox.root.to_string_lossy().into_owned();
+    let larch = |arguments: &[&str]| {
+        let output = larch_command(&sandbox.root)
+            .args(arguments)
+            .output()
+            .expect("run larch");
+        assert!(output.status.success(), "{}", output_text(&output).1);
+    };
+    write_program(
+        &session.join("larch-run.sh"),
+        "#!/bin/bash\nprintf '%s' \"${ASAP-none}\"\n",
+    );
+    #[rustfmt::skip]
+    larch(&["session", "write-implement-env", "--claude-pid", "4242", "--implement-tmpdir", &text, "--cwd", &cwd]);
+    for (flag, expected) in [("true", "1"), ("false", "none")] {
+        #[rustfmt::skip]
+        larch(&["session", "persist-run-flags", "--implement-tmpdir", &text, "--no-issues", "false", "--asap-requested", flag]);
+        let launcher = sandbox.path("home/.cache/larch/sessions/implement-run-4242.sh");
+        let output = Command::new("/bin/bash")
+            .arg(launcher)
+            .env("HOME", sandbox.path("home"))
+            // Whoever starts the session has it set for something else.
+            .env("ASAP", "2")
+            .output()
+            .expect("run the launcher");
+        assert_eq!(output_text(&output).0, expected);
+    }
 }
 
 #[test]

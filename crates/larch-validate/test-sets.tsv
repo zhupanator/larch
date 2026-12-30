@@ -104,7 +104,7 @@ larch-cli/integration	ci_launcher_commands::a_timed_out_claude_launch_publishes_
 larch-cli/integration	ci_launcher_commands::a_timed_out_codex_launch_publishes_the_stall_record	github	1.06 s from start to end, seven others beside it
 larch-cli/integration	ci_workflow_contract::a_pull_request_checkout_shows_the_scanners_what_the_full_history_shows	github	2.42 s from start to end, seven others beside it
 larch-cli/integration	ci_workflow_contract::a_required_rust_check_refuses_each_job_that_did_not_do_its_work	github	9.12 s from start to end, seven others beside it
-larch-cli/integration	ci_workflow_contract::dependency_cache_keys_ignore_releases_and_fall_back_only_for_pull_requests	github	0.49 s from start to end, seven others beside it
+larch-cli/integration	ci_workflow_contract::dependency_cache_keys_ignore_releases_and_fall_back_only_for_pull_requests_and_main	github	0.49 s from start to end, seven others beside it
 larch-cli/integration	ci_workflow_contract::gitleaks_scans_from_the_merge_base_or_else_the_parent	github	0.59 s from start to end, seven others beside it
 larch-cli/integration	ci_workflow_contract::the_merge_queue_alone_picks_who_produces_rust_caches	github	1.07 s from start to end, seven others beside it
 larch-cli/integration	ci_workflow_contract::the_publisher_reads_the_merge_queue_or_fails	github	2.39 s from start to end, seven others beside it

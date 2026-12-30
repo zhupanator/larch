@@ -1388,7 +1388,7 @@ version, selected compiler profile, feature mode, linker, Cargo configuration,
 and schema. A bound above 2 GiB needs explicit transfer-cost evidence in the
 activating pull request.
 
-A pull request and `CI` on `main` restore the exact default-branch cache, or the newest one with
+A pull request and the push run of `CI` restore the exact default-branch cache, or the newest one with
 the same toolchain and profile when a dependency change moved the key. The key
 leaves out the workspace version, so a release does not move it. Cargo then compiles what does not match. The coverage
 action drops `PKG_CONFIG_PATH` before it compiles. The shards get that variable

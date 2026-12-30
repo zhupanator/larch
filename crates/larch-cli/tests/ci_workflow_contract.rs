@@ -1045,6 +1045,14 @@ fn only_the_main_publisher_saves_rust_dependency_caches() {
         .find(|step| step.contains("actions/cache/save@"))
         .expect("coverage cache save step");
     assert_eq!(coverage_action.matches("actions/cache/save@").count(), 1);
+    // What they start from an older cache is not saved either.
+    for path in ["restore-rust-lint-deps", "rust-clippy", "rust-coverage"] {
+        let action = read(&format!(".github/actions/{path}/action.yaml"));
+        let restores = action.matches("actions/cache/restore@").count();
+        let saves = usize::from(path == "rust-coverage");
+        let uses = action.matches("actions/cache").count();
+        assert_eq!(uses, restores + saves, "{path}");
+    }
     assert_contains_all(
         save,
         &[
@@ -1220,6 +1228,17 @@ fn cache_keys(event: &str, version_line: &str, serde: &str) -> (Vec<String>, Vec
     // An event, and the workflow that it started.
     let (event, workflow) = event.split_once(' ').unwrap_or((event, "CI"));
     let action = read(".github/actions/main-cache-keys/action.yaml");
+    // Its outputs are those of the script and nothing else.
+    for name in [
+        "rust-lint-deps",
+        "rust-lint-deps-fallback",
+        "coverage-target",
+        "coverage-target-fallback",
+    ] {
+        let output = section(&action, &format!("\n  {name}:\n"));
+        let value = format!("    value: ${{{{ steps.keys.outputs.{name} }}}}");
+        assert_eq!(output.lines().nth(1), Some(value.as_str()));
+    }
     let (_, script) = action.split_once("      run: |\n").expect("key script");
     let script = script
         .lines()
@@ -1300,7 +1319,7 @@ fn cache_keys(event: &str, version_line: &str, serde: &str) -> (Vec<String>, Vec
 }
 
 #[test]
-fn dependency_cache_keys_ignore_releases_and_fall_back_only_where_nothing_is_kept() {
+fn dependency_cache_keys_ignore_releases_and_fall_back_only_for_pull_requests_and_main() {
     let (keys, fallbacks) = cache_keys("pull_request", "version = \"59.0.0\"", "1.0.229");
     let (released, _) = cache_keys("pull_request", "version = \"59.1.0\"", "1.0.229");
     let (updated, _) = cache_keys("pull_request", "version = \"59.0.0\"", "1.0.230");
@@ -1311,8 +1330,10 @@ fn dependency_cache_keys_ignore_releases_and_fall_back_only_where_nothing_is_kep
     assert!(!commented.contains(&keys[0]) && !spaced.contains(&keys[0]));
     for ((key, fallback), updated) in keys.iter().zip(&fallbacks).zip(&updated) {
         assert_ne!(key, updated);
-        assert_ne!(fallback, "");
-        assert!(key.starts_with(fallback.as_str()));
+        // It is the whole key but for the digest of the manifests.
+        let (all_but_digest, digest) = key.rsplit_once('-').expect("digest");
+        assert_eq!(digest.len(), 64);
+        assert_eq!(*fallback, format!("{all_but_digest}-"));
         assert!(updated.starts_with(fallback.as_str()));
     }
     // `CI` after a merge falls back as a pull request does.
@@ -2580,7 +2601,16 @@ fn main_from_nothing_checks_the_plain_larch_too() {
     );
 
     // Clippy runs as in `CI`, but main-cache-keys gives it no fallback here.
-    let text = |path: &str| section(&read(path), "\n  rust-lint:").trim_end().to_owned();
+    // A comment could hide what follows it.
+    let text = |path: &str| {
+        let text = read(path);
+        let text = text
+            .lines()
+            .filter(|line| !line.trim_start().starts_with('#'))
+            .collect::<Vec<_>>()
+            .join("\n");
+        section(&text, "\n  rust-lint:").trim_end().to_owned()
+    };
     let clippy = text(PLAIN_LARCH);
     assert!(clippy.ends_with("\n        uses: ./.github/actions/rust-clippy"));
     assert_eq!(text(AFTER_MERGE), clippy);

@@ -696,7 +696,7 @@ jobs:
           key: ${{ steps.main-cache-keys.outputs.rust-lint-deps }}
           fallback-key: ${{ steps.main-cache-keys.outputs.rust-lint-deps-fallback }}
       # What rustc remembers of checking a recent main, as in
-      # rust-coverage-build.yaml. The check after a merge starts from nothing.
+      # rust-coverage-build.yaml. The check after a merge takes no such state.
       - name: Restore the compile state of main
         id: state
         if: env.RUST_CI_MODE == 'full' && github.event_name == 'pull_request'

@@ -44,7 +44,8 @@ for [raw JSON validation](https://rustsec.org/advisories/RUSTSEC-2026-0649.html)
 `.github/main-cache-inventory.json` is the cache-class inventory. Its canonical
 key definitions live in `.github/actions/main-cache-keys/action.yaml`; every
 validation restore and every trusted publication uses those same exact keys.
-A pull request restore of the lint or coverage dependencies may also fall back
+A restore of the lint or coverage dependencies in a pull request, or in `CI` after a
+merge, may also fall back
 to the newest cache with the same toolchain and profile prefix.
 Actions cache version identity also binds the declared cache path. Lookup-only
 publisher probes and saves therefore use the exact validation restore paths.
@@ -181,7 +182,10 @@ saves a false one can deceive its own checks, as it can by changing them. After 
 merge no build reads that one: `main` can restore only its own caches. The builds of
 `CI` for a push to `main` take a state only when its key names another commit and it
 was finished before the pushed commit was made. The workflow `Main from nothing` reads no state and runs the same tests, so
-it shows a fault that a state would hide. Clippy starts from nothing after a merge. Only a run on
+it shows a fault that a state would hide. Clippy takes no state after a merge. In `CI`
+it may start from earlier dependencies, and in `Main from nothing` it runs again
+without them. The policy scan and the coverage run in `CI` alone, with programs whose
+build may have started from either. Only a run on
 `refs/heads/main` can write a cache that other pull requests restore. A job that
 signs or publishes a release restores no Actions cache.
 

@@ -248,7 +248,6 @@ larch-cli/integration	release_assets::the_bootstrap_installs_only_releases_of_th
 larch-cli/integration	release_assets::validate_rejects_malformed_manifest_records_and_non_ascii_checksums	github	1.06 s from start to end, seven others beside it
 larch-cli/integration	release_assets::validate_rejects_manifest_checksum_and_extra_assets	github	1.05 s from start to end, seven others beside it
 larch-cli/integration	release_driver_checkout::a_candidate_without_its_baseline_or_source_is_not_begun	github	2.64 s from start to end, seven others beside it
-larch-cli/integration	release_driver_checkout::a_failed_build_leaves_no_driver_to_run	mac	a likely mistake: the fixture of a release
 larch-cli/integration	release_driver_checkout::a_failed_ci_wait_does_not_reach_the_merge	github	3.68 s from start to end, seven others beside it
 larch-cli/integration	release_driver_checkout::a_failed_copy_leaves_no_complete_record_of_an_abandoned_candidate	github	3.36 s from start to end, seven others beside it
 larch-cli/integration	release_driver_checkout::a_failed_stage_does_not_reach_the_asset_job	github	3.83 s from start to end, seven others beside it

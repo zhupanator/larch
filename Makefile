@@ -163,9 +163,10 @@ $(VALIDATE_DRIVER): $(wildcard crates/larch-validate/src/*.rs) crates/larch-vali
 	@rustc --edition=2024 --crate-name larch_validate crates/larch-validate/src/main.rs -o $(VALIDATE_DRIVER).$$PPID && mv $(VALIDATE_DRIVER).$$PPID $(VALIDATE_DRIVER)
 
 # Start in the background, or join an equal request. ARGS takes `--measure`,
-# `--threads N` and `--progress DIR`.
+# `--threads N` and `--progress DIR`. REPAIR=1 and ASAP=1 go before others, see
+# docs/validate.md for who may use them.
 validate: $(VALIDATE_DRIVER)
-	@$(VALIDATE_RUN) start $(if $(PR),--pr $(PR)) $(VALIDATE_TESTS) $(ARGS)
+	@$(VALIDATE_RUN) start $(if $(PR),--pr $(PR)) $(VALIDATE_TESTS) $(if $(filter 1,$(REPAIR)),--repair) $(if $(filter 1,$(ASAP)),--asap) $(ARGS)
 
 # A branch from before #10056 took the watcher of pull requests out still starts
 # its supervisor, which runs this target of main every 30 s and never ends by
@@ -193,14 +194,14 @@ validate-quick: $(VALIDATE_DRIVER)
 
 # THE way to start a whole test binary, a suite or a loop of runs on a Mac
 # (docs/heavy-runs.md): NAME=unit RUN='cargo test ...', and LIMIT=<seconds> to
-# stop it. Only macOS has the service that this spares, so Linux just runs it.
+# stop it. CLEAN=1 is for deletions: they go first, for 60 s. Only macOS has the service that this spares, so Linux just runs it.
 # Make gives the settings of its command line to the shell, which reads them here.
 ifneq ($(wildcard /proc/self),)
 heavy:
 	@sh -c "$${RUN:?names the command to run}"
 else
 heavy: $(VALIDATE_DRIVER)
-	@$(VALIDATE_DRIVER) heavy "$$NAME" "$${LIMIT:-0}" sh -c "$${RUN:?names the command to run}"
+	@$(VALIDATE_DRIVER) heavy $(if $(filter 1,$(CLEAN)),--clean) "$$NAME" "$${LIMIT:-0}" sh -c "$${RUN:?names the command to run}"
 endif
 
 # Every linter that CI runs, at CI's versions. Each prints its output whole, and

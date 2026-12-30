@@ -210,7 +210,7 @@ fn analyzer_skills_must_run_their_rust_command_while_they_exist() {
 
 #[test]
 fn skill_structure_reads_one_section_and_searches_a_tree() {
-    let repository = TempRepo::new();
+    let repository = TempRepo::with_git();
     repository.write(
         "crates/larch-lint/config/skill-structure-pins.jsonl",
         br###"{"id":"in section","path":"skills/demo/SKILL.md","kind":"contains","needle":"alpha","section":"## One"}

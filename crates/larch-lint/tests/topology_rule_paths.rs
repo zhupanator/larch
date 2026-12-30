@@ -41,7 +41,7 @@ fn reports_missing_untracked_and_noncontaining_authorities() {
         "skills/shared/topology.tsv:1: runtime_authority file does not exist: skills/missing.md",
     ));
 
-    let untracked = TempRepo::new();
+    let untracked = TempRepo::with_git();
     write_topology(
         &untracked,
         b"key\tneedle\tcomposition\tskills/authority.md\n",
@@ -107,7 +107,7 @@ fn rejects_an_authority_that_resolves_outside_the_repository() {
 
 #[test]
 fn resolves_a_live_repository_from_a_non_root_working_directory() {
-    let repository = TempRepo::new();
+    let repository = TempRepo::with_git();
     write_topology(
         &repository,
         b"key\tneedle\tcomposition\tskills/authority.md\n",

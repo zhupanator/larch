@@ -157,6 +157,14 @@ duplicate owners, a new CLI exception, non-atomic command state, and inventory
 drift. The adapter and CLI suites supply the SHA-1/SHA-256, case, path, filter,
 hook, credential, worktree, interruption, recovery, and `git fsck` fixtures.
 
+## Files for a lint rule
+
+An integration test of `larch-lint` that asks what a rule says uses
+`TempRepo::new()`: a folder without a repository, whose files the helper lists
+where the lint would ask Git. A test that asks which files Git tracks, ignores or
+has in its index, or which folder is the root, uses `TempRepo::with_git()`.
+`the_plain_listing_is_that_of_git` holds the two together.
+
 ## Prepared git repositories
 
 A test that needs a git repository copies a prepared one, so it starts no `git`

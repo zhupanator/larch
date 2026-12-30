@@ -2633,13 +2633,14 @@ fn the_after_merge_secret_scans_read_the_full_history() {
         .filter_map(|line| line.strip_prefix("            head: "))
         .collect::<Vec<_>>();
     assert_eq!(heads.pop(), Some("\"\""));
-    assert!(!heads.is_empty());
+    assert_eq!(heads.len(), 2, "three parts");
     let mut wanted = String::new();
     let mut base = "\"\"";
     for (part, head) in (1..).zip(heads.iter().copied().chain(["\"\""])) {
-        wanted += &format!(
+        let entry = format!(
             "          - part: {part}\n            base: {base}\n            head: {head}\n"
         );
+        wanted.push_str(&entry);
         base = head;
     }
     assert_eq!(matrix, wanted);

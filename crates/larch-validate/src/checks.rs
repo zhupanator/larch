@@ -199,19 +199,25 @@ pub fn in_parallel(name: &str, root: &Path, argv: &[&str]) -> Step {
 }
 
 fn with_threads(threads: u32, name: &str, root: &Path, argv: &[&str]) -> Step {
-    let script = r#"compiler() {
-        mkdir -p "${own%/*}"
-        printf '#!/bin/sh\n%s\n' "$1" > "$own.new"
-        chmod +x "$own.new"
-        mv -f "$own.new" "$own"
-    }
-    own="$1"; threads="$2"; shift 2
-    if [ "$threads" -gt 0 ]; then
-        compiler "RUSTC_BOOTSTRAP=1 exec perl -e 'alarm shift; exec @ARGV or exit 126' 240 \"\$@\" -Zthreads=$threads -Zallow-features= -Fstable-features"
-        if "$@"; then exit 0; fi
-        echo "the build failed with $threads threads; now as usual" >&2
-    fi
-    compiler 'exec "$@"'
+    // Up to four commands of one clone can build side by side, so the program is always the
+    // same, and is renamed into its place. What it does is told by each build.
+    let script = r#"own="$1"; threads="$2"; shift 2
+    mkdir -p "${own%/*}"
+    {
+        echo '#!/bin/sh'
+        [ "$threads" = 0 ] || {
+            echo '[ -n "$LARCH_RUSTC_AS_USUAL" ] ||'
+            echo '    RUSTC_BOOTSTRAP=1 exec perl -e "alarm shift; exec @ARGV or exit 126" 240 "$@" \'
+            echo "    -Zthreads=$threads -Zallow-features= -Fstable-features"
+        }
+        echo 'exec "$@"'
+    } > "$own.$$"
+    chmod +x "$own.$$"
+    mv -f "$own.$$" "$own"
+    [ "$threads" != 0 ] || exec "$@"
+    if "$@"; then exit 0; fi
+    echo "the build failed with $threads threads; now as usual" >&2
+    export LARCH_RUSTC_AS_USUAL=1
     exec "$@""#;
     let (own, threads) = (compiler(threads), threads.to_string());
     let mut whole = vec!["sh", "-ec", script, "compile", &own, &threads];
@@ -230,20 +236,30 @@ pub fn quick_test(root: &Path, argv: &[&str]) -> Option<Step> {
     let words: Vec<&str> = command.split(' ').filter(|word| !word.is_empty()).collect();
     let end = words.iter().position(|word| *word == "--");
     let (cargo, tests) = words.split_at(end.unwrap_or(words.len()));
-    // Cargo builds no doctest by itself, and a release build stays as it is.
-    let other = [
-        "--doc",
-        "--release",
-        "-r",
-        "--profile",
-        "--no-run",
-        "--config",
+    // Not `--doc`, since Cargo builds no doctest by itself, nor a release build, which
+    // stays as it is.
+    let known = [
+        "-p",
+        "-q",
+        "--all-features",
+        "--bin",
+        "--features",
+        "--lib",
+        "--locked",
+        "--no-fail-fast",
+        "--package",
+        "--quiet",
+        "--test",
+        "--tests",
+        "--workspace",
     ];
+    let known = |word: &&str| {
+        let name = word.split('=').next().unwrap_or_default();
+        !word.starts_with('-') || known.contains(&name)
+    };
     if !command.chars().all(plain)
         || !cargo.starts_with(&["cargo", "test"])
-        || cargo
-            .iter()
-            .any(|word| other.contains(word) || word.starts_with("--profile="))
+        || !cargo.iter().all(known)
     {
         return None;
     }
@@ -705,6 +721,8 @@ esac
         for other in [
             "cargo build",
             "cargo test --release",
+            "cargo test -qr",
+            "cargo test --config=build.jobs=1",
             "cargo test --profile=x",
             "cargo test --doc",
             "cargo test a; cargo test b",
@@ -721,13 +739,14 @@ esac
         let own = own_compiler().join(" ");
         let build = format!("test -p a b {own} --no-run\n");
         let tests = format!("test -p a b {own} -- --exact\n");
+        let again = if FRONT_END_THREADS > 0 { &build } else { "" };
         for (body, code, calls) in [
             (
                 "case $* in *--exact) exit 7 ;; esac",
                 7,
                 format!("{build}{tests}"),
             ),
-            ("exit 5", 5, format!("{build}{build}")),
+            ("exit 5", 5, format!("{build}{again}")),
         ] {
             let told = home.path().join("calls");
             let _ = fs::remove_file(&told);

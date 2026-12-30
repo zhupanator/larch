@@ -237,14 +237,14 @@ const REPORT_OF_ONE_BUILD: &str = r#"counted="$1" built="$2"; shift 2
 /// Removes the profiles that an earlier run left in the top directory and in those
 /// of the crates, where no edit is seen by the time of a directory.
 const OLD_PROFILES: &str = "
-    find . ./crates/* -maxdepth 1 -type f -name 'default_*.profraw' -exec rm -f {} +
+    find . ./crates/*/ -maxdepth 1 -type f -name 'default_*.profraw' -exec rm -f {} +
     exec cargo llvm-cov clean --profraw-only";
 
 /// Ends with a failure when a program of the build was started without
 /// `LLVM_PROFILE_FILE`: it wrote its profile into its working directory, and what it
 /// ran isn't in the figure (#10281).
 const LOST_PROFILES: &str = r#"lost="$(find . \( -path ./target -o -path ./.git \) -prune \
-        -o -name 'default_*.profraw' -print)"
+        -o -type f -name 'default_*.profraw' -print)"
     test -z "$lost" || {
         echo "started without LLVM_PROFILE_FILE, so not counted:"; echo "$lost"; exit 1
     }"#;
@@ -555,7 +555,7 @@ esac
         assert_eq!(run("coverage", ""), Some(0));
 
         // Nor does what a program ran that kept its profile to itself.
-        for (directory, goes) in [(".", true), ("crates/one", true), ("crates/one/src", false)] {
+        for (directory, goes) in [(".", true), ("crates/one", true), ("crates", false)] {
             assert_eq!(run("lost-profiles", ""), Some(0), "{directory}");
             let profile = home.path().join(directory).join("default_1_0_2.profraw");
             fs::create_dir_all(profile.parent().expect("parent")).expect("directory");

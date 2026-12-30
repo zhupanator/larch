@@ -56,10 +56,10 @@ out=$(env -u LARCH_QUIET_PID \
         --no-preview
         )
 
-if ! printf '%s\n' "$out" | grep -q '^LOOP_STATUS=complete$'; then
+if ! grep -q '^LOOP_STATUS=complete$' <<< "$out"; then
     fail "expected complete from per-entry integration loop"
 fi
-printf '%s\n' "$out" | grep -q '^ROUNDS_COMPLETED=1$' || fail "per-entry loop should complete exactly one round"
+grep -q '^ROUNDS_COMPLETED=1$' <<< "$out" || fail "per-entry loop should complete exactly one round"
 [[ -d "$TMP/design/plan-review/round-1" ]] || fail "round-1 missing"
 [[ ! -d "$TMP/design/plan-review/round-2" ]] || fail "round-2 must not be created by the first per-entry loop"
 [[ ! -d "$TMP/design/plan-review/round-1/revise" ]] || fail "per-entry loop must not write revise artifacts"
@@ -152,8 +152,8 @@ run_step3_out=$(env -u LARCH_QUIET_PID \
     RUN_STEP3_POSTPLAN_EMIT_SH="$D2/postplan-ok.sh" \
     RUN_STEP3_CONTINUATION_SH="$D2/continue-true.sh" \
     "$CLI" plan-review run --design-tmpdir "$D2" --mode loop)
-printf '%s\n' "$run_step3_out" | grep -q '^STEP3_REVIEW_LOOP_STATUS=complete$' || fail "loop mode should finish with complete envelope"
-printf '%s\n' "$run_step3_out" | grep -q '^FINAL_ROUND_NUM=2$' || fail "loop mode should complete two review rounds"
+grep -q '^STEP3_REVIEW_LOOP_STATUS=complete$' <<< "$run_step3_out" || fail "loop mode should finish with complete envelope"
+grep -q '^FINAL_ROUND_NUM=2$' <<< "$run_step3_out" || fail "loop mode should complete two review rounds"
 printf 'preserve me\n' >"$D2/plan-review/round-1/preserve.txt"
 [[ -f "$D2/plan-review/round-1/preserve.txt" ]] || fail "round-1 artifact should survive automatic round-2 entry"
 [[ -f "$D2/plan-review/round-2/artifact.txt" ]] || fail "round-2 artifact should be written"

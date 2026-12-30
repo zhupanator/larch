@@ -401,7 +401,7 @@ fn the_shards_run_all_programs_that_this_run_built_and_one_report_holds_the_floo
     // One fetch in 150 took minutes. Each has a limit, and the action fetches
     // again after a red one.
     let uses = workflow.matches("uses: ./.github/actions/rust-test-programs\n").count();
-    assert_eq!(uses, 4);
+    assert_eq!(uses, 7);
     for text in [
         "        timeout-minutes: 1\n        continue-on-error: true\n        uses: actions/download-artifact@",
         "          fetched: ${{ steps.programs.outcome }}\n",
@@ -474,6 +474,105 @@ fn the_shards_run_all_programs_that_this_run_built_and_one_report_holds_the_floo
             "cmp \"$RUNNER_TEMP/whole.info\" \"$RUNNER_TEMP/kept.info\"",
             "printf '%s\\n' \"$GITHUB_SHA\" > \"$KIT/commit\"",
         ],
+    );
+}
+
+/// These required checks run the `larch` that the test builds left. GitHub counts a
+/// skipped check as passed, so each always runs, and fails without that build.
+#[test]
+fn the_checks_that_run_the_built_larch_fail_without_it() {
+    let workflow = read(".github/workflows/ci.yaml");
+    let environment = |larch: &str| {
+        format!(
+            "          CLAUDE_PLUGIN_ROOT: ${{{{ github.workspace }}}}\n          \
+             LARCH_BINARY: ${{{{ github.workspace }}}}/target/{larch}\n          \
+             LLVM_PROFILE_FILE: ${{{{ runner.temp }}}}/uncounted-%4m.profraw\n"
+        )
+    };
+    for (id, builds, larch, command) in [
+        (
+            "contains-pins",
+            &["integration"][..],
+            "llvm-cov-target/debug/larch",
+            "        run: scripts/larch.sh checks contains-pins --every-pin\n",
+        ),
+        (
+            "agent-sync",
+            &["integration"],
+            "llvm-cov-target/debug/larch",
+            "        run: make agent-sync CARGO_RUN_LARCH=\"$LARCH_BINARY\"\n",
+        ),
+        (
+            "test-harnesses",
+            &["integration", "other"],
+            "debug/larch",
+            "make --keep-going -o build-larch-cli test-harnesses-${{ matrix.shard }} \\\n",
+        ),
+    ] {
+        let job = section(&workflow, &format!("\n  {id}:"));
+        let needs = builds
+            .iter()
+            .map(|part| format!("rust-full-{part}-programs"));
+        assert_contains_all(
+            &job,
+            &[
+                &format!("    needs: [{}]\n", needs.collect::<Vec<_>>().join(", ")),
+                "    if: always() && github.event_name != 'push'\n",
+                &format!("          programs: {}\n", builds.join("|")),
+                &environment(larch),
+                command,
+            ],
+        );
+        assert!(
+            !job.contains("continue-on-error: true\n        run:"),
+            "{id}"
+        );
+        // The first step refuses each build that did not succeed.
+        let (_, first) = job.split_once("    steps:\n").expect("steps");
+        let step = first.split("\n      - ").next().expect("a step");
+        let (_, script) = step.split_once("        run: |\n").expect("script");
+        for build in builds {
+            for result in ["success", "failure", "cancelled", "skipped", ""] {
+                let mut command = std::process::Command::new("bash");
+                command.args(["-ec", script]);
+                for line in step.lines() {
+                    let line = line.trim();
+                    if let Some((name, value)) = line.split_once(": ${{ needs.rust-full-") {
+                        let ended = if value.starts_with(build) {
+                            result
+                        } else {
+                            "success"
+                        };
+                        command.env(name, ended);
+                    }
+                }
+                let output = command.output().expect("run bash");
+                assert_eq!(output.status.success(), result == "success", "{id} {build}");
+            }
+        }
+    }
+    let makefile = read("Makefile");
+    assert_contains_all(
+        &makefile,
+        &[
+            "\nCARGO_TEXT_TESTS ?= cargo test --locked --package larch-lint --test integration --\n",
+            "\nCARGO_RUN_LARCH ?= cargo run --quiet --locked --package larch-cli --\nagent-sync:\n\t$(CARGO_RUN_LARCH) generate check\n",
+        ],
+    );
+    let shards = makefile
+        .lines()
+        .filter(|line| line.starts_with("test-harnesses-"))
+        .map(|line| {
+            line.trim_start_matches("test-harnesses-")
+                .split(':')
+                .next()
+                .expect("number")
+        })
+        .collect::<Vec<_>>();
+    assert!(
+        section(&workflow, "\n  test-harnesses:")
+            .contains(&format!("        shard: [{}]\n", shards.join(", "))),
+        "each shard of the Makefile has a job"
     );
 }
 
@@ -923,14 +1022,7 @@ fn rust_dependency_cache_consumers_match_the_published_profile() {
         .collect::<Vec<_>>();
     assert_eq!(
         consumers,
-        [
-            "test-harnesses",
-            "rust-lint",
-            "contains-pins",
-            "agent-sync",
-            "build",
-            "rust-lint"
-        ]
+        ["rust-lint", "build", "rust-lint"]
     );
     for id in ["rust-full-cache-candidates", "build"] {
         // The after-merge workflow has a `build` too.
@@ -1898,6 +1990,7 @@ fn the_toolchain_is_installed_beside_other_steps() {
         "rust-full-shards",
         "rust-full-whole-run-git",
         "rust-full-policy",
+        "test-harnesses",
         "rust-full-report-programs",
     ] {
         let job = section(&ci, &format!("\n  {id}:"));
@@ -1908,7 +2001,9 @@ fn the_toolchain_is_installed_beside_other_steps() {
         );
     }
     let programs = read(".github/actions/rust-test-programs/action.yaml");
-    assert!(programs.contains("rust-toolchain\n      with:\n        step: wait\n"));
+    assert!(programs.contains(
+        "rust-toolchain\n      if: inputs.toolchain != 'false'\n      with:\n        step: wait\n"
+    ));
     let build = read(COVERAGE_BUILD);
     let (_, rest) = build.split_once(start).expect("start");
     assert!(rest.contains(

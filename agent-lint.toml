@@ -357,13 +357,13 @@ exclude = [
   # the fragile two-step prose contract in skills/implement/SKILL.md Steps 1 and 5.
   # Invoked from SKILL.md Step 1 (plan-review-tally batch) and Step 5
   # (code-review-tally batch).
-  # target; test-harnesses-2 shard) and the sibling contract
+  # target; test-harnesses-1 shard) and the sibling contract
   # the other test-* harnesses above.
   # skills/implement/scripts/test-*.sh entries below are offline regression
   # harnesses for the extracted /implement prompt-side wrappers introduced by
   # the Step 0 (tracking + materialization) / 4 / 7 / 7a / 11 / 16 / 16a / 17 / 18
   # script factoring work. They are
-  # referenced from Makefile targets in test-harnesses-2 and from sibling
+  # referenced from Makefile targets in test-harnesses-1 and from sibling
   # contracts, not from runtime skill prose.
   "skills/implement/scripts/test-refresh-execution-issues.sh",
   "skills/implement/scripts/test-refresh-execution-issues.md",

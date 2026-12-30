@@ -104,11 +104,16 @@ impl PreparedRound {
     ) -> Self {
         let prs = prs.iter().map(|pr| {
             let change = block_on(forge.read_change(pr)).expect("the change");
-            let state = forge.state();
-            let project = &state.changes[pr].project;
-            let tip = &state.branches[&format!("{project}:{}", change.base)].head;
-            let base = state.changes[pr].merge_base.as_deref();
-            PrInput::of(&change, Some(&change.head), base, Some(tip))
+            let (tip, base) = {
+                let state = forge.state();
+                let given = &state.changes[pr];
+                let target = format!("{}:{}", given.project, given.base);
+                (
+                    state.branches[&target].head.clone(),
+                    given.merge_base.clone(),
+                )
+            };
+            PrInput::of(&change, Some(&change.head), base.as_deref(), Some(&tip))
         });
         Self {
             inputs: Inputs {

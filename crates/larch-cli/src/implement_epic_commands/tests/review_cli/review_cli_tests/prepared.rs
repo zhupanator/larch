@@ -3,16 +3,10 @@
 
 use super::{
     super::super::prepared_round::{PreparedCall, PreparedRound},
-    SONNET_SESSION, Setup, THREAD, last, listed, setup,
+    SONNET_SESSION, Setup, THREAD,
 };
-use crate::implement_epic_commands::{
-    ReviewCliArgs, review_cli::context::of_round, tests::block_on,
-};
-use larch_core::{
-    implement_epic::{forge::ForgeKind, panel_pins::Cli},
-    reviewer_panel::PanelUsage,
-};
-use std::{collections::BTreeMap, fs, path::Path};
+use crate::implement_epic_commands::{review_cli::context::of_round, tests::block_on};
+use larch_core::{implement_epic::panel_pins::Cli, reviewer_panel::PanelUsage};
 
 impl Setup {
     /// Review 1 of both PRs by the fake Codex and Sonnet, each with the
@@ -47,89 +41,96 @@ impl Setup {
     }
 }
 
-/// Every file under `dir` but the clones', by its path there, and the log
-/// without its times.
-fn files_under(dir: &Path) -> BTreeMap<String, String> {
-    let mut files = BTreeMap::new();
-    let mut names = listed(dir);
-    names.retain(|name| name != "clones");
-    while let Some(name) = names.pop() {
-        let path = dir.join(&name);
-        if path.is_dir() {
-            files.insert(format!("{name}/"), String::new());
-            names.extend(listed(&path).iter().map(|inner| format!("{name}/{inner}")));
-        } else {
-            let text = fs::read_to_string(&path).expect("text");
-            files.insert(name, text);
-        }
-    }
-    let log = files.get_mut("log.md").expect("a log");
-    let untimed = log.lines().map(|line| {
-        let (_, said) = line.split_once("Z ").expect("a time");
-        format!("{said}\n")
-    });
-    *log = untimed.collect();
-    files
-}
+#[cfg(test)]
+mod prepared_tests {
+    use super::super::{ReviewCliArgs, SONNET_SESSION, Setup, last, listed, setup};
+    use larch_core::implement_epic::forge::ForgeKind;
+    use std::{collections::BTreeMap, fs, path::Path};
 
-/// A prepared review is what its calls leave: the same files of the step, to
-/// the byte, and the same comments on the PRs. In the last case Codex alone
-/// was called, and its answer is lost with its post.
-#[test]
-fn a_prepared_review_is_what_its_calls_leave() {
-    const FILE: &str = "findings-1-codex.md";
-    const FOUND: &str = "## 1. wrong\nsrc/a.rs:1\n";
-    for (kind, posted, clis) in [
-        (ForgeKind::GitHub, true, &["codex", "sonnet"][..]),
-        (ForgeKind::GitLab, false, &["codex", "sonnet"]),
-        (ForgeKind::GitHub, true, &["codex"]),
-    ] {
-        let called = setup(kind);
-        let clone = called.clone();
-        let text = format!("{}\n{FOUND}findings: 1", called.heads_line());
-        called.answer(&text);
-        called.fake_claude(SONNET_SESSION, &text);
-        for cli in clis {
-            let mut args = ReviewCliArgs {
-                cli: Some((*cli).to_owned()),
-                ..called.args(&clone, "review", "1")
-            };
-            args.post = posted.then(|| called.prs[0].clone());
-            let outcome = called.outcome(&args);
-            assert_eq!(last(&outcome), format!("wrote findings-1-{cli}.md"));
-        }
-        let lost = clis.len() == 1;
-        if lost {
-            for name in [FILE, ".findings-1-codex.md.writer"] {
-                fs::remove_file(called.dir().join(name)).expect("removed");
+    /// Every file under `dir` but the clones', by its path there, and the log
+    /// without its times.
+    fn files_under(dir: &Path) -> BTreeMap<String, String> {
+        let mut files = BTreeMap::new();
+        let mut names = listed(dir);
+        names.retain(|name| name != "clones");
+        while let Some(name) = names.pop() {
+            let path = dir.join(&name);
+            if path.is_dir() {
+                files.insert(format!("{name}/"), String::new());
+                names.extend(listed(&path).iter().map(|inner| format!("{name}/{inner}")));
+            } else {
+                let text = fs::read_to_string(&path).expect("text");
+                files.insert(name, text);
             }
-            called.drop_comment(&called.prs[0], FILE);
-            fs::remove_dir_all(called.dir().join("posting").join(FILE)).expect("no record");
         }
-        let left = files_under(&called.dir());
+        let log = files.get_mut("log.md").expect("a log");
+        let untimed = log.lines().map(|line| {
+            let (_, said) = line.split_once("Z ").expect("a time");
+            format!("{said}\n")
+        });
+        *log = untimed.collect();
+        files
+    }
 
-        let given = setup(kind);
-        let found = FOUND.replace("wrong", "blocking: wrong");
-        let found = (!lost).then_some(found.as_str());
-        let mut round = given.prepared(found, found);
-        round.calls.truncate(clis.len());
-        let rows = left["cli-usage.tsv"].lines().skip(1);
-        for (call, row) in round.calls.iter_mut().zip(rows) {
-            let row: Vec<&str> = row.split('\t').collect();
-            let seconds = row[11].parse().expect("seconds");
-            call.time = (seconds, row[12].to_owned(), row[13].to_owned());
+    /// A prepared review is what its calls leave: the same files of the step, to
+    /// the byte, and the same comments on the PRs. In the last case Codex alone
+    /// was called, and its answer is lost with its post.
+    #[test]
+    fn a_prepared_review_is_what_its_calls_leave() {
+        const FILE: &str = "findings-1-codex.md";
+        const FOUND: &str = "## 1. wrong\nsrc/a.rs:1\n";
+        for (kind, posted, clis) in [
+            (ForgeKind::GitHub, true, &["codex", "sonnet"][..]),
+            (ForgeKind::GitLab, false, &["codex", "sonnet"]),
+            (ForgeKind::GitHub, true, &["codex"]),
+        ] {
+            let called = setup(kind);
+            let clone = called.clone();
+            let text = format!("{}\n{FOUND}findings: 1", called.heads_line());
+            called.answer(&text);
+            called.fake_claude(SONNET_SESSION, &text);
+            for cli in clis {
+                let mut args = ReviewCliArgs {
+                    cli: Some((*cli).to_owned()),
+                    ..called.args(&clone, "review", "1")
+                };
+                args.post = posted.then(|| called.prs[0].clone());
+                let outcome = called.outcome(&args);
+                assert_eq!(last(&outcome), format!("wrote findings-1-{cli}.md"));
+            }
+            let lost = clis.len() == 1;
+            if lost {
+                for name in [FILE, ".findings-1-codex.md.writer"] {
+                    fs::remove_file(called.dir().join(name)).expect("removed");
+                }
+                called.drop_comment(&called.prs[0], FILE);
+                fs::remove_dir_all(called.dir().join("posting").join(FILE)).expect("no record");
+            }
+            let left = files_under(&called.dir());
+
+            let given = setup(kind);
+            let found = FOUND.replace("wrong", "blocking: wrong");
+            let found = (!lost).then_some(found.as_str());
+            let mut round = given.prepared(found, found);
+            round.calls.truncate(clis.len());
+            let rows = left["cli-usage.tsv"].lines().skip(1);
+            for (call, row) in round.calls.iter_mut().zip(rows) {
+                let row: Vec<&str> = row.split('\t').collect();
+                let seconds = row[11].parse().expect("seconds");
+                call.time = (seconds, row[12].to_owned(), row[13].to_owned());
+            }
+            given.prepare(&round, posted);
+            let prepared = files_under(&given.dir());
+            for (name, text) in &left {
+                assert_eq!(prepared.get(name), Some(text), "{name}");
+            }
+            assert_eq!(prepared.len(), left.len(), "{:?}", prepared.keys());
+            let comments = |setup: &Setup| {
+                let state = setup.world.forge.state();
+                let of_pr = |pr: &String| format!("{:?}", state.changes[pr].comments);
+                setup.prs.each_ref().map(of_pr)
+            };
+            assert_eq!(comments(&given), comments(&called));
         }
-        given.prepare(&round, posted);
-        let prepared = files_under(&given.dir());
-        for (name, text) in &left {
-            assert_eq!(prepared.get(name), Some(text), "{name}");
-        }
-        assert_eq!(prepared.len(), left.len(), "{:?}", prepared.keys());
-        let comments = |setup: &Setup| {
-            let state = setup.world.forge.state();
-            let of_pr = |pr: &String| format!("{:?}", state.changes[pr].comments);
-            setup.prs.each_ref().map(of_pr)
-        };
-        assert_eq!(comments(&given), comments(&called));
     }
 }

@@ -2397,7 +2397,7 @@ pub(super) mod review_cli_tests {
         let args = setup.args(&clone, "review", "1");
         let other = "heads: abc,def\nresult: none\nblocking: 0   not blocking: 0";
         setup.answer(other);
-        let marked = read(&setup.world.scratch(), "record.answer");
+        let marked = read(setup.world.scratch(), "record.answer");
         for (calls, (text, why)) in [
             (marked.as_str(), "differ from the staged ones"),
             ("plain text\n", "no markers"),

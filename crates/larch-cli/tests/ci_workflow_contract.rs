@@ -1093,6 +1093,38 @@ fn a_crate_keeps_its_identity_when_only_its_version_changes() {
         });
         assert_ne!(named[0], named[1]);
     }
+    // rustc hears of one folder and one name for both versions, and Cargo finds the
+    // files of each under its own, the library's before the compiler ends.
+    let writes = "#!/bin/bash\nset -e; printf '%s\\n' \"$@\"; own=\"${7#extra-filename=}\"\n\
+        for file in liblarch_core@.rmeta liblarch_core@.rlib larch_core@ larch_core@.d; do\n\
+        printf '%s' \"$VERSION\" > \"$9/${file/@/$own}\"\n\
+        test \"$(cat \"$9/${file/@/-$VERSION}\")\" = \"$VERSION\"\ndone\n";
+    larch_test_support::write_program(&bin.join("writes"), writes);
+    let folder = |hash: &str| root.join("deps/larch-core").join(hash).join("out");
+    let told = [old, new].map(|hash| {
+        fs::create_dir_all(folder(hash)).expect("folder");
+        let output = isolated("bash", root)
+            .arg(root.join("build1"))
+            .arg(bin.join("writes"))
+            .args(["--crate-name", "larch_core", "--test", "-C"])
+            .args([&format!("metadata={hash}"), "-C"])
+            .args([&format!("extra-filename=-{hash}"), "--out-dir"])
+            .arg(folder(hash))
+            .env("PATH", format!("{}:{}", bin.display(), std::env::var("PATH").expect("PATH")))
+            .env("VERSION", hash)
+            .output()
+            .expect("run the wrapper");
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).expect("text")
+    });
+    assert_eq!(told[0], told[1]);
+    assert!(!told[0].contains(old), "{}", told[0]);
+    for hash in [old, new] {
+        for (before, after) in [("lib", ".rmeta"), ("lib", ".rlib"), ("", ""), ("", ".d")] {
+            let file = folder(hash).join(format!("{before}larch_core-{hash}{after}"));
+            assert_eq!(fs::read_to_string(file).expect("Cargo's name"), hash);
+        }
+    }
     // A build that neither saves nor reads a state compiles as Cargo says, and so do
     // the crates that Clippy doesn't check.
     for (wrapper, incremental, program) in [
@@ -2309,7 +2341,7 @@ fn the_after_merge_checks_leave_nothing_out() {
     let lint = section(&workflow, "\n  rust-lint:");
     assert!(lint.ends_with(concat!(
         "      - name: Check Rust formatting and run Clippy with warnings denied\n",
-        "        if: ${{ !cancelled() }}\n",
+        "        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}\n",
         "        uses: ./.github/actions/rust-clippy\n",
     )));
     assert!(!lint.contains("compile-state") && !lint.contains("continue-on-error"));
@@ -2355,9 +2387,22 @@ fn the_after_merge_checks_leave_nothing_out() {
             continue;
         }
         let steps = job.split("\n      - ").skip(1).collect::<Vec<_>>();
+        // This one installs it beside the restores, which don't call it.
+        let (installed, beside): (&str, &[&str]) = if id == "rust-lint" {
+            (
+                "id: toolchain\n        if: ${{ !cancelled() }}\n        uses: ./.github/actions/rust-toolchain\n        with:\n          step: wait\n",
+                &[
+                    "uses: ./.github/actions/rust-toolchain\n        with:\n          step: start",
+                    "name: Restore Cargo inputs\n        uses: actions/cache/restore@",
+                    "name: Restore Rust lint dependencies\n        uses: ./.github/actions/restore-rust-lint-deps\n",
+                ],
+            )
+        } else {
+            ("name: Install pinned Rust toolchain\n", &[])
+        };
         let install = steps
             .iter()
-            .position(|step| step.starts_with("name: Install pinned Rust toolchain\n"))
+            .position(|step| step.starts_with(installed))
             .unwrap_or_else(|| panic!("{id} installs no toolchain"));
         for step in &steps[..install] {
             assert!(
@@ -2367,6 +2412,7 @@ fn the_after_merge_checks_leave_nothing_out() {
                     "name: Start Rust coverage job timing\n"
                 ]
                 .iter()
+                .chain(beside)
                 .any(|start| step.starts_with(start)),
                 "{id} runs this before it installs the toolchain: {step}"
             );
@@ -2835,19 +2881,41 @@ fn main_from_nothing_checks_the_plain_larch_too() {
             "            --tag \"v$version\" --source-commit \"$GITHUB_SHA\" --verify-checkout\n",
         ],
     );
-    // `build` installs Rust beside the restores, which may not call it.
-    let toolchain = "- uses: ./.github/actions/rust-toolchain\n        with:\n          step: ";
-    let build = section(&plain, "\n  build:");
-    let (setup, _) = build
-        .split_once(&format!("{toolchain}wait\n      - name: Build larch\n"))
-        .expect("wait");
-    let (_, beside) = setup
-        .split_once(&format!("{toolchain}start\n"))
-        .expect("start");
-    assert!(!beside.contains(" run: "), "{beside}");
+    // A comment could hide what follows it.
+    let job = |path: &str, id: &str| {
+        let text = read(path);
+        let text = text
+            .lines()
+            .filter(|line| !line.trim_start().starts_with('#'))
+            .collect::<Vec<_>>()
+            .join("\n");
+        section(&text, &format!("\n  {id}:")).trim_end().to_owned()
+    };
+    // These install Rust beside the restores, which may not call it. Where a check
+    // runs after a failed step too, the wait does so, and the check needs its success.
+    let toolchain = "uses: ./.github/actions/rust-toolchain\n        with:\n          step: ";
+    let always = "      - id: toolchain\n        if: ${{ !cancelled() }}\n        ";
+    for (id, wait, first) in [
+        ("build", "      - ", "Build larch"),
+        ("prompt-text", always, "Run the harness of prompts and documents"),
+        (
+            "rust-lint",
+            always,
+            "Check Rust formatting and run Clippy with warnings denied",
+        ),
+    ] {
+        let steps = job(PLAIN_LARCH, id);
+        let (setup, _) = steps
+            .split_once(&format!("{wait}{toolchain}wait\n      - name: {first}\n"))
+            .unwrap_or_else(|| panic!("{id} doesn't wait"));
+        let (_, beside) = setup
+            .split_once(&format!("      - {toolchain}start\n"))
+            .unwrap_or_else(|| panic!("{id} doesn't start"));
+        assert!(!beside.contains(" run: "), "{beside}");
+    }
     let generated = "        if: ${{ !cancelled() && steps.larch.outcome == 'success' && matrix.part == 'generated' }}\n";
     assert_eq!(plain.matches(generated).count(), 2);
-    assert_eq!(plain.matches(" if:").count(), 5);
+    assert_eq!(plain.matches(" if:").count(), 7);
     assert_eq!(plain.matches("          name: plain-larch\n").count(), 2);
     for word in [
         "continue-on-error",
@@ -2864,19 +2932,9 @@ fn main_from_nothing_checks_the_plain_larch_too() {
     );
 
     // Clippy runs as in `CI`, but main-cache-keys gives it no fallback here.
-    // A comment could hide what follows it.
-    let text = |path: &str| {
-        let text = read(path);
-        let text = text
-            .lines()
-            .filter(|line| !line.trim_start().starts_with('#'))
-            .collect::<Vec<_>>()
-            .join("\n");
-        section(&text, "\n  rust-lint:").trim_end().to_owned()
-    };
-    let clippy = text(PLAIN_LARCH);
+    let clippy = job(PLAIN_LARCH, "rust-lint");
     assert!(clippy.ends_with("\n        uses: ./.github/actions/rust-clippy"));
-    assert_eq!(text(AFTER_MERGE), clippy);
+    assert_eq!(job(AFTER_MERGE, "rust-lint"), clippy);
 
     // It runs the harness that the call above leaves out. After a failure of that the
     // release's checking program runs all the same, and `checks` waits for neither.
@@ -2889,7 +2947,7 @@ fn main_from_nothing_checks_the_plain_larch_too() {
       # The signing workflow builds it so. All else here builds larch-adapters with
       # every feature, so a fault would first show in a release.
       - name: Build the release's checking program without the object stores and run it
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         run: |
           set -euo pipefail
           cargo build --locked --package larch-adapters --no-default-features --bin larch-release-check

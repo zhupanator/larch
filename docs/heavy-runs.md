@@ -32,12 +32,14 @@ others; Apple has not confirmed it (#10207).
   before it, but for the urgent ones, and a validation if the last turn was a heavy
   run's. See [the
   order](validate.md#one-at-a-time).
-- It starts nothing when `fseventsd` has 200 MB of resident memory (RSS) or more,
-  or 80 million context switches since it started, or can't be read. It says
-  which. A healthy one has 5 to 20 MB.
-- It stops its own programs, and nothing else, when `fseventsd` has more than
-  200 MB, when `LIMIT` is over, or when the command itself is ended, by Ctrl-C
-  say. It looks every 5 s. A run that took over a second longer than `LIMIT` is no
+- It tells the state of `fseventsd` at the start and at the end, and never refuses
+  or stops a run because of it: the service breaks down slowly, which leaves time
+  for a restart. It advises to restart the Mac from 80 million context switches on,
+  and warns from 60 MB of resident memory (RSS) on. A healthy one has 5 to 20 MB. It
+  also says when it can't read them. Only without `ps`, which shows what runs, it
+  starts nothing.
+- It stops its own programs, and nothing else, when `LIMIT` is over, or when the
+  command itself is ended, by Ctrl-C say. It looks every 5 s. A run that took over a second longer than `LIMIT` is no
   pass, also when it ended by itself.
 - It says what the run cost, and adds that line to
   `~/.cache/larch-validate/fseventsd.log`, where validations write theirs.
@@ -45,7 +47,7 @@ others; Apple has not confirmed it (#10207).
   settings, as in a validation. Put a setting into `RUN`: `RUN='RUST_LOG=debug cargo ...'`.
 - It needs no root rights. On Linux it only runs the command.
 
-The limits stand in `crates/larch-validate/src/fsevents.rs`. They are guesses
+Both figures stand in `crates/larch-validate/src/fsevents.rs`. They are guesses
 until the cost of our runs is measured.
 
 `make validate` and `make validate-quick` don't go through it. Both have a
@@ -85,8 +87,7 @@ These take their turn by themselves:
 
 ## Rules
 
-1. Don't go round the command, and don't work round a refusal. Light work can go
-   on: single tests, Clippy, builds.
+1. Don't go round the command. Light work needs none: single tests, Clippy, builds.
 2. Whole suites belong to CI. On the Mac run the tests that your change touches.
 3. Say beforehand what a run is to decide, and stop when it is decided. Look into
    the log first: the figure may be there already.
@@ -96,5 +97,5 @@ These take their turn by themselves:
    count needs one run.
 6. Use one clone and its `target` again and again. Delete large folders just
    before a restart of the Mac.
-7. When the service is unwell, stop heavy runs and tell the operator that a
-   restart is needed. Waiting has not helped, and no load cures it.
+7. When a run warns of the service, tell the operator that a restart is needed.
+   Heavy runs can go on until then. Waiting has not helped, and no load cures it.

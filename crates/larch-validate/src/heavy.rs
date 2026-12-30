@@ -5,14 +5,15 @@
 //! the Mac at a time, and who comes after a dead run stops what that left.
 
 use std::cell::Cell;
+use std::fmt::Write as _;
 use std::path::Path;
 use std::time::Duration;
 
 use crate::children;
-use crate::fsevents::{self, HEAVY_LIMIT_KIB, HEAVY_SWITCHES, Look};
-use crate::host::{Host, Step};
+use crate::fsevents::{self, Look, UNWELL_KIB};
+use crate::host::{Host, Process, Step};
 use crate::queue::{Class, Queue, Request, Turn};
-use crate::run::{End, Run, Shown, memory_kib, tell};
+use crate::run::{End, Run, Shown, memory_kib};
 use crate::worker::last_lines;
 
 /// The longest that a clean-up may take: it goes before most validations.
@@ -33,36 +34,35 @@ pub struct Asked<'a> {
 /// What the service still has to do for a run that has ended.
 const AFTER: Duration = Duration::from_secs(5);
 
-/// A look at `fseventsd`, or the reason to start nothing heavy.
-fn fit(host: &dyn Host) -> Result<Look, String> {
-    let kib = memory_kib(&host.processes()?);
-    if kib == 0 {
-        return Err("nothing was started: `ps` did not show fseventsd".to_owned());
+/// A look at `fseventsd`, and the words for it. They stop nothing: it breaks down
+/// slowly, so whoever reads them has the time to restart the Mac.
+fn service(
+    host: &dyn Host,
+    processes: &[Process],
+    before: Option<&Look>,
+) -> (Option<Look>, String) {
+    let look = fsevents::look(host);
+    let mut told = fsevents::line(before, &look);
+    match memory_kib(processes) {
+        0 => told.push_str(". Its resident memory was not read"),
+        kib => {
+            let _ = write!(told, ". It has {} MB of resident memory", kib / 1024);
+            if kib >= UNWELL_KIB {
+                told.push_str(". WARNING: a healthy one has 5 to 20 MB. Restart the Mac soon");
+            }
+        }
     }
-    let megabytes = kib / 1024;
-    if megabytes >= HEAVY_LIMIT_KIB / 1024 {
-        return Err(format!(
-            "nothing was started: fseventsd has {megabytes} MB and is not well. Waiting has not helped so far: restart the Mac, and do only light work until then"
-        ));
-    }
-    let look = fsevents::look(host)
-        .map_err(|why| format!("nothing was started: fseventsd could not be read: {why}"))?;
-    if look.switches >= HEAVY_SWITCHES {
-        return Err(format!(
-            "nothing was started: fseventsd has made {} context switches, and heavy runs end at {HEAVY_SWITCHES}. Restart the Mac at the next convenient moment; light work can go on",
-            look.switches
-        ));
-    }
-    Ok(look)
+    (look.ok(), told)
 }
 
-/// Wait for the turn of `request`, and look at the service then.
+/// Wait for the turn of `request`, and look at the service and tell of it then.
 fn turn(
     host: &dyn Host,
     wanted: &dyn Fn() -> bool,
+    say: &dyn Fn(&str),
     queue: &Queue,
     request: &Request,
-) -> Result<Look, String> {
+) -> Result<Option<Look>, String> {
     let mut told = String::new();
     loop {
         let turn = queue.turn(request, host.now())?;
@@ -84,24 +84,26 @@ fn turn(
             }
             Turn::Waits(_) if queue.is_within_a_turn(host)? => break,
             Turn::Waits(words) if words != told => {
-                tell(&words);
+                say(&words);
                 told = words;
             }
             Turn::Waits(_) | Turn::Ended => host.sleep(Duration::from_secs(2)),
         }
     }
-    match fit(host) {
-        // The look takes its time, and the asker can end meanwhile.
-        Ok(_) if !wanted() => {
-            request.end("FAIL nobody waits for it any more\n")?;
-            Err("nothing was started: nobody waits for it any more".to_owned())
-        }
-        Ok(look) => Ok(look),
-        Err(why) => {
-            request.end(&format!("MACHINE {why}\n"))?;
-            Err(why)
-        }
+    // Without `ps` nobody could watch the run.
+    let processes = host.processes().map_err(|why| {
+        let why = format!("nothing was started: {why}");
+        let kept = request.end(&format!("MACHINE {why}\n"));
+        kept.err().unwrap_or(why)
+    })?;
+    let (look, told) = service(host, &processes, None);
+    say(&told);
+    // The look takes its time, and the asker can end meanwhile.
+    if !wanted() {
+        request.end("FAIL nobody waits for it any more\n")?;
+        return Err("nothing was started: nobody waits for it any more".to_owned());
     }
+    Ok(look)
 }
 
 /// Run what was `asked` once it is its turn, and only while it is `wanted`. The text
@@ -109,6 +111,7 @@ fn turn(
 pub fn run(
     host: &dyn Host,
     wanted: &dyn Fn() -> bool,
+    say: &dyn Fn(&str),
     queue: &Queue,
     root: &Path,
     asked: &Asked,
@@ -129,15 +132,13 @@ pub fn run(
     for one in queue.dead()? {
         children::stop(host, &one.directory)?;
     }
-    // Who can't start anyway needs no turn.
-    fit(host)?;
     let adding = queue.lock()?;
     let (request, _alive) = queue.add(&format!("heavy-{name}"), class, host.now())?;
     drop(adding);
-    let before = turn(host, wanted, queue, &request)?;
+    let before = turn(host, wanted, say, queue, &request)?;
     let logs = request.path("logs");
     let log = logs.join(format!("{name}.log"));
-    tell(&format!(
+    say(&format!(
         "{name} runs, its output goes to {}",
         log.display()
     ));
@@ -156,7 +157,7 @@ pub fn run(
         host,
         directory: &request.directory,
         logs,
-        memory_limit_kib: HEAVY_LIMIT_KIB,
+        memory_limit_kib: u64::MAX,
         say: &|_| last.set(host.now()),
         programs: &|_| Err("a heavy run lists no test programs".to_owned().into()),
         places: &Cell::new(0),
@@ -178,11 +179,13 @@ pub fn run(
         format!("{name} {code}")
     }));
     wrong.extend(report.end.map(|end| match end {
-        End::Memory { megabytes, .. } => format!(
-            "{name} was stopped: fseventsd grew to {megabytes} MB. Start nothing heavy any more and restart the Mac at the next chance"
-        ),
+        End::Memory { .. } => format!("{name} was stopped for the memory of fseventsd"),
         End::Cancelled { .. } if stopped_late.get() => {
-            let again = if clean { "; ask for it again, and it goes on with what is left" } else { "" };
+            let again = if clean {
+                "; ask for it again, and it goes on with what is left"
+            } else {
+                ""
+            };
             format!("{name} was stopped at its limit of {limit_s} s{again}")
         }
         End::Cancelled { .. } => format!("{name} was stopped, since nobody waits for it any more"),
@@ -200,10 +203,10 @@ pub fn run(
         format!("FAIL {}", wrong.join("; "))
     };
     host.sleep(AFTER);
-    let cost = fsevents::line(Some(&before), &fsevents::look(host));
+    let (_, cost) = service(host, &host.processes().unwrap_or_default(), before.as_ref());
     let told = format!("{ended}, {seconds} s. {cost}");
     if let Err(why) = fsevents::keep(host, queue, &request, &told) {
-        tell(&format!("the cost was not kept: {why}"));
+        say(&format!("the cost was not kept: {why}"));
     }
     // Without a status the next in the queue waits for this process to end, and
     // then stops what is left.
@@ -225,6 +228,7 @@ pub fn run(
 mod tests {
     use super::*;
     use crate::fake::{FakeHost, Home, process};
+    use crate::fsevents::RESTART_SWITCHES;
     use std::fs;
     use std::rc::Rc;
 
@@ -264,7 +268,14 @@ mod tests {
     }
 
     fn go(host: &FakeHost, queue: &Queue, limit_s: u64) -> Result<String, String> {
-        run(host, &|| true, queue, Path::new("/"), &unit(limit_s))
+        run(
+            host,
+            &|| true,
+            &|_| (),
+            queue,
+            Path::new("/"),
+            &unit(limit_s),
+        )
     }
 
     #[test]
@@ -279,7 +290,8 @@ mod tests {
                 shown: false,
                 ..unit(limit_s)
             };
-            let why = run(&host, &|| true, &queue, Path::new("/"), &asked).expect_err("a stop");
+            let why =
+                run(&host, &|| true, &|_| (), &queue, Path::new("/"), &asked).expect_err("a stop");
             let told = format!("unit was stopped at its limit of {stopped_at} s; ask for it again");
             assert!(why.starts_with(&told), "{why}");
             assert_eq!(host.signalled(), [100]);
@@ -297,10 +309,11 @@ mod tests {
     fn a_run_tells_its_cost_and_keeps_it() {
         let (_home, queue) = queue();
         let told = go(&mac(100, 0), &queue, 0).expect("a pass");
-        let cost = "fseventsd of this Mac: 17M footprint, 121 context switches (7 during this run)";
+        let cost = "fseventsd of this Mac: 17M footprint, 114 context switches (7 during this run). It has 17 MB of resident memory";
         assert!(told.starts_with("PASS unit, 6"), "{told}");
         assert!(told.ends_with(cost), "{told}");
         assert!(history(&queue).contains(&format!("000000000001-heavy-unit {told}\n")));
+        assert!(!told.contains("WARNING"), "{told}");
     }
 
     #[test]
@@ -312,51 +325,83 @@ mod tests {
         assert!(history(&queue).contains("FAIL unit ended with 3"));
     }
 
+    /// The service breaks down slowly, so its state is told and stops nothing.
     #[test]
-    fn nothing_starts_when_the_service_is_unwell_or_worn_or_not_read() {
-        let (_home, queue) = queue();
+    fn a_run_starts_and_ends_whatever_the_service_looks_like() {
         let unwell = mac(100, 0);
         unwell.memory.replace(vec![200 * MB]);
+        let growing = mac(100, 0);
+        growing.grows_at.set(Some((20, 4_000 * MB)));
         let unseen = mac(100, 0);
         unseen.memory.replace(vec![0]);
         let silent = mac(100, 0);
         silent.hanging.set(Some("top"));
-        for (host, reason) in [
-            (unwell, "fseventsd has 200 MB and is not well"),
-            (mac(HEAVY_SWITCHES, 0), "and heavy runs end at 80000000"),
-            (silent, "fseventsd could not be read"),
-            (unseen, "`ps` did not show fseventsd"),
-        ] {
-            let why = go(&host, &queue, 0).expect_err("a refusal");
-            assert!(why.starts_with("nothing was started: "), "{why}");
-            assert!(why.contains(reason), "{why}");
-            assert!(!host.was_asked("load"));
-        }
-        assert_eq!(queue.requests().expect("requests").len(), 0);
-    }
-
-    #[test]
-    fn it_is_stopped_at_200_megabytes_and_at_its_time_with_nothing_else() {
-        for (grows, limit_s, reason) in [
-            (true, 0, "fseventsd grew to 200 MB"),
-            (false, 20, "was stopped at its limit of 20 s"),
+        let restart = "Restart the Mac at your next";
+        for (host, first, last) in [
+            (
+                unwell,
+                "200 MB of resident memory. WARNING",
+                "200 MB of resident memory. WARNING",
+            ),
+            (
+                growing,
+                "17 MB of resident memory",
+                "4000 MB of resident memory. WARNING",
+            ),
+            (mac(RESTART_SWITCHES, 0), restart, restart),
+            (
+                silent,
+                "not read: `top` did not end",
+                "It has 17 MB of resident memory",
+            ),
+            (unseen, "17M footprint", "Its resident memory was not read"),
         ] {
             let (_home, queue) = queue();
-            let host = mac(100, 0);
-            host.show(&[process(9, 1, 9, "of another")]);
-            if grows {
-                host.grows_at.set(Some((20, 200 * MB + 1)));
-            }
-            let why = go(&host, &queue, limit_s).expect_err("a stop");
-            assert!(why.contains(reason), "{why}");
-            assert_eq!(host.signalled(), [100]);
-            assert!(host.clock.get() < 40, "{}", host.clock.get());
-            assert!(history(&queue).contains(reason));
+            let said = std::cell::RefCell::new(Vec::new());
+            // Whether the load had started when it was said.
+            let say = |line: &str| {
+                said.borrow_mut()
+                    .push((host.was_asked("load"), line.to_owned()));
+            };
+            let told = run(&host, &|| true, &say, &queue, Path::new("/"), &unit(0));
+            let told = told.expect("a pass");
+            assert!(told.starts_with("PASS unit, 6"), "{told}");
+            assert!(told.contains(last), "{told}");
+            let said = said.borrow();
+            assert!(!said[0].0 && said[0].1.contains(first), "{said:?}");
+            assert!(host.was_asked("load"));
+            assert_eq!(host.signalled(), [] as [u32; 0]);
         }
     }
 
     #[test]
-    fn it_waits_for_what_was_asked_before_and_looks_again_then() {
+    fn nothing_starts_that_nobody_could_watch() {
+        let (_home, queue) = queue();
+        let host = mac(100, 0);
+        host.blind.set(true);
+        let why = go(&host, &queue, 0).expect_err("a refusal");
+        assert_eq!(why, "nothing was started: ps failed");
+        assert!(!host.was_asked("load"));
+        let last = queue.requests().expect("requests").pop();
+        let status = last.and_then(|last| last.status()).expect("a status");
+        assert!(status.starts_with("MACHINE "), "{status}");
+    }
+
+    #[test]
+    fn it_is_stopped_at_its_time_with_nothing_else() {
+        let (_home, queue) = queue();
+        let host = mac(100, 0);
+        host.show(&[process(9, 1, 9, "of another")]);
+        let why = go(&host, &queue, 20).expect_err("a stop");
+        let reason = "was stopped at its limit of 20 s";
+        assert!(why.contains(reason), "{why}");
+        assert_eq!(host.signalled(), [100]);
+        assert!(host.clock.get() < 40, "{}", host.clock.get());
+        assert!(history(&queue).contains(reason));
+    }
+
+    #[test]
+    fn it_waits_for_what_was_asked_before() {
         let (_home, queue) = queue();
         let (validation, _alive) = queue
             .add("a-validation", Class::Validation, 0)
@@ -365,18 +410,6 @@ mod tests {
         host.appears.replace(Some((30, validation.path("status"))));
         go(&host, &queue, 0).expect("a pass");
         assert!(host.clock.get() >= 90, "{}", host.clock.get());
-
-        // The service got worn while the run waited.
-        let (validation, _alive) = queue
-            .add("another", Class::Validation, 0)
-            .expect("a request");
-        let worn = mac(HEAVY_SWITCHES - 8, 0);
-        worn.appears.replace(Some((30, validation.path("status"))));
-        assert!(go(&worn, &queue, 0).is_err());
-        assert!(!worn.was_asked("load"));
-        let last = queue.requests().expect("requests").pop();
-        let status = last.and_then(|last| last.status()).expect("a status");
-        assert!(status.starts_with("MACHINE "), "{status}");
     }
 
     #[test]
@@ -397,13 +430,12 @@ mod tests {
     fn nothing_starts_when_the_asker_ends_during_the_last_look() {
         let (_home, queue) = queue();
         let host = mac(100, 0);
-        // One `top` before the turn, and one after it.
         let looks = || {
             let asked = host.asked.borrow();
             asked.iter().filter(|line| line.starts_with("top ")).count()
         };
-        let wanted = || looks() < 2;
-        let why = run(&host, &wanted, &queue, Path::new("/"), &unit(0));
+        let wanted = || looks() < 1;
+        let why = run(&host, &wanted, &|_| (), &queue, Path::new("/"), &unit(0));
         assert!(why.expect_err("no start").contains("nobody waits"));
         assert!(!host.was_asked("load"));
     }
@@ -414,13 +446,13 @@ mod tests {
         let host = mac(100, 0);
         let clock = Rc::clone(&host.clock);
         let wanted = move || clock.get() < 20;
-        let why = run(&host, &wanted, &queue, Path::new("/"), &unit(0));
+        let why = run(&host, &wanted, &|_| (), &queue, Path::new("/"), &unit(0));
         assert!(why.expect_err("a stop").contains("nobody waits"));
         assert_eq!(host.signalled(), [100]);
     }
 
     #[test]
-    fn what_a_dead_run_left_is_stopped_before_a_refusal() {
+    fn what_a_dead_run_left_is_stopped_first() {
         let (_home, queue) = queue();
         let (dead, alive) = queue
             .add("heavy-old", Class::Validation, 0)
@@ -430,10 +462,12 @@ mod tests {
         drop(alive);
         let host = mac(100, 0);
         host.show(&[left]);
-        host.memory.replace(vec![200 * MB]);
-        assert!(go(&host, &queue, 0).is_err());
-        assert_eq!(host.signalled(), [70]);
-        assert!(!host.was_asked("load"));
+        // Nothing of this run has been said or started before.
+        let say = |_: &str| {
+            assert!(host.signalled() == [70] && !host.was_asked("load"));
+        };
+        assert!(run(&host, &|| true, &say, &queue, Path::new("/"), &unit(0)).is_ok());
+        assert!(host.was_asked("load"));
     }
 
     /// The next in the queue must not start beside what still runs.
@@ -468,7 +502,7 @@ mod tests {
         for name in ["", "a/b", "A", "a b"] {
             let host = mac(100, 0);
             let asked = Asked { name, ..unit(0) };
-            assert!(run(&host, &|| true, &queue, Path::new("/"), &asked).is_err());
+            assert!(run(&host, &|| true, &|_| (), &queue, Path::new("/"), &asked).is_err());
             assert!(!host.was_asked("load"));
         }
     }

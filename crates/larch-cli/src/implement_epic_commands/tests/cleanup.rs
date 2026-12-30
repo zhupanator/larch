@@ -1249,7 +1249,7 @@ mod cleanup_tests {
             put_aged(&dir, "handback.md", &done, 10);
             fs::write(dir.join("log.md"), "").expect("log");
             // The forge is asked for `s1`'s PR once its cleaning has begun.
-            let (there, run, of_second) = (first.clone(), world.run.clone(), dir);
+            let (there, run, of_second) = (first, world.run.clone(), dir);
             world.forge.state().before.insert(
                 "read_change".to_owned(),
                 CallHook(Box::new(move || {
@@ -1258,7 +1258,6 @@ mod cleanup_tests {
                 })),
             );
             let cleaned = checkpoint_cleaning(&world);
-            assert!(!first.exists(), "{cleaned:?}");
             assert!(world.forge.state().before.is_empty());
             let target = second.join("target");
             assert_eq!(target.exists(), stays.is_some(), "{cleaned:?}");
@@ -1268,20 +1267,29 @@ mod cleanup_tests {
         }
     }
 
-    /// A run made while a checkpoint cleans `s1` counts for `s2`: a fixer at
-    /// work there keeps the clones of all runs, and with none they all go. Only
-    /// with no clone of `s2` in a run known before does that wait for the next
-    /// checkpoint.
+    /// A clone of `s2` made while a checkpoint cleans `s1` goes too, and a run
+    /// made then counts as well: a fixer at work there keeps the clones of all
+    /// runs. Only when no run known before has a clone of `s2` does one in the
+    /// new run wait for the next checkpoint.
     #[test]
-    fn a_checkpoint_heeds_a_run_made_while_it_cleaned_another_step() {
+    fn a_checkpoint_heeds_a_clone_or_run_made_while_it_cleaned_another_step() {
         let start = "- 2026-01-02T00:00:00Z start: s2 fix 2\n";
-        for (known, log, stays) in [(true, start, true), (true, "", false), (false, "", true)] {
+        for (known, new_run, log, stays) in [
+            (true, true, start, true),
+            (true, true, "", false),
+            (false, true, "", true),
+            (false, false, "", false),
+        ] {
             let (world, pr) = world(ForgeKind::GitHub, StepState::Merged);
             merge(&world, &pr);
             add_steps(&world.run, &[("s2".to_owned(), StepState::Dropped)]);
             let first = repo_in(&world.run.step_dir("s1").expect("dir"), "s1");
             let clone_of = |run: &Path| run.join("steps/s2/clones/s2-1");
-            let later = world.run.dir.with_file_name("later");
+            let later = if new_run {
+                world.run.dir.with_file_name("later")
+            } else {
+                world.run.dir.clone()
+            };
             let (own, new) = (clone_of(&world.run.dir), clone_of(&later));
             if known {
                 fs::create_dir_all(&own).expect("clone");

@@ -17,10 +17,7 @@ use std::{
 use wait_timeout::ChildExt as _;
 
 use assert_cmd::Command;
-use larch_test_support::{
-    ExecutionSnapshot, ExitClass, GitFixture, GitRepository, RunFolder, SemanticSnapshot, git,
-    installed_git, prepared,
-};
+use larch_test_support::{ExecutionSnapshot, ExitClass, GitFixture, GitRepository, RunFolder, SemanticSnapshot, git, installed_git, prepared};
 use predicates::prelude::PredicateBooleanExt as _;
 
 fn larch() -> Command {
@@ -40,8 +37,8 @@ fn published() -> (RunFolder, PathBuf) {
         init_repo(root);
         let repo = root.join("repo");
         let bare = add_bare_origin(root, &repo);
-        installed_git(&repo, &["push", "-u", "origin", "main"]);
-        installed_git(&bare, &["symbolic-ref", "HEAD", "refs/heads/main"]);
+        git(&repo, &["push", "-u", "origin", "main"]);
+        git(&bare, &["symbolic-ref", "HEAD", "refs/heads/main"]);
     });
     let repo = folder.path().join("repo");
     (folder, repo)
@@ -50,12 +47,12 @@ fn published() -> (RunFolder, PathBuf) {
 fn init_repo(root: &Path) {
     let repo = root.join("repo");
     fs::create_dir_all(&repo).expect("create repo");
-    installed_git(&repo, &["init", "-b", "main"]);
-    installed_git(&repo, &["config", "user.email", "test@example.com"]);
-    installed_git(&repo, &["config", "user.name", "Test"]);
+    git(&repo, &["init", "-b", "main"]);
+    git(&repo, &["config", "user.email", "test@example.com"]);
+    git(&repo, &["config", "user.name", "Test"]);
     fs::write(repo.join("file.txt"), "base\n").expect("write file");
-    installed_git(&repo, &["add", "file.txt"]);
-    installed_git(&repo, &["commit", "-m", "init"]);
+    git(&repo, &["add", "file.txt"]);
+    git(&repo, &["commit", "-m", "init"]);
 }
 
 fn add_bare_origin(root: &Path, repo: &Path) -> PathBuf {

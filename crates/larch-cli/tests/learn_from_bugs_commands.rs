@@ -6,7 +6,7 @@ use std::{
 };
 
 use assert_cmd::Command as AssertCommand;
-use larch_test_support::{RunFolder, installed_git, prepared};
+use larch_test_support::{RunFolder, git, prepared};
 use serde_json::Value;
 
 struct Fixture {
@@ -23,14 +23,14 @@ impl Fixture {
                 fs::create_dir_all(temporary.join(folder)).expect("fixture folder");
             }
             let root = temporary.join("repository");
-            installed_git(&root, &["init", "-b", "main"]);
-            installed_git(&root, &["config", "user.email", "test@example.com"]);
-            installed_git(&root, &["config", "user.name", "Larch Test"]);
+            git(&root, &["init", "-b", "main"]);
+            git(&root, &["config", "user.email", "test@example.com"]);
+            git(&root, &["config", "user.name", "Larch Test"]);
             fs::write(root.join("README.md"), "fixture\n").expect("fixture readme");
-            installed_git(&root, &["add", "README.md"]);
-            installed_git(&root, &["commit", "-m", "fixture"]);
+            git(&root, &["add", "README.md"]);
+            git(&root, &["commit", "-m", "fixture"]);
             let origin = "https://github.com/acme/widget.git";
-            installed_git(&root, &["remote", "add", "origin", origin]);
+            git(&root, &["remote", "add", "origin", origin]);
         });
         let root = temporary.path().join("repository");
         let home = temporary.path().join("home");

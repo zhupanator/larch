@@ -194,6 +194,12 @@ impl Rule for GitOwnershipRule {
         DESCRIPTION
     }
 
+    fn preparation(&self) -> Option<fn(&Repository)> {
+        Some(|part| {
+            let _ = check_rust_git_process_boundary(part, &mut Vec::new());
+        })
+    }
+
     fn check(&self, repository: &Repository) -> Result<RuleOutput, LintError> {
         let authorities = [
             INVENTORY_PATH,
@@ -271,6 +277,9 @@ fn check_concrete_gix_boundary(
     Ok(())
 }
 
+/// Lines of one file that start git, with what is wrong about each.
+struct GitProcessHits(Vec<(usize, &'static str)>);
+
 fn check_rust_git_process_boundary(
     repository: &Repository,
     findings: &mut Vec<Finding>,
@@ -283,14 +292,17 @@ fn check_rust_git_process_boundary(
         {
             continue;
         }
-        let source = repository.read_utf8(path)?;
-        let syntax = syntax::RustSyntax::parse(path_text, &source)?;
-        let mut imports = ProcessImports::default();
-        imports.visit_file(syntax.file());
-        let mut visitor = RustGitBoundaryVisitor::new(path_text, imports);
-        visitor.visit_file(syntax.file());
-        for (line, message) in visitor.hits {
-            findings.push(Finding::new(path_text, to_u32(line), message));
+        let hits = repository.file_fact(path, || {
+            let source = repository.read_utf8(path)?;
+            let syntax = syntax::RustSyntax::parse(path_text, &source)?;
+            let mut imports = ProcessImports::default();
+            imports.visit_file(syntax.file());
+            let mut visitor = RustGitBoundaryVisitor::new(path_text, imports);
+            visitor.visit_file(syntax.file());
+            Ok(GitProcessHits(visitor.hits))
+        })?;
+        for (line, message) in &hits.0 {
+            findings.push(Finding::new(path_text, to_u32(*line), *message));
         }
     }
     Ok(())

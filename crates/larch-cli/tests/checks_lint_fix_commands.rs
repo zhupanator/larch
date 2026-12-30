@@ -411,21 +411,7 @@ fn fixer_evidence_writes_a_redacted_digest() {
 
 fn init_git_repo() -> TempDir {
     let repo = TempDir::new().expect("repo tempdir");
-    let run = |args: &[&str]| {
-        let ok = std::process::Command::new("git")
-            .args(args)
-            .current_dir(repo.path())
-            .env("GIT_AUTHOR_NAME", "t")
-            .env("GIT_AUTHOR_EMAIL", "t@t")
-            .env("GIT_COMMITTER_NAME", "t")
-            .env("GIT_COMMITTER_EMAIL", "t@t")
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .output()
-            .expect("git runs")
-            .status
-            .success();
-        assert!(ok, "git {args:?}");
-    };
+    let run = |args: &[&str]| larch_test_support::git(repo.path(), args);
     run(&["init", "-b", "main"]);
     // A local identity so the coder-commit path (`larch git commit` through the
     // fixture bootstrap) succeeds on CI runners that have no global git config.
@@ -965,11 +951,7 @@ fn lint_fix_applies_without_committing_a_dirty_baseline() {
     let fixture_plugin = lint_fix_plugin(cache.path());
     let checks_log = tmp.join("checks.log");
     fs::write(&checks_log, "a.txt:1: MD038 failure\n").expect("log");
-    let head_before = std::process::Command::new("git")
-        .args(["rev-parse", "HEAD"])
-        .current_dir(repo.path())
-        .output()
-        .expect("head");
+    let head_before = larch_test_support::git(repo.path(), &["rev-parse", "HEAD"]);
     let assert = larch()
         .current_dir(repo.path())
         .env("XDG_CACHE_HOME", cache.path())
@@ -995,10 +977,6 @@ fn lint_fix_applies_without_committing_a_dirty_baseline() {
     let stdout = String::from_utf8(assert.get_output().stdout.clone()).expect("utf8");
     assert!(stdout.contains("LINT_FIX_STATUS=applied"), "{stdout}");
     // A dirty baseline is not auto-committed: HEAD is unchanged.
-    let head_after = std::process::Command::new("git")
-        .args(["rev-parse", "HEAD"])
-        .current_dir(repo.path())
-        .output()
-        .expect("head");
-    assert_eq!(head_before.stdout, head_after.stdout);
+    let head_after = larch_test_support::git(repo.path(), &["rev-parse", "HEAD"]);
+    assert_eq!(head_before, head_after);
 }

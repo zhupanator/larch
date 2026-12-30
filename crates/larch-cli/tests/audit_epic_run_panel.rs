@@ -8,7 +8,7 @@
 
 use larch_core::audit_epic_run::RunFacts;
 use larch_test_support::{
-    AuditPanelClis, CLAUDE_SESSION, CODEX_THREAD as THREAD, RunFolder, codex_answers,
+    AuditPanelClis, CLAUDE_SESSION, CODEX_THREAD as THREAD, RunFolder, codex_answers, git,
     installed_git, prepared,
 };
 use std::{
@@ -44,7 +44,18 @@ impl World {
     /// Every CLI installed, logged in, its pins listed, and answering with
     /// `ONE_FINDING`, on a run of an epic on `forge`.
     fn on(forge: &str) -> Self {
-        let (root, head) = prepared("", |root| {
+        Self::made(forge, false)
+    }
+
+    /// [`Self::on`] after earlier calls of the audit: the snapshot is taken, and
+    /// each reviewer and each judge has its clone. Unlike larch's, these clones
+    /// share no objects, and `panel/source` is not there.
+    fn audited(forge: &str) -> Self {
+        Self::made(forge, true)
+    }
+
+    fn made(forge: &str, audited: bool) -> Self {
+        let (root, head) = prepared(if audited { "audited" } else { "new" }, |root| {
             for dir in ["bin", "home", "tmp", "cwd", "run", "larch"] {
                 fs::create_dir_all(root.join(dir)).expect("sandbox dir");
             }
@@ -58,10 +69,22 @@ impl World {
                 fs::create_dir_all(file.parent().expect("parent")).expect("dirs");
                 fs::write(file, text).expect("file");
             }
-            installed_git(&larch, &["init", "-q", "-b", "main"]);
-            installed_git(&larch, &["add", "-A"]);
-            installed_git(&larch, &[&IDENTITY[..], &["commit", "-qm", "first"]].concat());
-            installed_git(&larch, &["rev-parse", "HEAD"])
+            git(&larch, &["init", "-q", "-b", "main"]);
+            git(&larch, &["add", "-A"]);
+            git(&larch, &["commit", "-qm", "first"]);
+            let head = git(&larch, &["rev-parse", "HEAD"]);
+            if audited {
+                let panel = root.join("run/panel");
+                for caller in REVIEWERS.into_iter().chain(["sort-opus", "sort-sonnet"]) {
+                    let dir = panel.join(caller);
+                    fs::create_dir_all(&dir).expect("a caller's directory");
+                    git(&dir, &["clone", "-q", larch.to_str().expect("path"), "clone"]);
+                    git(&dir.join("clone"), &["checkout", "-q", "--detach", &head]);
+                }
+                let snapshot = format!("snapshot commit {head} checkout\n");
+                fs::write(panel.join("snapshot"), snapshot).expect("snapshot");
+            }
+            head
         });
         let clis = AuditPanelClis::install(root.path());
         let world = Self { root, clis, head };
@@ -326,7 +349,7 @@ fn a_codex_review_is_staged_called_kept_and_written_once() {
 
 #[test]
 fn a_sonnet_review_with_no_finding_is_the_head_line_alone() {
-    let world = World::on("github");
+    let world = World::audited("github");
     world.answer(NO_FINDING);
     world.wrote("sonnet");
     assert_eq!(
@@ -351,7 +374,7 @@ fn a_sonnet_review_with_no_finding_is_the_head_line_alone() {
 
 #[test]
 fn the_claude_reviewers_are_claude_with_read_only_tools_and_their_own_pins() {
-    let world = World::on("github");
+    let world = World::audited("github");
     for (reviewer, model, effort) in [
         ("sonnet", "claude-sonnet-5-6", "high"),
         ("opus", "claude-opus-5-6", "medium"),
@@ -487,7 +510,7 @@ fn with_no_source_commit_the_review_says_the_rust_was_not_read() {
 
 #[test]
 fn every_failure_of_the_call_is_said_and_leaves_no_review() {
-    let world = World::on("github");
+    let world = World::audited("github");
     let deaths = [
         (codex_dies("Not logged in"), "not logged in (codex)"),
         (codex_dies("429 Too Many Requests"), "rate-limited (codex)"),
@@ -513,7 +536,7 @@ fn every_failure_of_the_call_is_said_and_leaves_no_review() {
 
 #[test]
 fn a_break_of_the_answers_form_is_a_failure() {
-    let world = World::on("github");
+    let world = World::audited("github");
     // Every break by itself is `larch-core`'s, beside the answer's parser.
     let bodies = [
         ("## 1. bug: x\nfindings: 1", "no head line"),
@@ -532,7 +555,7 @@ fn a_break_of_the_answers_form_is_a_failure() {
 
 #[test]
 fn a_malformed_answers_retry_resumes_the_session() {
-    let world = World::on("github");
+    let world = World::audited("github");
     world.answer("head: @HEAD@\n## 1. bug: it stalls");
     world.fails("codex", "malformed answer: no counts line", 1);
     assert_eq!(world.read("run/panel/session-codex"), format!("{THREAD}\n"));
@@ -563,7 +586,7 @@ fn a_malformed_answers_retry_resumes_the_session() {
 
 #[test]
 fn a_lost_sessions_retry_starts_a_new_one() {
-    let world = World::on("github");
+    let world = World::audited("github");
     world.wrote("opus");
     fs::remove_file(world.path("run/review-opus.md")).expect("review");
     world.call(
@@ -585,7 +608,7 @@ fn a_lost_sessions_retry_starts_a_new_one() {
 /// `seconds`. `None` when the limit came before Codex had recorded both
 /// processes, so that there is no kill of them to look at.
 fn cut_off(seconds: u32) -> Option<World> {
-    let world = World::on("github");
+    let world = World::audited("github");
     // The parent is recorded last: with it there, both are.
     world.call(
         "codex",
@@ -624,7 +647,7 @@ fn a_timeout_kills_the_cli_and_its_child_and_names_the_setting() {
 
 #[test]
 fn a_stopped_call_is_a_failure_and_kills_its_cli() {
-    let world = World::on("github");
+    let world = World::audited("github");
     world.call("codex", "echo $$ > \"$HOME/parent\"\nsleep 60");
     let call = world.command(&CODEX, &[]).spawn().expect("start a review");
     let started = Instant::now();
@@ -663,7 +686,7 @@ fn a_reviewer_the_probe_finds_down_is_out_after_two_calls() {
 
 #[test]
 fn the_probe_asks_for_the_reviews_model_alone() {
-    let world = World::on("github");
+    let world = World::audited("github");
     world.write(
         "pins.tsv",
         "role\tcli\tmodel\teffort\nreview\tcodex\tgpt-6.3-astra\thigh\ndiscuss\tcodex\tgpt-0-unlisted\thigh\ncheck\tcodex\tgpt-0-unlisted\thigh\n",
@@ -778,7 +801,7 @@ const BALLOT: &str = "head: @HEAD@\n## 2. for b: it holds\nfor: 1   against: 0  
 impl World {
     /// A run whose vote is in round 2, every CLI answering with `BALLOT`.
     fn voting(forge: &str) -> Self {
-        let world = Self::on(forge);
+        let world = Self::audited(forge);
         world.write("run/list.md", LIST);
         world.write("run/thread-2.md", VOTE_THREAD);
         world.answer(BALLOT);
@@ -1091,7 +1114,7 @@ fn a_judge_sorts_the_reviews_bugs_once_before_the_vote() {
 
 #[test]
 fn a_malformed_answer_gets_a_retry_and_a_substitute_and_then_goes_on_unfiltered() {
-    let world = World::on("github");
+    let world = World::audited("github");
     reviewed(&world);
     world.clis.answer_to("opus-sort-1", "B001 | FILE | older | not here\n");
     world.clis.answer_to("opus-sort-2", "I kept them all.\n");
@@ -1105,7 +1128,7 @@ fn a_malformed_answer_gets_a_retry_and_a_substitute_and_then_goes_on_unfiltered(
     let model = world.read("home/log/sonnet-sort-1-1.argv");
     assert!(model.contains("claude-sonnet-5-6") && model.contains("high"), "{model}");
 
-    let world = World::on("github");
+    let world = World::audited("github");
     reviewed(&world);
     world.clis.answer("no line");
     let (code, lines, _) = sort(&world);
@@ -1120,7 +1143,7 @@ fn a_malformed_answer_gets_a_retry_and_a_substitute_and_then_goes_on_unfiltered(
 
 #[test]
 fn sort_waits_for_the_reviews_and_has_nothing_to_do_without_a_bug() {
-    let world = World::on("github");
+    let world = World::audited("github");
     let (code, _, why) = sort(&world);
     assert_eq!(code, 1);
     assert!(why.contains("are not done"), "{why}");

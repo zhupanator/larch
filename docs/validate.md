@@ -300,7 +300,7 @@ class the order asked:
 | 1 | `make validate REPAIR=1` | The repair of a red `main`, and nothing else. |
 | 2 | `make heavy CLEAN=1 ...` | A clean-up, which is stopped after about 60 s. See [Heavy runs](heavy-runs.md). |
 | 3 | `make validate ASAP=1` | Only what the operator asks to have early. |
-| 4 | `make validate-quick` | Every quick run that has something to compile. |
+| 4 | `make validate-quick`, `make quick RUN=...` | Every quick run that has something to compile, and [smaller commands](heavy-runs.md#smaller-commands-that-compile-or-test). |
 | 5 | `make validate` | Every other validation. |
 | 6 | `make heavy ...`, `make validate ARGS=--measure` | Heavy runs and measurements. |
 
@@ -333,8 +333,7 @@ failed one ends it, so that it leaves the queue. It says `waiting for its turn a
 quick run, 2 before it: ...` when that changes and once a minute, and `its turn has
 come after 95 s` before it compiles. When
 the command is ended or killed, its worker stops what it started and leaves the queue
-within seconds. A run with nothing to compile takes no place. Never start one inside `RUN` of
-`make heavy`: each would wait for the other.
+within seconds. A run with nothing to compile takes no place.
 
 Equal requests are joined: the same commit, remote, contract, tests and number of
 threads. While it waits, the joined one gets the more urgent class of the two.

@@ -1,7 +1,7 @@
 //! Rust owner for `design file-oos-prepare` and `design file-oos-annotate` (#8590).
 
+use crate::process_scope::{env, eprintln, println};
 use std::{
-    env,
     ffi::OsString,
     fs,
     path::{Path, PathBuf},

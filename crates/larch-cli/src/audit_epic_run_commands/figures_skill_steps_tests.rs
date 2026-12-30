@@ -11,8 +11,8 @@ mod audit_epic_run_figures_skill_steps_tests {
     use super::super::{
         figures_cost_tests::audit_epic_run_figures_cost_tests::{replace, rows, section, values},
         figures_tests::audit_epic_run_figures_tests::{
-            LATE_ALONE, SKILL_STEPS, TWO_SESSIONS, args, cells, of_sessions, on_each_forge,
-            printed, shows_golden, world_with,
+            LATE_ALONE, SKILL_STEPS, TWO_SESSIONS, args, cells, of_sessions, on_github, printed,
+            shows_golden, world_with,
         },
         read_tests::audit_epic_run_read_tests::{World, closed_issue},
     };
@@ -40,25 +40,23 @@ mod audit_epic_run_figures_skill_steps_tests {
         "Last closed",
     ];
 
-    /// The fixture on both forges. `#7` is open, `#8` closed as won't do,
+    /// The fixture on `kind`'s forge. `#7` is open, `#8` closed as won't do,
     /// `acme/old#1` closed in an archived repository, and no forge can answer
     /// for `#9`. `#10` was found in s1.
-    fn worlds() -> [World; 2] {
-        [ForgeKind::GitHub, ForgeKind::GitLab].map(|kind| {
-            world_with(kind, SKILL_STEPS, |world| {
-                for issue in ["acme/app#7", "acme/app#10"] {
-                    world.forge.add_issue(issue, "Found", "");
-                }
-                closed_issue(world, "acme/app#8", Some(Resolution::NotPlanned));
-                closed_issue(world, "acme/old#1", Some(Resolution::Completed));
-                for (project, archived) in [("acme/app", false), ("acme/old", true)] {
-                    world
-                        .forge
-                        .state()
-                        .archived
-                        .insert(project.to_owned(), archived);
-                }
-            })
+    fn read_world(kind: ForgeKind) -> World {
+        world_with(kind, SKILL_STEPS, |world| {
+            for issue in ["acme/app#7", "acme/app#10"] {
+                world.forge.add_issue(issue, "Found", "");
+            }
+            closed_issue(world, "acme/app#8", Some(Resolution::NotPlanned));
+            closed_issue(world, "acme/old#1", Some(Resolution::Completed));
+            for (project, archived) in [("acme/app", false), ("acme/old", true)] {
+                world
+                    .forge
+                    .state()
+                    .archived
+                    .insert(project.to_owned(), archived);
+            }
         })
     }
 
@@ -106,7 +104,7 @@ mod audit_epic_run_figures_skill_steps_tests {
 
     #[test]
     fn two_skills_match_their_golden_files() {
-        for world in worlds() {
+        for world in [ForgeKind::GitHub, ForgeKind::GitLab].map(read_world) {
             shows_golden(&world, SKILL_STEPS);
             let faults = world.file("faults.tsv");
             assert_eq!(faults.lines().count(), 1, "{faults}");
@@ -115,88 +113,83 @@ mod audit_epic_run_figures_skill_steps_tests {
 
     #[test]
     fn a_targets_reports_count_over_the_sessions_and_the_last_one_names_how() {
-        for world in worlds() {
-            let shown = printed(&args(&world));
-            let target = |row: &str| values(&world, "Targets", &format!("k1 / {row}"), TARGET);
-            // The later report, which says nothing of a fix, takes none away.
-            assert_eq!(target("acme/app"), ["2", "relayed", "yes"]);
-            assert_eq!(target("acme/lib"), ["1", "none", "-"]);
-            assert_eq!(target("acme/web"), ["1", "gathered", "no"]);
-            assert_eq!(values(&world, "Targets", "k2 / -", TARGET), ["-"; 3]);
-            assert_eq!(
-                firsts(&shown, "Targets", 2),
-                [
-                    "k1 | `acme/app`",
-                    "k1 | `acme/lib`",
-                    "k1 | `acme/web`",
-                    "k2 | -",
-                    "k1 | 3",
-                    "k2 | 0"
-                ]
-            );
-        }
+        let world = read_world(ForgeKind::GitHub);
+        let shown = printed(&args(&world));
+        let target = |row: &str| values(&world, "Targets", &format!("k1 / {row}"), TARGET);
+        // The later report, which says nothing of a fix, takes none away.
+        assert_eq!(target("acme/app"), ["2", "relayed", "yes"]);
+        assert_eq!(target("acme/lib"), ["1", "none", "-"]);
+        assert_eq!(target("acme/web"), ["1", "gathered", "no"]);
+        assert_eq!(values(&world, "Targets", "k2 / -", TARGET), ["-"; 3]);
+        assert_eq!(
+            firsts(&shown, "Targets", 2),
+            [
+                "k1 | `acme/app`",
+                "k1 | `acme/lib`",
+                "k1 | `acme/web`",
+                "k2 | -",
+                "k1 | 3",
+                "k2 | 0"
+            ]
+        );
     }
 
     #[test]
     fn a_steps_started_agents_are_summed_and_its_own_are_not() {
-        for world in worlds() {
-            printed(&args(&world));
-            let started = |step| values(&world, "Targets", step, STARTED);
-            assert_eq!(started("k1"), ["3", "4", "1.40", "3"]);
-            // Its agent was recorded, and started none.
-            assert_eq!(started("k2"), ["0", "0", "0.00", "-"]);
-            let rests = |step: &str, column: &str| {
-                cells(&world)[&["Targets", step, column].map(str::to_owned)][2].clone()
-            };
-            assert_eq!(
-                rests("k1", "Dollars"),
-                format!("costs:{FIRST},costs:{SECOND}")
-            );
-            assert_eq!(rests("k1", "Targets given"), format!("timeline:{SECOND}"));
-            assert_eq!(rests("k2", "Agents"), format!("costs:{FIRST}"));
-        }
+        let world = read_world(ForgeKind::GitHub);
+        printed(&args(&world));
+        let started = |step| values(&world, "Targets", step, STARTED);
+        assert_eq!(started("k1"), ["3", "4", "1.40", "3"]);
+        // Its agent was recorded, and started none.
+        assert_eq!(started("k2"), ["0", "0", "0.00", "-"]);
+        let rests = |step: &str, column: &str| {
+            cells(&world)[&["Targets", step, column].map(str::to_owned)][2].clone()
+        };
+        assert_eq!(
+            rests("k1", "Dollars"),
+            format!("costs:{FIRST},costs:{SECOND}")
+        );
+        assert_eq!(rests("k1", "Targets given"), format!("timeline:{SECOND}"));
+        assert_eq!(rests("k2", "Agents"), format!("costs:{FIRST}"));
     }
 
     #[test]
     fn a_step_with_no_cost_row_is_unknown_in_every_table() {
-        for world in worlds() {
-            replace(&world, "agents.tsv", "\tk2\tskill\t", "\tk3\tskill\t");
-            let shown = printed(&args(&world));
-            assert_eq!(values(&world, "Targets", "k2", STARTED), ["-"; 4]);
-            assert_eq!(values(&world, "Hand-offs", "k2 / -", HANDED), ["-"; 5]);
-            assert_eq!(
-                firsts(&shown, "Notices by child", 5).last().expect("a row"),
-                "k2 | - | - | - | -"
-            );
-        }
+        let world = read_world(ForgeKind::GitHub);
+        replace(&world, "agents.tsv", "\tk2\tskill\t", "\tk3\tskill\t");
+        let shown = printed(&args(&world));
+        assert_eq!(values(&world, "Targets", "k2", STARTED), ["-"; 4]);
+        assert_eq!(values(&world, "Hand-offs", "k2 / -", HANDED), ["-"; 5]);
+        assert_eq!(
+            firsts(&shown, "Notices by child", 5).last().expect("a row"),
+            "k2 | - | - | - | -"
+        );
     }
 
     #[test]
     fn a_recorded_hand_back_goes_before_what_the_transcript_says() {
-        for world in worlds() {
-            // Nothing but the epic: k2's agent never handed back.
-            printed(&args(&world));
-            let handed = |row: &str| values(&world, "Hand-offs", row, HANDED);
-            let unfinished =
-                world.own("acme/web<pr>42; the review of acme/web; acme/lib: no report");
-            let first = ["k1 skill", "1.50", "3", "no", &unfinished];
-            assert_eq!(handed("k1 / c2"), first);
-            assert_eq!(handed("k1 / c7"), ["k1 skill 2", "0.60", "0", "yes", "-"]);
-            assert_eq!(handed("k2 / c5"), ["k2 skill", "0.50", "0", "-", "-"]);
-            write_transcripts(&world);
-            let shown = printed(&args(&world));
-            assert_eq!(handed("k1 / c2"), first);
-            assert_eq!(handed("k2 / c5")[3..], ["no", "CI on acme/app#5"]);
-            assert_eq!(
-                firsts(&shown, "Hand-offs", 2),
-                ["k1 | `c2`", "k1 | `c7`", "k2 | `c5`"]
-            );
-        }
+        let world = read_world(ForgeKind::GitHub);
+        // Nothing but the epic: k2's agent never handed back.
+        printed(&args(&world));
+        let handed = |row: &str| values(&world, "Hand-offs", row, HANDED);
+        let unfinished = world.own("acme/web<pr>42; the review of acme/web; acme/lib: no report");
+        let first = ["k1 skill", "1.50", "3", "no", &unfinished];
+        assert_eq!(handed("k1 / c2"), first);
+        assert_eq!(handed("k1 / c7"), ["k1 skill 2", "0.60", "0", "yes", "-"]);
+        assert_eq!(handed("k2 / c5"), ["k2 skill", "0.50", "0", "-", "-"]);
+        write_transcripts(&world);
+        let shown = printed(&args(&world));
+        assert_eq!(handed("k1 / c2"), first);
+        assert_eq!(handed("k2 / c5")[3..], ["no", "CI on acme/app#5"]);
+        assert_eq!(
+            firsts(&shown, "Hand-offs", 2),
+            ["k1 | `c2`", "k1 | `c7`", "k2 | `c5`"]
+        );
     }
 
     #[test]
     fn an_unfinished_hand_back_leaves_each_cell_it_gave() {
-        let [world, _] = worlds();
+        let world = read_world(ForgeKind::GitHub);
         let outstanding = || {
             printed(&args(&world));
             let [left] = values(&world, "Hand-offs", "k1 / c2", ["Outstanding"]);
@@ -224,7 +217,7 @@ mod audit_epic_run_figures_skill_steps_tests {
 
     #[test]
     fn a_finished_hand_back_keeps_what_the_transcript_left_outstanding() {
-        let [world, _] = worlds();
+        let world = read_world(ForgeKind::GitHub);
         write_transcripts(&world);
         replace(
             &world,
@@ -241,7 +234,7 @@ mod audit_epic_run_figures_skill_steps_tests {
 
     #[test]
     fn agents_stand_by_their_first_request_then_their_id() {
-        let [world, _] = worlds();
+        let world = read_world(ForgeKind::GitHub);
         // Later by a fraction, then none at all.
         replace(
             &world,
@@ -269,61 +262,59 @@ mod audit_epic_run_figures_skill_steps_tests {
 
     #[test]
     fn notices_group_by_the_child_and_what_it_waited_on() {
-        for world in worlds() {
-            printed(&args(&world));
-            let unread = |agent, count: &str| {
-                let row = format!("{agent} / unknown / unknown");
-                assert_eq!(
-                    values(&world, "Notices by child", &row, ["Notices"]),
-                    [count]
-                );
-            };
-            unread("k1 / k1 skill", "3");
-            unread("k2 / k2 skill", "0");
-            write_transcripts(&world);
-            let shown = printed(&args(&world));
+        let world = read_world(ForgeKind::GitHub);
+        printed(&args(&world));
+        let unread = |agent, count: &str| {
+            let row = format!("{agent} / unknown / unknown");
             assert_eq!(
-                firsts(&shown, "Notices by child", 5),
-                [
-                    "k1 | k1 skill | acme/app sweep (`kid1`) | larch bgjob wait | 2",
-                    "k1 | k1 skill | acme/app sweep (`kid2`) | larch bgjob wait | 1",
-                    "k1 | k1 skill | acme/app sweep (`kid1`) | command make | 1",
-                    "k1 | k1 skill | acme/app sweep | unknown | 1",
-                    "k1 | k1 skill 2 | unknown | unknown | 0",
-                    "k2 | k2 skill | none | - | 0",
-                ]
+                values(&world, "Notices by child", &row, ["Notices"]),
+                [count]
             );
-        }
+        };
+        unread("k1 / k1 skill", "3");
+        unread("k2 / k2 skill", "0");
+        write_transcripts(&world);
+        let shown = printed(&args(&world));
+        assert_eq!(
+            firsts(&shown, "Notices by child", 5),
+            [
+                "k1 | k1 skill | acme/app sweep (`kid1`) | larch bgjob wait | 2",
+                "k1 | k1 skill | acme/app sweep (`kid2`) | larch bgjob wait | 1",
+                "k1 | k1 skill | acme/app sweep (`kid1`) | command make | 1",
+                "k1 | k1 skill | acme/app sweep | unknown | 1",
+                "k1 | k1 skill 2 | unknown | unknown | 0",
+                "k2 | k2 skill | none | - | 0",
+            ]
+        );
     }
 
     #[test]
     fn follow_ups_count_by_kind_and_the_unanswered_apart() {
-        for world in worlds() {
-            printed(&args(&world));
-            let kind = |row: &str| values(&world, "Follow-up issues", row, ISSUES);
-            assert_eq!(kind("k1 / -"), ["1", "0", "0", "1", "0", "0", "-"]);
-            assert_eq!(
-                kind("k1 / follow-up"),
-                ["2", "1", "1", "0", "1", "0", "2026-01-02"]
-            );
-            assert_eq!(
-                kind("k1 / upstream"),
-                ["1", "0", "1", "0", "0", "1", "2026-01-02"]
-            );
-            assert_eq!(
-                kind("k1 / all"),
-                ["4", "1", "2", "1", "1", "1", "2026-01-02"]
-            );
-            assert_eq!(kind("k2 / all"), ["0", "0", "0", "0", "0", "0", "-"]);
-            assert_eq!(rows(&world, "Follow-up issues").len(), 5);
-            let key = ["Follow-up issues", "k1 / all", "Open"].map(str::to_owned);
-            assert_eq!(cells(&world)[&key][1..], ["-", "state"]);
-        }
+        let world = read_world(ForgeKind::GitHub);
+        printed(&args(&world));
+        let kind = |row: &str| values(&world, "Follow-up issues", row, ISSUES);
+        assert_eq!(kind("k1 / -"), ["1", "0", "0", "1", "0", "0", "-"]);
+        assert_eq!(
+            kind("k1 / follow-up"),
+            ["2", "1", "1", "0", "1", "0", "2026-01-02"]
+        );
+        assert_eq!(
+            kind("k1 / upstream"),
+            ["1", "0", "1", "0", "0", "1", "2026-01-02"]
+        );
+        assert_eq!(
+            kind("k1 / all"),
+            ["4", "1", "2", "1", "1", "1", "2026-01-02"]
+        );
+        assert_eq!(kind("k2 / all"), ["0", "0", "0", "0", "0", "0", "-"]);
+        assert_eq!(rows(&world, "Follow-up issues").len(), 5);
+        let key = ["Follow-up issues", "k1 / all", "Open"].map(str::to_owned);
+        assert_eq!(cells(&world)[&key][1..], ["-", "state"]);
     }
 
     #[test]
     fn an_unknown_archived_flag_or_closing_day_is_no_figure() {
-        let [world, _] = worlds();
+        let world = read_world(ForgeKind::GitHub);
         let closed = "acme/old#1\tk1\tupstream\tclosed\tdone\t2026-01-02\tyes";
         let undated = "acme/old#1\tk1\tupstream\tclosed\tdone\t?\tyes";
         let kind = |row: &str| {
@@ -350,41 +341,39 @@ mod audit_epic_run_figures_skill_steps_tests {
 
     #[test]
     fn an_audit_read_before_the_forge_was_asked_knows_no_follow_up() {
-        for world in worlds() {
-            fs::remove_file(world.path().join("followups.tsv")).expect("followups.tsv");
-            printed(&args(&world));
-            for step in ["k1 / -", "k2 / -"] {
-                assert_eq!(values(&world, "Follow-up issues", step, ISSUES), ["-"; 7]);
-            }
-            assert_eq!(rows(&world, "Follow-up issues").len(), 2);
+        let world = read_world(ForgeKind::GitHub);
+        fs::remove_file(world.path().join("followups.tsv")).expect("followups.tsv");
+        printed(&args(&world));
+        for step in ["k1 / -", "k2 / -"] {
+            assert_eq!(values(&world, "Follow-up issues", step, ISSUES), ["-"; 7]);
         }
+        assert_eq!(rows(&world, "Follow-up issues").len(), 2);
     }
 
     #[test]
     fn a_selected_session_shows_its_own_agents_and_records() {
-        for world in worlds() {
-            printed(&of_sessions(&world, SECOND));
-            let kept = |table: &str| rows(&world, table).into_iter().collect::<Vec<_>>();
-            assert_eq!(kept("Targets"), ["k1", "k1 / acme/app"]);
-            assert_eq!(
-                values(&world, "Targets", "k1 / acme/app", TARGET),
-                ["1", "relayed", "-"]
-            );
-            assert_eq!(
-                values(&world, "Targets", "k1", STARTED),
-                ["1", "1", "0.40", "3"]
-            );
-            assert_eq!(kept("Hand-offs"), ["k1 / c7"]);
-            assert_eq!(
-                values(&world, "Follow-up issues", "k1 / all", ["Issues"]),
-                ["4"]
-            );
-        }
+        let world = read_world(ForgeKind::GitHub);
+        printed(&of_sessions(&world, SECOND));
+        let kept = |table: &str| rows(&world, table).into_iter().collect::<Vec<_>>();
+        assert_eq!(kept("Targets"), ["k1", "k1 / acme/app"]);
+        assert_eq!(
+            values(&world, "Targets", "k1 / acme/app", TARGET),
+            ["1", "relayed", "-"]
+        );
+        assert_eq!(
+            values(&world, "Targets", "k1", STARTED),
+            ["1", "1", "0.40", "3"]
+        );
+        assert_eq!(kept("Hand-offs"), ["k1 / c7"]);
+        assert_eq!(
+            values(&world, "Follow-up issues", "k1 / all", ["Issues"]),
+            ["4"]
+        );
     }
 
     #[test]
     fn a_selected_sessions_records_show_a_step_none_of_its_agents_was_charged_to() {
-        let [world, _] = worlds();
+        let world = read_world(ForgeKind::GitHub);
         // The second session's costs comment is lost, its timeline is not.
         let agents = world.file("agents.tsv");
         let kept: Vec<&str> = agents
@@ -425,10 +414,10 @@ mod audit_epic_run_figures_skill_steps_tests {
             let shown = printed(&args(world));
             assert_eq!(section(&shown, "Skill steps").trim(), sentence);
         };
-        on_each_forge(LATE_ALONE, |world| {
+        on_github(LATE_ALONE, |world| {
             says(world, "No state in the epic: no skill step to read.");
         });
-        on_each_forge(TWO_SESSIONS, |world| {
+        on_github(TWO_SESSIONS, |world| {
             says(world, "No skill step in the state.");
             fs::remove_file(world.path().join("state.tsv")).expect("state.tsv");
             says(

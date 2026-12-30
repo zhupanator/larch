@@ -1,0 +1,132 @@
+name: Main from nothing
+
+# Compiles main's tests from nothing after each merge, and runs them. It shows a
+# fault of main's compile state, which other builds start from. Nobody waits for
+# it, but a red one makes main red, until a later one is green. There is no
+# concurrency group, on purpose: each commit gets its answer, and no merge cancels
+# the run of another.
+on:
+  push:
+    branches:
+      - main
+  # For a branch with a planted fault.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+  SEGMENT_DOWNLOAD_TIMEOUT_MINS: "2"
+
+jobs:
+  unit-programs:
+    name: rust-full unit programs
+    uses: ./.github/workflows/rust-coverage-build.yaml
+    with:
+      role: programs
+      programs: unit
+      target-cache: true
+      from-nothing: true
+
+  integration-programs:
+    name: rust-full integration programs
+    uses: ./.github/workflows/rust-coverage-build.yaml
+    with:
+      role: programs
+      programs: integration
+      target-cache: true
+      from-nothing: true
+
+  other-programs:
+    name: rust-full other programs
+    uses: ./.github/workflows/rust-coverage-build.yaml
+    with:
+      role: programs
+      programs: other
+      target-cache: true
+      from-nothing: true
+
+  doctests:
+    name: rust-full doctests
+    uses: ./.github/workflows/rust-coverage-build.yaml
+    with:
+      role: doctests
+      target-cache: true
+      from-nothing: true
+
+  # The names and partitions are those of the shards in `CI`.
+  shards:
+    name: rust-full shard ${{ matrix.shard }}
+    needs: [unit-programs]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+    env:
+      NEXTEST_TEST_THREADS: "16"
+      COVERAGE_SHARD_INDEX: ${{ matrix.shard }}
+      COVERAGE_SHARD_COUNT: "12"
+      COVERAGE_PROGRAMS: unit
+      COVERAGE_SHARD: shard-${{ matrix.shard }}
+    steps: &shard-steps
+      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
+        with:
+          persist-credentials: false
+      # This run packs no toolchain, so rustup installs it.
+      - uses: ./.github/actions/rust-toolchain
+        with:
+          step: later
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+      - name: Start to install pre-commit for relevant-checks coverage
+        run: |
+          (
+            status=0
+            python -m pip install pre-commit || status=$?
+            printf '%s\n' "$status" > "$RUNNER_TEMP/pre-commit.part"
+            mv "$RUNNER_TEMP/pre-commit.part" "$RUNNER_TEMP/pre-commit.status"
+          ) > "$RUNNER_TEMP/pre-commit.log" 2>&1 < /dev/null &
+      - uses: ./.github/actions/rust-test-programs
+        with:
+          programs: ${{ env.COVERAGE_PROGRAMS }}
+          fetched: none
+      - name: Run this shard's tests
+        uses: ./.github/actions/rust-test-shard
+
+  integration-shards:
+    name: rust-full integration shard ${{ matrix.shard }}
+    needs: [integration-programs]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6]
+    env:
+      NEXTEST_TEST_THREADS: "16"
+      COVERAGE_SHARD_INDEX: ${{ matrix.shard }}
+      COVERAGE_SHARD_COUNT: "6"
+      COVERAGE_PROGRAMS: integration
+      COVERAGE_SHARD: integration-shard-${{ matrix.shard }}
+    steps: *shard-steps
+
+  other-shards:
+    name: rust-full other shard ${{ matrix.shard }}
+    needs: [other-programs]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    env:
+      NEXTEST_TEST_THREADS: "16"
+      COVERAGE_SHARD_INDEX: ${{ matrix.shard }}
+      COVERAGE_SHARD_COUNT: "4"
+      COVERAGE_PROGRAMS: other
+      COVERAGE_SHARD: other-shard-${{ matrix.shard }}
+    steps: *shard-steps

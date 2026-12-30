@@ -16,7 +16,7 @@ Cross-cutting regression harness that asserts structural invariants in rendered 
 
 ## Isolation
 
-The harness starts itself again through `crates/larch-test-support/isolation/run-test.sh`, so it has a home of its own, none of your settings, and refusing stand-ins for every vendor program first on `PATH`. `apply-findings` runs in a temporary repository with dummy credentials and stand-ins that record their start. `crates/larch-cli/tests/harness_vendors.rs` fails when a harness starts a vendor program that it did not make.
+The harness starts itself again through `crates/larch-test-support/isolation/run-test.sh`, so it has a home of its own, none of your settings, and refusing stand-ins for every vendor program first on `PATH`. `apply-findings` runs in a temporary repository with dummy credentials and stand-ins that record their start. Its rule in the Makefile runs it through `crates/larch-test-support/isolation/no-vendor.sh`, which fails when it starts a vendor program that it did not make.
 
 ## Makefile Wiring
 

@@ -1,0 +1,94 @@
+name: Rust test shard
+description: Run this shard's part of the tests of a build that this run made, and name what failed.
+
+# `CI` and `Main from nothing` run their shards with this. The caller has unpacked
+# the test programs with `rust-test-programs`, has started to install `pre-commit`,
+# and sets COVERAGE_PROGRAMS, COVERAGE_SHARD, COVERAGE_SHARD_INDEX,
+# COVERAGE_SHARD_COUNT and NEXTEST_TEST_THREADS.
+runs:
+  using: composite
+  steps:
+    - name: Run this shard's tests
+      shell: bash
+      run: |
+        set -euo pipefail
+        for ((tenths = 0; tenths < 1200; tenths++)); do
+          [ ! -e "$RUNNER_TEMP/pre-commit.status" ] || break
+          sleep 0.1
+        done
+        [ "$(cat "$RUNNER_TEMP/pre-commit.status")" = 0 ] || { cat "$RUNNER_TEMP/pre-commit.log"; exit 1; }
+        target="$GITHUB_WORKSPACE/target/llvm-cov-target"
+        # With %4m the processes of one executable share four files and merge
+        # their counters into them under a lock.
+        export LLVM_PROFILE_FILE="$target/larch-%4m.profraw"
+        export CARGO_LLVM_COV=1 CARGO_LLVM_COV_TARGET_DIR="$target"
+        export LARCH_FILE_COUNTS="$RUNNER_TEMP/file-counts.tsv"
+        # A red shard runs its other tests too, so one run names every failure.
+        cargo nextest run --no-fail-fast \
+          --binaries-metadata "$target/nextest/binaries-metadata.json" \
+          --cargo-metadata "$target/nextest/cargo-metadata.json" \
+          --workspace-remap "$GITHUB_WORKSPACE" --target-dir-remap "$target" \
+          --test-threads "$NEXTEST_TEST_THREADS" \
+          --status-level slow --final-status-level slow --color never \
+          --partition "slice:$COVERAGE_SHARD_INDEX/$COVERAGE_SHARD_COUNT" 2>&1 \
+          | tee "$RUNNER_TEMP/tests.log"
+    # docs/rust-testing.md, "Heavy unit tests"
+    - name: Name the heavy unit tests
+      if: env.COVERAGE_PROGRAMS == 'unit'
+      shell: bash
+      run: |
+        set -euo pipefail
+        # Built here: the archive of the unit tests has no other program, and this
+        # one needs nothing but the standard library.
+        heavy="$RUNNER_TEMP/heavy-tests"
+        rustc --edition 2024 -o "$heavy" crates/larch-test-support/src/bin/heavy-tests.rs
+        target="$GITHUB_WORKSPACE/target/llvm-cov-target"
+        export CARGO_LLVM_COV=1 CARGO_LLVM_COV_TARGET_DIR="$target"
+        export LLVM_PROFILE_FILE="$RUNNER_TEMP/list-%4m.profraw"
+        programs=(--binaries-metadata "$target/nextest/binaries-metadata.json"
+          --cargo-metadata "$target/nextest/cargo-metadata.json"
+          --workspace-remap "$GITHUB_WORKSPACE" --target-dir-remap "$target")
+        cargo nextest list --message-format json "${programs[@]}" \
+          --partition "slice:$COVERAGE_SHARD_INDEX/$COVERAGE_SHARD_COUNT" \
+          -E 'binary_id(larch-cli)' > "$RUNNER_TEMP/unit-tests.json"
+        jq -er '."rust-suites"["larch-cli"].testcases | to_entries[]
+          | select(.value."filter-match".status == "matches" and (.value.ignored | not)) | .key' \
+          "$RUNNER_TEMP/unit-tests.json" > "$RUNNER_TEMP/unit-tests.txt"
+        sets=crates/larch-validate/test-sets.tsv again="$RUNNER_TEMP/heavy-again.txt"
+        "$heavy" "$RUNNER_TEMP/unit-tests.txt" "$RUNNER_TEMP/file-counts.tsv" "$sets" "$again"
+        if [ -s "$again" ]; then
+          # Alone, since a test that waits by asking makes more calls beside others.
+          export LARCH_FILE_COUNTS="$RUNNER_TEMP/file-counts-again.tsv"
+          cargo nextest run "${programs[@]}" --no-fail-fast --test-threads 1 --color never \
+            -E "binary_id(larch-cli) & ($(jq -Rrs 'split("\n") | map(select(. != "") | "test(=\(.))") | join(" + ")' "$again"))" 2>&1 \
+            | tee "$RUNNER_TEMP/tests.log"
+          "$heavy" "$again" "$LARCH_FILE_COUNTS" "$sets"
+        fi
+    # For programs that read a red run: one line for each failed test, with its
+    # test program, a tab and its name.
+    - name: List the failed tests
+      if: failure()
+      shell: bash
+      run: |
+        set -euo pipefail
+        # The output of a test may look like a summary too. The last one counts.
+        awk '
+          /^ *Summary \[/ { split("", failed); summary = 1; next }
+          summary && /^ *[A-Z][A-Z0-9 +-]* \[ *[0-9.]+s\] (\( *[0-9]+\/ *[0-9]+\) )?[A-Za-z0-9_:\/-]+ [A-Za-z0-9_:-]+$/ \
+            && !/^ *(PASS|SLOW|LEAK|FLAKY) / { failed[$(NF - 1) "\t" $NF] }
+          END { for (test in failed) print test }
+        ' "$RUNNER_TEMP/tests.log" | sort > "$RUNNER_TEMP/failed-tests.tsv"
+    # Once in a run, where the program for it is.
+    - name: Compare the stored git repositories with new ones
+      if: ${{ !cancelled() && env.COVERAGE_SHARD == 'other-shard-1' }}
+      env:
+        LLVM_PROFILE_FILE: ${{ runner.temp }}/larch-git-%4m.profraw
+      shell: bash
+      run: target/llvm-cov-target/debug/store-git check
+    - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      if: failure()
+      with:
+        name: failed-tests-${{ env.COVERAGE_SHARD }}
+        path: ${{ runner.temp }}/failed-tests.tsv
+        if-no-files-found: ignore
+        retention-days: 14

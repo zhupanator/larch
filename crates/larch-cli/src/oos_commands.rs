@@ -25,8 +25,8 @@
 //!
 //! Ports `larch.issue.file_oos`.
 
+use crate::process_scope::{env, eprintln, println};
 use std::{
-    env,
     ffi::OsString,
     fs,
     path::{Path, PathBuf},

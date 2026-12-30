@@ -48,11 +48,36 @@ others; Apple has not confirmed it (#10207).
 The limits stand in `crates/larch-validate/src/fsevents.rs`. They are guesses
 until the cost of our runs is measured.
 
-`make validate` and `make validate-quick` don't go through it. Both have a place
-in the same queue and a memory guard of their own. A quick run of a branch from
-before that (#10357) knows no queue, and runs beside a heavy run. Never put
-`make validate-quick` or `make validate-wait` into `RUN`: they would wait for
-the run, and the run for them.
+`make validate` and `make validate-quick` don't go through it. Both have a
+place in the same queue and a memory guard of their own. A quick run of a
+branch from before that (#10357) knows no queue, and runs beside a heavy run.
+Never put `make validate-wait` into `RUN`, nor `make validate-quick` of a clone
+from before this section: they would wait for the run, and the run for them.
+
+## Smaller commands that compile or test
+
+`make quick RUN='cargo test ...'` runs a command in a shared turn: up to four
+such commands and quick runs go together, and nothing else beside them. It
+shows the output of the command. The command keeps the caller's settings, but
+gets no credentials. `REPAIR=1` and `ASAP=1` go with it as with `make
+validate-quick`. Run it as a background job: the wait can take many minutes.
+
+These take their turn by themselves:
+
+| Turn | Targets |
+|---|---|
+| Shared | `make rust-lint`, `rust-clippy`, `rust-build`, and each `test-*` target that calls Cargo |
+| Heavy, without a limit | `make rust-test`, `make test-harnesses` with all shards |
+
+- What runs inside a turn asks for no other one. `LARCH_TURN` tells it to `make`,
+  and the queue finds it by the programs that a run has started.
+- Linux and GitHub ask for no turn.
+- `make release-driver` and `make rebalance-tests` never wait for a turn, so that a
+  release doesn't either.
+- `make rust-check`, `checks run-relevant`, the commit hooks and the linters without
+  Rust take no turn.
+- Options such as `-j` don't reach the shards of `make test-harnesses`. With them:
+  `make heavy NAME=harnesses RUN='make -j20 test-harnesses'`.
 
 ## Rules
 

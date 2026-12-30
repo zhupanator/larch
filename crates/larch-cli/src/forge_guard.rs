@@ -10,11 +10,11 @@
 //! `/audit-epic` verbs that run on GitLab leave the guard, the rest stay
 //! guarded.
 
+use crate::process_scope::env;
 use crate::programs::programs;
 use crate::{AuditEpicCommand, Domain, EpicCommand, IssueCommand, later::Later};
 use larch_adapters::runtime::{Cancellation, LarchRuntime};
 use larch_core::forge::ForgeGuardError;
-use std::env;
 
 /// Return whether `domain` belongs to a forge command family that works only on GitHub.
 pub const fn forge_scoped(domain: &Domain) -> bool {

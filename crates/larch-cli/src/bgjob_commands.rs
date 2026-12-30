@@ -99,6 +99,8 @@ const DAEMON_STATUS_READ_GRACE: Duration = Duration::from_secs(1);
 const DAEMON_STATUS_READ_POLL: Duration = Duration::from_millis(10);
 /// Between two looks at a worker that is about to end.
 const WORKER_END_POLL: Duration = Duration::from_millis(5);
+/// Between two looks of a pausing daemon for a request to stop its job.
+const STOP_LOOK: Duration = Duration::from_millis(250);
 const MIN_POLL_SLEEP: f64 = 0.05;
 /// Between two looks of a pausing wait at the job's result, which start nothing.
 const RESULT_POLL: Duration = Duration::from_millis(50);
@@ -126,18 +128,31 @@ struct SpawnedWorker {
     gate: UnixStream,
 }
 
-/// Pause for `limit`, or until the worker at the other end of `gate` is gone.
+/// Pause for `limit`, or until the worker at the other end of `gate` is gone, or
+/// a look finds that the job's stop is `asked` for.
 ///
 /// The kernel closes a worker's files a moment before it can be reaped, so one
 /// whose files are closed already gets a short pause. macOS then also refuses
 /// the time limit.
-fn pause_for_end(host: &dyn ProcessIdentityHost, gate: &mut UnixStream, limit: Duration) {
-    if !limit.is_zero() && gate.set_read_timeout(Some(limit)).is_ok() {
+fn pause_for_end(
+    host: &dyn ProcessIdentityHost,
+    gate: &mut UnixStream,
+    limit: Duration,
+    asked: &dyn Fn() -> bool,
+) {
+    let mut left = limit;
+    while !left.is_zero() {
+        let part = left.min(STOP_LOOK);
+        if gate.set_read_timeout(Some(part)).is_err() {
+            break;
+        }
         match gate.read(&mut [0]) {
-            Err(error) if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
-                return;
-            }
-            _ => {}
+            Err(error) if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
+            _ => break,
+        }
+        left -= part;
+        if left.is_zero() || asked() {
+            return;
         }
     }
     host.sleep(limit.min(WORKER_END_POLL));
@@ -1990,6 +2005,8 @@ fn monitor(
             .max(0.0),
     );
     let budget = Duration::from_secs(u64::try_from(spec.budget_s.max(0)).unwrap_or(u64::MAX));
+    // A request that can't be read ends the pause too: the loop then says why.
+    let is_asked = |entry: &RegistryEntry| !matches!(stop_is_requested(entry), Ok(false));
     let mut monitor_state = MonitorLivenessState::new(host);
     let (terminal, elapsed) = loop {
         let step =
@@ -2047,13 +2064,13 @@ fn monitor(
                 step.wall_time_s,
             ) {
                 let _ = phase_barrier("orphan-kept-by-lease");
-                pause_for_end(host, &mut worker.gate, poll);
+                pause_for_end(host, &mut worker.gate, poll, &|| is_asked(entry));
                 continue;
             }
             append_orphan_diagnostic(spec, validation, step.owner_failure_count);
             break (MonitorTerminal::Teardown(BGJOB_RC_ORPHANED), elapsed);
         }
-        pause_for_end(host, &mut worker.gate, poll);
+        pause_for_end(host, &mut worker.gate, poll, &|| is_asked(entry));
     };
     let (rc_token, teardown_reason) = match terminal {
         MonitorTerminal::Exited(rc) => (rc, "child-exited"),
@@ -2951,18 +2968,21 @@ mod tests {
     }
 
     /// The daemon's pause ends with its worker, which is then about to be
-    /// reaped (#10263).
+    /// reaped (#10263), and at a request to stop the job.
     #[test]
     fn the_daemons_pause_ends_with_the_worker() {
         let host = FakeProcessHost::new(&[]);
         let (mut gate, worker) = UnixStream::pair().expect("gate");
         let (began, limit) = (Instant::now(), Duration::from_millis(5));
-        pause_for_end(&host, &mut gate, limit);
+        pause_for_end(&host, &mut gate, limit, &|| false);
         assert!(began.elapsed() >= limit, "the worker lives");
+        // A request to stop the job ends it too, long before the limit (#10323).
+        pause_for_end(&host, &mut gate, Duration::from_secs(600), &|| true);
+        assert!(began.elapsed() < Duration::from_secs(300), "asked to stop");
         assert_eq!(host.monotonic_now(), Duration::ZERO);
         drop(worker);
         for looks in 1..=2 {
-            pause_for_end(&host, &mut gate, Duration::from_secs(600));
+            pause_for_end(&host, &mut gate, Duration::from_secs(600), &|| false);
             assert_eq!(host.monotonic_now(), WORKER_END_POLL * looks);
         }
     }

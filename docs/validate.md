@@ -10,7 +10,7 @@ larch versions don't know it. The driver is `crates/larch-validate`.
 | Command | What it does |
 |---|---|
 | `make validate-tools` | Installs the pinned tools. Needed once, and again when a pin changes. |
-| `make validate-quick` | For use while working. Runs the linters on the changed files, and at the same time Clippy and the build of the tests of the affected packages, then these tests. A failed linter ends the rest. One at a time in a clone. Gives no receipt. |
+| `make validate-quick` | For use while working. Runs the linters on the changed files, and at the same time Clippy and the build of the tests of the affected packages. These tests start once they are built, beside Clippy. A failed linter ends the rest. Its last line says how many of the tests ran. One at a time in a clone. Gives no receipt. |
 | `make validate` | Starts the full validation of `HEAD` in the background, or joins an equal one, and returns. |
 | `make validate TESTS=all PR=<number>` | The same with all tests, and starts the receipt check of that pull request once the code passed. A failure is told only by `make validate-wait TESTS=all`. With fewer tests it starts no check. |
 | `make validate-wait` | Waits at most 150 s and says `WAIT`, `PASS` or `FAIL`. Call it again on `WAIT`. The first test that fails ends one wait at once: `WAIT ... failed already: <test>`. |
@@ -152,8 +152,13 @@ catches a likely mistake, or because it covers much code.
 `TESTS=all` leaves out none. On a Mac, that is for a change that needs macOS to
 judge it. A program gets the full name of each test that it is to leave out, and
 must then report just as many as left out. So every name was a test's, and all
-others ran. `make validate-quick` gives all programs the same names,
-so it would leave out a test of another program too that has the same full name.
+others ran.
+
+`make validate-quick` also runs the slow integration tests of `larch-cli` in a
+changed file, and in one named after a changed command: a change in
+`src/git_commands.rs` runs all of `tests/git.rs` and `tests/git_*.rs`. It gives all
+programs the same names, so it would leave out a test of another program too that
+has the same full name.
 
 ## What covers macOS
 

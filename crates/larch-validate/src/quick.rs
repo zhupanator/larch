@@ -152,9 +152,15 @@ pub fn run(
         println!("affected packages: {}", list.join(", "));
         let mut left_out = left_out(tests)?;
         left_out.retain(|mark| affected.iter().any(|name| is_of(mark, name)));
-        if !left_out.is_empty() {
-            let count = left_out.len();
-            println!("{count} tests are left to GitHub, see docs/validate.md; TESTS=all runs them");
+        let slow = left_out.len();
+        left_out.retain(|mark| !goes_with(mark, &changed));
+        if slow > 0 {
+            let near = slow - left_out.len();
+            println!(
+                "slow tests: {near} run, of changed test files and of changed commands; {} are \
+                 left to GitHub, see docs/validate.md; TESTS=all runs them",
+                left_out.len()
+            );
         }
         steps.extend(compiled(root, &affected, &left_out));
     }
@@ -192,7 +198,16 @@ pub fn run(
     if !why.is_empty() {
         return Err(why.join("\n\n"));
     }
-    println!("PASS: this is no full validation and gives no receipt; run `make validate`");
+    let log = fs::read(directory.join("tests.log")).unwrap_or_default();
+    let ran = if affected.is_empty() {
+        "no tests".to_owned()
+    } else {
+        let (ran, all) = counted(&String::from_utf8_lossy(&log));
+        format!("{ran} of the {all} tests of the affected packages")
+    };
+    println!(
+        "PASS: ran {ran}. This is no full validation and gives no receipt; run `make validate`"
+    );
     Ok(())
 }
 
@@ -201,9 +216,57 @@ fn is_of(mark: &Mark, package: &str) -> bool {
     mark.program.split('/').next() == Some(package)
 }
 
+/// Whether a slow integration test of larch-cli runs for this change: its file
+/// is changed, or is named after a changed command. `src/git_commands.rs` runs
+/// those of `tests/git.rs` and `tests/git_*.rs`.
+fn goes_with(mark: &Mark, changed: &[String]) -> bool {
+    let file = mark.test.split("::").next().unwrap_or_default();
+    mark.program == "larch-cli/integration"
+        && changed.iter().any(|path| {
+            let of = |directory: &str| {
+                let inside = path.strip_prefix(directory)?;
+                inside.split(['/', '.']).next()
+            };
+            let command = of("crates/larch-cli/src/")
+                .and_then(|module| module.split("_commands").next())
+                .and_then(|command| file.strip_prefix(command));
+            of("crates/larch-cli/tests/") == Some(file)
+                || command.is_some_and(|rest| rest.is_empty() || rest.starts_with('_'))
+        })
+}
+
+/// How many tests ran, and how many the test programs have, by the output of
+/// `cargo test`. Doctests don't count. A test can start a test program itself,
+/// so of each program only the last result counts.
+fn counted(output: &str) -> (u64, u64) {
+    let (mut ran, mut all) = (0, 0);
+    for program in output.split("\n     Running ").skip(1) {
+        let program = program.split("\n   Doc-tests ").next().unwrap_or_default();
+        let results = program
+            .lines()
+            .filter(|line| line.starts_with("test result: "));
+        let Some((_, last)) = results.last().and_then(|last| last.split_once(". ")) else {
+            continue;
+        };
+        for count in last.split("; ") {
+            let mut words = count.split(' ');
+            let number: u64 = words.next().and_then(|it| it.parse().ok()).unwrap_or(0);
+            match words.next() {
+                Some("passed" | "failed") => {
+                    ran += number;
+                    all += number;
+                }
+                Some("ignored" | "filtered") => all += number,
+                _ => {}
+            }
+        }
+    }
+    (ran, all)
+}
+
 /// Clippy and the tests of the affected packages, but for `left_out`. Cargo lets one program at a
-/// time into a build directory, so Clippy has one of its own. Some tests depend
-/// on time, so they wait for all that compiles.
+/// time into a build directory, so Clippy has one of its own, and the tests start
+/// beside it.
 ///
 /// All test programs get the same arguments. So a test is left out too that has the
 /// same full name in another program. `make validate` tells them apart.
@@ -247,7 +310,7 @@ fn compiled(root: &Path, affected: &BTreeSet<String>, left_out: &[Mark]) -> [Ste
                 &threads,
             ],
         )
-        .after(&["clippy", "build"]),
+        .after(&["build"]),
     ];
     steps[2].argv.extend(skipping(left_out));
     steps
@@ -338,13 +401,61 @@ mod tests {
     }
 
     #[test]
-    fn the_tests_wait_for_all_that_compiles() {
+    fn the_slow_tests_of_a_changed_command_run() {
+        let runs = |test: &'static str, changed: &str| {
+            let mark = Mark {
+                program: "larch-cli/integration",
+                test,
+                set: Set::Pr,
+            };
+            goes_with(&mark, &["docs/validate.md".to_owned(), changed.to_owned()])
+        };
+        for changed in [
+            "crates/larch-cli/src/git_commands.rs",
+            "crates/larch-cli/src/git_commands/lease.rs",
+        ] {
+            assert!(runs("git::a", changed) && runs("git_lease::a::b", changed));
+            assert!(!runs("github::a", changed) && !runs("kv_git::a", changed));
+        }
+        let test = "crates/larch-cli/tests/git_lease.rs";
+        assert!(runs("git_lease::a", test) && !runs("git_lease_two::a", test));
+        assert!(!runs("git::a", "crates/larch-core/src/git.rs"));
+        assert!(!runs("cli::a", "crates/larch-cli/src/main.rs"));
+        // A unit test of the same name is left to GitHub.
+        let unit = Mark {
+            program: "larch-cli/larch",
+            test: "git_commands::a",
+            set: Set::Pr,
+        };
+        assert!(!goes_with(
+            &unit,
+            &["crates/larch-cli/src/git_commands.rs".to_owned()]
+        ));
+    }
+
+    #[test]
+    fn the_tests_that_ran_are_counted_by_program() {
+        let output = "    Finished `test` profile\n     Running unittests src/lib.rs (a)\n\n\
+             running 9 tests\nrunning 1 test\n\
+             test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 50 filtered out; \
+             finished in 0.01s\n\n\
+             test result: ok. 5 passed; 0 failed; 1 ignored; 0 measured; 3 filtered out; \
+             finished in 0.10s\n\n     Running tests/main.rs (b)\n\nrunning 2 tests\n\
+             test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; \
+             finished in 0.10s\n\n   Doc-tests a\n\nrunning 4 tests\n\
+             test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\n";
+        assert_eq!(counted(output), (7, 11));
+        assert_eq!(counted(""), (0, 0));
+    }
+
+    #[test]
+    fn the_tests_wait_for_their_build_alone() {
         let affected = BTreeSet::from(["larch-a".to_owned()]);
         let steps = compiled(Path::new("/clone"), &affected, &[]);
         let names: Vec<&str> = steps.iter().map(|step| step.name.as_str()).collect();
         assert_eq!(names, ["clippy", "build", "tests"]);
         // That a step waits for all it needs is a test of `run.rs`.
-        assert_eq!(steps[2].needs, ["clippy", "build"]);
+        assert_eq!(steps[2].needs, ["build"]);
         let mark = Mark {
             program: "larch-a/larch",
             test: "a::b",

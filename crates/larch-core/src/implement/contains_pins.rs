@@ -4,7 +4,7 @@
 //! Each `scripts/test-*.sh` and `skills/*/scripts/test-*.sh` script may assert,
 //! through the shell `contains "$VAR" "literal"` grammar, that a canonical file
 //! still embeds a literal. This module re-derives every assertion's target from
-//! `$REPO_ROOT/...` and `$SCRIPT_DIR/../...` assignments and reports a `DEFECT`
+//! `$REPO_ROOT/...`, `$ROOT/...` and `$SCRIPT_DIR/../...` assignments and reports a `DEFECT`
 //! for any literal that has drifted out of its target, plus per-assertion
 //! diagnostics for shapes outside the v1 grammar.
 
@@ -36,8 +36,10 @@ struct PinRegexes {
 impl PinRegexes {
     fn new() -> Self {
         Self {
-            repo_assign: Regex::new(r#"^\s*([A-Za-z_][A-Za-z0-9_]*)="\$REPO_ROOT/([^"]*)"\s*$"#)
-                .expect("static repo-assign pin regex"),
+            repo_assign: Regex::new(
+                r#"^\s*([A-Za-z_][A-Za-z0-9_]*)="\$(?:REPO_ROOT|ROOT)/([^"]*)"\s*$"#,
+            )
+            .expect("static repo-assign pin regex"),
             script_assign: Regex::new(
                 r#"^\s*([A-Za-z_][A-Za-z0-9_]*)="\$SCRIPT_DIR/\.\./([^"]*)"\s*$"#,
             )
@@ -213,7 +215,8 @@ fn script_parent_prefix(script_rel: &str) -> String {
     }
 }
 
-/// Record a `VAR="$REPO_ROOT/..."` or `VAR="$SCRIPT_DIR/../..."` assignment.
+/// Record a `VAR="$REPO_ROOT/..."`, `VAR="$ROOT/..."` or
+/// `VAR="$SCRIPT_DIR/../..."` assignment.
 fn record_assignment(
     line: &str,
     ctx: &ScanCtx,
@@ -462,6 +465,33 @@ mod tests {
             fs::create_dir_all(parent).expect("parent");
         }
         fs::write(path, contents).expect("write");
+    }
+
+    /// Every pin of this repository has a file, so none goes unchecked.
+    #[test]
+    fn the_pins_of_this_repository_are_checked() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let scan = scan_contains_pins(&root, None);
+        assert_eq!(scan.stderr_lines, [] as [String; 0]);
+        assert_eq!(scan.stdout_lines, [] as [String; 0]);
+    }
+
+    #[test]
+    fn a_pin_below_root_is_checked() {
+        let (_guard, root) = repo();
+        write(&root, "target.txt", "alpha");
+        write(
+            &root,
+            "scripts/test-a.sh",
+            "TARGET=\"$ROOT/target.txt\"\ncontains \"$TARGET\" 'alpha' 'a'\ncontains \"$TARGET\" 'beta' 'b'\n",
+        );
+        let scan = scan_contains_pins(&root, None);
+        assert_eq!(scan.defects, 1);
+        assert_eq!(
+            scan.stdout_lines,
+            ["DEFECT: scripts/test-a.sh:3: literal 'beta' not found in target.txt"]
+        );
+        assert_eq!(scan.stderr_lines, [] as [String; 0]);
     }
 
     #[test]

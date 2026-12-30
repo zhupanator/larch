@@ -768,7 +768,7 @@ follows:
   small run. A job that no check needs,
   `rust-toolchain`, packs the toolchain once; the jobs above unpack it beside the
   test programs, or let rustup install it. `rust-full-doctests` compiles and runs the
-  doctests. On a pull request it starts from main's compile state of the
+  doctests. It starts from main's compile state of the
   integration tests, which has the same crates as libraries, when one is there. It
   uses the parallel front end, as the builds above do. A failed compilation is
   tried once more without both, a failed doctest never.
@@ -855,8 +855,11 @@ The caches are still published by `main-cache-publication.yaml`.
   no run.
 - `build` compiles `larch` in the plain profile. The jobs that use it refuse it
   when it is missing, when its checksum differs, or when it is of another commit.
-- The builds of the test programs start from nothing here, not from
-  [main's compile state](linting.md), as in `Main from nothing`.
+- The builds of the test programs start from [main's compile state](linting.md), as
+  in a pull request, but only from one that was finished before this commit was
+  made, so of an earlier commit. Without one they start from nothing. That takes
+  about a minute longer, and it is also what happens when a run is made again.
+  `Main from nothing` never reads a state, and would show a fault of it.
 - The floor holds for the tests alone here. In a pull request the lines that the
   policy scan executes count too.
 - A job runs its later checks even when an earlier one failed, and a red shard

@@ -229,20 +229,19 @@ pub fn failure_keys(failed_jobs: &[String], log: &str) -> BTreeSet<FailureKey> {
     keys
 }
 
-/// The alerts that [`SCAN_JOB`] names in a `log` such as [`failure_keys`] reads,
-/// the first [`MAX_FAILURE_KEYS`] of them. Nothing else that failed is one.
+/// The alerts that [`SCAN_JOB`] names in a `log` such as [`failure_keys`] reads.
+/// Nothing else that failed is one.
 #[must_use]
 pub fn alert_keys(log: &str) -> BTreeSet<FailureKey> {
-    let named = log.lines().filter_map(|row| {
+    let alert = |row: &str| {
         let line = LINE_NOISE.replace_all(row.splitn(3, '\t').nth(2)?, "");
         Some(FailureKey {
             job: SCAN_JOB.to_owned(),
             test: ALERT.captures(&line)?["alert"].to_owned(),
             is_unique: false,
         })
-    });
-    let all: BTreeSet<_> = named.collect();
-    all.into_iter().take(MAX_FAILURE_KEYS).collect()
+    };
+    log.lines().filter_map(alert).collect()
 }
 
 /// What the push runs of one workflow say about the default branch.

@@ -2,7 +2,7 @@
 //! reports what turned green without a repair.
 
 use super::{
-    MainState, SCAN_JOB, alert_keys,
+    MAX_FAILURE_KEYS, MainState, SCAN_JOB, alert_keys,
     claim::{Claim, ClaimWrite, Ended, Failure as Broken, Incident, Seen, short_hash},
     enter::{KnownIssue, RepairForge, TRIES, keys_of, only_infra, parsed, write},
     issue::{self, Kind},
@@ -291,6 +291,8 @@ pub(super) async fn report_alerts(
                 failures.retain(|failure| !named.iter().any(|named| named.names(failure)));
             }
         }
+        // The next red scan names the others again.
+        failures.truncate(MAX_FAILURE_KEYS);
         if !failures.is_empty() {
             let incident = incident(&red.first_red, seen, failures, "alerts");
             file(forge, Kind::Alerts, &incident).await?;

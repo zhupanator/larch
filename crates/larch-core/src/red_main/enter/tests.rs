@@ -8,7 +8,7 @@ pub(in crate::red_main) mod enter_tests {
         WorkflowRun,
         implement_epic::forge::{Failure, FailureKind, RunFuture},
         red_main::{
-            SCAN, SCAN_JOB, WORKFLOWS,
+            SCAN, SCAN_JOB, WORKFLOWS, alert_keys,
             claim::{Change, Claim, ClaimWrite, Me, Repair, Seen, Skill, StoredClaim, short_hash},
             issue,
         },
@@ -117,6 +117,17 @@ pub(in crate::red_main) mod enter_tests {
         pub(in crate::red_main) fn red(&self, id: u64, test: &'static str) {
             self.run(id, 1, "completed", Some("failure"));
             self.fail(id, 1, &[("tests", false, test)]);
+        }
+
+        /// Add the newest run of the scan.
+        fn scan(&self, id: u64, conclusion: &str, jobs: &[Job]) {
+            self.run(id, 1, "completed", Some(conclusion));
+            self.fail(id, 1, jobs);
+            self.state(|state| {
+                let mut run = state.runs.remove(0);
+                SCAN.name.clone_into(&mut run.run.workflow_name);
+                state.scans.insert(0, run);
+            });
         }
 
         fn fail(&self, id: u64, attempt: u32, jobs: &[Job]) {
@@ -1142,15 +1153,7 @@ pub(in crate::red_main) mod enter_tests {
     #[test]
     fn a_new_alert_of_the_scan_gets_one_issue_and_claims_nothing() {
         let (fake, a, b) = (Fake::default(), session("a"), session("b"));
-        let scan = |id: u64, conclusion: &str, jobs: &[Job]| {
-            fake.run(id, 1, "completed", Some(conclusion));
-            fake.fail(id, 1, jobs);
-            fake.state(|state| {
-                let mut run = state.runs.remove(0);
-                SCAN.name.clone_into(&mut run.run.workflow_name);
-                state.scans.insert(0, run);
-            });
-        };
+        let scan = |id, conclusion, jobs: &[Job]| fake.scan(id, conclusion, jobs);
         let titles = || -> Vec<_> { fake.issues().into_iter().map(|(title, _)| title).collect() };
         fake.green(1);
         // Neither a scan that broke nor alerts that couldn't be read name one.
@@ -1195,6 +1198,37 @@ pub(in crate::red_main) mod enter_tests {
             "{:?}",
             titles()
         );
+        assert_eq!(titles().len(), 3);
+    }
+
+    #[test]
+    fn every_numbered_alert_gets_into_an_issue_and_nothing_else_does() {
+        let error = |text: &str| format!("findings\trun\t2026-12-30T08:00:00.1Z ##[error]{text}\n");
+        let mut log = error("the open alerts could not be read");
+        log += "findings\trun\tmake: *** [Makefile:9: check] Error 1\n";
+        log += "findings\trun\tprintf '::error::new alert %s: %s'\n";
+        assert_eq!(alert_keys(&log).len(), 0, "{log}");
+        log += &error("new alert 485: https://x/485");
+        let keys: Vec<_> = alert_keys(&log).into_iter().map(|key| key.test).collect();
+        assert_eq!(keys, ["new alert 485"]);
+
+        // More than one issue names: the next scan reports the rest.
+        let (fake, a) = (Fake::default(), session("a"));
+        let numbers: Vec<_> = (100..151).map(|number: u32| number.to_string()).collect();
+        let all: &'static str = numbers.join(" ").leak();
+        fake.green(1);
+        let mut named = Vec::new();
+        for id in [2, 3, 4] {
+            fake.scan(id, "failure", &[(SCAN_JOB, false, all)]);
+            fake.enter(&a.at(i64::try_from(id).expect("a time")));
+            let issues = fake.issues().into_iter();
+            named.push(
+                issues
+                    .map(|(_, own)| issue::failures(&own.body).len())
+                    .collect::<Vec<_>>(),
+            );
+        }
+        assert_eq!(named, [vec![50], vec![50, 1], vec![50, 1]]);
     }
 
     #[test]

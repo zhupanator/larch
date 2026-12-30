@@ -1533,6 +1533,7 @@ jobs:
           LLVM_COV="$RUNNER_TEMP/llvm-cov" LLVM_PROFDATA="$tools/llvm-profdata" \
             cargo llvm-cov report --ignore-filename-regex "$RUST_COVERAGE_IGNORE_REGEX" \
             --lcov --output-path "$RUNNER_TEMP/whole.info"
+          sed -n 1,12p "$KIT/folder" "$KIT/arguments"
           test "$(< "$KIT/folder")" = "$(cd "$target" && pwd -P)"
           grep -qxF -- "-instr-profile=$target/larch.profdata" "$KIT/arguments"
           awk 'object { print; object = 0 } $0 == "-object" { object = 1 }' "$KIT/arguments" > "$KIT/objects"

@@ -273,7 +273,7 @@ fn a_start_refuses_a_slot_it_cannot_verify() {
 /// the slot is its own, so it touches neither the row nor the results.
 #[test]
 fn a_displaced_daemon_ends_its_job_and_leaves_the_slot_as_it_is() {
-    for found in ["another", "torn", "missing"] {
+    let check = |found: &str| {
         let mut sandbox = Sandbox::new();
         let tmpdir = sandbox.session(found);
         let began = Instant::now();
@@ -304,7 +304,12 @@ fn a_displaced_daemon_ends_its_job_and_leaves_the_slot_as_it_is() {
         wait_until_ended_within(left_since(began), first.daemon.pid);
         assert_eq!(fs::read(&row).ok(), before, "{found}");
         assert!(!first.result_env.exists(), "a displaced daemon published");
-    }
+    };
+    std::thread::scope(|scope| {
+        for found in ["another", "torn", "missing"] {
+            scope.spawn(move || check(found));
+        }
+    });
 }
 
 #[test]
@@ -322,13 +327,15 @@ fn a_job_whose_registry_is_gone_ends_with_its_daemon() {
             let barrier = barriers.join(format!("before-daemon-termination.{end}"));
             fs::write(barrier, "").expect("open barrier");
         }
-        let script = format!("{NESTED} sleep 600");
+        // A child whose file went with the session would end by itself.
+        let written = sandbox.root.path().join("written");
+        let script = format!("set -- - '{}'; {NESTED} sleep 600", written.display());
         let began = Instant::now();
         let mut start = start_script(&sandbox, step, &tmpdir, budget_s, own_pid(), &script);
         start.env(ENV_TEST_BGJOB_PHASE_BARRIER_DIR, &barriers);
         assert_started(start);
         let entry = read_entry(&registry_row(&sandbox, step)).expect("row");
-        let nested = written_pid(&tmpdir.join("written"));
+        let nested = written_pid(&written);
         wait_for_file(&barriers.join(format!("{phase}.reached")), phase);
         let gone = sandbox.root.path().join("gone");
         fs::rename(sandbox.root.path().join("registry"), &gone).expect("no registry");
@@ -497,7 +504,9 @@ fn a_supervisors_last_write_and_a_removal_exclude_each_other() {
         let step = "last-write";
         let tmpdir = owned_session(&sandbox, "claude-implement-last-write");
         let barriers = sandbox.session("barriers");
-        fs::write(barriers.join("before-daemon-termination.armed"), "").expect("arm barrier");
+        for phase in ["before-daemon-termination", "before-termination-gate"] {
+            fs::write(barriers.join(format!("{phase}.armed")), "").expect("arm barrier");
+        }
         let mut start = start_script(&sandbox, step, &tmpdir, "60", own_pid(), "exit 0");
         start.env(ENV_TEST_BGJOB_PHASE_BARRIER_DIR, &barriers);
         assert_started(start);
@@ -505,17 +514,20 @@ fn a_supervisors_last_write_and_a_removal_exclude_each_other() {
         wait_for_file(&reached, "the supervisor's last write");
         let supervisor = phase_process_pid(&reached);
         assert!(!has_job_row(&sandbox.registry()), "the job still has its row");
-        let release = || {
-            fs::write(barriers.join("before-daemon-termination.release"), "")
-                .expect("release barrier");
+        let release = |phase: &str| {
+            fs::write(barriers.join(format!("{phase}.release")), "").expect("release barrier");
         };
+        release("before-termination-gate");
         if under_way {
             // A removal that has made its checks and begins to delete.
             let removal = LaunchGate::removal(&sandbox.registry(), DEADLINE)
                 .expect("gate")
                 .expect("no launch");
-            release();
-            sleep(Duration::from_secs(1));
+            release("before-daemon-termination");
+            // It has seen the directory, and only the gate holds it.
+            let gate = barriers.join("before-termination-gate.reached");
+            wait_for_file(&gate, "the supervisor at the gate");
+            sleep(Duration::from_millis(300));
             let status = tmpdir.join(format!("bgjob/{step}.daemon-status.env"));
             let status = fs::read_to_string(status).expect("daemon status");
             assert!(status.contains("DAEMON_STATE=PENDING"), "{status}");
@@ -530,7 +542,7 @@ fn a_supervisors_last_write_and_a_removal_exclude_each_other() {
                 .output()
                 .expect("cleanup-tmpdir");
             assert!(removed.status.success(), "{removed:?}");
-            release();
+            release("before-daemon-termination");
         }
         wait_until_ended(supervisor);
         assert!(!tmpdir.exists(), "a file was written back");
@@ -607,7 +619,7 @@ fn an_unacknowledged_epic_start_ends_a_separately_grouped_child() {
     let written = tmpdir.join("written");
     let launcher = raw_larch(&sandbox)
         .env(ENV_TEST_BGJOB_PHASE_BARRIER_DIR, &barriers)
-        .env("LARCH_TEST_IMPLEMENT_EPIC_STOP_GRACE_S", "1")
+        .env("LARCH_TEST_IMPLEMENT_EPIC_STOP_GRACE_S", "0.3")
         .args(["bgjob", "start", "--step", step, "--tmpdir"])
         .arg(&tmpdir)
         .args(["--budget-s", AMPLE_BUDGET_S, "--owner-pid"])
@@ -808,7 +820,7 @@ fn design_cleanup_keeps_a_job_whose_nested_group_is_left() {
             .output()
             .expect("step6-cleanup")
     };
-    let kept = clean("1");
+    let kept = clean(LITTLE_PATIENCE_S);
     assert!(!kept.status.success(), "{kept:?}");
     assert!(text(&kept.stderr).contains("still registered"), "{kept:?}");
     assert!(row.exists() && journal.exists(), "{kept:?}");
@@ -860,7 +872,7 @@ fn no_directory_is_removed_during_the_preparation_of_a_launch() {
                 .output()
                 .expect("cleanup-tmpdir")
         };
-        let kept = remove("1");
+        let kept = remove(LITTLE_PATIENCE_S);
         assert!(!kept.status.success(), "{verb}: {kept:?}");
         assert!(text(&kept.stderr).contains("being started"), "{kept:?}");
         assert!(tmpdir.join("session-id").is_file(), "{verb}");
@@ -945,7 +957,7 @@ fn teardown_gives_an_older_epic_job_its_grace() {
     let tmpdir = owned_session(&sandbox, "teardown-older");
     let plugin = sandbox.session("a plugin");
     let entry_point = plugin.join("larch.sh");
-    let script = "#!/bin/sh\nshift\ntrap 'sleep 3; echo cleaned >\"$2\"; exit 0' TERM\n: >\"$2.ready\"\nwhile :; do sleep 0.2; done\n";
+    let script = "#!/bin/sh\nshift\ntrap 'sleep 1; echo cleaned >\"$2\"; exit 0' TERM\n: >\"$2.ready\"\nwhile :; do sleep 0.2; done\n";
     larch_test_support::write_program(&entry_point, script);
     let cleaned = sandbox.root.path().join("cleaned");
     let mut start = raw_larch(&sandbox);

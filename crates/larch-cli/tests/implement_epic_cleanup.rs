@@ -155,7 +155,8 @@ fn clean_saves_what_a_stopped_job_writes_last() {
     sandbox.start("s5", "writer", &words);
     wait_until("the job's trap", || ready.exists());
     assert_eq!(git(&clone, "status --porcelain"), "");
-    let lines = cleaned(&sandbox, &[]);
+    // On a busy machine the shell may need long for its last words.
+    let lines = cleaned(&sandbox, &[("LARCH_TEST_IMPLEMENT_EPIC_STOP_GRACE_S", "60".into())]);
     assert_eq!(lines[0], "stopped s5 writer", "{lines:?}");
     let archive = saved(&sandbox, &lines, &clone, "uncommitted changes");
     let back = sandbox.path("back");

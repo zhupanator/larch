@@ -10,7 +10,7 @@
 use assert_cmd::Command as AssertCommand;
 use larch_adapters::SystemProcessIdentityHost;
 use larch_core::{
-    ENV_TEST_BGJOB_PHASE_BARRIER_DIR, ENV_TEST_BGJOB_STARTUP_ACK_TIMEOUT_S, ENV_TEST_PATIENCE_S, KvDocument,
+    ENV_TEST_BGJOB_PHASE_BARRIER_DIR, ENV_TEST_BGJOB_STARTUP_ACK_TIMEOUT_S, ENV_TEST_BGJOB_STOP_GRACE_S, ENV_TEST_PATIENCE_S, KvDocument,
     ParseOptions, ProcessBirthIdentity, ProcessIdentityHost, RecordedProcessIdentity,
     RegistryEntry, RenderOptions, collect_process_group_members_checked, identity_to_json,
     read_entry, read_process_identity, result_env_path, write_entry_at,
@@ -42,6 +42,14 @@ const HANGS: Duration = Duration::from_mins(5);
 /// The budget, in seconds, of a job that must come to its own end. It is longer
 /// than [`HANGS`], so it never ends one.
 const AMPLE_BUDGET_S: &str = "600";
+
+/// The time a job has between its TERM and the KILL, in place of two seconds.
+/// No test may need a job to end within it, only to be killed after it.
+const STOP_GRACE_S: &str = "0.2";
+
+/// How long a command that is to give up looks again, in place of seconds. It
+/// looks at least once.
+const LITTLE_PATIENCE_S: &str = "0.3";
 
 struct Sandbox {
     root: TempDir,
@@ -93,6 +101,7 @@ impl Sandbox {
             .env("LARCH_BGJOB_REGISTRY_ROOT", self.registry())
             .env("LARCH_TEST_BGJOB_OWNER_GRACE_S", "0.2")
             .env("LARCH_TEST_BGJOB_DAEMON_POLL_INTERVAL_S", "0.1")
+        .env(ENV_TEST_BGJOB_STOP_GRACE_S, STOP_GRACE_S)
             .env_remove("IMPLEMENT_TMPDIR")
             .env_remove("LARCH_BGJOB_OWNER_PID")
             .env_remove("LARCH_CLAUDE_PID")
@@ -126,6 +135,7 @@ fn raw_larch(sandbox: &Sandbox) -> Command {
         .env("LARCH_BGJOB_REGISTRY_ROOT", sandbox.registry())
         .env("LARCH_TEST_BGJOB_OWNER_GRACE_S", "0.2")
         .env("LARCH_TEST_BGJOB_DAEMON_POLL_INTERVAL_S", "0.1")
+        .env(ENV_TEST_BGJOB_STOP_GRACE_S, STOP_GRACE_S)
         .env_remove("IMPLEMENT_TMPDIR")
         .env_remove("LARCH_BGJOB_OWNER_PID")
         .env_remove("LARCH_CLAUDE_PID")
@@ -353,6 +363,7 @@ fn reap_process(sandbox: &Sandbox) -> Command {
         .env("LARCH_BGJOB_REGISTRY_ROOT", sandbox.registry())
         .env("LARCH_TEST_BGJOB_OWNER_GRACE_S", "0.2")
         .env("LARCH_TEST_BGJOB_DAEMON_POLL_INTERVAL_S", "0.1")
+        .env(ENV_TEST_BGJOB_STOP_GRACE_S, STOP_GRACE_S)
         .env_remove("IMPLEMENT_TMPDIR")
         .env_remove("LARCH_BGJOB_OWNER_PID")
         .env_remove("LARCH_CLAUDE_PID")
@@ -1441,7 +1452,7 @@ fn a_target_leader_can_exit_while_a_term_resistant_descendant_remains_owned() {
 /// reviewer's CLI may: it writes its PID to `$2` once it does. It lives as long
 /// as that file, so it ends with the sandbox, or after ten minutes should the
 /// test itself be killed.
-const NESTED: &str = r#"perl -e 'setpgrp(0, 0); $SIG{TERM} = "IGNORE"; open(F, ">", $ARGV[0]); print F "$$\n"; close(F); for (1 .. 600) { last unless -e $ARGV[0]; sleep 1 }' "$2" & "#;
+const NESTED: &str = r#"perl -e 'setpgrp(0, 0); $SIG{TERM} = "IGNORE"; open(F, ">", $ARGV[0]); print F "$$\n"; close(F); for (1 .. 6000) { last unless -e $ARGV[0]; select(undef, undef, undef, 0.1) }' "$2" & "#;
 
 /// Start `script` as an epic landing with a stop grace of `grace_s`, and
 /// `$2` a file it may write: its registry row and that file. A stand-in for
@@ -1528,9 +1539,9 @@ fn an_epic_jobs_timeout_waits_for_a_separately_grouped_child() {
     let owner = std::process::id().try_into().expect("pid");
     // The wrapper ends at the TERM and leaves the child behind.
     let script = format!("{NESTED} wait");
-    let (row, file) = start_landing(&sandbox, step, "1", "2", owner, &script);
+    let (row, file) = start_landing(&sandbox, step, "0.3", "1", owner, &script);
     let entry = read_entry(&row).expect("registry entry");
-    assert_eq!(entry.teardown_grace_ms, Some(1000));
+    assert_eq!(entry.teardown_grace_ms, Some(300));
     let nested = written_pid(&file);
     assert_ne!(nested, entry.child.pgid);
     assert_eq!(
@@ -1554,7 +1565,7 @@ fn an_orphaned_epic_job_ends_a_child_whose_wrapper_was_killed_first() {
     let owner = sandbox.sleeper();
     // A second command keeps the job running once the wrapper is gone.
     let script = format!("{NESTED} sleep 600 & wait");
-    let (row, file) = start_landing(&sandbox, step, "1", AMPLE_BUDGET_S, owner, &script);
+    let (row, file) = start_landing(&sandbox, step, "0.3", AMPLE_BUDGET_S, owner, &script);
     let nested = written_pid(&file);
     let wrapper = SystemProcessIdentityHost::new()
         .parent_of(nested)
@@ -1671,7 +1682,7 @@ fn an_older_epic_row_is_recovered_only_once_its_nested_child_is_gone() {
     fs::write(&result, &published).expect("older result");
     let unverified = format!("process-group-unverified:{nested}");
     let waited = wait_command(&sandbox, step, &tmpdir, "60")
-        .env(ENV_TEST_PATIENCE_S, "1")
+        .env(ENV_TEST_PATIENCE_S, LITTLE_PATIENCE_S)
         .assert()
         .success();
     let out = String::from_utf8_lossy(&waited.get_output().stdout).into_owned();
@@ -1683,7 +1694,7 @@ fn an_older_epic_row_is_recovered_only_once_its_nested_child_is_gone() {
         sandbox
             .larch()
             .args(["bgjob", "reap"])
-            .env(ENV_TEST_PATIENCE_S, "1")
+            .env(ENV_TEST_PATIENCE_S, LITTLE_PATIENCE_S)
             .assert()
             .code(2)
             .stdout(predicates::str::contains(&unverified));
@@ -1745,15 +1756,14 @@ fn a_limited_reap_leaves_a_slow_epic_job_to_a_later_one() {
     assert!(!row.exists() && !group_is_live(nested));
 }
 
-/// The restore outlasts the two seconds other jobs get, and the job ends with
-/// it: `wait_until_settled` gives up long before the full grace.
+/// The restore outlasts the time other jobs get, and the job ends with it: `wait_until_settled` gives up long before the full grace.
 #[test]
 fn an_epic_landing_restores_within_its_grace_and_ends_at_once() {
     let mut sandbox = Sandbox::new();
     sandbox.hold_budget();
     let step = "epic-restore";
     let owner = std::process::id().try_into().expect("pid");
-    let script = "trap 'sleep 3; echo restored >\"$2\"; exit 0' TERM; : >\"$2.ready\"; while :; do sleep 0.2; done";
+    let script = "trap 'sleep 1; echo restored >\"$2\"; exit 0' TERM; : >\"$2.ready\"; while :; do sleep 0.2; done";
     let (_, file) = start_landing(&sandbox, step, "600", "1", owner, script);
     wait_for_file(&file.with_extension("ready"), "the landing's trap");
     sandbox.release_budget();
@@ -2107,38 +2117,46 @@ fn owner_death_reports_orphaned() {
     assert_group_gone(started_pgid(&stdout, "owner-death"), "owner death");
 }
 
+/// The daemon itself says that it kept the job, for the lease alone: its owner
+/// is proven gone and the owner's grace is over (#8639).
 #[test]
 fn active_wait_lease_keeps_job_alive_after_owner_death() {
     let mut sandbox = Sandbox::new();
-    let tmpdir = sandbox.session("wait-lease-keeps");
-    let owner_pid = sandbox.sleeper();
-    let stdout = start(
-        &sandbox,
-        "wait-lease-keeps",
-        &tmpdir,
-        "60",
-        owner_pid,
-        &["/bin/sh", "-c", "exec sleep 2"],
-    );
-    assert!(started_pgid(&stdout, "wait-lease-keeps") > 0);
-
-    let owner = sandbox
-        .children
-        .iter_mut()
-        .find(|child| i32::try_from(child.id()).expect("pid") == owner_pid)
-        .expect("owner child");
+    let step = "wait-lease-keeps";
+    let tmpdir = sandbox.session(step);
+    let barriers = sandbox.session("barriers");
+    for end in ["armed", "release"] {
+        let barrier = barriers.join(format!("orphan-kept-by-lease.{end}"));
+        fs::write(barrier, "").expect("open barrier");
+    }
+    let end = tmpdir.join("end");
+    let owner = sandbox.sleeper();
+    sandbox
+        .larch()
+        .env(ENV_TEST_BGJOB_PHASE_BARRIER_DIR, &barriers)
+        .args(["bgjob", "start", "--step", step, "--tmpdir"])
+        .arg(&tmpdir)
+        .args(["--budget-s", AMPLE_BUDGET_S, "--owner-pid", &owner.to_string()])
+        .args(["--", "/bin/sh", "-c", "until [ -e \"$0\" ]; do sleep 0.02; done"])
+        .arg(&end)
+        .assert()
+        .success();
+    let waiting = raw_larch(&sandbox)
+        .args(["bgjob", "wait", "--step", step, "--tmpdir"])
+        .arg(&tmpdir)
+        .args(["--max-wait-s", AMPLE_BUDGET_S])
+        .spawn()
+        .expect("running wait");
+    wait_for_file(&tmpdir.join(format!("bgjob/{step}.wait-lease.env")), "the running wait");
+    let owner = &mut sandbox.children[0];
     owner.kill().expect("kill owner");
     owner.wait().expect("reap owner");
 
-    // Continuous wait refreshes the lease so the ephemeral owner cannot orphan
-    // a still-polled child (#8639).
-    let settled = wait_until_settled(&sandbox, "wait-lease-keeps", &tmpdir);
-    assert!(settled.contains("BGJOB_STATUS=DONE"), "{settled:?}");
-    assert!(settled.contains("BGJOB_RC=0"), "{settled:?}");
-    assert!(
-        !settled.contains("BGJOB_RC=orphaned"),
-        "active wait still orphaned: {settled:?}"
-    );
+    wait_for_file(&barriers.join("orphan-kept-by-lease.reached"), "a look at the orphan");
+    fs::write(&end, "").expect("end the job");
+    let seen = waiting.wait_with_output().expect("wait output");
+    let seen = String::from_utf8_lossy(&seen.stdout).into_owned();
+    assert!(seen.starts_with("BGJOB_STATUS=DONE\nBGJOB_RC=0\n"), "{seen}");
 }
 
 #[test]
@@ -2680,7 +2698,7 @@ fn concurrent_reapers_leave_exactly_one_recovery_owner() {
         &[
             "/bin/sh",
             "-c",
-            "trap '' TERM; while true; do sleep 1; done",
+            "exec sleep 60",
         ],
     );
     assert!(started_pgid(&stdout, "concurrent-reapers") > 0);
@@ -2697,17 +2715,21 @@ fn concurrent_reapers_leave_exactly_one_recovery_owner() {
     }
     assert!(!pid_is_live(entry.daemon.pid), "daemon did not exit");
 
-    let first = reap_process(&sandbox).spawn().expect("first reaper");
-    let second = reap_process(&sandbox).spawn().expect("second reaper");
-    let first = first.wait_with_output().expect("first reaper output");
-    let second = second.wait_with_output().expect("second reaper output");
-    assert!(first.status.success(), "first reaper failed: {first:?}");
+    let barriers = sandbox.session("barriers");
+    fs::write(barriers.join("recovery-claimed.armed"), "").expect("arm barrier");
+    let first = reap_process(&sandbox)
+        .env(ENV_TEST_BGJOB_PHASE_BARRIER_DIR, &barriers)
+        .spawn()
+        .expect("first reaper");
+    wait_for_file(&barriers.join("recovery-claimed.reached"), "the first reaper's claim");
+    let second = reap_process(&sandbox).output().expect("second reaper");
     assert!(second.status.success(), "second reaper failed: {second:?}");
-    let reaped = [first.stdout, second.stdout]
-        .into_iter()
-        .filter(|stdout| stdout == b"BGJOB_REAPED=1\n")
-        .count();
-    assert_eq!(reaped, 1, "concurrent reapers did not elect one owner");
+    assert_eq!(second.stdout, b"BGJOB_REAPED=0\n", "both reapers recovered it");
+    assert!(row.exists() && group_is_live(entry.child.pgid));
+    fs::write(barriers.join("recovery-claimed.release"), "").expect("release barrier");
+    let first = first.wait_with_output().expect("first reaper output");
+    assert!(first.status.success(), "first reaper failed: {first:?}");
+    assert_eq!(first.stdout, b"BGJOB_REAPED=1\n");
     assert_group_gone(entry.child.pgid, "concurrent recovery");
     assert!(
         !row.exists(),
@@ -3150,7 +3172,7 @@ fn stop_signals_no_process_that_is_not_the_recorded_one() {
     write_entry_at(&entry, row.parent()).expect("reused row");
 
     let output = stop(&sandbox, "stop-reused", &tmpdir)
-        .env(ENV_TEST_PATIENCE_S, "1")
+        .env(ENV_TEST_PATIENCE_S, LITTLE_PATIENCE_S)
         .output()
         .expect("stop");
     assert_eq!(output.status.code(), Some(2), "{output:?}");
@@ -3173,7 +3195,8 @@ fn stop_refuses_a_job_of_another_session_directory() {
     let mut sandbox = Sandbox::new();
     let (tmpdir, other) = (sandbox.session("stop-mine"), sandbox.session("stop-other"));
     let owner = sandbox.sleeper();
-    let (pgid, _) = start_term_resistant(&sandbox, "shared", &tmpdir, owner);
+    let stdout = start(&sandbox, "shared", &tmpdir, "60", owner, &["/bin/sleep", "60"]);
+    let pgid = started_pgid(&stdout, "shared");
     let run_id = read_entry(&registry_row(&sandbox, "shared")).expect("row").run_id;
 
     stop(&sandbox, "shared", &other)

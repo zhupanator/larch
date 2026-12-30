@@ -805,9 +805,9 @@ fn only_test_builds_and_clippy_use_the_parallel_front_end() {
         &start,
         &[
             "          front_end_threads=8 &&\n",
-            "RUSTC_BOOTSTRAP=1 exec timeout --signal=KILL 240 \"$@\" -Zthreads=%s -Zallow-features= -Ccodegen-units=4000%s\\n' \\\n",
+            "RUSTC_BOOTSTRAP=1 exec timeout --signal=KILL 240 \"$@\" -Zthreads=%s -Zallow-features= -Fstable-features -Ccodegen-units=4000%s\\n' \\\n              \"$front_end_threads\" \"$own_generics\" > \"$RUNNER_TEMP/rustc-parallel\" &&\n",
             // Main's builds from nothing go on without it.
-            "if [ \"$CARGO_INCREMENTAL\" = 1 ]; then own_generics=' -Zshare-generics=no'; fi &&\n",
+            "          own_generics= &&\n          if [ \"$CARGO_INCREMENTAL\" = 1 ]; then own_generics=' -Zshare-generics=no'; fi &&\n",
         ],
     );
     let clippy = read(".github/actions/rust-clippy/action.yaml");
@@ -815,7 +815,13 @@ fn only_test_builds_and_clippy_use_the_parallel_front_end() {
         "*clippy-driver) RUSTC_BOOTSTRAP=1 exec \"$@\" -Zthreads=8 -Zallow-features= -Fstable-features ;;\n"
     ));
     assert!(clippy.contains("timeout --signal=KILL 300 \"${checks[@]}\"\n"));
-    for word in ["RUSTC_BOOTSTRAP=", "-Zthreads"] {
+    // Both refuse each `#![feature]`, as the ordinary compiler does, also one with an
+    // `allow(stable_features)` beside it.
+    for word in [
+        "RUSTC_BOOTSTRAP=",
+        "-Zthreads",
+        " -Zallow-features= -Fstable-features ",
+    ] {
         assert_eq!(action.matches(word).count(), 1);
         assert_eq!(clippy.matches(word).count(), 1);
     }

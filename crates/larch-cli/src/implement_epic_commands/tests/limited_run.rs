@@ -5,7 +5,7 @@
 #[cfg(test)]
 pub(in crate::implement_epic_commands::tests) mod limited_run_tests {
     use super::super::loop_ledger::loop_ledger_tests::{Loop, value};
-    use super::super::{World, lines, names};
+    use super::super::{World, in_turn, lines, names};
     use crate::implement_epic_commands::{
         COUNTED_FILE, CheckpointArgs, LIMIT_FILE, Run, RunArgs, StartRunArgs, StepArgs,
         allowance::{COUNTED_COPY, LIMIT_BEFORE, check_issued, keep, open},
@@ -624,34 +624,32 @@ pub(in crate::implement_epic_commands::tests) mod limited_run_tests {
     /// next session, count once, and two missing hand-backs keep the rest.
     #[test]
     fn two_missing_hand_backs_keep_what_is_left() {
-        for kind in KINDS {
-            for (n, tail) in [("5", Some(3)), ("2", None)] {
-                let looped = Loop::new(kind);
-                plan(kind, &looped, &["a", "b", "c"]);
-                let printed = start_limited(&looped, n).expect("loop-start");
-                let (first, _) = begin(&looped, 1, &printed);
-                start(&first, "a").expect("a");
-                start(&first, "a").expect("a again");
-                start(&first, "b").expect("b");
-                assert!(looped.end()[0].starts_with("start\tbroken\t"));
+        for (kind, (n, tail)) in in_turn([("5", Some(3)), ("2", None)]) {
+            let looped = Loop::new(kind);
+            plan(kind, &looped, &["a", "b", "c"]);
+            let printed = start_limited(&looped, n).expect("loop-start");
+            let (first, _) = begin(&looped, 1, &printed);
+            start(&first, "a").expect("a");
+            start(&first, "a").expect("a again");
+            start(&first, "b").expect("b");
+            assert!(looped.end()[0].starts_with("start\tbroken\t"));
 
-                let printed = looped.start();
-                let (second, said) = begin(&looped, 2, &printed);
-                assert!(
-                    said.contains(&format!("limit\t{n} steps, 2 started")),
-                    "{said:?}"
-                );
-                // The epic still has `a` to do: it is counted already.
-                start(&second, "a").expect("a");
-                assert_eq!(read(&second.dir, COUNTED_FILE), "a\nb\n");
-                let ended = looped.end();
-                assert!(ended[0].starts_with("stop\tbroken\t"), "{ended:?}");
-                if let Some(left) = tail {
-                    let resume = format!("resume\t/implement-epic {} --limit {left}", looped.epic);
-                    assert_eq!(ended[1], resume);
-                } else {
-                    assert_exhausted(&ended, 2);
-                }
+            let printed = looped.start();
+            let (second, said) = begin(&looped, 2, &printed);
+            assert!(
+                said.contains(&format!("limit\t{n} steps, 2 started")),
+                "{said:?}"
+            );
+            // The epic still has `a` to do: it is counted already.
+            start(&second, "a").expect("a");
+            assert_eq!(read(&second.dir, COUNTED_FILE), "a\nb\n");
+            let ended = looped.end();
+            assert!(ended[0].starts_with("stop\tbroken\t"), "{ended:?}");
+            if let Some(left) = tail {
+                let resume = format!("resume\t/implement-epic {} --limit {left}", looped.epic);
+                assert_eq!(ended[1], resume);
+            } else {
+                assert_exhausted(&ended, 2);
             }
         }
     }
@@ -789,21 +787,19 @@ pub(in crate::implement_epic_commands::tests) mod limited_run_tests {
     /// step as `doing`, and a repeated start heals a copy cut short.
     #[test]
     fn an_emptied_count_stays_unknown_across_a_checkpoint() {
-        for kind in KINDS {
-            for saved in [true, false] {
-                let (looped, printed) = limited_loop(kind, "2");
-                let (run, _) = begin(&looped, 1, &printed);
-                start(&run, "a").expect("a");
-                assert_eq!(read(&run.dir, COUNTED_COPY), "a\n");
-                if saved {
-                    checkpoint(&run);
-                }
-                run.write(COUNTED_FILE, "").expect("emptied");
+        for (kind, saved) in in_turn([true, false]) {
+            let (looped, printed) = limited_loop(kind, "2");
+            let (run, _) = begin(&looped, 1, &printed);
+            start(&run, "a").expect("a");
+            assert_eq!(read(&run.dir, COUNTED_COPY), "a\n");
+            if saved {
                 checkpoint(&run);
-                assert_eq!(body(&looped).contains("; started: a\n"), saved);
-                assert_closed(&run, "lacks a, which counted-copy holds");
-                assert_unknown(&stop(&looped, 1, &run, "blocked"), "lacks a");
             }
+            run.write(COUNTED_FILE, "").expect("emptied");
+            checkpoint(&run);
+            assert_eq!(body(&looped).contains("; started: a\n"), saved);
+            assert_closed(&run, "lacks a, which counted-copy holds");
+            assert_unknown(&stop(&looped, 1, &run, "blocked"), "lacks a");
         }
     }
 
@@ -909,21 +905,19 @@ pub(in crate::implement_epic_commands::tests) mod limited_run_tests {
     /// A session whose id does not start with a start time is not left out.
     #[test]
     fn a_malformed_session_id_leaves_the_limit_unknown() {
-        for kind in KINDS {
-            for bad in ["x", "00000000-0000-0000"] {
-                let (looped, printed) = limited_loop(kind, "3");
-                let (first, _) = begin(&looped, 1, &printed);
-                start(&first, "a").expect("a");
-                stop(&looped, 1, &first, "next");
-                let id = value(&printed, "id");
-                let printed = looped.start();
-                let rows = looped.dir().join("sessions.tsv");
-                let text = fs::read_to_string(&rows).expect("ledger");
-                fs::write(&rows, text.replace(id, bad)).expect("damaged");
-                let (_, said) = begin(&looped, 2, &printed);
-                let why = format!("session 1's id `{bad}` does not start with");
-                assert!(said.iter().any(|line| line.contains(&why)), "{said:?}");
-            }
+        for (kind, bad) in in_turn(["x", "00000000-0000-0000"]) {
+            let (looped, printed) = limited_loop(kind, "3");
+            let (first, _) = begin(&looped, 1, &printed);
+            start(&first, "a").expect("a");
+            stop(&looped, 1, &first, "next");
+            let id = value(&printed, "id");
+            let printed = looped.start();
+            let rows = looped.dir().join("sessions.tsv");
+            let text = fs::read_to_string(&rows).expect("ledger");
+            fs::write(&rows, text.replace(id, bad)).expect("damaged");
+            let (_, said) = begin(&looped, 2, &printed);
+            let why = format!("session 1's id `{bad}` does not start with");
+            assert!(said.iter().any(|line| line.contains(&why)), "{said:?}");
         }
     }
 
@@ -955,40 +949,38 @@ pub(in crate::implement_epic_commands::tests) mod limited_run_tests {
     /// one, leaves the limit unknown, and a checkpoint keeps it as it stands.
     #[test]
     fn a_contradicted_or_malformed_limit_line_is_unknown_and_kept() {
-        for kind in KINDS {
-            for (from, to, why) in [
-                ("Limit: 2 steps", "Limit: 9 steps", "limit is 9/"),
-                ("Limit: 2 steps", "Limit: two steps", "is malformed"),
-                ("; started: a", "", "is malformed"),
-            ] {
-                let (looped, printed) = limited_loop(kind, "2");
-                let (run, _) = begin(&looped, 1, &printed);
-                start(&run, "a").expect("a");
-                checkpoint(&run);
-                let damaged = body(&looped).replace(from, to);
-                assert_ne!(damaged, body(&looped));
-                let line = damaged
-                    .lines()
-                    .find(|line| line.starts_with("Limit: "))
-                    .expect("limit line")
-                    .to_owned();
-                run.write("epic.md", &damaged).expect("epic.md");
-                looped
-                    .world
-                    .forge
-                    .state()
-                    .issues
-                    .get_mut(looped.epic)
-                    .expect("epic")
-                    .body = damaged;
-                assert_closed(&run, why);
-                checkpoint(&run);
-                let kept = body(&looped);
-                assert!(kept.contains(&format!("{line}\n{LIMIT_NOTE}\n")), "{kept}");
-                assert_eq!(kept.matches(LIMIT_NOTE).count(), 1);
-                assert_closed(&run, why);
-                assert_unknown(&stop(&looped, 1, &run, "blocked"), why);
-            }
+        for (kind, (from, to, why)) in in_turn([
+            ("Limit: 2 steps", "Limit: 9 steps", "limit is 9/"),
+            ("Limit: 2 steps", "Limit: two steps", "is malformed"),
+            ("; started: a", "", "is malformed"),
+        ]) {
+            let (looped, printed) = limited_loop(kind, "2");
+            let (run, _) = begin(&looped, 1, &printed);
+            start(&run, "a").expect("a");
+            checkpoint(&run);
+            let damaged = body(&looped).replace(from, to);
+            assert_ne!(damaged, body(&looped));
+            let line = damaged
+                .lines()
+                .find(|line| line.starts_with("Limit: "))
+                .expect("limit line")
+                .to_owned();
+            run.write("epic.md", &damaged).expect("epic.md");
+            looped
+                .world
+                .forge
+                .state()
+                .issues
+                .get_mut(looped.epic)
+                .expect("epic")
+                .body = damaged;
+            assert_closed(&run, why);
+            checkpoint(&run);
+            let kept = body(&looped);
+            assert!(kept.contains(&format!("{line}\n{LIMIT_NOTE}\n")), "{kept}");
+            assert_eq!(kept.matches(LIMIT_NOTE).count(), 1);
+            assert_closed(&run, why);
+            assert_unknown(&stop(&looped, 1, &run, "blocked"), why);
         }
     }
 
@@ -1070,42 +1062,40 @@ pub(in crate::implement_epic_commands::tests) mod limited_run_tests {
     /// run unfinished, and the next one goes on with the whole count.
     #[test]
     fn a_first_count_cut_short_between_its_records_lets_the_next_go_on() {
-        for kind in KINDS {
-            for cut in [COUNTED_COPY, COUNTED_FILE] {
-                let (looped, printed) = limited_loop(kind, "2");
-                let (first, _) = begin(&looped, 1, &printed);
-                start(&first, "a").expect("a");
-                let (second, _) = begin(&looped, 1, &printed);
-                let limit = RunLimit::parse(value(&printed, "limit")).expect("limit");
-                open(&second, &limit).expect("begun again");
-                let unfinished = read(&second.dir, cut);
-                let path = second.dir.join(cut);
-                // A directory in the record's place stops the write of it.
-                fs::remove_file(&path).expect("away");
-                fs::create_dir(&path).expect("in the way");
-                let args = StartRunArgs {
-                    scratch: looped.scratch(),
-                    epic: looped.epic.to_owned(),
-                    session: 1,
-                    protocol: 2,
-                    transcript: None,
-                    session_id: None,
-                    loop_dir: Some(looped.dir()),
-                    limit: None,
-                };
-                keep(&second, &limit, &args, &body(&looped)).expect_err("cut short");
-                fs::remove_dir(&path).expect("cleared");
-                fs::write(&path, unfinished).expect("as the kill left it");
+        for (kind, cut) in in_turn([COUNTED_COPY, COUNTED_FILE]) {
+            let (looped, printed) = limited_loop(kind, "2");
+            let (first, _) = begin(&looped, 1, &printed);
+            start(&first, "a").expect("a");
+            let (second, _) = begin(&looped, 1, &printed);
+            let limit = RunLimit::parse(value(&printed, "limit")).expect("limit");
+            open(&second, &limit).expect("begun again");
+            let unfinished = read(&second.dir, cut);
+            let path = second.dir.join(cut);
+            // A directory in the record's place stops the write of it.
+            fs::remove_file(&path).expect("away");
+            fs::create_dir(&path).expect("in the way");
+            let args = StartRunArgs {
+                scratch: looped.scratch(),
+                epic: looped.epic.to_owned(),
+                session: 1,
+                protocol: 2,
+                transcript: None,
+                session_id: None,
+                loop_dir: Some(looped.dir()),
+                limit: None,
+            };
+            keep(&second, &limit, &args, &body(&looped)).expect_err("cut short");
+            fs::remove_dir(&path).expect("cleared");
+            fs::write(&path, unfinished).expect("as the kill left it");
 
-                assert_closed_fresh(&second, "did not finish its count");
-                let (third, said) = begin(&looped, 1, &printed);
-                assert!(
-                    said.contains(&"limit\t2 steps, 1 started".to_owned()),
-                    "{cut}: {said:?}"
-                );
-                start(&third, "b").expect("room for one more");
-                assert_exhausted(&stop(&looped, 1, &third, "blocked"), 2);
-            }
+            assert_closed_fresh(&second, "did not finish its count");
+            let (third, said) = begin(&looped, 1, &printed);
+            assert!(
+                said.contains(&"limit\t2 steps, 1 started".to_owned()),
+                "{cut}: {said:?}"
+            );
+            start(&third, "b").expect("room for one more");
+            assert_exhausted(&stop(&looped, 1, &third, "blocked"), 2);
         }
     }
 
@@ -1141,33 +1131,31 @@ pub(in crate::implement_epic_commands::tests) mod limited_run_tests {
     /// not taken as older: it is kept, and the limit is unknown.
     #[test]
     fn a_lost_limit_before_does_not_make_damage_older() {
-        for kind in KINDS {
-            for (from, to) in [
-                ("Limit: 2 steps", "Limit: two steps"),
-                (" steps from 2", " steps from 1"),
-            ] {
-                let (looped, printed) = limited_loop(kind, "2");
-                let (run, _) = begin(&looped, 1, &printed);
-                start(&run, "a").expect("a");
-                checkpoint(&run);
-                fs::remove_file(run.dir.join(LIMIT_BEFORE)).expect("lost");
-                assert!(run.allowance().is_ok(), "the run's own line stands");
-                let sound = body(&looped);
-                let damaged = sound.replace(from, to);
-                assert_ne!(damaged, sound);
-                set_body(&looped, damaged.clone());
-                checkpoint(&run);
-                assert_eq!(limit_line(&body(&looped)), limit_line(&damaged));
-                assert_closed(&run, "limit-before is missing");
-                assert_unknown(
-                    &stop(&looped, 1, &run, "blocked"),
-                    "limit-before is missing",
-                );
+        for (kind, (from, to)) in in_turn([
+            ("Limit: 2 steps", "Limit: two steps"),
+            (" steps from 2", " steps from 1"),
+        ]) {
+            let (looped, printed) = limited_loop(kind, "2");
+            let (run, _) = begin(&looped, 1, &printed);
+            start(&run, "a").expect("a");
+            checkpoint(&run);
+            fs::remove_file(run.dir.join(LIMIT_BEFORE)).expect("lost");
+            assert!(run.allowance().is_ok(), "the run's own line stands");
+            let sound = body(&looped);
+            let damaged = sound.replace(from, to);
+            assert_ne!(damaged, sound);
+            set_body(&looped, damaged.clone());
+            checkpoint(&run);
+            assert_eq!(limit_line(&body(&looped)), limit_line(&damaged));
+            assert_closed(&run, "limit-before is missing");
+            assert_unknown(
+                &stop(&looped, 1, &run, "blocked"),
+                "limit-before is missing",
+            );
 
-                set_body(&looped, sound);
-                checkpoint(&run);
-                assert!(looped.end()[1].ends_with(" --limit 1"));
-            }
+            set_body(&looped, sound);
+            checkpoint(&run);
+            assert!(looped.end()[1].ends_with(" --limit 1"));
         }
     }
 
@@ -1208,32 +1196,30 @@ pub(in crate::implement_epic_commands::tests) mod limited_run_tests {
     /// and the run's later readings and `loop-end` see it.
     #[test]
     fn a_limit_line_damaged_on_the_forge_alone_is_kept_and_unknown() {
-        for kind in KINDS {
-            for (from, to, why) in [
-                ("Limit: 2 steps", "Limit: 9 steps", "limit is 9/"),
-                ("Limit: 2 steps", "Limit: two steps", "is malformed"),
-                (" steps from 2", " steps from 1", "limit is 2/1"),
-                ("; started: a", "; started: a, c", "lacks c"),
-            ] {
-                let (looped, printed) = limited_loop(kind, "2");
-                let (run, _) = begin(&looped, 1, &printed);
-                start(&run, "a").expect("a");
-                checkpoint(&run);
-                let sound = body(&looped);
-                let damaged = sound.replace(from, to);
-                assert_ne!(damaged, sound);
-                set_body(&looped, damaged.clone());
-                assert!(run.allowance().is_ok(), "the run's own copy is sound");
-                checkpoint(&run);
-                assert_eq!(limit_line(&body(&looped)), limit_line(&damaged));
-                assert_closed(&run, why);
-                assert_unknown(&stop(&looped, 1, &run, "blocked"), why);
+        for (kind, (from, to, why)) in in_turn([
+            ("Limit: 2 steps", "Limit: 9 steps", "limit is 9/"),
+            ("Limit: 2 steps", "Limit: two steps", "is malformed"),
+            (" steps from 2", " steps from 1", "limit is 2/1"),
+            ("; started: a", "; started: a, c", "lacks c"),
+        ]) {
+            let (looped, printed) = limited_loop(kind, "2");
+            let (run, _) = begin(&looped, 1, &printed);
+            start(&run, "a").expect("a");
+            checkpoint(&run);
+            let sound = body(&looped);
+            let damaged = sound.replace(from, to);
+            assert_ne!(damaged, sound);
+            set_body(&looped, damaged.clone());
+            assert!(run.allowance().is_ok(), "the run's own copy is sound");
+            checkpoint(&run);
+            assert_eq!(limit_line(&body(&looped)), limit_line(&damaged));
+            assert_closed(&run, why);
+            assert_unknown(&stop(&looped, 1, &run, "blocked"), why);
 
-                // The line put back, the next checkpoint ends the doubt.
-                set_body(&looped, sound);
-                checkpoint(&run);
-                assert!(looped.end()[1].ends_with(" --limit 1"));
-            }
+            // The line put back, the next checkpoint ends the doubt.
+            set_body(&looped, sound);
+            checkpoint(&run);
+            assert!(looped.end()[1].ends_with(" --limit 1"));
         }
     }
 
@@ -1242,49 +1228,47 @@ pub(in crate::implement_epic_commands::tests) mod limited_run_tests {
     /// damage once the allowance saved its own line does.
     #[test]
     fn a_new_limit_recovers_from_older_damage() {
-        for kind in KINDS {
-            for line in ["Limit: two steps", "Limit: 7 steps"] {
-                let (looped, printed) = limited_loop(kind, "2");
-                let (run, _) = begin(&looped, 1, &printed);
-                start(&run, "a").expect("a");
-                checkpoint(&run);
-                let damaged = body(&looped).replace("Limit: 2 steps", line);
-                set_body(&looped, damaged.clone());
-                checkpoint(&run);
-                assert_unknown(&stop(&looped, 1, &run, "blocked"), "limit");
-                let rows = looped.dir().join("sessions.tsv");
-                let text = fs::read_to_string(&rows).expect("ledger");
-                fs::write(&rows, text.replace(value(&printed, "id"), "x")).expect("damaged");
+        for (kind, line) in in_turn(["Limit: two steps", "Limit: 7 steps"]) {
+            let (looped, printed) = limited_loop(kind, "2");
+            let (run, _) = begin(&looped, 1, &printed);
+            start(&run, "a").expect("a");
+            checkpoint(&run);
+            let damaged = body(&looped).replace("Limit: 2 steps", line);
+            set_body(&looped, damaged.clone());
+            checkpoint(&run);
+            assert_unknown(&stop(&looped, 1, &run, "blocked"), "limit");
+            let rows = looped.dir().join("sessions.tsv");
+            let text = fs::read_to_string(&rows).expect("ledger");
+            fs::write(&rows, text.replace(value(&printed, "id"), "x")).expect("damaged");
 
-                let printed = start_limited(&looped, "3").expect("a new allowance");
-                let (broken, said) = begin(&looped, 2, &printed);
-                assert!(
-                    said.contains(&"limit\t3 steps, 0 started".to_owned()),
-                    "{said:?}"
-                );
-                start(&broken, "b").expect("a fresh step");
-                assert!(looped.end()[0].starts_with("start\tbroken\t"));
-                let printed = looped.start();
-                let (run, said) = begin(&looped, 3, &printed);
-                assert!(
-                    said.contains(&"limit\t3 steps, 1 started".to_owned()),
-                    "{said:?}"
-                );
-                start(&run, "c").expect("another");
-                checkpoint(&run);
-                let own = RunLimit::parse(value(&printed, "limit")).expect("limit");
-                assert_eq!(
-                    limit_line(&body(&looped)),
-                    format!("Limit: 3 steps from {}; started: b, c", own.since)
-                );
-                assert!(run.allowance().is_ok());
+            let printed = start_limited(&looped, "3").expect("a new allowance");
+            let (broken, said) = begin(&looped, 2, &printed);
+            assert!(
+                said.contains(&"limit\t3 steps, 0 started".to_owned()),
+                "{said:?}"
+            );
+            start(&broken, "b").expect("a fresh step");
+            assert!(looped.end()[0].starts_with("start\tbroken\t"));
+            let printed = looped.start();
+            let (run, said) = begin(&looped, 3, &printed);
+            assert!(
+                said.contains(&"limit\t3 steps, 1 started".to_owned()),
+                "{said:?}"
+            );
+            start(&run, "c").expect("another");
+            checkpoint(&run);
+            let own = RunLimit::parse(value(&printed, "limit")).expect("limit");
+            assert_eq!(
+                limit_line(&body(&looped)),
+                format!("Limit: 3 steps from {}; started: b, c", own.since)
+            );
+            assert!(run.allowance().is_ok());
 
-                // The older line back again is no longer older damage.
-                set_body(&looped, damaged);
-                assert_unknown(&stop(&looped, 3, &run, "blocked"), "limit");
-                checkpoint(&run);
-                assert!(run.allowance().is_err());
-            }
+            // The older line back again is no longer older damage.
+            set_body(&looped, damaged);
+            assert_unknown(&stop(&looped, 3, &run, "blocked"), "limit");
+            checkpoint(&run);
+            assert!(run.allowance().is_err());
         }
     }
 }

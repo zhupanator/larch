@@ -329,6 +329,8 @@ rule keeps raw `gh` construction inside approved wrappers. The clean-install `gh
 Issue #10127 lets one CI action, `.github/actions/main-merge-queue`, call `gh`:
 the cache publisher must not compile larch to learn who produces its caches.
 `developer-tooling-crate-process` refuses Git there, and `gh` in the publisher.
+The workflow `.github/workflows/codeql.yaml` calls `gh` too, to list main's open
+alerts after a scan: its token can read alerts and no code, so it has no larch.
 
 ## Redaction and diagnostics
 

@@ -10,7 +10,7 @@ larch versions don't know it. The driver is `crates/larch-validate`.
 | Command | What it does |
 |---|---|
 | `make validate-tools` | Installs the pinned tools. Needed once, and again when a pin changes. |
-| `make validate-quick` | For use while working. Runs the linters on the changed files, and at the same time Clippy and the build of the tests of the affected packages, then these tests. A failed linter ends the rest. One at a time in a clone. Gives no receipt. |
+| `make validate-quick` | For use while working. Runs the linters on the changed files, and at the same time Clippy and the build of the tests of the affected packages. These tests start once they are built, beside Clippy. A failed linter ends the rest. When it passes, its last line says how many unit and integration tests ran. One at a time in a clone. Gives no receipt. |
 | `make validate` | Starts the full validation of `HEAD` in the background, or joins an equal one, and returns. |
 | `make validate TESTS=all PR=<number>` | The same with all tests, and starts the receipt check of that pull request once the code passed. A failure is told only by `make validate-wait TESTS=all`. With fewer tests it starts no check. |
 | `make validate-wait` | Waits at most 150 s and says `WAIT`, `PASS` or `FAIL`. Call it again on `WAIT`. The first test that fails ends one wait at once: `WAIT ... failed already: <test>`. |
@@ -47,7 +47,7 @@ mistake in `deny.toml` are failures of the code.
 |---|---|
 | `--progress DIR` | Also write a small new file into `DIR` at each step and at least every 5 minutes. A step owner of `/implement-epic` gives its step directory, where a new file renews its deadline. |
 | `--measure` | Run in full whatever receipt there is, and share the run with nobody. |
-| `--threads N` | Run `N` tests at a time in all test programs together, in place of 16. One program runs 8 at most. |
+| `--threads N` | Give all test programs together `N` places in place of 16. The three longest run `N` tests at a time each, and 8 at most, the others half as many. All together can run more than `N`. |
 
 ## What it checks
 
@@ -86,7 +86,9 @@ the tests use a copy of larch in `target/validate/built/`, since Cargo replaces 
 the tests start.
 
 The test programs run side by side, the longest first and the small ones in the
-gaps, so that the longest decides how long the tests take. Cargo says which
+gaps. They share 16 places. A
+program takes about as many as it keeps processors busy: the table `NEEDS` in
+`suite.rs` says how many, and one that isn't in it takes 4. Cargo says which
 programs there are, and with which arguments and settings: it runs `cargo test`
 with a runner that prints each start and starts nothing. The programs must be
 those of the build, each once, and each must report that all its tests passed but
@@ -152,8 +154,13 @@ catches a likely mistake, or because it covers much code.
 `TESTS=all` leaves out none. On a Mac, that is for a change that needs macOS to
 judge it. A program gets the full name of each test that it is to leave out, and
 must then report just as many as left out. So every name was a test's, and all
-others ran. `make validate-quick` gives all programs the same names,
-so it would leave out a test of another program too that has the same full name.
+others ran.
+
+`make validate-quick` also runs the slow integration tests of `larch-cli` in a
+changed file, and in one named after a changed command: a change in
+`src/git_commands.rs` runs all of `tests/git.rs` and `tests/git_*.rs`. It gives all
+programs the same names, so it would leave out a test of another program too that
+has the same full name.
 
 ## What covers macOS
 
@@ -296,12 +303,14 @@ measurement and a commit on no branch keep their place for themselves.
 
 A worker holds a file lock for
 its whole life, so a dead one is noticed without trusting a pid, and the next
-worker stops the programs that it left. A git or gh call that takes over 5
+worker stops the programs that it left. That also holds for one that wrote its
+result but could not stop its programs: the next begins once that worker is dead
+and they are stopped. A git or gh call that takes over 5
 minutes is stopped with what it started and fails the request, so it can't hold
 the queue.
 
 Each request keeps its progress and logs in a directory of its own. The last 20
-are kept.
+to end are kept, however many wait.
 
 ## Protecting the Mac
 

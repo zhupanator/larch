@@ -184,7 +184,7 @@ while IFS= read -r row; do
     [[ "$got" -eq "$want" ]]
   done
 done < <(jq -c -R 'select(length>0) | fromjson' "$design/plan-voter-slots.ndjson")
-keys="$(printf '%s\n' "$voter_output" | awk -F= '{print $1}' | head -n 13 | paste -sd, -)"
+keys="$(printf '%s\n' "$voter_output" | awk -F= '{print $1}' | sed -n 1,13p | paste -sd, -)"
 [[ "$keys" == 'VOTER_1_PATH,VOTER_1_TOOL,VOTER_1_STATUS,VOTER_1_PARSE_RATE_STATUS,VOTER_2_PATH,VOTER_3_PATH,VOTER_PATHS_FILE,VOTER_2_TOOL,VOTER_3_TOOL,VOTER_2_STATUS,VOTER_3_STATUS,VOTER_2_PARSE_RATE_STATUS,VOTER_3_PARSE_RATE_STATUS' ]]
 for voter_tool in codex cursor claude; do
     expected="$tmpdir/expected-plan-voter-$voter_tool.prompt"

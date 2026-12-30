@@ -3746,6 +3746,16 @@ fn assert_clean_install_partition(partition: usize) {
     }
 }
 
+/// What the launcher started, its two questions in a fixed order, for it asks them
+/// at once.
+fn launcher_starts(fixture: &CleanInstallFixture) -> Vec<String> {
+    let events = fs::read_to_string(&fixture.events).expect("read clean-install events");
+    let mut starts: Vec<_> = events.lines().map(str::to_owned).collect();
+    let asked = starts.len().min(2);
+    starts[..asked].sort_unstable();
+    starts
+}
+
 /// The launcher asks the executable for its version and identity, and then hands
 /// it the command word for word.
 #[test]
@@ -3771,11 +3781,9 @@ fn the_verified_clean_install_script_dispatches_what_it_is_given() {
             case.id,
             String::from_utf8_lossy(&output.stderr)
         );
-        let events = fs::read_to_string(&fixture.events).expect("read clean-install events");
-        let lines: Vec<&str> = events.lines().collect();
         let expected_dispatch = clean_install_dispatch(&fixture, case);
         assert_eq!(
-            lines,
+            launcher_starts(&fixture),
             ["--version", "bootstrap self-check", &expected_dispatch],
             "{}",
             case.id
@@ -3932,8 +3940,12 @@ fn the_installed_launcher_refuses_retired_operations_before_any_outside_program(
             "{domain} {verb}: {stderr}"
         );
         assert_eq!(
-            fs::read_to_string(&fixture.events).expect("read clean-install events"),
-            format!("--version\nbootstrap self-check\n{domain} {verb} --help\n")
+            launcher_starts(&fixture),
+            [
+                "--version",
+                "bootstrap self-check",
+                &format!("{domain} {verb} --help")
+            ]
         );
     }
 }
@@ -3957,6 +3969,37 @@ fn clean_install_validation_failures_precede_selector_dispatch() {
             "{failure} reached selector dispatch"
         );
     }
+}
+
+/// The launcher's two questions get none of the input, such as the JSON of a hook.
+#[cfg(unix)]
+#[test]
+fn the_launcher_leaves_its_input_to_the_command() {
+    let fixture = clean_install_fixture();
+    let answers = record_launcher_answers(&fixture);
+    let larch = fixture.home.with_file_name("reading-larch");
+    write_program(
+        &larch,
+        &format!(
+            "#!/bin/sh\ncat\n[ ! -f {0}/\"$*\" ] || cat {0}/\"$*\"\n",
+            shell_quote(path_text(&answers))
+        ),
+    );
+    let output = assert_cmd::Command::new("/bin/bash")
+        .arg(fixture.root.join("scripts/larch.sh"))
+        .args(["hook", "deny-run-in-background"])
+        .env("HOME", &fixture.home)
+        .env("CLAUDE_PLUGIN_ROOT", &fixture.root)
+        .env("LARCH_BOOTSTRAP_NO_INSTALL", "1")
+        .env("LARCH_BINARY", &larch)
+        .write_stdin("{\"one\": 1}\n\ntwo\n")
+        .output()
+        .expect("run the launcher");
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "{\"one\": 1}\n\ntwo\n"
+    );
 }
 
 #[cfg(unix)]

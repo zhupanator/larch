@@ -19,7 +19,7 @@ no_install_deny() {
     printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"read-only-repo guard: no verified larch executable for this plugin version (exit 97). Repair from a terminal outside Claude Code: CLAUDE_PLUGIN_ROOT=%s CLAUDE_PLUGIN_DATA=<absolute-dir> %s/scripts/larch.sh --version"}}\n' "$root" "$root"
 }
 
-SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" 2>/dev/null && pwd -P)" || {
+SCRIPT_DIR="$(CDPATH='' cd -- "${BASH_SOURCE[0]%/*}" 2>/dev/null && pwd -P)" || {
     hook_emit "$FALLBACK_DENY"
     exit 0
 }

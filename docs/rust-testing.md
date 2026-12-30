@@ -705,8 +705,9 @@ follows:
   the other crates. They run on machines of their own, since rustc works on one
   crate with little more than one core, and start before the selection has
   decided. Each uploads a nextest archive for the jobs of its own run. In
-  partial and skip mode nothing uses them, but the required checks still ask
-  for their success.
+  every mode `contains-pins`, `agent-sync` and `test-harnesses` run `larch` from
+  them. In partial and skip mode no shard of the tests runs, but the required
+  checks still ask for the success of the builds.
 - The three matrices of shards, `rust-full-policy`, `rust-full-whole-run-git`,
   `rust-full-report-programs` and `rust-full-doctests` are the other full-mode producers; `rust-partial` and
   `rust-skip` are the mutually exclusive alternatives. `rust-coverage` is the
@@ -732,7 +733,9 @@ follows:
   keeps the sections with the coverage map of each program, LLVM's two programs,
   and the call of `llvm-cov` that cargo-llvm-cov makes. It fails unless the kept
   sections give the same report as the whole programs, for the counters of one
-  small run. `rust-full-doctests` compiles and runs the
+  small run. A job that no check needs,
+  `rust-toolchain`, packs the toolchain once; the jobs above unpack it beside the
+  test programs, or let rustup install it. `rust-full-doctests` compiles and runs the
   doctests. `rust-full-policy` needs `larch` alone, so it starts before the
   cells. It runs the single `larch lint all` scan, plugin projection validation
   and the bootstrap integration checks, and uploads its counters and per-rule

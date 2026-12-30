@@ -588,6 +588,7 @@ larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_own
 larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::a_scripted_owner_lands_its_step_on_gitlab	github	1.45 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::advanced::killed_on_github	github	0.65 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::advanced::late_on_github	github	9249 opens and 2407 file changes
+larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::advanced::overdue_on_github	github	0.12 to 0.20 s of processor time, close to the limit
 larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::advanced::receipt_on_github	github	0.65 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::advanced::reviewer_on_github	github	8057 opens and 1858 file changes
 larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::advanced::uncertain_on_github	github	10182 opens and 2889 file changes

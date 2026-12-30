@@ -62,6 +62,16 @@ mistake in `deny.toml` are failures of the code.
 | `--measure` | Run in full whatever receipt there is, and share the run with nobody. |
 | `--threads N` | Give all test programs together `N` places in place of 20. The three longest run `N` tests at a time each, and 8 at most, the others half as many. All together can run more than `N`. |
 
+## Why a quick run is not enough before a push
+
+- It has no policy scan, no shell harnesses, no coverage and no check of the dependencies.
+  CI would find most of these faults only after the push.
+- It scans for no secrets. `make validate` does so before the commits are public.
+
+A review need not wait for the validation. Start both on the same commit, where the reviewers
+can read it in a local clone. The review holds for the pushed head only if that is the same
+commit.
+
 ## What it checks
 
 Each step starts as soon as the steps it needs have passed, so most of them run
@@ -351,6 +361,11 @@ class the order asked:
 - `REPAIR=1` wins over `ASAP=1`. Mark nothing as urgent on your own judgment: once
   everything is, the classes are worth nothing.
 - What has begun is never broken off for a more urgent request.
+- A quick run is stopped 15 minutes after its turn began, and a validation once its checks
+  have run for 15 minutes, with all that it started. So a test that hangs doesn't stop
+  everybody. The run fails, and names what still ran. The time in which the Mac sleeps
+  doesn't count. The longest sound run took 4 minutes, but one with a small `--threads`
+  can need more than 15.
 - After 10 minutes of waiting a validation counts as class 4, and after 30 minutes
   a heavy run or measurement does. So no quick run or validation that is asked later
   goes before it. Classes 1 to 3 still can.

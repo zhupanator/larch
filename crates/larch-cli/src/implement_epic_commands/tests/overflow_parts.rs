@@ -3,7 +3,8 @@
 //! finished plan rows, into comments the body lists by id and hash; every
 //! reader puts them back or fails; a part is posted and read back before the
 //! body lists it and deleted only after a body that no longer lists it is
-//! confirmed. Protocol 1 keeps version 58's cap.
+//! confirmed. Protocol 1 keeps version 58's cap. The forge decides the limit
+//! and its unit alone, so what a fold then holds is shown on GitHub.
 #[cfg(test)]
 pub(in crate::implement_epic_commands::tests) mod overflow_parts_tests {
     use super::super::{Names, Pace, World, block_on, lines, names};
@@ -440,7 +441,7 @@ pub(in crate::implement_epic_commands::tests) mod overflow_parts_tests {
 
     /// Acceptance 5: a second checkpoint that fails after posting the first
     /// of two new `state` comments leaves the epic as the first wrote it; a
-    /// third deletes the orphan and both old comments.
+    /// third deletes the orphan and both old comments, and no stranger's.
     fn two_comment_part(kind: ForgeKind) {
         let n = names(kind);
         let first = table(&n, 100, 700);
@@ -482,10 +483,12 @@ pub(in crate::implement_epic_commands::tests) mod overflow_parts_tests {
         }));
         assert_eq!(started(&read).table().expect("table").steps, first.steps);
 
+        add_strangers_part(&world);
         let deleted = calls(&world, "delete-comment ");
         checkpoint(&world).expect("third");
         assert_eq!(calls(&world, "delete-comment ") - deleted, 3);
-        let kept = part_ids(&world);
+        let mut kept = part_ids(&world);
+        assert_eq!(kept.remove(0), "77", "the stranger's comment stays");
         assert_eq!(kept.len(), 2);
         assert_eq!(listed_ids(&world), kept);
         assert!(kept.iter().all(|id| !after.contains(id)));
@@ -503,75 +506,90 @@ pub(in crate::implement_epic_commands::tests) mod overflow_parts_tests {
         two_comment_part(ForgeKind::GitLab);
     }
 
-    /// Parts are cut and hashed from the public text (#9784): a token by each
-    /// possible cut is in no part, and one in a name is refused by its field.
-    #[test]
-    fn a_fold_is_of_the_public_text_and_a_private_name_is_refused() {
-        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
-            let n = names(kind);
-            let token = format!("ghp_{}", "a".repeat(24));
-            let mut rows = table(&n, 60, 1_500);
-            for step in &mut rows.steps {
-                step.note.push_str(&token);
-            }
-            let world = world(kind, &padded(kind, "Goal.\n"), &rows, &short_title);
-            checkpoint(&world).expect("checkpoint");
-            let first = part_ids(&world);
-            assert!(first.len() > 1, "{first:?}");
-            assert_eq!(listed_ids(&world), first);
-            assert!(comments(&world).iter().all(|it| !it.body.contains("ghp_")));
-            let read = || block_on(parts::unfold(world.dyn_forge(), n.epic, &body(&world)));
-            let unfolded = read().expect("unfold");
-            assert!(!unfolded.contains("ghp_") && unfolded.contains("s60\t"));
-            checkpoint(&world).expect("again");
-            assert_eq!(part_ids(&world), first, "the same parts");
-            // The run's own table keeps its text.
-            assert!(world.run.read("state.tsv").contains(&token));
-
-            let held = body(&world);
-            let mut private = rows.clone();
-            private.steps[1].name.clone_from(&token);
-            world.run.save_table(&private).expect("table");
-            let why = checkpoint(&world).expect_err("a private name");
-            assert!(why.contains("field `step` of row 2 of state.tsv"), "{why}");
-            assert!(!why.contains("ghp_"), "{why}");
-            assert_eq!(body(&world), held);
-            assert_eq!(part_ids(&world), first);
-            world.run.save_table(&rows).expect("table");
-            checkpoint(&world).expect("corrected");
-
-            let id = &part_ids(&world)[0];
-            for comment in &mut world
-                .forge
-                .state()
-                .issues
-                .get_mut(n.epic)
-                .expect("epic")
-                .comments
-            {
-                if comment.id == *id {
-                    comment.body = comment.body.replacen("nnn", "nmn", 1);
-                }
-            }
-            assert!(
-                read()
-                    .expect_err("altered")
-                    .contains("doesn't match its hash")
-            );
+    /// 60 rows, over GitHub's limit, whose notes each end in a token: so one is by
+    /// each possible cut. The world, the rows and the token.
+    fn private_rows() -> (World, StateTable, String) {
+        let n = names(ForgeKind::GitHub);
+        let token = format!("ghp_{}", "a".repeat(24));
+        let mut rows = table(&n, 60, 1_500);
+        for step in &mut rows.steps {
+            step.note.push_str(&token);
         }
+        let world = world(ForgeKind::GitHub, "Goal.\n", &rows, &short_title);
+        checkpoint(&world).expect("checkpoint");
+        (world, rows, token)
+    }
+
+    /// Parts are cut and hashed from the public text (#9784): a token by each
+    /// possible cut is in no part.
+    #[test]
+    fn a_fold_is_of_the_public_text() {
+        let (world, _, token) = private_rows();
+        let first = part_ids(&world);
+        assert!(first.len() > 1, "{first:?}");
+        assert_eq!(listed_ids(&world), first);
+        assert!(comments(&world).iter().all(|it| !it.body.contains("ghp_")));
+        let read = || {
+            block_on(parts::unfold(
+                world.dyn_forge(),
+                &epic(&world),
+                &body(&world),
+            ))
+        };
+        let unfolded = read().expect("unfold");
+        assert!(!unfolded.contains("ghp_") && unfolded.contains("s60\t"));
+        checkpoint(&world).expect("again");
+        assert_eq!(part_ids(&world), first, "the same parts");
+        // The run's own table keeps its text.
+        assert!(world.run.read("state.tsv").contains(&token));
+
+        for comment in &mut world
+            .forge
+            .state()
+            .issues
+            .get_mut(&epic(&world))
+            .expect("epic")
+            .comments
+        {
+            if comment.id == first[0] {
+                comment.body = comment.body.replacen("nnn", "nmn", 1);
+            }
+        }
+        assert!(
+            read()
+                .expect_err("altered")
+                .contains("doesn't match its hash")
+        );
+    }
+
+    /// A token in a step's name is refused by its field (#9784): the epic keeps
+    /// the last checkpoint, and the corrected table is written again.
+    #[test]
+    fn a_fold_with_a_private_name_is_refused() {
+        let (world, rows, token) = private_rows();
+        let (first, held) = (part_ids(&world), body(&world));
+        let mut private = rows.clone();
+        private.steps[1].name.clone_from(&token);
+        world.run.save_table(&private).expect("table");
+        let why = checkpoint(&world).expect_err("a private name");
+        assert!(why.contains("field `step` of row 2 of state.tsv"), "{why}");
+        assert!(!why.contains("ghp_"), "{why}");
+        assert_eq!(body(&world), held);
+        assert_eq!(part_ids(&world), first);
+        world.run.save_table(&rows).expect("table");
+        checkpoint(&world).expect("corrected");
+        assert_eq!(part_ids(&world), first, "the same parts");
+        assert_eq!(listed_ids(&world), first);
     }
 
     /// Acceptance 6: a listed part deleted or edited by hand fails every
     /// reader with its message; none reads an empty table.
-    fn tampered(kind: ForgeKind) {
+    #[test]
+    fn a_part_changed_by_hand_fails_every_reader() {
+        let kind = ForgeKind::GitHub;
         let n = names(kind);
         for edit in [false, true] {
-            let world = world(
-                kind,
-                &padded(kind, "Big state.\n"),
-                &table(&n, 100, 700),
-                &short_title,
-            );
+            let world = world(kind, "Big state.\n", &table(&n, 100, 700), &short_title);
             checkpoint(&world).expect("first");
             let listed = parts::listings(&body(&world)).expect("listings");
             let id = listed[0].id.clone();
@@ -617,19 +635,11 @@ pub(in crate::implement_epic_commands::tests) mod overflow_parts_tests {
         }
     }
 
-    #[test]
-    fn a_part_changed_by_hand_fails_every_reader_on_github() {
-        tampered(ForgeKind::GitHub);
-    }
-
-    #[test]
-    fn a_part_changed_by_hand_fails_every_reader_on_gitlab() {
-        tampered(ForgeKind::GitLab);
-    }
-
     /// Acceptance 7: a step blocked by a finished step whose plan row is
     /// folded starts, and its own row still names its blocker.
-    fn folded_blocker(kind: ForgeKind) {
+    #[test]
+    fn a_folded_blocker_frees_its_step() {
+        let kind = ForgeKind::GitHub;
         let n = names(kind);
         let mut table = table(&n, 61, 20);
         for step in &mut table.steps[..60] {
@@ -637,7 +647,7 @@ pub(in crate::implement_epic_commands::tests) mod overflow_parts_tests {
         }
         table.steps[60].blocked_by = vec!["s60".to_owned()];
         let long_title = |index: usize| format!("Leaf {index} {}", "t".repeat(1_100));
-        let world = world(kind, &padded(kind, "Long titles.\n"), &table, &long_title);
+        let world = world(kind, "Long titles.\n", &table, &long_title);
         let written = checkpoint(&world).expect("checkpoint");
         let (_, rest) = body_line(&written);
         assert!(rest.ends_with(" fold state+plan"), "{written:?}");
@@ -660,28 +670,20 @@ pub(in crate::implement_epic_commands::tests) mod overflow_parts_tests {
         );
     }
 
-    #[test]
-    fn a_folded_blocker_frees_its_step_on_github() {
-        folded_blocker(ForgeKind::GitHub);
-    }
-
-    #[test]
-    fn a_folded_blocker_frees_its_step_on_gitlab() {
-        folded_blocker(ForgeKind::GitLab);
-    }
-
     /// #9164: after a checkpoint folds `state+plan`, `show` still prints the
     /// What of the finished rows folded into a part, because `epic.md` keeps
     /// the body unfolded; its output is the next checkpoint's plan and state
     /// blocks, unfolded.
-    fn show_after_fold(kind: ForgeKind) {
+    #[test]
+    fn show_keeps_folded_what() {
+        let kind = ForgeKind::GitHub;
         let n = names(kind);
         let mut table = table(&n, 61, 20);
         for step in &mut table.steps[..60] {
             step.state = StepState::Done;
         }
         let long_title = |index: usize| format!("Leaf {index} {}", "t".repeat(1_100));
-        let world = world(kind, &padded(kind, "Long titles.\n"), &table, &long_title);
+        let world = world(kind, "Long titles.\n", &table, &long_title);
         world.run.write("run.tsv", "epic\tx\n").expect("run.tsv");
         let written = checkpoint(&world).expect("checkpoint");
         let (_, rest) = body_line(&written);
@@ -728,14 +730,28 @@ pub(in crate::implement_epic_commands::tests) mod overflow_parts_tests {
         assert_eq!(block(&unfolded, "state"), block(&composed, "state"));
     }
 
-    #[test]
-    fn show_keeps_folded_what_on_github() {
-        show_after_fold(ForgeKind::GitHub);
-    }
-
-    #[test]
-    fn show_keeps_folded_what_on_gitlab() {
-        show_after_fold(ForgeKind::GitLab);
+    /// A part comment, `77`, of somebody who may not write the epic.
+    fn add_strangers_part(world: &World) {
+        let epic = epic(world);
+        world
+            .forge
+            .state()
+            .issues
+            .get_mut(&epic)
+            .expect("epic")
+            .comments
+            .push(Comment {
+                id: "77".to_owned(),
+                author: "stranger".to_owned(),
+                author_id: String::new(),
+                trusted: false,
+                body: format!(
+                    "{}\nnot ours\n```text\nx\n```\n",
+                    parts::part_marker("state", 1, 1)
+                ),
+                created_at: String::new(),
+                system: false,
+            });
     }
 
     fn continuation(lines: usize, width: usize) -> String {
@@ -750,14 +766,11 @@ pub(in crate::implement_epic_commands::tests) mod overflow_parts_tests {
     /// unfolded and its parts are cleaned up, a stranger's part comment is
     /// left alone, a failed deletion is retried by the next checkpoint, and a
     /// protocol-1 reader refuses the folded epic.
-    fn fits_again(kind: ForgeKind) {
+    #[test]
+    fn a_body_that_fits_again_is_unfolded_and_cleaned_up() {
+        let kind = ForgeKind::GitHub;
         let n = names(kind);
-        let world = world(
-            kind,
-            &padded(kind, "Shrinks.\n"),
-            &table(&n, 100, 300),
-            &short_title,
-        );
+        let world = world(kind, "Shrinks.\n", &table(&n, 100, 300), &short_title);
         world
             .run
             .write("continue.md", &continuation(50, 600))
@@ -777,25 +790,7 @@ pub(in crate::implement_epic_commands::tests) mod overflow_parts_tests {
             "{looped:?}"
         );
         assert_eq!(steps_line(&body(&world), 1), Err(refusal.to_owned()));
-        world
-            .forge
-            .state()
-            .issues
-            .get_mut(n.epic)
-            .expect("epic")
-            .comments
-            .push(Comment {
-                id: "77".to_owned(),
-                author: "stranger".to_owned(),
-                author_id: String::new(),
-                trusted: false,
-                body: format!(
-                    "{}\nnot ours\n```text\nx\n```\n",
-                    parts::part_marker("state", 1, 1)
-                ),
-                created_at: String::new(),
-                system: false,
-            });
+        add_strangers_part(&world);
 
         world
             .run
@@ -834,16 +829,6 @@ pub(in crate::implement_epic_commands::tests) mod overflow_parts_tests {
             ["77".to_owned()],
             "the stranger's comment stays"
         );
-    }
-
-    #[test]
-    fn a_body_that_fits_again_is_unfolded_and_cleaned_up_on_github() {
-        fits_again(ForgeKind::GitHub);
-    }
-
-    #[test]
-    fn a_body_that_fits_again_is_unfolded_and_cleaned_up_on_gitlab() {
-        fits_again(ForgeKind::GitLab);
     }
 
     /// Acceptance 11: protocol 1 keeps version 58's cap on both forges: the

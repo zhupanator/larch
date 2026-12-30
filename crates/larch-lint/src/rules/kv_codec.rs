@@ -81,6 +81,10 @@ impl Rule for KvCodecRule {
         RuleDispatchPriority::Early
     }
 
+    fn checks_each_file_alone(&self) -> bool {
+        true
+    }
+
     fn check(&self, repository: &Repository) -> Result<RuleOutput, LintError> {
         let rust = PathSelector::new(&["crates/**/*.rs"], &[])?;
         let shell = PathSelector::new(&["scripts/**/*.sh", "skills/**/*.sh"], &[])?;

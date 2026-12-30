@@ -485,21 +485,63 @@ runs:
         # rust-test-programs refuses a set that lacks a target of the workspace.
         compile_and_archive_programs() (
           case "$COVERAGE_PROGRAMS" in
-            unit) selection=(--package larch-cli --bin larch) ;;
-            integration) selection=(--package larch-cli --lib --test integration) ;;
+            unit) selection=(--package larch-cli --lib) ;;
+            integration) selection=(--package larch-cli --test integration) ;;
             other) selection=(--workspace --exclude larch-cli) ;;
           esac &&
           # A failed command inside `eval` would leave a build without counters.
           environment="$(cargo llvm-cov show-env --sh)" &&
           eval "$environment" &&
           unset CARGO_LLVM_COV_SHOW_ENV &&
-          cargo nextest run "${selection[@]}" --all-features --locked \
-            --target-dir "$coverage_target_dir" --no-run &&
+          # rustc's parallel front end, for larch's own crates in these test builds
+          # alone. It is still unstable, hence the time limit against a hang and the
+          # second build below. 0 turns it off. A state only fits a build with the
+          # same setting, so a change needs a new version in the state's key.
+          front_end_threads=8 &&
+          if [ "$front_end_threads" -gt 0 ]; then
+            printf '#!/bin/bash\nRUSTC_BOOTSTRAP=1 exec timeout --signal=KILL 240 "$@" -Zthreads=%s -Zallow-features=\n' \
+              "$front_end_threads" > "$RUNNER_TEMP/rustc-parallel" &&
+            chmod +x "$RUNNER_TEMP/rustc-parallel" &&
+            export RUSTC_WORKSPACE_WRAPPER="$RUNNER_TEMP/rustc-parallel"
+          fi &&
+          state="$HOME/.cache/larch-compile-state/incremental" &&
+          if [ "${COVERAGE_PUBLISH_STATE:-false}" != true ] && [ -d "$state" ]; then
+            mkdir -p "$coverage_target_dir/debug" &&
+            mv "$state" "$coverage_target_dir/debug/" &&
+            export CARGO_INCREMENTAL=1
+          fi &&
           programs="$RUNNER_TEMP/rust-test-programs" &&
           mkdir "$programs" &&
-          cargo nextest archive "${selection[@]}" --all-features --locked \
-            --target-dir "$coverage_target_dir" --zstd-level 1 \
-            --archive-file "$programs/$COVERAGE_PROGRAMS.tar.zst" &&
+          compile() {
+            cargo nextest run "${selection[@]}" --all-features --locked \
+              --target-dir "$coverage_target_dir" --no-run &&
+            if [ "${COVERAGE_PUBLISH_STATE:-false}" != true ]; then
+              cargo nextest archive "${selection[@]}" --all-features --locked \
+                --target-dir "$coverage_target_dir" --zstd-level 1 \
+                --archive-file "$programs/$COVERAGE_PROGRAMS.tar.zst"
+            fi
+          } &&
+          { compile || {
+            # Neither a broken state nor the parallel front end may turn a good
+            # change red.
+            [ "$CARGO_INCREMENTAL${RUSTC_WORKSPACE_WRAPPER:-}" != 0 ] &&
+            [ "${COVERAGE_PUBLISH_STATE:-false}" != true ] &&
+            printf '::warning::the build failed; building again without the compile state of main and the parallel front end\n' &&
+            export CARGO_INCREMENTAL=0 &&
+            unset RUSTC_WORKSPACE_WRAPPER &&
+            cargo clean --workspace --target-dir "$coverage_target_dir" &&
+            rm -rf -- "$coverage_target_dir/debug/incremental" &&
+            compile
+          }; } &&
+          if [ "${COVERAGE_PUBLISH_STATE:-false}" = true ]; then
+            # Not Cargo's fingerprints: with them Cargo could take an old program
+            # for a new one. rustc compares what it reads by content.
+            mkdir -p "$HOME/.cache/larch-compile-state" &&
+            mv "$coverage_target_dir/debug/incremental" "$HOME/.cache/larch-compile-state/" &&
+            cd "$HOME/.cache/larch-compile-state" &&
+            find incremental -type f -print0 | xargs -0 sha256sum > SHA256SUMS
+            exit
+          fi &&
           tar --zstd -cf "$programs/$COVERAGE_PROGRAMS.tools.tar.zst" \
             -C "$HOME/.cargo/bin" cargo-nextest cargo-llvm-cov &&
           cd "$programs" &&
@@ -672,7 +714,7 @@ runs:
           fi
         done
     - name: Upload the Rust test programs
-      if: success() && env.RUST_COVERAGE_EXECUTION_ROLE == 'programs'
+      if: success() && env.RUST_COVERAGE_EXECUTION_ROLE == 'programs' && env.COVERAGE_PUBLISH_STATE != 'true'
       uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
       with:
         name: rust-test-programs-${{ env.COVERAGE_PROGRAMS }}
@@ -727,7 +769,7 @@ runs:
           export LLVM_PROFILE_FILE="$RUNNER_TEMP/larch-whole-run-git-%4m.profraw" &&
           cargo nextest run --workspace --all-features --locked \
             --target-dir "$coverage_target_dir" --status-level slow \
-            -E 'package(larch-cli) & kind(bin) & test(/::whole_run::/)' &&
+            -E 'package(larch-cli) & kind(lib) & test(/::whole_run::/)' &&
           "$coverage_target_dir/debug/store-git" whole-run check "$LARCH_COLLECT_GIT"
         )
         if collect_answers; then

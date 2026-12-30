@@ -35,6 +35,6 @@ if [[ "$REPORT" == *"| post | nit | 0 |"* || "$REPORT" != *"| post | nit |"* ]];
     echo "SKIP: no v>=49 post nit corpus slice" >&2
     exit 0
 fi
-acc="$(sed -nE 's/.*\| post \| nit \| [0-9]+ \| ([0-9.]+).*/\1/p' "$REPORT_FILE" | head -n 1)"
+acc="$(sed -nE 's/.*\| post \| nit \| [0-9]+ \| ([0-9.]+).*/\1/p' "$REPORT_FILE" | sed -n 1p)"
 [[ -n "$acc" ]] || { echo "post nit row missing" >&2; exit 1; }
 awk -v acc="$acc" 'BEGIN { if ((acc + 0) > 0.1 || (acc + 0) < -0.1) exit 1 }'

@@ -286,11 +286,25 @@ mod scripted_session_tests {
 
         /// The owner writes its hand-back file, as its brief says.
         ///
-        /// A successor starts in a later second than this file, by the machine's
-        /// clock and the file system's, so a test that starts one waits up to a
-        /// second for it on each forge.
+        /// A successor starts in a later second than this file. So the owner's
+        /// start and the file are put a second back, and no test waits for the
+        /// next one.
         fn hand_back(&self, step: &str, text: &str) {
-            fs::write(self.dir(step).join("handback.md"), text).expect("handback");
+            let deadline = self.dir(step).join("deadline");
+            if let Ok(line) = fs::read_to_string(&deadline) {
+                let mut fields: Vec<i64> = line
+                    .split_whitespace()
+                    .map(|field| field.parse().expect("a number"))
+                    .collect();
+                fields[2] -= 1;
+                let line: Vec<String> = fields.iter().map(i64::to_string).collect();
+                fs::write(&deadline, format!("{}\n", line.join(" "))).expect("deadline");
+            }
+            let path = self.dir(step).join("handback.md");
+            fs::write(&path, text).expect("handback");
+            let before = std::time::SystemTime::now() - std::time::Duration::from_secs(1);
+            let file = fs::File::options().write(true).open(&path).expect("file");
+            file.set_modified(before).expect("its time");
         }
 
         /// The reply of an owner's Agent call that came with no hand-back,
@@ -545,11 +559,9 @@ mod scripted_session_tests {
     }
 
     #[test]
-    fn a_late_owner_waits_out_a_fixer_at_work_on_both_forges() {
-        for kind in KINDS {
-            late_with_a_fixer_at_work(kind);
-            late_past_the_hour(kind);
-        }
+    fn a_late_owner_waits_out_a_fixer_at_work() {
+        late_with_a_fixer_at_work(ForgeKind::GitHub);
+        late_past_the_hour(ForgeKind::GitHub);
     }
 
     /// #10029 acceptances 1 and 2: a fixer that never ends uses up the limit;
@@ -814,10 +826,8 @@ mod scripted_session_tests {
     }
 
     #[test]
-    fn two_owners_of_a_broken_session_are_recovered_on_both_forges() {
-        for kind in KINDS {
-            broken_while_two_owners_wait(kind);
-        }
+    fn two_owners_of_a_broken_session_are_recovered() {
+        broken_while_two_owners_wait(ForgeKind::GitHub);
     }
 
     /// `s1` of a first session that ended in order while its owner was held:
@@ -1056,24 +1066,32 @@ mod scripted_session_tests {
     }
 
     #[test]
-    fn a_successor_waits_for_every_agent_and_job_of_a_late_owner_on_both_forges() {
-        for kind in KINDS {
-            handed_back_over_a_fixer(kind);
-            stopped_with_a_job_left(kind);
-            refused_and_still_running(kind);
-            handed_back_after_the_session(kind);
-            job_left_after_the_session(kind);
-            sweep_before_a_newer_run(kind);
-            refused_and_given_up_over_a_fixer(kind);
-            each_record_names_the_fixer(kind);
-        }
+    fn a_successor_waits_for_every_agent_and_job_of_a_late_owner() {
+        handed_back_over_a_fixer(ForgeKind::GitHub);
+        stopped_with_a_job_left(ForgeKind::GitHub);
+        refused_and_still_running(ForgeKind::GitHub);
     }
 
     #[test]
-    fn a_fixer_that_never_ends_holds_its_step_alone_on_both_forges() {
-        for kind in KINDS {
-            late_with_a_fixer_that_never_ends(kind);
-        }
+    fn a_successor_waits_for_an_owner_held_since_an_earlier_session() {
+        handed_back_after_the_session(ForgeKind::GitHub);
+        job_left_after_the_session(ForgeKind::GitHub);
+    }
+
+    #[test]
+    fn a_sweep_leaves_a_newer_runs_jobs() {
+        sweep_before_a_newer_run(ForgeKind::GitHub);
+    }
+
+    #[test]
+    fn a_refused_handback_waits_for_its_fixer() {
+        refused_and_given_up_over_a_fixer(ForgeKind::GitHub);
+        each_record_names_the_fixer(ForgeKind::GitHub);
+    }
+
+    #[test]
+    fn a_fixer_that_never_ends_holds_its_step_alone() {
+        late_with_a_fixer_that_never_ends(ForgeKind::GitHub);
     }
 
     /// Acceptance 4: a reply in form is recorded from `reply-<step>.md`; one

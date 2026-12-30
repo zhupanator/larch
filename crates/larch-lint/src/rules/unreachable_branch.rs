@@ -52,6 +52,10 @@ impl Rule for UnreachableBranchRule {
         RuleDispatchPriority::Early
     }
 
+    fn checks_each_file_alone(&self) -> bool {
+        true
+    }
+
     fn check(&self, repository: &Repository) -> Result<RuleOutput, LintError> {
         let selector = PathSelector::new(RUST_SOURCES, &[])?;
         let mut findings = Vec::new();

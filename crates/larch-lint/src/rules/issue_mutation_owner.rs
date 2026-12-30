@@ -50,6 +50,10 @@ impl Rule for IssueMutationOwnerRule {
         DESCRIPTION
     }
 
+    fn checks_each_file_alone(&self) -> bool {
+        true
+    }
+
     fn check(&self, repository: &Repository) -> Result<RuleOutput, LintError> {
         let mut findings = Vec::new();
         for path in repository.paths() {

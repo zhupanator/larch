@@ -4,7 +4,7 @@
 #[cfg(test)]
 pub(super) mod lift_carry_tests {
     use super::super::{
-        World, lines,
+        World, in_turn, lines,
         loop_ledger::loop_ledger_tests::{Loop, value},
         names,
     };
@@ -305,27 +305,25 @@ pub(super) mod lift_carry_tests {
     /// does not carry; a clean one does.
     #[test]
     fn a_conflict_round_carries_only_on_a_clean_check() {
-        for (blocking, exhausted, written) in [
+        for (kind, (blocking, exhausted, written)) in in_turn([
             (None, false, "no check after agreement completed at"),
             (Some(true), false, "left a blocking finding open"),
             (Some(false), true, "the check after agreement was not made"),
             (Some(false), false, ""),
-        ] {
-            for kind in KINDS {
-                let (world, repos, to, pr) = conflicted(kind);
-                if let Some(blocking) = blocking {
-                    after_check(&world.run.dir, &to, blocking, exhausted);
-                }
-                let printed = carry(&world.run.dir, &pr, &repos.from, &to);
-                if written.is_empty() {
-                    assert!(printed[0].ends_with(": carried"), "{printed:?}");
-                } else {
-                    assert!(
-                        printed[0].contains(": not carried: "),
-                        "{written}: {printed:?}"
-                    );
-                    assert!(printed[0].contains(written), "{written}: {printed:?}");
-                }
+        ]) {
+            let (world, repos, to, pr) = conflicted(kind);
+            if let Some(blocking) = blocking {
+                after_check(&world.run.dir, &to, blocking, exhausted);
+            }
+            let printed = carry(&world.run.dir, &pr, &repos.from, &to);
+            if written.is_empty() {
+                assert!(printed[0].ends_with(": carried"), "{printed:?}");
+            } else {
+                assert!(
+                    printed[0].contains(": not carried: "),
+                    "{written}: {printed:?}"
+                );
+                assert!(printed[0].contains(written), "{written}: {printed:?}");
             }
         }
     }

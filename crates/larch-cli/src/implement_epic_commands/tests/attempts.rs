@@ -2,7 +2,7 @@
 //! printed it (#9780), on both forges.
 #[cfg(test)]
 mod attempts_tests {
-    use super::super::{FakeWorkspace, World, block_on, check, names, reviewed_at};
+    use super::super::{FakeWorkspace, World, block_on, check, in_turn, names, reviewed_at};
     use crate::implement_epic_commands::{
         BriefArgs, RoundArgs,
         attempts::{land, record_landing, record_reformat, reformat_check, reformat_do},
@@ -921,43 +921,41 @@ mod attempts_tests {
             #[command(flatten)]
             args: checks::ChecksArgs,
         }
-        for kind in KINDS {
-            for (number, heads) in [(11, 1), (12, 2)] {
-                let world = stacks(kind);
-                let jobs = ["test", "lint"].map(|job| check(job, Conclusion::Failure));
-                let script = vec![jobs.to_vec()];
-                let lib = names(kind).lib;
-                world.forge.script_checks(lib, &sha(number), script);
-                let output = landed(&world, "s1");
-                let last = format!("\nred {} failed ", pr(&world, number));
-                assert!(
-                    output.starts_with("attempt ") && output.contains(&last),
-                    "{output}"
-                );
-                assert_eq!(output.matches("\nhead ").count(), heads, "{output}");
-                let ci = file(&world, "landing.txt");
-                fs::write(&ci, format!("{output}\n")).expect("output");
-                let dir = world.run.step_dir("s1").expect("dir");
-                let (dir, ci) = (dir.display().to_string(), ci.display().to_string());
-                let words = ["checks", "red", "--dir", &dir, "--round", "2", "--ci", &ci];
-                let cli = <Cli as clap::Parser>::try_parse_from(words).expect("parses");
-                assert_eq!(
-                    checks::checks(&cli.args).expect("red").lines,
-                    ["wrote findings-2.md", "blocking: 2   not blocking: 0"]
-                );
-                let text = fs::read_to_string(file(&world, "findings-2.md")).expect("findings");
-                let headings: Vec<&str> = text
-                    .lines()
-                    .filter(|line| line.starts_with("## "))
-                    .collect();
-                assert_eq!(
-                    headings,
-                    ["test", "lint"].map(|job| {
-                        let i = if job == "test" { 1 } else { 2 };
-                        format!("## {i}. blocking: the job ci/{job} failed")
-                    })
-                );
-            }
+        for (kind, (number, heads)) in in_turn([(11, 1), (12, 2)]) {
+            let world = stacks(kind);
+            let jobs = ["test", "lint"].map(|job| check(job, Conclusion::Failure));
+            let script = vec![jobs.to_vec()];
+            let lib = names(kind).lib;
+            world.forge.script_checks(lib, &sha(number), script);
+            let output = landed(&world, "s1");
+            let last = format!("\nred {} failed ", pr(&world, number));
+            assert!(
+                output.starts_with("attempt ") && output.contains(&last),
+                "{output}"
+            );
+            assert_eq!(output.matches("\nhead ").count(), heads, "{output}");
+            let ci = file(&world, "landing.txt");
+            fs::write(&ci, format!("{output}\n")).expect("output");
+            let dir = world.run.step_dir("s1").expect("dir");
+            let (dir, ci) = (dir.display().to_string(), ci.display().to_string());
+            let words = ["checks", "red", "--dir", &dir, "--round", "2", "--ci", &ci];
+            let cli = <Cli as clap::Parser>::try_parse_from(words).expect("parses");
+            assert_eq!(
+                checks::checks(&cli.args).expect("red").lines,
+                ["wrote findings-2.md", "blocking: 2   not blocking: 0"]
+            );
+            let text = fs::read_to_string(file(&world, "findings-2.md")).expect("findings");
+            let headings: Vec<&str> = text
+                .lines()
+                .filter(|line| line.starts_with("## "))
+                .collect();
+            assert_eq!(
+                headings,
+                ["test", "lint"].map(|job| {
+                    let i = if job == "test" { 1 } else { 2 };
+                    format!("## {i}. blocking: the job ci/{job} failed")
+                })
+            );
         }
     }
 
@@ -1148,77 +1146,73 @@ mod attempts_tests {
     /// row's kind, the head adopted, one that makes another change, and the note.
     #[test]
     fn an_approval_row_alone_shows_no_whole_recording() {
-        for kind in KINDS {
-            for part in ["kind", "head", "change", "note"] {
-                let world = stacks(kind);
-                let (one, moved) = (pr(&world, 11), sha(99));
-                let mut head = sha(11);
-                if ["head", "change"].contains(&part) {
-                    let mut fake = world.forge.state();
-                    let change = fake.changes.get_mut(&one).expect("pr");
-                    change.head.clone_from(&moved);
-                    change.base_commit = Some(sha(1));
-                    fake.trees.insert(head, "reviewed".to_owned());
-                    let tree = if part == "head" {
-                        "reviewed"
-                    } else {
-                        "another"
-                    };
-                    fake.trees.insert(moved.clone(), tree.to_owned());
-                    drop(fake);
-                    head = moved;
-                }
-                let lifted = if part == "note" {
-                    format!("approvals\trestored\t1 rule\t{one}\t5\n")
+        for (kind, part) in in_turn(["kind", "head", "change", "note"]) {
+            let world = stacks(kind);
+            let (one, moved) = (pr(&world, 11), sha(99));
+            let mut head = sha(11);
+            if ["head", "change"].contains(&part) {
+                let mut fake = world.forge.state();
+                let change = fake.changes.get_mut(&one).expect("pr");
+                change.head.clone_from(&moved);
+                change.base_commit = Some(sha(1));
+                fake.trees.insert(head, "reviewed".to_owned());
+                let tree = if part == "head" {
+                    "reviewed"
                 } else {
-                    String::new()
+                    "another"
                 };
-                let output = format!("{lifted}head {one} {head} -\nreview-required {one} x");
-                job(&world, "s1", "land-1", &output);
-                let row = if part == "kind" {
-                    WaitingKind::Author
-                } else {
-                    WaitingKind::Approval
-                };
-                waitlist::add_row(&world.run, row, &one, &["s1".to_owned()], "x").expect("row");
-                let why = refused(&world, &output);
-                assert!(
-                    why.contains("not what this landing leaves"),
-                    "{part}: {why}"
-                );
+                fake.trees.insert(moved.clone(), tree.to_owned());
+                drop(fake);
+                head = moved;
             }
+            let lifted = if part == "note" {
+                format!("approvals\trestored\t1 rule\t{one}\t5\n")
+            } else {
+                String::new()
+            };
+            let output = format!("{lifted}head {one} {head} -\nreview-required {one} x");
+            job(&world, "s1", "land-1", &output);
+            let row = if part == "kind" {
+                WaitingKind::Author
+            } else {
+                WaitingKind::Approval
+            };
+            waitlist::add_row(&world.run, row, &one, &["s1".to_owned()], "x").expect("row");
+            let why = refused(&world, &output);
+            assert!(
+                why.contains("not what this landing leaves"),
+                "{part}: {why}"
+            );
         }
     }
 
     /// A conflict's rounds are told apart whatever state the step went to.
     #[test]
     fn an_older_larchs_conflict_reserves_no_further_round() {
-        for kind in KINDS {
-            for rounds in [vec![2], vec![2, 3]] {
-                let world = stacks(kind);
-                let one = pr(&world, 11);
-                let output = format!("head {one} {} -\nconflict {one} it conflicts", sha(11));
-                job(&world, "s1", "land-1", &output);
-                record(&world, "s1", &output).expect("recorded");
-                let text = fs::read(file(&world, "findings-2.md")).expect("findings");
-                for name in ["landings.tsv", "fix-round"] {
-                    fs::remove_file(file(&world, name)).expect("an older larch");
-                }
-                for number in &rounds {
-                    fs::write(file(&world, &format!("round-{number}")), "x").expect("round");
-                    let findings = file(&world, &format!("findings-{number}.md"));
-                    fs::write(findings, &text).expect("findings");
-                }
-                set(&world, |step| step.state = StepState::Agreed);
-                if let [number] = rounds[..] {
-                    let lines = record(&world, "s1", &output).expect("gone on with");
-                    assert_eq!(lines[1], format!("findings s1 findings-{number}.md"));
-                    assert!(!file(&world, "round-3").exists());
-                } else {
-                    let why = refused(&world, &output);
-                    assert!(why.contains("rounds 2, 3 were reserved since"), "{why}");
-                    assert!(!file(&world, "round-4").exists());
-                }
+        for (kind, rounds) in in_turn([vec![2], vec![2, 3]]) {
+            let world = stacks(kind);
+            let one = pr(&world, 11);
+            let output = format!("head {one} {} -\nconflict {one} it conflicts", sha(11));
+            job(&world, "s1", "land-1", &output);
+            record(&world, "s1", &output).expect("recorded");
+            let text = fs::read(file(&world, "findings-2.md")).expect("findings");
+            for name in ["landings.tsv", "fix-round"] {
+                fs::remove_file(file(&world, name)).expect("an older larch");
+            }
+            for number in &rounds {
+                fs::write(file(&world, &format!("round-{number}")), "x").expect("round");
+                let findings = file(&world, &format!("findings-{number}.md"));
+                fs::write(findings, &text).expect("findings");
+            }
+            set(&world, |step| step.state = StepState::Agreed);
+            if let [number] = rounds[..] {
+                let lines = record(&world, "s1", &output).expect("gone on with");
+                assert_eq!(lines[1], format!("findings s1 findings-{number}.md"));
+                assert!(!file(&world, "round-3").exists());
+            } else {
+                let why = refused(&world, &output);
+                assert!(why.contains("rounds 2, 3 were reserved since"), "{why}");
+                assert!(!file(&world, "round-4").exists());
             }
         }
     }
@@ -1227,117 +1221,111 @@ mod attempts_tests {
     #[test]
     fn an_older_larchs_findings_get_the_heads_it_tested() {
         let at = |head| format!("heads: {},{}\n", sha(head), sha(12));
-        for kind in KINDS {
-            for (top, taken) in [
-                (at(98), true),
-                (at(98) + "target: x\n", false),
-                (String::new(), false),
-                (at(98) + &at(98), false),
-                (format!("\n{}", at(98)), false),
-                (format!("heads: {}\n", sha(98)), false),
-                (format!("heads: x,{}\n", sha(12)), false),
-            ] {
-                let world = stacks(kind);
-                let red = older_red(&world);
-                record(&world, "s1", &red).expect("recorded");
-                let findings = file(&world, "findings-2.md");
-                let own = fs::read_to_string(&findings).expect("findings");
-                for name in ["landings.tsv", "fix-round"] {
-                    fs::remove_file(file(&world, name)).expect("an older larch");
-                }
-                let items = own.strip_prefix(&at(11)).expect("its heads");
-                let stale = format!("{top}{items}");
-                fs::write(&findings, &stale).expect("stale");
-                if taken {
-                    // Cut off once the recording has the digest of what was
-                    // found, before that is written over.
-                    let cut = file(&world, "findings-2-codex.md");
-                    fs::write(&cut, "x").expect("cut");
-                    let why = record(&world, "s1", &red).expect_err("cut");
-                    assert!(why.contains("has findings-2-codex.md, not of it"), "{why}");
-                    fs::remove_file(&cut).expect("uncut");
-                    assert_eq!(fs::read_to_string(&findings).expect("text"), stale);
-                    let dir = world.run.step_dir("s1").expect("dir");
-                    let half = unfinished::read(&dir).expect("read").expect("half");
-                    let kept = half.landing.expect("a landing's").stale;
-                    assert_eq!(kept, Some(digest(stale.as_bytes())));
-                    // One put there since is not what was found.
-                    fs::write(&findings, at(97) + items).expect("replaced");
-                    let why = record(&world, "s1", &red).expect_err("replaced");
-                    assert!(why.contains("has findings-2.md, not of it"), "{why}");
-                    fs::write(&findings, &stale).expect("as found");
-                    let lines = record(&world, "s1", &red).expect("resumed");
-                    assert_eq!(lines[1], "findings s1 findings-2.md");
-                    assert_eq!(fs::read_to_string(&findings).expect("text"), own);
-                    assert_eq!(saved(&world).red_after, 1);
-                } else {
-                    let why = record(&world, "s1", &red).expect_err(&top);
-                    assert!(why.contains("has findings-2.md, not of it"), "{why}");
-                    assert_eq!(fs::read_to_string(&findings).expect("text"), stale);
-                }
-                assert!(!file(&world, "round-3").exists());
+        for (kind, (top, taken)) in in_turn([
+            (at(98), true),
+            (at(98) + "target: x\n", false),
+            (String::new(), false),
+            (at(98) + &at(98), false),
+            (format!("\n{}", at(98)), false),
+            (format!("heads: {}\n", sha(98)), false),
+            (format!("heads: x,{}\n", sha(12)), false),
+        ]) {
+            let world = stacks(kind);
+            let red = older_red(&world);
+            record(&world, "s1", &red).expect("recorded");
+            let findings = file(&world, "findings-2.md");
+            let own = fs::read_to_string(&findings).expect("findings");
+            for name in ["landings.tsv", "fix-round"] {
+                fs::remove_file(file(&world, name)).expect("an older larch");
             }
+            let items = own.strip_prefix(&at(11)).expect("its heads");
+            let stale = format!("{top}{items}");
+            fs::write(&findings, &stale).expect("stale");
+            if taken {
+                // Cut off once the recording has the digest of what was
+                // found, before that is written over.
+                let cut = file(&world, "findings-2-codex.md");
+                fs::write(&cut, "x").expect("cut");
+                let why = record(&world, "s1", &red).expect_err("cut");
+                assert!(why.contains("has findings-2-codex.md, not of it"), "{why}");
+                fs::remove_file(&cut).expect("uncut");
+                assert_eq!(fs::read_to_string(&findings).expect("text"), stale);
+                let dir = world.run.step_dir("s1").expect("dir");
+                let half = unfinished::read(&dir).expect("read").expect("half");
+                let kept = half.landing.expect("a landing's").stale;
+                assert_eq!(kept, Some(digest(stale.as_bytes())));
+                // One put there since is not what was found.
+                fs::write(&findings, at(97) + items).expect("replaced");
+                let why = record(&world, "s1", &red).expect_err("replaced");
+                assert!(why.contains("has findings-2.md, not of it"), "{why}");
+                fs::write(&findings, &stale).expect("as found");
+                let lines = record(&world, "s1", &red).expect("resumed");
+                assert_eq!(lines[1], "findings s1 findings-2.md");
+                assert_eq!(fs::read_to_string(&findings).expect("text"), own);
+                assert_eq!(saved(&world).red_after, 1);
+            } else {
+                let why = record(&world, "s1", &red).expect_err(&top);
+                assert!(why.contains("has findings-2.md, not of it"), "{why}");
+                assert_eq!(fs::read_to_string(&findings).expect("text"), stale);
+            }
+            assert!(!file(&world, "round-3").exists());
         }
     }
 
     #[test]
     fn a_step_directory_that_cant_be_listed_gives_no_round() {
-        for kind in KINDS {
-            for kept in [None, Some(2)] {
-                let world = stacks(kind);
-                let dir = world.run.step_dir("s1").expect("dir");
-                let mode = |bits| {
-                    let mode = fs::Permissions::from_mode(bits);
-                    fs::set_permissions(&dir, mode).expect("mode");
-                };
-                mode(0o300);
-                // Root lists it all the same.
-                if fs::read_dir(&dir).is_err() {
-                    let own = ["x".to_owned()];
-                    reserve_kept(&world.run, "s1", kept, &own, |_| Ok(()))
-                        .expect_err("its owner can't be told");
-                }
-                mode(0o700);
-                assert!(!file(&world, "round-2").exists());
+        for (kind, kept) in in_turn([None, Some(2)]) {
+            let world = stacks(kind);
+            let dir = world.run.step_dir("s1").expect("dir");
+            let mode = |bits| {
+                let mode = fs::Permissions::from_mode(bits);
+                fs::set_permissions(&dir, mode).expect("mode");
+            };
+            mode(0o300);
+            // Root lists it all the same.
+            if fs::read_dir(&dir).is_err() {
+                let own = ["x".to_owned()];
+                reserve_kept(&world.run, "s1", kept, &own, |_| Ok(()))
+                    .expect_err("its owner can't be told");
             }
+            mode(0o700);
+            assert!(!file(&world, "round-2").exists());
         }
     }
 
     #[test]
     fn an_older_larchs_second_red_is_not_its_first() {
-        for kind in KINDS {
-            for bare in [false, true] {
-                let world = stacks(kind);
-                let red = older_red(&world);
-                record(&world, "s1", &red).expect("first");
-                let first = fs::read(file(&world, "findings-2.md")).expect("findings");
-                fs::write(file(&world, "answers-2.md"), "x").expect("answers");
-                fs::remove_file(file(&world, "landings.tsv")).expect("an older larch");
-                age(&world, "round-2");
-                // The second was counted and moved, then its record died.
-                job(&world, "s1", "land-2", &red);
-                set(&world, |step| step.red_after = 2);
-                if bare {
-                    fs::write(file(&world, "round-3"), "kept").expect("round");
-                }
-                let lines = record(&world, "s1", &red).expect("second");
-                assert_eq!(lines[1], "findings s1 findings-3.md");
-                assert_eq!(saved(&world).red_after, 2);
-                assert!(!file(&world, "round-4").exists());
-                assert_eq!(fs::read(file(&world, "findings-2.md")).expect("one"), first);
-                let round = fs::read_to_string(file(&world, "round-3")).expect("round");
-                assert_eq!(round == "kept", bare);
-                // Two rounds with its findings since: which is its own?
-                fs::remove_file(file(&world, "landings.tsv")).expect("no receipt");
-                fs::write(file(&world, "round-4"), "x").expect("round");
-                fs::write(file(&world, "findings-4.md"), &first).expect("findings");
-                let why = refused(&world, &red);
-                assert!(why.contains("rounds 3, 4 were reserved since"), "{why}");
-                // The state it went to since tells no more.
-                set(&world, |step| step.state = StepState::Agreed);
-                let why = refused(&world, &red);
-                assert!(why.contains("rounds 3, 4 were reserved since"), "{why}");
+        for (kind, bare) in in_turn([false, true]) {
+            let world = stacks(kind);
+            let red = older_red(&world);
+            record(&world, "s1", &red).expect("first");
+            let first = fs::read(file(&world, "findings-2.md")).expect("findings");
+            fs::write(file(&world, "answers-2.md"), "x").expect("answers");
+            fs::remove_file(file(&world, "landings.tsv")).expect("an older larch");
+            age(&world, "round-2");
+            // The second was counted and moved, then its record died.
+            job(&world, "s1", "land-2", &red);
+            set(&world, |step| step.red_after = 2);
+            if bare {
+                fs::write(file(&world, "round-3"), "kept").expect("round");
             }
+            let lines = record(&world, "s1", &red).expect("second");
+            assert_eq!(lines[1], "findings s1 findings-3.md");
+            assert_eq!(saved(&world).red_after, 2);
+            assert!(!file(&world, "round-4").exists());
+            assert_eq!(fs::read(file(&world, "findings-2.md")).expect("one"), first);
+            let round = fs::read_to_string(file(&world, "round-3")).expect("round");
+            assert_eq!(round == "kept", bare);
+            // Two rounds with its findings since: which is its own?
+            fs::remove_file(file(&world, "landings.tsv")).expect("no receipt");
+            fs::write(file(&world, "round-4"), "x").expect("round");
+            fs::write(file(&world, "findings-4.md"), &first).expect("findings");
+            let why = refused(&world, &red);
+            assert!(why.contains("rounds 3, 4 were reserved since"), "{why}");
+            // The state it went to since tells no more.
+            set(&world, |step| step.state = StepState::Agreed);
+            let why = refused(&world, &red);
+            assert!(why.contains("rounds 3, 4 were reserved since"), "{why}");
         }
     }
 
@@ -1365,65 +1353,63 @@ mod attempts_tests {
 
     #[test]
     fn an_interrupted_red_is_one_red_and_one_round() {
-        for kind in KINDS {
-            for red in [true, false] {
-                let world = stacks(kind);
-                if red {
-                    redden(&world);
-                } else {
-                    let two = pr(&world, 11);
-                    let changes = &mut world.forge.state().changes;
-                    changes.get_mut(&two).expect("pr").mergeable = Mergeability::Conflict;
-                }
-                let output = landed(&world, "s1");
-                fs::create_dir(file(&world, "fix-round")).expect("cut");
-                for _ in 0..2 {
-                    record(&world, "s1", &output).expect_err("cut");
-                    assert_eq!(saved(&world).red_after, u32::from(red));
-                    held(&world);
-                }
-                fs::remove_dir(file(&world, "fix-round")).expect("uncut");
-                let halves = ["recording.json", "recording.md"];
-                let kept = halves.map(|name| fs::read(file(&world, name)).expect(name));
-                let other = output.replace("test", "other") + " more";
-                record(&world, "s1", &other).expect_err("another output");
-                let why = if red { "red" } else { "conflict" };
-                // Cut off before the round it kept was reserved, then before
-                // its receipt.
-                for undone in [["round-2", "findings-2.md"], ["landings.tsv", "fix-round"]] {
-                    for name in undone {
-                        fs::remove_file(file(&world, name)).expect(name);
-                    }
-                    for (name, bytes) in halves.iter().zip(&kept) {
-                        fs::write(file(&world, name), bytes).expect("half");
-                    }
-                    assert_eq!(
-                        record(&world, "s1", &output).expect("resumed"),
-                        [
-                            "step s1 review".to_owned(),
-                            "findings s1 findings-2.md".to_owned(),
-                            format!("owner s1 why={why}")
-                        ]
-                    );
-                }
-                assert_eq!(saved(&world).red_after, u32::from(red));
-                assert!(!file(&world, "round-3").exists());
-                let marked = fs::read_to_string(file(&world, "fix-round")).expect("fix-round");
-                assert_eq!(marked, "2\n");
-                assert!(!file(&world, "recording.json").exists());
-                let before = world.run.read("state.tsv");
-                let again = record(&world, "s1", &output).expect("replay");
-                assert!(matches!(&again[..], [line] if line.starts_with("replay s1: ")));
-                assert_eq!(world.run.read("state.tsv"), before);
-                // The next landing ends the same way: it is another one.
-                set(&world, |step| step.state = StepState::Agreed);
-                fs::remove_file(file(&world, "findings-2.md")).expect("settled");
-                let second = landed(&world, "s1");
-                assert_eq!(second.lines().last(), output.lines().last());
-                record(&world, "s1", &second).expect("second");
-                assert_eq!(saved(&world).red_after, 2 * u32::from(red));
-                assert!(file(&world, "findings-3.md").exists());
+        for (kind, red) in in_turn([true, false]) {
+            let world = stacks(kind);
+            if red {
+                redden(&world);
+            } else {
+                let two = pr(&world, 11);
+                let changes = &mut world.forge.state().changes;
+                changes.get_mut(&two).expect("pr").mergeable = Mergeability::Conflict;
             }
+            let output = landed(&world, "s1");
+            fs::create_dir(file(&world, "fix-round")).expect("cut");
+            for _ in 0..2 {
+                record(&world, "s1", &output).expect_err("cut");
+                assert_eq!(saved(&world).red_after, u32::from(red));
+                held(&world);
+            }
+            fs::remove_dir(file(&world, "fix-round")).expect("uncut");
+            let halves = ["recording.json", "recording.md"];
+            let kept = halves.map(|name| fs::read(file(&world, name)).expect(name));
+            let other = output.replace("test", "other") + " more";
+            record(&world, "s1", &other).expect_err("another output");
+            let why = if red { "red" } else { "conflict" };
+            // Cut off before the round it kept was reserved, then before
+            // its receipt.
+            for undone in [["round-2", "findings-2.md"], ["landings.tsv", "fix-round"]] {
+                for name in undone {
+                    fs::remove_file(file(&world, name)).expect(name);
+                }
+                for (name, bytes) in halves.iter().zip(&kept) {
+                    fs::write(file(&world, name), bytes).expect("half");
+                }
+                assert_eq!(
+                    record(&world, "s1", &output).expect("resumed"),
+                    [
+                        "step s1 review".to_owned(),
+                        "findings s1 findings-2.md".to_owned(),
+                        format!("owner s1 why={why}")
+                    ]
+                );
+            }
+            assert_eq!(saved(&world).red_after, u32::from(red));
+            assert!(!file(&world, "round-3").exists());
+            let marked = fs::read_to_string(file(&world, "fix-round")).expect("fix-round");
+            assert_eq!(marked, "2\n");
+            assert!(!file(&world, "recording.json").exists());
+            let before = world.run.read("state.tsv");
+            let again = record(&world, "s1", &output).expect("replay");
+            assert!(matches!(&again[..], [line] if line.starts_with("replay s1: ")));
+            assert_eq!(world.run.read("state.tsv"), before);
+            // The next landing ends the same way: it is another one.
+            set(&world, |step| step.state = StepState::Agreed);
+            fs::remove_file(file(&world, "findings-2.md")).expect("settled");
+            let second = landed(&world, "s1");
+            assert_eq!(second.lines().last(), output.lines().last());
+            record(&world, "s1", &second).expect("second");
+            assert_eq!(saved(&world).red_after, 2 * u32::from(red));
+            assert!(file(&world, "findings-3.md").exists());
         }
     }
 
@@ -1455,25 +1441,23 @@ mod attempts_tests {
 
     #[test]
     fn a_withdrawn_lift_holds_the_step_and_asks_for_no_approval() {
-        for kind in KINDS {
-            for (why, asked) in [
-                ("lift withdrawn: a new commit", false),
-                ("lift not carried: x", true),
-                ("a review", true),
-            ] {
-                let world = stacks(kind);
-                let one = pr(&world, 11);
-                let output = format!("head {one} {} -\nreview-required {one} {why}", sha(11));
-                job(&world, "s1", "land-1", &output);
-                let lines = record(&world, "s1", &output).expect("recorded");
-                let line = asked.then(|| format!("approval {one}"));
-                assert_eq!(lines, Vec::from_iter(line));
-                let rows = world.run.waiting().expect("waiting");
-                assert!(matches!(&rows[..], [row] if row.reference == one && row.why == why));
-                let again = record(&world, "s1", &output).expect("replay");
-                assert!(again.len() == 1 && again[0].starts_with("replay "));
-                assert_eq!(world.run.waiting().expect("waiting"), rows);
-            }
+        for (kind, (why, asked)) in in_turn([
+            ("lift withdrawn: a new commit", false),
+            ("lift not carried: x", true),
+            ("a review", true),
+        ]) {
+            let world = stacks(kind);
+            let one = pr(&world, 11);
+            let output = format!("head {one} {} -\nreview-required {one} {why}", sha(11));
+            job(&world, "s1", "land-1", &output);
+            let lines = record(&world, "s1", &output).expect("recorded");
+            let line = asked.then(|| format!("approval {one}"));
+            assert_eq!(lines, Vec::from_iter(line));
+            let rows = world.run.waiting().expect("waiting");
+            assert!(matches!(&rows[..], [row] if row.reference == one && row.why == why));
+            let again = record(&world, "s1", &output).expect("replay");
+            assert!(again.len() == 1 && again[0].starts_with("replay "));
+            assert_eq!(world.run.waiting().expect("waiting"), rows);
         }
     }
 

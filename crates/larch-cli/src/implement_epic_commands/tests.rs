@@ -61,6 +61,7 @@ mod owner_brief_v2;
 mod owner_lift;
 mod panel_briefs;
 mod post_merge_v2;
+mod prepared_round;
 mod prices;
 mod protocol;
 mod publications;
@@ -201,6 +202,15 @@ pub fn check(name: &str, conclusion: Conclusion) -> Check {
     }
 }
 
+/// Each of `cases` once, on GitHub and GitLab in turn: for cases that larch must
+/// answer the same way on both forges.
+pub fn in_turn<T>(cases: impl IntoIterator<Item = T>) -> impl Iterator<Item = (ForgeKind, T)> {
+    [ForgeKind::GitHub, ForgeKind::GitLab]
+        .into_iter()
+        .cycle()
+        .zip(cases)
+}
+
 /// Run an async block against the fake forge with a fake clock.
 pub fn block_on<T>(future: impl std::future::Future<Output = T>) -> T {
     larch_adapters::runtime::LarchRuntime::new()
@@ -263,9 +273,9 @@ impl World {
         std::fs::create_dir_all(dir.join("steps")).expect("run dir");
         super::locks::set_test_locks(Some(scratch_path.join("locks")));
         let run = Run { dir };
-        run.write("epic", &format!("{epic}\n")).expect("epic");
-        run.write("session", "1 20260101T000000Z\n")
-            .expect("session");
+        // Plain writes: nobody else knows this folder yet.
+        std::fs::write(run.path("epic"), format!("{epic}\n")).expect("epic");
+        std::fs::write(run.path("session"), "1 20260101T000000Z\n").expect("session");
         Self {
             forge,
             run,

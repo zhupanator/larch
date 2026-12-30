@@ -684,6 +684,7 @@ impl World {
     fn resolved(&self, name: &str) -> (bool, String) {
         let output = Command::new(env!("CARGO_BIN_EXE_larch"))
             .env_clear()
+            .envs(larch_test_support::coverage_profile())
             .env("PATH", self.clis.path())
             .env("HOME", self.path("home"))
             .env("CLAUDE_PLUGIN_ROOT", self.path("plugin"))

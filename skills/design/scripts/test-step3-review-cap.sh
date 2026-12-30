@@ -133,10 +133,10 @@ printf 'stale accepted\n' >"$D2/accepted-plan-findings.md"
 printf 'stale tally\n' >"$D2/voting-tally.md"
 stub="$(write_loop_stub "$D2" 'exit 97')"
 driver_out=$(run_driver "$D2" "$stub")
-printf '%s\n' "$driver_out" | grep -q 'NEXT_ACTION=step3b-bypass' || fail 'expected cap-reached NEXT_ACTION'
-printf '%s\n' "$driver_out" | grep -q 'LOOP_STATUS=cap-reached' || fail 'expected cap-reached loop status'
-printf '%s\n' "$driver_out" | grep -q 'TALLY_PLAN_REVIEW_STATUS=skipped-cap-reached' || fail 'expected skipped-cap-reached tally status'
-printf '%s\n' "$driver_out" | grep -q 'cap reached; skipping' || fail 'expected cap-reached skip breadcrumb'
+grep -q 'NEXT_ACTION=step3b-bypass' <<< "$driver_out" || fail 'expected cap-reached NEXT_ACTION'
+grep -q 'LOOP_STATUS=cap-reached' <<< "$driver_out" || fail 'expected cap-reached loop status'
+grep -q 'TALLY_PLAN_REVIEW_STATUS=skipped-cap-reached' <<< "$driver_out" || fail 'expected skipped-cap-reached tally status'
+grep -q 'cap reached; skipping' <<< "$driver_out" || fail 'expected cap-reached skip breadcrumb'
 [[ "$(cat "$D2/review-round-count.txt")" == "2" ]] || fail 'cap-reached path must leave counter unchanged'
 [[ -f "$D2/.completed/step-3" ]] || fail 'cap-reached path must write .completed/step-3 sentinel'
 [[ ! -e "$D2/accepted-plan-findings.md" ]] || fail 'cap-reached path must clear stale accepted findings'
@@ -148,8 +148,8 @@ write_common_inputs "$D3"
 printf '1\n' >"$D3/review-round-count.txt"
 stub="$(write_loop_stub "$D3" "printf 'LOOP_STATUS=panel-failed\nACCEPTED_COUNT=0\nDEGRADED_PANEL=1\nROUNDS_COMPLETED=2\nTALLY_PLAN_REVIEW_STATUS=panel-failed\nAGGREGATOR_STATUS=skipped\nVOTING_TALLY_FILE=\n'; exit 1")"
 driver_out=$(run_driver "$D3" "$stub")
-printf '%s\n' "$driver_out" | grep -q 'NEXT_ACTION=step3b-bypass' || fail 'expected panel-failed NEXT_ACTION'
-printf '%s\n' "$driver_out" | grep -q 'LOOP_STATUS=panel-failed' || fail 'expected panel-failed loop status'
+grep -q 'NEXT_ACTION=step3b-bypass' <<< "$driver_out" || fail 'expected panel-failed NEXT_ACTION'
+grep -q 'LOOP_STATUS=panel-failed' <<< "$driver_out" || fail 'expected panel-failed loop status'
 [[ "$(cat "$D3/review-round-count.txt")" == "2" ]] || fail 'panel-failed path should consume pending round'
 
 echo "=== unrecognized loop status still consumes the pending round ==="
@@ -158,8 +158,8 @@ write_common_inputs "$D3B"
 printf '1\n' >"$D3B/review-round-count.txt"
 stub="$(write_loop_stub "$D3B" "printf 'LOOP_STATUS=weird-status\n'; exit 1")"
 driver_out=$(run_driver "$D3B" "$stub")
-printf '%s\n' "$driver_out" | grep -q 'NEXT_ACTION=step3b-bypass' || fail 'invalid loop status should map NEXT_ACTION to bypass'
-printf '%s\n' "$driver_out" | grep -q 'LOOP_STATUS=panel-failed' || fail 'invalid loop status should be normalized to panel-failed'
+grep -q 'NEXT_ACTION=step3b-bypass' <<< "$driver_out" || fail 'invalid loop status should map NEXT_ACTION to bypass'
+grep -q 'LOOP_STATUS=panel-failed' <<< "$driver_out" || fail 'invalid loop status should be normalized to panel-failed'
 [[ "$(cat "$D3B/review-round-count.txt")" == "2" ]] || fail 'unrecognized post-launch status should keep pending round consumed'
 
 echo "=== removed passive-summary statuses normalize to panel-failed ==="
@@ -170,16 +170,16 @@ printf 'stale\n' >"$DP/plan-review/round-1/stale.txt"
 printf 'stale\n' >"$DP/plan-review/round-2/stale.txt"
 stub="$(write_loop_stub "$DP" "mkdir -p \"$DP/plan-review/round-1\"; printf 'fresh\n' >\"$DP/plan-review/round-1/new.txt\"; printf 'LOOP_STATUS=converged\nACCEPTED_COUNT=1\nIMPORTANT_ACCEPTED_COUNT=0\nDEGRADED_PANEL=0\nROUNDS_COMPLETED=1\nTALLY_PLAN_REVIEW_STATUS=ok\nAGGREGATOR_STATUS=ok\nVOTING_TALLY_FILE=\n'; exit 0")"
 driver_out=$(run_driver "$DP" "$stub")
-printf '%s\n' "$driver_out" | grep -q 'LOOP_STATUS=panel-failed' || fail 'removed converged status should normalize to panel-failed'
-printf '%s\n' "$driver_out" | grep -q 'missing or invalid LOOP_STATUS' || fail 'removed converged status should emit invalid-status warning'
+grep -q 'LOOP_STATUS=panel-failed' <<< "$driver_out" || fail 'removed converged status should normalize to panel-failed'
+grep -q 'missing or invalid LOOP_STATUS' <<< "$driver_out" || fail 'removed converged status should emit invalid-status warning'
 [[ "$(cat "$DP/review-round-count.txt")" == "1" ]] || fail 'removed converged status should still consume round 1'
 [[ -f "$DP/plan-review/round-1/new.txt" ]] || fail 'fresh round-1 artifact missing after first entry'
 [[ ! -e "$DP/plan-review/round-1/stale.txt" ]] || fail 'stale round-1 artifact should be cleaned before launch'
 [[ -e "$DP/plan-review/round-2/stale.txt" ]] || fail 'inactive round-2 artifact should be preserved before launch'
 stub="$(write_loop_stub "$DP" "mkdir -p \"$DP/plan-review/round-2\"; printf 'fresh\n' >\"$DP/plan-review/round-2/new.txt\"; printf 'LOOP_STATUS=cap-hit\nACCEPTED_COUNT=1\nIMPORTANT_ACCEPTED_COUNT=0\nDEGRADED_PANEL=0\nROUNDS_COMPLETED=2\nTALLY_PLAN_REVIEW_STATUS=ok\nAGGREGATOR_STATUS=ok\nVOTING_TALLY_FILE=\n'; exit 0")"
 driver_out=$(run_driver "$DP" "$stub")
-printf '%s\n' "$driver_out" | grep -q 'LOOP_STATUS=panel-failed' || fail 'removed cap-hit status should normalize to panel-failed'
-printf '%s\n' "$driver_out" | grep -q 'missing or invalid LOOP_STATUS' || fail 'removed cap-hit status should emit invalid-status warning'
+grep -q 'LOOP_STATUS=panel-failed' <<< "$driver_out" || fail 'removed cap-hit status should normalize to panel-failed'
+grep -q 'missing or invalid LOOP_STATUS' <<< "$driver_out" || fail 'removed cap-hit status should emit invalid-status warning'
 [[ "$(cat "$DP/review-round-count.txt")" == "2" ]] || fail 'removed cap-hit status should still consume round 2'
 [[ -f "$DP/plan-review/round-2/new.txt" ]] || fail 'fresh round-2 artifact missing after second entry'
 
@@ -191,8 +191,8 @@ write_common_inputs "$D4"
 printf '1\n' >"$D4/review-round-count.txt"
 stub="$(write_loop_stub "$D4" "printf 'LOOP_STATUS=complete\nACCEPTED_COUNT=0\nDEGRADED_PANEL=0\nROUNDS_COMPLETED=2\nTALLY_PLAN_REVIEW_STATUS=tally-error\nAGGREGATOR_STATUS=ok\nVOTING_TALLY_FILE=\n'; exit 2")"
 driver_out=$(run_driver "$D4" "$stub")
-printf '%s\n' "$driver_out" | grep -q 'NEXT_ACTION=step3b-bypass' || fail 'expected tally-error NEXT_ACTION'
-printf '%s\n' "$driver_out" | grep -q 'TALLY_PLAN_REVIEW_STATUS=tally-error' || fail 'expected tally-error tally status'
+grep -q 'NEXT_ACTION=step3b-bypass' <<< "$driver_out" || fail 'expected tally-error NEXT_ACTION'
+grep -q 'TALLY_PLAN_REVIEW_STATUS=tally-error' <<< "$driver_out" || fail 'expected tally-error tally status'
 [[ "$(cat "$D4/review-round-count.txt")" == "1" ]] || fail 'tally-error path must not consume pending round'
 
 echo "=== degraded-empty-collector does not consume the pending round ==="
@@ -201,8 +201,8 @@ write_common_inputs "$D4B"
 printf '1\n' >"$D4B/review-round-count.txt"
 stub="$(write_loop_stub "$D4B" "printf 'LOOP_STATUS=degraded-empty-collector\nACCEPTED_COUNT=0\nDEGRADED_PANEL=0\nROUNDS_COMPLETED=2\nTALLY_PLAN_REVIEW_STATUS=ok\nAGGREGATOR_STATUS=ok\nVOTING_TALLY_FILE=\n'; exit 1")"
 driver_out=$(run_driver "$D4B" "$stub")
-printf '%s\n' "$driver_out" | grep -q 'NEXT_ACTION=step3b-bypass' || fail 'expected degraded-empty-collector NEXT_ACTION'
-printf '%s\n' "$driver_out" | grep -q 'LOOP_STATUS=degraded-empty-collector' || fail 'expected degraded-empty-collector loop status'
+grep -q 'NEXT_ACTION=step3b-bypass' <<< "$driver_out" || fail 'expected degraded-empty-collector NEXT_ACTION'
+grep -q 'LOOP_STATUS=degraded-empty-collector' <<< "$driver_out" || fail 'expected degraded-empty-collector loop status'
 [[ "$(cat "$D4B/review-round-count.txt")" == "1" ]] || fail 'degraded-empty-collector path must not consume pending round'
 
 echo "=== hard cap blocks the third review round ==="
@@ -212,7 +212,7 @@ printf '2\n' >"$D5/review-round-count.txt"
 stub="$(write_loop_stub "$D5" 'exit 97')"
 run_driver "$D5" "$stub" >/dev/null
 driver_out=$(run_driver "$D5" "$stub")
-printf '%s\n' "$driver_out" | grep -q 'LOOP_STATUS=cap-reached' || fail 'expected cap-reached loop status'
+grep -q 'LOOP_STATUS=cap-reached' <<< "$driver_out" || fail 'expected cap-reached loop status'
 
 echo "=== HARD escalation does not extend past the fixed cap ==="
 D6="$TMPROOT/hard-escalation-fixed-cap"
@@ -221,7 +221,7 @@ printf '2\n' >"$D6/review-round-count.txt"
 write_difficulty_record "$D6" HARD '[{"round":3,"from_tier":"MODERATE","to_tier":"HARD","trigger":"escalated-high-accepted"}]'
 stub="$(write_loop_stub "$D6" "printf 'launched\n' >\"$D6/third-should-not-launch.txt\"; exit 97")"
 driver_out=$(run_driver "$D6" "$stub")
-printf '%s\n' "$driver_out" | grep -q 'LOOP_STATUS=cap-reached' || fail 'HARD escalation should stop at the fixed cap'
+grep -q 'LOOP_STATUS=cap-reached' <<< "$driver_out" || fail 'HARD escalation should stop at the fixed cap'
 [[ "$(cat "$D6/review-round-count.txt")" == "2" ]] || fail 'HARD escalation should leave counter at the fixed cap'
 [[ ! -e "$D6/third-should-not-launch.txt" ]] || fail 'HARD escalation should not launch after the fixed cap'
 [[ ! -e "$D6/plan-review/round-3" ]] || fail 'HARD escalation should not create third-round artifacts'
@@ -233,7 +233,7 @@ printf '2\n' >"$DGATE/review-round-count.txt"
 write_difficulty_record "$DGATE" HARD '[]'
 stub="$(write_loop_stub "$DGATE" "printf 'launched\n' >\"$DGATE/round-3-should-not-launch.txt\"; exit 97")"
 driver_out=$(run_driver "$DGATE" "$stub")
-printf '%s\n' "$driver_out" | grep -q 'LOOP_STATUS=cap-reached' || fail 'Gate-C cap should stop at round 2 without escalation'
+grep -q 'LOOP_STATUS=cap-reached' <<< "$driver_out" || fail 'Gate-C cap should stop at round 2 without escalation'
 [[ "$(cat "$DGATE/review-round-count.txt")" == "2" ]] || fail 'Gate-C cap should leave counter at 2'
 [[ ! -e "$DGATE/round-3-should-not-launch.txt" ]] || fail 'Gate-C cap should not launch after the fixed cap'
 [[ ! -e "$DGATE/plan-review/round-3" ]] || fail 'Gate-C cap should not create round-3 artifacts'
@@ -253,8 +253,8 @@ cat >"$DCAP/accepted-plan-findings.md" <<'EOF'
 - **Concern**: major issue
 EOF
 cont_out=$(run_continuation "$DCAP" false)
-printf '%s\n' "$cont_out" | grep -q '^PLAN_REVIEW_CONTINUE=false$' || fail 'continuation cap should stop'
-printf '%s\n' "$cont_out" | grep -q '^PLAN_REVIEW_CONTINUE_REASON=cap-reached$' || fail 'continuation cap reason missing'
+grep -q '^PLAN_REVIEW_CONTINUE=false$' <<< "$cont_out" || fail 'continuation cap should stop'
+grep -q '^PLAN_REVIEW_CONTINUE_REASON=cap-reached$' <<< "$cont_out" || fail 'continuation cap reason missing'
 
 echo "=== continuation helper honors explicit approve ==="
 DAPP="$TMPROOT/continuation-approve"
@@ -262,8 +262,8 @@ write_common_inputs "$DAPP"
 printf '1\n' >"$DAPP/review-round-count.txt"
 cp "$DCAP/accepted-plan-findings.md" "$DAPP/accepted-plan-findings.md"
 cont_out=$(run_continuation "$DAPP" true)
-printf '%s\n' "$cont_out" | grep -q '^PLAN_REVIEW_CONTINUE=false$' || fail 'explicit approve should stop auto-continuation'
-printf '%s\n' "$cont_out" | grep -q '^PLAN_REVIEW_CONTINUE_REASON=explicit-approve$' || fail 'explicit approve reason missing'
+grep -q '^PLAN_REVIEW_CONTINUE=false$' <<< "$cont_out" || fail 'explicit approve should stop auto-continuation'
+grep -q '^PLAN_REVIEW_CONTINUE_REASON=explicit-approve$' <<< "$cont_out" || fail 'explicit approve reason missing'
 
 echo "=== continuation helper converges pruned-empty below cap (#5255) ==="
 DPRUNE="$TMPROOT/continuation-pruned-empty"
@@ -272,8 +272,8 @@ printf '1\n' >"$DPRUNE/review-round-count.txt"
 : >"$DPRUNE/accepted-plan-findings.md"
 printf 'PANEL_PRUNED_EMPTY=true\nDEGRADED_PANEL=0\nLOOP_STATUS=complete\nTALLY_PLAN_REVIEW_STATUS=skipped-pruned-empty\n' >"$DPRUNE/.step3-review-result.env"
 cont_out=$(run_continuation "$DPRUNE" false)
-printf '%s\n' "$cont_out" | grep -q '^PLAN_REVIEW_CONTINUE=false$' || fail 'pruned-empty below cap should converge'
-printf '%s\n' "$cont_out" | grep -q '^PLAN_REVIEW_CONTINUE_REASON=converged-pruned-empty$' || fail 'converged-pruned-empty reason missing'
+grep -q '^PLAN_REVIEW_CONTINUE=false$' <<< "$cont_out" || fail 'pruned-empty below cap should converge'
+grep -q '^PLAN_REVIEW_CONTINUE_REASON=converged-pruned-empty$' <<< "$cont_out" || fail 'converged-pruned-empty reason missing'
 
 echo "=== continuation helper stops pruned-empty at cap ==="
 DPRUNE_CAP="$TMPROOT/continuation-pruned-empty-cap"
@@ -282,8 +282,8 @@ printf '2\n' >"$DPRUNE_CAP/review-round-count.txt"
 : >"$DPRUNE_CAP/accepted-plan-findings.md"
 printf 'PANEL_PRUNED_EMPTY=true\nDEGRADED_PANEL=0\nLOOP_STATUS=complete\nTALLY_PLAN_REVIEW_STATUS=skipped-pruned-empty\n' >"$DPRUNE_CAP/.step3-review-result.env"
 cont_out=$(run_continuation "$DPRUNE_CAP" false)
-printf '%s\n' "$cont_out" | grep -q '^PLAN_REVIEW_CONTINUE=false$' || fail 'pruned-empty at cap should stop'
-printf '%s\n' "$cont_out" | grep -q '^PLAN_REVIEW_CONTINUE_REASON=cap-reached$' || fail 'pruned-empty at cap reason missing'
+grep -q '^PLAN_REVIEW_CONTINUE=false$' <<< "$cont_out" || fail 'pruned-empty at cap should stop'
+grep -q '^PLAN_REVIEW_CONTINUE_REASON=cap-reached$' <<< "$cont_out" || fail 'pruned-empty at cap reason missing'
 
 echo "=== continuation helper recomputes high fallback from disk ==="
 DHIGH="$TMPROOT/continuation-high"
@@ -294,8 +294,8 @@ cat >"$DHIGH/accepted-plan-findings.md" <<'EOF'
 - **Concern**: Missing required documentation contract violates a stated invariant in the plan.
 EOF
 cont_out=$(run_continuation "$DHIGH" false)
-printf '%s\n' "$cont_out" | grep -q '^PLAN_REVIEW_CONTINUE=true$' || fail 'high fallback should continue'
-printf '%s\n' "$cont_out" | grep -q '^PLAN_REVIEW_CONTINUE_REASON=high-accepted$' || fail 'high fallback reason missing'
+grep -q '^PLAN_REVIEW_CONTINUE=true$' <<< "$cont_out" || fail 'high fallback should continue'
+grep -q '^PLAN_REVIEW_CONTINUE_REASON=high-accepted$' <<< "$cont_out" || fail 'high fallback reason missing'
 
 echo "=== continuation helper recognizes structured major severity ==="
 DIMP="$TMPROOT/continuation-structured-major"
@@ -307,8 +307,8 @@ cat >"$DIMP/accepted-plan-findings.md" <<'EOF'
 - **Concern**: structured major issue
 EOF
 cont_out=$(run_continuation "$DIMP" false)
-printf '%s\n' "$cont_out" | grep -q '^PLAN_REVIEW_CONTINUE=true$' || fail 'structured major should continue'
-printf '%s\n' "$cont_out" | grep -q '^PLAN_REVIEW_CONTINUE_REASON=high-accepted$' || fail 'structured major reason missing'
+grep -q '^PLAN_REVIEW_CONTINUE=true$' <<< "$cont_out" || fail 'structured major should continue'
+grep -q '^PLAN_REVIEW_CONTINUE_REASON=high-accepted$' <<< "$cont_out" || fail 'structured major reason missing'
 
 echo "=== continuation helper recognizes structured major severity ==="
 DBLOCK="$TMPROOT/continuation-structured-major-second"
@@ -320,9 +320,9 @@ cat >"$DBLOCK/accepted-plan-findings.md" <<'EOF'
 - **Concern**: neutral wording with no high fallback keywords
 EOF
 cont_out=$(run_continuation "$DBLOCK" false)
-printf '%s\n' "$cont_out" | grep -q '^PLAN_REVIEW_CONTINUE=true$' || fail 'structured major should continue'
-printf '%s\n' "$cont_out" | grep -q '^PLAN_REVIEW_CONTINUE_REASON=high-accepted$' || fail 'structured major reason missing'
-printf '%s\n' "$cont_out" | grep -q '^HIGH_ACCEPTED_COUNT=1$' || fail 'structured major should count as high'
+grep -q '^PLAN_REVIEW_CONTINUE=true$' <<< "$cont_out" || fail 'structured major should continue'
+grep -q '^PLAN_REVIEW_CONTINUE_REASON=high-accepted$' <<< "$cont_out" || fail 'structured major reason missing'
+grep -q '^HIGH_ACCEPTED_COUNT=1$' <<< "$cont_out" || fail 'structured major should count as high'
 
 echo "=== continuation helper escalates two new high findings to HARD ==="
 DESC="$TMPROOT/continuation-escalates-high"
@@ -344,10 +344,10 @@ cat >"$DESC/accepted-plan-findings.md" <<'EOF'
 - **Concern**: second new issue
 EOF
 cont_out=$(run_continuation "$DESC" false)
-printf '%s\n' "$cont_out" | grep -q '^PLAN_REVIEW_CONTINUE=true$' || fail 'two new high findings should continue'
-printf '%s\n' "$cont_out" | grep -q '^PLAN_REVIEW_CONTINUE_REASON=escalated-high-accepted$' || fail 'two new high findings should escalate'
-printf '%s\n' "$cont_out" | grep -q '^REVIEW_ROUND_CAP=2$' || fail 'escalation should keep the fixed cap'
-printf '%s\n' "$cont_out" | grep -q '^PANEL_TIER=HARD$' || fail 'escalation should set panel tier HARD'
+grep -q '^PLAN_REVIEW_CONTINUE=true$' <<< "$cont_out" || fail 'two new high findings should continue'
+grep -q '^PLAN_REVIEW_CONTINUE_REASON=escalated-high-accepted$' <<< "$cont_out" || fail 'two new high findings should escalate'
+grep -q '^REVIEW_ROUND_CAP=2$' <<< "$cont_out" || fail 'escalation should keep the fixed cap'
+grep -q '^PANEL_TIER=HARD$' <<< "$cont_out" || fail 'escalation should set panel tier HARD'
 if ! jq -e '
   (.escalations | type == "array") and (.escalations | length > 0)
   and .panel_tier == "HARD" and .round_cap == 2
@@ -366,8 +366,8 @@ cat >"$DSMALL/accepted-plan-findings.md" <<'EOF'
 - **Concern**: small cleanup
 EOF
 cont_out=$(run_continuation "$DSMALL" false)
-printf '%s\n' "$cont_out" | grep -q '^PLAN_REVIEW_CONTINUE=false$' || fail 'small clean round should stop'
-printf '%s\n' "$cont_out" | grep -q '^PLAN_REVIEW_CONTINUE_REASON=small-clean$' || fail 'small clean reason missing'
+grep -q '^PLAN_REVIEW_CONTINUE=false$' <<< "$cont_out" || fail 'small clean round should stop'
+grep -q '^PLAN_REVIEW_CONTINUE_REASON=small-clean$' <<< "$cont_out" || fail 'small clean reason missing'
 
 echo "=== continuation helper continues on many non-nit findings ==="
 DNONNIT="$TMPROOT/continuation-non-nit"
@@ -383,8 +383,8 @@ for n in 1 2 3 4 5 6; do
 EOF
 done
 cont_out=$(run_continuation "$DNONNIT" false)
-printf '%s\n' "$cont_out" | grep -q '^PLAN_REVIEW_CONTINUE=true$' || fail 'many non-nit findings should continue'
-printf '%s\n' "$cont_out" | grep -q '^PLAN_REVIEW_CONTINUE_REASON=non-nit-accepted$' || fail 'non-nit reason missing'
+grep -q '^PLAN_REVIEW_CONTINUE=true$' <<< "$cont_out" || fail 'many non-nit findings should continue'
+grep -q '^PLAN_REVIEW_CONTINUE_REASON=non-nit-accepted$' <<< "$cont_out" || fail 'non-nit reason missing'
 
 
 echo "=== continuation helper stops on degraded zero-findings without ballot-items-lost ==="
@@ -394,8 +394,8 @@ printf '1\n' >"$DDEG/review-round-count.txt"
 : >"$DDEG/accepted-plan-findings.md"
 printf 'DEGRADED_PANEL=1\n' >"$DDEG/.step3-review-result.env"
 cont_out=$(run_continuation "$DDEG" false)
-printf '%s\n' "$cont_out" | grep -q '^PLAN_REVIEW_CONTINUE=false$' || fail 'degraded zero-findings round should stop'
-printf '%s\n' "$cont_out" | grep -q '^PLAN_REVIEW_CONTINUE_REASON=small-clean$' || fail 'degraded zero-findings reason missing'
+grep -q '^PLAN_REVIEW_CONTINUE=false$' <<< "$cont_out" || fail 'degraded zero-findings round should stop'
+grep -q '^PLAN_REVIEW_CONTINUE_REASON=small-clean$' <<< "$cont_out" || fail 'degraded zero-findings reason missing'
 
 echo "=== continuation helper continues on ballot-items-lost terminal shape ==="
 DBIL_CONT="$TMPROOT/continuation-ballot-items-lost"
@@ -409,8 +409,8 @@ LOOP_STATUS=zero-findings-degraded-panel
 REASON=ballot-items-lost
 EOF
 cont_out=$(run_continuation "$DBIL_CONT" false)
-printf '%s\n' "$cont_out" | grep -q '^PLAN_REVIEW_CONTINUE=true$' || fail 'ballot-items-lost should continue'
-printf '%s\n' "$cont_out" | grep -q '^PLAN_REVIEW_CONTINUE_REASON=ballot-items-lost$' || fail 'ballot-items-lost reason missing'
+grep -q '^PLAN_REVIEW_CONTINUE=true$' <<< "$cont_out" || fail 'ballot-items-lost should continue'
+grep -q '^PLAN_REVIEW_CONTINUE_REASON=ballot-items-lost$' <<< "$cont_out" || fail 'ballot-items-lost reason missing'
 
 echo "=== continuation helper continues ballot-items-lost under explicit approve ==="
 DBIL_APPROVE="$TMPROOT/continuation-ballot-items-lost-approve"
@@ -424,8 +424,8 @@ LOOP_STATUS=zero-findings-degraded-panel
 REASON=ballot-items-lost
 EOF
 cont_out=$(run_continuation "$DBIL_APPROVE" true)
-printf '%s\n' "$cont_out" | grep -q '^PLAN_REVIEW_CONTINUE=true$' || fail 'ballot-items-lost with approve should continue'
-printf '%s\n' "$cont_out" | grep -q '^PLAN_REVIEW_CONTINUE_REASON=ballot-items-lost$' || fail 'ballot-items-lost with approve reason missing'
+grep -q '^PLAN_REVIEW_CONTINUE=true$' <<< "$cont_out" || fail 'ballot-items-lost with approve should continue'
+grep -q '^PLAN_REVIEW_CONTINUE_REASON=ballot-items-lost$' <<< "$cont_out" || fail 'ballot-items-lost with approve reason missing'
 
 echo "=== continuation helper continues ballot-items-lost with snapshot-failed suffix ==="
 DBIL_SUFFIX="$TMPROOT/continuation-ballot-items-lost-suffix"
@@ -439,8 +439,8 @@ LOOP_STATUS=zero-findings-degraded-panel
 REASON=ballot-items-lost,snapshot-failed
 EOF
 cont_out=$(run_continuation "$DBIL_SUFFIX" false)
-printf '%s\n' "$cont_out" | grep -q '^PLAN_REVIEW_CONTINUE=true$' || fail 'ballot-items-lost suffix should continue'
-printf '%s\n' "$cont_out" | grep -q '^PLAN_REVIEW_CONTINUE_REASON=ballot-items-lost$' || fail 'ballot-items-lost suffix reason missing'
+grep -q '^PLAN_REVIEW_CONTINUE=true$' <<< "$cont_out" || fail 'ballot-items-lost suffix should continue'
+grep -q '^PLAN_REVIEW_CONTINUE_REASON=ballot-items-lost$' <<< "$cont_out" || fail 'ballot-items-lost suffix reason missing'
 
 echo "=== continuation helper negative: degraded zero without ballot-items-lost reason ==="
 DDEG_NEG="$TMPROOT/continuation-degraded-no-ballot-reason"
@@ -454,7 +454,7 @@ LOOP_STATUS=zero-findings-degraded-panel
 REASON=zero-findings-degraded-panel
 EOF
 cont_out=$(run_continuation "$DDEG_NEG" false)
-printf '%s\n' "$cont_out" | grep -q '^PLAN_REVIEW_CONTINUE=false$' || fail 'zero-findings-degraded-panel without ballot-items-lost should stop'
+grep -q '^PLAN_REVIEW_CONTINUE=false$' <<< "$cont_out" || fail 'zero-findings-degraded-panel without ballot-items-lost should stop'
 
 echo "=== continuation helper ignores stale degraded flag after successful retally ==="
 DDEG_STALE="$TMPROOT/continuation-degraded-stale-retally"
@@ -467,8 +467,8 @@ TALLY_PLAN_REVIEW_STATUS=ok
 LOOP_STATUS=complete
 EOF
 cont_out=$(run_continuation "$DDEG_STALE" false)
-printf '%s\n' "$cont_out" | grep -q '^PLAN_REVIEW_CONTINUE=false$' || fail 'successful retally stale degraded should stop'
-printf '%s\n' "$cont_out" | grep -q '^DEGRADED_PANEL=0$' || fail 'successful retally should clear degraded output'
+grep -q '^PLAN_REVIEW_CONTINUE=false$' <<< "$cont_out" || fail 'successful retally stale degraded should stop'
+grep -q '^DEGRADED_PANEL=0$' <<< "$cont_out" || fail 'successful retally should clear degraded output'
 
 echo "=== chained continuation launches second review and preserves round-1 artifacts ==="
 DCHAIN="$TMPROOT/continuation-chain"
@@ -499,9 +499,9 @@ cat >"$DCHAIN/accepted-plan-findings.md" <<'EOF'
 - **Concern**: second review needed
 EOF
 cont_out=$(run_continuation "$DCHAIN" false)
-printf '%s\n' "$cont_out" | grep -q '^PLAN_REVIEW_CONTINUE=true$' || fail 'chain first continuation should continue'
+grep -q '^PLAN_REVIEW_CONTINUE=true$' <<< "$cont_out" || fail 'chain first continuation should continue'
 state_out=$(CLAUDE_PLUGIN_ROOT="$ROOT" "$CLI" plan-review step3-state --design-tmpdir "$DCHAIN" --auto-continuation-entry)
-printf '%s\n' "$state_out" | grep -q '^STEP3_STATE=auto-continuation-entry$' || fail 'chain auto-continuation state missing'
+grep -q '^STEP3_STATE=auto-continuation-entry$' <<< "$state_out" || fail 'chain auto-continuation state missing'
 printf 'round1 applied plan\n' >"$DCHAIN/plan-after-round-1.txt"
 run_driver "$DCHAIN" "$chain_stub" >/dev/null
 [[ "$(cat "$DCHAIN/review-round-count.txt")" == "2" ]] || fail 'chain second review should consume round 2'

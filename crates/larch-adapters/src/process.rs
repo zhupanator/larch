@@ -32,7 +32,7 @@ use std::{
     path::Path,
     process::{ExitStatus, Stdio},
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, PoisonError,
         atomic::{AtomicUsize, Ordering},
     },
     time::Duration,
@@ -1209,6 +1209,22 @@ fn is_version_line(line: &str) -> bool {
         && !names_version(note)
 }
 
+/// Start `command` while no other thread of this process starts one.
+///
+/// macOS can't open a pipe that programs don't inherit: the standard library
+/// opens it and then marks it. A program that another thread starts in between
+/// keeps the pipe for its whole life. This one's output then has no end until
+/// that program ends, and even `spawn` can wait for it, where no time limit and
+/// no cancellation reaches. Linux marks the pipe as it opens it and needs no
+/// lock, but has it too, so that both behave alike.
+///
+/// The lock covers the start alone: whoever holds it waits for nothing else.
+fn start(command: &mut Command) -> io::Result<Child> {
+    static STARTING: Mutex<()> = Mutex::new(());
+    let _alone = STARTING.lock().unwrap_or_else(PoisonError::into_inner);
+    command.spawn() // lint-subprocess-via-runner: ok shared process runner is the sole product owner
+}
+
 fn spawn_child(request: &ProcessRequest, launch: &PreparedLaunch) -> io::Result<OwnedChild> {
     let mut command = Command::new(launched_executable(request, launch));
     let mut arguments: Vec<OsString> = launched_arguments(request, launch).to_vec();
@@ -1225,7 +1241,7 @@ fn spawn_child(request: &ProcessRequest, launch: &PreparedLaunch) -> io::Result<
     apply_account(&mut command, launch);
     #[cfg(unix)]
     command.process_group(0);
-    let child = command.spawn()?; // lint-subprocess-via-runner: ok shared process runner is the sole product owner
+    let child = start(&mut command)?;
     OwnedChild::new(child)
 }
 
@@ -1249,7 +1265,7 @@ fn spawn_child_with_files(
     apply_account(&mut command, launch);
     #[cfg(unix)]
     command.process_group(0);
-    let child = command.spawn()?; // lint-subprocess-via-runner: ok shared process runner is the sole product owner
+    let child = start(&mut command)?;
     OwnedChild::new(child)
 }
 
@@ -1309,7 +1325,7 @@ fn spawn_release_cargo(
         .kill_on_drop(true);
     #[cfg(unix)]
     command.process_group(0);
-    let child = command.spawn()?; // lint-subprocess-via-runner: ok shared process runner is the sole product owner
+    let child = start(&mut command)?;
     OwnedChild::new(child)
 }
 
@@ -1382,7 +1398,7 @@ pub fn spawn_sign_in(
         .kill_on_drop(true);
     #[cfg(unix)]
     command.process_group(0);
-    let mut child = command.spawn()?; // lint-subprocess-via-runner: ok shared process runner is the sole product owner
+    let mut child = start(&mut command)?;
     let id = child.id().ok_or(io::ErrorKind::NotFound)?;
     Ok(SignInChild {
         id,
@@ -1469,7 +1485,15 @@ fn apply_account(command: &mut Command, launch: &PreparedLaunch) {
     }
 }
 
+#[allow(unexpected_cfgs)] // `cargo llvm-cov` supplies the coverage-only test cfg.
 fn inherit_environment(command: &mut Command, request: &ProcessRequest) {
+    // Without it a larch started by larch writes a profile of its own into its
+    // working directory, and what it ran counts for nothing.
+    if cfg!(coverage)
+        && let Some(profile) = env::var_os(larch_env::LLVM_PROFILE_FILE)
+    {
+        command.env(larch_env::LLVM_PROFILE_FILE, profile);
+    }
     for key in ChildEnvironment::production() {
         if let Some(value) = env::var_os(key.name()) {
             command.env(key.name(), value);
@@ -2235,6 +2259,82 @@ mod tests {
         }
     }
 
+    /// Each child names its open files. With another's pipe it names more than
+    /// the first, which started alone.
+    ///
+    /// It runs in a process of its own, where no other test opens a pipe or
+    /// starts a program past the runner.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn programs_started_at_once_do_not_inherit_each_others_pipes() {
+        const ALONE: &str = "LARCH_TEST_STARTS_ALONE";
+        const THREADS: usize = 16;
+        const ROUNDS: usize = 8;
+        let Some(ran) = std::env::var_os(ALONE) else {
+            let temp = tempfile::tempdir().expect("temp");
+            let ran = temp.path().join("ran");
+            let name = std::thread::current().name().expect("name").to_owned();
+            let status = std::process::Command::new(std::env::current_exe().expect("test binary")) // lint-subprocess-via-runner: ok test-only child, in which no other test starts a program
+                .args(["--exact", &name, "--nocapture"])
+                .env(ALONE, &ran)
+                .status()
+                .expect("a process of its own");
+            assert!(status.success(), "{status}");
+            assert!(ran.exists(), "no test {name} ran");
+            return;
+        };
+        let runtime = LarchRuntime::new().expect("runtime");
+        let open_files = || {
+            runtime.block_on(async {
+                let mut command = Command::new("/bin/sh"); // lint-subprocess-via-runner: ok the runner's own start is under test
+                command
+                    .args(["-c", "echo /dev/fd/*"])
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped());
+                let output = start(&mut command)?.wait_with_output().await?;
+                Ok::<_, io::Error>(String::from_utf8_lossy(&output.stdout).into_owned())
+            })
+        };
+        let own = open_files().expect("a child that starts alone");
+        for stream in ["/dev/fd/0", "/dev/fd/1", "/dev/fd/2"] {
+            assert!(own.split_whitespace().any(|file| file == stream), "{own}");
+        }
+        let at_once = std::sync::Barrier::new(THREADS);
+        // A child that fails is judged after the last round: the other threads
+        // wait for this one at the start of each.
+        let seen: Vec<io::Result<String>> = std::thread::scope(|scope| {
+            let threads: Vec<_> = (0..THREADS)
+                .map(|_| {
+                    scope.spawn(|| {
+                        (0..ROUNDS)
+                            .map(|_| {
+                                at_once.wait();
+                                open_files()
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                })
+                .collect();
+            threads
+                .into_iter()
+                .flat_map(|thread| thread.join().expect("thread"))
+                .collect()
+        });
+        assert_eq!(seen.len(), THREADS * ROUNDS);
+        let foreign: Vec<_> = seen
+            .iter()
+            .filter(|files| files.as_ref().ok() != Some(&own))
+            .collect();
+        assert!(
+            foreign.is_empty(),
+            "{} of {}: {foreign:?}",
+            foreign.len(),
+            seen.len()
+        );
+        std::fs::write(ran, "").expect("ran");
+    }
+
     /// Run `recipe` by `make` in `place`, its output going to sinks.
     #[cfg(unix)]
     fn sunk<C: larch_core::ProcessCancellation>(
@@ -2438,6 +2538,30 @@ mod tests {
         assert!(!inherited.contains(&"GOOGLE_APPLICATION_CREDENTIALS"));
         assert!(!inherited.contains(&"OPENAI_API_KEY"));
         assert!(!inherited.contains(&"CURSOR_CONFIG_DIR"));
+    }
+
+    #[test]
+    #[allow(unexpected_cfgs)] // `cargo llvm-cov` supplies the coverage-only test cfg.
+    fn only_a_build_for_coverage_tells_a_child_where_profiles_go() {
+        let program = ExternalProgram::HostUtility(HostUtilityProgram::Lsof);
+        let request = ProcessRequest::new(
+            program,
+            [""; 0],
+            "/".into(),
+            Duration::from_secs(1),
+            Duration::from_secs(1),
+            NonZeroUsize::MIN,
+        )
+        .expect("request");
+        let mut command = Command::new("never started"); // lint-subprocess-via-runner: ok test only reads the environment that a child would get
+        inherit_environment(&mut command, &request);
+        let given = command
+            .as_std()
+            .get_envs()
+            .find(|(name, _)| *name == larch_env::LLVM_PROFILE_FILE)
+            .and_then(|(_, value)| value.map(OsStr::to_owned));
+        let own = env::var_os(larch_env::LLVM_PROFILE_FILE);
+        assert_eq!(given, own.filter(|_| cfg!(coverage)));
     }
 
     #[test]

@@ -346,6 +346,8 @@ An ordinary Cursor sign-in is in the system's keychain, and larch never takes it
 
 **Adding and removing.** `larch-accounts setup` adds accounts and never drops one. `larch-accounts remove <label>` takes an account out of the file and deletes its `claude-<label>` command if you haven't changed it. Directories, logins, other settings and the installation stay. Removal and replacement are refused while the loop of an `/implement-epic` run works under the account, or while an `/audit-epic-run` audit calls a reviewer under it. Other skills aren't checked, so end a review under that account first. They are refused too if the account's entry changed after you were asked.
 
+**In your home directory**, the command `claude-<label>` of an account with its own directory doesn't start. [Why, and what to do about an install made there](#an-install-for-your-home-directory).
+
 **After an interruption**, run the same command again. It goes on where it stopped and repeats no finished sign-in. `larch-accounts cancel` ends the operation, stops a sign-in that still runs, and writes nothing to the accounts file. A login whose repair had begun stays refused until it is repaired.
 
 **What is shared.** Every account uses the plugins, marketplaces, plugin caches and larch's plugin data under `~/.claude/plugins`. Other marketplaces and plugins you installed are in that directory too. Sessions, settings, permissions, instructions, hooks of your own and logins stay in each account's own directory. A new Claude directory gets settings that enable larch and nothing else.
@@ -437,10 +439,10 @@ Run the `/upgrade-larch` skill in your `claude` session. It verifies the exact
 immutable stable release before refreshing plugin metadata. It then resolves
 the new cache root from `claude plugin list --json`, installs that root's
 release-matched executable, and verifies matching plugin and binary versions.
-The upgrade reads and moves the user-scope install only. Any clone that enables
-larch in its `.claude/settings.json`, including the one you upgrade from, keeps
-its own project-scope entry pinned to the version current when that clone was
-first opened. `/upgrade-larch` ignores those entries and does not refresh them.
+Any clone that enables larch in its `.claude/settings.json` has an install of its
+own, of project or local scope. Once the install for your user is verified, the
+upgrade moves those too, and reads the list again to prove it. See
+[Every other install](#every-other-install).
 A failure leaves the prior cache root untouched and safe for the running
 session. If the executable cannot be installed after Claude has already
 switched to the new version, the driver moves the active version back to the
@@ -453,7 +455,7 @@ shot:
 CLAUDE_PLUGIN_ROOT=<new-cache-root> CLAUDE_PLUGIN_DATA=<absolute-dir> <new-cache-root>/scripts/larch.sh --version
 ```
 
-One upgrade serves every account: run it from any of them, once. A second one started meanwhile waits for the first, and installs nothing again if the first installed that release. If another plugin's entry, or a project's entry of larch, changed while the install ran, a failed upgrade leaves the registry as it is, so that change isn't lost, and prints the repair command. The `claude-<label>` and `larch-accounts` commands name no release and need no update.
+One upgrade serves every account: run it from any of them, once. A second one started meanwhile waits for the first, and installs nothing again if the first installed that release. If another plugin's entry, or a project's entry of larch, changed while the install ran, a failed upgrade leaves the registry as it is, so that change isn't lost, and prints the repair command. The upgrade also has `claude-<label>` commands of an earlier larch [refuse your home directory](#an-install-for-your-home-directory). One that you changed is left alone and named.
 
 Restart every open Claude Code session, under any account, after a successful install or marketplace repair.
 The first upgrade from the old sparse GitHub marketplace registration replaces
@@ -479,6 +481,37 @@ A run started by a larch that kept no installation record goes on with the
 release it was started by, when the epic's cost records name it and the plugin
 cache still holds it, with the executable that release published. Otherwise it resumes the same way. See
 [The installation a run keeps](implement-epic.md#the-installation-a-run-keeps).
+
+### Every other install
+
+`/upgrade-larch`, and the local install of `/release`, list each other install with its scope, its directory, and its old and new version. That covers:
+
+- Project and local scope, in the directory each was made for.
+- The plugin registry of another account, when it has its own. It gets one when `claude` is started with `CLAUDE_CONFIG_DIR` but without the account's `claude-<label>` command. larch looks in the accounts of `larch.toml` and in the session's own `CLAUDE_CONFIG_DIR`. It can't find the registry of any other directory. It doesn't install larch's executable in that registry; a warning names the release's directory. Until it is installed, larch's hooks refuse edits and commands in sessions that use that registry. Install it in a terminal outside Claude Code, with the release directory that the warning names as `<new-cache-root>` in the command [above](#upgrade), and `plugins/data/larch-larch-local` in that account's configuration directory as `<absolute-dir>`. Check that directory first: neither it nor its `scripts`, `.claude-plugin` and `bin` may be a link, nor `scripts/larch.sh` and `.claude-plugin/plugin.json` in them, and the version in `plugin.json` must be the new one. If `bin/larch` is there as a link or as anything else than a file, move it away first.
+
+The release that is running does the upgrade. One up to 61.3.0 moves only the install for your user, so run `/upgrade-larch` once more after it, in a new session.
+
+What larch leaves to you ends the output as a `Warning:`, with the command to run where there is one. The install for your user is upgraded all the same. larch never does these things:
+
+- Create the directory of an install that is gone.
+- Change an install of managed scope.
+- Edit a project's settings, also when they name an old marketplace URL. The section on moving from the old repository, below, says how to change it.
+
+### An install for your home directory
+
+In your home directory, `~/.claude/settings.json` is also the settings file of a project. When another account's session starts there, Claude Code installs larch a second time, for that "project". Permissions and plugin changes saved in such a session go to the default account's settings.
+
+So `claude-<label>` refuses to start there when its account has its own directory. Start it in another folder; any folder below your home is fine. Nothing stops plain `claude` with `CLAUDE_CONFIG_DIR` set there, or `/cd ~` in a running session of such an account. Avoid both.
+
+`/status` and `/upgrade-larch` name such an install. Remove it in a terminal. The second command enables larch for your user again, because the first one turns it off in the file both share:
+
+```bash
+cd ~ &&
+env -u CLAUDE_CONFIG_DIR -u CLAUDE_CODE_PLUGIN_CACHE_DIR claude plugin uninstall larch@larch-local --scope project &&
+env -u CLAUDE_CONFIG_DIR -u CLAUDE_CODE_PLUGIN_CACHE_DIR claude plugin enable larch@larch-local --scope user
+```
+
+For an install of local scope, or one in another account's plugin registry, the printed command differs. Use that one.
 
 ### Local patched copies
 
@@ -593,9 +626,9 @@ claude plugin install larch@larch-local --scope user
 
 Then run the procedure under [Install](#install) again, which installs and
 verifies the executable. Restart Claude Code, and run `/status` to verify the
-installed version. Project-scope registrations remain under each project's
-control; update their marketplace URL and plugin pin separately when ready.
-Subsequent user-scope upgrades use `/upgrade-larch` as usual.
+installed version. The marketplace URL in a project's settings remains under that
+project's control; change it separately when ready.
+Subsequent upgrades use `/upgrade-larch` as usual.
 
 ### Repairing stale marketplace metadata
 

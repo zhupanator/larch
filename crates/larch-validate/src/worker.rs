@@ -18,6 +18,7 @@ use crate::publish::closed;
 use crate::queue::{Queue, Request, write_whole};
 use crate::report;
 use crate::run::{End, Failure, Report, Run, is_its_own, memory_kib};
+use crate::sets::{Tests, left_out};
 use crate::suite::{Suite, Unlisted};
 
 /// Exists while the machine is not fit for a validation, with the reason.
@@ -25,6 +26,10 @@ const HOLD: &str = "hold";
 /// What failed besides the check that `status` names, for who waits here.
 pub const FAILED_TOO: &str = "failed-too";
 const SIGN_OF_LIFE_S: u64 = 300;
+
+/// Begins a line after a result, before the commit that it is of: a request
+/// can have been for another one first.
+pub const JUDGED: &str = "judged ";
 
 /// Each name with its file's number and the time of its last change, or neither
 /// if it is not there.
@@ -34,6 +39,8 @@ pub struct Settings {
     pub threads: u32,
     /// A measurement runs in full whatever receipt there is.
     pub measure: bool,
+    /// Its receipt names them.
+    pub tests: Tests,
     pub memory_limit_kib: u64,
 }
 
@@ -57,6 +64,17 @@ pub enum Stop {
     /// A check was broken off or lacked something, which says nothing about the
     /// code either. Nothing has to wait for the memory.
     Broken(String),
+    /// Its asker went on to a later commit before the turn came.
+    OnAnother(String),
+}
+
+/// What a worker did.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Worked {
+    /// The request has its result.
+    Ended,
+    /// Nothing: the request has this identity now, which needs another worker.
+    OnAnother(String),
 }
 
 impl From<String> for Stop {
@@ -82,9 +100,10 @@ fn hold(host: &dyn Host, queue: &Queue, limit_kib: u64) -> Result<Option<String>
 
 impl Worker<'_> {
     /// Do the request and write its status. The text is what a waiter prints.
-    pub fn work(&self) -> Result<(), String> {
+    pub fn work(&self) -> Result<Worked, String> {
         let mut found = None;
         let status = match self.validate(&mut found) {
+            Err(Stop::OnAnother(identity)) => return Ok(Worked::OnAnother(identity)),
             Ok(how) => format!("PASS {how}\n"),
             Err(Stop::Failed(why)) => format!("FAIL {why}\n"),
             Err(Stop::Machine(why) | Stop::Broken(why)) => format!("MACHINE {why}\n"),
@@ -99,7 +118,9 @@ impl Worker<'_> {
         }
         self.progress(status.lines().next().unwrap_or_default());
         let line = found.map_or_else(String::new, |line| format!("{line}\n"));
-        self.request.end(&format!("{status}{line}"))?;
+        let commit = &self.wanted.commit;
+        self.request
+            .end(&format!("{status}{JUDGED}{commit}\n{line}"))?;
         if !line.is_empty()
             && let Err(why) = fsevents::keep(self.host, self.queue, &self.request, line.trim_end())
         {
@@ -113,7 +134,7 @@ impl Worker<'_> {
                 Err(why) => self.progress(&format!("removed no old receipts: {why}")),
             }
         }
-        Ok(())
+        Ok(Worked::Ended)
     }
 
     /// Start the check of each pull request that an asker named, once the code
@@ -149,7 +170,6 @@ impl Worker<'_> {
 
     /// `found` gets what is seen of `fseventsd` before the checks.
     fn validate(&self, found: &mut Option<Result<Look, String>>) -> Result<String, Stop> {
-        self.unchanged()?;
         let mut paused = 0;
         self.wait_for_turn(&mut paused)?;
         let look = fsevents::look(self.host);
@@ -179,11 +199,14 @@ impl Worker<'_> {
         let before = self.stamps()?;
         self.unchanged()?;
         if !self.settings.measure
-            && let Some(commit) = self.git().receipt(&self.wanted.tree)?
+            && let Some(commit) = self.git().receipt(&self.wanted.tree, self.settings.tests)?
         {
             // The receipt covers the tree, not the commits on the way to it.
             self.of_the_commit(self.steps(&self.secret_scans()?), &before)?;
-            return Ok(format!("the receipt of {commit} covers this tree"));
+            let tests = self.settings.tests.name();
+            return Ok(format!(
+                "the receipt of {commit} covers this tree with TESTS={tests}"
+            ));
         }
         let started = self.host.now();
         self.of_the_commit(self.all_checks(), &before)?;
@@ -192,10 +215,11 @@ impl Worker<'_> {
             &self.queue.root.join("last-run-seconds"),
             &seconds.to_string(),
         )?;
-        let commit = self.git().publish(&self.wanted)?;
+        let commit = self.git().publish(&self.wanted, self.settings.tests)?;
         Ok(format!(
-            "in {} s, with a receipt at {commit}",
-            self.host.now().saturating_sub(began)
+            "in {} s with TESTS={}, with a receipt at {commit}",
+            self.host.now().saturating_sub(began),
+            self.settings.tests.name()
         ))
     }
 
@@ -214,8 +238,8 @@ impl Worker<'_> {
     /// changed or renamed, with the directories of these files, where a new file
     /// would show. No check changes one, so another value is an edit, also one
     /// that was taken back since. The top directory and those with a `Cargo.toml`
-    /// are left out: builds write into the first, and the tests of a package run
-    /// in the others and leave coverage profiles there.
+    /// are left out: builds write into the first, and `old-profiles` removes the
+    /// coverage profiles that earlier runs left in the others.
     fn stamps(&self) -> Result<Stamps, String> {
         let files = self.git().files()?;
         let mut names: BTreeSet<PathBuf> = files.into_iter().map(PathBuf::from).collect();
@@ -279,9 +303,11 @@ impl Worker<'_> {
             }
             _ => String::new(),
         };
+        let commit = &self.wanted.commit;
+        let tests = self.settings.tests;
+        let (wait, again) = (tests.call("validate-wait"), tests.call("validate"));
         Err(Stop::Failed(format!(
-            "the checkout was edited during the validation, so nothing is known of {}. Leave it alone until `make validate-wait` has answered, and run `make validate` again: {why}{also}",
-            self.wanted.commit
+            "the checkout was edited during the validation, so nothing is known of {commit}. Leave it alone until `{wait}` has answered, and run `{again}` again: {why}{also}"
         )))
     }
 
@@ -301,7 +327,14 @@ impl Worker<'_> {
                 children::stop(self.host, &request.directory)?;
             }
             if mine {
-                break;
+                match self.queue.begin(&self.request)? {
+                    Some(identity) if identity == self.request.identity => break,
+                    Some(identity) => {
+                        self.progress("goes on with a later commit");
+                        return Err(Stop::OnAnother(identity));
+                    }
+                    None => continue,
+                }
             }
             self.sign_of_life("still waiting for its turn");
             self.host.sleep(Duration::from_secs(2));
@@ -393,6 +426,7 @@ impl Worker<'_> {
 
     fn steps(&self, steps: &[Step]) -> Result<(), Stop> {
         let steps: Result<Vec<Step>, String> = steps.iter().map(closed).collect();
+        let left_out = left_out(self.settings.tests)?;
         let run = Run {
             host: self.host,
             directory: &self.request.directory,
@@ -405,13 +439,14 @@ impl Worker<'_> {
                     root: &self.root,
                     built: &self.request.path(BUILT),
                     threads: self.settings.threads,
+                    left_out: &left_out,
                 }
                 .programs(list)?
                 .iter()
                 .map(|program| closed(program).map_err(Unlisted::from))
                 .collect()
             },
-            threads: self.settings.threads,
+            places: self.settings.threads,
             goes_on: &|running| {
                 self.sign_of_life(&format!("still running: {running}"));
                 true
@@ -447,7 +482,7 @@ impl Worker<'_> {
                 }
             }
             Some(Stop::Failed(why) | Stop::Broken(why)) => self.progress(&why),
-            None => {}
+            None | Some(Stop::OnAnother(_)) => {}
         }
         if failures.is_empty() {
             // Another attempt would run beside what is left of this one.
@@ -621,7 +656,7 @@ mod tests {
                     .to_owned(),
                 _ if line.contains("refs/heads/main") => format!("{COMMIT}\trefs/heads/main"),
                 _ if line.starts_with("git ls-remote") && pushed.get() => {
-                    format!("{COMMIT}\trefs/larch-validated/v1/{TREE}\n")
+                    format!("{COMMIT}\trefs/larch-validated/v1-all/{TREE}\n")
                 }
                 _ if line.ends_with("^{tree}") => TREE.to_owned(),
                 _ if line.starts_with("git rev-parse") => COMMIT.to_owned(),
@@ -640,8 +675,8 @@ mod tests {
         }
     }
 
-    fn result(scene: &Scene, measure: bool) -> String {
-        let worker = Worker {
+    fn worker(scene: &Scene, measure: bool) -> Worker<'_> {
+        Worker {
             host: &scene.host,
             queue: &scene.queue,
             request: scene.request.clone(),
@@ -653,11 +688,15 @@ mod tests {
             settings: Settings {
                 threads: TEST_THREADS,
                 measure,
+                tests: Tests::All,
                 memory_limit_kib: MEMORY_LIMIT_KIB,
             },
             signs: Cell::new((0, 0)),
-        };
-        worker.work().expect("a result");
+        }
+    }
+
+    fn result(scene: &Scene, measure: bool) -> String {
+        worker(scene, measure).work().expect("a result");
         scene.request.status().expect("a status")
     }
 
@@ -681,6 +720,22 @@ mod tests {
         };
         assert_eq!(of("gitleaks detect --source .", &format!("..{COMMIT}")), 2);
         assert_eq!(of("git archive \"$2\"", COMMIT), 2);
+    }
+
+    #[test]
+    fn a_request_whose_asker_went_on_leaves_the_later_commit_to_another_worker() {
+        let scene = scene(false, "");
+        fs::write(scene.request.path("askers/1"), "mine").expect("an asker");
+        fs::write(scene.request.path("wanted"), "later").expect("a later commit");
+        assert_eq!(
+            worker(&scene, false).work(),
+            Ok(Worked::OnAnother("later".to_owned()))
+        );
+        assert_eq!(scene.request.status(), None);
+        assert!(!scene.host.was_asked("gitleaks"));
+        // It keeps its turn, and no third commit takes it.
+        assert!(scene.request.path("began").exists());
+        assert_eq!(scene.queue.renewed("mine", "third"), Ok(None));
     }
 
     #[test]

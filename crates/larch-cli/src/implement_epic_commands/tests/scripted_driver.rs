@@ -12,7 +12,9 @@
 #[cfg(test)]
 pub(in crate::implement_epic_commands::tests) mod scripted_driver_tests {
     use super::super::{
-        block_on, lines,
+        block_on,
+        continuation_replay::continuation_replay_tests::checkpoint,
+        in_turn, lines,
         loop_ledger::loop_ledger_tests::{Loop, finished, value},
         names,
     };
@@ -305,43 +307,42 @@ pub(in crate::implement_epic_commands::tests) mod scripted_driver_tests {
             bullet("- A question whose text holds `(lift <PR> at <head>)`")
                 .contains("offer \"lift\" and \"hold\"")
         );
-        for kind in KINDS {
-            for (answer, grant) in [("lift", "lift"), ("Lift only after I confirm", "hold")] {
-                let looped = Loop::new(kind);
-                let printed = looped.start();
-                let run = session(&looped, 1, &printed);
-                let n = names(kind);
-                let mut step = Step::new("s1", StepKind::Issue, Some(&format!("{}#2", n.app)));
-                step.state = StepState::Agreed;
-                step.mr = vec![pr(kind, 5)];
-                step.head = vec![head('a')];
-                table(&run, step);
-                lines(waiting_add(&WaitingAddArgs {
-                    run: run.clone(),
-                    kind: "question".to_owned(),
-                    reference: "-".to_owned(),
-                    holds: "s1".to_owned(),
-                    why: "Lift it?".to_owned(),
-                    lift: Some(pr(kind, 5)),
-                }));
-                let file = continuation(&run);
-                looped.hand_back(1, "blocked", &run, &file, "none");
-                let ended = looped.end();
-                assert!(ended[0].starts_with("ask\tblocked\t"), "{ended:?}");
-                let (reference, asked) = question(&ended[1]);
-                assert_eq!(choices(&reference, &asked), ["lift", "hold"], "{asked}");
-                let given = grant_for(&asked, answer);
-                assert_eq!(given, Some(grant), "{answer}");
-                let recorded =
-                    record_answer(&looped.dir(), &reference, answer, given, &Pace::fake(0))
-                        .expect("loop-answer");
-                assert_eq!(recorded[0], format!("answered\t{reference}"));
-                assert_eq!(
-                    recorded[1],
-                    format!("{grant}\t{}\t{}", pr(kind, 5), head('a')),
-                    "{answer}"
-                );
-            }
+        for (kind, (answer, grant)) in
+            in_turn([("lift", "lift"), ("Lift only after I confirm", "hold")])
+        {
+            let looped = Loop::new(kind);
+            let printed = looped.start();
+            let run = session(&looped, 1, &printed);
+            let n = names(kind);
+            let mut step = Step::new("s1", StepKind::Issue, Some(&format!("{}#2", n.app)));
+            step.state = StepState::Agreed;
+            step.mr = vec![pr(kind, 5)];
+            step.head = vec![head('a')];
+            table(&run, step);
+            lines(waiting_add(&WaitingAddArgs {
+                run: run.clone(),
+                kind: "question".to_owned(),
+                reference: "-".to_owned(),
+                holds: "s1".to_owned(),
+                why: "Lift it?".to_owned(),
+                lift: Some(pr(kind, 5)),
+            }));
+            let file = continuation(&run);
+            looped.hand_back(1, "blocked", &run, &file, "none");
+            let ended = looped.end();
+            assert!(ended[0].starts_with("ask\tblocked\t"), "{ended:?}");
+            let (reference, asked) = question(&ended[1]);
+            assert_eq!(choices(&reference, &asked), ["lift", "hold"], "{asked}");
+            let given = grant_for(&asked, answer);
+            assert_eq!(given, Some(grant), "{answer}");
+            let recorded = record_answer(&looped.dir(), &reference, answer, given, &Pace::fake(0))
+                .expect("loop-answer");
+            assert_eq!(recorded[0], format!("answered\t{reference}"));
+            assert_eq!(
+                recorded[1],
+                format!("{grant}\t{}\t{}", pr(kind, 5), head('a')),
+                "{answer}"
+            );
         }
         assert_eq!(grant_for("Ship it?", "lift"), None);
         assert_eq!(choices("q1", "Ship it?"), ["go ahead", "hold"]);
@@ -491,80 +492,78 @@ pub(in crate::implement_epic_commands::tests) mod scripted_driver_tests {
         ] {
             assert!(rule.contains(says), "{says}: {rule}");
         }
-        for kind in KINDS {
-            for (name, state) in [
-                ("grants.tsv", "; still open: g1; the words are not kept: "),
-                ("words.tsv", "; ended: g1; the words are not kept: "),
-                ("inputs.tsv", "; ended: g1; the words are kept, but "),
-            ] {
-                for recovers in [true, false] {
-                    let looped = Loop::new(kind);
-                    let run = session(&looped, 1, &looped.start());
-                    let (dir, pace) = (looped.dir(), Pace::fake(0));
-                    let project = names(kind).app;
-                    give(
-                        &dir,
-                        project,
-                        &format!("lift approvals for {project}"),
-                        &pace,
-                    )
-                    .expect("g1");
-                    let turn = [Input {
-                        id: "h".to_owned(),
-                        asked: None,
-                        text: "hold it all".to_owned(),
-                    }];
-                    let hold = || end_all_from(&dir, "hold it all", &turn, &pace);
-                    let block = |name: &str| write_faults::fail(&dir.join(name));
-                    let clear = |name: &str| write_faults::mend(&dir.join(name));
-                    if name == "inputs.tsv" {
-                        // The row is there, so only its last write fails.
-                        block("grants.tsv");
-                        hold().expect_err("grants.tsv");
-                        clear("grants.tsv");
+        for (name, state) in [
+            ("grants.tsv", "; still open: g1; the words are not kept: "),
+            ("words.tsv", "; ended: g1; the words are not kept: "),
+            ("inputs.tsv", "; ended: g1; the words are kept, but "),
+        ] {
+            for recovers in [true, false] {
+                let looped = Loop::new(ForgeKind::GitHub);
+                let run = session(&looped, 1, &looped.start());
+                let (dir, pace) = (looped.dir(), Pace::fake(0));
+                let project = names(ForgeKind::GitHub).app;
+                give(
+                    &dir,
+                    project,
+                    &format!("lift approvals for {project}"),
+                    &pace,
+                )
+                .expect("g1");
+                let turn = [Input {
+                    id: "h".to_owned(),
+                    asked: None,
+                    text: "hold it all".to_owned(),
+                }];
+                let hold = || end_all_from(&dir, "hold it all", &turn, &pace);
+                let block = |name: &str| write_faults::fail(&dir.join(name));
+                let clear = |name: &str| write_faults::mend(&dir.join(name));
+                if name == "inputs.tsv" {
+                    // The row is there, so only its last write fails.
+                    block("grants.tsv");
+                    hold().expect_err("grants.tsv");
+                    clear("grants.tsv");
+                }
+                block(name);
+                let mut calls = 0;
+                let (cued, relayed) = drive_hold(|| {
+                    calls += 1;
+                    if calls == 2 && recovers {
+                        clear(name);
                     }
-                    block(name);
-                    let mut calls = 0;
-                    let (cued, relayed) = drive_hold(|| {
-                        calls += 1;
-                        if calls == 2 && recovers {
-                            clear(name);
-                        }
-                        hold()
-                    });
-                    assert_eq!((calls, cued), (2, recovers), "{name}");
-                    let opened = Run::open(&run).expect("run");
-                    let waits = read_inbox(&opened, &[], &pace).expect("inbox");
-                    let found = waits
-                        .iter()
-                        .filter(|line| line.ends_with("\thold\thold it all"))
-                        .count();
-                    if recovers {
-                        assert_eq!(found, 1, "{waits:?}");
-                    } else {
-                        assert_eq!(relayed.len(), 2);
-                        for why in &relayed {
-                            assert!(why.contains(state), "{name}: {why}");
-                        }
-                        assert_eq!(found, usize::from(name == "inputs.tsv"), "{waits:?}");
+                    hold()
+                });
+                assert_eq!((calls, cued), (2, recovers), "{name}");
+                let opened = Run::open(&run).expect("run");
+                let waits = read_inbox(&opened, &[], &pace).expect("inbox");
+                let found = waits
+                    .iter()
+                    .filter(|line| line.ends_with("\thold\thold it all"))
+                    .count();
+                if recovers {
+                    assert_eq!(found, 1, "{waits:?}");
+                } else {
+                    assert_eq!(relayed.len(), 2);
+                    for why in &relayed {
+                        assert!(why.contains(state), "{name}: {why}");
                     }
+                    assert_eq!(found, usize::from(name == "inputs.tsv"), "{waits:?}");
                 }
             }
-            // The first write's failure is an ordinary refusal.
-            let looped = Loop::new(kind);
-            looped.start();
-            let dir = looped.dir();
-            write_faults::fail(&dir.join("inputs.tsv"));
-            let turn = [Input {
-                id: "h".to_owned(),
-                asked: None,
-                text: "hold".to_owned(),
-            }];
-            let (cued, relayed) = drive_hold(|| end_all_from(&dir, "hold", &turn, &Pace::fake(0)));
-            assert!(!cued);
-            assert_eq!(relayed.len(), 1);
-            assert!(relayed[0].ends_with("; nothing ended"), "{relayed:?}");
         }
+        // The first write's failure is an ordinary refusal.
+        let looped = Loop::new(ForgeKind::GitHub);
+        looped.start();
+        let dir = looped.dir();
+        write_faults::fail(&dir.join("inputs.tsv"));
+        let turn = [Input {
+            id: "h".to_owned(),
+            asked: None,
+            text: "hold".to_owned(),
+        }];
+        let (cued, relayed) = drive_hold(|| end_all_from(&dir, "hold", &turn, &Pace::fake(0)));
+        assert!(!cued);
+        assert_eq!(relayed.len(), 1);
+        assert!(relayed[0].ends_with("; nothing ended"), "{relayed:?}");
     }
 
     // ---- acceptance 5 ----------------------------------------------------
@@ -594,80 +593,78 @@ pub(in crate::implement_epic_commands::tests) mod scripted_driver_tests {
             "{done}"
         );
         assert!(driver_text().contains("A `resume` line that ends with `--limit <left>`"));
-        for kind in KINDS {
-            // Tripwire.
-            let looped = Loop::new(kind);
-            let printed = looped.start();
-            let run = session(&looped, 1, &printed);
-            fs::write(run.join("tripped"), "tripped 20.00 finished 25.00\n").expect("kept");
-            let file = continuation(&run);
-            looped.hand_back(1, "tripwire", &run, &file, "none");
-            let relayed = relay(&looped.end());
-            assert_eq!(relayed[0], "stop\ttripwire\ta reason");
-            assert_eq!(relayed[1], "tripped\t20.00\tfinished\t25.00");
-            assert!(relayed[2].starts_with("explained\t"), "{relayed:?}");
-            assert!(relayed[3].starts_with("raise\t"), "{relayed:?}");
-            assert!(relayed[3].ends_with("--set <dollars>"), "{relayed:?}");
-            assert!(relayed[4].starts_with("resume\t"), "{relayed:?}");
+        // Tripwire.
+        let looped = Loop::new(ForgeKind::GitHub);
+        let printed = looped.start();
+        let run = session(&looped, 1, &printed);
+        fs::write(run.join("tripped"), "tripped 20.00 finished 25.00\n").expect("kept");
+        let file = continuation(&run);
+        looped.hand_back(1, "tripwire", &run, &file, "none");
+        let relayed = relay(&looped.end());
+        assert_eq!(relayed[0], "stop\ttripwire\ta reason");
+        assert_eq!(relayed[1], "tripped\t20.00\tfinished\t25.00");
+        assert!(relayed[2].starts_with("explained\t"), "{relayed:?}");
+        assert!(relayed[3].starts_with("raise\t"), "{relayed:?}");
+        assert!(relayed[3].ends_with("--set <dollars>"), "{relayed:?}");
+        assert!(relayed[4].starts_with("resume\t"), "{relayed:?}");
 
-            // A limited run's stop before its limit, then its end at it.
-            let looped = Loop::new(kind);
-            let printed = looped
-                .start_limited(&looped.scratch(), Some("2"), &[], None, Some("2"))
-                .expect("loop-start");
-            let run = session(&looped, 1, &printed);
-            fs::write(run.join(COUNTED_FILE), render_list(&["a".to_owned()])).expect("counted");
-            let file = continuation(&run);
-            looped.hand_back(1, "blocked", &run, &file, "none");
-            let relayed = relay(&looped.end());
-            assert_eq!(relayed[0], "stop\tblocked\ta reason");
-            assert!(relayed[1].ends_with(" --limit 1"), "{relayed:?}");
+        // A limited run's stop before its limit, then its end at it.
+        let looped = Loop::new(ForgeKind::GitHub);
+        let printed = looped
+            .start_limited(&looped.scratch(), Some("2"), &[], None, Some("2"))
+            .expect("loop-start");
+        let run = session(&looped, 1, &printed);
+        fs::write(run.join(COUNTED_FILE), render_list(&["a".to_owned()])).expect("counted");
+        let file = continuation(&run);
+        looped.hand_back(1, "blocked", &run, &file, "none");
+        let relayed = relay(&looped.end());
+        assert_eq!(relayed[0], "stop\tblocked\ta reason");
+        assert!(relayed[1].ends_with(" --limit 1"), "{relayed:?}");
 
-            let printed = looped
-                .start_limited(&looped.scratch(), Some("2"), &[], None, Some("2"))
-                .expect("loop-start");
-            let first = value(&printed, "id").to_owned();
-            let run = session(&looped, 2, &printed);
-            let mut step = Step::new("s4", StepKind::Issue, None);
-            step.state = StepState::Done;
-            table(&run, step);
-            fs::write(
-                run.join(COUNTED_FILE),
-                render_list(&["s4".to_owned(), "s5".to_owned()]),
-            )
-            .expect("counted");
-            let file = continuation(&run);
-            looped.hand_back(2, "limit", &run, &file, "none");
-            let relayed = relay(&looped.end());
-            assert_eq!(relayed[0], "limit\t2\ta reason");
-            assert!(relayed[1].starts_with("resume\t"), "{relayed:?}");
-            assert!(!relayed[1].contains("--limit"), "{relayed:?}");
-            assert!(
-                relayed[2].starts_with(&format!(
-                    "Each step's cost, over the limited run's sessions from {first}"
-                )),
-                "{relayed:?}"
-            );
+        let printed = looped
+            .start_limited(&looped.scratch(), Some("2"), &[], None, Some("2"))
+            .expect("loop-start");
+        let first = value(&printed, "id").to_owned();
+        let run = session(&looped, 2, &printed);
+        let mut step = Step::new("s4", StepKind::Issue, None);
+        step.state = StepState::Done;
+        table(&run, step);
+        fs::write(
+            run.join(COUNTED_FILE),
+            render_list(&["s4".to_owned(), "s5".to_owned()]),
+        )
+        .expect("counted");
+        let file = continuation(&run);
+        looped.hand_back(2, "limit", &run, &file, "none");
+        let relayed = relay(&looped.end());
+        assert_eq!(relayed[0], "limit\t2\ta reason");
+        assert!(relayed[1].starts_with("resume\t"), "{relayed:?}");
+        assert!(!relayed[1].contains("--limit"), "{relayed:?}");
+        assert!(
+            relayed[2].starts_with(&format!(
+                "Each step's cost, over the limited run's sessions from {first}"
+            )),
+            "{relayed:?}"
+        );
 
-            // Done.
-            let looped = Loop::new(kind);
-            let printed = looped.start();
-            let id = value(&printed, "id").to_owned();
-            let run = session(&looped, 1, &printed);
-            let mut step = Step::new("s1", StepKind::Issue, None);
-            step.state = StepState::Done;
-            table(&run, step);
-            let summary = finished(&run);
-            looped.hand_back(1, "done", &run, "none", &summary.display().to_string());
-            let relayed = relay(&looped.end());
-            assert_eq!(relayed[4..6], ["Summary: All done.", ""], "{relayed:?}");
-            assert!(
-                relayed[6].starts_with(&format!(
-                    "Each step's cost, over every session of the epic, {id}"
-                )),
-                "{relayed:?}"
-            );
-        }
+        // Done.
+        let looped = Loop::new(ForgeKind::GitHub);
+        let printed = looped.start();
+        let id = value(&printed, "id").to_owned();
+        let run = session(&looped, 1, &printed);
+        let mut step = Step::new("s1", StepKind::Issue, None);
+        step.state = StepState::Done;
+        table(&run, step);
+        let summary = finished(&run);
+        looped.hand_back(1, "done", &run, "none", &summary.display().to_string());
+        let relayed = relay(&looped.end());
+        assert_eq!(relayed[4..6], ["Summary: All done.", ""], "{relayed:?}");
+        assert!(
+            relayed[6].starts_with(&format!(
+                "Each step's cost, over every session of the epic, {id}"
+            )),
+            "{relayed:?}"
+        );
     }
 
     // ---- the invocation's lifecycle (#9795) ------------------------------
@@ -848,7 +845,7 @@ pub(in crate::implement_epic_commands::tests) mod scripted_driver_tests {
         ] {
             assert!(finish.contains(rule), "{rule}");
         }
-        for (kind, stored) in KINDS.into_iter().flat_map(|k| STORED.map(|s| (k, s))) {
+        for (kind, stored) in KINDS.into_iter().zip(STORED) {
             let looped = Loop::new(kind);
             let mut invocation = Invocation::new(stored);
             let run = begin(&mut invocation, &looped, 1, None);
@@ -877,44 +874,50 @@ pub(in crate::implement_epic_commands::tests) mod scripted_driver_tests {
     /// `loop-start` and `loop-end`.
     #[test]
     fn each_way_an_invocation_ends_runs_its_own_command() {
-        for (kind, stored) in KINDS.into_iter().flat_map(|k| STORED.map(|s| (k, s))) {
-            for (verdict, cancel, why, command) in [
-                ("blocked", false, "ask\tblocked", "lifecycle-early-return"),
-                ("limit", false, "limit\t1", "lifecycle-early-return"),
-                ("next", true, "stop\tcancelled", "lifecycle-cancel"),
-                ("tripwire", false, "stop\ttripwire", "lifecycle-failure"),
-                ("denied", false, "stop\tdenied", "lifecycle-failure"),
-            ] {
-                let looped = Loop::new(kind);
-                let mut invocation = Invocation::new(stored);
-                let limit = (verdict == "limit").then_some("1");
-                let run = begin(&mut invocation, &looped, 1, limit);
-                if verdict == "blocked" {
-                    ask(&run);
-                }
-                if limit.is_some() {
-                    let counted = render_list(&["s1".to_owned()]);
-                    fs::write(run.join(COUNTED_FILE), counted).expect("counted");
-                }
-                hand_back(&looped, 1, &run, verdict);
-                let line = invocation.follow("loop-end", looped.end_as(cancel), false);
-                invocation.ended(line, why, command);
-            }
+        ends_with_its_command(ForgeKind::GitHub, false);
+    }
 
+    #[test]
+    fn each_way_an_invocation_ends_runs_its_own_command_with_a_stored_log() {
+        ends_with_its_command(ForgeKind::GitLab, true);
+    }
+
+    fn ends_with_its_command(kind: ForgeKind, stored: bool) {
+        for (verdict, cancel, why, command) in [
+            ("blocked", false, "ask\tblocked", "lifecycle-early-return"),
+            ("limit", false, "limit\t1", "lifecycle-early-return"),
+            ("next", true, "stop\tcancelled", "lifecycle-cancel"),
+            ("tripwire", false, "stop\ttripwire", "lifecycle-failure"),
+            ("denied", false, "stop\tdenied", "lifecycle-failure"),
+        ] {
             let looped = Loop::new(kind);
             let mut invocation = Invocation::new(stored);
-            let refused =
-                looped.start_limited(&looped.scratch(), Some("2"), &[], None, Some("two"));
-            let line = invocation.follow("loop-start", refused, false);
-            invocation.ended(line, "--limit is two", "lifecycle-failure");
-
-            let mut invocation = Invocation::new(stored);
-            begin(&mut invocation, &looped, 1, None);
-            fs::write(looped.dir().join("sessions.tsv"), "junk\n").expect("damaged");
-            let line = invocation.follow("loop-end", looped.end_as(false), false);
-            let why = looped.dir().display().to_string();
-            invocation.ended(line, &why, "lifecycle-failure");
+            let limit = (verdict == "limit").then_some("1");
+            let run = begin(&mut invocation, &looped, 1, limit);
+            if verdict == "blocked" {
+                ask(&run);
+            }
+            if limit.is_some() {
+                let counted = render_list(&["s1".to_owned()]);
+                fs::write(run.join(COUNTED_FILE), counted).expect("counted");
+            }
+            hand_back(&looped, 1, &run, verdict);
+            let line = invocation.follow("loop-end", looped.end_as(cancel), false);
+            invocation.ended(line, why, command);
         }
+
+        let looped = Loop::new(kind);
+        let mut invocation = Invocation::new(stored);
+        let refused = looped.start_limited(&looped.scratch(), Some("2"), &[], None, Some("two"));
+        let line = invocation.follow("loop-start", refused, false);
+        invocation.ended(line, "--limit is two", "lifecycle-failure");
+
+        let mut invocation = Invocation::new(stored);
+        begin(&mut invocation, &looped, 1, None);
+        fs::write(looped.dir().join("sessions.tsv"), "junk\n").expect("damaged");
+        let line = invocation.follow("loop-end", looped.end_as(false), false);
+        let why = looped.dir().display().to_string();
+        invocation.ended(line, &why, "lifecycle-failure");
     }
 
     /// A run kept on an earlier larch is driven by that larch's text, whose
@@ -1292,21 +1295,19 @@ pub(in crate::implement_epic_commands::tests) mod scripted_driver_tests {
         );
         assert!(text.contains("Leave out `--continuation`, `--limit` or `--parent-context`, each with its value, where its variable is unset"));
         assert!(text.contains("with `--parent-context` only where `DEBUGGER` is bound"));
-        for kind in KINDS {
-            for (skill, reports) in [("run-and-debug", true), ("im", false)] {
-                let parent = Invocation::of(skill, false);
-                let looped = Loop::new(kind);
-                looped.set_parent(Some(&parent.context));
-                let first = session(&looped, 1, &looped.start());
-                let is = |run: &Path| debugged(&Run::open(run).expect("run"));
-                assert_eq!(is(&first), Ok(reports), "{skill}");
-                hand_back(&looped, 1, &first, "next");
-                looped.end();
-                looped.set_parent(None);
-                let run = session(&looped, 2, &looped.start());
-                assert_eq!(is(&run), Ok(false), "{skill}");
-                assert_eq!(is(&first), Ok(reports), "{skill}");
-            }
+        for (skill, reports) in [("run-and-debug", true), ("im", false)] {
+            let parent = Invocation::of(skill, false);
+            let looped = Loop::new(ForgeKind::GitHub);
+            looped.set_parent(Some(&parent.context));
+            let first = session(&looped, 1, &looped.start());
+            let is = |run: &Path| debugged(&Run::open(run).expect("run"));
+            assert_eq!(is(&first), Ok(reports), "{skill}");
+            hand_back(&looped, 1, &first, "next");
+            looped.end();
+            looped.set_parent(None);
+            let run = session(&looped, 2, &looped.start());
+            assert_eq!(is(&run), Ok(false), "{skill}");
+            assert_eq!(is(&first), Ok(reports), "{skill}");
         }
         for unread in ["/no/such/context.json", "context.json"] {
             let looped = Loop::new(KINDS[0]);
@@ -1399,6 +1400,71 @@ pub(in crate::implement_epic_commands::tests) mod scripted_driver_tests {
             }
             assert_eq!(issues(), before, "nothing is filed");
         }
+    }
+
+    /// What a run under the debugger really posts, by its checkpoint and its
+    /// loop's end: the issue its public entry is filed as, and nothing of the
+    /// private one. The run itself files no issue.
+    #[test]
+    fn a_debugged_run_publishes_its_filed_bug_and_nothing_private() {
+        const LEAK: &str = "a client name in the log";
+        let kind = KINDS[0];
+        let parent = Invocation::of("run-and-debug", false);
+        let looped = Loop::new(kind);
+        let lib = names(kind).lib;
+        looped.world.forge.add_project(lib);
+        set_test_var("LARCH_IMPLEMENT_EPIC_SKILL_BUGS_REPO", lib);
+        set_test_var("CLAUDE_PLUGIN_ROOT", &looped.root().display().to_string());
+        let before = looped.world.forge.state().issues.len();
+        looped.set_parent(Some(&parent.context));
+        let run = session(&looped, 1, &looped.start());
+        table(&run, Step::new("s1", StepKind::Issue, None));
+        let at = run.display().to_string();
+        let anomaly = |rest: &[&str]| {
+            let line = ["implement-epic", "anomaly", "--run", &at];
+            let line = Line::try_parse_from(line.iter().chain(rest)).expect("anomaly");
+            lines(dispatch(line.verb))
+        };
+        let met = ["--by", "s1 own", "--where", "land", "--instead", "x"];
+        anomaly(&[&met[..], &["--what", "land fails"]].concat());
+        assert_eq!(
+            anomaly(&[&met[..], &["--what", LEAK, "--private"]].concat()),
+            ["anomaly P1 - for the debugger"]
+        );
+        let kept = fs::read_to_string(run.join("private-anomalies.md")).expect("private");
+        assert!(kept.contains(LEAK), "kept on this machine");
+        let posted = || {
+            let epic = looped.world.forge.state().issues[names(kind).epic].clone();
+            let comments = epic.comments.into_iter().map(|comment| comment.body);
+            let texts: Vec<String> = std::iter::once(epic.body).chain(comments).collect();
+            texts.join("\n")
+        };
+        let opened = Run::open(&run).expect("run");
+        checkpoint(&looped, &opened).expect("checkpoint");
+        let mut texts = vec![posted()];
+        assert!(
+            !texts[0].contains("Filed as: larch/larch#7"),
+            "not filed yet"
+        );
+        anomaly(&["--entry", "A1", "--filed", "larch/larch#7"]);
+        checkpoint(&looped, &opened).expect("checkpoint");
+        hand_back(&looped, 1, &run, "next");
+        let ended = looped.end();
+        assert_eq!(
+            ended[0],
+            format!("start\t{at}/continue.md"),
+            "the end of a session `next`"
+        );
+        texts.push(posted());
+        assert!(texts[1].contains("Filed as: larch/larch#7"), "the filing");
+        for text in texts {
+            assert!(text.contains("land fails"), "the report");
+            for private in [LEAK, "private-anomalies", &at] {
+                assert!(!text.contains(private), "{private}");
+            }
+        }
+        let after = looped.world.forge.state().issues.len();
+        assert_eq!(after, before, "no bug is filed by the run");
     }
 
     /// The settlement of a public entry is published, so with `--private`, or

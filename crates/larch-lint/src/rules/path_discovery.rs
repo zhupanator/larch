@@ -1,9 +1,9 @@
 //! Shared Rust source selection for ownership rules.
 
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::sync::Arc;
 
-use cargo_metadata::MetadataCommand;
+use cargo_metadata::{Metadata, MetadataCommand};
 
 use crate::{LintError, PathSelector, RepoPath, Repository};
 
@@ -27,7 +27,8 @@ pub(super) fn selected_rust_sources(
 ) -> Result<Vec<&RepoPath>, LintError> {
     let selector = PathSelector::new(&["**/*.rs"], &["**/target/**"])?;
     let paths = selector.select(repository);
-    let Some(package_prefixes) = workspace_package_prefixes(repository.root())? else {
+    let package_prefixes = repository.fact(|| workspace_package_prefixes(repository).map(PackagePrefixes))?;
+    let Some(package_prefixes) = &package_prefixes.0 else {
         return Ok(paths);
     };
     Ok(paths
@@ -54,23 +55,37 @@ pub(super) fn read_rust_syntax(
     Ok((source.to_string(), syntax))
 }
 
-fn workspace_package_prefixes(root: &Path) -> Result<Option<BTreeSet<String>>, LintError> {
-    let manifest = root.join("Cargo.toml");
-    if !manifest.is_file() {
+/// The directories of the workspace's packages, if there is a workspace.
+struct PackagePrefixes(Option<BTreeSet<String>>);
+
+/// What Cargo says about the workspace. Rules run side by side, and Cargo runs
+/// once for all of them: on macOS, programs started at the same moment could
+/// inherit each other's pipes.
+pub(super) fn workspace_metadata(repository: &Repository) -> Result<Arc<Metadata>, LintError> {
+    repository.fact(|| {
+        let mut command = MetadataCommand::new();
+        for name in crate::repository::withheld() {
+            command.env_remove(name);
+        }
+        command
+            .manifest_path(repository.root().join("Cargo.toml"))
+            .current_dir(repository.root())
+            .no_deps()
+            .exec() // lint-subprocess-via-runner: ok reads Cargo's own metadata
+            .map_err(|error| LintError::new(format!("cannot read Cargo metadata: {error}")))
+    })
+}
+
+fn workspace_package_prefixes(
+    repository: &Repository,
+) -> Result<Option<BTreeSet<String>>, LintError> {
+    let root = repository.root();
+    if !root.join("Cargo.toml").is_file() {
         return Ok(None);
     }
-    let mut command = MetadataCommand::new();
-    for name in crate::repository::withheld() {
-        command.env_remove(name);
-    }
-    let metadata = command
-        .manifest_path(&manifest)
-        .current_dir(root)
-        .no_deps()
-        .exec() // lint-subprocess-via-runner: ok reads Cargo's own metadata
-        .map_err(|error| LintError::new(format!("cannot read Cargo metadata: {error}")))?;
+    let metadata = workspace_metadata(repository)?;
     let mut prefixes = BTreeSet::new();
-    for package in metadata.packages {
+    for package in &metadata.packages {
         let package_root = package
             .manifest_path
             .parent()

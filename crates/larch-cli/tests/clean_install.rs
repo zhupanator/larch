@@ -1417,6 +1417,7 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
     CleanInstallCase::new("clean-install-accounts-remove", "accounts", "remove"),
     CleanInstallCase::new("clean-install-accounts-wizard", "accounts", "wizard"),
     CleanInstallCase::new("clean-install-accounts-install-launcher", "accounts", "install-launcher"),
+    CleanInstallCase::new("clean-install-accounts-refresh-launchers", "accounts", "refresh-launchers"),
     CleanInstallCase::new("clean-install-plan-block-read", "plan-block", "read"),
     CleanInstallCase::new(
         "clean-install-plan-block-strip-body",
@@ -3730,6 +3731,16 @@ fn assert_clean_install_partition(partition: usize) {
     }
 }
 
+/// What the launcher started, its two questions in a fixed order, for it asks them
+/// at once.
+fn launcher_starts(fixture: &CleanInstallFixture) -> Vec<String> {
+    let events = fs::read_to_string(&fixture.events).expect("read clean-install events");
+    let mut starts: Vec<_> = events.lines().map(str::to_owned).collect();
+    let asked = starts.len().min(2);
+    starts[..asked].sort_unstable();
+    starts
+}
+
 /// The launcher asks the executable for its version and identity, and then hands
 /// it the command word for word.
 #[test]
@@ -3755,11 +3766,9 @@ fn the_verified_clean_install_script_dispatches_what_it_is_given() {
             case.id,
             String::from_utf8_lossy(&output.stderr)
         );
-        let events = fs::read_to_string(&fixture.events).expect("read clean-install events");
-        let lines: Vec<&str> = events.lines().collect();
         let expected_dispatch = clean_install_dispatch(&fixture, case);
         assert_eq!(
-            lines,
+            launcher_starts(&fixture),
             ["--version", "bootstrap self-check", &expected_dispatch],
             "{}",
             case.id
@@ -3916,8 +3925,12 @@ fn the_installed_launcher_refuses_retired_operations_before_any_outside_program(
             "{domain} {verb}: {stderr}"
         );
         assert_eq!(
-            fs::read_to_string(&fixture.events).expect("read clean-install events"),
-            format!("--version\nbootstrap self-check\n{domain} {verb} --help\n")
+            launcher_starts(&fixture),
+            [
+                "--version",
+                "bootstrap self-check",
+                &format!("{domain} {verb} --help")
+            ]
         );
     }
 }
@@ -3941,6 +3954,37 @@ fn clean_install_validation_failures_precede_selector_dispatch() {
             "{failure} reached selector dispatch"
         );
     }
+}
+
+/// The launcher's two questions get none of the input, such as the JSON of a hook.
+#[cfg(unix)]
+#[test]
+fn the_launcher_leaves_its_input_to_the_command() {
+    let fixture = clean_install_fixture();
+    let answers = record_launcher_answers(&fixture);
+    let larch = fixture.home.with_file_name("reading-larch");
+    write_program(
+        &larch,
+        &format!(
+            "#!/bin/sh\ncat\n[ ! -f {0}/\"$*\" ] || cat {0}/\"$*\"\n",
+            shell_quote(path_text(&answers))
+        ),
+    );
+    let output = assert_cmd::Command::new("/bin/bash")
+        .arg(fixture.root.join("scripts/larch.sh"))
+        .args(["hook", "deny-run-in-background"])
+        .env("HOME", &fixture.home)
+        .env("CLAUDE_PLUGIN_ROOT", &fixture.root)
+        .env("LARCH_BOOTSTRAP_NO_INSTALL", "1")
+        .env("LARCH_BINARY", &larch)
+        .write_stdin("{\"one\": 1}\n\ntwo\n")
+        .output()
+        .expect("run the launcher");
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "{\"one\": 1}\n\ntwo\n"
+    );
 }
 
 #[cfg(unix)]
@@ -5165,13 +5209,30 @@ esac
 "#,
     );
 
+    let plugins = fixture.home.join(".claude/plugins");
+    fs::create_dir_all(&plugins).expect("plugins");
+    let row = serde_json::json!({"scope": "project", "projectPath": fixture.home});
+    let registry = serde_json::json!({"plugins": {"larch@larch-local": [row]}});
+    fs::write(plugins.join("installed_plugins.json"), registry.to_string()).expect("registry");
+    let launchers = fixture.home.join(".local/bin");
+    fs::create_dir_all(&launchers).expect("launchers");
+    fs::write(
+        launchers.join("claude-own"),
+        "#!/bin/sh\n# Written by larch. Change accounts with larch-accounts.\nexport CLAUDE_CONFIG_DIR='/u/own'\nexec claude \"$@\"\n",
+    )
+    .expect("launcher");
+
     let output = Command::new(&fixture.binary)
         .arg("status")
+        .env("HOME", &fixture.home)
+        .env_remove("CLAUDE_CONFIG_DIR")
         .env("CLAUDE_PLUGIN_ROOT", &fixture.root)
         .output()
         .expect("run status");
     let explicit = Command::new(&fixture.binary)
         .args(["status", "check"])
+        .env("HOME", &fixture.home)
+        .env_remove("CLAUDE_CONFIG_DIR")
         .env("CLAUDE_PLUGIN_ROOT", &fixture.root)
         .output()
         .expect("run explicit status check");
@@ -5184,6 +5245,8 @@ esac
         format!(
             concat!(
                 "LARCH_PLUGIN_VERSION={}\n",
+                "LARCH_HOME_INSTALL_REPAIR=cd ~ && env -u CLAUDE_CONFIG_DIR -u CLAUDE_CODE_PLUGIN_CACHE_DIR claude plugin uninstall larch@larch-local --scope project && env -u CLAUDE_CONFIG_DIR -u CLAUDE_CODE_PLUGIN_CACHE_DIR claude plugin enable larch@larch-local --scope user\n",
+                "LARCH_LAUNCHER_STARTS_AT_HOME=claude-own\n",
                 "CODEX_BINARY_FOUND=true\n",
                 "CURSOR_BINARY_FOUND=true\n",
                 "CODEX_PRESENT=false\n",

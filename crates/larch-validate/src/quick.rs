@@ -430,7 +430,7 @@ mod tests {
         assert!(!runs("cli::a", "crates/larch-cli/src/main.rs"));
         // A unit test of the same name is left to GitHub.
         let unit = Mark {
-            program: "larch-cli/larch",
+            program: "larch-cli/larch_cli",
             test: "git_commands::a",
             on_mac: false,
         };

@@ -161,6 +161,15 @@ A coverage cache above its limit fails the job. The Cargo-input, coverage-tool, 
 classes stay unpublished there, so CI downloads those inputs and Rust selection
 stays `full`. No pull-request artifact substitutes for a trusted producer.
 
+The `Main compile state` workflow saves rustc's incremental state of the three
+builds of test programs, one for each part and hour, under keys that hold the
+toolchain, the compiler settings and the dependencies. It runs for a push to
+`main` or a manual run on `main`, refuses every other ref, and has only
+`contents: read`. No workflow that a pull request runs saves a cache. The state
+holds no program and none of Cargo's fingerprints, so Cargo still calls rustc for
+each of larch's crates, and rustc compares its sources by content. Release builds
+do not use it.
+
 GitHub [scopes each cache to the ref that created it](https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching).
 A run can restore caches from its own ref, a pull request's base branch, and the
 default branch. A cache saved by a pull request run belongs to its merge ref, so

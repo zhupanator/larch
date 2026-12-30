@@ -161,7 +161,9 @@ There are four pre-commit-driven paths:
   workflow with cache restores only. A normal `main` push runs the separate
   `Main cache publication` workflow: it populates exact cache misses but does
   not rerun tests, coverage, or secret scans. It runs Clippy only to compile
-  the lint dependencies on a miss. Its cache inventory and
+  the lint dependencies on a miss. The `Main compile state` workflow also runs
+  then, and saves what rustc remembers of main's test programs once an hour.
+  Its cache inventory and
   candidate-verification boundary are documented in
   [Supply Chain, Credentials, and Services](security/supply-chain-credentials-and-services.md#ci-tool-bootstrap-and-caches).
 

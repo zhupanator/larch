@@ -198,16 +198,14 @@ pub fn run(
     if !why.is_empty() {
         return Err(why.join("\n\n"));
     }
-    let log = fs::read(directory.join("tests.log")).unwrap_or_default();
     let ran = if affected.is_empty() {
-        "no tests".to_owned()
+        "ran no tests".to_owned()
     } else {
-        let (ran, all) = counted(&String::from_utf8_lossy(&log));
-        format!("{ran} of the {all} tests of the affected packages")
+        let log = fs::read(directory.join("tests.log")).unwrap_or_default();
+        counted(&String::from_utf8_lossy(&log))
+            .unwrap_or_else(|| "how many tests ran is not known".to_owned())
     };
-    println!(
-        "PASS: ran {ran}. This is no full validation and gives no receipt; run `make validate`"
-    );
+    println!("PASS: {ran}. This is no full validation and gives no receipt; run `make validate`");
     Ok(())
 }
 
@@ -235,33 +233,31 @@ fn goes_with(mark: &Mark, changed: &[String]) -> bool {
         })
 }
 
-/// How many tests ran, and how many the test programs have, by the output of
-/// `cargo test`. Doctests don't count. A test can start a test program itself,
-/// so of each program only the last result counts.
-fn counted(output: &str) -> (u64, u64) {
-    let (mut ran, mut all) = (0, 0);
-    for program in output.split("\n     Running ").skip(1) {
-        let program = program.split("\n   Doc-tests ").next().unwrap_or_default();
-        let results = program
+/// How many unit and integration tests passed, by the output of `cargo test`, or
+/// none if a program doesn't say. A test can start a test program itself, so of
+/// each program only the last result counts.
+fn counted(output: &str) -> Option<String> {
+    let mut sums = [0; 3];
+    let mut programs = output.split("\n     Running ").skip(1).peekable();
+    programs.peek()?;
+    for program in programs {
+        let program = program.split("\n   Doc-tests ").next()?;
+        let last = program
             .lines()
-            .filter(|line| line.starts_with("test result: "));
-        let Some((_, last)) = results.last().and_then(|last| last.split_once(". ")) else {
-            continue;
-        };
-        for count in last.split("; ") {
-            let mut words = count.split(' ');
-            let number: u64 = words.next().and_then(|it| it.parse().ok()).unwrap_or(0);
-            match words.next() {
-                Some("passed" | "failed") => {
-                    ran += number;
-                    all += number;
-                }
-                Some("ignored" | "filtered") => all += number,
-                _ => {}
-            }
+            .rfind(|line| line.starts_with("test result: "))?;
+        for (sum, what) in sums
+            .iter_mut()
+            .zip([" passed", " ignored", " filtered out"])
+        {
+            let number = last.split(what).next().filter(|before| *before != last)?;
+            *sum += number.rsplit(' ').next()?.parse::<u64>().ok()?;
         }
     }
-    (ran, all)
+    let [passed, ignored, left_out] = sums;
+    Some(format!(
+        "ran {passed} tests of the affected packages and left out {left_out} slow ones, \
+         ignored: {ignored}"
+    ))
 }
 
 /// Clippy and the tests of the affected packages, but for `left_out`. Cargo lets one program at a
@@ -444,8 +440,12 @@ mod tests {
              test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; \
              finished in 0.10s\n\n   Doc-tests a\n\nrunning 4 tests\n\
              test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\n";
-        assert_eq!(counted(output), (7, 11));
-        assert_eq!(counted(""), (0, 0));
+        assert_eq!(
+            counted(output).as_deref(),
+            Some("ran 7 tests of the affected packages and left out 3 slow ones, ignored: 1")
+        );
+        let unfinished = output.replace("test result: ok. 2", "2");
+        assert_eq!([counted(""), counted(&unfinished)], [None, None]);
     }
 
     #[test]

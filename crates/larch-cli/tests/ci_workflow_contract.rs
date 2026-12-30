@@ -557,7 +557,11 @@ fn the_checks_that_run_the_built_larch_fail_without_it() {
             &job,
             &[
                 &format!("    needs: [{}]\n", needs.collect::<Vec<_>>().join(", ")),
-                "    if: always()\n",
+                if id == "test-harnesses" {
+                    "    if: ${{ !cancelled() }}\n"
+                } else {
+                    "    if: always()\n"
+                },
                 &format!("          programs: {}\n", builds.join("|")),
                 &environment(larch),
                 command,
@@ -1921,7 +1925,7 @@ fn each_build_has_all_its_shards() {
             &job,
             &[
                 &format!("needs: [rust-selection, rust-full-{build}-programs]\n"),
-                &format!("&& needs.rust-full-{build}-programs.result == 'success'\n"),
+                &format!("&& needs.rust-full-{build}-programs.result == 'success' }}}}\n"),
                 "fail-fast: false\n",
                 "      COVERAGE_SHARD_INDEX: ${{ matrix.shard }}\n",
                 &format!("      COVERAGE_SHARD_COUNT: \"{count}\"\n"),
@@ -1964,7 +1968,7 @@ fn a_push_to_main_starts_all_rust_tests_the_after_merge_checks_and_the_recall() 
         if RUST_JOBS_OF_MAIN.contains(&id.as_str()) {
             // Only a pull request may choose less than all tests.
             let rest = condition
-                .replace("always()", "")
+                .replace("${{ !cancelled()", "")
                 .replace(
                     "(github.event_name != 'pull_request' || needs.rust-selection.result != 'success' || needs.rust-selection.outputs.mode == 'full')",
                     "",
@@ -1973,7 +1977,8 @@ fn a_push_to_main_starts_all_rust_tests_the_after_merge_checks_and_the_recall() 
             continue;
         }
         if ["contains-pins", "agent-sync", "test-harnesses"].contains(&id.as_str()) {
-            assert_eq!(condition, "always()", "{id}");
+            let either = ["always()", "${{ !cancelled() }}"];
+            assert!(either.contains(&condition), "{id}: {condition}");
             continue;
         }
         if id == "after-merge" {
@@ -2005,11 +2010,40 @@ fn a_push_to_main_starts_all_rust_tests_the_after_merge_checks_and_the_recall() 
             .any(|start| {
                 condition
                     .trim_start_matches("always() && ")
+                    .trim_start_matches("${{ !cancelled() && ")
                     .starts_with(start)
             }),
             "{id} runs on a push: {condition}"
         );
     }
+}
+
+/// A cancelled run ends its jobs, since the run of a newer push waits for them. A
+/// job with `always()` runs on, so only the gates have that, which must refuse a
+/// cancelled job, and two short jobs that are required by name: skipped they would
+/// count as passed.
+#[test]
+fn only_the_gates_and_two_required_jobs_outlast_a_cancelled_run() {
+    let ci = read(".github/workflows/ci.yaml");
+    let mut lasting = Vec::new();
+    for (id, job) in jobs(&ci) {
+        let condition = job
+            .lines()
+            .find_map(|line| line.strip_prefix("    if: "))
+            .unwrap_or_default();
+        if condition.contains("always()") {
+            lasting.push(id);
+        } else if condition.contains("cancelled()") {
+            // Without the braces YAML takes the `!` for a tag.
+            assert!(condition.starts_with("${{ !cancelled() "), "{id}");
+        }
+    }
+    let gates = ["test-harnesses-gate", "rust-coverage", "rust-gate"];
+    let required = ["contains-pins", "agent-sync"];
+    lasting.sort();
+    let mut expected = [&gates[..], &required[..]].concat();
+    expected.sort_unstable();
+    assert_eq!(lasting, expected);
 }
 
 #[test]

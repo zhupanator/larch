@@ -9,9 +9,15 @@ license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 
+# All of larch, so that a release compiles only the thin executable again for
+# its commits. The unit tests are here: `cargo test -p larch-cli --lib`.
+[lib]
+doctest = false
+
 [[bin]]
 name = "larch"
 path = "src/main.rs"
+test = false
 
 [[test]]
 name = "integration"

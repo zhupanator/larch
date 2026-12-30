@@ -8,7 +8,7 @@ The live Step 8 route is:
 
 1. `skills/implement/scripts/step-8-oos-checkpoint.sh` enters the Rust workflow router through `scripts/larch.sh implement step-8-oos-checkpoint`.
 2. `crates/larch-cli/src/implement_ship_commands.rs` invokes `scripts/larch.sh oos disposition-checkpoint`, preserves its refusal artifact, appends a de-duplicated Tool Failures fallback when needed, and, only after a zero command exit, owns `run-statistics.md`, the `steps_ran.step9a1` stamp, and allowlisted `OOS_PENDING=false` bookkeeping.
-3. `crates/larch-cli/src/main.rs` dispatches the OOS verb to `crates/larch-cli/src/oos_commands.rs`.
+3. `crates/larch-cli/src/lib.rs` dispatches the OOS verb to `crates/larch-cli/src/oos_commands.rs`.
 4. The command composes `crates/larch-core/src/issue/oos_disposition.rs` and `crates/larch-core/src/issue/oos_record.rs` for gate state, evidence counters, and accepted-block grammar.
 
 The Step 8 router and the lower-level OOS checkpoint remain distinct Rust workflow responsibilities. The OOS checkpoint calls the shared gate evaluator in process and does not spawn `oos-disposition-gate.sh` or a nested `oos disposition-gate` command.
@@ -81,7 +81,7 @@ An invalid command line with no recoverable `--implement-tmpdir` prints usage on
 Rust unit tests in `crates/larch-cli/src/oos_commands.rs` cover input resolution, carve-outs, gate refusal, run identity, design export, security-sidecar state, and logging. Core unit tests in `crates/larch-core/src/issue/oos_disposition.rs` and `crates/larch-core/src/issue/oos_record.rs` cover gate semantics and record parsing. `skills/implement/scripts/test-oos-disposition-gate.sh` covers only the two thin wrappers' plugin-root selection, root entrypoint, arguments, exit status, stdout, and stderr.
 
 ```text
-cargo test --locked --package larch-cli --bin larch oos_commands::tests
+cargo test --locked --package larch-cli --lib oos_commands::tests
 cargo test --locked --package larch-core --lib issue::oos_disposition::tests
 cargo test --locked --package larch-core --lib issue::oos_record::tests
 make oos-disposition-gate-bash-harness

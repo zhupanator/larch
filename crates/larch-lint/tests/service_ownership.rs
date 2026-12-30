@@ -618,7 +618,7 @@ pub fn build_latest() -> Octocrab {
 fn rejects_gh_processes_in_release_and_upgrade_implementations() {
     let repository = TempRepo::new();
     for path in [
-        "crates/larch-cli/src/main.rs",
+        "crates/larch-cli/src/lib.rs",
         "crates/larch-cli/src/release_bad.rs",
         "crates/larch-adapters/src/upgrade/apply.rs",
     ] {
@@ -651,7 +651,7 @@ fn rejects_gh_processes_in_release_and_upgrade_implementations() {
         .collect();
     let expected: Vec<String> = [
         "crates/larch-adapters/src/upgrade/apply.rs",
-        "crates/larch-cli/src/main.rs",
+        "crates/larch-cli/src/lib.rs",
         "crates/larch-cli/src/release_bad.rs",
     ]
     .iter()

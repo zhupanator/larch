@@ -485,8 +485,8 @@ runs:
         # rust-test-programs refuses a set that lacks a target of the workspace.
         compile_and_archive_programs() (
           case "$COVERAGE_PROGRAMS" in
-            unit) selection=(--package larch-cli --bin larch) ;;
-            integration) selection=(--package larch-cli --lib --test integration) ;;
+            unit) selection=(--package larch-cli --lib) ;;
+            integration) selection=(--package larch-cli --test integration) ;;
             other) selection=(--workspace --exclude larch-cli) ;;
           esac &&
           # A failed command inside `eval` would leave a build without counters.
@@ -734,7 +734,7 @@ runs:
           export LLVM_PROFILE_FILE="$RUNNER_TEMP/larch-whole-run-git-%4m.profraw" &&
           cargo nextest run --workspace --all-features --locked \
             --target-dir "$coverage_target_dir" --status-level slow \
-            -E 'package(larch-cli) & kind(bin) & test(/::whole_run::/)' &&
+            -E 'package(larch-cli) & kind(lib) & test(/::whole_run::/)' &&
           "$coverage_target_dir/debug/store-git" whole-run check "$LARCH_COLLECT_GIT"
         )
         if collect_answers; then

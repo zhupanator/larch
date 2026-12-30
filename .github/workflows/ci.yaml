@@ -1121,7 +1121,7 @@ jobs:
             --cargo-metadata "$target/nextest/cargo-metadata.json" \
             --workspace-remap "$GITHUB_WORKSPACE" --target-dir-remap "$target" \
             --status-level slow \
-            -E 'package(larch-cli) & kind(bin) & test(/::whole_run::/)'
+            -E 'package(larch-cli) & kind(lib) & test(/::whole_run::/)'
           "$target/debug/store-git" whole-run check "$LARCH_COLLECT_GIT"
       - name: Compare the stored git repositories with new ones
         if: ${{ !cancelled() }}

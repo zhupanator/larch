@@ -343,7 +343,7 @@ fn the_stored_git_data_is_compared_once_before_and_after_a_merge() {
         &section(&workflow, "\n  rust-full-whole-run-git:"),
         &[
             "programs: unit|other\n",
-            "-E 'package(larch-cli) & kind(bin) & test(/::whole_run::/)'",
+            "-E 'package(larch-cli) & kind(lib) & test(/::whole_run::/)'",
             "\"$target/debug/store-git\" whole-run check \"$LARCH_COLLECT_GIT\"",
             "run: target/llvm-cov-target/debug/store-git check\n",
         ],

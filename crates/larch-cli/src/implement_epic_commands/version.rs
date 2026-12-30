@@ -4,7 +4,9 @@
 //! A release executable is built with `LARCH_RELEASE_PROJECTION_COMMIT` (the
 //! tagged projection commit the install is fetched from) and
 //! `LARCH_RELEASE_SOURCE_COMMIT` (its first parent, the release commit on the
-//! main branch) set; any other build has neither, so both read `-`.
+//! main branch) set; any other build has neither, so both read `-`. Only
+//! `main.rs` reads them, and [`set_built`] is given them at the start. Another
+//! reader would have to be compiled again for each release (#10227).
 
 use super::bindings::env;
 use crate::implement_commit_route_commands::repo_root_of;
@@ -29,6 +31,20 @@ pub fn set_test_release(release: Option<Release>) {
     TEST_RELEASE.with(|slot| *slot.borrow_mut() = release);
 }
 
+static BUILT: std::sync::OnceLock<Release> = std::sync::OnceLock::new();
+
+/// Record the commits that the executable was built with, once, at its start.
+pub fn set_built(projection: Option<&str>, source: Option<&str>) {
+    let release = Release {
+        projection: projection.map(str::to_owned),
+        source: source.map(str::to_owned),
+    };
+    assert!(
+        BUILT.set(release).is_ok(),
+        "the release identity is set twice"
+    );
+}
+
 impl Release {
     /// The identity this executable was built with.
     #[must_use]
@@ -37,10 +53,7 @@ impl Release {
         if let Some(release) = TEST_RELEASE.with(|slot| slot.borrow().clone()) {
             return release;
         }
-        Self {
-            projection: option_env!("LARCH_RELEASE_PROJECTION_COMMIT").map(str::to_owned),
-            source: option_env!("LARCH_RELEASE_SOURCE_COMMIT").map(str::to_owned),
-        }
+        BUILT.get().cloned().unwrap_or_default()
     }
 }
 
@@ -156,19 +169,41 @@ mod tests {
         );
     }
 
+    /// Cargo compiles a target again when what it reads this way changes.
+    #[test]
+    fn only_the_thin_executable_reads_the_release_commits() {
+        let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let (mut directories, mut readers) = (vec![crates], Vec::new());
+        while let Some(directory) = directories.pop() {
+            for entry in std::fs::read_dir(directory).expect("directory") {
+                let path = entry.expect("entry").path();
+                if path.is_dir() {
+                    directories.push(path);
+                } else if path.extension().is_some_and(|it| it == "rs") {
+                    let text = std::fs::read_to_string(&path).expect("source");
+                    if !text.contains("LARCH_RELEASE_") {
+                        continue;
+                    }
+                    let compact: String = text.split_whitespace().collect();
+                    let count = compact
+                        .matches(concat!("env!(", "\"LARCH_RELEASE_"))
+                        .count();
+                    if count > 0 {
+                        readers.push((path, count));
+                    }
+                }
+            }
+        }
+        assert!(
+            matches!(&readers[..], [(path, 2)] if path.ends_with("larch-cli/src/main.rs")),
+            "{readers:?}"
+        );
+    }
+
     #[test]
     fn a_development_build_records_neither_commit() {
         let root = tempfile::tempdir().expect("root"); // lint-tempfile-dir: ok a disposable plugin root
         plugin(root.path(), "58.1.0");
-        let built = Release {
-            projection: option_env!("LARCH_RELEASE_PROJECTION_COMMIT").map(str::to_owned),
-            source: option_env!("LARCH_RELEASE_SOURCE_COMMIT").map(str::to_owned),
-        };
-        assert_eq!(
-            built,
-            Release::default(),
-            "a test build is a development build"
-        );
         assert_eq!(
             Identity::read(Some(root.path()), &Release::built()).line(),
             "skill 58.1.0 - -"

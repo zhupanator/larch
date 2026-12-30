@@ -789,6 +789,7 @@ fn global_input_trigger(path: &str) -> Option<&'static str> {
         }
         "crates/larch-cli/src/ci_selection.rs"
         | "crates/larch-cli/src/html.rs"
+        | "crates/larch-cli/src/lib.rs"
         | "crates/larch-cli/src/main.rs"
         | "crates/larch-core/src/redaction.rs" => Some("global-input:rust-selector"),
         "skills/implement-epic/prices.tsv"

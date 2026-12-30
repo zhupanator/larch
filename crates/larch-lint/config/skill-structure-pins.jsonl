@@ -185,15 +185,15 @@
 {"path":"crates/larch-cli/src/implement_terminal_commands.rs","kind":"contains","needle":"LarchTimingSkill","id":"ported _structure_implement_specialized.py:94 [a8b51f86f9]"}
 {"path":"crates/larch-cli/src/implement_terminal_commands.rs","kind":"contains","needle":"final-report","id":"ported _structure_implement_specialized.py:94 [cdf24e586f]"}
 {"path":"crates/larch-cli/src/implement_terminal_commands.rs","kind":"contains","needle":"restore-finalize-state","id":"ported _structure_implement_specialized.py:94 [dda64c2788]"}
-{"path":"crates/larch-cli/src/main.rs","kind":"contains","needle":"name = \"step-18-gate-logs-flush\"","id":"ported _structure_implement_specialized.py:94 [4f7f85d834]"}
-{"path":"crates/larch-cli/src/main.rs","kind":"contains","needle":"name = \"pre-fix-rebase\"","id":"ported _structure_implement_specialized.py:94 [54a52a15e8]"}
-{"path":"crates/larch-cli/src/main.rs","kind":"contains","needle":"ReconcileManualMerge","id":"ported _structure_implement_specialized.py:94 [5907496d1e]"}
-{"path":"crates/larch-cli/src/main.rs","kind":"contains","needle":"name = \"commit-route\"","id":"ported _structure_implement_specialized.py:94 [98001cf03f]"}
-{"path":"crates/larch-cli/src/main.rs","kind":"contains","needle":"name = \"step-8-oos-checkpoint\"","id":"ported _structure_implement_specialized.py:94 [a89a106321]"}
-{"path":"crates/larch-cli/src/main.rs","kind":"contains","needle":"name = \"step-19\"","id":"ported _structure_implement_specialized.py:94 [aedb1992ec]"}
-{"path":"crates/larch-cli/src/main.rs","kind":"contains","needle":"name = \"route-exit\"","id":"ported _structure_implement_specialized.py:94 [cd8f099feb]"}
-{"path":"crates/larch-cli/src/main.rs","kind":"contains","needle":"name = \"normalize-assessment-handoff\"","id":"ported _structure_implement_specialized.py:94 [d599719ae9]"}
-{"path":"crates/larch-cli/src/main.rs","kind":"contains","needle":"name = \"pre-driver\"","id":"ported _structure_implement_specialized.py:94 [f60d8126c5]"}
+{"path":"crates/larch-cli/src/lib.rs","kind":"contains","needle":"name = \"step-18-gate-logs-flush\"","id":"ported _structure_implement_specialized.py:94 [4f7f85d834]"}
+{"path":"crates/larch-cli/src/lib.rs","kind":"contains","needle":"name = \"pre-fix-rebase\"","id":"ported _structure_implement_specialized.py:94 [54a52a15e8]"}
+{"path":"crates/larch-cli/src/lib.rs","kind":"contains","needle":"ReconcileManualMerge","id":"ported _structure_implement_specialized.py:94 [5907496d1e]"}
+{"path":"crates/larch-cli/src/lib.rs","kind":"contains","needle":"name = \"commit-route\"","id":"ported _structure_implement_specialized.py:94 [98001cf03f]"}
+{"path":"crates/larch-cli/src/lib.rs","kind":"contains","needle":"name = \"step-8-oos-checkpoint\"","id":"ported _structure_implement_specialized.py:94 [a89a106321]"}
+{"path":"crates/larch-cli/src/lib.rs","kind":"contains","needle":"name = \"step-19\"","id":"ported _structure_implement_specialized.py:94 [aedb1992ec]"}
+{"path":"crates/larch-cli/src/lib.rs","kind":"contains","needle":"name = \"route-exit\"","id":"ported _structure_implement_specialized.py:94 [cd8f099feb]"}
+{"path":"crates/larch-cli/src/lib.rs","kind":"contains","needle":"name = \"normalize-assessment-handoff\"","id":"ported _structure_implement_specialized.py:94 [d599719ae9]"}
+{"path":"crates/larch-cli/src/lib.rs","kind":"contains","needle":"name = \"pre-driver\"","id":"ported _structure_implement_specialized.py:94 [f60d8126c5]"}
 {"path":"crates/larch-cli/src/push_rebase.rs","kind":"contains","needle":"--forked-target","id":"ported _structure_implement_specialized.py:94 [b35613275c]"}
 {"path":"crates/larch-cli/src/push_rebase.rs","kind":"contains","needle":"CHECKPOINT_NEXT","id":"ported _structure_implement_specialized.py:94 [eed75bfbc2]"}
 {"path":"crates/larch-cli/src/rendering_commands.rs","kind":"path_exists","id":"ported _structure_review_specialized.py:151 [96a58ea446]"}
@@ -1346,7 +1346,7 @@
 {"path":"skills/implement/scripts/step-8-ship.sh","kind":"path_exists","id":"ported _structure_implement_specialized.py:295 [f0bf5fe330]"}
 {"path":"skills/implement/scripts/step-8-ship.sh","kind":"contains","needle":"scripts/larch.sh","id":"ported _structure_implement_specialized.py:94 [3308efac2f]"}
 {"path":"skills/implement/scripts/step-8-ship.sh","kind":"contains","needle":"implement step-8-ship \"$@\"","id":"ported _structure_implement_specialized.py:94 [a0755941e6]"}
-{"path":"skills/implement/scripts/test-oos-disposition-gate.md","kind":"contains","needle":"cargo test --locked --package larch-cli --bin larch oos_commands::tests","id":"ported _structure_implement_specialized.py:94 [4616d9503a]"}
+{"path":"skills/implement/scripts/test-oos-disposition-gate.md","kind":"contains","needle":"cargo test --locked --package larch-cli --lib oos_commands::tests","id":"ported _structure_implement_specialized.py:94 [4616d9503a]"}
 {"path":"skills/implement/scripts/test-oos-disposition-gate.md","kind":"contains","needle":"$CLAUDE_PLUGIN_ROOT/scripts/larch.sh","id":"ported _structure_implement_specialized.py:94 [80438a08a0]"}
 {"path":"skills/implement/scripts/write-final-report.md","kind":"path_exists","id":"ported _structure_implement_specialized.py:979 [4c7208b523]"}
 {"path":"skills/implement/scripts/write-final-report.md","kind":"contains","needle":"explicit `manifest.json` `steps_ran.step9a1=true` is valid only together with that file","id":"ported _structure_implement_specialized.py:98 [112afcb914]"}

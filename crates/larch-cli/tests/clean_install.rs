@@ -3725,8 +3725,19 @@ const CALLS: &str = "CLEAN_INSTALL_CALLS";
 const ENDS_ITS_PROCESS: &str = "clean-install-design-log-publish";
 
 /// Domains that read their verb themselves, so the executable's help lists none and
-/// each of their cases starts it. It lists those of every other domain.
-const LISTS_NO_VERBS: [&str; 2] = ["generate", "stall-recovery"];
+/// each of their cases starts it. It lists those of every other domain. Beside each
+/// is what it says to a verb that it doesn't know, for the exit status may be the
+/// same as a known one's.
+const LISTS_NO_VERBS: [(&str, &str); 2] = [
+    ("generate", "Usage: generate <registered-verb> "),
+    ("stall-recovery", "stall-recovery: unknown subcommand: "),
+];
+
+/// What the executable says to an unknown verb of this domain, if its help lists none.
+fn says_unknown(domain: &str) -> Option<&'static str> {
+    let mut found = LISTS_NO_VERBS.iter().filter(|(name, _)| *name == domain);
+    found.next().map(|(_, says)| *says)
+}
 
 /// The matrix calls most cases inside the test program. This asks the executable
 /// itself, once a domain, whether it knows them.
@@ -3734,7 +3745,7 @@ const LISTS_NO_VERBS: [&str; 2] = ["generate", "stall-recovery"];
 fn the_executable_lists_every_command_of_the_matrix() {
     let mut domains: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
     for case in CLEAN_INSTALL_CASES {
-        if !LISTS_NO_VERBS.contains(&case.domain) {
+        if says_unknown(case.domain).is_none() {
             domains.entry(case.domain).or_default().insert(case.verb);
         }
     }
@@ -3757,6 +3768,14 @@ fn the_executable_lists_every_command_of_the_matrix() {
         unknown.extend(verbs.difference(&listed).map(|verb| format!("{domain} {verb}")));
     }
     assert_eq!(unknown, Vec::<String>::new());
+    for (domain, says) in LISTS_NO_VERBS {
+        let output = Command::new(env!("CARGO_BIN_EXE_larch"))
+            .args([domain, "no-such-verb", "--help"])
+            .output()
+            .expect("ask for an unknown verb");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(says), "{domain}: {stderr}");
+    }
 }
 
 /// The wrapper records its starts in this file beside it, if it is there, when it
@@ -3849,7 +3868,7 @@ fn assert_clean_install_partition(partition: usize) {
         // After `/bin/bash larch.sh`.
         let arguments = launcher.get_args().skip(1);
         let own = environment(&launcher);
-        let starts = case.id == ENDS_ITS_PROCESS || LISTS_NO_VERBS.contains(&case.domain);
+        let starts = case.id == ENDS_ITS_PROCESS || says_unknown(case.domain).is_some();
         if own == shared && !starts {
             ids.push(case.id);
             let arguments: Vec<_> = arguments.map(|word| word.to_str().expect("UTF-8")).collect();
@@ -3869,6 +3888,9 @@ fn assert_clean_install_partition(partition: usize) {
             case.id,
             String::from_utf8_lossy(&output.stderr)
         );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let unknown = says_unknown(case.domain).is_some_and(|says| stderr.contains(says));
+        assert!(!unknown, "{}: {stderr}", case.id);
         started_nothing(case.id, &events, &installed);
     }
     let list = fixture.wrapper.with_file_name("calls.json");

@@ -5365,7 +5365,7 @@ pub fn main(projection: Option<&'static str>, source: Option<&'static str>) -> E
 /// exit code.
 ///
 /// Tests call several one after another in a process. A few commands end the
-/// process themselves, and the forge of the first folder is remembered.
+/// process themselves, and the forge of each folder is remembered.
 ///
 /// # Panics
 ///

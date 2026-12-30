@@ -124,7 +124,7 @@ case that needs an environment of its own, or whose command ends its process, st
 the executable instead. `the_executable_lists_every_command_of_the_matrix` asks the
 built executable for the help of each domain and finds every command there. The help
 of `generate` and `stall-recovery` lists none, so each of their cases starts the
-executable. `scripts/larch.sh` reads
+executable, which must not call the verb unknown. `scripts/larch.sh` reads
 the words of `implement-epic` commands alone and passes on every other command
 unread, which a test of the script holds it to. So each `implement-epic` case,
 and four others, also go through it: they start without `bin/larch`, and the

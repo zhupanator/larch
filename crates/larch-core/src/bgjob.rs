@@ -873,14 +873,12 @@ pub fn finish_completion_transaction(
     private_atomic_write(&transaction.result_env, &staged, &root)?;
     phase_barrier("after-result-publication")?;
     for (index, sentinel) in transaction.sentinel_paths.iter().enumerate() {
-        phase_barrier(&format!("before-sentinel-{index}-publication"))?;
         private_atomic_write(sentinel, "", &transaction.tmpdir)?;
         phase_barrier(&format!("after-sentinel-{index}-publication"))?;
     }
     if transaction.state == CompletionTransactionState::Prepared {
         let mut committed = transaction;
         committed.state = CompletionTransactionState::Committed;
-        phase_barrier("before-completion-commit")?;
         private_atomic_write(
             &committed.descriptor_env,
             &render_completion_descriptor(&committed)?,

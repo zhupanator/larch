@@ -7,7 +7,9 @@
 //! computed over every step on that issue.
 
 use super::elsewhere;
+use super::scheduler::note_waits;
 use super::table::{Review, StateTable, Step, StepKind, StepState, is_sha, list};
+use super::unreviewed::{self, Accepted};
 
 /// A step transition.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -20,6 +22,10 @@ pub enum Op {
     AlreadyDone(String),
     /// Protocol 2: done with no PR, for the one-line why its Done-when holds.
     Done(String),
+    /// Protocol 2: end a step in review on the operator's word, its PRs merged
+    /// with what no reviewer read (#10275). [`Op::parse`] knows no name of it:
+    /// only `settle-merged` makes one, from the recorded answer.
+    SettleMerged(Vec<Accepted>),
     /// Give a step up: back to `todo` under protocol 1; under protocol 2 it
     /// only leaves the running list, keeping its state and PR (#9208).
     GiveUp,
@@ -78,6 +84,7 @@ impl Op {
             Self::Close => "close",
             Self::AlreadyDone(_) => "already-done",
             Self::Done(_) => "done",
+            Self::SettleMerged(_) => unreviewed::VERB,
             Self::GiveUp => "give-up",
             Self::Drop => "drop",
         }
@@ -92,6 +99,7 @@ impl Op {
                 | Self::Close
                 | Self::AlreadyDone(_)
                 | Self::Done(_)
+                | Self::SettleMerged(_)
                 | Self::Drop
         )
     }
@@ -100,7 +108,7 @@ impl Op {
     const fn closes(&self) -> bool {
         matches!(
             self,
-            Self::Close | Self::AlreadyDone(_) | Self::Done(_) | Self::Drop
+            Self::Close | Self::AlreadyDone(_) | Self::Done(_) | Self::SettleMerged(_) | Self::Drop
         )
     }
 
@@ -192,6 +200,9 @@ pub fn shared_status(table: &StateTable, issue: &str) -> ChildStatus {
     }
 }
 
+/// What a step in review with a PR is told in place of its close.
+const UNREAD: &str = "a hand-back closes it once its review agrees; if its PR merged with what no reviewer read, `settle-merged` asks the operator to accept that";
+
 /// Move one step's state, refusing a move its state does not allow.
 ///
 /// # Errors
@@ -203,7 +214,25 @@ pub fn transition(step: &mut Step, op: &Op) -> Result<(), String> {
         step.kind,
         StepKind::Skill | StepKind::Person | StepKind::Chore
     );
+    let unread = step.kind == StepKind::Issue && from == InReview && !step.mr.is_empty();
     let to = match (op, from) {
+        // Work left, as a split's other parts, keeps the issue open.
+        (Op::SettleMerged(_), _) if unread => {
+            if note_waits(&step.note) {
+                Merged
+            } else {
+                Done
+            }
+        }
+        (Op::Close, _) if unread => {
+            return Err(format!(
+                "`{}` cannot close from review: {UNREAD}",
+                step.name
+            ));
+        }
+        (Op::Done(_), _) if unread => {
+            return Err(format!("`{}` has a PR of its own: {UNREAD}", step.name));
+        }
         (Op::Start, Todo | Doing) => Doing,
         (Op::Review, Doing | InReview | Agreed) => InReview,
         (Op::Agreed, InReview) if !step.mr.is_empty() && !step.head.is_empty() => Agreed,
@@ -238,6 +267,10 @@ pub fn transition(step: &mut Step, op: &Op) -> Result<(), String> {
     }
     if to == Agreed {
         step.review = Review::Agreed;
+    }
+    if let Op::SettleMerged(entries) = op {
+        step.review = Review::None;
+        step.note = unreviewed::noted(&step.note, entries);
     }
     step.state = to;
     Ok(())
@@ -340,6 +373,13 @@ pub fn give_up(
     Ok(child_effect(table, name, &Op::GiveUp))
 }
 
+/// What a step already ended by [`Op::SettleMerged`] asks of the forge, for a
+/// settle made again.
+#[must_use]
+pub fn settled_effect(table: &StateTable, name: &str) -> Effect {
+    child_effect(table, name, &Op::SettleMerged(Vec::new()))
+}
+
 fn child_effect(table: &StateTable, name: &str, op: &Op) -> Effect {
     let Some(issue) = table.get(name).and_then(|step| step.issue.clone()) else {
         return Effect::default();
@@ -416,10 +456,16 @@ pub fn set_field(
         }
         "mr" => step.mr = list(value),
         "head" => step.head = list(value),
+        "review" if unreviewed::all(&step.note).next().is_some() => {
+            return Err(format!(
+                "`{name}` merged not reviewed, on the operator's word: no verdict is set"
+            ));
+        }
         "review" => step.review = Review::parse(value).ok_or("unknown review")?,
         "note" => {
             let text = if value == "-" { "" } else { value };
-            step.note = elsewhere::rewritten(&step.note, text);
+            let text = unreviewed::rewritten(&step.note, text);
+            step.note = elsewhere::rewritten(&step.note, &text);
         }
         "blocking" | "other" => {
             let number = number()?;

@@ -20,7 +20,7 @@ use larch_core::implement_epic::{
     forge::{ChangeRequest, ChangeState, RunForge},
     inputs::drop_strays,
     read_evidence,
-    reviewed::{self, Resolution, Verdict},
+    reviewed::{self, LastReading, Resolution, Verdict},
     rounds,
     table::{Step, StepKind, StepState},
 };
@@ -147,6 +147,24 @@ pub(super) fn local(
         (usage.as_deref(), recheck.as_deref()),
         prs,
         heads,
+        migrated(run, step),
+    )))
+}
+
+/// What the files of the issue step `step` show of its last reading (#10275):
+/// no verdict.
+///
+/// # Errors
+/// As [`local`].
+pub(super) fn last_reading(run: &Run, step: &Step) -> Result<LastReading, String> {
+    let (files, usage, _, _) = inputs(step, &run.step_dir(&step.name)?)?;
+    let texts = (usage.as_deref(), None);
+    Ok(reviewed::last_reading(&judged(
+        step,
+        &files,
+        texts,
+        &step.mr,
+        &[],
         migrated(run, step),
     )))
 }

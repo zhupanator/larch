@@ -50,7 +50,7 @@ use larch_core::implement_epic::{
     sync::{self, Child, NotChild},
     table::{StateTable, Step, StepKind, StepState, WaitingKind, project_of},
     timeline::Holder,
-    utc_now, waiting,
+    unreviewed, utc_now, waiting,
 };
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -2281,7 +2281,7 @@ pub async fn finish_epic(
     let (view, children) = epic_and_children(forge, &epic).await?;
     let mut lines = Vec::new();
     if run.protocol()? == 2 {
-        let summary = blocks::summary_text(summary)?;
+        let summary = unreviewed::reported(&table, &blocks::summary_text(summary)?);
         let open = open_work(run, &table, &children)?;
         if !open.is_empty() {
             return Ok(Outcome::with_code(open, 1));

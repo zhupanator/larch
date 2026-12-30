@@ -89,6 +89,7 @@ mod scripted_owner;
 mod scripted_session;
 mod set_builtins;
 mod settle;
+mod settling_merged;
 mod show;
 mod skill_reports;
 mod skill_version;

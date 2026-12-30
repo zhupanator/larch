@@ -27,7 +27,7 @@ use larch_core::implement_epic::{
         recording::{RecordLine, digest},
     },
     limit,
-    operator_answers::answerable,
+    operator_answers::{answerable, says_accept_unread},
     ops::{ChildStatus, Effect, Op, add_step, apply, give_up, set_field, shared_status},
     reports, rounds, scheduler, settle as tally, skill_step, step_panel,
     sync::NotChild,
@@ -35,7 +35,7 @@ use larch_core::implement_epic::{
         FoundRow, MovedRow, StateTable, Step, StepKind, StepState, WaitingKind, WaitingRow, list,
         one_line, project_of, reference_parts, reference_step, render_list,
     },
-    timeline, utc_now, waiting, watch,
+    timeline, unreviewed, utc_now, waiting, watch,
 };
 use larch_core::{is_public_comment_of, redact_issue_description_outbound};
 use std::{
@@ -569,7 +569,7 @@ pub fn add(args: &AddArgs) -> Verb {
     let mut step = Step::new(&args.step, kind, args.issue.as_deref());
     step.blocked_by = list(args.blocked_by.as_deref().unwrap_or("-"));
     step.merge_after = list(args.merge_after.as_deref().unwrap_or("-"));
-    step.note = args.note.as_deref().map_or_default(one_line);
+    step.note = unreviewed::rewritten("", &args.note.as_deref().map_or_default(one_line));
     check_note(&step.note)?;
     if kind == StepKind::Skill && run.exists("no-skill-steps") {
         return Err("the run is marked as having no skill steps".to_owned());
@@ -2733,6 +2733,15 @@ pub fn settle_two(
                 "waiting-settle refused: the operator's answer to {reference} is not recorded; a question no longer asked is settled with --withdrawn <why>"
             ));
         }
+        // Used up here, the acceptance would end nothing (#10275).
+        if withdrawn.is_none()
+            && answer.is_some_and(says_accept_unread)
+            && let Some(step) = unreviewed::asks_of(&row.why)
+        {
+            return Err(format!(
+                "waiting-settle refused: {reference} accepts a merge no reviewer read: `settle-merged --step {step}` settles it"
+            ));
+        }
         if row.kind == WaitingKind::Person {
             // The work may still be outstanding: only the step's end lets go
             // of what it holds.
@@ -2752,12 +2761,7 @@ pub fn settle_two(
         }
         // The row leaves last, right after its answer is used: a settle cut
         // short is made again, and writes only what is missing.
-        for log in &logs {
-            let written = super::waitlist::log_text(run, &log.step)?;
-            if !waiting::logged_since(&written, &row.since, &log.line) {
-                run.log(&log.step, &log.line)?;
-            }
-        }
+        super::waitlist::log_missing(run, &logs, &row.since)?;
         if answer.is_some() {
             settle_elsewhere(run, &row)?;
         }

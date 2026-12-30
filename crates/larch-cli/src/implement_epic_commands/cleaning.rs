@@ -41,6 +41,7 @@ use larch_core::{
         inputs, is_token,
         reread::forget,
         table::{Step, StepState, is_sha, one_line, parse_list},
+        unreviewed,
     },
 };
 use std::{
@@ -1317,7 +1318,7 @@ pub(super) fn hold_clones(run: &Run, step: &str, until: Option<Instant>) -> Held
 /// Why the merge of one of `changes` is not known to be of the change agreed
 /// on at `heads`, those of `prs`, as a landing judges it: `None` when each
 /// merged at its agreed head, at one that makes the same change, or at one the
-/// operator settled in `note`. A PR with no head there was agreed on nowhere.
+/// operator settled or accepted unreviewed (#10275) in `note`. A PR with no head there was agreed on nowhere.
 async fn another_change(
     forge: &dyn RunForge,
     (prs, heads): (&[String], &[String]),
@@ -1329,6 +1330,9 @@ async fn another_change(
         let Some(change) = changes.iter().find(|change| change.reference == *pr) else {
             continue;
         };
+        if unreviewed::accepted(note, pr, &change.head) {
+            continue;
+        }
         let merge = (pr.as_str(), agreed.as_str(), change.head.as_str());
         let why = elsewhere::unresolved(forge, &step, note, merge).await;
         if why.is_some() {
@@ -1452,7 +1456,7 @@ async fn merged_heads(
 
 /// Why an agent of the settled `step` may still be at work: the run lists it,
 /// or its log says that a fixer started and did not end, or neither can be read.
-fn still_owned(run: &Run, step: &str) -> Option<&'static str> {
+pub(super) fn still_owned(run: &Run, step: &str) -> Option<&'static str> {
     match fs::read_to_string(run.dir.join("running")) {
         Ok(text) if parse_list(&text).iter().any(|name| name == step) => {
             return Some("its owner may be at work");

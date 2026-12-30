@@ -74,6 +74,7 @@ mod rows;
 mod rule;
 mod same;
 mod scripted;
+mod settling_merged;
 mod splitting;
 mod step_log;
 mod steps;
@@ -367,6 +368,15 @@ pub enum ImplementEpicCommand {
     /// Settle a waiting row (section 3, The waiting list).
     #[command(name = "waiting-settle")]
     WaitingSettle(WaitingSettleArgs),
+    /// Protocol 2: end an issue step in review whose PRs merged with what no
+    /// reviewer read, on the operator's word (#10275).
+    ///
+    /// The first call asks: it prints `waiting <q> added`. After `loop-answer`
+    /// recorded `accept unread`, run it again: it prints `settled <q>` and ends
+    /// the step, its review column `-`, naming the unread commits in its note
+    /// and on its issue. Any other answer changes nothing.
+    #[command(name = "settle-merged")]
+    SettleMerged(StepOnlyArgs),
     /// Print each waiting row in full; calls no forge and writes nothing.
     #[command(name = "waiting-show")]
     WaitingShow(RunArgs),
@@ -1948,6 +1958,7 @@ fn named_run(command: &ImplementEpicCommand) -> Option<&Path> {
         | C::ReformatRecord(ReformatRecordArgs { run, .. })
         | C::Chore(StepOnlyArgs { run, .. })
         | C::SkillRecord(StepOnlyArgs { run, .. })
+        | C::SettleMerged(StepOnlyArgs { run, .. })
         | C::Watch(WatchArgs { run, .. })
         | C::Found(FoundArgs { run, .. })
         | C::FoundSorted(StepOnlyArgs { run, .. })
@@ -2079,6 +2090,7 @@ fn dispatch_verb(command: ImplementEpicCommand) -> Verb {
         C::WaitingAdd(args) => steps::waiting_add(&args),
         C::WaitingCheck(args) => checkpoint::waiting_check(&args),
         C::WaitingSettle(args) => steps::waiting_settle(&args),
+        C::SettleMerged(args) => settling_merged::settle_merged(&args),
         C::WaitingShow(args) => waitlist::waiting_show(&args),
         C::Continuation(args) => steps::continuation(&args),
         C::ContinuationRead(args) => carrying::read(&args.run, args.file.as_deref()),

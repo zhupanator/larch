@@ -1,0 +1,341 @@
+//! `settle-merged` (#10275): a step in review whose PR merged on the forge
+//! with commits no reviewer read ends on the operator's word alone.
+#[cfg(test)]
+mod settling_merged_tests {
+    use super::super::{
+        lines,
+        loop_ledger::loop_ledger_tests::{Loop, value},
+        names, reviewed_at,
+    };
+    use crate::implement_epic_commands::{
+        CleanArgs, FileArgs, Outcome, Run, StepArgs, binding::Pace, checkpoint, cleaning,
+        looping::record_answer, programs::set_test_programs, settling_merged::settle_at, steps,
+    };
+    use larch_core::implement_epic::{
+        blocks,
+        forge::{ChangeState, ForgeKind},
+        table::{Review, StateTable, Step, StepKind, StepState},
+    };
+    use larch_test_support::{RecordedGit, git, prepared};
+    use std::{fs, path::PathBuf, sync::Arc};
+
+    const KINDS: [ForgeKind; 2] = [ForgeKind::GitHub, ForgeKind::GitLab];
+    const YES: &str = "accept unread";
+
+    fn sha(digit: char) -> String {
+        digit.to_string().repeat(40)
+    }
+
+    /// A loop's run with `s1` in review on PR 7. Round 1 read `aaa…`, round 2,
+    /// a check, held finding 1 open there, and the PR merged at `ddd…` with two
+    /// commits past it. `s2` waits for `s1`. Its rounds have no
+    /// `inputs-<n>.md`, as an earlier larch left them.
+    struct Fixture {
+        looped: Loop,
+        run: Run,
+        app: &'static str,
+        pr: String,
+    }
+
+    impl Fixture {
+        fn new(kind: ForgeKind) -> Self {
+            set_test_programs(Arc::new(RecordedGit::new("none")));
+            let looped = Loop::new(kind);
+            let id = value(&looped.start(), "id").to_owned();
+            let run = Run {
+                dir: looped.run(1, &id),
+            };
+            let (app, change) = (names(kind).app, names(kind).change);
+            let pr = format!("{app}{change}7");
+            let forge = looped.world.forge.clone();
+            forge.add_project(app);
+            forge.add_change(&pr, "2-leaf", &sha('d'));
+            let mut table = Vec::new();
+            for (name, number) in [("s1", 2), ("s2", 3)] {
+                let issue = format!("{app}#{number}");
+                forge.add_issue(&issue, "Leaf", "A leaf.\n");
+                table.push(Step::new(name, StepKind::Issue, Some(&issue)));
+            }
+            table[0].state = StepState::Review;
+            table[0].mr = vec![pr.clone()];
+            table[0].head = vec![sha('a')];
+            table[1].blocked_by = vec!["s1".to_owned()];
+            run.save_table(&StateTable::new(table)).expect("table");
+            let fixture = Self {
+                looped,
+                run,
+                app,
+                pr,
+            };
+            let mut state = fixture.looped.world.forge.state();
+            let change = state.changes.get_mut(&fixture.pr).expect("pr");
+            change.state = ChangeState::Merged;
+            change.merge_commit = Some(sha('c'));
+            change.base_commit = Some(sha('e'));
+            // The target's commit `f…` came in with a merge: it is not the PR's.
+            for (from, commits) in [('a', "bdf"), ('e', "abd")] {
+                state.histories.insert(
+                    format!("{app}:{}...{}", sha(from), sha('d')),
+                    commits.chars().map(sha).collect(),
+                );
+            }
+            drop(state);
+            let dir = fixture.dir();
+            reviewed_at(&dir, &sha('a'));
+            let check = format!(
+                "round: 2\nchecks: 1\nheads: {}\n\n## 1. blocking: it loses a row\n",
+                sha('a')
+            );
+            fs::write(dir.join("findings-2.md"), check).expect("check");
+            fixture
+        }
+
+        fn dir(&self) -> PathBuf {
+            self.run.step_dir("s1").expect("dir")
+        }
+
+        fn settle(&self) -> Result<Outcome, String> {
+            settle_at(&self.run, "s1", &Pace::fake(0))
+        }
+
+        fn answer(&self, question: &str, words: &str) {
+            record_answer(&self.looped.dir(), question, words, None, &Pace::fake(0))
+                .expect("answer");
+        }
+
+        /// The table, the waiting list, the issue and its comments.
+        fn all(&self) -> (StateTable, usize, bool, usize) {
+            let issue = format!("{}#2", self.app);
+            let state = self.looped.world.forge.state();
+            let open = state.issues[&issue].open;
+            let comments = state.issues[&issue].comments.len();
+            drop(state);
+            let waiting = self.run.waiting().expect("waiting").len();
+            (self.run.table().expect("table"), waiting, open, comments)
+        }
+
+        fn row(&self, step: &str) -> Step {
+            let table = self.run.table().expect("table");
+            table.get(step).expect("step").clone()
+        }
+
+        /// Refused with `why`, nothing changed.
+        fn refuses(&self, why: &str) {
+            let before = self.all();
+            let refused = self.settle().expect_err("refused");
+            assert!(refused.contains(why), "{refused}");
+            assert_eq!(self.all(), before, "{refused}");
+        }
+
+        fn op(&self, operation: &str, argument: Option<&str>) -> Result<Outcome, String> {
+            steps::step(&StepArgs {
+                run: self.run.dir.clone(),
+                operation: operation.to_owned(),
+                step: "s1".to_owned(),
+                argument: argument.map(str::to_owned),
+            })
+        }
+    }
+
+    /// Asked, answered and settled: the step ends unreviewed, frees what waits
+    /// for it, closes its issue, and says everywhere what nobody read.
+    #[test]
+    fn the_operators_acceptance_ends_the_step_as_not_reviewed() {
+        for kind in KINDS {
+            let fixture = Fixture::new(kind);
+            for (operation, why) in [("close", None), ("done", Some("it holds"))] {
+                let refused = fixture.op(operation, why).expect_err("refused");
+                assert!(refused.contains("`settle-merged`"), "{refused}");
+            }
+            let asked = lines(fixture.settle());
+            assert_eq!(asked[0], "waiting q1 added");
+            assert!(asked[1].starts_with("unanswered q1"), "{asked:?}");
+            let question = fixture.run.waiting().expect("waiting").remove(0);
+            assert_eq!(question.holds, ["s1"]);
+            for told in [
+                &fixture.pr,
+                &sha('d'),
+                &sha('a'),
+                "bbbbbbbbbbbb,dddddddddddd (",
+                "2.1",
+            ] {
+                assert!(question.why.contains(told), "{told}: {}", question.why);
+            }
+            // Asked once, however often it is run.
+            assert_eq!(lines(fixture.settle())[0], "waiting q1 kept");
+
+            fixture.answer("q1", YES);
+            // The plain settle would use the answer up and end nothing.
+            let used = steps::settle_two(&fixture.run, "q1", None, None, &Pace::fake(0));
+            assert!(
+                used.expect_err("refused")
+                    .contains("settle-merged --step s1")
+            );
+            let settled = lines(fixture.settle());
+            assert!(settled.contains(&"settled q1".to_owned()), "{settled:?}");
+            let s1 = fixture.row("s1");
+            assert_eq!((s1.state, s1.review), (StepState::Done, Review::None));
+            let unread = "bbbbbbbbbbbb,dddddddddddd";
+            assert!(s1.note.contains(unread), "{}", s1.note);
+            let (table, waiting, open, comments) = fixture.all();
+            assert_eq!((waiting, open, comments), (0, false, 1));
+            let plan = blocks::plan_rows(&table, &<_>::default(), &<_>::default());
+            assert!(plan[0].status.contains(unread), "{}", plan[0].status);
+            let next = steps::next(&fixture.run).expect("next").lines;
+            assert!(
+                next.iter().any(|line| line.starts_with("start s2")),
+                "{next:?}"
+            );
+            // Run again it does nothing twice.
+            let before = fixture.all();
+            lines(fixture.settle());
+            assert_eq!(fixture.all(), before);
+        }
+    }
+
+    /// Nothing but the exact words, given to the question of these very facts.
+    #[test]
+    fn no_other_answer_ends_the_step() {
+        let fixture = Fixture::new(ForgeKind::GitLab);
+        lines(fixture.settle());
+        fixture.answer("q1", "accept unread once somebody has read it");
+        fixture.refuses("is not `accept unread`");
+        let pace = Pace::fake(0);
+        steps::settle_two(&fixture.run, "q1", None, None, &pace).expect("other words");
+        assert_eq!(fixture.row("s1").state, StepState::Review);
+
+        // Withdrawn, then asked again: the answer to neither counts for it.
+        assert_eq!(lines(fixture.settle())[0], "waiting q2 added");
+        steps::settle_two(&fixture.run, "q2", None, Some("wait"), &pace).expect("withdrawn");
+        assert_eq!(lines(fixture.settle())[0], "waiting q3 added");
+        fixture.answer("q3", YES);
+        // The facts moved after the answer: another question, unanswered.
+        let mut check = fs::read_to_string(fixture.dir().join("findings-2.md")).expect("check");
+        check.push_str("## 2. blocking: and a column\n");
+        fs::write(fixture.dir().join("findings-2.md"), check).expect("check");
+        let asked = lines(fixture.settle());
+        assert_eq!(asked[0], "waiting q4 added");
+        assert!(asked[1].starts_with("stale q3"), "{asked:?}");
+        assert_eq!(fixture.row("s1").state, StepState::Review);
+        assert_eq!(fixture.row("s1").note, "");
+        // The stale acceptance goes, and ends nothing.
+        steps::settle_two(&fixture.run, "q3", None, Some("stale"), &pace).expect("stale");
+        assert_eq!(fixture.row("s1").state, StepState::Review);
+    }
+
+    #[test]
+    fn a_pr_not_merged_and_a_failed_read_are_refused() {
+        for kind in KINDS {
+            let fixture = Fixture::new(kind);
+            let forge = fixture.looped.world.forge.clone();
+            let set = |state: ChangeState| {
+                let mut forge = forge.state();
+                forge.changes.get_mut(&fixture.pr).expect("pr").state = state;
+            };
+            for state in [ChangeState::Open, ChangeState::Closed] {
+                set(state);
+                fixture.refuses("is not merged");
+            }
+            set(ChangeState::Merged);
+            for call in ["read_change", "commits_between"] {
+                forge.state().denied.insert(call.to_owned());
+                fixture.refuses("");
+                forge.state().denied.remove(call);
+            }
+            // Somebody may still push to it, or hand it back.
+            fixture.run.write("running", "s1\n").expect("running");
+            fixture.refuses("its owner may be at work");
+            fixture.run.write("running", "").expect("running");
+            // Read whole, with nothing open: a hand-back's, not the operator's.
+            fs::remove_file(fixture.dir().join("findings-2.md")).expect("check");
+            reviewed_at(&fixture.dir(), &sha('d'));
+            fixture.refuses("a review or check read all that merged");
+        }
+    }
+
+    /// A settle cut short after the step's row, or before the comment, is
+    /// finished by the next.
+    #[test]
+    fn a_settle_cut_short_is_finished_once() {
+        let fixture = Fixture::new(ForgeKind::GitHub);
+        lines(fixture.settle());
+        fixture.answer("q1", YES);
+        let waiting = fixture.run.waiting().expect("waiting");
+        let forge = fixture.looped.world.forge.clone();
+        forge.state().denied.insert("post_comment".to_owned());
+        fixture.settle().expect_err("no comment");
+        assert_eq!(fixture.row("s1").state, StepState::Done);
+        // As if it had stopped before the question left the list.
+        fixture.run.save_waiting(&waiting).expect("waiting");
+        forge.state().denied.remove("post_comment");
+        lines(fixture.settle());
+        let (_, left, open, comments) = fixture.all();
+        assert_eq!((left, open, comments), (0, false, 1));
+        let log = fs::read_to_string(fixture.dir().join("log.md")).expect("log");
+        assert_eq!(log.matches("answer: q1").count(), 1, "{log}");
+        assert_eq!(log.matches("Not reviewed:").count(), 1, "{log}");
+    }
+
+    /// The issue closes with the last step that shares it, `clean` takes the
+    /// accepted head and no other, and the final report names the commits.
+    #[test]
+    fn the_shared_issue_the_clones_and_the_report_follow() {
+        let fixture = Fixture::new(ForgeKind::GitHub);
+        let mut table = fixture.run.table().expect("table");
+        table.steps[1].issue = table.steps[0].issue.clone();
+        fixture.run.save_table(&table).expect("table");
+        let clone = cleaning::new_clone_dir(&fixture.dir(), "s1").expect("clone");
+        let (leaf, ()) = prepared("settled-leaf", |leaf| {
+            git(leaf, &["init", "-q", "-b", "leaf"]);
+            fs::write(leaf.join("one"), "one").expect("file");
+            git(leaf, &["add", "."]);
+            git(leaf, &["commit", "-q", "-m", "one"]);
+            git(leaf, &["update-ref", "refs/remotes/origin/leaf", "HEAD"]);
+        });
+        fs::remove_dir(&clone).expect("claimed");
+        fs::rename(leaf.path(), &clone).expect("clone");
+        lines(fixture.settle());
+        fixture.answer("q1", YES);
+        let settled = lines(fixture.settle());
+        let kept = format!("kept {}#2 s2", fixture.app);
+        assert!(settled.contains(&kept), "{settled:?}");
+        assert!(fixture.all().2, "the issue is open for s2");
+
+        let clean = || {
+            lines(cleaning::clean(&CleanArgs {
+                run: fixture.run.dir.clone(),
+                step: "s1".to_owned(),
+                prs: Vec::new(),
+            }))
+        };
+        let forge = fixture.looped.world.forge.clone();
+        let head = |digit| {
+            let mut state = forge.state();
+            state.changes.get_mut(&fixture.pr).expect("pr").head = sha(digit);
+            state.trees.insert(sha('a'), "read".to_owned());
+            state.trees.insert(sha(digit), "other".to_owned());
+        };
+        head('b');
+        assert!(clean()[0].starts_with("kept s1 "));
+        head('d');
+        clean();
+        assert!(!clone.exists());
+
+        let mut table = fixture.run.table().expect("table");
+        table.get_mut("s2").expect("s2").state = StepState::Dropped;
+        fixture.run.save_table(&table).expect("table");
+        let mut state = forge.state();
+        for issue in state.issues.values_mut() {
+            issue.open = false;
+        }
+        drop(state);
+        let file = fixture.run.dir.join("summary.md");
+        fs::write(&file, "All is done.").expect("summary");
+        lines(checkpoint::finish(&FileArgs {
+            run: fixture.run.dir.clone(),
+            file: file.clone(),
+        }));
+        let report = fs::read_to_string(file).expect("summary");
+        assert!(report.contains("bbbbbbbbbbbb,dddddddddddd"), "{report}");
+    }
+}

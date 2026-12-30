@@ -164,7 +164,7 @@ fn project_freed(table: &StateTable, step: &Step, item: &str) -> bool {
 
 /// Whether a merged step's note says what the session agent still waits for:
 /// `left: ` at its start or right after `; `.
-fn note_waits(note: &str) -> bool {
+pub(super) fn note_waits(note: &str) -> bool {
     note.starts_with("left: ") || note.contains("; left: ")
 }
 

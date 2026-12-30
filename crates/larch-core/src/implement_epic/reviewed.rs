@@ -285,6 +285,46 @@ pub async fn answered_heads<F: RunForge + ?Sized>(
     })
 }
 
+/// What a step's trusted files show of its review, whether or not it agreed.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LastReading {
+    /// The heads a review or check read last, one per PR, `-` for one read as
+    /// merged. `None` when no reading is shown, or its files contradict it.
+    pub heads: Option<Vec<String>>,
+    /// The last list's blocking findings that no decision closes, answered or
+    /// not, as `<round>.<number>`; `round-<n>` for a later round with no list.
+    pub open: Vec<String>,
+}
+
+/// Read what `step`'s files show of its last reading (#10275). It is no
+/// verdict: whatever is in doubt counts as not read, or as open.
+#[must_use]
+pub fn last_reading(step: &Step<'_>) -> LastReading {
+    let files = step.files;
+    let names: Vec<String> = files.keys().cloned().collect();
+    let heads = step
+        .rows()
+        .ok()
+        .filter(|_| Local::call_made(step, &names).is_ok())
+        .and_then(|rows| Local::read_heads(files, &rows, 0, step.prs.len()).ok())
+        .filter(|(round, ..)| inputs::read_in(files, *round, step.prs).is_ok())
+        .map(|(.., heads)| heads);
+    let last = names.iter().filter_map(|name| list_round(name)).max();
+    let mut open = Vec::new();
+    if let Some(last) = last {
+        for (number, blocking, ..) in findings(&files[&format!("findings-{last}.md")]) {
+            if blocking && Decision::closing(files, last, number).is_none() {
+                open.push(format!("{last}.{number}"));
+            }
+        }
+    }
+    let ran = review_rounds(&names, |name| files.get(name).cloned());
+    if let Some(newest) = ran.last().filter(|newest| Some(**newest) > last) {
+        open.push(format!("round-{newest}"));
+    }
+    LastReading { heads, open }
+}
+
 /// `step`'s heads, a `-` read from the forge.
 async fn landing_heads<F: RunForge + ?Sized>(
     forge: &F,

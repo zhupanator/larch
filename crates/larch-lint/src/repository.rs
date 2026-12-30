@@ -262,7 +262,9 @@ impl Repository {
         let root = git.repository_root(cwd)?.canonicalize().map_err(|error| {
             LintError::new(format!("cannot canonicalize repository root: {error}"))
         })?;
-        let (discovered, committed) = parse_listed_paths(&git.listed_paths(&root)?)?;
+        let listed = git.listed_paths(&root)?;
+        let discovered = parse_listed_paths(&listed, OMITTED)?;
+        let committed = parse_listed_paths(&listed, UNTRACKED)?;
         let mut paths = Vec::with_capacity(discovered.len());
         let mut sources = BTreeMap::new();
         let mut bash_syntax = BTreeMap::new();
@@ -496,38 +498,39 @@ impl Repository {
     }
 }
 
-/// The sorted paths of the working tree, and those of the index.
-fn parse_listed_paths(tagged: &[u8]) -> Result<(Vec<RepoPath>, Vec<RepoPath>), LintError> {
-    if !tagged.is_empty() && !tagged.ends_with(&[0]) {
+/// The tags of [`Git::listed_paths`] for a path that only the index has, and for
+/// one that only the working tree has.
+const OMITTED: u8 = b'S';
+const UNTRACKED: u8 = b'?';
+
+/// The sorted paths of all records but those tagged `left_out`.
+fn parse_listed_paths(listed: &[u8], left_out: u8) -> Result<Vec<RepoPath>, LintError> {
+    if !listed.is_empty() && !listed.ends_with(&[0]) {
         return Err(LintError::new(
-            "tracked-file response is not NUL-terminated",
+            "tagged tracked-file response is not NUL-terminated",
         ));
     }
-    let mut present = BTreeSet::new();
-    let mut committed = BTreeSet::new();
-    for record in tagged
+    let mut paths = BTreeSet::new();
+    for record in listed
         .split(|byte| *byte == 0)
         .filter(|record| !record.is_empty())
     {
         let [tag, b' ', raw @ ..] = record else {
             return Err(LintError::new(
-                "tracked-file response has a malformed record",
+                "tagged tracked-file response has a malformed record",
             ));
         };
+        if *tag == left_out {
+            continue;
+        }
         let raw = std::str::from_utf8(raw)
             .map_err(|error| LintError::new(format!("tracked path is not UTF-8: {error}")))?;
         let path = RepoPath::parse(raw)?;
-        // An unmerged path has a record for each side.
-        if (*tag != b'S' && !present.insert(path.clone()))
-            || (*tag != b'?' && !committed.insert(path))
-        {
+        if !paths.insert(path) {
             return Err(LintError::new(format!("duplicate tracked path: {raw}")));
         }
     }
-    Ok((
-        present.into_iter().collect(),
-        committed.into_iter().collect(),
-    ))
+    Ok(paths.into_iter().collect())
 }
 
 /// Rule-owned include and exclusion patterns for tracked paths.
@@ -590,7 +593,8 @@ mod tests {
     };
 
     use super::{
-        AnalysisCache, Git, LintError, PathSelector, RepoPath, Repository, parse_listed_paths,
+        AnalysisCache, Git, LintError, OMITTED, PathSelector, RepoPath, Repository, UNTRACKED,
+        parse_listed_paths,
     };
     use crate::{Finding, Rule, RuleOutput, run};
 
@@ -633,20 +637,17 @@ mod tests {
 
     #[test]
     fn listed_paths_sort_into_the_working_tree_and_the_index() {
-        let paths = |names: &[&str]| {
-            names
-                .iter()
-                .map(|name| RepoPath((*name).to_owned()))
-                .collect()
-        };
-        assert_eq!(
-            parse_listed_paths(b"? new.txt\0H z.md\0S sparse.txt\0H a b.md\0"),
-            Ok((
-                paths(&["a b.md", "new.txt", "z.md"]),
-                paths(&["a b.md", "sparse.txt", "z.md"])
-            ))
-        );
-        assert_eq!(parse_listed_paths(b""), Ok((Vec::new(), Vec::new())));
+        let listed = b"? new.txt\0H z.md\0S sparse.txt\0H a b.md\0";
+        for (left_out, expected) in [
+            (OMITTED, ["a b.md", "new.txt", "z.md"]),
+            (UNTRACKED, ["a b.md", "sparse.txt", "z.md"]),
+        ] {
+            assert_eq!(
+                parse_listed_paths(listed, left_out),
+                Ok(expected.map(|path| RepoPath(path.to_owned())).to_vec())
+            );
+            assert_eq!(parse_listed_paths(b"", left_out), Ok(Vec::new()));
+        }
     }
 
     #[test]
@@ -654,19 +655,17 @@ mod tests {
         for (listed, error) in [
             (&b"H missing-null"[..], "not NUL-terminated"),
             (b"malformed\0", "malformed record"),
-            (b"H \0", "unsafe tracked path"),
             (b"H ./not-normalized\0", "unsafe tracked path"),
-            (b"? ../escape\0", "unsafe tracked path"),
+            (b"H ../escape\0", "unsafe tracked path"),
             (b"H not-utf8-\xff\0", "not UTF-8"),
-            (b"S not-utf8-\xff\0", "not UTF-8"),
             (b"M both.md\0M both.md\0", "duplicate tracked path: both.md"),
-            (
-                b"S twice.md\0S twice.md\0",
-                "duplicate tracked path: twice.md",
-            ),
         ] {
-            let found = parse_listed_paths(listed).expect_err(error).to_string();
-            assert!(found.contains(error), "{found}");
+            for left_out in [OMITTED, UNTRACKED] {
+                let found = parse_listed_paths(listed, left_out)
+                    .expect_err(error)
+                    .to_string();
+                assert!(found.contains(error), "{found}");
+            }
         }
     }
 

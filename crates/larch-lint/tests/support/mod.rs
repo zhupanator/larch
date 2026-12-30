@@ -412,7 +412,7 @@ fn copy_tree(root: &Path, source_dir: &Path, destination_prefix: &str) {
 /// Git says of the same files, but for those that Git ignores.
 #[test]
 fn the_plain_listing_is_that_of_git() {
-    let [plain, real] = [
+    let [mut plain, real] = [
         (TempRepo::new(), &PlainFiles as &dyn Git),
         (TempRepo::with_git(), &GitCli),
     ]
@@ -420,9 +420,11 @@ fn the_plain_listing_is_that_of_git() {
         let root = repository.path().canonicalize().expect("fixture root");
         let listed = || {
             let listed = git.listed_paths(&root).expect("list the files");
-            records(&listed)
+            let mut listed: Vec<_> = records(&listed)
                 .map(|record| String::from_utf8(record.to_vec()).expect("UTF-8 path"))
-                .collect::<BTreeSet<_>>()
+                .collect();
+            listed.sort();
+            listed
         };
         let staged = listed();
         repository.write("docs/a b.md", b"committed\n");
@@ -438,9 +440,11 @@ fn the_plain_listing_is_that_of_git() {
         assert_eq!(git.repository_root(&root.join("empty")), Ok(root.clone()));
         [staged, listed()]
     });
-    assert_eq!(plain[0], real[0]);
-    let only_plain: Vec<_> = plain[1].symmetric_difference(&real[1]).collect();
-    assert_eq!(only_plain, ["? docs/ignored.log"]);
+    let ignored = plain[1]
+        .iter()
+        .position(|record| record == "? docs/ignored.log");
+    plain[1].remove(ignored.expect("the plain listing ignores no file"));
+    assert_eq!(plain, real);
     for record in [
         "H docs/a b.md",
         "H docs/gone.md",
@@ -449,6 +453,6 @@ fn the_plain_listing_is_that_of_git() {
         "? .hidden/new.md",
         "? link",
     ] {
-        assert!(real[1].contains(record), "{record}");
+        assert!(real[1].iter().any(|found| found == record), "{record}");
     }
 }

@@ -7697,11 +7697,6 @@ kind = "ci"
 rust = ["checks contains-pins", "generate check"]
 
 [[callers]]
-path = ".github/workflows/rust-release-assets.yaml"
-kind = "ci"
-rust = ["release asset-candidate", "release collect-assets", "release validate-assets"]
-
-[[callers]]
 path = ".pre-commit-config.yaml"
 kind = "ci"
 rust = ["checks rust-clippy", "lint gitleaks"]

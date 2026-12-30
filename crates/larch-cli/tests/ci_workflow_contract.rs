@@ -664,7 +664,8 @@ fn release_signing_compiles_its_own_unoptimized_tool_without_a_cache() {
         step("cargo build"),
         &[
             "CARGO_PROFILE_RELEASE_OPT_LEVEL: \"0\"",
-            "cargo build --locked --release --package larch-cli",
+            "cargo build --locked --release --package larch-adapters \\\n",
+            "--no-default-features --bin larch-release-check",
         ],
     );
     // Without a `ref`, checkout uses the tag that the run was dispatched at.
@@ -2784,6 +2785,7 @@ fn main_from_nothing_checks_the_plain_larch_too() {
             "        run: make --keep-going -o build-larch-cli -o test-prompt-text test-harnesses\n",
             "        run: scripts/larch.sh generate check\n",
             "        run: scripts/larch.sh checks contains-pins --every-pin\n",
+            "        run: cargo check --locked --package larch-adapters --no-default-features --bin larch-release-check\n",
         ],
     );
     let generated = "        if: ${{ !cancelled() && steps.larch.outcome == 'success' && matrix.part == 'generated' }}\n";

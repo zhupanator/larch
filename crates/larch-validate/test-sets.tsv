@@ -172,14 +172,14 @@ larch-cli/integration	push_rebase::rebase_updates_an_existing_remote_branch_afte
 larch-cli/integration	recorded_git::a_push_with_a_lease_needs_the_branch_as_it_was_fetched	github	1.02 s from start to end, seven others beside it
 larch-cli/integration	recorded_git::a_remote_lists_a_ref_and_a_submodule_stays	github	0.65 s from start to end, seven others beside it
 larch-cli/integration	release_assets::an_installed_release_brings_the_account_launchers_up_to_date_once	mac	an installed release, its linked cache and the launchers
-larch-cli/integration	release_assets::collect_rejects_digest_and_gzip_mismatches	github	0.57 s from start to end, seven others beside it
-larch-cli/integration	release_assets::collect_rejects_fragment_identity_contract_and_platform_drift	github	0.64 s from start to end, seven others beside it
+larch-cli/integration	release_assets::checks::collect_rejects_digest_and_gzip_mismatches	github	0.57 s from start to end, seven others beside it
+larch-cli/integration	release_assets::checks::collect_rejects_fragment_identity_contract_and_platform_drift	github	0.64 s from start to end, seven others beside it
+larch-cli/integration	release_assets::checks::validate_rejects_malformed_manifest_records_and_non_ascii_checksums	github	1.06 s from start to end, seven others beside it
+larch-cli/integration	release_assets::checks::validate_rejects_manifest_checksum_and_extra_assets	github	1.05 s from start to end, seven others beside it
 larch-cli/integration	release_assets::package_matches_golden_bytes_and_is_deterministic	github	0.59 s from start to end, seven others beside it
 larch-cli/integration	release_assets::package_rejects_unsafe_inputs_and_output_roots	github	0.77 s from start to end, seven others beside it
 larch-cli/integration	release_assets::package_rejects_wrong_version_and_unsupported_target	github	0.54 s from start to end, seven others beside it
 larch-cli/integration	release_assets::the_bootstrap_installs_only_releases_of_the_trusted_repository	github	5.28 s from start to end, seven others beside it
-larch-cli/integration	release_assets::validate_rejects_malformed_manifest_records_and_non_ascii_checksums	github	1.06 s from start to end, seven others beside it
-larch-cli/integration	release_assets::validate_rejects_manifest_checksum_and_extra_assets	github	1.05 s from start to end, seven others beside it
 larch-cli/integration	release_driver_checkout::a_candidate_without_its_baseline_or_source_is_not_begun	github	2.64 s from start to end, seven others beside it
 larch-cli/integration	release_driver_checkout::a_failed_ci_wait_does_not_reach_the_merge	github	3.68 s from start to end, seven others beside it
 larch-cli/integration	release_driver_checkout::a_failed_copy_leaves_no_complete_record_of_an_abandoned_candidate	github	3.36 s from start to end, seven others beside it

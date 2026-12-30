@@ -407,10 +407,13 @@ layout, and license again.
 The command then dispatches the workflow at the tag and passes the archive's
 metadata fragment, which names its SHA-256 digest. The workflow runs on a
 GitHub-hosted Linux runner, checks out the tagged commit, and repeats the
-version checks. It compiles its own validation executable from that commit.
-That build skips optimization to save time, and the executable is never
-published. The signing job restores no Actions cache, so no other run, ref, or
-job can supply code that it executes through one. It attests an archive only
+version checks. It compiles its own validation executable, `larch-release-check`,
+from that commit. That program shares the code of its three checks with `larch
+release` and passes the same tests. It has neither the rest of larch nor the
+clients of the object stores, so the job that may sign compiles fewer packages.
+Its build skips optimization to save time, and it is never published. The
+signing job restores no Actions cache, so no other run, ref, or job can supply
+code that it executes through one. It attests an archive only
 when the draft's copy matches that fragment exactly, so replacing the uploaded
 file alone cannot get it signed.
 

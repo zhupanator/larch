@@ -10,7 +10,7 @@ each runtime behavior.
 | Crate | Responsibility | Allowed workspace dependencies |
 |---|---|---|
 | `larch-core` | Effect-free domain types, use cases, and narrow ports for Git, GitHub, Google services, process execution, storage, and time. | None. |
-| `larch-adapters` | Concrete implementations of core ports. This includes filesystem and process boundaries, `gix`, Git CLI exceptions, GitHub and Google clients, and other external I/O. | `larch-core`. |
+| `larch-adapters` | Concrete implementations of core ports. This includes filesystem and process boundaries, `gix`, Git CLI exceptions, GitHub and Google clients, and other external I/O. Its binary `larch-release-check` serves the signing workflow alone and is no release artifact; it is built without the feature `object-storage`. | `larch-core`. |
 | `larch-cli` | The composition root and the only released binary. It parses arguments, constructs adapters, and invokes core use cases or repository-policy rules. Its binary target is named `larch`. | `larch-core`, `larch-adapters`, `larch-harness-mark`, `larch-lint`. |
 | `larch-harness-mark` | Dependency-free developer/CI bootstrap helpers. Its library preserves the `timing harness-mark` child-row contract and owns residual-Bash manifest validation shared with `larch residual-bash paths`. Its standard-library-only binaries avoid Cargo workspace setup and compiling the released CLI before a harness child or shellcheck begins. Neither binary is a release artifact. | None. |
 | `larch-lint` | Library-only repository policy tooling exposed through `larch lint`. | None of the product crates. |

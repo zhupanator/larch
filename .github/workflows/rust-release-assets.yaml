@@ -44,24 +44,24 @@ jobs:
           set -euo pipefail
           rustup show active-toolchain
           cargo --version
-      # This job runs larch only to validate the archive, so it skips
-      # optimization, which takes most of a release compile. It restores no
-      # cache: a job with signing permissions must not run what another ref or
-      # job could have written.
+      # This job only validates the archive, so it builds larch-release-check in
+      # place of larch, without optimization: the same checks with fewer packages.
+      # It restores no cache: a job with signing permissions must not run what
+      # another ref or job could have written.
       - name: Build the validation executable without optimization
         shell: bash
         env:
           CARGO_PROFILE_RELEASE_OPT_LEVEL: "0"
         run: |
           set -euo pipefail
-          cargo build --locked --release --package larch-cli
+          cargo build --locked --release --package larch-adapters \
+            --no-default-features --bin larch-release-check
       - name: Validate release identity
         id: identity
         shell: bash
         run: |
           set -euo pipefail
-          CLAUDE_PLUGIN_ROOT="$GITHUB_WORKSPACE" LARCH_BINARY="$GITHUB_WORKSPACE/target/release/larch" \
-            "$GITHUB_WORKSPACE/scripts/larch.sh" release asset-candidate \
+          "$GITHUB_WORKSPACE/target/release/larch-release-check" release asset-candidate \
             --repo-root "$GITHUB_WORKSPACE" \
             --tag "$GITHUB_REF_NAME" \
             --source-commit "$GITHUB_SHA" \
@@ -87,8 +87,7 @@ jobs:
           VERSION: ${{ steps.identity.outputs.VERSION }}
         run: |
           set -euo pipefail
-          CLAUDE_PLUGIN_ROOT="$GITHUB_WORKSPACE" LARCH_BINARY="$GITHUB_WORKSPACE/target/release/larch" \
-            "$GITHUB_WORKSPACE/scripts/larch.sh" release collect-assets \
+          "$GITHUB_WORKSPACE/target/release/larch-release-check" release collect-assets \
             --version "$VERSION" \
             --tag "$GITHUB_REF_NAME" \
             --source-commit "$GITHUB_SHA" \
@@ -114,9 +113,7 @@ jobs:
           VERSION: ${{ steps.identity.outputs.VERSION }}
         run: |
           set -euo pipefail
-          release_larch="$GITHUB_WORKSPACE/target/release/larch"
-          CLAUDE_PLUGIN_ROOT="$GITHUB_WORKSPACE" LARCH_BINARY="$release_larch" \
-            "$GITHUB_WORKSPACE/scripts/larch.sh" release validate-assets \
+          "$GITHUB_WORKSPACE/target/release/larch-release-check" release validate-assets \
             --version "$VERSION" \
             --tag "$GITHUB_REF_NAME" \
             --source-commit "$GITHUB_SHA" \

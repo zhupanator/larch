@@ -11,6 +11,11 @@ on:
         description: Metadata fragment that names the uploaded archive and its SHA-256 digest
         required: true
         type: string
+      validator:
+        description: Program that validates the archive; larch is the way back when the small one fails
+        type: choice
+        options: [larch-release-check, larch]
+        default: larch-release-check
 
 permissions:
   contents: read
@@ -52,10 +57,18 @@ jobs:
         shell: bash
         env:
           CARGO_PROFILE_RELEASE_OPT_LEVEL: "0"
+          VALIDATOR: ${{ inputs.validator }}
         run: |
           set -euo pipefail
-          cargo build --locked --release --package larch-adapters \
-            --no-default-features --bin larch-release-check
+          # This file comes from the tag, so a fault here can't be repaired for its
+          # release. larch has the same three commands and takes the program's place.
+          if [ "$VALIDATOR" = larch ]; then
+            cargo build --locked --release --package larch-cli
+            cp target/release/larch target/release/larch-release-check
+          else
+            cargo build --locked --release --package larch-adapters \
+              --no-default-features --bin larch-release-check
+          fi
       - name: Validate release identity
         id: identity
         shell: bash

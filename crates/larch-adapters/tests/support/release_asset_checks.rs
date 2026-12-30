@@ -328,6 +328,8 @@ fn asset_candidate_wants_exactly_one_version_string() {
             false,
         ),
         ("  \"a\": 1, \"version\": \"1.2.3\"\n", false),
+        ("  \"version\":\n  \"1.2.3\"\n", false),
+        ("  \"version\": \"1.2.\\u0033\"\n", false),
     ] {
         let manifest = root.path().join(".claude-plugin/plugin.json");
         fs::write(manifest, format!("{{\n{lines}}}\n")).expect("plugin");
@@ -348,6 +350,7 @@ fn asset_candidate_wants_exactly_one_version_string() {
 fn an_option_is_never_the_value_of_another() {
     for (command, option, flag) in [
         ("asset-candidate", "--source-commit", "--verify-checkout"),
+        ("asset-candidate", "--source-commit", "-x"),
         ("validate-assets", "--license", "--verify-attestations"),
     ] {
         larch()

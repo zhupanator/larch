@@ -411,7 +411,9 @@ version checks. It compiles its own validation executable, `larch-release-check`
 from that commit. That program shares the code of its three checks with `larch
 release` and passes the same tests. It has neither the rest of larch nor the
 clients of the object stores, so the job that may sign compiles fewer packages.
-Its build skips optimization to save time, and it is never published. The
+Its build skips optimization to save time, and it is never published. When the
+tag already has a signing run, `larch release build-assets` asks for `larch`
+itself, compiled in the same way, in place of the small program. The
 signing job restores no Actions cache, so no other run, ref, or job can supply
 code that it executes through one. It attests an archive only
 when the draft's copy matches that fragment exactly, so replacing the uploaded

@@ -311,18 +311,22 @@ fn validate_candidate(
         .map_err(|error| AssetError::new(format!("repo root is not readable: {error}")))?;
     let manifest = root.join(".claude-plugin/plugin.json");
     let plugin = object(load_json(&manifest)?, "plugin manifest")?;
-    // scripts/larch.sh refuses such a manifest, so no release may carry one.
-    let versions = fs::read_to_string(&manifest)
-        .map_err(|error| AssetError::new(format!("plugin manifest is not readable: {error}")))?
+    let plugin_version = string_field(&plugin, "version", "plugin manifest")?;
+    // scripts/larch.sh reads the version from the text, so no release may carry a
+    // manifest in which it finds another one or none.
+    let text = fs::read_to_string(&manifest)
+        .map_err(|error| AssetError::new(format!("plugin manifest is not readable: {error}")))?;
+    let versions: Vec<_> = text
         .lines()
-        .filter(|line| line.split('"').nth(1) == Some("version"))
-        .count();
-    if versions != 1 {
+        .map(|line| line.split('"').collect::<Vec<_>>())
+        .filter(|words| words.get(1) == Some(&"version"))
+        .map(|words| words.get(3).copied())
+        .collect();
+    if versions != [Some(plugin_version)] {
         return Err(AssetError::new(
             "plugin manifest must contain exactly one version string",
         ));
     }
-    let plugin_version = string_field(&plugin, "version", "plugin manifest")?;
     let cargo_text = fs::read_to_string(root.join("Cargo.toml")).map_err(|error| {
         AssetError::new(format!(
             "Cargo.toml has no valid workspace package version: {error}"

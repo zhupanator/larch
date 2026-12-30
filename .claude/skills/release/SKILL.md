@@ -364,7 +364,9 @@ If staging or `release build-assets` fails after merge, or Step 6 refuses the
 draft's assets, keep the merged PR, tag, and mutable draft for repair, and never
 cut a second version. For recovery, run the `## Driver source` fence. Then repeat the
 stage fence and all that follows it: reconciliation, the asset fence, its wait,
-and Step 6. A repeated `release build-assets` replaces the earlier upload.
+and Step 6. A repeated `release build-assets` replaces the earlier upload. After an
+earlier signing run of this tag, the workflow validates with all of larch in
+place of the small `larch-release-check`, so a fault of that program costs no version.
 It removes no asset with a name that the release doesn't use. Such an asset fails
 the last upload step of the signing workflow, and Step 6 calls it `unexpected`.
 Then stop, and show the operator "Rollback before publication" in

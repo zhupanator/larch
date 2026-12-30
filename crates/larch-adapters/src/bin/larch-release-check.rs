@@ -30,7 +30,7 @@ impl Options {
             } else {
                 words
                     .next()
-                    .filter(|value| !value.starts_with("--"))
+                    .filter(|value| !value.starts_with('-'))
                     .ok_or_else(|| format!("{name} has no value"))?
             };
             if options.insert(name.clone(), value).is_some() {

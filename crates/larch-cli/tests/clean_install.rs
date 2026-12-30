@@ -3966,8 +3966,8 @@ fn the_launcher_leaves_its_input_to_the_command() {
     write_program(
         &larch,
         &format!(
-            "#!/bin/sh\ncat\n[ ! -f '{0}'/\"$*\" ] || cat '{0}'/\"$*\"\n",
-            answers.display()
+            "#!/bin/sh\ncat\n[ ! -f {0}/\"$*\" ] || cat {0}/\"$*\"\n",
+            shell_quote(path_text(&answers))
         ),
     );
     let output = assert_cmd::Command::new("/bin/bash")

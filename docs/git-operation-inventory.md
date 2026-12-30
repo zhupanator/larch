@@ -65,6 +65,7 @@ Keep the block tab-separated and sort each row's operation names.
 <!-- git-ownership-matrix:start -->
 ```text
 surface	owner	issue	operations
+.claude/skills/release/SKILL.md	later-domain	#7674	fetch,merge,merge-base
 .claude/skills/release/references/first-projection-release-runbook.md	later-domain	#7674	cat-file,diff,fetch,log,ls-remote,push,rev-parse,show
 .pre-commit-config.yaml	later-domain	#7686	rev-parse
 agents/_implementer-base.md	later-domain	#7678	commit

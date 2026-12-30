@@ -1,7 +1,6 @@
 use std::{
     env, fs,
     path::{Path, PathBuf},
-    process::Command,
 };
 
 #[cfg(unix)]
@@ -1030,33 +1029,10 @@ fn compose_collector_failure_log_redacts_and_writes_sections() {
         .stderr(predicate::str::contains("--output is required"));
 }
 
-fn git_output(repository: &Path, arguments: &[&str]) -> std::process::Output {
-    let output = Command::new("git")
-        .args(arguments)
-        .current_dir(repository)
-        .output()
-        .expect("run fixture git");
-    assert!(
-        output.status.success(),
-        "git {:?} failed: {}",
-        arguments,
-        String::from_utf8_lossy(&output.stderr)
-    );
-    output
-}
-
-fn git(repository: &Path, arguments: &[&str]) {
-    let _ = git_output(repository, arguments);
-}
-
-fn git_stdout(repository: &Path, arguments: &[&str]) -> String {
-    String::from_utf8(git_output(repository, arguments).stdout).expect("UTF-8 git stdout")
-}
-
 fn commit(repository: &Path, path: &str, contents: &str, message: &str) {
     write(&repository.join(path), contents);
-    git(repository, &["add", path]);
-    git(repository, &["commit", "-m", message]);
+    larch_test_support::git(repository, &["add", path]);
+    larch_test_support::git(repository, &["commit", "-m", message]);
 }
 
 #[test]
@@ -1064,11 +1040,11 @@ fn gather_branch_context_excludes_larch_logs() {
     let fixture = TempDir::new().expect("fixture");
     let repository = fixture.path().join("repository");
     fs::create_dir(&repository).expect("repository dir");
-    git(&repository, &["init", "-b", "main"]);
-    git(&repository, &["config", "user.email", "test@example.com"]);
-    git(&repository, &["config", "user.name", "Test User"]);
+    larch_test_support::git(&repository, &["init", "-b", "main"]);
+    larch_test_support::git(&repository, &["config", "user.email", "test@example.com"]);
+    larch_test_support::git(&repository, &["config", "user.name", "Test User"]);
     commit(&repository, "src/feature.txt", "v1\n", "base code");
-    git(&repository, &["checkout", "-b", "feature"]);
+    larch_test_support::git(&repository, &["checkout", "-b", "feature"]);
     commit(
         &repository,
         "larch-logs/run/session.txt",
@@ -1100,7 +1076,7 @@ fn gather_branch_context_excludes_larch_logs() {
 fn gather_branch_context_prefers_origin_main_when_local_main_is_stale() {
     let fixture = TempDir::new().expect("fixture");
     let origin = fixture.path().join("origin.git");
-    git(
+    larch_test_support::git(
         fixture.path(),
         &[
             "init",
@@ -1112,10 +1088,10 @@ fn gather_branch_context_prefers_origin_main_when_local_main_is_stale() {
     );
     let repository = fixture.path().join("repository");
     fs::create_dir(&repository).expect("repository dir");
-    git(&repository, &["init", "-b", "main"]);
-    git(&repository, &["config", "user.email", "test@example.com"]);
-    git(&repository, &["config", "user.name", "Test User"]);
-    git(
+    larch_test_support::git(&repository, &["init", "-b", "main"]);
+    larch_test_support::git(&repository, &["config", "user.email", "test@example.com"]);
+    larch_test_support::git(&repository, &["config", "user.name", "Test User"]);
+    larch_test_support::git(
         &repository,
         &[
             "remote",
@@ -1125,32 +1101,32 @@ fn gather_branch_context_prefers_origin_main_when_local_main_is_stale() {
         ],
     );
     commit(&repository, "feature.txt", "v1\n", "base A");
-    git(&repository, &["push", "origin", "main"]);
-    let base_a = git_stdout(&repository, &["rev-parse", "HEAD"])
+    larch_test_support::git(&repository, &["push", "origin", "main"]);
+    let base_a = larch_test_support::git(&repository, &["rev-parse", "HEAD"])
         .trim()
         .to_owned();
-    git(&repository, &["checkout", "-b", "feature"]);
+    larch_test_support::git(&repository, &["checkout", "-b", "feature"]);
     commit(
         &repository,
         "feature.txt",
         "v1\nfeature-edit\n",
         "feature change",
     );
-    git(&repository, &["checkout", "main"]);
+    larch_test_support::git(&repository, &["checkout", "main"]);
     commit(
         &repository,
         "unrelated.txt",
         "other-pr\n",
         "unrelated PR merged to main",
     );
-    let base_b = git_stdout(&repository, &["rev-parse", "HEAD"])
+    let base_b = larch_test_support::git(&repository, &["rev-parse", "HEAD"])
         .trim()
         .to_owned();
-    git(&repository, &["push", "origin", "main"]);
-    git(&repository, &["reset", "--hard", &base_a]);
-    git(&repository, &["checkout", "feature"]);
-    git(&repository, &["rebase", &base_b]);
-    git(&repository, &["fetch", "origin", "main"]);
+    larch_test_support::git(&repository, &["push", "origin", "main"]);
+    larch_test_support::git(&repository, &["reset", "--hard", &base_a]);
+    larch_test_support::git(&repository, &["checkout", "feature"]);
+    larch_test_support::installed_git(&repository, &["rebase", &base_b]);
+    larch_test_support::installed_git(&repository, &["fetch", "origin", "main"]);
 
     let output = fixture.path().join("context");
     fs::create_dir(&output).expect("context dir");

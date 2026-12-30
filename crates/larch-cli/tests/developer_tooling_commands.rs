@@ -1,6 +1,6 @@
 //! Black-box contracts for the small developer-tooling Rust selectors.
 
-use std::{fs, path::Path, process::Command as StdCommand};
+use std::{fs, path::Path};
 
 use assert_cmd::Command;
 use predicates::prelude::*;
@@ -11,12 +11,7 @@ fn larch() -> Command {
 }
 
 fn git(root: &Path, arguments: &[&str]) {
-    let status = StdCommand::new("git")
-        .args(arguments)
-        .current_dir(root)
-        .status()
-        .expect("git should run");
-    assert!(status.success(), "git {arguments:?} failed");
+    larch_test_support::git(root, arguments);
 }
 
 fn repository() -> TempDir {
@@ -278,7 +273,7 @@ fn verify_skill_called_covers_commit_delta_mode() {
             "base",
         ],
     );
-    git(repository_root, &["switch", "-q", "-c", "feature"]);
+    git(repository_root, &["checkout", "-q", "-b", "feature"]);
     write(repository_root, "tracked.txt", b"two\n");
     git(repository_root, &["add", "tracked.txt"]);
     git(

@@ -48,12 +48,12 @@ fn git(clone: &Path, line: &str) -> String {
 fn pushed(sandbox: &Sandbox, name: &str) -> PathBuf {
     let clone = sandbox.step("s5").join("clones").join(name);
     fs::create_dir_all(&clone).expect("clone");
-    git(&clone, "init -q -b main");
+    larch_test_support::git(&clone, &["init", "-q", "-b", "main"]);
     fs::write(clone.join(".gitignore"), "/notes\n").expect("file");
     fs::write(clone.join("a.txt"), "one\n").expect("file");
-    git(&clone, "add -A");
-    git(&clone, "commit -q -m one");
-    git(&clone, "update-ref refs/remotes/origin/main HEAD");
+    larch_test_support::git(&clone, &["add", "-A"]);
+    larch_test_support::git(&clone, &["commit", "-q", "-m", "one"]);
+    larch_test_support::git(&clone, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
     clone
 }
 

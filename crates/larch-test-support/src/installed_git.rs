@@ -7,8 +7,8 @@ use crate::in_process_git::DATE;
 /// Run the installed `git` in `directory`, and return what it prints without its
 /// last line ends, as the in-process [`git`](crate::git) does.
 ///
-/// It is for what [`prepared`](crate::prepared) builds once, and for a step that
-/// the in-process `git` doesn't have. No settings of the user or the system count,
+/// It is for a step that the in-process `git` doesn't have, since each start costs
+/// 5 to 12 ms of processor time. No settings of the user or the system count,
 /// and every commit has the one date of the in-process `git`. The rest of its
 /// environment is the test's, from `isolation/run-test.sh`.
 ///

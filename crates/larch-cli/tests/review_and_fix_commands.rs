@@ -1,14 +1,14 @@
-#[rustfmt::skip] mod implementation { #![allow(clippy::literal_string_with_formatting_args)] use std::{ env, fs, path::Path, process::{Command, Output}, }; use larch_test_support::{RunFolder, installed_git, prepared}; fn output(root: &Path, args: &[&str]) -> Output { Command::new(env!("CARGO_BIN_EXE_larch")) .current_dir(root) .env("CLAUDE_PROJECT_DIR", root) .args(args) .output() .expect("run larch") } fn git(root: &Path, args: &[&str]) -> Output { Command::new("git") .current_dir(root)
+#[rustfmt::skip] mod implementation { #![allow(clippy::literal_string_with_formatting_args)] use std::{ env, fs, path::Path, process::{Command, Output}, }; use larch_test_support::{RunFolder, git as set_up, prepared}; fn output(root: &Path, args: &[&str]) -> Output { Command::new(env!("CARGO_BIN_EXE_larch")) .current_dir(root) .env("CLAUDE_PROJECT_DIR", root) .args(args) .output() .expect("run larch") } fn git(root: &Path, args: &[&str]) -> Output { Command::new("git") .current_dir(root)
 .args(args) .output() .expect("run git") } fn repository() -> (RunFolder, std::path::PathBuf) {
     let (fixture, ()) = prepared("", |fixture| {
         let root = fixture.join("repository");
         fs::create_dir_all(&root).expect("repository root");
-        installed_git(&root, &["init", "--quiet"]);
-        installed_git(&root, &["config", "user.name", "Larch Test"]);
-        installed_git(&root, &["config", "user.email", "larch-test@example.invalid"]);
+        set_up(&root, &["init", "--quiet"]);
+        set_up(&root, &["config", "user.name", "Larch Test"]);
+        set_up(&root, &["config", "user.email", "larch-test@example.invalid"]);
         fs::write(root.join("tracked.txt"), "before\n").expect("tracked file");
-        installed_git(&root, &["add", "tracked.txt"]);
-        installed_git(&root, &["commit", "--quiet", "-m", "initial"]);
+        set_up(&root, &["add", "tracked.txt"]);
+        set_up(&root, &["commit", "--quiet", "-m", "initial"]);
     });
     let root = fixture.path().join("repository");
     (fixture, root)

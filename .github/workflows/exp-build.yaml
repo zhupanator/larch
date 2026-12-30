@@ -12,87 +12,123 @@ env:
   CARGO_PROFILE_TEST_DEBUG: "0"
   CARGO_PROFILE_TEST_OPT_LEVEL: "0"
 jobs:
-  # The tests of the workspace against those of three builds in 16 shards.
-  names:
+  # The longest compile in variants, one after the other on one machine.
+  tune:
+    name: tune ${{ matrix.machine }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [1, 2, 3, 4, 5, 6]
     steps:
       - uses: actions/checkout@v6
         with: {persist-credentials: false}
       - uses: ./.github/actions/exp-setup
       - run: |
           set -euo pipefail
+          echo "RESULT processor $(lscpu | sed -n 's/^Model name: *//p')"
+          cat /sys/kernel/mm/transparent_hugepage/enabled
+          export CARGO_PROFILE_DEV_DEBUG=0
           T=$GITHUB_WORKSPACE/target/llvm-cov-target
           eval "$(cargo llvm-cov show-env --sh)"; unset CARGO_LLVM_COV_SHOW_ENV
-          list() { cargo nextest list "$@" --all-features --locked --target-dir "$T" --message-format json; }
-          names='."rust-suites" | to_entries[] | .key as $p | .value.testcases | to_entries[] | select(.value."filter-match".status == "matches") | "\($p) \(.key)"'
-          list --workspace > a.json; jq -r "$names" a.json | sort > a
-          list --package larch-cli --bin larch > unit.json
-          list --package larch-cli --lib --test integration > integ.json
-          list --workspace --exclude larch-cli > other.json
-          jq -r "$names" unit.json integ.json other.json | sort > b
-          for n in $(seq 1 16); do list --workspace --partition "hash:$n/16" | jq -r "$names"; done | sort > c
-          wc -l a b c; echo "RESULT doubled: builds $(uniq -d b | wc -l), shards $(uniq -d c | wc -l)"
-          cmp a b && echo 'RESULT the three builds have the tests of the workspace'
-          cmp a c && echo 'RESULT the 16 shards have the tests of the workspace'
-          sha256sum a b c
-  base:
-    name: base ${{ matrix.part }} ${{ matrix.pair }}
+          one() { # <label> <profile> [flags of rustc]
+            local label=$1 profile=$2 s; shift 2
+            touch crates/larch-cli/src/main.rs; s=$(date +%s%3N)
+            cargo rustc -p larch-cli --bin larch --profile "$profile" --all-features --locked --target-dir "$T" -- "$@" > "$RUNNER_TEMP/log" 2>&1 || { tail -5 "$RUNNER_TEMP/log"; echo "RESULT $label failed"; return 0; }
+            echo "RESULT $label ms=$(($(date +%s%3N) - s)) crates=$(grep -c ' Compiling ' "$RUNNER_TEMP/log")"
+          }
+          one warm-up test
+          one control test
+          one units-4 test -C codegen-units=4
+          one units-64 test -C codegen-units=64
+          one units-256 test -C codegen-units=256
+          one no-coverage-of-this-crate test -C instrument-coverage=no
+          one without-tests-warm-up dev
+          one without-tests dev
+          export RUSTC_BOOTSTRAP=1
+          one unstable-warm-up test
+          one threads-2 test -Zthreads=2
+          one threads-4 test -Zthreads=4
+          one threads-8 test -Zthreads=8
+          unset RUSTC_BOOTSTRAP
+          one stable-warm-up test
+          echo always | sudo tee /sys/kernel/mm/transparent_hugepage/enabled
+          one huge-pages test
+          MALLOC_CONF=thp:always,metadata_thp:always one huge-pages-asked-for test
+          echo madvise | sudo tee /sys/kernel/mm/transparent_hugepage/enabled
+          one control-again test
+  # Ten builds with the parallel front end for larch's own crates: do they
+  # succeed, and do they hold the same tests and the same lines?
+  parallel:
+    name: parallel ${{ matrix.run }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 45
     strategy:
       fail-fast: false
-      matrix: &inc
-        part: [unit, integ, rest]
-        pair: [f3cb184e54-6f3169b794, 1ce202ccbe-e89f02bb4d, e89f02bb4d-f3cb184e54]
+      matrix:
+        run: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
     steps:
       - uses: actions/checkout@v6
-        with: {persist-credentials: false, fetch-depth: 200}
-      - &setup
-        run: |
+        with: {persist-credentials: false}
+      - uses: ./.github/actions/exp-setup
+      - run: |
           set -euo pipefail
-          pair=${{ matrix.pair }}; at=${pair%-*}; case $GITHUB_JOB in head) at=${pair#*-} ;; esac
-          mv .github/actions/exp-setup "$RUNNER_TEMP/s"; git checkout -q --detach "$at"; mv "$RUNNER_TEMP/s" .github/actions/exp-setup; git log -1 --oneline
           echo "RESULT processor $(lscpu | sed -n 's/^Model name: *//p')"
-      - uses: ./.github/actions/exp-setup
-      - env: {CARGO_INCREMENTAL: "1", LABEL: "cold-incremental ${{ matrix.pair }}"}
-        run: bash "$RUNNER_TEMP/part.sh" ${{ matrix.part }}
-      - run: |
-          set -euo pipefail
-          cd target/llvm-cov-target/debug; du -sm incremental/* | sort -n | tail -12
-          s=$(date +%s%3N); tar -cf - incremental | zstd -q -T0 -1 > "$RUNNER_TEMP/inc.tzst"
-          echo "RESULT pack-incremental ms=$(($(date +%s%3N) - s)) bytes=$(stat -c %s "$RUNNER_TEMP/inc.tzst")"
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: inc-${{ matrix.part }}-${{ matrix.pair }}
-          path: ${{ runner.temp }}/inc.tzst
-          compression-level: 0
-          retention-days: 1
-  head:
-    name: head ${{ matrix.part }} from ${{ matrix.pair }}
-    needs: base
-    if: ${{ !cancelled() }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix: *inc
+          T=$GITHUB_WORKSPACE/target/llvm-cov-target
+          eval "$(cargo llvm-cov show-env --sh)"; unset CARGO_LLVM_COV_SHOW_ENV
+          compgen -v | grep -E '^(RUSTC|CARGO_LLVM|LLVM|RUSTFLAGS|CARGO_ENC)' | tr '\n' ' '; echo
+          before=${RUSTC_WORKSPACE_WRAPPER:-}
+          printf '#!/bin/bash\nexec %s "$@" $FRONT_END\n' "$before" > "$RUNNER_TEMP/wrap"; chmod +x "$RUNNER_TEMP/wrap"
+          export RUSTC_WORKSPACE_WRAPPER="$RUNNER_TEMP/wrap"
+          names='."rust-suites" | to_entries[] | .key as $p | .value.testcases | to_entries[] | "\($p) \(.key) \(.value.ignored)"'
+          a=(--package larch-cli --bin larch --all-features --locked --target-dir "$T")
+          for how in one four; do
+            export FRONT_END=""; unset RUSTC_BOOTSTRAP
+            if [ $how = four ]; then export FRONT_END=-Zthreads=4 RUSTC_BOOTSTRAP=1; fi
+            cargo clean -q --workspace --target-dir "$T"
+            s=$(date +%s%3N)
+            cargo test --no-run "${a[@]}" > "$RUNNER_TEMP/log" 2>&1 || { tail -30 "$RUNNER_TEMP/log"; echo "RESULT $how build failed"; exit 1; }
+            echo "RESULT build-$how ms=$(($(date +%s%3N) - s)) larch=$(grep -c ' Compiling larch-' "$RUNNER_TEMP/log") all=$(grep -c ' Compiling ' "$RUNNER_TEMP/log")"
+            cargo nextest list "${a[@]}" --message-format json | jq -r "$names" | sort > names.$how
+            echo "RESULT names-$how $(wc -l < names.$how) $(sha256sum < names.$how | cut -c1-16)"
+            find "$T" -name '*.profraw' -delete
+            cargo nextest run "${a[@]}" --partition hash:1/8 --test-threads 16 --status-level fail 2>&1 | grep -E 'Summary|FAIL' | sed "s/^/RESULT $how /" || true
+            cargo llvm-cov report --lcov --output-path $how.lcov --ignore-filename-regex '(^|/)(crates/larch-test-support|tests|fixtures)(/|$)|/build\.rs$'
+            awk -F'[:,]' '$1=="SF"{f=$2} $1=="DA"{print f":"$2}' $how.lcov | sort > lines.$how
+            awk -F'[:,]' '$1=="SF"{f=$2} $1=="DA"&&$3>0{print f":"$2}' $how.lcov | sort > hit.$how
+            echo "RESULT lines-$how $(wc -l < lines.$how) $(sha256sum < lines.$how | cut -c1-16) hit $(wc -l < hit.$how)"
+          done
+          cmp names.one names.four && echo 'RESULT same names'
+          cmp lines.one lines.four && echo 'RESULT same lines measured'
+          echo "RESULT lines hit in one of the two alone: $(comm -3 hit.one hit.four | wc -l)"
+  # Do opens a second grow with the processes?
+  opens:
+    runs-on: macos-26
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v6
-        with: {persist-credentials: false, fetch-depth: 200}
-      - *setup
-      - uses: ./.github/actions/exp-setup
-      # The same machine without the state first, so the processor cancels out.
-      - env: {LABEL: "control ${{ matrix.pair }}"}
-        run: |
-          bash "$RUNNER_TEMP/part.sh" ${{ matrix.part }}
-          cargo clean --workspace --target-dir target/llvm-cov-target
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with: {name: "inc-${{ matrix.part }}-${{ matrix.pair }}", path: "${{ runner.temp }}"}
       - run: |
-          set -euo pipefail
-          mkdir -p target/llvm-cov-target/debug; s=$(date +%s%3N)
-          zstd -dc "$RUNNER_TEMP/inc.tzst" | tar -xf - -C target/llvm-cov-target/debug
-          echo "RESULT unpack-incremental ms=$(($(date +%s%3N) - s))"
-      - env: {CARGO_INCREMENTAL: "1", LABEL: "from ${{ matrix.pair }}"}
-        run: bash "$RUNNER_TEMP/part.sh" ${{ matrix.part }}
+          cat > scale.c <<'EOS'
+          // scale <file> [processes...]: price of calls that change nothing, by number of processes at once
+          #include <fcntl.h>
+          #include <stdio.h>
+          #include <stdlib.h>
+          #include <sys/mman.h>
+          #include <sys/resource.h>
+          #include <sys/stat.h>
+          #include <sys/wait.h>
+          #include <time.h>
+          #include <unistd.h>
+          static double W(void){struct timespec t;clock_gettime(CLOCK_MONOTONIC,&t);return t.tv_sec*1e6+t.tv_nsec/1e3;}
+          static double S(void){struct rusage r;getrusage(RUSAGE_SELF,&r);return r.ru_stime.tv_sec*1e6+r.ru_stime.tv_usec+r.ru_utime.tv_sec*1e6+r.ru_utime.tv_usec;}
+          int main(int c,char**v){const char*K[]={"arithmetic","getppid","fstat","stat file","open+close /dev/null","open+close file","open+close own file"};int P[16]={1,2,4,8,12},J=5,N=3000;if(c>2){J=c-2>16?16:c-2;for(int j=0;j<J;j++)P[j]=atoi(v[j+2]);}
+           double*r=mmap(0,4096,3,MAP_ANON|MAP_SHARED,-1,0);
+           for(int k=0;k<7;k++){printf("%-22s",K[k]);for(int j=0;j<J;j++){fflush(stdout);double t0=W()+30000;
+            for(int p=0;p<P[j];p++)if(!fork()){char own[900];snprintf(own,900,"%s%d",v[1],p);struct stat s;volatile double z=1;int f=open(v[1],O_RDONLY);while(W()<t0);double a=W(),u=S();
+             for(int i=0;i<N;i++)switch(k){case 0:for(int q=0;q<3000;q++)z=z*1.0000001+1;break;case 1:getppid();break;case 2:fstat(f,&s);break;case 3:stat(v[1],&s);break;case 4:close(open("/dev/null",O_RDONLY));break;case 5:close(open(v[1],O_RDONLY));break;case 6:close(open(own,O_RDONLY));}
+             r[2*p]=(W()-a)/N;r[2*p+1]=(S()-u)/N;_exit(0);}
+            while(wait(0)>0);double w=0,s=0;for(int p=0;p<P[j];p++){w+=r[2*p];s+=r[2*p+1];}printf(" | %2d: %6.1f wall %6.1f cpu",P[j],w/P[j],s/P[j]);}printf("\n");}}
+          EOS
+          cc -O2 -o scale scale.c; sysctl -n machdep.cpu.brand_string hw.ncpu
+          for i in '' 0 1 2; do head -c 300 /dev/zero > "$PWD/small$i"; done
+          for n in 1 2 3; do echo "RESULT repeat $n"; ./scale "$PWD/small" 1 2 3; done

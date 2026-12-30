@@ -199,30 +199,41 @@ pub fn hex_lower(bytes: &[u8]) -> String {
     out
 }
 
+/// Where each line end of `text` begins and stops, in order. A CRLF pair is
+/// one end, so its LF never opens an empty line.
+fn line_ends(text: &str) -> impl Iterator<Item = (usize, usize)> + '_ {
+    let bytes = text.as_bytes();
+    let mut index = 0;
+    std::iter::from_fn(move || {
+        while let Some(byte) = bytes.get(index) {
+            // Every boundary begins with one of these bytes in UTF-8. Only then
+            // is its character read, for bodies are large and read often.
+            if !matches!(byte, 0x0a..=0x1e | 0xc2 | 0xe2) {
+                index += 1;
+                continue;
+            }
+            let character = text[index..].chars().next()?;
+            let start = index;
+            index += character.len_utf8();
+            if is_line_boundary(character) {
+                if character == '\r' && bytes.get(index) == Some(&b'\n') {
+                    index += 1;
+                }
+                return Some((start, index));
+            }
+        }
+        None
+    })
+}
+
 /// A trailing boundary does not produce a final empty element.
 #[must_use]
 pub fn split_text_lines(text: &str) -> Vec<&str> {
     let mut lines = Vec::new();
     let mut start = 0;
-    let mut index = 0;
-    let bytes = text.as_bytes();
-    while index < text.len() {
-        let Some(character) = text[index..].chars().next() else {
-            break;
-        };
-        let width = character.len_utf8();
-        if !is_line_boundary(character) {
-            index += width;
-            continue;
-        }
-        lines.push(&text[start..index]);
-        // A CRLF pair frames one record, so the LF never opens an empty line.
-        index += if character == '\r' && bytes.get(index + 1) == Some(&b'\n') {
-            2
-        } else {
-            width
-        };
-        start = index;
+    for (end, next) in line_ends(text) {
+        lines.push(&text[start..end]);
+        start = next;
     }
     if start < text.len() {
         lines.push(&text[start..]);
@@ -241,25 +252,9 @@ pub fn split_text_lines(text: &str) -> Vec<&str> {
 pub fn split_lines_keep_ends(text: &str) -> Vec<&str> {
     let mut lines = Vec::new();
     let mut start = 0;
-    let mut index = 0;
-    let bytes = text.as_bytes();
-    while index < text.len() {
-        let Some(character) = text[index..].chars().next() else {
-            break;
-        };
-        let width = character.len_utf8();
-        if !is_line_boundary(character) {
-            index += width;
-            continue;
-        }
-        // A CRLF pair terminates one line, so the LF never opens an empty line.
-        index += if character == '\r' && bytes.get(index + 1) == Some(&b'\n') {
-            2
-        } else {
-            width
-        };
-        lines.push(&text[start..index]);
-        start = index;
+    for (_, next) in line_ends(text) {
+        lines.push(&text[start..next]);
+        start = next;
     }
     if start < text.len() {
         lines.push(&text[start..]);
@@ -505,7 +500,7 @@ pub fn bounded_ascii_identifier(value: &str, allow_dot: bool) -> bool {
 #[cfg(test)]
 mod tests {
     #[rustfmt::skip]
-    use super::{bounded_ascii_identifier, ensure_ascii_json, python_bigint, python_float, split_text_lines, tail_lines, truncate_utf8_bytes};
+    use super::{bounded_ascii_identifier, ensure_ascii_json, python_bigint, python_float, is_line_boundary, split_lines_keep_ends, split_text_lines, tail_lines, truncate_utf8_bytes};
 
     #[test]
     fn bounded_ascii_identifier_requires_an_explicit_period_contract() {
@@ -539,6 +534,67 @@ mod tests {
         assert_eq!(split_text_lines("a\u{0b}b\u{2028}c"), vec!["a", "b", "c"]);
         assert_eq!(split_text_lines(""), Vec::<&str>::new());
         assert_eq!(split_text_lines("\n"), vec![""]);
+    }
+
+    /// Each line of `text` without and with its end, found character by
+    /// character.
+    fn lines_by_character(text: &str) -> (Vec<&str>, Vec<&str>) {
+        let (mut bare, mut kept) = (Vec::new(), Vec::new());
+        let mut start = 0;
+        let mut characters = text.char_indices().peekable();
+        while let Some((at, character)) = characters.next() {
+            if !is_line_boundary(character) {
+                continue;
+            }
+            let mut next = at + character.len_utf8();
+            if character == '\r' && characters.next_if(|(_, after)| *after == '\n').is_some() {
+                next += 1;
+            }
+            bare.push(&text[start..at]);
+            kept.push(&text[start..next]);
+            start = next;
+        }
+        if start < text.len() {
+            bare.push(&text[start..]);
+            kept.push(&text[start..]);
+        }
+        (bare, kept)
+    }
+
+    fn assert_split_by_character(text: &str) {
+        let found = (split_text_lines(text), split_lines_keep_ends(text));
+        assert_eq!(found, lines_by_character(text), "{text:?}");
+        assert_eq!(found.1.concat(), text);
+    }
+
+    /// The search for the first byte of a boundary passes over none of them.
+    #[test]
+    fn every_character_splits_as_a_boundary_or_not_at_all() {
+        let all: Vec<char> = ('\0'..=char::MAX).collect();
+        for some in all.chunks(256) {
+            assert_split_by_character(&some.iter().collect::<String>());
+        }
+    }
+
+    #[test]
+    fn neighbouring_boundaries_and_wide_characters_split_as_by_character() {
+        // Those that begin with the first byte of a boundary, too.
+        let characters = [
+            'a', '\t', '\n', '\r', '\u{0b}', '\u{1e}', '\u{1f}', '\u{84}', '\u{85}', 'é',
+            '\u{2027}', '\u{2028}', '\u{2029}', '€', '😀',
+        ];
+        let mut texts = vec![String::new()];
+        for _ in 0..4 {
+            let longer = texts.iter().flat_map(|text| {
+                characters
+                    .iter()
+                    .map(move |character| format!("{text}{character}"))
+            });
+            texts = longer.collect();
+            for text in &texts {
+                assert_split_by_character(text);
+            }
+        }
     }
 
     #[test]

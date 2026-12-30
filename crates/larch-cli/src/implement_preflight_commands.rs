@@ -1684,11 +1684,12 @@ mod tests {
             "name": "CI",
             "run_attempt": 1,
         }]});
-        service([IssueServiceExchange::any_json(
-            200,
-            serde_json::to_vec(&runs).expect("runs body"),
-        )
-        .expect("runs response")])
+        // The workflow beside `CI` has no run.
+        let others = json!({"total_count": 0, "workflow_runs": []});
+        service([runs, others].map(|runs| {
+            let body = serde_json::to_vec(&runs).expect("runs body");
+            IssueServiceExchange::any_json(200, body).expect("runs response")
+        }))
     }
 
     #[test]

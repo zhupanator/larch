@@ -804,7 +804,12 @@ mod landing_v2_tests {
     #[test]
     fn a_step_changed_while_waiting_is_blocked_under_the_lock() {
         for kind in KINDS {
-            for (waits, change) in [("", "s1"), ("merge_after", "s2"), ("blocked_by", "s2")] {
+            for (waits, change) in [
+                ("", "s1"),
+                ("kind", "s1"),
+                ("merge_after", "s2"),
+                ("blocked_by", "s2"),
+            ] {
                 let landing = Landing::new(kind, &[("7", "feature", "main", &sha('a'))]);
                 let mut table = landing.world.run.table().expect("table");
                 let mut other = Step::new(
@@ -855,11 +860,16 @@ mod landing_v2_tests {
                     std::thread::sleep(Duration::from_millis(5));
                 }
                 let mut table = landing.world.run.table().expect("table");
-                table.get_mut(change).expect("step").state = StepState::Review;
+                let changed = table.get_mut(change).expect("step");
+                if waits == "kind" {
+                    changed.kind = StepKind::Reformat;
+                } else {
+                    changed.state = StepState::Review;
+                }
                 landing.world.run.save_table(&table).expect("table");
                 fs::remove_file(&lock).expect("let go");
                 let lines = waiter.join().expect("thread").expect("land");
-                let want = if waits.is_empty() {
+                let want = if change == "s1" {
                     "blocked the step changed".to_owned()
                 } else {
                     format!("blocked {waits} s2:agreed")

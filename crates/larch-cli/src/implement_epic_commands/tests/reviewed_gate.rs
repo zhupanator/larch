@@ -9,6 +9,7 @@ pub(in crate::implement_epic_commands::tests) mod reviewed_gate_tests {
     use crate::implement_epic_commands::{
         DecideArgs, Outcome, ReviewedArgs, StepArgs, StepOnlyArgs,
         deciding::decide,
+        land_check::land_check,
         landing::{land, record_landing},
         reviewing::reviewed,
         round_files::read_carried,
@@ -185,6 +186,25 @@ pub(in crate::implement_epic_commands::tests) mod reviewed_gate_tests {
             })
         }
 
+        /// `land --check` of the step's PR.
+        fn check(&self) -> Vec<String> {
+            block_on(land_check(
+                self.world.dyn_forge(),
+                &self.world.pace,
+                &self.world.run,
+                "s1",
+                std::slice::from_ref(&self.pr),
+                &[sha('a')],
+            ))
+            .expect("check")
+        }
+
+        fn set_kind(&self, kind: StepKind) {
+            let mut table = self.world.run.table().expect("table");
+            table.get_mut("s1").expect("s1").kind = kind;
+            self.world.run.save_table(&table).expect("table");
+        }
+
         fn land(&self) -> Vec<String> {
             block_on(land(
                 self.world.dyn_forge(),
@@ -225,6 +245,44 @@ pub(in crate::implement_epic_commands::tests) mod reviewed_gate_tests {
                     created_at: String::new(),
                     system: false,
                 });
+        }
+    }
+
+    /// A PR is judged and landed by its reviews, whatever kind its step has.
+    #[test]
+    fn a_pr_is_judged_alike_for_each_kind_of_step() {
+        for kind in KINDS {
+            for step_kind in [StepKind::Issue, StepKind::Chore, StepKind::Person] {
+                let gate = Gate::new(kind, StepState::Agreed, &sha('a'));
+                gate.set_kind(step_kind);
+                let blocked = gate.verb(&sha('a'), false).expect("blocked");
+                assert_eq!(blocked.code, 4, "{step_kind:?}");
+                assert!(blocked.lines[0].contains("no review round ran"));
+                let landed = gate.land();
+                let last = landed.last().expect("a line");
+                assert!(last.starts_with("blocked no review of"), "{landed:?}");
+                assert_eq!(gate.state(), StepState::Agreed);
+                let checked = gate.check();
+                assert!(checked[0].contains("no review of"), "{checked:?}");
+                reviewed_at(&gate.dir(), &sha('a'));
+                let checked = gate.check();
+                assert!(checked[0].starts_with("mergeable - "), "{checked:?}");
+                assert_eq!(
+                    lines(gate.verb(&sha('a'), false)),
+                    [format!("reviewed\ts1\t{READ}")]
+                );
+                assert_eq!(gate.land().last().expect("a line"), "merged s1");
+            }
+            // A skill step's row holds its PRs' states, so its heads are given.
+            let gate = Gate::new(kind, StepState::Agreed, &sha('a'));
+            let mut table = gate.world.run.table().expect("table");
+            let step = table.get_mut("s1").expect("s1");
+            (step.kind, step.head) = (StepKind::Skill, vec!["open".to_owned()]);
+            gate.world.run.save_table(&table).expect("table");
+            assert_eq!(gate.verb(&sha('a'), false).expect("blocked").code, 4);
+            let landed = gate.land();
+            let last = landed.last().expect("a line");
+            assert!(last.starts_with("blocked no review of"), "{landed:?}");
         }
     }
 
@@ -296,9 +354,10 @@ pub(in crate::implement_epic_commands::tests) mod reviewed_gate_tests {
     /// comments there record `agreed` and the carried list empties.
     #[test]
     fn record_fetches_a_carried_review_and_agrees_on_both_forges() {
-        for kind in KINDS {
+        for (kind, step_kind) in KINDS.into_iter().zip([StepKind::Issue, StepKind::Person]) {
             let head = sha('a');
             let gate = Gate::new(kind, StepState::Review, &head);
+            gate.set_kind(step_kind);
             reviewed_at(&gate.dir(), &head);
             gate.file(
                 "carried",

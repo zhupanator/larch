@@ -1093,6 +1093,11 @@ struct Before {
     targets: BTreeMap<String, String>,
 }
 
+/// Whether the step read as `row` is `now` what the landing judged.
+fn unmoved(now: &Step, row: &Step) -> bool {
+    now.kind == row.kind && now.state == row.state && now.mr == row.mr && now.head == row.head
+}
+
 /// Why the landing of the step read as `row` may not go on, by the table as
 /// it is now (protocol 2): the step changed, or a step it waits for is no
 /// longer free.
@@ -1101,7 +1106,7 @@ fn held(run: &Run, row: &Step) -> Result<Option<Landing>, String> {
     if table.protocol != 2 {
         return Ok(None);
     }
-    let same = |now: &&Step| now.state == row.state && now.mr == row.mr && now.head == row.head;
+    let same = |now: &&Step| unmoved(now, row);
     let why = table.get(&row.name).filter(same).map_or_else(
         || Some("the step changed".to_owned()),
         |now| scheduler::unmet(&table, now),
@@ -3013,10 +3018,7 @@ async fn land_held(
     let name = step.name.clone();
     let table = run.table()?;
     let now = table.get(&name).cloned();
-    if now
-        .as_ref()
-        .is_none_or(|now| now.state != row.state || now.mr != row.mr || now.head != row.head)
-    {
+    if now.as_ref().is_none_or(|now| !unmoved(now, row)) {
         return Ok(vec![
             Landing::Blocked("the step changed".to_owned()).line(&name),
         ]);

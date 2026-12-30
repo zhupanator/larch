@@ -367,16 +367,20 @@ const LIST_AND_KEEP: &str = r#"kept="$1"; shift; "$@"
     now=target/llvm-cov-target/debug/larch
     if cmp -s "$kept" "$now"; then ln -f "$kept" "$now.kept"; mv -f "$now.kept" "$now"; fi"#;
 
-/// Starts each new program that the build names in `$1` once, for its list of tests.
+/// Starts each new test program that the build names in `$1` once, for its list of tests.
 /// macOS checks a program at its first start, 5 s for the largest, and one after another.
 /// So it does that while the rest compiles, the small programs first, as they are linked.
-/// The tests start the same programs again, so how a start ends here says nothing.
-const FIRST_STARTS: &str = r#"started=" " ended=
+/// The tests start the same programs again, so how a start ends here says nothing. A build
+/// that is repeated writes `$1` anew, so only one that passed is the end. Larch isn't among
+/// them: Cargo replaces its file, and the steps after the build start the kept one at once.
+const FIRST_STARTS: &str = r#"set -f; IFS='
+'
+    started="$IFS" ended=
     while test -z "$ended"; do
-        sleep 0.2; ! grep -qs '^{"reason":"build-finished"' "$1" || ended=1
-        for new in $(sed -nE '/"test":true\},"features"|\/debug\/larch"/s/.*"executable":"([^"]+)","fresh":false\}$/\1/p' "$1" 2> /dev/null); do
-            case "$started" in *" $new "*) continue ;; esac
-            started="$started$new "; "$2" "$new" --list > /dev/null 2>&1 || true
+        sleep 0.2; ! grep -qsxF '{"reason":"build-finished","success":true}' "$1" || ended=1
+        for new in $(sed -nE '/"test":true\},"features"/s/.*"executable":"([^"\\]+)","fresh":false\}$/\1/p' "$1" 2> /dev/null); do
+            case "$started" in *"$IFS$new$IFS"*) continue ;; esac
+            started="$started$new$IFS"; "$2" "$new" --list > /dev/null 2>&1 || true
         done
     done"#;
 
@@ -403,9 +407,11 @@ fn instrumented(places: &Places) -> Vec<Step> {
     let root = places.root;
     let larch = root.join("target/validate/built/larch");
     let larch = larch.display().to_string();
-    // Cargo names the programs of this build in `$2`, for the coverage report.
+    // Cargo names the programs of this build in `$2`, for the coverage report and the first
+    // starts, which look for the same end.
     let build = "cargo test --workspace --all-features --locked --no-run \
              \"$3\" \"$4\" --message-format=json-render-diagnostics > \"$2\"
+         grep -qxF '{\"reason\":\"build-finished\",\"success\":true}' \"$2\"
          mkdir -p \"${1%/*}\"; built=target/llvm-cov-target/debug/larch
          cmp -s \"$built\" \"$1\" || ln -f \"$built\" \"$1\"";
     let plugin = places.request.join("plugin").display().to_string();
@@ -524,6 +530,7 @@ fn instrumented(places: &Places) -> Vec<Step> {
             "bootstrap",
             "shell-harnesses",
             "tests-and-doctests",
+            "first-starts",
         ]),
         Step::new(
             "test-homes",
@@ -729,6 +736,7 @@ esac
         }
         let cargo = "#!/bin/sh\ncase \"$*\" in\n*show-env*) echo export LLVM_PROFILE_FILE=x ;;\n\
              *) rm -f target/llvm-cov-target/debug/larch\n\
+             echo '{\"reason\":\"build-finished\",\"success\":true}'\n\
              cp source target/llvm-cov-target/debug/larch ;;\nesac\n";
         let tool = root.join("tools/cargo");
         fs::write(&tool, cargo).expect("a cargo");
@@ -779,9 +787,9 @@ esac
         assert_eq!(started(), ("two".to_owned(), false));
     }
 
+    /// Also while the build still writes their names, and when it is repeated.
     #[test]
-    fn each_new_program_of_a_build_is_started_once_whatever_it_says() {
-        use std::fmt::Write as _;
+    fn each_new_test_program_of_a_build_is_started_once_whatever_it_says() {
         let _alone = starts();
         let home = tempfile::tempdir().expect("home");
         let root = home.path();
@@ -791,33 +799,43 @@ esac
             "#!/bin/sh\necho \"${1##*/} $2 ${LLVM_PROFILE_FILE##*/}\" >> started\nexit 1\n";
         fs::write(&runner, script).expect("a runner");
         fs::set_permissions(&runner, fs::Permissions::from_mode(0o755)).expect("mode");
-        let mut messages = String::new();
-        for (name, test, fresh) in [
-            ("out/small", true, false),
-            ("out/old", true, true),
-            ("debug/codex", false, false),
-            ("debug/larch", false, false),
-            ("out/large", true, false),
-        ] {
-            // In the words of Cargo.
-            let _ = writeln!(
-                messages,
-                r#"{{"reason":"compiler-artifact","target":{{"test":true}},"profile":{{"overflow_checks":true,"test":{test}}},"features":[],"filenames":["/t/{name}"],"executable":"/t/{name}","fresh":{fresh}}}"#
-            );
-        }
+        // In the words of Cargo.
+        let program = |name: &str, test: bool, fresh: bool| {
+            format!(
+                r#"{{"reason":"compiler-artifact","target":{{"test":true}},"profile":{{"overflow_checks":true,"test":{test}}},"features":[],"filenames":["/a b/{name}"],"executable":"/a b/{name}","fresh":{fresh}}}"#
+            ) + "\n"
+        };
+        let end = |passed: bool| format!(r#"{{"reason":"build-finished","success":{passed}}}"#);
+        let line = |name: &str| format!("{name} --list uncounted-%4m.profraw\n");
+        let started = || fs::read_to_string(root.join("started")).unwrap_or_default();
+        let list = root.join(BUILT);
         let places = Places {
             root,
             request: root,
         };
-        // A failed build ends it too.
-        messages += r#"{"reason":"build-finished","success":false}"#;
-        fs::write(root.join(BUILT), messages).expect("messages");
         let mut steps = instrumented(&places).into_iter();
         let step = steps.find(|step| step.name == "first-starts");
-        assert_eq!(ended(&step.expect("a step")), Some(0));
-        let started = fs::read_to_string(root.join("started")).expect("starts");
-        let line = |name: &str| format!("{name} --list uncounted-%4m.profraw\n");
-        assert_eq!(started, ["small", "larch", "large"].map(line).concat());
+        let step = step.expect("a step");
+        std::thread::scope(|scope| {
+            let reader = scope.spawn(|| ended(&step));
+            fs::write(&list, program("sm all", true, false) + &end(false)).expect("list");
+            for _ in 0..500 {
+                if started() == line("sm all") {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            let repeated = [
+                program("sm all", true, false),
+                program("old", true, true),
+                program("larch", false, false),
+                program("*", true, false),
+                end(true),
+            ];
+            fs::write(&list, repeated.concat()).expect("list");
+            assert_eq!(reader.join().expect("a reader"), Some(0));
+        });
+        assert_eq!(started(), line("sm all") + &line("*"));
     }
 
     /// A build that fails with the threads passes without them, and one that fails
@@ -1021,6 +1039,7 @@ esac
             // Some harnesses have a home there too.
             ("test-homes", "shell-harnesses"),
             ("test-homes", "first-starts"),
+            ("lost-profiles", "first-starts"),
         ] {
             assert!(before(&steps, name).contains(needs), "{name}: {needs}");
         }

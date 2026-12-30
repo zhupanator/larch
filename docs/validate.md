@@ -108,8 +108,9 @@ the tests use the larch in `target/validate/built/`, since Cargo replaces its ow
 the tests start. The tests then get that file back if it is the same byte for byte.
 
 macOS checks a new program at its first start: about 5 s for the largest, and one program
-after another for the whole Mac. So the step `first-starts` starts each new one once while
-the rest still compiles, and a larch that hasn't changed stays the same file.
+after another for the whole Mac. So the step `first-starts` starts each new test program
+once while the rest still compiles, as far as it gets, and a larch that hasn't changed
+stays the same file.
 
 The test programs run side by side, the longest first and the small ones in the
 gaps. They share 20 places. The doctests start beside them at once. A

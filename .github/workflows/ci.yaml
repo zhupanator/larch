@@ -413,10 +413,11 @@ jobs:
         with:
           persist-credentials: false
           # The typed selector proves ancestry and reads the candidate diff.
-          # Supplying full history through the checkout action means the
-          # workflow never mutates Git history itself; unavailable proof still
-          # selects the existing full lane.
-          fetch-depth: 0
+          # Supplying history through the checkout action means the workflow
+          # never mutates Git history itself. All branches and tags took 14 s.
+          # The base is normally the first parent of the tested merge. When it
+          # is out of reach, the missing proof still selects the full lane.
+          fetch-depth: 100
           ref: ${{ github.sha }}
       - name: Check out the trusted PR-base selector
         id: selector-base
@@ -485,7 +486,7 @@ jobs:
           selector_result="$RUNNER_TEMP/rust-ci-selection.json"
           selector_root="$GITHUB_WORKSPACE/.rust-ci-selector-base"
           selector_binary="$RUNNER_TEMP/trusted-main-rust-policy/larch"
-          selector_history_source=full-history-checkout
+          selector_history_source=depth-100-checkout
           selector_history_milliseconds=0
           selector_command_milliseconds=0
           fallback_selection() {
@@ -854,13 +855,25 @@ jobs:
             /*
             !/larch-logs/
           sparse-checkout-cone-mode: false
-      # cargo-deny-action v2.1.5 bundles cargo-deny 0.22.2. Pin the full SHA so
+      # The release that cargo-deny-action v2.1.5, the check after a merge, puts
+      # into the container that it builds first. The checksum pins it, so
       # dependency policy cannot change without a reviewed workflow edit.
       - name: Check Rust dependency policy
         if: env.RUST_CI_MODE == 'full'
-        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa
-        with:
-          arguments: --locked --all-features
+        env:
+          CARGO_DENY_VERSION: "0.22.2"
+          CARGO_DENY_ARCHIVE_SHA256: "9f831cfb5d03a5093c0810091a7bd3b5e4724a1288cbe5718d8ce8cef2590adf"
+        run: |
+          set -euo pipefail
+          release="cargo-deny-${CARGO_DENY_VERSION}-x86_64-unknown-linux-musl"
+          archive="$RUNNER_TEMP/cargo-deny.tar.gz"
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+            --retry 5 --retry-max-time 120 --retry-all-errors --connect-timeout 10 --max-time 120 --max-filesize 33554432 \
+            --output "$archive" \
+            "https://github.com/EmbarkStudios/cargo-deny/releases/download/${CARGO_DENY_VERSION}/${release}.tar.gz"
+          printf '%s  %s\n' "$CARGO_DENY_ARCHIVE_SHA256" "$archive" | sha256sum --check --strict -
+          tar -xzf "$archive" -C "$RUNNER_TEMP" --strip-components=1 -- "$release/cargo-deny"
+          "$RUNNER_TEMP/cargo-deny" --log-level warn --manifest-path ./Cargo.toml --locked --all-features check
       - name: Record dependency policy skip ownership
         if: env.RUST_CI_MODE != 'full'
         run: |
@@ -1021,23 +1034,26 @@ jobs:
           if-no-files-found: error
           overwrite: false
 
-  # Each shard runs one hash partition of all tests and hands its counters to
-  # `rust-coverage`.
+  # The tests of each build run as soon as that build is there. A shard runs one hash
+  # partition of them, and hands its counters to `rust-coverage`. These are the tests
+  # of `unit`; the two jobs below take the same steps for the others.
   rust-full-shards:
     name: rust-full shard ${{ matrix.shard }}
-    needs: [rust-selection, rust-full-unit-programs, rust-full-integration-programs, rust-full-other-programs]
-    if: always() && (github.event_name != 'pull_request' || needs.rust-selection.result != 'success' || needs.rust-selection.outputs.mode == 'full') && needs.rust-full-unit-programs.result == 'success' && needs.rust-full-integration-programs.result == 'success' && needs.rust-full-other-programs.result == 'success'
+    needs: [rust-selection, rust-full-unit-programs]
+    if: always() && (github.event_name != 'pull_request' || needs.rust-selection.result != 'success' || needs.rust-selection.outputs.mode == 'full') && needs.rust-full-unit-programs.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
     env:
       NEXTEST_TEST_THREADS: "16"
       COVERAGE_SHARD_INDEX: ${{ matrix.shard }}
-      COVERAGE_SHARD_COUNT: "16"
-    steps:
+      COVERAGE_SHARD_COUNT: "12"
+      COVERAGE_PROGRAMS: unit
+      COVERAGE_SHARD: shard-${{ matrix.shard }}
+    steps: &shard-steps
       - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
         with:
           persist-credentials: false
@@ -1053,8 +1069,14 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: "3.11"
-      - name: Install pre-commit for relevant-checks coverage
-        run: python -m pip install pre-commit
+      - name: Start to install pre-commit for relevant-checks coverage
+        run: |
+          (
+            status=0
+            python -m pip install pre-commit || status=$?
+            printf '%s\n' "$status" > "$RUNNER_TEMP/pre-commit.part"
+            mv "$RUNNER_TEMP/pre-commit.part" "$RUNNER_TEMP/pre-commit.status"
+          ) > "$RUNNER_TEMP/pre-commit.log" 2>&1 < /dev/null &
       # One fetch in 150 took 212 s, where 15 are usual. After a minute the action
       # below fetches again, without a limit.
       - name: Fetch the Rust test programs of this run
@@ -1063,16 +1085,21 @@ jobs:
         continue-on-error: true
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          pattern: rust-test-programs-@(unit|integration|other)
+          pattern: rust-test-programs-${{ env.COVERAGE_PROGRAMS }}
           path: ${{ runner.temp }}/rust-test-programs
           merge-multiple: true
       - uses: ./.github/actions/rust-test-programs
         with:
-          programs: unit|integration|other
+          programs: ${{ env.COVERAGE_PROGRAMS }}
           fetched: ${{ steps.programs.outcome }}
       - name: Run this shard's tests
         run: |
           set -euo pipefail
+          for ((tenths = 0; tenths < 1200; tenths++)); do
+            [ ! -e "$RUNNER_TEMP/pre-commit.status" ] || break
+            sleep 0.1
+          done
+          [ "$(cat "$RUNNER_TEMP/pre-commit.status")" = 0 ] || { cat "$RUNNER_TEMP/pre-commit.log"; exit 1; }
           target="$GITHUB_WORKSPACE/target/llvm-cov-target"
           # With %4m the processes of one executable share four files and merge
           # their counters into them under a lock.
@@ -1103,13 +1130,49 @@ jobs:
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: failure()
         with:
-          name: failed-tests-${{ matrix.shard }}
+          name: failed-tests-${{ env.COVERAGE_SHARD }}
           path: ${{ runner.temp }}/failed-tests.tsv
           if-no-files-found: ignore
           retention-days: 14
       - uses: ./.github/actions/rust-coverage-counters
         with:
-          source: shard-${{ matrix.shard }}
+          source: ${{ env.COVERAGE_SHARD }}
+
+  rust-full-integration-shards:
+    name: rust-full integration shard ${{ matrix.shard }}
+    needs: [rust-selection, rust-full-integration-programs]
+    if: always() && (github.event_name != 'pull_request' || needs.rust-selection.result != 'success' || needs.rust-selection.outputs.mode == 'full') && needs.rust-full-integration-programs.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6]
+    env:
+      NEXTEST_TEST_THREADS: "16"
+      COVERAGE_SHARD_INDEX: ${{ matrix.shard }}
+      COVERAGE_SHARD_COUNT: "6"
+      COVERAGE_PROGRAMS: integration
+      COVERAGE_SHARD: integration-shard-${{ matrix.shard }}
+    steps: *shard-steps
+
+  rust-full-other-shards:
+    name: rust-full other shard ${{ matrix.shard }}
+    needs: [rust-selection, rust-full-other-programs]
+    if: always() && (github.event_name != 'pull_request' || needs.rust-selection.result != 'success' || needs.rust-selection.outputs.mode == 'full') && needs.rust-full-other-programs.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    env:
+      NEXTEST_TEST_THREADS: "16"
+      COVERAGE_SHARD_INDEX: ${{ matrix.shard }}
+      COVERAGE_SHARD_COUNT: "4"
+      COVERAGE_PROGRAMS: other
+      COVERAGE_SHARD: other-shard-${{ matrix.shard }}
+    steps: *shard-steps
 
   # The whole runs of /implement-epic answer git from stored answers, and tests
   # copy stored git repositories. These jobs make both anew with the installed git.
@@ -1434,13 +1497,15 @@ jobs:
   # shard and of the policy scan, and applies the 88% line gate to it.
   rust-coverage:
     name: rust-coverage
-    needs: [rust-selection, rust-full-unit-programs, rust-full-integration-programs, rust-full-other-programs, rust-full-doctests, rust-full-shards, rust-full-policy, rust-full-whole-run-git, rust-full-cache-candidates, rust-partial, rust-skip]
+    needs: [rust-selection, rust-full-unit-programs, rust-full-integration-programs, rust-full-other-programs, rust-full-doctests, rust-full-shards, rust-full-integration-shards, rust-full-other-shards, rust-full-policy, rust-full-whole-run-git, rust-full-cache-candidates, rust-partial, rust-skip]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     env:
       RUST_COVERAGE_MIN_LINES: "88.000"
-      RUST_COVERAGE_SHARD_COUNT: "16"
+      RUST_COVERAGE_SHARD_COUNT: "12"
+      RUST_INTEGRATION_SHARD_COUNT: "6"
+      RUST_OTHER_SHARD_COUNT: "4"
       RUST_WHOLE_RUN_GIT_PARTS: "3"
       RUST_COVERAGE_IGNORE_REGEX: '(^|/)(crates/larch-test-support|tests|fixtures)(/|$)|/build\.rs$'
     outputs:
@@ -1452,6 +1517,8 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           FULL_POLICY_RESULT: ${{ needs.rust-full-policy.result }}
           FULL_SHARDS_RESULT: ${{ needs.rust-full-shards.result }}
+          FULL_INTEGRATION_SHARDS_RESULT: ${{ needs.rust-full-integration-shards.result }}
+          FULL_OTHER_SHARDS_RESULT: ${{ needs.rust-full-other-shards.result }}
           FULL_UNIT_RESULT: ${{ needs.rust-full-unit-programs.result }}
           FULL_INTEGRATION_RESULT: ${{ needs.rust-full-integration-programs.result }}
           FULL_OTHER_RESULT: ${{ needs.rust-full-other-programs.result }}
@@ -1479,6 +1546,8 @@ jobs:
           case "$mode" in
             full)
               test "$FULL_SHARDS_RESULT" = success || { printf '::error::rust-full shard result=%s\n' "$FULL_SHARDS_RESULT"; exit 1; }
+              test "$FULL_INTEGRATION_SHARDS_RESULT" = success || { printf '::error::rust-full integration shard result=%s\n' "$FULL_INTEGRATION_SHARDS_RESULT"; exit 1; }
+              test "$FULL_OTHER_SHARDS_RESULT" = success || { printf '::error::rust-full other shard result=%s\n' "$FULL_OTHER_SHARDS_RESULT"; exit 1; }
               test "$FULL_POLICY_RESULT" = success || { printf '::error::rust-full policy result=%s\n' "$FULL_POLICY_RESULT"; exit 1; }
               test "$FULL_WHOLE_RUN_GIT_RESULT" = success || { printf '::error::rust-full whole-run-git result=%s\n' "$FULL_WHOLE_RUN_GIT_RESULT"; exit 1; }
               test "$FULL_DOCTESTS_RESULT" = success || { printf '::error::rust-full doctests result=%s\n' "$FULL_DOCTESTS_RESULT"; exit 1; }
@@ -1488,6 +1557,8 @@ jobs:
             partial)
               test "$PARTIAL_RESULT" = success || { printf '::error::rust-partial result=%s\n' "$PARTIAL_RESULT"; exit 1; }
               test "$FULL_SHARDS_RESULT" = skipped || { printf '::error::rust-full shard result=%s\n' "$FULL_SHARDS_RESULT"; exit 1; }
+              test "$FULL_INTEGRATION_SHARDS_RESULT" = skipped || { printf '::error::rust-full integration shard result=%s\n' "$FULL_INTEGRATION_SHARDS_RESULT"; exit 1; }
+              test "$FULL_OTHER_SHARDS_RESULT" = skipped || { printf '::error::rust-full other shard result=%s\n' "$FULL_OTHER_SHARDS_RESULT"; exit 1; }
               test "$FULL_POLICY_RESULT" = skipped || { printf '::error::rust-full policy result=%s\n' "$FULL_POLICY_RESULT"; exit 1; }
               test "$FULL_WHOLE_RUN_GIT_RESULT" = skipped || { printf '::error::rust-full whole-run-git result=%s\n' "$FULL_WHOLE_RUN_GIT_RESULT"; exit 1; }
               test "$FULL_DOCTESTS_RESULT" = skipped || { printf '::error::rust-full doctests result=%s\n' "$FULL_DOCTESTS_RESULT"; exit 1; }
@@ -1496,6 +1567,8 @@ jobs:
             skip)
               test "$SKIP_RESULT" = success || { printf '::error::rust-skip result=%s\n' "$SKIP_RESULT"; exit 1; }
               test "$FULL_SHARDS_RESULT" = skipped || { printf '::error::rust-full shard result=%s\n' "$FULL_SHARDS_RESULT"; exit 1; }
+              test "$FULL_INTEGRATION_SHARDS_RESULT" = skipped || { printf '::error::rust-full integration shard result=%s\n' "$FULL_INTEGRATION_SHARDS_RESULT"; exit 1; }
+              test "$FULL_OTHER_SHARDS_RESULT" = skipped || { printf '::error::rust-full other shard result=%s\n' "$FULL_OTHER_SHARDS_RESULT"; exit 1; }
               test "$FULL_POLICY_RESULT" = skipped || { printf '::error::rust-full policy result=%s\n' "$FULL_POLICY_RESULT"; exit 1; }
               test "$FULL_WHOLE_RUN_GIT_RESULT" = skipped || { printf '::error::rust-full whole-run-git result=%s\n' "$FULL_WHOLE_RUN_GIT_RESULT"; exit 1; }
               test "$FULL_DOCTESTS_RESULT" = skipped || { printf '::error::rust-full doctests result=%s\n' "$FULL_DOCTESTS_RESULT"; exit 1; }
@@ -1567,6 +1640,12 @@ jobs:
           fi
           for ((shard = 1; shard <= RUST_COVERAGE_SHARD_COUNT; shard++)); do
             sources+=("shard-$shard")
+          done
+          for ((shard = 1; shard <= RUST_INTEGRATION_SHARD_COUNT; shard++)); do
+            sources+=("integration-shard-$shard")
+          done
+          for ((shard = 1; shard <= RUST_OTHER_SHARD_COUNT; shard++)); do
+            sources+=("other-shard-$shard")
           done
           test "$(find "$profiles" -mindepth 1 -maxdepth 1 | wc -l)" -eq "${#sources[@]}" || {
             printf '::error::expected the counters of %s jobs\n' "${#sources[@]}"
@@ -1855,7 +1934,7 @@ jobs:
   # passing accidentally.
   rust-gate:
     name: rust-gate
-    needs: [rust-lint, rust-deny, rust-full-unit-programs, rust-full-integration-programs, rust-full-other-programs, rust-full-doctests, rust-full-shards, rust-full-policy, rust-full-whole-run-git, rust-partial, rust-skip]
+    needs: [rust-lint, rust-deny, rust-full-unit-programs, rust-full-integration-programs, rust-full-other-programs, rust-full-doctests, rust-full-shards, rust-full-integration-shards, rust-full-other-shards, rust-full-policy, rust-full-whole-run-git, rust-partial, rust-skip]
     if: always() && github.event_name != 'push'
     runs-on: ubuntu-latest
     steps:
@@ -1869,6 +1948,8 @@ jobs:
           full_other_result="${{ needs.rust-full-other-programs.result }}"
           full_doctests_result="${{ needs.rust-full-doctests.result }}"
           full_shards_result="${{ needs.rust-full-shards.result }}"
+          full_integration_shards_result="${{ needs.rust-full-integration-shards.result }}"
+          full_other_shards_result="${{ needs.rust-full-other-shards.result }}"
           full_policy_result="${{ needs.rust-full-policy.result }}"
           full_git_result="${{ needs.rust-full-whole-run-git.result }}"
           partial_result="${{ needs.rust-partial.result }}"
@@ -1882,18 +1963,21 @@ jobs:
             "rust-full other programs $full_other_result"; do
             [ "${lane##* }" = success ] || { echo "::error::${lane% *} result=${lane##* }"; exit 1; }
           done
-          for lane in "rust-full shard $full_shards_result" "rust-full policy $full_policy_result" \
+          for lane in "rust-full shard $full_shards_result" \
+            "rust-full integration shard $full_integration_shards_result" \
+            "rust-full other shard $full_other_shards_result" "rust-full policy $full_policy_result" \
             "rust-full whole-run-git $full_git_result" "rust-full doctests $full_doctests_result" \
             "rust-partial $partial_result" "rust-skip $skip_result"; do
             case "${lane##* }" in
               failure|cancelled) echo "::error::${lane% *} result=${lane##* }"; exit 1 ;;
             esac
           done
-          case "$full_shards_result:$full_policy_result:$full_git_result:$full_doctests_result:$partial_result:$skip_result" in
-            success:success:success:success:skipped:skipped|skipped:skipped:skipped:skipped:success:skipped|skipped:skipped:skipped:skipped:skipped:success) ;;
+          tests="$full_shards_result:$full_integration_shards_result:$full_other_shards_result"
+          case "$tests:$full_policy_result:$full_git_result:$full_doctests_result:$partial_result:$skip_result" in
+            success:success:success:success:success:success:skipped:skipped|skipped:skipped:skipped:skipped:skipped:skipped:success:skipped|skipped:skipped:skipped:skipped:skipped:skipped:skipped:success) ;;
             *)
               printf '::error::invalid Rust producer results: shards=%s policy=%s whole-run-git=%s doctests=%s partial=%s skip=%s\n' \
-                "$full_shards_result" "$full_policy_result" "$full_git_result" "$full_doctests_result" "$partial_result" "$skip_result"
+                "$tests" "$full_policy_result" "$full_git_result" "$full_doctests_result" "$partial_result" "$skip_result"
               exit 1
               ;;
           esac

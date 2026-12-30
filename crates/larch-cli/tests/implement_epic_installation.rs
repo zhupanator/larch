@@ -451,6 +451,7 @@ fn a_patched_copy_is_refused_for_a_pinned_run() {
     let own = patched.join("scripts/larch.sh");
     let version = Command::new(&own)
         .env_clear()
+        .envs(larch_test_support::coverage_profile())
         .env("PATH", "/usr/bin:/bin")
         .env("HOME", &sandbox)
         .env("CLAUDE_PLUGIN_ROOT", &patched)

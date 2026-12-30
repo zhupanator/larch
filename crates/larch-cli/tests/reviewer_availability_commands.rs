@@ -28,6 +28,7 @@ fn make_executable_with_body(dir: &Path, name: &str, body: &str) {
 fn check_reviewers_skip_probes_with_empty_path_reports_all_false() {
     larch()
         .env_clear()
+        .envs(larch_test_support::coverage_profile())
         .env("PATH", "")
         .env("HOME", std::env::temp_dir())
         .env("TMPDIR", std::env::temp_dir())
@@ -58,6 +59,7 @@ fn check_reviewers_discovers_binaries_when_probes_are_skipped() {
 
     larch()
         .env_clear()
+        .envs(larch_test_support::coverage_profile())
         .env("PATH", bin.path())
         .env("HOME", std::env::temp_dir())
         .env("TMPDIR", std::env::temp_dir())
@@ -84,6 +86,7 @@ fn check_reviewers_discovers_binaries_when_probes_are_skipped() {
 fn check_reviewers_skip_codex_only_leaves_cursor_unprobed_on_empty_path() {
     larch()
         .env_clear()
+        .envs(larch_test_support::coverage_profile())
         .env("PATH", "")
         .env("HOME", std::env::temp_dir())
         .env("TMPDIR", std::env::temp_dir())
@@ -105,6 +108,7 @@ fn check_reviewers_skip_codex_only_leaves_cursor_unprobed_on_empty_path() {
 fn check_reviewers_skip_cursor_only_leaves_codex_unprobed_on_empty_path() {
     larch()
         .env_clear()
+        .envs(larch_test_support::coverage_profile())
         .env("PATH", "")
         .env("HOME", std::env::temp_dir())
         .env("TMPDIR", std::env::temp_dir())
@@ -274,6 +278,7 @@ fn degraded_tools_gate_surfaces_cached_codex_gate_detail_for_probe_failed() {
 
     larch()
         .env_clear()
+        .envs(larch_test_support::coverage_profile())
         .env("TMPDIR", canonical.to_str().expect("utf8"))
         .env("HOME", std::env::temp_dir())
         .env("USER", user)
@@ -367,6 +372,7 @@ fn resolve_model_pins_passes_cursor_credentials_to_the_model_list_child() {
 
     larch()
         .env_clear()
+        .envs(larch_test_support::coverage_profile())
         .env("PATH", &bin)
         .env("HOME", home.path())
         .env("TMPDIR", &temporary_root)

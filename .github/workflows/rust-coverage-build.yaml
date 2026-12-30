@@ -59,6 +59,15 @@ jobs:
       RUST_COVERAGE_FEATURE_MODE: "all-features"
       RUST_COVERAGE_LINKER: "runner-default"
     steps:
+      # The caches below unpack 3 GB. By default Linux makes a program wait while more
+      # than a fifth of the free memory is to be written to the disk. This machine
+      # ends with the job, so nothing has to be on its disk early.
+      - name: Let files be written to the disk later
+        # The manual cache benchmark compares with a job that leaves this out.
+        if: inputs.target-cache
+        run: |
+          sudo sysctl vm.dirty_ratio=80 vm.dirty_background_ratio=60 \
+            || printf '::warning::the settings for writing to the disk stay as they are; the build takes longer\n'
       - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
         with:
           persist-credentials: false

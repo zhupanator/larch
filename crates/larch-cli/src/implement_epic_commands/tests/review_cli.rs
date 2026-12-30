@@ -1870,6 +1870,7 @@ pub(super) mod review_cli_tests {
         outcome.lines.last().map_or("", String::as_str)
     }
 
+    mod prepared;
     pub(in crate::implement_epic_commands::tests) mod programs;
     mod sorting;
 
@@ -2348,154 +2349,78 @@ pub(super) mod review_cli_tests {
         }
     }
 
-    /// #9188 acceptance 4: each fault of a check's grammar fails the call
-    /// with exit 2 and writes nothing; the retry's good answer is written.
+    /// #9188 acceptance 4: a fault of a check's grammar, by the findings and the
+    /// numbers staged, fails the call with exit 2 and writes nothing; the
+    /// retry's good answer is written. The grammar's own tests hold each fault
+    /// (`panel_answer`).
     #[test]
-    fn every_fault_of_a_check_fails_and_the_retry_is_written() {
-        for kind in KINDS {
-            let setup = setup(kind);
-            let clone = setup.clone();
-            setup.step_file("triage-1.md", "## 4. accepted: a\n");
-            let mut args = setup.args(&clone, "check", "2");
-            args.findings = Some(setup.findings("## 1. blocking: one\n## 2. not blocking: two\n"));
-            args.before = Some(format!("{},{}", setup.head("low"), setup.head("up")));
-            let heads = setup.heads_line();
-            let cases = [
-                (
-                    "settled: 2\nlater: none\nblocking: 0   not blocking: 0",
-                    "finding 1 checked has no disposition",
-                ),
-                (
-                    "settled: 1,2\nlater: 2\nblocking: 0   not blocking: 0",
-                    "finding 2 is given two dispositions",
-                ),
-                (
-                    "settled: 2\nlater: 1\nblocking: 0   not blocking: 0",
-                    "`later:` holds finding 1, which is blocking",
-                ),
-                (
-                    "settled: 2\nlater: none\n## 1. not blocking: one (open after round 1)\nblocking: 0   not blocking: 1",
-                    "an open finding keeps its severity",
-                ),
-                (
-                    "settled: 1,2\nlater: none\n## 3. blocking: x (open after round 1)\nblocking: 1   not blocking: 0",
-                    "finding 3 is headed `(open after round …)`, but it is no finding checked",
-                ),
-                (
-                    "settled: 1,2\nlater: none\n## 4. blocking: x (new)\nblocking: 1   not blocking: 0",
-                    "new finding 4 is at or below the staged highest, 4",
-                ),
-                (
-                    "settled: 1,2\nlater: none\n## 5. blocking: x\nblocking: 1   not blocking: 0",
-                    "ends with neither",
-                ),
-                (
-                    "settled: 1,2\nlater: none\n## 5. blocking: x (new)\n## 5. blocking: y (new)\nblocking: 2   not blocking: 0",
-                    "finding 5 has two headings",
-                ),
-                (
-                    "later: none\nsettled: 1\nsettled: 2\nblocking: 0   not blocking: 0",
-                    "two `settled:` lines",
-                ),
-                (
-                    "settled: 1,2\nblocking: 0   not blocking: 0",
-                    "no `later:` line",
-                ),
-                (
-                    "settled: all\nlater: none\nblocking: 0   not blocking: 0",
-                    "`settled: all` is neither `none` nor numbers",
-                ),
-                (
-                    "settled: 1,2\nlater: none\nblocking: 1   not blocking: 0",
-                    "differ from the headings",
-                ),
-            ];
-            for (body, why) in cases {
-                setup.answer(&format!("{heads}\n{body}"));
-                let outcome = setup.outcome(&args);
-                assert_eq!(outcome.code, 2, "{why}: {:?}", outcome.lines);
-                assert!(last(&outcome).starts_with("failed "), "{why}");
-                assert!(last(&outcome).contains(why), "{why}: {:?}", outcome.lines);
-                assert!(!setup.dir().join("findings-2-codex.md").exists(), "{why}");
-            }
-            args.attempt = Some("2".to_owned());
-            setup.answer(&format!(
-                "{heads}\nsettled: 2\nlater: none\n## 1. blocking: one (open after round 1)\n## 5. not blocking: more (new)\nblocking: 1   not blocking: 1"
-            ));
-            assert_eq!(last(&setup.outcome(&args)), "wrote findings-2-codex.md");
+    fn a_fault_of_a_check_fails_and_the_retry_is_written() {
+        let setup = setup(ForgeKind::GitHub);
+        let clone = setup.clone();
+        setup.step_file("triage-1.md", "## 4. accepted: a\n");
+        let mut args = setup.args(&clone, "check", "2");
+        args.findings = Some(setup.findings("## 1. blocking: one\n## 2. not blocking: two\n"));
+        args.before = Some(format!("{},{}", setup.head("low"), setup.head("up")));
+        let heads = setup.heads_line();
+        for (body, why) in [
+            (
+                "settled: 2\nlater: none\nblocking: 0   not blocking: 0",
+                "finding 1 checked has no disposition",
+            ),
+            (
+                "settled: 1,2\nlater: none\n## 4. blocking: x (new)\nblocking: 1   not blocking: 0",
+                "new finding 4 is at or below the staged highest, 4",
+            ),
+        ] {
+            setup.answer(&format!("{heads}\n{body}"));
+            let outcome = setup.outcome(&args);
+            assert_eq!(outcome.code, 2, "{why}: {:?}", outcome.lines);
+            assert!(last(&outcome).starts_with("failed "), "{why}");
+            assert!(last(&outcome).contains(why), "{why}: {:?}", outcome.lines);
+            assert!(!setup.dir().join("findings-2-codex.md").exists(), "{why}");
         }
+        args.attempt = Some("2".to_owned());
+        setup.answer(&format!(
+            "{heads}\nsettled: 2\nlater: none\n## 1. blocking: one (open after round 1)\n## 5. not blocking: more (new)\nblocking: 1   not blocking: 1"
+        ));
+        assert_eq!(last(&setup.outcome(&args)), "wrote findings-2-codex.md");
     }
 
-    /// Acceptance 7: each fault of a scripted answer, and a failed CLI, is
+    /// Acceptance 7: a fault of a scripted answer, and a failed CLI, is
     /// `failed <why>` with exit 2, its staging directory removed, and a
-    /// usage row `failed`.
+    /// usage row `failed`. The grammar's own tests hold each fault
+    /// (`panel_answer`).
     #[test]
-    fn every_fault_of_an_answer_fails_the_call_for_a_retry() {
-        for kind in KINDS {
-            let setup = setup(kind);
-            let clone = setup.clone();
-            let args = setup.args(&clone, "review", "1");
-            let heads = setup.heads_line();
-            let counts = "blocking: 0   not blocking: 0";
-            let mut cases = vec![
-                (format!("{heads}\nresult: none"), "no counts line"),
-                (format!("first\n{counts}"), "no heads line"),
-                (
-                    format!("{heads}\n{heads}\nresult: none\n{counts}"),
-                    "two `heads:` lines",
-                ),
-                (
-                    format!("heads: abc,def\nresult: none\n{counts}"),
-                    "differ from the staged ones",
-                ),
-                (
-                    format!("{heads}\n## 2. blocking: x\nblocking: 1   not blocking: 0"),
-                    "numbered out of turn",
-                ),
-                (
-                    format!("{heads}\n## 1. nit: x\n{counts}"),
-                    "a heading of neither kind",
-                ),
-                (
-                    format!(
-                        "{heads}\nresult: none\n## 1. blocking: x\nblocking: 1   not blocking: 0"
-                    ),
-                    "`result: none` beside 1 findings",
-                ),
-                (
-                    format!("{heads}\nall good\n{counts}"),
-                    "no finding and no `result: none` line",
-                ),
-                (
-                    format!("{heads}\n## 1. blocking: x\n{counts}"),
-                    "differ from the headings",
-                ),
-                (String::new(), "an empty answer between the markers"),
-            ];
-            cases.push(("NO MARKERS".to_owned(), "no markers"));
-            for (index, (text, why)) in cases.iter().enumerate() {
-                if text == "NO MARKERS" {
-                    fs::write(setup.record.with_extension("answer"), "plain text\n")
-                        .expect("answer");
-                } else {
-                    setup.answer(text);
-                }
-                let outcome = setup.outcome(&args);
-                assert_eq!(outcome.code, 2, "{why}: {:?}", outcome.lines);
-                assert!(last(&outcome).starts_with("failed "), "{why}");
-                assert!(last(&outcome).contains(why), "{why}: {:?}", outcome.lines);
-                assert!(!stage(&clone, "review-review-1-codex-1").exists(), "{why}");
-                assert!(!setup.dir().join("findings-1-codex.md").exists());
-                assert_eq!(setup.statuses().len(), index + 1);
-            }
-            setup.exits("codex", 7, "boom: it broke");
-            // A first call: a resume answering nothing would be a lost session.
-            fs::remove_file(setup.dir().join("session-codex.md")).expect("no session");
+    fn a_fault_of_an_answer_fails_the_call_for_a_retry() {
+        let setup = setup(ForgeKind::GitHub);
+        let clone = setup.clone();
+        let args = setup.args(&clone, "review", "1");
+        let other = "heads: abc,def\nresult: none\nblocking: 0   not blocking: 0";
+        setup.answer(other);
+        let marked = read(&setup.world.scratch(), "record.answer");
+        for (calls, (text, why)) in [
+            (marked.as_str(), "differ from the staged ones"),
+            ("plain text\n", "no markers"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            fs::write(setup.record.with_extension("answer"), text).expect("answer");
             let outcome = setup.outcome(&args);
-            assert_eq!(outcome.code, 2);
-            assert_eq!(last(&outcome), "failed exit 7: boom: it broke");
-            assert!(setup.statuses().iter().all(|status| status == "failed"));
+            assert_eq!(outcome.code, 2, "{why}: {:?}", outcome.lines);
+            assert!(last(&outcome).starts_with("failed "), "{why}");
+            assert!(last(&outcome).contains(why), "{why}: {:?}", outcome.lines);
+            assert!(!stage(&clone, "review-review-1-codex-1").exists(), "{why}");
+            assert!(!setup.dir().join("findings-1-codex.md").exists());
+            assert_eq!(setup.statuses().len(), calls + 1);
         }
+        setup.exits("codex", 7, "boom: it broke");
+        // A first call: a resume answering nothing would be a lost session.
+        fs::remove_file(setup.dir().join("session-codex.md")).expect("no session");
+        let outcome = setup.outcome(&args);
+        assert_eq!(outcome.code, 2);
+        assert_eq!(last(&outcome), "failed exit 7: boom: it broke");
+        assert_eq!(setup.statuses(), ["failed"; 3]);
     }
 
     /// Acceptance 8: a live round-lock holder fails the call with nothing
@@ -4955,18 +4880,19 @@ pub(super) mod review_cli_tests {
         const FILE: &str = "findings-1-codex.md";
         for kind in KINDS {
             for (lost, carried) in [(true, false), (true, true), (false, false)] {
+                // Only a comment that is listed late is read by each forge's rules.
+                if kind == ForgeKind::GitLab && !carried {
+                    continue;
+                }
                 let setup = setup(kind);
                 let clone = setup.clone();
                 let pr = setup.prs[0].clone();
                 let mut args = setup.args(&clone, "review", "1");
                 args.post = Some(pr.clone());
                 // The session and the round's record are there already.
-                setup.outcome(&args);
-                for name in [FILE, ".findings-1-codex.md.writer"] {
-                    fs::remove_file(setup.dir().join(name)).expect("removed");
-                }
-                setup.drop_comment(&pr, FILE);
-                fs::remove_dir_all(setup.dir().join("posting").join(FILE)).expect("no record");
+                let mut round = setup.prepared(None, None);
+                round.calls.truncate(1);
+                setup.prepare(&round, true);
 
                 let forge = std::sync::Arc::clone(&setup.world.forge);
                 let of_file = move || {

@@ -370,46 +370,36 @@ mod sorting_tests {
         assert_eq!(left("sonnet"), ["## 2. blocking: shared leak"]);
     }
 
-    /// #9990 acceptance 12: a call that did not start and each malformed answer
-    /// is a failed call. After the retry and the substitute the claims go on
-    /// unfiltered, and the same command again asks no one.
+    /// #9990 acceptance 12: a call that did not start and a malformed answer is
+    /// a failed call. After the retry and the substitute the claims go on
+    /// unfiltered, and the same command again asks no one. The reader's own
+    /// tests hold each malformed answer (`a_faulty_answer_on_one_claim_decides_nothing`).
     #[test]
     fn every_failed_judge_leaves_the_claims_unfiltered() {
-        for bad in [
-            "",
-            "Nothing to keep.",
-            "B001 | KEEP | minor | a",
-            "B001 | KEEP | harm |",
-            "B001 | KEEP | harm | a\nB001 | KEEP | harm | a",
-            "B001 | KEEP | harm | a\nB002 | KEEP | harm | a",
-            "Here it is:\nB001 | KEEP | harm | a",
-        ] {
-            let setup = setup(ForgeKind::GitHub);
-            let clone = setup.clone();
-            setup.one_claim(&clone);
-            // The substitute's own step is missing: it does not start.
-            setup.claude_steps(&[answers(bad), answers(bad)]);
-            let outcome = setup.sort(&clone);
-            assert_eq!(
-                outcome.lines,
-                [
-                    "call opus 1 failed",
-                    "call opus 2 failed",
-                    "call sonnet 1 failed",
-                    "unfiltered sort-1.md: keep 1 file 0 discard 0"
-                ],
-                "{bad}"
-            );
-            let calls = setup.claude_calls();
-            assert!(
-                calls[2].contains("--model claude-sonnet-5-6")
-                    && calls[2].contains("--effort high"),
-                "{calls:?}"
-            );
-            assert_eq!(setup.sort(&clone).lines, [last(&outcome)]);
-            assert_eq!(setup.claude_calls().len(), 3);
-            assert!(read(&setup.dir(), "sort-1.md").contains(" unfiltered 1\n"));
-        }
+        let setup = setup(ForgeKind::GitHub);
+        let clone = setup.clone();
+        let finding = "## 1. blocking: wrong\nsrc/a.rs:1\n";
+        setup.prepare(&setup.prepared(Some(finding), Some(finding)), false);
+        // The substitute's own step is missing: it does not start.
+        setup.claude_steps(&[answers(""), answers("Here it is:\nB001 | KEEP | harm | a")]);
+        let outcome = setup.sort(&clone);
+        assert_eq!(
+            outcome.lines,
+            [
+                "call opus 1 failed",
+                "call opus 2 failed",
+                "call sonnet 1 failed",
+                "unfiltered sort-1.md: keep 1 file 0 discard 0"
+            ]
+        );
+        let calls = setup.claude_calls();
+        assert!(
+            calls[2].contains("--model claude-sonnet-5-6") && calls[2].contains("--effort high"),
+            "{calls:?}"
+        );
+        assert_eq!(setup.sort(&clone).lines, [last(&outcome)]);
+        assert_eq!(setup.claude_calls().len(), 3);
+        assert!(read(&setup.dir(), "sort-1.md").contains(" unfiltered 1\n"));
     }
 
     /// #9990 acceptance 12: the retry's answer and the substitute's each count,

@@ -705,6 +705,29 @@ mod panel_answer_tests {
                 ],
                 "finding 3 is headed `(open after round …)`, but it is no finding checked",
             ),
+            (
+                &[
+                    "settled: 2,4,5",
+                    "later: none",
+                    "## 10. blocking: x (new)",
+                    "## 10. blocking: y (new)",
+                    "blocking: 2   not blocking: 0",
+                ],
+                "finding 10 has two headings",
+            ),
+            (
+                &[
+                    "later: none",
+                    "settled: 2",
+                    "settled: 4,5",
+                    "blocking: 0   not blocking: 0",
+                ],
+                "two `settled:` lines",
+            ),
+            (
+                &["settled: 2,4,5", "blocking: 0   not blocking: 0"],
+                "no `later:` line",
+            ),
         ]);
         let ends = check_with(
             &[

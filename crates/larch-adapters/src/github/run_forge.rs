@@ -66,6 +66,7 @@ use ci_pages::{
 };
 mod producers;
 use producers::{ACTIONS_APP, JudgedRuns, classic_checks, other_checks, ruleset_checks, unnamed};
+pub mod repair_claim;
 mod workflow_runs;
 use workflow_runs::{
     RunChecks, newer_push, newest_runs, only_pull, run_check, run_id, unlisted_head,

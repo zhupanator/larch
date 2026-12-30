@@ -525,7 +525,8 @@ fn main_alone_saves_its_compile_state_and_compiles_like_a_pull_request() {
     assert_contains_all(
         &state,
         &[
-            "on:\n  push:\n    branches:\n      - main\n  workflow_dispatch:\n\n",
+            "on:\n  push:\n    branches:\n      - main\n    # What",
+            "if: steps.saved.outputs.cache-hit != 'true' && steps.check.outputs.cache-hit != 'true'\n",
             "cancel-in-progress: false\n",
             "permissions:\n  contents: read\n",
             "    if: github.ref == 'refs/heads/main'\n",

@@ -6,7 +6,7 @@ mod fixer_limit_tests {
     use super::super::publishing::publishing_tests::inputs;
     use super::super::{World, block_on, lines, names};
     use crate::implement_epic_commands::{
-        AwaitFileArgs, BriefArgs, FixerCheckArgs, Outcome, Run,
+        AwaitFileArgs, BriefArgs, FixerCheckArgs, Outcome,
         fixing::{await_file_paced, fixer_check},
         programs::set_test_programs,
         steps,
@@ -1168,79 +1168,4 @@ mod fixer_limit_tests {
     }
 
     // Acceptance 8: protocol 1 on the resumed version-58 fixture: refused.
-    fn protocol_one(kind: ForgeKind) {
-        use super::super::v58_fixtures::v58_fixture_tests::{fixture_dir, load, start_run_v58};
-        let n = names(kind);
-        let world = load(kind, &fixture_dir(kind, "live"));
-        let started = crate::implement_epic_commands::checkpoint::start_run(&start_run_v58(
-            &world.scratch().join("s2"),
-            n.epic,
-            2,
-            &[],
-        ))
-        .expect("start-run");
-        let run = Run {
-            dir: PathBuf::from(started.lines[0].strip_prefix("run ").expect("run line")),
-        };
-        assert_eq!(run.protocol(), Ok(1));
-        let step = run.table().expect("table").steps[0].name.clone();
-        let step_dir = run.step_dir(&step).expect("step dir");
-        // #9212: version 58's fixer brief went with protocol 1, so `brief`
-        // refuses its run.
-        let template = world.scratch().join("fixer.md");
-        fs::write(&template, "{{description}}: fix {{prs}}.\n").expect("template");
-        let refused = steps::brief(&BriefArgs {
-            run: run.dir.clone(),
-            step: step.clone(),
-            work: None,
-            role: "fixer".to_owned(),
-            template,
-            why: None,
-            number: Some(1),
-            context_file: None,
-            findings_file: None,
-            values: Vec::new(),
-            size: None,
-            reviewer: None,
-        })
-        .expect_err("protocol 1's brief");
-        assert!(
-            refused.starts_with("protocol 1 was removed in larch "),
-            "{refused}"
-        );
-        assert!(!step_dir.join("brief-fix.md").exists());
-        for refused in [
-            fixer_check(&FixerCheckArgs {
-                run: run.dir.clone(),
-                step: step.clone(),
-                round: 2,
-                prs: Vec::new(),
-            }),
-            block_on(await_file_paced(
-                &AwaitFileArgs {
-                    run: run.dir,
-                    step,
-                    file: step_dir.join("fixer-2.md"),
-                    ended: true,
-                    attempt: None,
-                    transcripts: None,
-                },
-                &world.pace,
-                &Settings::default(),
-                || {},
-            )),
-        ] {
-            assert!(refused.is_err());
-        }
-    }
-
-    #[test]
-    fn protocol_one_refuses_version_58s_fixer_on_github() {
-        protocol_one(ForgeKind::GitHub);
-    }
-
-    #[test]
-    fn protocol_one_refuses_version_58s_fixer_on_gitlab() {
-        protocol_one(ForgeKind::GitLab);
-    }
 }

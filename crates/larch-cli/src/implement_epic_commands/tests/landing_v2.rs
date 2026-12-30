@@ -54,16 +54,14 @@ mod landing_v2_tests {
 
     impl Landing {
         fn new(kind: ForgeKind, prs: &[(&str, &str, &str, &str)]) -> Self {
-            Self::of(kind, prs, true)
+            Self::of(kind, prs)
         }
 
         /// A protocol-2 run, or with `two` false a protocol-1 run.
-        fn of(kind: ForgeKind, prs: &[(&str, &str, &str, &str)], two: bool) -> Self {
+        fn of(kind: ForgeKind, prs: &[(&str, &str, &str, &str)]) -> Self {
             let n = names(kind);
             let world = World::new(kind, n.epic);
-            if two {
-                world.run.write("protocol", "2\n").expect("protocol");
-            }
+            world.run.write("protocol", "2\n").expect("protocol");
             let project = n.lib.to_owned();
             world.forge.add_project(&project);
             world.forge.add_issue(&format!("{project}#2"), "Do it", "");
@@ -226,10 +224,6 @@ mod landing_v2_tests {
                 drop(state);
             }
             Box::pin(std::future::ready(Ok(self.result.clone())))
-        }
-
-        fn merge_in<'a>(&'a self, _: &'a str, _: &'a str, _: &'a str) -> LocalFuture<'a, bool> {
-            Box::pin(std::future::ready(Err("unused".to_owned())))
         }
 
         fn format_branch<'a>(
@@ -1328,33 +1322,19 @@ mod landing_v2_tests {
     }
 
     #[test]
-    fn protocol_one_refuses_a_review_step_and_a_failed_gitlab_rebase_conflicts() {
-        for kind in KINDS {
-            let landing = Landing::of(kind, &[("7", "feature", "main", &sha('a'))], false);
-            let mut table = landing.world.run.table().expect("table");
-            table.get_mut("s1").expect("s1").state = StepState::Review;
-            landing.world.run.save_table(&table).expect("table");
-            assert_eq!(landing.land(), ["blocked s1 is review"]);
-        }
-        let landing = Landing::of(
-            ForgeKind::GitLab,
-            &[("7", "feature", "main", &sha('a'))],
-            false,
-        );
+    fn a_base_that_does_not_merge_cleanly_conflicts() {
+        let landing = Landing::of(ForgeKind::GitHub, &[("7", "feature", "main", &sha('a'))]);
         let pr = landing.pr("7");
         landing.mergeable(&pr, Mergeability::Behind);
-        landing
-            .world
-            .forge
-            .state()
-            .updates
-            .insert(pr.clone(), [UpdateResult::Conflict].into());
+        let updates = [UpdateResult::Conflict].into();
+        let mut state = landing.world.forge.state();
+        state.updates.insert(pr.clone(), updates);
+        drop(state);
         let lines = landing.land();
         assert_eq!(
             last(&lines),
             format!("conflict {pr} the base does not merge cleanly"),
             "{lines:?}"
         );
-        assert!(!landing.log().contains("landing: "), "{}", landing.log());
     }
 }

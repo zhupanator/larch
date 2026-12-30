@@ -2,7 +2,7 @@
 //!
 //! The keys the step flow needs, heads and merge commits of 40 hex digits, bare counts, no
 //! `disputed` escalation, and an `already-done` whose Done-when holds with no
-//! PR. Version 58's form stays [`super::parse_owner`]'s, for protocol 1.
+//! PR.
 
 use super::super::{
     brief::NextPhase,
@@ -59,7 +59,7 @@ pub struct Settled {
 /// A validated protocol-2 owner hand-back.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct OwnerHandbackV2 {
-    /// Version 58's fields. `done_by` is set only when it names the merged
+    /// The fields every hand-back has. `done_by` is set only when it names the merged
     /// PR, and a `head` item is `-` for a PR of the step merged already.
     pub owner: OwnerHandback,
     /// An `already-done` whose Done-when holds with no PR: its why.
@@ -288,7 +288,6 @@ fn check(handback: &OwnerHandbackV2) -> Result<(), String> {
     if let Some(pr) = owner.mr.iter().find(|pr| !is_change_ref(pr)) {
         return Err(format!("`{pr}` is no PR"));
     }
-    // Version 58's short SHAs stay `parse_owner`'s, for a run pinned to 1.
     if let Some(sha) = owner.merged.iter().find(|sha| !is_full_sha(sha)) {
         return Err(format!(
             "`{sha}` is no full commit SHA: want its 40 hex digits"

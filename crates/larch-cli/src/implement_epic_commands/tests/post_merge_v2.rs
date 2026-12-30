@@ -6,7 +6,7 @@ mod post_merge_v2_tests {
     use super::super::{World, block_on, check, names};
     use crate::implement_epic_commands::{
         Outcome, PostMergeArgs,
-        landing::{post_merge, post_merge_retry, post_merge_v2, post_merge_verb},
+        landing::{post_merge_retry, post_merge_v2, post_merge_verb},
     };
     use larch_core::implement_epic::{
         ci::{ChangedFile, Check, CheckState, Conclusion, Optional, Unsettled},
@@ -564,15 +564,6 @@ mod post_merge_v2_tests {
             let page = failed.and_then(|failed| failed.rsplit(' ').next());
             let expected = (line == macos).then_some("https://ci/macos");
             assert_eq!(page, expected, "{lines:?}");
-
-            world.forge.script_checks(names.lib, COMMIT, vec![checks]);
-            let old = block_on(post_merge(
-                world.dyn_forge(),
-                &world.pace,
-                names.lib,
-                COMMIT,
-            ));
-            assert_eq!(old.expect("protocol 1"), [line]);
         }
     }
 
@@ -789,52 +780,6 @@ mod post_merge_v2_tests {
             project: project.to_owned(),
             commit: commit.to_owned(),
         })
-    }
-
-    #[test]
-    fn protocol_one_through_the_verb_waits_as_version_58_did() {
-        let (world, project) = world();
-        // The default branch's own pipeline is scripted too: protocol 1
-        // never reads it.
-        script(
-            &world,
-            &project,
-            vec![read(
-                "failed",
-                vec![infra("build", "runner_system_failure")],
-                &[],
-            )],
-        );
-        world.forge.script_checks(
-            &project,
-            COMMIT,
-            vec![vec![infra("build", "runner_system_failure")]],
-        );
-        let outcome = verb(&world, &project, COMMIT).expect("post-merge");
-        assert_eq!(
-            (outcome.code, outcome.lines),
-            (0, vec!["pipeline red failed https://ci/build".to_owned()])
-        );
-        let calls = world.forge.state().calls.clone();
-        assert!(
-            !calls.iter().any(|call| call.starts_with("retry")),
-            "{calls:?}"
-        );
-
-        let (world, project) = self::world();
-        let running = Check {
-            state: CheckState::Running,
-            ..check("build", Conclusion::Success)
-        };
-        world
-            .forge
-            .script_checks(&project, "abc1234", vec![vec![running]]);
-        let outcome = verb(&world, &project, "abc1234").expect("post-merge");
-        assert_eq!(
-            (outcome.code, outcome.lines),
-            (0, vec!["pipeline timeout - abc1234".to_owned()]),
-            "protocol 1 takes a short commit and reads a timeout as a line"
-        );
     }
 
     #[test]

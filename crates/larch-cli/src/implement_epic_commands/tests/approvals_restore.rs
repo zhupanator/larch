@@ -271,18 +271,6 @@ pub(in crate::implement_epic_commands::tests) mod approvals_restore_tests {
         assert_eq!(value(&world), "2");
     }
 
-    #[test]
-    fn protocol_one_restores_nothing() {
-        let world = lift_world(ForgeKind::GitLab, "0");
-        let file = killed_lift(&world);
-        assert_eq!(approvals(&start(&world, "first", 1)), Vec::<String>::new());
-        let printed = checkpoint(&world, 1);
-        assert!(printed[0].starts_with("checkpoint "), "{printed:?}");
-        assert!(approvals(&printed).is_empty(), "{printed:?}");
-        assert_eq!(value(&world), "0");
-        assert_eq!(disk::unrestored(&state_dir(&world), None), Ok(vec![file]));
-    }
-
     /// A protocol-2 run whose step `s1` is agreed at PR 12, its note `note`.
     fn agreed_step(world: &World, note: &str) {
         world.run.write("protocol", "2\n").expect("protocol");

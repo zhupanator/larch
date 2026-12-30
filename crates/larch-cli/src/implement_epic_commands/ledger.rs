@@ -2,17 +2,15 @@
 //! takes, the session's id, start time and binding, `sessions.tsv`, the
 //! continuation, and `loop-end`'s reading of a hand-back.
 //!
-//! Protocol 1 never comes here: its loop keeps version 58's directory,
-//! `sessions` file and lines (see `looping.rs`).
 
 use super::{
     LIMIT_FILE, Run,
     allowance::{self, Left, loop_limit},
     binding::{Pace, with_forge},
     bindings::{bindings_dir, state_dir, write_binding},
+    check_pin,
     issuing::{occurrence, occurrence_asked, unpublished},
     locks::{EpicLocks, hold_blocking, unlock, write_line},
-    looping::loop_dir,
     operator_answers::{hold_ledger, lift_begun, owed, reopen},
     origins::UNMATCHED,
     read_file, read_unchanged, real_path,
@@ -31,7 +29,7 @@ use larch_core::implement_epic::{
     grants::Grant,
     ledger::{
         BROKEN, LedgerRow, broke_before, ledger_running, loop_key, loop_name, next_start,
-        parse_last_start, parse_ledger, render_ledger, session_id, state_name, v58_running,
+        parse_last_start, parse_ledger, render_ledger, session_id, state_name,
     },
     limit::RunLimit,
     looping::{
@@ -45,7 +43,7 @@ use larch_core::implement_epic::{
     panel_pins::{Cli, ReviewerProbe},
     parse_utc, read_optional,
     records::{gather, parse_costs, to_cents},
-    settings::{ENV_PREFIX, dollars, parse_dollars, parse_protocol},
+    settings::{ENV_PREFIX, dollars, parse_dollars},
     table::{WaitingRow, one_line, parse_waiting_for},
     utc_seconds,
 };
@@ -155,31 +153,12 @@ pub fn v2_loop_dir(scratch: &Path, host: &str, epic: &str) -> PathBuf {
         .join(loop_name(&loop_key(host, epic)))
 }
 
-/// Which loop a `loop-start` belongs to.
+/// The loop a `loop-start` belongs to: its directory, and whether this start
+/// begins a new loop there.
 #[derive(Debug, Eq, PartialEq)]
-pub enum Located {
-    /// A protocol-1 loop in version 58's directory.
-    One(PathBuf),
-    /// A protocol-2 loop; `new_loop` when this start begins a new loop.
-    Two { dir: PathBuf, new_loop: bool },
-}
-
-/// A loop directory's `protocol` pin: none without the file.
-pub(super) fn pin_of(dir: &Path) -> Result<Option<u8>, String> {
-    let path = dir.join("protocol");
-    if !path.exists() {
-        return Ok(None);
-    }
-    let text = read(dir, "protocol");
-    parse_protocol(text.strip_suffix('\n').unwrap_or(&text))
-        .map(Some)
-        .ok_or_else(|| {
-            format!(
-                "{}: `{}` is not a protocol (1 or 2)",
-                path.display(),
-                text.trim_end()
-            )
-        })
+pub struct Located {
+    pub dir: PathBuf,
+    pub new_loop: bool,
 }
 
 fn answered(dir: &Path) -> bool {
@@ -205,26 +184,6 @@ pub(super) fn stopped(dir: &Path, rows: &[LedgerRow]) -> Result<Option<String>, 
 fn running(dir: &Path, rows: &[LedgerRow]) -> Result<bool, String> {
     let stopped = stopped(dir, rows)?.is_some();
     Ok(ledger_running(rows, answered(dir), stopped))
-}
-
-/// Whether version 58's loop in `dir` is still running: never once its
-/// `ended` file is there (#9212 rule 6), whatever its newest hand-back says.
-pub(super) fn v58_dir_running(dir: &Path) -> bool {
-    if dir.join(super::looping::ENDED_FILE).exists() {
-        return false;
-    }
-    let newest = read(dir, "sessions")
-        .lines()
-        .filter_map(|line| line.trim().parse::<u32>().ok())
-        .max();
-    let handback =
-        newest.and_then(|n| fs::read_to_string(dir.join(format!("session-{n}.md"))).ok());
-    v58_running(
-        newest,
-        handback.as_deref(),
-        dir.join("broken").exists(),
-        answered(dir),
-    )
 }
 
 /// The ledger of the loop directory `dir`, empty when it has none.
@@ -280,23 +239,27 @@ pub fn resume_tail(dir: &Path, epic: &str, body: Option<&str>) -> [String; 2] {
     [file, left]
 }
 
-/// Find the loop of `epic`, whose forge is on `host`, under `scratch`:
-/// version 58's directory while its loop still runs, else the protocol-2
-/// directory, its loop going on or a new one.
+/// Whether the loop directory `dir` had its first session, which pins it.
 ///
 /// # Errors
-/// Refuses a malformed pin or ledger, and a protocol-2 directory of another
-/// epic.
-pub fn locate(scratch: &Path, host: &str, epic: &str) -> Result<Located, String> {
-    let old = loop_dir(scratch, epic);
-    if old.is_dir()
-        && read(&old, "epic").trim() == epic
-        && pin_of(&old)? != Some(2)
-        && v58_dir_running(&old)
-    {
-        return Ok(Located::One(old));
+/// As [`check_pin`], for one that had.
+pub(super) fn check_begun(dir: &Path) -> Result<bool, String> {
+    let begun = dir.join("protocol").exists() || dir.join(LEDGER).exists();
+    if begun {
+        check_pin(dir)?;
     }
+    Ok(begun)
+}
+
+/// Find the loop of `epic`, whose forge is on `host`, under `scratch`: the
+/// protocol-2 directory, its loop going on or a new one.
+///
+/// # Errors
+/// Refuses a loop as [`check_begun`], a malformed ledger, and a directory of
+/// another epic. Nothing is changed.
+pub fn locate(scratch: &Path, host: &str, epic: &str) -> Result<Located, String> {
     let dir = v2_loop_dir(scratch, host, epic);
+    let mut new_loop = true;
     if dir.exists() {
         super::relocating::settled(&dir)?;
         let named = read(&dir, "epic").trim().to_owned();
@@ -306,17 +269,11 @@ pub fn locate(scratch: &Path, host: &str, epic: &str) -> Result<Located, String>
                 dir.display()
             ));
         }
-        if pin_of(&dir)? == Some(2) && running(&dir, &ledger(&dir)?)? {
-            return Ok(Located::Two {
-                dir,
-                new_loop: false,
-            });
+        if check_begun(&dir)? {
+            new_loop = !running(&dir, &ledger(&dir)?)?;
         }
     }
-    Ok(Located::Two {
-        dir,
-        new_loop: true,
-    })
+    Ok(Located { dir, new_loop })
 }
 
 /// Issue session start time for `epic`, whose key is `key`, under the
@@ -482,8 +439,8 @@ fn check_given(dir: &Path, path: &Path, text: &str, body: &str) -> Result<(), St
     if let Ok(canonical) = fs::canonicalize(root) {
         roots.push(canonical.display().to_string());
     }
-    let steps: Vec<String> = blocks::read_state(body, 2)?.map_or_else(Vec::new, |read| {
-        read.state
+    let steps: Vec<String> = blocks::read_state(body)?.map_or_else(Vec::new, |state| {
+        state
             .table
             .steps
             .into_iter()
@@ -738,7 +695,7 @@ pub fn start_session(
     let _lock = hold_ledger(pace, dir).map_err(|why| format!("{why}: nothing started"))?;
     let mut rows = settled_ledger(dir)?;
     let continuation = choose_continuation(dir, start.epic, start.given, &rows, start.body)?;
-    let state = blocks::read_state(start.body, 2)?.map(|read| read.state);
+    let state = blocks::read_state(start.body)?;
     let steps = state.as_ref().map_or_else(
         || "steps\tnone".to_owned(),
         |state| tabbed(&blocks::steps_line(&state.table)),
@@ -1005,7 +962,7 @@ pub(super) fn owes_answer(dir: &Path, body: &str) -> Result<bool, String> {
         return Ok(true);
     }
     let answered = Evidence::<Answered>::read(dir)?;
-    let state = blocks::read_state(body, 2)?.map(|read| read.state);
+    let state = blocks::read_state(body)?;
     let open = state.as_ref().map_or(&[][..], |state| &state.waiting);
     for row in open.iter().filter(|row| answerable(row.kind)) {
         // A used one too: the epic still lists its question.
@@ -1470,7 +1427,7 @@ pub(super) fn concluded_run(
     }
     let mut runs = Vec::new();
     for root in roots {
-        if is_loop(root, dir, epic)? {
+        if is_loop(root, dir)? {
             continue;
         }
         if let Some(started) = started_in(root, epic, n, id)? {
@@ -1496,23 +1453,16 @@ pub(super) fn concluded_run(
 }
 
 /// Whether `root`, one of the epic's directories beside the loop's `dir`, is a
-/// loop's own and no run: `dir` itself, the loop of the same reference on
-/// another host, or version 58's loop once it ended, told as [`locate`] does.
+/// loop's own and no run: `dir` itself, or the loop of the same reference on
+/// another host.
 ///
 /// # Errors
-/// Names a path or a pin that can't be read.
-fn is_loop(root: &Path, dir: &Path, epic: &str) -> Result<bool, String> {
+/// Names a path that can't be read.
+fn is_loop(root: &Path, dir: &Path) -> Result<bool, String> {
     if real_path(root)? == real_path(dir)? {
         return Ok(true);
     }
-    if root.join(RUN_TSV).exists() {
-        return Ok(false);
-    }
-    let old = root
-        .parent()
-        .and_then(Path::parent)
-        .is_some_and(|scratch| loop_dir(scratch, epic) == root);
-    Ok(root.join(LEDGER).exists() || (old && pin_of(root)? != Some(2) && !v58_dir_running(root)))
+    Ok(!root.join(RUN_TSV).exists() && root.join(LEDGER).exists())
 }
 
 /// Refuse one of `roots`, the epic's directories beside the loop's `dir`, that
@@ -1527,7 +1477,7 @@ pub(super) fn check_runs(
     rows: &[LedgerRow],
 ) -> Result<(), String> {
     for root in roots {
-        if is_loop(root, dir, epic)? {
+        if is_loop(root, dir)? {
             continue;
         }
         for row in rows {
@@ -1613,8 +1563,7 @@ pub(super) fn started_in(root: &Path, epic: &str, n: u32, id: &str) -> Result<Op
 /// rows and its person rows (#9408).
 pub fn questions(run: Option<&Path>) -> Vec<WaitingRow> {
     run.map_or_default(|run| {
-        let protocol = parse_protocol(&read(run, "protocol")).unwrap_or(1);
-        parse_waiting_for(&read(run, "waiting.tsv"), protocol)
+        parse_waiting_for(&read(run, "waiting.tsv"), 2)
             .unwrap_or_default()
             .into_iter()
             .filter(|row| answerable(row.kind))
@@ -1728,7 +1677,6 @@ fn conclude_as(
     let limited = loop_limit(dir, &epic, &rows);
     let grants = Evidence::<Grant>::read(dir)?;
     let cancel = cancel || stopped(dir, &rows)?.as_deref() == Some(CANCELLED);
-    remove_asked(dir)?;
     let now = EpicRead::new(&epic, epic_now, relocated.map(|(place, _)| place));
     let left = || match limited {
         Ok(None) => Ok(Left::Unlimited),
@@ -1748,6 +1696,8 @@ fn conclude_as(
     )?;
     let own = read.as_ref().ok().map(|back| Path::new(&back.run));
     let run = session_run(dir, own, &epic, n, &id)?;
+    run.as_deref().map_or(Ok(()), check_pin)?;
+    remove_asked(dir)?;
     let keep = || keep_questions(dir, run.as_deref());
     let (mut lines, verdict, why, continuation) = match read {
         Err(why) => {

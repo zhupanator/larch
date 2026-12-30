@@ -22,7 +22,7 @@ use super::{
     CleanArgs, Outcome, Run, Verb,
     attempts::newest_landing,
     binding::with_forge,
-    bindings,
+    bindings, check_pin,
     clone::{Git, changed_names, failed, git_ref},
     fixing, ledger,
     leftover::{self, Item},
@@ -103,13 +103,15 @@ thread_local! {
 }
 
 /// The run directories that may hold this step's clones: this run and every
-/// directory beside it whose `epic` file names the same epic.
+/// other run of protocol 2 beside it whose `epic` file names the same epic.
 pub(super) fn scratch_roots(run: &Run) -> Vec<PathBuf> {
     let own = fs::canonicalize(&run.dir).unwrap_or_else(|_| run.dir.clone());
     let mut roots = vec![run.dir.clone()];
     if let Some(parent) = run.dir.parent() {
         let (mut siblings, _) = roots_in(parent, &run.epic());
-        siblings.retain(|path| fs::canonicalize(path).is_ok_and(|real| real != own));
+        siblings.retain(|path| {
+            fs::canonicalize(path).is_ok_and(|real| real != own) && check_pin(path).is_ok()
+        });
         roots.extend(siblings);
     }
     roots
@@ -1675,6 +1677,8 @@ pub(super) fn clean_at_end(dir: &Path, epic: &str) -> Vec<String> {
                 continue;
             }
         };
+        // Nothing is deleted of a run of another protocol or a damaged pin.
+        let foreign = check_pin(root).err();
         for step in steps {
             let clones = match clones_under(root, &step) {
                 Ok(clones) => clones,
@@ -1687,7 +1691,10 @@ pub(super) fn clean_at_end(dir: &Path, epic: &str) -> Vec<String> {
                 .as_ref()
                 .map(|(_, table)| table.get(&step).map(|row| row.state));
             for clone in clones {
-                let why = why_left(&step, &clone, &cleaned).unwrap_or_else(|| match &state {
+                let why = foreign
+                    .clone()
+                    .or_else(|| why_left(&step, &clone, &cleaned));
+                let why = why.unwrap_or_else(|| match &state {
                     Ok(Some(state)) => format!("its step {step} is {state}"),
                     Ok(None) => format!("the epic has no step {step}"),
                     Err(why) => (*why).clone(),

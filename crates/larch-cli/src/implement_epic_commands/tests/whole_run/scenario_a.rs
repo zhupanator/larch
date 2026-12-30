@@ -219,10 +219,9 @@ impl<'a> Acts<'a> {
         let body = self.harness.world.forge.state().issues[self.harness.epic]
             .body
             .clone();
-        blocks::read_state(&body, 2)
+        blocks::read_state(&body)
             .expect("state")
             .expect("state block")
-            .state
             .table
             .get(step)
             .cloned()

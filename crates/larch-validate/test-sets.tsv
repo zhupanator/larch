@@ -353,8 +353,7 @@ larch-cli/larch_cli	implement_epic_commands::tests::limited_run::limited_run_tes
 larch-cli/larch_cli	implement_epic_commands::tests::limited_run::limited_run_tests::an_inherited_count_and_a_superseded_run_admit_no_start	github	0.23 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::limited_run::limited_run_tests::loop_end_at_limit_prints_the_limit_the_resume_line_and_the_table	github	0.25 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::limited_run::limited_run_tests::two_missing_hand_backs_keep_what_is_left	github	0.40 s of processor time
-larch-cli/larch_cli	implement_epic_commands::tests::loop_ledger::loop_ledger_tests::a_version_58_loop_still_running_is_refused_and_ended	github	0.39 s of processor time
-larch-cli/larch_cli	implement_epic_commands::tests::loop_ledger::loop_ledger_tests::continuations_are_checked_by_the_runs_protocol	github	0.43 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::loop_ledger::loop_ledger_tests::continuations_are_checked_wherever_they_come_from	github	0.43 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::loop_ledger::loop_ledger_tests::the_ledger_records_each_end	github	0.40 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::merge_in::merge_in_tests::a_conflict_lists_both_paths_and_pushes_nothing	github	0.23 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::merge_in::merge_in_tests::a_fork_pr_merges_the_target_in_and_adopts_the_new_head	github	0.46 s of processor time
@@ -365,8 +364,7 @@ larch-cli/larch_cli	implement_epic_commands::tests::merge_target::merge_target_t
 larch-cli/larch_cli	implement_epic_commands::tests::merge_target::merge_target_tests::a_source_conflict_is_left_in_progress	github	0.58 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::merge_target::merge_target_tests::a_stacked_pr_merges_its_lower_branch	github	0.35 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::merge_target::merge_target_tests::a_table_conflict_is_resolved_by_rows	github	0.74 s of processor time
-larch-cli/larch_cli	implement_epic_commands::tests::migration::migration_tests::a_folding_migration_is_of_the_public_text	github	0.80 s of processor time
-larch-cli/larch_cli	implement_epic_commands::tests::migration::migration_tests::a_partly_recorded_handback_is_finished_once	github	0.27 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::migration::migration_tests::a_folding_answer_is_of_the_public_text	github	0.80 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::operator_rules::operator_rules_tests::operator_rules_on_gitlab	github	1.83 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::overflow_parts::overflow_parts_tests::a_body_over_the_limit_folded_is_refused_with_nothing_posted	github	0.59 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::overflow_parts::overflow_parts_tests::a_failed_part_post_leaves_the_last_checkpoint_on_github	github	0.98 s of processor time
@@ -602,8 +600,7 @@ larch-cli/larch_cli	implement_epic_commands::tests::whole_run::baseline::baselin
 larch-cli/larch_cli	implement_epic_commands::tests::whole_run::coverage::scenarios::a_run_needs_codex_or_sonnet_and_goes_on_with_one	github	0.27 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::whole_run::coverage::scenarios::a_step_merged_by_hand_ends_on_the_operators_word	github	6283 opens and 1390 file changes
 larch-cli/larch_cli	implement_epic_commands::tests::whole_run::coverage::scenarios::a_transferred_step_goes_to_a_new_owner_at_its_triage	github	19963 opens and 3256 file changes
-larch-cli/larch_cli	implement_epic_commands::tests::whole_run::coverage::scenarios::a_version_58_loop_crosses_the_switch_into_a_new_protocol_2_loop	github	4.07 s of processor time
-larch-cli/larch_cli	implement_epic_commands::tests::whole_run::coverage::scenarios::a_version_58_session_drains_and_its_loop_is_refused_and_ended	github	0.74 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::whole_run::coverage::scenarios::an_epic_migrated_from_protocol_1_is_resumed_to_done	github	6.91 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::whole_run::coverage::scenarios::an_epic_of_one_step_runs_from_its_plan_to_done	mac	a likely mistake: how the commands of a run fit together
 larch-cli/larch_cli	implement_epic_commands::tests::whole_run::coverage::scenarios::child_issues_follow_the_operators_word	github	8.54 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::whole_run::coverage::scenarios::scenario_a_runs_an_epic_from_its_plan_to_done	github	13.22 s of processor time
@@ -619,7 +616,6 @@ larch-cli/larch_cli	implement_epic_commands::tests::whole_run::coverage::scenari
 larch-cli/larch_cli	implement_epic_commands::tests::whole_run::coverage::scenarios::scenario_i_tells_the_debugger_while_the_run_goes_on	github	3.18 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::whole_run::coverage::scenarios::scenario_j_moves_a_stopped_run_and_finishes_it_on_the_copy	github	10.94 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::whole_run::coverage::scenarios::the_fake_panel_answers_fails_times_out_and_loses_its_session	github	2.40 s of processor time
-larch-cli/larch_cli	implement_epic_commands::tests::whole_run::coverage::scenarios::the_live_version_58_epic_migrates_and_resumes_to_done	github	6.91 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::whole_run::coverage::scenarios::the_worst_case_folds_on_github_and_fits_on_gitlab	github	10.15 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::whole_run::transferred::transferred_tests::a_transferred_stack_is_agreed_in_its_order	github	12017 opens and 2186 file changes
 larch-cli/larch_cli	implement_epic_commands::tests::whole_run::transferred::transferred_tests::an_owed_approval_holds_the_landing_of_a_transferred_step	github	10879 opens and 2190 file changes

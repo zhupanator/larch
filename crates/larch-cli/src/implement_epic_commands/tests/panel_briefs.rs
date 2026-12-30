@@ -628,21 +628,4 @@ mod panel_brief_tests {
             "{check}"
         );
     }
-
-    #[test]
-    fn protocol_one_refuses_every_brief() {
-        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
-            let world = world(kind, 1, "commits kept");
-            for call in [
-                Call::new("review", "v2/review.md", Some("codex")),
-                Call::new("discuss", "v2/discuss.md", None),
-            ] {
-                let refused = brief(&world, &call).expect_err("p1 brief");
-                assert!(
-                    refused.starts_with("protocol 1 was removed in larch "),
-                    "{refused}"
-                );
-            }
-        }
-    }
 }

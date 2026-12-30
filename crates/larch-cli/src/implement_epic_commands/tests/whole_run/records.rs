@@ -10,7 +10,6 @@ use crate::implement_epic_commands::binding::with_forge;
 use larch_core::implement_epic::{
     authority::session_comments,
     blocks::{self, parts},
-    brief::OWNER_REASONS,
     cost::{
         Amount,
         cli::{parse_usage, price_usage},
@@ -94,16 +93,12 @@ pub fn read_back(harness: &Harness) {
 /// The state, waiting and found tables, read under the run's protocol's
 /// rules, are those the last checkpoint or sync wrote.
 fn tables(harness: &Harness, body: &str) {
-    // Unset or blank is protocol 2 since the switch (#9211).
-    let protocol = if harness.protocol == Some("1") { 1 } else { 2 };
-    let read = blocks::read_state(body, protocol)
+    let state = blocks::read_state(body)
         .expect("the state block reads")
         .expect("the epic has a state block");
-    assert_eq!(read.protocol, protocol, "the epic's records' protocol");
     let Some((table, waiting, found)) = harness.synced() else {
         return;
     };
-    let state = read.state;
     assert_eq!(state.table, table, "state table");
     assert_eq!(state.waiting, waiting, "waiting table");
     assert_eq!(state.found, found, "found table");
@@ -117,22 +112,11 @@ fn protocol_2(session: &Session) -> bool {
         .is_some_and(|costs| !costs.session.is_empty())
 }
 
-/// Version 58's `own <n>: <reason>` line, which `brief` writes for a new
-/// owner (`log` takes no such phase).
-fn own_v58(phase: &str, text: &str) -> bool {
-    phase
-        .strip_prefix("own ")
-        .is_some_and(|n| n.parse::<u32>().is_ok_and(|n| n > 0))
-        && (text == "new" || OWNER_REASONS.contains(&text))
-}
-
 /// Each timeline line in the grammar of its phase, and of its note's form.
 fn timeline_lines(session: &Session) {
+    // A session of larch 58 on a migrated epic wrote protocol 1's.
     let protocol = if protocol_2(session) { 2 } else { 1 };
     for entry in &session.timeline {
-        if protocol == 1 && own_v58(&entry.phase, &entry.text) {
-            continue;
-        }
         if let Err(why) = timeline::check(protocol, &entry.phase, &entry.text) {
             panic!(
                 "session {} timeline `{}: {}`: {why}",
@@ -203,11 +187,11 @@ fn costs(harness: &Harness, sessions: &[Session]) {
 
 /// Every round file on each step's PRs is trusted, and is the run's copy.
 fn round_files(harness: &Harness, body: &str) {
-    let Ok(Some(read)) = blocks::read_state(body, 2) else {
+    let Ok(Some(read)) = blocks::read_state(body) else {
         return;
     };
     let runs = harness.runs();
-    for step in &read.state.table.steps {
+    for step in &read.table.steps {
         for pr in &step.mr {
             let Some(comments) = harness
                 .world

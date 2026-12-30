@@ -7,9 +7,8 @@ use super::{
     children::children,
     harness::{Harness, plugin_root},
     merged_by_hand::merged_by_hand,
-    migrated::{finished, live},
+    migrated::resumed,
     plan_to_done::plan_to_done,
-    protocol_one::drains,
     review_calls::review_calls,
     scenario_a::scenario_a,
     scenario_b,
@@ -21,7 +20,6 @@ use super::{
     scenario_h::scenario_h,
     scenario_i::scenario_i,
     scenario_j::scenario_j,
-    switch::across_the_switch,
     transferred::transferred,
 };
 use larch_core::implement_epic::{brief::verbs_named, forge::ForgeKind};
@@ -89,14 +87,8 @@ scenarios! {
         "child issues", children;
     the_worst_case_folds_on_github_and_fits_on_gitlab:
         "6. the body cap's worst case", body_cap;
-    the_finished_version_58_epic_migrates_and_reads_done:
-        "7. the finished v58 epic", finished;
-    the_live_version_58_epic_migrates_and_resumes_to_done:
-        "7. the live v58 epic", live;
-    a_version_58_loop_crosses_the_switch_into_a_new_protocol_2_loop:
-        "8. across the switch", across_the_switch;
-    a_version_58_session_drains_and_its_loop_is_refused_and_ended:
-        "9. a version-58 session drains", drains;
+    an_epic_migrated_from_protocol_1_is_resumed_to_done:
+        "7. a migrated epic", resumed;
 }
 
 /// The verbs the v2 briefs name that no scenario calls yet, each owed by a

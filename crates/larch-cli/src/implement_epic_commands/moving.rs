@@ -718,9 +718,7 @@ fn recorded_of(
 /// # Errors
 /// As [`ran`], or when the two differ or the running copy can't be verified.
 pub fn copy_of_checkpoint(epic: &str, run: &Run, key: &str) -> Result<Option<String>, String> {
-    if run.protocol()? != 2 {
-        return Ok(None);
-    }
+    run.protocol()?;
     let recorded = match ran(epic, Some(run), key)? {
         Ran::Copy(copy) => Some(copy),
         Ran::Unrecorded => None,
@@ -774,12 +772,9 @@ fn readable(dir: &Path, epic: &str, body: &str) -> Result<(), String> {
 
 /// Refuse a description whose state is missing or not protocol 2's.
 fn protocol_two_state(epic: &str, body: &str) -> Result<(), String> {
-    let state =
-        blocks::read_block(body, "state").ok_or_else(|| format!("{epic} holds no state"))?;
-    if blocks::state_protocol(&state)? != 2 {
-        return Err(format!("the state of {epic} is not protocol 2's"));
-    }
-    blocks::read_state(body, 2).map(|_| ())
+    blocks::read_state(body)?
+        .map(drop)
+        .ok_or_else(|| format!("{epic} holds no state"))
 }
 
 /// The open epic's description, its parts put back.
@@ -848,11 +843,8 @@ fn quiet(
     let run = Run {
         dir: ledger::concluded_run(dir, epic, &roots, &unread)?,
     };
-    if !super::granting::protocol_two(dir) || run.protocol()? != 2 {
-        return Err(format!(
-            "the run of {epic} is not protocol 2's, and no other one moves: let it end first"
-        ));
-    }
+    super::check_loop_pin(dir)?;
+    run.protocol()?;
     protocol_two_state(epic, body)?;
     let begun = rows
         .iter()

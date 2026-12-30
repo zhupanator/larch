@@ -97,7 +97,7 @@ mod tests;
 use clap::{Args, Subcommand};
 use larch_core::implement_epic::{
     ops::RunLists,
-    settings::Settings,
+    settings::{self, Settings},
     table::{
         FoundRow, MovedRow, StateTable, Step, WaitingRow, parse_found_for, parse_list,
         parse_moved_for, parse_waiting_for, render_found_for, render_list, render_moved,
@@ -432,7 +432,8 @@ pub enum ImplementEpicCommand {
     /// Protocol 2: print the operator's words and the agents' reports that
     /// wait for this run's session, apart (#9734).
     Inbox(InboxArgs),
-    /// Move a protocol-1 epic to protocol 2, or answer one held head (#9141).
+    /// Answer one head that the migration of an epic from protocol 1 held
+    /// (#9141): give its full SHA.
     Migrate(MigrateArgs),
     /// Merge conflicts that are only Markdown table rows, in a clone where a
     /// merge is under way (#9194).
@@ -761,7 +762,7 @@ pub struct StartRunArgs {
     epic: String,
     #[arg(long)]
     session: u32,
-    /// The run's protocol; version 58's brief never passes it.
+    /// The run's protocol, which must be given as 2.
     #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u8).range(1..=2))]
     protocol: u8,
     /// Protocol 2: the loop driver's transcript (`<id>.jsonl`), as
@@ -1712,12 +1713,12 @@ pub struct MigrateArgs {
     /// Read and resolve, but write nothing.
     #[arg(long)]
     dry_run: bool,
-    /// The step a held head belongs to; with `--head`.
-    #[arg(long, requires = "head")]
-    step: Option<String>,
+    /// The step a held head belongs to.
+    #[arg(long)]
+    step: String,
     /// `<PR>=<full SHA>`: the answer to the step's held head.
-    #[arg(long, requires = "step")]
-    head: Option<String>,
+    #[arg(long)]
+    head: String,
 }
 
 #[derive(Args)]
@@ -1893,36 +1894,85 @@ fn dispatch(command: ImplementEpicCommand) -> Verb {
     round_names::in_result(step, dispatch_verb(command))
 }
 
-/// The protocol check before each command (#9212 rule 5): a run pinned to
-/// protocol 1 keeps only `record` and `checkpoint`, by version 58's rules,
-/// so a version-58 session can hand back and end. Every other verb of such
-/// a run, a new run asked for protocol 1, and version 58's `round --dir`
-/// are refused with [`protocol_1_removed`] for the running larch. The loop
-/// verbs judge their loop themselves.
-///
-/// # Errors
-/// That refusal, or a run's malformed `protocol` file.
+/// The protocol check before each command, the one place that refuses for all
+/// of them, before anything is read further or written: a run, its loop or a
+/// loop whose `protocol` file doesn't hold `2`, a new run asked for protocol 1,
+/// and version 58's `round --dir`. `loop-start`, `loop-relocate` and `migrate`
+/// check the loop they find.
 fn refuse_protocol_one(command: &ImplementEpicCommand) -> Result<(), String> {
     use ImplementEpicCommand as C;
-    let removed = || {
-        larch_core::implement_epic::settings::protocol_1_removed(
-            &version::Identity::running().version,
-        )
-    };
-    if let C::StartRun(StartRunArgs { protocol: 1, .. })
-    | C::Round(RoundArgs { dir: Some(_), .. }) = command
-    {
-        return Err(removed());
+    let removed = |what: &str| Err(settings::protocol_1_refused(what));
+    match command {
+        C::StartRun(StartRunArgs { protocol: 1, .. }) => {
+            return removed("a run started without `--protocol 2`");
+        }
+        C::Round(RoundArgs { dir: Some(_), .. }) => return removed("`round --dir`"),
+        _ => {}
+    }
+    if let Some(dir) = named_loop(command) {
+        return check_loop_pin(dir);
     }
     // A path that is no run directory is left to the verb to refuse.
-    match named_run(command).map(Run::open) {
-        Some(Ok(run)) if run.protocol()? == 1 => Err(removed()),
+    let Some(Ok(run)) = named_run(command).map(Run::open) else {
+        return Ok(());
+    };
+    check_pin(&run.dir)?;
+    // Processes are stopped whatever became of the loop.
+    match loop_driver::loop_dir_of(&run) {
+        Some(dir) if dir.join("epic").is_file() && !matches!(command, C::StopJobs(_)) => {
+            check_pin(&dir)
+        }
         _ => Ok(()),
     }
 }
 
-/// The run directory a verb names, other than `record` and `checkpoint`,
-/// which drain a protocol-1 run too.
+/// The loop directory a verb names. `loop-relocate` checks its own.
+fn named_loop(command: &ImplementEpicCommand) -> Option<&Path> {
+    use ImplementEpicCommand as C;
+    match command {
+        C::StartRun(args) => args.loop_dir.as_deref(),
+        C::LoopEnd(args) => Some(&args.dir),
+        C::LoopAnswer(args) => Some(&args.dir),
+        C::LoopGrant(args) => Some(&args.dir),
+        C::LoopHold(args) => Some(&args.dir),
+        C::LoopWord(args) => Some(&args.dir),
+        C::LoopReport(args) => Some(&args.dir),
+        C::MoveCheck(args) => Some(&args.at),
+        C::AgentId(args) => args.dir.as_deref(),
+        _ => None,
+    }
+}
+
+/// Refuse the loop directory `dir` unless it is protocol 2's.
+///
+/// # Errors
+/// That refusal, for a directory that is no loop's too.
+fn check_loop_pin(dir: &Path) -> Result<(), String> {
+    if !dir.join("epic").is_file() {
+        return Err(format!("{} is no loop directory", dir.display()));
+    }
+    check_pin(dir)
+}
+
+/// Refuse the run or loop directory `dir` unless its `protocol` file holds
+/// `2`: one of another protocol, or whose file is lost or damaged.
+///
+/// # Errors
+/// That refusal, or the file error.
+pub fn check_pin(dir: &Path) -> Result<(), String> {
+    let path = dir.join("protocol");
+    let found = match fs::read_to_string(&path) {
+        Ok(text) => match text.strip_suffix('\n').unwrap_or(&text) {
+            "2" => return Ok(()),
+            other => format!("holds `{}`", other.escape_debug()),
+        },
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => "is missing".to_owned(),
+        Err(error) => return Err(format!("{}: {error}", path.display())),
+    };
+    Err(settings::pin_refused(&dir.display().to_string(), &found))
+}
+
+/// The run directory a verb names.
 fn named_run(command: &ImplementEpicCommand) -> Option<&Path> {
     use ImplementEpicCommand as C;
     match command {
@@ -1939,6 +1989,8 @@ fn named_run(command: &ImplementEpicCommand) -> Option<&Path> {
         | C::WaitingShow(RunArgs { run, .. })
         | C::Brief(BriefArgs { run, .. })
         | C::Log(LogArgs { run, .. })
+        | C::Record(RecordArgs { run, .. })
+        | C::Checkpoint(CheckpointArgs { run, .. })
         | C::Deadline(DeadlineArgs { run, .. })
         | C::StopJobs(StopJobsArgs { run, .. })
         | C::Recover(RecoverArgs { run, .. })
@@ -1996,7 +2048,8 @@ fn named_run(command: &ImplementEpicCommand) -> Option<&Path> {
         | C::Price(PriceArgs { run, .. })
         | C::RecordSession(RecordSessionArgs { run, .. })
         | C::Reviewers(ReviewersArgs { run, .. })
-        | C::Rows(RowsArgs { run, .. }) => run.as_deref(),
+        | C::Rows(RowsArgs { run, .. })
+        | C::AgentId(AgentIdArgs { run, .. }) => run.as_deref(),
         // Its compiled form names its run by the step directory alone.
         C::CheckWorker(CheckWorkerArgs { run, dir, .. }) => run
             .as_deref()
@@ -2006,12 +2059,9 @@ fn named_run(command: &ImplementEpicCommand) -> Option<&Path> {
         }
         C::Reports(ReportsArgs { step_dir, .. }) => step_dir.parent().and_then(Path::parent),
         C::Checks(args) => checks::run_of(args),
-        // `record` and `checkpoint` drain a protocol-1 run; the loop verbs
-        // and `migrate` judge their loop themselves; the rest name no run.
+        // The loop verbs are `named_loop`'s; the rest name no run.
         // No catch-all: a new verb must be placed here.
         C::StartRun(_)
-        | C::Record(_)
-        | C::Checkpoint(_)
         | C::LoopStart(_)
         | C::LoopEnd(_)
         | C::LoopAnswer(_)
@@ -2023,7 +2073,6 @@ fn named_run(command: &ImplementEpicCommand) -> Option<&Path> {
         | C::LoopReport(_)
         | C::Migrate(_)
         | C::Rule(_)
-        | C::AgentId(_)
         | C::Approvals(ApprovalsCommand::Restore(_)) => None,
     }
 }
@@ -2440,22 +2489,12 @@ impl Run {
         writeln!(file, "{line}").map_err(|error| format!("{}: {error}", path.display()))
     }
 
-    /// The run's protocol from `<run>/protocol`; a run without the file is protocol 1.
+    /// The run's protocol from `<run>/protocol`: always 2.
     ///
     /// # Errors
-    /// Refuses a file holding anything but `1` or `2`.
+    /// As [`check_pin`].
     pub fn protocol(&self) -> Result<u8, String> {
-        if !self.exists("protocol") {
-            return Ok(1);
-        }
-        let text = self.read("protocol");
-        larch_core::implement_epic::settings::parse_protocol(&text).ok_or_else(|| {
-            format!(
-                "{}: `{}` is not a protocol (1 or 2)",
-                self.path("protocol").display(),
-                text.trim()
-            )
-        })
+        check_pin(&self.dir).map(|()| 2)
     }
 
     /// The run's settings, read through [`bindings::env`]. Unit tests share

@@ -40,9 +40,9 @@ mod show_tests {
         body
     }
 
-    /// An epic with children `#2` to `#6` and a run of `protocol` whose
+    /// An epic with children `#2` to `#6` and a run whose
     /// `epic.md` is the epic as `start-run` read it.
-    fn world(kind: ForgeKind, protocol: u8) -> World {
+    fn world(kind: ForgeKind) -> World {
         let n = names(kind);
         let world = World::new(kind, n.epic);
         world.forge.add_project(n.app);
@@ -62,10 +62,6 @@ mod show_tests {
                 .expect("child")
                 .parent = Some(n.epic.to_owned());
         }
-        world
-            .run
-            .write("protocol", &format!("{protocol}\n"))
-            .expect("protocol");
         world
             .run
             .write("epic.md", &epic_body(kind))
@@ -107,8 +103,8 @@ mod show_tests {
     /// order with the dropped step left out, an empty line, and the state
     /// block, making no forge call; its output is the plan and state blocks
     /// of the body the next checkpoint writes.
-    fn equals_the_checkpoint(kind: ForgeKind, protocol: u8) {
-        let world = world(kind, protocol);
+    fn equals_the_checkpoint(kind: ForgeKind) {
+        let world = world(kind);
         draft(&world, kind);
         let watch = world.scratch().join("watched");
         world.forge.state().watch = Some(watch);
@@ -131,12 +127,10 @@ mod show_tests {
             ]
         );
         let state = shown[7..].join("\n") + "\n";
-        if protocol == 2 {
-            assert!(
-                state.starts_with("<!-- implement-epic:writer 20260101T000000Z "),
-                "{state}"
-            );
-        }
+        assert!(
+            state.starts_with("<!-- implement-epic:writer 20260101T000000Z "),
+            "{state}"
+        );
         assert!(state.contains("```state.tsv\n"), "{state}");
 
         world.forge.state().watch = None;
@@ -163,14 +157,12 @@ mod show_tests {
 
     #[test]
     fn show_equals_the_checkpoint_on_github() {
-        equals_the_checkpoint(ForgeKind::GitHub, 2);
-        equals_the_checkpoint(ForgeKind::GitHub, 1);
+        equals_the_checkpoint(ForgeKind::GitHub);
     }
 
     #[test]
     fn show_equals_the_checkpoint_on_gitlab() {
-        equals_the_checkpoint(ForgeKind::GitLab, 2);
-        equals_the_checkpoint(ForgeKind::GitLab, 1);
+        equals_the_checkpoint(ForgeKind::GitLab);
     }
 
     fn step(name: &str, issue: &str, blocked_by: &[&str], note: &str) -> Step {
@@ -203,7 +195,7 @@ mod show_tests {
     /// table written straight into the run directory exits 1 with nothing
     /// on stdout.
     fn agreed_and_cycles(kind: ForgeKind) {
-        let world = world(kind, 2);
+        let world = world(kind);
         world
             .run
             .save_table(&table(vec![
@@ -245,7 +237,7 @@ mod show_tests {
     /// it; a row the epic's Plan table already has keeps its What. A run
     /// with no `epic.md` shows every row's note.
     fn what_text(kind: ForgeKind) {
-        let world = world(kind, 2);
+        let world = world(kind);
         world
             .run
             .save_table(&table(vec![

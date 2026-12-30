@@ -2093,45 +2093,6 @@ mod scripted_session_tests {
         }
     }
 
-    /// Finding 28 of #9391's review, since protocol 1's removal (#9212 rule
-    /// 5): under protocol 1, `step give-up` is refused as removed, and the
-    /// table is left as it was.
-    fn give_up_under_protocol_1(kind: ForgeKind) {
-        let n = names(kind);
-        let world = World::new(kind, n.epic);
-        let mut doing = Step::new("p", StepKind::Issue, Some(&format!("{}#4", n.app)));
-        doing.state = StepState::Doing;
-        doing.mr = vec![format!("{}{}41", n.app, n.change)];
-        let mut review = Step::new("r", StepKind::Issue, Some(&format!("{}#5", n.app)));
-        review.state = StepState::Review;
-        review.mr = vec![format!("{}{}51", n.app, n.change)];
-        review.head = vec![HEAD.to_owned()];
-        let mut agreed = review.clone();
-        agreed.name = "g".to_owned();
-        agreed.issue = Some(format!("{}#6", n.app));
-        agreed.state = StepState::Agreed;
-        world
-            .run
-            .save_table(&StateTable::new(vec![doing, review, agreed]))
-            .expect("table");
-        let run = world.run.dir.display().to_string();
-        for step in ["p", "r", "g"] {
-            let why = refused(&["step", "--run", &run, "give-up", step]);
-            assert!(why.starts_with("protocol 1 was removed in larch "), "{why}");
-        }
-        let table = world.run.table().expect("table");
-        assert_eq!(table.protocol, 1);
-        assert_eq!(table.get("p").expect("p").state, StepState::Doing);
-        assert_eq!(table.get("r").expect("r").state, StepState::Review);
-    }
-
-    #[test]
-    fn give_up_under_protocol_1_is_refused_on_both_forges() {
-        for kind in KINDS {
-            give_up_under_protocol_1(kind);
-        }
-    }
-
     /// Finding 26 of #9391's review: in a drain, a review owner's agreed
     /// hand-back with no review is refused (`blocked no review of <head>`),
     /// which leaves its step on the running list and in the drain's count.

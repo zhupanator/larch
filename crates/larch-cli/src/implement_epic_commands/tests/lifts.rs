@@ -467,51 +467,6 @@ mod lifts_tests {
         }
     }
 
-    /// Acceptance 7: under protocol 1, `waiting-add` and `waiting-settle`
-    /// give version 58's lines and files, and refuse `--lift`.
-    #[test]
-    fn protocol_one_adds_and_settles_as_version_58() {
-        let looped = Loop::new(ForgeKind::GitHub);
-        let run = looped.world.run.dir.clone();
-        table(&run, ForgeKind::GitHub, &head('a'));
-        let five = pr(ForgeKind::GitHub, 5);
-        assert!(add(&run, "", "s1", "Lift it?", Some(&five)).is_err());
-        assert!(!run.join("waiting.tsv").exists());
-        assert_eq!(
-            lines(add(&run, "", "s1", "Which way?", None)),
-            ["waiting q1 added"]
-        );
-        assert_eq!(
-            file(&run.join("waiting.tsv")).lines().nth(1).map(|line| {
-                let cells: Vec<&str> = line.split('\t').collect();
-                (
-                    cells[0].to_owned(),
-                    cells[1].to_owned(),
-                    cells[4].to_owned(),
-                )
-            }),
-            Some((
-                "question".to_owned(),
-                "q1".to_owned(),
-                "Which way?".to_owned()
-            ))
-        );
-        assert!(settle(&run, "q1", Some(&five)).is_err());
-        assert!(!run.join("lifts").exists());
-        assert!(!run.join("bound").exists());
-        assert_eq!(
-            lines(waiting_settle(&WaitingSettleArgs {
-                run: run.clone(),
-                reference: "q1".to_owned(),
-                answer: Some("go".to_owned()),
-                lift: None,
-                withdrawn: None,
-            })),
-            ["settled q1"]
-        );
-        assert!(file(&run.join("steps/s1/log.md")).ends_with(" answer: q1: go\n"));
-    }
-
     /// Acceptance 2 of #9773: a normal approval at the bound head, or a
     /// merge, retires the PR's lift question alone, taking no lift; an owed,
     /// unread or stale approval, or a recorded answer, leaves it.

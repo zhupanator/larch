@@ -209,9 +209,6 @@ pub async fn land(
     let prs = attempt.prs.clone();
     let work = Box::pin(async {
         let mut result = land_given(forge, pace, run, workspace, name, given).await;
-        if run.protocol()? != 2 {
-            return result;
-        }
         // Where a read that failed ended it, the forge says whether that was
         // a move, which then is its last line.
         let unread = result.as_ref().map_or(Some(Vec::new()), |lines| {
@@ -515,10 +512,8 @@ fn landing_of(
                 .map(|(_, job)| job),
         };
         (attempt, job)
-    } else if run.protocol()? == 2 {
-        current_landing(run, name, output).map_err(refused)?
     } else {
-        return Err(refused("the output ends in no landing line".to_owned()));
+        current_landing(run, name, output).map_err(refused)?
     };
     let job = job.ok_or_else(|| refused(format!("no job of the step printed it: {AGAIN}")))?;
     Ok((attempt, job))
@@ -639,10 +634,9 @@ pub async fn record_landing(
     still_shown(forge, name, output, landed, older)
         .await
         .map_err(refused)?;
-    let v2 = run.protocol()? == 2;
     let mut effects = landing_effects(forge, run, &step, output, &identity).await?;
-    // Only a larch that kept no recording marks an attempt of protocol 2 taken.
-    if v2 && (older || attempt.as_ref().is_some_and(|attempt| attempt.accepted)) {
+    // Only a larch that kept no recording marks an attempt taken.
+    if older || attempt.as_ref().is_some_and(|attempt| attempt.accepted) {
         let ended_at = attempt
             .as_ref()
             .map_or_else(|| format!("bgjob/{job}.result.env"), record_file);
@@ -655,12 +649,7 @@ pub async fn record_landing(
     let checked = CheckedResult {
         step: &step,
         output,
-        accept: &|| {
-            if v2 {
-                return Ok(());
-            }
-            accept(run, attempt.as_ref())
-        },
+        accept: &|| Ok(()),
     };
     let mut lines = record_landing_checked(forge, run, checked, effects).await?;
     lines.extend(unjudged.as_deref().map(no_result));

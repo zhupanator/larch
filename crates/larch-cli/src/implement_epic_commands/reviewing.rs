@@ -317,9 +317,7 @@ fn migrated(run: &Run, step: &Step) -> bool {
 /// the forge says which PRs merged.
 pub fn reviewed(args: &ReviewedArgs) -> Verb {
     let run = Run::open(&args.run)?;
-    if run.protocol()? != 2 {
-        return Err("reviewed is protocol 2's: this run is protocol 1".to_owned());
-    }
+    run.protocol()?;
     let table = run.table()?;
     let step = table
         .get(&args.step)

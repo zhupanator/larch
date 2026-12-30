@@ -20,7 +20,6 @@ mod skill_version_tests {
         blocks::{self, DurableState},
         cost::SESSION_HEADER,
         forge::ForgeKind,
-        settings::{protocol_1_loop_removed, protocol_1_removed},
         table::{StateTable, Step, StepKind},
     };
     use larch_test_support::{GitFixture, GitRepository};
@@ -230,26 +229,6 @@ mod skill_version_tests {
         }
     }
 
-    /// Acceptance 8: protocol 1's checkpoint writes neither version line.
-    #[test]
-    fn protocol_one_checkpoints_write_no_version_on_both_forges() {
-        for kind in KINDS {
-            let epic = names(kind).epic;
-            let world = world(kind);
-            released();
-            let root = plugin_root(&world, "58.1.0");
-            set_test_var("CLAUDE_PLUGIN_ROOT", &root.display().to_string());
-            checkpointed(&world, &run(&world, kind, 1, KEY_1, 1), 1);
-            let text = costs(&world, epic, KEY_1);
-            assert!(
-                !text.lines().any(|line| line.starts_with("skill ")),
-                "{text}"
-            );
-            assert!(!body(&world, epic).contains("Written by larch"));
-            set_test_release(None);
-        }
-    }
-
     struct NoStops;
 
     impl Stops for NoStops {
@@ -404,26 +383,6 @@ mod skill_version_tests {
                 "58.1.0\n",
                 "the loop keeps the version it started with"
             );
-        }
-    }
-
-    /// #9212 rules 3 and 6: a start asked for protocol 1, and the next
-    /// start of a version-58 loop still running, are refused naming the
-    /// running larch's version, and neither writes a `skill` file.
-    #[test]
-    fn protocol_one_is_refused_naming_the_running_version_on_both_forges() {
-        for kind in KINDS {
-            let world = world(kind);
-            let root = plugin_root(&world, "59.0.0");
-            let refused = try_start(&world, &root, world.scratch(), Some(1)).expect_err("refused");
-            assert_eq!(refused, protocol_1_removed("59.0.0"));
-            let old = loop_dir(world.scratch(), names(kind).epic);
-            fs::create_dir_all(&old).expect("v58 loop");
-            fs::write(old.join("epic"), format!("{}\n", names(kind).epic)).expect("epic");
-            fs::write(old.join("sessions"), "1\n").expect("sessions");
-            let refused = try_start(&world, &root, world.scratch(), None).expect_err("refused");
-            assert_eq!(refused, protocol_1_loop_removed("59.0.0", names(kind).epic));
-            assert!(!old.join("skill").exists());
         }
     }
 }

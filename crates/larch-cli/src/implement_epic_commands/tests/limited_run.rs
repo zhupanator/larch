@@ -56,7 +56,7 @@ pub(in crate::implement_epic_commands::tests) mod limited_run_tests {
                 .start_limited(&looped.scratch(), Some("1"), &[], None, Some("2"))
                 .expect_err("protocol 1");
             assert!(
-                refused.starts_with("protocol 1 was removed in larch "),
+                refused.contains("asks for protocol 1, larch 58's, which is removed"),
                 "{refused}"
             );
             assert!(!looped.dir().exists(), "nothing was written");

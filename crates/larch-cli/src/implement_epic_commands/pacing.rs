@@ -15,9 +15,7 @@ use larch_core::implement_epic::{
 
 pub fn parallel(args: &ParallelArgs) -> Verb {
     let run = Run::open(&args.run)?;
-    if run.protocol()? != 2 {
-        return Err("parallel is protocol 2's".to_owned());
-    }
+    run.protocol()?;
     let settings = Run::settings()?;
     with_forge(&run.epic(), async |forge, pace| {
         change_limit(&run, forge, pace, &settings, &args.project, args.n).await

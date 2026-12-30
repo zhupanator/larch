@@ -196,33 +196,4 @@ mod checks_after_tests {
         );
         assert!(!dir(&world).join("findings-3.md").exists());
     }
-
-    /// Protocol 1 refuses every verb that writes a round file.
-    #[test]
-    fn protocol_one_refuses_them() {
-        let world = world("");
-        let at = dir(&world).display().to_string();
-        write(
-            &world,
-            &[(
-                "findings-1.md",
-                "## 1. blocking: the job ci/test failed\nu\n",
-            )],
-        );
-        assert_eq!(
-            run(&[
-                "after", "--dir", &at, "--round", "1", "--into", "2", "codex"
-            ]),
-            Err("checks after is protocol 2's; this run is protocol 1".to_owned())
-        );
-        assert_eq!(
-            run(&["exhausted", "--dir", &at, "--round", "1", "--into", "2"]),
-            Err("checks exhausted is protocol 2's; this run is protocol 1".to_owned())
-        );
-        assert_eq!(
-            run(&["red", "--dir", &at, "--round", "2", "--ci", &at]),
-            Err("checks red is protocol 2's; this run is protocol 1".to_owned())
-        );
-        assert!(!dir(&world).join("after-2.md").exists());
-    }
 }

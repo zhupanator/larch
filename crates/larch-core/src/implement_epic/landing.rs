@@ -72,26 +72,6 @@ pub fn parse_unified(diff: &str) -> Change {
     change
 }
 
-/// Whether two diffs make the same change: for each file, the multisets of
-/// added and removed lines are identical, ignoring positions.
-#[must_use]
-pub fn same_change(left: &Change, right: &Change) -> bool {
-    let normalize = |change: &Change| -> BTreeMap<String, (Vec<String>, Vec<String>)> {
-        change
-            .iter()
-            .filter(|(_, file)| !file.added.is_empty() || !file.removed.is_empty())
-            .map(|(path, file)| {
-                let mut added = file.added.clone();
-                let mut removed = file.removed.clone();
-                added.sort();
-                removed.sort();
-                (path.clone(), (added, removed))
-            })
-            .collect()
-    };
-    normalize(left) == normalize(right)
-}
-
 /// The merge methods to try, in the setting's order, among those the repo
 /// allows. Keeping commits allows only a merge commit.
 ///
@@ -1043,18 +1023,9 @@ mod tests {
     }
 
     #[test]
-    fn same_change_ignores_positions() {
+    fn unified_diffs_are_read_by_file() {
         let left = parse_unified(DIFF);
         assert_eq!(left["x"].removed, ["old", "-- not a header"]);
-        let moved = parse_unified(
-            "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -9 +9 @@\n+two\n--- not a header\n-old\n+new\n",
-        );
-        assert!(same_change(&left, &moved));
-        let other =
-            parse_unified("diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n+new\n-old\n");
-        assert!(!same_change(&left, &other));
-        let elsewhere = parse_unified(&DIFF.replace("a/x", "a/y").replace("b/x", "b/y"));
-        assert!(!same_change(&left, &elsewhere));
         let two = parse_unified(&format!(
             "{DIFF}diff --git a/n b/n\n--- /dev/null\n+++ b/n\n@@ -0,0 +1 @@\n+a\n"
         ));
@@ -1062,8 +1033,6 @@ mod tests {
         let deleted =
             parse_unified("diff --git a/d b/d\n--- a/d\n+++ /dev/null\n@@ -1 +0,0 @@\n-a\n");
         assert_eq!(deleted["d"].removed, ["a"]);
-        let empty = parse_unified("diff --git a/e b/e\n--- a/e\n+++ b/e\n");
-        assert!(same_change(&Change::new(), &empty));
         assert_eq!(
             parse_patch("+ignored before a hunk\n@@ -1 +1 @@\n+x\n").added,
             ["x"]

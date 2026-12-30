@@ -3318,6 +3318,8 @@ fn a_rust_scan_that_misses_code_fails() {
         for path in [
             "crates/one/src/lib.rs",
             "crates/one/src/tests.rs",
+            "crates/one/src/two/tests/three.rs",
+            "crates/one/src/two/four_tests.rs",
             "crates/one/tests/two.rs",
             ".github/codeql/rust.yml",
             "database/log/database-trace-command-1.log",
@@ -3340,8 +3342,6 @@ fn a_rust_scan_that_misses_code_fails() {
             &root.join("unzip"),
             "#!/bin/bash\n[ \"$*\" = '-Z1 database/src.zip' ] && cat archive.txt\n",
         );
-        git(root, &["init", "-q"]);
-        git(root, &["add", "crates"]);
         let path = std::env::var_os("PATH").expect("PATH");
         let paths = std::iter::once(root.to_owned()).chain(std::env::split_paths(&path));
         let script = step_script(CODEQL, "Refuse a Rust scan that misses code");

@@ -60,14 +60,14 @@ jobs:
           DATABASE: ${{ fromJSON(steps.scan.outputs.db-locations).rust }}
         run: |
           set -euo pipefail
-          left_out=()
-          while IFS= read -r pattern; do
-            left_out+=(":(exclude,glob)$pattern")
-          done < <(sed -n 's/^  - "\(.*\)"$/\1/p' .github/codeql/rust.yml)
-          [ "${#left_out[@]}" -gt 0 ]
           export LC_ALL=C
-          git ls-files -- '*.rs' "${left_out[@]}" | sed "s|^|${GITHUB_WORKSPACE#/}/|" | sort > "$RUNNER_TEMP/expected"
-          [ -s "$RUNNER_TEMP/expected" ]
+          # The patterns of the configuration, as regular expressions.
+          sed -n 's/^  - "\(.*\)"$/\1/p' .github/codeql/rust.yml \
+            | sed -e 's|\.|\\.|g' -e 's|\*\*/|@|g' -e 's|\*\*$|#|' -e 's|\*|[^/]*|g' \
+              -e 's|@|([^/]+/)*|g' -e 's|#|.*|' -e 's|.*|^&$|' > "$RUNNER_TEMP/left-out"
+          [ -s "$RUNNER_TEMP/left-out" ]
+          find crates -name '*.rs' | grep -vEf "$RUNNER_TEMP/left-out" \
+            | sed "s|^|${GITHUB_WORKSPACE#/}/|" | sort > "$RUNNER_TEMP/expected"
           unzip -Z1 "$DATABASE/src.zip" | sort > "$RUNNER_TEMP/archive"
           comm -23 "$RUNNER_TEMP/expected" "$RUNNER_TEMP/archive" > "$RUNNER_TEMP/missing"
           sed 's/^/not scanned: /' "$RUNNER_TEMP/missing"

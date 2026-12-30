@@ -1253,6 +1253,19 @@ mod landing_v2_tests {
     }
 
     #[test]
+    fn a_red_main_holds_the_merge_until_it_is_green_or_the_time_is_over() {
+        for (looks, want) in [(3, "merged s1"), (99, "blocked main is red ")] {
+            let landing = piped(ForgeKind::GitHub);
+            let red = vec![8; looks].into();
+            let project = landing.project.clone();
+            landing.world.forge.state().red_main.insert(project, red);
+            let lines = landing.land();
+            assert!(last(&lines).starts_with(want), "{lines:?}");
+            assert_eq!(merges(&landing).len(), usize::from(looks == 3));
+        }
+    }
+
+    #[test]
     fn a_refused_gate_ends_before_the_lock_is_asked_for() {
         for kind in KINDS {
             let landing = Landing::new(kind, &[("7", "feature", "main", &sha('a'))]);

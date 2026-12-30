@@ -2961,6 +2961,11 @@ impl GitLabRunForge<'_> {
         Ok(!self.settings(project_path).await?.merge_without_checks)
     }
 
+    #[expect(clippy::unused_async, reason = "GitHub's needs it")]
+    async fn red_main(&self, _project: &str) -> Result<Option<u64>, Failure> {
+        Ok(None)
+    }
+
     async fn update_branch(
         &self,
         change: &str,

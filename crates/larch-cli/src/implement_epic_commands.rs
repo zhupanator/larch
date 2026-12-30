@@ -57,6 +57,7 @@ mod publishing;
 mod record_session;
 mod recording;
 mod recovering;
+mod red_main;
 mod relocating;
 mod removing;
 mod replying;
@@ -2034,7 +2035,11 @@ fn dispatch_verb(command: ImplementEpicCommand) -> Verb {
         C::Step(args) => steps::step(&args),
         C::Set(args) => steps::set(&args),
         C::Add(args) => steps::add(&args),
-        C::Next(args) => steps::next(&Run::open(&args.run)?),
+        C::Next(args) => {
+            let run = Run::open(&args.run)?;
+            let enter = &crate::red_main_commands::enter_for_epic;
+            red_main::before_steps(&run, steps::next(&run)?, enter)
+        }
         C::Brief(args) => steps::brief(&args),
         C::Log(args) => steps::log(&args),
         C::Deadline(args) => steps::deadline(&args),

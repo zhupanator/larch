@@ -179,7 +179,11 @@ mod land_tests {
         assert_eq!(fake.enter(&b.at(3)).entry, Entry::Claimed);
         let own = fake.enter(&a.at(4));
         assert_eq!(own.entry, Entry::Mine);
-        assert_eq!(own.change().map(|change| change.number), Some(7));
+        let claim = own.claim.expect("a claim");
+        let Repair::Waiting { change, taken } = claim.repair else {
+            panic!("{:?}", claim.repair);
+        };
+        assert_eq!((change.number, change.head, taken), (7, commit(71), true));
     }
 
     #[test]

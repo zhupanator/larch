@@ -587,6 +587,19 @@ async fn read_main(
     ))
 }
 
+/// The first of the push `runs` that says that main is red.
+#[must_use]
+pub fn red_run(runs: &[PushRun]) -> Option<u64> {
+    WORKFLOWS.iter().find_map(|workflow| {
+        let own = runs.iter().map(|own| &own.run);
+        let own = own.filter(|run| run.workflow_name == workflow.name);
+        match main_state(&own.cloned().collect::<Vec<_>>()) {
+            MainState::Red(red) => Some(red.run.database_id),
+            _ => None,
+        }
+    })
+}
+
 /// The `greens` as one. The run that is shown as the proof is of a workflow that
 /// `named` main red, if there is one.
 fn all_green(mut greens: Vec<Green>, named: &BTreeSet<&str>) -> Option<Green> {

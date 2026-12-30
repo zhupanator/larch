@@ -136,6 +136,28 @@ fn wait(
     }
 }
 
+/// `enter` for a run of `/implement-epic`, whose landings may merge.
+///
+/// # Errors
+/// Why nothing is known.
+pub fn enter_for_epic(project: &str) -> Result<Entered, String> {
+    enter_command(&EnterArguments {
+        repo: Some(project.to_owned()),
+        skill: SkillArgument::ImplementEpic,
+        may_merge: true,
+        wait_seconds: 0,
+    })
+}
+
+/// The emergency issues of the claim.
+pub fn issues(entered: &Entered) -> Vec<String> {
+    let incidents = entered.claim.iter().flat_map(|claim| &claim.incidents);
+    incidents
+        .filter_map(|incident| incident.issue)
+        .map(|issue| issue.to_string())
+        .collect()
+}
+
 fn enter_command(arguments: &EnterArguments) -> Result<Entered, String> {
     let (project, sessions, token) = Sessions::open(arguments.repo.as_deref())?;
     let host = SystemProcessIdentityHost::new;
@@ -189,11 +211,7 @@ fn answer(entered: &Entered) -> String {
         line("HEAD", &change.head);
     }
     let incidents = entered.claim.iter().flat_map(|claim| &claim.incidents);
-    let issues: Vec<_> = incidents
-        .clone()
-        .filter_map(|incident| incident.issue)
-        .map(|issue| issue.to_string())
-        .collect();
+    let issues = issues(entered);
     if !issues.is_empty() {
         line("ISSUES", &issues.join(","));
     }

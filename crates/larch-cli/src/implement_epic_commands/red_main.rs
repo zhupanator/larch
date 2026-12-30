@@ -1,0 +1,84 @@
+//! A red default branch in a run (#10291): one session repairs it before any
+//! other step, and no landing merges while it is red.
+
+use super::{
+    Outcome, Run, Verb,
+    binding::{Pace, is_gitlab},
+    bindings,
+};
+use crate::red_main_commands::issues;
+use larch_core::{
+    ENV_LARCH_CLAUDE_PID,
+    implement_epic::{forge::RunForge, table::project_of},
+    red_main::enter::{Entered, Entry},
+};
+use std::collections::BTreeSet;
+
+/// How long a landing waits for a green default branch, and between two looks.
+const WAIT_SECONDS: i64 = 3000;
+const LOOK_SECONDS: u64 = 60;
+
+/// Put a `red-main <project> <answer> <issues>` line for each red default
+/// branch of the run's projects before the lines of `next`.
+///
+/// # Errors
+/// A state table that can't be read.
+pub fn before_steps(
+    run: &Run,
+    mut next: Outcome,
+    enter: &dyn Fn(&str) -> Result<Entered, String>,
+) -> Verb {
+    // A run that winds down begins nothing.
+    if is_gitlab(&run.epic()) || run.exists("draining") {
+        return Ok(next);
+    }
+    if bindings::env(ENV_LARCH_CLAUDE_PID).is_none() {
+        eprintln!("red-main not asked: `next` needs {ENV_LARCH_CLAUDE_PID}=\"$PPID\"");
+        return Ok(next);
+    }
+    let table = run.table()?;
+    let projects: BTreeSet<&str> = table
+        .steps
+        .iter()
+        .flat_map(|step| step.issue.iter().chain(&step.mr))
+        .filter_map(|reference| project_of(reference))
+        .collect();
+    let mut lines = Vec::new();
+    for project in projects {
+        match enter(project) {
+            Ok(own) => lines.extend(line(project, &own)),
+            Err(why) => eprintln!("red-main {project} unknown: {why}"),
+        }
+    }
+    next.lines.splice(0..0, lines);
+    Ok(next)
+}
+
+fn line(project: &str, own: &Entered) -> Option<String> {
+    let is_red = matches!(
+        own.entry,
+        Entry::Mine | Entry::Claimed | Entry::Retrying | Entry::Refused
+    );
+    let mut issues = issues(own).join(",");
+    if issues.is_empty() {
+        "-".clone_into(&mut issues);
+    }
+    is_red.then(|| format!("red-main {project} {} {issues}", own.entry.as_str()))
+}
+
+/// Wait before `pr` merges until its project's default branch isn't red.
+/// Says why the landing ends if it stays so, or can't be read.
+pub async fn wait(forge: &dyn RunForge, pace: &Pace, pr: &str) -> Option<String> {
+    let project = project_of(pr)?;
+    let end = pace.now() + WAIT_SECONDS;
+    loop {
+        match forge.red_main(project).await {
+            Ok(None) => return None,
+            Ok(Some(run)) if pace.now() >= end => {
+                return Some(format!("main is red {project} run {run}"));
+            }
+            Err(why) if pace.now() >= end => return Some(format!("main can't be read: {why}")),
+            Ok(Some(_)) | Err(_) => pace.sleep(LOOK_SECONDS).await,
+        }
+    }
+}

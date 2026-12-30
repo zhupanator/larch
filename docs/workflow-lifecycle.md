@@ -172,6 +172,8 @@ file and analysis wave. Mutable analyzer state stays in the XDG state tree. See
 
 Step 8 merges only while the newest commit of the default branch is good, and reads it again directly before the merge. A commit without a run is waited for up to 2 minutes. Then the last run with a result decides: a failed one stops the merge, and after a green one the merge goes on. A repository without the workflow, or without a push run, has nothing to check. No marker of a run lets it merge on red. Only `larch red-main land` does that, for the repair that its session has claimed. That repair merges by itself only if the run was started with `--merge`. `/design` never merges: its repair ends as a finished pull request, which the next run with that right may merge.
 
+`/implement-epic` asks each time it looks for the next step, for each project of its steps. One agent of the session makes the repair, and the project's next steps start after it. Each landing waits while the default branch is red. See [The scheduler's lines](implement-epic.md#the-schedulers-lines-next).
+
 After the merge, Step 8 waits for the run of the merge commit. If it is red, the run asks `larch red-main enter` as before a merge, and finishes once the newest commit of the default branch is green.
 
 Repository tests or lints that fail and then pass without an authored fix are nondeterminism defects, not harmless transients. In a pull request they route as `flaky-defect-unfixed` to CI-fix. In this repository each push to `main` runs [every check](rust-testing.md#after-each-merge).

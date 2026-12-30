@@ -24,7 +24,7 @@ use larch_core::implement_epic::{
     rounds,
     table::{Step, StepKind, StepState},
 };
-use std::path::Path;
+use std::{borrow::Cow, path::Path};
 
 /// Exit status of a `blocked` gate.
 const BLOCKED: u8 = 4;
@@ -50,6 +50,18 @@ pub(super) fn replaced(step: &Step, prs: &[String], heads: &[String]) -> Option<
     })
 }
 
+/// `step` as the gate judges it on `prs`: larch lands no PR of a skill, a chore
+/// or a person step, so one asked about is judged as an issue step's.
+pub(super) fn with_prs<'a>(step: &'a Step, prs: &[String]) -> Cow<'a, Step> {
+    if prs.is_empty() || matches!(step.kind, StepKind::Issue | StepKind::Reformat) {
+        return Cow::Borrowed(step);
+    }
+    Cow::Owned(Step {
+        kind: StepKind::Issue,
+        ..step.clone()
+    })
+}
+
 /// Judge `step` landing `heads` on `prs`. With `fetch`, a step whose files
 /// show no review, or that holds carried copies of round or session files,
 /// has its round files fetched from all its PRs first; a marked comment by
@@ -67,6 +79,7 @@ pub(super) async fn gate(
     heads: &[String],
     fetch: bool,
 ) -> Result<Verdict, String> {
+    let step = &*with_prs(step, prs);
     if let Some(why) = replaced(step, prs, heads) {
         return Ok(Verdict::Blocked {
             head: heads.join(","),
@@ -136,6 +149,7 @@ pub(super) fn local(
     prs: &[String],
     heads: &[String],
 ) -> Result<Option<Verdict>, String> {
+    let step = &*with_prs(step, prs);
     let dir = run.step_dir(&step.name)?;
     if let Some(blocked) = unconfirmed(step, &dir, heads)? {
         return Ok(Some(blocked));
@@ -214,6 +228,7 @@ pub(super) async fn resolutions(
     prs: &[String],
     heads: &[String],
 ) -> Result<Vec<Resolution>, String> {
+    let step = &*with_prs(step, prs);
     let (files, usage, recheck, _) = inputs(step, &run.step_dir(&step.name)?)?;
     let texts = (usage.as_deref(), recheck.as_deref());
     let step = judged(step, &files, texts, prs, heads, migrated(run, step));
@@ -234,6 +249,7 @@ pub(super) async fn answered(
     prs: &[String],
     (round, answers): (u32, &str),
 ) -> Result<(Vec<String>, Vec<String>), String> {
+    let step = &*with_prs(step, prs);
     let (_, heads) = current(forge, prs).await?;
     let (mut files, usage, recheck, _) = inputs(step, &run.step_dir(&step.name)?)?;
     files.insert(format!("answers-{round}.md"), answers.to_owned());

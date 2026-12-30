@@ -1318,17 +1318,18 @@ pub(super) fn hold_clones(run: &Run, step: &str, until: Option<Instant>) -> Held
 /// Why the merge of one of `changes` is not known to be of the change agreed
 /// on at `heads`, those of `prs`, as a landing judges it: `None` when each
 /// merged at its agreed head, at one that makes the same change, or at one the
-/// operator settled or accepted unreviewed (#10275) in `note`. A PR with no head there was agreed on nowhere.
+/// operator settled or accepted unreviewed (#10275) in its `row`. A PR with
+/// no head there was agreed on nowhere.
 async fn another_change(
     forge: &dyn RunForge,
     (prs, heads): (&[String], &[String]),
-    note: &str,
+    row: &Step,
     changes: &[ChangeRequest],
 ) -> Option<String> {
     // An acceptance of a merge covers its very head, whatever head was agreed on.
     for change in changes {
         let (pr, head) = (&change.reference, &change.head);
-        if unreviewed::accepted(note, pr, head) == Some(false) {
+        if unreviewed::accepted(row, pr, head) == Some(false) {
             return Some(format!(
                 "{pr} merged at {head}, not at the head the operator accepted"
             ));
@@ -1339,11 +1340,11 @@ async fn another_change(
         let Some(change) = changes.iter().find(|change| change.reference == *pr) else {
             continue;
         };
-        if unreviewed::accepted(note, pr, &change.head).is_some() {
+        if unreviewed::accepted(row, pr, &change.head).is_some() {
             continue;
         }
         let merge = (pr.as_str(), agreed.as_str(), change.head.as_str());
-        let why = elsewhere::unresolved(forge, &step, note, merge).await;
+        let why = elsewhere::unresolved(forge, &step, &row.note, merge).await;
         if why.is_some() {
             return why;
         }
@@ -1451,7 +1452,7 @@ async fn merged_heads(
         }
     }
     let (agreed_prs, agreed) = agreed_heads(run, row, &changes)?;
-    if let Some(why) = another_change(forge, (&agreed_prs, &agreed), &row.note, &changes).await {
+    if let Some(why) = another_change(forge, (&agreed_prs, &agreed), row, &changes).await {
         return Err(why);
     }
     let reviewed = inputs::records(name, &files).flat_map(|record| record.heads());

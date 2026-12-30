@@ -464,7 +464,7 @@ pub fn set_field(
         }
         "mr" => step.mr = list(value),
         "head" => step.head = list(value),
-        "review" if unreviewed::all(&step.note).next().is_some() => {
+        "review" if unreviewed::of(step).next().is_some() => {
             return Err(format!(
                 "`{name}` merged not reviewed, on the operator's word: no verdict is set"
             ));
@@ -472,7 +472,7 @@ pub fn set_field(
         "review" => step.review = Review::parse(value).ok_or("unknown review")?,
         "note" => {
             let text = if value == "-" { "" } else { value };
-            let text = unreviewed::rewritten(&step.note, text);
+            let text = unreviewed::kept(Some(step), text);
             step.note = elsewhere::rewritten(&step.note, &text);
         }
         "blocking" | "other" => {

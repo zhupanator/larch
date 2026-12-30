@@ -327,9 +327,11 @@ pub(super) fn step_local(
     }
     if *op == Op::Drop {
         let rows = run.waiting()?;
-        let note = &named_step(&table, name)?.note;
-        for entry in unreviewed::all(note) {
-            if rows.iter().any(|row| row.reference == entry.question) {
+        for entry in unreviewed::of(named_step(&table, name)?) {
+            let asks = |row: &WaitingRow| {
+                row.reference == entry.question && unreviewed::asks_of(&row.why) == Some(name)
+            };
+            if rows.iter().any(asks) {
                 return Err(format!(
                     "drop refused: {} accepted {name}'s merge and is still listed: `settle-merged --step {name}` finishes it first",
                     entry.question
@@ -581,7 +583,7 @@ pub fn add(args: &AddArgs) -> Verb {
     let mut step = Step::new(&args.step, kind, args.issue.as_deref());
     step.blocked_by = list(args.blocked_by.as_deref().unwrap_or("-"));
     step.merge_after = list(args.merge_after.as_deref().unwrap_or("-"));
-    step.note = unreviewed::rewritten("", &args.note.as_deref().map_or_default(one_line));
+    step.note = args.note.as_deref().map_or_default(one_line);
     check_note(&step.note)?;
     if kind == StepKind::Skill && run.exists("no-skill-steps") {
         return Err("the run is marked as having no skill steps".to_owned());
@@ -2713,7 +2715,7 @@ fn keep_acceptance(
     };
     let table = run.table()?;
     let ended = table.get(step).is_some_and(|step| {
-        let mut entries = unreviewed::all(&step.note);
+        let mut entries = unreviewed::of(step);
         entries.any(|entry| entry.question == *reference)
     });
     if ended {

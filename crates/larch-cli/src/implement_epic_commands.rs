@@ -2235,7 +2235,7 @@ impl Run {
     pub fn save_table(&self, table: &StateTable) -> Result<(), String> {
         let mut table = table.clone();
         unfinished::keep(self, &mut table, None)?;
-        self.keep_accepted(&mut table);
+        self.keep_accepted(&mut table)?;
         self.save_table_whole(&table)
     }
 
@@ -2247,19 +2247,37 @@ impl Run {
     fn save_recorded(&self, table: &StateTable, step: &str) -> Result<(), String> {
         let mut table = table.clone();
         unfinished::keep(self, &mut table, Some(step))?;
-        self.keep_accepted(&mut table);
+        self.keep_accepted(&mut table)?;
         self.save_table_whole(&table)
     }
 
     /// Give each step the merges accepted without a review (#10275) that its
     /// saved row has, and no other: a note is free text that many commands
     /// write, and only [`Self::save_accepting`] adds one.
-    fn keep_accepted(&self, table: &mut StateTable) {
-        let saved = self.saved_table().unwrap_or_default();
-        for step in &mut table.steps {
-            let note = saved.get(&step.name).map_or("", |step| &step.note);
-            step.note = unreviewed::kept(note, &step.note);
+    ///
+    /// # Errors
+    /// Refuses a table without a step that has one, and a saved table that
+    /// can't be read: nothing is lost by a write.
+    fn keep_accepted(&self, table: &mut StateTable) -> Result<(), String> {
+        let text = self.read_kept("state.tsv")?;
+        let saved = if text.is_empty() {
+            StateTable::default()
+        } else {
+            StateTable::parse_for(&text, self.protocol()?)?
+        };
+        let accepted = |step: &&Step| unreviewed::of(step).next().is_some();
+        for step in saved.steps.iter().filter(accepted) {
+            if table.get(&step.name).is_none() {
+                return Err(format!(
+                    "the new table lacks `{}`, whose merge the operator accepted: nothing saved",
+                    step.name
+                ));
+            }
         }
+        for step in &mut table.steps {
+            step.note = unreviewed::kept(saved.get(&step.name), &step.note);
+        }
+        Ok(())
     }
 
     /// Save a state with the accepted merges it has: what the operator's

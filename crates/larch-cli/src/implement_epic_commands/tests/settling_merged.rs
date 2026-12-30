@@ -19,6 +19,7 @@ mod settling_merged_tests {
         origins::Input,
         rounds::compose_protocol_two_comment,
         table::{Review, StateTable, Step, StepKind, StepState},
+        unreviewed,
     };
     use larch_test_support::{RecordedGit, git, prepared};
     use std::{fs, path::PathBuf, sync::Arc};
@@ -594,6 +595,12 @@ mod settling_merged_tests {
         let log = fs::read_to_string(fixture.dir().join("log.md")).expect("log");
         assert_eq!(log.matches("answer: q1").count(), 1, "{log}");
         assert_eq!(log.matches("Not reviewed:").count(), 1, "{log}");
+        // A question of another kind that has the number now is not this one.
+        let mut other = waiting;
+        other[0].why = "which one?".to_owned();
+        fixture.run.save_waiting(&other).expect("waiting");
+        let dropped = fixture.op("drop", None).expect_err("done");
+        assert!(!dropped.contains("still listed"), "{dropped}");
     }
 
     /// Nobody accepted a merge but by the settlement: no other command saves
@@ -623,14 +630,37 @@ mod settling_merged_tests {
         fixture.refuses("it settles an issue step in review");
 
         fixture.run.save_accepting(&table).expect("table");
-        assert!(fixture.row("s1").note.contains(&entry));
+        let ended = fixture.row("s1");
+        assert!(ended.note.contains(&entry));
+        assert_eq!(unreviewed::lines(&ended), Vec::<String>::new());
+        assert_eq!(unreviewed::plan_status(&ended, "done"), "done");
+        assert_eq!(unreviewed::accepted(&ended, &fixture.pr, &sha('a')), None);
         fixture.refuses("it settles an issue step in review");
+        steps::settle_two(&fixture.run, "q1", None, Some("ended"), &Pace::fake(0)).expect("q1");
+        assert_eq!(fixture.all().1, 0, "the question left");
+
+        let step = table.get_mut("s1").expect("s1");
+        step.review = Review::None;
+        fixture.run.save_accepting(&table).expect("table");
         table.get_mut("s1").expect("s1").note = "another".to_owned();
         fixture.run.save_table(&table).expect("table");
         let note = fixture.row("s1").note;
         assert!(note.contains("another") && note.contains(&entry), "{note}");
+        // Neither a new table without the step nor a write over a table that
+        // can't be read loses it.
+        let state = fixture.run.dir.join("state.tsv");
+        let saved = fs::read(&state).expect("state");
+        table.steps.remove(0);
+        table.steps[0].blocked_by.clear();
+        let lacks = fixture.run.save_table(&table).expect_err("lost");
+        assert!(lacks.contains("lacks `s1`"), "{lacks}");
+        assert_eq!(fs::read(&state).expect("state"), saved);
+        let broken = [saved.as_slice(), b"\xff\n"].concat();
+        fs::write(&state, &broken).expect("state");
+        fixture.run.save_table(&table).expect_err("not read");
+        assert_eq!(fs::read(&state).expect("state"), broken);
         let log = fs::read_to_string(fixture.dir().join("log.md")).unwrap_or_default();
-        assert!(!log.contains("answer: q1"), "{log}");
+        assert!(!log.contains("answer: q1:"), "{log}");
     }
 
     /// The issue closes with the last step that shares it, `clean` takes the

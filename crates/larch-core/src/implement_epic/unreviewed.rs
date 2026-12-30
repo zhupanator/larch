@@ -9,7 +9,7 @@ use super::{
     elsewhere::{self, Elsewhere, Standing},
     lift::{note_parts, note_without, with_note},
     operator_answers::ACCEPT_UNREAD,
-    table::{StateTable, Step, one_line},
+    table::{Review, StateTable, Step, one_line},
     timeline::is_full_sha,
     waiting::question_number,
 };
@@ -218,36 +218,41 @@ impl Accepted {
     }
 }
 
-/// The merges the operator accepted unreviewed that `note` keeps.
-pub fn all(note: &str) -> impl Iterator<Item = Accepted> {
+/// The merges of `step` that the operator accepted unreviewed: all that reads
+/// them asks here. A row with a verdict has none, whatever its note says.
+pub fn of(step: &Step) -> impl Iterator<Item = Accepted> {
+    let note = if step.review == Review::None {
+        step.note.as_str()
+    } else {
+        ""
+    };
     note_parts(note).filter_map(Accepted::parse)
 }
 
-/// Whether the operator accepted `pr`'s merge at `head`; `None` when `note`
-/// keeps no acceptance of that PR.
+/// Whether the operator accepted `pr`'s merge at `head`; `None` when `step`
+/// has no acceptance of that PR.
 #[must_use]
-pub fn accepted(note: &str, pr: &str, head: &str) -> Option<bool> {
-    all(note)
+pub fn accepted(step: &Step, pr: &str, head: &str) -> Option<bool> {
+    of(step)
         .find(|entry| entry.merge.pr == pr)
         .map(|entry| entry.merge.head.eq_ignore_ascii_case(head))
 }
 
-/// `text` in place of `note`, whose accepted merges stay as they were and are
-/// the only ones it keeps: only the operator's answer adds one.
+/// `text`, the new note of the step that `saved` is the row of, with the
+/// accepted merges of that row and no other: only the operator's answer adds
+/// one.
 #[must_use]
-pub fn rewritten(note: &str, text: &str) -> String {
-    let own = note_without(text, |part| Accepted::parse(part).is_some());
-    all(note).fold(own, |text, entry| with_note(&text, &entry.entry()))
-}
-
-/// `text`, a step's note about to be saved, with the entries of its `saved`
-/// note and no other.
-#[must_use]
-pub fn kept(saved: &str, text: &str) -> String {
-    if all(saved).eq(all(text)) {
+pub fn kept(saved: Option<&Step>, text: &str) -> String {
+    let had: Vec<Accepted> = saved.into_iter().flat_map(of).collect();
+    if note_parts(text)
+        .filter_map(Accepted::parse)
+        .eq(had.iter().cloned())
+    {
         return text.to_owned();
     }
-    rewritten(saved, text)
+    let own = note_without(text, |part| Accepted::parse(part).is_some());
+    had.iter()
+        .fold(own, |text, entry| with_note(&text, &entry.entry()))
 }
 
 /// `note` with `entries`. An entry of a merge at another head than the one
@@ -274,7 +279,7 @@ pub fn noted(note: &str, entries: &[Accepted]) -> String {
 /// The plan's status of `step`: `status`, and what no reviewer read of it.
 #[must_use]
 pub fn plan_status(step: &Step, status: &str) -> String {
-    let missing: Vec<String> = all(&step.note)
+    let missing: Vec<String> = of(step)
         .map(|entry| {
             format!(
                 "{}: {}, accepted by the operator ({})",
@@ -295,7 +300,7 @@ pub fn plan_status(step: &Step, status: &str) -> String {
 /// its issue and the final report.
 #[must_use]
 pub fn lines(step: &Step) -> Vec<String> {
-    all(&step.note)
+    of(step)
         .map(|entry| {
             let open = if entry.open.is_empty() {
                 String::new()
@@ -331,7 +336,7 @@ mod tests {
     use crate::implement_epic::{
         operator_answers::says_accept_unread,
         ops::{Op, RunLists, apply, set_field},
-        table::{Review, StepKind, StepState},
+        table::{StepKind, StepState},
     };
 
     const PR: &str = "acme/app#3";
@@ -420,9 +425,9 @@ mod tests {
         let step = table.get("s1").expect("s1");
         assert_eq!((step.state, step.review), (StepState::Done, Review::None));
         assert!(table.freed("s1"));
-        assert_eq!(accepted(&step.note, PR, &sha('d')), Some(true));
-        assert_eq!(accepted(&step.note, PR, &sha('a')), Some(false));
-        assert_eq!(accepted(&step.note, "acme/app#4", &sha('d')), None);
+        assert_eq!(accepted(step, PR, &sha('d')), Some(true));
+        assert_eq!(accepted(step, PR, &sha('a')), Some(false));
+        assert_eq!(accepted(step, "acme/app#4", &sha('d')), None);
         assert!(step.note.starts_with("left behind ; merged unreviewed "));
         let status = plan_status(step, "Done");
         assert!(status.contains("no review of cccccccccccc,dddddddddddd, findings 3.1 open"));

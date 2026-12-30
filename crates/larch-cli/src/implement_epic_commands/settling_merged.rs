@@ -24,7 +24,7 @@ use larch_core::implement_epic::{
     operator_answers::{ACCEPT_UNREAD, says_accept_unread},
     ops::{Op, add, apply, remove, settled_effect},
     reviewed::{LastReading, Verdict},
-    table::{Review, Step, StepKind, StepState, WaitingKind, WaitingRow, project_of},
+    table::{Step, StepKind, StepState, WaitingKind, WaitingRow, project_of},
     timeline::is_full_sha,
     unreviewed::{self, Facts, Merge},
     utc_now,
@@ -49,9 +49,9 @@ pub fn settle_at(run: &Run, name: &str, pace: &Pace) -> Verb {
         return Err(refused("this run is protocol 1".to_owned()));
     }
     let step = named_step(&run.table()?, name)?.clone();
-    let settled_by = unreviewed::all(&step.note)
+    let settled_by = unreviewed::of(&step)
         .next()
-        .filter(|_| step.state.is_landed() && step.review == Review::None);
+        .filter(|_| step.state.is_landed());
     let mut lines = Vec::new();
     if let Some(entry) = settled_by {
         same_issue(&step)?;
@@ -349,7 +349,7 @@ fn answered(
 /// their word closes no other.
 fn same_issue(step: &Step) -> Result<(), String> {
     let other = |entry: &unreviewed::Accepted| step.issue.as_ref() != Some(&entry.issue);
-    unreviewed::all(&step.note).find(other).map_or(Ok(()), |entry| {
+    unreviewed::of(step).find(other).map_or(Ok(()), |entry| {
         Err(format!(
             "settle-merged refused: the operator's word was about {}, and `{}` has another issue now",
             entry.issue, step.name

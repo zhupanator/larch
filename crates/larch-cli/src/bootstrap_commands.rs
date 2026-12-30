@@ -674,17 +674,6 @@ fn materialize_preflight_sidecars(state: &BootstrapState, options: &BootstrapOpt
         &format!("PREFLIGHT_TMPDIR={}\n", options.preflight_tmpdir),
         0o600,
     );
-    let source = Path::new(&options.preflight_tmpdir).join("main-health.env");
-    let Ok(metadata) = fs::symlink_metadata(&source) else {
-        return;
-    };
-    if metadata.file_type().is_symlink() || !metadata.is_file() {
-        return;
-    }
-    let Ok(text) = read_text_lossy(&source) else {
-        return;
-    };
-    let _ignored = write_session_text(&state.implement_tmpdir, "main-health.env", &text, 0o600);
 }
 
 fn write_claude_source_snapshot(state: &BootstrapState) {

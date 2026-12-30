@@ -1,9 +1,9 @@
-//! The `/implement` Preflight gate: admission, plan extraction, and health.
+//! The `/implement` Preflight gate: admission and plan extraction.
 //!
 //! Preflight only sequences commands that already own their policy. `admission
 //! gate` decides admission, `plan-block read` and the shared plan grammar decide
-//! the executable-plan contract, the Rust `issue governance-gate`
-//! decides migration governance, and `ci main-health` decides main's CI health.
+//! the executable-plan contract, and the Rust `issue governance-gate` decides
+//! migration governance.
 //! This module adds no policy of its own; it publishes one self-validated
 //! machine envelope for the skill to parse.
 //!
@@ -62,7 +62,7 @@ const OPTIONS: [&str; 4] = [
 const FLAGS: [&str; 2] = ["--force", "-f"];
 
 /// The envelope keys, in the exact order the skill parses them.
-const SUCCESS_ENVELOPE_KEYS: [&str; 15] = [
+const SUCCESS_ENVELOPE_KEYS: [&str; 11] = [
     "ADMISSION_RESULT",
     "RESUME",
     "TITLE",
@@ -74,21 +74,7 @@ const SUCCESS_ENVELOPE_KEYS: [&str; 15] = [
     "PLAN_RECEIPT_PREVIOUS_BASE_SHA",
     "PLAN_RECEIPT_TARGET_BASE_SHA",
     "DESIGN_DIFFICULTY",
-    "MAIN_CI_STATUS",
-    "MAIN_FAILED_RUN_ID",
-    "MAIN_HEALTH_HEAD_SHA",
-    "MAIN_HEALTH_DETAIL",
 ];
-const MAIN_HEALTH_KEYS: [&str; 4] = [
-    "MAIN_CI_STATUS",
-    "MAIN_FAILED_RUN_ID",
-    "MAIN_HEALTH_HEAD_SHA",
-    "MAIN_HEALTH_DETAIL",
-];
-/// Statuses `ci main-health` may report, in its own declared order.
-const MAIN_HEALTH_STATUS_ORDER: [&str; 5] = ["pass", "fail", "pending", "error", "skip"];
-/// Ceiling `ci main-health` applies to its single-line detail.
-const MAIN_HEALTH_DETAIL_MAX_CHARS: usize = 240;
 
 #[cfg(test)]
 std::thread_local! {
@@ -96,7 +82,7 @@ std::thread_local! {
     static TEST_REPO_ROOT: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
 }
 
-/// Verify admission, extract the plan, and probe main's CI health.
+/// Verify admission and extract the plan.
 pub fn preflight(arguments: &[OsString]) -> ExitCode {
     let parsed = match parse_required_with_help(
         arguments,
@@ -209,7 +195,7 @@ fn run(request: &Request) -> ExitCode {
         Ok(difficulty) => difficulty,
         Err(code) => return code,
     };
-    let values = [
+    let rows = [
         ("ADMISSION_RESULT", admission.result),
         ("RESUME", admission.resume),
         ("TITLE", single_line(&snapshot.title)),
@@ -228,8 +214,6 @@ fn run(request: &Request) -> ExitCode {
         ("PLAN_RECEIPT_TARGET_BASE_SHA", scope.target_base_sha),
         ("DESIGN_DIFFICULTY", difficulty),
     ];
-    let mut rows: Vec<(&str, String)> = values.into();
-    rows.extend(main_health_rows(request));
     emit_success_envelope(&rows, &plan_path, &issue_json_path)
 }
 
@@ -695,59 +679,6 @@ fn malformed_terminal_metadata(plan: &str) -> Option<String> {
     None
 }
 
-/// Probe main's CI health, degrading every failure to an `error` verdict.
-fn main_health_rows(request: &Request) -> Vec<(&'static str, String)> {
-    let rows = read_main_health(request);
-    let text = MAIN_HEALTH_KEYS
-        .iter()
-        .fold(String::new(), |mut text, key| {
-            let value = rows.iter().find(|(name, _value)| name == key);
-            let _row = writeln!(
-                text,
-                "{key}={}",
-                value.map_or("", |(_name, value)| value.as_str())
-            );
-            text
-        });
-    if write_atomic(&request.tmpdir.join("main-health.env"), &text).is_err() {
-        return main_health_error("cannot write main-health.env");
-    }
-    rows
-}
-
-fn read_main_health(request: &Request) -> Vec<(&'static str, String)> {
-    let Some(repo) = resolve_repo_for(Some(&request.repo)) else {
-        return main_health_error("repo resolution failed");
-    };
-    match crate::ci_failure_commands::preflight_main_health(&repo, "main") {
-        Ok(status) => vec![
-            ("MAIN_CI_STATUS", single_line(&status.status)),
-            ("MAIN_FAILED_RUN_ID", single_line(&status.failed_run_id)),
-            ("MAIN_HEALTH_HEAD_SHA", single_line(&status.head_sha)),
-            ("MAIN_HEALTH_DETAIL", single_line(&status.detail)),
-        ],
-        Err(detail) => main_health_error(&format!("main-health probe failed: {detail}")),
-    }
-}
-
-fn main_health_error(detail: &str) -> Vec<(&'static str, String)> {
-    vec![
-        ("MAIN_CI_STATUS", "error".to_owned()),
-        ("MAIN_FAILED_RUN_ID", String::new()),
-        ("MAIN_HEALTH_HEAD_SHA", String::new()),
-        (
-            "MAIN_HEALTH_DETAIL",
-            detail
-                .split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" ")
-                .chars()
-                .take(MAIN_HEALTH_DETAIL_MAX_CHARS)
-                .collect(),
-        ),
-    ]
-}
-
 /// Publish the envelope only after it satisfies its own declared contract.
 fn emit_success_envelope(
     rows: &[(&str, String)],
@@ -824,19 +755,7 @@ fn envelope_error(
     } else if !previous.is_empty() || !target.is_empty() {
         return Some("receipt scope SHA values require revalidation".to_owned());
     }
-    if !MAIN_HEALTH_STATUS_ORDER.contains(&value("MAIN_CI_STATUS").as_str()) {
-        let (last, leading) = MAIN_HEALTH_STATUS_ORDER
-            .split_last()
-            .expect("the status order is never empty");
-        return Some(format!(
-            "MAIN_CI_STATUS must be {}, or {last}",
-            leading.join(", ")
-        ));
-    }
-    MAIN_HEALTH_KEYS
-        .iter()
-        .find(|key| value(key).contains(['\n', '\r']))
-        .map(|key| format!("{key} must be single-line"))
+    None
 }
 
 fn sha1_hex(value: &str) -> bool {
@@ -969,13 +888,11 @@ fn repo_root() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::{
-        GovernanceGateOutcome, MAIN_HEALTH_DETAIL_MAX_CHARS, Request, TEST_REPO_ROOT, admit,
-        append_bypass, bypass_count, bypass_count as bypass_records, capture,
-        emit_success_envelope, envelope_error, envelope_value, extract_plan, governance,
-        governance_gate_argv, load_tracked_paths, main_health_error, main_health_rows,
+        GovernanceGateOutcome, Request, TEST_REPO_ROOT, admit, append_bypass, bypass_count,
+        bypass_count as bypass_records, capture, emit_success_envelope, envelope_error,
+        envelope_value, extract_plan, governance, governance_gate_argv, load_tracked_paths,
         malformed_terminal_metadata, materialize_issue, parse_governance_gate_output,
-        plan_metadata, preflight, read_main_health, read_plan_block, refuse, repo_root, run,
-        sha1_hex, trailer_value,
+        plan_metadata, preflight, read_plan_block, refuse, repo_root, run, sha1_hex, trailer_value,
     };
     use crate::{
         github_service::with_test_github_service,
@@ -1668,107 +1585,6 @@ mod tests {
         assert_eq!(malformed_terminal_metadata(""), None);
     }
 
-    /// Answer every `main-health` read with one completed `CI` push run.
-    fn health_service(
-        conclusion: &str,
-    ) -> (
-        Arc<dyn Fn() -> OctocrabGitHubService + Send + Sync>,
-        IssueServiceStub,
-    ) {
-        let runs = json!({"workflow_runs": [{
-            "id": 91,
-            "status": "completed",
-            "conclusion": conclusion,
-            "head_sha": "abc",
-            "event": "push",
-            "name": "CI",
-            "run_attempt": 1,
-        }]});
-        service([IssueServiceExchange::any_json(
-            200,
-            serde_json::to_vec(&runs).expect("runs body"),
-        )
-        .expect("runs response")])
-    }
-
-    #[test]
-    fn main_health_reports_the_typed_services_verdict() {
-        clear_hooks();
-        let root = TempDir::new().expect("temp");
-        let (github, server) = health_service("success");
-
-        let rows =
-            with_test_github_service(github, || main_health_rows(&request(root.path(), false)));
-
-        assert_eq!(rows[0], ("MAIN_CI_STATUS", "pass".to_owned()));
-        assert_eq!(rows[2], ("MAIN_HEALTH_HEAD_SHA", "abc".to_owned()));
-        assert_eq!(
-            fs::read_to_string(root.path().join("main-health.env")).expect("env"),
-            "MAIN_CI_STATUS=pass\nMAIN_FAILED_RUN_ID=\nMAIN_HEALTH_HEAD_SHA=abc\nMAIN_HEALTH_DETAIL=run 91 completed successfully\n"
-        );
-        drop(server);
-        clear_hooks();
-    }
-
-    #[test]
-    fn every_main_health_failure_degrades_to_one_error_row() {
-        clear_hooks();
-        let root = TempDir::new().expect("temp");
-        let subject = request(root.path(), false);
-
-        let (github, server) = health_service("failure");
-        let failed = with_test_github_service(github, || read_main_health(&subject));
-        assert_eq!(failed[0], ("MAIN_CI_STATUS", "fail".to_owned()));
-        assert_eq!(failed[1], ("MAIN_FAILED_RUN_ID", "91".to_owned()));
-        drop(server);
-
-        let (refusing, refusing_server) =
-            service([
-                IssueServiceExchange::any_json(500, b"{}".to_vec()).expect("refusal response")
-            ]);
-        let refused = with_test_github_service(refusing, || read_main_health(&subject));
-        assert_eq!(refused[0], ("MAIN_CI_STATUS", "error".to_owned()));
-        assert_ne!(refused[3].1, "");
-        drop(refusing_server);
-
-        let unresolvable = Request {
-            repo: "not a repo".to_owned(),
-            ..request(root.path(), false)
-        };
-        assert_eq!(
-            read_main_health(&unresolvable)[3],
-            (
-                "MAIN_HEALTH_DETAIL",
-                "main-health probe failed: --repo must be owner/name".to_owned()
-            )
-        );
-        clear_hooks();
-    }
-
-    #[test]
-    fn an_unwritable_health_file_degrades_the_probe() {
-        clear_hooks();
-        let root = TempDir::new().expect("temp");
-        fs::create_dir(root.path().join("main-health.env")).expect("blocking directory");
-        let (github, server) = health_service("success");
-
-        let rows =
-            with_test_github_service(github, || main_health_rows(&request(root.path(), false)));
-
-        assert_eq!(rows[0], ("MAIN_CI_STATUS", "error".to_owned()));
-        assert!(rows[3].1.contains("cannot write main-health.env"));
-        drop(server);
-        clear_hooks();
-    }
-
-    #[test]
-    fn a_health_probe_failure_degrades_to_a_bounded_error_row() {
-        let rows = main_health_error(&"detail ".repeat(200));
-
-        assert_eq!(rows[0], ("MAIN_CI_STATUS", "error".to_owned()));
-        assert!(rows[3].1.len() <= MAIN_HEALTH_DETAIL_MAX_CHARS);
-    }
-
     #[test]
     fn a_contract_clean_envelope_is_published_in_its_declared_order() {
         let root = TempDir::new().expect("temp");
@@ -1785,7 +1601,7 @@ mod tests {
             emit_success_envelope(&published, &plan, &issue_json),
             ExitCode::SUCCESS
         );
-        assert_eq!(envelope_value(&published, "MAIN_CI_STATUS"), "pass");
+        assert_eq!(envelope_value(&published, "BYPASS_COUNT"), "0");
         assert_eq!(envelope_value(&published, "ABSENT"), "");
 
         let revalidated = rows(&[
@@ -1868,14 +1684,6 @@ mod tests {
                 vec![("PLAN_RECEIPT_PREVIOUS_BASE_SHA", "abc")],
                 "receipt scope SHA values require revalidation",
             ),
-            (
-                vec![("MAIN_CI_STATUS", "unknown")],
-                "MAIN_CI_STATUS must be pass, fail, pending, error, or skip",
-            ),
-            (
-                vec![("MAIN_HEALTH_DETAIL", "line\nbreak")],
-                "MAIN_HEALTH_DETAIL must be single-line",
-            ),
         ] {
             assert_eq!(
                 envelope_error(&readable(&overrides), &plan, &issue_json),
@@ -1940,22 +1748,18 @@ mod tests {
             }
         });
         let plan = VALID_PLAN.replace("Cargo.toml", "tracked.txt");
-        let (github, server) = service([
-            IssueServiceExchange::json(
-                "GET",
-                "/repos/owner/repo/issues/12",
-                200,
-                serde_json::to_vec(&issue_response(
-                    12,
-                    "[DESIGNED] Fix the gate",
-                    &plan_body(&plan),
-                ))
-                .expect("issue body"),
-            )
-            .expect("issue response"),
-            IssueServiceExchange::any_json(200, br#"{"workflow_runs":[]}"#.to_vec())
-                .expect("runs response"),
-        ]);
+        let (github, server) = service([IssueServiceExchange::json(
+            "GET",
+            "/repos/owner/repo/issues/12",
+            200,
+            serde_json::to_vec(&issue_response(
+                12,
+                "[DESIGNED] Fix the gate",
+                &plan_body(&plan),
+            ))
+            .expect("issue body"),
+        )
+        .expect("issue response")]);
 
         let code = with_test_github_service(github, || run(&request(&tmpdir, false)));
 
@@ -1964,8 +1768,7 @@ mod tests {
             fs::read_to_string(tmpdir.join("plan-from-issue.txt")).expect("frozen plan"),
             plan
         );
-        assert!(tmpdir.join("main-health.env").is_file());
-        server.join().expect("the issue and main-health reads");
+        server.join().expect("the issue read");
         clear_hooks();
     }
 
@@ -2033,12 +1836,6 @@ mod tests {
                     .expect("dependency response"),
                 );
             }
-            if expected == ExitCode::SUCCESS {
-                exchanges.push(
-                    IssueServiceExchange::any_json(200, br#"{"workflow_runs":[]}"#.to_vec())
-                        .expect("runs response"),
-                );
-            }
             let (github, server) = service(exchanges);
 
             let code = with_test_github_service(github, || {
@@ -2066,10 +1863,6 @@ mod tests {
             assert_eq!(
                 tmpdir.join("plan-from-issue.txt").exists(),
                 reasons.is_some()
-            );
-            assert_eq!(
-                tmpdir.join("main-health.env").exists(),
-                expected == ExitCode::SUCCESS
             );
             clear_hooks();
         }
@@ -2154,7 +1947,6 @@ mod tests {
                     "RESUME" | "BLOCK_PRESENT" => "true",
                     "PLAN_RECEIPT_SCOPE_REVALIDATION" => "false",
                     "BYPASS_COUNT" => "0",
-                    "MAIN_CI_STATUS" => "pass",
                     _other => "",
                 };
                 (*key, value.to_owned())

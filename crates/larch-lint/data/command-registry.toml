@@ -8197,11 +8197,6 @@ kind = "skill"
 rust = ["agent launch-codex-implement", "bgjob wait", "dirty-tree scope-check", "git commit", "implement commit", "implement normalize-coder-scout", "implement recovery-paths", "implement run-dispatch", "implement step2-dispatch", "plan scope-paths", "redact secrets", "run-log checkpoint", "token check-budget", "token mark"]
 
 [[callers]]
-path = "skills/implement/references/step2-main-health-fix.md"
-kind = "skill"
-rust = ["checks run-relevant", "ci main-health", "implement run-dispatch"]
-
-[[callers]]
 path = "skills/implement/references/step5-review-branches.md"
 kind = "skill"
 rust = ["bgjob wait", "implement clone-tag", "review tally-code-votes", "review-and-fix step5"]
@@ -8535,6 +8530,11 @@ rust = ["render voter"]
 path = "skills/shared/orchestrator-never.md"
 kind = "skill"
 rust = ["bgjob wait"]
+
+[[callers]]
+path = "skills/shared/red-main.md"
+kind = "skill"
+rust = ["red-main enter", "red-main give-up", "red-main land", "red-main review"]
 
 [[callers]]
 path = "skills/shared/review-acceptance-rubric.md"

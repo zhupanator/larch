@@ -862,11 +862,10 @@ versions do with it:
   `main` before it merges, and for the run of its own merge commit after that. A
   run that is still pending then ends the step as stalled. Run the step again
   once the run has ended.
-- When `main` is red before the merge, the merge stops with `main-ci-fail`, and
-  the repair goes on the feature branch. When the merge commit is red, the
-  failed jobs run again once. If they fail again, the run stops with
-  `postmerge-main-ci-fail` for the
-  [emergency repair](workflow-lifecycle.md#main-health-gate-and-post-merge-push-watch).
+- When `main` is red before the merge, the merge stops with `main-ci-fail`. When
+  the merge commit is red, the run stops with `postmerge-main-ci-fail`. Either
+  way one session [repairs `main`](workflow-lifecycle.md#a-red-default-branch),
+  and the others wait with their merges.
 - `/implement-epic` waits up to one hour for the merge commit's run in its
   `post-merge` check, and treats a red run as a bug.
 - `/release` does not read this run.

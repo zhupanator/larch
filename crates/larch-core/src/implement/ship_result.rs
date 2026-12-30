@@ -32,15 +32,7 @@ pub struct ShipResult {
     pub ledger_exit_code: Option<i64>,
     pub ledger_failure_detail_log: String,
     pub main_health_head_sha: String,
-    pub main_health_repair_committed: String,
-    pub main_health_repair_failed_run_id: String,
-    pub main_health_repair_base_sha: String,
-    pub main_health_repair_head: String,
-    pub emergency_repair_branch: String,
     pub original_branch_forbidden: String,
-    pub main_repair_run_id: String,
-    pub main_repair_head: String,
-    pub emergency_repair_pr_number: String,
     pub ci_errors_file: String,
     pub ci_errors_distill_class: String,
     pub failed_jobs_count: i64,
@@ -174,34 +166,8 @@ impl ShipResult {
             ),
             ("MAIN_HEALTH_HEAD_SHA", scalar(&self.main_health_head_sha)),
             (
-                "MAIN_HEALTH_REPAIR_COMMITTED",
-                scalar(&self.main_health_repair_committed),
-            ),
-            (
-                "MAIN_HEALTH_REPAIR_FAILED_RUN_ID",
-                scalar(&self.main_health_repair_failed_run_id),
-            ),
-            (
-                "MAIN_HEALTH_REPAIR_BASE_SHA",
-                scalar(&self.main_health_repair_base_sha),
-            ),
-            (
-                "MAIN_HEALTH_REPAIR_HEAD",
-                scalar(&self.main_health_repair_head),
-            ),
-            (
-                "EMERGENCY_REPAIR_BRANCH",
-                scalar(&self.emergency_repair_branch),
-            ),
-            (
                 "ORIGINAL_BRANCH_FORBIDDEN",
                 scalar(&self.original_branch_forbidden),
-            ),
-            ("MAIN_REPAIR_RUN_ID", scalar(&self.main_repair_run_id)),
-            ("MAIN_REPAIR_HEAD", scalar(&self.main_repair_head)),
-            (
-                "EMERGENCY_REPAIR_PR_NUMBER",
-                scalar(&self.emergency_repair_pr_number),
             ),
             ("CI_ERRORS_FILE", scalar(&self.ci_errors_file)),
             (
@@ -354,9 +320,7 @@ mod tests {
             ..ShipResult::default()
         };
         let text = result.driver_json().expect("driver JSON");
-        assert!(
-            text.starts_with(r#"{"detail": "<REDACTED-TOKEN>", "emergency_repair_branch": """#)
-        );
+        assert!(text.starts_with(r#"{"detail": "<REDACTED-TOKEN>", "failed_run_id": """#));
         assert!(text.ends_with(r#""pr_url": ""}"#));
         assert!(!text.contains("ci_errors_file"));
         assert!(!text.contains("failed_jobs_count"));

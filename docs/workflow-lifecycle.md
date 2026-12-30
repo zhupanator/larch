@@ -165,11 +165,16 @@ They keep the returned cache path and use ordinary local reads for every later
 file and analysis wave. Mutable analyzer state stays in the XDG state tree. See
 [Run-log storage contracts](run-log-archive.md) and
 [Analyzer state](analysis-state.md).
-## Main-health gate and post-merge push watch
 
-`/implement` records `MAIN_CI_STATUS`, `MAIN_FAILED_RUN_ID`, `MAIN_HEALTH_HEAD_SHA`, and `MAIN_HEALTH_DETAIL` during preflight and materializes them into `$IMPLEMENT_TMPDIR/main-health.env`. If Step 2 sees red default-branch CI, `step2-main-health-fix.md` repairs it on the feature branch before dispatch and records `MAIN_HEALTH_REPAIR_*` ownership fields. Step 8 blocks new or different default-branch failures, but may merge when that marker covers the same failed run and base SHA and PR checks pass.
+## A red default branch
 
-Repository tests or lints that fail and then pass without an authored fix are nondeterminism defects, not harmless transients. They route as `flaky-defect-unfixed` to CI-fix. After merge, a matching configured push workflow run is watched for the merged commit SHA; a failure enters `postmerge-repair` and the `postmerge-emergency-repair.md` state machine instead of finalizing success. A missing configured workflow or empty relevant push-run list is the neutral `skip` outcome and does not stall completion. In this repository each push to `main` runs [every check](rust-testing.md#after-each-merge).
+`/implement` asks `larch red-main enter` before anything else, on a resumed run too. When the default branch is red, one session claims its repair, and the command files one emergency issue. That session repairs before its own work. All others go on working, and their merges wait. The steps are in `skills/shared/red-main.md`, and the claim with its recovery in [Workflow trust and mutations](security/workflow-trust-and-mutations.md).
+
+Step 8 merges only while the newest commit of the default branch is good, and reads it again directly before the merge. A commit without a run is waited for up to 2 minutes. Then the last run with a result decides: a failed one stops the merge, and after a green one the merge goes on. A repository without the workflow, or without a push run, has nothing to check. No marker of a run lets it merge on red. Only `larch red-main land` does that, for the repair that its session has claimed. That repair merges by itself only if the run was started with `--merge`.
+
+After the merge, Step 8 waits for the run of the merge commit. If it is red, the run asks `larch red-main enter` as before a merge, and finishes once the newest commit of the default branch is green.
+
+Repository tests or lints that fail and then pass without an authored fix are nondeterminism defects, not harmless transients. In a pull request they route as `flaky-defect-unfixed` to CI-fix. In this repository each push to `main` runs [every check](rust-testing.md#after-each-merge).
 
 ## Shared-owner admission and implementation leases
 

@@ -1260,7 +1260,7 @@ enum ImplementCommand {
     /// Serialize and launch one Step 2 dispatch, then publish its envelope.
     #[command(name = "run-dispatch", disable_help_flag = true)]
     RunDispatch(RawCompatibilityArguments),
-    /// Verify admission, extract the plan, and probe main's CI health.
+    /// Verify admission and extract the plan.
     #[command(disable_help_flag = true)]
     Preflight(RawCompatibilityArguments),
     /// Compute NUL-delimited recovery paths against the prelaunch baseline.

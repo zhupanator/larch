@@ -1,0 +1,65 @@
+name: Rust formatting and Clippy
+description: Check the formatting and run Clippy over the workspace, from the compile state of main when there is one.
+
+# The caller restores the lint dependencies, and the state to
+# ~/.cache/larch-compile-state.
+inputs:
+  publish-state:
+    description: "`true` leaves the state of this commit there, for the caller to save."
+    required: false
+    default: "false"
+
+runs:
+  using: composite
+  steps:
+    - name: Check the formatting and run Clippy
+      shell: bash
+      env:
+        PUBLISH_STATE: ${{ inputs.publish-state }}
+        # A state fits only a build with the same settings, so a change of these or
+        # of the threads needs a new version in the state's key.
+        CARGO_INCREMENTAL: "0"
+        CARGO_PROFILE_DEV_DEBUG: "0"
+        CARGO_PROFILE_TEST_DEBUG: "0"
+      run: |
+        set -euo pipefail
+        unset CARGO_PROFILE_TEST_OPT_LEVEL
+        state="$HOME/.cache/larch-compile-state"
+        if [ "$PUBLISH_STATE" = true ]; then
+          export CARGO_INCREMENTAL=1
+        elif [ -d "$state/incremental" ]; then
+          mkdir -p target/debug
+          rm -rf -- target/debug/incremental
+          mv "$state/incremental" target/debug/
+          export CARGO_INCREMENTAL=1
+        fi
+        # rustc's parallel front end, for larch's own crates alone. It is still
+        # unstable, hence the time limit against a hang and the second run below.
+        cat > "$RUNNER_TEMP/clippy-parallel" <<'WRAPPER'
+        #!/bin/bash
+        case "$1" in
+          *clippy-driver) RUSTC_BOOTSTRAP=1 exec timeout --signal=KILL 240 "$@" -Zthreads=8 -Zallow-features= ;;
+        esac
+        exec "$@"
+        WRAPPER
+        chmod +x "$RUNNER_TEMP/clippy-parallel"
+        export RUSTC_WRAPPER="$RUNNER_TEMP/clippy-parallel"
+        check() { make --keep-going --jobs=2 --output-sync=target rust-fmt rust-clippy; }
+        if [ "$PUBLISH_STATE" = true ]; then
+          make rust-clippy
+          # Not Cargo's fingerprints: with them Cargo could take an old result for a
+          # new one. rustc compares what it reads by content.
+          mkdir -p "$state"
+          mv target/debug/incremental "$state/"
+          cd "$state"
+          find incremental -type f -print0 | xargs -0 sha256sum > SHA256SUMS
+        elif ! check; then
+          # Neither a broken state nor the parallel front end may turn a good change
+          # red.
+          printf '::warning::a check failed; checking again without the compile state of main and the parallel front end\n'
+          export CARGO_INCREMENTAL=0
+          unset RUSTC_WRAPPER
+          cargo clean --workspace
+          rm -rf -- target/debug/incremental
+          check
+        fi

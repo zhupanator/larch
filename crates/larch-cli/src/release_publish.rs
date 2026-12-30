@@ -1073,7 +1073,7 @@ mod tests {
                 absent: RefCell::new(Some(PRIOR_PIN)),
                 ..FakeServices::default()
             };
-            assert!(finish(&fetched).is_ok());
+            assert!(resume(&fetched).is_ok());
             assert_eq!(fetched.pin.borrow().as_deref(), Some(SOURCE));
 
             let unfetched = FakeServices {
@@ -1082,7 +1082,7 @@ mod tests {
                 failure: Some("pin-fetch"),
                 ..FakeServices::default()
             };
-            let error = finish(&unfetched).unwrap_err();
+            let error = resume(&unfetched).unwrap_err();
             assert!(error.contains("commit fetch failed"), "{error}");
             assert!(!unfetched.wrote_anything());
         }

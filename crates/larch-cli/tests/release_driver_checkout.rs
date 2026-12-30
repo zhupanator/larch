@@ -79,13 +79,14 @@ case "$1 $2" in
   "release build-assets")
     commit="$(name=--source-commit flag "$@")"
     [ "$(last)" = "created $commit" ] || exit 1
+    # An archive that a bug damaged stays in the draft until the next upload.
+    command="the archive"
+    (bug) || commit=damaged
     printf '%s\n' "$commit" > "$forge/assets"
     ;;
   "release finish")
     commit="$(git rev-parse "v$NEW_VERSION^{commit}")"
     [ "$(cat "$forge/assets")" = "$commit" ] || exit 1
-    command="the draft's validation"
-    bug
     if [ "$(last)" = "created $commit" ]; then printf 'published %s\n' "$commit" >> "$forge/events"
     elif [ "$3" != --resume ]; then exit 1; fi
     [ "$(last)" = "published $commit" ] || exit 1
@@ -923,7 +924,7 @@ const BEFORE_THE_TAG: Stop = Stop {
 };
 /// With a draft whose assets are refused, so that a repeat replaces them.
 const WITH_A_DRAFT: Stop = Stop {
-    broken: "the draft's validation",
+    broken: "the archive",
     done: &[OPEN_PR, MERGE, STAGE, ASSETS],
     stopped: FINISH,
     repeated: &[STAGE, ASSETS, FINISH],

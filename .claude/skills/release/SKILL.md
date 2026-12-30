@@ -365,6 +365,10 @@ draft's assets, keep the merged PR, tag, and mutable draft for repair, and never
 cut a second version. For recovery, run the `## Driver source` fence. Then repeat the
 stage fence and all that follows it: reconciliation, the asset fence, its wait,
 and Step 6. A repeated `release build-assets` replaces the earlier upload.
+It removes no asset with a name that the release doesn't use. Such an asset fails
+the last upload step of the signing workflow, and Step 6 calls it `unexpected`.
+Then stop, and show the operator "Rollback before publication" in
+`$PWD/.claude/skills/release/references/first-projection-release-runbook.md`.
 It uploads the archive kept for this tagged commit again if that still passes
 validation, and otherwise builds from the tag. After a build that failed or was
 stopped, it continues from that build's compiled work, if the tagged commit is

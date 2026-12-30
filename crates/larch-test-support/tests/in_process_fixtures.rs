@@ -2,7 +2,7 @@
 
 use std::{collections::BTreeSet, path::Path, process::Command};
 
-use larch_test_support::{GitFixture, GitRepository};
+use larch_test_support::{GitFixture, GitRepository, listed_tests, wrong_marks};
 
 /// What the installed `git` says at `directory`, whether it succeeds or not.
 fn said(directory: &Path, arguments: &[&str]) -> String {
@@ -86,4 +86,11 @@ fn a_fixture_made_in_process_is_the_one_that_git_makes() {
             assert_eq!(real, ours, "{fixture:?}");
         }
     }
+}
+
+/// `docs/validate.md`, "Which tests run where".
+#[test]
+fn each_marked_test_is_one_of_this_executable() {
+    let wrong = wrong_marks("larch-test-support/in_process_fixtures", &listed_tests(&[]));
+    assert_eq!(wrong, [""; 0], "test-sets.tsv: ignored, or no test");
 }

@@ -10,7 +10,7 @@ use std::{
 
 use larch_test_support::{
     CLONE_FROM_A_BROKEN_LENDER, CLONE_OF_BROKEN_SETTINGS, CLONE_OF_NOTHING, RunFolder,
-    check_recorded_git, git, recorded_groups,
+    check_recorded_git, git, listed_tests, recorded_groups, wrong_marks,
 };
 
 /// The installed `git`, with the identity and the date of the one in process.
@@ -178,4 +178,11 @@ fn a_clone_copies_the_objects_that_another_has() {
         must(&clone, &["fsck", "--connectivity-only"]);
         assert_eq!(must(&clone, &["show", "HEAD:fmt.txt"]), "x\n");
     }
+}
+
+/// `docs/validate.md`, "Which tests run where".
+#[test]
+fn each_marked_test_is_one_of_this_executable() {
+    let wrong = wrong_marks("larch-test-support/recorded_git", &listed_tests(&[]));
+    assert_eq!(wrong, [""; 0], "test-sets.tsv: ignored, or no test");
 }

@@ -401,7 +401,7 @@ fn the_stored_git_data_is_compared_once_before_and_after_a_merge() {
         ],
     );
     assert_contains_all(
-        &section(&workflow, "\n  rust-full-shards:"),
+        &read(SHARD_TESTS),
         &[
             "if: ${{ !cancelled() && env.COVERAGE_SHARD == 'other-shard-1' }}\n",
             "run: target/llvm-cov-target/debug/store-git check\n",
@@ -465,13 +465,18 @@ fn the_shards_run_all_programs_that_this_run_built_and_one_report_holds_the_floo
         &[
             "fail-fast: false\n",
             "programs: ${{ env.COVERAGE_PROGRAMS }}\n",
+            "      - name: Run this shard's tests\n        uses: ./.github/actions/rust-test-shard\n      - uses: ./.github/actions/rust-coverage-counters\n        with:\n          source: ${{ env.COVERAGE_SHARD }}\n",
+        ],
+    );
+    assert_contains_all(
+        &read(SHARD_TESTS),
+        &[
             // A red shard names all its failing tests, not only the first.
             "cargo nextest run --no-fail-fast",
             // Tests that share coverage files keep the report from reading one
             // file for each process.
             "LLVM_PROFILE_FILE=\"$target/larch-%4m.profraw\"",
             "--partition \"slice:$COVERAGE_SHARD_INDEX/$COVERAGE_SHARD_COUNT\"",
-            "uses: ./.github/actions/rust-coverage-counters\n        with:\n          source: ${{ env.COVERAGE_SHARD }}\n",
         ],
     );
     assert_contains_all(
@@ -663,6 +668,8 @@ fn read(path: &str) -> String {
 const AFTER_MERGE: &str = ".github/workflows/after-merge.yaml";
 const CODEQL: &str = ".github/workflows/codeql.yaml";
 const COVERAGE_BUILD: &str = ".github/workflows/rust-coverage-build.yaml";
+const FROM_NOTHING: &str = ".github/workflows/main-from-nothing.yaml";
+const SHARD_TESTS: &str = ".github/actions/rust-test-shard/action.yaml";
 const COVERAGE_CACHE_LIMIT: &str = "COVERAGE_TARGET_CACHE_MAX_BYTES: \"2000000000\"";
 
 /// The job that stages the caches prunes the workspace's programs in between, so
@@ -706,7 +713,7 @@ fn a_build_reads_the_compile_state_of_main_and_can_do_without() {
     assert_contains_all(
         restore,
         &[
-            "if: contains(fromJSON('[\"programs\", \"doctests\"]'), inputs.role) && inputs.target-cache && github.event_name != 'push'\n",
+            "if: contains(fromJSON('[\"programs\", \"doctests\"]'), inputs.role) && inputs.target-cache && !inputs.from-nothing && github.event_name != 'push'\n",
             "timeout-minutes: 1\n",
             "continue-on-error: true\n",
             "uses: actions/cache/restore@",
@@ -981,7 +988,15 @@ fn main_alone_saves_its_compile_state_and_compiles_like_a_pull_request() {
 
 #[test]
 fn only_the_main_publisher_saves_rust_dependency_caches() {
-    let ci = read(".github/workflows/ci.yaml") + &read(AFTER_MERGE) + &read(COVERAGE_BUILD);
+    let ci = [
+        ".github/workflows/ci.yaml",
+        AFTER_MERGE,
+        COVERAGE_BUILD,
+        FROM_NOTHING,
+        SHARD_TESTS,
+    ]
+    .map(read)
+    .concat();
     let publisher = read(".github/workflows/main-cache-publication.yaml");
     // Merges come faster than a new cache is made.
     assert!(publisher.contains("  cancel-in-progress: false\n"));
@@ -2060,7 +2075,8 @@ fn the_after_merge_checks_leave_nothing_out() {
 fn a_push_to_main_runs_all_tests_of_programs_built_from_nothing() {
     let ci = read(".github/workflows/ci.yaml");
     let shards = section(&ci, "\n  rust-full-shards:");
-    let run = step_script(".github/workflows/ci.yaml", "Run this shard's tests");
+    let tests = read(SHARD_TESTS);
+    let run = step_script(SHARD_TESTS, "Run this shard's tests");
     assert_eq!(run.matches("cargo nextest run").count(), 1);
     for word in ["-E ", "--filter", "--skip", "--run-ignored", "event_name"] {
         assert!(!run.contains(word), "the shards leave tests out: {word}");
@@ -2082,7 +2098,7 @@ fn a_push_to_main_runs_all_tests_of_programs_built_from_nothing() {
     // The step that names the heavy tests lists what its own shard ran.
     let split = "--partition \"slice:$COVERAGE_SHARD_INDEX/$COVERAGE_SHARD_COUNT\"";
     assert!(run.contains(split));
-    assert_eq!((shards.matches(split).count(), shards.matches("--partition").count()), (2, 2));
+    assert_eq!((tests.matches(split).count(), tests.matches("--partition").count()), (2, 2));
     assert_contains_all(&shards, &["programs: ${{ env.COVERAGE_PROGRAMS }}\n"]);
     let coverage = section(&ci, "\n  rust-coverage:");
     for job in &RUST_JOBS_OF_MAIN[..10] {
@@ -2090,8 +2106,116 @@ fn a_push_to_main_runs_all_tests_of_programs_built_from_nothing() {
     }
     let build = read(COVERAGE_BUILD);
     assert!(build.contains(
-        "&& inputs.target-cache && github.event_name != 'push'\n"
+        "&& inputs.target-cache && !inputs.from-nothing && github.event_name != 'push'\n"
     ));
+}
+
+/// Beside `CI`, each merge starts a run that builds the tests without main's compile
+/// state and runs all of them. The next merge can't cancel it, and nothing in it
+/// may be left out or fail unseen.
+#[test]
+fn each_merge_starts_a_run_of_all_tests_built_from_nothing() {
+    // A comment could end a section early, or hide what follows it.
+    let plain = |path: &str| {
+        read(path)
+            .lines()
+            .filter(|line| !line.trim_start().starts_with('#'))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let workflow = plain(FROM_NOTHING);
+    assert_contains_all(
+        &workflow,
+        &[
+            "name: Main from nothing\n",
+            "\non:\n  push:\n    branches:\n      - main\n  workflow_dispatch:\n\npermissions:\n  contents: read\n\nenv:\n",
+        ],
+    );
+    for word in [
+        "concurrency:",
+        "continue-on-error",
+        " if: ",
+        "exclude",
+        "restore",
+        "event_name",
+        "|| true",
+    ] {
+        assert!(!workflow.contains(word), "{word}");
+    }
+    assert_eq!(workflow.matches("permissions:").count(), 1);
+    let mut wanted = Vec::new();
+    for (id, name, role) in [
+        (
+            "unit-programs",
+            "unit programs",
+            "programs\n      programs: unit",
+        ),
+        (
+            "integration-programs",
+            "integration programs",
+            "programs\n      programs: integration",
+        ),
+        (
+            "other-programs",
+            "other programs",
+            "programs\n      programs: other",
+        ),
+        ("doctests", "doctests", "doctests"),
+    ] {
+        assert_eq!(
+            section(&workflow, &format!("\n  {id}:")).trim_end(),
+            format!(
+                "\n    name: rust-full {name}\n    uses: ./{COVERAGE_BUILD}\n    with:\n      role: {role}\n      target-cache: true\n      from-nothing: true"
+            )
+        );
+        wanted.push(id.to_owned());
+    }
+    let ci = plain(".github/workflows/ci.yaml");
+    let settings = |workflow: &str, heading: &str| {
+        let job = section(workflow, heading);
+        let (job, steps) = job.split_once("    steps: ").expect("steps");
+        let (_, settings) = job.split_once("    runs-on: ").expect("runner");
+        (settings.to_owned(), steps.trim_end().to_owned())
+    };
+    for (build, id, counters, _) in SHARDS {
+        let heading = format!("\n  {id}:");
+        // The runner, the partition and the environment are those of `CI`.
+        let (own, steps) = settings(&workflow, &heading);
+        assert_eq!(own, settings(&ci, &format!("\n  rust-full-{id}:")).0);
+        let name = counters.replace('-', " ");
+        assert!(section(&workflow, &heading).starts_with(&format!(
+            "\n    name: rust-full {name} ${{{{ matrix.shard }}}}\n    needs: [{build}-programs]\n    runs-on: "
+        )));
+        if build == "unit" {
+            // Nothing may stand between the archive and its tests.
+            let (setup, rest) = steps
+                .split_once("      - uses: ./.github/actions/rust-test-programs\n")
+                .expect("programs");
+            assert_eq!(
+                rest,
+                "        with:\n          programs: ${{ env.COVERAGE_PROGRAMS }}\n          fetched: none\n      - name: Run this shard's tests\n        uses: ./.github/actions/rust-test-shard"
+            );
+            // `CI` fetches the archive in a step of its own, with a time limit.
+            let ci = settings(&ci, "\n  rust-full-shards:").1;
+            let (before, _) = ci
+                .split_once("      - name: Fetch the Rust test programs of this run\n")
+                .expect("fetch");
+            assert_eq!(setup, before);
+        } else {
+            assert_eq!(steps, "*shard-steps");
+        }
+        wanted.push(id.to_owned());
+    }
+    let (_, all) = workflow.split_once("\njobs:\n").expect("jobs");
+    let ids = all
+        .lines()
+        .filter(|line| !line.is_empty() && !line.starts_with("    "))
+        .collect::<Vec<_>>();
+    let wanted = wanted
+        .iter()
+        .map(|id| format!("  {id}:"))
+        .collect::<Vec<_>>();
+    assert_eq!(ids, wanted);
 }
 
 /// A build of the test programs restores its caches beside the install, and waits
@@ -2229,7 +2353,7 @@ fn the_toolchain_is_installed_beside_other_steps() {
 /// A program that reads a red run finds the failed tests' names in an artifact.
 #[test]
 fn a_red_shard_lists_its_failed_tests() {
-    let list = step_script(".github/workflows/ci.yaml", "List the failed tests");
+    let list = step_script(SHARD_TESTS, "List the failed tests");
     let folder = tempfile::tempdir().expect("folder");
     fs::write(
         folder.path().join("tests.log"),
@@ -2253,6 +2377,25 @@ fn a_red_shard_lists_its_failed_tests() {
         fs::read_to_string(folder.path().join("failed-tests.tsv")).expect("list"),
         "larch-cli\tsome::test\nlarch-cli::integration\tother::test\n\
          larch-core\tfourth\nlarch-lint\tthird\n"
+    );
+
+    // A red shard keeps the list, and no failure is swallowed on the way.
+    let tests = read(SHARD_TESTS);
+    assert!(!tests.contains("continue-on-error") && !tests.contains("|| true"));
+    assert_eq!(
+        tests
+            .matches("      run: |\n        set -euo pipefail\n")
+            .count(),
+        3
+    );
+    assert_contains_all(
+        &tests,
+        &[
+            "    - name: Run this shard's tests\n      shell: bash\n",
+            "    - name: Name the heavy unit tests\n      if: env.COVERAGE_PROGRAMS == 'unit'\n",
+            "    - name: List the failed tests\n      if: failure()\n",
+            "      if: failure()\n      with:\n        name: failed-tests-${{ env.COVERAGE_SHARD }}\n        path: ${{ runner.temp }}/failed-tests.tsv\n",
+        ],
     );
 
     // Without a summary the run was cut short, and its rows say nothing.

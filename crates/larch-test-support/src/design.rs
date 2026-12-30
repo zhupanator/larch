@@ -1,27 +1,20 @@
-//! Offline design-domain fixtures, snapshots, and GitHub replay helpers.
+//! Offline design-domain fixtures and stdout snapshots.
 //!
 //! Session fixtures own all state below a private temporary root and never
-//! change process-global environment or working directory. GitHub replay reuses
-//! [`IssueServiceStub`] so later design leaves can exercise clarify, pause, and
-//! mutation-conflict recovery offline.
+//! change process-global environment or working directory.
 
 use std::{
-    fmt, fs, io,
+    io,
     path::{Path, PathBuf},
 };
 
 use crate::{
-    BoundedBytes, ExecutionSnapshot, IssueServiceExchange, IssueServiceStub, ParityDifference,
-    TestWorkspace,
+    BoundedBytes, TestWorkspace,
     filesystem::validate_relative,
-    snapshot_util::{
-        file_mode, fnv1a, path_bytes, redact_matching_lines, replace_all, sorted_children,
-    },
+    snapshot_util::{path_bytes, redact_matching_lines, replace_all},
 };
 
-const DESIGN_SESSION_SNAPSHOT_SCHEMA: u32 = 1;
 const DESIGN_STDOUT_SNAPSHOT_SCHEMA: u32 = 1;
-const ENTRY_LIMIT: usize = 512;
 const STDOUT_FIELD_LIMIT: usize = 256;
 const DEFAULT_PPID: u32 = 4242;
 const DEFAULT_ISSUE: u64 = 7680;
@@ -73,18 +66,6 @@ pub enum DesignSessionState {
     Partial,
     Conflicting,
     Committed,
-}
-
-impl DesignSessionState {
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Absent => "absent",
-            Self::Partial => "partial",
-            Self::Conflicting => "conflicting",
-            Self::Committed => "committed",
-        }
-    }
 }
 
 /// Builder for one isolated design session under an owned temporary root.
@@ -184,11 +165,6 @@ impl DesignSession {
     #[must_use]
     pub const fn state(&self) -> DesignSessionState {
         self.state
-    }
-
-    #[must_use]
-    pub const fn ppid(&self) -> u32 {
-        self.ppid
     }
 
     #[must_use]
@@ -484,59 +460,6 @@ impl DesignSession {
     }
 }
 
-/// One normalized file entry in a design session snapshot.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct DesignEntrySnapshot {
-    pub relative_path: String,
-    pub mode: u32,
-    pub content: BoundedBytes,
-}
-
-/// Bounded semantic snapshot of a design session.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct DesignSessionSnapshot {
-    pub schema: u32,
-    pub execution: ExecutionSnapshot,
-    pub state: DesignSessionState,
-    pub ppid: u32,
-    pub issue_number: u64,
-    pub repository_slug: BoundedBytes,
-    pub run_id: BoundedBytes,
-    pub entries: Vec<DesignEntrySnapshot>,
-    pub entries_truncated: bool,
-}
-
-impl DesignSessionSnapshot {
-    /// Capture a stable, redacted view of an isolated design session.
-    ///
-    /// # Errors
-    /// Returns filesystem errors while walking the owned fixture root.
-    pub fn capture(session: &DesignSession, execution: ExecutionSnapshot) -> io::Result<Self> {
-        let mut entries = Vec::new();
-        collect_entries(session.root(), session.root(), &mut entries)?;
-        let entries_truncated = entries.len() > ENTRY_LIMIT;
-        entries.truncate(ENTRY_LIMIT);
-        let entries = entries
-            .into_iter()
-            .map(|entry| normalize_entry(entry, session))
-            .collect();
-        Ok(Self {
-            schema: DESIGN_SESSION_SNAPSHOT_SCHEMA,
-            execution,
-            state: session.state(),
-            ppid: session.ppid(),
-            issue_number: session.issue_number(),
-            repository_slug: BoundedBytes::new(&normalize_design_text(
-                session.repository_slug().as_bytes(),
-                session,
-            )),
-            run_id: BoundedBytes::new(&normalize_design_text(session.run_id().as_bytes(), session)),
-            entries,
-            entries_truncated,
-        })
-    }
-}
-
 /// One exact machine field captured from design-domain stdout.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DesignStdoutField {
@@ -580,267 +503,6 @@ impl DesignStdoutSnapshot {
             fields_truncated,
             prose: BoundedBytes::new(&normalize_prose(&prose, session)),
         }
-    }
-}
-
-/// Differential parity oracle for design session and stdout snapshots.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub struct DesignParityOracle;
-
-impl DesignParityOracle {
-    #[must_use]
-    pub const fn new() -> Self {
-        Self
-    }
-
-    /// Compare session snapshots and name only the semantic channels that differ.
-    #[must_use]
-    pub fn compare_sessions(
-        &self,
-        left: &DesignSessionSnapshot,
-        right: &DesignSessionSnapshot,
-    ) -> Vec<ParityDifference> {
-        let mut differences = Vec::new();
-        push_difference(
-            &mut differences,
-            "schema",
-            &left.schema.to_string(),
-            &right.schema.to_string(),
-        );
-        push_difference(
-            &mut differences,
-            "state",
-            left.state.as_str(),
-            right.state.as_str(),
-        );
-        push_difference(
-            &mut differences,
-            "ppid",
-            &left.ppid.to_string(),
-            &right.ppid.to_string(),
-        );
-        push_difference(
-            &mut differences,
-            "issue_number",
-            &left.issue_number.to_string(),
-            &right.issue_number.to_string(),
-        );
-        push_difference(
-            &mut differences,
-            "repository_slug",
-            &bounded_summary(&left.repository_slug),
-            &bounded_summary(&right.repository_slug),
-        );
-        push_difference(
-            &mut differences,
-            "run_id",
-            &bounded_summary(&left.run_id),
-            &bounded_summary(&right.run_id),
-        );
-        compare_execution(&mut differences, &left.execution, &right.execution);
-        compare_channel(
-            &mut differences,
-            "entries",
-            &left.entries,
-            left.entries_truncated,
-            &right.entries,
-            right.entries_truncated,
-        );
-        differences
-    }
-
-    /// Compare design stdout snapshots without treating prose as machine fields.
-    #[must_use]
-    pub fn compare_stdout(
-        &self,
-        left: &DesignStdoutSnapshot,
-        right: &DesignStdoutSnapshot,
-    ) -> Vec<ParityDifference> {
-        let mut differences = Vec::new();
-        push_difference(
-            &mut differences,
-            "schema",
-            &left.schema.to_string(),
-            &right.schema.to_string(),
-        );
-        compare_channel(
-            &mut differences,
-            "stdout.fields",
-            &left.fields,
-            left.fields_truncated,
-            &right.fields,
-            right.fields_truncated,
-        );
-        push_difference(
-            &mut differences,
-            "stdout.prose",
-            &bounded_summary(&left.prose),
-            &bounded_summary(&right.prose),
-        );
-        differences
-    }
-}
-
-/// Recorded GitHub exchanges for design clarify, pause, and mutation conflicts.
-#[derive(Clone, Debug, Default)]
-pub struct DesignGithubScenario;
-
-impl DesignGithubScenario {
-    /// Clarify round-trip: issue read, comment thread, then label remove.
-    ///
-    /// # Errors
-    /// Returns invalid HTTP fixture response configuration.
-    pub fn clarify_round_trip(
-        owner: &str,
-        repo: &str,
-        issue: u64,
-    ) -> Result<Vec<IssueServiceExchange>, crate::HttpResponseError> {
-        let issue_path = format!("/repos/{owner}/{repo}/issues/{issue}");
-        let comments_path = format!("/repos/{owner}/{repo}/issues/{issue}/comments");
-        let labels_path = format!("/repos/{owner}/{repo}/issues/{issue}/labels");
-        Ok(vec![
-            IssueServiceExchange::json(
-                "GET",
-                &issue_path,
-                200,
-                format!(
-                    "{{\"number\":{issue},\"title\":\"[DESIGNING] Fixture\",\"body\":\"plan\",\"state\":\"open\",\"labels\":[{{\"name\":\"needs-design-clarification\"}}]}}"
-                ),
-            )?,
-            IssueServiceExchange::json(
-                "GET",
-                &comments_path,
-                200,
-                "[\
-{\"id\":1,\"body\":\"<!-- larch:clarify-request id=1 -->\\n## Clarifications needed\\n- Q1: Confirm ownership.\\n\"},\
-{\"id\":2,\"body\":\"<!-- larch:clarify-response id=1 -->\\n## Resolved\\n- Q1: Fixtures own this.\\n\"}\
-]",
-            )?,
-            IssueServiceExchange::json("DELETE", &labels_path, 200, "[]")?,
-        ])
-    }
-
-    /// Pause save/load path: issue read with pause pointer, then successful edit.
-    ///
-    /// # Errors
-    /// Returns invalid HTTP fixture response configuration.
-    pub fn pause_round_trip(
-        owner: &str,
-        repo: &str,
-        issue: u64,
-        run_id: &str,
-    ) -> Result<Vec<IssueServiceExchange>, crate::HttpResponseError> {
-        let issue_path = format!("/repos/{owner}/{repo}/issues/{issue}");
-        let body = format!(
-            "<!-- larch:design-pause:start -->\\n\
-ISSUE_NUMBER={issue}\\n\
-REPO={owner}/{repo}\\n\
-RUN_ID={run_id}\\n\
-STEP=step-3\\n\
-SESSION_ID={run_id}\\n\
-BRAINSTORM_DONE=true\\n\
-BODY_HASH=cafebabe\\n\
-PAUSED_AT=2026-08-15T12:00:00Z\\n\
-<!-- larch:design-pause:end -->"
-        );
-        Ok(vec![
-            IssueServiceExchange::json(
-                "GET",
-                &issue_path,
-                200,
-                format!(
-                    "{{\"number\":{issue},\"title\":\"[DESIGNING] Paused\",\"body\":\"{body}\",\"state\":\"open\",\"labels\":[]}}"
-                ),
-            )?,
-            IssueServiceExchange::json(
-                "PATCH",
-                &issue_path,
-                200,
-                format!(
-                    "{{\"number\":{issue},\"title\":\"[DESIGNING] Paused\",\"body\":\"{body}\",\"state\":\"open\",\"labels\":[]}}"
-                ),
-            )?,
-        ])
-    }
-
-    /// Mutation conflict: label flip races a 409, then a successful retry.
-    ///
-    /// # Errors
-    /// Returns invalid HTTP fixture response configuration.
-    pub fn mutation_conflict(
-        owner: &str,
-        repo: &str,
-        issue: u64,
-    ) -> Result<Vec<IssueServiceExchange>, crate::HttpResponseError> {
-        let labels_path = format!("/repos/{owner}/{repo}/issues/{issue}/labels");
-        Ok(vec![
-            IssueServiceExchange::conflict(
-                "POST",
-                &labels_path,
-                "{\"message\":\"Issue modified concurrently\"}",
-            )?,
-            IssueServiceExchange::json(
-                "POST",
-                &labels_path,
-                200,
-                "[{\"name\":\"needs-design-clarification\"}]",
-            )?,
-        ])
-    }
-
-    /// Start a loopback stub for one of the design GitHub scenarios.
-    ///
-    /// # Errors
-    /// Returns loopback bind failures or invalid exchange configuration.
-    pub fn start(
-        exchanges: impl IntoIterator<Item = IssueServiceExchange>,
-    ) -> io::Result<IssueServiceStub> {
-        IssueServiceStub::start(exchanges)
-    }
-}
-
-struct RawEntry {
-    relative_path: String,
-    mode: u32,
-    bytes: Vec<u8>,
-}
-
-fn collect_entries(root: &Path, current: &Path, entries: &mut Vec<RawEntry>) -> io::Result<()> {
-    if current == root {
-        for child in sorted_children(current)? {
-            collect_entries(root, &child, entries)?;
-        }
-        return Ok(());
-    }
-    let metadata = fs::symlink_metadata(current)?;
-    let relative = current
-        .strip_prefix(root)
-        .map_err(|error| io::Error::other(error.to_string()))?;
-    let relative_path = relative.to_string_lossy().replace('\\', "/");
-    if metadata.is_dir() {
-        entries.push(RawEntry {
-            relative_path: format!("{relative_path}/"),
-            mode: file_mode(&metadata),
-            bytes: Vec::new(),
-        });
-        for child in sorted_children(current)? {
-            collect_entries(root, &child, entries)?;
-        }
-    } else if metadata.is_file() {
-        entries.push(RawEntry {
-            relative_path,
-            mode: file_mode(&metadata),
-            bytes: fs::read(current)?,
-        });
-    }
-    Ok(())
-}
-
-fn normalize_entry(entry: RawEntry, session: &DesignSession) -> DesignEntrySnapshot {
-    DesignEntrySnapshot {
-        relative_path: entry.relative_path,
-        mode: entry.mode,
-        content: BoundedBytes::new(&normalize_design_text(&entry.bytes, session)),
     }
 }
 
@@ -918,107 +580,13 @@ fn valid_stdout_key(key: &[u8]) -> bool {
             .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || *byte == b'_')
 }
 
-fn compare_execution(
-    differences: &mut Vec<ParityDifference>,
-    left: &ExecutionSnapshot,
-    right: &ExecutionSnapshot,
-) {
-    push_difference(
-        differences,
-        "execution.exit_class",
-        &format!("{:?}", left.exit_class),
-        &format!("{:?}", right.exit_class),
-    );
-    push_difference(
-        differences,
-        "execution.stdout",
-        &bounded_summary(&left.stdout),
-        &bounded_summary(&right.stdout),
-    );
-    push_difference(
-        differences,
-        "execution.stderr",
-        &bounded_summary(&left.stderr),
-        &bounded_summary(&right.stderr),
-    );
-}
-
-fn compare_channel<T: fmt::Debug + PartialEq>(
-    differences: &mut Vec<ParityDifference>,
-    channel: &str,
-    left: &[T],
-    left_truncated: bool,
-    right: &[T],
-    right_truncated: bool,
-) {
-    if left == right && left_truncated == right_truncated {
-        return;
-    }
-    differences.push(ParityDifference {
-        channel: channel.to_owned(),
-        left: format!(
-            "count={} truncated={} digest={:016x}",
-            left.len(),
-            left_truncated,
-            fnv1a(format!("{left:?}").as_bytes())
-        ),
-        right: format!(
-            "count={} truncated={} digest={:016x}",
-            right.len(),
-            right_truncated,
-            fnv1a(format!("{right:?}").as_bytes())
-        ),
-    });
-}
-
-fn bounded_summary(bytes: &BoundedBytes) -> String {
-    format!(
-        "len={} checksum={:016x} truncated={}",
-        bytes.total_len, bytes.checksum, bytes.truncated
-    )
-}
-
-fn push_difference(
-    differences: &mut Vec<ParityDifference>,
-    channel: &str,
-    left: &str,
-    right: &str,
-) {
-    if left != right {
-        differences.push(ParityDifference {
-            channel: channel.to_owned(),
-            left: truncate_diagnostic(left),
-            right: truncate_diagnostic(right),
-        });
-    }
-}
-
-fn truncate_diagnostic(value: &str) -> String {
-    const LIMIT: usize = 512;
-    if value.len() <= LIMIT {
-        value.to_owned()
-    } else {
-        format!("{}...({} bytes)", &value[..LIMIT], value.len())
-    }
-}
-
 fn shell_single_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        io::{Read as _, Write as _},
-        net::TcpStream,
-    };
-
-    use crate::{ExecutionSnapshot, IssueServiceStub, snapshot_util::find_bytes};
-
-    use super::{
-        DesignFixture, DesignGithubScenario, DesignParityOracle, DesignSession,
-        DesignSessionSnapshot, DesignSessionState, DesignStdoutSnapshot,
-    };
+    use super::{DesignFixture, DesignSession, DesignSessionState, DesignStdoutSnapshot};
 
     #[test]
     fn named_fixtures_build_isolated_sessions_without_process_globals() {
@@ -1048,43 +616,6 @@ mod tests {
     }
 
     #[test]
-    fn snapshots_distinguish_named_states_and_redact_credentials() {
-        let oracle = DesignParityOracle::new();
-        let mut snapshots = Vec::new();
-        for fixture in [
-            DesignFixture::Absent,
-            DesignFixture::Partial,
-            DesignFixture::Conflicting,
-            DesignFixture::Committed,
-        ] {
-            let session = DesignSession::builder(fixture)
-                .build()
-                .expect("build design session");
-            let snapshot = DesignSessionSnapshot::capture(&session, ExecutionSnapshot::success())
-                .expect("capture session");
-            assert_eq!(snapshot.state, fixture.state());
-            snapshots.push((fixture, snapshot));
-        }
-        let absent = &snapshots[0].1;
-        let partial = &snapshots[1].1;
-        let conflicting = &snapshots[2].1;
-        assert!(
-            oracle
-                .compare_sessions(absent, partial)
-                .iter()
-                .any(|difference| difference.channel == "state")
-        );
-        let entry = conflicting
-            .entries
-            .iter()
-            .find(|entry| entry.relative_path == "design-tmpdir/step-3.result.env")
-            .expect("step env entry");
-        let content = String::from_utf8_lossy(&entry.content.bytes);
-        assert!(!content.contains("ghp_fixturecredential"));
-        assert!(content.contains("<REDACTED>"));
-    }
-
-    #[test]
     fn stdout_snapshot_keeps_exact_fields_and_normalized_prose() {
         let session = DesignSession::builder(DesignFixture::Committed)
             .build()
@@ -1093,7 +624,7 @@ mod tests {
             "SESSION_STATUS=ok\n\
              DESIGN_TMPDIR={}\n\
              ISSUE_NUMBER={}\n\
-             prose line about {}\n",
+             prose line about {} with ghp_fixture123\n",
             session.design_tmpdir().display(),
             session.issue_number(),
             session.repository_slug()
@@ -1104,124 +635,9 @@ mod tests {
         assert_eq!(snapshot.fields[0].value.bytes, b"ok");
         assert_eq!(snapshot.fields[1].value.bytes, b"<DESIGN_TMPDIR>");
         assert_eq!(snapshot.fields[2].value.bytes, b"<ISSUE>");
-        assert!(
-            String::from_utf8_lossy(&snapshot.prose.bytes).contains("<REPOSITORY>")
-                || snapshot.prose.bytes == b"prose line about <REPOSITORY>\n"
-        );
-    }
-
-    #[test]
-    fn github_scenarios_cover_clarify_pause_and_mutation_conflict() {
-        let clarify = DesignGithubScenario::clarify_round_trip("character-ai", "larch", 7680)
-            .expect("clarify exchanges");
-        let stub = DesignGithubScenario::start(clarify).expect("start clarify stub");
         assert_eq!(
-            request_status(&stub, "GET", "/repos/character-ai/larch/issues/7680", b""),
-            200
+            snapshot.prose.bytes,
+            b"prose line about <REPOSITORY> with <REDACTED>\n"
         );
-        assert_eq!(
-            request_status(
-                &stub,
-                "GET",
-                "/repos/character-ai/larch/issues/7680/comments",
-                b""
-            ),
-            200
-        );
-        assert_eq!(
-            request_status(
-                &stub,
-                "DELETE",
-                "/repos/character-ai/larch/issues/7680/labels",
-                b""
-            ),
-            200
-        );
-        stub.finish().expect("clarify consumed");
-
-        let pause = DesignGithubScenario::pause_round_trip(
-            "character-ai",
-            "larch",
-            7680,
-            "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
-        )
-        .expect("pause exchanges");
-        let stub = DesignGithubScenario::start(pause).expect("start pause stub");
-        assert_eq!(
-            request_status(&stub, "GET", "/repos/character-ai/larch/issues/7680", b""),
-            200
-        );
-        assert_eq!(
-            request_status(
-                &stub,
-                "PATCH",
-                "/repos/character-ai/larch/issues/7680",
-                b"{}"
-            ),
-            200
-        );
-        stub.finish().expect("pause consumed");
-
-        let conflict = DesignGithubScenario::mutation_conflict("character-ai", "larch", 7680)
-            .expect("conflict exchanges");
-        let stub = DesignGithubScenario::start(conflict).expect("start conflict stub");
-        assert_eq!(
-            request_status(
-                &stub,
-                "POST",
-                "/repos/character-ai/larch/issues/7680/labels",
-                b"[]"
-            ),
-            409
-        );
-        assert_eq!(
-            request_status(
-                &stub,
-                "POST",
-                "/repos/character-ai/larch/issues/7680/labels",
-                b"[]"
-            ),
-            200
-        );
-        stub.finish().expect("conflict consumed");
-    }
-
-    fn request_status(stub: &IssueServiceStub, method: &str, path: &str, body: &[u8]) -> u16 {
-        let bytes = raw_response_bytes(stub, method, path, body);
-        let header_end = find_bytes(&bytes, b"\r\n\r\n").expect("response headers");
-        let header = std::str::from_utf8(&bytes[..header_end]).expect("response UTF-8");
-        header
-            .split("\r\n")
-            .next()
-            .expect("status")
-            .split_ascii_whitespace()
-            .nth(1)
-            .expect("status code")
-            .parse()
-            .expect("numeric status")
-    }
-
-    fn raw_response_bytes(
-        stub: &IssueServiceStub,
-        method: &str,
-        path: &str,
-        body: &[u8],
-    ) -> Vec<u8> {
-        let address = stub
-            .base_url()
-            .strip_prefix("http://")
-            .expect("loopback URL")
-            .trim_end_matches('/');
-        let mut socket = TcpStream::connect(address).expect("connect loopback stub");
-        write!(
-            socket,
-            "{method} {path} HTTP/1.1\r\nHost: larch.test\r\nAuthorization: Bearer ghp_fixturecredential\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-            body.len()
-        )
-        .expect("request headers");
-        socket.write_all(body).expect("request body");
-        let mut response = Vec::new();
-        socket.read_to_end(&mut response).expect("response body");
-        response
     }
 }

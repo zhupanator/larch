@@ -2120,8 +2120,8 @@ mod tests {
         oos_filing_journal::{Intent, Journal},
     };
     use larch_core::{
-        AcceptedBlock, FiledIssue, FilingSlot, GitHubIssue, GitHubIssueListResult,
-        GitHubIssueState, GitHubRepositoryRef,
+        FiledIssue, FilingSlot, GitHubIssue, GitHubIssueListResult, GitHubIssueState,
+        GitHubRepositoryRef,
     };
     use std::{
         cell::{Cell, RefCell},
@@ -3814,10 +3814,5 @@ mod tests {
         assert_eq!(payload.deduplicated_count, 1);
         assert_eq!(payload.filed_count, 2);
         assert_eq!(payload.accepted_count, 3);
-    }
-
-    #[test]
-    fn accepted_blocks_default_to_no_priority() {
-        assert!(!AcceptedBlock::default().priority);
     }
 }

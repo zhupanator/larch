@@ -44,8 +44,7 @@ pub use audit_panel::{AuditPanelClis, CLAUDE_SESSION, CODEX_THREAD, codex_answer
 pub use cargo_workspace::{stored_cargo_metadata, write_cargo_workspace};
 pub use clock::TestClock;
 pub use design::{
-    DesignEntrySnapshot, DesignFixture, DesignGithubScenario, DesignParityOracle, DesignSession,
-    DesignSessionBuilder, DesignSessionSnapshot, DesignSessionState, DesignStdoutField,
+    DesignFixture, DesignSession, DesignSessionBuilder, DesignSessionState, DesignStdoutField,
     DesignStdoutSnapshot,
 };
 pub use environment::{TestEnvironment, coverage_profile};
@@ -73,8 +72,7 @@ pub use installed_git::installed_git;
 pub use issue::{
     IssueEdge, IssueFixture, IssueGraph, IssueGraphBuilder, IssueGraphSnapshot, IssueGraphState,
     IssueNodeSnapshot, IssueParityOracle, IssueRecord, IssueServiceExchange, IssueServiceRequest,
-    IssueServiceResponse, IssueServiceStub, IssueState, IssueStdoutField, IssueStdoutSnapshot,
-    StubRequest,
+    IssueServiceResponse, IssueServiceStub, IssueState, StubRequest,
 };
 pub use issue_forge::{
     IssueTracker, ServedTracker, TRACKER_USER, TRACKER_USER_ID, TrackedIssue, serve_github,
@@ -97,8 +95,7 @@ pub use run_forge::{
     LostWrite, run_account,
 };
 pub use run_log::{
-    DurabilityState, LocalObjectStore, ObjectMetadata, ObjectStoreError, ObjectStoreErrorKind,
-    ParityDifference, ReportSnapshot, ReportingParityOracle, RunLogFixture, RunLogSnapshot,
+    DurabilityState, ParityDifference, ReportingParityOracle, RunLogFixture, RunLogSnapshot,
     RunLogTree, RunLogTreeBuilder,
 };
 pub use stored_answers::{StoredAnswers, packed_objects};

@@ -1160,12 +1160,13 @@ mod tests {
             comments: vec![comment(1, "<!-- larch:clarify-request id=1 -->")],
             ..FakeEffects::with_repo()
         };
-        // Success emits STATE rows; error/usage/help branches return early.
-        let _ok = clarify_state_main_with(&effects, &argv(&["--issue", "7", "--repo", "o/r"]));
-        let _bad_issue = clarify_state_main_with(&effects, &argv(&["--issue", "0"]));
-        let _missing = clarify_state_main_with(&effects, &argv(&[]));
-        let _help = clarify_state_main_with(&effects, &argv(&["--help"]));
-        let _unknown = clarify_state_main_with(&effects, &argv(&["--issue", "7", "--nope"]));
+        let exit = |parts: &[&str]| clarify_state_main_with(&effects, &argv(parts));
+        assert_eq!(exit(&["--issue", "7", "--repo", "o/r"]), ExitCode::SUCCESS);
+        assert_eq!(exit(&["--help"]), ExitCode::SUCCESS);
+        let wrong: [&[&str]; 3] = [&["--issue", "0"], &[], &["--issue", "7", "--nope"]];
+        for parts in wrong {
+            assert_eq!(exit(parts), ExitCode::from(1), "{parts:?}");
+        }
     }
 
     #[test]
@@ -1176,27 +1177,38 @@ mod tests {
             comments: vec![comment(9, "<!-- larch:clarify-request id=2 -->\nbody text")],
             ..FakeEffects::with_repo()
         };
-        let _ok = clarify_comment_fetch_main_with(
-            &effects,
-            &argv(&[
-                "--issue",
-                "7",
-                "--id",
-                "2",
-                "--out",
-                out.to_str().unwrap(),
-                "--repo",
-                "o/r",
-            ]),
+        assert_eq!(
+            clarify_comment_fetch_main_with(
+                &effects,
+                &argv(&[
+                    "--issue",
+                    "7",
+                    "--id",
+                    "2",
+                    "--out",
+                    out.to_str().unwrap(),
+                    "--repo",
+                    "o/r",
+                ]),
+            ),
+            ExitCode::SUCCESS
         );
         assert_eq!(fs::read_to_string(&out).unwrap(), "body text");
-        let _missing =
-            clarify_comment_fetch_main_with(&effects, &argv(&["--issue", "7", "--id", "2"]));
-        let _bad_issue = clarify_comment_fetch_main_with(
-            &effects,
-            &argv(&["--issue", "0", "--id", "2", "--out", "x"]),
+        assert_eq!(
+            clarify_comment_fetch_main_with(&effects, &argv(&["--issue", "7", "--id", "2"])),
+            ExitCode::from(1)
         );
-        let _help = clarify_comment_fetch_main_with(&effects, &argv(&["--help"]));
+        assert_eq!(
+            clarify_comment_fetch_main_with(
+                &effects,
+                &argv(&["--issue", "0", "--id", "2", "--out", "x"]),
+            ),
+            ExitCode::from(1)
+        );
+        assert_eq!(
+            clarify_comment_fetch_main_with(&effects, &argv(&["--help"])),
+            ExitCode::SUCCESS
+        );
     }
 
     #[test]
@@ -1205,38 +1217,49 @@ mod tests {
         let content = dir.path().join("c.md");
         fs::write(&content, "hello").unwrap();
         let effects = FakeEffects::with_repo();
-        let _ok = clarify_comment_post_main_with(
-            &effects,
-            &argv(&[
-                "--issue",
-                "7",
-                "--kind",
-                "request",
-                "--id",
-                "1",
-                "--content-file",
-                content.to_str().unwrap(),
-                "--repo",
-                "o/r",
-            ]),
+        assert_eq!(
+            clarify_comment_post_main_with(
+                &effects,
+                &argv(&[
+                    "--issue",
+                    "7",
+                    "--kind",
+                    "request",
+                    "--id",
+                    "1",
+                    "--content-file",
+                    content.to_str().unwrap(),
+                    "--repo",
+                    "o/r",
+                ]),
+            ),
+            ExitCode::SUCCESS
         );
         assert_eq!(effects.posts.borrow().len(), 1);
-        let _missing =
-            clarify_comment_post_main_with(&effects, &argv(&["--issue", "7", "--kind", "request"]));
-        let _bad_issue = clarify_comment_post_main_with(
-            &effects,
-            &argv(&[
-                "--issue",
-                "0",
-                "--kind",
-                "request",
-                "--id",
-                "1",
-                "--content-file",
-                "x",
-            ]),
+        assert_eq!(
+            clarify_comment_post_main_with(&effects, &argv(&["--issue", "7", "--kind", "request"])),
+            ExitCode::from(1)
         );
-        let _help = clarify_comment_post_main_with(&effects, &argv(&["--help"]));
+        assert_eq!(
+            clarify_comment_post_main_with(
+                &effects,
+                &argv(&[
+                    "--issue",
+                    "0",
+                    "--kind",
+                    "request",
+                    "--id",
+                    "1",
+                    "--content-file",
+                    "x",
+                ]),
+            ),
+            ExitCode::from(1)
+        );
+        assert_eq!(
+            clarify_comment_post_main_with(&effects, &argv(&["--help"])),
+            ExitCode::SUCCESS
+        );
     }
 
     #[test]

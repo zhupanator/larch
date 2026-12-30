@@ -13,11 +13,13 @@ use crate::children;
 use crate::fsevents::{self, Look};
 use crate::git::{Checkout, Git};
 use crate::host::{Host, Step};
-use crate::pins::{DEADLINE_S, EXPECTED_RUN_S, MACHINE_RETRIES, MACHINE_WAIT_S, RESUME_PERCENT};
+use crate::pins::{
+    DEADLINE_S, EXPECTED_RUN_S, MACHINE_RETRIES, MACHINE_WAIT_S, RESUME_PERCENT, TURN_LIMIT_S,
+};
 use crate::publish::closed;
 use crate::queue::{Queue, Request, Turn, write_whole};
 use crate::report;
-use crate::run::{End, Failure, Report, Run, is_its_own, memory_kib};
+use crate::run::{End, Failure, Report, Run, is_its_own, late, memory_kib};
 use crate::sets::{Tests, left_out};
 use crate::suite::{Suite, Unlisted};
 use crate::trees;
@@ -476,6 +478,7 @@ impl Worker<'_> {
             directory: &self.request.directory,
             logs: self.request.path("logs"),
             memory_limit_kib: self.settings.memory_limit_kib,
+            limit_s: TURN_LIMIT_S,
             say: &|line| self.progress(line),
             // Each is kept from the logins, as any other step.
             programs: &|list| {
@@ -511,6 +514,7 @@ impl Worker<'_> {
             Some(End::Cancelled { during }) => {
                 Some(Stop::Failed(format!("cancelled during {during}")))
             }
+            Some(End::Late { during }) => Some(Stop::Failed(late(&during))),
             // A program that can't be started or looked after says nothing
             // of the code.
             Some(End::Trouble(why)) => Some(Stop::Broken(why)),
@@ -518,6 +522,7 @@ impl Worker<'_> {
         if failures.is_empty() && left.is_none() {
             return stop.map_or(Ok(()), Err);
         }
+        let mut also = Vec::new();
         match stop {
             // The next run has to wait for the memory all the same.
             Some(Stop::Machine(why)) => {
@@ -527,17 +532,30 @@ impl Worker<'_> {
                     self.progress(&why);
                 }
             }
-            Some(Stop::Failed(why) | Stop::Broken(why)) => self.progress(&why),
+            Some(Stop::Failed(why)) => {
+                self.progress(&why);
+                also.push(why);
+            }
+            Some(Stop::Broken(why)) => self.progress(&why),
             None | Some(Stop::OnAnother(_)) => {}
-        }
-        if failures.is_empty() {
-            // Another attempt would run beside what is left of this one.
-            return Err(Stop::Failed(left.unwrap_or_default()));
         }
         if let Some(why) = left {
             self.progress(&why);
+            also.push(why);
         }
-        Err(self.failed(&failures)?)
+        if failures.is_empty() {
+            // Another attempt would run beside what is left of this one.
+            return Err(Stop::Failed(also.join("\n")));
+        }
+        let mut with = |first| {
+            also.insert(0, first);
+            also.join("\n")
+        };
+        Err(match self.failed(&failures)? {
+            Stop::Failed(first) => Stop::Failed(with(first)),
+            Stop::Broken(first) => Stop::Broken(with(first)),
+            other => other,
+        })
     }
 
     /// Judge the failures of a run by the first that is one of the code. It
@@ -838,6 +856,30 @@ mod tests {
         assert!(!scene.host.was_asked("git push"));
     }
 
+    #[test]
+    fn a_validation_that_hangs_fails_and_gives_its_turn_away() {
+        const PINS: &str = "checks contains-pins";
+        const FETCH: &str = "--all-features fetch";
+        for (broken, hangs, first, immortal) in [
+            ("", "lint all", "FAIL stopped", false),
+            (PINS, "lint all", "FAIL contains-pins", false),
+            (PINS, "lint all", "FAIL contains-pins", true),
+            (FETCH, "validate-linters", "MACHINE advisories", false),
+        ] {
+            let scene = scene(false, broken);
+            scene.host.lasting.replace(vec![(hangs, 100_000)]);
+            scene.host.immortal.set(immortal);
+            let (next, _alive) = scene.queue.add("y", Class::Validation, 1).expect("request");
+            let status = result(&scene, true);
+            assert!(status.starts_with(first), "{status}");
+            assert!(status.contains("stopped after 15 minutes"), "{status}");
+            assert!(!scene.host.was_asked("git push"));
+            assert_eq!(status.contains("still run"), immortal, "{status}");
+            let turn = scene.queue.turn(&next, scene.host.clock.get());
+            assert_eq!(matches!(turn, Ok(Turn::Begun(_))), !immortal);
+        }
+    }
+
     /// Clippy runs beside the fetch of the advisories and needs none of them, so
     /// its failure is one of the code, whatever comes of the fetch.
     #[test]
@@ -957,18 +999,24 @@ mod tests {
     /// Another attempt would run beside what the first one left.
     #[test]
     fn a_program_that_does_not_end_is_followed_by_no_other_attempt() {
-        let scene = scene(false, "");
-        scene.host.lasting.replace(vec![("rust-clippy", 90)]);
-        scene.host.grows_at.set(Some((20, MEMORY_LIMIT_KIB + 1)));
-        scene.host.immortal.set(true);
-        let status = result(&scene, false);
-        assert!(status.starts_with("FAIL "), "{status}");
-        assert!(status.contains("still run"), "{status}");
-        assert!(scene.queue.root.join(HOLD).exists());
-        assert!(scene.request.path("children").exists());
-        let asked = scene.host.asked.borrow();
-        let scans = asked.iter().filter(|line| line.contains("--remerge-diff"));
-        assert_eq!(scans.count(), 1);
+        for too_late in [false, true] {
+            let scene = scene(false, "");
+            let lasts = if too_late { 100_000 } else { 90 };
+            scene.host.lasting.replace(vec![("rust-clippy", lasts)]);
+            if !too_late {
+                scene.host.grows_at.set(Some((20, MEMORY_LIMIT_KIB + 1)));
+            }
+            scene.host.immortal.set(true);
+            let status = result(&scene, false);
+            assert!(status.starts_with("FAIL "), "{status}");
+            assert!(status.contains("still run"), "{status}");
+            assert_eq!(status.contains("stopped after 15"), too_late, "{status}");
+            assert_eq!(scene.queue.root.join(HOLD).exists(), !too_late);
+            assert!(scene.request.path("children").exists());
+            let asked = scene.host.asked.borrow();
+            let scans = asked.iter().filter(|line| line.contains("--remerge-diff"));
+            assert_eq!(scans.count(), 1);
+        }
     }
 
     /// Edit the clone at `root` in the way `edit`.

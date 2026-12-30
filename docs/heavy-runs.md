@@ -61,7 +61,8 @@ from before this section: they would wait for the run, and the run for them.
 `make quick RUN='cargo test ...'` runs a command in a shared turn: up to four
 such commands and quick runs go together, and nothing else beside them. It
 shows the output of the command. The command keeps the caller's settings, but
-gets no credentials. `REPAIR=1` and `ASAP=1` go with it as with `make
+gets no credentials. It is stopped after 15 minutes: start what takes longer with `make
+heavy`. `REPAIR=1` and `ASAP=1` go with it as with `make
 validate-quick`. Run it as a background job: the wait can take many minutes.
 
 A single `cargo test`, without quotes or anything else of the shell, goes on from what

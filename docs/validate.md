@@ -34,7 +34,8 @@ nothing in there: an edit during a validation, also if it was taken back, ends i
 The folder takes about 15 GB. `make validate-clean` removes that of this clone, in a turn of
 the queue. The next validation builds from nothing then. When a clone is gone, the next
 validation of any clone removes its folder. The first pass in a folder removes
-`target/llvm-cov-target` of the clone, where older ones built.
+`target/llvm-cov-target` there and in the clone, where older ones built with coverage. So a
+branch from before that builds from nothing again.
 
 `TESTS=all` goes with `make validate`, `make validate-wait` and `make validate-quick`.
 A wait without it answers only for a run without it.
@@ -64,7 +65,7 @@ mistake in `deny.toml` are failures of the code.
 
 ## Why a quick run is not enough before a push
 
-- It has no policy scan, no shell harnesses, no coverage and no check of the dependencies.
+- It has no policy scan, no shell harnesses and no check of the dependencies.
   CI would find most of these faults only after the push.
 - It scans for no secrets. `make validate` does so before the commits are public.
 
@@ -78,22 +79,22 @@ Each step starts as soon as the steps it needs have passed, so most of them run
 at the same time:
 
 1. `gitleaks` over the commits that a push would add, and over the files.
-   Only the fetch of the crates and the removal of old profiles and compiler
-   state run beside it. Nothing else starts before it has passed.
+   Only the fetch of the crates and the removal of old compiler state run
+   beside it. Nothing else starts before it has passed.
 2. Every linter of CI, at CI's versions, with formatting. All of them run, so
    every lint problem shows at once.
 3. The fetch of the crates, that `Cargo.lock` is up to date, and the fetch of the
    advisories.
 4. Once the crates are there and the scans have passed, Clippy, and after the
-   removals one build for coverage. Once the advisories are there too, the
+   removal one build of all tests. Once the advisories are there too, the
    dependency policy.
 5. With that build, all at once: the policy scan, `agent-sync`, `contains-pins`,
    plugin and bootstrap validation, the shell harnesses, and the tests that
    were asked for with the doctests. The harness `test-prompt-text` is left out: it
    compiles and runs Rust tests that are among all tests.
-6. After the policy scan and the tests, the 88% limit with CI's exclusions. The
-   report counts only programs from this build. Cargo keeps earlier build
-   artifacts and reuses them when their inputs match.
+
+It measures no coverage, and there is no option for it. GitHub's `rust-coverage` does,
+before a merge.
 
 The list goes from cheap to dear. A failure stands in `progress` at once. It ends
 the steps that come after it in the list, and starts none of them. Those before
@@ -101,12 +102,12 @@ it go on, since the first failed step of the list is the one that counts: so the
 same code fails in the same step each time, whatever ends first. A step that was
 ended so is not named as failed.
 
-Two steps that run at the same time write no file of the other, but for coverage
-profiles, which LLVM locks. Clippy and the coverage build have a build directory
-each, and both compile incrementally. The compiler state of the coverage build
-takes about 5 GB. Before each build, what was written last is kept up to 10,000 MiB,
+Two steps that run at the same time write no file of the other. Clippy and the build of
+the tests have a build directory each, and both compile incrementally. The build of the
+tests is in `target/all-features`. Its compiler state takes
+about 5 GB. Before each build, what was written last is kept up to 10,000 MiB,
 and the rest is removed. The build then adds its own.
-rustc reads and checks larch's own crates with 8 threads in the coverage build and in the
+rustc reads and checks larch's own crates with 8 threads in this build and in the
 build of `make validate-quick`. This is an unstable part of rustc, as in CI. So such a
 call of the compiler ends after 240 s, and a failed build is repeated without it. `FRONT_END_THREADS`
 in `checks.rs` turns it off. Both builds keep their output apart from that of a plain
@@ -174,8 +175,7 @@ remote.
 
 GitHub runs all tests for each pull request that changes more than documentation,
 and after its merge. A Mac leaves out the slowest, those that take more than about
-0.22 s of processor time there. A few of them stay, since they alone cover much
-code: the 88% limit holds here too.
+0.22 s of processor time there. A few of them stay, since they alone run much code.
 
 `crates/larch-validate/test-sets.tsv` is the one place of these marks. A line has
 the program (Cargo's package and target), the full name of the test, `github` or
@@ -233,12 +233,12 @@ No Mac tests:
 - The whole suite with each test in a process of its own, as `cargo nextest` runs
   it. `make validate` uses `cargo test`, where the tests of a program share a
   process. CI's `nextest` is on Linux.
-- The whole suite in a build without coverage, or with default features.
-  `make validate` measures coverage and turns all features on.
+- The whole suite with default features. `make validate` turns all features on.
+- The coverage of the code that only a Mac compiles. GitHub measures its own on Linux.
 
 ## The receipt
 
-A receipt is the ref `refs/larch-validated/v1-<tests>/<tree id>` on `origin`, which
+A receipt is the ref `refs/larch-validated/v2-<tests>/<tree id>` on `origin`, which
 points at the validated commit. `<tests>` is `mac` or `all`, as `TESTS` was. GitHub accepts, lists and deletes such refs,
 and they start no workflow. It is pushed after the folder was found unchanged
 and is then read back.
@@ -257,13 +257,17 @@ A receipt guards against forgetting, not against forging. See
 ## The check on a pull request
 
 The workflow `receipt-check` looks for the receipt of a pull request's head and
-reports the nine required checks that aren't secret scans, through GitHub's
-checks API. Only a receipt of all tests counts. A branch from before #10286 pushes
+reports eight required checks through GitHub's checks API: all but the two secret scans
+and `rust-coverage`. Only a receipt of all tests counts. A branch from before #10286 pushes
 a receipt without `-all`, which counts no more: update the branch and validate it
 again. The job is started by hand or by
 `make validate TESTS=all PR=<number>`, on `main`, with the number
 of the pull request, its head and the tip of `main`. It drops a request when one
 of them has changed.
+
+No receipt can stand for `rust-coverage`, since `make validate` measures no coverage, and
+one with `v1` in its name, from when it did, counts no more. That
+check stays required, and only GitHub's own job gives it.
 
 A missing receipt is reported nowhere, so the checks stay missing and nobody
 starts to repair code that nothing is wrong with.
@@ -288,7 +292,7 @@ A branch need not be up to date with `main`, so checks that were given would sta
 good at an unchanged head after `main` got another validation. Each push to
 `main` therefore starts the job `receipt-recall` of the `CI` workflow. Where a
 receipt gives the checks and `main` now asks for an update, it sets
-`rust-coverage` back to waiting, which blocks the merge and starts no fixer. It
+`rust-gate` back to waiting, which blocks the merge and starts no fixer. It
 leaves every other pull request alone. The job tries three times. If one is left,
 it names it and fails, so the `CI` run of `main` is red, and the next push tries
 again. One can be left when CI ran more than once at the head, see below. A
@@ -296,16 +300,16 @@ branch update helps too, since the new head has no checks.
 
 Until that job is done, such a pull request can still merge. The job took 22 s
 in its first run, once it had a runner. The check looks at `main` again right
-before it gives the last of the nine, `rust-coverage`, and right after. If its
+before it gives the last of the eight, `rust-gate`, and right after. If its
 runner dies between these two, an outdated check can stay until the next push.
 The result is then the same as if it had merged just before the push. The full
 run after the merge covers it, on Linux.
 
-`.github/pull-request-checks` on `main` says who gives the nine checks: `ci`, its
+`.github/pull-request-checks` on `main` says who gives the eight checks: `ci`, its
 own jobs, or `receipt`, this check. Only `main`'s copy counts, so no branch can
 choose. While it says `ci`, the answer is only recorded in the workflow's run,
 except for branches that start with `receipt-proof/`. There the check reports, for
-a receipt alone; CI's own jobs give the nine as well while the branch has them.
+a receipt alone; CI's own jobs give them as well while the branch has them.
 
 GitHub gives reported checks to the oldest CI run of a head, and only those in
 the newest run count. CI runs again at the same head after a
@@ -322,9 +326,11 @@ that holds the checks (`gh run delete`), and start the check again.
   one.
 - `make validate` passed three times in a row without a false failure.
 - The switch can be reverted without a person and without a bypass.
-- No job of the nine names is left on a pull request, not even skipped, since
+- `rust-coverage` still runs on each pull request, and blocks a merge when it fails or is
+  missing. The switch to receipts can't replace it.
+- No job of the eight names is left on a pull request, not even skipped, since
   GitHub lets a required check that was skipped pass.
-- CI can't run twice at one head, or the nine come in another way.
+- CI can't run twice at one head, or the eight come in another way.
 - What CI's jobs check and `make validate` doesn't still runs after each merge.
 
 These can follow, since each ends in a missing check, which blocks a merge: eight

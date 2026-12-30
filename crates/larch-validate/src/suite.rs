@@ -1,4 +1,4 @@
-//! The test programs of the coverage build, which `run.rs` runs side by side.
+//! The test programs of a build, which `run.rs` runs side by side.
 //!
 //! `cargo test` runs one after another, and two of them take most of the time:
 //! one computes, the other waits for what it starts. Several `cargo test` at
@@ -14,7 +14,7 @@ use std::io::{self, Write as _};
 use std::os::unix::ffi::OsStringExt;
 use std::path::Path;
 
-use crate::checks::{counted, own_compiler};
+use crate::checks::{from_build, own_compiler};
 use crate::host::{Kind, Step};
 use crate::pins::TEST_THREADS;
 use crate::sets::{Mark, skipping};
@@ -83,33 +83,24 @@ const LONGEST: [&str; 3] = [
     "larch-adapters/integration",
 ];
 
-/// What Cargo, rustup and cargo-llvm-cov set for a test program: paths, names
+/// What Cargo and rustup set for a test program: paths, names
 /// and how to build. Only these are passed on by the recorder. All else a program
 /// gets from the worker, as every step does. So no token gets into the list. It
 /// names each one, since a prefix would let in what nobody has thought of.
-const SETTINGS: [&str; 22] = [
+const SETTINGS: [&str; 13] = [
     "CARGO",
     "CARGO_BIN_EXE_larch",
     "CARGO_HOME",
     "CARGO_INCREMENTAL",
-    "CARGO_LLVM_COV",
-    "CARGO_LLVM_COV_BUILD_DIR",
-    "CARGO_LLVM_COV_TARGET_DIR",
     "CARGO_MANIFEST_DIR",
     "CARGO_MANIFEST_PATH",
     PACKAGE,
     "CARGO_PROFILE_TEST_DEBUG",
     "CARGO_PROFILE_TEST_OPT_LEVEL",
     "CARGO_TARGET_DIR",
-    "LLVM_PROFILE_FILE",
-    "LLVM_PROFILE_FILE_NAME",
     "PATH",
-    "RUSTC_WRAPPER",
     "RUSTUP_HOME",
     "RUSTUP_TOOLCHAIN",
-    "__CARGO_LLVM_COV_RUSTC_WRAPPER",
-    "__CARGO_LLVM_COV_RUSTC_WRAPPER_CRATE_NAMES",
-    "__CARGO_LLVM_COV_RUSTC_WRAPPER_RUSTFLAGS",
 ];
 const PACKAGE: &str = "CARGO_PKG_NAME";
 
@@ -130,9 +121,9 @@ impl From<String> for Unlisted {
 
 pub struct Suite<'a> {
     pub root: &'a Path,
-    /// Those of a quick run, which counts no coverage. Else all are tested.
+    /// Those of a quick run. Else all are tested.
     pub packages: Option<&'a [&'a str]>,
-    /// What Cargo said about the build, see `REPORT_OF_ONE_BUILD`.
+    /// What Cargo said about the build.
     pub built: &'a Path,
     /// How many places the programs share. No program runs more tests at a time.
     pub threads: u32,
@@ -442,7 +433,7 @@ impl Suite<'_> {
         };
         let name = "doctests";
         let step = match self.packages {
-            None => counted(name, self.root, &argv),
+            None => from_build(name, self.root, &argv),
             Some(_) => Step::new(name, self.root, &argv),
         };
         Some(step.of_kind(kind))
@@ -543,7 +534,7 @@ mod tests {
             let package = name.split('/').next().expect("a package");
             let env = [
                 ("CARGO_PKG_NAME", package),
-                ("LLVM_PROFILE_FILE", "/clone/%4m.profraw"),
+                ("CARGO_INCREMENTAL", "1"),
                 ("LARCH_GH_TOKEN", TOKEN),
                 ("CARGO_REGISTRY_TOKEN", TOKEN),
                 ("CARGO_PKG_TOKEN", TOKEN),
@@ -632,7 +623,7 @@ mod tests {
         let pair = |name: &str, value: &str| (name.to_owned(), value.to_owned());
         let env = [
             pair("CARGO_PKG_NAME", "larch-cli"),
-            pair("LLVM_PROFILE_FILE", "/clone/%4m.profraw"),
+            pair("CARGO_INCREMENTAL", "1"),
         ];
         assert_eq!(steps[1].env, env);
         let doctests = steps[0].argv.join(" ");

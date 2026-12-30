@@ -1121,7 +1121,7 @@ fn a_registry_that_fails_after_its_update_is_not_taken_for_empty() {
         assert!(!said.contains("plugin install larch"), "{flag}: {said}");
         let warned = warnings(&said);
         assert!(warned.iter().any(|line| line.contains("not a regular file")), "{flag}: {said}");
-        assert!(warned.iter().any(|line| line.contains("executable was not found")), "{flag}: {said}");
+        assert!(warned.iter().any(|line| line.contains("bin/larch, was not found")), "{flag}: {said}");
         assert_eq!(warned.len(), 4, "{said}");
         if flag == "damage_rows_after_update" {
             let named = "not readable in the plugin list";
@@ -1152,9 +1152,9 @@ fn an_install_for_the_home_directory_is_named_with_its_repair() {
 fn the_registry_of_another_account_is_upgraded_and_nothing_in_it_is_run() {
     for (state, warned) in [
         ("whole", ""),
-        ("no-executable", "larch's executable was not found as a regular file in "),
-        ("linked-executable", "larch's executable was not found as a regular file in "),
-        ("fail-late", "larch's executable was not found as a regular file in "),
+        ("no-executable", "larch's executable, bin/larch, was not found"),
+        ("linked-executable", "larch's executable, bin/larch, was not found"),
+        ("fail-late", "larch's executable, bin/larch, was not found"),
         ("unmoved", "the update did not move it"),
         ("legacy", "its marketplace larch-local is not https://"),
     ] {
@@ -1211,6 +1211,10 @@ fn the_registry_of_another_account_is_upgraded_and_nothing_in_it_is_run() {
         assert_eq!(failed.len(), if state == "fail-late" { 2 } else { 0 }, "{state}: {said}");
         assert_eq!(others.is_empty(), warned.is_empty(), "{state}: {said}");
         assert!(others.iter().all(|line| line.contains(warned)), "{state}: {said}");
+        // The docs use the directory named here as the root of the bootstrap.
+        let named = format!("in the release directory {}. Until", root.display());
+        let is_named = others.iter().any(|line| line.contains(&named));
+        assert_eq!(is_named, warned.contains("bin/larch"), "{state}: {said}");
         assert!(said.contains("user scope, in the plugin registry of "), "{said}");
         let stays = ["legacy", "unmoved"].contains(&state);
         let version = if stays { "1.0.0" } else { "2.0.0" };

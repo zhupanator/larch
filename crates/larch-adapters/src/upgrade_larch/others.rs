@@ -649,7 +649,7 @@ impl Others {
         }
         // The bootstrap checks the directory that it is started for.
         self.warnings.push(format!(
-            "larch's executable was not found as a regular file in {}/bin. Until it is there, larch's hooks refuse edits and commands where the plugin registry of {} is used. See Every other install in docs/installation-and-setup.md for the command.",
+            "larch's executable, bin/larch, was not found as a regular file in the release directory {}. Until it is there, larch's hooks refuse edits and commands where the plugin registry of {} is used. See Every other install in docs/installation-and-setup.md for the command.",
             root.display(),
             config.display()
         ));

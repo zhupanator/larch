@@ -1031,7 +1031,8 @@ safe pull-request override because it can only force that same full path.
 ### Validation receipts
 
 `make validate` checks a commit on a developer's Mac and pushes the ref
-`refs/larch-validated/v1/<tree id>`. The receipt guards against forgetting a
+`refs/larch-validated/v1-<tests>/<tree id>`, which names the tests that ran. Only
+a receipt of all tests, `v1-all`, can answer for a pull request. The receipt guards against forgetting a
 check, not against forging one: anyone who can push to the repository can write
 such a ref for any tree. It is no evidence against a malicious author, and no
 reader may treat it as such.

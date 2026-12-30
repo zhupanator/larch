@@ -155,14 +155,17 @@ VALIDATE_PINS := crates/larch-validate/src/pins.rs .github/workflows/requirement
 VALIDATE_TOOLS = $(HOME)/.cache/larch-validate/tools/$$(cat $(VALIDATE_PINS) | cksum | cut -d' ' -f1)
 VALIDATE_RUN = LARCH_VALIDATE_TOOLS="$(VALIDATE_TOOLS)" PATH="$(VALIDATE_TOOLS)/bin:$$PATH" $(VALIDATE_DRIVER)
 
-$(VALIDATE_DRIVER): $(wildcard crates/larch-validate/src/*.rs) crates/larch-core/src/credential_names.rs crates/larch-core/data/credential-names.mk rust-toolchain.toml
+# TESTS=all takes the tests too that are left to GitHub.
+VALIDATE_TESTS = $(if $(TESTS),--tests $(TESTS))
+
+$(VALIDATE_DRIVER): $(wildcard crates/larch-validate/src/*.rs) crates/larch-validate/test-sets.tsv crates/larch-core/src/credential_names.rs crates/larch-core/data/credential-names.mk rust-toolchain.toml
 	@mkdir -p target/validate
 	@rustc --edition=2024 --crate-name larch_validate crates/larch-validate/src/main.rs -o $(VALIDATE_DRIVER).$$PPID && mv $(VALIDATE_DRIVER).$$PPID $(VALIDATE_DRIVER)
 
 # Start in the background, or join an equal request. ARGS takes `--measure`,
 # `--threads N` and `--progress DIR`.
 validate: $(VALIDATE_DRIVER)
-	@$(VALIDATE_RUN) start $(if $(PR),--pr $(PR)) $(ARGS)
+	@$(VALIDATE_RUN) start $(if $(PR),--pr $(PR)) $(VALIDATE_TESTS) $(ARGS)
 
 # A branch from before #10056 took the watcher of pull requests out still starts
 # its supervisor, which runs this target of main every 30 s and never ends by
@@ -179,14 +182,14 @@ validate-watch-worker:
 	fi
 
 validate-wait: $(VALIDATE_DRIVER)
-	@$(VALIDATE_RUN) wait
+	@$(VALIDATE_RUN) wait $(VALIDATE_TESTS)
 
 validate-tools: $(VALIDATE_DRIVER)
 	@$(VALIDATE_RUN) tools
 
 # For use while working. It gives no receipt.
 validate-quick: $(VALIDATE_DRIVER)
-	@$(VALIDATE_RUN) quick
+	@$(VALIDATE_RUN) quick $(VALIDATE_TESTS)
 
 # THE way to start a whole test binary, a suite or a loop of runs on a Mac
 # (docs/heavy-runs.md): NAME=unit RUN='cargo test ...', and LIMIT=<seconds> to

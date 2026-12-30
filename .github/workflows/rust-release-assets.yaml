@@ -1,14 +1,19 @@
 name: Rust release assets
 
 # `larch release build-assets` compiles the macOS archive on the
-# operator's Mac, uploads it to the draft Release, and dispatches this workflow
-# at the tag. The workflow never compiles the shipped executable. It accepts
-# only the archive whose digest the dispatch names, then attests it.
+# operator's Mac, dispatches this workflow at the tag, and then uploads the
+# archive to the draft Release. The workflow never compiles the shipped
+# executable. It waits for the archive whose digest the dispatch names, accepts
+# only that one, then attests it.
 on:
   workflow_dispatch:
     inputs:
       fragment:
-        description: Metadata fragment that names the uploaded archive and its SHA-256 digest
+        description: Metadata fragment that names the archive and its SHA-256 digest
+        required: true
+        type: string
+      release-id:
+        description: Database id of the draft Release that gets the archive
         required: true
         type: string
       validator:
@@ -79,16 +84,36 @@ jobs:
             --tag "$GITHUB_REF_NAME" \
             --source-commit "$GITHUB_SHA" \
             --verify-checkout >> "$GITHUB_OUTPUT"
-      - name: Download the archive from the draft Release
+      # The upload began when this run did. An archive with another digest belongs
+      # to another attempt, and is left alone.
+      - name: Wait for the archive in the draft Release and download it
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.identity.outputs.VERSION }}
           FRAGMENT: ${{ inputs.fragment }}
+          RELEASE_ID: ${{ inputs.release-id }}
         run: |
           set -euo pipefail
-          test "$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" = "true"
+          [[ "$RELEASE_ID" =~ ^[1-9][0-9]*$ ]]
           asset="larch-v$VERSION-aarch64-apple-darwin"
+          digest="sha256:$(jq -er '.asset.sha256 | select(test("^[0-9a-f]{64}$"))' <<<"$FRAGMENT")"
+          asset_id=""
+          for (( poll = 0; poll < 200; poll++ )); do
+            if release_state="$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json databaseId,isDraft,isImmutable,tagName)"; then
+              jq -e --argjson id "$RELEASE_ID" --arg tag "$GITHUB_REF_NAME" \
+                '.databaseId == $id and .isDraft and (.isImmutable | not) and .tagName == $tag' <<<"$release_state" >/dev/null
+              asset_id="$(gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" \
+                | jq -r --arg name "$asset.tar.gz" --arg digest "$digest" \
+                  '.assets[] | select(.name == $name and .state == "uploaded" and .digest == $digest) | .id')" || asset_id=""
+              if [ -n "$asset_id" ]; then break; fi
+            fi
+            sleep 3
+          done
+          if [ -z "$asset_id" ]; then
+            echo "::error::the draft Release got no archive with the digest $digest"
+            exit 1
+          fi
           mkdir incoming
           gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --pattern "$asset.tar.gz" --dir incoming
           printf '%s' "$FRAGMENT" > "incoming/$asset.asset.json"
@@ -133,28 +158,31 @@ jobs:
             --asset-dir "$GITHUB_WORKSPACE/dist" \
             --license "$GITHUB_WORKSPACE/LICENSE" \
             --verify-attestations
-      - name: Upload the validated set to the draft Release
+      - name: Upload the manifest and checksums to the draft Release
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.identity.outputs.VERSION }}
+          RELEASE_ID: ${{ inputs.release-id }}
         run: |
           set -euo pipefail
-          release_state="$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json databaseId,isDraft,isImmutable,tagName)"
-          release_id="$(jq -r '.databaseId' <<<"$release_state")"
-          [[ "$release_id" =~ ^[1-9][0-9]*$ ]]
-          test "$(jq -r '.isDraft' <<<"$release_state")" = "true"
-          test "$(jq -r '.isImmutable' <<<"$release_state")" = "false"
-          test "$(jq -r '.tagName' <<<"$release_state")" = "$GITHUB_REF_NAME"
-          release_assets=(
-            "dist/larch-v$VERSION-aarch64-apple-darwin.tar.gz"
-            "dist/larch-v$VERSION-manifest.json"
-            "dist/larch-v$VERSION-SHA256SUMS"
-          )
-          gh release upload "$GITHUB_REF_NAME" "${release_assets[@]}" --repo "$GITHUB_REPOSITORY" --clobber
-          remote_names="$(gh api "repos/$GITHUB_REPOSITORY/releases/$release_id" --jq '.assets | map(select(.state == "uploaded" and (.digest | startswith("sha256:")))) | map(.name) | sort | .[]')"
-          local_names="$(printf '%s\n' "${release_assets[@]##*/}" | sort)"
-          test "$remote_names" = "$local_names"
+          # The archive stays as the Mac uploaded it: a run that wrote it again could
+          # replace the archive of a later attempt.
+          archive="larch-v$VERSION-aarch64-apple-darwin.tar.gz"
+          signed="$(cd dist && shasum -a 256 -- * | awk '{ print $2, "uploaded sha256:" $1 }' | LC_ALL=C sort)"
+          draft_assets() {
+            gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" \
+              | jq -er '.assets[] | "\(.name) \(.state) \(.digest)"' | LC_ALL=C sort
+          }
+          gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json databaseId,isDraft,isImmutable,tagName \
+            | jq -e --argjson id "$RELEASE_ID" --arg tag "$GITHUB_REF_NAME" \
+              '.databaseId == $id and .isDraft and (.isImmutable | not) and .tagName == $tag' >/dev/null
+          before="$(draft_assets)"
+          test "$(grep -F "$archive " <<<"$before")" = "$(grep -F "$archive " <<<"$signed")"
+          gh release upload "$GITHUB_REF_NAME" "dist/larch-v$VERSION-manifest.json" "dist/larch-v$VERSION-SHA256SUMS" \
+            --repo "$GITHUB_REPOSITORY" --clobber
+          after="$(draft_assets)"
+          test "$after" = "$signed"
       - name: Upload validated release asset set
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:

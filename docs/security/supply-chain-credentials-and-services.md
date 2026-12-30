@@ -404,8 +404,18 @@ signed it, so a failed upload does not cost a new build. A rerun uses it only fo
 the same version, tag, and tagged commit, after checking its size, digest,
 layout, and license again.
 
-The command then dispatches the workflow at the tag and passes the archive's
-metadata fragment, which names its SHA-256 digest. The workflow runs on a
+A release is made by one operator on one Mac. Nothing keeps two Macs from writing to
+the same draft; `release finish` refuses a mixed set, but only one that it sees.
+On the Mac only one `release build-assets` at a time runs with the same cache
+directory (`XDG_CACHE_HOME`, else the one of the account). It begins by cancelling
+the unfinished ones among the newest 100 runs for the tag, and waits until they
+have ended. Then it deletes what a broken upload left in the draft. After the build
+it dispatches the workflow at the tag, and uploads the archive to the draft while
+the job compiles. The dispatch passes the archive's metadata fragment, which names
+its SHA-256 digest, and the database id of the draft. GitHub answers with the id of
+the run, and the command follows only that run. When the upload fails, it cancels
+the run. A run that it could not end stops waiting by itself, and the next attempt
+cancels it. After the run the draft must still hold the signed archive. The workflow runs on a
 GitHub-hosted Linux runner, checks out the tagged commit, and repeats the
 version checks. It compiles its own validation executable, `larch-release-check`,
 from that commit. That program shares the code of its three checks with `larch
@@ -415,9 +425,14 @@ Its build skips optimization to save time, and it is never published. When the
 tag already has a signing run, `larch release build-assets` asks for `larch`
 itself, compiled in the same way, in place of the small program. The
 signing job restores no Actions cache, so no other run, ref, or job can supply
-code that it executes through one. It attests an archive only
-when the draft's copy matches that fragment exactly, so replacing the uploaded
-file alone cannot get it signed.
+code that it executes through one. It waits at most 200 rounds of reading
+the draft, 3 s apart, for an archive with that digest, and ignores any other. The draft
+of the tag must have the dispatched id. It
+attests an archive only when the draft's copy matches that fragment exactly, so
+replacing the uploaded file alone cannot get it signed. It writes only the
+manifest and the checksums to the draft, never the archive, so an old run cannot
+replace the archive of a later attempt. Before that write the draft must still hold
+the signed archive, and after it exactly the three signed files, by name, state and digest.
 
 An attestation therefore proves that larch's release workflow accepted this
 archive for this tag and commit. It does not prove that GitHub compiled it. The
@@ -1373,8 +1388,8 @@ operation and the clean-install coverage that holds the final boundary.
 The release boundary exposes typed methods for bounded listing, duplicate-safe
 tag selection, policy reads and writes, draft create and update, publish,
 upload, and bounded download. Draft validation binds version, PR head, tag,
-exact run, mutable draft, three assets, digests, `LICENSE`, and attestations before
-merge. Tags use the closed typed Git adapter. Callers use `scripts/larch.sh`
+source commit, mutable draft, three assets, digests, `LICENSE`, and attestations before
+publication. Tags use the closed typed Git adapter. Callers use `scripts/larch.sh`
 and the typed service boundaries, with no raw `gh`, raw Git, arbitrary HTTP,
 or fallback.
 Publication and installation stay with their owning callers.
@@ -1647,7 +1662,9 @@ paths only from validated typed inputs. Reads retry a bounded transient set
 within the overall deadline and cap pages, items, body bytes, strings, and JSON
 nesting. Rerun and dispatch mutations are serialized. They honor numeric
 `Retry-After` pacing before read-back and report an ambiguous outcome when the
-read-back cannot prove the mutation happened.
+read-back cannot prove the mutation happened. The dispatch of the signing workflow
+reads nothing back: GitHub's answer names the run, and without a clear answer the
+dispatch has failed. A cancellation is confirmed by the state of the run.
 
 The Rust-owned `ci status` and `ci wait` commands combine a typed pull-request
 REST read, the fixed merge-state GraphQL query, typed check runs, a typed

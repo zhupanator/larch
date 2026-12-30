@@ -428,13 +428,22 @@ pub fn lock(root: &Path) -> Result<Option<HeldFile>, String> {
     let limit = tests::LOCK_LIMIT.get().unwrap_or(LOCK_WAIT);
     #[cfg(not(test))]
     let limit = LOCK_WAIT;
-    lock_within(root, limit)
+    lock_within(root, "lock", limit)
+}
+
+/// Take the lock of the one attempt that may write to a draft from this Mac.
+///
+/// # Errors
+/// Fails while another attempt holds it.
+pub fn lock_attempt(root: &Path) -> Result<HeldFile, String> {
+    lock_within(root, "attempt-lock", Duration::ZERO)?
+        .ok_or_else(|| "another release build-assets is still running on this Mac".to_owned())
 }
 
 /// Try to lock `root` until `limit` has passed, and at least once.
-fn lock_within(root: &Path, limit: Duration) -> Result<Option<HeldFile>, String> {
+fn lock_within(root: &Path, name: &str, limit: Duration) -> Result<Option<HeldFile>, String> {
     require_private(root)?;
-    let path = root.join("lock");
+    let path = root.join(name);
     let mut file = fs::OpenOptions::new()
         .create(true)
         .write(true)
@@ -526,7 +535,7 @@ pub fn discard_finished(
     worktrees: &Worktrees<'_>,
     tagged: &str,
 ) -> Result<(), String> {
-    let _lock = lock_within(root, Duration::ZERO)?
+    let _lock = lock_within(root, "lock", Duration::ZERO)?
         .ok_or_else(|| "another process is using it".to_owned())?;
     for directory in builds(root)? {
         let ready = directory.join(READY);
@@ -770,6 +779,16 @@ pub mod tests {
         fs::metadata(path)
             .and_then(|metadata| metadata.modified())
             .expect("modification time")
+    }
+
+    #[test]
+    fn two_attempts_at_once_are_refused() {
+        let directory = RunFolder::new();
+        let root = directory.path().join("root");
+        let first = lock_attempt(&root).expect("the first attempt");
+        lock_attempt(&root).expect_err("the second attempt");
+        drop(first);
+        lock_attempt(&root).expect("the next attempt");
     }
 
     #[test]

@@ -53,7 +53,7 @@ saving it. This prevents either a false publisher miss from requesting an
 artifact that a cache-hit validation run correctly did not stage or a
 path-distinct save that validation cannot restore.
 The `CI` workflow handles pull requests, merge groups, and manual diagnosis,
-and checks each push to `main` once more through
+and checks each push to `main` once more, with its Rust test jobs and through
 `.github/workflows/after-merge.yaml`. It is read-only for production caches. A
 push to `main` also runs
 `.github/workflows/main-cache-publication.yaml`, whose admission job refuses

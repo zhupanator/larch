@@ -14,7 +14,7 @@ use std::io::{self, Write as _};
 use std::os::unix::ffi::OsStringExt;
 use std::path::Path;
 
-use crate::checks::counted;
+use crate::checks::{counted, own_compiler};
 use crate::host::{Kind, Step};
 use crate::pins::TEST_THREADS;
 use crate::sets::{Mark, skipping};
@@ -388,7 +388,9 @@ impl Suite<'_> {
         programs.sort_by_key(|program| need(&program.name).0);
         let mut doctests = LIST[..6].to_vec();
         let threads = small.to_string();
-        doctests.extend(["--doc", "--", "--test-threads", &threads]);
+        // With another compiler Cargo would build the crates of larch again.
+        let [config, own] = &own_compiler();
+        doctests.extend([config, own, "--doc", "--", "--test-threads", &threads]);
         // Each crate has its own count of them.
         let kind = Kind::Tests {
             places: small,
@@ -586,7 +588,8 @@ mod tests {
         ];
         assert_eq!(steps[0].env, env);
         let doctests = steps[5].argv.join(" ");
-        assert!(doctests.ends_with("--no-fail-fast --doc -- --test-threads 4"));
+        let own = own_compiler().join(" ");
+        assert!(doctests.ends_with(&format!("--no-fail-fast {own} --doc -- --test-threads 4")));
         assert!(!doctests.contains("runner"), "a doctest is started");
         // The runner cleans nothing beside the tests.
         let mark = home.path().join("target/test-home");

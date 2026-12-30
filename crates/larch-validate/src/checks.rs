@@ -170,6 +170,113 @@ fn coverage_settings(root: &Path) -> [(String, String); 5] {
     ]
 }
 
+/// How many threads the front end of rustc gets, in the builds of the tests alone. 0 turns
+/// this off. It is the one switch.
+const FRONT_END_THREADS: u32 = 8;
+
+/// The arguments by which Cargo starts another program in the place of rustc, for the
+/// crates of larch. Cargo takes what comes from another path for another build. So this
+/// one and a plain `cargo test` keep their output side by side. If they shared it, each
+/// would throw the other's compiler state away, since the options are different.
+/// As a variable of the environment it would reach the tests, and what they build.
+pub fn own_compiler() -> [String; 2] {
+    let program = compiler(FRONT_END_THREADS);
+    let setting = format!("build.rustc-workspace-wrapper='{program}'");
+    ["--config".to_owned(), setting]
+}
+
+fn compiler(threads: u32) -> String {
+    format!("target/validate/rustc-{threads}")
+}
+
+/// `argv`, which builds with `own_compiler`, with the threads. They are an unstable part
+/// of rustc, like in CI. So the compiler gets a time limit, and a build that failed is
+/// done as usual. That one goes on from the same path, so it repeats what failed and what
+/// needs it, and nothing else. No feature that is unstable, or was, gets through. Look
+/// here when the toolchain changes.
+pub fn in_parallel(name: &str, root: &Path, argv: &[&str]) -> Step {
+    with_threads(FRONT_END_THREADS, name, root, argv)
+}
+
+fn with_threads(threads: u32, name: &str, root: &Path, argv: &[&str]) -> Step {
+    // Up to four commands of one clone can build side by side, so the program is always the
+    // same, and is renamed into its place. It is rustc as usual, but for a build that asks
+    // for the threads: so a later step can't fail by them either.
+    let script = r#"own="$1"; threads="$2"; shift 2
+    mkdir -p "${own%/*}"
+    {
+        echo '#!/bin/sh'
+        [ "$threads" = 0 ] || {
+            echo '[ -z "$LARCH_RUSTC_THREADS" ] ||'
+            echo '    RUSTC_BOOTSTRAP=1 exec perl -e "alarm shift; exec @ARGV or exit 126" 240 "$@" \'
+            echo "    -Zthreads=$threads -Zallow-features= -Fstable-features"
+        }
+        echo 'exec "$@"'
+    } > "$own.$$"
+    chmod +x "$own.$$"
+    mv -f "$own.$$" "$own"
+    unset LARCH_RUSTC_THREADS
+    [ "$threads" != 0 ] || exec "$@"
+    if LARCH_RUSTC_THREADS=1 "$@"; then exit 0; fi
+    echo "the build failed with $threads threads; now as usual" >&2
+    exec "$@""#;
+    let (own, threads) = (compiler(threads), threads.to_string());
+    let mut whole = vec!["sh", "-ec", script, "compile", &own, &threads];
+    whole.extend_from_slice(argv);
+    Step::new(name, root, &whole)
+}
+
+/// The command of `make quick`, if it is one `cargo test` without anything of the shell:
+/// built with the threads, so that it goes on from what `make validate-quick` has built.
+/// The tests run once, whichever way the build passed.
+pub fn quick_test(root: &Path, argv: &[&str]) -> Option<Step> {
+    let ["sh", "-c", command] = argv else {
+        return None;
+    };
+    let plain = |letter: char| letter.is_ascii_alphanumeric() || " -_=:/.,+".contains(letter);
+    let words: Vec<&str> = command.split(' ').filter(|word| !word.is_empty()).collect();
+    let end = words.iter().position(|word| *word == "--");
+    let (cargo, tests) = words.split_at(end.unwrap_or(words.len()));
+    // Not `--doc`, since Cargo builds no doctest by itself, nor a release build, which
+    // stays as it is.
+    let known = [
+        "-p",
+        "-q",
+        "--all-features",
+        "--bin",
+        "--features",
+        "--lib",
+        "--locked",
+        "--no-fail-fast",
+        "--package",
+        "--quiet",
+        "--test",
+        "--tests",
+        "--workspace",
+    ];
+    let known = |word: &&str| {
+        let name = word.split('=').next().unwrap_or_default();
+        !word.starts_with('-') || known.contains(&name)
+    };
+    if !command.chars().all(plain)
+        || !cargo.starts_with(&["cargo", "test"])
+        || !cargo.iter().all(known)
+    {
+        return None;
+    }
+    let own = own_compiler();
+    let own = own.each_ref().map(String::as_str);
+    let build = in_parallel("build", root, &[cargo, &own, &["--no-run"]].concat());
+    let script = format!(
+        "config=\"$1\"; own=\"$2\"; shift 2; \"$@\" && exec {} \"$config\" \"$own\" {}",
+        cargo.join(" "),
+        tests.join(" "),
+    );
+    let mut whole = vec!["sh", "-c", &script, "test", own[0], own[1]];
+    whole.extend(build.argv.iter().map(String::as_str));
+    Some(Step::new("command", root, &whole))
+}
+
 /// How much compiler state of the coverage build is kept, in MiB, before a build
 /// adds its own. One build of larch has 4,800.
 const COMPILER_STATE_MIB: u64 = 10_000;
@@ -274,7 +381,7 @@ fn instrumented(places: &Places) -> Vec<Step> {
     // The new file shares its blocks with the old one where the disk can do so.
     // Cargo names the programs of this build in `$2`, for the coverage report.
     let build = "cargo test --workspace --all-features --locked --no-run \
-             --message-format=json-render-diagnostics > \"$2\"
+             \"$3\" \"$4\" --message-format=json-render-diagnostics > \"$2\"
          mkdir -p \"${1%/*}\"; rm -f \"$1\"; built=target/llvm-cov-target/debug/larch
          cp -c \"$built\" \"$1\" 2>/dev/null || cp \"$built\" \"$1\"";
     let plugin = places.request.join("plugin").display().to_string();
@@ -306,6 +413,17 @@ fn instrumented(places: &Places) -> Vec<Step> {
             .with_env(&uncounted)
             .after(&["build"])
     };
+    let [config, wrapper] = &own_compiler();
+    let mut list = suite::LIST.to_vec();
+    list.extend([config.as_str(), wrapper]);
+    let compile = in_parallel(
+        "build",
+        root,
+        &[
+            "sh", "-ec", build, "build", &larch, &programs, config, wrapper,
+        ],
+    );
+    let compile: Vec<&str> = compile.argv.iter().map(String::as_str).collect();
     vec![
         // Thousands of folders of ended test runs can take over a minute to
         // delete. It starts beside the build, and no test waits for it.
@@ -322,7 +440,7 @@ fn instrumented(places: &Places) -> Vec<Step> {
             .with_env(&[pair("CARGO_LLVM_COV_TARGET_DIR", &target)])
             .after(&FETCHES[..1]),
         old_compiler_state(root, COMPILER_STATE_MIB).after(&FETCHES[..1]),
-        counted("build", root, &["sh", "-ec", build, "build", &larch, &programs])
+        counted("build", root, &compile)
             .after(&["old-profiles", "old-compiler-state"]),
         counted("policy-scan", root, &["scripts/larch.sh", "lint", "all"])
             .with_env(&runtime)
@@ -353,7 +471,7 @@ fn instrumented(places: &Places) -> Vec<Step> {
             "through_make -k -o test-prompt-text test-harnesses HARNESS_LARCH=\"$LARCH_BINARY\"",
         ),
         // It names the test programs, which then run in its place.
-        counted(TESTS, root, &suite::LIST).of_kind(Kind::Lists)
+        counted(TESTS, root, &list).of_kind(Kind::Lists)
         // Some tests depend on time, so nothing compiles beside them.
         .after(&["clippy", "build"]),
         Step::new(
@@ -563,6 +681,82 @@ esac
             assert_eq!(run("lost-profiles", ""), Some(1), "{directory}");
             assert_eq!(run("old-profiles", ""), Some(0));
             assert_eq!(profile.exists(), !goes, "{directory}");
+        }
+    }
+
+    /// A build that fails with the threads passes without them, and one that fails
+    /// without them too has failed.
+    #[test]
+    fn a_build_that_fails_with_the_threads_is_repeated_without_them() {
+        let _alone = starts();
+        let home = tempfile::Builder::new().prefix("a b").tempdir();
+        let home = home.expect("home");
+        let rustc = home.path().join("compiler");
+        let with = "a b -Zthreads=8 -Zallow-features= -Fstable-features 1\n";
+        let both = format!("{with}a b \n");
+        for (threads, body, code, calls) in [
+            (8, "", 0, with),
+            (8, "[ \"$#\" = 1 ] || kill -9 $$", 0, &both),
+            (8, "exit 5", 5, &both),
+            (0, "exit 5", 5, "a b \n"),
+        ] {
+            let told = home.path().join("calls");
+            let _ = fs::remove_file(&told);
+            let script = "#!/bin/sh\necho \"$* $RUSTC_BOOTSTRAP\" >> \"${0%/*}/calls\"\n";
+            fs::write(&rustc, format!("{script}{body}\n")).expect("a compiler");
+            fs::set_permissions(&rustc, fs::Permissions::from_mode(0o755)).expect("mode");
+            // As Cargo does it: the program gets the compiler and its arguments.
+            let (own, rustc) = (compiler(threads), rustc.display().to_string());
+            let step = with_threads(threads, "build", home.path(), &[&own, &rustc, "a b"]);
+            let step = step.with_env(&[pair("RUSTC_BOOTSTRAP", "")]);
+            assert_eq!(ended(&step), Some(code), "{threads} {body}");
+            assert_eq!(fs::read_to_string(&told).expect("calls"), calls);
+        }
+    }
+
+    #[test]
+    fn a_cargo_test_of_make_quick_is_built_first_and_any_other_command_is_left_alone() {
+        let _alone = starts();
+        let home = tempfile::tempdir().expect("home");
+        let asked = |command: &str| quick_test(home.path(), &["sh", "-c", command]);
+        for other in [
+            "cargo build",
+            "cargo test --release",
+            "cargo test -qr",
+            "cargo test --config=build.jobs=1",
+            "cargo test --profile=x",
+            "cargo test --doc",
+            "cargo test a; cargo test b",
+            "X=1 cargo test a",
+            "cargo test 'a b'",
+        ] {
+            assert_eq!(asked(other), None, "{other}");
+        }
+        assert_eq!(quick_test(home.path(), &["cargo", "test"]), None);
+
+        let cargo = home.path().join("cargo");
+        let path = std::env::var("PATH").expect("a path");
+        let path = format!("{}:{path}", home.path().display());
+        let own = own_compiler().join(" ");
+        let build = format!("test -p a b {own} --no-run\n");
+        let tests = format!("test -p a b {own} -- --exact\n");
+        let again = if FRONT_END_THREADS > 0 { &build } else { "" };
+        for (body, code, calls) in [
+            (
+                "case $* in *--exact) exit 7 ;; esac",
+                7,
+                format!("{build}{tests}"),
+            ),
+            ("exit 5", 5, format!("{build}{again}")),
+        ] {
+            let told = home.path().join("calls");
+            let _ = fs::remove_file(&told);
+            let script = format!("#!/bin/sh\necho \"$*\" >> \"${{0%/*}}/calls\"\n{body}\n");
+            fs::write(&cargo, script).expect("a cargo");
+            fs::set_permissions(&cargo, fs::Permissions::from_mode(0o755)).expect("mode");
+            let step = asked("cargo test -p a b -- --exact").expect("a step");
+            assert_eq!(ended(&step.with_env(&[pair("PATH", &path)])), Some(code));
+            assert_eq!(fs::read_to_string(&told).expect("calls"), calls);
         }
     }
 
@@ -842,6 +1036,9 @@ esac
         let own = Some("/clone/target/llvm-cov-target".to_owned());
         for name in ["build", "tests-and-doctests"] {
             assert_eq!(set(name, "CARGO_TARGET_DIR"), own);
+            // With another compiler Cargo would build all of larch again.
+            let step = steps.iter().find(|step| step.name == name).expect("a step");
+            assert!(step.argv.ends_with(&own_compiler()), "{name}");
         }
     }
 

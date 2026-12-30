@@ -605,14 +605,14 @@ test that makes thousands of them delays all others. In a pull request each shar
 these calls in every unit test (`crates/larch-unit-test-starts/src/files.c`), and
 `heavy-tests` compares the counts with the marks. A test without a line there
 
-- fails the shard above 4,000 opens or 2,000 changes. Changes are the calls
+- fails the shard above 4,000 opens or 2,000 changes, if it is above them again when the
+  shard runs it a second time, alone. Changes are the calls
   that ask to create, rename, link or remove a file or folder, also those that fail.
 - is named in a warning above 3,000 opens, 1,500 changes or 2.2 s of processor time.
 
 Give such a test the state that it needs in place of the steps that lead there, or
 test the logic in `larch-core`. A test that has to be heavy gets a line: `pr` or `merge`,
-or `mac` with the reason why it stays on the Mac. So does a test that asks again and again
-until another process is done: its count depends on how long that takes.
+or `mac` with the reason why it stays on the Mac.
 
 The marks themselves follow the processor time on a Mac, not these counts. The counts don't
 see:

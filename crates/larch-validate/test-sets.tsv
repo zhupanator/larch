@@ -461,13 +461,9 @@ larch-cli/larch	implement_epic_commands::tests::kept_installation::kept_installa
 larch-cli/larch	implement_epic_commands::tests::kept_installation::kept_installation_tests::a_session_ran_the_copy_its_own_pin_names	pr	0.44 s of processor time
 larch-cli/larch	implement_epic_commands::tests::kept_installation::kept_installation_tests::a_start_that_races_a_move_or_its_cancel_issues_no_session	pr	0.25 s of processor time
 larch-cli/larch	implement_epic_commands::tests::kept_installation::kept_installation_tests::patch_use_moves_a_run_to_a_copy_of_its_release_and_back	pr	1.00 s of processor time
-larch-cli/larch	implement_epic_commands::tests::landing_queue::landing_queue_tests::a_dead_waiters_ticket_is_passed_over_and_a_stopped_waiter_gives_up	mac	asks again and again until a landing is done: its file calls vary
 larch-cli/larch	implement_epic_commands::tests::landing_queue::landing_queue_tests::a_reused_pid_holds_neither_the_lock_nor_a_place_in_the_queue	pr	2.88 s of processor time
-larch-cli/larch	implement_epic_commands::tests::landing_queue::landing_queue_tests::a_second_landing_waits_behind_the_holder_and_a_third_project_runs	mac	asks again and again until a landing is done: its file calls vary
 larch-cli/larch	implement_epic_commands::tests::landing_queue::landing_queue_tests::a_wait_past_its_limit_gives_up_and_leaves_the_step_agreed	pr	0.79 s of processor time
-larch-cli/larch	implement_epic_commands::tests::landing_queue::landing_queue_tests::landings_take_the_lock_in_the_order_they_asked	mac	locks taken at the same time on macOS
 larch-cli/larch	implement_epic_commands::tests::landing_queue::landing_queue_tests::three_takers_racing_a_dead_holders_lock_leave_it_to_one	mac	locks taken at the same time on macOS
-larch-cli/larch	implement_epic_commands::tests::landing_v2::landing_v2_tests::a_step_changed_while_waiting_is_blocked_under_the_lock	mac	asks again and again until a landing is done: its file calls vary
 larch-cli/larch	implement_epic_commands::tests::lift_carry::lift_carry_tests::a_clean_merge_of_the_target_carries	pr	0.36 s of processor time
 larch-cli/larch	implement_epic_commands::tests::lift_carry::lift_carry_tests::a_conflict_round_carries_only_on_a_clean_check	pr	1.68 s of processor time
 larch-cli/larch	implement_epic_commands::tests::lift_carry::lift_carry_tests::a_reworded_commit_does_not_carry_and_the_new_question_names_it	pr	0.26 s of processor time
@@ -481,7 +477,6 @@ larch-cli/larch	implement_epic_commands::tests::lifts::lifts_tests::a_settle_wit
 larch-cli/larch	implement_epic_commands::tests::lifts::lifts_tests::every_settle_logs_a_missing_ask_before_its_answer	pr	0.36 s of processor time
 larch-cli/larch	implement_epic_commands::tests::lifts::lifts_tests::runs_of_one_loop_keep_each_others_marks	pr	0.33 s of processor time
 larch-cli/larch	implement_epic_commands::tests::lifts_landing::lifts_landing_tests::a_conflict_round_s_head_with_no_carry_record_runs_lift_carry	pr	0.32 s of processor time
-larch-cli/larch	implement_epic_commands::tests::lifts_landing::lifts_landing_tests::a_revocation_while_the_landing_waits_for_the_lock_is_withdrawn	mac	asks again and again until a landing is done: its file calls vary
 larch-cli/larch	implement_epic_commands::tests::limited_run::limited_run_tests::a_contradicted_or_malformed_limit_line_is_unknown_and_kept	pr	0.59 s of processor time
 larch-cli/larch	implement_epic_commands::tests::limited_run::limited_run_tests::a_first_count_cut_short_between_its_records_lets_the_next_go_on	pr	0.37 s of processor time
 larch-cli/larch	implement_epic_commands::tests::limited_run::limited_run_tests::a_limit_line_damaged_on_the_forge_alone_is_kept_and_unknown	pr	1.01 s of processor time
@@ -836,7 +831,6 @@ larch-cli/larch	implement_epic_commands::tests::whole_run::baseline::baseline_te
 larch-cli/larch	implement_epic_commands::tests::whole_run::coverage::scenarios::a_run_needs_codex_or_sonnet_and_goes_on_with_one	pr	0.27 s of processor time
 larch-cli/larch	implement_epic_commands::tests::whole_run::coverage::scenarios::a_version_58_loop_crosses_the_switch_into_a_new_protocol_2_loop	pr	4.07 s of processor time
 larch-cli/larch	implement_epic_commands::tests::whole_run::coverage::scenarios::a_version_58_session_drains_and_its_loop_is_refused_and_ended	pr	0.74 s of processor time
-larch-cli/larch	implement_epic_commands::tests::whole_run::coverage::scenarios::an_epic_of_one_step_runs_from_its_plan_to_done	mac	a likely mistake: how the commands of a run fit together
 larch-cli/larch	implement_epic_commands::tests::whole_run::coverage::scenarios::child_issues_follow_the_operators_word	pr	8.54 s of processor time
 larch-cli/larch	implement_epic_commands::tests::whole_run::coverage::scenarios::scenario_a_runs_an_epic_from_its_plan_to_done	pr	13.22 s of processor time
 larch-cli/larch	implement_epic_commands::tests::whole_run::coverage::scenarios::scenario_b_goes_through_outages_and_a_red_to_done	pr	5.52 s of processor time

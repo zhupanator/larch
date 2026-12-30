@@ -1,8 +1,11 @@
 //! Names the unit tests of larch-cli that are heavy and have no line in
 //! `test-sets.tsv` (#10267, `docs/rust-testing.md`, "Heavy unit tests").
 //!
-//! `heavy-tests <tests> <counts> <sets>`: the tests that a shard ran, one a line, what
-//! `crates/larch-unit-test-starts/src/files.c` wrote for them, and the marks.
+//! `heavy-tests <tests> <counts> <sets> [<again>]`: the tests that a shard ran, one a
+//! line, what `crates/larch-unit-test-starts/src/files.c` wrote for them, and the marks.
+//! With `<again>` none fails: that file gets those over the limit, one a line, to be run
+//! and judged once more. A test that asks until another thread is done makes more calls
+//! on a busy machine.
 
 use std::{collections::BTreeMap, env, fs, process::ExitCode};
 
@@ -34,11 +37,18 @@ impl Counts {
     }
 }
 
-/// The lines to print, and whether the shard fails.
+/// What to print: a warning for a test that is near the limit, an error with its name
+/// for one over it.
+#[derive(Default)]
+struct Judged<'a> {
+    warnings: Vec<String>,
+    errors: Vec<(&'a str, String)>,
+}
+
 ///
 /// # Errors
 /// A line that can't be read, or a test without its counts.
-fn judge(tests: &str, counts: &str, sets: &str) -> Result<(Vec<String>, bool), String> {
+fn judge<'a>(tests: &'a str, counts: &str, sets: &str) -> Result<Judged<'a>, String> {
     let mut found: BTreeMap<&str, Counts> = BTreeMap::new();
     for line in counts.lines() {
         let numbers = |text: &str| text.parse::<u64>().ok();
@@ -61,7 +71,7 @@ fn judge(tests: &str, counts: &str, sets: &str) -> Result<(Vec<String>, bool), S
         .lines()
         .filter_map(|line| line.strip_prefix("larch-cli/larch\t")?.split('\t').next())
         .collect();
-    let (mut lines, mut fails) = (Vec::new(), false);
+    let mut judged = Judged::default();
     for test in tests.lines() {
         let counts = *found
             .get(test)
@@ -73,39 +83,58 @@ fn judge(tests: &str, counts: &str, sets: &str) -> Result<(Vec<String>, bool), S
         if marked.contains(&test) || !counts.over(MUCH) {
             continue;
         }
-        let too_much = counts.over(MOST);
-        fails |= too_much;
-        lines.push(format!(
-            "::{} title=Heavy unit test::{test} makes {} opens and {} file changes and takes {} ms of processor time. {}",
-            if too_much { "error" } else { "warning" },
-            counts.opens,
-            counts.changes,
-            counts.milliseconds,
-            if too_much {
-                "A test without a mark may make 4000 and 2000. Give it the state it needs in place of the steps that lead there, or test the logic in larch-core, or mark it in crates/larch-validate/test-sets.tsv."
-            } else {
-                "That is much for a test that runs on every Mac."
-            }
-        ));
+        let Counts {
+            opens,
+            changes,
+            milliseconds,
+        } = counts;
+        let what = format!(
+            "title=Heavy unit test::{test} makes {opens} opens and {changes} file changes and takes {milliseconds} ms of processor time."
+        );
+        if counts.over(MOST) {
+            let advice = "A test without a mark may make 4000 and 2000. Give it the state it needs in place of the steps that lead there, or test the logic in larch-core, or mark it in crates/larch-validate/test-sets.tsv.";
+            judged
+                .errors
+                .push((test, format!("::error {what} {advice}")));
+        } else {
+            judged.warnings.push(format!(
+                "::warning {what} That is much for a test that runs on every Mac."
+            ));
+        }
     }
-    Ok((lines, fails))
+    Ok(judged)
+}
+
+/// Whether the shard is right so far.
+fn run(files: &[String]) -> Result<bool, String> {
+    let (files, again) = match files {
+        [files @ .., again] if files.len() == 3 => (files, Some(again)),
+        _ => (files, None),
+    };
+    let [tests, counts, sets] = files else {
+        return Err("usage: heavy-tests <tests> <counts> <sets> [<again>]".to_owned());
+    };
+    let read = |file: &String| fs::read_to_string(file).map_err(|error| format!("{file}: {error}"));
+    let tests = read(tests)?;
+    let judged = judge(&tests, &read(counts)?, &read(sets)?)?;
+    for warning in judged.warnings {
+        println!("{warning}");
+    }
+    if let Some(again) = again {
+        let names: Vec<&str> = judged.errors.iter().map(|(test, _)| *test).collect();
+        fs::write(again, names.join("\n")).map_err(|error| format!("{again}: {error}"))?;
+        return Ok(true);
+    }
+    for (_, error) in &judged.errors {
+        println!("{error}");
+    }
+    Ok(judged.errors.is_empty())
 }
 
 fn main() -> ExitCode {
     let files: Vec<String> = env::args().skip(1).collect();
-    let [tests, counts, sets] = &files[..] else {
-        eprintln!("usage: heavy-tests <tests> <counts> <sets>");
-        return ExitCode::from(2);
-    };
-    let read = |file: &String| fs::read_to_string(file).map_err(|error| format!("{file}: {error}"));
-    let judged = read(tests).and_then(|tests| judge(&tests, &read(counts)?, &read(sets)?));
-    match judged {
-        Ok((lines, fails)) => {
-            for line in lines {
-                println!("{line}");
-            }
-            ExitCode::from(u8::from(fails))
-        }
+    match run(&files) {
+        Ok(right) => ExitCode::from(u8::from(!right)),
         Err(error) => {
             println!("::error title=Heavy unit tests::{error}");
             ExitCode::FAILURE
@@ -115,23 +144,34 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
-    use super::judge;
+    use super::{judge, run};
+    use std::{env, fs, process};
 
     const SETS: &str = "larch-cli/larch\ta::marked\tpr\tslow\nother/other\ta::plain\tpr\tslow\n";
 
-    fn of(tests: &str, counts: &str) -> (Vec<String>, bool) {
-        judge(tests, counts, SETS).expect("counts")
+    /// The warnings, and the tests over the limit.
+    fn of<'a>(tests: &'a str, counts: &str) -> (Vec<String>, Vec<&'a str>) {
+        let judged = judge(tests, counts, SETS).expect("counts");
+        for (test, error) in &judged.errors {
+            assert!(
+                error.starts_with("::error title=Heavy unit test::"),
+                "{error}"
+            );
+            assert!(error.contains(&format!("{test} makes ")), "{error}");
+        }
+        let over = judged.errors.iter().map(|(test, _)| *test).collect();
+        (judged.warnings, over)
     }
 
     #[test]
     fn a_light_or_marked_test_is_not_named() {
         let counts = "a::plain\t3000\t1500\t2200\na::marked\t90000\t9000\t9000\n";
-        assert_eq!(of("a::plain\na::marked\n", counts), (vec![], false));
+        assert_eq!(of("a::plain\na::marked\n", counts), (vec![], vec![]));
     }
 
     #[test]
-    fn a_heavy_test_without_a_mark_is_named_and_from_the_limit_on_fails() {
-        for (counts, fails) in [
+    fn a_heavy_test_without_a_mark_is_named_and_over_the_limit_an_error() {
+        for (counts, over) in [
             ("3001\t1\t1", false),
             ("1\t1501\t1", false),
             ("4000\t2000\t1", false),
@@ -139,17 +179,18 @@ mod tests {
             ("1\t2001\t1", true),
             ("1\t1\t99999", false),
         ] {
-            let (lines, failed) = of("a::plain\n", &format!("a::plain\t{counts}\n"));
-            assert_eq!((lines.len(), failed), (1, fails), "{counts}");
-            assert!(lines[0].starts_with(if fails { "::error" } else { "::warning" }));
-            assert!(lines[0].contains("a::plain makes "), "{}", lines[0]);
+            let (warnings, errors) = of("a::plain\n", &format!("a::plain\t{counts}\n"));
+            assert_eq!(
+                (warnings.len(), errors.len()),
+                if over { (0, 1) } else { (1, 0) }
+            );
         }
     }
 
     #[test]
     fn the_processes_of_a_test_count_together() {
         let counts = "a::plain\t2500\t1\t1\na::plain\t2500\t1\t1\n";
-        assert!(of("a::plain\n", counts).1);
+        assert_eq!(of("a::plain\n", counts).1, ["a::plain"]);
     }
 
     #[test]
@@ -162,5 +203,34 @@ mod tests {
         ] {
             assert!(judge("a::plain\n", counts, SETS).is_err(), "{counts}");
         }
+    }
+
+    #[test]
+    fn a_first_look_fails_none_and_names_those_to_run_again() {
+        let folder = env::temp_dir().join(format!("larch-heavy-tests-{}", process::id()));
+        fs::create_dir(&folder).expect("a folder");
+        let file = |name: &str, text: &str| {
+            let path = folder.join(name);
+            fs::write(&path, text).expect("a file");
+            path.display().to_string()
+        };
+        let mut files = vec![
+            file("tests", "a::light\na::one\na::two\n"),
+            file(
+                "counts",
+                "a::light\t1\t1\t1\na::one\t5000\t1\t1\na::two\t1\t3000\t1\n",
+            ),
+            file("sets", SETS),
+        ];
+        assert_eq!(run(&files), Ok(false));
+        files.push(file("again", ""));
+        assert_eq!(run(&files), Ok(true));
+        assert_eq!(
+            fs::read_to_string(&files[3]).expect("names"),
+            "a::one\na::two"
+        );
+        files.push(String::new());
+        assert!(run(&files).is_err());
+        fs::remove_dir_all(folder).expect("remove the folder");
     }
 }

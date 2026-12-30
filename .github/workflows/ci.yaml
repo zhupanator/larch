@@ -1074,17 +1074,24 @@ jobs:
           target="$GITHUB_WORKSPACE/target/llvm-cov-target"
           export CARGO_LLVM_COV=1 CARGO_LLVM_COV_TARGET_DIR="$target"
           export LLVM_PROFILE_FILE="$RUNNER_TEMP/list-%4m.profraw"
-          cargo nextest list --message-format json \
-            --binaries-metadata "$target/nextest/binaries-metadata.json" \
-            --cargo-metadata "$target/nextest/cargo-metadata.json" \
-            --workspace-remap "$GITHUB_WORKSPACE" --target-dir-remap "$target" \
+          programs=(--binaries-metadata "$target/nextest/binaries-metadata.json"
+            --cargo-metadata "$target/nextest/cargo-metadata.json"
+            --workspace-remap "$GITHUB_WORKSPACE" --target-dir-remap "$target")
+          cargo nextest list --message-format json "${programs[@]}" \
             --partition "hash:$COVERAGE_SHARD_INDEX/$COVERAGE_SHARD_COUNT" \
             -E 'binary_id(larch-cli::bin/larch)' > "$RUNNER_TEMP/unit-tests.json"
           jq -er '."rust-suites"["larch-cli::bin/larch"].testcases | to_entries[]
             | select(.value."filter-match".status == "matches" and (.value.ignored | not)) | .key' \
             "$RUNNER_TEMP/unit-tests.json" > "$RUNNER_TEMP/unit-tests.txt"
-          "$target/debug/heavy-tests" "$RUNNER_TEMP/unit-tests.txt" "$RUNNER_TEMP/file-counts.tsv" \
-            crates/larch-validate/test-sets.tsv
+          sets=crates/larch-validate/test-sets.tsv again="$RUNNER_TEMP/heavy-again.txt"
+          "$target/debug/heavy-tests" "$RUNNER_TEMP/unit-tests.txt" "$RUNNER_TEMP/file-counts.tsv" "$sets" "$again"
+          if [ -s "$again" ]; then
+            # Alone, since a test that waits by asking makes more calls beside others.
+            export LARCH_FILE_COUNTS="$RUNNER_TEMP/file-counts-again.tsv"
+            cargo nextest run "${programs[@]}" --no-fail-fast --test-threads 1 \
+              -E "binary_id(larch-cli::bin/larch) & ($(jq -Rrs 'split("\n") | map(select(. != "") | "test(=\(.))") | join(" + ")' "$again"))"
+            "$target/debug/heavy-tests" "$again" "$LARCH_FILE_COUNTS" "$sets"
+          fi
       - name: Pack this shard's coverage counters
         run: |
           set -euo pipefail

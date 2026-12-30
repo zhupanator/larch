@@ -157,8 +157,8 @@ fn a_test_gets_no_setting_of_the_developer() {
     }
 }
 
-/// Loading the system's certificates takes long on a Mac, and each client of
-/// GitHub that a test makes would do it.
+/// Without it, a client of GitHub would trust the real servers, and one of
+/// Octocrab's own would load the system's certificates, which takes long on a Mac.
 #[test]
 fn a_test_is_given_one_certificate_in_place_of_the_systems() {
     let trusted = PathBuf::from(env::var_os("SSL_CERT_FILE").expect("SSL_CERT_FILE"));

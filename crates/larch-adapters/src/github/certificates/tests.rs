@@ -187,7 +187,8 @@ subjectAltName = DNS:localhost
         None
     }
 
-    /// Whether the clients go by a list of certificates, not by the platform's verifier.
+    /// Whether the clients go by a list of certificates, not by macOS. Always so on
+    /// Linux, where the platform's verifier uses a list too.
     fn judged_by_the_list() -> bool {
         format!("{:?}", settings().expect("settings")).contains("WebPkiServerVerifier")
     }

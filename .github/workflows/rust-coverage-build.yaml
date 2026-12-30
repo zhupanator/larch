@@ -65,7 +65,9 @@ jobs:
       - name: Let files be written to the disk later
         # The manual cache benchmark compares with a job that leaves this out.
         if: inputs.target-cache
-        run: sudo sysctl vm.dirty_ratio=80 vm.dirty_background_ratio=60
+        run: |
+          sudo sysctl vm.dirty_ratio=80 vm.dirty_background_ratio=60 \
+            || printf '::warning::the settings for writing to the disk stay as they are; the build takes longer\n'
       - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
         with:
           persist-credentials: false

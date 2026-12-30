@@ -494,7 +494,8 @@ fn a_launch_that_could_sign_in_otherwise_is_refused() {
     operator.refuses(another, "changed after this command");
 
     // The same call under the login it was confirmed with, then another's.
-    operator.launches_under(&LABELS, "codex", "hello", &codex);
+    // The other account, confirmed after it, takes nothing from it.
+    operator.launches_under(&["private", "corporate"], "codex", "hello", &codex);
     write(&operator.root.join("who"), "9");
     write(
         &operator.root.join("private/codex/auth.json"),

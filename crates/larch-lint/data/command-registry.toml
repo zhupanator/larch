@@ -6968,6 +6968,33 @@ clean_install_test = "clean-install-implement-epic-round-review"
 
 [[commands]]
 domain = "implement-epic"
+verb = "advance"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9828
+migration_issue = 9828
+clean_install_test = "clean-install-implement-epic-advance"
+
+[[commands]]
+domain = "implement-epic"
+verb = "transfer"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9828
+migration_issue = 9828
+clean_install_test = "clean-install-implement-epic-transfer"
+
+[[commands]]
+domain = "implement-epic"
+verb = "view"
+machine_stdout = false
+owner = "rust"
+planning_issue = 9828
+migration_issue = 9828
+clean_install_test = "clean-install-implement-epic-view"
+
+[[commands]]
+domain = "implement-epic"
 verb = "review-first"
 machine_stdout = false
 owner = "rust"

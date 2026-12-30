@@ -36,10 +36,12 @@ mod scripted_owner_tests {
             }
         )*};
     }
+    mod advanced;
     mod checked;
     mod clean_first;
     mod first_job;
     mod programs;
+    mod transferring;
     mod with_real_programs;
     use first_job::Jobs;
 

@@ -440,6 +440,14 @@ pub async fn ci_wait_for(
 }
 
 pub fn ci_wait_verb(args: &CiWaitArgs) -> Verb {
+    Ok(Outcome::ok(ci_wait_at(args)??.lines))
+}
+
+/// `ci-wait` with its log lines: its result, or the stop that ended it.
+///
+/// # Errors
+/// Refused arguments, and a log or a forge that can't be opened.
+pub(super) fn ci_wait_at(args: &CiWaitArgs) -> Result<Result<CiResult, CiStop>, String> {
     let run = Run::open(&args.run)?;
     let protocol = run.protocol()?;
     if args.start && protocol != 2 {
@@ -469,27 +477,30 @@ pub fn ci_wait_verb(args: &CiWaitArgs) -> Verb {
                 start: args.start,
                 ended: true,
             };
-            gated_wait_after(forge, pace, (pr, head), how, None, &mut Vec::new()).await?
+            gated_wait_after(forge, pace, (pr, head), how, None, &mut Vec::new()).await
         } else {
-            ci_wait_for(forge, pace, protocol, pr, head, args.start).await?
+            ci_wait_for(forge, pace, protocol, pr, head, args.start).await
+        };
+        let mut result = match result {
+            Ok(result) => result,
+            Err(stop) => return Ok(Err(stop)),
         };
         let text = pipeline_text(&result, &args.head);
-        let mut lines = result.lines;
         // First, so that the `pipeline` line says that the wait ended.
         let waived = (!result.waived.is_empty()).then(|| timeline::Waived {
             head: args.head.clone(),
-            jobs: result.waived,
+            jobs: result.waived.clone(),
         });
         let waived = waived.map(|note| ("note", note.to_string()));
         if let Some(text) = text {
             for (phase, text) in waived.into_iter().chain([("pipeline", text)]) {
                 // The wait is over: a line that can't be logged never loses its answer.
                 if let Err(why) = log(phase, &text) {
-                    lines.push(format!("unlogged {phase} {text}: {why}"));
+                    result.lines.push(format!("unlogged {phase} {text}: {why}"));
                 }
             }
         }
-        Ok(Outcome::ok(lines))
+        Ok(Ok(result))
     })
 }
 

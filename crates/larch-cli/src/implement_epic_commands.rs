@@ -9,6 +9,7 @@
 
 pub mod account;
 mod addressing;
+mod advancing;
 mod allowance;
 mod approvals;
 mod attempts;
@@ -186,6 +187,14 @@ pub enum ImplementEpicCommand {
     /// and gives each reviewer's outcome.
     #[command(name = "review-first")]
     ReviewFirst(ReviewFirstArgs),
+    /// Protocol 2: the owner records its completed push, so that the session
+    /// can take the step on without it; `keep` when going on is cheaper.
+    Transfer(TransferArgs),
+    /// Protocol 2: the session takes a transferred step through its CI and
+    /// first review, and writes the hand-back they end in.
+    Advance(AdvanceArgs),
+    /// Protocol 2: what a successor needs of the step, from its records.
+    View(StepOnlyArgs),
     /// Protocol 2: count the step's review rounds, reserving nothing.
     #[command(name = "round-count")]
     RoundCount(RoundFetchArgs),
@@ -1070,6 +1079,43 @@ pub struct ReviewFirstArgs {
 }
 
 #[derive(Args)]
+pub struct TransferArgs {
+    #[arg(long)]
+    run: PathBuf,
+    #[arg(long)]
+    step: String,
+    /// The step's PRs in order, comma-separated.
+    #[arg(long, value_delimiter = ',', required = true)]
+    prs: Vec<String>,
+    /// Each PR's pushed head, 40 hexadecimal digits, comma-separated.
+    #[arg(long, value_delimiter = ',', required = true)]
+    heads: Vec<String>,
+    /// The engineering evidence, under its fixed headings.
+    #[arg(long)]
+    file: PathBuf,
+    /// A reviewer the operator added; repeatable.
+    #[arg(long = "add")]
+    add: Vec<String>,
+    #[arg(long)]
+    transcripts: Option<PathBuf>,
+}
+
+#[derive(Args)]
+pub struct AdvanceArgs {
+    #[arg(long)]
+    run: PathBuf,
+    #[arg(long)]
+    step: String,
+    /// The job that runs it, for the record.
+    #[arg(long, default_value = "-")]
+    job: String,
+    /// Set the step's transfer and operation aside instead, for this reason:
+    /// an owner then goes on as after any other hand-back.
+    #[arg(long)]
+    drop: Option<String>,
+}
+
+#[derive(Args)]
 pub struct ReviewedArgs {
     #[arg(long)]
     run: PathBuf,
@@ -1885,6 +1931,9 @@ fn named_run(command: &ImplementEpicCommand) -> Option<&Path> {
         | C::RoundReview(RoundFetchArgs { run, .. })
         | C::RoundCount(RoundFetchArgs { run, .. })
         | C::ReviewFirst(ReviewFirstArgs { run, .. })
+        | C::Transfer(TransferArgs { run, .. })
+        | C::Advance(AdvanceArgs { run, .. })
+        | C::View(StepOnlyArgs { run, .. })
         | C::RoundAdopt(RoundAdoptArgs { run, .. })
         | C::Reviewed(ReviewedArgs { run, .. })
         | C::Clone(CloneArgs { run, .. })
@@ -1987,6 +2036,9 @@ fn dispatch_verb(command: ImplementEpicCommand) -> Verb {
         C::RoundAdopt(args) => round_files::round_adopt(&args),
         C::RoundReview(args) => round_files::round_review(&args),
         C::ReviewFirst(args) => review_first::review_first(&args),
+        C::Transfer(args) => advancing::transfer(&args),
+        C::Advance(args) => advancing::advance(&args),
+        C::View(args) => advancing::view(&args),
         C::RoundCount(args) => round_files::round_count(&args),
         C::Settle(args) => steps::settle(&args),
         C::Checks(args) => checks::checks(&args),

@@ -19,6 +19,7 @@
 //! leave unable to merge, and ends the run with `limit <n>` once the counted
 //! steps are finished.
 
+use super::advance::Standing;
 use super::limit::Room;
 use super::table::{
     StateTable, Step, StepKind, StepState, WaitingKind, WaitingRow, project_of, reference_step,
@@ -47,6 +48,9 @@ pub struct Inputs<'a> {
     pub handed_back: &'a [String],
     /// Steps whose `script.lock` holder process is alive.
     pub scripted: &'a [String],
+    /// Issue steps that go on without an owner (#9828): each holds its step
+    /// against an owner, keeps its project's place and takes no agent slot.
+    pub operations: &'a BTreeMap<String, Standing>,
     /// The epic's `Parallel:` caps, by project (protocol 2).
     pub caps: &'a BTreeMap<String, usize>,
     /// The run's limit (protocol 2, #9161), if it has one.
@@ -328,6 +332,19 @@ fn with_recovering<'a>(
     (held, unasked + inputs.unfinished.len())
 }
 
+/// Refuse a skill step in a run marked as having none.
+fn refuse_skill_steps(inputs: Inputs<'_>) -> Result<(), String> {
+    let mut steps = inputs.table.steps.iter();
+    steps
+        .find(|step| inputs.no_skill_steps && step.kind == StepKind::Skill)
+        .map_or(Ok(()), |step| {
+            Err(format!(
+                "step `{}` is a skill step in a run with none",
+                step.name
+            ))
+        })
+}
+
 /// Run the scheduler.
 ///
 /// # Errors
@@ -341,6 +358,7 @@ pub fn next(inputs: Inputs<'_>) -> Result<Vec<String>, String> {
         .steps
         .iter()
         .filter(|step| running.contains(step.name.as_str()) && holds_agent(step.kind))
+        .filter(|step| !inputs.operations.contains_key(&step.name))
         .count();
     let mut slots = inputs.agents.saturating_sub(with_agent);
     let mut pacing = (v2 && !inputs.caps.is_empty()).then(|| Pacing::new(table, inputs.caps));
@@ -351,16 +369,7 @@ pub fn next(inputs: Inputs<'_>) -> Result<Vec<String>, String> {
     let mut drain_held = false;
     let mut lines = Vec::new();
     let mut acted = false;
-    if let Some(step) = table
-        .steps
-        .iter()
-        .find(|step| inputs.no_skill_steps && step.kind == StepKind::Skill)
-    {
-        return Err(format!(
-            "step `{}` is a skill step in a run with none",
-            step.name
-        ));
-    }
+    refuse_skill_steps(inputs)?;
     let mut order: Vec<usize> = (0..table.steps.len()).collect();
     if v2 {
         order.sort_by_key(|&index| slot_rank(table.steps[index].state));
@@ -369,6 +378,13 @@ pub fn next(inputs: Inputs<'_>) -> Result<Vec<String>, String> {
         let step = &table.steps[index];
         let name = step.name.as_str();
         if running.contains(name) {
+            continue;
+        }
+        if let Some(standing) = inputs.operations.get(name) {
+            let line = operation_line(step, *standing, held.contains(name), inputs.draining);
+            drain_held |= line.is_none() && inputs.draining && *standing == Standing::Due;
+            acted |= line.is_some();
+            lines.extend(line.map(|line| (index, line)));
             continue;
         }
         let blockers_free = if v2 {
@@ -462,6 +478,16 @@ fn drained(step: &Step, context: StepContext) -> bool {
             step.state,
             StepState::Todo | StepState::Doing | StepState::Review
         )
+}
+
+/// The line of a step that goes on without an owner: a hand-back that waits is
+/// recorded even in a drain or for a held step, since it starts nothing.
+fn operation_line(step: &Step, standing: Standing, held: bool, draining: bool) -> Option<String> {
+    match standing {
+        Standing::Unrecorded => Some(format!("record {}", step.name)),
+        Standing::Due if !held && !draining => Some(format!("advance {}", step.name)),
+        Standing::Due | Standing::Live => None,
+    }
 }
 
 /// Whether a step of this kind holds an agent while it runs.
@@ -612,6 +638,10 @@ fn under_way(inputs: Inputs<'_>, running: &BTreeSet<&str>, held: &BTreeSet<&str>
         .iter()
         .filter(|step| {
             let name = step.name.as_str();
+            // An operation is waited for and recorded, whatever holds its step.
+            if let Some(standing) = inputs.operations.get(name) {
+                return *standing != Standing::Due;
+            }
             if !running.contains(name) || held.contains(name) {
                 return false;
             }
@@ -657,6 +687,7 @@ mod tests {
             no_skill_steps: false,
             handed_back: &[],
             scripted: &[],
+            operations: &BTreeMap::new(),
             caps: &BTreeMap::new(),
             limit: None,
         })
@@ -776,6 +807,7 @@ mod tests {
             no_skill_steps: false,
             handed_back: &[],
             scripted: &[],
+            operations: &BTreeMap::new(),
             caps: &BTreeMap::new(),
             limit: None,
         })
@@ -797,6 +829,7 @@ mod tests {
             no_skill_steps: true,
             handed_back: &[],
             scripted: &[],
+            operations: &BTreeMap::new(),
             caps: &BTreeMap::new(),
             limit: None,
         });
@@ -821,6 +854,7 @@ mod tests {
             no_skill_steps: true,
             handed_back: &[],
             scripted: &[],
+            operations: &BTreeMap::new(),
             caps: &BTreeMap::new(),
             limit: None,
         });
@@ -926,6 +960,7 @@ mod tests {
             no_skill_steps: false,
             handed_back: &owned(handed_back),
             scripted: &owned(scripted),
+            operations: &BTreeMap::new(),
             caps: &BTreeMap::new(),
             limit: None,
         })
@@ -1288,6 +1323,7 @@ mod tests {
             no_skill_steps: false,
             handed_back: &[],
             scripted: &[],
+            operations: &BTreeMap::new(),
             caps: &caps,
             limit: None,
         })
@@ -1353,6 +1389,7 @@ mod tests {
             no_skill_steps: false,
             handed_back: &[],
             scripted: &[],
+            operations: &BTreeMap::new(),
             caps: &BTreeMap::from([("acme/widgets".to_owned(), 1)]),
             limit: None,
         })
@@ -1512,5 +1549,46 @@ mod tests {
             let table = v2(steps);
             assert_eq!(held(&table, &[]), BTreeSet::from(["b", "x"]));
         }
+    }
+
+    #[test]
+    fn an_operation_holds_its_step_and_takes_no_slot() {
+        let table = v2(vec![
+            step("s1", StepKind::Issue, StepState::Doing, ""),
+            step("s2", StepKind::Issue, StepState::Todo, ""),
+        ]);
+        let pass = |standing, running: &[String], draining| {
+            let operations = BTreeMap::from([("s1".to_owned(), standing)]);
+            next(Inputs {
+                recovering: &[],
+                unfinished: &[],
+                table: &table,
+                waiting: &[],
+                running,
+                agents: 1,
+                draining,
+                no_skill_steps: false,
+                handed_back: &["s1".to_owned()],
+                scripted: running,
+                operations: &operations,
+                caps: &BTreeMap::new(),
+                limit: None,
+            })
+            .expect("a pass")
+        };
+        let live = ["s1".to_owned()];
+        assert_eq!(
+            pass(Standing::Due, &[], false)[..2],
+            ["advance s1", "start s2 issue"]
+        );
+        assert_eq!(pass(Standing::Live, &live, false), ["start s2 issue", "go"]);
+        assert_eq!(pass(Standing::Unrecorded, &[], false)[0], "record s1");
+        // A drain starts no operation, waits for a live one and records one.
+        assert_eq!(pass(Standing::Due, &[], true), ["drain 0"]);
+        assert_eq!(pass(Standing::Live, &live, true), ["drain 1"]);
+        assert_eq!(
+            pass(Standing::Unrecorded, &[], true),
+            ["record s1", "drain 1"]
+        );
     }
 }

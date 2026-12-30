@@ -21,6 +21,7 @@ use super::{
     scenario_i::scenario_i,
     scenario_j::scenario_j,
     switch::across_the_switch,
+    transferred::transferred,
 };
 use larch_core::implement_epic::{brief::verbs_named, forge::ForgeKind};
 use std::{
@@ -79,6 +80,8 @@ scenarios! {
         "i. under the debugger", scenario_i;
     scenario_j_moves_a_stopped_run_and_finishes_it_on_the_copy:
         "j. a move to a patched copy", scenario_j;
+    a_transferred_step_goes_to_a_new_owner_at_its_triage:
+        "a transferred step", transferred;
     child_issues_follow_the_operators_word:
         "child issues", children;
     the_worst_case_folds_on_github_and_fits_on_gitlab:

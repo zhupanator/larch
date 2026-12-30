@@ -1595,6 +1595,21 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
         "round-review",
     ),
     CleanInstallCase::new(
+        "clean-install-implement-epic-advance",
+        "implement-epic",
+        "advance",
+    ),
+    CleanInstallCase::new(
+        "clean-install-implement-epic-transfer",
+        "implement-epic",
+        "transfer",
+    ),
+    CleanInstallCase::new(
+        "clean-install-implement-epic-view",
+        "implement-epic",
+        "view",
+    ),
+    CleanInstallCase::new(
         "clean-install-implement-epic-review-first",
         "implement-epic",
         "review-first",

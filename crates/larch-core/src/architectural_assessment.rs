@@ -2345,6 +2345,10 @@ pub fn append_deviation_note(implement_tmpdir: &Path, note: &str) -> &'static st
     {
         return "failed";
     }
+    // The lock is a file beside the log, so the directory comes first.
+    if fs::create_dir_all(implement_tmpdir).is_err() {
+        return "failed";
+    }
     let Ok(_lock) = RunLogLock::acquire(&issue_log) else {
         return "failed";
     };

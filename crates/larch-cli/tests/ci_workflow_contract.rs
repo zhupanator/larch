@@ -140,6 +140,22 @@ fn retired_python_ci_assets_stay_absent() {
     );
 }
 
+/// The dependency check of a pull request runs a release that it has verified,
+/// with the arguments of the check after a merge.
+#[test]
+fn the_dependency_check_runs_a_verified_release() {
+    let script = step_script(".github/workflows/ci.yaml", "Check Rust dependency policy");
+    let verified = script
+        .find("\"$CARGO_DENY_ARCHIVE_SHA256\" \"$archive\" | sha256sum --check --strict -\n")
+        .expect("checksum");
+    let unpacked = script.find("tar -xzf \"$archive\"").expect("unpack");
+    let run = script
+        .find("--manifest-path ./Cargo.toml --locked --all-features check")
+        .expect("check");
+    assert!(verified < unpacked && unpacked < run);
+    assert!(read(AFTER_MERGE).contains("arguments: --locked --all-features\n"));
+}
+
 #[test]
 fn trusted_base_cache_key_cutovers_fall_back_to_full_rust_ci() {
     let root = repository_root();
@@ -226,9 +242,11 @@ fn a_required_rust_check_refuses_each_job_that_did_not_do_its_work() {
         ),
         ("rust-full-other-programs", "rust-full other programs"),
     ];
-    const FULL: [(&str, &str); 4] = [
+    const FULL: [(&str, &str); 6] = [
         ("rust-full-doctests", "rust-full doctests"),
         ("rust-full-shards", "rust-full shard"),
+        ("rust-full-integration-shards", "rust-full integration shard"),
+        ("rust-full-other-shards", "rust-full other shard"),
         ("rust-full-policy", "rust-full policy"),
         ("rust-full-whole-run-git", "rust-full whole-run-git"),
     ];
@@ -409,14 +427,14 @@ fn the_shards_run_all_programs_that_this_run_built_and_one_report_holds_the_floo
         &shards,
         &[
             "fail-fast: false\n",
-            "programs: unit|integration|other\n",
+            "programs: ${{ env.COVERAGE_PROGRAMS }}\n",
             // A red shard names all its failing tests, not only the first.
             "cargo nextest run --no-fail-fast",
             // Tests that share coverage files keep the report from reading one
             // file for each process.
             "LLVM_PROFILE_FILE=\"$target/larch-%4m.profraw\"",
             "--partition \"hash:$COVERAGE_SHARD_INDEX/$COVERAGE_SHARD_COUNT\"",
-            "uses: ./.github/actions/rust-coverage-counters\n        with:\n          source: shard-${{ matrix.shard }}\n",
+            "uses: ./.github/actions/rust-coverage-counters\n        with:\n          source: ${{ env.COVERAGE_SHARD }}\n",
         ],
     );
     assert_contains_all(
@@ -1567,16 +1585,70 @@ fn the_merge_queue_alone_picks_who_produces_rust_caches() {
 }
 
 /// The jobs of `CI` that run on a push to main as on a pull request.
-const RUST_JOBS_OF_MAIN: [&str; 8] = [
+const RUST_JOBS_OF_MAIN: [&str; 10] = [
     "rust-full-unit-programs",
     "rust-full-integration-programs",
     "rust-full-other-programs",
     "rust-full-doctests",
     "rust-full-shards",
+    "rust-full-integration-shards",
+    "rust-full-other-shards",
     "rust-full-whole-run-git",
     "rust-full-policy",
     "rust-coverage",
 ];
+
+/// The jobs that run the tests of each build: the build, its shards, how their
+/// counters are called, and where `rust-coverage` has their number.
+const SHARDS: [(&str, &str, &str, &str); 3] = [
+    ("unit", "shards", "shard", "RUST_COVERAGE_SHARD_COUNT"),
+    (
+        "integration",
+        "integration-shards",
+        "integration-shard",
+        "RUST_INTEGRATION_SHARD_COUNT",
+    ),
+    ("other", "other-shards", "other-shard", "RUST_OTHER_SHARD_COUNT"),
+];
+
+/// Every build has its shards, their partitions make up the whole, and
+/// `rust-coverage` expects the counters of each.
+#[test]
+fn each_build_has_all_its_shards() {
+    let ci = read(".github/workflows/ci.yaml");
+    let coverage = section(&ci, "\n  rust-coverage:");
+    for (build, job, counters, number) in SHARDS {
+        let job = section(&ci, &format!("\n  rust-full-{job}:"));
+        let (_, matrix) = job.split_once("        shard: [").expect("matrix");
+        let (matrix, _) = matrix.split_once(']').expect("matrix");
+        let shards = matrix.split(", ").collect::<Vec<_>>();
+        let whole = (1..=shards.len()).map(|n| n.to_string()).collect::<Vec<_>>();
+        assert_eq!(shards, whole, "{build}");
+        let count = shards.len();
+        assert_contains_all(
+            &job,
+            &[
+                &format!("needs: [rust-selection, rust-full-{build}-programs]\n"),
+                &format!("&& needs.rust-full-{build}-programs.result == 'success'\n"),
+                "fail-fast: false\n",
+                "      COVERAGE_SHARD_INDEX: ${{ matrix.shard }}\n",
+                &format!("      COVERAGE_SHARD_COUNT: \"{count}\"\n"),
+                &format!("      COVERAGE_PROGRAMS: {build}\n"),
+                &format!("      COVERAGE_SHARD: {counters}-${{{{ matrix.shard }}}}\n"),
+            ],
+        );
+        let steps = if build == "unit" { "&" } else { "*" };
+        assert!(job.contains(&format!("    steps: {steps}shard-steps\n")));
+        assert_contains_all(
+            &coverage,
+            &[
+                &format!("      {number}: \"{count}\"\n"),
+                &format!("shard <= {number}; shard++"),
+                &format!("sources+=(\"{counters}-$shard\")"),
+            ],
+        );
+    }
+}
 
 /// Each merge starts one run of everything, which the next merge can't cancel
 /// and which `larch ci main-health` finds as a push run of the `CI` workflow.
@@ -1653,7 +1725,7 @@ fn the_after_merge_checks_leave_nothing_out() {
             "  workflow_call:\n",
             "make --keep-going -o build-larch-cli test-harnesses\n",
             "scripts/larch.sh generate check\n",
-            "scripts/larch.sh checks contains-pins\n",
+            "scripts/larch.sh checks contains-pins --every-pin\n",
             "make rust-fmt\n",
             "make rust-clippy\n",
             "uses: EmbarkStudios/cargo-deny-action@",
@@ -1724,9 +1796,9 @@ fn a_push_to_main_runs_all_tests_of_programs_built_from_nothing() {
         assert!(!run.contains(word), "the shards leave tests out: {word}");
     }
     assert!(run.contains("--partition \"hash:$COVERAGE_SHARD_INDEX/$COVERAGE_SHARD_COUNT\""));
-    assert_contains_all(&shards, &["programs: unit|integration|other\n"]);
+    assert_contains_all(&shards, &["programs: ${{ env.COVERAGE_PROGRAMS }}\n"]);
     let coverage = section(&ci, "\n  rust-coverage:");
-    for job in &RUST_JOBS_OF_MAIN[..7] {
+    for job in &RUST_JOBS_OF_MAIN[..9] {
         assert!(coverage.contains(&format!("needs.{job}.result")), "{job}");
     }
     let build = read(COVERAGE_BUILD);

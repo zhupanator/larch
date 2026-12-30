@@ -704,9 +704,9 @@ follows:
   crate with little more than one core, and start before the selection has
   decided. Each uploads a nextest archive for the jobs of its own run. In
   every mode `contains-pins`, `agent-sync` and `test-harnesses` run `larch` from
-  them. In partial and skip mode `rust-full-shards` does not run, but the
-  required checks still ask for the success of the builds.
-- `rust-full-shards`, `rust-full-policy`, `rust-full-whole-run-git` and
+  them. In partial and skip mode no shard of the tests runs, but the required
+  checks still ask for the success of the builds.
+- The three matrices of shards, `rust-full-policy`, `rust-full-whole-run-git` and
   `rust-full-doctests` are the other full-mode producers; `rust-partial` and
   `rust-skip` are the mutually exclusive alternatives. `rust-coverage` is the
   stable required aggregate and full-mode coverage gate. Under `if: always()`,
@@ -717,13 +717,16 @@ follows:
   red producer or too low a coverage blocks the merge. The selected producer
   also runs the bootstrap integration consumer before `rust-coverage` reports
   success.
-- The `rust-full-shards` matrix owns the full locked-workspace test coverage.
-  Its cells compile nothing. They fetch the three archives with a limit of one
-  minute, and once more without a limit if that is not enough. The action `rust-test-programs` checks the commit
-  and checksums of the three archives, unpacks them, and joins their lists of
-  test programs. It fails when a target of the workspace that has tests is in no
-  archive or in two. Each cell then runs `--partition hash:N/16` of all tests
-  and uploads its coverage counters. `rust-full-doctests` compiles and runs the
+- Three matrices own the full locked-workspace test coverage, one for each build,
+  so that its tests start as soon as it is there: `rust-full-shards` for the unit
+  tests of `larch-cli`, `rust-full-integration-shards` and
+  `rust-full-other-shards`. Their cells compile nothing. They fetch the archive
+  of their build with a limit of one minute, and once more without a limit if
+  that is not enough. The action `rust-test-programs` checks its commit and
+  checksums. Each cell then runs one `--partition hash:N/COUNT` of the archive's
+  tests and uploads its coverage counters. In `rust-coverage` the same action
+  joins the three archives, and fails when a target of the workspace that has
+  tests is in no archive or in two. `rust-full-doctests` compiles and runs the
   doctests. `rust-full-policy` needs `larch` alone, so it starts before the
   cells. It runs the single `larch lint all` scan, plugin projection validation
   and the bootstrap integration checks, and uploads its counters and per-rule
@@ -823,12 +826,14 @@ that of any push run of `CI`. What installed versions do with it:
 
 ### Rust coverage shard count
 
-The production matrix uses 16 hash partitions. This is a measured tradeoff,
+The tests run in 22 hash partitions: 12 of larch-cli's unit tests, 6 of its
+integration tests and 4 of all other tests. This is a measured tradeoff,
 not a claim that hash partitioning balances test runtime exactly. The shards
 compile nothing: they run the programs of the three builds, so one more shard
 costs its setup, not one more build. The policy job runs in parallel with them.
-A resize changes only the test matrix; `rust-coverage` expects the counters of
-the policy job in addition to those of the configured shard count.
+A resize changes only the matrix of the unit tests, which are about half of the
+time of all tests. `rust-coverage` expects the counters of every partition of the
+three matrices, and those of the policy job.
 
 The next measurement is from the time when every shard compiled the workspace.
 
@@ -845,15 +850,15 @@ post-change shard cohorts before it accepts the result.
 
 The Bash-harness matrix deliberately excludes Cargo-backed Make targets, except
 `test-prompt-text`: it checks the text of skills and documents, and
-`rust-full-shards` does not run for a pull request that changes only those. The
+The shards of `rust-full` do not run for a pull request that changes only those. The
 following focused local targets are covered by the stronger full-workspace
-execution in `rust-full-shards`, whose programs the three builds compile with
+execution in these shards, whose programs the three builds compile with
 `--all-features --locked`:
 
 Each listed Make recipe is the shared `$(HARNESS_MARK) --label $@ --` prefix
 followed by its table command; it has no other recipe lines.
 
-| Focused local Make target | Complete Cargo recipe | `rust-full-shards` nextest surface |
+| Focused local Make target | Complete Cargo recipe | nextest surface of the shards |
 | --- | --- | --- |
 | `test-collect-agent-results` | `cargo test --locked --package larch-cli --test integration collector_commands::` | `collector_commands` |
 | `test-analyze` | `cargo test --locked --package larch-cli --bin larch analyze_issues_commands` | `analyze_issues_commands` |
@@ -910,8 +915,8 @@ full-policy timing evidence.
 ### Pull-request Rust selection
 
 `rust-selection` runs only for pull requests. The checkout action supplies the
-tested merge candidate with full history, and a second checkout action supplies
-the pull-request base in an isolated directory. The trusted base copy of the
+tested merge candidate with its history to a depth of 100, and a second checkout
+action supplies the pull-request base in an isolated directory. The trusted base copy of the
 cache-key action derives both the exact `trusted-main-rust-policy` key and its
 Rust-input digest from that isolated base, never from candidate files. The job
 restores and validates that exact entry, then invokes `ci rust-select` through

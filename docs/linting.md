@@ -255,14 +255,15 @@ For full Rust coverage shards, use the same dev skill with an explicit target
 count:
 
 ```bash
-"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" rebalance-tests run --kind rust --n-rust-shards 16
+"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" rebalance-tests run --kind rust --n-rust-shards 12
 ```
 
 Rust mode reads complete jobs-API cohorts for the configured
-`rust-full-shards` matrix. The legacy monolithic `rust-full` job is a valid
+`rust-full-shards` matrix, which runs the unit tests of `larch-cli`. The shards of
+the other two builds keep their number. The legacy monolithic `rust-full` job is a valid
 one-shard baseline. A resize updates the matrix, producer count, and
 `rust-coverage` gate's test-report count in one atomic workflow write. The
-policy job's counters remain the one additional input of the report. Verification
+counters of those other shards and of the policy job remain inputs of the report. Verification
 requires every expected shard in every dispatched run, then rejects a slowest
 shard above the approved baseline cap or `--max-rust-shard-wall-clock`
 (default 600s). Missing, skipped, duplicate, or incomplete job rows stop the
@@ -434,7 +435,7 @@ The PR creation surface now lives in `scripts/larch.sh pr create`. `make validat
 | `make test-audit-runs` | Run Rust audit scan, counter, timestamp, title, backlog-advisory, and prior-closure wire coverage. |
 | `cargo test --locked --package larch-cli --test integration checks_lint_fix_commands::` | Run black-box Rust coverage for `checks fixer-evidence`, `checks lint-fix`, and `checks repair-loop`. Pins exact help, stdout, stderr, exits, check-fix wiring, structural routing, bgjob launch, redacted-log progression, merge-result-env capture, self-edit attribution, and tmpdir confinement. Pure state and routing coverage also lives in the `larch-core` `implement::checks_lint_fix` tests. |
 | `bash scripts/test-rust-integration-consumer.sh` | Exercise a checksum-verified `LARCH_TEST_RUST_BINARY` through the shipped lifecycle bootstrap. Requires `LARCH_TEST_RUST_BINARY_SHA256` and `RUST_CI_MODE`; verifies disabled-storage start/finalize wires and confined LLVM profile output. CI also covers workflow topology, main-cache publication, typed GitHub authentication, and hermetic Gitleaks behavior through their Rust owners. |
-| `scripts/larch.sh checks contains-pins` | Run the contains-pin scanner directly. Verifies `contains "$VAR" "literal"` assertions in shell harnesses still pin text that exists in the resolved target files. |
+| `scripts/larch.sh checks contains-pins` | Run the contains-pin scanner directly. Verifies `contains "$VAR" "literal"` assertions in shell harnesses still pin text that exists in the resolved target files. With `--every-pin`, as in CI, it also fails when an assertion of the form `contains "$VAR" …` has no file or no plain literal, or when there is none at all. |
 | `make test-classify-bump` | Run the Rust CLI coverage for release bump classification. Covers transparent bump-pipeline idempotency (`Bump version` / legacy `chore(larch-logs)` stacks still emit `BUMP_TYPE=NONE`) and fail-closed transparent-subject spoofing. This Cargo-backed target is a standalone local alias. |
 | `make test-stall-recovery-report` | Run the Rust contract-lint test plus the focused Rust core, adapter, and `file-report` suites. Runtime classification, attempts, normalization, escalation, state, validation, reporting, corpus, exact-marker deduplication, typed GitHub create and comment operations, lookup fail-open behavior, dry-run, Tier B bounded-comment validation, test mutation denial, missing response URLs, and public-surface redaction coverage lives in Rust unit, integration, and parity tests. |
 | `make test-resolve-upstream-larch-repo` | Run the offline delegation harness for `scripts/resolve-upstream-larch-repo.sh`, covering adjacent-root binding, exact Rust-verb delegation, failure propagation, and the thin wrapper. Rust integration coverage owns GitHub URL forms, OWNER/REPO normalization, malformed repository metadata, and newline-bearing metadata rejection. A `make lint` prerequisite via `test-harnesses-1`. |

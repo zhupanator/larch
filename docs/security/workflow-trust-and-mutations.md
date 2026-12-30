@@ -957,8 +957,8 @@ normal manual run to publish compiler output.
 ### CI Rust selection trust
 
 The pull-request `rust-selection` job has read-only workflow permissions. The
-checkout action supplies GitHub's tested merge candidate with full history, and
-a separate checkout supplies the pull-request base. The job uses that base's
+checkout action supplies GitHub's tested merge candidate with its history
+to a depth of 100, and a separate checkout supplies the pull-request base. The job uses that base's
 `scripts/larch.sh` wrapper but does not build an executable there. It restores
 the exact `trusted-main-rust-policy` cache entry, validates its content-derived
 identity, and supplies that executable to the base wrapper's `ci rust-select`
@@ -1012,7 +1012,7 @@ authorization token. The stable required `rust-coverage` status accepts only
 all successful full-mode producers or one successful alternative
 (`rust-partial` or `rust-skip`), with every unselected producer skipped. In
 full mode it requires the three builds of the test programs, every
-`rust-full-shards` matrix cell, and the parallel `rust-full-policy` producer.
+matrix cell of the three shard jobs, and the parallel `rust-full-policy` producer.
 Those jobs take the programs of their own run and commit alone. The aggregate
 requires the coverage counters of each of them before it applies the combined
 line gate to one report. The builds start before the selection has decided, and

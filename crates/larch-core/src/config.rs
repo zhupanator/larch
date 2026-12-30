@@ -162,6 +162,8 @@ pub mod env {
     pub const TMPDIR: &str = "TMPDIR";
     /// Current user name.
     pub const USER: &str = "USER";
+    /// Where a program built for coverage writes its profile.
+    pub const LLVM_PROFILE_FILE: &str = "LLVM_PROFILE_FILE";
     /// XDG configuration root used by external products when configured.
     pub const XDG_CONFIG_HOME: &str = "XDG_CONFIG_HOME";
     /// XDG cache root used for session and progress state when configured.

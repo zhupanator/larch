@@ -41,8 +41,8 @@ const RUN_RELEVANT_USAGE: &str = "usage: cli.py checks run-relevant [-h] --site 
 const RUN_RELEVANT_HELP: &str = "usage: cli.py checks run-relevant [-h] --site SITE [--tmpdir TMPDIR]\n                                  [--repo-root REPO_ROOT] [--base BASE]\n                                  [--allow-skip]\n\noptions:\n  -h, --help            show this help message and exit\n  --site SITE\n  --tmpdir TMPDIR\n  --repo-root REPO_ROOT\n  --base BASE\n  --allow-skip";
 
 const CONTAINS_PINS_PROG: &str = "cli.py checks contains-pins";
-const CONTAINS_PINS_USAGE: &str = "usage: cli.py checks contains-pins [-h] [--changed-files CHANGED_FILES]\n                                   [--repo-root REPO_ROOT]";
-const CONTAINS_PINS_HELP: &str = "usage: cli.py checks contains-pins [-h] [--changed-files CHANGED_FILES]\n                                   [--repo-root REPO_ROOT]\n\noptions:\n  -h, --help            show this help message and exit\n  --changed-files CHANGED_FILES\n  --repo-root REPO_ROOT";
+const CONTAINS_PINS_USAGE: &str = "usage: cli.py checks contains-pins [-h] [--changed-files CHANGED_FILES]\n                                   [--repo-root REPO_ROOT] [--every-pin]";
+const CONTAINS_PINS_HELP: &str = "usage: cli.py checks contains-pins [-h] [--changed-files CHANGED_FILES]\n                                   [--repo-root REPO_ROOT] [--every-pin]\n\noptions:\n  -h, --help            show this help message and exit\n  --changed-files CHANGED_FILES\n  --repo-root REPO_ROOT\n  --every-pin           fail also when a pin has no file, or there is no pin";
 
 /// Generous ceiling for a captured pre-commit or fallback run; the leg deadline
 /// bounds wall-clock upstream, so this only fails closed on a runaway stream.
@@ -60,7 +60,7 @@ pub fn check_contains_pins(arguments: &[OsString]) -> ExitCode {
         CONTAINS_PINS_USAGE,
         CONTAINS_PINS_HELP,
         &["--changed-files", "--repo-root"],
-        &[],
+        &["--every-pin"],
         &[],
     ) {
         Ok(parsed) => parsed,
@@ -98,7 +98,14 @@ pub fn check_contains_pins(arguments: &[OsString]) -> ExitCode {
         eprintln!("{line}");
     }
     println!("DEFECTS={}", scan.defects);
-    if scan.defects > 0 {
+    // Elsewhere a pin outside the grammar is only named. This repository wants
+    // each one checked, and one at least, so that the check can't become empty.
+    let unchecked =
+        parsed.flag("--every-pin") && (scan.checked == 0 || !scan.stderr_lines.is_empty());
+    if unchecked {
+        eprintln!("ERROR: not every pin was checked ({} were)", scan.checked);
+    }
+    if scan.defects > 0 || unchecked {
         ExitCode::from(1)
     } else {
         ExitCode::SUCCESS

@@ -807,7 +807,7 @@ fn only_test_builds_and_clippy_use_the_parallel_front_end() {
             "          front_end_threads=8 &&\n",
             "printf '#!/bin/bash\\n%s\\nRUSTC_BOOTSTRAP=1 exec timeout --signal=KILL 240 \"$@\" -Zthreads=%s -Zallow-features= -Fstable-features -Ccodegen-units=4000%s\\n' \\\n              \"$same_crate\" \"$front_end_threads\" \"$own_generics\" > \"$RUNNER_TEMP/rustc-parallel\" &&\n",
             // Main's builds from nothing go on without it.
-            "          own_generics= && same_crate= &&\n          if [ \"$CARGO_INCREMENTAL\" = 1 ]; then\n            own_generics=' -Zshare-generics=no' &&\n            same_crate='id=",
+            "          own_generics= && same_crate= &&\n          if [ \"$CARGO_INCREMENTAL\" = 1 ]; then\n            own_generics=' -Zshare-generics=no' &&\n            same_crate='set -o pipefail; id=",
         ],
     );
     let clippy = read(".github/actions/rust-clippy/action.yaml");
@@ -999,7 +999,7 @@ fn a_crate_keeps_its_identity_when_only_its_version_changes() {
     let (old, new) = ("0123456789abcdef", "fedcba9876543210");
     let library = "--crate-name larch_core --cfg a";
     for wrapper in ["clippy", "build1"] {
-        let identity = |arguments, hash| {
+        let identity = |arguments: &str, hash| {
             crate_identity(root, (wrapper, "1"), "clippy-driver", arguments, hash)
         };
         let known = identity(library, old).expect("identity");
@@ -1008,12 +1008,17 @@ fn a_crate_keeps_its_identity_when_only_its_version_changes() {
         for other in [
             "--crate-name larch_lint --cfg a",
             "--crate-name larch_core --cfg b",
-            "--crate-name larch_core --cfg 0123456789abcdef",
             "--crate-name larch_core --cfg a --test",
             "--crate-name larch_core --cfg a -Copt-level=1",
         ] {
-            assert_ne!(Some(&known), identity(other, old).as_ref(), "{other}");
+            assert_ne!(known, identity(other, old).expect("identity"), "{other}");
         }
+        // Only Cargo's hashes are taken out.
+        let named = ["0123456789abcdef", "fedcba9876543210"].map(|name| {
+            let arguments = format!("--crate-name larch_core --cfg feature=\"{name}\"");
+            identity(&arguments, old).expect("identity")
+        });
+        assert_ne!(named[0], named[1]);
     }
     // A build that neither saves nor reads a state compiles as Cargo says, and so do
     // the crates that Clippy doesn't check.

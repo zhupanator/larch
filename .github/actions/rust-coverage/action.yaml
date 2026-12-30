@@ -512,7 +512,8 @@ runs:
           # keeps what it remembers under it. A release would lose all of it. So the
           # identity comes from the arguments without the hashes that Cargo makes from
           # the version. They stand after `=`, `-` or `/`. What differs between two
-          # builds of one crate, such as a feature, stays in it.
+          # builds of one crate, such as a feature, stays in it: no name of larch's has
+          # such a hash. Paths are absolute, so none looks like the metadata.
           own_generics= && same_crate= &&
           if [ "$CARGO_INCREMENTAL" = 1 ]; then
             own_generics=' -Zshare-generics=no' &&

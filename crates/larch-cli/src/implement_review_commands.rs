@@ -2424,7 +2424,7 @@ mod tests {
             repo_root: Some(tmp.path().to_path_buf()),
         };
         assert_eq!(run_adapter(&spec), Ok(ExitCode::from(4)));
-        let calls = calls.lock().unwrap();
+        let calls = std::mem::take(&mut *calls.lock().unwrap());
         let [call] = &calls[..] else {
             panic!("one call: {calls:?}");
         };

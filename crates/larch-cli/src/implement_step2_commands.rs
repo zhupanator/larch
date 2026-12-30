@@ -28,7 +28,7 @@ use larch_adapters::{AddRequest, CommitMessage, CommitRequest, GitFilePath, GixR
 use larch_core::{
     ArchitecturalKind, ArchitecturalStatus, ChangeKind, ChildEnvironment, GitHubRepositoryRef,
     GitHubService as _, Head, LauncherArtifact, ProcessOutput, RepositoryRead as _, Revision,
-    detect_codex_cli_gate,
+    detect_codex_cli_gate, emit_kv,
     implement::{
         CompletionRetryInvalid, CompletionRetryState, DispatchState, MANIFEST_STATUSES, RESUME_CAP,
         SAFE_CODERS, WRAPPER_VALIDATION_RC, child_stdout_is_claude_fallback,
@@ -60,24 +60,6 @@ use crate::{
     },
     runtime_entrypoint::publish_session_environment,
 };
-
-/// Emit a row of the contract. A test reads it with [`emitted`].
-fn emit_kv(key: &str, value: &str) {
-    #[cfg(test)]
-    EMITTED.with_borrow_mut(|rows| rows.push(format!("{key}={value}")));
-    larch_core::emit_kv(key, value);
-}
-
-#[cfg(test)]
-thread_local! {
-    static EMITTED: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
-}
-
-/// The rows that this test emitted since it last asked.
-#[cfg(test)]
-fn emitted() -> Vec<String> {
-    EMITTED.take()
-}
 
 /// Arguments of `implement check-manifest`.
 #[derive(clap::Args)]

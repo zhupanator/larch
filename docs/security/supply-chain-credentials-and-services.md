@@ -84,11 +84,12 @@ explicit PR evidence that transfer cost remains net-positive.
 The lint and coverage dependency keys end with a digest of the Cargo manifests,
 lockfile, and configuration. The digest leaves out the workspace version, so a
 release publishes no new cache. A dependency update does change it, so pull
-requests pass the rest of the key as a `restore-keys` fallback. The fallback still binds the
+requests and the push run of `CI` pass the rest of the key as a `restore-keys` fallback. The fallback still binds the
 runner, the toolchain file, and the compiler profile. Cargo's fingerprints
 decide which restored dependencies match the checkout, and Cargo compiles the
-others. `main-cache-keys` emits the fallback only for `pull_request` events, so
-a publisher or a merge-group producer never starts from an inexact cache. A
+others. `main-cache-keys` emits the fallback only for those two, so
+a publisher or a merge-group producer never starts from an inexact cache, nor does
+`Main from nothing`, which builds each merged commit and runs Clippy on it again. A
 missing or older cache costs time and skips no check. CI stops a stalled cache
 download after two minutes and deletes a partly extracted dependency cache
 before it compiles.

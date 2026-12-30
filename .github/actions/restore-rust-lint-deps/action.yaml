@@ -6,7 +6,7 @@ inputs:
     description: Exact rust-lint-deps key from main-cache-keys.
     required: true
   fallback-key:
-    description: Fallback prefix from main-cache-keys; empty outside pull requests.
+    description: Fallback prefix from main-cache-keys; empty where only the exact cache will do.
     required: true
 
 outputs:

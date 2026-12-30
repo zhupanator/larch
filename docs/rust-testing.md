@@ -854,8 +854,9 @@ Beside it, the same push starts `Main from nothing`
 nothing and runs all of them, in the same shards, to show a fault of
 [main's compile state](linting.md). It also compiles `larch` in the plain profile and
 runs the harnesses, the check of generated files and the pins with it, since `CI` has
-only the `larch` built for the coverage. It makes no coverage report, and scans neither the
-policy nor for secrets.
+only the `larch` built for the coverage. And it runs Clippy, since in `CI` that may
+start from the dependencies of an earlier commit when a manifest has just changed. It
+makes no coverage report, and scans neither the policy nor for secrets.
 
 - No merge and no check waits for it.
 - By the rule of this repository, a red one makes `main` red until a later one is
@@ -1387,7 +1388,7 @@ version, selected compiler profile, feature mode, linker, Cargo configuration,
 and schema. A bound above 2 GiB needs explicit transfer-cost evidence in the
 activating pull request.
 
-A pull request restores the exact default-branch cache, or the newest one with
+A pull request and `CI` on `main` restore the exact default-branch cache, or the newest one with
 the same toolchain and profile when a dependency change moved the key. The key
 leaves out the workspace version, so a release does not move it. Cargo then compiles what does not match. The coverage
 action drops `PKG_CONFIG_PATH` before it compiles. The shards get that variable

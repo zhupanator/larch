@@ -2,8 +2,9 @@ name: Checks with the plain larch
 
 # Compiles `larch` as Cargo does by default, and runs the harnesses and the checks of
 # generated files and pins with it. `CI` runs them with the `larch` that it built for
-# the coverage, with other flags and with counters in it. `Main from nothing` calls
-# this after each merge.
+# the coverage, with other flags and with counters in it. Clippy runs here too, since
+# in `CI` it may start from the dependencies of an earlier commit. `Main from nothing`
+# calls this after each merge.
 on:
   workflow_call:
 
@@ -150,3 +151,40 @@ jobs:
           fallback-key: ${{ steps.main-cache-keys.outputs.rust-lint-deps-fallback }}
       - name: Run the harness of prompts and documents
         run: make test-prompt-text
+
+  # The same job as in after-merge.yaml. Here main-cache-keys gives no fallback.
+  rust-lint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    # This profile matches the published dependencies.
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - id: main-cache-keys
+        uses: ./.github/actions/main-cache-keys
+      # First, since tools that start at once collide while installing it.
+      - name: Install pinned Rust toolchain
+        run: |
+          rustc --version
+          cargo --version
+      - name: Restore Cargo inputs
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: ${{ steps.main-cache-keys.outputs.cargo-inputs }}
+      - name: Restore Rust lint dependencies
+        uses: ./.github/actions/restore-rust-lint-deps
+        with:
+          key: ${{ steps.main-cache-keys.outputs.rust-lint-deps }}
+          fallback-key: ${{ steps.main-cache-keys.outputs.rust-lint-deps-fallback }}
+      # From nothing: no step here restores the compile state of main.
+      - name: Check Rust formatting and run Clippy with warnings denied
+        if: ${{ !cancelled() }}
+        uses: ./.github/actions/rust-clippy

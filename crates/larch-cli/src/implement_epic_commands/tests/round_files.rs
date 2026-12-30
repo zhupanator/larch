@@ -14,12 +14,10 @@ mod round_files_tests {
         WaitingAddArgs,
         binding::{Pace, set_test_forge},
         bindings::set_test_var,
-        locks,
         looping::{record_answer, record_answer_from},
         origins::answered_here,
         posting,
         publishing::establish,
-        recording::StateLock,
         round_files::{
             RoundLock, evidence_files, post_and_adopt, read_carried, round, round_adopt,
             round_count, round_fetch, round_post, round_review, set_test_before_lock, trusted_by,
@@ -34,7 +32,6 @@ mod round_files_tests {
         inputs::{Inputs, PrInput},
         panel_pins::Role,
         read_evidence,
-        reread::keeps,
         rounds::{compose_comment, compose_protocol_two_comment, parse_comment},
         table::{StateTable, Step, StepKind, StepState},
     };
@@ -1788,8 +1785,8 @@ mod round_files_tests {
         assert_eq!(reads, 3);
 
         for state in ["one", "two", "six"] {
-            world.run.write("anomalies.md", state).expect("write");
-            assert_eq!([(); 2].map(|()| world.run.read("anomalies.md")), [state; 2]);
+            world.run.write("finished", state).expect("write");
+            assert_eq!([(); 2].map(|()| world.run.read("finished")), [state; 2]);
         }
     }
 
@@ -1798,6 +1795,9 @@ mod round_files_tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn a_lock_taken_forgets_what_was_read_before() {
+        use crate::implement_epic_commands::{debugging, locks, recording::StateLock};
+        use larch_core::implement_epic::reread::keeps;
+
         let (world, _, _) = world(ForgeKind::GitHub);
         let dir = dir(&world);
         let (file, state) = (
@@ -1807,9 +1807,11 @@ mod round_files_tests {
         fs::write(&file, "text").expect("evidence");
         write_carried(&dir, &[]).expect("empty list");
         let other = dir.join("an-epic.write");
-        let locks: [&dyn Fn(); 4] = [
+        let locks: [&dyn Fn(); 5] = [
             &|| drop(RoundLock::take(&dir, "a test", 1.0).expect("round lock")),
             &|| drop(StateLock::take(&world.run, "a test").expect("state lock")),
+            // Taken on a thread of its own.
+            &|| drop(debugging::hold_run(&world.run).expect("ledger lock")),
             &|| {
                 let taken = locks::try_lock(&other, &locks::write_line("a", "test", "-"));
                 assert!(taken.expect("lock"));
@@ -1822,6 +1824,11 @@ mod round_files_tests {
                 assert!(taken.expect("lock"));
             },
         ];
+        evidence_files(&dir).expect("files");
+        if !keeps(&file) {
+            // The tests' folder is on another file system than APFS.
+            return;
+        }
         for lock in locks {
             evidence_files(&dir).expect("files");
             world.run.table().expect("table");

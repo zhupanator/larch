@@ -15,6 +15,8 @@
 //! is read in full each time. Never declare a lock, a writer's mark, a `carried`
 //! list, or what has to prove that something was written.
 
+#[cfg(target_os = "macos")]
+use super::publishing::Kind;
 use std::{fs, io, path::Path};
 
 /// The run's own files read so, by name.
@@ -29,35 +31,36 @@ const RUN_FILES: [&str; 8] = [
     "started",
     "state.tsv",
 ];
-/// The review evidence read so: `<kind><round>...md`. A reviewer's session
-/// files are too.
-#[cfg(target_os = "macos")]
-const EVIDENCE: [&str; 8] = [
-    "answers-",
-    "decisions-",
-    "discuss-",
-    "findings-",
-    "inputs-",
-    "sort-",
-    "triage-",
-    "vote-",
-];
-
-/// Whether the file at `path` is one of those declared here.
+/// Whether the file at `path` is declared: one of [`RUN_FILES`], or review
+/// evidence of one of these kinds. A new kind has to be put on a side here.
 #[cfg(target_os = "macos")]
 fn declared(path: &Path) -> bool {
     let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
         return false;
     };
-    let of_round = |kind: &&str| {
-        (name.strip_prefix(*kind))
-            .is_some_and(|rest| rest.starts_with(|first: char| first.is_ascii_digit()))
-    };
     RUN_FILES.contains(&name)
-        || super::rounds::is_round_file_name(name)
-            && (EVIDENCE.iter().any(of_round)
-                || (super::panel_pins::Cli::ALL.iter())
-                    .any(|cli| super::panel_sessions::generation(cli.as_str(), name).is_some()))
+        || match Kind::of(name) {
+            Some(
+                Kind::Findings(_)
+                | Kind::Reviewer(..)
+                | Kind::Triage(_)
+                | Kind::Thread(..)
+                | Kind::Vote(..)
+                | Kind::Answers(_)
+                | Kind::Decisions(_)
+                | Kind::Session
+                | Kind::Inputs(_)
+                | Kind::Sort(_),
+            ) => true,
+            Some(
+                Kind::Outage(..)
+                | Kind::Decided(_)
+                | Kind::After(_)
+                | Kind::Exhausted(_)
+                | Kind::Usage(_),
+            )
+            | None => false,
+        }
 }
 
 /// A file's text, as [`fs::read_to_string`] gives it.
@@ -265,7 +268,7 @@ mod tests {
     fn a_file_that_is_not_declared_is_always_read() {
         for name in [
             "state.tsv",
-            "inputs-2-codex-codex-1-0a1b2c3d.md",
+            "inputs-2-codex.md",
             "vote-1-2-owner.md",
             "session-codex-2.md",
         ] {
@@ -283,6 +286,7 @@ mod tests {
             "round-1",
             "session-new.md",
             "findings-new.md",
+            "inputs-1-receipt.md",
             "findings-1.tsv",
             "a-new-file",
         ] {
@@ -292,7 +296,13 @@ mod tests {
             assert!(!keeps(&path), "{name}");
         }
         // Another directory makes a relative path another file's.
-        assert!(read_unchanged(Path::new("state.tsv")).is_err());
-        assert!(!keeps(Path::new("state.tsv")));
+        let relative = |_: &Path| Ok("text".to_owned());
+        let own = dir.path().join("epic");
+        fs::write(&own, "text").expect("write");
+        let up = "../".repeat(40);
+        let from_here = Path::new(&up).join(own.strip_prefix("/").expect("absolute"));
+        assert!(from_here.is_file());
+        assert_eq!(kept::read_with(&from_here, relative).expect("read"), "text");
+        assert!(!keeps(&from_here));
     }
 }

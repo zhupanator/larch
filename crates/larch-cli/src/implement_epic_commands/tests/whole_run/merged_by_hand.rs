@@ -2,7 +2,10 @@
 //! asks the operator, whose word ends the step, not reviewed, and the epic.
 use super::{baseline::baseline_tests::opened, harness::Harness, host_calls::Caller};
 use crate::implement_epic_commands::Run;
-use larch_core::implement_epic::forge::{ChangeState, ForgeKind};
+use larch_core::implement_epic::{
+    forge::{ChangeState, ForgeKind},
+    table::{Review, StepState},
+};
 use std::path::Path;
 
 /// The scenario on one forge; the harness, for the coverage gate.
@@ -24,6 +27,7 @@ pub fn merged_by_hand(kind: ForgeKind) -> Harness {
 
         let asked = session.verb("settle-merged", &["--step", "s1"]);
         assert_eq!(asked[0], "waiting q1 added");
+        session.checkpoint();
         let run = Run::open(Path::new(&session.run)).expect("run");
         let waiting = run.waiting().expect("waiting");
         let why = &waiting.last().expect("a question").why;
@@ -34,5 +38,12 @@ pub fn merged_by_hand(kind: ForgeKind) -> Harness {
         harness.ok(&[&["loop-answer", "--loop", &dir][..], &answer].concat());
         let settled = session.verb("settle-merged", &["--step", "s1"]);
         assert!(settled.contains(&"step s1 done".to_owned()), "{settled:?}");
+        session.checkpoint();
+        // The harness holds what the epic then says to these tables.
+        let (table, waiting, _) = harness.synced().expect("a sync");
+        let step = table.get("s1").expect("s1");
+        assert_eq!((step.state, step.review), (StepState::Done, Review::None));
+        assert!(step.note.contains(head), "{}", step.note);
+        assert!(waiting.is_empty(), "{waiting:?}");
     })
 }

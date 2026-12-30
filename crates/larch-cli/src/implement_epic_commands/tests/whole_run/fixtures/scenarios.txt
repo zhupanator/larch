@@ -14,7 +14,7 @@ h. work outside steps	91	brief	checkpoint	ci-wait	clean	clone	continuation	conti
 i. under the debugger	82	anomaly	brief	checkpoint	ci-wait	clean	clone	continuation-read	deadline	finish	inbox	land	log	loop-end	loop-start	next	post-merge	record	review-first	reviewers	start-run	step	stop-jobs	wait	waiting-check	watch
 j. a move to a patched copy	191	brief	checkpoint	ci-wait	clean	clone	continuation	continuation-read	deadline	finish	land	log	loop-end	loop-start	next	post-merge	record	review-first	reviewers	show	start-run	step	stop-jobs	tripwire	wait	waiting-check	watch
 a transferred step	75	advance	brief	check-worker	checkpoint	checks	ci-wait	clean	clone	context	deadline	land	log	loop-start	next	post-merge	record	review-first	review-panel	round-post	round-review	settle	start-run	step	transfer	view	waiting-check	watch
-merged by hand	29	brief	checkpoint	clone	context	deadline	log	loop-answer	loop-start	next	record	settle-merged	start-run	step	waiting-check	watch
+merged by hand	31	brief	checkpoint	clone	context	deadline	log	loop-answer	loop-start	next	record	settle-merged	start-run	step	waiting-check	watch
 child issues	166	add	brief	checkpoint	ci-wait	clean	clone	continuation-read	deadline	finish	found	found-sorted	land	log	loop-end	loop-start	move	next	post-merge	record	reopen	review-first	reviewers	split	start-run	step	stop-jobs	tripwire	wait	waiting-check	waiting-show	watch
 6. the body cap's worst case	62	brief	checkpoint	context	continuation	deadline	log	loop-end	loop-start	next	record	reviewers	round-fetch	start-run	step	stop-jobs	waiting-check	watch
 7. the finished v58 epic	3	loop-start	migrate

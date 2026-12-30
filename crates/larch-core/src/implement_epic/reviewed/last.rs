@@ -3,7 +3,8 @@
 
 use super::super::{
     agreement,
-    checks::{Files, checked_round},
+    checks::checked_round,
+    handback::compiled,
     inputs,
     rounds::{after_of, is_check},
 };
@@ -20,8 +21,8 @@ pub struct LastReading {
     pub heads: Vec<Option<String>>,
     /// The blocking findings, answered or not, that no check closed, as
     /// `<round>.<number>`, with `-decided` where the owner decided one. For a
-    /// round with no list, or a check that doesn't hold, `round-<n>` too, and
-    /// its reviewers' own, `<round>.<reviewer>.<number>`.
+    /// round with no list, or one that its reviewers' answers don't make,
+    /// `round-<n>` too, and its reviewers' own, `<round>.<reviewer>.<number>`.
     pub open: Vec<String>,
 }
 
@@ -33,7 +34,7 @@ pub struct LastReading {
 pub fn last_reading(step: &Step<'_>, reserved: impl Fn(u32) -> Vec<String>) -> LastReading {
     LastReading {
         heads: last_heads(step, &reserved),
-        open: left_open(step.files),
+        open: left_open(step, &reserved),
     }
 }
 
@@ -50,7 +51,7 @@ fn last_heads(step: &Step<'_>, reserved: &impl Fn(u32) -> Vec<String>) -> Vec<Op
     rounds.sort_unstable();
     rounds.dedup();
     for round in rounds.into_iter().rev() {
-        let Some((prs, read)) = read_whole(step, &rows, round, reserved(round)) else {
+        let Some((prs, read)) = read_whole(step, &rows, round, reserved) else {
             continue;
         };
         for (pr, read) in prs.iter().zip(read).filter(|(_, read)| read != "-") {
@@ -62,23 +63,36 @@ fn last_heads(step: &Step<'_>, reserved: &impl Fn(u32) -> Vec<String>) -> Vec<Op
     heads
 }
 
+/// The PRs of `round`: its record's, else its reservation's, else the step's.
+fn round_prs(
+    step: &Step<'_>,
+    round: u32,
+    reserved: &impl Fn(u32) -> Vec<String>,
+) -> Option<Vec<String>> {
+    if let Some(record) = inputs::of_round(step.files, round).ok()? {
+        return Some(record.references());
+    }
+    let reserved = reserved(round);
+    Some(if reserved.is_empty() {
+        step.prs.to_vec()
+    } else {
+        reserved
+    })
+}
+
 /// The PRs of `round` and the head it read of each, when its answers are
 /// answers, agree, and read the whole change.
 fn read_whole(
     step: &Step<'_>,
     rows: &[UsageRow],
     round: u32,
-    reserved: Vec<String>,
+    reserved: &impl Fn(u32) -> Vec<String>,
 ) -> Option<(Vec<String>, Vec<String>)> {
     let record = inputs::of_round(step.files, round).ok()?;
     if !agreement::whole(step, record.as_ref()) {
         return None;
     }
-    let prs = match record {
-        Some(record) => record.references(),
-        None if reserved.is_empty() => step.prs.to_vec(),
-        None => reserved,
-    };
+    let prs = round_prs(step, round, reserved)?;
     let mut files = step.files.clone();
     files.retain(|name, text| match (reviewer_file(name), list_round(name)) {
         (Some((of, reviewer)), _) => {
@@ -95,9 +109,10 @@ fn read_whole(
     Some((prs, heads))
 }
 
-/// [`LastReading::open`] of `files`. What a panel dropped stays: it closed the
+/// [`LastReading::open`] of `step`. What a panel dropped stays: it closed the
 /// finding by a vote, no reviewer saw a repair.
-fn left_open(files: &Files) -> Vec<String> {
+fn left_open(step: &Step<'_>, reserved: &impl Fn(u32) -> Vec<String>) -> Vec<String> {
+    let files = step.files;
     let list = |round: u32| files.get(&format!("findings-{round}.md"));
     let rounds: BTreeSet<u32> = files
         .keys()
@@ -115,9 +130,21 @@ fn left_open(files: &Files) -> Vec<String> {
             .filter(|(name, _)| reviewer_round(name) == Some(*round));
         let checks =
             is_check(text) || after_of(text).is_some() || answers.any(|(_, text)| is_check(text));
+        // The answers read what the round's record says.
+        let agree = || {
+            let prs = round_prs(step, *round, reserved);
+            prs.is_some_and(|prs| inputs::read_in(files, *round, &prs).is_ok())
+        };
         if !checks {
-            whole.insert(*round);
-        } else if let Some(source) = checked_round(*round, files) {
+            let reviewed = files.contains_key(&format!("triage-{round}.md"))
+                || files
+                    .keys()
+                    .any(|name| reviewer_round(name) == Some(*round));
+            // A list of no review, as of a failed job, hides no answer.
+            if !reviewed || compiled::check(*round, files, step.migrated).is_ok() {
+                whole.insert(*round);
+            }
+        } else if let Some(source) = checked_round(*round, files).filter(|_| agree()) {
             whole.insert(*round);
             let settled = text
                 .lines()
@@ -158,49 +185,118 @@ fn left_open(files: &Files) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::implement_epic::checks::merge;
+    use crate::implement_epic::{
+        checks::{Files, merge},
+        inputs::{Inputs, PrInput},
+        table::StepKind,
+    };
 
-    fn open(files: &[(&str, &str)]) -> Vec<String> {
+    fn left(files: &Files) -> Vec<String> {
+        let step = Step {
+            name: "s1",
+            kind: StepKind::Issue,
+            files,
+            usage: None,
+            prs: &["o/r#7".to_owned()],
+            heads: &[],
+            migrated: false,
+            recheck: None,
+            issue: None,
+        };
+        left_open(&step, &|_| Vec::new())
+    }
+
+    fn of(files: &[(&str, &str)]) -> Files {
         let files = files.iter();
-        left_open(
-            &files
-                .map(|(name, text)| ((*name).to_owned(), (*text).to_owned()))
-                .collect(),
-        )
+        files
+            .map(|(name, text)| ((*name).to_owned(), (*text).to_owned()))
+            .collect()
+    }
+
+    const JOB: (&str, &str) = ("findings-2.md", "## 1. blocking: the job unit failed\n");
+
+    /// Round 1: a review of two blocking findings, compiled whole.
+    fn review() -> Files {
+        let head = "a".repeat(40);
+        let found = "## 1. blocking: a bug\nx\n\n## 2. blocking: another\ny\n";
+        let fixes = "## 1. blocking: a bug\nFix 1a: x\nsettled: accepted\n\n## 2. blocking: another\nFix 2a: y\nsettled: accepted\n";
+        of(&[
+            ("findings-1-codex.md", &format!("heads: {head}\n\n{found}")),
+            (
+                "triage-1.md",
+                "reviewers: codex\n\n## 1. accepted: a bug\nraised: codex-1\nseverity: blocking\nfix 1a (codex-1): x\n\n## 2. accepted: another\nraised: codex-2\nseverity: blocking\nfix 2a (codex-2): y\n",
+            ),
+            ("findings-1.md", &format!("heads: {head}\n\n{fixes}")),
+        ])
+    }
+
+    /// Add round 3, a check at `head` that settles both of round 1's findings.
+    fn check(files: &mut Files, head: &str) {
+        let text = format!("heads: {head}\nsettled: 1, 2\nlater: none\n");
+        files.insert("findings-3-codex.md".to_owned(), text);
+        let list = merge(1, 3, &["codex".to_owned()], files).expect("check");
+        files.insert("findings-3.md".to_owned(), list.text);
     }
 
     /// Only a check that its checkers' files make closes a finding; a later
     /// list of something else, or an answer not merged yet, leaves it open.
     #[test]
     fn a_finding_stays_open_until_a_check_closes_it() {
-        let review = ("findings-1.md", "## 1. blocking: a bug\nx\n");
-        let job = ("findings-2.md", "## 1. blocking: the job unit failed\n");
-        assert_eq!(open(&[review, job]), ["1.1", "2.1"]);
-        let forged = ("findings-2.md", "settled: 1\nlater: none\n");
-        assert_eq!(open(&[review, forged]), ["1.1", "round-2"]);
-        let begun = ("findings-3-codex.md", "## 1. blocking: another\n");
-        assert_eq!(open(&[review, begun]), ["1.1", "round-3", "3.codex.1"]);
-        let answer = |into: u32, settled: &str| {
-            let text = format!(
-                "heads: {}\nsettled: {settled}\nlater: none\n",
-                "a".repeat(40)
-            );
-            (format!("findings-{into}-codex.md"), text)
+        let whole = review();
+        assert_eq!(left(&whole), ["1.1", "1.2"]);
+        let with = |(name, text): (&str, &str)| {
+            let mut files = whole.clone();
+            files.insert(name.to_owned(), text.to_owned());
+            left(&files)
         };
-        // With a job's list of the same number between them, nothing tells
-        // which of the two the check was of.
-        for (between, left) in [(None, vec![]), (Some(job), vec!["1.1", "2.1", "round-3"])] {
-            let own = [
-                Some(review),
-                Some(("findings-1-codex.md", review.1)),
-                between,
-            ];
-            let own = own.into_iter().flatten();
-            let own = own.map(|(name, text)| (name.to_owned(), text.to_owned()));
-            let mut files: Files = own.chain([answer(3, "1")]).collect();
-            let list = merge(1, 3, &["codex".to_owned()], &files).expect("check");
-            files.insert("findings-3.md".to_owned(), list.text);
-            assert_eq!(left_open(&files), left);
+        assert_eq!(with(JOB), ["1.1", "1.2", "2.1"]);
+        let forged = ("findings-2.md", "settled: 1\nlater: none\n");
+        assert_eq!(with(forged), ["1.1", "1.2", "round-2"]);
+        let begun = ("findings-3-codex.md", "## 1. blocking: a third\n");
+        assert_eq!(with(begun), ["1.1", "1.2", "round-3", "3.codex.1"]);
+        let mut checked = whole.clone();
+        check(&mut checked, &"b".repeat(40));
+        assert_eq!(left(&checked), Vec::<String>::new());
+    }
+
+    /// A list that leaves out what a reviewer raised hides none of it.
+    #[test]
+    fn a_list_its_review_does_not_make_hides_no_finding() {
+        let mut files = review();
+        let list = files.get_mut("findings-1.md").expect("list");
+        list.truncate(list.find("## 2.").expect("the second"));
+        assert_eq!(left(&files), ["1.1", "round-1", "1.codex.1", "1.codex.2"]);
+    }
+
+    /// A check whose record names another head than its answers closes nothing.
+    #[test]
+    fn a_check_that_its_record_contradicts_closes_nothing() {
+        let (read, other) = ("b".repeat(40), "c".repeat(40));
+        for (recorded, open) in [(&read, 0), (&other, 3)] {
+            let mut files = review();
+            check(&mut files, &read);
+            let record = Inputs {
+                step: "s1".to_owned(),
+                round: 3,
+                role: "check".to_owned(),
+                source: Some(1),
+                panel: vec!["codex".to_owned()],
+                prs: vec![PrInput {
+                    reference: "o/r#7".to_owned(),
+                    head: recorded.clone(),
+                    base: "d".repeat(40),
+                    merged: false,
+                    source_project: "o/r".to_owned(),
+                    source_branch: "fix".to_owned(),
+                    target: "main".to_owned(),
+                    target_revision: "e".repeat(40),
+                    merge_commit: "-".to_owned(),
+                }],
+                ..Inputs::default()
+            };
+            files.insert(Inputs::file(3), record.text());
+            let left = left(&files);
+            assert_eq!(left.len(), open, "{left:?}");
         }
     }
 }

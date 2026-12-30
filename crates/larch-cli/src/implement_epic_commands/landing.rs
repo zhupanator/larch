@@ -440,6 +440,14 @@ pub async fn ci_wait_for(
 }
 
 pub fn ci_wait_verb(args: &CiWaitArgs) -> Verb {
+    Ok(Outcome::ok(ci_wait_at(args)??.lines))
+}
+
+/// `ci-wait` with its log lines: its result, or the stop that ended it.
+///
+/// # Errors
+/// Refused arguments, and a log or a forge that can't be opened.
+pub(super) fn ci_wait_at(args: &CiWaitArgs) -> Result<Result<CiResult, CiStop>, String> {
     let run = Run::open(&args.run)?;
     let protocol = run.protocol()?;
     if args.start && protocol != 2 {
@@ -469,27 +477,30 @@ pub fn ci_wait_verb(args: &CiWaitArgs) -> Verb {
                 start: args.start,
                 ended: true,
             };
-            gated_wait_after(forge, pace, (pr, head), how, None, &mut Vec::new()).await?
+            gated_wait_after(forge, pace, (pr, head), how, None, &mut Vec::new()).await
         } else {
-            ci_wait_for(forge, pace, protocol, pr, head, args.start).await?
+            ci_wait_for(forge, pace, protocol, pr, head, args.start).await
+        };
+        let mut result = match result {
+            Ok(result) => result,
+            Err(stop) => return Ok(Err(stop)),
         };
         let text = pipeline_text(&result, &args.head);
-        let mut lines = result.lines;
         // First, so that the `pipeline` line says that the wait ended.
         let waived = (!result.waived.is_empty()).then(|| timeline::Waived {
             head: args.head.clone(),
-            jobs: result.waived,
+            jobs: result.waived.clone(),
         });
         let waived = waived.map(|note| ("note", note.to_string()));
         if let Some(text) = text {
             for (phase, text) in waived.into_iter().chain([("pipeline", text)]) {
                 // The wait is over: a line that can't be logged never loses its answer.
                 if let Err(why) = log(phase, &text) {
-                    lines.push(format!("unlogged {phase} {text}: {why}"));
+                    result.lines.push(format!("unlogged {phase} {text}: {why}"));
                 }
             }
         }
-        Ok(Outcome::ok(lines))
+        Ok(Ok(result))
     })
 }
 
@@ -533,6 +544,8 @@ async fn acquire_v58(
                 ),
             )?;
         }
+        #[cfg(test)]
+        rest_in_test();
         pace.sleep(limits::LOCK_POLL_SECONDS).await;
     }
     Ok(())
@@ -564,6 +577,19 @@ pub fn set_test_stop(stop: Option<std::sync::Arc<std::sync::Mutex<Option<&'stati
 #[cfg(test)]
 pub fn set_test_poll_millis(millis: u64) {
     TEST_POLL_MILLIS.with(|slot| slot.set(millis));
+}
+
+/// Take the real time of one lock poll. A fake clock takes none, so a landing that
+/// waits for another thread would look for the lock thousands of times without it.
+#[cfg(test)]
+fn rest_in_test() {
+    let mut millis = TEST_POLL_MILLIS.with(std::cell::Cell::get);
+    if TEST_ENDLESS_QUEUE.with(std::cell::Cell::get) {
+        millis = millis.max(1);
+    }
+    if millis > 0 {
+        std::thread::sleep(std::time::Duration::from_millis(millis));
+    }
 }
 
 /// Let this thread's landings wait for a lock without a limit: a fake clock
@@ -685,10 +711,7 @@ impl Stops {
     async fn pause(&mut self, pace: &Pace, seconds: u64) -> Option<&'static str> {
         #[cfg(test)]
         {
-            let millis = TEST_POLL_MILLIS.with(std::cell::Cell::get);
-            if millis > 0 {
-                std::thread::sleep(std::time::Duration::from_millis(millis));
-            }
+            rest_in_test();
             if let Self::Test(stop) = self {
                 pace.sleep(seconds).await;
                 return *stop

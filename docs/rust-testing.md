@@ -598,6 +598,31 @@ neither `CommandExt` nor `MetadataCommand`. In a file that names both, each
 `MetadataCommand::exec(&command)` for the other one.
 [The count of starts](test-program-starts.md) sees integration tests too.
 
+### Heavy unit tests
+
+A unit test of `larch-cli` runs on every Mac unless `crates/larch-validate/test-sets.tsv`
+leaves it to GitHub. On a Mac, calls that name a file queue up over all processes, so a
+test that makes thousands of them delays all others. In a full run each shard counts
+these calls in every unit test (`crates/larch-unit-test-starts/src/files.c`), and
+`heavy-tests`, which it compiles itself, compares the counts with the marks. A partial
+run of a pull request counts nothing: there the run after the merge judges. A test without a line there
+
+- fails the shard above 6,000 opens or 3,000 changes, if it is above them again when the
+  shard runs it a second time, alone. Changes are the calls that ask to create, rename,
+  link or remove a file or folder, also those that fail.
+- is named in a warning above 4,000 opens, 2,000 changes or 2.2 s of processor time.
+
+Give such a test the state that it needs in place of the steps that lead there, or
+test the logic in `larch-core`. A test that has to be heavy gets [a line](validate.md#which-tests-run-where):
+`github`, or `mac` with the reason why it stays on the Mac.
+
+The marks themselves follow the processor time on a Mac, not these counts. The counts don't
+see:
+
+- a test that computes for long and opens little, except by the warning;
+- calls that `rustix` makes on Linux, which don't go through the C library;
+- calls and processor time of other programs, and of a test that runs itself again without its environment.
+
 ### One process for many tests
 
 `make rust-test` runs every test of the workspace with plain `cargo test`: one
@@ -722,7 +747,7 @@ follows:
 - Three matrices own the full locked-workspace test coverage, one for each build,
   so that its tests start as soon as it is there: `rust-full-shards` for the unit
   tests of `larch-cli`, `rust-full-integration-shards` and
-  `rust-full-other-shards`. Their cells compile nothing. They fetch the archive
+  `rust-full-other-shards`. Their cells compile no test program. They fetch the archive
   of their build with a limit of one minute, and once more without a limit if
   that is not enough. The action `rust-test-programs` checks its commit and
   checksums. Each cell then runs one `--partition slice:N/COUNT` of the archive's
@@ -844,7 +869,7 @@ tests and 4 of all other tests. nextest deals the tests out in turn, by their
 names, so neighbours of one module, which often cost alike, go to different
 shards. `.config/nextest.toml` names the long tests, which start first in each
 shard. Neither balances the time exactly. The shards
-compile nothing: they run the programs of the three builds, so one more shard
+compile no test program: they run those of the three builds, so one more shard
 costs its setup, not one more build. The policy job runs in parallel with them.
 A resize changes only the matrix of the unit tests, which are about half of the
 time of all tests. `rust-coverage` expects the counters of every partition of the

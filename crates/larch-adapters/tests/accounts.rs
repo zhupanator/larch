@@ -4,7 +4,7 @@
 use larch_adapters::accounts::{AccountContext, decide, host_directory, prepare_vendor};
 use larch_core::{
     account_vendors,
-    accounts::{AccountRoute, AccountVendor},
+    accounts::{AccountRoute, AccountVendor, parse_accounts},
 };
 use larch_test_support::Invented;
 use std::{
@@ -194,7 +194,7 @@ fn a_selection_that_does_not_fit_is_refused_and_picks_nothing() {
     refused(&|world| world.configure("[accounts]\n"), "no entry");
     refused(
         &|world| world.configure("[accounts.a]\nclaude = \"~/private/claude\"\ncodex = { home = \"~/x\", key = \"k\" }\n"),
-        "line 3: unknown field codex.key",
+        "line 3: unknown field in codex",
     );
     refused(
         &|world| {
@@ -214,15 +214,31 @@ fn a_selection_that_does_not_fit_is_refused_and_picks_nothing() {
 }
 
 #[test]
-fn only_the_operators_own_text_names_the_labels() {
-    let mut world = World::new();
-    world.set("LARCH_ACCOUNT", "absent");
-    let shown = |world: &World| {
-        world.run(|context| decide(context).expect_err("a refusal").for_operator())
-    };
-    assert!(shown(&world).contains("(account absent)"));
-    world.configure("[accounts.odd]\nclaude = \"~/x\"\nkey = \"k\"\n");
-    assert!(shown(&world).contains("(account odd)"), "{}", shown(&world));
+fn only_the_operators_own_text_names_labels_and_unknown_keys() {
+    let entry = "[accounts.odd]\nclaude = \"~/x\"\n";
+    for (document, kept, own) in [
+        (
+            format!("{entry}stray = \"k\"\n"),
+            "line 3: unknown field in an account",
+            ": stray (account odd)",
+        ),
+        (
+            format!("{entry}codex = {{ home = \"~/y\", stray = \"k\" }}\n"),
+            "line 3: unknown field in codex",
+            ": stray",
+        ),
+        (
+            format!("stray = 1\n{entry}"),
+            "line 1: unknown setting",
+            ": stray",
+        ),
+    ] {
+        let faults =
+            parse_accounts(&document, Path::new("/home"), &account_vendors()).expect_err("a fault");
+        assert_eq!(faults.len(), 1, "{faults:?}");
+        assert_eq!(faults[0].to_string(), kept);
+        assert_eq!(faults[0].for_operator(), format!("{kept}{own}"));
+    }
 }
 
 #[test]
@@ -522,7 +538,7 @@ fn an_invented_vendor_needs_no_branch_of_its_own() {
     // An installed build doesn't know it.
     world.vendors = account_vendors();
     let error = world.label().expect_err("unknown");
-    assert!(error.contains("unknown field invented"), "{error}");
+    assert!(error.contains("unknown field in an account"), "{error}");
 }
 
 #[test]

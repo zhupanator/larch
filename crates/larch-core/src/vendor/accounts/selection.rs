@@ -4,7 +4,7 @@ use super::{
     AccountEntry, AccountRole, AccountRoute, AccountVendor, AccountsDocument, LARCH_ACCOUNT_ENV,
 };
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     error::Error,
     ffi::OsString,
     fmt,
@@ -92,7 +92,8 @@ impl AccountDecision {
 pub enum SelectionError {
     /// `LARCH_ACCOUNT` is set, and no accounts are configured.
     NothingConfigured,
-    UnknownLabel(String),
+    /// `LARCH_ACCOUNT` names no entry.
+    UnknownLabel,
     /// No entry has the invoking configuration directory.
     UnmatchedHost,
     /// A root command outside the host, with no selector.
@@ -100,15 +101,9 @@ pub enum SelectionError {
     /// The selector names another entry than the invoking session's.
     SelectorConflict,
     /// The entry's directory is missing or can't be read.
-    MissingHome {
-        vendor: &'static str,
-        label: String,
-    },
+    MissingHome { vendor: &'static str },
     /// Two entries' directories are the same one.
-    SharedHome {
-        vendor: &'static str,
-        labels: [String; 2],
-    },
+    SharedHome { vendor: &'static str },
     /// An exported home disagrees with the entry's.
     HomeConflict {
         vendor: &'static str,
@@ -124,7 +119,7 @@ impl fmt::Display for SelectionError {
                 formatter,
                 "{LARCH_ACCOUNT_ENV} is set, but {FILE} configures no accounts; unset it or add the account"
             ),
-            Self::UnknownLabel(_) => write!(
+            Self::UnknownLabel => write!(
                 formatter,
                 "{FILE} has no account of the name in {LARCH_ACCOUNT_ENV}"
             ),
@@ -140,11 +135,11 @@ impl fmt::Display for SelectionError {
                 formatter,
                 "{LARCH_ACCOUNT_ENV} names another account than this session's Claude configuration directory; unset one of them"
             ),
-            Self::MissingHome { vendor, .. } => write!(
+            Self::MissingHome { vendor } => write!(
                 formatter,
                 "this account's {vendor} directory is missing or can't be read; larch uses no other in its place"
             ),
-            Self::SharedHome { vendor, .. } => write!(
+            Self::SharedHome { vendor } => write!(
                 formatter,
                 "two accounts have the same {vendor} directory under two spellings"
             ),
@@ -157,27 +152,6 @@ impl fmt::Display for SelectionError {
 }
 
 impl Error for SelectionError {}
-
-impl SelectionError {
-    /// The error with its labels, for the operator's own terminal and nothing
-    /// that is kept.
-    #[must_use]
-    pub fn for_operator(&self) -> String {
-        match self {
-            Self::UnknownLabel(label) | Self::MissingHome { label, .. } => {
-                format!("{self} (account {label})")
-            }
-            Self::SharedHome { labels, .. } => {
-                format!("{self} (accounts {} and {})", labels[0], labels[1])
-            }
-            Self::NothingConfigured
-            | Self::UnmatchedHost
-            | Self::SelectorRequired
-            | Self::SelectorConflict
-            | Self::HomeConflict { .. } => self.to_string(),
-        }
-    }
-}
 
 /// Select the entry and each vendor's account.
 ///
@@ -282,7 +256,7 @@ fn refuse_shared_homes(
     identify: &dyn Fn(&Path) -> Option<DirectoryIdentity>,
 ) -> Result<(), SelectionError> {
     for vendor in vendors {
-        let mut seen: BTreeMap<DirectoryIdentity, &str> = BTreeMap::new();
+        let mut seen = BTreeSet::new();
         for entry in &document.entries {
             let Some(directory) = entry
                 .homes
@@ -291,10 +265,9 @@ fn refuse_shared_homes(
             else {
                 continue;
             };
-            if let Some(earlier) = seen.insert(directory, &entry.label) {
+            if !seen.insert(directory) {
                 return Err(SelectionError::SharedHome {
                     vendor: vendor.display_name(),
-                    labels: [earlier.to_owned(), entry.label.clone()],
                 });
             }
         }
@@ -314,7 +287,7 @@ fn select_entry<'a>(
                 .entries
                 .iter()
                 .find(|entry| entry.label == *label)
-                .ok_or_else(|| SelectionError::UnknownLabel(label.clone()))?,
+                .ok_or(SelectionError::UnknownLabel)?,
         ),
         None => None,
     };
@@ -328,7 +301,6 @@ fn select_entry<'a>(
             .and_then(|home| identify(home))
             .ok_or_else(|| SelectionError::MissingHome {
                 vendor: host.display_name(),
-                label: entry.label.clone(),
             })
     };
     if !request.hosted && request.host_setting.is_none() {

@@ -1998,7 +1998,7 @@ fn a_push_to_main_runs_all_tests_of_programs_built_from_nothing() {
     // nextest's own configuration could leave tests out too. It orders them alone.
     let nextest: toml::Table = read(".config/nextest.toml").parse().expect("nextest.toml");
     let [(name, profiles)] = &nextest.iter().collect::<Vec<_>>()[..] else {
-        panic!("only profiles: {nextest}");
+        panic!("only profiles: {nextest:?}");
     };
     assert_eq!(name.as_str(), "profile");
     for (name, profile) in profiles.as_table().expect("profiles") {
@@ -2009,7 +2009,10 @@ fn a_push_to_main_runs_all_tests_of_programs_built_from_nothing() {
             assert_eq!(keys, ["filter", "priority"]);
         }
     }
-    assert!(run.contains("--partition \"slice:$COVERAGE_SHARD_INDEX/$COVERAGE_SHARD_COUNT\""));
+    // The step that names the heavy tests lists what its own shard ran.
+    let split = "--partition \"slice:$COVERAGE_SHARD_INDEX/$COVERAGE_SHARD_COUNT\"";
+    assert!(run.contains(split));
+    assert_eq!((shards.matches(split).count(), shards.matches("--partition").count()), (2, 2));
     assert_contains_all(&shards, &["programs: ${{ env.COVERAGE_PROGRAMS }}\n"]);
     let coverage = section(&ci, "\n  rust-coverage:");
     for job in &RUST_JOBS_OF_MAIN[..10] {

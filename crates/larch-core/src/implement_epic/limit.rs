@@ -402,6 +402,7 @@ mod tests {
             no_skill_steps: false,
             handed_back: &[],
             scripted: &[],
+            operations: &BTreeMap::new(),
             caps: &BTreeMap::new(),
             limit: n.map(|n| Limit {
                 n,

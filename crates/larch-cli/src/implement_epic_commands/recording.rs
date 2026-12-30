@@ -67,7 +67,7 @@ pub const UNRECORDED: &str = "unrecorded";
 pub const REFUSED: &str = "refused";
 /// A step's mark that the jobs its owner left may still run: made before a
 /// hand-back is recorded, gone once they were stopped.
-const UNSTOPPED: &str = "jobs-unstopped";
+pub(super) const UNSTOPPED: &str = "jobs-unstopped";
 const RECORD_LOCK: &str = "record.lock";
 /// The run's lock around each read, change and save of its state (#9790) and
 /// of its waiting list (#9773), by every command.

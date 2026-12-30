@@ -164,6 +164,57 @@ fn a_run_that_collects_answers_of_git_may_start_programs() {
     assert_eq!(end.expect("start the probe").status.code(), Some(101));
 }
 
+/// What `files.c` writes for a probe that nextest would start as a test of larch-cli.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_file_calls_of_a_test_are_counted() {
+    let _starts = starting_programs();
+    let counts = ["probe_nothing", "probe_file_calls"].map(|name| {
+        let file = std::env::temp_dir().join(format!("larch-{name}-{}", std::process::id()));
+        let end = probe(name)
+            .env("LARCH_FILE_COUNTS", &file)
+            .env("NEXTEST_BINARY_ID", "larch-cli")
+            .env("NEXTEST_TEST_NAME", name)
+            .output();
+        assert!(end.expect("start the probe").status.success());
+        let line = std::fs::read_to_string(&file).expect("the counts");
+        std::fs::remove_file(&file).expect("remove the counts");
+        let columns: Vec<_> = line.trim_end().split('\t').collect();
+        assert_eq!((columns.len(), columns[0]), (4, name), "{line}");
+        [columns[1], columns[2]].map(|count| count.parse::<u32>().expect("a count"))
+    });
+    let [nothing, calls] = counts;
+    assert_eq!([calls[0] - nothing[0], calls[1] - nothing[1]], [4, 5]);
+    // Nobody would miss the line of a child, so one that can't be written fails.
+    let end = probe("probe_nothing")
+        .env("LARCH_FILE_COUNTS", "/dev/full")
+        .env("NEXTEST_BINARY_ID", "larch-cli")
+        .env("NEXTEST_TEST_NAME", "probe_nothing")
+        .output();
+    assert_eq!(end.expect("start the probe").status.code(), Some(101));
+}
+
+/// Four opens and five changes.
+#[test]
+#[ignore = "a probe"]
+fn probe_file_calls() {
+    let folder = std::env::temp_dir().join(format!("larch-probe-files-{}", std::process::id()));
+    std::fs::create_dir(&folder).expect("a folder");
+    let (one, two) = (folder.join("one"), folder.join("two"));
+    drop(std::fs::File::create(&one).expect("a file"));
+    std::fs::rename(&one, &two).expect("another name");
+    let reader = thread::spawn(move || {
+        for _ in 0..2 {
+            drop(std::fs::File::open(&two).expect("the file"));
+        }
+        assert!(std::fs::File::open(&one).is_err());
+        assert_eq!(std::fs::read_dir(&folder).expect("the folder").count(), 1);
+        std::fs::remove_file(two).expect("remove the file");
+        std::fs::remove_dir(folder).expect("remove the folder");
+    });
+    reader.join().expect("the thread");
+}
+
 #[test]
 #[ignore = "a probe"]
 fn probe_nothing() {}

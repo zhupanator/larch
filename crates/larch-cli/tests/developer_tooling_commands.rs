@@ -322,7 +322,8 @@ fn verify_skill_called_covers_commit_delta_mode() {
 }
 
 /// #10074: a pre-commit hook that can't read the inventory fails; it never
-/// passes with no file checked.
+/// passes with no file checked. What the reader refuses is tested beside it, in
+/// `larch-harness-mark`; each run here builds it anew.
 #[test]
 fn inventory_hooks_fail_without_their_inventory() {
     let repository = repository();
@@ -345,29 +346,37 @@ fn inventory_hooks_fail_without_their_inventory() {
     write(root, inventory, b"scripts/good.sh\n");
     write(root, "scripts/good.sh", b"#!/usr/bin/env bash\ntrue\n");
     write(root, "scripts/bad.sh", b"#!/usr/bin/env bash\nif\n");
-    let run = |hook: &str, file: &str| {
+    let run = |hook: &str, files: &[&str]| {
         let mut command = Command::new("bash");
-        command.arg(root.join(hook)).arg(file).current_dir(root);
+        command.arg(root.join(hook)).args(files).current_dir(root);
         command.assert()
     };
 
-    // The one listed file is checked, and a file off the inventory is not.
-    run(hooks[0], "scripts/good.sh").success();
-    run(hooks[0], "scripts/bad.sh").success();
+    // Both hooks build and run the reader by the same lines under `set -e`, so
+    // each way it can fail is shown on one of them.
+    let [syntax, shellcheck] = hooks.map(|hook| {
+        let text = fs::read_to_string(root.join(hook)).expect("hook");
+        let (before, reading) = text.split_once("\nscratch=").expect("the reader's lines");
+        assert!(before.contains("\nset -euo pipefail\n"), "{hook}");
+        let (reading, _) = reading
+            .split_once("\nselected=()\n")
+            .expect("the end of the reader's lines");
+        reading.to_owned()
+    });
+    assert_eq!(syntax, shellcheck);
+
+    // The listed file is checked, and a file off the inventory is not.
+    run(hooks[0], &["scripts/good.sh", "scripts/bad.sh"]).success();
     write(root, inventory, b"scripts/good.sh\nscripts/bad.sh\n");
-    run(hooks[0], "scripts/bad.sh").failure();
+    run(hooks[0], &["scripts/bad.sh"]).failure();
 
     write(root, inventory, b"scripts/good.sh\nscripts/good.sh\n");
-    for hook in hooks {
-        run(hook, "scripts/good.sh")
-            .failure()
-            .stderr(predicate::str::contains("duplicate residual bash path"));
-    }
+    run(hooks[1], &["scripts/good.sh"])
+        .failure()
+        .stderr(predicate::str::contains("duplicate residual bash path"));
     write(root, inventory, b"scripts/good.sh\n");
     write(root, reader, b"no Rust\n");
-    for hook in hooks {
-        run(hook, "scripts/good.sh")
-            .failure()
-            .stderr(predicate::str::contains("error"));
-    }
+    run(hooks[0], &["scripts/good.sh"])
+        .failure()
+        .stderr(predicate::str::contains("error"));
 }

@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use crate::host::{Host, Step};
 use crate::pins::{CONTRACT, MAIN, RECEIPT_KEEP_S, RECEIPT_REMOVALS, RECEIPTS, REMOTE};
+use crate::sets::Set;
 
 pub struct Git<'a> {
     pub host: &'a dyn Host,
@@ -23,8 +24,9 @@ pub fn is_id(text: &str) -> bool {
     matches!(text.len(), 40 | 64) && text.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
-pub fn receipt_of(tree: &str) -> String {
-    format!("{RECEIPTS}/{CONTRACT}/{tree}")
+/// The receipt of a run with the tests up to `set`.
+pub fn receipt_of(tree: &str, set: Set) -> String {
+    format!("{RECEIPTS}/{CONTRACT}-{}/{tree}", set.run())
 }
 
 impl<'a> Git<'a> {
@@ -250,10 +252,20 @@ impl<'a> Git<'a> {
             .collect())
     }
 
-    /// The commit whose receipt covers this tree, once its tree was compared.
-    pub fn receipt(&self, tree: &str) -> Result<Option<String>, String> {
-        let name = receipt_of(tree);
-        let Some(commit) = self.remote_ref(&name)? else {
+    /// The commit whose receipt covers this tree with the tests up to `set`, once
+    /// its tree was compared. One of more tests does too.
+    pub fn receipt(&self, tree: &str, set: Set) -> Result<Option<String>, String> {
+        for set in Set::ALL.into_iter().filter(|one| *one >= set) {
+            let found = self.receipt_named(&receipt_of(tree, set), tree)?;
+            if found.is_some() {
+                return Ok(found);
+            }
+        }
+        Ok(None)
+    }
+
+    fn receipt_named(&self, name: &str, tree: &str) -> Result<Option<String>, String> {
+        let Some(commit) = self.remote_ref(name)? else {
             return Ok(None);
         };
         let of_commit = format!("{commit}^{{tree}}");
@@ -264,7 +276,7 @@ impl<'a> Git<'a> {
                 "--no-tags",
                 "--no-write-fetch-head",
                 REMOTE,
-                &name,
+                name,
             ])?;
         }
         if self.id(&of_commit)? == tree {
@@ -276,11 +288,11 @@ impl<'a> Git<'a> {
     }
 
     /// Push the receipt and read it back. An earlier one for this tree stays.
-    pub fn publish(&self, checkout: &Checkout) -> Result<String, String> {
-        if let Some(commit) = self.receipt(&checkout.tree)? {
+    pub fn publish(&self, checkout: &Checkout, set: Set) -> Result<String, String> {
+        if let Some(commit) = self.receipt(&checkout.tree, set)? {
             return Ok(commit);
         }
-        let name = receipt_of(&checkout.tree);
+        let name = receipt_of(&checkout.tree, set);
         let pushed = self.git(&[
             "push",
             "--quiet",
@@ -290,7 +302,7 @@ impl<'a> Git<'a> {
         ]);
         // Another clone may have pushed one meanwhile, so what counts is what
         // the remote now has.
-        self.receipt(&checkout.tree)?.ok_or_else(|| {
+        self.receipt(&checkout.tree, set)?.ok_or_else(|| {
             pushed
                 .err()
                 .unwrap_or_else(|| format!("{name} was pushed, but the remote does not list it"))
@@ -352,7 +364,7 @@ impl<'a> Git<'a> {
             let date = self.git(&["show", "--no-patch", "--format=%ct", commit])?;
             let date: u64 = date.parse().map_err(|_| format!("no date of {commit}"))?;
             if *commit != keep.commit
-                && *name != receipt_of(&keep.tree)
+                && name.rsplit('/').next() != Some(keep.tree.as_str())
                 && date + RECEIPT_KEEP_S < self.host.now()
                 && !is_open(name)
                 && !self.is_built_on(commit, &heads)?
@@ -434,7 +446,7 @@ mod tests {
         let host = FakeHost::default();
         host.answers(move |line| {
             let text = if line.starts_with("git ls-remote") {
-                format!("{}\t{}\n", id('1'), receipt_of(&id(tree)))
+                format!("{}\t{}\n", id('1'), receipt_of(&id(tree), Set::Merge))
             } else {
                 id('3')
             };
@@ -447,40 +459,65 @@ mod tests {
     fn a_receipt_counts_only_under_its_own_name_and_with_its_tree() {
         let host = lists('3');
         let git = Git::new(&host, Path::new("/clone"));
-        assert_eq!(git.receipt(&id('3')), Ok(Some(id('1'))));
+        assert_eq!(git.receipt(&id('3'), Set::Merge), Ok(Some(id('1'))));
 
         let host = lists('2');
         let git = Git::new(&host, Path::new("/clone"));
-        let why = git.receipt(&id('2')).expect_err("another tree");
+        let why = git.receipt(&id('2'), Set::Merge).expect_err("another tree");
         assert!(why.contains("with another tree"), "{why}");
-        assert_eq!(git.receipt(&id('3')), Ok(None), "another tree's name");
+        assert_eq!(
+            git.receipt(&id('3'), Set::Merge),
+            Ok(None),
+            "another tree's name"
+        );
+    }
+
+    #[test]
+    fn a_receipt_answers_for_its_own_tests_and_fewer_never_for_more() {
+        for given in Set::ALL {
+            let host = FakeHost::default();
+            host.answers(move |line| {
+                let name = receipt_of(&id('3'), given);
+                let listed = line.contains("ls-remote") && line.contains(&name);
+                let tree = line.contains("rev-parse").then(|| id('3'));
+                let text = listed.then(|| format!("{}\t{name}\n", id('1')));
+                Some((Some(0), text.or(tree).unwrap_or_default()))
+            });
+            let git = Git::new(&host, Path::new("/"));
+            for wanted in Set::ALL {
+                let found = git.receipt(&id('3'), wanted).expect("an answer");
+                assert_eq!(found.is_some(), wanted <= given, "{wanted:?} {given:?}");
+            }
+        }
     }
 
     #[test]
     fn a_branch_whose_name_ends_like_a_receipt_is_none() {
         let host = FakeHost::default();
         host.answers(|line| {
-            let branch = format!("refs/heads/{}", receipt_of(&id('3')));
+            let branch = format!("refs/heads/{}", receipt_of(&id('3'), Set::Merge));
             let listed = format!("{}\t{branch}\n", id('1'));
             line.starts_with("git ls-remote")
                 .then_some((Some(0), listed))
         });
         let git = Git::new(&host, Path::new("/clone"));
-        assert_eq!(git.receipt(&id('3')), Ok(None));
+        assert_eq!(git.receipt(&id('3'), Set::Merge), Ok(None));
     }
 
     #[test]
     fn a_receipt_that_the_remote_does_not_list_is_no_pass() {
         let host = FakeHost::default();
         let git = Git::new(&host, Path::new("/clone"));
-        assert!(git.publish(&checkout('1', '2')).is_err());
-        assert!(host.was_asked(&format!("{}:{}", id('1'), receipt_of(&id('2')))));
+        assert!(git.publish(&checkout('1', '2'), Set::Merge).is_err());
+        assert!(host.was_asked(&format!("{}:{}", id('1'), receipt_of(&id('2'), Set::Merge))));
 
         host.answers(|line| {
             line.starts_with("git push")
                 .then(|| (Some(1), "no right to push".to_owned()))
         });
-        let why = git.publish(&checkout('1', '2')).expect_err("refused");
+        let why = git
+            .publish(&checkout('1', '2'), Set::Merge)
+            .expect_err("refused");
         assert!(why.contains("no right to push"), "{why}");
     }
 
@@ -493,7 +530,9 @@ mod tests {
             let text = match line {
                 _ if line.starts_with("gh pr list") => open.to_owned(),
                 _ if line.starts_with("git ls-remote") => ['1', '2', '3', '4', '5']
-                    .map(|commit| format!("{}\t{}\n", id(commit), receipt_of(&id(commit))))
+                    .map(|commit| {
+                        format!("{}\t{}\n", id(commit), receipt_of(&id(commit), Set::Merge))
+                    })
                     .concat(),
                 _ if line.contains("--format=%T") => id('5'),
                 _ if line.starts_with("git show") && line.contains(&id('3')) => {
@@ -515,7 +554,7 @@ mod tests {
         assert_eq!(git.prune(&checkout('2', '2')), Ok(1));
         let asked = host.asked.borrow();
         let push = asked.last().expect("a push");
-        let name = receipt_of(&id('1'));
+        let name = receipt_of(&id('1'), Set::Merge);
         assert_eq!(
             *push,
             format!(

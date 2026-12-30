@@ -17,7 +17,7 @@ Use `scripts/larch.sh ship pr` for the live driver and `scripts/larch.sh report-
 
 - Respect `scripts/block-submodule-edit.sh`; if blocked, investigate. The guard ships through `hooks/hooks.json`, and contributors need larch loaded as a plugin to receive it.
 - Lint/test only changed files. CI runs the full sweep on push.
-- On a Mac, run `make validate` before a branch's first push and after each later change to its code, then `make validate-wait` until it says `PASS` or `FAIL`. While working, run `make validate-quick` after each change. `make validate PR=<number>` also starts the receipt check of that pull request. See `docs/validate.md`. Start a whole test binary, a suite, a benchmark or a loop of runs on a Mac only with `make heavy NAME=<name> RUN='<command>'`. See `docs/heavy-runs.md`.
+- On a Mac, run `make validate` before a branch's first push and after each later change to its code, then `make validate-wait` until it says `PASS` or `FAIL`. While working, run `make validate-quick` after each change. Both leave the slowest tests to GitHub; `TESTS=all` runs them too. See `docs/validate.md`. Start a whole test binary, a suite, a benchmark or a loop of runs on a Mac only with `make heavy NAME=<name> RUN='<command>'`. See `docs/heavy-runs.md`.
 - Update the canonical document named by `docs/security/README.md` when security-relevant behavior changes.
 - List environment variables by name only, never with values (`env`, `printenv`, `export -p`, or `set` without arguments, also through `grep`): any of them can hold a credential, and what a command prints goes to the model's provider. For the command, see rule 6 of `skills/shared/orchestrator-never.md`.
 

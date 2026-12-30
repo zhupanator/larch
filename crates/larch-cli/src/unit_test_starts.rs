@@ -9,7 +9,8 @@ mod tests {
     use larch_core::{
         ExternalProcessRunner as _, ExternalProgram, HostUtilityProgram, ProcessRequest,
     };
-    use std::{collections::BTreeSet, env, num::NonZeroUsize, process::Command, time::Duration};
+    use larch_test_support::{listed_tests, wrong_marks};
+    use std::{env, num::NonZeroUsize, process::Command, time::Duration};
 
     /// Set for the child process of [`a_start_by_larchs_own_runner_fails_the_run`].
     const CHILD: &str = "LARCH_TEST_UNLISTED_START";
@@ -23,19 +24,16 @@ mod tests {
     #[test]
     fn each_listed_test_is_one_of_this_executable() {
         let _starts = larch_unit_test_starts::starting_programs();
-        let listed = itself(&["--list", "--format", "terse"]).output();
-        let listed = String::from_utf8(listed.expect("the tests").stdout).expect("text");
-        let tests: BTreeSet<&str> = listed
-            .lines()
-            .filter_map(|line| line.strip_suffix(": test"))
-            .collect();
+        let tests = listed_tests(&[]);
         assert!(tests.len() > 4_000, "{}", tests.len());
         let gone: Vec<_> = larch_unit_test_starts::rows()
             .iter()
             .map(|row| row.test)
-            .filter(|test| !tests.contains(test))
+            .filter(|test| !tests.contains(*test))
             .collect();
         assert_eq!(gone, [""; 0], "starts.tsv lists what isn't a test");
+        let wrong = wrong_marks("larch-cli/larch", &tests);
+        assert_eq!(wrong, [""; 0], "test-sets.tsv: ignored, or no test");
     }
 
     /// In the child, the start succeeds, the test passes and its run fails.

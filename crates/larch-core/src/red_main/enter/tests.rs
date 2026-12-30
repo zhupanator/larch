@@ -735,7 +735,8 @@ mod enter_tests {
 
     /// While a claim is open nothing is reported, and once it is gone each
     /// failed attempt is. So the later failure is never lost and never filed
-    /// twice, whatever comes first and whoever looks in between.
+    /// twice, whatever comes first and whoever looks in between. Here every
+    /// call completes; crashes and races have tests of their own.
     #[test]
     fn a_later_failure_is_reported_once_in_every_order_of_events() {
         use Event::{Close, End, Fail};
@@ -814,7 +815,7 @@ mod enter_tests {
 
     #[test]
     fn a_red_run_that_nobody_saw_before_the_repair_is_covered_by_it() {
-        for (head, count) in [(3, 1), (5, 2)] {
+        for (runs, count) in [(&[3][..], 1), (&[5], 2), (&[3, 5], 2), (&[5, 7], 2)] {
             let a = session("a");
             let fake = verifying(&a);
             fake.change_claim(|claim| {
@@ -822,13 +823,27 @@ mod enter_tests {
                     merge_commit: commit(4),
                 };
             });
-            // Run 3 lacks the repair, and run 5 has it.
-            fake.red(head, "x::bin one");
-            fake.green(6);
+            // Run 3 lacks the repair, and run 5 has it. For run 7 the branch
+            // was set back to a commit without it.
+            for run in runs {
+                fake.red(*run, "x::bin one");
+            }
+            fake.state(|state| {
+                for own in &mut state.runs {
+                    if own.run.database_id == 7 {
+                        own.run.head_sha = commit(1);
+                    }
+                }
+            });
+            fake.green(8);
             assert_eq!(fake.enter(&a.at(1)).entry, Entry::Green);
             let issues = fake.issues();
             assert_eq!(issues.len(), count, "{issues:?}");
             assert!(!issues[0].1.open);
+            if runs.contains(&5) {
+                let has_run = |own: &Seen| own.run == 5;
+                assert!(issue::runs(&issues[1].1.body).iter().any(has_run));
+            }
         }
     }
 

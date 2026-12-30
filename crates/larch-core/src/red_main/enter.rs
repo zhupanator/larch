@@ -338,8 +338,9 @@ async fn enter_once(
     Ok(Some(entered))
 }
 
-/// Let a repaired `incident` cover the failed runs that came after the last one
-/// seen and don't contain its repair. One that does stays to be reported.
+/// Let a repaired `incident` cover the failed runs that came between the last
+/// one seen and the first that has its repair. That one and all later ones stay
+/// to be reported, also where the branch was set back in between.
 async fn cover(
     forge: &dyn RepairForge,
     read: &Read,
@@ -348,20 +349,22 @@ async fn cover(
     let Read::Green { failed_before, .. } = read else {
         return Ok(());
     };
-    for run in failed_before {
+    for run in failed_before.iter().rev() {
         let seen = Seen {
             run: run.database_id,
             attempt: run.attempt,
         };
         if seen <= incident.seen {
+            continue;
+        }
+        let mut has_repair = true;
+        for commit in &incident.merge_commits {
+            has_repair &= *commit == run.head_sha || contains(forge, &run.head_sha, commit).await?;
+        }
+        if has_repair {
             break;
         }
-        for commit in &incident.merge_commits {
-            if *commit != run.head_sha && !contains(forge, &run.head_sha, commit).await? {
-                incident.seen = seen;
-                return Ok(());
-            }
-        }
+        incident.seen = seen;
     }
     Ok(())
 }

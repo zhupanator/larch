@@ -94,27 +94,16 @@ impl RustSyntax {
 /// Rust source to read the text of [`RustSyntax`]'s spans from.
 pub(crate) struct SpanSource<'source> {
     source: &'source str,
-    /// For each line, the byte offset of each of its characters and of its end.
-    lines: Vec<Vec<usize>>,
+    /// Where each line begins.
+    lines: Vec<usize>,
 }
 
 impl<'source> SpanSource<'source> {
     pub(crate) fn new(source: &'source str) -> Self {
         // `syn` drops a byte order mark, so spans count from the character after it.
         let source = source.strip_prefix('\u{feff}').unwrap_or(source);
-        let mut start = 0;
-        let lines = source
-            .split('\n')
-            .map(|line| {
-                let offsets = line
-                    .char_indices()
-                    .map(|(offset, _)| start + offset)
-                    .chain([start + line.len()])
-                    .collect();
-                start += line.len() + 1;
-                offsets
-            })
-            .collect();
+        let after_breaks = source.match_indices('\n').map(|(offset, _)| offset + 1);
+        let lines = std::iter::once(0).chain(after_breaks).collect();
         Self { source, lines }
     }
 
@@ -133,10 +122,21 @@ impl<'source> SpanSource<'source> {
             .line
             .checked_sub(1)
             .ok_or_else(|| LintError::new(format!("invalid token line {}", location.line)))?;
-        let line = self.lines.get(line_index).ok_or_else(|| {
+        let start = *self.lines.get(line_index).ok_or_else(|| {
             LintError::new(format!("token line {} exceeds source", location.line))
         })?;
-        line.get(location.column).copied().ok_or_else(|| {
+        let end = self
+            .lines
+            .get(line_index + 1)
+            .map_or(self.source.len(), |next| next - 1);
+        let line = &self.source[start..end];
+        let offset = if line.is_ascii() {
+            (location.column <= line.len()).then_some(location.column)
+        } else {
+            let characters = line.char_indices().map(|(offset, _)| offset);
+            characters.chain([line.len()]).nth(location.column)
+        };
+        offset.map(|offset| start + offset).ok_or_else(|| {
             LintError::new(format!(
                 "token column {} exceeds source line {}",
                 location.column, location.line

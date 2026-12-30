@@ -11,7 +11,7 @@
 //! The Rust corpus starts with zero accepted debt. The legacy Python rules stay
 //! active until their Python scopes are extinct.
 
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, sync::Arc};
 
 use cargo_metadata::DependencyKind;
 use syn::{
@@ -210,31 +210,23 @@ impl Rule for RendererGoldenTestsRule {
     fn name(&self) -> &'static str { RENDERER_GOLDEN_TESTS_NAME }
     fn description(&self) -> &'static str { RENDERER_GOLDEN_TESTS_DESCRIPTION }
 
+    fn preparation(&self) -> Option<fn(&Repository)> {
+        Some(|part| {
+            let _ = renderers_by_file(part);
+        })
+    }
+
     fn check(&self, repository: &Repository) -> Result<RuleOutput, LintError> {
-        let selector = PathSelector::new(RUST_SOURCES, &[])?;
-        let mut candidates = Vec::new();
-        let mut references = BTreeSet::new();
-        for path in selector.select(repository) {
-            if is_fixture(path.as_str()) {
-                continue;
-            }
-            let source = repository.read_utf8(path)?;
-            let syntax = RustSyntax::parse(path.as_str(), &source)?;
-            if is_report_source(path.as_str()) {
-                let mut visitor = RendererVisitor::default();
-                visitor.visit_file(syntax.file());
-                candidates.extend(visitor.candidates.into_iter().map(|candidate| Candidate {
-                    path: path.as_str().to_owned(),
-                    line: candidate.line,
-                    name: candidate.name,
-                }));
-            }
-            if is_test_source(path.as_str()) {
-                let mut visitor = RendererTestReferenceVisitor::new(is_integration_test(path.as_str()));
-                visitor.visit_file(syntax.file());
-                references.extend(visitor.references);
-            }
-        }
+        let files = renderers_by_file(repository)?;
+        let references: BTreeSet<&String> =
+            files.iter().flat_map(|(_, file)| &file.references).collect();
+        let candidates = files.iter().flat_map(|(path, file)| {
+            file.candidates.iter().map(|candidate| Candidate {
+                path: path.as_str().to_owned(),
+                line: candidate.line,
+                name: candidate.name.clone(),
+            })
+        });
         let mut findings = Vec::new();
         for candidate in candidates {
             if references.contains(&candidate.name) {
@@ -251,6 +243,44 @@ impl Rule for RendererGoldenTestsRule {
         }
         Ok(RuleOutput::from_findings(findings))
     }
+}
+
+/// What one file says about renderers and their golden tests.
+#[derive(Default)]
+struct FileRenderers {
+    candidates: Vec<RendererCandidate>,
+    references: BTreeSet<String>,
+}
+
+fn renderers_by_file(
+    repository: &Repository,
+) -> Result<Vec<(&RepoPath, Arc<FileRenderers>)>, LintError> {
+    let selector = PathSelector::new(RUST_SOURCES, &[])?;
+    selector
+        .select(repository)
+        .into_iter()
+        .filter(|path| !is_fixture(path.as_str()))
+        .map(|path| {
+            let file = repository.file_fact(path, || {
+                let source = repository.read_utf8(path)?;
+                let syntax = RustSyntax::parse(path.as_str(), &source)?;
+                let mut file = FileRenderers::default();
+                if is_report_source(path.as_str()) {
+                    let mut visitor = RendererVisitor::default();
+                    visitor.visit_file(syntax.file());
+                    file.candidates = visitor.candidates;
+                }
+                if is_test_source(path.as_str()) {
+                    let mut visitor =
+                        RendererTestReferenceVisitor::new(is_integration_test(path.as_str()));
+                    visitor.visit_file(syntax.file());
+                    file.references = visitor.references;
+                }
+                Ok(file)
+            })?;
+            Ok((path, file))
+        })
+        .collect()
 }
 
 crate::register_rule!(PACKAGE_LAYERING_METADATA, PACKAGE_LAYERING_RULE);

@@ -12,8 +12,8 @@ use std::{
 };
 
 use larch_test_support::{
-    RunFolder, commit_now, git, git_of_larch, git_try, index_info, merge_conflicts, prepared,
-    recorded_merge, sorted_config,
+    RunFolder, commit_now, git, git_of_larch, git_try, index_info, listed_tests, merge_conflicts,
+    prepared, recorded_merge, sorted_config, wrong_marks,
 };
 
 /// A file with the settings that the one in process has without being told.
@@ -1727,4 +1727,11 @@ fn a_commit_of_now_differs_from_others_in_its_date_alone() {
     let read = installed(root, &["log", "-1", "--format=%ct %at %s"]).expect("git reads it");
     let time = new.time().seconds();
     assert_eq!(read.trim(), format!("{time} {time} new"));
+}
+
+/// `docs/validate.md`, "Which tests run where".
+#[test]
+fn each_marked_test_is_one_of_this_executable() {
+    let wrong = wrong_marks("larch-test-support/in_process_git", &listed_tests(&[]));
+    assert_eq!(wrong, [""; 0], "test-sets.tsv: ignored, or no test");
 }

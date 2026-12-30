@@ -62,6 +62,16 @@ mistake in `deny.toml` are failures of the code.
 | `--measure` | Run in full whatever receipt there is, and share the run with nobody. |
 | `--threads N` | Give all test programs together `N` places in place of 20. The three longest run `N` tests at a time each, and 8 at most, the others half as many. All together can run more than `N`. |
 
+## Why a quick run is not enough before a push
+
+- It has no policy scan, no shell harnesses, no coverage and no check of the dependencies.
+  CI would find most of these faults only after the push.
+- It scans for no secrets. `make validate` does so before the commits are public.
+
+A review need not wait for the validation. Start both on the same commit, where the reviewers
+can read it in a local clone. The review holds for the pushed head only if that is the same
+commit.
+
 ## What it checks
 
 Each step starts as soon as the steps it needs have passed, so most of them run
@@ -104,8 +114,13 @@ in `checks.rs` turns it off. Both builds keep their output apart from that of a 
 7 GB in `target`. So use `make validate-quick` or `make quick RUN='cargo test ...'`, which
 share theirs where the packages and features are the same.
 The tests wait for both builds, since some depend on time. The programs that run beside
-the tests use a copy of larch in `target/validate/built/`, since Cargo replaces its own when
-the tests start.
+the tests use the larch in `target/validate/built/`, since Cargo replaces its own when
+the tests start. The tests then get that file back if it is the same byte for byte.
+
+macOS checks a new program at its first start: about 5 s for the largest, and one program
+after another for the whole Mac. So the step `first-starts` starts each new test program
+once while the rest still compiles, as far as it gets, and a larch that hasn't changed
+stays the same file.
 
 The test programs run side by side, the longest first and the small ones in the
 gaps. They share 20 places. The doctests start beside them at once. A
@@ -175,9 +190,14 @@ catches a likely mistake, or because it covers much code.
   processes are stopped, keeps a cheap test on the Mac.
 - A test that exists only on macOS can't be left to GitHub, whose Linux wouldn't run
   it.
+- Before another program gets marks, give it a test
+  `each_marked_test_is_one_of_this_executable`, and name it in `the_list_is_right`
+  in `sets.rs`. A new package also goes into `MARKED` in `quick.rs`, and into
+  `SLOW_OF` there with the files whose change runs its slow tests.
 - After a rename, change the list. `each_listed_test_is_one_of_this_executable` and
   `each_marked_test_is_one_of_this_executable` fail on GitHub too when a mark names
-  no test, or an ignored one. Two pull requests can pass alone and still leave such
+  no test, or an ignored one. Only a `mac` line without a test passes there, since
+  Linux may not have the test. Two pull requests can pass alone and still leave such
   a mark on `main`, as any two changes can break together. Then every validation
   fails until the list is repaired.
 
@@ -188,7 +208,10 @@ others ran.
 
 `make validate-quick` also runs the slow integration tests of `larch-cli` in a
 changed file, and in one named after a changed command: a change in
-`src/git_commands.rs` runs all of `tests/git.rs` and `tests/git_*.rs`.
+`src/git_commands.rs` runs all of `tests/git.rs` and `tests/git_*.rs`. A change
+in `crates/larch-adapters/src/git/` or `crates/larch-test-support/` runs all slow
+tests of that package, and one in `test_data/git-answers/` those of
+`larch-test-support`.
 
 ## What covers macOS
 
@@ -338,6 +361,11 @@ class the order asked:
 - `REPAIR=1` wins over `ASAP=1`. Mark nothing as urgent on your own judgment: once
   everything is, the classes are worth nothing.
 - What has begun is never broken off for a more urgent request.
+- A quick run is stopped 15 minutes after its turn began, and a validation once its checks
+  have run for 15 minutes, with all that it started. So a test that hangs doesn't stop
+  everybody. The run fails, and names what still ran. The time in which the Mac sleeps
+  doesn't count. The longest sound run took 4 minutes, but one with a small `--threads`
+  can need more than 15.
 - After 10 minutes of waiting a validation counts as class 4, and after 30 minutes
   a heavy run or measurement does. So no quick run or validation that is asked later
   goes before it. Classes 1 to 3 still can.

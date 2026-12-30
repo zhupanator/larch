@@ -1532,6 +1532,7 @@ fn cache_keys(event: &str, version_line: &str, serde: &str) -> (Vec<String>, Vec
         "AGENT_LINT_VERSION",
         "AGNIX_VERSION",
         "CARGO_INPUTS_HASH",
+        "CODEQL_HASH",
         "GITLEAKS_BINARY_SHA256",
         "GITLEAKS_VERSION",
         "PIP_AGENT_LINTERS_HASH",
@@ -3180,6 +3181,21 @@ fn codeql_scans_each_merge_and_no_pull_request() {
         .split_once("      - name: Refuse a Rust scan that misses code\n")
         .expect("the check of the Rust scan");
     assert!(checks.starts_with("        if: matrix.language == 'rust'\n"));
+    // Only a good scan of main saves the cache, under the exact key.
+    let save = "      - name: Save the dependencies of the Rust scan
+        if: github.ref == 'refs/heads/main' && matrix.language == 'rust' && \
+                steps.rust-deps.outputs.cache-hit != 'true'
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            /tmp/codeql-target
+          key: ${{ steps.main-cache-keys.outputs.codeql-rust-deps }}
+";
+    let (checks, rest) = checks
+        .split_once(save)
+        .expect("the save, after all checks");
+    assert!(rest.trim_start().starts_with("# A scan with findings is green"));
     assert!(!checks.contains("uses: ") && !checks.contains("continue-on-error"));
     assert_eq!(checks.matches("        if: ").count(), 1);
     // The whole job, so that no setting of the scan changes unseen.
@@ -3189,6 +3205,7 @@ fn codeql_scans_each_merge_and_no_pull_request() {
         .filter(|line| !line.is_empty() && !line.starts_with('#'))
         .collect();
     let codeql = "536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7";
+    let cache = "caa296126883cff596d87d8935842f9db880ef25 # v5.1.0";
     assert_eq!(
         lines,
         [
@@ -3206,16 +3223,39 @@ fn codeql_scans_each_merge_and_no_pull_request() {
             "env:",
             "CODEQL_EXTRACTOR_RUST_OPTION_CARGO_CFG_OVERRIDES: \"-test\"",
             "CODEQL_EXTRACTOR_RUST_OPTION_CARGO_FEATURES: default",
+            "CODEQL_EXTRACTOR_RUST_OPTION_CARGO_TARGET_DIR: /tmp/codeql-target",
             "steps:",
             "- uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1",
             "with:",
             "persist-credentials: false",
+            "- uses: ./.github/actions/rust-toolchain",
+            "if: matrix.language == 'rust'",
+            "with:",
+            "step: start",
+            "- id: main-cache-keys",
+            "if: matrix.language == 'rust'",
+            "uses: ./.github/actions/main-cache-keys",
+            "- id: rust-deps",
+            "if: matrix.language == 'rust'",
+            &format!("uses: actions/cache/restore@{cache}"),
+            "with:",
+            "path: |",
+            "~/.cargo/registry",
+            "/tmp/codeql-target",
+            "key: ${{ steps.main-cache-keys.outputs.codeql-rust-deps }}",
+            "- name: Discard a partial restore",
+            "if: matrix.language == 'rust' && steps.rust-deps.outputs.cache-hit != 'true'",
+            "run: rm -rf ~/.cargo/registry /tmp/codeql-target",
             &format!("- uses: github/codeql-action/init@{codeql}"),
             "with:",
             "languages: ${{ matrix.language }}",
             "build-mode: none",
             "tools: linked",
             "config-file: ${{ matrix.language == 'rust' && './.github/codeql/rust.yml' || '' }}",
+            "- uses: ./.github/actions/rust-toolchain",
+            "if: matrix.language == 'rust'",
+            "with:",
+            "step: wait",
             &format!("- uses: github/codeql-action/analyze@{codeql}"),
             "id: scan",
             "with:",

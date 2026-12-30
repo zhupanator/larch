@@ -401,7 +401,7 @@ mod tests {
             Ok(self.root.clone())
         }
 
-        fn tracked_paths(&self, _root: &Path) -> Result<Vec<u8>, LintError> {
+        fn listed_paths(&self, _root: &Path) -> Result<Vec<u8>, LintError> {
             Ok(self.stream.clone())
         }
     }
@@ -415,6 +415,7 @@ mod tests {
                 std::fs::create_dir_all(parent).expect("parents");
             }
             std::fs::write(&path, contents).expect("write");
+            stream.extend(b"H ");
             stream.extend(relative.as_bytes());
             stream.push(0);
         }

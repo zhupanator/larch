@@ -700,50 +700,38 @@ fn commit_time(data: &[u8]) -> Option<i64> {
 }
 
 fn emit_prepare(result: &PrepareResult) {
-    emit_kv("WORK_DIR", &result.work_dir.display().to_string());
-    emit_kv("VERIFY_COUNT", &result.candidates.len().to_string());
-    emit_kv(
-        "VERDICTS_FILE",
-        &result.work_dir.join("verdicts.jsonl").display().to_string(),
-    );
-    emit_kv(
-        "INGEST_STATUS_FILE",
-        &result
-            .work_dir
-            .join(INGEST_STATUS_FILE)
-            .display()
-            .to_string(),
-    );
-    emit_kv(
-        "LEDGER_PENDING_FILE",
-        &result
-            .work_dir
-            .join("ledger-pending.tsv")
-            .display()
-            .to_string(),
-    );
-    emit_kv(
-        "ISSUE_SENTINEL",
-        &result
-            .work_dir
-            .join("issue-completed.sentinel")
-            .display()
-            .to_string(),
-    );
-    emit_kv("REPO_ROOT", &result.repo_root.display().to_string());
-    for candidate in &result.candidates {
-        emit_kv(
-            &format!("VERIFY_PROMPT_{}", candidate.candidate_id),
-            &candidate.prompt_path.display().to_string(),
-        );
+    for (key, value) in prepare_rows(result) {
+        emit_kv(&key, &value);
     }
+}
+
+fn prepare_rows(result: &PrepareResult) -> Vec<(String, String)> {
+    let row = |key: &str, path: &Path| (key.to_owned(), path.display().to_string());
+    let work = &result.work_dir;
+    let mut rows = vec![
+        row("WORK_DIR", work),
+        (
+            "VERIFY_COUNT".to_owned(),
+            result.candidates.len().to_string(),
+        ),
+        row("VERDICTS_FILE", &work.join("verdicts.jsonl")),
+        row("INGEST_STATUS_FILE", &work.join(INGEST_STATUS_FILE)),
+        row("LEDGER_PENDING_FILE", &work.join("ledger-pending.tsv")),
+        row("ISSUE_SENTINEL", &work.join("issue-completed.sentinel")),
+        row("REPO_ROOT", &result.repo_root),
+    ];
+    rows.extend(result.candidates.iter().map(|candidate| {
+        let key = format!("VERIFY_PROMPT_{}", candidate.candidate_id);
+        row(&key, &candidate.prompt_path)
+    }));
+    rows
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        commit_time, create_work_dir, emit_prepare, file_touched_after, help_requested,
-        ingest_verdict, option_path, option_text, parse_prepare, parse_timestamp,
+        commit_time, create_work_dir, file_touched_after, help_requested, ingest_verdict,
+        option_path, option_text, parse_prepare, parse_timestamp, prepare_rows,
         prepare_value_error, resolve_prepare_logs, validate_prepare_bounds,
     };
     use larch_core::rejected_analysis::{Candidate, Finding, PrepareResult, VoteSplit};
@@ -1313,7 +1301,7 @@ mod tests {
     #[test]
     fn preparation_output_lists_every_published_wire_path() {
         let fixture = tempdir().expect("fixture directory");
-        emit_prepare(&PrepareResult {
+        let rows = prepare_rows(&PrepareResult {
             work_dir: fixture.path().join("work"),
             repo_root: fixture.path().join("repository"),
             candidates: vec![Candidate {
@@ -1322,5 +1310,25 @@ mod tests {
                 prompt_path: fixture.path().join("work/verify-C1.md"),
             }],
         });
+        let shown: Vec<(&str, &str)> = rows
+            .iter()
+            .map(|(key, value)| {
+                let root = fixture.path().to_str().expect("a UTF-8 path");
+                (key.as_str(), value.strip_prefix(root).unwrap_or(value))
+            })
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("WORK_DIR", "/work"),
+                ("VERIFY_COUNT", "1"),
+                ("VERDICTS_FILE", "/work/verdicts.jsonl"),
+                ("INGEST_STATUS_FILE", "/work/ingest-status.jsonl"),
+                ("LEDGER_PENDING_FILE", "/work/ledger-pending.tsv"),
+                ("ISSUE_SENTINEL", "/work/issue-completed.sentinel"),
+                ("REPO_ROOT", "/repository"),
+                ("VERIFY_PROMPT_C1", "/work/verify-C1.md"),
+            ]
+        );
     }
 }

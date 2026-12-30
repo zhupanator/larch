@@ -503,17 +503,23 @@ fn finalize_manifest_invalid_recovery(state: &DispatchState) {
         &state.tmpdir.join("recovery-metadata.json"),
         &format!("{text}\n"),
     );
-    emit_kv("STATUS", "claude_fallback");
-    emit_kv("TOOL", &state.tool_tag);
-    emit_dispatch_artifact_rows(state);
-    emit_kv("ORCHESTRATOR_EDIT_AUTHORITY", "allowed");
-    emit_kv("RECOVERY_FROM", "manifest-schema-invalid");
-    emit_kv("RECOVERY_PRIOR_TOOL", &state.tool_tag);
-    emit_kv(
-        "RECOVERY_PATHS_FILE",
-        &state.recovery_paths_file.display().to_string(),
-    );
+    emit_rows(manifest_recovery_rows(state));
     clear_external_scout_state(&state.tmpdir);
+}
+
+fn manifest_recovery_rows(state: &DispatchState) -> ContractRows<'static> {
+    let mut rows = vec![
+        ("STATUS", "claude_fallback".to_owned()),
+        ("TOOL", state.tool_tag.clone()),
+    ];
+    rows.extend(dispatch_artifact_rows(state));
+    rows.extend([
+        ("ORCHESTRATOR_EDIT_AUTHORITY", "allowed".to_owned()),
+        ("RECOVERY_FROM", "manifest-schema-invalid".to_owned()),
+        ("RECOVERY_PRIOR_TOOL", state.tool_tag.clone()),
+        ("RECOVERY_PATHS_FILE", state.recovery_paths_file.display().to_string()),
+    ]);
+    rows
 }
 
 // ---------------------------------------------------------------------------
@@ -934,71 +940,87 @@ fn emit_terminal_contract(
     uncovered_plan_path_count: usize,
     warn_nonzero: bool,
 ) -> ExitCode {
+    emit_rows(terminal_contract_rows(
+        state,
+        status,
+        object,
+        coverage,
+        uncovered_plan_path_count,
+        warn_nonzero,
+    ));
+    ExitCode::SUCCESS
+}
+
+fn terminal_contract_rows<'a>(
+    state: &'a DispatchState,
+    status: &str,
+    object: &Map<String, Value>,
+    coverage: Option<&PlanCoverage>,
+    uncovered_plan_path_count: usize,
+    warn_nonzero: bool,
+) -> ContractRows<'a> {
+    let shown = |path: &Path| path.display().to_string();
+    let manifest = ("MANIFEST", shown(&state.manifest_path));
+    let logs = [
+        ("TRANSCRIPT", shown(&state.transcript_path)),
+        ("SIDECAR_LOG", shown(&state.sidecar_log)),
+    ];
+    let scout = [
+        ("SCOUT_CODER_MANIFEST", shown(&state.scout_coder_manifest)),
+        ("SCOUT_CODER_STATUS", state.scout_status.clone()),
+    ];
+    let tool = ("TOOL", state.tool_tag.clone());
+    let mut rows: ContractRows<'a>;
     match status {
         "complete" => {
-            emit_kv("STATUS", "complete");
-            emit_kv("TOOL", &state.tool_tag);
-            emit_kv("MANIFEST", &state.manifest_path.display().to_string());
-            emit_kv("TRANSCRIPT", &state.transcript_path.display().to_string());
-            emit_kv("SIDECAR_LOG", &state.sidecar_log.display().to_string());
-            emit_kv(
-                "SCOUT_CODER_MANIFEST",
-                &state.scout_coder_manifest.display().to_string(),
-            );
-            emit_kv("SCOUT_CODER_STATUS", &state.scout_status);
+            rows = vec![("STATUS", "complete".to_owned()), tool, manifest];
+            rows.extend(logs);
+            rows.extend(scout);
             if warn_nonzero && !state.nonzero_exit_warn_token.is_empty() {
-                emit_kv(&state.nonzero_exit_warn_token, "true");
+                rows.push((&state.nonzero_exit_warn_token, "true".to_owned()));
             }
             if uncovered_plan_path_count > 0 {
-                emit_kv("WARN_PLAN_FILES_UNTOUCHED", "true");
-                emit_kv(
+                rows.push(("WARN_PLAN_FILES_UNTOUCHED", "true".to_owned()));
+                rows.push((
                     "WARN_PLAN_FILES_UNTOUCHED_COUNT",
-                    &uncovered_plan_path_count.to_string(),
-                );
+                    uncovered_plan_path_count.to_string(),
+                ));
             }
             if let Some(coverage) = coverage {
-                for (key, value) in coverage_rows(coverage) {
-                    emit_kv(key, &value);
-                }
+                rows.extend(coverage_rows(coverage));
             }
             match read_completion_retry_state(state) {
-                Ok(Some(retry)) => emit_kv("CODER_COMPLETION_RETRIES", &retry.count.to_string()),
+                Ok(Some(retry)) => {
+                    rows.push(("CODER_COMPLETION_RETRIES", retry.count.to_string()));
+                }
                 Ok(None) => {}
                 Err(CompletionRetryInvalid) => {
-                    return emit_bailed(state, COMPLETION_RETRY_STATE_INVALID, false);
+                    return bailed_rows(state, COMPLETION_RETRY_STATE_INVALID, false);
                 }
             }
-            emit_kv("ORCHESTRATOR_EDIT_AUTHORITY", "forbidden");
         }
         "needs_qa" => {
-            emit_kv("STATUS", "needs_qa");
-            emit_kv("TOOL", &state.tool_tag);
-            emit_kv("MANIFEST", &state.manifest_path.display().to_string());
-            emit_kv("QA_PENDING", &state.qa_pending_path.display().to_string());
-            emit_kv("TRANSCRIPT", &state.transcript_path.display().to_string());
-            emit_kv("SIDECAR_LOG", &state.sidecar_log.display().to_string());
-            emit_kv(
-                "SCOUT_CODER_MANIFEST",
-                &state.scout_coder_manifest.display().to_string(),
-            );
-            emit_kv("SCOUT_CODER_STATUS", &state.scout_status);
-            emit_kv("ORCHESTRATOR_EDIT_AUTHORITY", "forbidden");
+            rows = vec![("STATUS", "needs_qa".to_owned()), tool, manifest];
+            rows.push(("QA_PENDING", shown(&state.qa_pending_path)));
+            rows.extend(logs);
+            rows.extend(scout);
         }
         _bailed => {
             let reason = sanitize_bail_reason(
                 &json_scalar_string(object.get("bail_reason")),
                 &state.bailed_no_reason_token,
             );
-            emit_kv("STATUS", "bailed");
-            emit_kv("REASON", &reason);
-            emit_kv("TOOL", &state.tool_tag);
-            emit_kv("MANIFEST", &state.manifest_path.display().to_string());
-            emit_kv("TRANSCRIPT", &state.transcript_path.display().to_string());
-            emit_kv("SIDECAR_LOG", &state.sidecar_log.display().to_string());
-            emit_kv("ORCHESTRATOR_EDIT_AUTHORITY", "forbidden");
+            rows = vec![
+                ("STATUS", "bailed".to_owned()),
+                ("REASON", reason),
+                tool,
+                manifest,
+            ];
+            rows.extend(logs);
         }
     }
-    ExitCode::SUCCESS
+    rows.push(("ORCHESTRATOR_EDIT_AUTHORITY", "forbidden".to_owned()));
+    rows
 }
 
 /// The plan-coverage rows the complete contract publishes, in emission order.
@@ -1344,8 +1366,12 @@ mod route_tests {
         let tmpdir = tempfile::tempdir().expect("tmpdir");
         let repo_root = tmpdir.path().join("repo");
         let state = test_dispatch_state(&tmpdir, &repo_root, "codex");
+        test_write_fixture(&state.manifest_raw_path, "[]");
         let code = emit_manifest_invalid_or_recover(&state, "", None);
         assert_eq!(format!("{code:?}"), format!("{:?}", ExitCode::SUCCESS));
+        // A recovery would move the manifest away.
+        assert!(state.manifest_raw_path.is_file());
+        assert!(!tmpdir.path().join("recovery-metadata.json").exists());
     }
 
     #[test]
@@ -1501,6 +1527,11 @@ mod route_tests {
                 format!("{:?}", ExitCode::SUCCESS),
                 "status={status}"
             );
+            let rows = terminal_contract_rows(&state, status, &object, None, 0, false);
+            assert_eq!(rows.first(), Some(&("STATUS", status.to_owned())));
+            assert_eq!(rows.iter().filter(|row| row.0 == "STATUS").count(), 1);
+            let end = ("ORCHESTRATOR_EDIT_AUTHORITY", "forbidden".to_owned());
+            assert_eq!(rows.last(), Some(&end));
         }
     }
 
@@ -1509,10 +1540,17 @@ mod route_tests {
         let tmpdir = tempfile::tempdir().expect("tmpdir");
         let repo_root = tmpdir.path().join("repo");
         let state = test_dispatch_state(&tmpdir, &repo_root, "codex");
-        let object = Map::new();
         let coverage = sample_coverage(&"a".repeat(64), false);
-        let code = emit_terminal_contract(&state, "complete", &object, Some(&coverage), 3, true);
-        assert_eq!(format!("{code:?}"), format!("{:?}", ExitCode::SUCCESS));
+        let object = Map::new();
+        let rows = terminal_contract_rows(&state, "complete", &object, Some(&coverage), 3, true);
+        for row in [
+            ("STATUS", "complete"),
+            ("WARN_PLAN_FILES_UNTOUCHED", "true"),
+            ("WARN_PLAN_FILES_UNTOUCHED_COUNT", "3"),
+            ("PLAN_COVERAGE_BAND", "LOW"),
+        ] {
+            assert!(rows.contains(&(row.0, row.1.to_owned())), "{row:?} {rows:?}");
+        }
     }
 
     #[test]
@@ -1524,16 +1562,37 @@ mod route_tests {
             &state.completion_retry_state_file,
             "COMPLETION_RETRY_COUNT=not-a-number\n",
         );
-        let object = Map::new();
-        let code = emit_terminal_contract(&state, "complete", &object, None, 0, false);
-        assert_eq!(format!("{code:?}"), format!("{:?}", ExitCode::SUCCESS));
+        let rows = terminal_contract_rows(&state, "complete", &Map::new(), None, 0, false);
+        let bail = [
+            ("STATUS", "bailed".to_owned()),
+            ("REASON", "completion-retry-state-invalid".to_owned()),
+            ("TOOL", "codex".to_owned()),
+            ("ORCHESTRATOR_EDIT_AUTHORITY", "forbidden".to_owned()),
+        ];
+        assert_eq!(rows, bail);
+    }
+
+    #[test]
+    fn manifest_recovery_reports_one_status_and_the_recovery_triplet() {
+        let tmpdir = tempfile::tempdir().expect("tmpdir");
+        let repo_root = tmpdir.path().join("repo");
+        let state = test_dispatch_state(&tmpdir, &repo_root, "codex");
+        let recovery = [
+            ("STATUS", "claude_fallback".to_owned()),
+            ("TOOL", "codex".to_owned()),
+            ("ORCHESTRATOR_EDIT_AUTHORITY", "allowed".to_owned()),
+            ("RECOVERY_FROM", "manifest-schema-invalid".to_owned()),
+            ("RECOVERY_PRIOR_TOOL", "codex".to_owned()),
+            ("RECOVERY_PATHS_FILE", state.recovery_paths_file.display().to_string()),
+        ];
+        assert_eq!(manifest_recovery_rows(&state), recovery);
     }
 
     #[test]
     fn coverage_rows_forwards_to_the_scope_disposition_contract() {
         let coverage = sample_coverage(&"a".repeat(64), false);
         let rows = coverage_rows(&coverage);
-        assert_ne!(rows, [] as [(&str, std::string::String); 0]);
+        assert!(rows.contains(&("PLAN_COVERAGE_BAND", "LOW".to_owned())), "{rows:?}");
     }
 
     // -- quota detection -------------------------------------------------------

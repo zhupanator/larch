@@ -70,7 +70,7 @@ On shell parse errors, do NOT patch escapes repeatedly. Switch to a robust alter
 
 ## 3. Bash 3.2 Portability
 
-**Repository shell scripts must stay compatible with macOS system Bash 3.2 unless a script documents a narrower runtime.**
+**Repository shell scripts must stay compatible with macOS system Bash 3.2 unless a script documents a narrower runtime.** Keep `#!/bin/bash` on `scripts/larch.sh` and the hook scripts named in `hooks/hooks.json`: started by their path they need no `env`, and run in the system's Bash 3.2 even when a slower, newer Bash comes first on `PATH`.
 
 Forbidden in committed shell scripts:
 - associative arrays: `declare -A` / `typeset -A`

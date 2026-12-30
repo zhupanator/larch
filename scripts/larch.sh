@@ -1,6 +1,9 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # Install the release-matched Rust executable when needed, then replace this
 # process with it. Keep this bootstrap compatible with macOS Bash 3.2.
+# It names the system's Bash: `env` is one more program, and may find a newer
+# Bash on PATH, which starts and forks more slowly. This runs before every
+# command and hook.
 set -eEuo pipefail
 
 readonly RELEASE_REPO="zhupanator/larch"

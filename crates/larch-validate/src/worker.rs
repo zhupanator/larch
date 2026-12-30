@@ -18,6 +18,7 @@ use crate::publish::closed;
 use crate::queue::{Queue, Request, write_whole};
 use crate::report;
 use crate::run::{End, Failure, Report, Run, is_its_own, memory_kib};
+use crate::sets::{Tests, left_out};
 use crate::suite::{Suite, Unlisted};
 
 /// Exists while the machine is not fit for a validation, with the reason.
@@ -38,6 +39,8 @@ pub struct Settings {
     pub threads: u32,
     /// A measurement runs in full whatever receipt there is.
     pub measure: bool,
+    /// Its receipt names them.
+    pub tests: Tests,
     pub memory_limit_kib: u64,
 }
 
@@ -196,11 +199,14 @@ impl Worker<'_> {
         let before = self.stamps()?;
         self.unchanged()?;
         if !self.settings.measure
-            && let Some(commit) = self.git().receipt(&self.wanted.tree)?
+            && let Some(commit) = self.git().receipt(&self.wanted.tree, self.settings.tests)?
         {
             // The receipt covers the tree, not the commits on the way to it.
             self.of_the_commit(self.steps(&self.secret_scans()?), &before)?;
-            return Ok(format!("the receipt of {commit} covers this tree"));
+            let tests = self.settings.tests.name();
+            return Ok(format!(
+                "the receipt of {commit} covers this tree with TESTS={tests}"
+            ));
         }
         let started = self.host.now();
         self.of_the_commit(self.all_checks(), &before)?;
@@ -209,10 +215,11 @@ impl Worker<'_> {
             &self.queue.root.join("last-run-seconds"),
             &seconds.to_string(),
         )?;
-        let commit = self.git().publish(&self.wanted)?;
+        let commit = self.git().publish(&self.wanted, self.settings.tests)?;
         Ok(format!(
-            "in {} s, with a receipt at {commit}",
-            self.host.now().saturating_sub(began)
+            "in {} s with TESTS={}, with a receipt at {commit}",
+            self.host.now().saturating_sub(began),
+            self.settings.tests.name()
         ))
     }
 
@@ -296,9 +303,11 @@ impl Worker<'_> {
             }
             _ => String::new(),
         };
+        let commit = &self.wanted.commit;
+        let tests = self.settings.tests;
+        let (wait, again) = (tests.call("validate-wait"), tests.call("validate"));
         Err(Stop::Failed(format!(
-            "the checkout was edited during the validation, so nothing is known of {}. Leave it alone until `make validate-wait` has answered, and run `make validate` again: {why}{also}",
-            self.wanted.commit
+            "the checkout was edited during the validation, so nothing is known of {commit}. Leave it alone until `{wait}` has answered, and run `{again}` again: {why}{also}"
         )))
     }
 
@@ -417,6 +426,7 @@ impl Worker<'_> {
 
     fn steps(&self, steps: &[Step]) -> Result<(), Stop> {
         let steps: Result<Vec<Step>, String> = steps.iter().map(closed).collect();
+        let left_out = left_out(self.settings.tests)?;
         let run = Run {
             host: self.host,
             directory: &self.request.directory,
@@ -429,6 +439,7 @@ impl Worker<'_> {
                     root: &self.root,
                     built: &self.request.path(BUILT),
                     threads: self.settings.threads,
+                    left_out: &left_out,
                 }
                 .programs(list)?
                 .iter()
@@ -645,7 +656,7 @@ mod tests {
                     .to_owned(),
                 _ if line.contains("refs/heads/main") => format!("{COMMIT}\trefs/heads/main"),
                 _ if line.starts_with("git ls-remote") && pushed.get() => {
-                    format!("{COMMIT}\trefs/larch-validated/v1/{TREE}\n")
+                    format!("{COMMIT}\trefs/larch-validated/v1-all/{TREE}\n")
                 }
                 _ if line.ends_with("^{tree}") => TREE.to_owned(),
                 _ if line.starts_with("git rev-parse") => COMMIT.to_owned(),
@@ -677,6 +688,7 @@ mod tests {
             settings: Settings {
                 threads: TEST_THREADS,
                 measure,
+                tests: Tests::All,
                 memory_limit_kib: MEMORY_LIMIT_KIB,
             },
             signs: Cell::new((0, 0)),

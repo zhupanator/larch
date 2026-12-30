@@ -347,16 +347,24 @@ impl Run<'_> {
     fn take_program(&self, one: &mut Active, ended: Ended, state: &mut State) -> String {
         let seconds = self.host.now().saturating_sub(one.began);
         let output = fs::read(&one.log).map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
-        let counted = matches!(one.kind, Kind::Tests { counted: true, .. });
-        let result = match (ended, &output) {
-            (Ended::Passed, Ok(output)) if counted => suite::all_tests(output)
-                .map(|tests| format!(", {tests} tests"))
+        let left_out = match one.kind {
+            Kind::Tests { left_out, .. } => left_out,
+            _ => None,
+        };
+        let result = match (ended, &output, left_out) {
+            (Ended::Passed, Ok(output), Some(left_out)) => suite::all_tests(output, left_out)
+                .map(|tests| match left_out {
+                    0 => format!(", {tests} tests"),
+                    _ => format!(", {tests} tests, {left_out} left out"),
+                })
                 .map_err(|why| (Some(1), why)),
-            (Ended::Passed, Ok(_)) => Ok(String::new()),
+            (Ended::Passed, Ok(_), None) => Ok(String::new()),
             // Nobody knows what it says. It is no failure of the code.
-            (Ended::Passed, Err(error)) => Err((None, format!("its log can't be read: {error}"))),
-            (Ended::Failed(Some(code)), _) => Err((Some(code), format!("exit {code}"))),
-            (Ended::Failed(None), _) => Err((None, "ended by a signal".to_owned())),
+            (Ended::Passed, Err(error), _) => {
+                Err((None, format!("its log can't be read: {error}")))
+            }
+            (Ended::Failed(Some(code)), ..) => Err((Some(code), format!("exit {code}"))),
+            (Ended::Failed(None), ..) => Err((None, "ended by a signal".to_owned())),
         };
         let mut parts = state.parts.get_mut(&one.place);
         if let Some(parts) = &mut parts {
@@ -759,8 +767,8 @@ mod tests {
 
     /// A test program, whose line is its name.
     fn tests(name: &str, threads: u32) -> Step {
-        let counted = true;
-        step(name, &[]).of_kind(Kind::Tests { threads, counted })
+        let left_out = Some(0);
+        step(name, &[]).of_kind(Kind::Tests { threads, left_out })
     }
 
     fn ran(tests: u32) -> String {

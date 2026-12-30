@@ -33,10 +33,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::Duration;
 
-use git::Git;
+use git::{Checkout, Git};
 use host::{Host, Machine};
 use queue::{Queue, Request, write_whole};
-use worker::{Settings, Worker};
+use worker::{Settings, Worked, Worker};
 
 /// Names the request that `wait` waits for, in the clone that asked.
 const ASKED: &str = "target/validate/request";
@@ -188,30 +188,52 @@ fn open_queue() -> Result<Queue, String> {
 fn start(host: &Machine, root: &Path, options: &Options) -> Result<(), String> {
     let git = Git::new(host, root);
     let wanted = git.checkout()?;
-    tools::refuse_missing(host, &tools::directory()?, root)?;
+    let tools = tools::directory()?;
+    tools::refuse_missing(host, &tools, root)?;
     // The worker reads it too, but only its log would tell of a mistake.
-    memory_limit_kib()?;
+    let limit = memory_limit_kib()?;
     let queue = open_queue()?;
     let mut hasher = DefaultHasher::new();
-    (git.remote_url()?, pins::CONTRACT, options.threads).hash(&mut hasher);
-    let mut identity = format!("{}-{:016x}", wanted.commit, hasher.finish());
+    // The word keeps an older larch from joining: it would not see a later commit.
+    let settings = (
+        "renewed",
+        git.remote_url()?,
+        pins::CONTRACT,
+        options.threads,
+    );
+    settings.hash(&mut hasher);
+    let (commit, tree) = (&wanted.commit, &wanted.tree);
+    let mut identity = format!("{commit}-{:016x}-{tree}", hasher.finish());
     if options.measure {
         identity = format!("{identity}-measured-{}-{}", std::process::id(), host.now());
     }
+    fs::create_dir_all(root.join("target/validate")).map_err(|error| error.to_string())?;
     let lock = queue.lock()?;
+    let branch = git.branch()?;
+    // Another asker can have gone on to a later commit, which has to stay.
+    if git.checkout()? != wanted {
+        return Err("the checkout moved meanwhile; run `make validate` again".to_owned());
+    }
+    // Who measures, or is on no branch, wants this commit whatever comes later.
+    let mine = (!options.measure && !branch.is_empty()).then(|| {
+        let (root, tools) = (root.display(), tools.display());
+        format!("{root}\n{branch}\n{:?}\n{tools}\n{limit}", options.threads)
+    });
+    let renewed = |mine: &String| queue.renewed(mine, &identity);
     let (request, word) = if let Some(live) = queue.live(&identity)? {
-        note(&live, options, host)?;
+        note(&live, options, host, mine.as_deref())?;
         (live, "joined")
+    } else if let Some(waiting) = mine.as_ref().map(renewed).transpose()?.flatten() {
+        note(&waiting, options, host, mine.as_deref())?;
+        (waiting, "put in the place of an earlier commit:")
     } else {
         let (request, alive) = queue.add(&identity)?;
-        note(&request, options, host)?;
+        note(&request, options, host, mine.as_deref())?;
         spawn(root, &request, alive, options)?;
         (request, "started")
     };
+    write_whole(&root.join(ASKED), &request.directory.display().to_string())?;
     drop(lock);
-    let asked = root.join(ASKED);
-    fs::create_dir_all(root.join("target/validate")).map_err(|error| error.to_string())?;
-    write_whole(&asked, &request.directory.display().to_string())?;
     println!("{word} the validation of {}", wanted.commit);
     println!("progress: {}", request.path("progress").display());
     println!("now run `make validate-wait` until it says PASS or FAIL");
@@ -224,12 +246,24 @@ fn start(host: &Machine, root: &Path, options: &Options) -> Result<(), String> {
 }
 
 /// Leave what this asker wants of the request, beside what others want.
-fn note(request: &Request, options: &Options, host: &dyn Host) -> Result<(), String> {
-    let name = std::process::id().to_string();
+/// `asker` is the clone, its branch and the settings, unless this very commit is
+/// wanted.
+fn note(
+    request: &Request,
+    options: &Options,
+    host: &dyn Host,
+    asker: Option<&str>,
+) -> Result<(), String> {
+    // A pid can come again.
+    let name = format!("{}-{}", std::process::id(), host.now());
     let deadline = host.now() + pins::DEADLINE_S;
     write_whole(
         &request.path("deadlines").join(&name),
         &deadline.to_string(),
+    )?;
+    write_whole(
+        &request.path("askers").join(&name),
+        asker.unwrap_or_default(),
     )?;
     if let Some(number) = options.pr {
         write_whole(&request.path("prs").join(number.to_string()), &name)?;
@@ -257,8 +291,10 @@ fn spawn(root: &Path, request: &Request, alive: File, options: &Options) -> Resu
     command
         .arg("worker")
         .arg(&request.directory)
+        .arg(&request.identity)
         .arg(threads)
         .arg(if options.measure { "measure" } else { "check" })
+        .arg("0")
         .current_dir(root)
         .stdin(Stdio::from(alive))
         .stdout(log)
@@ -270,38 +306,32 @@ fn spawn(root: &Path, request: &Request, alive: File, options: &Options) -> Resu
 }
 
 fn work(root: &Path, arguments: &[String]) -> Result<(), String> {
-    let [directory, threads, mode] = arguments else {
+    let [directory, identity, threads, mode, told] = arguments else {
         return Err("a worker is started by `start` alone".to_owned());
     };
-    let request = Request::at(PathBuf::from(directory)).ok_or("no request directory")?;
+    let request = Request {
+        directory: PathBuf::from(directory),
+        identity: identity.clone(),
+    };
     let queue = open_queue()?;
     let host = Machine {
         own_groups: true,
         answer_within: host::CALL,
     };
-    let named = request
-        .identity
-        .split('-')
-        .next()
-        .unwrap_or_default()
-        .to_owned();
-    let found = Git::new(&host, root).checkout().and_then(|wanted| {
-        if wanted.commit == named {
-            Ok(wanted)
-        } else {
-            Err("the checkout moved before the validation began".to_owned())
-        }
-    });
-    let wanted = match found {
-        Ok(wanted) => wanted,
-        Err(why) => return request.end(&format!("FAIL {why}\n")),
+    // The checkout is looked at once the turn has come: until then its asker can
+    // go on.
+    let mut named = identity.split('-').map(ToOwned::to_owned);
+    let (Some(commit), Some(_settings), Some(tree)) = (named.next(), named.next(), named.next())
+    else {
+        return Err("a worker is started by `start` alone".to_owned());
     };
+    let wanted = Checkout { commit, tree };
     let settings = Settings {
         threads: threads.parse().map_err(|_| "no number of threads")?,
         measure: mode == "measure",
         memory_limit_kib: memory_limit_kib()?,
     };
-    let signs = Cell::new((0, host.now()));
+    let signs = Cell::new((told.parse().map_err(|_| "no count")?, host.now()));
     let one = Worker {
         host: &host,
         queue: &queue,
@@ -312,10 +342,22 @@ fn work(root: &Path, arguments: &[String]) -> Result<(), String> {
         signs,
     };
     let ended = one.work();
+    if let Ok(Worked::OnAnother(identity)) = &ended {
+        // This process goes on as the larch-validate of that commit. So the lock
+        // and the place are never free.
+        let told = one.signs.get().0.to_string();
+        let mut later = Command::new(one.request.path(&queue::program_of(identity))); // lint-subprocess-via-runner: ok it is this process, in a crate without dependencies
+        later.args(["worker", directory, identity, threads, mode, &told]);
+        host::withhold_credentials(&mut later, true);
+        let why = later.exec(); // lint-subprocess-via-runner: ok as above
+        let why = format!("the worker can't go on: {why}");
+        one.request.end(&format!("FAIL {why}\n"))?;
+        return Err(why);
+    }
     if let Err(why) = &ended {
         one.request.end(&format!("FAIL {why}\n"))?;
     }
-    ended
+    ended.map(drop)
 }
 
 /// Wait for the request that this clone asked, and say `WAIT` or `PASS`. A
@@ -328,7 +370,13 @@ fn wait(host: &dyn Host, root: &Path) -> Result<String, String> {
     loop {
         // Look at the worker first: it writes the status before it ends.
         let alive = request.is_alive()?;
-        if let Some(status) = request.status() {
+        let status = request.status();
+        // With a result, the commit no longer changes.
+        let now = Request::at(request.directory.clone()).ok_or("no request directory")?;
+        if now.identity != request.identity {
+            return Ok("WAIT its place in the queue has a later commit now".to_owned());
+        }
+        if let Some(status) = status {
             return tell(&Git::new(host, root), &request, &status);
         }
         if !alive {
@@ -368,11 +416,13 @@ fn already_failed(progress: &str) -> Option<&str> {
 fn tell(git: &Git, request: &Request, status: &str) -> Result<String, String> {
     let head = git.head()?;
     let told = told(request, status);
-    if request.identity.starts_with(&head) {
+    let mut last_first = status.lines().rev();
+    let judged = last_first.find_map(|line| line.strip_prefix(worker::JUDGED));
+    let commit = judged.unwrap_or_else(|| request.identity.split('-').next().unwrap_or_default());
+    if commit == head {
         return told;
     }
     let other = format!("this result is not of {head}; run `make validate` again");
-    let commit = request.identity.split('-').next().unwrap_or_default();
     Err(match told {
         Ok(_) => other,
         Err(why) => format!("{other}\n\n== The validation of {commit} ended with:\n{why}"),
@@ -456,6 +506,15 @@ mod tests {
     }
 
     #[test]
+    fn a_waiter_is_told_at_once_that_a_later_commit_has_its_place() {
+        let (clone, request, _alive, host) = asked();
+        *host.appears.borrow_mut() = Some((3, request.path("wanted")));
+        let told = wait(&host, clone.path()).expect("no failure");
+        assert!(told.contains("a later commit"), "{told}");
+        assert!(host.clock.get() <= 4);
+    }
+
+    #[test]
     fn a_waiter_tells_a_failed_check_from_a_machine_problem() {
         let (clone, request, _alive, host) = asked();
         request.end("MACHINE fseventsd grew\n").expect("end");
@@ -487,6 +546,14 @@ mod tests {
         let why = wait(&host, clone.path()).expect_err("another commit");
         assert!(why.contains("this result is not of 2222"), "{why}");
         assert!(!why.contains("build failed"), "{why}");
+
+        // The request has the identity of `HEAD`, but was for another commit.
+        let (clone, request, _alive, host) = asked();
+        let other = HEAD.replace('1', "2");
+        let pass = format!("PASS in 9 s\n{}{other}\n", worker::JUDGED);
+        request.end(&pass).expect("end");
+        let why = wait(&host, clone.path()).expect_err("another commit");
+        assert!(why.starts_with("this result is not of 1111"), "{why}");
 
         let (clone, request, _alive, host) = asked();
         request.end("FAIL clippy failed\n").expect("end");

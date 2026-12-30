@@ -607,8 +607,8 @@ these calls in every unit test (`crates/larch-unit-test-starts/src/files.c`), an
 `heavy-tests` compares the counts with the marks. A test without a line there
 
 - fails the shard above 4,000 opens or 2,000 changes, if it is above them again when the
-  shard runs it a second time, alone. Changes are the calls
-  that ask to create, rename, link or remove a file or folder, also those that fail.
+  shard runs it a second time, alone. Changes are the calls that ask to create, rename,
+  link or remove a file or folder, also those that fail.
 - is named in a warning above 3,000 opens, 1,500 changes or 2.2 s of processor time.
 
 Give such a test the state that it needs in place of the steps that lead there, or
@@ -729,8 +729,8 @@ follows:
   decided. Each uploads a nextest archive for the jobs of its own run. In
   partial and skip mode nothing uses them, but the required checks still ask
   for their success.
-- The three matrices of shards, `rust-full-policy`, `rust-full-whole-run-git` and
-  `rust-full-doctests` are the other full-mode producers; `rust-partial` and
+- The three matrices of shards, `rust-full-policy`, `rust-full-whole-run-git`,
+  `rust-full-report-programs` and `rust-full-doctests` are the other full-mode producers; `rust-partial` and
   `rust-skip` are the mutually exclusive alternatives. `rust-coverage` is the
   stable required aggregate and full-mode coverage gate. Under `if: always()`,
   it validates the selected mode and the results of the jobs that add to the
@@ -747,11 +747,14 @@ follows:
   of their build with a limit of one minute, and once more without a limit if
   that is not enough. The action `rust-test-programs` checks its commit and
   checksums. Each cell then runs one `--partition hash:N/COUNT` of the archive's
-  tests and uploads its coverage counters. Only they and `rust-partial` run the
-  slowest tests before a merge: `make validate` leaves them out by
-  [a list of marks](validate.md#which-tests-run-where). In `rust-coverage` the same action
-  joins the three archives, and fails when a target of the workspace that has
-  tests is in no archive or in two. `rust-full-doctests` compiles and runs the
+  tests and uploads its coverage counters. In
+  `rust-full-report-programs` the same action joins the three archives, and fails
+  when a target of the workspace that has tests is in no archive or in two. That
+  job works beside the shards and prepares the last one, `rust-coverage`: it
+  keeps the sections with the coverage map of each program, LLVM's two programs,
+  and the call of `llvm-cov` that cargo-llvm-cov makes. It fails unless the kept
+  sections give the same report as the whole programs, for the counters of one
+  small run. `rust-full-doctests` compiles and runs the
   doctests. `rust-full-policy` needs `larch` alone, so it starts before the
   cells. It runs the single `larch lint all` scan, plugin projection validation
   and the bootstrap integration checks, and uploads its counters and per-rule

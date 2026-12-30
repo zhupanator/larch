@@ -1,5 +1,5 @@
 #[cfg(test)]
-mod github_run_forge_tests {
+pub(super) mod github_run_forge_tests {
     use super::super::*;
     use larch_core::implement_epic::{
         authority::session_comments,
@@ -1358,7 +1358,7 @@ mod github_run_forge_tests {
     /// for its method and path (404 when none is left), logging every
     /// request as `METHOD path body`. A status of 0 drops the connection
     /// with no answer. A `null` answer is a comment's ([`echo`]).
-    fn scripted(
+    pub fn scripted(
         answers: Vec<(&'static str, &'static str, u16, Value)>,
     ) -> (
         OctocrabGitHubService,

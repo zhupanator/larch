@@ -8,7 +8,8 @@ on:
   push:
     branches:
       - main
-    # What the state depends on. After any other merge the last one still fits.
+    # What makes a state old. After any other merge the last one still serves:
+    # rustc sees a changed file that a crate embeds, and compiles what uses it.
     paths:
       - "crates/**"
       - Cargo.toml

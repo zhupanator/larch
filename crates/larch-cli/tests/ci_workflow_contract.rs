@@ -1,4 +1,4 @@
-use std::{fs, path::Path};
+use std::{collections::BTreeMap, fs, path::Path};
 
 fn repository_root() -> std::path::PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -176,8 +176,9 @@ fn trusted_base_cache_key_cutovers_fall_back_to_full_rust_ci() {
     );
 }
 
-/// What a gate says when the jobs it needs ended as `result` tells.
-fn gate_answer(gate: &str, mode: &str, result: &dyn Fn(&str) -> String) -> (bool, String) {
+/// The step of `gate` as a subshell of [`gate_answers`], when the jobs it needs
+/// ended as `result` tells.
+fn gate_case(gate: &str, mode: &str, result: &dyn Fn(&str) -> String) -> String {
     let workflow = read(".github/workflows/ci.yaml");
     let job = section(&workflow, &format!("\n  {gate}:"));
     let name = match gate {
@@ -205,11 +206,7 @@ fn gate_answer(gate: &str, mode: &str, result: &dyn Fn(&str) -> String) -> (bool
         }
         filled
     };
-    let directory = tempfile::tempdir().expect("directory");
-    let mut command = isolated("bash", directory.path());
-    command
-        .args(["-c", &fill(&step_script(".github/workflows/ci.yaml", name))])
-        .env("GITHUB_OUTPUT", directory.path().join("output"));
+    let mut case = "(\n".to_owned();
     for line in job.lines() {
         if let Some((variable, value)) = line
             .strip_prefix("          ")
@@ -220,14 +217,37 @@ fn gate_answer(gate: &str, mode: &str, result: &dyn Fn(&str) -> String) -> (bool
                     .all(|byte| byte.is_ascii_uppercase() || byte == b'_')
             })
         {
-            command.env(variable, fill(&format!("${{{{ {value}")));
+            let value = fill(&format!("${{{{ {value}"));
+            case.push_str(&format!("export {variable}='{value}'\n"));
         }
     }
-    let output = command.output().expect("run gate");
-    (
-        output.status.success(),
-        String::from_utf8(output.stdout).expect("UTF-8"),
-    )
+    case.push_str(&fill(&step_script(".github/workflows/ci.yaml", name)));
+    case.push_str("\n)\n");
+    case
+}
+
+/// Whether each of `cases` passes, and what it prints. One bash runs them all,
+/// each in a subshell of its own: hundreds of started programs took seconds.
+fn gate_answers(cases: &[String]) -> Vec<(bool, String)> {
+    const ENDED: &str = "\n<<ended ";
+    let directory = tempfile::tempdir().expect("directory");
+    let script = directory.path().join("cases");
+    let ended = "printf '\\n<<ended %s\\n' \"$?\"\n";
+    fs::write(&script, cases.join(ended) + ended).expect("cases");
+    let output = isolated("bash", directory.path())
+        .arg(&script)
+        .env("GITHUB_OUTPUT", directory.path().join("output"))
+        .output()
+        .expect("run gate");
+    let mut rest = std::str::from_utf8(&output.stdout).expect("UTF-8");
+    let mut answers = Vec::new();
+    while let Some((says, after)) = rest.split_once(ENDED) {
+        let (code, after) = after.split_once('\n').expect("exit code");
+        answers.push((code == "0", says.to_owned()));
+        rest = after;
+    }
+    assert_eq!((answers.len(), rest), (cases.len(), ""), "each case ended");
+    answers
 }
 
 /// A skipped check counts as passed on GitHub, so each of the two required
@@ -277,6 +297,8 @@ fn a_required_rust_check_refuses_each_job_that_did_not_do_its_work() {
             jobs.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
             "{gate}"
         );
+        let mut cases = Vec::new();
+        let mut meant = Vec::new();
         for mode in ["full", "partial", "skip", "merge group"] {
             let expected = |job: &str| {
                 let runs = match job {
@@ -287,7 +309,8 @@ fn a_required_rust_check_refuses_each_job_that_did_not_do_its_work() {
                 };
                 if runs { "success" } else { "skipped" }.to_owned()
             };
-            assert!(gate_answer(gate, mode, &expected).0, "{gate} {mode}");
+            cases.push(gate_case(gate, mode, &expected));
+            meant.push((mode, None));
             for (wrong, name) in &jobs {
                 for result in ["success", "failure", "cancelled", "skipped", ""] {
                     if result == expected(wrong) {
@@ -300,16 +323,23 @@ fn a_required_rust_check_refuses_each_job_that_did_not_do_its_work() {
                             expected(job)
                         }
                     };
-                    let (passes, says) = gate_answer(gate, mode, &planted);
-                    assert!(!passes, "{gate} passes {mode} with {wrong} {result:?}");
-                    // `implement-epic ci-wait` finds the job by this line.
-                    if ["failure", "cancelled"].contains(&result) {
-                        assert!(
-                            says.contains(&format!("::error::{name} result={result}\n")),
-                            "{gate} {mode} {wrong} {result}: {says}"
-                        );
-                    }
+                    cases.push(gate_case(gate, mode, &planted));
+                    meant.push((mode, Some((*wrong, *name, result))));
                 }
+            }
+        }
+        for ((mode, planted), (passes, says)) in meant.into_iter().zip(gate_answers(&cases)) {
+            let Some((wrong, name, result)) = planted else {
+                assert!(passes, "{gate} {mode}: {says}");
+                continue;
+            };
+            assert!(!passes, "{gate} passes {mode} with {wrong} {result:?}");
+            // `implement-epic ci-wait` finds the job by this line.
+            if ["failure", "cancelled"].contains(&result) {
+                assert!(
+                    says.contains(&format!("::error::{name} result={result}\n")),
+                    "{gate} {mode} {wrong} {result}: {says}"
+                );
             }
         }
     }
@@ -1607,8 +1637,13 @@ fn the_publisher_reads_the_merge_queue_or_fails() {
 }
 
 /// The publisher jobs that run Rust cache production, from the `needs` and `if`
-/// of each job. `queue` is the lookup's output, or `None` when it failed.
-fn rust_cache_jobs_that_run(queue: Option<&str>, all_hit: bool) -> Vec<String> {
+/// of each job. `queue` is the lookup's output, or `None` when it failed. `known`
+/// keeps what jq said of a condition, as most are the same in each call.
+fn rust_cache_jobs_that_run(
+    known: &mut BTreeMap<String, bool>,
+    queue: Option<&str>,
+    all_hit: bool,
+) -> Vec<String> {
     let mut results: Vec<(String, &str)> = Vec::new();
     for (id, job) in jobs(&read(PUBLISHER)) {
         let field = |name: &str| {
@@ -1676,15 +1711,17 @@ fn rust_cache_jobs_that_run(queue: Option<&str>, all_hit: bool) -> Vec<String> {
             .replace("||", " or ")
             .replace('\'', "\"");
         assert!(!filter.contains("needs.") && !filter.contains("github."), "{id}: {filter}");
-        let output = std::process::Command::new("jq")
-            .args(["-n", &filter])
-            .output()
-            .expect("run jq");
-        let holds = match String::from_utf8_lossy(&output.stdout).trim() {
-            "true" => true,
-            "false" => false,
-            other => panic!("{id}: {filter} gave {other:?}"),
-        };
+        let holds = *known.entry(filter).or_insert_with_key(|filter| {
+            let output = std::process::Command::new("jq")
+                .args(["-n", filter])
+                .output()
+                .expect("run jq");
+            match String::from_utf8_lossy(&output.stdout).trim() {
+                "true" => true,
+                "false" => false,
+                other => panic!("{id}: {filter} gave {other:?}"),
+            }
+        });
         let result = if !holds || !(ready || always) {
             "skipped"
         } else if id == "main-cache-production-path" && queue.is_none() {
@@ -1715,19 +1752,20 @@ fn rust_cache_jobs_that_run(queue: Option<&str>, all_hit: bool) -> Vec<String> {
 fn the_merge_queue_alone_picks_who_produces_rust_caches() {
     // Nothing else decides, so personal and organization repositories agree.
     assert!(!read(PUBLISHER).contains("owner.type"));
+    let known = &mut BTreeMap::new();
     for all_hit in [false, true] {
         // The builders look for an exact hit themselves.
         assert_eq!(
-            rust_cache_jobs_that_run(Some("false"), all_hit),
+            rust_cache_jobs_that_run(known, Some("false"), all_hit),
             ["main-cache-rust-lint-deps", "main-cache-coverage-target"]
         );
         assert_eq!(
-            rust_cache_jobs_that_run(None, all_hit),
+            rust_cache_jobs_that_run(known, None, all_hit),
             Vec::<String>::new()
         );
     }
     assert_eq!(
-        rust_cache_jobs_that_run(Some("true"), false),
+        rust_cache_jobs_that_run(known, Some("true"), false),
         [
             "main-cache-probe",
             "main-cache-merge-group-source",
@@ -1736,7 +1774,7 @@ fn the_merge_queue_alone_picks_who_produces_rust_caches() {
     );
     // With every class cached, promotion finds nothing to do.
     assert_eq!(
-        rust_cache_jobs_that_run(Some("true"), true),
+        rust_cache_jobs_that_run(known, Some("true"), true),
         ["main-cache-probe", "main-cache-rust-promotion"]
     );
 

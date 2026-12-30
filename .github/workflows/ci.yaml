@@ -888,8 +888,9 @@ jobs:
           mkdir "$RUNNER_TEMP/packed"
           cd "$RUNNER_TEMP/packed"
           toolchain="$(rustc --print sysroot)"
+          printf '%s\n' "$toolchain"
           tar -cf - -C "$(dirname "$toolchain")" --exclude=share "$(basename "$toolchain")" \
-            | zstd -T0 -3 -q -o toolchain.tar.zst
+            | zstd -T0 -1 -q -o toolchain.tar.zst
           sha256sum toolchain.tar.zst > toolchain.sha256
           printf '%s\n' "$GITHUB_SHA" > toolchain.commit
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1

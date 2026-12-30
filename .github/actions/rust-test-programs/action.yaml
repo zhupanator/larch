@@ -37,9 +37,10 @@ runs:
         # one that isn't whole, rustup installs it, which takes seven seconds longer.
         if (cd "$source" && sha256sum --check --strict toolchain.sha256) \
           && [ "$(< "$source/toolchain.commit")" = "$GITHUB_SHA" ]; then
-          mkdir -p "$HOME/.rustup/toolchains"
-          printf 'exec tar --zstd -xf "$1" -C "$HOME/.rustup/toolchains"\n' > "$RUNNER_TEMP/unpack-toolchain.sh"
-          bash "$RUNNER_TEMP/rust-toolchain-aside.sh" "$RUNNER_TEMP/unpack-toolchain.sh" "$source/toolchain.tar.zst"
+          toolchains="$(rustup show home)/toolchains"
+          mkdir -p "$toolchains"
+          printf 'exec tar --zstd -xf "$1" -C "$2"\n' > "$RUNNER_TEMP/unpack-toolchain.sh"
+          bash "$RUNNER_TEMP/rust-toolchain-aside.sh" "$RUNNER_TEMP/unpack-toolchain.sh" "$source/toolchain.tar.zst" "$toolchains"
         else
           bash "$RUNNER_TEMP/rust-toolchain-aside.sh" "$RUNNER_TEMP/rust-toolchain.sh"
         fi

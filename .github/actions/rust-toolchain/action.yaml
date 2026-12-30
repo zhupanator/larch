@@ -21,7 +21,7 @@ runs:
         channel="$(sed -n 's/^channel = "\([0-9.]*\)"$/\1/p' rust-toolchain.toml)"
         test -n "$channel" || { printf 'rust-toolchain.toml names no version\n'; exit 1; }
         [ "${1:-}" != again ] || rustup toolchain uninstall "$channel" || true
-        rustup toolchain install "$channel" --no-self-update --profile minimal \
+        exec rustup toolchain install "$channel" --no-self-update --profile minimal \
           --component clippy,rustfmt,llvm-tools-preview
         SCRIPT
         # Two installs at one time leave a toolchain without some programs. pip, for
@@ -32,7 +32,7 @@ runs:
         # `timeout` ends the install with all its processes.
         nohup bash -c '
           status=0
-          timeout --kill-after=5 120 bash "$1.sh" || status=$?
+          timeout --signal=KILL 120 bash "$1.sh" || status=$?
           printf "%s\n" "$status" > "$1.part"
           mv "$1.part" "$1.status"
         ' install "$RUNNER_TEMP/rust-toolchain" >> "$RUNNER_TEMP/rust-toolchain.log" 2>&1 < /dev/null &

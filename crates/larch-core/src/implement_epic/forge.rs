@@ -826,40 +826,44 @@ pub struct ApprovalWrite<'a> {
     pub stopped: &'a (dyn Fn() -> bool + Sync),
 }
 
+/// An MR by GitLab's numeric id of its project, which no move changes and no
+/// other project ever gets, unlike a path.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct LiftMr {
+    pub project: u64,
+    pub iid: u64,
+}
+
 /// The GitLab-only primitives behind an approval lift (#9198).
 ///
 /// A refused call's [`FailureKind`] is [`FailureKind::Denied`] for a 401 or 403 and
 /// [`FailureKind::Rejected`] for a 405 or 406; any other kind is an unclear
 /// answer.
 pub trait ApprovalLift: Send + Sync {
-    /// The host and GitLab's numeric id of the change's project. From then on
-    /// every other call here for a change of that path goes to the project with
-    /// that id, wherever it is moved and whoever gets the path.
+    /// The host and GitLab's numeric id of the change's project.
     fn project_key<'a>(&'a self, change: &'a str) -> RunFuture<'a, (String, u64)>;
-    /// The host of the project with GitLab's numeric `id` and the path that it
-    /// has now, which is bound to the id as by `project_key`.
+    /// The host and the present path of the project with GitLab's numeric `id`.
     fn project_by_id(&self, id: u64) -> RunFuture<'_, (String, String)>;
-    /// Every approval setting of the change's project, and the change's own
-    /// rules, each read whole.
-    fn approval_settings<'a>(&'a self, change: &'a str) -> RunFuture<'a, Vec<ApprovalSetting>>;
+    /// The MR's state.
+    fn mr_state(&self, mr: LiftMr) -> RunFuture<'_, ChangeState>;
+    /// Every approval setting of the MR's project, and the MR's own rules, each
+    /// read whole.
+    fn approval_settings(&self, mr: LiftMr) -> RunFuture<'_, Vec<ApprovalSetting>>;
     /// Write one setting's field, sending that one field.
-    fn write_approval<'a>(&'a self, change: &'a str, write: ApprovalWrite<'a>)
-    -> RunFuture<'a, ()>;
-    /// The project's open MRs set to auto-merge, the change itself left out.
-    fn auto_merging<'a>(&'a self, change: &'a str) -> RunFuture<'a, Vec<AutoMerge>>;
-    /// One MR of the change's project, by iid.
-    fn read_auto_merge<'a>(&'a self, change: &'a str, iid: u64) -> RunFuture<'a, AutoMerge>;
-    fn cancel_auto_merge<'a>(&'a self, change: &'a str, iid: u64) -> RunFuture<'a, ()>;
+    fn write_approval<'a>(&'a self, mr: LiftMr, write: ApprovalWrite<'a>) -> RunFuture<'a, ()>;
+    /// The project's open MRs set to auto-merge, `mr` itself left out.
+    fn auto_merging(&self, mr: LiftMr) -> RunFuture<'_, Vec<AutoMerge>>;
+    fn read_auto_merge(&self, mr: LiftMr) -> RunFuture<'_, AutoMerge>;
+    fn cancel_auto_merge(&self, mr: LiftMr) -> RunFuture<'_, ()>;
     /// Set auto-merge again as the run's account, at the recorded head with
     /// the recorded options; GitLab merges an MR that is already due.
-    fn set_auto_merge<'a>(&'a self, change: &'a str, paused: &'a AutoMerge) -> RunFuture<'a, ()>;
+    fn set_auto_merge<'a>(&'a self, project: u64, paused: &'a AutoMerge) -> RunFuture<'a, ()>;
     /// Save an MR's own title unchanged, which posts no note, so GitLab
     /// computes its merge status again.
-    fn save_title<'a>(&'a self, change: &'a str, iid: u64) -> RunFuture<'a, ()>;
+    fn save_title(&self, mr: LiftMr) -> RunFuture<'_, ()>;
     /// The iids of the project's MRs merged from `from` to `to`, Unix
-    /// seconds, the change itself left out.
-    fn merged_between<'a>(&'a self, change: &'a str, from: u64, to: u64)
-    -> RunFuture<'a, Vec<u64>>;
+    /// seconds, `mr` itself left out.
+    fn merged_between(&self, mr: LiftMr, from: u64, to: u64) -> RunFuture<'_, Vec<u64>>;
 }
 
 /// What authorizes a lift (#9198, #9199), as its first note names it.

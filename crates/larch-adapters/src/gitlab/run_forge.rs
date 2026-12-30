@@ -69,7 +69,7 @@ use larch_core::{
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::{Mutex, OnceLock},
+    sync::OnceLock,
     time::Duration,
 };
 
@@ -95,8 +95,6 @@ pub struct GitLabRunForge<'a> {
     lift_watch: Option<LiftWatch>,
     /// Compares two heads on complete trees.
     trees: TreeJudge,
-    /// The id of each project that a lift was asked about, by its path then.
-    lift_ids: Mutex<BTreeMap<String, u64>>,
 }
 
 fn failure(error: &GitLabError) -> Failure {
@@ -828,7 +826,6 @@ impl<'a> GitLabRunForge<'a> {
             read_poll: Duration::from_secs(approvals::POLL_SECONDS),
             trees: no_judge,
             lift_watch: None,
-            lift_ids: Mutex::default(),
         }
     }
 
@@ -3125,8 +3122,8 @@ impl GitLabRunForge<'_> {
     }
 
     async fn queued(&self, change: &str) -> Result<bool, Failure> {
-        let (_, iid) = issue_parts(change)?;
-        Ok(self.lift_read_auto_merge(change, iid).await?.set)
+        let (path, iid) = issue_parts(change)?;
+        Ok(self.lift_read_auto_merge(path.as_str(), iid).await?.set)
     }
 
     async fn close_change(&self, change: &str) -> Result<(), Failure> {

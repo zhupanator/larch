@@ -958,10 +958,14 @@ mod relocating_tests {
         let forge = &stopped.looped.world.forge;
         forge.add_change("g/p!12", "feature", &"a".repeat(40));
         let file = killed_lift(&stopped.looped.world);
-        // The lift was of `a/app`, which is `new/r` now.
+        // The lift was of `a/app`, the repository 7, which is `new/r` now.
         let mut state = disk::read_state(&file).expect("state");
         "a/app!12".clone_into(&mut state.change);
+        state.project_id = 7;
         disk::write_state(&file, &state).expect("write");
+        let mut projects = std::mem::take(&mut forge.state().lift_projects);
+        projects.get_mut("g/p").expect("project").id = 7;
+        forge.state().lift_projects = projects;
         forge.move_lift_project("g/p", "new/r");
         assert!(forge.state().moved_projects.contains_key("a/app"));
         let why = stopped.relocate("new/r", false).expect_err("outstanding");

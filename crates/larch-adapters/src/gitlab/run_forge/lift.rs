@@ -8,7 +8,7 @@ use super::{GitLabRunForge, branch_names, failure, issue_parts, other, project a
 use larch_core::implement_epic::{
     forge::{
         ApprovalLift, ApprovalSetting, ApprovalWrite, AutoMerge, ChangeState, Failure, FailureKind,
-        RunFuture,
+        LiftMr, RunFuture,
     },
     lift::{
         INTERRUPTED,
@@ -18,7 +18,6 @@ use larch_core::implement_epic::{
 };
 use reqwest::Method;
 use serde_json::{Value, json};
-use std::sync::PoisonError;
 
 /// The wall clock, for a lift and a restore.
 #[derive(Clone, Copy, Debug, Default)]
@@ -176,15 +175,9 @@ impl GitLabRunForge<'_> {
         Ok((host, path.unwrap_or_default().to_owned(), id))
     }
 
-    fn lift_bind(&self, path: &str, id: u64) {
-        let mut ids = self.lift_ids.lock().unwrap_or_else(PoisonError::into_inner);
-        ids.insert(path.to_owned(), id);
-    }
-
     async fn lift_project_key(&self, change: &str) -> Result<(String, u64), Failure> {
         let (path, _) = issue_parts(change)?;
         let (host, _, id) = self.lift_project(path.as_str()).await?;
-        self.lift_bind(path.as_str(), id);
         Ok((host, id))
     }
 
@@ -193,23 +186,22 @@ impl GitLabRunForge<'_> {
         if id != wanted {
             return Err(other(format!("project {wanted} is answered as {id}")));
         }
-        let path = path_of(&path)?.as_str().to_owned();
-        self.lift_bind(&path, id);
-        Ok((host, path))
+        Ok((host, path_of(&path)?.as_str().to_owned()))
     }
 
-    /// The project of `change` as a call names it, by its id once it is known, and
-    /// the change's iid.
-    fn lift_parts(&self, change: &str) -> Result<(String, u64), Failure> {
-        let (path, iid) = issue_parts(change)?;
-        let ids = self.lift_ids.lock().unwrap_or_else(PoisonError::into_inner);
-        let known = ids.get(path.as_str()).map(u64::to_string);
-        Ok((known.unwrap_or_else(|| path.as_str().to_owned()), iid))
+    async fn lift_mr_state(&self, mr: LiftMr) -> Result<ChangeState, Failure> {
+        let row = self.lift_read_mr(&mr.project.to_string(), mr.iid).await?;
+        match row.get("state").and_then(Value::as_str) {
+            // `locked` is a merge under way, open as in every read of a change.
+            Some("opened" | "locked") => Ok(ChangeState::Open),
+            Some("merged") => Ok(ChangeState::Merged),
+            Some("closed") => Ok(ChangeState::Closed),
+            _ => Err(other(format!("!{} shows no readable state", mr.iid))),
+        }
     }
 
-    async fn lift_settings(&self, change: &str) -> Result<Vec<ApprovalSetting>, Failure> {
-        let (path, iid) = self.lift_parts(change)?;
-        let iid = iid.to_string();
+    async fn lift_settings(&self, mr: LiftMr) -> Result<Vec<ApprovalSetting>, Failure> {
+        let (path, iid) = (mr.project.to_string(), mr.iid.to_string());
         let mut settings = Vec::new();
         let setting = |name: String, value: String, lifted: &str| ApprovalSetting {
             name,
@@ -303,15 +295,14 @@ impl GitLabRunForge<'_> {
     /// ready to be sent.
     async fn lift_write_setting(
         &self,
-        change: &str,
+        mr: LiftMr,
         ApprovalWrite {
             name,
             value,
             stopped,
         }: ApprovalWrite<'_>,
     ) -> Result<(), Failure> {
-        let (path, iid) = self.lift_parts(change)?;
-        let iid = iid.to_string();
+        let (path, iid) = (mr.project.to_string(), mr.iid.to_string());
         let count = || {
             value
                 .parse::<u64>()
@@ -352,8 +343,8 @@ impl GitLabRunForge<'_> {
         self.lift_write(method, &at, body).await
     }
 
-    async fn lift_auto_merging(&self, change: &str) -> Result<Vec<AutoMerge>, Failure> {
-        let (path, own) = self.lift_parts(change)?;
+    async fn lift_auto_merging(&self, mr: LiftMr) -> Result<Vec<AutoMerge>, Failure> {
+        let (path, own) = (mr.project.to_string(), mr.iid);
         let rows: Vec<Value> = self
             .client
             .get_paged(
@@ -372,11 +363,11 @@ impl GitLabRunForge<'_> {
 
     async fn lift_merged_between(
         &self,
-        change: &str,
+        mr: LiftMr,
         from: u64,
         to: u64,
     ) -> Result<Vec<u64>, Failure> {
-        let (path, own) = self.lift_parts(change)?;
+        let (path, own) = (mr.project.to_string(), mr.iid);
         let after = i64::try_from(from)
             .ok()
             .and_then(|seconds| jiff::Timestamp::from_second(seconds).ok())
@@ -394,33 +385,31 @@ impl GitLabRunForge<'_> {
         Ok(merged_in(&rows, own, from, to))
     }
 
-    async fn lift_read_mr(&self, change: &str, iid: u64) -> Result<Value, Failure> {
-        let (path, _) = self.lift_parts(change)?;
+    /// `project` is the project's id, or its path outside a lift.
+    async fn lift_read_mr(&self, project: &str, iid: u64) -> Result<Value, Failure> {
         let iid = iid.to_string();
-        self.value(&["projects", path.as_str(), "merge_requests", &iid])
+        self.value(&["projects", project, "merge_requests", &iid])
             .await
     }
 
     pub(super) async fn lift_read_auto_merge(
         &self,
-        change: &str,
+        project: &str,
         iid: u64,
     ) -> Result<AutoMerge, Failure> {
-        let row = self.lift_read_mr(change, iid).await?;
+        let row = self.lift_read_mr(project, iid).await?;
         auto_merge_row(&row)
             .ok_or_else(|| other(format!("!{iid} shows no readable state or auto-merge")))
     }
 
     async fn lift_mr_write(
         &self,
-        change: &str,
-        iid: u64,
+        mr: LiftMr,
         tail: &[&str],
         method: Method,
         body: Value,
     ) -> Result<(), Failure> {
-        let (path, _) = self.lift_parts(change)?;
-        let iid = iid.to_string();
+        let (path, iid) = (mr.project.to_string(), mr.iid.to_string());
         let at = [
             &["projects", path.as_str(), "merge_requests", iid.as_str()][..],
             tail,
@@ -429,14 +418,14 @@ impl GitLabRunForge<'_> {
         self.lift_write(method, &at, body).await
     }
 
-    async fn lift_save_title(&self, change: &str, iid: u64) -> Result<(), Failure> {
-        let row = self.lift_read_mr(change, iid).await?;
+    async fn lift_save_title(&self, mr: LiftMr) -> Result<(), Failure> {
+        let row = self.lift_read_mr(&mr.project.to_string(), mr.iid).await?;
         let title = row
             .get("title")
             .and_then(Value::as_str)
-            .ok_or_else(|| other(format!("!{iid} has no title")))?
+            .ok_or_else(|| other(format!("!{} has no title", mr.iid)))?
             .to_owned();
-        self.lift_mr_write(change, iid, &[], Method::PUT, json!({ "title": title }))
+        self.lift_mr_write(mr, &[], Method::PUT, json!({ "title": title }))
             .await
     }
 }
@@ -450,40 +439,42 @@ impl ApprovalLift for GitLabRunForge<'_> {
         Box::pin(self.lift_project_by_id(id))
     }
 
-    fn approval_settings<'a>(&'a self, change: &'a str) -> RunFuture<'a, Vec<ApprovalSetting>> {
-        Box::pin(self.lift_settings(change))
+    fn mr_state(&self, mr: LiftMr) -> RunFuture<'_, ChangeState> {
+        Box::pin(self.lift_mr_state(mr))
     }
 
-    fn write_approval<'a>(
-        &'a self,
-        change: &'a str,
-        write: ApprovalWrite<'a>,
-    ) -> RunFuture<'a, ()> {
-        Box::pin(self.lift_write_setting(change, write))
+    fn approval_settings(&self, mr: LiftMr) -> RunFuture<'_, Vec<ApprovalSetting>> {
+        Box::pin(self.lift_settings(mr))
     }
 
-    fn auto_merging<'a>(&'a self, change: &'a str) -> RunFuture<'a, Vec<AutoMerge>> {
-        Box::pin(self.lift_auto_merging(change))
+    fn write_approval<'a>(&'a self, mr: LiftMr, write: ApprovalWrite<'a>) -> RunFuture<'a, ()> {
+        Box::pin(self.lift_write_setting(mr, write))
     }
 
-    fn read_auto_merge<'a>(&'a self, change: &'a str, iid: u64) -> RunFuture<'a, AutoMerge> {
-        Box::pin(self.lift_read_auto_merge(change, iid))
+    fn auto_merging(&self, mr: LiftMr) -> RunFuture<'_, Vec<AutoMerge>> {
+        Box::pin(self.lift_auto_merging(mr))
     }
 
-    fn cancel_auto_merge<'a>(&'a self, change: &'a str, iid: u64) -> RunFuture<'a, ()> {
+    fn read_auto_merge(&self, mr: LiftMr) -> RunFuture<'_, AutoMerge> {
+        Box::pin(async move {
+            self.lift_read_auto_merge(&mr.project.to_string(), mr.iid)
+                .await
+        })
+    }
+
+    fn cancel_auto_merge(&self, mr: LiftMr) -> RunFuture<'_, ()> {
         Box::pin(self.lift_mr_write(
-            change,
-            iid,
+            mr,
             &["cancel_merge_when_pipeline_succeeds"],
             Method::POST,
             json!({}),
         ))
     }
 
-    fn set_auto_merge<'a>(&'a self, change: &'a str, paused: &'a AutoMerge) -> RunFuture<'a, ()> {
+    fn set_auto_merge<'a>(&'a self, project: u64, paused: &'a AutoMerge) -> RunFuture<'a, ()> {
+        let iid = paused.iid;
         Box::pin(self.lift_mr_write(
-            change,
-            paused.iid,
+            LiftMr { project, iid },
             &["merge"],
             Method::PUT,
             json!({
@@ -495,17 +486,12 @@ impl ApprovalLift for GitLabRunForge<'_> {
         ))
     }
 
-    fn save_title<'a>(&'a self, change: &'a str, iid: u64) -> RunFuture<'a, ()> {
-        Box::pin(self.lift_save_title(change, iid))
+    fn save_title(&self, mr: LiftMr) -> RunFuture<'_, ()> {
+        Box::pin(self.lift_save_title(mr))
     }
 
-    fn merged_between<'a>(
-        &'a self,
-        change: &'a str,
-        from: u64,
-        to: u64,
-    ) -> RunFuture<'a, Vec<u64>> {
-        Box::pin(self.lift_merged_between(change, from, to))
+    fn merged_between(&self, mr: LiftMr, from: u64, to: u64) -> RunFuture<'_, Vec<u64>> {
+        Box::pin(self.lift_merged_between(mr, from, to))
     }
 }
 
@@ -655,11 +641,10 @@ mod tests {
         stub.finish().expect("stub")
     }
 
-    /// Assert the writes the stub received, by method, path under `project`, and
-    /// JSON body.
+    /// Assert the writes the stub received, by method, path under project
+    /// 42, and JSON body.
     fn assert_writes(
         requests: &[larch_test_support::IssueServiceRequest],
-        project: &str,
         expected: Vec<(&str, &str, Value)>,
     ) {
         let got: Vec<(String, String, Value)> = requests
@@ -673,7 +658,7 @@ mod tests {
         let expected: Vec<(String, String, Value)> = expected
             .into_iter()
             .map(|(method, path, body)| {
-                let path = format!("/api/v4/projects/{project}{path}");
+                let path = format!("/api/v4/projects/42{path}");
                 (method.to_owned(), path, body)
             })
             .collect();
@@ -682,12 +667,19 @@ mod tests {
 
     const CHANGE: &str = "g/p!12";
 
+    /// An MR of the project `g/p`.
+    const fn mr(iid: u64) -> LiftMr {
+        LiftMr { project: 42, iid }
+    }
+
     #[tokio::test]
     async fn the_lift_reads_each_setting_whole_and_writes_its_one_field() {
         let requests = on_lift_stub(async |forge| {
             let (_, id) = forge.project_key(CHANGE).await.expect("key");
             assert_eq!(id, 42);
-            let settings = forge.approval_settings(CHANGE).await.expect("settings");
+            let state = forge.mr_state(mr(13)).await;
+            assert_eq!(state, Ok(ChangeState::Open));
+            let settings = forge.approval_settings(mr(12)).await.expect("settings");
             let read: Vec<(&str, &str, &str, bool, bool)> = settings
                 .iter()
                 .map(|s| {
@@ -718,7 +710,7 @@ mod tests {
                     value,
                     stopped: &|| false,
                 };
-                let written = forge.write_approval(CHANGE, write).await;
+                let written = forge.write_approval(mr(12), write).await;
                 written.expect(name);
             }
         })
@@ -732,7 +724,6 @@ mod tests {
         );
         assert_writes(
             &requests,
-            "42",
             vec![
                 (
                     "PUT",
@@ -769,7 +760,7 @@ mod tests {
                     value: "0",
                     stopped: &stopped,
                 };
-                let refused = forge.write_approval(CHANGE, write).await;
+                let refused = forge.write_approval(mr(12), write).await;
                 assert_eq!(refused, Err(other(INTERRUPTED)), "{name}");
                 assert_eq!(asked.into_inner(), 1, "{name}");
             }
@@ -782,35 +773,35 @@ mod tests {
         assert_eq!(
             lookups,
             [
-                "/api/v4/projects/g%2Fp/approval_rules",
-                "/api/v4/projects/g%2Fp/merge_requests/12/approval_rules",
+                "/api/v4/projects/42/approval_rules",
+                "/api/v4/projects/42/merge_requests/12/approval_rules",
             ]
         );
-        assert_writes(&requests, "g%2Fp", Vec::new());
+        assert_writes(&requests, Vec::new());
     }
 
     #[tokio::test]
     async fn the_lift_pauses_and_sets_auto_merge_and_maps_a_refusal_s_status() {
         let cancel = "cancel_merge_when_pipeline_succeeds";
         let requests = on_lift_stub(async |forge| {
-            let auto = forge.auto_merging(CHANGE).await.expect("auto-merging");
+            let auto = forge.auto_merging(mr(12)).await.expect("auto-merging");
             let iids: Vec<u64> = auto.iter().map(|mr| mr.iid).collect();
             assert_eq!(iids, vec![13], "the MR itself and one not set are left out");
-            forge.cancel_auto_merge(CHANGE, 13).await.expect("cancel");
+            forge.cancel_auto_merge(mr(13)).await.expect("cancel");
             for (iid, kind) in [
                 (14, FailureKind::Denied),
                 (15, FailureKind::Rejected),
                 (16, FailureKind::Other),
             ] {
-                let refused = forge.cancel_auto_merge(CHANGE, iid).await;
+                let refused = forge.cancel_auto_merge(mr(iid)).await;
                 assert_eq!(refused.map_err(|failure| failure.kind), Err(kind));
             }
-            forge.save_title(CHANGE, 13).await.expect("title");
-            let paused = forge.read_auto_merge(CHANGE, 13).await.expect("read");
+            forge.save_title(mr(13)).await.expect("title");
+            let paused = forge.read_auto_merge(mr(13)).await.expect("read");
             assert_eq!((paused.head.as_str(), paused.squash), (HEAD, true));
-            forge.set_auto_merge(CHANGE, &paused).await.expect("set");
+            forge.set_auto_merge(42, &paused).await.expect("set");
             let from = 1_800_000_000;
-            let merged = forge.merged_between(CHANGE, from, from + 30).await;
+            let merged = forge.merged_between(mr(12), from, from + 30).await;
             assert_eq!(merged.expect("merged"), vec![17]);
         })
         .await;
@@ -828,7 +819,7 @@ mod tests {
             json!({"sha": HEAD, "merge_when_pipeline_succeeds": true, "squash": true,
                 "should_remove_source_branch": false}),
         ));
-        assert_writes(&requests, "g%2Fp", expected);
+        assert_writes(&requests, expected);
         let merged = requests
             .iter()
             .find(|request| request.path.contains("state=merged"))
@@ -846,7 +837,7 @@ mod tests {
     async fn an_open_mr_s_unreadable_auto_merge_flag_fails_the_read() {
         on_lift_stub(async |forge| {
             for iid in [17, 18] {
-                let read = forge.read_auto_merge(CHANGE, iid).await;
+                let read = forge.read_auto_merge(mr(iid)).await;
                 let why = format!("!{iid} shows no readable state or auto-merge");
                 assert_eq!(read, Err(other(why)));
             }

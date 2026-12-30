@@ -13,10 +13,11 @@ use larch_core::implement_epic::{
         Mergeability, Recovery, RunForge, StillAuthorized,
     },
     lift::{
-        LiftPlace, LiftSettings, ReportLine, RestoreWord,
+        LiftPlace, LiftSettings, LiftState, RecordedSetting, ReportLine, RestoreWord,
         binding::{LiftRun, recover, restore_state},
         disk,
         left::{AUTO_MERGE_TITLE, SETTING_TITLE, end_left_lifted},
+        state_path,
     },
 };
 use larch_test_support::{
@@ -739,6 +740,7 @@ fn a_setting_changed_or_deleted_in_the_window_is_left_and_a_differing_read_back_
     // Nothing was put back, so neither the report nor the note says so.
     assert!(!lines(&report).iter().any(|line| line.starts_with("restored")), "{report:?}");
     let note = changed.notes(PR).pop().expect("the second note");
+    assert!(note.starts_with("larch put back none of the approval settings"), "{note}");
     assert!(note.contains("Changed by someone meanwhile, and left so: rule Security."), "{note}");
     assert_eq!(changed.value("rule Security"), "1");
     assert_eq!(changed.unrestored().len(), 0);
@@ -977,7 +979,10 @@ fn a_second_move_during_a_restore_changes_nothing_of_it() {
     let left = world.left_lifted();
     world.forge.move_lift_project("g/p", "g/new");
     let forge = Arc::clone(&world.forge);
-    world.before("write_approval", move || move_and_reuse(&forge, "g/new", "g/last"));
+    world.before("write_approval", move || {
+        move_and_reuse(&forge, "g/new", "g/last");
+        forge.add_change("g/new!12", "feature", &head());
+    });
     assert_eq!(world.restore_later(&left).0, RestoreWord::Restored);
     let state = world.forge.state();
     let settled = |path: &str| {
@@ -988,6 +993,10 @@ fn a_second_move_during_a_restore_changes_nothing_of_it() {
     assert_eq!(settled("g/new"), ("0".to_owned(), false), "another project's");
     drop(state);
     assert_eq!(world.unrestored().len(), 0);
+    // The note follows the project too.
+    assert_eq!(world.notes("g/new!12"), Vec::<String>::new());
+    let note = world.notes("g/last!12").pop().expect("a note");
+    assert!(note.starts_with("larch restored the approval settings"), "{note}");
 }
 
 #[test]
@@ -1008,6 +1017,53 @@ fn a_restore_that_can_not_place_its_project_still_restores_it_and_notes_nothing(
     assert_eq!(state.lift_projects["g/p"].settings[0].value, "0", "another project's");
     drop(state);
     assert_eq!(world.notes(PR), Vec::<String>::new());
+}
+
+#[test]
+fn a_landing_trusts_no_state_file_that_records_another_project() {
+    let world = world();
+    let left = world.left_lifted();
+    let mut state = disk::read_state(&left).expect("state");
+    state.project_id = 43;
+    disk::write_state(&left, &state).expect("write");
+    let calls = world.calls().len();
+    let recovery = world.recover();
+    let Recovery::Unknown { why, .. } = &recovery else {
+        panic!("{recovery:?}");
+    };
+    assert!(why.ends_with(": it records another project"), "{why}");
+    assert_eq!(world.calls().len(), calls);
+    assert_eq!(world.unrestored(), [left]);
+}
+
+#[test]
+fn an_mr_s_own_rule_is_judged_by_the_project_s_own_mr() {
+    // The project moved, and the MR of the same number at its old path is merged.
+    let world = world();
+    let rule = ApprovalSetting { mr_rule: true, ..setting("MR rule m", "0", &[]) };
+    world.project(|project| {
+        project.settings[0].value = "0".to_owned();
+        project.mr_rules.insert(PR.to_owned(), vec![rule]);
+    });
+    move_and_reuse(&world.forge, "g/p", "g/new");
+    world.forge.add_change(PR, "feature", &head());
+    world.forge.state().changes.get_mut(PR).expect("theirs").state = ChangeState::Merged;
+    let mut state = LiftState::new("gitlab.example.com".to_owned(), 42, 12, head(), PID);
+    PR.clone_into(&mut state.change);
+    state.settings.push(RecordedSetting {
+        name: "MR rule m".to_owned(),
+        original: "1".to_owned(),
+        lifted: "0".to_owned(),
+        rest: "users=alice".to_owned(),
+        mr_rule: true,
+        outcome: None,
+    });
+    let dir = &world.settings.state_dir;
+    let left = state_path(dir, "gitlab.example.com", 42, "20261217T000000Z", PID);
+    disk::write_state(&left, &state).expect("write");
+    assert_eq!(world.restore_later(&left).0, RestoreWord::Restored);
+    let state = world.forge.state();
+    assert_eq!(state.lift_projects["g/new"].mr_rules["g/new!12"][0].value, "1");
 }
 
 #[test]

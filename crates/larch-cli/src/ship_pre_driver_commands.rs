@@ -147,18 +147,7 @@ const LEDGER_KEYS: [&str; 8] = [
     "ledger_exit_code",
     "ledger_failure_detail_log",
 ];
-const HEALTH_HANDOFF_KEYS: [&str; 10] = [
-    "MAIN_HEALTH_HEAD_SHA",
-    "MAIN_HEALTH_REPAIR_COMMITTED",
-    "MAIN_HEALTH_REPAIR_FAILED_RUN_ID",
-    "MAIN_HEALTH_REPAIR_BASE_SHA",
-    "MAIN_HEALTH_REPAIR_HEAD",
-    "EMERGENCY_REPAIR_BRANCH",
-    "ORIGINAL_BRANCH_FORBIDDEN",
-    "MAIN_REPAIR_RUN_ID",
-    "MAIN_REPAIR_HEAD",
-    "EMERGENCY_REPAIR_PR_NUMBER",
-];
+const HEALTH_HANDOFF_KEYS: [&str; 2] = ["MAIN_HEALTH_HEAD_SHA", "ORIGINAL_BRANCH_FORBIDDEN"];
 
 /// Route one completed Step 8 ship result into its durable prompt handoff.
 pub fn route_exit(arguments: &[OsString]) -> ExitCode {
@@ -1239,7 +1228,7 @@ fn required_field<'a>(fields: &'a BTreeMap<String, String>, key: &str) -> Result
 
 fn classify_needs_user(reason: &str) -> &'static str {
     match reason {
-        "postmerge-main-ci-fail" => "postmerge-repair",
+        "main-ci-fail" | "postmerge-main-ci-fail" => "red-main",
         "scope-disposition" => "halt-scope-disposition",
         "oos-filing" => "oos-pipeline",
         "architectural-assessments" => "assessments",
@@ -1251,7 +1240,6 @@ fn classify_needs_user(reason: &str) -> &'static str {
         "first-fixer-non-health"
         | "ship-pr-internal-lint-fix"
         | "local-unfixable"
-        | "main-ci-fail"
         | "flaky-defect-unfixed" => "ci-fix",
         value if value.starts_with("ci-local-unfixable:") => "ci-fix",
         _ => "operator-bail",
@@ -1338,15 +1326,6 @@ fn write_route_handoff(
         }
     }
     if action == "ci-fix" {
-        let scope = if fields
-            .get("NEEDS_USER_REASON")
-            .is_some_and(|value| value == "main-ci-fail")
-        {
-            "main"
-        } else {
-            "pr"
-        };
-        lines.push(format!("CI_FAILURE_SCOPE={scope}"));
         let failed = fields
             .get("FAILED_JOBS_COUNT")
             .and_then(|value| value.trim().parse::<i64>().ok())

@@ -93,6 +93,8 @@ const MANIFEST_LIMIT: u64 = 1024 * 1024;
 const CI_WAIT_SECONDS: u64 = 1_800;
 const MERGE_WAIT_SECONDS: u64 = 7_500;
 const MERGE_LOOP_LIMIT: u64 = 50;
+/// How often the default branch may move while its CI health is read.
+const MAIN_HEALTH_LOOKS: usize = 5;
 const PHASE14_FLAG: &str = "ship-pr-rrr-after-phase14.flag";
 const RESUME_PHASE: &str = "ship-pr-rrr-phase14";
 const RESUME_CALLER: &str = "ship_pr_pre_push";
@@ -337,27 +339,12 @@ fn run_resume(
     }
     if pull_request.merged() {
         if context.resume.phase == "emergency-repair" {
-            let repair_branch = state_value(context, "EMERGENCY_REPAIR_BRANCH");
-            let repair_head = state_value(context, "MAIN_REPAIR_HEAD");
-            if repair_branch.is_empty() && !repair_head.is_empty() {
-                if let Some(result) = main_health_gate(context, Some(&repair_head), true)? {
-                    return Err(DriverFailure::Result(Box::new(result)));
-                }
-                return finalize_postmerge(context, number, url, effective_merge_result(context));
+            // The run of the merge commit stays red. Main is good again once a
+            // later one is green.
+            if let Some(result) = main_health_gate(context, None, true)? {
+                return Err(DriverFailure::Result(Box::new(result)));
             }
-            return Err(DriverFailure::Result(Box::new(ShipResult {
-                outcome: ShipOutcome::NeedsUserInput,
-                needs_user_reason: "postmerge-main-ci-fail".to_owned(),
-                failed_run_id: state_value(context, "MAIN_REPAIR_RUN_ID"),
-                pr_number: result_number(number)?,
-                pr_url: url,
-                merge_result: effective_merge_result(context),
-                detail: "post-merge emergency repair remains in progress".to_owned(),
-                original_branch_forbidden: "true".to_owned(),
-                main_repair_run_id: state_value(context, "MAIN_REPAIR_RUN_ID"),
-                main_repair_head: state_value(context, "MAIN_REPAIR_HEAD"),
-                ..ShipResult::default()
-            })));
+            return finalize_postmerge(context, number, url, effective_merge_result(context));
         }
         if context.resume.phase == "done" {
             if context.merge && !context.draft {
@@ -936,29 +923,40 @@ fn finalize_postmerge(
     })
 }
 
-#[allow(clippy::too_many_lines)] // Pre- and post-merge outcomes share one fail-closed health classifier.
+/// Whether the default branch is good enough, `None` if it is. `merged_commit`
+/// asks about the run of that commit, and nothing about the newest one.
 fn main_health_gate(
     context: &ShipPrContext,
     merged_commit: Option<&str>,
     postmerge: bool,
 ) -> Result<Option<ShipResult>, DriverFailure> {
-    if !safe_regular(&context.tmpdir.join("preflight-tmpdir.env")) {
-        return Ok(None);
+    let mut commit = resolve_main_health_commit(merged_commit, postmerge)?;
+    for _ in 0..MAIN_HEALTH_LOOKS {
+        if let Some(result) = main_health_at(context, &commit, postmerge)? {
+            return Ok(Some(result));
+        }
+        // The branch can have moved while its run was waited for.
+        let newest = resolve_main_health_commit(merged_commit, postmerge)?;
+        if newest == commit {
+            return Ok(None);
+        }
+        commit = newest;
     }
-    if !safe_regular(&context.tmpdir.join("main-health.env")) {
-        return Err(DriverFailure::Result(stalled(
-            "missing main-health.env; cannot verify default-branch CI health",
-        )));
-    }
-    let commit = resolve_main_health_commit(merged_commit, postmerge)?;
+    Err(DriverFailure::Result(stalled(
+        "the default branch kept moving while its CI health was read",
+    )))
+}
+
+fn main_health_at(
+    context: &ShipPrContext,
+    commit: &str,
+    postmerge: bool,
+) -> Result<Option<ShipResult>, DriverFailure> {
     #[rustfmt::skip]
-    let mut arguments = vec![
+    let arguments = [
         "ci".into(), "main-health".into(), "--repo".into(), context.repo.clone().into(),
-        "--base-ref".into(), "main".into(), "--commit".into(), commit.clone().into(), "--wait".into(),
+        "--base-ref".into(), "main".into(), "--commit".into(), commit.into(), "--wait".into(),
     ];
-    if postmerge && context.resume.transient_retries > 0 {
-        arguments.push("--skip-flap-check".into());
-    }
     let output = delegate_larch_with_options(
         &arguments,
         &[early_tmpdir_environment(context)],
@@ -970,6 +968,18 @@ fn main_health_gate(
     if output.status().success() && matches!(status, "pass" | "skip") {
         return Ok(None);
     }
+    let detail = safe_detail(
+        fields
+            .get("MAIN_HEALTH_DETAIL")
+            .map_or_default(String::as_str),
+    );
+    if status != "fail" {
+        return Err(DriverFailure::Result(stalled(if detail.is_empty() {
+            format!("default-branch CI health is {status}")
+        } else {
+            detail
+        })));
+    }
     let failed_run_id = fields
         .get("MAIN_FAILED_RUN_ID")
         .cloned()
@@ -977,86 +987,39 @@ fn main_health_gate(
     let health_head = fields
         .get("MAIN_HEALTH_HEAD_SHA")
         .filter(|value| valid_oid(value))
-        .cloned()
-        .unwrap_or(commit);
-    let detail = safe_detail(
-        fields
-            .get("MAIN_HEALTH_DETAIL")
-            .map_or_default(String::as_str),
-    );
-    if status == "fail" {
-        if !postmerge && main_health_repair_covers(context, &failed_run_id, &health_head) {
-            return Ok(None);
-        }
-        if postmerge
-            && !failed_run_id.is_empty()
-            && failed_run_id.bytes().all(|byte| byte.is_ascii_digit())
-            && context.resume.transient_retries == 0
-            && let Some(result) =
-                rerun_postmerge_failure(context, &failed_run_id, &health_head, &detail)?
-        {
-            return Ok(Some(result));
-        }
-        let reason = if postmerge {
-            "postmerge-main-ci-fail"
-        } else {
-            "main-ci-fail"
-        };
-        let step = if postmerge {
-            "postmerge-push-watch"
-        } else {
-            "main-ci"
-        };
-        patch_needs_user(context, reason, &detail, step)?;
-        if postmerge {
-            #[rustfmt::skip]
-            let repair = [
-                ("PHASE", "emergency-repair".to_owned()), ("ORIGINAL_BRANCH_FORBIDDEN", "true".to_owned()),
-                ("MAIN_REPAIR_RUN_ID", failed_run_id.clone()), ("MAIN_REPAIR_HEAD", health_head.clone()),
-                ("MAIN_HEALTH_HEAD_SHA", health_head.clone()), ("MAIN_HEALTH_REPAIR_COMMITTED", "false".to_owned()),
-                ("MAIN_HEALTH_REPAIR_FAILED_RUN_ID", failed_run_id.clone()),
-                ("MAIN_HEALTH_REPAIR_BASE_SHA", health_head.clone()), ("MAIN_HEALTH_REPAIR_HEAD", health_head.clone()),
-            ];
-            patch_state(context, &repair)
-                .map_err(|error| DriverFailure::Result(internal(error)))?;
-        }
-        let recovery_value = |value: &str| {
-            if postmerge {
-                value.to_owned()
-            } else {
-                String::new()
-            }
-        };
-        #[rustfmt::skip]
-        let result = ShipResult {
-            outcome: ShipOutcome::NeedsUserInput,
-            needs_user_reason: reason.to_owned(),
-            failed_run_id: failed_run_id.clone(),
-            pr_number: state_value(context, "PR_NUMBER").parse::<i64>().ok(),
-            pr_url: state_value(context, "PR_URL"),
-            merge_result: effective_merge_result(context),
-            detail: if detail.is_empty() { format!("default-branch CI health is {status}") } else { detail },
-            main_health_head_sha: health_head.clone(),
-            main_health_repair_committed: recovery_value("false"),
-            main_health_repair_failed_run_id: recovery_value(&failed_run_id),
-            main_health_repair_base_sha: recovery_value(&health_head),
-            main_health_repair_head: recovery_value(&health_head),
-            original_branch_forbidden: recovery_value("true"),
-            main_repair_run_id: recovery_value(&failed_run_id),
-            main_repair_head: recovery_value(&health_head),
-            ..ShipResult::default()
-        };
-        return Ok(Some(if postmerge {
-            result
-        } else {
-            escalation_handoff(result, reason, "main-ci")
-        }));
-    }
-    Err(DriverFailure::Result(stalled(if detail.is_empty() {
-        format!("default-branch CI health is {status}")
+        .map_or(commit, String::as_str);
+    let (reason, step) = if postmerge {
+        ("postmerge-main-ci-fail", "postmerge-push-watch")
     } else {
-        detail
-    })))
+        ("main-ci-fail", "main-ci")
+    };
+    patch_needs_user(context, reason, &detail, step)?;
+    if postmerge {
+        #[rustfmt::skip]
+        let merged = [
+            ("PHASE", "emergency-repair".to_owned()), ("ORIGINAL_BRANCH_FORBIDDEN", "true".to_owned()),
+            ("MAIN_HEALTH_HEAD_SHA", health_head.to_owned()),
+        ];
+        patch_state(context, &merged).map_err(|error| DriverFailure::Result(internal(error)))?;
+    }
+    #[rustfmt::skip]
+    let result = ShipResult {
+        outcome: ShipOutcome::NeedsUserInput,
+        needs_user_reason: reason.to_owned(),
+        failed_run_id,
+        pr_number: state_value(context, "PR_NUMBER").parse::<i64>().ok(),
+        pr_url: state_value(context, "PR_URL"),
+        merge_result: effective_merge_result(context),
+        detail: if detail.is_empty() { "default-branch CI health is fail".to_owned() } else { detail },
+        main_health_head_sha: health_head.to_owned(),
+        original_branch_forbidden: if postmerge { "true".to_owned() } else { String::new() },
+        ..ShipResult::default()
+    };
+    Ok(Some(if postmerge {
+        result
+    } else {
+        escalation_handoff(result, reason, "main-ci")
+    }))
 }
 
 fn resolve_main_health_commit(
@@ -1065,6 +1028,10 @@ fn resolve_main_health_commit(
 ) -> Result<String, DriverFailure> {
     if let Some(commit) = merged_commit.filter(|commit| !commit.is_empty()) {
         return Ok(commit.to_owned());
+    }
+    #[cfg(test)]
+    if let Some(commit) = tests::next_main_head() {
+        return Ok(commit);
     }
     let repo_root = env::current_dir()
         .ok()
@@ -1107,69 +1074,6 @@ fn resolve_main_health_commit(
                 "pre-merge main-health gate could not resolve origin/main HEAD"
             }))
         })
-}
-
-fn rerun_postmerge_failure(
-    context: &ShipPrContext,
-    failed_run_id: &str,
-    commit: &str,
-    detail: &str,
-) -> Result<Option<ShipResult>, DriverFailure> {
-    #[rustfmt::skip]
-    let arguments = [
-        "ci".into(), "rerun-failed".into(), "--run-id".into(), failed_run_id.into(),
-        "--repo".into(), context.repo.clone().into(),
-    ];
-    let Ok(output) =
-        delegate_larch_with_environment(&arguments, &[early_tmpdir_environment(context)])
-    else {
-        return Ok(None);
-    };
-    let fields = output_fields(output.stdout()).unwrap_or_default();
-    if fields
-        .get("RERUN_SUBMITTED")
-        .is_some_and(|value| truthy(value))
-    {
-        #[rustfmt::skip]
-        let rerun = [
-            ("PHASE", "postmerge-push-watch".to_owned()), ("TRANSIENT_RETRIES", "1".to_owned()),
-            ("MAIN_REPAIR_RUN_ID", failed_run_id.to_owned()), ("MAIN_REPAIR_HEAD", commit.to_owned()),
-            ("MAIN_HEALTH_HEAD_SHA", commit.to_owned()), ("MAIN_HEALTH_REPAIR_FAILED_RUN_ID", failed_run_id.to_owned()),
-            ("MAIN_HEALTH_REPAIR_BASE_SHA", commit.to_owned()), ("MAIN_HEALTH_REPAIR_HEAD", commit.to_owned()),
-        ];
-        patch_state(context, &rerun).map_err(|error| DriverFailure::Result(internal(error)))?;
-        let already_running = fields
-            .get("ALREADY_RUNNING")
-            .is_some_and(|value| truthy(value));
-        return Ok(Some(ShipResult {
-            outcome: ShipOutcome::Transient,
-            failed_run_id: failed_run_id.to_owned(),
-            pr_number: state_value(context, "PR_NUMBER").parse::<i64>().ok(),
-            pr_url: state_value(context, "PR_URL"),
-            merge_result: effective_merge_result(context),
-            detail: if already_running {
-                "post-merge push CI failed; rerun already running"
-            } else {
-                "post-merge push CI failed; rerun submitted"
-            }
-            .to_owned(),
-            main_repair_run_id: failed_run_id.to_owned(),
-            main_repair_head: commit.to_owned(),
-            ..ShipResult::default()
-        }));
-    }
-    let error = safe_detail(fields.get("ERROR").map_or_default(String::as_str));
-    if !error.is_empty() {
-        patch_state(
-            context,
-            &[(
-                "BAIL_FAILURE_DETAIL_LOG",
-                safe_detail(&format!("{detail}; transient rerun failed: {error}")),
-            )],
-        )
-        .map_err(|error| DriverFailure::Result(internal(error)))?;
-    }
-    Ok(None)
 }
 
 fn governance_gate(context: &ShipPrContext, repo_root: &Path) -> Result<(), DriverFailure> {
@@ -1492,17 +1396,6 @@ fn safe_detail(detail: &str) -> String {
     } else {
         detail.chars().take(500).collect()
     }
-}
-
-fn main_health_repair_covers(context: &ShipPrContext, run_id: &str, head: &str) -> bool {
-    if run_id.is_empty() || head.is_empty() {
-        return false;
-    }
-    ShipState::read(&context.tmpdir.join("main-health.env")).is_ok_and(|state| {
-        state.get("MAIN_HEALTH_REPAIR_COMMITTED") == Some("true")
-            && state.get("MAIN_HEALTH_REPAIR_FAILED_RUN_ID") == Some(run_id)
-            && state.get("MAIN_HEALTH_REPAIR_BASE_SHA") == Some(head)
-    })
 }
 
 fn escalation_handoff(mut result: ShipResult, trigger: &str, phase: &str) -> ShipResult {
@@ -2094,7 +1987,7 @@ mod tests {
     use larch_core::{ProcessOutput, ProcessStatus};
     use larch_test_support::{IssueServiceExchange, IssueServiceStub};
     use serde_json::json;
-    use std::sync::Arc;
+    use std::sync::{Arc, Mutex};
     use tempfile::TempDir;
 
     fn output(code: i32, stdout: &str) -> ProcessOutput {
@@ -2373,29 +2266,16 @@ mod tests {
         assert_eq!(failure.failed_jobs_count, 2);
         assert!(failure.ledger_ready);
 
-        fs::write(context.tmpdir.join("preflight-tmpdir.env"), "READY=true\n").expect("preflight");
-        fs::write(
-            context.tmpdir.join("main-health.env"),
-            "MAIN_HEALTH_REPAIR_COMMITTED=false\n",
-        )
-        .expect("health state");
         install_larch(|arguments, _environment| {
-            let command = arguments
-                .iter()
-                .map(|value| value.to_string_lossy())
-                .collect::<Vec<_>>();
-            if command.get(1).is_some_and(|value| value == "main-health") {
-                Ok(output(
-                    1,
-                    concat!(
-                        "MAIN_CI_STATUS=fail\nMAIN_FAILED_RUN_ID=456\n",
-                        "MAIN_HEALTH_HEAD_SHA=1111111111111111111111111111111111111111\n",
-                        "MAIN_HEALTH_DETAIL=main failed\n",
-                    ),
-                ))
-            } else {
-                Ok(output(0, "RERUN_SUBMITTED=true\nALREADY_RUNNING=false\n"))
-            }
+            assert_eq!(arguments[1], "main-health");
+            Ok(output(
+                0,
+                concat!(
+                    "MAIN_CI_STATUS=fail\nMAIN_FAILED_RUN_ID=456\n",
+                    "MAIN_HEALTH_HEAD_SHA=1111111111111111111111111111111111111111\n",
+                    "MAIN_HEALTH_DETAIL=main failed\n",
+                ),
+            ))
         });
         let premerge = main_health_gate(
             &context,
@@ -2411,9 +2291,92 @@ mod tests {
             true,
         )
         .expect("classified")
-        .expect("transient result");
-        assert_eq!(postmerge.outcome, ShipOutcome::Transient);
+        .expect("failure result");
+        assert_eq!(postmerge.needs_user_reason, "postmerge-main-ci-fail");
+        assert_eq!(state_value(&context, "PHASE"), "emergency-repair");
         clear_hooks();
+    }
+
+    std::thread_local! {
+        static MAIN_HEADS: std::cell::RefCell<Vec<char>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    /// Let main be at the commit of each letter in turn, and stay at the last.
+    fn install_main_heads(letters: &str) {
+        MAIN_HEADS.with_borrow_mut(|heads| *heads = letters.chars().rev().collect());
+    }
+
+    pub(super) fn next_main_head() -> Option<String> {
+        MAIN_HEADS.with_borrow_mut(|heads| {
+            let letter = if heads.len() > 1 {
+                heads.pop()
+            } else {
+                heads.first().copied()
+            };
+            letter.map(|letter| letter.to_string().repeat(40))
+        })
+    }
+
+    #[test]
+    fn the_newest_commit_of_main_decides_even_if_it_moves() {
+        let asked = Arc::new(Mutex::new(String::new()));
+        for (heads, red, expected, looks) in [
+            ("a", 'z', "", "a"),
+            // It moved while its run was waited for, to a red commit.
+            ("ab", 'b', "main-ci-fail", "ab"),
+            ("abcdefg", 'z', "stalled", "abcde"),
+        ] {
+            let (_root, context) = fixture();
+            install_main_heads(heads);
+            asked.lock().expect("asked").clear();
+            let log = Arc::clone(&asked);
+            install_larch(move |arguments, _environment| {
+                let at = arguments.iter().position(|value| value == "--commit");
+                let commit = arguments[at.expect("commit") + 1].to_string_lossy();
+                let letter = commit.chars().next().expect("commit");
+                log.lock().expect("asked").push(letter);
+                let status = if letter == red { "fail" } else { "pass" };
+                Ok(output(0, &format!("MAIN_CI_STATUS={status}\n")))
+            });
+            let reason = main_health_gate(&context, None, false).map_or_else(
+                |_| "stalled".to_owned(),
+                |red| red.map_or_else(String::new, |red| red.needs_user_reason),
+            );
+            assert_eq!(reason, expected, "{heads}");
+            assert_eq!(*asked.lock().expect("asked"), looks, "{heads}");
+            clear_hooks();
+        }
+    }
+
+    #[test]
+    fn a_run_whose_merge_was_red_ends_once_main_is_green() {
+        for (status, phase) in [("fail", "emergency-repair"), ("pass", "done")] {
+            let (_root, mut context) = fixture();
+            context.resume.phase = "emergency-repair".to_owned();
+            // An older larch wrote the branch of its own repair.
+            #[rustfmt::skip]
+            let state = [
+                ("DRAFT", "true".to_owned()), ("PHASE", "emergency-repair".to_owned()),
+                ("EMERGENCY_REPAIR_BRANCH", "fix".to_owned()),
+            ];
+            patch_state(&context, &state).expect("state");
+            install_main_heads("a");
+            install_larch(move |arguments, _environment| {
+                let is_health = arguments[1] == "main-health";
+                // The merge commit stays red, main's newest one decides.
+                let is_newest = arguments.contains(&"a".repeat(40).into());
+                let status = if is_newest { status } else { "fail" };
+                let answer = format!("MAIN_CI_STATUS={status}\n");
+                Ok(output(0, if is_health { &answer } else { "" }))
+            });
+            let (factory, server) = service([(200, pull_request(12, "closed", true, ""))]);
+            let resumed =
+                with_test_github_service(factory, || run_resume(&context, &context.tmpdir, 12));
+            assert_eq!(resumed.is_ok(), status == "pass");
+            assert_eq!(state_value(&context, "PHASE"), phase);
+            server.join().expect("stub completed");
+            clear_hooks();
+        }
     }
 
     #[test]
@@ -2424,6 +2387,7 @@ mod tests {
             // Exercise the in-process finalizer through its side-effect-free draft path.
             patch_state(&context, &[("DRAFT", "true".to_owned())]).expect("draft state");
             let selected = disposition.to_owned();
+            install_main_heads("a");
             install_larch(move |arguments, _environment| {
                 let command = arguments
                     .iter()
@@ -2443,6 +2407,7 @@ mod tests {
                             "FAILED_RUN_ID=\nBAIL_REASON=\nITERATION=0\nELAPSED=1\n",
                         ),
                     )),
+                    ["ci", "main-health"] => Ok(output(0, "MAIN_CI_STATUS=pass\n")),
                     ["merge", "pr"] => Ok(output(0, &format!("MERGE_RESULT={selected}\n"))),
                     ["merge", "wait"] => Ok(output(0, "MERGE_RESULT=merged\n")),
                     ["run-log", "refresh"] => Ok(output(0, "")),
@@ -2486,6 +2451,7 @@ mod tests {
             let selected_action = action.to_owned();
             let selected_bail = bail_reason.to_owned();
             let selected_merge = merge_result.to_owned();
+            install_main_heads("a");
             install_larch(move |arguments, _environment| {
                 match arguments
                     .iter()
@@ -2500,6 +2466,7 @@ mod tests {
                             "ACTION={selected_action}\nCI_STATUS=fail\nBEHIND_COUNT=0\nCONFLICTED=false\nFAILED_RUN_ID=not-numeric\nBAIL_REASON={selected_bail}\nITERATION=0\nELAPSED=1\n"
                         ),
                     )),
+                    ["ci", "main-health"] => Ok(output(0, "MAIN_CI_STATUS=pass\n")),
                     ["merge", "pr"] => Ok(output(0, &format!("MERGE_RESULT={selected_merge}\n"))),
                     other => panic!("unexpected larch child: {other:?}"),
                 }

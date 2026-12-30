@@ -30,10 +30,14 @@ use std::{
     os::unix::fs::DirBuilderExt as _,
     path::{Path, PathBuf},
     process::ExitCode,
+    thread,
+    time::Duration,
 };
 
 /// The attempts of runs that this machine has dealt with.
 const REPORTED_FILE: &str = "reported.json";
+/// Between two looks of a wait.
+const WAIT_SECONDS: u64 = 60;
 /// The most failures that the answer names.
 const SHOWN_FAILURES: usize = 10;
 
@@ -60,6 +64,10 @@ pub struct EnterArguments {
     /// This run may merge a pull request.
     #[arg(long)]
     may_merge: bool,
+    /// Ask again for up to so many seconds while main isn't good and this
+    /// session has nothing to do about it.
+    #[arg(long, default_value_t = 0)]
+    wait_seconds: u64,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -84,7 +92,9 @@ impl From<SkillArgument> for Skill {
 pub fn run(command: &RedMainCommand) -> ExitCode {
     let (key, answer) = match command {
         RedMainCommand::Enter(arguments) => {
-            ("RED_MAIN", enter_command(arguments).map(|own| answer(&own)))
+            let again = || enter_command(arguments);
+            let entered = wait(again, arguments.wait_seconds, thread::sleep);
+            ("RED_MAIN", entered.map(|own| answer(&own)))
         }
         RedMainCommand::Review(arguments) => {
             ("RED_MAIN_REVIEW", repairing::review_command(arguments))
@@ -103,6 +113,27 @@ pub fn run(command: &RedMainCommand) -> ExitCode {
         ),
     }
     ExitCode::SUCCESS
+}
+
+/// Ask by `again` until the answer is one to act on, or `seconds` are over.
+fn wait(
+    again: impl Fn() -> Result<Entered, String>,
+    seconds: u64,
+    sleep: impl Fn(Duration),
+) -> Result<Entered, String> {
+    let mut left = seconds;
+    loop {
+        let entered = again();
+        let is_open = entered.as_ref().map_or(true, |own| {
+            !matches!(own.entry, Entry::Green | Entry::NoRuns | Entry::Mine)
+        });
+        if left == 0 || !is_open {
+            return entered;
+        }
+        let pause = left.min(WAIT_SECONDS);
+        sleep(Duration::from_secs(pause));
+        left -= pause;
+    }
 }
 
 fn enter_command(arguments: &EnterArguments) -> Result<Entered, String> {
@@ -273,13 +304,15 @@ fn make_private(directory: &Path) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Sessions, answer};
+    use super::{Sessions, answer, wait};
     use larch_core::red_main::{
         claim::{Seen, short_hash},
         enter::{Entered, Entry},
     };
     use larch_test_support::{FAKE_CHILD_PID, FAKE_DAEMON_PID, FakeProcess, FakeProcessHost};
-    use std::{collections::BTreeSet, fs, os::unix::fs::PermissionsExt as _};
+    use std::{
+        cell::Cell, collections::BTreeSet, fs, os::unix::fs::PermissionsExt as _, time::Duration,
+    };
 
     #[test]
     fn a_session_keeps_its_token_until_its_process_ends() {
@@ -319,6 +352,33 @@ mod tests {
         let all = BTreeSet::from([Seen { run: 7, attempt: 2 }, Seen { run: 9, attempt: 1 }]);
         sessions.keep_reported(&all).expect("a file");
         assert_eq!(sessions.reported(), all);
+    }
+
+    #[test]
+    fn a_wait_ends_with_an_answer_to_act_on_or_its_time() {
+        let entered = |entry| Entered {
+            entry,
+            run: None,
+            claim: None,
+            problem: None,
+        };
+        let asked = |answers: &[Option<Entry>], seconds| {
+            let (count, slept) = (Cell::new(0), Cell::new(0));
+            let again = || {
+                let answer = answers[count.get()];
+                count.set(count.get() + 1);
+                answer.map(entered).ok_or_else(|| "no answer".to_owned())
+            };
+            let pause = |time: Duration| slept.set(slept.get() + time.as_secs());
+            let last = wait(again, seconds, pause).map(|own| own.entry);
+            (last.ok(), count.get(), slept.get())
+        };
+        let (claimed, green) = (Some(Entry::Claimed), Some(Entry::Green));
+        assert_eq!(asked(&[claimed], 0), (claimed, 1, 0));
+        assert_eq!(asked(&[claimed, None, green], 500), (green, 3, 120));
+        assert_eq!(asked(&[claimed; 3], 90), (claimed, 3, 90));
+        let mine = Some(Entry::Mine);
+        assert_eq!(asked(&[mine], 500), (mine, 1, 0));
     }
 
     #[test]

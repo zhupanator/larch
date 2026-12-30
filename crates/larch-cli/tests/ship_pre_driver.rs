@@ -272,11 +272,11 @@ fn route_exit_classifies_success_and_writes_the_handoff() {
 }
 
 #[test]
-fn route_exit_preserves_ci_fix_evidence_and_scope() {
+fn route_exit_preserves_ci_fix_evidence() {
     let tmp = RunFolder::new();
     write_result(
         tmp.path(),
-        "BGJOB_RC=3\noutcome=NEEDS_USER_INPUT\nNEEDS_USER_REASON=main-ci-fail\nFAILED_RUN_ID=77\nFAILED_JOBS_COUNT=2\nCI_ERRORS_FILE=/tmp/errors.md\n",
+        "BGJOB_RC=3\noutcome=NEEDS_USER_INPUT\nNEEDS_USER_REASON=flaky-defect-unfixed\nFAILED_RUN_ID=77\nFAILED_JOBS_COUNT=2\nCI_ERRORS_FILE=/tmp/errors.md\n",
     );
     let output = ship(tmp.path(), &["ship", "route-exit"]);
     assert!(output.status.success());
@@ -285,8 +285,7 @@ fn route_exit_preserves_ci_fix_evidence_and_scope() {
         fs::read_to_string(tmp.path().join(".ship-route-exit-handoff.env")).expect("handoff");
     for row in [
         "FAILED_RUN_ID=77",
-        "NEEDS_USER_REASON=main-ci-fail",
-        "CI_FAILURE_SCOPE=main",
+        "NEEDS_USER_REASON=flaky-defect-unfixed",
         "FAILED_JOBS_COUNT=2",
         "CI_ERRORS_FILE=/tmp/errors.md",
         "PRE_FIX_REBASE_REQUIRED=true",
@@ -301,12 +300,8 @@ fn route_exit_preserves_the_full_frozen_classification_table() {
     for (rc, outcome, reason, action) in [
         (0, "RETRY", "", "reship"),
         (1, "INTERNAL_ERROR", "", "tool-failure"),
-        (
-            3,
-            "NEEDS_USER_INPUT",
-            "postmerge-main-ci-fail",
-            "postmerge-repair",
-        ),
+        (3, "NEEDS_USER_INPUT", "main-ci-fail", "red-main"),
+        (3, "NEEDS_USER_INPUT", "postmerge-main-ci-fail", "red-main"),
         (
             3,
             "NEEDS_USER_INPUT",
@@ -408,7 +403,6 @@ fn route_exit_writes_long_detail_distill_ledger_and_health_evidence() {
     let handoff =
         fs::read_to_string(tmp.path().join(".ship-route-exit-handoff.env")).expect("handoff");
     for row in [
-        "CI_FAILURE_SCOPE=pr",
         "FAILED_JOBS_COUNT=0",
         "CI_ERRORS_FILE=",
         "CI_ERRORS_DISTILL_CLASS=artifact-missing",

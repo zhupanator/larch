@@ -12,7 +12,9 @@ use crate::{
     KeyPolicy, KvDocument, KvRow, ParseOptions, RenderOptions, ensure_under, private_atomic_write,
 };
 
-/// Every key the ship driver may retain in `ship-pr-state.sh`.
+/// Every key the ship driver may retain in `ship-pr-state.sh`. Nothing writes
+/// `EMERGENCY_REPAIR_*`, `MAIN_REPAIR_*` and `MAIN_HEALTH_REPAIR_*` any more, but
+/// a run that an older larch began has them.
 #[rustfmt::skip]
 pub const SHIP_STATE_ALLOWED_KEYS: &[&str] = &[
     "PHASE", "BRANCH_NAME", "ISSUE_NUMBER", "RUN_ID",
@@ -42,11 +44,9 @@ pub const INITIAL_SHIP_STATE_KEYS: &[&str] = &[
     "REBASE_COUNT", "FIX_ATTEMPTS", "ITERATION", "TRANSIENT_RETRIES", "FAILED_RUN_ID",
     "MANIFEST_PATH", "TOOL_LABEL", "DESIGN_ONLY_DONE", "EXPECTED_SESSION_ID",
     "EXPECTED_TMPDIR_BASENAME_PREFIX", "NO_ADMIN_FALLBACK", "NO_LOGS_COMMIT",
-    "IMPLEMENT_TMPDIR", "CI_FIX_REBASE_PENDING", "OOS_PENDING", "EMERGENCY_REPAIR_BRANCH",
-    "ORIGINAL_BRANCH_FORBIDDEN", "MAIN_REPAIR_RUN_ID", "MAIN_REPAIR_HEAD",
-    "EMERGENCY_REPAIR_PR_NUMBER", "MAIN_HEALTH_REPAIR_COMMITTED",
-    "MAIN_HEALTH_REPAIR_FAILED_RUN_ID", "MAIN_HEALTH_REPAIR_BASE_SHA",
-    "MAIN_HEALTH_REPAIR_HEAD", "MAIN_HEALTH_HEAD_SHA",
+    "IMPLEMENT_TMPDIR", "CI_FIX_REBASE_PENDING", "OOS_PENDING",
+    "ORIGINAL_BRANCH_FORBIDDEN",
+    "MAIN_HEALTH_HEAD_SHA",
 ];
 
 const MERGE_RESULTS: &[&str] = &[
@@ -154,7 +154,7 @@ impl ShipState {
         validate_manifest(&input.manifest_path)?;
         let draft = input.draft && input.stall_step.is_empty();
         let boolean = |value: bool| if value { "true" } else { "false" }.to_owned();
-        let values: [(&str, String); 48] = [
+        let values: [(&str, String); 40] = [
             ("PHASE", "checks".to_owned()),
             ("BRANCH_NAME", input.branch.clone()),
             ("ISSUE_NUMBER", input.issue.clone()),
@@ -199,15 +199,7 @@ impl ShipState {
             ("IMPLEMENT_TMPDIR", input.tmpdir.clone()),
             ("CI_FIX_REBASE_PENDING", "false".to_owned()),
             ("OOS_PENDING", "false".to_owned()),
-            ("EMERGENCY_REPAIR_BRANCH", String::new()),
             ("ORIGINAL_BRANCH_FORBIDDEN", "false".to_owned()),
-            ("MAIN_REPAIR_RUN_ID", String::new()),
-            ("MAIN_REPAIR_HEAD", String::new()),
-            ("EMERGENCY_REPAIR_PR_NUMBER", String::new()),
-            ("MAIN_HEALTH_REPAIR_COMMITTED", "false".to_owned()),
-            ("MAIN_HEALTH_REPAIR_FAILED_RUN_ID", String::new()),
-            ("MAIN_HEALTH_REPAIR_BASE_SHA", String::new()),
-            ("MAIN_HEALTH_REPAIR_HEAD", String::new()),
             ("MAIN_HEALTH_HEAD_SHA", String::new()),
         ];
         debug_assert_eq!(values.len(), INITIAL_SHIP_STATE_KEYS.len());

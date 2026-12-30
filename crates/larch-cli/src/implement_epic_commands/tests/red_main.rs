@@ -33,7 +33,7 @@ mod red_main_tests {
 
     fn world(kind: ForgeKind) -> World {
         let world = World::new(kind, names(kind).epic);
-        let steps = ["x/one#1", "x/two#2", "x/one#3"]
+        let steps = ["x/one#1", "x/two#2", "X/One#3"]
             .into_iter()
             .zip(["a", "b", "c"]);
         let steps = steps.map(|(issue, name)| Step::new(name, StepKind::Issue, Some(issue)));
@@ -49,7 +49,7 @@ mod red_main_tests {
         let own = ["start a issue", "acted"];
         for entry in [Entry::Mine, Entry::Claimed, Entry::Retrying, Entry::Refused] {
             let (lines, asked) = next(&world, &Ok(entry));
-            assert_eq!(asked, ["x/one", "x/two"]);
+            assert_eq!(asked, ["X/One", "x/two"]);
             let red = asked
                 .iter()
                 .map(|one| format!("red-main {one} {} -", entry.as_str()));
@@ -69,7 +69,9 @@ mod red_main_tests {
     fn a_run_that_winds_down_and_gitlab_ask_nothing() {
         let github = world(ForgeKind::GitHub);
         github.run.write("draining", "").expect("draining");
-        for world in [github, world(ForgeKind::GitLab)] {
+        let left = world(ForgeKind::GitHub);
+        left.run.write("red-main-left", "").expect("left");
+        for world in [github, left, world(ForgeKind::GitLab)] {
             assert_eq!(next(&world, &Ok(Entry::Mine)).1, [""; 0]);
         }
     }

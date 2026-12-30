@@ -12,8 +12,10 @@ use larch_core::{
     implement_epic::{forge::RunForge, table::project_of},
     red_main::enter::{Entered, Entry},
 };
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 
+/// The session makes this file once it gave up its repairs.
+const LEFT: &str = "red-main-left";
 /// How long a landing waits for a green default branch, and between two looks.
 const WAIT_SECONDS: i64 = 3000;
 const LOOK_SECONDS: u64 = 60;
@@ -28,8 +30,8 @@ pub fn before_steps(
     mut next: Outcome,
     enter: &dyn Fn(&str) -> Result<Entered, String>,
 ) -> Verb {
-    // A run that winds down begins nothing.
-    if is_gitlab(&run.epic()) || run.exists("draining") {
+    // A run that winds down begins nothing, nor one whose repairs failed.
+    if is_gitlab(&run.epic()) || run.exists("draining") || run.exists(LEFT) {
         return Ok(next);
     }
     if bindings::env(ENV_LARCH_CLAUDE_PID).is_none() {
@@ -37,14 +39,16 @@ pub fn before_steps(
         return Ok(next);
     }
     let table = run.table()?;
-    let projects: BTreeSet<&str> = table
+    // GitHub takes a name in any case.
+    let projects: BTreeMap<String, &str> = table
         .steps
         .iter()
         .flat_map(|step| step.issue.iter().chain(&step.mr))
         .filter_map(|reference| project_of(reference))
+        .map(|project| (project.to_ascii_lowercase(), project))
         .collect();
     let mut lines = Vec::new();
-    for project in projects {
+    for project in projects.into_values() {
         match enter(project) {
             Ok(own) => lines.extend(line(project, &own)),
             Err(why) => eprintln!("red-main {project} unknown: {why}"),

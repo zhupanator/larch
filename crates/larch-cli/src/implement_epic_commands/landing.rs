@@ -1385,11 +1385,11 @@ impl Lander<'_> {
         if self.protocol != 2 {
             return Ok(None);
         }
-        if let Some(why) = super::red_main::wait(self.forge, self.pace, &attempt.pr).await {
-            return Ok(Some(Next::Done(Some(Landing::Blocked(why)))));
-        }
         let mut waited = false;
         let change = loop {
+            if let Some(why) = super::red_main::wait(self.forge, self.pace, &attempt.pr).await {
+                return Ok(Some(Next::Done(Some(Landing::Blocked(why)))));
+            }
             match self.ci_stands(attempt).await {
                 Ok(true) => {}
                 Ok(false) => {

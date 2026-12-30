@@ -54,7 +54,7 @@ impl<'a> GitHubRepair<'a> {
         format!("{}#{number}", self.project)
     }
 
-    pub(super) async fn push_runs(&self) -> Result<Vec<PushRun>, Failure> {
+    async fn push_runs(&self) -> Result<Vec<PushRun>, Failure> {
         let (repository, value) = self.forge.repo(self.project).await?;
         let branch = text(&value, "default_branch");
         if branch.is_empty() {

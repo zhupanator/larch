@@ -2,6 +2,7 @@
 pub(in crate::red_main) mod enter_tests {
     use super::super::{
         ChangeNow, Entered, Entry, FailedJob, KnownIssue, PushRun, RepairForge, Retry, enter,
+        red_run,
     };
     use crate::{
         WorkflowRun,
@@ -624,6 +625,23 @@ pub(in crate::red_main) mod enter_tests {
         fake.run(3, 2, "in_progress", None);
         let entered = fake.enter(&a.at(0));
         assert_eq!((entered.entry, entered.run), (Entry::Mine, Some(2)));
+    }
+
+    #[test]
+    fn a_merge_sees_the_same_red_main_and_none_without_a_result() {
+        let fake = Fake::default();
+        let red = || block_on(red_run(&fake));
+        assert_eq!(red().expect("no runs"), None);
+        fake.run(1, 1, "in_progress", None);
+        assert!(red().is_err());
+        fake.green(2);
+        assert_eq!(red().expect("green"), None);
+        // Cancelled, tried again and cancelled again, it says nothing.
+        fake.run(3, 2, "completed", Some("cancelled"));
+        assert_eq!(red().expect("green"), None);
+        assert_eq!(fake.enter(&session("a").at(0)).entry, Entry::Green);
+        fake.red(4, "x::bin one");
+        assert_eq!(red().expect("red"), Some(4));
     }
 
     #[test]

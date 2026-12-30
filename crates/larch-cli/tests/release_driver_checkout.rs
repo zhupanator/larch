@@ -131,6 +131,7 @@ esac
 const CARGO_STUB: &str = r#"#!/usr/bin/env bash
 head="$(git rev-parse HEAD)"
 printf 'cargo %s head=%s\n' "$*" "$head" >> "$CALLS"
+case "$CARGO_FAILS" in always | "with $LARCH_RUSTC_THREADS") exit 1 ;; esac
 while [ "$#" -gt 1 ] && [ "$1" != --target-dir ]; do shift; done
 version="$(sed -n 's/.*"version": "\(.*\)".*/\1/p' .claude-plugin/plugin.json)"
 ln -f "$DRIVER_STUB" "$2/release/larch"
@@ -573,7 +574,7 @@ impl Fixture {
             .collect();
         let unoptimized = unoptimized.join(" ");
         let expected = format!(
-            "cargo build --quiet --locked --release --package larch-cli --target-dir {}/target {unoptimized} head={commit}",
+            "cargo build --quiet --locked --release --package larch-cli --target-dir {}/target --config build.rustc-workspace-wrapper='target/release-driver-rustc' {unoptimized} head={commit}",
             self.checkout.display()
         );
         assert_eq!(call, expected);
@@ -1169,6 +1170,36 @@ fn the_first_driver_is_built_at_the_tip_of_origin_main() {
     let own = release.head();
     assert!(!moves());
     assert_eq!(release.head(), own);
+}
+
+/// Parallel compilation is unstable, so it may fail without harm, and nothing but this
+/// build gets it.
+#[test]
+fn a_driver_that_several_threads_can_not_build_is_built_as_usual() {
+    let release = Fixture::new();
+    let build = |fails: &str| {
+        let extra = [("CARGO_FAILS", fails)];
+        let output = release.run_with("make --silent release-driver", "", &extra);
+        (output.status.success(), release.calls().len(), release.driver().is_file())
+    };
+    assert_eq!(build(""), (true, 1, true));
+    assert_eq!(build("with 1"), (true, 2, true));
+    assert_eq!(build("always"), (false, 2, false));
+
+    let compiler = release.checkout.join("target/release-driver-rustc");
+    let asked = |threads: &str| {
+        let script = r#""$0" sh -c 'printf "%s\n" "$RUSTC_BOOTSTRAP" "$@"' rustc -vV"#;
+        let output = Command::new("sh")
+            .args(["-c", script])
+            .arg(&compiler)
+            .env("LARCH_RUSTC_THREADS", threads)
+            .env_remove("RUSTC_BOOTSTRAP")
+            .output()
+            .expect("compiler");
+        String::from_utf8(output.stdout).expect("text")
+    };
+    assert_eq!(asked(""), "\n-vV\n");
+    assert_eq!(asked("1"), "1\n-vV\n-Zthreads=8\n-Zallow-features=\n-Fstable-features\n");
 }
 
 /// The unit test of `release_steps::flags` has every other way to write them.

@@ -66,6 +66,7 @@ mod retry;
 /// Review-domain contracts shared by Rust-owned selectors and migration consumers.
 pub mod review;
 mod review_dispatch;
+pub mod review_engine;
 pub mod run_and_debug;
 mod run_log;
 mod session_env;

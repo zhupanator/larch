@@ -200,13 +200,14 @@ pub fn in_parallel(name: &str, root: &Path, argv: &[&str]) -> Step {
 
 fn with_threads(threads: u32, name: &str, root: &Path, argv: &[&str]) -> Step {
     // Up to four commands of one clone can build side by side, so the program is always the
-    // same, and is renamed into its place. What it does is told by each build.
+    // same, and is renamed into its place. It is rustc as usual, but for a build that asks
+    // for the threads: so a later step can't fail by them either.
     let script = r#"own="$1"; threads="$2"; shift 2
     mkdir -p "${own%/*}"
     {
         echo '#!/bin/sh'
         [ "$threads" = 0 ] || {
-            echo '[ -n "$LARCH_RUSTC_AS_USUAL" ] ||'
+            echo '[ -z "$LARCH_RUSTC_THREADS" ] ||'
             echo '    RUSTC_BOOTSTRAP=1 exec perl -e "alarm shift; exec @ARGV or exit 126" 240 "$@" \'
             echo "    -Zthreads=$threads -Zallow-features= -Fstable-features"
         }
@@ -214,10 +215,10 @@ fn with_threads(threads: u32, name: &str, root: &Path, argv: &[&str]) -> Step {
     } > "$own.$$"
     chmod +x "$own.$$"
     mv -f "$own.$$" "$own"
+    unset LARCH_RUSTC_THREADS
     [ "$threads" != 0 ] || exec "$@"
-    if "$@"; then exit 0; fi
+    if LARCH_RUSTC_THREADS=1 "$@"; then exit 0; fi
     echo "the build failed with $threads threads; now as usual" >&2
-    export LARCH_RUSTC_AS_USUAL=1
     exec "$@""#;
     let (own, threads) = (compiler(threads), threads.to_string());
     let mut whole = vec!["sh", "-ec", script, "compile", &own, &threads];

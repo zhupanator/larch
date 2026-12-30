@@ -13,9 +13,10 @@ use std::fs;
 use std::io::{self, Write as _};
 use std::os::unix::ffi::OsStringExt;
 use std::path::Path;
+use std::time::Duration;
 
 use crate::checks::{counted, own_compiler};
-use crate::host::{Kind, Step};
+use crate::host::{Host as _, Kind, Machine, Step};
 use crate::pins::TEST_THREADS;
 use crate::sets::{Mark, skipping};
 
@@ -207,28 +208,87 @@ fn recorded(text: &str) -> Option<Vec<Recorded>> {
     Some(all)
 }
 
+/// The program that a message of Cargo names as built, if it can be read there.
+fn program(line: &str) -> Option<&str> {
+    line.split_once(r#""executable":""#)
+        .and_then(|(_, rest)| rest.split_once('"'))
+        .map(|(program, _)| program)
+        .filter(|program| !program.is_empty() && !program.contains('\\'))
+}
+
+/// Whether a message of Cargo is about a test program. The target has a `test` of its
+/// own: whether it can be tested.
+fn is_test(line: &str) -> bool {
+    line.split_once(r#""profile":{"#)
+        .and_then(|(_, rest)| rest.split_once('}'))
+        .is_some_and(|(profile, _)| profile.contains(r#""test":true"#))
+}
+
+/// What of the build so far is worth an early start: the test programs and larch itself,
+/// where Cargo has made a new file. The build may be writing the last line.
+fn new_programs(messages: &str) -> Vec<&str> {
+    let whole = messages.rsplit_once('\n').map_or("", |(whole, _)| whole);
+    let fresh = |line: &str| line.ends_with(r#""fresh":true}"#);
+    whole
+        .lines()
+        .filter(|line| !fresh(line))
+        .filter_map(|line| program(line).map(|program| (line, program)))
+        .filter(|(line, program)| is_test(line) || program.ends_with("/debug/larch"))
+        .map(|(_, program)| program)
+        .collect()
+}
+
+/// Start each new program of a running build once, for its list of tests alone.
+///
+/// macOS checks a program at its first start, 10 ms for each MB, and one program after
+/// another for the whole machine. After a build that is 15 s and more, and the tests
+/// would wait for it. So it begins while the rest still compiles, the smallest first.
+/// How a start ends says nothing: the tests start the same programs again.
+pub fn first_starts(root: &Path, arguments: &[String]) -> Result<(), String> {
+    let [built, profiles] = arguments else {
+        return Err("first-starts takes the messages of the build and the profiles".to_owned());
+    };
+    let host = Machine {
+        own_groups: false,
+        answer_within: Duration::from_mins(1),
+    };
+    let mut started = BTreeSet::new();
+    loop {
+        let messages = fs::read_to_string(built).unwrap_or_default();
+        let size = |program: &&str| fs::metadata(program).map_or(0, |file| file.len());
+        let next = new_programs(&messages)
+            .into_iter()
+            .filter(|program| !started.contains(*program))
+            .min_by_key(size);
+        if let Some(next) = next {
+            let larch = next.ends_with("/debug/larch");
+            let asks = if larch { "--version" } else { "--list" };
+            let step = Step::new("first-start", root, &[RUNNER, next, asks])
+                .with_env(&[("LLVM_PROFILE_FILE".to_owned(), profiles.clone())]);
+            let _ = host.capture(&step);
+            started.insert(next.to_owned());
+        } else if messages.lines().any(|line| line == ENDED) {
+            return Ok(());
+        } else {
+            host.sleep(Duration::from_millis(200));
+        }
+    }
+}
+
+/// Cargo's last message on a build that has passed.
+const ENDED: &str = r#"{"reason":"build-finished","success":true}"#;
+
 /// The test programs of a build, from Cargo's own messages.
 fn test_programs(messages: &str) -> Result<Vec<String>, String> {
-    if !messages
-        .lines()
-        .any(|line| line == r#"{"reason":"build-finished","success":true}"#)
-    {
+    if !messages.lines().any(|line| line == ENDED) {
         return Err("the list of the build has no end".to_owned());
     }
     let mut programs = Vec::new();
     for line in messages.lines() {
-        // The target has a `test` of its own: whether it can be tested.
-        let profile = line
-            .split_once(r#""profile":{"#)
-            .and_then(|(_, rest)| rest.split_once('}'));
-        if !profile.is_some_and(|(profile, _)| profile.contains(r#""test":true"#)) {
+        if !is_test(line) {
             continue;
         }
-        let program = line
-            .split_once(r#""executable":""#)
-            .and_then(|(_, rest)| rest.split_once('"'))
-            .map(|(program, _)| program)
-            .filter(|program| !program.is_empty() && !program.contains('\\'))
+        let program = program(line)
             .ok_or_else(|| format!("the build names a test program unclearly: {line}"))?;
         programs.push(program.to_owned());
     }
@@ -510,6 +570,7 @@ pub fn told(failed: &[Bad]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fake::starts;
 
     const TOKEN: &str = "made-up-token-9f3";
 
@@ -581,6 +642,47 @@ mod tests {
     }
 
     /// A step's own settings are set after the credentials were taken out.
+    #[test]
+    fn each_new_program_of_a_build_is_started_once_the_smallest_first() {
+        let _alone = starts();
+        let home = tempfile::tempdir().expect("home");
+        let root = home.path();
+        let runner = root.join(RUNNER);
+        fs::create_dir_all(runner.parent().expect("parent")).expect("directory");
+        let script = "#!/bin/sh\necho \"${1##*/} $2 $LLVM_PROFILE_FILE\" >> started\nexit 1\n";
+        fs::write(&runner, script).expect("a runner");
+        let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+        fs::set_permissions(&runner, mode).expect("mode");
+        fs::create_dir(root.join("debug")).expect("directory");
+        let mut messages = String::new();
+        for (name, size, test, fresh) in [
+            ("large", 30, true, false),
+            ("small", 10, true, false),
+            ("old", 1, true, true),
+            ("tool", 1, false, false),
+            ("larch", 20, false, false),
+        ] {
+            let file = root.join("debug").join(name);
+            fs::write(&file, vec![0_u8; size]).expect("a program");
+            let _ = writeln!(
+                messages,
+                r#"{{"target":{{"test":true}},"profile":{{"test":{test}}},"executable":"{}","fresh":{fresh}}}"#,
+                file.display()
+            );
+        }
+        assert_eq!(new_programs(messages.trim_end()).len(), 2, "a cut line");
+        messages.push_str(ENDED);
+        let built = root.join("built.json");
+        fs::write(&built, messages).expect("messages");
+        let arguments = [built.display().to_string(), "profile".to_owned()];
+        first_starts(root, &arguments).expect("an end");
+        let started = fs::read_to_string(root.join("started")).expect("starts");
+        assert_eq!(
+            started,
+            "small --list profile\nlarch --version profile\nlarge --list profile\n"
+        );
+    }
+
     #[test]
     fn no_passed_on_setting_is_a_credential() {
         for name in SETTINGS {

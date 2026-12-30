@@ -104,8 +104,12 @@ in `checks.rs` turns it off. Both builds keep their output apart from that of a 
 7 GB in `target`. So use `make validate-quick` or `make quick RUN='cargo test ...'`, which
 share theirs where the packages and features are the same.
 The tests wait for both builds, since some depend on time. The programs that run beside
-the tests use a copy of larch in `target/validate/built/`, since Cargo replaces its own when
-the tests start.
+the tests use the larch in `target/validate/built/`, since Cargo replaces its own when
+the tests start. The tests then get that file back if it is the same byte for byte.
+
+macOS checks a new program at its first start: about 5 s for the largest, and one program
+after another for the whole Mac. So the step `first-starts` starts each new one once while
+the rest still compiles, the smallest first, and a larch that hasn't changed stays the same file.
 
 The test programs run side by side, the longest first and the small ones in the
 gaps. They share 20 places. The doctests start beside them at once. A

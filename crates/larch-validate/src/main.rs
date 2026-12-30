@@ -96,6 +96,7 @@ fn dispatch(arguments: &[String]) -> Result<(), String> {
         "worker" => work(&root, rest)?,
         "clean" => println!("{}", clean(&root, rest)?),
         "record" => suite::record(rest)?,
+        "first-starts" => suite::first_starts(&root, rest)?,
         _ => return Err(format!("unknown command {verb}")),
     }
     Ok(())

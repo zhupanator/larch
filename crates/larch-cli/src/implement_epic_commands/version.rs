@@ -5,7 +5,7 @@
 //! tagged projection commit the install is fetched from) and
 //! `LARCH_RELEASE_SOURCE_COMMIT` (its first parent, the release commit on the
 //! main branch) set; any other build has neither, so both read `-`. Only
-//! `main.rs` reads them, and [`set_built`] is given them at the start. Another
+//! `bin/larch.rs` reads them, and [`set_built`] is given them at the start. Another
 //! reader would have to be compiled again for each release (#10227).
 
 use super::bindings::env;
@@ -191,7 +191,7 @@ mod tests {
                 }
             }
         }
-        let thin = |path: &Path| path.ends_with("larch-cli/src/main.rs");
+        let thin = |path: &Path| path.ends_with("larch-cli/src/bin/larch.rs");
         assert!(readers.iter().all(|(path, _)| thin(path)), "{readers:?}");
         let names: Vec<_> = readers.iter().map(|(_, name)| name.as_str()).collect();
         assert_eq!(names, ["PROJECTION_COMMIT", "SOURCE_COMMIT"]);

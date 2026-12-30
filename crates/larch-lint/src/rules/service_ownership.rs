@@ -601,7 +601,7 @@ fn check_non_adapter_rust(
 }
 
 /// Reject a `gh` program name in the release and upgrade code: commands, their
-/// dispatch in `lib.rs`, and adapters. The literal is the evidence, so naming the program through a
+/// dispatch in `main.rs`, and adapters. The literal is the evidence, so naming the program through a
 /// constant or a wrapper does not hide it.
 fn check_release_gh_processes(
     repository: &Repository,
@@ -609,7 +609,7 @@ fn check_release_gh_processes(
 ) -> Result<(), LintError> {
     let selector = PathSelector::new(
         &[
-            "crates/larch-cli/src/lib.rs",
+            "crates/larch-cli/src/main.rs",
             "crates/larch-cli/src/release*.rs",
             "crates/larch-cli/src/release*/**",
             "crates/larch-cli/src/upgrade*.rs",

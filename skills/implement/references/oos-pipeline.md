@@ -25,7 +25,7 @@ The `oos file` driver composes the cap, conflict planner, issue creation, depend
 
 The #7681 Step 8 workflow router in
 `crates/larch-cli/src/ship_pre_driver_commands.rs` composes the verified Rust
-entrypoint. `crates/larch-cli/src/lib.rs` dispatches the filing command to
+entrypoint. `crates/larch-cli/src/main.rs` dispatches the filing command to
 `oos_file_commands.rs`.
 
 The route has one Rust command implementation and enters through the verified wrapper.

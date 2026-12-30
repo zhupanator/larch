@@ -120,25 +120,17 @@ pub trait Git {
     /// Returns an error when the root cannot be determined or trusted.
     fn repository_root(&self, cwd: &Path) -> Result<PathBuf, LintError>;
 
-    /// Return NUL-delimited, non-ignored paths currently known to Git in `root`.
+    /// Return what Git lists in `root`, as `git ls-files -t -z` writes it: a tag, a
+    /// space and the path, ended by NUL.
+    ///
+    /// The tag is `?` for a path that is neither in the index nor ignored, `S` for
+    /// one in the index that a sparse checkout omits, and any other letter for one
+    /// in the index.
     ///
     /// # Errors
     ///
     /// Returns an error when Git cannot provide its working-tree file view.
-    fn tracked_paths(&self, root: &Path) -> Result<Vec<u8>, LintError>;
-
-    /// Return NUL-delimited paths recorded in Git's index.
-    ///
-    /// The default preserves lightweight test adapters whose discovery stream
-    /// represents only committed fixture files. Production discovery overrides
-    /// it so rules can distinguish untracked working-tree files.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when Git cannot provide its committed-file view.
-    fn committed_paths(&self, root: &Path) -> Result<Vec<u8>, LintError> {
-        self.tracked_paths(root)
-    }
+    fn listed_paths(&self, root: &Path) -> Result<Vec<u8>, LintError>;
 }
 
 /// Production adapter that treats Git's non-ignored working tree as discovery authority.
@@ -166,8 +158,8 @@ impl Git for GitCli {
         Ok(PathBuf::from(root))
     }
 
-    fn tracked_paths(&self, root: &Path) -> Result<Vec<u8>, LintError> {
-        let tagged = command_output(
+    fn listed_paths(&self, root: &Path) -> Result<Vec<u8>, LintError> {
+        command_output(
             git().arg("-C").arg(root).args([
                 "ls-files",
                 "-t",
@@ -177,17 +169,6 @@ impl Git for GitCli {
                 "-z",
             ]),
             "discover tracked files",
-        )?;
-        materialized_tracked_paths(&tagged)
-    }
-
-    fn committed_paths(&self, root: &Path) -> Result<Vec<u8>, LintError> {
-        command_output(
-            git()
-                .arg("-C")
-                .arg(root)
-                .args(["ls-files", "--cached", "-z"]),
-            "discover committed files",
         )
     }
 }
@@ -224,31 +205,6 @@ fn command_output(command: &mut Command, operation: &str) -> Result<Vec<u8>, Lin
         )));
     }
     Ok(output.stdout)
-}
-
-fn materialized_tracked_paths(tagged: &[u8]) -> Result<Vec<u8>, LintError> {
-    if !tagged.is_empty() && !tagged.ends_with(&[0]) {
-        return Err(LintError::new(
-            "tagged tracked-file response is not NUL-terminated",
-        ));
-    }
-    let mut paths = Vec::new();
-    for record in tagged
-        .split(|byte| *byte == 0)
-        .filter(|record| !record.is_empty())
-    {
-        if record.len() < 3 || record[1] != b' ' {
-            return Err(LintError::new(
-                "tagged tracked-file response has a malformed record",
-            ));
-        }
-        if record[0] == b'S' {
-            continue;
-        }
-        paths.extend_from_slice(&record[2..]);
-        paths.push(0);
-    }
-    Ok(paths)
 }
 
 #[derive(Debug)]
@@ -306,9 +262,7 @@ impl Repository {
         let root = git.repository_root(cwd)?.canonicalize().map_err(|error| {
             LintError::new(format!("cannot canonicalize repository root: {error}"))
         })?;
-        let stream = git.tracked_paths(&root)?;
-        let discovered = parse_tracked_paths(&stream)?;
-        let committed = parse_tracked_paths(&git.committed_paths(&root)?)?;
+        let (discovered, committed) = parse_listed_paths(&git.listed_paths(&root)?)?;
         let mut paths = Vec::with_capacity(discovered.len());
         let mut sources = BTreeMap::new();
         let mut bash_syntax = BTreeMap::new();
@@ -542,25 +496,38 @@ impl Repository {
     }
 }
 
-fn parse_tracked_paths(stream: &[u8]) -> Result<Vec<RepoPath>, LintError> {
-    if !stream.is_empty() && !stream.ends_with(&[0]) {
+/// The sorted paths of the working tree, and those of the index.
+fn parse_listed_paths(tagged: &[u8]) -> Result<(Vec<RepoPath>, Vec<RepoPath>), LintError> {
+    if !tagged.is_empty() && !tagged.ends_with(&[0]) {
         return Err(LintError::new(
             "tracked-file response is not NUL-terminated",
         ));
     }
-    let mut paths = BTreeSet::new();
-    for raw in stream
+    let mut present = BTreeSet::new();
+    let mut committed = BTreeSet::new();
+    for record in tagged
         .split(|byte| *byte == 0)
         .filter(|record| !record.is_empty())
     {
+        let [tag, b' ', raw @ ..] = record else {
+            return Err(LintError::new(
+                "tracked-file response has a malformed record",
+            ));
+        };
         let raw = std::str::from_utf8(raw)
             .map_err(|error| LintError::new(format!("tracked path is not UTF-8: {error}")))?;
         let path = RepoPath::parse(raw)?;
-        if !paths.insert(path) {
+        // An unmerged path has a record for each side.
+        if (*tag != b'S' && !present.insert(path.clone()))
+            || (*tag != b'?' && !committed.insert(path))
+        {
             return Err(LintError::new(format!("duplicate tracked path: {raw}")));
         }
     }
-    Ok(paths.into_iter().collect())
+    Ok((
+        present.into_iter().collect(),
+        committed.into_iter().collect(),
+    ))
 }
 
 /// Rule-owned include and exclusion patterns for tracked paths.
@@ -623,8 +590,7 @@ mod tests {
     };
 
     use super::{
-        AnalysisCache, Git, LintError, PathSelector, RepoPath, Repository,
-        materialized_tracked_paths, parse_tracked_paths,
+        AnalysisCache, Git, LintError, PathSelector, RepoPath, Repository, parse_listed_paths,
     };
     use crate::{Finding, Rule, RuleOutput, run};
 
@@ -639,7 +605,7 @@ mod tests {
             Ok(self.root.clone())
         }
 
-        fn tracked_paths(&self, _root: &Path) -> Result<Vec<u8>, LintError> {
+        fn listed_paths(&self, _root: &Path) -> Result<Vec<u8>, LintError> {
             Ok(self.stream.clone())
         }
     }
@@ -666,31 +632,42 @@ mod tests {
     }
 
     #[test]
-    fn tracked_paths_sort_deterministically() {
-        let paths = parse_tracked_paths(b"z.md\0a.md\0").expect("valid paths");
+    fn listed_paths_sort_into_the_working_tree_and_the_index() {
+        let paths = |names: &[&str]| {
+            names
+                .iter()
+                .map(|name| RepoPath((*name).to_owned()))
+                .collect()
+        };
         assert_eq!(
-            paths,
-            [RepoPath("a.md".to_owned()), RepoPath("z.md".to_owned())]
+            parse_listed_paths(b"? new.txt\0H z.md\0S sparse.txt\0H a b.md\0"),
+            Ok((
+                paths(&["a b.md", "new.txt", "z.md"]),
+                paths(&["a b.md", "sparse.txt", "z.md"])
+            ))
         );
+        assert_eq!(parse_listed_paths(b""), Ok((Vec::new(), Vec::new())));
     }
 
     #[test]
-    fn tracked_paths_reject_malformed_and_unsafe_records() {
-        assert!(parse_tracked_paths(b"missing-null").is_err());
-        assert!(parse_tracked_paths(b"./not-normalized\0").is_err());
-        assert!(parse_tracked_paths(b"../escape\0").is_err());
-        assert!(parse_tracked_paths(b"not-utf8-\xff\0").is_err());
-    }
-
-    #[test]
-    fn materialized_paths_drop_sparse_index_entries() {
-        assert_eq!(
-            materialized_tracked_paths(b"H present.txt\0S sparse.txt\0? new.txt\0")
-                .expect("valid tagged paths"),
-            b"present.txt\0new.txt\0"
-        );
-        assert!(materialized_tracked_paths(b"H missing-null").is_err());
-        assert!(materialized_tracked_paths(b"malformed\0").is_err());
+    fn listed_paths_reject_malformed_unsafe_and_unmerged_records() {
+        for (listed, error) in [
+            (&b"H missing-null"[..], "not NUL-terminated"),
+            (b"malformed\0", "malformed record"),
+            (b"H \0", "unsafe tracked path"),
+            (b"H ./not-normalized\0", "unsafe tracked path"),
+            (b"? ../escape\0", "unsafe tracked path"),
+            (b"H not-utf8-\xff\0", "not UTF-8"),
+            (b"S not-utf8-\xff\0", "not UTF-8"),
+            (b"M both.md\0M both.md\0", "duplicate tracked path: both.md"),
+            (
+                b"S twice.md\0S twice.md\0",
+                "duplicate tracked path: twice.md",
+            ),
+        ] {
+            let found = parse_listed_paths(listed).expect_err(error).to_string();
+            assert!(found.contains(error), "{found}");
+        }
     }
 
     #[test]
@@ -700,7 +677,7 @@ mod tests {
         let repository = Repository::discover(
             &FakeGit {
                 root: temporary.path().to_path_buf(),
-                stream: b"invalid.txt\0".to_vec(),
+                stream: b"H invalid.txt\0".to_vec(),
             },
             temporary.path(),
         )
@@ -721,7 +698,7 @@ mod tests {
         let repository = Repository::discover(
             &FakeGit {
                 root: temporary.path().to_path_buf(),
-                stream: b"script.sh\0notes.md\0".to_vec(),
+                stream: b"H script.sh\0H notes.md\0".to_vec(),
             },
             temporary.path(),
         )
@@ -816,7 +793,7 @@ mod tests {
         let repository = Repository::discover(
             &FakeGit {
                 root: temporary.path().to_path_buf(),
-                stream: b"deleted.txt\0present.txt\0".to_vec(),
+                stream: b"H deleted.txt\0H present.txt\0".to_vec(),
             },
             temporary.path(),
         )
@@ -839,7 +816,7 @@ mod tests {
         let repository = Repository::discover(
             &FakeGit {
                 root: temporary.path().to_path_buf(),
-                stream: b"skip.md\0keep.md\0".to_vec(),
+                stream: b"H skip.md\0H keep.md\0".to_vec(),
             },
             temporary.path(),
         )
@@ -859,7 +836,7 @@ mod tests {
         let repository = Repository::discover(
             &FakeGit {
                 root: temporary.path().to_path_buf(),
-                stream: b"z.md\0a.md\0".to_vec(),
+                stream: b"H z.md\0H a.md\0".to_vec(),
             },
             temporary.path(),
         )

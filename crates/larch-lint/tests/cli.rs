@@ -60,9 +60,7 @@ fn command_registry_report_validates_a_fixture_repository() {
         .args(["command-registry", "report"])
         .assert()
         .success()
-        .stdout(predicate::str::starts_with(
-            "## Rust command registry\n",
-        ))
+        .stdout(predicate::str::starts_with("## Rust command registry\n"))
         .stderr(predicate::str::is_empty());
 }
 
@@ -668,6 +666,25 @@ fn literal_counts_covers_violations_fences_pragmas_and_untracked_markdown() {
 }
 
 #[test]
+fn an_ignored_file_is_judged_only_if_it_is_tracked() {
+    let repository = TempRepo::with_git();
+    let count = b"5 reviewers require a refresh.\n";
+    repository.write("docs/tracked.md", count);
+    repository.commit_all();
+    repository.write(".gitignore", b"docs/tracked.md\ndocs/ignored.md\n");
+    repository.write("docs/ignored.md", count);
+    repository.write("docs/untracked.md", count);
+
+    TempRepo::command_from(repository.path())
+        .args(["rule", "literal-counts"])
+        .assert()
+        .code(1)
+        .stdout(predicate::str::contains("docs/tracked.md:1: "))
+        .stdout(predicate::str::contains("docs/untracked.md:1: "))
+        .stdout(predicate::str::contains("docs/ignored.md").not());
+}
+
+#[test]
 fn literal_counts_rejects_malformed_utf8() {
     let repository = TempRepo::new();
     repository.write("docs/invalid.md", b"\xff");
@@ -869,7 +886,9 @@ fn malformed_cli_input_has_the_error_exit() {
         .arg("unknown-command")
         .assert()
         .code(2)
-        .stderr(predicates::str::starts_with("error: unrecognized subcommand"));
+        .stderr(predicates::str::starts_with(
+            "error: unrecognized subcommand",
+        ));
 }
 
 #[test]

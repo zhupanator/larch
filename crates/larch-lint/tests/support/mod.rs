@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeSet,
     ffi::OsString,
     fs,
     path::{Path, PathBuf},
@@ -94,13 +95,24 @@ impl Git for PlainFiles {
         plain_root(cwd).ok_or_else(|| LintError::new("the fixture has no root"))
     }
 
-    fn tracked_paths(&self, root: &Path) -> Result<Vec<u8>, LintError> {
-        Ok(files_below(root))
+    fn listed_paths(&self, root: &Path) -> Result<Vec<u8>, LintError> {
+        let committed = fs::read(root.join(COMMITTED)).expect("the last commit");
+        let files = files_below(root);
+        let committed: BTreeSet<&[u8]> = records(&committed).collect();
+        let new = records(&files).filter(|path| !committed.contains(path));
+        let tagged = committed.iter().map(|path| (b"H ", *path));
+        Ok(tagged
+            .chain(new.map(|path| (b"? ", path)))
+            .flat_map(|(tag, path)| [&tag[..], path, b"\0"].concat())
+            .collect())
     }
+}
 
-    fn committed_paths(&self, root: &Path) -> Result<Vec<u8>, LintError> {
-        fs::read(root.join(COMMITTED)).map_err(|error| LintError::new(error.to_string()))
-    }
+/// The parts that a NUL ends.
+fn records(listed: &[u8]) -> impl Iterator<Item = &[u8]> {
+    listed
+        .split(|byte| *byte == 0)
+        .filter(|record| !record.is_empty())
 }
 
 fn plain_root(cwd: &Path) -> Option<PathBuf> {
@@ -397,51 +409,46 @@ fn copy_tree(root: &Path, source_dir: &Path, destination_prefix: &str) {
 }
 
 /// The tests of the rules get their files from [`PlainFiles`], so it must say what
-/// Git says of the same files.
+/// Git says of the same files, but for those that Git ignores.
 #[test]
 fn the_plain_listing_is_that_of_git() {
-    let sorted = |listed: Result<Vec<u8>, LintError>| {
-        let listed = String::from_utf8(listed.expect("list the files")).expect("UTF-8 paths");
-        let mut paths: Vec<String> = listed.split_terminator('\0').map(Into::into).collect();
-        paths.sort();
-        paths
-    };
     let [plain, real] = [
         (TempRepo::new(), &PlainFiles as &dyn Git),
         (TempRepo::with_git(), &GitCli),
     ]
     .map(|(repository, git)| {
         let root = repository.path().canonicalize().expect("fixture root");
-        let mut seen = vec![
-            sorted(git.tracked_paths(&root)),
-            sorted(git.committed_paths(&root)),
-        ];
+        let listed = || {
+            let listed = git.listed_paths(&root).expect("list the files");
+            records(&listed)
+                .map(|record| String::from_utf8(record.to_vec()).expect("UTF-8 path"))
+                .collect::<BTreeSet<_>>()
+        };
+        let staged = listed();
         repository.write("docs/a b.md", b"committed\n");
         repository.write("docs/gone.md", b"committed\n");
+        repository.write("docs/kept.log", b"committed, then ignored\n");
         repository.commit_all();
         fs::remove_file(root.join("docs/gone.md")).expect("remove a committed file");
+        repository.write(".gitignore", b"*.log\n");
+        repository.write("docs/ignored.log", b"ignored\n");
         repository.write(".hidden/new.md", b"untracked\n");
         fs::create_dir(root.join("empty")).expect("empty folder");
         std::os::unix::fs::symlink("docs", root.join("link")).expect("link to a folder");
         assert_eq!(git.repository_root(&root.join("empty")), Ok(root.clone()));
-        // Git still lists the removed file, which `Repository` then leaves out.
-        let mut tracked = sorted(git.tracked_paths(&root));
-        tracked.retain(|path| path != "docs/gone.md");
-        seen.extend([tracked, sorted(git.committed_paths(&root))]);
-        seen
+        [staged, listed()]
     });
-    assert_eq!(plain, real);
-    for (paths, path, listed) in [
-        (2, "docs/a b.md", true),
-        (2, ".hidden/new.md", true),
-        (2, "link", true),
-        (3, "docs/gone.md", true),
-        (3, ".hidden/new.md", false),
+    assert_eq!(plain[0], real[0]);
+    let only_plain: Vec<_> = plain[1].symmetric_difference(&real[1]).collect();
+    assert_eq!(only_plain, ["? docs/ignored.log"]);
+    for record in [
+        "H docs/a b.md",
+        "H docs/gone.md",
+        "H docs/kept.log",
+        "? .gitignore",
+        "? .hidden/new.md",
+        "? link",
     ] {
-        assert_eq!(
-            real[paths].iter().any(|found| found == path),
-            listed,
-            "{path}"
-        );
+        assert!(real[1].contains(record), "{record}");
     }
 }

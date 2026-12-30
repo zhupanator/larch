@@ -89,7 +89,8 @@ impl Step {
     }
 
     pub fn after(mut self, needs: &[&str]) -> Self {
-        self.needs = needs.iter().map(|name| (*name).to_owned()).collect();
+        self.needs
+            .extend(needs.iter().map(|name| (*name).to_owned()));
         self
     }
 

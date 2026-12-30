@@ -55,13 +55,15 @@ Each step starts as soon as the steps it needs have passed, so most of them run
 at the same time:
 
 1. `gitleaks` over the commits that a push would add, and over the files.
-   Nothing else starts before it has passed.
+   Only the fetch of the crates and the removal of old profiles and compiler
+   state run beside it. Nothing else starts before it has passed.
 2. Every linter of CI, at CI's versions, with formatting. All of them run, so
    every lint problem shows at once.
 3. The fetch of the crates, that `Cargo.lock` is up to date, and the fetch of the
    advisories.
-4. Once the crates are there, Clippy and one build for coverage. Once the
-   advisories are too, the dependency policy.
+4. Once the crates are there and the scans have passed, Clippy, and after the
+   removals one build for coverage. Once the advisories are there too, the
+   dependency policy.
 5. With that build, all at once: the policy scan, `agent-sync`, `contains-pins`,
    plugin and bootstrap validation, the shell harnesses, and the tests that
    were asked for with the doctests. The harness `test-prompt-text` is left out: it
@@ -93,7 +95,7 @@ the tests use a copy of larch in `target/validate/built/`, since Cargo replaces 
 the tests start.
 
 The test programs run side by side, the longest first and the small ones in the
-gaps. They share 16 places. A
+gaps. They share 16 places. The doctests start beside them at once. A
 program takes about as many as it keeps processors busy: the table `NEEDS` in
 `suite.rs` says how many, and one that isn't in it takes 4. Cargo says which
 programs there are, and with which arguments and settings: it runs `cargo test`

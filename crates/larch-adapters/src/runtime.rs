@@ -572,9 +572,9 @@ mod tests {
     }
 
     /// A signal watcher must see its signal while the command does something
-    /// synchronous, also after tasks that kept every worker busy.
+    /// synchronous, also beside more blocking tasks than there are workers.
     #[test]
-    fn spawned_tasks_go_on_outside_block_on_after_every_worker_was_blocked() {
+    fn spawned_tasks_end_outside_block_on_beside_more_blocking_tasks_than_workers() {
         let runtime = LarchRuntime::new().expect("runtime should build");
         let (ended, ends) = std::sync::mpsc::channel();
         for _ in 0..4 * MAX_WORKERS {

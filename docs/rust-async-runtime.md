@@ -9,11 +9,11 @@ Asynchronous code must not block on a second runtime: that panics. A synchronous
 helper that needs one and may be called from asynchronous code runs it on a thread
 of its own, as `gitlab_origin` does.
 
-- `LarchRuntime::new` has a worker thread for each core, but at most four. Tokio's
-  own variable for the number of workers has no effect on it. Workers run only
-  spawned tasks. `block_on` polls its own future on the calling thread, and
-  `spawn_blocking` has threads of its own. A spawned task must not block for
-  long: it holds up one of these few workers.
+- `LarchRuntime::new` has a worker thread for each core, but at most four.
+  `TOKIO_WORKER_THREADS` has no effect on it. Workers run only spawned tasks.
+  `block_on` polls its own future on the calling thread, and `spawn_blocking` has
+  threads of its own. A spawned task must not block for long: it holds up one of
+  these few workers.
 - `LarchRuntime::current_thread` has no workers. Spawned tasks advance only
   while `block_on` runs. Don't use it for a signal watcher that must work while
   the command does something synchronous.

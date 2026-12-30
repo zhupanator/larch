@@ -85,6 +85,7 @@ mod old_epics_tests {
     fn refuses(looped: &Loop, what: &str) {
         let files = tree(&looped.scratch());
         let body = looped.world.forge.state().issues[looped.epic].body.clone();
+        let calls = looped.world.forge.state().calls.clone();
         for _ in 0..2 {
             assert_eq!(
                 looped.start_in_scratch(),
@@ -95,46 +96,48 @@ mod old_epics_tests {
         assert_eq!(tree(&looped.scratch()), files);
         let issue = looped.world.forge.state().issues[looped.epic].clone();
         assert_eq!((issue.body, issue.comments.len()), (body, 0));
+        assert_eq!(looped.world.forge.state().calls, calls);
     }
 
     #[test]
     fn loop_start_leaves_an_old_epic_and_its_loop_as_they_are() {
-        let kind = ForgeKind::GitHub;
-        // The records on the epic tell, with or without a loop here.
-        let looped = Loop::new(kind);
-        set_body(&looped.world, looped.epic, &old_body());
-        refuses(&looped, "the epic's state block");
-        old_loop(&looped, Some("next"), false);
-        refuses(&looped, "the epic's state block");
-
-        // A closed one needs no other larch.
-        let mut state = looped.world.forge.state();
-        state.issues.get_mut(looped.epic).expect("epic").open = false;
-        drop(state);
-        fs::remove_dir_all(looped.scratch()).expect("no loop");
-        assert_eq!(
-            looped.start_in_scratch(),
-            Err(format!(
-                "{} is closed: there is no run to start",
-                looped.epic
-            ))
-        );
-
-        // Its running loop does, before its first records and after.
-        for (verdict, answers) in [
-            (None, false),
-            (Some("next"), false),
-            (Some("blocked"), true),
-        ] {
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            // The records on the epic tell, with or without a loop here.
             let looped = Loop::new(kind);
-            let old = old_loop(&looped, verdict, answers);
+            set_body(&looped.world, looped.epic, &old_body());
+            refuses(&looped, "the epic's state block");
+            old_loop(&looped, Some("next"), false);
+            refuses(&looped, "the epic's state block");
+
+            // A closed one needs no other larch.
+            let mut state = looped.world.forge.state();
+            state.issues.get_mut(looped.epic).expect("epic").open = false;
+            drop(state);
+            fs::remove_dir_all(looped.scratch()).expect("no loop");
+            assert_eq!(
+                looped.start_in_scratch(),
+                Err(format!(
+                    "{} is closed: there is no run to start",
+                    looped.epic
+                ))
+            );
+
+            // Its running loop does, before its first records and after.
+            for (verdict, answers) in [
+                (None, false),
+                (Some("next"), false),
+                (Some("blocked"), true),
+            ] {
+                let looped = Loop::new(kind);
+                let old = old_loop(&looped, verdict, answers);
+                refuses(&looped, &old.display().to_string());
+            }
+            let looped = Loop::new(kind);
+            let old = old_loop(&looped, None, false);
+            fs::write(old.join("session-3.md"), "junk\n").expect("hand-back");
+            fs::write(old.join("broken"), "\n").expect("broken");
             refuses(&looped, &old.display().to_string());
         }
-        let looped = Loop::new(kind);
-        let old = old_loop(&looped, None, false);
-        fs::write(old.join("session-3.md"), "junk\n").expect("hand-back");
-        fs::write(old.join("broken"), "\n").expect("broken");
-        refuses(&looped, &old.display().to_string());
     }
 
     /// An ended loop of larch 58, or a lone run of it, whose epic has no
@@ -142,32 +145,33 @@ mod old_epics_tests {
     /// the epic has records of protocol 2, they are only left as they are.
     #[test]
     fn an_epic_begun_by_larch_58_is_not_taken_for_a_new_one() {
-        let kind = ForgeKind::GitHub;
-        let ended = |looped: &Loop, verdict| old_loop(looped, Some(verdict), false);
-        for verdict in ["done", "tripwire", "blocked"] {
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            let ended = |looped: &Loop, verdict| old_loop(looped, Some(verdict), false);
+            for verdict in ["done", "tripwire", "blocked"] {
+                let looped = Loop::new(kind);
+                let old = ended(&looped, verdict);
+                refuses(&looped, &old.display().to_string());
+            }
             let looped = Loop::new(kind);
-            let old = ended(&looped, verdict);
-            refuses(&looped, &old.display().to_string());
-        }
-        let looped = Loop::new(kind);
-        let run = looped.scratch().join("implement-epic/a-app-1-Ab12Cd");
-        fs::create_dir_all(&run).expect("run");
-        fs::write(run.join("epic"), format!("{}\n", looped.epic)).expect("epic");
-        fs::write(run.join("state.tsv"), "").expect("state");
-        refuses(&looped, &run.display().to_string());
-        // Another epic's says nothing of this one.
-        fs::write(run.join("epic"), "other/x#9\n").expect("epic");
-        looped.start();
+            let run = looped.scratch().join("implement-epic/a-app-1-Ab12Cd");
+            fs::create_dir_all(&run).expect("run");
+            fs::write(run.join("epic"), format!("{}\n", looped.epic)).expect("epic");
+            fs::write(run.join("state.tsv"), "").expect("state");
+            refuses(&looped, &run.display().to_string());
+            // Another epic's says nothing of this one.
+            fs::write(run.join("epic"), "other/x#9\n").expect("epic");
+            looped.start();
 
-        let looped = Loop::new(kind);
-        let old = ended(&looped, "tripwire");
-        let state = blocks::render_state_for(&DurableState::default(), 2);
-        let body = blocks::write_block("Plan.\n", "state", Some(&state)).expect("state");
-        set_body(&looped.world, looped.epic, &body);
-        let files = tree(&old);
-        let printed = looped.start();
-        assert_eq!(value(&printed, "loop"), looped.dir().display().to_string());
-        assert_eq!(tree(&old), files);
+            let looped = Loop::new(kind);
+            let old = ended(&looped, "tripwire");
+            let state = blocks::render_state_for(&DurableState::default(), 2);
+            let body = blocks::write_block("Plan.\n", "state", Some(&state)).expect("state");
+            set_body(&looped.world, looped.epic, &body);
+            let files = tree(&old);
+            let printed = looped.start();
+            assert_eq!(value(&printed, "loop"), looped.dir().display().to_string());
+            assert_eq!(tree(&old), files);
+        }
     }
 
     /// The new loop's own directory: pinned to 1, or a loop of protocol 2
@@ -296,57 +300,59 @@ mod old_epics_tests {
     /// `Parallel:` read the description again and refuse it.
     #[test]
     fn records_of_protocol_1_are_not_written_over() {
-        let kind = ForgeKind::GitHub;
-        let refused = protocol_1_refused("the epic's state block");
-        for late in [false, true] {
-            let looped = Loop::new(kind);
-            let id = value(&looped.start(), "id").to_owned();
-            let run = Run {
-                dir: looped.run(1, &id),
-            };
-            let table = StateTable::new(vec![Step::new("s1", StepKind::Issue, Some("acme/app#2"))]);
-            run.save_table(&table).expect("table");
-            let world = &looped.world;
-            let put = || {
-                if late {
-                    set_body(world, looped.epic, "Plan.\n");
-                    let edit = BodyEdit::Replace(old_body());
-                    world.forge.state().body_edits.push_back(edit);
-                } else {
-                    set_body(world, looped.epic, &old_body());
-                }
-            };
-            let left = |why: Result<(), String>| {
-                assert_eq!(why, Err(refused.clone()), "late {late}");
-                assert_eq!(world.forge.state().issues[looped.epic].body, old_body());
-            };
-            let transcripts = world.scratch().join("transcripts");
-            fs::create_dir_all(transcripts.join("subagents")).expect("transcripts");
-            put();
-            left(
-                block_on(checkpoint(
-                    world.dyn_forge(),
-                    &run,
-                    Some(&transcripts),
-                    false,
-                    false,
-                ))
-                .map(drop),
-            );
-            let entry = ["- a rule".to_owned()];
-            let project = "acme/app";
-            for change in [Change::Rule(&entry), Change::Parallel { project, n: 2 }] {
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            let refused = protocol_1_refused("the epic's state block");
+            for late in [false, true] {
+                let looped = Loop::new(kind);
+                let id = value(&looped.start(), "id").to_owned();
+                let run = Run {
+                    dir: looped.run(1, &id),
+                };
+                let table =
+                    StateTable::new(vec![Step::new("s1", StepKind::Issue, Some("acme/app#2"))]);
+                run.save_table(&table).expect("table");
+                let world = &looped.world;
+                let put = || {
+                    if late {
+                        set_body(world, looped.epic, "Plan.\n");
+                        let edit = BodyEdit::Replace(old_body());
+                        world.forge.state().body_edits.push_back(edit);
+                    } else {
+                        set_body(world, looped.epic, &old_body());
+                    }
+                };
+                let left = |why: Result<(), String>| {
+                    assert_eq!(why, Err(refused.clone()), "late {late}");
+                    assert_eq!(world.forge.state().issues[looped.epic].body, old_body());
+                };
+                let transcripts = world.scratch().join("transcripts");
+                fs::create_dir_all(transcripts.join("subagents")).expect("transcripts");
                 put();
                 left(
-                    block_on(write_change(
+                    block_on(checkpoint(
                         world.dyn_forge(),
-                        &world.pace,
-                        &Settings::default(),
-                        looped.epic,
-                        &change,
+                        &run,
+                        Some(&transcripts),
+                        false,
+                        false,
                     ))
                     .map(drop),
                 );
+                let entry = ["- a rule".to_owned()];
+                let project = "acme/app";
+                for change in [Change::Rule(&entry), Change::Parallel { project, n: 2 }] {
+                    put();
+                    left(
+                        block_on(write_change(
+                            world.dyn_forge(),
+                            &world.pace,
+                            &Settings::default(),
+                            looped.epic,
+                            &change,
+                        ))
+                        .map(drop),
+                    );
+                }
             }
         }
     }

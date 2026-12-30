@@ -850,3 +850,9 @@ mod tests {
 pub fn trial_one(names: &[String]) -> std::collections::BTreeMap<String, [u8; 7]> {
     names.iter().map(|name| (name.clone(), [1; 7])).collect()
 }
+
+/// A trial.
+#[must_use]
+pub fn trial_two(names: &[String]) -> std::collections::BTreeMap<String, [u8; 9]> {
+    names.iter().map(|name| (name.clone(), [1; 9])).collect()
+}

@@ -3,9 +3,6 @@
 //! back from every PR of the step; only the run's own account counts, and a
 //! fixed rule says which comment of a name counts. Round numbers are reserved
 //! under the step's round lock, so no number is given twice.
-//!
-//! Under protocol 1, `round`, `round-post` and `round-fetch` are version 58's,
-//! in `steps`.
 
 use super::{
     Outcome, RoundAdoptArgs, RoundArgs, RoundFetchArgs, RoundPostArgs, Run, Verb, all_file_names,

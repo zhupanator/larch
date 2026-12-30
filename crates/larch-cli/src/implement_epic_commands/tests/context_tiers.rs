@@ -28,15 +28,11 @@ mod context_tier_tests {
 
     const HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
 
-    /// A world whose run is of `protocol`, with step `s4` in `state`, its PR
+    /// A world with step `s4` in `state`, its PR
     /// and head recorded when `pr`.
-    fn world(kind: ForgeKind, protocol: u8, state: StepState, pr: bool) -> World {
+    fn world(kind: ForgeKind, state: StepState, pr: bool) -> World {
         let n = names(kind);
         let world = World::new(kind, n.epic);
-        world
-            .run
-            .write("protocol", &format!("{protocol}\n"))
-            .expect("protocol");
         let mut step = Step::new("s4", StepKind::Issue, Some(&format!("{}#5", n.app)));
         step.state = state;
         if pr {
@@ -131,7 +127,7 @@ mod context_tier_tests {
 
     /// Acceptance 1: the four readings around the limits, each logged once.
     fn three_tiers(kind: ForgeKind) {
-        let world = world(kind, 2, StepState::Doing, true);
+        let world = world(kind, StepState::Doing, true);
         let cases = [
             (149_999, "go-on"),
             (150_000, "fixer"),
@@ -179,7 +175,7 @@ mod context_tier_tests {
 
     #[test]
     fn a_fixer_limit_not_below_the_hand_back_limit_or_a_malformed_one_is_refused() {
-        let world = world(ForgeKind::GitHub, 2, StepState::Doing, true);
+        let world = world(ForgeKind::GitHub, StepState::Doing, true);
         let dir = one_owner(&world, "t", 1_000);
         set_test_var("LARCH_IMPLEMENT_EPIC_FIXER_CONTEXT", "250000");
         assert_eq!(
@@ -202,7 +198,7 @@ mod context_tier_tests {
 
     /// Acceptance 3: the newest owner, only the session agent's own, or none.
     fn finding_the_owner(kind: ForgeKind) {
-        let world = world(kind, 2, StepState::Doing, true);
+        let world = world(kind, StepState::Doing, true);
         // A session with no agent of its own: every owner counts.
         world
             .run
@@ -300,7 +296,7 @@ mod context_tier_tests {
     /// does not, and an unreadable transcript still waits.
     #[test]
     fn a_jobs_first_wait_prints_the_owners_context() {
-        let world = world(ForgeKind::GitHub, 2, StepState::Doing, true);
+        let world = world(ForgeKind::GitHub, StepState::Doing, true);
         let dir = one_owner(&world, "t", 1_000);
         let first = wait(&world.run, "ci", &dir);
         assert_eq!(first[0], "context go-on 1000 1 s4 own", "{first:?}");
@@ -408,7 +404,7 @@ mod context_tier_tests {
     /// `--set start_line`, a stale file ignored, and the reasons.
     fn successors(kind: ForgeKind) {
         let n = names(kind);
-        let world = world(kind, 2, StepState::Review, true);
+        let world = world(kind, StepState::Review, true);
         let dir = world.run.dir.join("steps/s4");
         let pr = format!("{}{}9", n.app, n.change);
         world.forge.add_project(n.app);
@@ -520,7 +516,7 @@ mod context_tier_tests {
                     ": continue at that round.",
                 ),
             ] {
-                let world = world(kind, 2, state, true);
+                let world = world(kind, state, true);
                 let prs = [9, 10].map(|number| format!("{}{}{number}", n.app, n.change));
                 let heads = ["c".repeat(40), "d".repeat(40)];
                 world.forge.add_project(n.app);
@@ -544,7 +540,7 @@ mod context_tier_tests {
 
     #[test]
     fn a_new_steps_first_owner_gives_no_reason_and_its_brief_makes_a_predecessor() {
-        let world = world(ForgeKind::GitHub, 2, StepState::Todo, false);
+        let world = world(ForgeKind::GitHub, StepState::Todo, false);
         let text = brief(&world, None, &[]).expect("first owner");
         assert_eq!(text, "s4 own: New step: start at the default branch.\n");
         assert_eq!(log(&world.run, "s4"), "");
@@ -559,7 +555,7 @@ mod context_tier_tests {
 
     #[test]
     fn an_implement_phase_with_no_pr_looks_for_one() {
-        let world = world(ForgeKind::GitHub, 2, StepState::Doing, false);
+        let world = world(ForgeKind::GitHub, StepState::Doing, false);
         keep(&world, "implement the parser");
         let text = brief(&world, Some("more"), &[]).expect("more");
         assert!(
@@ -572,9 +568,9 @@ mod context_tier_tests {
     /// line under protocol 2, refuses a bad size and protocol 1, and writes
     /// no brief when it refuses.
     #[test]
-    fn brief_size_opens_the_context_under_protocol_two() {
-        let sized = |protocol: u8, size: Option<&str>, context: Option<&str>| {
-            let world = world(ForgeKind::GitHub, protocol, StepState::Todo, false);
+    fn brief_size_opens_the_context() {
+        let sized = |size: Option<&str>, context: Option<&str>| {
+            let world = world(ForgeKind::GitHub, StepState::Todo, false);
             let template = world.scratch().join("owner.md");
             fs::write(&template, "Own\n{{context}}").expect("template");
             let context_file = context.map(|text| {
@@ -605,25 +601,20 @@ mod context_tier_tests {
             result
         };
         assert_eq!(
-            sized(2, Some("400 changed lines"), Some("parser first\n")),
+            sized(Some("400 changed lines"), Some("parser first\n")),
             Ok("Own\nsize: 400 changed lines\nparser first\n".to_owned())
         );
         assert_eq!(
-            sized(2, Some("400 changed lines"), None),
+            sized(Some("400 changed lines"), None),
             Ok("Own\nsize: 400 changed lines\n".to_owned())
         );
         assert_eq!(
-            sized(2, None, Some("parser first\n")),
+            sized(None, Some("parser first\n")),
             Ok("Own\nparser first\n".to_owned())
         );
         for bad in ["400\tlines", "400 | lines", "400\nlines", " "] {
-            assert!(sized(2, Some(bad), None).is_err(), "{bad:?}");
+            assert!(sized(Some(bad), None).is_err(), "{bad:?}");
         }
         // #9212: a run pinned to protocol 1 gets no brief at all.
-        let refused = sized(1, Some("400 changed lines"), None).expect_err("protocol 1");
-        assert!(
-            refused.starts_with("protocol 1 was removed in larch "),
-            "{refused}"
-        );
     }
 }

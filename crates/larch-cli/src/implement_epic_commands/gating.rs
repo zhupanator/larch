@@ -1,7 +1,6 @@
 //! The protocol-2 CI wait (#9146): the CI that gates the PR's head, CI
 //! started once where a configured head has none, patient reads, and full
 //! SHAs, and an end at a change that conflicts with its target (#9269).
-//! Protocol 1 keeps [`super::landing::ci_wait`].
 
 use super::{
     binding::Pace,

@@ -360,6 +360,26 @@ const LOST_PROFILES: &str = r#"lost="$(find . \( -path ./target -o -path ./.git 
         echo "started without LLVM_PROFILE_FILE, so not counted:"; echo "$lost"; exit 1
     }"#;
 
+/// Runs `$2` and on, the call that lists the tests, and then gives them the kept larch,
+/// `$1`, in place of the copy that Cargo has made once more. A larch that isn't the same
+/// byte for byte stays: the tests start the one of this build.
+const LIST_AND_KEEP: &str = r#"kept="$1"; shift; "$@"
+    now=target/llvm-cov-target/debug/larch
+    if cmp -s "$kept" "$now"; then ln -f "$kept" "$now.kept"; mv -f "$now.kept" "$now"; fi"#;
+
+/// Starts each new program that the build names in `$1` once, for its list of tests.
+/// macOS checks a program at its first start, 5 s for the largest, and one after another.
+/// So it does that while the rest compiles. The tests start the same programs again, so
+/// how a start ends here says nothing. The small programs are linked first.
+const FIRST_STARTS: &str = r#"started=" " ended=
+    while test -z "$ended"; do
+        sleep 0.2; ! grep -qs '^{"reason":"build-finished"' "$1" || ended=1
+        for new in $(sed -nE '/"test":true\},"features"|\/debug\/larch"/s/.*"executable":"([^"]+)","fresh":false\}$/\1/p' "$1" 2> /dev/null); do
+            case "$started" in *" $new "*) continue ;; esac
+            started="$started$new "; "$2" "$new" --list > /dev/null 2>&1 || true
+        done
+    done"#;
+
 /// A regular expression for what lies below a directory.
 fn below(directory: &str) -> String {
     let mut all = String::from("^");
@@ -376,18 +396,18 @@ fn below(directory: &str) -> String {
 ///
 /// On a Mac, Cargo removes `debug/larch` and copies it there again whenever it
 /// starts, also when nothing has changed. So whatever runs larch beside the
-/// tests gets a copy of its own. The copy replaces an old one by a new file,
-/// since macOS ends a program whose file was written over.
+/// tests has a file of its own. It is kept as long as Cargo's is the same byte for
+/// byte: macOS checks a new file for seconds at its first start. Another larch
+/// replaces it by a new file, since macOS ends a program whose file was written over.
 fn instrumented(places: &Places) -> Vec<Step> {
     let root = places.root;
     let larch = root.join("target/validate/built/larch");
     let larch = larch.display().to_string();
-    // The new file shares its blocks with the old one where the disk can do so.
     // Cargo names the programs of this build in `$2`, for the coverage report.
     let build = "cargo test --workspace --all-features --locked --no-run \
              \"$3\" \"$4\" --message-format=json-render-diagnostics > \"$2\"
-         mkdir -p \"${1%/*}\"; rm -f \"$1\"; built=target/llvm-cov-target/debug/larch
-         cp -c \"$built\" \"$1\" 2>/dev/null || cp \"$built\" \"$1\"";
+         mkdir -p \"${1%/*}\"; built=target/llvm-cov-target/debug/larch
+         cmp -s \"$built\" \"$1\" || ln -f \"$built\" \"$1\"";
     let plugin = places.request.join("plugin").display().to_string();
     let programs = places.request.join(BUILT).display().to_string();
     let report = places.request.join("lcov.info").display().to_string();
@@ -419,7 +439,8 @@ fn instrumented(places: &Places) -> Vec<Step> {
     };
     let [config, wrapper] = &own_compiler();
     let list = suite::list(None);
-    let list: Vec<&str> = list.iter().map(String::as_str).collect();
+    let mut kept = vec!["sh", "-ec", LIST_AND_KEEP, "list", &larch];
+    kept.extend(list.iter().map(String::as_str));
     let compile = in_parallel(
         "build",
         root,
@@ -447,6 +468,10 @@ fn instrumented(places: &Places) -> Vec<Step> {
             .after(&SCANS)
             .after(&FETCHES[..1])
             .after(&["old-profiles", "old-compiler-state"]),
+        // Beside the build, and no test waits for it.
+        Step::new("first-starts", root, &["sh", "-ec", FIRST_STARTS, "starts", &programs, RUNNER])
+            .with_env(&uncounted)
+            .after(&SCANS),
         counted("policy-scan", root, &["scripts/larch.sh", "lint", "all"])
             .with_env(&runtime)
             .after(&["build"]),
@@ -476,7 +501,7 @@ fn instrumented(places: &Places) -> Vec<Step> {
             "through_make -k -o test-prompt-text test-harnesses HARNESS_LARCH=\"$LARCH_BINARY\"",
         ),
         // It names the test programs, which then run in its place.
-        counted(TESTS, root, &list).of_kind(Kind::Lists)
+        counted(TESTS, root, &kept).of_kind(Kind::Lists)
         // Some tests depend on time, so nothing compiles beside them.
         .after(&["clippy", "build"]),
         Step::new(
@@ -505,7 +530,7 @@ fn instrumented(places: &Places) -> Vec<Step> {
             root,
             &[RUNNER, "--clean"],
         )
-        .after(&["shell-harnesses", "tests-and-doctests"]),
+        .after(&["shell-harnesses", "tests-and-doctests", "first-starts"]),
     ]
 }
 
@@ -687,6 +712,112 @@ esac
             assert_eq!(run("old-profiles", ""), Some(0));
             assert_eq!(profile.exists(), !goes, "{directory}");
         }
+    }
+
+    /// On a Mac each call of Cargo makes `debug/larch` a new file. The tests get the kept
+    /// one, and never another larch than Cargo's, whatever is planted there.
+    #[test]
+    fn the_tests_start_the_larch_of_this_build_in_a_file_that_stays() {
+        use std::os::unix::fs::MetadataExt as _;
+        let _alone = starts();
+        let home = tempfile::tempdir().expect("home");
+        let root = home.path();
+        let request = root.join("request");
+        let debug = root.join("target/llvm-cov-target/debug");
+        for new in [&request, &debug, &root.join("tools")] {
+            fs::create_dir_all(new).expect("directory");
+        }
+        let cargo = "#!/bin/sh\ncase \"$*\" in\n*show-env*) echo export LLVM_PROFILE_FILE=x ;;\n\
+             *) rm -f target/llvm-cov-target/debug/larch\n\
+             cp source target/llvm-cov-target/debug/larch ;;\nesac\n";
+        let tool = root.join("tools/cargo");
+        fs::write(&tool, cargo).expect("a cargo");
+        fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).expect("mode");
+        let path = std::env::var("PATH").expect("a path");
+        let path = format!("{}:{path}", root.join("tools").display());
+        let places = Places {
+            root,
+            request: &request,
+        };
+        let run = |name: &str| {
+            let mut steps = instrumented(&places).into_iter();
+            let step = steps.find(|step| step.name == name).expect("a step");
+            assert_eq!(ended(&step.with_env(&[pair("PATH", &path)])), Some(0));
+        };
+        let kept = root.join("target/validate/built/larch");
+        // What the tests start: its text, and whether it is the kept file.
+        let started = || {
+            let file = |path: &Path| fs::metadata(path).expect("a larch").ino();
+            let larch = debug.join("larch");
+            let text = fs::read_to_string(&larch).expect("larch");
+            (text, file(&larch) == file(&kept))
+        };
+        let source = |text: &str| fs::write(root.join("source"), text).expect("a source");
+
+        source("one");
+        run("build");
+        run(TESTS);
+        assert_eq!(started(), ("one".to_owned(), true));
+        let first = fs::metadata(&kept).expect("larch").ino();
+        run("build");
+        run(TESTS);
+        assert_eq!(started(), ("one".to_owned(), true));
+        assert_eq!(fs::metadata(&kept).expect("larch").ino(), first);
+        // Another larch, of the same size.
+        source("two");
+        run("build");
+        run(TESTS);
+        assert_eq!(started(), ("two".to_owned(), true));
+        // A stale one that was planted before the build, and one after it.
+        fs::remove_file(&kept).expect("removed");
+        fs::write(&kept, "old").expect("a stale larch");
+        run("build");
+        assert_eq!(fs::read_to_string(&kept).expect("larch"), "two");
+        fs::remove_file(&kept).expect("removed");
+        fs::write(&kept, "old").expect("a stale larch");
+        run(TESTS);
+        assert_eq!(started(), ("two".to_owned(), false));
+    }
+
+    #[test]
+    fn each_new_program_of_a_build_is_started_once_whatever_it_says() {
+        use std::fmt::Write as _;
+        let _alone = starts();
+        let home = tempfile::tempdir().expect("home");
+        let root = home.path();
+        let runner = root.join(RUNNER);
+        fs::create_dir_all(runner.parent().expect("parent")).expect("directory");
+        let script =
+            "#!/bin/sh\necho \"${1##*/} $2 ${LLVM_PROFILE_FILE##*/}\" >> started\nexit 1\n";
+        fs::write(&runner, script).expect("a runner");
+        fs::set_permissions(&runner, fs::Permissions::from_mode(0o755)).expect("mode");
+        let mut messages = String::new();
+        for (name, test, fresh) in [
+            ("out/small", true, false),
+            ("out/old", true, true),
+            ("debug/codex", false, false),
+            ("debug/larch", false, false),
+            ("out/large", true, false),
+        ] {
+            // In the words of Cargo.
+            let _ = writeln!(
+                messages,
+                r#"{{"reason":"compiler-artifact","target":{{"test":true}},"profile":{{"overflow_checks":true,"test":{test}}},"features":[],"filenames":["/t/{name}"],"executable":"/t/{name}","fresh":{fresh}}}"#
+            );
+        }
+        let places = Places {
+            root,
+            request: root,
+        };
+        // A failed build ends it too.
+        messages += r#"{"reason":"build-finished","success":false}"#;
+        fs::write(root.join(BUILT), messages).expect("messages");
+        let mut steps = instrumented(&places).into_iter();
+        let step = steps.find(|step| step.name == "first-starts");
+        assert_eq!(ended(&step.expect("a step")), Some(0));
+        let started = fs::read_to_string(root.join("started")).expect("starts");
+        let line = |name: &str| format!("{name} --list uncounted-%4m.profraw\n");
+        assert_eq!(started, ["small", "larch", "large"].map(line).concat());
     }
 
     /// A build that fails with the threads passes without them, and one that fails
@@ -889,6 +1020,7 @@ esac
             ("test-homes", "tests-and-doctests"),
             // Some harnesses have a home there too.
             ("test-homes", "shell-harnesses"),
+            ("test-homes", "first-starts"),
         ] {
             assert!(before(&steps, name).contains(needs), "{name}: {needs}");
         }

@@ -313,8 +313,10 @@ impl Worktree {
     }
 }
 
-/// Copy a folder with its dates: as one clone where the file system can, which
-/// costs a small part of what single files cost. `to` must not be there. A
+/// Copy a folder with its dates to `to`, which must not be there.
+///
+/// It is one clone where the file system can, which costs a small part of what
+/// single files cost. A
 /// repository's index then knows the files of `from`, not the copies.
 ///
 /// # Errors

@@ -2000,7 +2000,7 @@ jobs:
         run: |
           set -euo pipefail
           CLAUDE_PLUGIN_ROOT="$GITHUB_WORKSPACE" LARCH_BINARY="$GITHUB_WORKSPACE/target/debug/larch" \
-            "$GITHUB_WORKSPACE/scripts/larch.sh" checks contains-pins
+            "$GITHUB_WORKSPACE/scripts/larch.sh" checks contains-pins --every-pin
 
   # Dedicated gitleaks gate — runs two sequential scans: (1) working-tree
   # scan (`--no-git`; formerly run inside the `lint` pre-commit hook, moved

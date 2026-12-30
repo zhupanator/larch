@@ -198,8 +198,8 @@ echo "=== design-step3-review.sh wrapper sources result env ==="
 D_WRAPPER="$TMP/wrapper-rc0"
 mkdir -p "$D_WRAPPER"
 _wrapper_out=$(invoke_step3_review_wrapper "$D_WRAPPER" $'LOOP_STATUS=complete\nTALLY_PLAN_REVIEW_STATUS=ok\nREVIEW_ROUND_COUNT=1\n' 'LOOP_STATUS=panel-failed' 0)
-if printf '%s\n' "$_wrapper_out" | grep -Fq 'LOOP_STATUS=complete' \
-  && printf '%s\n' "$_wrapper_out" | grep -Fq 'BGJOB_RC=0'; then
+if grep -Fq 'LOOP_STATUS=complete' <<< "$_wrapper_out" \
+  && grep -Fq 'BGJOB_RC=0' <<< "$_wrapper_out"; then
     pass 'wrapper emits file-first handoff KVs'
 else
     fail "wrapper handoff missing expected KVs: $_wrapper_out"
@@ -210,7 +210,7 @@ D_REATTACH="$TMP/completed-reattach"
 mkdir -p "$D_REATTACH/.completed"
 : >"$D_REATTACH/.completed/step-3"
 _reattach_out=$(invoke_step3_review_wrapper "$D_REATTACH" $'NEXT_ACTION=step3b\nLOOP_STATUS=complete\n' '' 0)
-if printf '%s\n' "$_reattach_out" | grep -Fq 'LOOP_STATUS=complete' \
+if grep -Fq 'LOOP_STATUS=complete' <<< "$_reattach_out" \
   && [[ -f "$D_REATTACH/.completed/step-3" ]]; then
     pass 'completed reattach leaves the Step 3 completion marker intact'
 else
@@ -222,7 +222,7 @@ D_WRAPPER_START="$TMP/wrapper-starting-round"
 mkdir -p "$D_WRAPPER_START"
 _wrapper_start_out=$(invoke_step3_review_wrapper "$D_WRAPPER_START" $'LOOP_STATUS=complete\nTALLY_PLAN_REVIEW_STATUS=ok\n' '' 0 2)
 if [[ "$(cat "$D_WRAPPER_START/review-round-count.txt" 2>/dev/null || true)" == "2" ]] \
-  && printf '%s\n' "$_wrapper_start_out" | grep -Fq 'LOOP_STATUS=complete'; then
+  && grep -Fq 'LOOP_STATUS=complete' <<< "$_wrapper_start_out"; then
     pass 'wrapper forwards --starting-round'
 else
     fail "wrapper did not forward --starting-round (out=$_wrapper_start_out count=$(cat "$D_WRAPPER_START/review-round-count.txt" 2>/dev/null || true))"
@@ -236,7 +236,7 @@ _wrapper_fail_rc=0
 _wrapper_fail_out=$(invoke_step3_review_wrapper "$D_WRAPPER_FAIL" '' $'STEP3_REVIEW_LOOP_STATUS=postplan-failed\nPOSTPLAN_RC=1\nLOOP_STATUS=postplan-failed\n' 0) || _wrapper_fail_rc=$?
 set -e
 if [[ "$_wrapper_fail_rc" -ne 2 ]] \
-  && printf '%s\n' "$_wrapper_fail_out" | grep -Eq '^(STEP3_REVIEW_LOOP_STATUS|LOOP_STATUS)='; then
+  && grep -Eq '^(STEP3_REVIEW_LOOP_STATUS|LOOP_STATUS)=' <<< "$_wrapper_fail_out"; then
     pass 'wrapper exercises real plan-review launcher path'
 else
     fail "wrapper expected real launcher KV output (rc=$_wrapper_fail_rc out=$_wrapper_fail_out)"
@@ -246,7 +246,7 @@ echo "=== rc=0 sources result env via wrapper ==="
 D1="$TMP/rc0-file"
 mkdir -p "$D1"
 _wrapper_rc0_out=$(invoke_step3_review_wrapper "$D1" $'LOOP_STATUS=complete\nTALLY_PLAN_REVIEW_STATUS=ok\nREVIEW_ROUND_COUNT=1\n' 'LOOP_STATUS=panel-failed' 0)
-if printf '%s\n' "$_wrapper_rc0_out" | grep -Fq 'LOOP_STATUS=complete'; then
+if grep -Fq 'LOOP_STATUS=complete' <<< "$_wrapper_rc0_out"; then
     pass 'rc=0 file-first LOOP_STATUS via wrapper'
 else
     fail "rc=0 wrapper expected complete got $_wrapper_rc0_out"
@@ -403,24 +403,24 @@ echo "=== WARN= suppressed in display pass, replayed once in parse ==="
 D_WARN="$TMP/warn-dedup"
 mkdir -p "$D_WARN"
 _disp_only=$(DISPLAY_ONLY=1 apply_step3_handoff "$D_WARN" $'WARN=some-warning\nLOOP_STATUS=complete\n' 0)
-if printf '%s\n' "$_disp_only" | command grep -Fq 'WARN='; then
+if grep -Fq 'WARN=' <<< "$_disp_only"; then
     fail 'WARN= should be suppressed from display pass output'
 else
     pass 'WARN= suppressed in display pass'
 fi
-if printf '%s\n' "$_disp_only" | command grep -Fq 'LOOP_STATUS='; then
+if grep -Fq 'LOOP_STATUS=' <<< "$_disp_only"; then
     fail 'LOOP_STATUS= should be suppressed from display pass output'
 else
     pass 'LOOP_STATUS= suppressed from display pass'
 fi
 _warn_handoff_out=$(apply_step3_handoff "$D_WARN" $'WARN=some-warning\nLOOP_STATUS=complete\n' 0; printf 'LOOP_STATUS_END=%s\n' "${LOOP_STATUS:-}")
-_warn_count=$(printf '%s\n' "$_warn_handoff_out" | command grep -c '^WARN=' || true)
+_warn_count=$(command grep -c '^WARN=' <<< "$_warn_handoff_out" || true)
 if [[ "$_warn_count" -eq 1 ]]; then
     pass 'WARN= replayed exactly once in parse pass'
 else
     fail "WARN= should appear exactly once in full handoff output; got $_warn_count"
 fi
-if printf '%s\n' "$_warn_handoff_out" | command grep -Fq 'WARN=some-warning'; then
+if grep -Fq 'WARN=some-warning' <<< "$_warn_handoff_out"; then
     pass 'WARN=some-warning value preserved in parse replay'
 else
     fail 'WARN=some-warning missing from parse replay output'
@@ -430,7 +430,7 @@ echo "=== non-KV breadcrumb printed in display pass ==="
 D_DISP="$TMP/display-pass"
 mkdir -p "$D_DISP"
 _disp2_out=$(apply_step3_handoff "$D_DISP" $'**⚠ cap-reached breadcrumb**\nLOOP_STATUS=cap-reached\n' 0; printf 'LOOP_STATUS_END=%s\n' "${LOOP_STATUS:-}")
-if printf '%s\n' "$_disp2_out" | command grep -Fq '**⚠ cap-reached breadcrumb**'; then
+if grep -Fq '**⚠ cap-reached breadcrumb**' <<< "$_disp2_out"; then
     pass 'non-KV breadcrumb printed in display pass'
 else
     fail 'non-KV breadcrumb should appear in display pass'

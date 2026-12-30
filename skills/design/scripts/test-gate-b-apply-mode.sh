@@ -328,7 +328,7 @@ write_run_params "$D_APPROVE/run-params.json" true
 [[ "$(gate_b_mode "$D_APPROVE/run-params.json")" == explicit-prompt ]] || fail '--per-round-approval should restore explicit prompt'
 
 "$LARCH" design render-gate --gate B --accepted-count 3 --approve-requested false \
-  | grep -Fq 'AUTO_APPLY_MESSAGE=ℹ 3.5: Gate B — auto-applying 3 accepted finding(s)' \
+  | grep -F 'AUTO_APPLY_MESSAGE=ℹ 3.5: Gate B — auto-applying 3 accepted finding(s)' > /dev/null \
   || fail 'render-gate missing default auto-apply breadcrumb'
 grep -Fq 'scripts/larch.sh design render-gate --gate B --accepted-count "$N" --approve-requested false' "$APPROVAL_GATES" \
   || fail 'approval-gates missing default auto-apply renderer delegation'

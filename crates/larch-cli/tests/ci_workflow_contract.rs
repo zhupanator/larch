@@ -2834,16 +2834,22 @@ fn main_from_nothing_checks_the_plain_larch_too() {
             "            --tag \"v$version\" --source-commit \"$GITHUB_SHA\" --verify-checkout\n",
         ],
     );
-    // Both jobs that the end of the run waits for install Rust beside their fetches.
+    // Both jobs that the end of the run waits for install Rust beside their fetches,
+    // which may not call it.
     let toolchain = "      - uses: ./.github/actions/rust-toolchain\n        with:\n          step: ";
-    for first in [
-        format!("{toolchain}wait\n      - name: Build larch\n"),
-        format!("{toolchain}wait\n      - name: Require the larch that this run built from this commit\n"),
+    for (id, first) in [
+        ("build", "Build larch"),
+        ("checks", "Require the larch that this run built from this commit"),
     ] {
-        assert_eq!(plain.matches(&first).count(), 1, "{first}");
+        let job = section(&plain, &format!("\n  {id}:"));
+        let (setup, _) = job
+            .split_once(&format!("{toolchain}wait\n      - name: {first}\n"))
+            .expect(id);
+        let (_, beside) = setup
+            .split_once(&format!("persist-credentials: false\n{toolchain}start\n"))
+            .expect(id);
+        assert!(!beside.contains(" run: "), "{id}: {beside}");
     }
-    let started = format!("          persist-credentials: false\n{toolchain}start\n");
-    assert_eq!(plain.matches(&started).count(), 2);
     let generated = "        if: ${{ !cancelled() && steps.larch.outcome == 'success' && matrix.part == 'generated' }}\n";
     assert_eq!(plain.matches(generated).count(), 2);
     assert_eq!(plain.matches(" if:").count(), 4);

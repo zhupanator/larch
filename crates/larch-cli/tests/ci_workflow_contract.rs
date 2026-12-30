@@ -3192,7 +3192,10 @@ fn codeql_scans_each_merge_and_no_pull_request() {
             /tmp/codeql-target
           key: ${{ steps.main-cache-keys.outputs.codeql-rust-deps }}
 ";
-    let checks = checks.strip_suffix(save).expect("the save, after all checks");
+    let (checks, rest) = checks
+        .split_once(save)
+        .expect("the save, after all checks");
+    assert!(rest.trim_start().starts_with("# A scan with findings is green"));
     assert!(!checks.contains("uses: ") && !checks.contains("continue-on-error"));
     assert_eq!(checks.matches("        if: ").count(), 1);
     // The whole job, so that no setting of the scan changes unseen.

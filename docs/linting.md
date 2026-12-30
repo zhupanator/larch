@@ -186,8 +186,8 @@ There are four pre-commit-driven paths:
 
 `.github/workflows/requirements-lint.txt` pins the pre-commit environment used
 by CI lint jobs. That utility environment does not run or test larch runtime
-code. `agent-sync` restores the
-trusted Cargo-input and lint-dependency caches, then runs `make agent-sync`.
+code. `agent-sync` runs `make agent-sync` with the `larch` that the run has built
+of its commit for the Rust tests, and `contains-pins` uses the same one.
 
 ## Validation on the Mac
 
@@ -205,16 +205,18 @@ When adding a new pre-commit hook, decide explicitly whether `lint`, the dedicat
 
 ## CI sharding of `test-harnesses`
 
-`make test-harnesses` remains the local umbrella target and runs every regression harness wired into the `test-harnesses-N` shards; the `Makefile` is the source of truth. CI fans the same inventory out across two parallel matrix cells named `test-harnesses (1)` and `test-harnesses (2)`, each invoking `make test-harnesses-N`.
+`make test-harnesses` remains the local umbrella target and runs every regression harness wired into the `test-harnesses-N` shards; the `Makefile` is the source of truth. CI runs `make test-harnesses-N` in one matrix cell a shard, named `test-harnesses (N)`. Today there is one, `test-harnesses (1)`: with a built `larch` all harnesses together take seconds.
 
-The shard lists live directly in `Makefile`. Harness shards contain only **direct Bash leaves** and `test-prompt-text`: recipe-bearing `test-*` targets whose complete recipe is Bash-harness work, plus valid non-`test-*` `*-bash-harness` leaves such as `write-final-report-bash-harness`. Cargo-focused Make targets remain available for local debugging, while the `rust-full-shards` jobs own their required full-workspace nextest coverage; see [Bash-shard Cargo target ownership](rust-testing.md#bash-shard-cargo-target-ownership). Public aggregates and language-specific leaves stay outside the shards. The skill-structure aliases invoke the Rust `skill-structure` rule and likewise remain standalone. `make test-oos-disposition-gate` now runs only the thin-wrapper delegation smoke; OOS gate and checkpoint behavior is Rust-owned by `crates/larch-cli/src/oos_commands.rs` and `crates/larch-core/src/issue/oos_disposition.rs`, with full-workspace coverage in the `rust-full-shards` jobs. Rebalance shards by measured CI timing with `/rebalance-tests --kind harness` (see Refreshing shard balance below). New Bash leaves must be assigned to exactly one `test-harnesses-N:` prerequisite list; `make test-harness-shards-coverage` checks for missing, orphaned, non-leaf, duplicated, or non-standard entries. The matrix uses `fail-fast: false`, so both shards finish even after one fails. This spends more CI minutes but preserves complete diagnostics.
+The shard lists live directly in `Makefile`. Harness shards contain only **direct Bash leaves** and `test-prompt-text`: recipe-bearing `test-*` targets whose complete recipe is Bash-harness work, plus valid non-`test-*` `*-bash-harness` leaves such as `write-final-report-bash-harness`. Cargo-focused Make targets remain available for local debugging, while the `rust-full-shards` jobs own their required full-workspace nextest coverage; see [Bash-shard Cargo target ownership](rust-testing.md#bash-shard-cargo-target-ownership). Public aggregates and language-specific leaves stay outside the shards. The skill-structure aliases invoke the Rust `skill-structure` rule and likewise remain standalone. `make test-oos-disposition-gate` now runs only the thin-wrapper delegation smoke; OOS gate and checkpoint behavior is Rust-owned by `crates/larch-cli/src/oos_commands.rs` and `crates/larch-core/src/issue/oos_disposition.rs`, with full-workspace coverage in the `rust-full-shards` jobs. Rebalance shards by measured CI timing with `/rebalance-tests --kind harness` (see Refreshing shard balance below). New Bash leaves must be assigned to exactly one `test-harnesses-N:` prerequisite list; `make test-harness-shards-coverage` checks for missing, orphaned, non-leaf, duplicated, or non-standard entries. CI calls `make --keep-going`, so the other harnesses run even after one fails.
 
-Local ordering changed: under `make test-harnesses` and therefore `make lint`, harnesses execute in shard order (`test-harnesses-1`, then `test-harnesses-2`), not in the old single prerequisite-list order. Direct `make test-X` invocations are unchanged. CI shards run on separate VMs; local `make -j20 test-harnesses` can run shard targets concurrently, so fixed `/tmp` paths in individual harnesses remain a local-parallelism limitation even though the CI split is isolated.
+Local `make -j20 test-harnesses` can run harnesses concurrently, so fixed `/tmp` paths in individual harnesses are a local-parallelism limitation.
 
-The workflow has exactly two non-empty cells. The Rust-hook leg stays isolated
-for focused failure diagnosis, while the other leg owns every remaining direct
-Bash leaf. Rebalance only when complete `larch ci-timing harness` evidence
-shows material, non-local imbalance.
+The job compiles nothing. It takes `larch` and the test program of `larch-lint`
+from the test builds that every run makes of its commit (see
+[Rust testing](rust-testing.md)), puts `larch` at `target/debug/larch`, where
+some harnesses look for it, and passes `-o build-larch-cli`. `test-prompt-text`
+gets the test program through `CARGO_TEXT_TESTS`. Add a second shard only when
+complete `larch ci-timing harness` evidence shows that one takes too long.
 
 ### Refreshing shard balance
 
@@ -368,10 +370,10 @@ avoid paying the pre-commit environment-install cost twice.
 
 ### Changing the shard count (lockstep edit)
 
-The shard count today is `2`, hard-coded in two places (the partition guard is shard-count-agnostic — it discovers `test-harnesses-N:` rules by parsing the Makefile):
+The shard count today is `1`, hard-coded in two places (the partition guard is shard-count-agnostic — it discovers `test-harnesses-N:` rules by parsing the Makefile):
 
-1. `Makefile` — two `test-harnesses-N:` shard targets and the umbrella `test-harnesses:` aggregating them.
-2. `.github/workflows/ci.yaml` — the matrix `shard: [1, 2]` strategy on the `test-harnesses` job.
+1. `Makefile` — the `test-harnesses-N:` shard targets and the umbrella `test-harnesses:` aggregating them.
+2. `.github/workflows/ci.yaml` — the matrix `shard: [1]` strategy on the `test-harnesses` job.
 
 `crates/larch-lint/tests/harness_shards.rs` does NOT need editing on a shard-count change: it reads the active `test-harnesses-N:` rules from the Makefile and expects the umbrella target to list exactly those.
 

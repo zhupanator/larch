@@ -8,6 +8,10 @@ inputs:
   fetched:
     description: The outcome of the caller's own fetch, which has a time limit. A step in here can't have one.
     required: true
+  toolchain:
+    description: Whether to install Rust and the test tools as well. A job that only starts larch needs neither.
+    required: false
+    default: "true"
 
 runs:
   using: composite
@@ -27,12 +31,16 @@ runs:
     - name: Unpack the Rust test programs
       env:
         PROGRAMS: ${{ inputs.programs }}
+        TOOLCHAIN: ${{ inputs.toolchain }}
       shell: bash
       run: |
         set -euo pipefail
         # Some tests start Cargo or rustc.
-        rustc --version &
-        toolchain=$!
+        toolchain=
+        if [ "$TOOLCHAIN" != false ]; then
+          rustc --version &
+          toolchain=$!
+        fi
         source="$RUNNER_TEMP/rust-test-programs"
         target="$GITHUB_WORKSPACE/target/llvm-cov-target"
         mkdir -p "$target" "$HOME/.cargo/bin"
@@ -53,8 +61,10 @@ runs:
           cmp "$RUNNER_TEMP/$part-cargo.json" "$RUNNER_TEMP/${parts[0]}-cargo.json"
           binaries+=("$RUNNER_TEMP/$part-binaries.json")
         done
-        wait "$toolchain"
-        tar --zstd -xf "$source/${parts[0]}.tools.tar.zst" -C "$HOME/.cargo/bin"
+        if [ -n "$toolchain" ]; then
+          wait "$toolchain"
+          tar --zstd -xf "$source/${parts[0]}.tools.tar.zst" -C "$HOME/.cargo/bin"
+        fi
         cp "$RUNNER_TEMP/${parts[0]}-cargo.json" "$target/nextest/cargo-metadata.json"
         # One list of test programs for nextest, so that a shard is one hash
         # partition of all tests, however many archives there are.

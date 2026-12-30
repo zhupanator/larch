@@ -91,11 +91,10 @@ missing or older cache costs time and skips no check. CI stops a stalled cache
 download after two minutes and deletes a partly extracted dependency cache
 before it compiles.
 
-The `agent-sync`, `contains-pins`, and `test-harnesses` jobs restore
-the lint-dependency class read-only. All but `contains-pins` also look up the
-Cargo-input class. They use the producer's non-incremental, no-debug Cargo
-profile and then build or run the current checkout; no restored workspace
-executable is trusted. These consumers have no cache save step.
+The `agent-sync`, `contains-pins`, and `test-harnesses` jobs restore no cache
+and compile nothing. They run the `larch` that the same run built of the same
+commit, which `rust-test-programs` checks by commit and checksum. When that
+build did not succeed, they fail.
 
 The trusted publisher's `main-cache-merge-group-source` job uses the same
 exact, read-only Cargo-input and lint-dependency restores before it invokes the

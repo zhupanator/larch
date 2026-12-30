@@ -1525,7 +1525,6 @@ jobs:
           LLVM_PROFILE_FILE="$target/larch-0.profraw" "$target/debug/larch" --version
           cat > "$RUNNER_TEMP/llvm-cov" <<'SCRIPT'
           #!/bin/bash
-          pwd -P > "$KIT/folder"
           printf '%s\n' "$@" > "$KIT/arguments"
           exec "$REAL_LLVM_COV" "$@"
           SCRIPT
@@ -1533,15 +1532,15 @@ jobs:
           LLVM_COV="$RUNNER_TEMP/llvm-cov" LLVM_PROFDATA="$tools/llvm-profdata" \
             cargo llvm-cov report --ignore-filename-regex "$RUST_COVERAGE_IGNORE_REGEX" \
             --lcov --output-path "$RUNNER_TEMP/whole.info"
-          sed -n 1,12p "$KIT/folder" "$KIT/arguments"
-          test "$(< "$KIT/folder")" = "$(cd "$target" && pwd -P)"
           grep -qxF -- "-instr-profile=$target/larch.profdata" "$KIT/arguments"
           awk 'object { print; object = 0 } $0 == "-object" { object = 1 }' "$KIT/arguments" > "$KIT/objects"
           test -s "$KIT/objects"
+          # Paths from here, which the last job uses in the same way.
+          if grep -v '^target/llvm-cov-target/' "$KIT/objects"; then exit 1; fi
           while IFS= read -r object; do
             mkdir -p "$KIT/programs/$(dirname "$object")"
             "$tools/llvm-objcopy" --only-section=__llvm_covfun --only-section=__llvm_covmap \
-              --only-section=__llvm_prf_names "$target/$object" "$KIT/programs/$object"
+              --only-section=__llvm_prf_names "$object" "$KIT/programs/$object"
           done < "$KIT/objects"
           cp "$tools/llvm-cov" "$tools/llvm-profdata" "$KIT/bin/"
           ldd "$tools/llvm-cov" "$tools/llvm-profdata" | awk '$1 ~ /^libLLVM/ { print $3 }' | sort -u > "$RUNNER_TEMP/libraries"

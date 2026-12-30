@@ -6500,8 +6500,6 @@ pub(super) mod review_cli_tests {
         let setup = setup(kind);
         let clone = setup.clone();
         let pr = setup.prs[0].clone();
-        let mut args = setup.args(&clone, "review", "1");
-        args.post = Some(pr.clone());
         let first = one_turn_total("review", "1", 1);
         setup.prepare_codex(true);
 
@@ -7861,8 +7859,13 @@ pub(super) mod review_cli_tests {
 
             // A key that is the session's own id: no call, no row, no post.
             args.round = Some("3".to_owned());
-            let state = || (setup.rows(), setup.bodies(&setup.prs[0]));
+            let started = setup.record.with_extension("started");
+            let state = || {
+                let started = fs::read_to_string(&started).expect("the calls started");
+                (started, setup.rows(), setup.bodies(&setup.prs[0]))
+            };
             let before = state();
+            assert_eq!(before.0.lines().count(), 2, "{}", before.0);
             let refused = try_call(&setup.world, &setup.programs, THREAD, &args);
             assert_eq!(
                 refused.expect_err("refused"),

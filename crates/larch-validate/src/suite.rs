@@ -50,7 +50,7 @@ pub fn list(packages: Option<&[&str]>) -> Vec<String> {
 /// time, and one with a single test takes one. The step ends with the longest wait, so
 /// one that takes long stands early, however little it computes. A name that no longer
 /// fits, or a new long program that isn't here, costs time and nothing else.
-const NEEDS: [(&str, u32); 15] = [
+const NEEDS: [(&str, u32); 19] = [
     ("larch-cli/larch_cli", 8),
     ("larch-cli/integration", 8),
     ("larch-validate/larch_validate", 1),
@@ -66,6 +66,11 @@ const NEEDS: [(&str, u32); 15] = [
     ("larch-test-support/in_process_fixtures", 1),
     ("larch-unit-test-starts/guard", 2),
     ("larch-core/larch_core", 4),
+    // The longest of the small ones, so that none of them runs alone at the end.
+    ("larch-core/integration", 4),
+    ("larch-unit-test-starts/names", 4),
+    ("larch-lint/larch_lint", 4),
+    ("larch-test-support/vendor_process", 4),
 ];
 
 /// What a program takes that is not in `NEEDS`.

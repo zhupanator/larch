@@ -533,8 +533,6 @@ async fn acquire_v58(
                 ),
             )?;
         }
-        #[cfg(test)]
-        rest_in_test();
         pace.sleep(limits::LOCK_POLL_SECONDS).await;
     }
     Ok(())
@@ -566,19 +564,6 @@ pub fn set_test_stop(stop: Option<std::sync::Arc<std::sync::Mutex<Option<&'stati
 #[cfg(test)]
 pub fn set_test_poll_millis(millis: u64) {
     TEST_POLL_MILLIS.with(|slot| slot.set(millis));
-}
-
-/// Take the real time of one lock poll. A fake clock takes none, so a landing that
-/// waits for another thread would look for the lock thousands of times without it.
-#[cfg(test)]
-fn rest_in_test() {
-    let mut millis = TEST_POLL_MILLIS.with(std::cell::Cell::get);
-    if TEST_ENDLESS_QUEUE.with(std::cell::Cell::get) {
-        millis = millis.max(1);
-    }
-    if millis > 0 {
-        std::thread::sleep(std::time::Duration::from_millis(millis));
-    }
 }
 
 /// Let this thread's landings wait for a lock without a limit: a fake clock
@@ -700,7 +685,10 @@ impl Stops {
     async fn pause(&mut self, pace: &Pace, seconds: u64) -> Option<&'static str> {
         #[cfg(test)]
         {
-            rest_in_test();
+            let millis = TEST_POLL_MILLIS.with(std::cell::Cell::get);
+            if millis > 0 {
+                std::thread::sleep(std::time::Duration::from_millis(millis));
+            }
             if let Self::Test(stop) = self {
                 pace.sleep(seconds).await;
                 return *stop

@@ -605,8 +605,8 @@ test that makes thousands of them delays all others. In a pull request each shar
 these calls in every unit test (`crates/larch-unit-test-starts/src/files.c`), and
 `heavy-tests` compares the counts with the marks. A test without a line there
 
-- fails the shard above 4,000 opens or 2,000 changes. Changes are files and folders
-  created, renamed, linked or removed.
+- fails the shard above 4,000 opens or 2,000 changes. Changes are the calls
+  that ask to create, rename, link or remove a file or folder, also those that fail.
 - is named in a warning above 3,000 opens, 1,500 changes or 2.2 s of processor time.
 
 Give such a test the state that it needs in place of the steps that lead there, or
@@ -619,7 +619,7 @@ see:
 
 - a test that computes for long and opens little, except by the warning;
 - calls that `rustix` makes on Linux, which don't go through the C library;
-- calls of other programs, and of a test that runs itself again without its environment.
+- calls and processor time of other programs, and of a test that runs itself again without its environment.
 
 ### One process for many tests
 

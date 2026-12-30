@@ -91,9 +91,9 @@ CHANGE(rmdir, (path a), (a), path)
 CHANGE(mkdir, (path a, mode_t m), (a, m), path, mode_t)
 CHANGE(mkdirat, (int x, path a, mode_t m), (x, a, m), int, path, mode_t)
 
-static long milliseconds(int who) {
+static long milliseconds(void) {
   struct rusage used;
-  if (getrusage(who, &used)) return 0;
+  if (getrusage(RUSAGE_SELF, &used)) return 0;
   return (used.ru_utime.tv_sec + used.ru_stime.tv_sec) * 1000L + (used.ru_utime.tv_usec + used.ru_stime.tv_usec) / 1000;
 }
 
@@ -102,17 +102,20 @@ static void tell(void) {
   if (getpid() != process || !file || !test) return;
   char line[1024];
   unsigned open_calls = atomic_load(&opens), change_calls = atomic_load(&changes);
-  int length = snprintf(line, sizeof line, "%s\t%u\t%u\t%ld\n", test, open_calls, change_calls, milliseconds(RUSAGE_SELF) + milliseconds(RUSAGE_CHILDREN));
+  int length = snprintf(line, sizeof line, "%s\t%u\t%u\t%ld\n", test, open_calls, change_calls, milliseconds());
   int to = open(file, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0600);
-  // One write, so that the lines of processes that end together stay whole. The step
-  // that reads them finds a line that is missing.
-  if (to < 0 || length < 0 || length >= (int)sizeof line || write(to, line, (size_t)length) != length) perror("larch: the file calls of this test");
-  if (to >= 0) close(to);
+  // One write, so that the lines of processes that end together stay whole. Nobody would
+  // miss the line of a test that ran itself again, so a line that is lost fails it.
+  if (to < 0 || length < 0 || length >= (int)sizeof line || write(to, line, (size_t)length) != length) {
+    perror("larch: can't write the file calls of this test");
+    _exit(101);
+  }
+  close(to);
 }
 
 __attribute__((constructor)) static void start(void) {
   const char *program = getenv("NEXTEST_BINARY_ID");
   if (!getenv("LARCH_FILE_COUNTS") || !program || strcmp(program, "larch-cli::bin/larch")) return;
   process = getpid();
-  atexit(tell);
+  if (atexit(tell)) abort();
 }

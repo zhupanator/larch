@@ -480,7 +480,7 @@ fn the_checks_that_run_the_built_larch_fail_without_it() {
             "contains-pins",
             &["integration"][..],
             "llvm-cov-target/debug/larch",
-            "        run: scripts/larch.sh checks contains-pins\n",
+            "        run: scripts/larch.sh checks contains-pins --every-pin\n",
         ),
         (
             "agent-sync",

@@ -921,33 +921,67 @@ fn clippy_checks_again_from_nothing_after_a_failure() {
     assert_eq!(seen, ["0"]);
 }
 
+/// Runs a wrapper of `root` as Cargo does, with `program` for the compiler, and gives
+/// the identity that the crate gets. `hash` is what Cargo makes from the version,
+/// among other things.
+fn crate_identity(
+    root: &Path,
+    (wrapper, incremental): (&str, &str),
+    program: &str,
+    arguments: &str,
+    hash: &str,
+) -> Option<String> {
+    let path = std::env::var_os("PATH").expect("PATH");
+    let paths = std::iter::once(root.join("bin")).chain(std::env::split_paths(&path));
+    let library = format!("metadata=/deps/{hash}/out/libmetadata-{hash}.rmeta");
+    let output = isolated("bash", root)
+        .arg(root.join(wrapper))
+        .arg(root.join("bin").join(program))
+        .args(arguments.split(' '))
+        .args(["-C", &format!("metadata={hash}")])
+        .args(["-C", &format!("extra-filename=-{hash}")])
+        .args(["--extern", &library])
+        .env("PATH", std::env::join_paths(paths).expect("PATH"))
+        .env("CARGO_INCREMENTAL", incremental)
+        .output()
+        .expect("run the wrapper");
+    if !output.status.success() {
+        return None;
+    }
+    let output = String::from_utf8(output.stdout).expect("text");
+    // Cargo looks for the files under the names that it chose.
+    assert!(output.contains(&format!("\nextra-filename=-{hash}\n")));
+    assert!(output.contains(&format!("\n{library}\n")));
+    let (_, identity) = output.split_once("\n-C\nmetadata=").expect("metadata");
+    Some(identity.lines().next().expect("identity").to_owned())
+}
+
 /// A release changes only larch's version. Cargo's hashes follow it, and rustc would
 /// find nothing under the names that it gives its memory of each crate.
 #[test]
 fn a_crate_keeps_its_identity_when_only_its_version_changes() {
     let root = tempfile::tempdir().expect("directory");
-    let bin = root.path().join("bin");
+    let root = root.path();
+    let bin = root.join("bin");
     fs::create_dir(&bin).expect("bin");
-    let driver = bin.join("clippy-driver");
-    executable(&driver, "#!/bin/bash\nprintf '%s\\n' \"$@\"\n");
+    for program in ["clippy-driver", "rustc"] {
+        let print = "#!/bin/bash\nprintf '%s\\n' \"$@\"\n";
+        larch_test_support::write_program(&bin.join(program), print);
+    }
     // macOS has none.
-    executable(&bin.join("timeout"), "#!/bin/bash\nshift 2\nexec \"$@\"\n");
-    let path = std::env::var_os("PATH").expect("PATH");
-    let paths = std::iter::once(bin).chain(std::env::split_paths(&path));
-    let path = std::env::join_paths(paths).expect("PATH");
+    larch_test_support::write_program(&bin.join("timeout"), "#!/bin/bash\nshift 2\nexec \"$@\"\n");
 
     let clippy = read(".github/actions/rust-clippy/action.yaml").replace("\n        ", "\n");
     let (_, clippy) = clippy.split_once("<<'WRAPPER'\n").expect("wrapper");
     let (clippy, _) = clippy.split_once("\nWRAPPER\n").expect("its end");
-    executable(&root.path().join("clippy"), clippy);
+    fs::write(root.join("clippy"), clippy).expect("wrapper");
     let build = step_script(
         ".github/actions/rust-coverage/action.yaml",
         "Run Rust coverage phases",
     );
     let (_, build) = build.split_once("\nstart_from_state() {\n").expect("start");
-    let (build, _) = build.split_once("\n}\n").expect("end of the function");
-    let (root, driver, path) = (root.path(), &driver, &path);
-    let wrappers = |incremental: &'static str| {
+    let (build, _) = build.split_once("\n}\n").expect("its end");
+    for incremental in ["0", "1"] {
         let status = isolated("bash", root)
             .args(["-c", build])
             .env("HOME", root)
@@ -955,49 +989,47 @@ fn a_crate_keeps_its_identity_when_only_its_version_changes() {
             .env("CARGO_INCREMENTAL", incremental)
             .status();
         assert!(status.expect("make the wrapper").success());
-        ["clippy", "rustc-parallel"].map(|name| {
-            let wrapper = root.join(name);
-            // `hash` is what Cargo makes from the version, among other things.
-            move |arguments: &str, hash: &str| {
-                let library = format!("larch_core=/deps/{hash}/lib-{hash}.rmeta");
-                let output = isolated("bash", root)
-                    .arg(&wrapper)
-                    .arg(driver)
-                    .args(arguments.split(' '))
-                    .args(["-C", &format!("metadata={hash}")])
-                    .args(["-C", &format!("extra-filename=-{hash}")])
-                    .args(["--extern", &library])
-                    .env("PATH", path)
-                    .env("CARGO_INCREMENTAL", incremental)
-                    .output()
-                    .expect("run the wrapper");
-                let output = String::from_utf8(output.stdout).expect("text");
-                // Cargo looks for the files under the names that it chose.
-                assert!(output.contains(&format!("extra-filename=-{hash}\n")));
-                assert!(output.contains(&library));
-                let (_, identity) = output.split_once("\nmetadata=").expect("metadata");
-                identity.lines().next().expect("identity").to_owned()
-            }
-        })
-    };
+        fs::rename(
+            root.join("rustc-parallel"),
+            root.join(format!("build{incremental}")),
+        )
+        .expect("rename");
+    }
+
     let (old, new) = ("0123456789abcdef", "fedcba9876543210");
     let library = "--crate-name larch_core --cfg a";
-    for identity in wrappers("1") {
-        let known = identity(library, old);
-        assert_eq!(known, identity(library, new));
+    for wrapper in ["clippy", "build1"] {
+        let identity = |arguments, hash| {
+            crate_identity(root, (wrapper, "1"), "clippy-driver", arguments, hash)
+        };
+        let known = identity(library, old).expect("identity");
+        assert_eq!(Some(&known), identity(library, new).as_ref());
         assert_eq!(known.len(), 16);
         for other in [
             "--crate-name larch_lint --cfg a",
             "--crate-name larch_core --cfg b",
+            "--crate-name larch_core --cfg 0123456789abcdef",
             "--crate-name larch_core --cfg a --test",
             "--crate-name larch_core --cfg a -Copt-level=1",
         ] {
-            assert_ne!(known, identity(other, old), "{other}");
+            assert_ne!(Some(&known), identity(other, old).as_ref(), "{other}");
         }
     }
-    // A build that neither saves nor reads a state compiles as Cargo says.
-    for identity in wrappers("0") {
-        assert_eq!(identity(library, old), old);
+    // A build that neither saves nor reads a state compiles as Cargo says, and so do
+    // the crates that Clippy doesn't check.
+    for (wrapper, incremental, program) in [
+        ("clippy", "0", "clippy-driver"),
+        ("build0", "0", "clippy-driver"),
+        ("clippy", "1", "rustc"),
+    ] {
+        let kept = crate_identity(root, (wrapper, incremental), program, library, old);
+        assert_eq!(kept.as_deref(), Some(old), "{wrapper} {program}");
+    }
+    // Crates must not share one identity because no hash could be made.
+    larch_test_support::write_program(&bin.join("sha256sum"), "#!/bin/bash\nexit 1\n");
+    for wrapper in ["clippy", "build1"] {
+        let none = crate_identity(root, (wrapper, "1"), "clippy-driver", library, old);
+        assert_eq!(none, None);
     }
 }
 

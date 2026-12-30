@@ -35,8 +35,9 @@ runs:
           *clippy-driver)
             # A crate keeps its identity in a release, as in the rust-coverage action.
             if [ "$CARGO_INCREMENTAL" = 1 ]; then
-              id="$(printf '%s\n' "$@" | sed -E 's/[0-9a-f]{16}//g' | sha256sum | cut -c1-16)"
-              set -- "${@/#metadata=*/metadata=$id}"
+              set -o pipefail
+              id="$(printf '%s\n' "$@" | sed -E 's#([-=/])[0-9a-f]{16}([./]|$)#\1\2#g' | sha256sum | cut -c1-16)" || exit
+              set -- "${@/#metadata=[0-9a-f]*/metadata=$id}"
             fi
             RUSTC_BOOTSTRAP=1 exec "$@" -Zthreads=8 -Zallow-features= -Fstable-features ;;
         esac

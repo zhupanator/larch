@@ -2085,7 +2085,7 @@ impl Run {
         self.dir.join(name)
     }
 
-    /// A file's text, or empty when it is missing. No lock: see [`read_unchanged`].
+    /// A file's text, or empty when it is missing.
     #[must_use]
     pub fn read(&self, name: &str) -> String {
         read_unchanged(&self.path(name)).unwrap_or_default()
@@ -2143,6 +2143,15 @@ impl Run {
     /// Refuses a malformed table.
     fn saved_table(&self) -> Result<StateTable, String> {
         StateTable::parse_for(&self.read("state.tsv"), self.protocol()?)
+    }
+
+    /// [`Self::saved_table`] from the disk, to prove that a state was saved.
+    ///
+    /// # Errors
+    /// As [`Self::saved_table`].
+    fn table_on_disk(&self) -> Result<StateTable, String> {
+        forget();
+        self.saved_table()
     }
 
     /// Save a state [`Self::table`] gave, keeping what an unfinished
@@ -2403,4 +2412,7 @@ pub fn read_file(path: &Path) -> Result<String, String> {
     fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))
 }
 
-pub use larch_core::implement_epic::{read_optional_file, reread::read_unchanged};
+pub use larch_core::implement_epic::{
+    read_optional_file,
+    reread::{forget, read_unchanged},
+};

@@ -5,16 +5,62 @@
 //! `lstat` shows the very same file, unchanged. Each read still looks at the
 //! disk, also after a wait, a forge call or a reviewer's, so a change by any
 //! process is seen: a replaced file has another inode, one written in place
-//! another time. What is missed is a change that alters none of [`Sign`]'s
-//! parts, a risk the operator took (#10169).
+//! another time. What is missed is a change that alters none of the parts of
+//! the file's `Sign`, a risk the operator took (#10169).
 //!
-//! Never read through this a lock, a writer's mark, a `carried` list, or what
-//! has to prove that something was written: these read the disk with `std::fs`,
-//! [`super::read_optional`] or [`super::read_regular`].
+//! A command that has taken a lock calls [`forget`], so what it checks again
+//! under the lock comes from the disk. Each function that takes one does so.
+//!
+//! Only the files declared below are read so. Any other name, a new file's too,
+//! is read in full each time. Never declare a lock, a writer's mark, a `carried`
+//! list, or what has to prove that something was written.
 
 use std::{fs, io, path::Path};
 
-/// A file's text, for a file that is not one of those named above.
+/// The run's own files read so, by name.
+#[cfg(target_os = "macos")]
+const RUN_FILES: [&str; 8] = [
+    "epic",
+    "finished",
+    "protocol",
+    "run.tsv",
+    "running",
+    "session",
+    "started",
+    "state.tsv",
+];
+/// The review evidence read so: `<kind><round>...md`. A reviewer's session
+/// files are too.
+#[cfg(target_os = "macos")]
+const EVIDENCE: [&str; 8] = [
+    "answers-",
+    "decisions-",
+    "discuss-",
+    "findings-",
+    "inputs-",
+    "sort-",
+    "triage-",
+    "vote-",
+];
+
+/// Whether the file at `path` is one of those declared here.
+#[cfg(target_os = "macos")]
+fn declared(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    let of_round = |kind: &&str| {
+        (name.strip_prefix(*kind))
+            .is_some_and(|rest| rest.starts_with(|first: char| first.is_ascii_digit()))
+    };
+    RUN_FILES.contains(&name)
+        || super::rounds::is_round_file_name(name)
+            && (EVIDENCE.iter().any(of_round)
+                || (super::panel_pins::Cli::ALL.iter())
+                    .any(|cli| super::panel_sessions::generation(cli.as_str(), name).is_some()))
+}
+
+/// A file's text, as [`fs::read_to_string`] gives it.
 ///
 /// # Errors
 /// As [`fs::read_to_string`].
@@ -24,17 +70,25 @@ pub fn read_unchanged(path: &Path) -> io::Result<String> {
     fs::read_to_string(path)
 }
 
+/// Read each file from the disk the next time.
+#[cfg(not(target_os = "macos"))]
+pub const fn forget() {}
+
+/// Whether this thread keeps a text of `path`; the tests ask it.
+#[cfg(not(target_os = "macos"))]
+#[must_use]
+pub const fn keeps(_: &Path) -> bool {
+    false
+}
+
 #[cfg(target_os = "macos")]
-pub use kept::read_unchanged;
+pub use kept::{forget, keeps, read_unchanged};
 
 #[cfg(target_os = "macos")]
 mod kept {
-    use super::{Path, fs, io};
+    use super::{Path, declared, fs, io};
     use std::{
-        collections::BTreeMap,
-        os::unix::fs::MetadataExt as _,
-        path::PathBuf,
-        sync::{Arc, Mutex, PoisonError},
+        cell::RefCell, collections::BTreeMap, os::unix::fs::MetadataExt as _, path::PathBuf,
     };
 
     /// What `lstat` shows of a regular file: device, inode, size, and the times
@@ -58,17 +112,31 @@ mod kept {
 
     /// Whether `path` is on APFS. Other file systems can have a coarse clock,
     /// and a network's can show an old `lstat`.
-    fn fine_clock(path: &Path) -> bool {
+    pub(super) fn fine_clock(path: &Path) -> bool {
         nix::sys::statfs::statfs(path).is_ok_and(|system| system.filesystem_type_name() == "apfs")
     }
 
-    /// Texts by path, each with what `lstat` showed before and after its read.
-    type Texts = BTreeMap<PathBuf, (Sign, Arc<str>)>;
+    thread_local! {
+        /// The texts this thread read, by path, each with what `lstat` showed
+        /// before and after its read. A thread of its own waits for no other,
+        /// and what it [`forget`]s no other one gives it again.
+        static TEXTS: RefCell<BTreeMap<PathBuf, (Sign, String)>> =
+            const { RefCell::new(BTreeMap::new()) };
+    }
 
-    /// Those that this process read.
-    static TEXTS: Mutex<Texts> = Mutex::new(Texts::new());
+    /// Read each file from the disk the next time: for a thread that has taken
+    /// a lock, or that reads the proof of a write.
+    pub fn forget() {
+        TEXTS.with_borrow_mut(BTreeMap::clear);
+    }
 
-    /// A file's text, for a file that is not one of those the module names.
+    /// Whether this thread keeps a text of `path`; the tests ask it.
+    #[must_use]
+    pub fn keeps(path: &Path) -> bool {
+        TEXTS.with_borrow(|texts| texts.contains_key(path))
+    }
+
+    /// A file's text, as [`fs::read_to_string`] gives it.
     ///
     /// # Errors
     /// As [`fs::read_to_string`].
@@ -81,20 +149,23 @@ mod kept {
         read: impl FnOnce(&Path) -> io::Result<String>,
     ) -> io::Result<String> {
         // A relative path names another file once the process changes its folder.
-        let Some(before) = sign(path).filter(|_| path.is_absolute()) else {
+        if !path.is_absolute() || !declared(path) {
+            return read(path);
+        }
+        let Some(before) = sign(path) else {
             return read(path);
         };
-        let texts = || TEXTS.lock().unwrap_or_else(PoisonError::into_inner);
-        let had = texts()
-            .get(path)
-            .and_then(|(of, text)| (*of == before).then(|| Arc::clone(text)));
+        let had = TEXTS.with_borrow(|texts| {
+            let (_, text) = texts.get(path).filter(|(of, _)| *of == before)?;
+            Some(text.clone())
+        });
         if let Some(text) = had {
-            return Ok(text.as_ref().to_owned());
+            return Ok(text);
         }
         let text = read(path)?;
         // One that changed meanwhile may have given its older text.
         if sign(path) == Some(before) && fine_clock(path) {
-            texts().insert(path.to_owned(), (before, text.as_str().into()));
+            TEXTS.with_borrow_mut(|texts| texts.insert(path.to_owned(), (before, text.clone())));
         }
         Ok(text)
     }
@@ -139,7 +210,7 @@ mod tests {
     #[test]
     fn a_link_and_a_directory_are_read_as_before() {
         let dir = tempfile::tempdir().expect("a directory");
-        let (path, link) = (dir.path().join("own"), dir.path().join("link"));
+        let (path, link) = (dir.path().join("own"), dir.path().join("epic"));
         fs::write(&path, "one").expect("write");
         symlink(&path, &link).expect("link");
         assert_eq!(text(&link), "one");
@@ -150,22 +221,23 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
-    fn an_unchanged_file_is_not_opened_again() {
+    fn an_unchanged_file_is_opened_again_only_once_forgotten() {
         let dir = tempfile::tempdir().expect("a directory");
+        if !kept::fine_clock(dir.path()) {
+            return;
+        }
         let path = dir.path().join("state.tsv");
         fs::write(&path, "one").expect("write");
         assert_eq!(text(&path), "one");
-        let kept = kept::read_with(&path, |_| panic!("it was read again"));
-        assert_eq!(kept.expect("the kept text"), "one");
-        assert!(
-            kept::read_with(Path::new("Cargo.toml"), |_| Ok(String::new())).is_ok(),
-            "a relative path is always read"
-        );
+        let read = |path: &Path| kept::read_with(path, |_| Ok("read".to_owned())).expect("read");
+        assert_eq!(read(&path), "one");
+        forget();
+        assert_eq!(read(&path), "read");
     }
 
     #[cfg(target_os = "macos")]
     #[test]
-    fn a_file_changed_between_the_look_and_the_read_leaves_no_old_text() {
+    fn a_file_changed_between_the_look_and_the_read_leaves_no_text() {
         let dir = tempfile::tempdir().expect("a directory");
         let path = dir.path().join("state.tsv");
         fs::write(&path, "one").expect("write");
@@ -175,14 +247,52 @@ mod tests {
             old
         };
         assert_eq!(kept::read_with(&path, change_after).expect("read"), "one");
+        assert!(!keeps(&path));
         assert_eq!(text(&path), "two");
 
+        forget();
         let change_before = |path: &Path| {
             fs::write(path, "six").expect("write");
             fs::read_to_string(path)
         };
-        fs::write(&path, "ten").expect("write");
         assert_eq!(kept::read_with(&path, change_before).expect("read"), "six");
+        assert!(!keeps(&path));
         assert_eq!(text(&path), "six");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_file_that_is_not_declared_is_always_read() {
+        for name in [
+            "state.tsv",
+            "inputs-2-codex-codex-1-0a1b2c3d.md",
+            "vote-1-2-owner.md",
+            "session-codex-2.md",
+        ] {
+            assert!(declared(Path::new(name)), "{name}");
+        }
+        let dir = tempfile::tempdir().expect("a directory");
+        for name in [
+            "landing.lock",
+            "state.lock",
+            "carried",
+            "epic-checkpoint",
+            ".findings-1-codex.md.writer",
+            "record.json",
+            "recorded.tsv",
+            "round-1",
+            "session-new.md",
+            "findings-new.md",
+            "findings-1.tsv",
+            "a-new-file",
+        ] {
+            let path = dir.path().join(name);
+            fs::write(&path, "text").expect("write");
+            assert_eq!([text(&path), text(&path)], ["text", "text"]);
+            assert!(!keeps(&path), "{name}");
+        }
+        // Another directory makes a relative path another file's.
+        assert!(read_unchanged(Path::new("state.tsv")).is_err());
+        assert!(!keeps(Path::new("state.tsv")));
     }
 }

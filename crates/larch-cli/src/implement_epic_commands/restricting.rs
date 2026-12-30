@@ -9,7 +9,7 @@ use larch_core::{
         agreement::RECHECK_FILE,
         forge::{ChangeRequest, ChangeState},
         inputs::{self, Inputs},
-        read_evidence, read_regular,
+        read_evidence,
         reformat::{self, Changed, Recheck},
     },
 };
@@ -69,7 +69,7 @@ pub(super) fn changed(dir: &Path, from: &str, to: &str) -> Result<Changed, Strin
 /// A file that can't be read or written.
 pub(super) fn keep(dir: &Path, recheck: &Recheck) -> Result<(), String> {
     let path = dir.join(RECHECK_FILE);
-    let had = read_regular(&path)?.unwrap_or_default();
+    let had = read_evidence(&path)?.unwrap_or_default();
     let line = recheck.line();
     if had.lines().last() == Some(line.as_str()) {
         return Ok(());

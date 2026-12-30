@@ -14,10 +14,12 @@ mod round_files_tests {
         WaitingAddArgs,
         binding::{Pace, set_test_forge},
         bindings::set_test_var,
+        locks,
         looping::{record_answer, record_answer_from},
         origins::answered_here,
         posting,
         publishing::establish,
+        recording::StateLock,
         round_files::{
             RoundLock, evidence_files, post_and_adopt, read_carried, round, round_adopt,
             round_count, round_fetch, round_post, round_review, set_test_before_lock, trusted_by,
@@ -32,6 +34,7 @@ mod round_files_tests {
         inputs::{Inputs, PrInput},
         panel_pins::Role,
         read_evidence,
+        reread::keeps,
         rounds::{compose_comment, compose_protocol_two_comment, parse_comment},
         table::{StateTable, Step, StepKind, StepState},
     };
@@ -1787,6 +1790,45 @@ mod round_files_tests {
         for state in ["one", "two", "six"] {
             world.run.write("anomalies.md", state).expect("write");
             assert_eq!([(); 2].map(|()| world.run.read("anomalies.md")), [state; 2]);
+        }
+    }
+
+    /// Under each lock the files are read from the disk again (#10169), and the
+    /// list of carried copies always is.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_lock_taken_forgets_what_was_read_before() {
+        let (world, _, _) = world(ForgeKind::GitHub);
+        let dir = dir(&world);
+        let (file, state) = (
+            dir.join("findings-1-codex.md"),
+            world.run.dir.join("state.tsv"),
+        );
+        fs::write(&file, "text").expect("evidence");
+        write_carried(&dir, &[]).expect("empty list");
+        let other = dir.join("an-epic.write");
+        let locks: [&dyn Fn(); 4] = [
+            &|| drop(RoundLock::take(&dir, "a test", 1.0).expect("round lock")),
+            &|| drop(StateLock::take(&world.run, "a test").expect("state lock")),
+            &|| {
+                let taken = locks::try_lock(&other, &locks::write_line("a", "test", "-"));
+                assert!(taken.expect("lock"));
+            },
+            // The lock before is taken over from its dead holder.
+            &|| {
+                let dead = format!("{} a test", locks::stand_ins::gone_pid());
+                fs::write(&other, &dead).expect("dead holder");
+                let taken = locks::try_lock(&other, &locks::write_line("a", "test", "-"));
+                assert!(taken.expect("lock"));
+            },
+        ];
+        for lock in locks {
+            evidence_files(&dir).expect("files");
+            world.run.table().expect("table");
+            assert!(keeps(&file) && keeps(&state));
+            assert!(!keeps(&dir.join("carried")));
+            lock();
+            assert!(!keeps(&file) && !keeps(&state));
         }
     }
 

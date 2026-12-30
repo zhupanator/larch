@@ -76,8 +76,7 @@ fn read(dir: &Path, name: &str) -> String {
     fs::read_to_string(dir.join(name)).unwrap_or_default()
 }
 
-/// The pairs of a key-tab-value file, no lock and no mark: see
-/// [`read_unchanged`]. Lines of another form are skipped.
+/// A key-tab-value file's pairs; lines of another form are skipped.
 #[must_use]
 pub fn read_pairs(path: &Path) -> BTreeMap<String, String> {
     pairs_of(&read_unchanged(path).unwrap_or_default())

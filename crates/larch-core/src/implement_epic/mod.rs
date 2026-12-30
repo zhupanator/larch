@@ -215,27 +215,11 @@ pub fn last_line(output: &str) -> &str {
         .unwrap_or("")
 }
 
-/// [`read_regular`] for evidence, by [`reread::read_unchanged`].
-///
-/// # Errors
-/// As [`read_regular`].
-pub fn read_evidence(path: &std::path::Path) -> Result<Option<String>, String> {
-    regular(path, reread::read_unchanged)
-}
-
-/// [`read_optional`], from the disk each time, but only a path with no entry is
-/// absent.
+/// [`read_optional`] for evidence: only a path with no entry is absent.
 ///
 /// # Errors
 /// Names an entry that can't be read or is no regular file, any link among them.
-pub fn read_regular(path: &std::path::Path) -> Result<Option<String>, String> {
-    regular(path, |path| std::fs::read_to_string(path))
-}
-
-fn regular(
-    path: &std::path::Path,
-    read: impl FnOnce(&std::path::Path) -> std::io::Result<String>,
-) -> Result<Option<String>, String> {
+pub fn read_evidence(path: &std::path::Path) -> Result<Option<String>, String> {
     let bad = |why: &dyn std::fmt::Display| format!("{}: {why}", path.display());
     match std::fs::symlink_metadata(path) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -243,7 +227,9 @@ fn regular(
         Ok(entry) if !entry.is_file() => return Err(bad(&"it is no regular file")),
         Ok(_) => {}
     }
-    read(path).map(Some).map_err(|error| bad(&error))
+    reread::read_unchanged(path)
+        .map(Some)
+        .map_err(|error| bad(&error))
 }
 
 /// Parse an RFC 3339 timestamp into Unix seconds.

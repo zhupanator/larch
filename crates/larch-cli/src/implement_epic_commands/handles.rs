@@ -18,7 +18,8 @@ use super::{
     cleaning::CLONES,
     file_names, fixing,
     ledger::{
-        LEDGER, RUN_TSV, ledger, pairs_of, render_pairs, run_root_dirs, session_of, started_in,
+        LEDGER, RUN_TSV, ledger, pairs_of, read_pairs, render_pairs, run_root_dirs, session_of,
+        started_in,
     },
     locks::lock_dir,
     read_file, real_dir,
@@ -125,8 +126,7 @@ impl Record {
 
     /// The record in the file at `path`; `None` when it is out of form.
     fn read(path: &Path) -> Option<Self> {
-        // It says who holds the handle, so it is read from the disk.
-        let pairs = pairs_of(&fs::read_to_string(path).unwrap_or_default());
+        let pairs = read_pairs(path);
         let value = |key: &str| pairs.get(key).filter(|value| !value.is_empty()).cloned();
         Some(Self {
             run: value("run")?.into(),

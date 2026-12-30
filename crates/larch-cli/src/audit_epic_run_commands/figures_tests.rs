@@ -201,6 +201,12 @@ composer-3\tsubscription\t0\t0\t0\t0\t0\t-\t-
         }
     }
 
+    /// `test` on GitHub alone: `figures` reads the same tables on both forges, and
+    /// the golden files and the pipelines' addresses are tested on each.
+    pub fn on_github(fixture: Fixture, test: impl FnOnce(&World)) {
+        test(&world(ForgeKind::GitHub, fixture));
+    }
+
     fn matches_golden(fixture: Fixture) {
         on_each_forge(fixture, |world| {
             shows_golden(world, fixture);
@@ -280,7 +286,7 @@ composer-3\tsubscription\t0\t0\t0\t0\t0\t-\t-
             "Targets counted",
             "Average a target",
         ];
-        on_each_forge(LATE_ALONE, |world| {
+        on_github(LATE_ALONE, |world| {
             let shown = printed(&args(world));
             assert!(shown.contains("steps: none."), "{shown}");
             assert!(shown.contains("*Recorded late*: written by"), "{shown}");
@@ -290,7 +296,7 @@ composer-3\tsubscription\t0\t0\t0\t0\t0\t-\t-
                 assert_eq!(session_cell(world, key, column)[0], "-", "{column}");
             }
         });
-        on_each_forge(TWO_SESSIONS, |world| {
+        on_github(TWO_SESSIONS, |world| {
             printed(&args(world));
             assert_eq!(session_cell(world, FIRST, "Recorded")[0], "in a run");
             assert_eq!(session_cell(world, SECOND, "Recorded")[0], "recorded late");
@@ -301,7 +307,7 @@ composer-3\tsubscription\t0\t0\t0\t0\t0\t-\t-
 
     #[test]
     fn a_protocol_one_session_sums_its_cost_rows() {
-        on_each_forge(PROTOCOL_1, |world| {
+        on_github(PROTOCOL_1, |world| {
             printed(&args(world));
             let key = "20251220T080000Z";
             let agents = world.file("agents.tsv");
@@ -323,7 +329,7 @@ composer-3\tsubscription\t0\t0\t0\t0\t0\t-\t-
 
     #[test]
     fn a_cell_rests_on_its_own_rows_sessions() {
-        on_each_forge(TWO_SESSIONS, |world| {
+        on_github(TWO_SESSIONS, |world| {
             printed(&args(world));
             let rests = |row: &str| session_cell(world, row, "Requests")[1].clone();
             assert_eq!(rests("all"), format!("{FIRST},{SECOND}"));
@@ -334,7 +340,7 @@ composer-3\tsubscription\t0\t0\t0\t0\t0\t-\t-
 
     #[test]
     fn a_selected_session_is_shown_alone() {
-        on_each_forge(TWO_SESSIONS, |world| {
+        on_github(TWO_SESSIONS, |world| {
             let shown = printed(&of_sessions(world, SECOND));
             let covers = format!(
                 "Covers `{SECOND}` alone, of the epic's `{FIRST}`, `{SECOND}` (--session): every table counts their agents alone, and Steps and Quality the steps those agents were charged to.\n"
@@ -486,7 +492,7 @@ acme/app#7\ts1\t-\topened\t-\t-\tno\nacme/app#8\ts2\t-\topened\t-\t-\tno\n";
 
     #[test]
     fn a_key_that_is_no_session_is_refused_with_the_epics_sessions() {
-        on_each_forge(TWO_SESSIONS, |world| {
+        on_github(TWO_SESSIONS, |world| {
             let empty_between = format!("{FIRST},,{SECOND}");
             for (keys, named) in [
                 ("20260101T000000Z", "20260101T000000Z"),
@@ -507,7 +513,7 @@ acme/app#7\ts1\t-\topened\t-\t-\tno\nacme/app#8\ts2\t-\topened\t-\t-\tno\n";
 
     #[test]
     fn path_prints_the_files_path_alone_and_each_call_writes_anew() {
-        on_each_forge(TWO_SESSIONS, |world| {
+        on_github(TWO_SESSIONS, |world| {
             let whole = printed(&args(world));
             let path = world.path().join("figures.md");
             fs::write(&path, "stale").expect("stale");
@@ -554,7 +560,7 @@ acme/app#7\ts1\t-\topened\t-\t-\tno\nacme/app#8\ts2\t-\topened\t-\t-\tno\n";
 
     #[test]
     fn a_directory_read_did_not_fill_is_refused() {
-        on_each_forge(TWO_SESSIONS, |world| {
+        on_github(TWO_SESSIONS, |world| {
             let other = tempfile::tempdir().expect("other"); // lint-tempfile-dir: ok a disposable run directory per test
             let copy = |left_out: &str| {
                 for name in ["run.tsv", "sessions.tsv", "agents.tsv"] {

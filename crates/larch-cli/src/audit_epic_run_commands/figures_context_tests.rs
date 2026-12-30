@@ -8,7 +8,7 @@ mod audit_epic_run_figures_context_tests {
         figures_cost_tests::audit_epic_run_figures_cost_tests::{craft, rows, section, values},
         figures_tests::audit_epic_run_figures_tests::{
             LOOP_OF_THREE, PAID_CALLS, PROTOCOL_1, TWO_SESSIONS, args, cells, of_sessions,
-            on_each_forge, printed, world,
+            on_github, printed, world,
         },
         read_tests::audit_epic_run_read_tests::World,
     };
@@ -89,7 +89,7 @@ mod audit_epic_run_figures_context_tests {
 
     #[test]
     fn the_drivers_have_no_fixer_limit_and_each_role_its_bands() {
-        on_each_forge(LOOP_OF_THREE, |world| {
+        on_github(LOOP_OF_THREE, |world| {
             let shown = printed(&args(world));
             let contexts: Vec<&str> = section(&shown, "Context")
                 .lines()
@@ -134,7 +134,7 @@ mod audit_epic_run_figures_context_tests {
 
     #[test]
     fn a_protocol_one_record_keeps_its_peaks_and_has_no_bands() {
-        on_each_forge(PROTOCOL_1, |world| {
+        on_github(PROTOCOL_1, |world| {
             let shown = printed(&args(world));
             for (table, sentence) in [
                 (
@@ -201,7 +201,7 @@ mod audit_epic_run_figures_context_tests {
     fn a_wait_is_priced_by_the_owners_mean_context() {
         let reading = "context go-on 80000 9: s1 own";
         let wait = format!("acme/app#1 {HEAD}");
-        on_each_forge(PAID_CALLS, |world| {
+        on_github(PAID_CALLS, |world| {
             craft_rows(
                 world,
                 &[
@@ -358,7 +358,7 @@ mod audit_epic_run_figures_context_tests {
 
     #[test]
     fn a_cli_call_has_no_context() {
-        on_each_forge(PAID_CALLS, |world| {
+        on_github(PAID_CALLS, |world| {
             let shown = printed(&args(world));
             assert_eq!(
                 values(
@@ -436,7 +436,7 @@ mod audit_epic_run_figures_context_tests {
 
     #[test]
     fn notices_are_counted_where_they_were_recorded() {
-        on_each_forge(TWO_SESSIONS, |world| {
+        on_github(TWO_SESSIONS, |world| {
             printed(&args(world));
             let columns = ["Notices", "Of their requests", "Notices an agent"];
             for (row, counts) in [
@@ -466,7 +466,7 @@ mod audit_epic_run_figures_context_tests {
     #[test]
     fn a_context_written_again_is_charged_to_the_operation_before() {
         let wait = format!("acme/app#1 {HEAD}");
-        on_each_forge(PAID_CALLS, |world| {
+        on_github(PAID_CALLS, |world| {
             let mut first = vec![(
                 "written_at",
                 "2026-01-13T07:59:00Z/20000,2026-01-13T08:59:00Z/21000,2026-01-13T10:00:00Z/22000,-/30000,2026-01-13T12:00:00Z/23000",
@@ -570,7 +570,7 @@ mod audit_epic_run_figures_context_tests {
 
     #[test]
     fn a_cell_of_one_session_rests_on_it_alone() {
-        on_each_forge(TWO_SESSIONS, |world| {
+        on_github(TWO_SESSIONS, |world| {
             printed(&args(world));
             let sessions: BTreeSet<String> = cells(world)
                 .into_iter()

@@ -2082,12 +2082,20 @@ mod sorting_tests {
     #[test]
     fn a_failed_call_never_takes_a_lost_ones_hold_of_sonnet() {
         lost_call_held("1-1-1", "9-1-1", "sonnet");
+    }
+
+    #[test]
+    fn a_failed_call_after_a_lost_one_never_takes_its_hold_of_sonnet() {
         lost_call_held("9-1-1", "1-1-1", "sonnet");
     }
 
     #[test]
     fn a_failed_call_never_takes_a_lost_ones_hold_of_codex() {
         lost_call_held("1-1-1", "9-1-1", "codex");
+    }
+
+    #[test]
+    fn a_failed_call_after_a_lost_one_never_takes_its_hold_of_codex() {
         lost_call_held("9-1-1", "1-1-1", "codex");
     }
 

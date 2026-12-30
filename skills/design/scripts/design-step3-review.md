@@ -26,4 +26,4 @@ Thin wrapper for the Rust `/design` Step 3 launcher and plan-review child.
 
 ## Harness
 
-Covered by `make test-design-structure`, `cargo test --locked --package larch-cli --bin larch plan_review_step3_review::`, and `make test-step3-orchestrator-fence`.
+Covered by `make test-design-structure`, `cargo test --locked --package larch-cli --lib plan_review_step3_review::`, and `make test-step3-orchestrator-fence`.

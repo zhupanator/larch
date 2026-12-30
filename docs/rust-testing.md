@@ -298,7 +298,7 @@ new, since a test stops at its first question without an answer:
 
 ```bash
 export LARCH_UPDATE_RECORDED_GOLDENS=1
-cargo test -p larch-cli --bin larch implement_epic_commands::tests::rows::
+cargo test -p larch-cli --lib implement_epic_commands::tests::rows::
 cargo test -p larch-test-support --test recorded_git
 ```
 
@@ -495,8 +495,8 @@ debate_state`.
   `fixtures/`. Update goldens only for an intentional, reviewed contract
   change. Keep the update switch opt-in and disabled in CI. The runner of
   [the environment of a test](#the-environment-of-a-test) passes on only the
-  switches it lists. `LARCH_WRITE_V2_BRIEFS=1 cargo test -p larch-cli --bin
-  larch brief` writes the filled briefs of `/implement-epic` again.
+  switches it lists. `LARCH_WRITE_V2_BRIEFS=1 cargo test -p larch-cli --lib
+  brief` writes the filled briefs of `/implement-epic` again.
 - Property tests cover parsers, codecs, path rules, and other broad input
   spaces. Fix the generator seed in failure output and keep shrinking enabled.
   A property test complements named boundary examples; it does not replace
@@ -860,12 +860,12 @@ followed by its table command; it has no other recipe lines.
 | Focused local Make target | Complete Cargo recipe | nextest surface of the shards |
 | --- | --- | --- |
 | `test-collect-agent-results` | `cargo test --locked --package larch-cli --test integration collector_commands::` | `collector_commands` |
-| `test-analyze` | `cargo test --locked --package larch-cli --bin larch analyze_issues_commands` | `analyze_issues_commands` |
+| `test-analyze` | `cargo test --locked --package larch-cli --lib analyze_issues_commands` | `analyze_issues_commands` |
 | `test-blocker` | `cargo test --locked --package larch-core --lib prose_blockers` | `prose_blockers` |
 | `test-check-clean-tree` | `cargo test --locked --package larch-cli --test integration cli::clean_tree_reports_clean_and_tracked_or_untracked_dirty_state` | `cli` |
 | `test-check-scope-reduction-marker` | `cargo test --locked --package larch-cli --test integration dirty_tree::scope_` | `dirty_tree` |
 | `test-phantom-probe-with-warn` | `cargo test --locked --package larch-cli --test integration cli::phantom_probe` | `cli` |
-| `test-run-step2-dispatch` | `cargo test --locked --package larch-cli --bin larch implement_step2_commands::commands_tests::run_dispatch` | `larch` binary unit tests |
+| `test-run-step2-dispatch` | `cargo test --locked --package larch-cli --lib implement_step2_commands::commands_tests::run_dispatch` | `larch-cli` library unit tests |
 | `test-step2-dispatch` | `cargo test --locked --package larch-cli --test integration implement_step2_dispatch_parity::` | `implement_step2_dispatch_parity` |
 | `test-git-commit-only` | `cargo test --locked -p larch-cli --test integration git_commands::nul_pathspec_only_commit_preserves_unrelated_staged_content` | `git_commands` |
 | `test-dispatch-code-voters` | `cargo test --locked --package larch-cli --test integration voter_dispatch_commands::` | `voter_dispatch_commands` |

@@ -362,7 +362,7 @@ fn the_stored_git_data_is_compared_once_before_and_after_a_merge() {
         &section(&workflow, "\n  rust-full-whole-run-git:"),
         &[
             "programs: unit|other\n",
-            "-E 'package(larch-cli) & kind(bin) & test(/::whole_run::/)'",
+            "-E 'package(larch-cli) & kind(lib) & test(/::whole_run::/)'",
             "        part: [1, 2, 3]\n",
             "WHOLE_RUN_GIT_PART: ${{ matrix.part }}/${{ strategy.job-total }}\n",
             "--partition \"hash:$WHOLE_RUN_GIT_PART\"",
@@ -1808,7 +1808,7 @@ fn a_red_shard_lists_its_failed_tests() {
          \x20       FAIL [   0.010s] (1/1) larch-core printed::by_a_test\n\
          ────────────\n     Summary [   2.000s] 9 tests run: 5 passed, 4 failed\n\
          \x20       SLOW [  61.000s] ( 1/ 9) larch-core slow::one\n\
-         \x20       FAIL [   0.010s] ( 3/ 9) larch-cli::bin/larch some::test\n\
+         \x20       FAIL [   0.010s] ( 3/ 9) larch-cli some::test\n\
          \x20    TIMEOUT [ 120.000s] ( 4/ 9) larch-cli::integration other::test\n\
          \x20    SIGSEGV [   0.010s] ( 5/ 9) larch-lint third\n\
          \x20 TRY 2 FAIL [   0.010s] larch-core fourth\nerror: test run failed\n",
@@ -1822,7 +1822,7 @@ fn a_red_shard_lists_its_failed_tests() {
     assert!(output.status.success(), "{output:?}");
     assert_eq!(
         fs::read_to_string(folder.path().join("failed-tests.tsv")).expect("list"),
-        "larch-cli::bin/larch\tsome::test\nlarch-cli::integration\tother::test\n\
+        "larch-cli\tsome::test\nlarch-cli::integration\tother::test\n\
          larch-core\tfourth\nlarch-lint\tthird\n"
     );
 

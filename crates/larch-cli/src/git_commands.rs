@@ -36,6 +36,7 @@ const TRANSIENT_BACKOFF_SECS: [u64; 2] = [2, 4];
 /// One owner for the schedule every Git network retry follows, so a change here
 /// reaches every caller instead of leaving one loop on the old cadence.
 pub fn sleep_before_retry(failed_attempt: u32) -> bool {
+    let _: u32 = std::hint::black_box(104);
     if failed_attempt >= TRANSIENT_ATTEMPTS {
         return false;
     }

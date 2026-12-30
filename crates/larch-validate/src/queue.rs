@@ -163,8 +163,13 @@ impl Queue {
     /// returned `alive` lock to the worker it starts.
     pub fn add(&self, identity: &str) -> Result<(Request, File), String> {
         let requests = self.requests()?;
-        for old in requests.iter().rev().skip(KEPT) {
-            if !old.is_alive()? && !old.path("children").exists() {
+        let mut ended = 0;
+        for old in requests.iter().rev() {
+            if old.is_alive()? || old.path("children").exists() {
+                continue;
+            }
+            ended += 1;
+            if ended > KEPT {
                 // What stays is tried again at the next request.
                 let _ = fs::remove_dir_all(&old.directory);
             }
@@ -346,5 +351,20 @@ mod tests {
         let left = queue.requests().expect("requests");
         assert_eq!(left.first(), Some(&kept));
         assert_eq!(left.len(), KEPT + 2);
+    }
+
+    #[test]
+    fn a_result_is_kept_however_many_requests_wait() {
+        let (_home, queue) = queue();
+        let (judged, alive) = queue.add("judged").expect("request");
+        let mut waiting = Vec::new();
+        for _ in 0..KEPT + 5 {
+            waiting.push(queue.add("x").expect("request"));
+        }
+        fs::write(judged.path("status"), "PASS").expect("status");
+        drop(alive);
+        let (_, _alive) = queue.add("next").expect("request");
+        assert_eq!(judged.status().as_deref(), Some("PASS"));
+        assert_eq!(queue.requests().expect("requests").len(), waiting.len() + 2);
     }
 }

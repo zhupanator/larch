@@ -332,8 +332,9 @@ pub fn driver_source(commit: &str) -> Step {
             &git.cancellation,
         ))
         .map_err(|error| match &error {
-            // Git names the files that are in the way.
-            GitCliError::Failed(result) => format!("{error}: {}", result.safe_stderr()),
+            GitCliError::Failed(result) => {
+                format!("{error}{}", in_the_way(result.safe_stderr().as_str()))
+            }
             _ => error.to_string(),
         })?;
     require_committed_source(&checkout.root)?;
@@ -347,6 +348,18 @@ pub fn driver_source(commit: &str) -> Step {
     }
     println!("DRIVER_READY={commit}");
     Ok(())
+}
+
+/// The files that Git refused to overwrite. A hook can print to the same stream,
+/// and nothing of that is repeated.
+fn in_the_way(stderr: &str) -> String {
+    stderr
+        .lines()
+        .skip_while(|line| !line.ends_with(" would be overwritten by checkout:"))
+        .skip(1)
+        .map_while(|line| line.strip_prefix('\t'))
+        .map(|file| format!("; `{file}` would be overwritten"))
+        .collect()
 }
 
 /// Refuse a checkout whose files differ from its commit. Git reports neither an

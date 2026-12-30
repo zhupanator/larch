@@ -35,10 +35,11 @@ Parse from `$ARGUMENTS` before any Bash helper runs. All boolean flags default t
 
 This is a dev-only checkout skill. A checkout serves one `/release` at a time. While
 one runs there, start no other, and none of the `make release-*` targets by hand: each
-deletes the driver that the running release uses, and can move the checkout under its
-build. If that happened, wait until the other one has ended. From Step 5 on, then run
-the `## Driver source` fence again. Before Step 5, end this run and start `/release`
-again.
+deletes the driver that the running release uses, and `make release-driver-source` also
+moves the checkout. If that happened, wait until the other one has ended. From Step 5
+on, then run the `## Driver source` fence again. Before Step 5, give this run up as the
+end of that section says, without the failure command when no lifecycle has started.
+Then start `/release` again.
 
 Before starting the shared lifecycle:
 

@@ -541,14 +541,15 @@ impl Fixture {
     }
 
     /// The `## Driver source` fence refuses `source`, and leaves no driver.
-    fn refuse_driver(&self, source: &str, reason: &str) {
+    fn refuse_driver(&self, source: &str, reason: &str) -> String {
         let output = self.run(&fence(DRIVER), source);
         assert!(!output.status.success());
-        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
         assert!(stderr.contains(reason), "{stderr}");
         // Only the driver that refused was built, and it is gone.
         assert_eq!(self.calls().len(), 1);
         assert!(!self.driver().exists());
+        stderr
     }
 
     /// Drop the build of the driver that only moved the checkout.
@@ -817,7 +818,7 @@ fn the_driver_is_never_built_from_uncommitted_or_unmerged_source() {
     let exclude = release.checkout.join(".git/info/exclude");
     write(&exclude, MERGED.0, 0o644);
     fs::write(&ignored, "mine").expect("ignored file");
-    refuse(&release.release_sha, MERGED.0);
+    refuse(&release.release_sha, "`merged.txt` would be overwritten");
     assert_eq!(release.head(), head);
     assert_eq!(fs::read_to_string(&ignored).expect("kept"), "mine");
     fs::remove_file(&ignored).expect("remove");
@@ -827,8 +828,12 @@ fn the_driver_is_never_built_from_uncommitted_or_unmerged_source() {
     let hook = release.root.join("hooks/post-checkout");
     write_program(&hook, "#!/bin/sh\ntouch generated.rs\n");
     refuse(&release.release_sha, "uncommitted changes");
-    fs::remove_file(hook).expect("remove");
     fs::remove_file(release.checkout.join("generated.rs")).expect("remove");
+    // What it prints stays private.
+    write_program(&hook, "#!/bin/sh\nprintf '\\tprivate words\\n' >&2\nexit 1\n");
+    let stderr = refuse(&release.release_sha, "git checkout failed");
+    assert!(!stderr.contains("private words"), "{stderr}");
+    fs::remove_file(hook).expect("remove");
 
     // A checkout that fails moves nothing, so nothing is built.
     write_program(
@@ -1121,8 +1126,14 @@ fn a_resumed_release_is_told_to_keep_its_source_and_its_lifecycle() {
         .expect("release skill");
     let words = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
     let (before, rest) = skill.split_once("\n## Driver source\n").expect("section");
-    let alone = "A checkout serves one `/release` at a time.";
-    assert!(words(before).contains(alone), "{alone}");
+    let before = words(before);
+    for rule in [
+        "A checkout serves one `/release` at a time.",
+        "From Step 5 on, then run the `## Driver source` fence again.",
+        "Before Step 5, give this run up as the end of that section says, without the failure command when no lifecycle has started. Then start `/release` again.",
+    ] {
+        assert!(before.contains(rule), "{rule}");
+    }
     let (source, steps) = rest.split_once("\n## ").expect("next section");
     let (source, steps) = (words(source), words(steps));
     for rule in [

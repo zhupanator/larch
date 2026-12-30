@@ -206,20 +206,21 @@ impl Incident {
         self.began = self.began.min(seen.run);
     }
 
-    /// Note a merged repair. With more failures than are kept nobody can tell
-    /// what it was made for, so a person has to close that issue.
+    /// Whether nobody can tell any more what its repairs were made for, or
+    /// which they all are. Then a person has to close its issue.
+    fn is_beyond_proof(&self) -> bool {
+        self.failures.iter().any(|failure| failure.job == ANY)
+            || self.merge_commits.len() >= MAX_MERGES
+    }
+
     fn add_merge(&mut self, commit: &str) {
-        if self.failures.iter().any(|failure| failure.job == ANY) {
-            return;
-        }
         let known = self.merge_commits.iter().any(|own| own == commit);
-        if !known && self.merge_commits.len() < MAX_MERGES {
+        if !known && !self.is_beyond_proof() {
             self.merge_commits.push(commit.to_owned());
         }
     }
 
-    /// Whether a run that contains `contained` contains every repair. With a
-    /// full list some may be missing, so a person has to close its issue.
+    /// Whether a run that contains `contained` contains every repair.
     fn is_contained(&self, contained: &BTreeSet<&str>) -> bool {
         self.merge_commits.len() < MAX_MERGES
             && self
@@ -551,13 +552,14 @@ pub fn decide(
                         && incident.is_contained(contained)
                 })
                 .collect();
-            // A living owner goes on with the others.
-            if free {
-                unproven = next
-                    .incidents
-                    .extract_if(.., |incident| incident.merge_commits.is_empty())
-                    .collect();
-            }
+            // A living owner goes on with the others that can be proven.
+            unproven = next
+                .incidents
+                .extract_if(.., |incident| {
+                    (free && incident.merge_commits.is_empty())
+                        || ((free || verified) && incident.is_beyond_proof())
+                })
+                .collect();
             if free || (next.incidents.is_empty() && (verified || !resolved.is_empty())) {
                 next.owner = None;
                 next.repair = Repair::Working;
@@ -1009,7 +1011,8 @@ mod tests {
         let all = often.clone();
         let green = decide(&often, GREEN, &all.merge_commits(), &me(A, 2));
         assert_eq!(green.resolved.len(), 1);
-        assert_eq!(green.record.expect("kept").incidents.len(), 1);
+        assert_eq!(green.unproven.len(), 1);
+        assert_eq!(green.unproven[0].merge_commits.len(), 20);
     }
 
     /// What `test` failing in `run` makes of `claim`.
@@ -1089,8 +1092,23 @@ mod tests {
         let many = many.record.expect("added");
         assert_eq!(closes(&many, 10, 1, false), Vec::<String>::new());
         // And a repair of so many proves nothing.
-        let many = after(&verifying(many, FIX), numbered(10), "z", &[FIX]);
-        assert_eq!(closes(&many, 11, 1, false), Vec::<String>::new());
+        let many = verifying(many, FIX);
+        let reading = Reading::Green {
+            seen: Seen {
+                run: 10,
+                attempt: 1,
+            },
+            retried: false,
+        };
+        let green = decide(&many, reading, &BTreeSet::from([FIX]), &me(A, 2));
+        let resolved = green.resolved.iter().flat_map(|one| &one.failures);
+        assert_eq!(
+            resolved.map(Failure::display).collect::<Vec<_>>(),
+            ["tests: z"]
+        );
+        let unproven = green.unproven.iter().flat_map(|one| &one.failures);
+        assert!(unproven.map(|one| &one.job).any(|job| job == "*"));
+        assert_eq!(green.answer, Answer::Green, "its owner is free");
         // It is back in the repair's own run, whose retry was cancelled.
         let own = tried_again(8, "completed");
         let own = after(&verifying(claimed(), FIX), own, "x", &[FIX]);

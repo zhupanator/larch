@@ -162,6 +162,9 @@ fn answer(entered: &Entered) -> String {
     {
         line("FAILURE", &failure.display());
     }
+    if let Some(problem) = &entered.problem {
+        line("DETAIL", &larch_core::sanitize_diagnostic_line(problem));
+    }
     text
 }
 
@@ -303,6 +306,7 @@ mod tests {
             entry: Entry::Green,
             run: Some(7),
             claim: None,
+            problem: None,
         };
         assert_eq!(answer(&entered), "RED_MAIN=green\nRED_MAIN_RUN=7\n");
     }

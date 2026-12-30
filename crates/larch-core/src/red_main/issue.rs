@@ -179,8 +179,8 @@ mod tests {
         let text = redact(&text).text().to_owned();
         let read = failures(&text);
         assert_eq!(read.len(), 3);
-        assert!(read.iter().zip(&one.failures).all(|(a, b)| a.meets(b)));
-        assert!(!read[0].meets(&one.failures[1]));
+        assert!(read.iter().zip(&one.failures).all(|(a, b)| a.names(b)));
+        assert!(!read[0].names(&one.failures[1]));
         assert_eq!(runs(&text), [one.seen]);
         assert!(text.contains(&marker(&one.id)));
     }

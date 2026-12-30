@@ -1,7 +1,7 @@
 #[cfg(test)]
 mod enter_tests {
     use super::super::{
-        ChangeNow, Entered, Entry, FailedJob, KnownIssue, PushRun, RepairForge, enter,
+        ChangeNow, Entered, Entry, FailedJob, KnownIssue, PushRun, RepairForge, Retry, enter,
     };
     use crate::{
         WorkflowRun,
@@ -45,9 +45,17 @@ mod enter_tests {
         is_reader: bool,
         issues: Vec<(String, KnownIssue)>,
         comments: Vec<(u64, String)>,
-        retries: Vec<u64>,
+        retries: Vec<Seen>,
+        /// What GitHub answers to a retry, if it isn't a start.
+        retry: Option<Retry>,
+        /// The next calls about issues fail.
+        issue_errors: u32,
+        /// Another session files the same issue just before the next one.
+        is_filed_twice: bool,
+        logged: Vec<String>,
         change: Option<ChangeNow>,
         log_reads: usize,
+        reads: usize,
     }
 
     /// GitHub with one repository. Commits are numbers, and each run contains the
@@ -139,7 +147,10 @@ mod enter_tests {
         }
 
         fn runs(&self) -> RunFuture<'_, Vec<PushRun>> {
-            done(self.state(|state| state.runs.clone()))
+            done(self.state(|state| {
+                state.reads += 1;
+                state.runs.clone()
+            }))
         }
 
         fn failed_jobs(&self, seen: Seen) -> RunFuture<'_, Vec<FailedJob>> {
@@ -157,6 +168,7 @@ mod enter_tests {
         fn log<'a>(&'a self, seen: Seen, jobs: &'a [String]) -> RunFuture<'a, Option<String>> {
             done(self.state(|state| {
                 state.log_reads += 1;
+                state.logged.extend_from_slice(jobs);
                 let failed = state.failed.get(&(seen.run, seen.attempt))?;
                 let mut log = String::new();
                 for (job, _, test) in failed {
@@ -169,10 +181,15 @@ mod enter_tests {
             }))
         }
 
-        fn retry(&self, run: u64) -> RunFuture<'_, ()> {
-            self.state(|state| state.retries.push(run));
-            self.run(run, 2, "in_progress", None);
-            done(())
+        fn retry(&self, seen: Seen) -> RunFuture<'_, Retry> {
+            let answer = self.state(|state| {
+                state.retries.push(seen);
+                state.retry.take()
+            });
+            if answer != Some(Retry::Refused) {
+                self.run(seen.run, seen.attempt + 1, "in_progress", None);
+            }
+            done(answer.unwrap_or(Retry::Started))
         }
 
         fn change(&self, _: u64) -> RunFuture<'_, ChangeNow> {
@@ -184,7 +201,10 @@ mod enter_tests {
         }
 
         fn read_claim(&self) -> RunFuture<'_, Option<StoredClaim>> {
-            done(self.state(|state| state.claim.clone()))
+            done(self.state(|state| {
+                state.reads += 1;
+                state.claim.clone()
+            }))
         }
 
         fn write_claim<'a>(
@@ -212,18 +232,37 @@ mod enter_tests {
         }
 
         fn issues(&self) -> RunFuture<'_, Vec<KnownIssue>> {
-            done(self.state(|state| state.issues.iter().map(|(_, own)| own.clone()).collect()))
+            Box::pin(std::future::ready(self.state(|state| {
+                if state.issue_errors > 0 {
+                    state.issue_errors -= 1;
+                    return Err(Failure::new(FailureKind::Timeout, "no answer"));
+                }
+                Ok(state.issues.iter().map(|(_, own)| own.clone()).collect())
+            })))
+        }
+
+        fn newest_issues(&self) -> RunFuture<'_, Vec<KnownIssue>> {
+            RepairForge::issues(self)
+        }
+
+        fn issue(&self, number: u64) -> RunFuture<'_, Option<KnownIssue>> {
+            let issues = block_on(RepairForge::issues(self));
+            let own = |all: Vec<KnownIssue>| all.into_iter().find(|own| own.number == number);
+            Box::pin(std::future::ready(issues.map(own)))
         }
 
         fn create_issue<'a>(&'a self, title: &'a str, body: &'a str) -> RunFuture<'a, u64> {
             done(self.state(|state| {
-                let number = 100 + state.issues.len() as u64;
-                let issue = KnownIssue {
-                    number,
-                    open: true,
-                    body: body.to_owned(),
-                };
-                state.issues.push((title.to_owned(), issue));
+                let mut number = 0;
+                for _ in 0..=u32::from(std::mem::take(&mut state.is_filed_twice)) {
+                    number = 100 + state.issues.len() as u64;
+                    let issue = KnownIssue {
+                        number,
+                        open: true,
+                        body: body.to_owned(),
+                    };
+                    state.issues.push((title.to_owned(), issue));
+                }
                 number
             }))
         }
@@ -282,14 +321,14 @@ mod enter_tests {
     }
 
     #[test]
-    fn a_green_main_costs_two_reads_and_changes_nothing() {
+    fn a_green_main_costs_one_read_of_each_and_changes_nothing() {
         let fake = Fake::default();
         assert_eq!(fake.enter(&session("a").at(0)).entry, Entry::NoRuns);
         fake.green(1);
         fake.run(2, 1, "in_progress", None);
         let entered = fake.enter(&session("a").at(0));
         assert_eq!((entered.entry, entered.run), (Entry::Green, Some(1)));
-        assert_eq!(fake.state(|state| state.writes), 0);
+        assert_eq!(fake.state(|state| (state.writes, state.reads)), (0, 4));
         assert_eq!(fake.issues(), []);
     }
 
@@ -405,7 +444,12 @@ mod enter_tests {
         let entered = fake.enter(&a.at(1));
         assert_eq!(entered.entry, Entry::Mine);
         assert_eq!(entered.change().map(|change| change.number), Some(7));
-        fake.state(|state| state.change = Some(ChangeNow::Merged { commit: commit(4) }));
+        fake.state(|state| {
+            state.change = Some(ChangeNow::Merged {
+                head: commit(3),
+                commit: commit(4),
+            })
+        });
         assert_eq!(fake.enter(&a.at(2)).entry, Entry::Verifying);
         // A green run without the repair proves nothing.
         fake.green(3);
@@ -428,7 +472,15 @@ mod enter_tests {
 
     #[test]
     fn a_repair_that_changed_or_was_closed_is_made_again_on_a_new_branch() {
-        for now in [ChangeNow::Closed, ChangeNow::Open { head: commit(9) }] {
+        let other = ChangeNow::Merged {
+            head: commit(9),
+            commit: commit(10),
+        };
+        for now in [
+            ChangeNow::Closed,
+            ChangeNow::Open { head: commit(9) },
+            other,
+        ] {
             let (fake, a) = (Fake::default(), session("a"));
             fake.red(2, "x::bin one");
             let branch = fake.enter(&a.at(0)).branch();
@@ -456,7 +508,7 @@ mod enter_tests {
         fake.fail(2, 1, &[("tests", true, "")]);
         assert_eq!(fake.enter(&a.at(0)).entry, Entry::Retrying);
         assert_eq!(fake.enter(&a.at(1)).entry, Entry::Retrying);
-        assert_eq!(fake.state(|state| state.retries.clone()), [2]);
+        assert_eq!(fake.state(|state| state.retries.len()), 1);
         assert_eq!(fake.claim(), None);
         // Green: nothing to repair and nothing to report.
         fake.run(2, 2, "completed", Some("success"));
@@ -466,7 +518,7 @@ mod enter_tests {
         fake.run(2, 2, "completed", Some("failure"));
         fake.fail(2, 2, &[("tests", true, "")]);
         assert_eq!(fake.enter(&a.at(3)).entry, Entry::Mine);
-        assert_eq!(fake.state(|state| state.retries.clone()), [2]);
+        assert_eq!(fake.state(|state| state.retries.len()), 1);
         assert_eq!(fake.issues().len(), 1);
     }
 
@@ -538,6 +590,174 @@ mod enter_tests {
         let issues = fake.issues();
         assert_eq!(issues.len(), 1);
         assert!(issues[0].1.open && issues[0].0.starts_with("[BUG]"));
+    }
+
+    /// A claim of `a` on test one of run 2, whose repair is merged as commit 3.
+    fn verifying(a: &Session) -> Fake {
+        let fake = Fake::default();
+        fake.red(2, "x::bin one");
+        fake.enter(&a.at(0));
+        fake.change_claim(|claim| {
+            claim.incidents[0].in_repair = true;
+            claim.repair = Repair::Verifying {
+                merge_commit: commit(3),
+            };
+        });
+        fake
+    }
+
+    #[test]
+    fn a_close_that_failed_is_done_by_whoever_comes_next() {
+        let a = session("a");
+        let fake = verifying(&a);
+        fake.green(4);
+        fake.state(|state| state.issue_errors = 1);
+        let entered = fake.enter(&a.at(1));
+        assert_eq!(entered.entry, Entry::Green);
+        assert!(entered.problem.is_some());
+        assert!(fake.issues()[0].1.open);
+        assert_eq!(fake.enter(&session("b").at(2)).problem, None);
+        assert!(!fake.issues()[0].1.open);
+        assert_eq!(fake.claim(), None);
+    }
+
+    #[test]
+    fn an_owner_whose_issue_could_not_be_filed_still_repairs() {
+        let (fake, a) = (Fake::default(), session("a"));
+        fake.red(2, "x::bin one");
+        fake.state(|state| state.issue_errors = 1);
+        let entered = fake.enter(&a.at(0));
+        assert_eq!(entered.entry, Entry::Mine);
+        assert!(entered.problem.is_some() && entered.branch().is_some());
+        assert_eq!(fake.enter(&a.at(1)).problem, None);
+        assert_eq!(fake.issues().len(), 1);
+    }
+
+    #[test]
+    fn of_two_issues_filed_at_once_the_first_stays() {
+        let (fake, a) = (Fake::default(), session("a"));
+        fake.red(2, "x::bin one");
+        fake.state(|state| state.is_filed_twice = true);
+        fake.enter(&a.at(0));
+        let open: Vec<_> = fake.issues().iter().map(|(_, own)| own.open).collect();
+        assert_eq!(open, [true, false]);
+        assert_eq!(fake.claim().expect("claim").incidents[0].issue, Some(100));
+    }
+
+    #[test]
+    fn a_retry_that_turns_green_proves_nothing_about_a_test_that_failed_before() {
+        let (fake, a) = (Fake::default(), session("a"));
+        fake.red(2, "x::bin one");
+        fake.enter(&a.at(0));
+        fake.run(2, 3, "completed", Some("success"));
+        fake.fail(2, 2, &[("tests", true, "")]);
+        fake.enter(&a.at(1));
+        assert!(fake.issues()[0].1.open);
+        // Nobody had claimed it: it is reported all the same.
+        let other = Fake::default();
+        other.run(2, 3, "completed", Some("success"));
+        other.fail(2, 1, &[("tests", false, "x::bin one")]);
+        other.fail(2, 2, &[("tests", true, "")]);
+        assert_eq!(other.enter(&a.at(0)).entry, Entry::Green);
+        assert_eq!(other.issues().len(), 1);
+    }
+
+    #[test]
+    fn a_repair_whose_run_failed_at_github_is_still_being_verified() {
+        let a = session("a");
+        let fake = verifying(&a);
+        fake.run(4, 1, "completed", Some("failure"));
+        fake.fail(4, 1, &[("tests", true, "")]);
+        for now in 1..3 {
+            assert_eq!(fake.enter(&a.at(now)).entry, Entry::Verifying);
+        }
+        assert_eq!(fake.state(|state| state.retries.len()), 1);
+        fake.run(4, 2, "completed", Some("success"));
+        assert_eq!(fake.enter(&a.at(3)).entry, Entry::Green);
+        assert!(!fake.issues()[0].1.open);
+    }
+
+    #[test]
+    fn a_retry_that_somebody_else_made_or_github_refuses() {
+        for (retry, entry) in [
+            (Retry::Already, Entry::Retrying),
+            (Retry::Refused, Entry::Mine),
+        ] {
+            let (fake, a) = (Fake::default(), session("a"));
+            fake.run(2, 1, "completed", Some("failure"));
+            fake.fail(2, 1, &[("tests", true, "")]);
+            fake.state(|state| state.retry = Some(retry));
+            assert_eq!(fake.enter(&a.at(0)).entry, entry);
+            let asked = fake.state(|state| state.retries.clone());
+            assert_eq!(asked, [Seen { run: 2, attempt: 1 }]);
+        }
+    }
+
+    #[test]
+    fn an_attempt_is_reported_when_it_has_ended() {
+        let (fake, a) = (Fake::default(), session("a"));
+        let mut reported = BTreeSet::new();
+        fake.run(2, 2, "in_progress", None);
+        fake.fail(2, 1, &[("tests", false, "x::bin one")]);
+        fake.green(3);
+        fake.enter_with(&a.at(0), &mut reported);
+        assert_eq!(fake.issues().len(), 1);
+        fake.state(|state| state.runs.retain(|own| own.run.database_id != 3));
+        fake.run(2, 2, "completed", Some("failure"));
+        fake.fail(2, 2, &[("tests", false, "x::bin two")]);
+        fake.green(3);
+        fake.enter_with(&a.at(1), &mut reported);
+        assert_eq!(fake.issues().len(), 2);
+    }
+
+    #[test]
+    fn an_issue_about_a_whole_job_does_not_swallow_a_test() {
+        let (fake, a) = (Fake::default(), session("a"));
+        fake.run(2, 1, "completed", Some("failure"));
+        fake.fail(2, 1, &[("tests", false, "")]);
+        fake.green(3);
+        fake.enter(&a.at(0));
+        fake.red(4, "x::bin one");
+        fake.green(5);
+        fake.enter(&a.at(1));
+        let titles: Vec<_> = fake.issues().into_iter().map(|(title, _)| title).collect();
+        assert_eq!(titles.len(), 2, "{titles:?}");
+        assert!(titles[1].ends_with("tests: x::bin one"), "{titles:?}");
+    }
+
+    #[test]
+    fn many_old_failures_are_reported_over_several_calls() {
+        let (fake, a) = (Fake::default(), session("a"));
+        for run in 1..=5 {
+            fake.run(run, 1, "completed", Some("failure"));
+            let test = ["x a", "x b", "x c", "x d", "x e"][usize::try_from(run).expect("run") - 1];
+            fake.fail(run, 1, &[("tests", false, test)]);
+        }
+        fake.green(6);
+        let mut reported = BTreeSet::new();
+        fake.enter_with(&a.at(0), &mut reported);
+        assert_eq!((fake.issues().len(), reported.len()), (3, 3));
+        assert!(fake.issues()[0].0.ends_with("x a"));
+        fake.enter_with(&a.at(1), &mut reported);
+        assert_eq!(fake.issues().len(), 5);
+    }
+
+    #[test]
+    fn what_a_job_about_secrets_wrote_is_not_read() {
+        let (fake, a) = (Fake::default(), session("a"));
+        fake.run(2, 1, "completed", Some("failure"));
+        fake.fail(
+            2,
+            1,
+            &[
+                ("Secret scan", false, "x::bin a"),
+                ("tests", false, "x::bin b"),
+            ],
+        );
+        fake.enter(&a.at(0));
+        assert_eq!(fake.state(|state| state.logged.clone()), ["tests"]);
+        let title = &fake.issues()[0].0;
+        assert!(title.contains("Secret scan (+1)"), "{title}");
     }
 
     #[test]

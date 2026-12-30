@@ -7,19 +7,20 @@ use super::{
 use crate::github::issue_mutation::IssueMutationOwner;
 use larch_core::{
     GitHubActionsErrorKind, GitHubActionsService as _, GitHubCloseReason, GitHubIssueState,
-    MAIN_HEALTH_DEFAULT_WORKFLOW, WorkflowRun,
+    GitHubMutationOutcome, MAIN_HEALTH_DEFAULT_WORKFLOW, WorkflowRun,
     implement_epic::{
         ci::CheckState,
-        forge::{Failure, FailureKind, RunFuture},
+        forge::{AccessTier, Failure, FailureKind, RunFuture},
     },
     red_main::{
         claim::{ClaimWrite, Seen, StoredClaim},
-        enter::{ChangeNow, FailedJob, KnownIssue, PushRun, RepairForge},
+        enter::{ChangeNow, FailedJob, KnownIssue, PushRun, RepairForge, Retry},
         issue::MARKER,
     },
     render_failed_job_log,
 };
 use serde_json::Value;
+use std::{collections::BTreeMap, sync::Mutex};
 
 /// The file of the workflow, by which GitHub lists its runs.
 const WORKFLOW_FILE: &str = "ci.yaml";
@@ -36,6 +37,8 @@ pub struct GitHubRepair<'a> {
     project: &'a str,
     /// In seconds since 1970.
     now: i64,
+    /// Whether an account, by its id, may write to the repository.
+    writers: Mutex<BTreeMap<String, bool>>,
 }
 
 impl<'a> GitHubRepair<'a> {
@@ -45,10 +48,11 @@ impl<'a> GitHubRepair<'a> {
             forge,
             project,
             now,
+            writers: Mutex::new(BTreeMap::new()),
         }
     }
 
-    fn issue(&self, number: u64) -> String {
+    fn issue_name(&self, number: u64) -> String {
         format!("{}#{number}", self.project)
     }
 
@@ -156,21 +160,43 @@ impl<'a> GitHubRepair<'a> {
         }
     }
 
-    async fn run_again(&self, run: u64) -> Result<(), Failure> {
+    async fn run_again(&self, seen: Seen) -> Result<Retry, Failure> {
         let repository = repository(self.project)?;
-        self.forge
+        let route = route(&repository, &format!("actions/runs/{}", seen.run));
+        let is_newest = async || {
+            let run = self.forge.get(&route).await?;
+            let attempt = run.get("run_attempt").and_then(Value::as_u64);
+            attempt
+                .map(|attempt| attempt == u64::from(seen.attempt))
+                .ok_or_else(|| failure(FailureKind::Other, format!("{route} names no attempt")))
+        };
+        if !is_newest().await? {
+            return Ok(Retry::Already);
+        }
+        let sent = self
+            .forge
             .service
-            .rerun_workflow(&repository, run, true, self.forge.cancellation)
-            .await
-            .map(|_| ())
-            .map_err(|error| {
-                let kind = if error.kind() == GitHubActionsErrorKind::Authorization {
-                    FailureKind::Denied
-                } else {
-                    FailureKind::Other
-                };
-                failure(kind, error.to_string())
-            })
+            .rerun_workflow(&repository, seen.run, true, self.forge.cancellation)
+            .await;
+        if let Ok(GitHubMutationOutcome::Accepted | GitHubMutationOutcome::Reconciled) = sent {
+            return Ok(Retry::Started);
+        }
+        if !is_newest().await? {
+            return Ok(Retry::Already);
+        }
+        match sent {
+            Err(error)
+                if error.kind() == GitHubActionsErrorKind::Authorization
+                    || error.kind() == GitHubActionsErrorKind::Response =>
+            {
+                Ok(Retry::Refused)
+            }
+            Err(error) => Err(failure(FailureKind::Other, error.to_string())),
+            Ok(_) => Err(failure(
+                FailureKind::Other,
+                format!("GitHub didn't say whether it runs {route} again"),
+            )),
+        }
     }
 
     async fn change_now(&self, number: u64) -> Result<ChangeNow, Failure> {
@@ -183,7 +209,8 @@ impl<'a> GitHubRepair<'a> {
             ("open", _, Some(head), _) => Ok(ChangeNow::Open {
                 head: head.to_owned(),
             }),
-            ("closed", Some(true), _, Some(commit)) => Ok(ChangeNow::Merged {
+            ("closed", Some(true), Some(head), Some(commit)) => Ok(ChangeNow::Merged {
+                head: head.to_owned(),
                 commit: commit.to_owned(),
             }),
             ("closed", Some(false), ..) => Ok(ChangeNow::Closed),
@@ -194,40 +221,76 @@ impl<'a> GitHubRepair<'a> {
         }
     }
 
-    async fn known_issues(&self) -> Result<Vec<KnownIssue>, Failure> {
-        let repository = repository(self.project)?;
-        let open = route(&repository, "issues?state=open");
-        let closed = route(
-            &repository,
-            "issues?state=closed&sort=updated&direction=desc",
-        );
-        let mut rows = self
-            .forge
-            .pages_whole(&open, None, super::OPEN_ISSUE_PAGES)
-            .await?;
-        rows.extend(self.forge.paged(&closed, None, true, CLOSED_PAGES).await?.0);
-        // Anybody can write the marker into an issue of a public repository.
-        let is_trusted = |row: &&Value| {
-            row.get("pull_request").is_none()
-                && text(row, "body").contains(MARKER)
-                && ["OWNER", "MEMBER", "COLLABORATOR"]
-                    .contains(&text(row, "author_association").as_str())
+    /// The issues of up to `limit` pages of the list that `filter` gives.
+    async fn list(&self, filter: &str, limit: usize) -> Result<Vec<KnownIssue>, Failure> {
+        let list = route(&repository(self.project)?, &format!("issues?{filter}"));
+        let mut issues = Vec::new();
+        for row in self.forge.paged(&list, None, true, limit).await?.0 {
+            issues.extend(self.known(&row).await?);
+        }
+        Ok(issues)
+    }
+
+    /// The issue of `row` if it is one of larch's, by somebody who may write to
+    /// the repository. Anybody can write the marker into a public one.
+    async fn known(&self, row: &Value) -> Result<Option<KnownIssue>, Failure> {
+        let body = text(row, "body");
+        let is_outsider = !["OWNER", "MEMBER", "COLLABORATOR"]
+            .contains(&text(row, "author_association").as_str());
+        if row.get("pull_request").is_some() || !body.contains(MARKER) || is_outsider {
+            return Ok(None);
+        }
+        let author = row.get("user").and_then(super::account);
+        let (Some(author), Some(number)) = (author, row.get("number").and_then(Value::as_u64))
+        else {
+            return Ok(None);
         };
-        Ok(rows
-            .iter()
-            .filter(is_trusted)
-            .filter_map(|row| {
-                Some(KnownIssue {
-                    number: row.get("number").and_then(Value::as_u64)?,
-                    open: text(row, "state") == "open",
-                    body: text(row, "body"),
-                })
-            })
-            .collect())
+        let before = self
+            .writers
+            .lock()
+            .ok()
+            .and_then(|all| all.get(&author.id).copied());
+        let may_write = match before {
+            Some(may_write) => may_write,
+            None => match self.forge.access_level(self.project, &author).await {
+                Ok(access) => access >= AccessTier::Write,
+                // No account of this repository, such as one renamed since.
+                Err(error)
+                    if matches!(error.kind, FailureKind::NotFound | FailureKind::Rejected) =>
+                {
+                    false
+                }
+                Err(error) => return Err(error),
+            },
+        };
+        if let Ok(mut all) = self.writers.lock() {
+            all.insert(author.id.clone(), may_write);
+        }
+        Ok(may_write.then(|| KnownIssue {
+            number,
+            open: text(row, "state") == "open",
+            body,
+        }))
+    }
+
+    async fn known_issues(&self) -> Result<Vec<KnownIssue>, Failure> {
+        let mut issues = self.list("state=open", super::OPEN_ISSUE_PAGES).await?;
+        let closed = "state=closed&sort=updated&direction=desc";
+        issues.extend(self.list(closed, CLOSED_PAGES).await?);
+        Ok(issues)
+    }
+
+    async fn one_issue(&self, number: u64) -> Result<Option<KnownIssue>, Failure> {
+        let (repository, number) = parts(&self.issue_name(number))?;
+        match self.forge.issue_answer(&repository, number).await {
+            Ok(answer) => self.known(&answer).await,
+            Err(error) if error.kind == FailureKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
     }
 
     async fn close(&self, number: u64, is_done: bool, comment: &str) -> Result<(), Failure> {
-        let (repository, number) = parts(&self.issue(number))?;
+        let (repository, number) = parts(&self.issue_name(number))?;
         let owner = IssueMutationOwner::new(self.forge.service);
         let cancellation = self.forge.cancellation;
         let reason = if is_done {
@@ -258,7 +321,7 @@ impl<'a> GitHubRepair<'a> {
     }
 
     async fn add(&self, number: u64, title: Option<&str>, more: &str) -> Result<(), Failure> {
-        let reference = self.issue(number);
+        let reference = self.issue_name(number);
         let (repository, number) = parts(&reference)?;
         let answer = self.forge.issue_answer(&repository, number).await?;
         // A full issue still says what failed, and a person has to read it.
@@ -285,8 +348,8 @@ impl RepairForge for GitHubRepair<'_> {
         Box::pin(self.failed_log(seen, jobs))
     }
 
-    fn retry(&self, run: u64) -> RunFuture<'_, ()> {
-        Box::pin(self.run_again(run))
+    fn retry(&self, seen: Seen) -> RunFuture<'_, Retry> {
+        Box::pin(self.run_again(seen))
     }
 
     fn change(&self, number: u64) -> RunFuture<'_, ChangeNow> {
@@ -312,6 +375,14 @@ impl RepairForge for GitHubRepair<'_> {
 
     fn issues(&self) -> RunFuture<'_, Vec<KnownIssue>> {
         Box::pin(self.known_issues())
+    }
+
+    fn newest_issues(&self) -> RunFuture<'_, Vec<KnownIssue>> {
+        Box::pin(self.list("state=all", 1))
+    }
+
+    fn issue(&self, number: u64) -> RunFuture<'_, Option<KnownIssue>> {
+        Box::pin(self.one_issue(number))
     }
 
     fn create_issue<'a>(&'a self, title: &'a str, body: &'a str) -> RunFuture<'a, u64> {
@@ -342,7 +413,7 @@ impl RepairForge for GitHubRepair<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ChangeNow, FailedJob, GitHubRepair, RepairForge as _, Seen};
+    use super::{ChangeNow, FailedJob, GitHubRepair, RepairForge as _, Retry, Seen};
     use crate::github::run_forge::{GitHubRunForge, tests::github_run_forge_tests::scripted};
     use larch_core::implement_epic::forge::FailureKind;
     use serde_json::{Value, json};
@@ -448,7 +519,10 @@ mod tests {
         const PULL: &str = "/repos/o/r/pulls/5";
         let head = json!({"sha": "h"});
         let open = ChangeNow::Open { head: "h".into() };
-        let merged = ChangeNow::Merged { commit: "m".into() };
+        let merged = ChangeNow::Merged {
+            head: "h".into(),
+            commit: "m".into(),
+        };
         for (answer, now) in [
             (
                 json!({"state": "open", "merged": false, "head": head}),
@@ -471,22 +545,40 @@ mod tests {
 
     #[tokio::test]
     async fn an_issue_counts_only_from_somebody_who_may_write() {
-        let issue = |number: u64, association: &str, body: &str| {
+        let issue = |number: u64, association: &str, login: &str, body: &str| {
             json!({"number": number, "state": "open", "body": body,
-                "author_association": association})
+                "user": {"id": login.len(), "login": login}, "author_association": association})
+        };
+        let access = |id: usize, login: &str, permission: &str| {
+            json!({"permission": permission, "role_name": permission,
+                "user": {"id": id, "login": login}})
         };
         let marked = "x <!-- larch-red-main:1 -->";
-        let mut pull = issue(4, "OWNER", marked);
+        let mut pull = issue(4, "OWNER", "ann", marked);
         pull["pull_request"] = json!({});
         let rows = json!([
-            issue(1, "NONE", marked),
-            issue(2, "MEMBER", marked),
-            issue(3, "OWNER", "x"),
+            issue(1, "NONE", "stranger", marked),
+            issue(2, "MEMBER", "ann", marked),
+            issue(3, "OWNER", "ann", "x"),
             pull,
+            issue(5, "MEMBER", "reader", marked),
+            issue(6, "MEMBER", "ann", marked),
         ]);
         let answers = vec![
             ("GET", "/repos/o/r/issues", 200, rows),
             ("GET", "/repos/o/r/issues", 200, json!([])),
+            (
+                "GET",
+                "/repos/o/r/collaborators/ann/permission",
+                200,
+                access(3, "ann", "write"),
+            ),
+            (
+                "GET",
+                "/repos/o/r/collaborators/reader/permission",
+                200,
+                access(6, "reader", "read"),
+            ),
         ];
         let (issues, _) = ask!(answers, |own| own.issues());
         let numbers: Vec<_> = issues
@@ -494,7 +586,34 @@ mod tests {
             .iter()
             .map(|own| own.number)
             .collect();
-        assert_eq!(numbers, [2]);
+        assert_eq!(numbers, [2, 6]);
+    }
+
+    #[tokio::test]
+    async fn a_run_is_tried_again_only_from_the_attempt_that_was_read() {
+        const RUN: &str = "/repos/o/r/actions/runs/7";
+        const RERUN: &str = "/repos/o/r/actions/runs/7/rerun-failed-jobs";
+        let run = |attempt: u64| {
+            let mut run = run(7, "CI", "2026-12-01T10:00:00Z");
+            run["run_attempt"] = json!(attempt);
+            ("GET", RUN, 200, run)
+        };
+        let (retry, log) = ask!(vec![run(3)], |own| own.retry(SEEN));
+        assert_eq!(retry, Ok(Retry::Already));
+        assert!(log.iter().all(|sent| sent.starts_with("GET")), "{log:#?}");
+        for (status, after, result) in [
+            (201, 2, Some(Retry::Started)),
+            (403, 2, Some(Retry::Refused)),
+            (422, 2, Some(Retry::Refused)),
+            (403, 3, Some(Retry::Already)),
+            // GitHub took it or not, and shows no new attempt.
+            (500, 2, None),
+        ] {
+            let sent = ("POST", RERUN, status, json!({}));
+            let answers = vec![run(2), run(2), sent, run(after), run(after)];
+            let (retry, log) = ask!(answers, |own| own.retry(SEEN));
+            assert_eq!(retry.ok(), result, "{status}: {log:#?}");
+        }
     }
 
     fn issue(title: &str, body: &str, state: &str) -> Value {

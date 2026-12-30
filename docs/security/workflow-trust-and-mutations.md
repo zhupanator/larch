@@ -1043,8 +1043,9 @@ wins.
 - The record is public in a public repository. It holds the names of the failed
   jobs and tests, redacted and cut, numbers of runs, issues and pull requests,
   commits, times, and a hash that stands for the owner's session. Which process
-  that is stays in a private file in larch's state directory. A log is read
-  for the names alone, and no job whose name contains `secret` is read.
+  that is stays in a private file in larch's state directory. The logs of a run
+  come as one archive. They are read for the names alone, and what a job whose
+  name contains `secret` wrote is not read from it.
 - The command files one issue for a failure that it claims, and one ordinary
   issue for a failure that turned green without a proven repair. It adds to an
   issue only if its author may write to the repository, and never replaces what

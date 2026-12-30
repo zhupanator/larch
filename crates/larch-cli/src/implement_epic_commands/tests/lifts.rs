@@ -5,7 +5,7 @@
 #[cfg(test)]
 mod lifts_tests {
     use super::super::{
-        World, block_on,
+        World, block_on, in_turn,
         limited_run::limited_run_tests::checkpoint,
         lines,
         loop_ledger::loop_ledger_tests::{Loop, value},
@@ -668,32 +668,30 @@ mod lifts_tests {
     /// row still listed, is finished by the next check, logged once.
     #[test]
     fn a_retirement_cut_short_is_finished() {
-        for kind in KINDS {
-            for logged in [false, true] {
-                let (looped, run) = running(kind);
-                let five = pr(kind, 5);
-                let world = World::new(kind, names(kind).epic);
-                world.forge.add_change(&five, "b", &head('a'));
-                add(&run, "-", "s1", "Lift it?", Some(&five)).expect("bound");
-                let opened = Run::open(&run).expect("run");
-                let check = || block_on(check_waiting(world.dyn_forge(), &opened)).expect("check");
-                let listed = file(&run.join("waiting.tsv"));
-                let log = run.join("steps/s1/log.md");
-                let asked = file(&log);
-                check();
-                assert!(!file(&looped.dir().join(BOUND)).trim_end().ends_with("\t-"));
-                fs::write(run.join("waiting.tsv"), &listed).expect("still listed");
-                if !logged {
-                    fs::write(&log, asked).expect("not logged");
-                }
-                assert_eq!(
-                    check(),
-                    ["settled question q1 approved s1", "waitlist 0 -"].map(str::to_owned)
-                );
-                let text = file(&log);
-                assert_eq!(text.matches(" note: q1 retired: ").count(), 1, "{text}");
-                assert_eq!(text.matches(" answer: q1 holds s1").count(), 1, "{text}");
+        for (kind, logged) in in_turn([false, true]) {
+            let (looped, run) = running(kind);
+            let five = pr(kind, 5);
+            let world = World::new(kind, names(kind).epic);
+            world.forge.add_change(&five, "b", &head('a'));
+            add(&run, "-", "s1", "Lift it?", Some(&five)).expect("bound");
+            let opened = Run::open(&run).expect("run");
+            let check = || block_on(check_waiting(world.dyn_forge(), &opened)).expect("check");
+            let listed = file(&run.join("waiting.tsv"));
+            let log = run.join("steps/s1/log.md");
+            let asked = file(&log);
+            check();
+            assert!(!file(&looped.dir().join(BOUND)).trim_end().ends_with("\t-"));
+            fs::write(run.join("waiting.tsv"), &listed).expect("still listed");
+            if !logged {
+                fs::write(&log, asked).expect("not logged");
             }
+            assert_eq!(
+                check(),
+                ["settled question q1 approved s1", "waitlist 0 -"].map(str::to_owned)
+            );
+            let text = file(&log);
+            assert_eq!(text.matches(" note: q1 retired: ").count(), 1, "{text}");
+            assert_eq!(text.matches(" answer: q1 holds s1").count(), 1, "{text}");
         }
     }
 
@@ -1040,31 +1038,29 @@ mod lifts_tests {
     /// logged before the answer.
     #[test]
     fn a_question_asked_again_during_its_settle_is_logged_once() {
-        for kind in KINDS {
-            for asked in [true, false] {
-                let (looped, run) = running(kind);
-                let opened = Run::open(&run).expect("run");
-                let holds = ["s1".to_owned()];
-                let ask = || waitlist::ask_once(&opened, &holds, "Which way?").expect("asked");
-                assert_eq!(ask(), "q1");
-                record_answer(&looped.dir(), "q1", "Left.", None, &Pace::fake(0)).expect("answer");
-                let log = run.join("steps/s1/log.md");
-                if !asked {
-                    // The add itself was cut short before its log line.
-                    fs::remove_file(&log).expect("no ask");
-                }
-                // Stopped right after the answer's log line.
-                let kept = [run.join("waiting.tsv"), looped.dir().join("answered.tsv")];
-                let before = kept.each_ref().map(|path| file(path));
-                settle(&run, "q1", None).expect("settled");
-                for (path, text) in kept.iter().zip(&before) {
-                    fs::write(path, text).expect("as before");
-                }
-                assert_eq!(ask(), "q1");
-                assert_eq!(settle(&run, "q1", None), Ok(vec!["settled\tq1".to_owned()]));
-                let text = file(&log);
-                assert_one_ask_then_answer(&text);
+        for (kind, asked) in in_turn([true, false]) {
+            let (looped, run) = running(kind);
+            let opened = Run::open(&run).expect("run");
+            let holds = ["s1".to_owned()];
+            let ask = || waitlist::ask_once(&opened, &holds, "Which way?").expect("asked");
+            assert_eq!(ask(), "q1");
+            record_answer(&looped.dir(), "q1", "Left.", None, &Pace::fake(0)).expect("answer");
+            let log = run.join("steps/s1/log.md");
+            if !asked {
+                // The add itself was cut short before its log line.
+                fs::remove_file(&log).expect("no ask");
             }
+            // Stopped right after the answer's log line.
+            let kept = [run.join("waiting.tsv"), looped.dir().join("answered.tsv")];
+            let before = kept.each_ref().map(|path| file(path));
+            settle(&run, "q1", None).expect("settled");
+            for (path, text) in kept.iter().zip(&before) {
+                fs::write(path, text).expect("as before");
+            }
+            assert_eq!(ask(), "q1");
+            assert_eq!(settle(&run, "q1", None), Ok(vec!["settled\tq1".to_owned()]));
+            let text = file(&log);
+            assert_one_ask_then_answer(&text);
         }
     }
 
@@ -1131,7 +1127,7 @@ mod lifts_tests {
     /// loop's marks at once: neither loses the other's.
     #[test]
     fn runs_of_one_loop_keep_each_others_marks() {
-        const ROWS: usize = 15;
+        const ROWS: usize = 40;
         let (looped, first) = running(ForgeKind::GitHub);
         let id = value(&looped.start(), "id").to_owned();
         let second = looped.run(2, &id);

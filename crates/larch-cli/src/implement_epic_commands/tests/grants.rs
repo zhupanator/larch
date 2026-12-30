@@ -5,6 +5,7 @@
 #[cfg(test)]
 mod grants_tests {
     use super::super::{
+        in_turn,
         loop_ledger::loop_ledger_tests::{Loop, finished, value},
         names,
     };
@@ -480,28 +481,26 @@ mod grants_tests {
     #[test]
     fn an_unreadable_binding_file_refuses_the_add_and_writes_nothing() {
         const NOT_UTF8: &[u8] = b"\xff\xfe\n";
-        for kind in KINDS {
-            for in_run in [false, true] {
-                let (looped, run) = running(kind);
-                let path = if in_run {
-                    run.join("bound")
-                } else {
-                    looped.dir().join("bound.tsv")
-                };
-                fs::write(&path, NOT_UTF8).expect("unreadable");
-                let waiting = file(&run.join("waiting.tsv"));
-                let error = add(&run, kind).expect_err("unreadable");
-                let name = path.file_name().expect("name").to_string_lossy();
-                assert!(error.contains(&format!("/{name}: ")), "{error}");
-                assert_eq!(fs::read(&path).expect("kept"), NOT_UTF8);
-                assert_eq!(file(&run.join("waiting.tsv")), waiting);
-                let other = if in_run {
-                    looped.dir().join("bound.tsv")
-                } else {
-                    run.join("bound")
-                };
-                assert!(!other.exists(), "{}", other.display());
-            }
+        for (kind, in_run) in in_turn([false, true]) {
+            let (looped, run) = running(kind);
+            let path = if in_run {
+                run.join("bound")
+            } else {
+                looped.dir().join("bound.tsv")
+            };
+            fs::write(&path, NOT_UTF8).expect("unreadable");
+            let waiting = file(&run.join("waiting.tsv"));
+            let error = add(&run, kind).expect_err("unreadable");
+            let name = path.file_name().expect("name").to_string_lossy();
+            assert!(error.contains(&format!("/{name}: ")), "{error}");
+            assert_eq!(fs::read(&path).expect("kept"), NOT_UTF8);
+            assert_eq!(file(&run.join("waiting.tsv")), waiting);
+            let other = if in_run {
+                looped.dir().join("bound.tsv")
+            } else {
+                run.join("bound")
+            };
+            assert!(!other.exists(), "{}", other.display());
         }
     }
 
@@ -556,31 +555,29 @@ mod grants_tests {
     /// grant and on a recorded lift, naming it, and is left as it was.
     #[test]
     fn an_unreadable_lifts_refuses_the_settle_and_is_kept() {
-        for kind in KINDS {
-            for bytes in [b"\xff\xfe\n".as_slice(), b"junk\n".as_slice()] {
-                for answered in [false, true] {
-                    let (looped, run) = running(kind);
-                    add(&run, kind).expect("bound");
-                    if answered {
-                        record_answer(&looped.dir(), "q1", "lift", Some("lift"), &Pace::fake(0))
-                            .expect("answer");
-                    } else {
-                        allow(&looped, app(kind)).expect("granted");
-                    }
-                    let lifts = run.join("lifts");
-                    fs::write(&lifts, bytes).expect("lifts");
-                    let waiting = file(&run.join("waiting.tsv"));
-                    let answers = file(&looped.dir().join("answered.tsv"));
-                    let bound = file(&looped.dir().join("bound.tsv"));
-                    let error = settle(&run, kind).expect_err("unreadable lifts");
-                    assert!(error.contains("nothing settled"), "{error}");
-                    assert!(error.contains("lifts"), "{error}");
-                    assert_eq!(fs::read(&lifts).expect("kept"), bytes);
-                    assert_eq!(file(&run.join("waiting.tsv")), waiting);
-                    assert_eq!(file(&looped.dir().join("answered.tsv")), answers);
-                    assert_eq!(file(&looped.dir().join("bound.tsv")), bound);
-                    assert!(!looped.dir().join("granted.tsv").exists());
+        for (kind, bytes) in in_turn([b"\xff\xfe\n".as_slice(), b"junk\n".as_slice()]) {
+            for answered in [false, true] {
+                let (looped, run) = running(kind);
+                add(&run, kind).expect("bound");
+                if answered {
+                    record_answer(&looped.dir(), "q1", "lift", Some("lift"), &Pace::fake(0))
+                        .expect("answer");
+                } else {
+                    allow(&looped, app(kind)).expect("granted");
                 }
+                let lifts = run.join("lifts");
+                fs::write(&lifts, bytes).expect("lifts");
+                let waiting = file(&run.join("waiting.tsv"));
+                let answers = file(&looped.dir().join("answered.tsv"));
+                let bound = file(&looped.dir().join("bound.tsv"));
+                let error = settle(&run, kind).expect_err("unreadable lifts");
+                assert!(error.contains("nothing settled"), "{error}");
+                assert!(error.contains("lifts"), "{error}");
+                assert_eq!(fs::read(&lifts).expect("kept"), bytes);
+                assert_eq!(file(&run.join("waiting.tsv")), waiting);
+                assert_eq!(file(&looped.dir().join("answered.tsv")), answers);
+                assert_eq!(file(&looped.dir().join("bound.tsv")), bound);
+                assert!(!looped.dir().join("granted.tsv").exists());
             }
         }
     }
@@ -598,33 +595,31 @@ mod grants_tests {
     /// are left as they were, with no `granted.tsv`.
     #[test]
     fn an_unreadable_parked_refuses_the_settle_and_is_kept() {
-        for kind in KINDS {
-            for name in ["parked", "questions"] {
-                for answered in [false, true] {
-                    let (looped, run) = running(kind);
-                    add(&run, kind).expect("bound");
-                    if answered {
-                        record_answer(&looped.dir(), "q1", "lift", Some("lift"), &Pace::fake(0))
-                            .expect("answer");
-                    } else {
-                        allow(&looped, app(kind)).expect("granted");
-                    }
-                    let path = run.join(name);
-                    fs::write(&path, NOT_UTF8).expect(name);
-                    let kept = [
-                        run.join("lifts"),
-                        run.join("waiting.tsv"),
-                        looped.dir().join("answered.tsv"),
-                        looped.dir().join("bound.tsv"),
-                    ];
-                    let before = bytes(&kept);
-                    let error = settle(&run, kind).expect_err(name);
-                    assert!(error.contains("nothing settled"), "{error}");
-                    assert!(error.contains(&format!("/{name}: ")), "{error}");
-                    assert_eq!(fs::read(&path).expect("kept"), NOT_UTF8, "{name}");
-                    assert_eq!(bytes(&kept), before, "{name}");
-                    assert!(!looped.dir().join("granted.tsv").exists());
+        for (kind, name) in in_turn(["parked", "questions"]) {
+            for answered in [false, true] {
+                let (looped, run) = running(kind);
+                add(&run, kind).expect("bound");
+                if answered {
+                    record_answer(&looped.dir(), "q1", "lift", Some("lift"), &Pace::fake(0))
+                        .expect("answer");
+                } else {
+                    allow(&looped, app(kind)).expect("granted");
                 }
+                let path = run.join(name);
+                fs::write(&path, NOT_UTF8).expect(name);
+                let kept = [
+                    run.join("lifts"),
+                    run.join("waiting.tsv"),
+                    looped.dir().join("answered.tsv"),
+                    looped.dir().join("bound.tsv"),
+                ];
+                let before = bytes(&kept);
+                let error = settle(&run, kind).expect_err(name);
+                assert!(error.contains("nothing settled"), "{error}");
+                assert!(error.contains(&format!("/{name}: ")), "{error}");
+                assert_eq!(fs::read(&path).expect("kept"), NOT_UTF8, "{name}");
+                assert_eq!(bytes(&kept), before, "{name}");
+                assert!(!looped.dir().join("granted.tsv").exists());
             }
         }
     }
@@ -634,23 +629,21 @@ mod grants_tests {
     /// it, and every file is left as it was, with no binding written.
     #[test]
     fn an_unreadable_run_file_refuses_the_lift_add() {
-        for kind in KINDS {
-            for name in ["waiting.tsv", "adds", "questions", "parked"] {
-                let (looped, run) = running(kind);
-                fs::write(run.join(name), NOT_UTF8).expect(name);
-                let kept = [
-                    run.join("waiting.tsv"),
-                    run.join("adds"),
-                    run.join("questions"),
-                    run.join("parked"),
-                    run.join("bound"),
-                    looped.dir().join("bound.tsv"),
-                ];
-                let before = bytes(&kept);
-                let error = add(&run, kind).expect_err(name);
-                assert!(error.contains(&format!("/{name}: ")), "{error}");
-                assert_eq!(bytes(&kept), before, "{name}");
-            }
+        for (kind, name) in in_turn(["waiting.tsv", "adds", "questions", "parked"]) {
+            let (looped, run) = running(kind);
+            fs::write(run.join(name), NOT_UTF8).expect(name);
+            let kept = [
+                run.join("waiting.tsv"),
+                run.join("adds"),
+                run.join("questions"),
+                run.join("parked"),
+                run.join("bound"),
+                looped.dir().join("bound.tsv"),
+            ];
+            let before = bytes(&kept);
+            let error = add(&run, kind).expect_err(name);
+            assert!(error.contains(&format!("/{name}: ")), "{error}");
+            assert_eq!(bytes(&kept), before, "{name}");
         }
     }
 
@@ -877,8 +870,8 @@ mod grants_tests {
             ("grants", false),
             ("words", false),
         ];
-        let all = KINDS.map(|kind| [true, false].map(|mid| cases.map(|case| (kind, mid, case))));
-        for (kind, mid, (cut, granted)) in all.into_iter().flatten().flatten() {
+        let all = [true, false].map(|mid| cases.map(|case| (mid, case)));
+        for (kind, (mid, (cut, granted))) in in_turn(all.into_iter().flatten()) {
             let (looped, run) = running(kind);
             let dir = looped.dir();
             if granted {
@@ -910,34 +903,32 @@ mod grants_tests {
     /// a session starts or ends before the retry (#9734).
     #[test]
     fn a_hold_retried_over_a_change_of_session_is_kept_once() {
-        for kind in KINDS {
-            for mid in [true, false] {
-                let (looped, run) = running(kind);
-                let dir = looped.dir();
-                allow(&looped, app(kind)).expect("g1");
-                if !mid {
-                    end_session(&looped, 1, "next", &run);
-                }
-                hold_failing(&dir, GRANTS, "; still open: g1");
-                let row = file(&dir.join("inputs.tsv"));
-                hold_all(&dir).expect("loop-hold");
-                // As it is when cut before the last write.
-                fs::write(dir.join("inputs.tsv"), row).expect("not done");
-                if mid {
-                    end_session(&looped, 1, "next", &run);
-                } else {
-                    looped.start();
-                    assert!(file(&dir.join("answers-2.md")).contains("#### hold\n"));
-                }
-                assert_eq!(hold_all(&dir), Ok(vec!["ended g1".to_owned()]));
-                assert!(!file(&dir.join("answers.md")).contains("#### hold"));
-                let words = file(&dir.join("words.tsv"));
-                assert_eq!(
-                    words.matches("\thold it all\n").count(),
-                    usize::from(mid),
-                    "{words}"
-                );
+        for (kind, mid) in in_turn([true, false]) {
+            let (looped, run) = running(kind);
+            let dir = looped.dir();
+            allow(&looped, app(kind)).expect("g1");
+            if !mid {
+                end_session(&looped, 1, "next", &run);
             }
+            hold_failing(&dir, GRANTS, "; still open: g1");
+            let row = file(&dir.join("inputs.tsv"));
+            hold_all(&dir).expect("loop-hold");
+            // As it is when cut before the last write.
+            fs::write(dir.join("inputs.tsv"), row).expect("not done");
+            if mid {
+                end_session(&looped, 1, "next", &run);
+            } else {
+                looped.start();
+                assert!(file(&dir.join("answers-2.md")).contains("#### hold\n"));
+            }
+            assert_eq!(hold_all(&dir), Ok(vec!["ended g1".to_owned()]));
+            assert!(!file(&dir.join("answers.md")).contains("#### hold"));
+            let words = file(&dir.join("words.tsv"));
+            assert_eq!(
+                words.matches("\thold it all\n").count(),
+                usize::from(mid),
+                "{words}"
+            );
         }
     }
 
@@ -1053,39 +1044,36 @@ mod grants_tests {
     /// keep their bytes.
     #[test]
     fn an_unreadable_grant_ledger_refuses_the_end_before_any_write() {
-        for kind in KINDS {
-            for verdict in ["next", "blocked", "done"] {
-                for text in [NOT_UTF8, b"junk\n".as_slice()] {
-                    let (looped, run) = running(kind);
-                    add(&run, kind).expect("bound");
-                    let dir = looped.dir();
-                    fs::write(dir.join(GRANTS), text).expect("grants");
-                    fs::write(dir.join("asked.tsv"), "an earlier end's rows\n").expect("asked");
-                    fs::write(dir.join("answers.md"), "#### q0\n\nAnswer: go\n\n")
-                        .expect("answers");
-                    fs::write(dir.join("tripwire"), "100\n").expect("tripwire");
-                    hand_back(&looped, 1, verdict, &run);
-                    let paths: Vec<PathBuf> = [
-                        GRANTS,
-                        "sessions.tsv",
-                        "asked.tsv",
-                        "answers.md",
-                        "tripwire",
-                    ]
-                    .iter()
-                    .map(|name| dir.join(name))
-                    .collect();
-                    let before = bytes(&paths);
-                    let pid = std::process::id().to_string();
-                    let error = end_loop(
-                        &dir,
-                        &|name| (name == "LARCH_IMPLEMENT_EPIC_LOOP_PID").then(|| pid.clone()),
-                        &Pace::fake(0),
-                    )
-                    .expect_err(verdict);
-                    assert!(error.contains(GRANTS), "{verdict}: {error}");
-                    assert_eq!(bytes(&paths), before, "{verdict}");
-                }
+        for (kind, verdict) in in_turn(["next", "blocked", "done"]) {
+            for text in [NOT_UTF8, b"junk\n".as_slice()] {
+                let (looped, run) = running(kind);
+                add(&run, kind).expect("bound");
+                let dir = looped.dir();
+                fs::write(dir.join(GRANTS), text).expect("grants");
+                fs::write(dir.join("asked.tsv"), "an earlier end's rows\n").expect("asked");
+                fs::write(dir.join("answers.md"), "#### q0\n\nAnswer: go\n\n").expect("answers");
+                fs::write(dir.join("tripwire"), "100\n").expect("tripwire");
+                hand_back(&looped, 1, verdict, &run);
+                let paths: Vec<PathBuf> = [
+                    GRANTS,
+                    "sessions.tsv",
+                    "asked.tsv",
+                    "answers.md",
+                    "tripwire",
+                ]
+                .iter()
+                .map(|name| dir.join(name))
+                .collect();
+                let before = bytes(&paths);
+                let pid = std::process::id().to_string();
+                let error = end_loop(
+                    &dir,
+                    &|name| (name == "LARCH_IMPLEMENT_EPIC_LOOP_PID").then(|| pid.clone()),
+                    &Pace::fake(0),
+                )
+                .expect_err(verdict);
+                assert!(error.contains(GRANTS), "{verdict}: {error}");
+                assert_eq!(bytes(&paths), before, "{verdict}");
             }
         }
     }

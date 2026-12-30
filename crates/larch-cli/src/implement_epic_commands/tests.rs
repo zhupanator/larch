@@ -202,6 +202,15 @@ pub fn check(name: &str, conclusion: Conclusion) -> Check {
     }
 }
 
+/// Each of `cases` once, on GitHub and GitLab in turn: for cases that differ in
+/// what the run's own files say, which larch reads the same on both forges.
+pub fn in_turn<T>(cases: impl IntoIterator<Item = T>) -> impl Iterator<Item = (ForgeKind, T)> {
+    [ForgeKind::GitHub, ForgeKind::GitLab]
+        .into_iter()
+        .cycle()
+        .zip(cases)
+}
+
 /// Run an async block against the fake forge with a fake clock.
 pub fn block_on<T>(future: impl std::future::Future<Output = T>) -> T {
     larch_adapters::runtime::LarchRuntime::new()

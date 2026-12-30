@@ -180,7 +180,7 @@ mod protocol_tests {
         "step --run RUN start s1",
         "watch --run RUN",
         "ci-wait --run RUN --pr acme/app#7 --head HEAD",
-        "post-merge --run RUN --pr acme/app#7 --commit HEAD",
+        "post-merge --run RUN --project acme/app --commit HEAD",
         "land --run RUN --step s1",
         "land-record --run RUN --step s1 --file FILE",
         "round --run RUN --step s1",
@@ -198,7 +198,7 @@ mod protocol_tests {
         "found --run RUN --kind bug --step s1 --project acme/app --title t --body-file FILE",
         "waiting-add --run RUN --kind question --why w",
         "continuation --run RUN --file FILE",
-        "finish --run RUN",
+        "finish --run RUN --file FILE",
         "checks plan --dir DIR --round 1 codex",
         "checks merge --dir DIR --round 1 --into 2 codex",
         "checks after --dir DIR --round 1 --into 2 codex",
@@ -209,12 +209,12 @@ mod protocol_tests {
 
     /// Verbs that name a loop directory (`LOOP`).
     const LOOP_VERBS: [&str; 6] = [
-        "loop-end --dir LOOP",
-        "loop-answer --dir LOOP",
-        "loop-hold --dir LOOP",
-        "loop-word --dir LOOP merged",
-        "loop-report --dir LOOP",
-        "move-check --at LOOP",
+        "loop-end --loop LOOP",
+        "loop-answer --loop LOOP --reference q1 --answer go",
+        "loop-hold --loop LOOP --words hold",
+        "loop-word --loop LOOP --words merged",
+        "loop-report --loop LOOP --agent a1 --report done",
+        "move-check --epic acme/app#1 --at LOOP",
     ];
 
     /// What the check before every verb says of `line`.
@@ -265,6 +265,7 @@ mod protocol_tests {
                 assert_eq!(checked(line, run, &looped), expected(&looped), "{line}");
             }
         };
+        pin(Some("2\n"));
         all(&|_| Ok(()));
         for text in [None, Some("1\n")] {
             pin(text);

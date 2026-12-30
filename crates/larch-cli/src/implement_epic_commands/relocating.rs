@@ -196,7 +196,6 @@ fn proved(epic: &str, step: Option<&str>, to: &str) -> Result<u64, String> {
 /// is refused where only a `step`'s repository moved: any larch can read the
 /// epic then, and end it.
 fn at_rest(dir: &Path, epic: &str, step: bool) -> Result<(Vec<PathBuf>, Option<u32>), String> {
-    check_loop_pin(dir)?;
     let rows = ledger(dir)?;
     if !granting::protocol_two(dir) || rows.is_empty() {
         return Err(format!("{} holds no loop of protocol 2", dir.display()));
@@ -611,6 +610,7 @@ impl Change {
 /// account there already under the new name.
 pub fn relocate(args: &LoopRelocateArgs, pace: &Pace) -> Verb {
     let dir = found(&args.dir)?;
+    check_loop_pin(&dir)?;
     let to = args.to.as_str();
     let last = relocations(&dir)?.pop();
     let open = last.filter(|one| !one.done);

@@ -151,7 +151,7 @@ mod old_epics_tests {
             refuses(&looped, &old.display().to_string());
         }
         let looped = Loop::new(kind);
-        let run = looped.scratch().join("implement-epic-Ab12Cd");
+        let run = looped.scratch().join("implement-epic/a-app-1-Ab12Cd");
         fs::create_dir_all(&run).expect("run");
         fs::write(run.join("epic"), format!("{}\n", looped.epic)).expect("epic");
         fs::write(run.join("state.tsv"), "").expect("state");
@@ -162,14 +162,7 @@ mod old_epics_tests {
 
         let looped = Loop::new(kind);
         let old = ended(&looped, "tripwire");
-        let table = StateTable::new(Vec::new());
-        let state = blocks::render_state(&DurableState {
-            table: StateTable {
-                protocol: 2,
-                ..table
-            },
-            ..DurableState::default()
-        });
+        let state = blocks::render_state_for(&DurableState::default(), 2);
         let body = blocks::write_block("Plan.\n", "state", Some(&state)).expect("state");
         set_body(&looped.world, looped.epic, &body);
         let files = tree(&old);
@@ -250,36 +243,53 @@ mod old_epics_tests {
         assert_eq!(tree(&looped.scratch()), files);
     }
 
-    /// `loop-end` of a protocol-2 loop whose session names a run of larch 58,
-    /// or one whose pin is damaged: the loop does not go on from it, and the
-    /// end's cleaning deletes neither its clones nor its records.
+    /// `loop-end` of a session whose run is of protocol 1, or has a damaged
+    /// pin, is refused, nothing changed: not the loop, the run or its clones.
     #[test]
-    fn loop_end_leaves_an_old_run_and_its_clones() {
-        for pin in [Some("1\n"), Some("x\n"), None] {
+    fn loop_end_refuses_a_session_s_old_or_damaged_run() {
+        for (pin, why) in [
+            (Some("1\n"), "is of protocol 1, larch 58's"),
+            (Some("x\n"), "`x` is not a protocol (1 or 2)"),
+            (None, "lost its `protocol` file"),
+        ] {
             let looped = Loop::new(ForgeKind::GitHub);
-            let id = value(&looped.start(), "id").to_owned();
-            let run = looped.run(1, &id);
-            let clone = run.join("clones/s1-own-1");
-            fs::create_dir_all(&clone).expect("clone");
-            fs::write(clone.join("work.rs"), "mine\n").expect("work");
-            let summary = finished(&run);
-            looped.hand_back(1, "done", &run, "none", &summary.display().to_string());
+            let run = done(&looped);
             match pin {
                 Some(pin) => fs::write(run.join("protocol"), pin).expect("pin"),
                 None => fs::remove_file(run.join("protocol")).expect("no pin"),
             }
-            let files = tree(&run);
-            let printed = looped.end();
-            assert!(
-                printed.iter().any(|line| line.contains(match pin {
-                    Some("1\n") => "is of protocol 1, larch 58's",
-                    Some(_) => "`x` is not a protocol (1 or 2)",
-                    None => "lost its `protocol` file",
-                })),
-                "{pin:?}: {printed:?}"
-            );
-            assert_eq!(tree(&run), files, "{pin:?}");
+            let files = tree(&looped.scratch());
+            let refused = looped.end_as(false).expect_err("refused");
+            assert!(refused.contains(why), "{pin:?}: {refused}");
+            assert_eq!(tree(&looped.scratch()), files, "{pin:?}");
         }
+    }
+
+    /// The cleaning at a loop's end leaves the clones of another run of the
+    /// epic, one of larch 58, and still deletes its own.
+    #[test]
+    fn the_end_of_a_loop_cleans_no_run_of_larch_58() {
+        let looped = Loop::new(ForgeKind::GitHub);
+        let run = done(&looped);
+        let old = run.with_file_name("a-app-1-Ab12Cd");
+        fs::create_dir_all(old.join("clones/s1-own-1/target")).expect("clone");
+        fs::write(old.join("epic"), format!("{}\n", looped.epic)).expect("epic");
+        fs::write(old.join("clones/s1-own-1/work.rs"), "mine\n").expect("work");
+        let files = tree(&old);
+        assert_eq!(looped.end()[0], "done");
+        assert_eq!(tree(&old), files);
+    }
+
+    /// Session 1 of a new loop, done, with a clone in its run: the run.
+    fn done(looped: &Loop) -> PathBuf {
+        let id = value(&looped.start(), "id").to_owned();
+        let run = looped.run(1, &id);
+        let clone = run.join("clones/s1-own-1");
+        fs::create_dir_all(&clone).expect("clone");
+        fs::write(clone.join("work.rs"), "mine\n").expect("work");
+        let summary = finished(&run);
+        looped.hand_back(1, "done", &run, "none", &summary.display().to_string());
+        run
     }
 
     /// Protocol 1's records that reach the epic between a protocol-2

@@ -368,7 +368,7 @@ pub(in crate::implement_epic_commands::tests) mod migration_tests {
             );
             // Over the limit by the state tables alone, which go into a part.
             let (limit, _) = parts::limit(kind);
-            let pad = "p".repeat(limit + 1 - parts::size(&text, kind));
+            let pad = "p".repeat(limit + 1_000 - parts::size(&text, kind));
             set_body(&looped, format!("{pad}\n{text}"));
             answer(&looped, kind, false).expect("answer");
             let after = body(&looped);

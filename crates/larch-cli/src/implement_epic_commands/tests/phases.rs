@@ -159,7 +159,7 @@ mod phases_tests {
         }
     }
 
-    /// Acceptance 2: what this larch can't go on with, and records that
+    /// Acceptance 2 and 8: what this larch can't go on with, and records that
     /// contradict each other.
     #[test]
     fn a_refusal_changes_nothing() {
@@ -190,6 +190,15 @@ mod phases_tests {
                 set_body(&looped, &three.replace("Protocol: 3", line));
                 refused(&looped, &[what, &version], || looped.start_in_scratch());
                 refused(&looped, &[what, &version], || checkpoint(&looped, &run));
+            }
+
+            // Larch 58's records, with their number and as it left them.
+            for old in ["Protocol: 1", ""] {
+                set_body(&looped, &three.replace("Protocol: 3", old));
+                let old = ["of protocol 1", "61.4.0"];
+                refused(&looped, &old, || looped.start_in_scratch());
+                refused(&looped, &old, || start_run_of(&looped, 1, id, 3));
+                refused(&looped, &old, || checkpoint(&looped, &run));
             }
 
             // The epic says 3, and its loop, its run or the call says 2.

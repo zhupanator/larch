@@ -5,14 +5,16 @@ description: Install the toolchain of rust-toolchain.toml, with llvm-tools, besi
 # waits for about ten seconds.
 inputs:
   step:
-    description: "`start`, or `wait` before the first step that needs it."
+    description: "`start` to install, or `later` if `rust-test-programs` unpacks the toolchain of this run; `wait` before the first step that needs it."
     required: true
 
 runs:
   using: composite
   steps:
     - name: Start to install the Rust toolchain
-      if: inputs.step == 'start'
+      if: inputs.step == 'start' || inputs.step == 'later'
+      env:
+        STEP: ${{ inputs.step }}
       shell: bash
       run: |
         set -euo pipefail
@@ -30,12 +32,15 @@ runs:
         : > "$RUNNER_TEMP/rust-toolchain.log"
         # The runner ends no process of a finished step before the end of the job.
         # `timeout` ends the install with all its processes.
+        cat > "$RUNNER_TEMP/rust-toolchain-aside.sh" <<'SCRIPT'
         nohup bash -c '
           status=0
-          timeout --signal=KILL 120 bash "$1.sh" || status=$?
-          printf "%s\n" "$status" > "$1.part"
-          mv "$1.part" "$1.status"
-        ' install "$RUNNER_TEMP/rust-toolchain" >> "$RUNNER_TEMP/rust-toolchain.log" 2>&1 < /dev/null &
+          timeout --signal=KILL 120 bash "$@" || status=$?
+          printf "%s\n" "$status" > "$0.part"
+          mv "$0.part" "$0.status"
+        ' "$RUNNER_TEMP/rust-toolchain" "$@" >> "$RUNNER_TEMP/rust-toolchain.log" 2>&1 < /dev/null &
+        SCRIPT
+        [ "$STEP" = later ] || bash "$RUNNER_TEMP/rust-toolchain-aside.sh" "$RUNNER_TEMP/rust-toolchain.sh"
     - name: Wait for the Rust toolchain
       if: inputs.step == 'wait'
       shell: bash

@@ -90,26 +90,18 @@ jobs:
         id: state
         # Not on main, on purpose: its run is the one that would show a fault of the
         # state, so its builds start from nothing.
-        if: inputs.role == 'programs' && inputs.target-cache && github.event_name != 'push'
+        if: contains(fromJSON('["programs", "doctests"]'), inputs.role) && inputs.target-cache && github.event_name != 'push'
         timeout-minutes: 1
         continue-on-error: true
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: ~/.cache/larch-compile-state
-          key: ${{ steps.main-cache-keys.outputs.compile-state }}${{ inputs.programs }}-newest
-          restore-keys: ${{ steps.main-cache-keys.outputs.compile-state }}${{ inputs.programs }}-
-      # rustc compares sources, but would link an object file as it finds it. The
-      # cache action can also call a broken unpacking a miss and leave files behind.
-      - name: Remove a compile state that is not whole
+          # The doctests name no programs. They need the crates as libraries, as the
+          # integration tests do.
+          key: ${{ steps.main-cache-keys.outputs.compile-state }}${{ inputs.programs || 'integration' }}-newest
+          restore-keys: ${{ steps.main-cache-keys.outputs.compile-state }}${{ inputs.programs || 'integration' }}-
+      - uses: ./.github/actions/check-compile-state
         if: steps.state.outcome != 'skipped'
-        run: |
-          set -euo pipefail
-          state="$HOME/.cache/larch-compile-state"
-          if [ -e "$state" ] && ! (cd "$state" && sha256sum --check --strict --quiet SHA256SUMS \
-            && test "$(find . -type f ! -name SHA256SUMS | wc -l)" = "$(wc -l < SHA256SUMS)"); then
-            printf '::warning::the compile state of main came broken; building without it\n'
-            rm -rf -- "$state"
-          fi
       - uses: ./.github/actions/rust-toolchain
         with:
           step: wait

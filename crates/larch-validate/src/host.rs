@@ -46,16 +46,20 @@ pub enum Kind {
     /// It has passed once they have. What it prints goes to `Running::told`
     /// alone, in no file.
     Lists,
-    /// A test program, which runs this many tests at a time. If `counted`, its
-    /// output says how many tests it has and how each ended.
-    Tests { threads: u32, counted: bool },
+    /// A test program, which takes this many of the places for test programs. Its
+    /// output says how many tests it has, how each ended, and that it left out
+    /// `left_out`. That is none for doctests, which report for each crate.
+    Tests {
+        places: u32,
+        left_out: Option<usize>,
+    },
 }
 
 impl Kind {
-    /// How many tests it runs at a time.
-    pub const fn threads(&self) -> u32 {
+    /// How many places it takes among the test programs.
+    pub const fn places(&self) -> u32 {
         match self {
-            Self::Tests { threads, .. } => *threads,
+            Self::Tests { places, .. } => *places,
             Self::Program | Self::Lists => 0,
         }
     }

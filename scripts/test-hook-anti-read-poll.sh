@@ -81,7 +81,7 @@ assert_reminder() {
     context="$(printf '%s' "$out" | jq -r '.hookSpecificOutput.additionalContext // empty' 2>/dev/null || true)"
     event="$(printf '%s' "$out" | jq -r '.hookSpecificOutput.hookEventName // empty' 2>/dev/null || true)"
     if [ "$out" = "$expected" ] && [ "$event" = "PostToolUse" ] && [ "$context" = "Read-poll detected: repeated identical Read calls. Use one read after state changes instead of polling." ]; then
-        if [ -n "$forbidden" ] && printf '%s' "$out" | grep -Fq "$forbidden"; then
+        if [ -n "$forbidden" ] && grep -Fq "$forbidden" <<< "$out"; then
             fail "$label (reminder leaked forbidden text: $forbidden)"
         else
             pass "$label"
@@ -226,7 +226,7 @@ if [ "$leaf_actual" = "$leaf_expected" ]; then
 else
     fail "leaf state replacement row mismatch (got: $leaf_actual)"
 fi
-if printf '%s' "$leaf_actual" | grep -Fq "$leaf_path"; then
+if grep -Fq "$leaf_path" <<< "$leaf_actual"; then
     fail 'state row must not contain raw file path'
 else
     pass 'state row stores hashed file path only'

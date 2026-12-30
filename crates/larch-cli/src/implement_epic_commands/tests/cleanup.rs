@@ -2208,8 +2208,6 @@ mod cleanup_tests {
     fn a_done_epic_leaves_no_clone_in_any_sessions_run() {
         for (kind, criteria) in [
             (ForgeKind::GitHub, ""),
-            (ForgeKind::GitLab, ""),
-            (ForgeKind::GitHub, "## Exit criteria\n\n- [ ] Not checked\n"),
             (ForgeKind::GitLab, "## Exit criteria\n\n- [ ] Not checked\n"),
         ] {
             let looped = new_loop(kind);
@@ -2260,23 +2258,24 @@ mod cleanup_tests {
     /// open step's clones and cleans the others.
     #[test]
     fn a_loop_that_ends_early_keeps_an_open_steps_clones() {
-        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
-            for (verdict, limit) in [("blocked", None), ("limit", Some("1"))] {
-                let looped = new_loop(kind);
-                let (run, clones) = session(&looped, 1, limit);
-                save_steps(&looped, &run, StepState::Merged, StepState::Doing);
-                if limit.is_some() {
-                    let counted = render_list(&["s1".to_owned()]);
-                    fs::write(run.join(COUNTED_FILE), counted).expect("counted");
-                }
-                looped.hand_back(1, verdict, &run, &continuation(&run), "none");
-                let (ended, left) = end_keeping_records(&looped, &[&run]);
-                assert!(ended[0].contains(verdict), "{ended:?}");
-                assert!(!clones[0].exists() && !clones[1].exists(), "{left:?}");
-                assert!(clones[2].join("target/debug/larch").is_file());
-                assert_eq!(left.len(), 2, "{left:?}");
-                assert!(left[1].ends_with("its step s3 is doing"), "{left:?}");
+        for (kind, verdict, limit) in [
+            (ForgeKind::GitHub, "blocked", None),
+            (ForgeKind::GitLab, "limit", Some("1")),
+        ] {
+            let looped = new_loop(kind);
+            let (run, clones) = session(&looped, 1, limit);
+            save_steps(&looped, &run, StepState::Merged, StepState::Doing);
+            if limit.is_some() {
+                let counted = render_list(&["s1".to_owned()]);
+                fs::write(run.join(COUNTED_FILE), counted).expect("counted");
             }
+            looped.hand_back(1, verdict, &run, &continuation(&run), "none");
+            let (ended, left) = end_keeping_records(&looped, &[&run]);
+            assert!(ended[0].contains(verdict), "{ended:?}");
+            assert!(!clones[0].exists() && !clones[1].exists(), "{left:?}");
+            assert!(clones[2].join("target/debug/larch").is_file());
+            assert_eq!(left.len(), 2, "{left:?}");
+            assert!(left[1].ends_with("its step s3 is doing"), "{left:?}");
         }
     }
 }

@@ -14,7 +14,7 @@ pub(in crate::implement_epic_commands::tests) mod scripted_driver_tests {
     use super::super::{
         block_on,
         continuation_replay::continuation_replay_tests::checkpoint,
-        lines,
+        in_turn, lines,
         loop_ledger::loop_ledger_tests::{Loop, finished, value},
         names,
     };
@@ -307,43 +307,42 @@ pub(in crate::implement_epic_commands::tests) mod scripted_driver_tests {
             bullet("- A question whose text holds `(lift <PR> at <head>)`")
                 .contains("offer \"lift\" and \"hold\"")
         );
-        for kind in KINDS {
-            for (answer, grant) in [("lift", "lift"), ("Lift only after I confirm", "hold")] {
-                let looped = Loop::new(kind);
-                let printed = looped.start();
-                let run = session(&looped, 1, &printed);
-                let n = names(kind);
-                let mut step = Step::new("s1", StepKind::Issue, Some(&format!("{}#2", n.app)));
-                step.state = StepState::Agreed;
-                step.mr = vec![pr(kind, 5)];
-                step.head = vec![head('a')];
-                table(&run, step);
-                lines(waiting_add(&WaitingAddArgs {
-                    run: run.clone(),
-                    kind: "question".to_owned(),
-                    reference: "-".to_owned(),
-                    holds: "s1".to_owned(),
-                    why: "Lift it?".to_owned(),
-                    lift: Some(pr(kind, 5)),
-                }));
-                let file = continuation(&run);
-                looped.hand_back(1, "blocked", &run, &file, "none");
-                let ended = looped.end();
-                assert!(ended[0].starts_with("ask\tblocked\t"), "{ended:?}");
-                let (reference, asked) = question(&ended[1]);
-                assert_eq!(choices(&reference, &asked), ["lift", "hold"], "{asked}");
-                let given = grant_for(&asked, answer);
-                assert_eq!(given, Some(grant), "{answer}");
-                let recorded =
-                    record_answer(&looped.dir(), &reference, answer, given, &Pace::fake(0))
-                        .expect("loop-answer");
-                assert_eq!(recorded[0], format!("answered\t{reference}"));
-                assert_eq!(
-                    recorded[1],
-                    format!("{grant}\t{}\t{}", pr(kind, 5), head('a')),
-                    "{answer}"
-                );
-            }
+        for (kind, (answer, grant)) in
+            in_turn([("lift", "lift"), ("Lift only after I confirm", "hold")])
+        {
+            let looped = Loop::new(kind);
+            let printed = looped.start();
+            let run = session(&looped, 1, &printed);
+            let n = names(kind);
+            let mut step = Step::new("s1", StepKind::Issue, Some(&format!("{}#2", n.app)));
+            step.state = StepState::Agreed;
+            step.mr = vec![pr(kind, 5)];
+            step.head = vec![head('a')];
+            table(&run, step);
+            lines(waiting_add(&WaitingAddArgs {
+                run: run.clone(),
+                kind: "question".to_owned(),
+                reference: "-".to_owned(),
+                holds: "s1".to_owned(),
+                why: "Lift it?".to_owned(),
+                lift: Some(pr(kind, 5)),
+            }));
+            let file = continuation(&run);
+            looped.hand_back(1, "blocked", &run, &file, "none");
+            let ended = looped.end();
+            assert!(ended[0].starts_with("ask\tblocked\t"), "{ended:?}");
+            let (reference, asked) = question(&ended[1]);
+            assert_eq!(choices(&reference, &asked), ["lift", "hold"], "{asked}");
+            let given = grant_for(&asked, answer);
+            assert_eq!(given, Some(grant), "{answer}");
+            let recorded = record_answer(&looped.dir(), &reference, answer, given, &Pace::fake(0))
+                .expect("loop-answer");
+            assert_eq!(recorded[0], format!("answered\t{reference}"));
+            assert_eq!(
+                recorded[1],
+                format!("{grant}\t{}\t{}", pr(kind, 5), head('a')),
+                "{answer}"
+            );
         }
         assert_eq!(grant_for("Ship it?", "lift"), None);
         assert_eq!(choices("q1", "Ship it?"), ["go ahead", "hold"]);

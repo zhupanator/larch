@@ -93,11 +93,10 @@ missing or older cache costs time and skips no check. CI stops a stalled cache
 download after two minutes and deletes a partly extracted dependency cache
 before it compiles.
 
-The `agent-sync`, `contains-pins`, and `test-harnesses` jobs restore
-the lint-dependency class read-only. All but `contains-pins` also look up the
-Cargo-input class. They use the producer's non-incremental, no-debug Cargo
-profile and then build or run the current checkout; no restored workspace
-executable is trusted. These consumers have no cache save step.
+The `agent-sync`, `contains-pins`, and `test-harnesses` jobs restore no cache
+and compile none of its Rust packages. They run the `larch` that the same run built of the same
+commit, which `rust-test-programs` checks by commit and checksum. When that
+build did not succeed, they fail.
 
 The trusted publisher's `main-cache-merge-group-source` job uses the same
 exact, read-only Cargo-input and lint-dependency restores before it invokes the
@@ -164,7 +163,7 @@ classes stay unpublished there, so CI downloads those inputs and Rust selection
 stays `full`. No pull-request artifact substitutes for a trusted producer.
 
 The `Main compile state` workflow saves rustc's incremental state of the three
-builds of test programs, one for each part and commit, under keys that hold the
+builds of test programs and of Clippy, one for each part and commit, under keys that hold the
 toolchain, the compiler settings and the dependencies. It runs for a push to
 `main` or a manual run on `main`, refuses every other ref, and has only
 `contents: read`. No workflow that a pull request runs saves a cache. The state
@@ -175,7 +174,10 @@ do not use it.
 GitHub [scopes each cache to the ref that created it](https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching).
 A run can restore caches from its own ref, a pull request's base branch, and the
 default branch. A cache saved by a pull request run belongs to its merge ref, so
-neither `main` nor another pull request can restore it. Only a run on
+neither `main` nor another pull request can restore it. The checksums in a compile
+state show that it is whole, not who made it. A pull request whose own workflow
+saves a false one can deceive its own checks, as it can by changing them, so the
+run after the merge starts from nothing. Only a run on
 `refs/heads/main` can write a cache that other pull requests restore. A job that
 signs or publishes a release restores no Actions cache.
 
@@ -246,6 +248,22 @@ the working-tree `--no-git` scan, and the bounded `<merge-base>..HEAD` history
 scan as independent required steps. Its named workflow steps and cache-hit summary
 record the checkout, preparation, working-tree, and history timing phases for
 cold and warm comparisons.
+
+CodeQL scans `main` after a merge through `.github/workflows/codeql.yaml`, and no
+pull request: GitHub Actions files, C and Rust, with the default query suite and
+the action pinned by commit, which also fixes the CodeQL version. A merge never
+cancels a running scan. Of several waiting ones only the newest is kept. A commit
+that is passed over so gets no scan of its own, but the next one scans the whole
+tree with its changes. Only the scanning jobs hold `security-events: write`, to
+hand in their results. A finding therefore shows after the merge, not before it.
+The job `findings` fails, and with it the run, while an alert is open that is
+neither in test code nor in the workflow's list of older alerts. Fix the code, or
+dismiss the alert with its reason; then the next run is green, or this one when
+`findings` runs again. A new alert in test code is a warning of the run; one that
+is older than the workflow is not named, also when it opens again. The log is
+public and the alerts are not, so it gives their numbers only. `/implement-epic`
+reads this run in its `post-merge` check; `larch ci main-health` reads the
+workflow `CI` unless it is given another one.
 
 Three jobs of each run build the coverage-instrumented test programs and `larch`
 from the checked-out commit. Each uploads an archive with the commit, SHA-256

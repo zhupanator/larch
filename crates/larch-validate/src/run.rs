@@ -33,8 +33,8 @@ pub struct Run<'a> {
     pub say: &'a dyn Fn(&str),
     /// The test programs that a step of `Kind::Lists` printed.
     pub programs: &'a dyn Fn(&str) -> Result<Vec<Step>, Unlisted>,
-    /// How many tests may run at a time, in all test programs together.
-    pub threads: u32,
+    /// How many places the test programs share, see `Kind::Tests`.
+    pub places: u32,
     /// Asked every few seconds whether to go on, with the names of what runs.
     pub goes_on: &'a dyn Fn(&str) -> bool,
 }
@@ -285,12 +285,12 @@ impl Run<'_> {
 
     /// The next test program that has room among those that run. One always has.
     fn next_program(&self, state: &mut State) -> Option<(usize, Step)> {
-        let taken: u32 = state.active.iter().map(|one| one.kind.threads()).sum();
+        let taken: u32 = state.active.iter().map(|one| one.kind.places()).sum();
         let (place, parts) = state
             .parts
             .iter_mut()
             .find(|(_, parts)| !parts.waiting.is_empty())?;
-        let fits = |step: &Step| taken == 0 || taken + step.kind.threads() <= self.threads;
+        let fits = |step: &Step| taken == 0 || taken + step.kind.places() <= self.places;
         let at = parts.waiting.iter().position(fits)?;
         Some((*place, parts.waiting.remove(at)))
     }
@@ -347,16 +347,24 @@ impl Run<'_> {
     fn take_program(&self, one: &mut Active, ended: Ended, state: &mut State) -> String {
         let seconds = self.host.now().saturating_sub(one.began);
         let output = fs::read(&one.log).map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
-        let counted = matches!(one.kind, Kind::Tests { counted: true, .. });
-        let result = match (ended, &output) {
-            (Ended::Passed, Ok(output)) if counted => suite::all_tests(output)
-                .map(|tests| format!(", {tests} tests"))
+        let left_out = match one.kind {
+            Kind::Tests { left_out, .. } => left_out,
+            _ => None,
+        };
+        let result = match (ended, &output, left_out) {
+            (Ended::Passed, Ok(output), Some(left_out)) => suite::all_tests(output, left_out)
+                .map(|tests| match left_out {
+                    0 => format!(", {tests} tests"),
+                    _ => format!(", {tests} tests, {left_out} left out"),
+                })
                 .map_err(|why| (Some(1), why)),
-            (Ended::Passed, Ok(_)) => Ok(String::new()),
+            (Ended::Passed, Ok(_), None) => Ok(String::new()),
             // Nobody knows what it says. It is no failure of the code.
-            (Ended::Passed, Err(error)) => Err((None, format!("its log can't be read: {error}"))),
-            (Ended::Failed(Some(code)), _) => Err((Some(code), format!("exit {code}"))),
-            (Ended::Failed(None), _) => Err((None, "ended by a signal".to_owned())),
+            (Ended::Passed, Err(error), _) => {
+                Err((None, format!("its log can't be read: {error}")))
+            }
+            (Ended::Failed(Some(code)), ..) => Err((Some(code), format!("exit {code}"))),
+            (Ended::Failed(None), ..) => Err((None, "ended by a signal".to_owned())),
         };
         let mut parts = state.parts.get_mut(&one.place);
         if let Some(parts) = &mut parts {
@@ -604,7 +612,7 @@ mod tests {
             logs: home.path().to_owned(),
             memory_limit_kib: 9,
             programs: &|_| Err(Unlisted::Trouble("no list".to_owned())),
-            threads: 16,
+            places: 16,
             say: &|line| {
                 let line = line.split(", see").next().unwrap_or(line);
                 said.borrow_mut()
@@ -758,9 +766,9 @@ mod tests {
     }
 
     /// A test program, whose line is its name.
-    fn tests(name: &str, threads: u32) -> Step {
-        let counted = true;
-        step(name, &[]).of_kind(Kind::Tests { threads, counted })
+    fn tests(name: &str, places: u32) -> Step {
+        let left_out = Some(0);
+        step(name, &[]).of_kind(Kind::Tests { places, left_out })
     }
 
     fn ran(tests: u32) -> String {
@@ -808,7 +816,7 @@ mod tests {
                     assert_eq!(list, "the list");
                     Ok(programs.to_vec())
                 },
-                threads: 16,
+                places: 16,
                 say: &|line| {
                     let line = line.split(", see").next().unwrap_or(line);
                     let line = format!("{} {line}", self.host.clock.get());
@@ -836,15 +844,15 @@ mod tests {
         ];
         let most = Cell::new(0);
         let count = |running: &str| {
-            let threads = |name: &str| programs.iter().find(|one| one.name == name);
-            let running = running.split(", ").filter_map(threads);
-            let sum = running.map(|one| one.kind.threads()).sum::<u32>();
+            let program = |name: &str| programs.iter().find(|one| one.name == name);
+            let running = running.split(", ").filter_map(program);
+            let sum = running.map(|one| one.kind.places()).sum::<u32>();
             most.set(most.get().max(sum));
             true
         };
         let outcome = suite.run(&programs, &count);
         assert_eq!(outcome, Report::default());
-        assert_eq!(most.get(), 16, "all threads are used, and no more");
+        assert_eq!(most.get(), 16, "all places are taken, and no more");
         let said = suite.said.borrow();
         for line in [
             "70 waits passed in 70 s, 3 tests",
@@ -861,7 +869,7 @@ mod tests {
     }
 
     #[test]
-    fn a_program_that_wants_more_threads_than_there_are_runs_alone() {
+    fn a_program_that_wants_more_places_than_there_are_runs_alone() {
         let suite = Suite::new(&[("huge", 5), ("small", 5)]);
         let programs = [tests("small", 4), tests("huge", 99)];
         assert_eq!(suite.run(&programs, &|_| true), Report::default());
@@ -951,7 +959,7 @@ mod tests {
             logs: suite.home.path().to_owned(),
             memory_limit_kib: 9,
             programs: &|_| Ok(Vec::new()),
-            threads: 16,
+            places: 16,
             say: &|line| suite.said.borrow_mut().push(line.to_owned()),
             goes_on: &|_| true,
         };
@@ -1030,7 +1038,7 @@ mod tests {
             logs: home.path().to_owned(),
             memory_limit_kib: 9,
             programs: &|_| Err(Unlisted::Trouble("no list".to_owned())),
-            threads: 16,
+            places: 16,
             say: &|_| {},
             goes_on: &|_| true,
         };
@@ -1079,7 +1087,7 @@ mod tests {
                 logs: home.path().to_owned(),
                 memory_limit_kib: 9,
                 programs: &|_| listed.take().expect("one list"),
-                threads: 16,
+                places: 16,
                 say: &|line| assert!(!line.contains(SECRET)),
                 goes_on: &|_| true,
             }
@@ -1136,7 +1144,7 @@ mod tests {
             logs: home.to_owned(),
             memory_limit_kib: u64::MAX,
             programs: &|_| Err(Unlisted::Trouble("no list".to_owned())),
-            threads: 16,
+            places: 16,
             say: &|_| {},
             goes_on,
         };

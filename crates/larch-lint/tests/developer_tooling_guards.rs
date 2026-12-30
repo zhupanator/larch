@@ -171,6 +171,10 @@ fn crate_process_passes_with_vendor_and_documented_exceptions() {
         b"runs:\n  using: composite\n  steps:\n    - run: gh api graphql\n",
     );
     repository.write(
+        ".github/workflows/codeql.yaml",
+        b"jobs:\n  findings:\n    steps:\n      - run: gh api code-scanning/alerts\n",
+    );
+    repository.write(
         "scripts/vendor.sh",
         b"#!/usr/bin/env bash\nclaude -p hello\ncodex exec\ncursor agent\n",
     );
@@ -278,6 +282,10 @@ fn crate_process_rejects_retained_skill_prompt_and_workflow_git() {
         b"runs:\n  using: composite\n  steps:\n    - run: git ls-remote origin\n",
     );
     repository.write(
+        ".github/workflows/codeql.yaml",
+        b"jobs:\n  findings:\n    steps:\n      - run: git log\n",
+    );
+    repository.write(
         ".pre-commit-config.yaml",
         b"repos:\n  - entry: gcloud auth print-access-token\n",
     );
@@ -313,6 +321,9 @@ fn crate_process_rejects_retained_skill_prompt_and_workflow_git() {
         ))
         .stdout(predicate::str::contains(
             ".github/actions/main-merge-queue/action.yaml:4: developer tooling spawns git; a Rust crate already provides this capability",
+        ))
+        .stdout(predicate::str::contains(
+            ".github/workflows/codeql.yaml:4: developer tooling spawns git; a Rust crate already provides this capability",
         ))
         .stderr(predicate::str::is_empty());
 }

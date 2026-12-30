@@ -2164,12 +2164,6 @@ fn a_checkout_keeps_the_token_only_for_a_job_that_fetches() {
     );
 }
 
-fn executable(program: &Path, text: &str) {
-    fs::write(program, text).expect("program");
-    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
-    fs::set_permissions(program, mode).expect("mode");
-}
-
 /// CodeQL scans main alone, whole, and with no more rights than it needs.
 #[test]
 fn codeql_scans_each_merge_and_no_pull_request() {

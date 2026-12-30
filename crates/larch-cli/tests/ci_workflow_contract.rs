@@ -369,6 +369,20 @@ fn the_shards_run_all_programs_that_this_run_built_and_one_report_holds_the_floo
     let shards = section(&workflow, "\n  rust-full-shards:");
     let coverage = section(&workflow, "\n  rust-coverage:");
 
+    // One fetch in 150 took minutes. Each has a limit, and the action fetches
+    // again after a red one.
+    let uses = workflow.matches("uses: ./.github/actions/rust-test-programs\n").count();
+    assert_eq!(uses, 4);
+    for text in [
+        "        timeout-minutes: 1\n        continue-on-error: true\n        uses: actions/download-artifact@",
+        "          fetched: ${{ steps.programs.outcome }}\n",
+    ] {
+        assert_eq!(workflow.matches(text).count(), uses, "{text}");
+    }
+    assert_eq!(
+        programs.matches("if: inputs.fetched != 'success'\n").count(),
+        2
+    );
     // Another run's artifact needs a run ID and a token.
     for text in [&programs, &shards, &coverage] {
         assert!(!text.contains("run-id:") && !text.contains("github-token:"));
@@ -502,6 +516,38 @@ fn the_cache_candidates_are_staged_with_an_executable_that_the_prune_leaves() {
         assert!(index > prune);
         assert!(step.contains("LARCH_BINARY=\"$RUNNER_TEMP/coverage-larch-preserved\""));
     }
+}
+
+/// rustc uses main's compile state only for a build with the same settings.
+#[test]
+fn main_alone_saves_its_compile_state_and_compiles_like_a_pull_request() {
+    let state = read(".github/workflows/main-compile-state.yaml");
+    assert_contains_all(
+        &state,
+        &[
+            "on:\n  push:\n    branches:\n      - main\n    # What",
+            "if: steps.saved.outputs.cache-hit != 'true' && steps.check.outputs.cache-hit != 'true'\n",
+            "cancel-in-progress: false\n",
+            "permissions:\n  contents: read\n",
+            "    if: github.ref == 'refs/heads/main'\n",
+            "if: github.ref == 'refs/heads/main' && steps.build.outcome == 'success'\n        uses: actions/cache/save@",
+            // Post-merge checks read every run of a push to main.
+            "        timeout-minutes: 15\n        continue-on-error: true\n",
+        ],
+    );
+    assert_eq!(state.matches("actions/cache/save@").count(), 1);
+    assert!(!state.contains("permissions:\n      ") && !state.contains("secrets."));
+    let settings = |text: &str| {
+        text.lines()
+            .filter(|line| line.find(|letter| letter != ' ') == Some(6) && line.contains(": \""))
+            .filter(|line| !line.contains("CARGO_INCREMENTAL") && !line.contains("_CACHE_ENABLED"))
+            .filter(|line| !line.contains("COVERAGE_PUBLISH_STATE"))
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    let build = settings(&read(COVERAGE_BUILD));
+    assert!(build.len() > 15);
+    assert_eq!(settings(&state), build);
 }
 
 #[test]

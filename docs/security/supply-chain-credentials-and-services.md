@@ -161,6 +161,15 @@ A coverage cache above its limit fails the job. The Cargo-input, coverage-tool, 
 classes stay unpublished there, so CI downloads those inputs and Rust selection
 stays `full`. No pull-request artifact substitutes for a trusted producer.
 
+The `Main compile state` workflow saves rustc's incremental state of the three
+builds of test programs, one for each part and commit, under keys that hold the
+toolchain, the compiler settings and the dependencies. It runs for a push to
+`main` or a manual run on `main`, refuses every other ref, and has only
+`contents: read`. No workflow that a pull request runs saves a cache. The state
+holds no program and none of Cargo's fingerprints, so Cargo still calls rustc for
+each of larch's crates, and rustc compares its sources by content. Release builds
+do not use it.
+
 GitHub [scopes each cache to the ref that created it](https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching).
 A run can restore caches from its own ref, a pull request's base branch, and the
 default branch. A cache saved by a pull request run belongs to its merge ref, so
@@ -666,8 +675,8 @@ install. One that waited installs nothing when the release is already there.
 
 `/upgrade-larch` never writes install stamps or recursively deletes, prunes, or
 edits Claude-managed plugin version directories. Outside its own staging it
-writes only its lock file and the byte-identical registry rollback described
-below. Claude Code owns orphan
+writes only its lock file, the byte-identical registry rollback described below,
+and the refusal it adds to account launchers. Claude Code owns orphan
 retention so active sessions keep their original roots. The installed Rust
 driver invokes only Claude, validated larch executables, and the bounded
 `scripts/larch.sh` bootstrap exception. Only bootstrap children inherit the
@@ -689,8 +698,8 @@ commands and resolves exactly one new user-scope cache root through
 `claude plugin list --json`. Project-scope entries, which Claude Code records
 for every clone whose `.claude/settings.json` enables the plugin, the current
 clone included, and pins to the version current when that clone was first
-opened, are ignored: the driver installs, verifies, and rolls back user scope
-only. Rows without a `scope` field count as user scope only when no larch row
+opened, never count as that version: the driver verifies and rolls back user
+scope only. Rows without a `scope` field count as user scope only when no larch row
 in the payload carries one. Two user-scope entries at different versions stop
 the upgrade before any plugin state changes (#9099).
 Success requires the new root's manifest and
@@ -710,19 +719,42 @@ it reports the rollback. A shutdown signal to the driver cancels the child it
 runs and starts no other, so the driver then restores the registry without that
 re-check, says so, and exits with the signal's code. Movement is decided from
 the registry file itself, because that file is what new sessions read. The driver never edits registry
-content, so the restore is whole-file, not scope-aware: a change another Claude
-process made to any entry, project scope included, while
-`claude plugin install|update` itself was running is part of the post-install
-content and is reverted with it. When that command never started, because its
+content, so the restore is whole-file, not scope-aware. It is refused when
+anything but larch's user-scope entry changed while
+`claude plugin install|update` ran, so another process's change isn't lost. When that command never started, because its
 launch failed or a cancellation came first, the driver leaves the registry as it
 is: any change since the snapshot is another process's. The driver reads user scope only when it
-decides and verifies; it does not preserve unrelated entries during a restore. It skips the restore when the registry is unchanged or no regular
+decides and verifies. It skips the restore when the registry is unchanged or no regular
 snapshot exists, and it refuses the restore when the registry no longer matches
 what the install wrote, because another process then owns the newer content.
 That comparison runs immediately before the rename; a write that lands inside
 that window is not detected. Every outcome names the root new sessions resolve
 now, prior or new, and prints the exact bootstrap command that installs a
 missing executable there (#9097).
+
+Only after the user-scope result is final does the driver move the other larch
+installs, so the rollback never meets a change of theirs, and none of them can
+undo it. The preflight above comes first here too, also when the user-scope
+install was already current. It runs `claude plugin update --scope project` or `--scope local` in the
+directory the registry names, and changes no settings file. It also updates the
+registry of each account in `larch.toml`, and of the session's
+`CLAUDE_CONFIG_DIR`, that isn't the shared one. That registry's marketplace must
+be larch's own, or nothing there is changed. It is refreshed first. The driver
+runs nothing from that registry's cache. Where its executable is missing, a warning
+names the directory and the docs, which give the bootstrap command. The list,
+read again, decides what moved.
+Each install that stays at another version ends in a warning, for whatever reason:
+a missing directory, a failed update or managed scope. So do an install that is
+gone from the list, another marketplace source in a project's settings and an
+install for the home directory. The driver creates no
+directory for them and edits no file.
+
+After it installs its executable in Claude's plugin cache, the bootstrap runs
+that executable's `accounts refresh-launchers`; a finished upgrade does the same.
+It changes only a `claude-<label>` launcher that is byte for byte what an earlier
+larch wrote, and only adds the refusal of the home directory. The file's mode
+stays. One that differs or can't be read is named and left alone. A
+failure there is reported and stops neither.
 
 Bootstrap cleanup removes only its current staging directory and lock under
 `${CLAUDE_PLUGIN_DATA}`, or its current same-filesystem binary stage. The
@@ -859,6 +891,7 @@ per command.
 - **Signing in.** `/larch-accounts` and `larch-accounts` run the vendor's own login under the account's directory and take no key or code. The link comes from the vendor's process through a private file or its protocol. larch opens it only when its host, path and callback are the vendor's own, and a completion counts only for the login that was started and only after its link was opened. Before a sign-in, larch checks its directory and its command as a launch does. A command replaced after that check isn't run. Vendor output is bounded, never run and never shown. The browser is a separate process with an empty profile, and larch stops only that process, after it checks that the number still belongs to it. Each login's files are in a private directory that the next command clears if the login was killed.
 - **Enrollment.** An operator starts setup, repair, replacement and removal, and confirms each identity. An answer names the operation and its state, and is refused when either changed. Each identity is read again when it is confirmed and before the files are written. A repair as another user is refused. A login that can't be read, or whose answer was cut off or failed, proves nothing. One user can't be enrolled under two accounts.
 - **Files larch writes.** It changes only account entries of `larch.toml`, only at the version it read, and enables larch in a Claude directory whose settings don't say otherwise. A file that changed since larch read it stays as it is. A launcher that isn't as larch wrote it is left alone. It starts larch only from a whole release's own directory in larch's cache. A launcher holds paths and no credential, and unsets the vendors' keys.
+- **The home directory.** `~/.claude/settings.json` is there also a project's settings, so a session of another account would change the default account's settings and plugin installs. The launcher of an account with its own directory therefore starts nothing there, subcommands included. It compares the directory itself, not its path. Plain `claude` with `CLAUDE_CONFIG_DIR` bypasses the launcher. `/status` and `/upgrade-larch` name an install made that way, with its repair.
 - **Enforcement.** The `codex-exec-auth` lint rejects a vendor launch or a vendor credential variable outside these owners. It reads both lists from the registered vendors.
 
 ### Vendor credential preflight and the reviewer-probe cache

@@ -237,7 +237,7 @@ const REPORT_OF_ONE_BUILD: &str = r#"counted="$1" built="$2"; shift 2
 /// Removes the profiles that an earlier run left in the top directory and in those
 /// of the crates, where no edit is seen by the time of a directory.
 const OLD_PROFILES: &str = "
-    find . ./crates/*/ -maxdepth 1 -type f -name 'default_*.profraw' -exec rm -f {} +
+    find . ./crates/* -mindepth 1 -maxdepth 1 -type f -name 'default_*.profraw' -exec rm -f {} +
     exec cargo llvm-cov clean --profraw-only";
 
 /// Ends with a failure when a program of the build was started without

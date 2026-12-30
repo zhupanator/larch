@@ -128,7 +128,12 @@ fn told(output: &Output) -> (Option<i32>, String) {
     (output.status.code(), text.expect("UTF-8"))
 }
 
-const LINGER: &str = "sleep 300 &\nprintf '%s\\n%s\\nready\\n' $$ $! > pids\nwait\n";
+/// A shell and its child that stay until they are stopped, by a TERM that neither can
+/// lose. The child says itself that both are there: until it has begun as a program of
+/// its own it is a copy of the shell with its trap, and loses a TERM. The shell has it in
+/// the foreground, since Bash 3.2 can miss a TERM just before its `wait`, or crash of it.
+/// Bash's word on the child's end stays out of the check's output.
+const LINGER: &str = "{ sh -c 'printf \"%s\\n\" $PPID $$ ready > pids; exec sleep 300'; } 2>/dev/null\n";
 
 #[test]
 fn a_pass_is_one_line_and_its_log_is_whole() {

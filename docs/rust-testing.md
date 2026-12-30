@@ -774,25 +774,31 @@ follows:
 
 ### After each merge
 
-Every push to `main` starts the `CI` workflow, and there its `after-merge` job
-and `receipt-recall` ([Validation on the Mac](validate.md)). The first calls `.github/workflows/after-merge.yaml`, which runs every
-check on Linux for that commit: the linters, format, Clippy, dependency policy,
-the policy scan, generated files, contains-pins, plugin validation, bootstrap
-integration, findings classification, the regression harnesses, all tests and
-doctests, and both secret scans over the full history. The caches are still
-published by `main-cache-publication.yaml`.
+Every push to `main` starts the `CI` workflow, which runs every check on Linux for
+that commit:
+
+- the same `rust-full` jobs and `rust-coverage` as for a pull request: all tests
+  and doctests, the stored answers of git, the policy scan, plugin validation,
+  bootstrap integration, findings classification, and the line floor;
+- `after-merge`, which calls `.github/workflows/after-merge.yaml`: the linters,
+  format, Clippy, dependency policy, generated files, contains-pins, the
+  regression harnesses, and both secret scans over the full history;
+- `receipt-recall` ([Validation on the Mac](validate.md)).
+
+The caches are still published by `main-cache-publication.yaml`.
 
 - Each commit has a concurrency group of its own, so the next merge cancels
   no run.
 - `build` compiles `larch` in the plain profile. The jobs that use it refuse it
   when it is missing, when its checksum differs, or when it is of another commit.
-- `tests` compiles the instrumented `larch` itself and runs all tests in one job,
-  with the line floor and the exclusions of a pull request. The policy scan runs
-  with the plain `larch`, so the lines that only it executes count on a pull
-  request and not here.
-- A job runs its later checks even when an earlier one failed, so one run names
-  everything that is wrong. There are few jobs because pull requests share the
-  limit on jobs at one time.
+- The builds of the test programs start from nothing here, not from
+  [main's compile state](linting.md). This is on purpose: it is the one run that
+  would show a fault of that state.
+- A job runs its later checks even when an earlier one failed, and a red shard
+  runs its other tests, so one run names everything that is wrong.
+- A red shard uploads `failed-tests-<shard>`, in a pull request too: a file
+  `failed-tests.tsv` with a line for each failed test, its test program, a tab and
+  its name.
 
 The jobs belong to the `CI` run, so `larch ci main-health` reads their result as
 that of any push run of `CI`. What installed versions do with it:

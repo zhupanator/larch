@@ -1,10 +1,10 @@
 //! GitHub for [`larch_core::red_main::land`] (#10291).
 
 use super::GitHubRepair;
-use crate::github::run_forge::parts;
+use crate::github::run_forge::repository;
 use larch_core::{
     implement_epic::{
-        approvals::Ruleset,
+        approvals::{LINEAR_HISTORY, Ruleset},
         ci::{Check, CheckState, Optional},
         forge::{
             ChangeRequest, ChangeState, Failure, FailureKind, Gate, MergeMethod, MergeResult,
@@ -35,60 +35,97 @@ impl GitHubRepair<'_> {
         look_of(change, self.project, &default_branch, is_queued, checks)
     }
 
-    /// The pull request, and GitHub's own answer, while it is open and goes to
-    /// `base`.
-    async fn read_open(
+    /// The pull request, and GitHub's own answer, if it still goes to `base` and
+    /// owes no review. Otherwise what becomes of the merge.
+    async fn mergeable(
         &self,
         name: &str,
         base: &str,
-    ) -> Result<Option<(ChangeRequest, Value)>, Failure> {
-        let read = self.forge.change(name).await?;
-        Ok(Some(read)
-            .filter(|(change, _)| change.state == ChangeState::Open && change.base == base))
+    ) -> Result<Result<(ChangeRequest, Value), Merge>, Failure> {
+        let (change, value) = self.forge.change(name).await?;
+        // The next look says what has changed.
+        if change.state != ChangeState::Open || change.base != base {
+            return Ok(Err(Merge::Asked));
+        }
+        // GitHub would let an administrator merge all the same. A pull request
+        // that it calls clean can owe a review by now.
+        if self.forge.approval_owed(name).await? {
+            return Ok(Err(Merge::Refused("a review is required".to_owned())));
+        }
+        Ok(Ok((change, value)))
     }
 
     async fn merge_at(&self, number: u64, head: &str) -> Result<Merge, Failure> {
         let name = self.issue_name(number);
         let settings = self.forge.settings(self.project).await?;
         let base = &settings.default_branch;
-        let (repository, _) = parts(&name)?;
-        let rulesets = self.forge.rulesets_of(&repository, base).await;
-        // The next look says what has changed.
-        let Some((change, value)) = self.read_open(&name, base).await? else {
-            return Ok(Merge::Asked);
+        let (change, value) = match self.mergeable(&name, base).await? {
+            Ok(own) => own,
+            Err(merge) => return Ok(merge),
         };
-        // GitHub would let an administrator merge all the same. A pull request
-        // that it calls clean can owe a review by now.
-        if self.forge.approval_owed(&name).await? {
-            return Ok(Merge::Refused("a review is required".to_owned()));
-        }
         if change.queue {
             // Its merge doesn't wait behind others, where GitHub allows that.
             let mut answer = self.forge.enqueue_read(&value, head, true).await;
             if !matches!(answer, Ok(MergeResult::Queued | MergeResult::Unknown(_))) {
-                let Some((_, value)) = self.read_open(&name, base).await? else {
-                    return Ok(Merge::Asked);
+                let (_, value) = match self.mergeable(&name, base).await? {
+                    Ok(own) => own,
+                    Err(merge) => return Ok(merge),
                 };
                 answer = self.forge.enqueue_read(&value, head, false).await;
             }
             return self.settled(&name, head, MergeCall::Queue, answer).await;
         }
+        let Ok(methods) = self.allowed_methods(settings.methods, base).await else {
+            let why = format!("the rules of {base} can't be read");
+            return Ok(Merge::Refused(why));
+        };
+        // Read again, right before the merge.
+        let (change, _) = match self.mergeable(&name, base).await? {
+            Ok(own) => own,
+            Err(merge) => return Ok(merge),
+        };
         if change.mergeable != Mergeability::Clean {
             return Ok(Merge::Refused(
                 "GitHub doesn't allow the merge yet".to_owned(),
             ));
         }
-        let Ok(rulesets) = rulesets else {
-            let why = format!("the rules of {base} can't be read");
-            return Ok(Merge::Refused(why));
-        };
-        for method in allowed_methods(settings.methods, &rulesets) {
+        for method in methods {
             let answer = self.forge.merge(&name, head, method, None).await;
             if answer != Ok(MergeResult::MethodNotAllowed) {
                 return self.settled(&name, head, MergeCall::Merge, answer).await;
             }
         }
         Ok(Merge::Refused("no merge method is allowed".to_owned()))
+    }
+
+    /// Those of `methods` that every rule of `base` allows, because GitHub would
+    /// let somebody who may bypass a rule use the others too.
+    async fn allowed_methods(
+        &self,
+        mut methods: Vec<MergeMethod>,
+        base: &str,
+    ) -> Result<Vec<MergeMethod>, Failure> {
+        let repository = repository(self.project)?;
+        let rulesets = self.forge.rulesets_of(&repository, base).await?;
+        let protection = match self.forge.protection_of(&repository, base, "").await {
+            // Only an administrator may read it, and nobody else may bypass it.
+            Err(error) if matches!(error.kind, FailureKind::Denied | FailureKind::NotFound) => None,
+            answer => answer?,
+        };
+        let is_linear = rulesets
+            .iter()
+            .map(|ruleset| &ruleset.gates)
+            .chain(protection.iter().map(|own| &own.gates))
+            .flatten()
+            .any(|gate| gate == LINEAR_HISTORY);
+        methods.retain(|method| {
+            let allows = |ruleset: &Ruleset| {
+                let named = ruleset.merge_methods.as_ref();
+                named.is_none_or(|named| named.contains(method))
+            };
+            rulesets.iter().all(allows) && !(is_linear && *method == MergeMethod::Merge)
+        });
+        Ok(methods)
     }
 
     async fn settled(
@@ -105,20 +142,6 @@ impl GitHubRepair<'_> {
             Err(error) => Err(error),
         }
     }
-}
-
-/// The methods that every ruleset allows, because GitHub would let somebody who
-/// may bypass them use the others too. A merge commit comes last: a branch that
-/// wants a linear history always has another method.
-fn allowed_methods(mut methods: Vec<MergeMethod>, rulesets: &[Ruleset]) -> Vec<MergeMethod> {
-    methods.retain(|method| {
-        rulesets.iter().all(|ruleset| {
-            let named = ruleset.merge_methods.as_ref();
-            named.is_none_or(|named| named.contains(method))
-        })
-    });
-    methods.sort_by_key(|method| *method == MergeMethod::Merge);
-    methods
 }
 
 fn merge_of(answer: MergeResult) -> Merge {
@@ -245,6 +268,7 @@ mod tests {
     const COMMIT: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
     const PULL: &str = "/repos/o/r/pulls/5";
     const RULES: &str = "/repos/o/r/rules/branches/main";
+    const PROTECTION: &str = "/repos/o/r/branches/main/protection";
     const COMPARE: &str = "/repos/o/r/compare/main...aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     const COMPARE_OTHER: &str =
         "/repos/o/r/compare/other...aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -260,15 +284,22 @@ mod tests {
         change_as("main", "clean", None, has_queue)
     }
 
-    /// The rules of main. One ruleset allows only a rebase.
-    fn rules(is_limited: bool) -> [Answer; 2] {
-        let rule = json!({"type": "pull_request", "ruleset_id": 3,
-            "parameters": {"allowed_merge_methods": ["rebase"]}});
-        let rules = if is_limited { json!([rule]) } else { json!([]) };
+    /// The rules of main: a ruleset with `rules`, and what the classic
+    /// protection answers.
+    fn rules(rules: &Value, protection: (u16, Value)) -> [Answer; 4] {
         let detail = json!({"name": "main", "current_user_can_bypass": "always"});
         [
-            ("GET", RULES, 200, rules),
+            ("GET", RULES, 200, rules.clone()),
             ("GET", "/repos/o/r/rulesets/3", 200, detail),
+            ("GET", PROTECTION, protection.0, protection.1),
+            // Its rule about deployments.
+            (
+                "POST",
+                "/graphql",
+                200,
+                json!({"data": {"repository": {"ref":
+                {"branchProtectionRule": {"requiresDeployments": false}}}}}),
+            ),
         ]
     }
 
@@ -335,7 +366,10 @@ mod tests {
             let compare = ("GET", COMPARE, 200, compare.clone());
             let other = ("GET", COMPARE_OTHER, 200, compare.3.clone());
             let mut answers = vec![repo(), pull, review, compare, other, decision(late)];
-            answers.extend(rules(false));
+            let unprotected = (404, json!({"message": "Branch not protected"}));
+            answers.extend(rules(&json!([]), unprotected).into_iter().take(3));
+            answers.extend(change_as(base, state, late, false));
+            answers.push(decision(late));
             let (service, log) = scripted(answers);
             let cancellation = crate::runtime::Cancellation::new();
             let forge = GitHubRunForge::new(&service, &cancellation);
@@ -348,54 +382,75 @@ mod tests {
 
     #[tokio::test]
     async fn only_a_method_that_every_rule_allows_is_used() {
-        let merged = json!({"merged": true, "sha": COMMIT});
-        for (is_limited, method) in [(true, "rebase"), (false, "squash")] {
+        let only = |method: &str| {
+            json!({"type": "pull_request", "ruleset_id": 3,
+                "parameters": {"allowed_merge_methods": [method]}})
+        };
+        let linear = json!({"type": "required_linear_history", "ruleset_id": 3});
+        let protected = json!({"enforce_admins": {"enabled": false},
+            "required_linear_history": {"enabled": true}});
+        let reader = || (403, json!({"message": "Resource not accessible"}));
+        for (own, protection, method) in [
+            (json!([]), reader(), Some("squash")),
+            (json!([only("rebase")]), reader(), Some("rebase")),
+            (json!([only("merge")]), reader(), Some("merge")),
+            (json!([only("merge"), linear]), reader(), None),
+            (json!([only("merge")]), (200, protected), None),
+        ] {
             let (_, _, _, mut settings) = repo();
             settings["allow_rebase_merge"] = json!(true);
+            let is_protected = protection.0 == 200;
             let mut answers = vec![("GET", "/repos/o/r", 200, settings)];
-            answers.extend(rules(is_limited));
             answers.extend(change(false));
             answers.push(decision(None));
-            let path = "/repos/o/r/pulls/5/merge";
-            answers.push(("PUT", path, 200, merged.clone()));
+            let used = if is_protected { 4 } else { 3 };
+            answers.extend(rules(&own, protection).into_iter().take(used));
+            answers.extend(change(false));
+            answers.push(decision(None));
+            let merged = json!({"merged": true, "sha": COMMIT});
+            answers.push(("PUT", "/repos/o/r/pulls/5/merge", 200, merged));
             let (service, log) = scripted(answers);
             let cancellation = crate::runtime::Cancellation::new();
             let forge = GitHubRunForge::new(&service, &cancellation);
             let merge = GitHubRepair::new(&forge, "o/r", 0).merge(5, HEAD).await;
-            let commit = COMMIT.to_owned();
-            assert_eq!(merge, Ok(Merge::Merged { commit }));
             let log = log.lock().expect("log").clone();
             let sent: Vec<_> = log.iter().filter(|line| line.starts_with("PUT")).collect();
-            assert!(sent.len() == 1 && sent[0].contains(method), "{sent:?}");
+            if let Some(method) = method {
+                let commit = COMMIT.to_owned();
+                assert_eq!(merge, Ok(Merge::Merged { commit }));
+                assert!(sent.len() == 1 && sent[0].contains(method), "{sent:?}");
+            } else {
+                let why = "no merge method is allowed".to_owned();
+                assert_eq!((merge, sent.len()), (Ok(Merge::Refused(why)), 0), "{own}");
+            }
         }
     }
 
-    #[test]
-    fn a_merge_commit_is_the_last_choice() {
-        use larch_core::implement_epic::forge::MergeMethod::{Merge, Rebase, Squash};
-        let ordered = super::allowed_methods(vec![Squash, Merge, Rebase], &[]);
-        assert_eq!(ordered, [Squash, Rebase, Merge]);
-    }
-
     #[tokio::test]
-    async fn a_pull_request_that_left_main_isnt_put_into_a_queue() {
+    async fn a_pull_request_that_changed_isnt_put_into_a_queue_again() {
         let refused = json!({"data": {"enqueuePullRequest": null}, "errors": [{
             "type": "UNPROCESSABLE", "path": ["enqueuePullRequest"], "message": "no jump"}]});
-        let mut answers = vec![repo()];
-        answers.extend(rules(false));
-        answers.extend(change(true));
-        answers.push(decision(None));
-        answers.push(("POST", "/graphql", 200, refused));
-        let [pull, state, (_, _, _, compare)] = change_as("other", "clean", None, true);
-        answers.extend([pull, state, ("GET", COMPARE_OTHER, 200, compare)]);
-        let (service, log) = scripted(answers);
-        let cancellation = crate::runtime::Cancellation::new();
-        let forge = GitHubRunForge::new(&service, &cancellation);
-        let merge = GitHubRepair::new(&forge, "o/r", 0).merge(5, HEAD).await;
-        assert_eq!(merge, Ok(Merge::Asked));
-        let log = log.lock().expect("log").clone();
-        let asked = log.iter().filter(|line| line.contains("mutation")).count();
-        assert_eq!(asked, 1, "{log:?}");
+        let owed = Merge::Refused("a review is required".to_owned());
+        for (base, late, expected) in [
+            ("other", None, Merge::Asked),
+            ("main", Some("CHANGES_REQUESTED"), owed),
+        ] {
+            let mut answers = vec![repo()];
+            answers.extend(change(true));
+            answers.push(decision(None));
+            answers.push(("POST", "/graphql", 200, refused.clone()));
+            let [pull, state, compare] = change_as(base, "clean", None, true);
+            let other = ("GET", COMPARE_OTHER, 200, compare.3.clone());
+            answers.extend([pull, state, compare, other, decision(late)]);
+            let (service, log) = scripted(answers);
+            let cancellation = crate::runtime::Cancellation::new();
+            let forge = GitHubRunForge::new(&service, &cancellation);
+            let merge = GitHubRepair::new(&forge, "o/r", 0).merge(5, HEAD).await;
+            assert_eq!(merge, Ok(expected));
+            let log = log.lock().expect("log").clone();
+            let asked = log.iter().filter(|line| line.contains("mutation")).count();
+            assert_eq!(asked, 1, "{log:?}");
+        }
     }
 
     #[tokio::test]
@@ -406,11 +461,13 @@ mod tests {
             json!({"data": {"enqueuePullRequest": {"mergeQueueEntry": {"state": "QUEUED"}}}});
         for (first, sent) in [(queued.clone(), 1), (refused, 2)] {
             let mut answers = vec![repo()];
-            answers.extend(rules(false));
             answers.extend(change(true));
             answers.push(decision(None));
             answers.push(("POST", "/graphql", 200, first));
             answers.extend(change(true));
+            if sent == 2 {
+                answers.push(decision(None));
+            }
             answers.push(("POST", "/graphql", 200, queued.clone()));
             let (service, log) = scripted(answers);
             let cancellation = crate::runtime::Cancellation::new();

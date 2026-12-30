@@ -626,6 +626,19 @@ see:
 - calls that `rustix` makes on Linux, which don't go through the C library;
 - calls and processor time of other programs, and of a test that runs itself again without its environment.
 
+### Time of a test that goes through the launcher
+
+`/usr/bin/time` misses a part of the time of a test that goes through
+`scripts/larch.sh`. macOS forgets the processor time of a process's finished children
+when it goes on as another program with `exec`, which the script does at its end: 15 to
+30 ms a start, and about 100 ms where it checks the installation of a run. To see it,
+put `times >> <file>` before `exec "$candidate"` in `run_binary` of your own checkout,
+for the measurement alone, and add every second line of the file, the children's. Add no
+other time: `time` sees the rest of the script and the larch that follows it. On
+2026-12-29 `time` reported 133 s of processor time for the integration tests and missed
+another 12 s, 5 s of them in `implement_epic_installation`. None of the 167 unmarked
+tests in the files that lose time needed a mark because of it.
+
 ### One process for many tests
 
 `make rust-test` runs every test of the workspace with plain `cargo test`: one

@@ -61,8 +61,9 @@ at the same time:
    every lint problem shows at once.
 3. The fetch of the crates, that `Cargo.lock` is up to date, and the fetch of the
    advisories.
-4. Once the crates are there and the scans have passed, Clippy and one build for coverage. Once the
-   advisories are too, the dependency policy.
+4. Once the crates are there and the scans have passed, Clippy, and after the
+   removals one build for coverage. Once the advisories are there too, the
+   dependency policy.
 5. With that build, all at once: the policy scan, `agent-sync`, `contains-pins`,
    plugin and bootstrap validation, the shell harnesses, and the tests that
    were asked for with the doctests. The harness `test-prompt-text` is left out: it

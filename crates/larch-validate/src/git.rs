@@ -263,8 +263,10 @@ impl<'a> Git<'a> {
         let asked: Vec<&str> = names.iter().map(String::as_str).collect();
         // Each question to the remote takes most of a second.
         let listed = self.listed(&asked)?;
-        // A pattern also finds a branch whose name ends like it.
-        let Some((commit, name)) = listed.into_iter().find(|(_, name)| names.contains(name)) else {
+        // A pattern also finds a branch whose name ends like it. The order of the
+        // remote's answer means nothing.
+        let given = |name: &String| listed.iter().find(|(_, one)| one == name);
+        let Some((commit, name)) = names.iter().find_map(given) else {
             return Ok(None);
         };
         let of_commit = format!("{commit}^{{tree}}");
@@ -275,11 +277,11 @@ impl<'a> Git<'a> {
                 "--no-tags",
                 "--no-write-fetch-head",
                 REMOTE,
-                &name,
+                name,
             ])?;
         }
         if self.id(&of_commit)? == tree {
-            return Ok(Some(commit));
+            return Ok(Some(commit.clone()));
         }
         Err(format!(
             "the receipt {name} names a commit with another tree; delete it"
@@ -491,6 +493,33 @@ mod tests {
                 let remote = asked.iter().filter(|line| line.contains("ls-remote"));
                 assert_eq!(remote.count(), 1, "{asked:?}");
             }
+        }
+    }
+
+    #[test]
+    fn of_two_receipts_the_one_for_the_asked_tests_counts_in_any_order() {
+        for order in [['1', '2'], ['2', '1']] {
+            let host = FakeHost::default();
+            host.answers(move |line| {
+                let receipt = |commit| {
+                    let tests = if commit == '1' {
+                        Tests::Mac
+                    } else {
+                        Tests::All
+                    };
+                    format!("{}\t{}\n", id(commit), receipt_of(&id('3'), tests))
+                };
+                let listed = line.contains("ls-remote");
+                let text = if listed {
+                    order.map(receipt).concat()
+                } else {
+                    id('3')
+                };
+                Some((Some(0), text))
+            });
+            let git = Git::new(&host, Path::new("/clone"));
+            assert_eq!(git.receipt(&id('3'), Tests::Mac), Ok(Some(id('1'))));
+            assert_eq!(git.receipt(&id('3'), Tests::All), Ok(Some(id('2'))));
         }
     }
 

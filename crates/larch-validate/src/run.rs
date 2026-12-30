@@ -259,16 +259,22 @@ impl Run<'_> {
                 *place < last && needs.all(|name| state.passed.contains(name))
             });
             waiting = rest;
-            let mut started = false;
             for place in ready {
                 let step = &steps[place];
                 (self.say)(&format!("{} started", step.name));
                 state.active.push(self.start(place, step)?);
-                started = true;
+                // Each is on record at once, for whoever comes after a dead run.
+                looked = self.host.now();
+                if let Some(end) = self.look(&mut state.active)? {
+                    return Ok(Some(end));
+                }
             }
             while let Some((place, program)) = self.next_program(state) {
                 state.active.push(self.start(place, &program)?);
-                started = true;
+                looked = self.host.now();
+                if let Some(end) = self.look(&mut state.active)? {
+                    return Ok(Some(end));
+                }
             }
             if state.active.is_empty() {
                 if waits_for_turn && state.failures.is_empty() {
@@ -277,10 +283,9 @@ impl Run<'_> {
                 }
                 break;
             }
-            // What starts is on record at once, for whoever comes after a dead run. One
-            // look does for all that started together. The clock can be set back.
+            // The clock can be set back.
             let now = self.host.now();
-            if started || now < looked || now >= looked + LOOK_AT_PROCESSES_S {
+            if now < looked || now >= looked + LOOK_AT_PROCESSES_S {
                 looked = self.host.now();
                 if let Some(end) = self.look(&mut state.active)? {
                     return Ok(Some(end));
@@ -837,8 +842,8 @@ mod tests {
         host.answers(|line| Some((Some(i32::from(line == "two")), String::new())));
         host.lasting.replace(vec![("one", 5), ("two", 5)]);
         host.grows_at.set(Some((5, 2048)));
-        // The look at the starts, and the one that finds the growth.
-        host.sighted.set(Some(2));
+        // Two looks at the starts, and the one that finds the growth.
+        host.sighted.set(Some(3));
         let steps = [step("one", &[]), step("two", &[])];
         let (outcome, _) = run(&host, &steps, &|_| true);
         assert_eq!(failed(&outcome), ["two"]);
@@ -850,8 +855,8 @@ mod tests {
         let host = FakeHost::default();
         host.lasting.replace(vec![("dear", 60)]);
         host.answers(|line| Some((Some(i32::from(line == "cheap")), String::new())));
-        // The look at the two starts works, and none after it.
-        host.sighted.set(Some(1));
+        // The looks at the two starts work, and none after them.
+        host.sighted.set(Some(2));
         let steps = [step("cheap", &[]), step("dear", &[])];
         let (outcome, _) = run(&host, &steps, &|_| true);
         assert_eq!(failed(&outcome), ["cheap"]);

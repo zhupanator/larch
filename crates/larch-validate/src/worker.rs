@@ -762,6 +762,7 @@ mod tests {
         let measured = scene(true, "");
         assert!(result(&measured, true).starts_with("PASS"));
         assert!(measured.host.was_asked("llvm-cov report"));
+        assert!(measured.host.was_asked("test-harnesses"));
     }
 
     #[test]
@@ -774,7 +775,7 @@ mod tests {
         );
         assert!(status.contains("it broke"), "{status}");
         assert!(!scene.host.was_asked("--all-features fetch"));
-        assert!(!scene.host.was_asked("shell-harnesses"));
+        assert!(!scene.host.was_asked("test-harnesses"));
         assert!(!scene.host.was_asked("git push"));
     }
 
@@ -1157,11 +1158,9 @@ mod tests {
         // them and leaves 3 s. The second sleeps these and ends a second late.
         let grown = MEMORY_LIMIT_KIB + 1;
         let mut memory = vec![grown; 88];
-        // The look that ends the first pause, and nine from the growth beside the
-        // first six checks to the first look of the second pause.
-        memory.push(1);
-        memory.extend([grown; 9]);
-        memory.push(1);
+        // The look that ends the first pause, and four from the growth in the
+        // first check to the first look of the second pause.
+        memory.extend([1, grown, grown, grown, grown, 1]);
         for (late, ended) in [(1, "MACHINE fseventsd grew"), (0, "PASS")] {
             let scene = scene(false, "");
             fs::write(scene.queue.root.join(HOLD), "fseventsd grew").expect("hold");

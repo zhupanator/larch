@@ -238,10 +238,11 @@ const REPORT_OF_ONE_BUILD: &str = r#"counted="$1" built="$2"; shift 2
 "#;
 
 /// Removes the profiles that an earlier run left in the top directory and in those
-/// of the crates, where no edit is seen by the time of a directory.
+/// of the crates, where no edit is seen by the time of a directory. Trouble says
+/// nothing about the code, so it ends with 126.
 const OLD_PROFILES: &str = "
-    find . ./crates/* -mindepth 1 -maxdepth 1 -type f -name 'default_*.profraw' -exec rm -f {} +
-    exec cargo llvm-cov clean --profraw-only";
+    find . ./crates/* -mindepth 1 -maxdepth 1 -type f -name 'default_*.profraw' -exec rm -f {} + \
+        && cargo llvm-cov clean --profraw-only || exit 126";
 
 /// Ends with a failure when a program of the build was started without
 /// `LLVM_PROFILE_FILE`: it wrote its profile into its working directory, and what it

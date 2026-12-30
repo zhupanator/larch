@@ -366,7 +366,7 @@ fn the_stored_git_data_is_compared_once_before_and_after_a_merge() {
             "-E 'package(larch-cli) & kind(lib) & test(/::whole_run::/)'",
             "        part: [1, 2, 3]\n",
             "WHOLE_RUN_GIT_PART: ${{ matrix.part }}/${{ strategy.job-total }}\n",
-            "--partition \"hash:$WHOLE_RUN_GIT_PART\"",
+            "--partition \"slice:$WHOLE_RUN_GIT_PART\"",
             "path: ${{ runner.temp }}/whole-run-git-${{ matrix.part }}.txt\n          if-no-files-found: error\n",
         ],
     );
@@ -440,7 +440,7 @@ fn the_shards_run_all_programs_that_this_run_built_and_one_report_holds_the_floo
             // Tests that share coverage files keep the report from reading one
             // file for each process.
             "LLVM_PROFILE_FILE=\"$target/larch-%4m.profraw\"",
-            "--partition \"hash:$COVERAGE_SHARD_INDEX/$COVERAGE_SHARD_COUNT\"",
+            "--partition \"slice:$COVERAGE_SHARD_INDEX/$COVERAGE_SHARD_COUNT\"",
             "uses: ./.github/actions/rust-coverage-counters\n        with:\n          source: ${{ env.COVERAGE_SHARD }}\n",
         ],
     );
@@ -1995,7 +1995,7 @@ fn a_push_to_main_runs_all_tests_of_programs_built_from_nothing() {
     for word in ["-E ", "--filter", "--skip", "--run-ignored", "event_name"] {
         assert!(!run.contains(word), "the shards leave tests out: {word}");
     }
-    assert!(run.contains("--partition \"hash:$COVERAGE_SHARD_INDEX/$COVERAGE_SHARD_COUNT\""));
+    assert!(run.contains("--partition \"slice:$COVERAGE_SHARD_INDEX/$COVERAGE_SHARD_COUNT\""));
     assert_contains_all(&shards, &["programs: ${{ env.COVERAGE_PROGRAMS }}\n"]);
     let coverage = section(&ci, "\n  rust-coverage:");
     for job in &RUST_JOBS_OF_MAIN[..10] {

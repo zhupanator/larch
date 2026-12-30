@@ -725,7 +725,7 @@ follows:
   `rust-full-other-shards`. Their cells compile nothing. They fetch the archive
   of their build with a limit of one minute, and once more without a limit if
   that is not enough. The action `rust-test-programs` checks its commit and
-  checksums. Each cell then runs one `--partition hash:N/COUNT` of the archive's
+  checksums. Each cell then runs one `--partition slice:N/COUNT` of the archive's
   tests and uploads its coverage counters. In
   `rust-full-report-programs` the same action joins the three archives, and fails
   when a target of the workspace that has tests is in no archive or in two. That
@@ -839,9 +839,11 @@ that of any push run of `CI`. What installed versions do with it:
 
 ### Rust coverage shard count
 
-The tests run in 22 hash partitions: 12 of larch-cli's unit tests, 6 of its
-integration tests and 4 of all other tests. This is a measured tradeoff,
-not a claim that hash partitioning balances test runtime exactly. The shards
+The tests run in 22 parts: 12 of larch-cli's unit tests, 6 of its integration
+tests and 4 of all other tests. nextest deals the tests out in turn, by their
+names, so neighbours of one module, which often cost alike, go to different
+shards. `.config/nextest.toml` names the long tests, which start first in each
+shard. Neither balances the time exactly. The shards
 compile nothing: they run the programs of the three builds, so one more shard
 costs its setup, not one more build. The policy job runs in parallel with them.
 A resize changes only the matrix of the unit tests, which are about half of the

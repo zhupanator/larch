@@ -71,8 +71,8 @@ runs:
         done
         tar --zstd -xf "$source/${parts[0]}.tools.tar.zst" -C "$HOME/.cargo/bin"
         cp "$RUNNER_TEMP/${parts[0]}-cargo.json" "$target/nextest/cargo-metadata.json"
-        # One list of test programs for nextest, so that a shard is one hash
-        # partition of all tests, however many archives there are.
+        # One list of test programs for nextest, so that a shard is one part
+        # of all tests, however many archives there are.
         jq -s '
           def merge($b): if type == "object" and ($b | type) == "object"
             then reduce ($b | keys_unsorted[]) as $k (.; .[$k] = (if has($k) then .[$k] | merge($b[$k]) else $b[$k] end))

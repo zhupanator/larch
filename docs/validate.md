@@ -191,10 +191,9 @@ others ran.
 
 `make validate-quick` also runs the slow integration tests of `larch-cli` in a
 changed file, and in one named after a changed command: a change in
-`src/git_commands.rs` runs all of `tests/git.rs` and `tests/git_*.rs`. Of the
-slow tests of another package it runs those of a changed module or test file: a
-change in `crates/larch-adapters/src/git/` runs the comparisons with the installed
-git there.
+`src/git_commands.rs` runs all of `tests/git.rs` and `tests/git_*.rs`. A change
+in `crates/larch-adapters/src/git/` or `crates/larch-test-support/` runs all slow
+tests of that package.
 
 ## What covers macOS
 

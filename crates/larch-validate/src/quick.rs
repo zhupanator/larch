@@ -231,7 +231,7 @@ fn slow_ones<'a>(
     if slow > 0 {
         let near = slow - left_out.len();
         tell(&format!(
-            "slow tests: {near} run, of changed test files and of changed commands; {} are \
+            "slow tests: {near} run, of what is changed; {} are \
              left to GitHub, see docs/validate.md; TESTS=all runs them",
             left_out.len()
         ));
@@ -436,40 +436,33 @@ fn is_of(mark: &Mark, package: &str) -> bool {
     mark.program.split('/').next() == Some(package)
 }
 
-/// Whether a slow test runs for this change. One of larch-cli's integration tests
-/// does when its file is changed, or is named after a changed command:
-/// `src/git_commands.rs` runs those of `tests/git.rs` and `tests/git_*.rs`. In
-/// another package one does when the module or the test file that it is of is
-/// changed, or a module of the same name as this file.
+/// Of these packages all slow tests run when a file of these folders is changed.
+const SLOW_OF: [(&str, &str); 2] = [
+    ("larch-adapters", "crates/larch-adapters/src/git/"),
+    ("larch-test-support", "crates/larch-test-support/"),
+];
+
+/// Whether a slow test runs for this change: by `SLOW_OF`, and an integration test of
+/// larch-cli when its file is changed, or is named after a changed command.
+/// `src/git_commands.rs` runs those of `tests/git.rs` and `tests/git_*.rs`.
 fn goes_with(mark: &Mark, changed: &[String]) -> bool {
     let file = mark.test.split("::").next().unwrap_or_default();
-    if let Some((package, target)) = mark.program.split_once('/')
-        && package != "larch-cli"
-    {
-        let name = if target == package.replace('-', "_") {
-            file
-        } else {
-            target
-        };
-        return changed.iter().any(|path| {
-            ["src", "tests"].iter().any(|directory| {
-                path.strip_prefix(&format!("crates/{package}/{directory}/{name}"))
-                    .is_some_and(|rest| rest.starts_with(['/', '.']))
+    let of_package = SLOW_OF.iter().any(|(package, folder)| {
+        is_of(mark, package) && changed.iter().any(|path| path.starts_with(folder))
+    });
+    of_package
+        || mark.program == "larch-cli/integration"
+            && changed.iter().any(|path| {
+                let of = |directory: &str| {
+                    let inside = path.strip_prefix(directory)?;
+                    inside.split(['/', '.']).next()
+                };
+                let command = of("crates/larch-cli/src/")
+                    .and_then(|module| module.split("_commands").next())
+                    .and_then(|command| file.strip_prefix(command));
+                of("crates/larch-cli/tests/") == Some(file)
+                    || command.is_some_and(|rest| rest.is_empty() || rest.starts_with('_'))
             })
-        });
-    }
-    mark.program == "larch-cli/integration"
-        && changed.iter().any(|path| {
-            let of = |directory: &str| {
-                let inside = path.strip_prefix(directory)?;
-                inside.split(['/', '.']).next()
-            };
-            let command = of("crates/larch-cli/src/")
-                .and_then(|module| module.split("_commands").next())
-                .and_then(|command| file.strip_prefix(command));
-            of("crates/larch-cli/tests/") == Some(file)
-                || command.is_some_and(|rest| rest.is_empty() || rest.starts_with('_'))
-        })
 }
 
 /// What the quick runs of a turn have together. A validation has more, which nobody has
@@ -825,26 +818,24 @@ mod tests {
     }
 
     #[test]
-    fn the_slow_tests_of_another_packages_changed_module_run() {
-        let runs = |program: &'static str, test: &'static str, changed: &str| {
+    fn the_slow_tests_of_another_changed_package_run() {
+        let runs = |program: &'static str, changed: &str| {
             let mark = Mark {
                 program,
-                test,
+                test: "git::tests::a",
                 on_mac: false,
             };
             goes_with(&mark, &[changed.to_owned()])
         };
-        let adapters = |changed| runs("larch-adapters/larch_adapters", "git::tests::a", changed);
-        assert!(adapters("crates/larch-adapters/src/git/repository.rs"));
-        assert!(adapters("crates/larch-adapters/src/git.rs"));
-        assert!(!adapters("crates/larch-adapters/src/github/mod.rs"));
-        assert!(!adapters("crates/larch-cli/src/git/mod.rs"));
-        let of_git = |changed| runs("larch-test-support/in_process_git", "a", changed);
-        assert!(of_git(
-            "crates/larch-test-support/src/in_process_git/merges.rs"
-        ));
-        assert!(of_git("crates/larch-test-support/tests/in_process_git.rs"));
-        assert!(!of_git("crates/larch-test-support/src/git.rs"));
+        let (adapters, support) = ("larch-adapters/larch_adapters", "larch-test-support/a");
+        assert!(runs(adapters, "crates/larch-adapters/src/git/ops.rs"));
+        assert!(!runs(adapters, "crates/larch-adapters/src/github/mod.rs"));
+        assert!(runs(support, "crates/larch-test-support/src/git.rs"));
+        assert!(!runs(support, "crates/larch-adapters/src/git/ops.rs"));
+        for (_, folder) in SLOW_OF {
+            let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+            assert!(root.join(folder).is_dir(), "{folder}");
+        }
     }
 
     #[test]

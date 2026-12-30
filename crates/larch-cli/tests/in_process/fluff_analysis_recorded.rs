@@ -1,13 +1,12 @@
-#[path = "support/recorded.rs"]
-#[allow(dead_code)]
-mod recorded_support;
-
 use std::{
     env, fs,
     path::{Path, PathBuf},
 };
 
-use recorded_support::{NormalizationRule, RecordedCase, Program, SeedFile, assert_recorded_case};
+use super::recorded_support::{
+    NormalizationRule, Program, RecordedCase, SeedFile, assert_recorded_case,
+};
+use crate::process_scope::tests::output;
 
 const REPORT_HEADER: &str = "# Review Fluff Analysis";
 
@@ -350,7 +349,7 @@ fn recorded_case(
 ) -> RecordedCase {
     RecordedCase {
         name,
-        program: Program::new(env!("CARGO_BIN_EXE_larch"))
+        program: Program::called(output)
             .args(
                 ["fluff-analysis", "analyze"]
                     .into_iter()

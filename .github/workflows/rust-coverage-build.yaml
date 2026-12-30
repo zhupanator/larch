@@ -1,8 +1,9 @@
 name: Build one part of the Rust tests
 
 # One machine for each part, since rustc works on a crate with little more than
-# one core. `CI` calls this for the test programs, which its shards then run, and
-# for the doctests, which Cargo compiles while it runs them.
+# one core. `CI` and `Main from nothing` call this for the test programs, which
+# their shards then run, and for the doctests, which Cargo compiles while it runs
+# them.
 on:
   workflow_call:
     inputs:
@@ -18,6 +19,11 @@ on:
       target-cache:
         description: Whether to restore the compiled dependencies
         required: true
+        type: boolean
+      from-nothing:
+        description: Whether to compile larch's own crates without main's compile state
+        required: false
+        default: false
         type: boolean
 
 permissions:
@@ -80,13 +86,13 @@ jobs:
           printf 'COVERAGE_JOB_TIMING_STARTED=%s\n' "$(date +%s)" >> "$GITHUB_ENV"
       - id: main-cache-keys
         uses: ./.github/actions/main-cache-keys
-      # What rustc remembers of compiling a recent main. The newest one will do:
+      # What rustc remembers of compiling a recent main. A recent one will do:
       # rustc compares it with the sources by content. Without one it takes longer.
       - name: Restore the compile state of main
         id: state
-        # Not on main, on purpose: its run is the one that would show a fault of the
-        # state, so its builds start from nothing.
-        if: contains(fromJSON('["programs", "doctests"]'), inputs.role) && inputs.target-cache && github.event_name != 'push'
+        # `Main from nothing` does without, on purpose: it is the run that would show
+        # a fault of the state.
+        if: contains(fromJSON('["programs", "doctests"]'), inputs.role) && inputs.target-cache && !inputs.from-nothing
         timeout-minutes: 1
         continue-on-error: true
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
@@ -96,6 +102,23 @@ jobs:
           # integration tests do.
           key: ${{ steps.main-cache-keys.outputs.compile-state }}${{ inputs.programs || 'integration' }}-newest
           restore-keys: ${{ steps.main-cache-keys.outputs.compile-state }}${{ inputs.programs || 'integration' }}-
+      # On main the newest state can be of this commit or a later one, when this run
+      # is made again or starts late. One that was finished before this commit was
+      # made is of an earlier one: GitHub dates a commit when it merges it, and a state
+      # is finished minutes after the commit that it is of.
+      - name: Keep only a compile state that is older than this commit
+        if: steps.state.outcome != 'skipped' && github.event_name == 'push'
+        env:
+          COMMITTED: ${{ github.event.head_commit.timestamp }}
+          KEY: ${{ steps.state.outputs.cache-matched-key }}
+        run: |
+          set -euo pipefail
+          state="$HOME/.cache/larch-compile-state"
+          if [ -e "$state" ] && ! { [ -n "$COMMITTED" ] && [ -n "$KEY" ] && [[ "$KEY" != *"$GITHUB_SHA" ]] \
+            && [ "$(stat -c %Y "$state/SHA256SUMS")" -lt "$(date -d "$COMMITTED" +%s)" ]; }; then
+            printf 'the newest compile state of main is not older than this commit; building without it\n'
+            rm -rf -- "$state"
+          fi
       - uses: ./.github/actions/check-compile-state
         if: steps.state.outcome != 'skipped'
       - uses: ./.github/actions/rust-coverage

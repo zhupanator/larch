@@ -1,25 +1,26 @@
-//! What a command takes from its process: arguments, environment, folder,
+//! What a command takes from its process: environment, folder,
 //! input and output.
 //!
-//! A command module that imports [`env`], [`stdin`], [`stdout`] and the print
+//! A command module that imports [`env`], [`stdin`], [`stdout`], [`stderr`] and the print
 //! macros from here, not from `std`, can run in a test's own process: [`tests`]
 //! passes it all of them. Outside the tests every name here is the one of `std`.
 
 #[cfg(not(test))]
 pub use std::{
     env, eprint, eprintln,
-    io::{stdin, stdout},
+    io::{stderr, stdin, stdout},
     print, println,
 };
 
 #[cfg(test)]
-pub use tests::{env, stdin, stdout};
+pub use tests::{env, stderr, stdin, stdout};
 #[cfg(test)]
 macro_rules! scoped_print {
     ($($text:tt)*) => { $crate::process_scope::tests::print(&format!($($text)*)) };
 }
 #[cfg(test)]
 macro_rules! scoped_println {
+    () => { $crate::process_scope::tests::print("\n") };
     ($($text:tt)*) => { $crate::process_scope::tests::print(&(format!($($text)*) + "\n")) };
 }
 #[cfg(test)]

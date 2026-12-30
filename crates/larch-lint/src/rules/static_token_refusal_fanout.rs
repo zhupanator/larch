@@ -3,6 +3,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use syn::{
@@ -50,46 +51,40 @@ impl Rule for StaticTokenRefusalFanoutRule {
         RuleDispatchPriority::Early
     }
 
+    fn preparation(&self) -> Option<fn(&Repository)> {
+        Some(|part| {
+            let _ = files(part);
+        })
+    }
+
     fn check(&self, repository: &Repository) -> Result<RuleOutput, LintError> {
         let baseline = grandfathered_findings(repository, LEDGER_PATH, NAME)?;
         let sources = load_sources(repository)?;
         let mut types = BTreeMap::<String, BTreeSet<String>>::new();
         for source in &sources {
-            walk_items(&source.syntax.file().items, &mut |item| {
-                if let Item::Struct(item) = item
-                    && is_refusal_type(item)
-                {
-                    let _ = types
-                        .entry(source.crate_name.clone())
-                        .or_default()
-                        .insert(item.ident.to_string());
-                }
-            });
+            types
+                .entry(source.crate_name.clone())
+                .or_default()
+                .extend(source.facts.types.iter().cloned());
         }
         let mut constants = BTreeMap::<String, BTreeSet<String>>::new();
         for source in &sources {
             let crate_types = types.get(&source.crate_name).cloned().unwrap_or_default();
-            walk_items(&source.syntax.file().items, &mut |item| {
-                if let Item::Const(item) = item
-                    && is_refusal_constant(item, &crate_types)
-                {
-                    let _ = constants
-                        .entry(source.crate_name.clone())
-                        .or_default()
-                        .insert(item.ident.to_string());
-                }
-            });
+            let own = source.facts.constants.iter();
+            constants.entry(source.crate_name.clone()).or_default().extend(
+                own.filter(|(type_name, _)| crate_types.contains(type_name))
+                    .map(|(_, name)| name.clone()),
+            );
         }
 
         let mut violations = Vec::new();
         for source in &sources {
             let crate_constants = constants.get(&source.crate_name).cloned().unwrap_or_default();
-            let mut visitor = FunctionVisitor::new(&crate_constants);
-            visitor.visit_file(source.syntax.file());
             violations.extend(analyze_functions(
                 &source.path,
                 &source.text,
-                visitor.functions,
+                &source.facts.functions,
+                &crate_constants,
             )?);
         }
         Ok(RuleOutput::from_findings(apply_baseline(violations, baseline)))
@@ -101,42 +96,77 @@ crate::register_rule!(METADATA, RULE);
 struct SourceFile {
     path: String,
     crate_name: String,
-    text: String,
-    syntax: RustSyntax,
+    text: Arc<str>,
+    facts: Arc<FileFacts>,
+}
+
+/// What one file says, whatever the other files of its crate hold.
+struct FileFacts {
+    test_paths: Vec<String>,
+    /// Refusal types.
+    types: Vec<String>,
+    /// Constants that call the constructor of their type, as type and name.
+    constants: Vec<(String, String)>,
+    functions: Vec<FunctionAnalysis>,
+}
+
+fn file_facts(path: &str, text: &str) -> Result<FileFacts, LintError> {
+    let syntax = RustSyntax::parse(path, text)?;
+    let mut types = Vec::new();
+    let mut constants = Vec::new();
+    walk_items(&syntax.file().items, &mut |item| match item {
+        Item::Struct(item) if is_refusal_type(item) => types.push(item.ident.to_string()),
+        Item::Const(item) => {
+            constants.extend(constructed_type(item).map(|name| (name, item.ident.to_string())));
+        }
+        _ => {}
+    });
+    let mut visitor = FunctionVisitor::default();
+    visitor.visit_file(syntax.file());
+    Ok(FileFacts {
+        test_paths: out_of_line_test_paths(path, syntax.file()),
+        types,
+        constants,
+        functions: visitor.functions,
+    })
 }
 
 fn load_sources(repository: &Repository) -> Result<Vec<SourceFile>, LintError> {
+    let mut sources = files(repository)?;
+    let excluded: BTreeSet<String> = sources
+        .iter()
+        .flat_map(|source| source.facts.test_paths.iter().cloned())
+        .collect();
+    sources.retain(|source| !excluded.contains(&source.path));
+    Ok(sources)
+}
+
+fn files(repository: &Repository) -> Result<Vec<SourceFile>, LintError> {
     let selector = PathSelector::new(RUST_SOURCES, &[])?;
-    let mut sources: Vec<SourceFile> = selector
+    selector
         .select(repository)
         .into_iter()
         .map(|path| {
-            let text = repository.read_utf8(path)?.to_string();
+            let text = repository.read_utf8(path)?;
             let crate_name = path
                 .as_str()
                 .split('/')
                 .nth(1)
                 .ok_or_else(|| LintError::new(format!("{path}: missing crate path component")))?
                 .to_owned();
-            let syntax = RustSyntax::parse(path.as_str(), &text)?;
+            let facts = repository.file_fact(path, || file_facts(path.as_str(), &text))?;
             Ok(SourceFile {
                 path: path.as_str().to_owned(),
                 crate_name,
                 text,
-                syntax,
+                facts,
             })
         })
-        .collect::<Result<_, _>>()?;
-    let excluded: BTreeSet<String> = sources
-        .iter()
-        .flat_map(out_of_line_test_paths)
-        .collect();
-    sources.retain(|source| !excluded.contains(&source.path));
-    Ok(sources)
+        .collect()
 }
 
-fn out_of_line_test_paths(source: &SourceFile) -> Vec<String> {
-    let source_path = Path::new(&source.path);
+fn out_of_line_test_paths(path: &str, file: &syn::File) -> Vec<String> {
+    let source_path = Path::new(path);
     let parent = source_path.parent().unwrap_or_else(|| Path::new(""));
     let stem = source_path.file_stem().and_then(|stem| stem.to_str()).unwrap_or("");
     let default_parent = if matches!(stem, "lib" | "main" | "mod") {
@@ -144,10 +174,7 @@ fn out_of_line_test_paths(source: &SourceFile) -> Vec<String> {
     } else {
         parent.join(stem)
     };
-    source
-        .syntax
-        .file()
-        .items
+    file.items
         .iter()
         .filter_map(|item| match item {
             Item::Mod(module)
@@ -211,20 +238,20 @@ fn is_refusal_type(item: &ItemStruct) -> bool {
         && type_ident(&reference.elem).as_deref() == Some("str")
 }
 
-fn is_refusal_constant(item: &ItemConst, types: &BTreeSet<String>) -> bool {
-    let Some(type_name) = type_ident(&item.ty).filter(|name| types.contains(name)) else {
-        return false;
-    };
+/// The type of a public constant whose value calls that type with one string.
+fn constructed_type(item: &ItemConst) -> Option<String> {
+    let type_name = type_ident(&item.ty)?;
     let Expr::Call(call) = peel_expr(&item.expr) else {
-        return false;
+        return None;
     };
-    matches!(item.vis, Visibility::Public(_))
+    let constructs = matches!(item.vis, Visibility::Public(_))
         && path_ident(&call.func).is_some_and(|name| name == type_name)
         && call.args.len() == 1
         && call
             .args
             .first()
-            .is_some_and(|argument| syn_helpers::string_literal(argument).is_some())
+            .is_some_and(|argument| syn_helpers::string_literal(argument).is_some());
+    constructs.then_some(type_name)
 }
 
 fn type_ident(item: &Type) -> Option<String> {
@@ -291,24 +318,18 @@ fn apply_baseline(
 struct FunctionAnalysis {
     name: String,
     line: usize,
+    /// Each name that a branch refuses with, whatever it is.
     sites: Vec<(String, usize)>,
 }
 
-struct FunctionVisitor<'constants> {
-    constants: &'constants BTreeSet<String>,
+#[derive(Default)]
+struct FunctionVisitor {
     functions: Vec<FunctionAnalysis>,
 }
 
-impl<'constants> FunctionVisitor<'constants> {
-    const fn new(constants: &'constants BTreeSet<String>) -> Self {
-        Self {
-            constants,
-            functions: Vec::new(),
-        }
-    }
-
+impl FunctionVisitor {
     fn scan(&mut self, name: &str, line: usize, block: &Block) {
-        let mut sites = SiteVisitor::new(self.constants);
+        let mut sites = SiteVisitor::default();
         sites.visit_block(block);
         self.functions.push(FunctionAnalysis {
             name: name.to_owned(),
@@ -318,7 +339,7 @@ impl<'constants> FunctionVisitor<'constants> {
     }
 }
 
-impl<'ast> Visit<'ast> for FunctionVisitor<'_> {
+impl<'ast> Visit<'ast> for FunctionVisitor {
     fn visit_item_mod(&mut self, item: &'ast syn::ItemMod) {
         if !syn_helpers::has_cfg_test(&item.attrs) {
             visit::visit_item_mod(self, item);
@@ -355,27 +376,20 @@ impl<'ast> Visit<'ast> for FunctionVisitor<'_> {
     }
 }
 
-struct SiteVisitor<'constants> {
-    constants: &'constants BTreeSet<String>,
+#[derive(Default)]
+struct SiteVisitor {
     sites: Vec<(String, usize)>,
 }
 
-impl<'constants> SiteVisitor<'constants> {
-    const fn new(constants: &'constants BTreeSet<String>) -> Self {
-        Self {
-            constants,
-            sites: Vec::new(),
-        }
-    }
-
+impl SiteVisitor {
     fn record(&mut self, expression: &Expr, line: usize) {
-        if let Some(name) = path_ident(expression).filter(|name| self.constants.contains(name)) {
+        if let Some(name) = path_ident(expression) {
             self.sites.push((name, line));
         }
     }
 }
 
-impl<'ast> Visit<'ast> for SiteVisitor<'_> {
+impl<'ast> Visit<'ast> for SiteVisitor {
     fn visit_item_fn(&mut self, _item: &'ast syn::ItemFn) {}
     fn visit_impl_item_fn(&mut self, _item: &'ast syn::ImplItemFn) {}
     fn visit_trait_item_fn(&mut self, _item: &'ast syn::TraitItemFn) {}
@@ -429,18 +443,20 @@ fn ignored_pattern(pattern: &Pat) -> bool {
 fn analyze_functions(
     path: &str,
     source: &str,
-    functions: Vec<FunctionAnalysis>,
+    functions: &[FunctionAnalysis],
+    constants: &BTreeSet<String>,
 ) -> Result<Vec<Violation>, LintError> {
     let lines: Vec<&str> = source.lines().collect();
     let mut violations = Vec::new();
     for function in functions {
         let mut counts = BTreeMap::<String, usize>::new();
-        for (constant, line) in function.sites {
+        let sites = function.sites.iter();
+        for (constant, line) in sites.filter(|(name, _)| constants.contains(name)) {
             let text = lines
                 .get(line.saturating_sub(1))
                 .ok_or_else(|| LintError::new(format!("{path}: source line {line} is missing")))?;
             if suppression_reason(text, SUPPRESSION)?.is_none() {
-                *counts.entry(constant).or_default() += 1;
+                *counts.entry(constant.clone()).or_default() += 1;
             }
         }
         for (constant, count) in counts.into_iter().filter(|(_, count)| *count >= 3) {

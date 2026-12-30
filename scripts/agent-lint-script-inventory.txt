@@ -7,6 +7,7 @@
 # Terminal shared libraries, retired non-thin utilities, verified-zero-consumer includes,
 # live orchestration bodies, and sourced helper libraries are intentionally absent.
 crates/larch-cli/assets/larch-run.sh
+crates/larch-test-support/isolation/no-vendor.sh
 crates/larch-test-support/isolation/run-test.sh
 crates/larch-test-support/isolation/write-program.sh
 scripts/audit-edit-write.sh

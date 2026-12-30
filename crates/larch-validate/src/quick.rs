@@ -14,7 +14,7 @@ use crate::git::Git;
 use crate::host::{Host, Step};
 use crate::pins::TEST_THREADS;
 use crate::queue::{Class, QUICK, Queue, Request, Turn, try_lock};
-use crate::run::{End, Failure, Report, Run, TURN, tell};
+use crate::run::{End, Failure, Report, Run, Shown, TURN, tell};
 use crate::sets::{Mark, Tests, left_out, skipping};
 
 /// The list of the test sets. A test of this package checks the names in it.
@@ -174,6 +174,7 @@ impl<'a> Place<'a> {
                     children::stop(self.host, &one.directory)?;
                 }
             }
+            Turn::Waits(_) if self.queue.is_within_a_turn(self.host)? => return Ok(true),
             Turn::Waits(words) => {
                 if words != waits.told || now >= waits.say_at {
                     tell(&words);
@@ -299,6 +300,67 @@ pub fn run(
         "PASS: {ran}. This is no full validation and gives no receipt; run `make validate`"
     ));
     Ok(())
+}
+
+/// Run the command of `step` in a shared turn, and show its output. It is for what compiles
+/// or tests a part of larch, see `docs/heavy-runs.md`.
+pub fn command(
+    host: &dyn Host,
+    queue: &Queue,
+    memory_limit_kib: u64,
+    class: Class,
+    step: Step,
+    wanted: &dyn Fn() -> bool,
+) -> Result<(), String> {
+    let place = Place::ask(host, queue, class)?;
+    let logs = place.request.path("logs");
+    let log = logs.join(format!("{}.log", step.name));
+    // Not before the turn: till then it says what it waits for.
+    let shown = RefCell::new(None);
+    let Report {
+        failures,
+        end,
+        left,
+    } = Run {
+        host,
+        directory: &place.request.directory,
+        logs,
+        memory_limit_kib,
+        say: &|_| (),
+        programs: &|_| Err("no step here lists test programs".to_owned().into()),
+        places: 0,
+        goes_on: &|_| wanted(),
+        has_turn: &|| {
+            if !wanted() {
+                return Err("nobody waits for it any more".to_owned());
+            }
+            let begins = place.has_turn()?;
+            if begins {
+                shown.replace(Some(Shown::of(&log)?));
+            }
+            Ok(begins)
+        },
+    }
+    .all(&[step.after(&[TURN])]);
+    if left.is_none() {
+        place.request.end("a quick run ended\n")?;
+    }
+    drop(shown);
+    let mut why: Vec<String> = failures
+        .iter()
+        .map(|failure| {
+            failure.code.map_or_else(
+                || "the command was ended by a signal".to_owned(),
+                |code| format!("the command ended with {code}"),
+            )
+        })
+        .collect();
+    why.extend(wrong(&[], end, left));
+    if why.is_empty() {
+        Ok(())
+    } else {
+        Err(why.join("; "))
+    }
 }
 
 /// All that kept a run from passing.
@@ -444,7 +506,7 @@ fn compiled(root: &Path, affected: &BTreeSet<String>, left_out: &[Mark]) -> [Ste
 )]
 mod tests {
     use super::*;
-    use crate::fake::{FakeHost, Home};
+    use crate::fake::{FakeHost, Home, process};
     use std::rc::Rc;
 
     fn queue(root: &Path) -> Queue {
@@ -514,6 +576,30 @@ mod tests {
         assert!(host.clock.get() < 40 && !host.was_asked("cargo clippy"));
         let requests = queue.requests().expect("requests");
         assert!(requests[1].status().is_some(), "it has left the queue");
+    }
+
+    #[test]
+    fn a_command_waits_for_its_turn_but_not_within_one() {
+        let (root, host) = changed();
+        let queue = queue(root.path());
+        let (validation, _alive) = queue.add("x", Class::Validation, 0).expect("request");
+        assert!(matches!(queue.turn(&validation, 0), Ok(Turn::Begun(_))));
+        let ask = |wanted: &dyn Fn() -> bool| {
+            let step = Step::new("command", root.path(), &["cargo", "build"]);
+            command(&host, &queue, 1, Class::Quick, step, wanted)
+        };
+        let clock = Rc::clone(&host.clock);
+        let why = ask(&move || clock.get() < 30).expect_err("no turn");
+        assert!(why.contains("nobody waits") && !host.was_asked("cargo build"));
+        let make = process(70, 1, 70, "make");
+        children::record(&validation.directory, std::slice::from_ref(&make)).expect("a record");
+        host.show(&[make, process(std::process::id(), 70, 70, "x")]);
+        assert_eq!(ask(&|| true), Ok(()));
+        assert!(host.was_asked("cargo build"));
+        assert!(
+            validation.status().is_none(),
+            "the validation still has its turn"
+        );
     }
 
     #[test]

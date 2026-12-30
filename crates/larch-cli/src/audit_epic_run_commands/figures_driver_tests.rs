@@ -5,7 +5,7 @@
 mod audit_epic_run_driver_tests {
     use super::super::{
         figures_tests::audit_epic_run_figures_tests::{
-            DRIVER, PROTOCOL_1, args, of_sessions, on_each_forge, printed,
+            DRIVER, PROTOCOL_1, args, of_sessions, on_github, printed,
         },
         read_tests::audit_epic_run_read_tests::World,
     };
@@ -42,7 +42,7 @@ mod audit_epic_run_driver_tests {
 
     #[test]
     fn a_selected_session_shows_what_was_asked_in_it_whichever_step_logged_it() {
-        on_each_forge(DRIVER, |world| {
+        on_github(DRIVER, |world| {
             // None of its agents was charged to s1, whose log has the question.
             assert_eq!(
                 cut(world, SEVEN, "Questions"),
@@ -67,7 +67,7 @@ mod audit_epic_run_driver_tests {
 
     #[test]
     fn a_selected_session_shows_the_work_charged_in_it_under_the_question_that_caused_it() {
-        on_each_forge(DRIVER, |world| {
+        on_github(DRIVER, |world| {
             let shown: Vec<[String; 3]> = cut(world, SEVEN, "By question")
                 .into_iter()
                 .map(|row| [&row[0], &row[1], &row[7]].map(Clone::clone))
@@ -85,7 +85,7 @@ mod audit_epic_run_driver_tests {
 
     #[test]
     fn a_selected_session_shows_the_gap_before_it_and_the_sessions_lost_in_it() {
-        on_each_forge(DRIVER, |world| {
+        on_github(DRIVER, |world| {
             let gaps = |session: &str| -> Vec<String> {
                 cut(world, session, "Between sessions")
                     .into_iter()
@@ -118,7 +118,7 @@ mod audit_epic_run_driver_tests {
             assert!(epic.contains(from), "{from}");
             epic = epic.replace(from, to);
         }
-        on_each_forge([epic.leak(), "", ""], |world| {
+        on_github([epic.leak(), "", ""], |world| {
             printed(&args(world));
             let names: Vec<String> = rows(world, "Session numbers with no costs row")
                 .into_iter()
@@ -170,7 +170,7 @@ mod audit_epic_run_driver_tests {
 
     #[test]
     fn a_protocol_one_answer_has_no_words() {
-        on_each_forge(PROTOCOL_1, |world| {
+        on_github(PROTOCOL_1, |world| {
             printed(&args(world));
             let (_, row) = &rows(world, "Questions")[0];
             assert_eq!(

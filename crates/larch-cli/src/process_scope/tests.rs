@@ -47,9 +47,13 @@ pub fn output(command: &Command, input: &[u8]) -> Output {
         .try_get_matches_from(&arguments)
         .expect("arguments Clap accepts");
     let cli = Cli::from_arg_matches(&matches).expect("matches of the same command");
+    // The guard reads this variable of the process itself.
     assert!(
-        !crate::forge_guard::forge_scoped(&cli.domain),
-        "a command that first looks at the folder's forge needs the real program"
+        !crate::forge_guard::forge_scoped(&cli.domain)
+            || command
+                .get_envs()
+                .all(|(name, _)| name != larch_core::env::LARCH_GITLAB_HOST),
+        "a command that first looks at the folder's forge needs the real program for this variable"
     );
     let scope = Scope {
         environment: command
@@ -66,11 +70,7 @@ pub fn output(command: &Command, input: &[u8]) -> Output {
     };
     let outer = SCOPE.replace(Some(scope));
     assert!(outer.is_none(), "a command runs inside another");
-    let code = crate::finish(crate::run(
-        cli,
-        larch_adapters::build_metadata(),
-        &arguments,
-    ));
+    let code = crate::guarded(cli, larch_adapters::build_metadata(), &arguments);
     let scope = SCOPE.take().expect("the scope set above");
     let code = (0..=u8::MAX)
         .find(|value| ExitCode::from(*value) == code)
@@ -139,6 +139,26 @@ impl Write for Out {
 
     fn flush(&mut self) -> io::Result<()> {
         scoped(|_| Ok(()), || io::stdout().flush())
+    }
+}
+
+/// The command's error output.
+pub struct Errors;
+
+pub const fn stderr() -> Errors {
+    Errors
+}
+
+impl Write for Errors {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        scoped(
+            |scope| scope.errors.write(bytes),
+            || io::stderr().write(bytes),
+        )
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        scoped(|_| Ok(()), || io::stderr().flush())
     }
 }
 

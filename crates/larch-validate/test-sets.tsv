@@ -147,9 +147,7 @@ larch-cli/integration	cli::rebase_skip_preserves_git_diagnostics_and_completes_t
 larch-cli/integration	cli::release_publication_commands_enter_the_rust_service_boundary	github	0.99 s from start to end, seven others beside it
 larch-cli/integration	cli::release_stage_commands_enter_the_rust_service_boundary	github	1.70 s from start to end, seven others beside it
 larch-cli/integration	collector_commands::every_terminal_status_is_classified_from_its_sentinel	github	1.08 s from start to end, seven others beside it
-larch-cli/integration	design_dialectic_recorded::recorded_design_dialectic_contract	mac	covers much code that no other test of the Mac does
 larch-cli/integration	design_gate_summary_recorded::recorded_design_gate_summary_contract	github	4.16 s from start to end, seven others beside it
-larch-cli/integration	design_router_recorded::recorded_design_route_contract	mac	covers much code that no other test of the Mac does
 larch-cli/integration	design_settle_recorded::recorded_design_settlement_contract	mac	covers much code that no other test of the Mac does
 larch-cli/integration	design_settle_recorded::recorded_design_step5c_contract	mac	covers much code that no other test of the Mac does
 larch-cli/integration	design_step0_recorded::design_step0_recorded_verbs_contract	mac	covers much code that no other test of the Mac does
@@ -163,7 +161,6 @@ larch-cli/integration	drafter_commands::claude_drafter_reports_a_deadline_as_a_t
 larch-cli/integration	epic_commands::every_epic_verb_prints_usage_for_help_and_usage_refusals	github	0.65 s from start to end, seven others beside it
 larch-cli/integration	eval_research::eval_research_writes_a_baseline_from_launched_entries	github	1.06 s from start to end, seven others beside it
 larch-cli/integration	fetch_by_id_git::an_object_is_fetched_by_its_id_and_an_absent_one_is_refused	github	0.43 s from start to end, seven others beside it
-larch-cli/integration	fluff_analysis_recorded::fluff_analysis_analyze_preserves_recorded_black_box_contract	mac	covers much code that no other test of the Mac does
 larch-cli/integration	forge_guard::github_and_unknown_origins_keep_the_github_path	mac	covers much code that no other test of the Mac does
 larch-cli/integration	forge_guard::issue_and_block_issue_commands_select_gitlab_instead_of_refusing	mac	covers much code that no other test of the Mac does
 larch-cli/integration	git_commands::a_stale_index_lock_is_removed_without_lsof	mac	exists only on macOS
@@ -172,7 +169,6 @@ larch-cli/integration	git_commands::check_remote_branch_reports_present_for_loca
 larch-cli/integration	git_commands::commit_matches_the_shared_semantic_snapshot_oracle	mac	covers much code that no other test of the Mac does
 larch-cli/integration	git_commands::force_push_reports_a_successful_leased_update	mac	covers much code that no other test of the Mac does
 larch-cli/integration	git_commands::push_network_failures_preserve_the_command_contracts	mac	covers much code that no other test of the Mac does
-larch-cli/integration	harness_vendors::the_harnesses_start_no_installed_vendor	mac	that no test starts an installed vendor's program
 larch-cli/integration	implement_closeout_recorded::recorded_implement_closeout_contract	mac	covers much code that no other test of the Mac does
 larch-cli/integration	implement_epic_cleanup::a_clone_with_a_linked_worktree_stays_for_it	github	0.61 s from start to end, seven others beside it
 larch-cli/integration	implement_epic_cleanup::clean_asks_git_of_the_clone_whatever_the_environment_names	github	0.77 s from start to end, seven others beside it
@@ -209,7 +205,6 @@ larch-cli/integration	implement_epic_stop_jobs::jobs_left_running_are_stopped_at
 larch-cli/integration	implement_epic_stop_jobs::jobs_left_running_are_stopped_at_the_record_and_by_the_sweep	github	4.52 s from start to end, seven others beside it
 larch-cli/integration	implement_epic_stop_jobs::the_sweep_ends_a_group_the_wrapper_left_behind	github	3.08 s from start to end, seven others beside it
 larch-cli/integration	implement_epic_stop_jobs::the_sweep_signals_no_process_that_took_a_jobs_number	github	7.51 s from start to end, seven others beside it
-larch-cli/integration	implement_finalize_recorded::recorded_finalize_state_contract	mac	covers much code that no other test of the Mac does
 larch-cli/integration	patch_launcher::a_copy_runs_through_its_own_launcher_and_by_the_call_that_use_prints	github	2.00 s from start to end, seven others beside it
 larch-cli/integration	patch_launcher::sessions_on_a_copy_and_on_the_release_run_side_by_side_under_two_accounts	github	0.74 s from start to end, seven others beside it
 larch-cli/integration	patch_launcher::the_launcher_refuses_an_override_and_a_foreign_root	github	1.26 s from start to end, seven others beside it
@@ -327,7 +322,6 @@ larch-cli/integration	upgrade_larch::scopeless_rows_count_as_user_scope_only_whe
 larch-cli/integration	upgrade_larch::the_registry_of_another_account_is_upgraded_and_nothing_in_it_is_run	mac	linked registries, and which program an account runs
 larch-cli/integration	upgrade_larch::two_upgrades_at_once_install_once	github	1.74 s from start to end, seven others beside it
 larch-cli/integration	validate_merged_commands::prepare_selects_first_parent_merges_and_excludes_flush_release_and_logs	github	1.22 s from start to end, seven others beside it
-larch-cli/integration	voter_calibration_recorded::voter_calibration_analyze_preserves_recorded_black_box_contract	mac	covers much code that no other test of the Mac does
 larch-cli/integration	voter_dispatch_commands::a_dropped_middle_slot_degrades_the_panel_without_backfill	github	3.11 s from start to end, seven others beside it
 larch-cli/integration	voter_dispatch_commands::a_failed_snapshot_leaves_no_stale_calibration_file	github	3.09 s from start to end, seven others beside it
 larch-cli/integration	voter_dispatch_commands::a_failed_waterfall_reports_a_degraded_dispatch	github	3.20 s from start to end, seven others beside it
@@ -594,7 +588,7 @@ larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_own
 larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::a_scripted_owner_lands_its_step_on_gitlab	github	1.45 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::advanced::killed_on_github	github	0.65 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::advanced::late_on_github	github	9249 opens and 2407 file changes
-larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::advanced::overdue_on_github	github	0.35 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::advanced::overdue_on_github	github	0.12 to 0.20 s of processor time, close to the limit
 larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::advanced::receipt_on_github	github	0.65 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::advanced::reviewer_on_github	github	8057 opens and 1858 file changes
 larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::advanced::uncertain_on_github	github	10182 opens and 2889 file changes

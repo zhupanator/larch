@@ -26,18 +26,18 @@ fn refuse_editor(repo: &Path) {
 fn init_repo(root: &Path) -> PathBuf {
     let repo = root.join("repo");
     fs::create_dir_all(&repo).expect("create repo");
-    installed_git(&repo, &["init", "-b", "main"]);
-    installed_git(&repo, &["config", "user.email", "test@example.com"]);
-    installed_git(&repo, &["config", "user.name", "Test"]);
+    git(&repo, &["init", "-b", "main"]);
+    git(&repo, &["config", "user.email", "test@example.com"]);
+    git(&repo, &["config", "user.name", "Test"]);
     commit(&repo, "file.txt", "base\n", "init");
     repo
 }
 
-/// Write a file and commit it with the installed `git`.
+/// Write a file and commit it.
 fn commit(repo: &Path, path: &str, contents: &str, message: &str) {
     write(repo, path, contents);
-    installed_git(repo, &["add", path]);
-    installed_git(repo, &["commit", "-m", message]);
+    git(repo, &["add", path]);
+    git(repo, &["commit", "-m", message]);
 }
 
 fn write(repo: &Path, path: &str, contents: &str) {
@@ -48,13 +48,13 @@ fn write(repo: &Path, path: &str, contents: &str) {
 
 /// Add a bare `origin` and publish `main` to it.
 fn publish_main(root: &Path, repo: &Path) {
-    installed_git(root, &["init", "--bare", "-b", "main", "origin.git"]);
+    git(root, &["init", "--bare", "-b", "main", "origin.git"]);
     let bare = root.join("origin.git");
-    installed_git(
+    git(
         repo,
         &["remote", "add", "origin", bare.to_str().expect("UTF-8")],
     );
-    installed_git(repo, &["push", "origin", "main"]);
+    git(repo, &["push", "origin", "main"]);
 }
 
 /// The setups that several tests start from. Each is built once and copied.
@@ -77,17 +77,17 @@ fn setup(setup: &Setup) -> (RunFolder, PathBuf) {
             Setup::Main => {}
             Setup::Topic => {
                 publish_main(root, &repo);
-                installed_git(&repo, &["checkout", "-b", "topic"]);
+                git(&repo, &["checkout", "-b", "topic"]);
                 commit(&repo, "topic.txt", "topic\n", "topic work");
             }
             Setup::Conflict => {
                 publish_main(root, &repo);
-                installed_git(&repo, &["checkout", "-b", "topic"]);
+                git(&repo, &["checkout", "-b", "topic"]);
                 commit(&repo, "file.txt", "topic\n", "topic edit");
-                installed_git(&repo, &["checkout", "main"]);
+                git(&repo, &["checkout", "main"]);
                 commit(&repo, "file.txt", "upstream\n", "upstream edit");
-                installed_git(&repo, &["push", "origin", "main"]);
-                installed_git(&repo, &["checkout", "topic"]);
+                git(&repo, &["push", "origin", "main"]);
+                git(&repo, &["checkout", "topic"]);
             }
             Setup::Log => {
                 commit(&repo, "larch-logs/run.md", "base\n", "seed log");

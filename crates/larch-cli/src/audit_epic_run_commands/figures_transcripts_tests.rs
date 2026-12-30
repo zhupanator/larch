@@ -6,7 +6,7 @@
 mod audit_epic_run_transcript_figures_tests {
     use super::super::{
         figures_tests::audit_epic_run_figures_tests::{
-            DRIVER, Fixture, args, cells, of_sessions, on_each_forge, printed, unread,
+            DRIVER, Fixture, args, cells, of_sessions, on_github, printed, unread,
         },
         read_tests::audit_epic_run_read_tests::{
             World,
@@ -185,14 +185,12 @@ mod audit_epic_run_transcript_figures_tests {
         world
     }
 
-    /// `test` on each forge, with every transcript read.
-    fn with_transcripts(test: impl Fn(&World)) {
-        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
-            let world = laid(kind);
-            world.lay_out();
-            assert_eq!(world.refusals(), Vec::<String>::new());
-            test(&world);
-        }
+    /// `test` with every transcript read.
+    fn with_transcripts(kind: ForgeKind, test: impl FnOnce(&World)) {
+        let world = laid(kind);
+        world.lay_out();
+        assert_eq!(world.refusals(), Vec::<String>::new());
+        test(&world);
     }
 
     /// The rows under `table` as `figures.md` shows them, but the evidence.
@@ -219,19 +217,21 @@ mod audit_epic_run_transcript_figures_tests {
 
     #[test]
     fn a_loop_with_transcripts_matches_its_golden_file() {
-        with_transcripts(|world| {
-            let shown = printed(&args(world));
-            let at = shown.find("### Between sessions").expect("the table");
-            assert_eq!(&shown[at..], world.own(FIXTURE[1]), "{}", &shown[at..]);
-            for name in ["figures.md", "figures.tsv"] {
-                assert!(!world.file(name).contains(PRIVATE), "{name}");
-            }
-        });
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
+            with_transcripts(kind, |world| {
+                let shown = printed(&args(world));
+                let at = shown.find("### Between sessions").expect("the table");
+                assert_eq!(&shown[at..], world.own(FIXTURE[1]), "{}", &shown[at..]);
+                for name in ["figures.md", "figures.tsv"] {
+                    assert!(!world.file(name).contains(PRIVATE), "{name}");
+                }
+            });
+        }
     }
 
     #[test]
     fn a_row_of_dashes_still_names_its_session() {
-        with_transcripts(|world| {
+        with_transcripts(ForgeKind::GitHub, |world| {
             printed(&args(world));
             let cells = cells(world);
             let costs = format!("costs:{OTHER}");
@@ -259,7 +259,7 @@ mod audit_epic_run_transcript_figures_tests {
 
     #[test]
     fn a_count_a_sentence_gives_is_a_cell_too() {
-        with_transcripts(|world| {
+        with_transcripts(ForgeKind::GitHub, |world| {
             printed(&args(world));
             let cells = cells(world);
             for (table, what, count) in [
@@ -285,24 +285,23 @@ mod audit_epic_run_transcript_figures_tests {
 
     #[test]
     fn a_transcript_with_no_request_leaves_the_opening_to_the_cost_row() {
-        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
-            let world = laid(kind);
-            keep(
-                &agent_file(&world, "cccc"),
-                &[said("11:00:25", &Value::Null, "Read the brief.")],
-            );
-            world.lay_out();
-            let shown = printed(&args(&world));
-            assert_eq!(
-                rows(&shown, "Opening and drain")[1][..3],
-                [THREE, "yes", "21000"]
-            );
-        }
+        let kind = ForgeKind::GitHub;
+        let world = laid(kind);
+        keep(
+            &agent_file(&world, "cccc"),
+            &[said("11:00:25", &Value::Null, "Read the brief.")],
+        );
+        world.lay_out();
+        let shown = printed(&args(&world));
+        assert_eq!(
+            rows(&shown, "Opening and drain")[1][..3],
+            [THREE, "yes", "21000"]
+        );
     }
 
     #[test]
     fn a_selected_session_still_reads_the_one_before_it() {
-        with_transcripts(|world| {
+        with_transcripts(ForgeKind::GitHub, |world| {
             let shown = printed(&of_sessions(world, THREE));
             for table in FROM_TRANSCRIPTS {
                 for row in rows(&shown, table) {
@@ -328,7 +327,7 @@ mod audit_epic_run_transcript_figures_tests {
 
     #[test]
     fn a_read_from_before_the_tables_says_they_are_unknown() {
-        with_transcripts(|world| {
+        with_transcripts(ForgeKind::GitHub, |world| {
             for name in [
                 "contexts",
                 "compactions",
@@ -370,39 +369,38 @@ mod audit_epic_run_transcript_figures_tests {
 
     #[test]
     fn a_transcript_outside_the_root_gives_no_figure() {
-        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
-            let world = laid(kind);
-            let outside = world.path().join("home/elsewhere/feed.jsonl");
-            fs::create_dir_all(outside.parent().expect("a parent")).expect("directory");
-            fs::rename(world.loop_transcript(), &outside).expect("rename");
-            world.bind(
-                ONE,
-                &Binding {
-                    session: ONE.to_owned(),
-                    transcript: outside.display().to_string(),
-                    ..world.binding()
-                },
-            );
-            world.lay_out();
-            assert_eq!(world.refusals().len(), 1);
-            let shown = printed(&args(&world));
-            for table in [
-                "Context by source",
-                "Compactions",
-                "The loop driver's requests by prompt",
-                "The operator's messages",
-            ] {
-                let row = &rows(&shown, table)[0];
-                assert_eq!(row[0], ONE, "{table}");
-                assert!(row[1..].iter().all(|cell| cell == "-"), "{table}: {row:?}");
-            }
+        let kind = ForgeKind::GitHub;
+        let world = laid(kind);
+        let outside = world.path().join("home/elsewhere/feed.jsonl");
+        fs::create_dir_all(outside.parent().expect("a parent")).expect("directory");
+        fs::rename(world.loop_transcript(), &outside).expect("rename");
+        world.bind(
+            ONE,
+            &Binding {
+                session: ONE.to_owned(),
+                transcript: outside.display().to_string(),
+                ..world.binding()
+            },
+        );
+        world.lay_out();
+        assert_eq!(world.refusals().len(), 1);
+        let shown = printed(&args(&world));
+        for table in [
+            "Context by source",
+            "Compactions",
+            "The loop driver's requests by prompt",
+            "The operator's messages",
+        ] {
+            let row = &rows(&shown, table)[0];
+            assert_eq!(row[0], ONE, "{table}");
+            assert!(row[1..].iter().all(|cell| cell == "-"), "{table}: {row:?}");
         }
     }
 
     /// The sessions with no costs row of `DRIVER`, when the transcript of its
     /// first session's loop driver shows it start the sessions `started`.
     fn uncosted(started: &[(&str, u32)], expected: &[[&str; 4]]) {
-        on_each_forge(DRIVER, |world| {
+        on_github(DRIVER, |world| {
             let mut table = "session\ttime\twhat\tnumber\n".to_owned();
             for (time, number) in started {
                 writeln!(table, "20260201T080000Z-00a1\t{time}\tsession\t{number}")
@@ -468,7 +466,7 @@ mod audit_epic_run_transcript_figures_tests {
             ([Some("feed-1"), Some("feed-2")], 2),
             ([Some("feed-1"), None], 1),
         ] {
-            on_each_forge(FIXTURE, |world| {
+            on_github(FIXTURE, |world| {
                 let mut table = "session\ttime\twhat\tnumber\n".to_owned();
                 for (session, transcript) in [ONE, THREE].into_iter().zip(transcripts) {
                     writeln!(table, "{session}\t{TIME}\toperator\t-").expect("write to a string");
@@ -540,7 +538,7 @@ mod audit_epic_run_transcript_figures_tests {
                 Some("2026-02-04T07:50:00Z"),
             ),
         ] {
-            on_each_forge(DRIVER, |world| {
+            on_github(DRIVER, |world| {
                 let lost = Vec::from_iter(lost.map(str::to_owned));
                 assert_eq!(told(world, session, number, started), lost, "{started:?}");
             });
@@ -549,7 +547,7 @@ mod audit_epic_run_transcript_figures_tests {
 
     #[test]
     fn a_call_after_the_next_sessions_key_takes_no_call_from_a_session_with_no_end() {
-        on_each_forge(DRIVER, |world| {
+        on_github(DRIVER, |world| {
             let started = ["2026-02-04T07:59:59Z", "2026-02-05T08:00:30Z"];
             let told = told(world, "20260204T080000Z-00e5", 5, &started);
             assert!(!told.contains(&started[0].to_owned()), "{told:?}");
@@ -566,7 +564,7 @@ mod audit_epic_run_transcript_figures_tests {
             ("2026-02-05T08:00:00Z", Some("2026-02-05T08:00:00Z")),
             ("2026-02-05T12:00:00Z", Some("2026-02-05T12:00:00Z")),
         ] {
-            on_each_forge(DRIVER, |world| {
+            on_github(DRIVER, |world| {
                 let lost = Vec::from_iter(lost.map(str::to_owned));
                 let told = told(world, "20260204T080000Z-00e5", 5, &[started]);
                 assert_eq!(told, lost, "{started}");

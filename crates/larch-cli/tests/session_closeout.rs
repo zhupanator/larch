@@ -42,16 +42,16 @@ fn cloned_repository() -> (RunFolder, PathBuf) {
         let seed = root.join("seed");
         let clone = root.join("clone");
         fs::create_dir(&seed).expect("create seed repository");
-        installed_git(root, &["init", "-q", "--bare", "-b", "main", "origin.git"]);
-        installed_git(&seed, &["init", "-q", "-b", "main"]);
+        git(root, &["init", "-q", "--bare", "-b", "main", "origin.git"]);
+        git(&seed, &["init", "-q", "-b", "main"]);
         configure_identity(&seed);
         commit(&seed, "README.md", "initial", "init");
         let origin = root.join("origin.git");
         let origin = origin.to_str().expect("origin UTF-8");
-        installed_git(&seed, &["push", "-q", origin, "main"]);
-        installed_git(root, &["clone", "-q", origin, "clone"]);
+        git(&seed, &["push", "-q", origin, "main"]);
+        git(root, &["clone", "-q", origin, "clone"]);
         configure_identity(&clone);
-        installed_git(&clone, &["branch", "feature"]);
+        git(&clone, &["branch", "feature"]);
     });
     let clone = folder.path().join("clone");
     (folder, clone)
@@ -76,7 +76,7 @@ fn local_cleanup_fast_forwards_main_and_removes_the_feature_branch() {
         "keep me",
         "operator local note",
     );
-    let ahead = installed_git(&repository, &["rev-parse", "HEAD"]);
+    let ahead = git(&repository, &["rev-parse", "HEAD"]);
 
     larch()
         .current_dir(&repository)
@@ -87,7 +87,7 @@ fn local_cleanup_fast_forwards_main_and_removes_the_feature_branch() {
         .stdout(predicate::str::contains("CURRENT_BRANCH=main"))
         .stdout(predicate::str::contains("BRANCH_DELETED=true"));
 
-    assert_eq!(installed_git(&repository, &["rev-parse", "HEAD"]), ahead);
+    assert_eq!(git(&repository, &["rev-parse", "HEAD"]), ahead);
     assert!(repository.join("operator-note.txt").is_file());
     assert_eq!(installed_git(&repository, &["branch", "--list", "--format=%(refname:short)", "feature"]), "");
 }
@@ -96,8 +96,8 @@ fn local_cleanup_fast_forwards_main_and_removes_the_feature_branch() {
 fn local_cleanup_preserves_an_ahead_main_when_origin_has_diverged() {
     let (temporary, repository) = cloned_repository();
     commit(&repository, "local-only.txt", "local", "local-only commit");
-    let local_head = installed_git(&repository, &["rev-parse", "HEAD"]);
-    let remote_url = installed_git(&repository, &["remote", "get-url", "origin"]);
+    let local_head = git(&repository, &["rev-parse", "HEAD"]);
+    let remote_url = git(&repository, &["remote", "get-url", "origin"]);
     let pusher = temporary.path().join("diverged-pusher");
     git(
         temporary.path(),
@@ -123,7 +123,7 @@ fn local_cleanup_preserves_an_ahead_main_when_origin_has_diverged() {
             "local main is ahead of origin/main by 1 commit(s)",
         ));
 
-    assert_eq!(installed_git(&repository, &["rev-parse", "HEAD"]), local_head);
+    assert_eq!(git(&repository, &["rev-parse", "HEAD"]), local_head);
     assert_eq!(
         installed_git(&repository, &["branch", "--show-current"]),
         "main"

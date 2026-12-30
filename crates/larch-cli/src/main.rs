@@ -5335,6 +5335,18 @@ fn arguments(mut given: Vec<OsString>) -> Result<Vec<OsString>, String> {
     Ok(given)
 }
 
+/// Run the command, unless its family works only on GitHub and the folder's
+/// `origin` is elsewhere.
+fn guarded(cli: Cli, metadata: larch_core::BuildMetadata, given: &[OsString]) -> ExitCode {
+    if forge_guard::forge_scoped(&cli.domain)
+        && let Err(error) = forge_guard::refuse_unported_forge()
+    {
+        process_scope::eprintln!("ERROR={error}");
+        return ExitCode::FAILURE;
+    }
+    finish(run(cli, metadata, given))
+}
+
 /// Run larch. `projection` and `source` are the release commits that the
 /// executable was built with.
 ///
@@ -5381,11 +5393,5 @@ pub fn answer(given: Vec<OsString>) -> ExitCode {
     };
     let cli = Cli::from_arg_matches(&matches)
         .expect("arguments already validated by the generated Clap command");
-    if forge_guard::forge_scoped(&cli.domain)
-        && let Err(error) = forge_guard::refuse_unported_forge()
-    {
-        eprintln!("ERROR={error}");
-        return ExitCode::FAILURE;
-    }
-    finish(run(cli, metadata, &arguments))
+    guarded(cli, metadata, &arguments)
 }

@@ -1,13 +1,15 @@
-#[path = "support/recorded.rs"]
-#[allow(dead_code)]
-mod recorded_support;
-
 use std::{
     env, fs,
     path::{Path, PathBuf},
+    process::{Command, Output},
+    sync::Arc,
 };
 
-use recorded_support::{NormalizationRule, RecordedCase, Program, SeedFile, assert_recorded_case};
+use super::recorded_support::{
+    NormalizationRule, Program, RecordedCase, SeedFile, assert_recorded_case,
+};
+use crate::{process_scope::tests::output, programs::set_test_programs};
+use larch_test_support::{AnsweringRunner, ProcessOutputBuilder};
 
 const REPORT_HEADER: &str = "# Voter Calibration Report";
 const GROUND_TRUTH_HEADER: &str = "## Ground-truth Voter Calibration";
@@ -18,6 +20,15 @@ const CODE_REVIEW_HEADER_21: &str = "finding_id\treviewer_slots\tvoting_result\t
 const COMPACT_HEADER_18: &str = "finding_id\treviewer_slots\tvoting_result\tv1_vote\tv1_correctness\tv1_severity\tv1_quality\tv1_uncertain\tv2_vote\tv2_correctness\tv2_severity\tv2_quality\tv2_uncertain\tv3_vote\tv3_correctness\tv3_severity\tv3_quality\tv3_uncertain";
 const DESIGN_MINIMAL_HEADER: &str =
     "finding_id\tfinding_reviewers\tvoting_result\tv1_vote\tv2_vote\tv3_vote\tscope";
+
+/// The sandbox's `PATH` has no `gh`, which a program could start only from the
+/// test's own.
+fn output_without_gh(command: &Command, input: &[u8]) -> Output {
+    set_test_programs(Arc::new(AnsweringRunner::new(|asked| {
+        (asked.words[0] == "gh").then(|| ProcessOutputBuilder::failure(127).build())
+    })));
+    output(command, input)
+}
 
 fn fixture_directory() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -228,7 +239,7 @@ fn recorded_case(
 ) -> RecordedCase {
     RecordedCase {
         name,
-        program: Program::new(env!("CARGO_BIN_EXE_larch")).args(
+        program: Program::called(output_without_gh).args(
             ["voter-calibration", "analyze"]
                 .into_iter()
                 .map(str::to_owned)

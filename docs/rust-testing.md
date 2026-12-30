@@ -255,9 +255,10 @@ and all objects are in one pack. Return ids from `build`, never paths. A file ou
 folder is refused. Don't prepare what a test asks of loose objects or of the dates
 of a repository's files, since a copy has others.
 
-An integration test may build its setup with the real `git`: call
-`installed_git(directory, arguments)` inside `build`, so it runs once a process.
-It reads no settings but the repository's. Write what names the test's own folder,
+An integration test builds its setup with the in-process `git` too: under nextest
+each test is a process, so `prepared` saves no start of a program there. A step
+that the in-process `git` doesn't have goes to `installed_git(directory,
+arguments)`, which reads no settings but the repository's. Write what names the test's own folder,
 such as an environment file, after `prepared` returned, and install a program there
 with `write_program`.
 
@@ -671,7 +672,8 @@ it starts, gets:
   TLS. The clients of `reqwest` don't read it on a Mac, and load nothing when they
   are built;
 - a `PATH` on which refusing stand-ins for `claude`, `codex` and Cursor's
-  executables come first. They exit with 97.
+  executables come first. They exit with 97. So does the one for `gh`, except that
+  it tells larch, which asks it for a login, that there is none.
 
 Never start a built test executable directly: it then has your home and
 accounts, and one test's call went to the real Cursor by the operator's own
@@ -692,9 +694,10 @@ A test binary you start by hand is outside this promise: it runs in your own
 environment. Don't start one. `cargo run` isn't changed.
 
 A shell harness that runs a larch command which can start a vendor starts itself
-again through the same runner. `crates/larch-cli/tests/harness_vendors.rs` lists
-these harnesses, and fails when one of them is missing there or starts an
-installed vendor program.
+again through the same runner. Its rule in the Makefile runs it through
+`crates/larch-test-support/isolation/no-vendor.sh`, which fails when it starts an
+installed vendor program. `crates/larch-cli/tests/harness_vendors.rs` lists these
+harnesses, and fails when one is missing there or runs in another way.
 
 A live-smoke test keeps your own environment when it runs with `--ignored` and
 its `LARCH_LIVE_…=1` switch.
@@ -754,9 +757,9 @@ follows:
   `rust-full-other-shards`. Their cells compile no test program. They fetch the archive
   of their build with a limit of one minute, and once more without a limit if
   that is not enough. The action `rust-test-programs` checks its commit and
-  checksums. Each cell then runs one `--partition slice:N/COUNT` of the archive's
+  checksums. Each cell then runs, with the action `rust-test-shard`, one `--partition slice:N/COUNT` of the archive's
   tests and uploads its coverage counters. In
-  `rust-full-report-programs` the same action joins the three archives, and fails
+  `rust-full-report-programs` the action `rust-test-programs` joins the three archives, and fails
   when a target of the workspace that has tests is in no archive or in two. That
   job works beside the shards and prepares the last one, `rust-coverage`: it
   keeps the sections with the coverage map of each program, LLVM's two programs,
@@ -765,7 +768,7 @@ follows:
   small run. A job that no check needs,
   `rust-toolchain`, packs the toolchain once; the jobs above unpack it beside the
   test programs, or let rustup install it. `rust-full-doctests` compiles and runs the
-  doctests. On a pull request it starts from main's compile state of the
+  doctests. It starts from main's compile state of the
   integration tests, which has the same crates as libraries, when one is there. It
   uses the parallel front end, as the builds above do. A failed compilation is
   tried once more without both, a failed doctest never.
@@ -833,20 +836,37 @@ that commit:
   regression harnesses, and both secret scans over the full history;
 - `receipt-recall` ([Validation on the Mac](validate.md)).
 
-The caches are still published by `main-cache-publication.yaml`.
+Beside it, the same push starts `Main from nothing`
+(`.github/workflows/main-from-nothing.yaml`). It compiles the tests and doctests from
+nothing and runs all of them, in the same shards, to show a fault of
+[main's compile state](linting.md). It makes no coverage report and scans nothing.
+
+- No merge and no check waits for it.
+- By the rule of this repository, a red one makes `main` red until a later one is
+  green. No program checks that yet: `larch ci main-health` reads `CI` alone, so
+  look at both runs.
+- Each commit has a run of its own, and the next merge cancels none.
+- A shard with failed tests uploads `failed-tests-<shard>` here too.
+- To see that it finds a fault, start it by hand on a branch that has one.
+
+The caches are still published by `main-cache-publication.yaml`, and the compile
+state by `main-compile-state.yaml`.
 
 - Each commit has a concurrency group of its own, so the next merge cancels
   no run.
 - `build` compiles `larch` in the plain profile. The jobs that use it refuse it
   when it is missing, when its checksum differs, or when it is of another commit.
-- The builds of the test programs start from nothing here, not from
-  [main's compile state](linting.md). This is on purpose: it is the one run that
-  would show a fault of that state.
+- The builds of the test programs start from [main's compile state](linting.md), as
+  in a pull request, but only from one that was finished before this commit was
+  made, so of an earlier commit. Without one they start from nothing. That takes
+  about a minute longer. A run that is made again mostly has none, since the newest
+  state is then of its own commit or a later one.
+  `Main from nothing` never reads a state, and would show a fault of it.
 - The floor holds for the tests alone here. In a pull request the lines that the
   policy scan executes count too.
 - A job runs its later checks even when an earlier one failed, and a red shard
   runs its other tests, so one run names everything that is wrong.
-- A red shard uploads `failed-tests-<shard>`, in a pull request too: a file
+- A shard with failed tests uploads `failed-tests-<shard>`, in a pull request too: a file
   `failed-tests.tsv` with a line for each failed test, its test program, a tab and
   its name.
 
@@ -1312,8 +1332,9 @@ family in its own test entrypoint without removing a success or failure case.
 The clean-install matrix uses deterministic, isolated partitions that together
 cover every route once.
 
-Every job that builds for coverage publishes a compact `rust-coverage-timings-*` TSV artifact
-and a GitHub step summary. The dedicated policy job and combined benchmark jobs
+Every job that builds for coverage publishes a GitHub step summary and, apart from
+the builds of the test programs, a compact `rust-coverage-timings-*` TSV artifact.
+The dedicated policy job and combined benchmark jobs
 also publish a `rust-repository-policy-rule-timings-*` artifact. The coverage
 TSV records cache restore, tool setup, profile cleanup, compilation, doctests,
 tests, repository policy, report, plugin validation, each end-to-end total, and
@@ -1328,7 +1349,9 @@ restore, 8–12 s for tool setup, 172 s for the former post-report repository
 validation, and 0 s for the intentionally skipped cache publication. Those historical
 timings are not comparable with the covered policy phase; use the policy
 artifact for current per-rule evidence. The rules that check each file alone share
-the parsed files, and the first of them that asks for a file bears its parse.
+the parsed files, and the first of them that asks for a file bears its parse. So
+do the rules that compare files, for what they read from each file beforehand
+(`Rule::preparation`); that time is in their row too.
 
 Cargo registry and Git inputs use a restore-only cache action in every Rust
 lane. The validation workflow never saves a production cache. When `main` has no

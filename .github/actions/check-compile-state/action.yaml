@@ -11,7 +11,9 @@ runs:
       run: |
         set -euo pipefail
         state="$HOME/.cache/larch-compile-state"
-        if [ -e "$state" ] && ! (cd "$state" && sha256sum --check --strict --quiet SHA256SUMS \
+        if [ -e "$state" ] && ! (cd "$state" && test -s SHA256SUMS \
+          && tr '\n' '\0' < SHA256SUMS | xargs -0 -n 100 -P 4 \
+            bash -c 'printf "%s\n" "$@" | sha256sum --check --strict --quiet -' _ \
           && test "$(find . -type f ! -name SHA256SUMS | wc -l)" = "$(wc -l < SHA256SUMS)"); then
           printf '::warning::the compile state of main came broken; building without it\n'
           rm -rf -- "$state"

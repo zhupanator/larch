@@ -150,6 +150,13 @@ impl Rule for ServiceOwnershipRule {
         DESCRIPTION
     }
 
+    fn preparation(&self) -> Option<fn(&Repository)> {
+        Some(|part| {
+            let _ = check_non_adapter_rust(part, &mut Vec::new());
+            let _ = check_client_owners(part, &mut Vec::new());
+        })
+    }
+
     fn check(&self, repository: &Repository) -> Result<RuleOutput, LintError> {
         let mut findings = Vec::new();
         check_non_adapter_rust(repository, &mut findings)?;
@@ -585,16 +592,19 @@ fn check_non_adapter_rust(
     )?;
     for path in selector.select(repository) {
         let source = repository.read_utf8(path)?;
-        let syntax = RustSyntax::parse(path.as_str(), &source)?;
-        let mut visitor = BoundaryVisitor::default();
-        visit::Visit::visit_file(&mut visitor, syntax.file());
-        visitor.hits.sort();
-        visitor.hits.dedup();
-        for (line, message) in visitor.hits {
-            if suppression::number_unless_suppressed(&source, line, SUPPRESSION)?.is_none() {
+        let boundary = repository.file_fact(path, || {
+            let syntax = RustSyntax::parse(path.as_str(), &source)?;
+            let mut visitor = BoundaryVisitor::default();
+            visit::Visit::visit_file(&mut visitor, syntax.file());
+            visitor.hits.sort();
+            visitor.hits.dedup();
+            Ok(visitor)
+        })?;
+        for (line, message) in &boundary.hits {
+            if suppression::number_unless_suppressed(&source, *line, SUPPRESSION)?.is_none() {
                 continue;
             }
-            findings.push(Finding::new(path.as_str(), to_u32(line), message));
+            findings.push(Finding::new(path.as_str(), to_u32(*line), message.clone()));
         }
     }
     Ok(())
@@ -801,10 +811,13 @@ fn check_client_owners(
     let mut google = Vec::new();
     let mut gitlab = Vec::new();
     for path in selector.select(repository) {
-        let source = repository.read_utf8(path)?;
-        let syntax = RustSyntax::parse(path.as_str(), &source)?;
-        let mut visitor = OwnerVisitor::default();
-        visit::Visit::visit_file(&mut visitor, syntax.file());
+        let visitor = repository.file_fact(path, || {
+            let source = repository.read_utf8(path)?;
+            let syntax = RustSyntax::parse(path.as_str(), &source)?;
+            let mut visitor = OwnerVisitor::default();
+            visit::Visit::visit_file(&mut visitor, syntax.file());
+            Ok(visitor)
+        })?;
         if let Some(line) = visitor.octocrab {
             github.push((path.as_str().to_owned(), line));
         }
@@ -815,7 +828,7 @@ fn check_client_owners(
             gitlab.push((path.as_str().to_owned(), line));
         }
         if path.as_str().starts_with(GITLAB_ADAPTER_PREFIX) {
-            for line in visitor.generic_gitlab_credentials {
+            for line in visitor.generic_gitlab_credentials.iter().copied() {
                 findings.push(Finding::new(
                     path.as_str(),
                     to_u32(line),
@@ -827,7 +840,7 @@ fn check_client_owners(
             .as_str()
             .starts_with("crates/larch-adapters/src/github")
         {
-            for line in visitor.generic_github_credentials {
+            for line in visitor.generic_github_credentials.iter().copied() {
                 findings.push(Finding::new(
                     path.as_str(),
                     to_u32(line),

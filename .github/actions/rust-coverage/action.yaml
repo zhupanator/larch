@@ -1005,8 +1005,10 @@ runs:
           "$prune_outcome" "$COVERAGE_TARGET_CACHE_POST_PRUNE_BYTES" \
           "$COVERAGE_TARGET_CACHE_SAVE_REASON" >> "$COVERAGE_TIMING_FILE"
         printf 'prune-outcome\t%s\n' "$prune_outcome" >> "$COVERAGE_TARGET_CACHE_INVENTORY"
+    # The shards wait for a build of the programs to end. It prunes no cache, and
+    # its phase timings are in its summary, so it uploads neither of the two.
     - name: Upload coverage target cache inventory
-      if: always()
+      if: always() && env.RUST_COVERAGE_EXECUTION_ROLE != 'programs'
       uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
       with:
         name: rust-coverage-target-cache-inventory${{ env.COVERAGE_TIMING_ARTIFACT_SUFFIX }}
@@ -1312,7 +1314,7 @@ runs:
           fi
         } >> "$GITHUB_STEP_SUMMARY"
     - name: Upload Rust coverage phase timings
-      if: always()
+      if: always() && env.RUST_COVERAGE_EXECUTION_ROLE != 'programs'
       uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
       with:
         name: rust-coverage-timings${{ env.COVERAGE_TIMING_ARTIFACT_SUFFIX }}

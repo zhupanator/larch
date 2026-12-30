@@ -15,7 +15,7 @@ use crate::git::{Checkout, Git};
 use crate::host::{Host, Step};
 use crate::pins::{DEADLINE_S, EXPECTED_RUN_S, MACHINE_RETRIES, MACHINE_WAIT_S, RESUME_PERCENT};
 use crate::publish::closed;
-use crate::queue::{Queue, Request, write_whole};
+use crate::queue::{Queue, Request, Turn, write_whole};
 use crate::report;
 use crate::run::{End, Failure, Report, Run, is_its_own, memory_kib};
 use crate::sets::{Tests, left_out};
@@ -311,33 +311,39 @@ impl Worker<'_> {
         )))
     }
 
-    /// Wait until every earlier request has ended, and stop what dead ones left.
+    /// Wait until it is the turn of this request, and stop what dead ones left.
     fn wait_for_turn(&self, paused: &mut u64) -> Result<(), Stop> {
-        self.progress("waiting for its turn");
+        let mut told = String::new();
         loop {
-            if let Some(status) = self.request.status() {
-                return Err(ended_by_another(&status));
-            }
-            let (mine, dead) = self.queue.turn(&self.request)?;
-            for request in dead {
-                self.progress(&format!(
-                    "stopping what {} left",
-                    request.directory.display()
-                ));
-                children::stop(self.host, &request.directory)?;
-            }
-            if mine {
-                match self.queue.begin(&self.request)? {
-                    Some(identity) if identity == self.request.identity => break,
-                    Some(identity) => {
-                        self.progress("goes on with a later commit");
-                        return Err(Stop::OnAnother(identity));
+            match self.queue.turn(&self.request, self.host.now())? {
+                Turn::Begun(identity) if identity == self.request.identity => break,
+                Turn::Begun(identity) => {
+                    self.progress("goes on with a later commit");
+                    return Err(Stop::OnAnother(identity));
+                }
+                Turn::Ended => {
+                    let status = self.request.status().unwrap_or_default();
+                    return Err(ended_by_another(&status));
+                }
+                Turn::Left(dead) => {
+                    for request in dead {
+                        self.progress(&format!(
+                            "stopping what {} left",
+                            request.directory.display()
+                        ));
+                        children::stop(self.host, &request.directory)?;
                     }
-                    None => continue,
+                }
+                Turn::Waits(words) => {
+                    if words == told {
+                        self.sign_of_life(&words);
+                    } else {
+                        self.progress(&words);
+                        told = words;
+                    }
+                    self.host.sleep(Duration::from_secs(2));
                 }
             }
-            self.sign_of_life("still waiting for its turn");
-            self.host.sleep(Duration::from_secs(2));
         }
         if let Some(why) = hold(self.host, self.queue, self.settings.memory_limit_kib)? {
             self.pause(&why, paused)?;
@@ -593,6 +599,7 @@ mod tests {
     use super::*;
     use crate::fake::{FakeHost, Home};
     use crate::pins::{MEMORY_LIMIT_KIB, TEST_THREADS};
+    use crate::queue::Class;
     use std::cell::RefCell;
     use std::fs::File;
     use std::rc::Rc;
@@ -633,7 +640,7 @@ mod tests {
     ) -> Scene {
         let home = Home::new(tempfile::tempdir().expect("home"));
         let queue = Queue::open(home.path().join("state")).expect("queue");
-        let (request, alive) = queue.add("x").expect("request");
+        let (request, alive) = queue.add("x", Class::Validation, 0).expect("request");
         // One test program was built, and passes.
         let built = "{\"profile\":{\"test\":true},\"executable\":\"/a-1\"}\n\
                      {\"reason\":\"build-finished\",\"success\":true}\n";
@@ -735,7 +742,10 @@ mod tests {
         assert!(!scene.host.was_asked("gitleaks"));
         // It keeps its turn, and no third commit takes it.
         assert!(scene.request.path("began").exists());
-        assert_eq!(scene.queue.renewed("mine", "third"), Ok(None));
+        assert_eq!(
+            scene.queue.renewed("mine", "third", Class::Validation),
+            Ok(None)
+        );
     }
 
     #[test]
@@ -1045,7 +1055,10 @@ mod tests {
             ("check sources", Some(1), true),
         ] {
             let scene = scene_with(false, failing, code);
-            let (waiting, _alive) = scene.queue.add("y").expect("another request");
+            let (waiting, _alive) = scene
+                .queue
+                .add("y", Class::Validation, 0)
+                .expect("another request");
             let status = result(&scene, false);
             let word = if of_the_code { "FAIL " } else { "MACHINE " };
             assert!(status.starts_with(word), "{failing} {code:?}: {status}");
@@ -1070,7 +1083,10 @@ mod tests {
     #[test]
     fn grown_memory_ends_every_waiting_request_as_a_machine_problem() {
         let scene = scene(false, "");
-        let (waiting, _alive) = scene.queue.add("y").expect("another request");
+        let (waiting, _alive) = scene
+            .queue
+            .add("y", Class::Validation, 0)
+            .expect("another request");
         scene.host.memory.replace(vec![MEMORY_LIMIT_KIB + 1]);
         assert!(result(&scene, false).starts_with("MACHINE fseventsd grew"));
         assert!(waiting.status().expect("ended too").starts_with("MACHINE"));
@@ -1088,7 +1104,10 @@ mod tests {
     #[test]
     fn a_memory_stop_while_a_receipt_is_reused_protects_the_machine_too() {
         let grown = scene(true, "");
-        let (waiting, _alive) = grown.queue.add("y").expect("another request");
+        let (waiting, _alive) = grown
+            .queue
+            .add("y", Class::Validation, 0)
+            .expect("another request");
         grown.host.memory.replace(vec![MEMORY_LIMIT_KIB + 1]);
         let status = result(&grown, false);
         assert!(status.starts_with("MACHINE fseventsd grew"), "{status}");
@@ -1107,7 +1126,10 @@ mod tests {
     #[test]
     fn a_receipt_is_looked_for_only_in_turn() {
         let mut later = scene(true, "");
-        let (request, _alive) = later.queue.add("y").expect("a later request");
+        let (request, _alive) = later
+            .queue
+            .add("y", Class::Validation, 0)
+            .expect("a later request");
         // The first request goes on, so only this end lets the second one out.
         request.end("MACHINE reported by the first\n").expect("end");
         later.request = request;

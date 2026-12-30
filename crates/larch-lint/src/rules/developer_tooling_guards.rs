@@ -50,6 +50,9 @@ const PULL_REQUEST_HISTORY_PATH: &str = ".github/actions/pull-request-history/ac
 /// The cache publisher must not compile larch to learn who produces its caches,
 /// so this one lookup needs `gh` itself.
 const MERGE_QUEUE_LOOKUP_PATH: &str = ".github/actions/main-merge-queue/action.yaml";
+/// It asks for main's open alerts after a scan, with a token that can read no code,
+/// so it has no larch.
+const CODEQL_PATH: &str = ".github/workflows/codeql.yaml";
 const CLEAN_INSTALL_BOOTSTRAP_PATH: &str = "scripts/larch.sh";
 const SUBMODULE_GUARD_PATH: &str = "scripts/block-submodule-edit.sh";
 const STALE_PLUGIN_PATH: &str = "scripts/check-stale-plugin.sh";
@@ -390,6 +393,7 @@ fn documented_process_exception(path: &str, program: &str, residual: &BTreeSet<S
             RELEASE_WORKFLOW_PATH
                 | GITHUB_AUTH_CONFIG_PATH
                 | MERGE_QUEUE_LOOKUP_PATH
+                | CODEQL_PATH
                 | CLEAN_INSTALL_BOOTSTRAP_PATH,
             "gh"
         ) | (
@@ -405,6 +409,7 @@ fn documented_process_exception(path: &str, program: &str, residual: &BTreeSet<S
         RELEASE_WORKFLOW_PATH
             | GITHUB_AUTH_CONFIG_PATH
             | MERGE_QUEUE_LOOKUP_PATH
+            | CODEQL_PATH
             | PULL_REQUEST_HISTORY_PATH
     ) || manifest_backed)
 }

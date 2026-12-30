@@ -10,7 +10,7 @@ larch versions don't know it. The driver is `crates/larch-validate`.
 | Command | What it does |
 |---|---|
 | `make validate-tools` | Installs the pinned tools. Needed once, and again when a pin changes. |
-| `make validate-quick` | For use while working. Runs the linters on the changed files, and at the same time Clippy and the build of the tests of the affected packages, then these tests. A failed linter ends the rest. One at a time in a clone. Gives no receipt. |
+| `make validate-quick` | For use while working. Runs the linters on the changed files, and at the same time Clippy and the build of the tests of the affected packages. These tests start once they are built, beside Clippy. A failed linter ends the rest. When it passes, its last line says how many unit and integration tests ran. One at a time in a clone. Gives no receipt. |
 | `make validate` | Starts the full validation of `HEAD` in the background, or joins an equal one, and returns. |
 | `make validate TESTS=all PR=<number>` | The same with all tests, and starts the receipt check of that pull request once the code passed. A failure is told only by `make validate-wait TESTS=all`. With fewer tests it starts no check. |
 | `make validate-wait` | Waits at most 150 s and says `WAIT`, `PASS` or `FAIL`. Call it again on `WAIT`. The first test that fails ends one wait at once: `WAIT ... failed already: <test>`. |
@@ -154,8 +154,13 @@ catches a likely mistake, or because it covers much code.
 `TESTS=all` leaves out none. On a Mac, that is for a change that needs macOS to
 judge it. A program gets the full name of each test that it is to leave out, and
 must then report just as many as left out. So every name was a test's, and all
-others ran. `make validate-quick` gives all programs the same names,
-so it would leave out a test of another program too that has the same full name.
+others ran.
+
+`make validate-quick` also runs the slow integration tests of `larch-cli` in a
+changed file, and in one named after a changed command: a change in
+`src/git_commands.rs` runs all of `tests/git.rs` and `tests/git_*.rs`. It gives all
+programs the same names, so it would leave out a test of another program too that
+has the same full name.
 
 ## What covers macOS
 
@@ -286,24 +291,45 @@ ends it at once. Until it can fetch `main`, it tries again every 30 s.
 
 ## One at a time
 
-All clones on the machine share one queue in `~/.cache/larch-validate/`, and
-requests take turns in the order asked. Equal requests are joined: the same
-commit, remote, contract, tests and number of threads.
+All clones on the machine share one queue in `~/.cache/larch-validate/`. The
+lowest class goes first, and within a class the order asked:
+
+| Class | Asked with | For whom |
+|---|---|---|
+| 1 | `make validate REPAIR=1` | The repair of a red `main`, and nothing else. |
+| 2 | `make heavy CLEAN=1 ...` | A clean-up, which is stopped after about 60 s. See [Heavy runs](heavy-runs.md). |
+| 3 | `make validate ASAP=1` | Only what the operator asks to have early. |
+| 4 | `make validate` | Every other validation. |
+| 5 | `make heavy ...`, `make validate ARGS=--measure` | Heavy runs and measurements. |
+
+- `REPAIR=1` wins over `ASAP=1`. Mark nothing as urgent on your own judgment: once
+  everything is, the classes are worth nothing.
+- What has begun is never broken off for a more urgent request.
+- After 30 minutes of waiting, class 5 counts as class 4. Classes 1 to 3 can still
+  pass it.
+- `make validate-wait` says the class of the request and of all that stand before it.
+- A request of a larch-validate from before the classes is passed by nobody, and
+  passes nobody. So never do two run at once.
+
+Equal requests are joined: the same commit, remote, contract, tests and number of
+threads. While it waits, the joined one gets the more urgent class of the two.
 
 A clone can go on to a later commit while its request waits. The next `make
-validate` puts that commit in the place of the earlier one, and `make
-validate-wait` says so at once. This is done for the same clone and branch, until
+validate` puts that commit in the place of the earlier one, with the more urgent
+class of the two, and `make validate-wait` says so at once. This is done for the same clone and branch, until
 the turn comes, unless somebody else asked for the earlier commit too. A
 measurement and a commit on no branch keep their place for themselves.
 
 A worker holds a file lock for
 its whole life, so a dead one is noticed without trusting a pid, and the next
-worker stops the programs that it left. A git or gh call that takes over 5
+worker stops the programs that it left. That also holds for one that wrote its
+result but could not stop its programs: the next begins once that worker is dead
+and they are stopped. A git or gh call that takes over 5
 minutes is stopped with what it started and fails the request, so it can't hold
 the queue.
 
 Each request keeps its progress and logs in a directory of its own. The last 20
-are kept.
+to end are kept, however many wait.
 
 ## Protecting the Mac
 

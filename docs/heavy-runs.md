@@ -7,10 +7,14 @@ folders. Start each one like this, whatever it is for:
 ```bash
 make heavy NAME=unit RUN='cargo test -p larch-cli --lib -- --test-threads 8'
 make heavy NAME=again LIMIT=60 RUN='for i in 1 2 3 4 5; do cargo test -p larch-cli one_test || exit 1; done'
+make heavy NAME=clean-old CLEAN=1 RUN='rm -rf target/debug/incremental'
 ```
 
 `NAME` is made of `a-z`, `0-9` and `-`. `LIMIT` stops the run after so many
-seconds. Write a `$` in `RUN` as `$$`, since Make reads it first.
+seconds. `CLEAN=1` is for a run that only deletes. It goes before all but the
+repair of a red `main`, and is stopped after about 60 s, or after `LIMIT` if
+that is shorter. A deletion that is asked again goes on with what is left. Write
+a `$` in `RUN` as `$$`, since Make reads it first.
 
 ## Why
 
@@ -23,7 +27,9 @@ others; Apple has not confirmed it (#10207).
 ## What the command does
 
 - It takes its turn in the queue of `make validate`, so one heavy thing runs on
-  the Mac at a time, over all clones and sessions.
+  the Mac at a time, over all clones and sessions. Without `CLEAN=1` it goes after
+  the validations, and after 30 minutes of waiting as one of them. See [the
+  order](validate.md#one-at-a-time).
 - It starts nothing when `fseventsd` has 200 MB of resident memory (RSS) or more,
   or 80 million context switches since it started, or can't be read. It says
   which. A healthy one has 5 to 20 MB.

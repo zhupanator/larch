@@ -36,7 +36,7 @@ use std::time::Duration;
 
 use git::{Checkout, Git};
 use host::{Host, Machine};
-use queue::{Queue, Request, write_whole};
+use queue::{Class, Queue, Request, write_whole};
 use sets::Tests;
 use worker::{Settings, Worked, Worker};
 
@@ -108,8 +108,12 @@ fn heavy(arguments: &[String]) -> Result<(), String> {
 
 /// The worker of `heavy`, in its own process group.
 fn heavy_worker(root: &Path, arguments: &[String]) -> Result<(), String> {
+    let (clean, arguments) = match arguments {
+        [option, others @ ..] if option == "--clean" => (true, others),
+        all => (false, all),
+    };
     let [name, limit_s, argv @ ..] = arguments else {
-        return Err("usage: larch-validate heavy NAME SECONDS PROGRAM...".to_owned());
+        return Err("usage: larch-validate heavy [--clean] NAME SECONDS PROGRAM...".to_owned());
     };
     let limit_s = limit_s.parse().map_err(|_| "LIMIT needs whole seconds")?;
     let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
@@ -120,7 +124,13 @@ fn heavy_worker(root: &Path, arguments: &[String]) -> Result<(), String> {
     // The asker holds the other end, so this ends with it.
     let asker = std::thread::spawn(|| std::io::copy(&mut std::io::stdin(), &mut std::io::sink()));
     let wanted = || !asker.is_finished();
-    let told = heavy::run(&host, &wanted, &open_queue()?, root, name, limit_s, &argv)?;
+    let one = heavy::Asked {
+        name,
+        limit_s,
+        clean,
+        argv: &argv,
+    };
+    let told = heavy::run(&host, &wanted, &open_queue()?, root, &one)?;
     println!("{told}");
     Ok(())
 }
@@ -145,6 +155,10 @@ struct Options {
     /// The pull request whose checks the result answers.
     pr: Option<u64>,
     tests: Tests,
+    /// It repairs a red main.
+    repair: bool,
+    /// The operator asked to have it early.
+    asap: bool,
 }
 
 impl Options {
@@ -156,6 +170,8 @@ impl Options {
             let number = |text: &String| text.parse().map_err(|_| format!("{text} is no number"));
             match word.as_str() {
                 "--measure" => options.measure = true,
+                "--repair" => options.repair = true,
+                "--asap" => options.asap = true,
                 "--threads" => {
                     options.threads =
                         Some(value()?.parse().map_err(|_| "--threads needs a number")?);
@@ -177,6 +193,18 @@ impl Options {
             return Err("--progress needs the absolute path of a directory".to_owned());
         }
         Ok(options)
+    }
+
+    const fn class(&self) -> Class {
+        if self.repair {
+            Class::Repair
+        } else if self.asap {
+            Class::Urgent
+        } else if self.measure {
+            Class::Heavy
+        } else {
+            Class::Validation
+        }
     }
 
     /// The pull request to check after a pass. Only all tests answer for one.
@@ -215,9 +243,9 @@ fn start(host: &Machine, root: &Path, options: &Options) -> Result<(), String> {
     let limit = memory_limit_kib()?;
     let queue = open_queue()?;
     let mut hasher = DefaultHasher::new();
-    // The word keeps an older larch from joining: it would not see a later commit.
+    // The word keeps an older larch from joining: it would not raise the class.
     let settings = (
-        "renewed",
+        "classes",
         git.remote_url()?,
         pins::CONTRACT,
         options.threads,
@@ -244,17 +272,18 @@ fn start(host: &Machine, root: &Path, options: &Options) -> Result<(), String> {
         // A request goes on as the program of the later commit, which must read
         // what this one hands it.
         let contract = pins::CONTRACT;
-        format!("{root}\n{branch}\n{threads:?}\n{tools}\n{limit}\n{contract} {tests}")
+        format!("{root}\n{branch}\n{threads:?}\n{tools}\n{limit}\n{contract} {tests} classes")
     });
-    let renewed = |mine: &String| queue.renewed(mine, &identity);
+    let renewed = |mine: &String| queue.renewed(mine, &identity, options.class());
     let (request, word) = if let Some(live) = queue.live(&identity)? {
+        live.raise(options.class())?;
         note(&live, options, host, mine.as_deref())?;
         (live, "joined")
     } else if let Some(waiting) = mine.as_ref().map(renewed).transpose()?.flatten() {
         note(&waiting, options, host, mine.as_deref())?;
         (waiting, "put in the place of an earlier commit:")
     } else {
-        let (request, alive) = queue.add(&identity)?;
+        let (request, alive) = queue.add(&identity, options.class(), host.now())?;
         note(&request, options, host, mine.as_deref())?;
         spawn(root, &request, alive, options)?;
         (request, "started")
@@ -504,13 +533,29 @@ mod tests {
     fn asked() -> (Home, Request, File, FakeHost) {
         let clone = Home::new(tempfile::tempdir().expect("home"));
         let queue = Queue::open(clone.path().join("state")).expect("queue");
-        let (request, alive) = queue.add(&format!("{HEAD}-x")).expect("request");
+        let (request, alive) = queue
+            .add(&format!("{HEAD}-x"), Class::Validation, 0)
+            .expect("request");
         let asked = clone.path().join(asked_by(Tests::Mac));
         fs::create_dir_all(asked.parent().expect("parent")).expect("directory");
         fs::write(asked, request.directory.display().to_string()).expect("asked");
         let host = FakeHost::default();
         host.answers(|_| Some((Some(0), HEAD.to_owned())));
         (clone, request, alive, host)
+    }
+
+    #[test]
+    fn a_repair_goes_before_everything_else_that_is_said_of_a_request() {
+        for (words, class) in [
+            ("", Class::Validation),
+            ("--measure", Class::Heavy),
+            ("--measure --asap", Class::Urgent),
+            ("--asap --repair", Class::Repair),
+        ] {
+            let words: Vec<String> = words.split_whitespace().map(ToOwned::to_owned).collect();
+            let options = Options::parse(&words).expect("options");
+            assert_eq!(options.class(), class, "{words:?}");
+        }
     }
 
     #[test]

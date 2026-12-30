@@ -15,12 +15,16 @@ mod gating_tests {
         ci::{Check, CheckState, CiVerdict, Conclusion, Optional, RequiredCheck, require},
         ci_absence::Evidence,
         forge::{AccessTier, Branch, ChangeState, Failure, FailureKind, ForgeKind, Mergeability},
+        landing::{Change, FileChange},
         reformat::{self, Recheck},
         settings::limits,
         table::{StateTable, Step, StepKind, StepState, project_of},
     };
     use larch_test_support::{CallHook, FakePipeline, FakeRunForge, FakeStart};
-    use std::sync::atomic::{AtomicI64, Ordering};
+    use std::{
+        collections::BTreeMap,
+        sync::atomic::{AtomicI64, Ordering},
+    };
 
     const HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
     const MERGE: &str = "feedfacefeedfacefeedfacefeedfacefeedface";
@@ -683,6 +687,106 @@ mod gating_tests {
                 "protocol {protocol}: {error}"
             );
             assert!(retry_calls(&world) < held, "protocol {protocol}");
+        }
+    }
+
+    /// The checks, a file that the PR changes, the verdict's lines, and what was read.
+    type Case<'a> = (&'a [Check], &'a str, &'a [&'a str], &'a [&'a str]);
+
+    /// A verdict asks the forge for no more than its text can depend on.
+    #[test]
+    fn a_verdict_reads_only_what_its_text_needs() {
+        let green = |seconds: i64| {
+            let mut green = check("build", Conclusion::Success);
+            green.completed = green.started.map(|started| started + seconds);
+            green
+        };
+        let red = check("build", Conclusion::Failure);
+        let mut infra = red.clone();
+        infra.infra = Some("no-runner".to_owned());
+        let mut other = infra.clone();
+        other.name = "other".to_owned();
+        let on_red = "failed build-1 ci/build failure https://ci/build";
+        let on_infra = "failed build-1 ci/build no-runner https://ci/build";
+        let on_other = "failed build-1 ci/other no-runner https://ci/build";
+        let cases: [Case<'_>; 8] = [
+            (&[green(10)], "a", &["green success PR 10"], &[]),
+            (&[green(120)], "a", &["green success PR 120"], &[]),
+            (
+                &[green(121)],
+                "a",
+                &["green success PR 121"],
+                &["base_durations"],
+            ),
+            (
+                &[green(131)],
+                "a",
+                &[
+                    "green success PR 131",
+                    "slow build-1 ci/build 131 10 https://ci/build",
+                ],
+                &["base_durations"],
+            ),
+            (
+                std::slice::from_ref(&red),
+                "a",
+                &["red failed PR 60", on_red],
+                &[],
+            ),
+            (
+                std::slice::from_ref(&infra),
+                "a",
+                &["red failed PR 60", on_infra, "infra PR"],
+                &["diff"],
+            ),
+            (
+                std::slice::from_ref(&infra),
+                ".gitmodules",
+                &["red failed PR 60", on_infra],
+                &["diff"],
+            ),
+            (
+                &[red.clone(), other],
+                "a",
+                &["red failed PR 60", on_red, on_other],
+                &[],
+            ),
+        ];
+        for protocol in [1, 2] {
+            for (checks, changed, lines, reads) in &cases {
+                let (world, pr, project) = world(ForgeKind::GitHub);
+                let base = BTreeMap::from([("ci/build".to_owned(), 10)]);
+                world.forge.state().durations.insert(project.clone(), base);
+                let diff = Change::from([((*changed).to_owned(), FileChange::default())]);
+                world.forge.state().diffs.insert(HEAD.to_owned(), diff);
+                let (sent, asked) = std::sync::mpsc::channel();
+                for operation in ["base_durations", "diff"] {
+                    let sent = sent.clone();
+                    let hook = CallHook(Box::new(move || sent.send(operation).expect("told")));
+                    let mut state = world.forge.state();
+                    state.before.insert(operation.to_owned(), hook);
+                }
+                world
+                    .forge
+                    .script_checks(&project, HEAD, vec![checks.to_vec()]);
+                let result = block_on(ci_wait_for(
+                    world.dyn_forge(),
+                    &world.pace,
+                    protocol,
+                    &pr,
+                    HEAD,
+                    false,
+                ))
+                .expect("a verdict");
+                let change = block_on(world.dyn_forge().read_change(&pr)).expect("the PR");
+                let said: Vec<_> = result
+                    .lines
+                    .iter()
+                    .map(|line| line.replace(&change.url, "PR"))
+                    .collect();
+                assert_eq!(said, *lines, "protocol {protocol}");
+                assert_eq!(asked.try_iter().collect::<Vec<_>>(), *reads, "{lines:?}");
+            }
         }
     }
 

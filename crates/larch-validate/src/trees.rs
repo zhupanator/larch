@@ -31,6 +31,10 @@ const TARGET: &str = "target";
 /// Ends the name of a folder that is being removed.
 const GONE: &str = ".gone";
 
+/// Between two of ten looks at the lock of a git that may still run. The tests leave one
+/// that nobody holds, and no other test may start a program while they wait.
+const LOCKED: Duration = Duration::from_millis(if cfg!(test) { 10 } else { 1000 });
+
 /// The coverage build of a larch-validate that still ran in the clone itself.
 const OLD_BUILD: &str = "target/llvm-cov-target";
 
@@ -318,7 +322,7 @@ pub fn prepare(
         let lock = own.tree.join(".git/index.lock");
         for _ in 0..10 {
             if lock.exists() {
-                host.sleep(Duration::from_secs(1));
+                host.sleep(LOCKED);
             }
         }
         remove(&lock)?;

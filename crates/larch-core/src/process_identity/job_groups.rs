@@ -140,6 +140,8 @@ pub struct JobGroups<'a> {
     /// When the one grace ends, once it runs.
     deadline: Option<Duration>,
     survivor: Option<i32>,
+    /// Makes the place of the evidence anew, where the caller can do that.
+    remake_place: Option<&'a dyn Fn()>,
     /// The members of each group that the last look found alive, when all of these
     /// groups are proven the job's.
     members: Vec<Vec<i32>>,
@@ -171,6 +173,7 @@ impl<'a> JobGroups<'a> {
             earlier_term_ms: None,
             deadline: None,
             survivor: None,
+            remake_place: None,
             members: Vec::new(),
         };
         for record in stored.unwrap_or_default() {
@@ -341,10 +344,6 @@ impl<'a> JobGroups<'a> {
         loop {
             request.in_time(host)?;
             match self.look(host) {
-                // Nobody was signaled yet, and the caller can make the registry anew.
-                Err(reason) if reason == EVIDENCE_NOT_STORED && self.evidence.has_no_place() => {
-                    return Err(reason);
-                }
                 Err(reason)
                     if host.monotonic_now()
                         >= started.saturating_add(TERMINATE_CONFIRM_TIMEOUT) =>
@@ -353,12 +352,22 @@ impl<'a> JobGroups<'a> {
                         return Err(reason);
                     }
                 }
-                Err(_) => {
+                Err(reason) => {
+                    if let (true, Some(remake)) = (reason == EVIDENCE_NOT_STORED, self.remake_place)
+                    {
+                        remake();
+                    }
                     self.rest(host, None);
                 }
                 Ok(live) => return Ok(live),
             }
         }
+    }
+
+    /// Before each new try of a stop that has signaled nobody yet, because it can't
+    /// store its evidence, call `remake`.
+    pub fn remake_place_with(&mut self, remake: &'a dyn Fn()) {
+        self.remake_place = Some(remake);
     }
 
     /// Prove that no group of the job has a member left, within the usual
@@ -941,7 +950,6 @@ mod tests {
     };
     use std::{
         cell::{Cell, OnceCell, RefCell},
-        os::unix::fs::PermissionsExt as _,
         path::{Path, PathBuf},
         time::Duration,
     };
@@ -1112,11 +1120,9 @@ mod tests {
                 .get_or_init(|| tempfile::tempdir().expect("evidence"))
                 .path()
                 .join("registry");
-            std::fs::create_dir_all(&directory).expect("registry");
-            let is_storable = self.now.get() >= self.storable_from.get();
-            let mode = if is_storable { 0o700 } else { 0o500 };
-            std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(mode))
-                .expect("mode");
+            if self.now.get() >= self.storable_from.get() {
+                std::fs::create_dir_all(&directory).expect("registry");
+            }
             directory.join("stop.jsonl")
         }
 
@@ -1859,16 +1865,32 @@ mod tests {
         assert_eq!(table.signaled(), [(WORKER, Term), (CLI, Term)]);
     }
 
-    /// Without its registry a stop signals nobody and says so at once. In a new one it
-    /// goes on.
+    /// A stop without its registry signals nobody. It goes on at its next look when
+    /// there is one again: here made by its caller, there by somebody else.
     #[test]
-    fn a_stop_that_never_had_its_registry_does_not_wait_for_one() {
-        let table = job(Some(0), Some(0));
-        let (worker, daemon) = (table.identity(WORKER), table.identity(DAEMON));
-        let registry = table.evidence_path();
-        let registry = registry.parent().expect("registry");
-        let mut groups = table.groups(&worker, &daemon);
-        let mut stop = || {
+    fn a_stop_goes_on_as_soon_as_its_registry_is_back() {
+        for is_the_callers in [true, false] {
+            let table = job(Some(0), Some(0));
+            let (worker, daemon) = (table.identity(WORKER), table.identity(DAEMON));
+            let registry = table.evidence_path();
+            let registry = registry.parent().expect("registry");
+            let back = Duration::from_secs(1);
+            // The caller's first tries fail as well.
+            let tries = Cell::new(0);
+            let remake = || {
+                tries.set(tries.get() + 1);
+                if is_the_callers && tries.get() == 3 {
+                    std::fs::create_dir_all(registry).expect("a new registry");
+                }
+            };
+            std::fs::remove_dir_all(registry).expect("no registry");
+            table
+                .storable_from
+                .set(if is_the_callers { Duration::MAX } else { back });
+            let mut groups = table.groups(&worker, &daemon);
+            if is_the_callers {
+                groups.remake_place_with(&remake);
+            }
             let request = JobStopRequest {
                 log_path: None,
                 caller: "test",
@@ -1876,17 +1898,15 @@ mod tests {
                 grace: GRACE,
                 until: None,
             };
-            groups.stop(&table, &request, &mut || {})
-        };
-        std::fs::remove_dir_all(registry).expect("no registry");
-        assert_eq!(stop(), Err(EVIDENCE_NOT_STORED.to_owned()));
-        assert_eq!(
-            (table.now.get(), table.signaled()),
-            (Duration::ZERO, vec![])
-        );
-        std::fs::create_dir_all(registry).expect("a new registry");
-        assert_eq!(stop(), Ok(()));
-        assert_eq!(table.signaled(), [(WORKER, Term), (CLI, Term)]);
+            assert_eq!(groups.stop(&table, &request, &mut || {}), Ok(()));
+            assert_eq!(table.signaled(), [(WORKER, Term), (CLI, Term)]);
+            let last = if is_the_callers {
+                JOB_GROUPS_POLL * 4
+            } else {
+                back + JOB_GROUPS_POLL
+            };
+            assert!(table.now.get() < last, "{:?}", table.now);
+        }
     }
 
     /// The registry goes once the worker had its TERM. The second try knows

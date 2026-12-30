@@ -97,14 +97,6 @@ impl StopEvidence {
             .collect())
     }
 
-    /// Whether the directory of the records is gone, so that none can be stored
-    /// until somebody makes a new one.
-    pub(super) fn has_no_place(&self) -> bool {
-        self.path
-            .parent()
-            .is_some_and(|directory| matches!(directory.try_exists(), Ok(false)))
-    }
-
     /// Append `record` durably. Whether it is stored.
     pub(super) fn store(&self, record: &StopRecord) -> bool {
         let Ok(json) = serde_json::to_string(&Line {

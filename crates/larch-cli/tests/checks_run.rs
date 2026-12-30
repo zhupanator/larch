@@ -328,6 +328,30 @@ fn a_check_gets_the_callers_caches_and_profile_but_no_wrapper() {
     }
 }
 
+/// The run of a step's directory answers, not what the session was started with.
+#[test]
+fn a_check_of_an_epics_step_is_urgent_by_its_loop_alone() {
+    let sandbox = Sandbox::new("env >&2; exit 1\n");
+    fs::create_dir(sandbox.path("loop")).expect("directory");
+    fs::write(sandbox.path("loop/asap"), "one\n").expect("flag");
+    for (id, given, expected) in [("one", "0", "ASAP=1"), ("two", "1", "ASAP=")] {
+        let step = sandbox.path(id).join("steps/s1");
+        fs::create_dir_all(&step).expect("directory");
+        let run = format!("loop\t{}\nloop_id\t{id}\n", sandbox.path("loop").display());
+        fs::write(sandbox.path(id).join("run.tsv"), run).expect("run");
+        let mut words = sandbox.command(&["cargo", "build"]);
+        let place = words.iter().position(|word| word == "--tmpdir").expect("tmpdir") + 1;
+        words[place] = step.display().to_string();
+        sandbox
+            .spawnable(&words)
+            .env("ASAP", given)
+            .output()
+            .expect("larch");
+        let seen = fs::read_to_string(step.join("checks/1/stderr.log")).expect("environment");
+        assert!(seen.lines().any(|line| line == expected), "{id}\n{seen}");
+    }
+}
+
 #[test]
 fn a_signal_to_larch_ends_the_check_and_records_no_pass() {
     // A check that answers the stop with a status of its own has failed with it.

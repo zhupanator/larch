@@ -1,6 +1,6 @@
 name: CodeQL
 
-# GitHub's code scanning of each commit on main. The Rust scan takes 13 minutes, so
+# GitHub's code scanning of each commit on main. The Rust scan takes 8 minutes, so
 # no pull request waits for it. A merge doesn't stop a scan that runs; of the merges
 # that wait, GitHub keeps the newest, whose tree holds what the others changed.
 # docs/security/supply-chain-credentials-and-services.md says what a red run means.
@@ -29,22 +29,31 @@ jobs:
       fail-fast: false
       matrix:
         language: [actions, c-cpp, rust]
+    env:
+      # Of the Rust code, only what larch ships is scanned: without `cfg(test)`, and
+      # without the feature `test-support`.
+      CODEQL_EXTRACTOR_RUST_OPTION_CARGO_CFG_OVERRIDES: "-test"
+      CODEQL_EXTRACTOR_RUST_OPTION_CARGO_FEATURES: default
     steps:
       - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
         with:
           persist-credentials: false
-      # Without `queries` it is the default suite.
+      # Without `queries` it is the default suite. The file for Rust takes test code
+      # and the queries about the scan itself out.
       - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           languages: ${{ matrix.language }}
           build-mode: none
+          config-file: ${{ matrix.language == 'rust' && './.github/codeql/rust.yml' || '' }}
       - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           category: /language:${{ matrix.language }}
+          # Packing the Rust database for GitHub takes 40 seconds.
+          upload-database: ${{ matrix.language != 'rust' }}
 
   # A scan with findings is green, so this job turns the run red. It stays red
-  # with each merge until the alert is closed. In test code an alert is a warning:
-  # nearly all of them are about made-up secrets.
+  # with each merge until the alert is closed. The Rust scan leaves test code out;
+  # an alert that CodeQL still places in test code is a warning.
   findings:
     needs: analyze
     runs-on: ubuntu-24.04
@@ -55,12 +64,6 @@ jobs:
       - name: Refuse a new alert outside the tests
         env:
           GH_TOKEN: ${{ github.token }}
-          # Outside the tests and open when this workflow came. Take a number out
-          # once its alert is closed.
-          KNOWN_ALERTS: ""
-          # The newest alert of that time. An older one in test code gives no warning,
-          # also when it opens again.
-          LAST_OLD_ALERT: "479"
         # The log is public and an alert is not. So it names an alert's number alone,
         # and no message of gh or jq.
         run: |
@@ -84,12 +87,9 @@ jobs:
           while read -r number in_test; do
             page="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/security/code-scanning/$number"
             if [ "$in_test" = true ]; then
-              [ "$number" -le "$LAST_OLD_ALERT" ] || printf '::warning::new alert %s in test code: %s\n' "$number" "$page"
+              printf '::warning::new alert %s in test code: %s\n' "$number" "$page"
               continue
             fi
-            case " $KNOWN_ALERTS " in
-              *" $number "*) continue ;;
-            esac
             new=$((new + 1))
             printf '::error::new alert %s: %s\n' "$number" "$page"
           done < "$RUNNER_TEMP/alerts"

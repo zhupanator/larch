@@ -242,7 +242,10 @@ fn a_required_rust_check_refuses_each_job_that_did_not_do_its_work() {
     const FULL: [(&str, &str); 7] = [
         ("rust-full-doctests", "rust-full doctests"),
         ("rust-full-shards", "rust-full shard"),
-        ("rust-full-integration-shards", "rust-full integration shard"),
+        (
+            "rust-full-integration-shards",
+            "rust-full integration shard",
+        ),
         ("rust-full-other-shards", "rust-full other shard"),
         ("rust-full-policy", "rust-full policy"),
         ("rust-full-whole-run-git", "rust-full whole-run-git"),
@@ -322,16 +325,16 @@ fn the_required_rust_checks_always_run_and_name_the_job_that_failed() {
     let workflow = read(".github/workflows/ci.yaml");
     for (id, needle) in [
         ("rust-coverage", "    if: always()\n"),
-        ("rust-gate", "    if: always() && github.event_name != 'push'\n"),
+        (
+            "rust-gate",
+            "    if: always() && github.event_name != 'push'\n",
+        ),
         ("rust-coverage", "::error::rust-full shard result=%s"),
         ("rust-gate", "::error::${lane% *} result=${lane##* }"),
     ] {
         assert_contains_all(
             &section(&workflow, &format!("\n  {id}:")),
-            &[
-                &format!("name: {id}\n"),
-                needle,
-            ],
+            &[&format!("name: {id}\n"), needle],
         );
     }
     assert!(!section(&workflow, "\n  rust-gate:").contains("rust-coverage"));
@@ -393,7 +396,10 @@ fn the_stored_git_data_is_compared_once_before_and_after_a_merge() {
 fn without_fetches(text: &str) -> String {
     let left_out = "        id: programs-again\n        if: steps.programs.outcome != 'success'\n";
     let mut text = text.to_owned();
-    for uses in ["        uses: ./.github/actions/fetch-test-programs\n", "        uses: actions/download-artifact@"] {
+    for uses in [
+        "        uses: ./.github/actions/fetch-test-programs\n",
+        "        uses: actions/download-artifact@",
+    ] {
         let fetch = format!("        continue-on-error: true\n{uses}");
         assert_eq!(text.matches(&fetch).count(), 1);
         text = text.replace(&fetch, uses);
@@ -424,7 +430,10 @@ fn the_shards_run_all_programs_that_this_run_built_and_one_report_holds_the_floo
                 "        id: programs-again\n        if: steps.programs.outcome != 'success'\n        timeout-minutes: 1\n        continue-on-error: true\n        uses: actions/download-artifact@",
                 uses,
             ),
-            ("        timeout-minutes: 4\n        with:\n          programs: ", uses),
+            (
+                "        timeout-minutes: 4\n        with:\n          programs: ",
+                uses,
+            ),
             (
                 "          fetched: ${{ steps.programs-again.outcome == 'success' && 'success' || steps.programs.outcome }}\n",
                 uses,
@@ -434,7 +443,9 @@ fn the_shards_run_all_programs_that_this_run_built_and_one_report_holds_the_floo
         }
     }
     assert_eq!(
-        programs.matches("if: inputs.fetched != 'success'\n").count(),
+        programs
+            .matches("if: inputs.fetched != 'success'\n")
+            .count(),
         2
     );
     // Another run's artifact needs a run ID and a token.
@@ -637,18 +648,27 @@ fn release_signing_compiles_its_own_unoptimized_tool_without_a_cache() {
     let calls = |name: &str| step(&format!("larch-release-check\" release {name} \\\n"));
     assert!(calls("asset-candidate").contains("--verify-checkout >> \"$GITHUB_OUTPUT\""));
     assert!(calls("collect-assets").contains("--license \"$GITHUB_WORKSPACE/LICENSE\""));
-    assert!(calls("validate-assets").trim_end().ends_with("--verify-attestations"));
+    assert!(
+        calls("validate-assets")
+            .trim_end()
+            .ends_with("--verify-attestations")
+    );
     // Either validator is compiled from the checkout, and the three calls find it.
-    assert!(workflow.contains(
-        "options: [larch-release-check, larch]\n        default: larch-release-check\n"
-    ));
+    assert!(
+        workflow.contains(
+            "options: [larch-release-check, larch]\n        default: larch-release-check\n"
+        )
+    );
     assert_eq!(workflow.matches("inputs.validator").count(), 1);
     let compile = step_script(
         ".github/workflows/rust-release-assets.yaml",
         "Build the validation executable without optimization",
     );
     for (validator, package) in [
-        ("larch-release-check", "--package larch-adapters --no-default-features --bin larch-release-check"),
+        (
+            "larch-release-check",
+            "--package larch-adapters --no-default-features --bin larch-release-check",
+        ),
         ("larch", "--package larch-cli"),
     ] {
         let directory = tempfile::tempdir().expect("directory");
@@ -897,7 +917,10 @@ fn only_builds_that_do_not_ship_use_the_parallel_front_end() {
         "RUSTC_BOOTSTRAP=1 exec perl -e \"alarm shift; exec @ARGV or exit 126\" 240 \"$$@\" -Zthreads=8 -Zallow-features= -Fstable-features'"
     ));
     for word in ["RUSTC_BOOTSTRAP", "-Zthreads", "-Zshare-generics"] {
-        assert!(!before.contains(word) && !after.contains(word), "Makefile: {word}");
+        assert!(
+            !before.contains(word) && !after.contains(word),
+            "Makefile: {word}"
+        );
     }
     for other in [
         ".cargo/config.toml",
@@ -1167,7 +1190,12 @@ fn a_compile_state_that_is_not_whole_is_removed() {
         let files_and_sums = "for ((i = 1; i <= $1; i++)); do echo $i > \"incremental/a $i\"; done
             sha256sum incremental/* > SHA256SUMS";
         let status = isolated("bash", &state)
-            .args(["-ec", &format!("{files_and_sums}\n{damage}"), "bash", &files.to_string()])
+            .args([
+                "-ec",
+                &format!("{files_and_sums}\n{damage}"),
+                "bash",
+                &files.to_string(),
+            ])
             .status();
         assert!(status.expect("state").success());
         let check = isolated("bash", home.path())
@@ -1787,7 +1815,10 @@ fn a_pull_request_checkout_shows_the_scanners_what_the_full_history_shows() {
     }
 
     // The second pull request starts further back than the first fetch reaches.
-    for (fork, shallow) in [(PULL_REQUEST_MAIN - 10, "true"), (PULL_REQUEST_MAIN - 110, "false")] {
+    for (fork, shallow) in [
+        (PULL_REQUEST_MAIN - 10, "true"),
+        (PULL_REQUEST_MAIN - 110, "false"),
+    ] {
         let temporary = tempfile::tempdir().expect("repositories");
         let remote = temporary.path().join("remote");
         let checkout = temporary.path().join("checkout");
@@ -1904,7 +1935,10 @@ fn merge_queue_lookup(answer: &str, failures: usize) -> (Option<String>, usize) 
     path.push(":");
     path.push(std::env::var_os("PATH").expect("PATH"));
     let result = isolated("bash", root)
-        .args(["-c", &step_script(MERGE_QUEUE_LOOKUP, "Look up the merge queue")])
+        .args([
+            "-c",
+            &step_script(MERGE_QUEUE_LOOKUP, "Look up the merge queue"),
+        ])
         .env("PATH", path)
         .env("GITHUB_REPOSITORY", "acme/tool")
         .env("GITHUB_OUTPUT", root.join("output"))
@@ -1926,8 +1960,7 @@ fn merge_queue_lookup(answer: &str, failures: usize) -> (Option<String>, usize) 
 #[test]
 fn the_publisher_reads_the_merge_queue_or_fails() {
     let none = r#"{"data":{"repository":{"ref":{"id":"REF_1"},"mergeQueue":null}}}"#;
-    let queue =
-        r#"{"data":{"repository":{"ref":{"id":"REF_1"},"mergeQueue":{"id":"MQ_1"}}}}"#;
+    let queue = r#"{"data":{"repository":{"ref":{"id":"REF_1"},"mergeQueue":{"id":"MQ_1"}}}}"#;
     assert_eq!(merge_queue_lookup(none, 0), (Some("false".into()), 1));
     assert_eq!(merge_queue_lookup(queue, 0), (Some("true".into()), 1));
     assert_eq!(merge_queue_lookup(none, 2), (Some("false".into()), 3));
@@ -2020,7 +2053,10 @@ fn rust_cache_jobs_that_run(
             .replace("&&", " and ")
             .replace("||", " or ")
             .replace('\'', "\"");
-        assert!(!filter.contains("needs.") && !filter.contains("github."), "{id}: {filter}");
+        assert!(
+            !filter.contains("needs.") && !filter.contains("github."),
+            "{id}: {filter}"
+        );
         let holds = *known.entry(filter).or_insert_with_key(|filter| {
             let output = std::process::Command::new("jq")
                 .args(["-n", filter])
@@ -2156,7 +2192,12 @@ const SHARDS: [(&str, &str, &str, &str); 3] = [
         "integration-shard",
         "RUST_INTEGRATION_SHARD_COUNT",
     ),
-    ("other", "other-shards", "other-shard", "RUST_OTHER_SHARD_COUNT"),
+    (
+        "other",
+        "other-shards",
+        "other-shard",
+        "RUST_OTHER_SHARD_COUNT",
+    ),
 ];
 
 /// Every build has its shards, their partitions make up the whole, and
@@ -2170,7 +2211,9 @@ fn each_build_has_all_its_shards() {
         let (_, matrix) = job.split_once("        shard: [").expect("matrix");
         let (matrix, _) = matrix.split_once(']').expect("matrix");
         let shards = matrix.split(", ").collect::<Vec<_>>();
-        let whole = (1..=shards.len()).map(|n| n.to_string()).collect::<Vec<_>>();
+        let whole = (1..=shards.len())
+            .map(|n| n.to_string())
+            .collect::<Vec<_>>();
         assert_eq!(shards, whole, "{build}");
         let count = shards.len();
         assert_contains_all(
@@ -2218,7 +2261,15 @@ fn a_push_to_main_starts_all_rust_tests_the_after_merge_checks_and_the_recall() 
             .unwrap_or_default();
         if RUST_JOBS_OF_MAIN.contains(&id.as_str()) {
             // Every event takes all of them.
-            assert_eq!(condition, if id == "rust-coverage" { "always()" } else { "" }, "{id}");
+            assert_eq!(
+                condition,
+                if id == "rust-coverage" {
+                    "always()"
+                } else {
+                    ""
+                },
+                "{id}"
+            );
             continue;
         }
         if ["contains-pins", "agent-sync", "test-harnesses"].contains(&id.as_str()) {
@@ -2380,7 +2431,10 @@ fn the_after_merge_checks_leave_nothing_out() {
 fn the_shards_start_each_test_through_the_compiled_runner() {
     let run = step_script(SHARD_TESTS, "Run this shard's tests");
     // Whole lines, so none is a comment.
-    let at = |text: &str| run.find(&format!("\n{text}")).unwrap_or_else(|| panic!("missing {text}"));
+    let at = |text: &str| {
+        run.find(&format!("\n{text}"))
+            .unwrap_or_else(|| panic!("missing {text}"))
+    };
     let compiled = at(
         "rustc --edition 2024 -o \"$RUNNER_TEMP/run-test\" crates/larch-test-support/src/bin/run-test.rs\n",
     );
@@ -2390,7 +2444,11 @@ fn the_shards_start_each_test_through_the_compiled_runner() {
     assert!(run.starts_with("set -euo pipefail\n") && compiled < named);
     let run_all = at("cargo nextest run ");
     assert!(named < run_all && at("export NEXTEST_DOUBLE_SPAWN=0\n") < run_all);
-    assert_eq!(run.matches("_RUNNER").count(), 1, "nothing changes it again");
+    assert_eq!(
+        run.matches("_RUNNER").count(),
+        1,
+        "nothing changes it again"
+    );
     assert!(read(".cargo/config.toml").contains("/isolation/run-test.sh\"\n"));
 }
 
@@ -2423,7 +2481,13 @@ fn a_push_to_main_runs_all_tests() {
     // The step that names the heavy tests lists what its own shard ran.
     let split = "--partition \"slice:$COVERAGE_SHARD_INDEX/$COVERAGE_SHARD_COUNT\"";
     assert!(run.contains(split));
-    assert_eq!((tests.matches(split).count(), tests.matches("--partition").count()), (2, 2));
+    assert_eq!(
+        (
+            tests.matches(split).count(),
+            tests.matches("--partition").count()
+        ),
+        (2, 2)
+    );
     assert_contains_all(&shards, &["programs: ${{ env.COVERAGE_PROGRAMS }}\n"]);
     let coverage = section(&ci, "\n  rust-coverage:");
     for job in &RUST_JOBS_OF_MAIN[..10] {
@@ -2503,7 +2567,9 @@ fn shard_steps_are_those_of_ci(steps: &str, ci: &str) {
         .split_once("      - uses: ./.github/actions/rust-coverage-counters\n")
         .expect("counters");
     assert_eq!(
-        steps.replace("*fetch", "*programs").replace("&fetch", "&programs"),
+        steps
+            .replace("*fetch", "*programs")
+            .replace("&fetch", "&programs"),
         ci.trim_end()
             .replace("*programs-2", "*programs")
             .replace("&programs-2", "&programs")
@@ -2662,10 +2728,16 @@ fn the_toolchain_is_installed_beside_other_steps() {
                 && rest.contains("|toolchain)\n"),
             "{id}"
         );
-        assert!(!job.contains("[rust-toolchain") && !job.contains(", rust-toolchain"), "{id} waits");
+        assert!(
+            !job.contains("[rust-toolchain") && !job.contains(", rust-toolchain"),
+            "{id} waits"
+        );
     }
     // The archive of the toolchain is of this commit and whole, or rustup installs it.
-    let (_, rest) = section(&ci, "\n  rust-toolchain:").split_once(start).map(|(a, b)| (a.to_owned(), b.to_owned())).expect("start");
+    let (_, rest) = section(&ci, "\n  rust-toolchain:")
+        .split_once(start)
+        .map(|(a, b)| (a.to_owned(), b.to_owned()))
+        .expect("start");
     assert_contains_all(
         &rest,
         &[
@@ -3139,6 +3211,9 @@ fn codeql_scans_each_merge_and_no_pull_request() {
             "fail-fast: false",
             "matrix:",
             "language: [actions, c-cpp, rust]",
+            "env:",
+            "CODEQL_EXTRACTOR_RUST_OPTION_CARGO_CFG_OVERRIDES: \"-test\"",
+            "CODEQL_EXTRACTOR_RUST_OPTION_CARGO_FEATURES: default",
             "steps:",
             "- uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1",
             "with:",
@@ -3147,9 +3222,11 @@ fn codeql_scans_each_merge_and_no_pull_request() {
             "with:",
             "languages: ${{ matrix.language }}",
             "build-mode: none",
+            "config-file: ${{ matrix.language == 'rust' && './.github/codeql/rust.yml' || '' }}",
             &format!("- uses: github/codeql-action/analyze@{codeql}"),
             "with:",
             "category: /language:${{ matrix.language }}",
+            "upload-database: ${{ matrix.language != 'rust' }}",
         ]
     );
     assert!(findings.starts_with(
@@ -3157,6 +3234,190 @@ fn codeql_scans_each_merge_and_no_pull_request() {
          permissions:\n      security-events: read\n    steps:\n"
     ));
     assert!(!findings.contains("uses: ") && !findings.contains("continue-on-error"));
+}
+
+/// The files that the Rust scan leaves out hold test code alone: below `src`, each is
+/// reached only through a module declared under `cfg(test)`. The module lines are read
+/// as text, in the form that rustfmt gives them.
+#[test]
+fn the_rust_scan_leaves_out_test_code_alone() {
+    let root = repository_root();
+    let config = read(".github/codeql/rust.yml");
+    let settings: Vec<_> = config
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .collect();
+    assert_eq!(
+        settings,
+        [
+            "name: production code",
+            "paths-ignore:",
+            "  - \"crates/larch-test-support/**\"",
+            "  - \"crates/*/tests/**\"",
+            "  - \"crates/*/src/**/tests/**\"",
+            "  - \"crates/*/src/**/tests.rs\"",
+            "  - \"crates/*/src/*/**/*_tests.rs\"",
+            "query-filters:",
+            "  - exclude:",
+            "      kind: [diagnostic, metric]",
+        ]
+    );
+    let left_out = |path: &str| {
+        let parts: Vec<_> = path.split('/').collect();
+        match parts.as_slice() {
+            ["crates", "larch-test-support", ..] | ["crates", _, "tests", ..] => true,
+            ["crates", _, "src", folders @ .., file] => {
+                folders.contains(&"tests")
+                    || *file == "tests.rs"
+                    || !folders.is_empty() && file.ends_with("_tests.rs")
+            }
+            _ => false,
+        }
+    };
+
+    // Cargo builds what `tests` and `larch-test-support` hold for tests alone.
+    let mut sources = Vec::new();
+    for package in fs::read_dir(root.join("crates")).expect("crates") {
+        let package = package.expect("crate").path();
+        let Ok(manifest) = fs::read_to_string(package.join("Cargo.toml")) else {
+            continue;
+        };
+        let name = package.file_name().expect("name").to_string_lossy();
+        let mut table = "";
+        for line in manifest.lines() {
+            if line.starts_with('[') {
+                table = line;
+            }
+            assert!(
+                !line.starts_with("larch-test-support") || table == "[dev-dependencies]",
+                "{name} uses larch-test-support outside its tests"
+            );
+            assert!(
+                !line.starts_with("path = ") || !line.contains("tests") || table == "[[test]]",
+                "{name}: {line}"
+            );
+        }
+        rust_sources(&package, &format!("crates/{name}"), &mut sources);
+    }
+
+    let mut test_modules = Vec::new();
+    for path in sources.iter().filter(|path| !left_out(path)) {
+        let text = read(path);
+        for (test_only, candidates) in module_files(path, &text) {
+            for module in candidates {
+                if left_out(&module) && sources.contains(&module) {
+                    assert!(
+                        test_only,
+                        "{path} ships {module}, which the scan leaves out"
+                    );
+                    test_modules.push(module);
+                }
+            }
+        }
+        for line in text.lines().filter(|line| line.contains("include!(\"")) {
+            assert!(!line.contains("tests"), "{path}: {line}");
+        }
+    }
+    let below_a_test_module = |path: &str| {
+        test_modules.iter().any(|module| {
+            let folder = module
+                .strip_suffix("/mod.rs")
+                .or_else(|| module.strip_suffix(".rs"))
+                .expect("a Rust file");
+            path == module
+                || path
+                    .strip_prefix(folder)
+                    .is_some_and(|rest| rest.starts_with('/'))
+        })
+    };
+    let modules: Vec<_> = sources
+        .iter()
+        .filter(|path| {
+            left_out(path)
+                && path.contains("/src/")
+                && !path.starts_with("crates/larch-test-support/")
+        })
+        .collect();
+    assert!(
+        modules.len() > 100,
+        "only {} test modules found",
+        modules.len()
+    );
+    for path in modules {
+        assert!(
+            below_a_test_module(path),
+            "no declaration under cfg(test) leads to {path}, which the scan leaves out"
+        );
+    }
+}
+
+/// The Rust files below `directory`, by their path in the repository.
+fn rust_sources(directory: &Path, name: &str, found: &mut Vec<String>) {
+    for entry in fs::read_dir(directory).expect("source directory") {
+        let entry = entry.expect("source");
+        let path = format!("{name}/{}", entry.file_name().to_string_lossy());
+        if entry.file_type().expect("file type").is_dir() {
+            rust_sources(&entry.path(), &path, found);
+        } else if Path::new(&path)
+            .extension()
+            .is_some_and(|kind| kind == "rs")
+        {
+            found.push(path);
+        }
+    }
+}
+
+/// For each `mod name;` in the file at `path`: whether it is under `cfg(test)`, and the
+/// files that can hold it.
+fn module_files(path: &str, text: &str) -> Vec<(bool, Vec<String>)> {
+    let (directory, file) = path.rsplit_once('/').expect("a path");
+    let stem = file.strip_suffix(".rs").expect("a Rust file");
+    let base = if matches!(stem, "lib" | "main" | "mod") || directory.ends_with("/src/bin") {
+        directory.to_owned()
+    } else {
+        format!("{directory}/{stem}")
+    };
+    let mut found = Vec::new();
+    let (mut test_only, mut given) = (false, None);
+    for line in text.lines().map(str::trim) {
+        if line.starts_with("//") {
+            continue;
+        }
+        if line.starts_with("#[") {
+            // Not `any(test, ...)`, which also ships.
+            test_only |= line == "#[cfg(test)]" || line.starts_with("#[cfg(all(test, ");
+            if let Some(name) = line.strip_prefix("#[path = \"") {
+                given = name.strip_suffix("\"]");
+            }
+            continue;
+        }
+        let declared = line
+            .strip_suffix(';')
+            .and_then(|line| line.rsplit_once("mod "))
+            .filter(|(before, _)| before.is_empty() || before.starts_with("pub"));
+        if let Some((_, name)) = declared {
+            let files = given.map_or_else(
+                || vec![format!("{base}/{name}.rs"), format!("{base}/{name}/mod.rs")],
+                |given| vec![joined(directory, given)],
+            );
+            found.push((test_only, files));
+        }
+        (test_only, given) = (false, None);
+    }
+    found
+}
+
+/// `path`, seen from `directory`, without its `..`.
+fn joined(directory: &str, path: &str) -> String {
+    let mut parts: Vec<_> = directory.split('/').collect();
+    for part in path.split('/') {
+        match part {
+            "." => {}
+            ".." => drop(parts.pop()),
+            part => parts.push(part),
+        }
+    }
+    parts.join("/")
 }
 
 /// A new alert outside the tests turns the run red, and so does an answer that can't
@@ -3182,8 +3443,6 @@ fn a_new_code_scanning_alert_turns_main_red() {
             .args(["-c", &script])
             .env("PATH", std::env::join_paths(paths).expect("PATH"))
             .env("RUNNER_TEMP", root)
-            .env("KNOWN_ALERTS", "5 27")
-            .env("LAST_OLD_ALERT", "28")
             .env("GITHUB_REPOSITORY", "o/r")
             .env("GITHUB_SERVER_URL", "https://github.com")
             .output()
@@ -3209,37 +3468,36 @@ fn a_new_code_scanning_alert_turns_main_red() {
     };
 
     assert_eq!(findings("[]", 0), (true, summary(0, 0)));
-    let known = page(&[
-        alert("5", "[]"),
-        alert("27", r#"["generated"]"#),
-        alert("28", r#"["test"]"#),
-    ]);
-    assert_eq!(findings(&known, 0), (true, summary(3, 0)));
-    let in_test = format!("{known}{}", page(&[alert("29", r#"["test"]"#)]));
-    let warned = line("warning", 29, " in test code") + &summary(4, 0);
-    assert_eq!(findings(&in_test, 0), (true, warned));
-    // On the second page, and older than the newest known one.
-    let new = format!("{known}{}", page(&[alert("7", "[]")]));
-    let refused = line("error", 7, "") + &summary(4, 1);
-    assert_eq!(findings(&new, 0), (false, refused));
+    let in_test = page(&[alert("28", r#"["test"]"#)]);
+    let warned = line("warning", 28, " in test code");
+    assert_eq!(
+        findings(&in_test, 0),
+        (true, warned.clone() + &summary(1, 0))
+    );
+    // On the second page.
+    for classes in ["[]", r#"["generated"]"#] {
+        let new = format!("{in_test}{}", page(&[alert("7", classes)]));
+        let refused = warned.clone() + &line("error", 7, "") + &summary(2, 1);
+        assert_eq!(findings(&new, 0), (false, refused));
+    }
 
     let unread = (
         false,
         "::error::the open alerts could not be read\n".to_owned(),
     );
-    for answer in ["[]", &known] {
+    for answer in ["[]", &in_test] {
         assert_eq!(findings(answer, 1), unread, "a failed request");
     }
     for answer in [
         String::new(),
         "{}".to_owned(),
         "secret".to_owned(),
-        format!("{known}{{}}"),
+        format!("{in_test}{{}}"),
         page(&[alert(r#""secret""#, "[]")]),
         page(&[alert("1.5", "[]")]),
         page(&[alert("-7", "[]")]),
         page(&[alert("9223372036854775808", r#"["test"]"#)]),
-        format!("{known}{known}"),
+        format!("{in_test}{in_test}"),
         page(&[alert("29", r#""not-a-test""#)]),
         page(&[alert("29", "null")]),
         page(&[alert("29", "[1]")]),

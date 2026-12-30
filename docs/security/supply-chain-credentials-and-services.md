@@ -262,16 +262,23 @@ cold and warm comparisons.
 
 CodeQL scans `main` after a merge through `.github/workflows/codeql.yaml`, and no
 pull request: GitHub Actions files, C and Rust, with the default query suite and
-the action pinned by commit, which also fixes the CodeQL version. A merge never
+the action pinned by commit, which also fixes the CodeQL version. Of the Rust code
+it scans what larch ships and no test code: `.github/codeql/rust.yml` leaves out
+the `tests` folders, the files of test modules and the crate `larch-test-support`,
+and the extractor runs without `cfg(test)` and without the feature `test-support`.
+Test code made more than half of the scan's time and never runs at a user. A
+contract test fails if the list leaves out a file that ships. The queries that
+only describe the scan itself are left out too, so the status page of code
+scanning shows no line counts for Rust, and GitHub gets no copy of the Rust
+database, which larch doesn't use. All security queries of the suite run. A merge never
 cancels a running scan. Of several waiting ones only the newest is kept. A commit
 that is passed over so gets no scan of its own, but the next one scans the whole
 tree with its changes. Only the scanning jobs hold `security-events: write`, to
 hand in their results. A finding therefore shows after the merge, not before it.
 The job `findings` fails, and with it the run, while an alert is open that is
-neither in test code nor in the workflow's list of older alerts. Fix the code, or
-dismiss the alert with its reason; then the next run is green, or this one when
-`findings` runs again. A new alert in test code is a warning of the run; one that
-is older than the workflow is not named, also when it opens again. The log is
+not in test code. Fix the code, or dismiss the alert with its reason; then the next
+run is green, or this one when `findings` runs again. An alert that CodeQL places
+in test code is a warning of the run. The log is
 public and the alerts are not, so it gives their numbers only. `/implement-epic`
 reads this run in its `post-merge` check. `larch red-main enter` files an issue
 with the numbers of new alerts. `larch ci main-health` doesn't read it, so no merge

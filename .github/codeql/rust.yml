@@ -1,0 +1,16 @@
+# What the Rust scan of .github/workflows/codeql.yaml leaves out. The workflow turns
+# off `cfg(test)` as well, which takes the test modules out of the other files.
+name: production code
+# Test code alone. The contract test `the_rust_scan_leaves_out_test_code_alone` fails
+# if a file here belongs to a program or library of larch.
+paths-ignore:
+  - "crates/larch-test-support/**"
+  - "crates/*/tests/**"
+  - "crates/*/src/**/tests/**"
+  - "crates/*/src/**/tests.rs"
+  - "crates/*/src/*/**/*_tests.rs"
+# Queries about the scan itself. The security queries of the default suite all run,
+# also those of a later CodeQL.
+query-filters:
+  - exclude:
+      kind: [diagnostic, metric]

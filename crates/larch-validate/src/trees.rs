@@ -76,16 +76,13 @@ impl Asked {
     /// Take `commit` of `clone`, which is its `HEAD`.
     pub fn take(host: &dyn Host, clone: &Path, commit: &str) -> Result<Self, String> {
         const MAIN: &str = "refs/remotes/origin/main";
-        let git = |arguments: &[&str]| match Git::new(host, clone).ask("git", arguments)? {
-            (Some(0), text) => Ok(text.trim_end().to_owned()),
-            (_, text) => Err(format!("git {} failed: {}", arguments[0], text.trim())),
-        };
+        let git = Git::new(host, clone);
         let mut origin = String::new();
         for of in [
             &["remote", "get-url", "origin"][..],
             &["remote", "get-url", "--push", "origin"],
         ] {
-            let address = without_secret(&git(of)?)?;
+            let address = without_secret(&git.git(of)?)?;
             // A path can be one from the clone.
             let address = if address.contains(':') {
                 address
@@ -94,8 +91,7 @@ impl Asked {
             };
             origin = format!("{origin}{address}\n");
         }
-        let (code, _) =
-            Git::new(host, clone).ask("git", &["merge-base", "--is-ancestor", commit, MAIN])?;
+        let (code, _) = git.ask("git", &["merge-base", "--is-ancestor", commit, MAIN])?;
         if code == Some(0) {
             return Ok(Self {
                 origin,
@@ -109,8 +105,8 @@ impl Asked {
             commit: commit.to_owned(),
             bundle: Some(clone.join(&name)),
         };
-        git(&["bundle", "create", "--quiet", &name, "HEAD", "--not", MAIN])?;
-        let holds = git(&["bundle", "list-heads", &name])?;
+        git.git(&["bundle", "create", "--quiet", &name, "HEAD", "--not", MAIN])?;
+        let holds = git.git(&["bundle", "list-heads", &name])?;
         if holds != format!("{commit} HEAD") {
             return Err("the checkout moved meanwhile".to_owned());
         }
@@ -249,21 +245,12 @@ struct Own<'a> {
 }
 
 impl Own<'_> {
-    /// `arguments` begin with the command.
-    fn ask(&self, arguments: &[&str]) -> Result<(Option<i32>, String), String> {
+    fn git(&self, arguments: &[&str]) -> Result<String, String> {
         let work = format!("--work-tree={}", self.tree.display());
         let repository = format!("--git-dir={}/.git", self.tree.display());
         let own = [&repository, &work, "-c", "core.hooksPath=/dev/null"];
         let all = [&own[..], &["-c", "protocol.version=2"], arguments].concat();
-        Git::new(self.host, &self.tree).ask("git", &all)
-    }
-
-    fn git(&self, arguments: &[&str]) -> Result<String, String> {
-        match self.ask(arguments)? {
-            (Some(0), text) => Ok(text.trim_end().to_owned()),
-            // Not the arguments: a remote's address can hold a credential.
-            (_, text) => Err(format!("git {} failed: {}", arguments[0], text.trim())),
-        }
+        Git::new(self.host, &self.tree).git(&all)
     }
 
     /// Have the repository, with the `commit` of `request` and the `origin/main` of `clone`.

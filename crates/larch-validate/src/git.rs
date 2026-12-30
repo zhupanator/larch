@@ -57,7 +57,7 @@ impl<'a> Git<'a> {
         self.host.capture(&step)
     }
 
-    fn git(&self, arguments: &[&str]) -> Result<String, String> {
+    pub fn git(&self, arguments: &[&str]) -> Result<String, String> {
         match self.ask("git", arguments)? {
             (Some(0), text) => Ok(text.trim_end().to_owned()),
             (_, text) => Err(format!("git {} failed: {}", arguments[0], text.trim())),

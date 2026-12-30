@@ -21,12 +21,7 @@ fn run_in(cwd: &Path, program: &Path, arguments: &[&str]) -> std::process::Outpu
 }
 
 fn git(cwd: &Path, arguments: &[&str]) {
-    let output = run_in(cwd, Path::new("git"), arguments);
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    larch_test_support::git(cwd, arguments);
 }
 
 #[test]
@@ -95,7 +90,7 @@ fn local_only_success_and_rebase_conflict_preserve_state_handoffs() {
     fs::write(repo.join("conflict.txt"), "base\n").expect("base file");
     git(&repo, &["add", "."]);
     git(&repo, &["commit", "-m", "base"]);
-    git(&repo, &["branch", "-M", "main"]);
+    larch_test_support::installed_git(&repo, &["branch", "-M", "main"]);
     git(
         &repo,
         &["remote", "add", "origin", origin.to_str().expect("origin")],

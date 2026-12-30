@@ -2,7 +2,7 @@
 
 use std::{fs, path::PathBuf};
 
-use larch_test_support::{RunFolder, installed_git, prepared};
+use larch_test_support::{RunFolder, git, prepared};
 
 pub struct ImplementRepository {
     pub root: RunFolder,
@@ -18,14 +18,14 @@ pub fn implement_repository(branch: &str) -> ImplementRepository {
         let repo = root.join("repo");
         fs::create_dir(&repo).expect("repo");
         fs::create_dir(root.join("tmp")).expect("tmpdir");
-        installed_git(&repo, &["init", "--quiet", "-b", branch]);
-        installed_git(&repo, &["config", "user.email", "larch@example.invalid"]);
-        installed_git(&repo, &["config", "user.name", "larch"]);
-        installed_git(&repo, &["config", "commit.gpgsign", "false"]);
+        git(&repo, &["init", "--quiet", "-b", branch]);
+        git(&repo, &["config", "user.email", "larch@example.invalid"]);
+        git(&repo, &["config", "user.name", "larch"]);
+        git(&repo, &["config", "commit.gpgsign", "false"]);
         fs::write(repo.join("README.md"), "base\n").expect("readme");
-        installed_git(&repo, &["add", "README.md"]);
-        installed_git(&repo, &["commit", "--quiet", "-m", "base"]);
-        installed_git(&repo, &["rev-parse", "HEAD"])
+        git(&repo, &["add", "README.md"]);
+        git(&repo, &["commit", "--quiet", "-m", "base"]);
+        git(&repo, &["rev-parse", "HEAD"])
     });
     let folder = fs::canonicalize(root.path()).expect("canonical folder");
     ImplementRepository {

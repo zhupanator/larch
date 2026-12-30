@@ -4,7 +4,7 @@ use std::{
     collections::HashMap,
     fs,
     path::{Path, PathBuf},
-    process::{Command, Output, Stdio},
+    process::{Command, Output},
 };
 
 use larch_adapters::run_lifecycle::{LifecycleHomes, StartRequest, start};
@@ -12,15 +12,7 @@ use larch_core::resolve_run_log_storage;
 use tempfile::TempDir;
 
 fn git(repo: &Path, arguments: &[&str]) {
-    let status = Command::new("git")
-        .args(arguments)
-        .current_dir(repo)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .expect("git should run");
-    assert!(status.success(), "git {arguments:?} failed");
+    larch_test_support::git(repo, arguments);
 }
 
 struct Harness {

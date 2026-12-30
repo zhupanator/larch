@@ -1,6 +1,6 @@
 //! Black-box fixtures for the `repo size` developer report.
 
-use std::{fs, path::Path, process::Command as StdCommand};
+use std::{fs, path::Path};
 
 use assert_cmd::Command;
 use tempfile::TempDir;
@@ -56,12 +56,7 @@ fn larch() -> Command {
 }
 
 fn git(root: &Path, args: &[&str]) {
-    let status = StdCommand::new("git")
-        .args(args)
-        .current_dir(root)
-        .status()
-        .expect("git should run");
-    assert!(status.success(), "git {args:?} failed");
+    larch_test_support::git(root, args);
 }
 
 fn repository() -> TempDir {

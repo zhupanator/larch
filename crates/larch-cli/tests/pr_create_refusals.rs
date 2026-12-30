@@ -6,19 +6,14 @@
 use std::{
     fs,
     path::{Path, PathBuf},
-    process::{Command as StdCommand, Output},
+    process::{Output},
 };
 
 use assert_cmd::Command;
 use tempfile::TempDir;
 
 fn git(cwd: &Path, args: &[&str]) {
-    let status = StdCommand::new("git")
-        .args(args)
-        .current_dir(cwd)
-        .status()
-        .expect("git should run");
-    assert!(status.success(), "git {args:?} failed");
+    larch_test_support::git(cwd, args);
 }
 
 /// A clean clone on `main` with one commit, and a body file outside it.

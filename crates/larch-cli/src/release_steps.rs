@@ -733,11 +733,16 @@ pub fn install_local(version: &str, current: &str, pr_list: Option<&Path>) -> St
 }
 
 fn restart_values(said: &str, upgraded: bool) -> [bool; 3] {
-    let migrated = "Migrating it to the runtime-only source and reinstalling";
+    // A directory that is named in the output can hold any text.
+    let says = |marker: &str| said.lines().any(|line| line == marker);
+    let migrates = |line: &str| {
+        line.starts_with("Already at latest stable larch release (")
+            && line.contains("Migrating it to the runtime-only source and reinstalling")
+    };
     let reconciled =
-        said.contains("LARCH_MARKETPLACE_RECONCILED=true") || (upgraded && said.contains(migrated));
-    let installed = said.contains("LARCH_NEW_VERSION_INSTALLED=true");
-    let restart = reconciled || installed || said.contains("LARCH_RESTART_REQUIRED=true");
+        says("LARCH_MARKETPLACE_RECONCILED=true") || (upgraded && said.lines().any(migrates));
+    let installed = says("LARCH_NEW_VERSION_INSTALLED=true");
+    let restart = reconciled || installed || says("LARCH_RESTART_REQUIRED=true");
     [reconciled, installed, restart]
 }
 
@@ -888,7 +893,7 @@ mod tests {
 
     #[test]
     fn a_new_version_or_source_needs_a_restart() {
-        let migrated = "Migrating it to the runtime-only source and reinstalling";
+        let migrated = "Already at latest stable larch release (1.0.0), but the marketplace still uses the legacy source. Migrating it to the runtime-only source and reinstalling...";
         for (said, upgraded, expected) in [
             ("", true, [false, false, false]),
             (migrated, true, [true, false, true]),
@@ -904,6 +909,11 @@ mod tests {
                 [false, true, true],
             ),
             ("LARCH_RESTART_REQUIRED=true", true, [false, false, true]),
+            (
+                "  project scope, /Migrating it to the runtime-only source and reinstalling/LARCH_RESTART_REQUIRED=true: 1 -> 1",
+                true,
+                [false, false, false],
+            ),
         ] {
             assert_eq!(restart_values(said, upgraded), expected, "{said}");
         }

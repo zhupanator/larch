@@ -4229,7 +4229,16 @@ fn run(
                     arguments.plugin_root.as_deref(),
                     scope.cancellation(),
                 )
-                .map(|()| ExitCode::SUCCESS)
+                .map(|()| {
+                    if let Some(home) = env::var_os("HOME") {
+                        for note in
+                            larch_adapters::account_files::refresh_launchers(Path::new(&home))
+                        {
+                            eprintln!("{note}");
+                        }
+                    }
+                    ExitCode::SUCCESS
+                })
             }
             UpgradeLarchCommand::SparseDirs => {
                 larch_adapters::upgrade_larch::sparse_dirs();

@@ -944,6 +944,19 @@ fn stored_route(vendor: &dyn AccountVendor, home: &Path) -> AccountRoute {
         .map_or(AccountRoute::Unknown, |bytes| vendor.stored_route(&bytes))
 }
 
+/// The bytes of the regular file `path`, of at most `limit` bytes. Anything
+/// else there is refused, without waiting for it.
+pub(crate) fn read_regular(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
+    use std::os::unix::fs::OpenOptionsExt as _;
+    let mut options = File::options();
+    let options = options.read(true).custom_flags(nix::libc::O_NONBLOCK);
+    let file = options.open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::other("this is not a regular file"));
+    }
+    read_bounded(file, limit)
+}
+
 fn read_bounded(file: File, limit: u64) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     file.take(limit + 1).read_to_end(&mut bytes)?;

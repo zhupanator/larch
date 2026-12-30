@@ -70,7 +70,7 @@ outputs:
     description: Coverage dependency cache prefix for pull request restores; empty for every other event.
     value: ${{ steps.keys.outputs.coverage-target-fallback }}
   compile-state:
-    description: Prefix of the keys of main's compile state. The part of the tests and the hour follow it.
+    description: Prefix of the keys of main's compile state. The part of the tests and the commit follow it.
     value: ${{ steps.keys.outputs.compile-state }}
   gitleaks:
     description: Exact verified gitleaks cache key.

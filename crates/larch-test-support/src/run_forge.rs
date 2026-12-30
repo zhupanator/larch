@@ -31,7 +31,7 @@ use larch_core::implement_epic::{
         Pipeline, RebaseResult, RebaseWait, Recovery, RepoSettings, Requirement, Resolution,
         RunForge, RunFuture, SourceClone, SquashPolicy, StartResult, UpdateResult,
     },
-    forge::{ApprovalLift, ApprovalSetting, ApprovalWrite, AutoMerge, Review, ReviewKind},
+    forge::{ApprovalLift, ApprovalSetting, ApprovalWrite, AutoMerge, LiftMr, Review, ReviewKind},
     holder,
     identity::{ObjectSource, TreeJudge},
     landing::Change,
@@ -334,8 +334,9 @@ pub struct FakeState {
     /// Where the repository went: once set, every operation is refused as
     /// moved there.
     pub moved: Option<Moved>,
-    /// Where each old name's repository went: a read of an epic or a
-    /// change of that project is refused as moved there, and no other call is.
+    /// Where each old name's repository went: a read of an epic or a change of
+    /// that project is refused as moved there, and so is a lift's read of its id.
+    /// No other call is.
     pub moved_projects: BTreeMap<String, Moved>,
     /// Operation names that fail as a 502 this many more times.
     pub fail_times: BTreeMap<String, u32>,
@@ -1111,28 +1112,90 @@ impl FakeRunForge {
         })
     }
 
-    fn lift_project<'s>(
-        state: &'s mut FakeState,
-        change: &str,
-    ) -> Result<&'s mut FakeLiftProject, Failure> {
-        let project = change
-            .rsplit_once('!')
-            .map_or(change, |(project, _)| project)
-            .to_owned();
-        state
-            .lift_projects
-            .get_mut(&project)
-            .ok_or_else(|| not_found(&project))
+    fn add_comment(&self, target: &str, body: &str) -> Result<String, Failure> {
+        // As both adapters do.
+        let kept = redact_issue_text_outbound(body).map_err(unpublished)?;
+        self.refuse_quick_action(&kept)?;
+        let id = self.new_number().to_string();
+        let mut state = self.state();
+        let comments = Self::comments_of(&mut state, target).ok_or_else(|| not_found(target))?;
+        comments.push(Comment {
+            id: id.clone(),
+            author: "run-bot".to_owned(),
+            author_id: run_account().id,
+            trusted: true,
+            body: kept,
+            created_at: String::new(),
+            system: false,
+        });
+        state.calls.push(format!("comment {target}"));
+        drop(state);
+        self.landed()?;
+        Ok(id)
+    }
+
+    /// The present path of the project with this id.
+    fn lift_path(state: &FakeState, id: u64) -> Result<String, Failure> {
+        let mut projects = state.lift_projects.iter();
+        projects
+            .find(|(_, project)| project.id == id)
+            .map(|(path, _)| path.clone())
+            .ok_or_else(|| not_found(&id.to_string()))
+    }
+
+    /// The MR's reference at the project's present path.
+    fn lift_change(state: &FakeState, mr: LiftMr) -> Result<String, Failure> {
+        let path = Self::lift_path(state, mr.project)?;
+        Ok(format!("{path}!{}", mr.iid))
+    }
+
+    fn lift_project(state: &mut FakeState, id: u64) -> Result<&mut FakeLiftProject, Failure> {
+        let mut projects = state.lift_projects.values_mut();
+        projects
+            .find(|project| project.id == id)
+            .ok_or_else(|| not_found(&id.to_string()))
+    }
+
+    /// Move the lift project `from`, with its changes, to `to`. Its number and its
+    /// settings stay, and its old name is refused as moved.
+    ///
+    /// # Panics
+    /// When there is no such project.
+    pub fn move_lift_project(&self, from: &str, to: &str) {
+        let mut state = self.state();
+        let now = |name: &str| {
+            name.strip_prefix(from)
+                .filter(|rest| rest.starts_with(['!', ':']))
+                .map_or_else(|| name.to_owned(), |rest| format!("{to}{rest}"))
+        };
+        let mut project = state.lift_projects.remove(from).expect("a lift project");
+        project.mr_rules = std::mem::take(&mut project.mr_rules)
+            .into_iter()
+            .map(|(change, rules)| (now(&change), rules))
+            .collect();
+        let place = Moved {
+            from: from.to_owned(),
+            id: Some(project.id),
+            to: Some(to.to_owned()),
+        };
+        state.lift_projects.insert(to.to_owned(), project);
+        state.moved_projects.insert(from.to_owned(), place);
+        let changes = std::mem::take(&mut state.changes);
+        for (change, mut item) in changes {
+            if item.project == from {
+                to.clone_into(&mut item.project);
+            }
+            state.changes.insert(now(&change), item);
+        }
     }
 
     /// An MR of a lift project, its state read from the change when listed.
-    fn auto_merge_view(state: &FakeState, change: &str, iid: u64) -> Option<AutoMerge> {
-        let project = change
-            .rsplit_once('!')
-            .map_or(change, |(project, _)| project);
+    fn auto_merge_view(state: &FakeState, mr: LiftMr) -> Option<AutoMerge> {
+        let project = Self::lift_path(state, mr.project).ok()?;
+        let iid = mr.iid;
         let mut view = state
             .lift_projects
-            .get(project)?
+            .get(&project)?
             .auto_merge
             .get(&iid)?
             .clone();
@@ -1659,28 +1722,10 @@ impl RunForge for FakeRunForge {
     }
 
     fn post_comment<'a>(&'a self, target: &'a str, body: &'a str) -> RunFuture<'a, String> {
-        boxed(self.check("post_comment").and_then(|()| {
-            // As both adapters do.
-            let kept = redact_issue_text_outbound(body).map_err(unpublished)?;
-            self.refuse_quick_action(&kept)?;
-            let id = self.new_number().to_string();
-            let mut state = self.state();
-            let comments =
-                Self::comments_of(&mut state, target).ok_or_else(|| not_found(target))?;
-            comments.push(Comment {
-                id: id.clone(),
-                author: "run-bot".to_owned(),
-                author_id: run_account().id,
-                trusted: true,
-                body: kept,
-                created_at: String::new(),
-                system: false,
-            });
-            state.calls.push(format!("comment {target}"));
-            drop(state);
-            self.landed()?;
-            Ok(id)
-        }))
+        boxed(
+            self.check("post_comment")
+                .and_then(|()| self.add_comment(target, body)),
+        )
     }
 
     fn edit_comment<'a>(
@@ -2770,28 +2815,55 @@ impl RunForge for FakeRunForge {
 impl ApprovalLift for FakeRunForge {
     fn project_key<'a>(&'a self, change: &'a str) -> RunFuture<'a, (String, u64)> {
         boxed(self.check("project_key").and_then(|()| {
-            let mut state = self.state();
-            let project = Self::lift_project(&mut state, change)?;
-            Ok((project.host.clone(), project.id))
+            let state = self.state();
+            let path = change.rsplit_once('!').map_or(change, |(path, _)| path);
+            if let Some(place) = state.moved_projects.get(path) {
+                return Err(Failure::moved(place.clone()));
+            }
+            let project = state.lift_projects.get(path);
+            project
+                .map(|project| (project.host.clone(), project.id))
+                .ok_or_else(|| not_found(path))
         }))
     }
 
-    fn approval_settings<'a>(&'a self, change: &'a str) -> RunFuture<'a, Vec<ApprovalSetting>> {
+    fn project_by_id(&self, id: u64) -> RunFuture<'_, (String, String)> {
+        boxed(self.check("project_by_id").and_then(|()| {
+            let state = self.state();
+            let path = Self::lift_path(&state, id)?;
+            Ok((state.lift_projects[&path].host.clone(), path))
+        }))
+    }
+
+    fn post_note<'a>(&'a self, mr: LiftMr, body: &'a str) -> RunFuture<'a, ()> {
+        boxed(self.check("post_comment").and_then(|()| {
+            let target = Self::lift_change(&self.state(), mr)?;
+            self.add_comment(&target, body).map(|_| ())
+        }))
+    }
+
+    fn mr_state(&self, mr: LiftMr) -> RunFuture<'_, ChangeState> {
+        boxed(self.check("mr_state").and_then(|()| {
+            let state = self.state();
+            let change = Self::lift_change(&state, mr)?;
+            let found = state.changes.get(&change).map(|item| item.state);
+            found.ok_or_else(|| not_found(&change))
+        }))
+    }
+
+    fn approval_settings(&self, mr: LiftMr) -> RunFuture<'_, Vec<ApprovalSetting>> {
         self.lift_answer(self.check("approval_settings").and_then(|()| {
             let mut state = self.state();
-            let project = Self::lift_project(&mut state, change)?;
+            let change = Self::lift_change(&state, mr)?;
+            let project = Self::lift_project(&mut state, mr.project)?;
             let mut settings = project.settings.clone();
-            settings.extend(project.mr_rules.get(change).cloned().unwrap_or_default());
+            settings.extend(project.mr_rules.get(&change).cloned().unwrap_or_default());
             Ok(settings)
         }))
     }
 
     /// As GitLab's: the rule's lookup (`rule_id`), the stop, then the write.
-    fn write_approval<'a>(
-        &'a self,
-        change: &'a str,
-        write: ApprovalWrite<'a>,
-    ) -> RunFuture<'a, ()> {
+    fn write_approval<'a>(&'a self, mr: LiftMr, write: ApprovalWrite<'a>) -> RunFuture<'a, ()> {
         let ApprovalWrite {
             name,
             value,
@@ -2805,12 +2877,13 @@ impl ApprovalLift for FakeRunForge {
         });
         self.lift_answer(ready.and_then(|()| {
             let mut state = self.state();
+            let change = Self::lift_change(&state, mr)?;
             let merged = state
                 .changes
-                .get(change)
+                .get(&change)
                 .is_some_and(|item| item.state == ChangeState::Merged);
-            let project = Self::lift_project(&mut state, change)?;
-            let own = project.mr_rules.entry(change.to_owned()).or_default();
+            let project = Self::lift_project(&mut state, mr.project)?;
+            let own = project.mr_rules.entry(change).or_default();
             let setting = project
                 .settings
                 .iter_mut()
@@ -2829,41 +2902,39 @@ impl ApprovalLift for FakeRunForge {
         }))
     }
 
-    fn auto_merging<'a>(&'a self, change: &'a str) -> RunFuture<'a, Vec<AutoMerge>> {
+    fn auto_merging(&self, mr: LiftMr) -> RunFuture<'_, Vec<AutoMerge>> {
         boxed(self.check("auto_merging").and_then(|()| {
             let mut state = self.state();
             #[expect(
                 clippy::needless_collect,
                 reason = "the ids are taken before the state is read again"
             )]
-            let iids: Vec<u64> = Self::lift_project(&mut state, change)?
+            let iids: Vec<u64> = Self::lift_project(&mut state, mr.project)?
                 .auto_merge
                 .keys()
                 .copied()
                 .collect();
             Ok(iids
                 .into_iter()
-                .filter_map(|iid| Self::auto_merge_view(&state, change, iid))
-                .filter(|mr| {
-                    mr.set
-                        && mr.state == ChangeState::Open
-                        && !change.ends_with(&format!("!{}", mr.iid))
-                })
+                .filter(|iid| *iid != mr.iid)
+                .filter_map(|iid| Self::auto_merge_view(&state, LiftMr { iid, ..mr }))
+                .filter(|mr| mr.set && mr.state == ChangeState::Open)
                 .collect())
         }))
     }
 
-    fn read_auto_merge<'a>(&'a self, change: &'a str, iid: u64) -> RunFuture<'a, AutoMerge> {
+    fn read_auto_merge(&self, mr: LiftMr) -> RunFuture<'_, AutoMerge> {
         boxed(self.check("read_auto_merge").and_then(|()| {
-            Self::auto_merge_view(&self.state(), change, iid)
-                .ok_or_else(|| not_found(&format!("!{iid}")))
+            Self::auto_merge_view(&self.state(), mr)
+                .ok_or_else(|| not_found(&format!("!{}", mr.iid)))
         }))
     }
 
-    fn cancel_auto_merge<'a>(&'a self, change: &'a str, iid: u64) -> RunFuture<'a, ()> {
+    fn cancel_auto_merge(&self, mr: LiftMr) -> RunFuture<'_, ()> {
+        let iid = mr.iid;
         boxed(self.check("cancel_auto_merge").and_then(|()| {
             let mut state = self.state();
-            let project = Self::lift_project(&mut state, change)?;
+            let project = Self::lift_project(&mut state, mr.project)?;
             let answer = project.cancel_answers.remove(&iid);
             let applied = answer.as_ref().is_none_or(|(applied, _)| *applied);
             if applied && let Some(mr) = project.auto_merge.get_mut(&iid) {
@@ -2876,10 +2947,10 @@ impl ApprovalLift for FakeRunForge {
         }))
     }
 
-    fn set_auto_merge<'a>(&'a self, change: &'a str, paused: &'a AutoMerge) -> RunFuture<'a, ()> {
+    fn set_auto_merge<'a>(&'a self, project: u64, paused: &'a AutoMerge) -> RunFuture<'a, ()> {
         boxed(self.check("set_auto_merge").and_then(|()| {
             let mut state = self.state();
-            let project = Self::lift_project(&mut state, change)?;
+            let project = Self::lift_project(&mut state, project)?;
             let mr = project
                 .auto_merge
                 .get_mut(&paused.iid)
@@ -2903,28 +2974,21 @@ impl ApprovalLift for FakeRunForge {
         }))
     }
 
-    fn save_title<'a>(&'a self, change: &'a str, iid: u64) -> RunFuture<'a, ()> {
-        boxed(self.check("save_title").map(|()| {
+    fn save_title(&self, mr: LiftMr) -> RunFuture<'_, ()> {
+        boxed(self.check("save_title").and_then(|()| {
             let mut state = self.state();
-            let project = change
-                .rsplit_once('!')
-                .map_or(change, |(project, _)| project);
-            let target = format!("{project}!{iid}");
+            let target = Self::lift_change(&state, mr)?;
             let owed = Self::live_owed(&state, &target);
             state.owed.insert(target, owed);
-            state.calls.push(format!("save title !{iid}"));
+            state.calls.push(format!("save title !{}", mr.iid));
+            Ok(())
         }))
     }
 
-    fn merged_between<'a>(
-        &'a self,
-        change: &'a str,
-        from: u64,
-        to: u64,
-    ) -> RunFuture<'a, Vec<u64>> {
+    fn merged_between(&self, mr: LiftMr, from: u64, to: u64) -> RunFuture<'_, Vec<u64>> {
         boxed(self.check("merged_between").and_then(|()| {
             let mut state = self.state();
-            Ok(Self::lift_project(&mut state, change)?
+            Ok(Self::lift_project(&mut state, mr.project)?
                 .merged_at
                 .iter()
                 .filter(|(_, at)| (from..=to).contains(*at))

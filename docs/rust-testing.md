@@ -718,8 +718,10 @@ Don't use a debug build of larch for work that must outlast a crash of the Mac.
 Coverage is CI-only. The required Rust jobs currently divide ownership as
 follows:
 
-- `rust-lint` runs format and Clippy with incremental compilation and dev/test
-  debug output disabled.
+- `rust-lint` runs format and Clippy with dev/test debug output disabled. In full
+  mode a pull request starts from main's compile state, and every event checks
+  once more from nothing when a check fails; that result counts. Partial mode
+  checks the selected packages once, without a state.
 - `rust-deny` runs the locked all-feature dependency policy in parallel.
 - Three jobs, `rust-full-unit-programs`, `rust-full-integration-programs` and
   `rust-full-other-programs`, build the coverage-instrumented test programs:

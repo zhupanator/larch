@@ -162,7 +162,7 @@ There are four pre-commit-driven paths:
   `Main cache publication` workflow: it populates exact cache misses but does
   not rerun tests, coverage, or secret scans. It runs Clippy only to compile
   the lint dependencies on a miss. The `Main compile state` workflow also runs
-  then, and saves what rustc remembers of main's test programs after each merge that changes them.
+  then, and saves what rustc remembers of main's test programs, and Clippy's of its crates, after each merge that changes them. When a pull request selects all Rust checks, its `rust-lint` starts from it. In that mode, with a state or without, `rust-lint` checks again from nothing when a check fails.
   Its cache inventory and
   candidate-verification boundary are documented in
   [Supply Chain, Credentials, and Services](security/supply-chain-credentials-and-services.md#ci-tool-bootstrap-and-caches).

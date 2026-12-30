@@ -230,7 +230,7 @@ binary_matches_version() {
     local expected_version="$2"
     local reported=""
     [ -f "$candidate" ] && [ ! -L "$candidate" ] && [ -x "$candidate" ] || return 1
-    reported="$("$candidate" --version 2>/dev/null)" || return 1
+    reported="$("$candidate" --version </dev/null 2>/dev/null)" || return 1
     [ "$reported" = "larch $expected_version" ]
 }
 
@@ -240,9 +240,20 @@ binary_passes_self_check() {
     local expected_target="$3"
     local reported=""
     local expected=""
-    reported="$("$candidate" bootstrap self-check 2>/dev/null)" || return 1
+    reported="$("$candidate" bootstrap self-check </dev/null 2>/dev/null)" || return 1
     expected="{\"schema_version\":1,\"version\":\"$expected_version\",\"target\":\"$expected_target\"}"
     [ "$reported" = "$expected" ]
+}
+
+# Ask for both at once; each must hold. The caller's input is the command's alone,
+# and a job that outlives an interrupted launcher holds none of its outputs.
+binary_is_verified() {
+    local held=true
+    [ -f "$1" ] && [ ! -L "$1" ] && [ -x "$1" ] || return 1
+    { binary_matches_version "$1" "$2" || exit 1; } >/dev/null 2>&1 &
+    binary_passes_self_check "$1" "$2" "$3" || held=false
+    wait "$!" || held=false
+    [ "$held" = true ]
 }
 
 find_sha_command() {
@@ -1766,7 +1777,7 @@ main() {
         else
             validate_absolute_path "LARCH_BINARY" "$override"
         fi
-        if binary_matches_version "$override" "$version" && binary_passes_self_check "$override" "$version" "$target"; then
+        if binary_is_verified "$override" "$version" "$target"; then
             run_binary "$override" "$@"
         fi
         [ -z "$held_dir" ] || refuse_pinned "$held_dir" "$held_loop" "$override" "it is the kept executable, and it does not run as the plugin's version"
@@ -1778,9 +1789,7 @@ main() {
     bin_dir="$plugin_root/bin"
     binary_path="$bin_dir/larch"
     if [ -e "$binary_path" ] || [ -L "$binary_path" ]; then
-        if [ -f "$binary_path" ] && [ ! -L "$binary_path" ] \
-            && binary_matches_version "$binary_path" "$version" \
-            && binary_passes_self_check "$binary_path" "$version" "$target"; then
+        if binary_is_verified "$binary_path" "$version" "$target"; then
             run_binary "$binary_path" "$@"
         fi
         # Nothing is ever installed into a patched copy.
@@ -1807,7 +1816,7 @@ main() {
 
     if [ -e "$binary_path" ] || [ -L "$binary_path" ]; then
         [ -f "$binary_path" ] && [ ! -L "$binary_path" ] || die "existing larch binary is not a regular file"
-        if binary_matches_version "$binary_path" "$version" && binary_passes_self_check "$binary_path" "$version" "$target"; then
+        if binary_is_verified "$binary_path" "$version" "$target"; then
             run_binary "$binary_path" "$@"
         fi
     fi

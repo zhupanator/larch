@@ -306,18 +306,15 @@ fn both_runners_give_a_test_the_same_and_nothing_that_was_planted() {
         assert!(!checkout.root().join("developer").exists(), "{runner:?}");
         let again = run(&mut command);
         assert_eq!(environment_of(&again), expected, "{runner:?}, again");
+        // Started by name, with an installed one after it.
+        let installed = checkout.root().join("installed");
+        fs::create_dir(&installed).expect("a folder");
         for name in STAND_INS {
+            write_program(&installed.join(name), "#!/bin/sh\nexit 5\n");
             let mut command = checkout.command(runner);
-            let found = run(command.args(["/bin/sh", "-c", "command -v \"$0\"", name]));
-            assert_eq!(
-                String::from_utf8_lossy(&found.output).trim_end(),
-                checkout
-                    .isolation()
-                    .join("bin")
-                    .join(name)
-                    .to_string_lossy(),
-                "{runner:?}"
-            );
+            command.env("PATH", format!("{}:/usr/bin:/bin", installed.display()));
+            let ran = run(command.args(["/usr/bin/env", name]));
+            assert_eq!(ran.code, Some(97), "{runner:?}: {name}: {}", ran.errors);
         }
         let runs = checkout.runs();
         let runs = runs.file_name().expect("a name").to_string_lossy();
@@ -338,7 +335,7 @@ fn both_runners_give_a_test_the_same_and_nothing_that_was_planted() {
 /// Something that is wrong with a checkout.
 type Fault = (&'static str, fn(&Checkout));
 
-const FAULTS: [Fault; 31] = [
+const FAULTS: [Fault; 34] = [
     ("no list", |at| {
         fs::remove_file(at.list()).expect("the list");
     }),
@@ -369,6 +366,20 @@ const FAULTS: [Fault; 31] = [
     }),
     ("a list that doesn't name that folder", |at| {
         without(at, "set LARCH_TEST_RUN_FOLDER ");
+    }),
+    ("a word after the end", |at| {
+        replaced(at, "\nend", "\nend of it");
+    }),
+    ("a folder for a stand-in", |at| {
+        let program = at.isolation().join("bin/codex");
+        fs::remove_file(&program).expect("the stand-in");
+        fs::create_dir(program).expect("a folder");
+    }),
+    ("a pipe for the certificate", |at| {
+        let file = at.isolation().join("no-authority.pem");
+        fs::remove_file(&file).expect("the certificate");
+        let made = Command::new("/usr/bin/mkfifo").arg(file).status(); // lint-subprocess-via-runner: ok makes a pipe
+        assert!(made.expect("mkfifo").success());
     }),
     ("no stand-in", |at| {
         fs::remove_file(at.isolation().join("bin/codex")).expect("the stand-in");
@@ -444,6 +455,17 @@ fn no_runner_starts_a_test_that_it_cant_isolate() {
             make(&checkout);
             let started = checkout.root().join("started");
             let mut command = checkout.command(runner);
+            // Names that the script uses itself, with what would hide the fault.
+            command
+                .env(
+                    "path",
+                    format!("{}/bin:/bin", checkout.isolation().display()),
+                )
+                .env("runs", checkout.runs())
+                .env("given", "|PATH|USER|LOGNAME|LARCH_TEST_ISOLATED|")
+                .env("passed", "x")
+                .env("dropped", "x")
+                .env("whole", "1");
             let ran = run(command.arg("/usr/bin/touch").arg(&started));
             for folder in [checkout.root().join("target"), checkout.temporary()] {
                 mode(&folder, 0o700);

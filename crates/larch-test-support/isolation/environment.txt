@@ -11,7 +11,8 @@
 #   drop <pattern>       never passed on, also where a `keep` names it.
 #   keep <pattern>       passed on where it is set.
 #
-#   end                  the last line. Without it the list is cut, and no test starts.
+#   end                  the last line but for comments. A list without it is cut,
+#                        and no test starts.
 #
 # Nothing else of the caller's environment reaches a test. A pattern may hold `*`.
 # In a folder or a value stand

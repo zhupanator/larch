@@ -651,7 +651,7 @@ stand-in or the list's last line is missing. To change what a test gets, change 
 list. `crates/larch-test-support/tests/run_test.rs`
 starts both among planted credentials and compares the whole environment and the
 folders. The compiled one never gives a test the developer's environment, as the
-script does for a live test, and removes nothing.
+script does for a live test, and leaves all that is made to the end of the job.
 
 The test, and every program it starts, gets:
 
@@ -661,9 +661,11 @@ The test, and every program it starts, gets:
   the homes of ended processes, and so does
   `run-test.sh --clean`, which `make rust-test` calls at its end. A validation
   removes the folders of tests by `--clean-folders`, which ends when they are gone;
-- only the variables on that list. Your accounts, keys, tokens and `LARCH_*`
-  settings aren't among them. The real `CARGO_HOME` and `RUSTUP_HOME` are, since
-  tests run Cargo, and every `CARGO*` and `RUST*` but the tokens. A new switch for tests must be added there;
+- only the variables that the list sets or keeps. Your accounts, your keys and every
+  `*_TOKEN` stay out, and so do `LARCH_*` settings but the few that it names. The
+  real `CARGO_HOME` and `RUSTUP_HOME` come in, since tests run Cargo. So do the
+  families that the list keeps, as `CARGO*`: a secret under such a name, other than
+  a token, would reach a test. A new switch for tests must be added there;
 - a `USER` and `LOGNAME` of its own process, since larch names locks and caches
   in `/tmp` by the user;
 - an empty `GIT_TEMPLATE_DIR`, so `git init` and `git clone` make no `hooks` and

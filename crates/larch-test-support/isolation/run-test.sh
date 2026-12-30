@@ -169,19 +169,25 @@ esac
 case "$here" in
 *:*) refuse "the path of the checkout has a colon" ;;
 esac
+# Each has to start empty: the caller may have a variable of the same name.
 kept=()
 given="|"
 passed=""
 dropped=""
 made=""
 owned=""
-ended=""
+home=""
+path=""
+runs=""
+whole=""
+# The caller's BASHOPTS may have set it.
+shopt -u nocasematch
 [ -r "$here/environment.txt" ] || refuse "can't be read"
 while IFS=" " read -r verb rest || [ -n "$verb" ]; do
     case "$verb" in
     "" | "#"*) continue ;;
     esac
-    [ -z "$ended" ] || refuse "it goes on after its end"
+    [ -z "$whole" ] || refuse "it goes on after its end"
     case "$verb $rest" in
     *[[:cntrl:]]*) refuse "a tab or another control character in \`$verb\`" ;;
     esac
@@ -201,7 +207,10 @@ while IFS=" " read -r verb rest || [ -n "$verb" ]; do
         [ -f "$expanded" ] && [ -r "$expanded" ] || refuse "$expanded is missing"
         [ "$verb" = need ] || [ -x "$expanded" ] || refuse "$expanded can't be started"
         ;;
-    end) ended=1 ;;
+    end)
+        [ -z "$rest" ] || refuse "\`$rest\` after its end"
+        whole=1
+        ;;
     set)
         name="${rest%% *}"
         case "$name" in
@@ -231,10 +240,10 @@ while IFS=" " read -r verb rest || [ -n "$verb" ]; do
     esac
 done <"$here/environment.txt"
 # A list that lost a part protects no one.
-[ -n "$ended" ] || refuse "its end is missing"
-[ -n "$made" ] && [ "${home:-}" = "$made" ] || refuse "it gives no home of its own"
-[ -n "$owned" ] && [ "${runs:-}" = "$owned" ] || refuse "it gives no folder for the tests' files"
-case "${path:-}" in
+[ -n "$whole" ] || refuse "its end is missing"
+[ -n "$made" ] && [ "$home" = "$made" ] || refuse "it gives no home of its own"
+[ -n "$owned" ] && [ "$runs" = "$owned" ] || refuse "it gives no folder for the tests' files"
+case "$path" in
 "$here/bin:"?*) ;;
 *) refuse "PATH doesn't start with the stand-ins" ;;
 esac
@@ -247,8 +256,6 @@ done
 [ -n "$passed" ] && [ -n "$dropped" ] || refuse "it keeps or drops nothing"
 
 shopt -s extglob
-# The caller's BASHOPTS may have set it.
-shopt -u nocasematch
 passed="@(${passed#|})"
 dropped="@(${dropped#|})"
 names="$(compgen -e)"

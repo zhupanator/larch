@@ -14,7 +14,7 @@ use std::{
     ffi::{OsStr, OsString},
     fs,
     hash::{BuildHasher as _, RandomState},
-    io::ErrorKind,
+    io::{self, ErrorKind},
     os::unix::{
         ffi::OsStrExt as _,
         fs::{DirBuilderExt as _, MetadataExt as _, PermissionsExt as _},
@@ -83,6 +83,7 @@ fn isolate(isolation: &Path, caller: &Environment) -> Result<Environment, String
             continue;
         }
         let (verb, rest) = line.split_once(' ').ok_or_else(refused)?;
+        let rest = rest.trim_start_matches(' ');
         match verb {
             "own" | "new" => {
                 let (mode, folder) = rest.split_once(' ').ok_or_else(refused)?;
@@ -96,7 +97,7 @@ fn isolate(isolation: &Path, caller: &Environment) -> Result<Environment, String
                     new_home = Some(folder);
                 }
             }
-            "need" | "run" => there(Path::new(&marks.expand(rest)?), verb == "run")?,
+            "need" | "run" => there(Path::new(&marks.expand(rest)?), verb == "run", marks.user)?,
             "set" => {
                 let (name, value) = rest.split_once(' ').unwrap_or((rest, ""));
                 let capital = |b: u8| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_';
@@ -262,34 +263,35 @@ fn new_folder(folder: &Path, mode: u32) -> Result<(), String> {
     fs::DirBuilder::new()
         .mode(mode)
         .create(folder)
-        // The umask took its part of the mode.
-        .and_then(|()| fs::set_permissions(folder, fs::Permissions::from_mode(mode)))
+        .and_then(|()| set_mode(folder, mode))
         .map_err(|error| format!("{}: {error}", folder.display()))
 }
 
+/// The umask took its part of the mode of a new folder.
+fn set_mode(folder: &Path, mode: u32) -> io::Result<()> {
+    fs::set_permissions(folder, fs::Permissions::from_mode(mode))
+}
+
 /// That the file is there, and can be started if a test finds it on its `PATH`.
-fn there(file: &Path, start: bool) -> Result<(), String> {
+fn there(file: &Path, start: bool, user: u32) -> Result<(), String> {
     let wrong = |error| format!("{}: {error}", file.display());
-    let found = fs::File::open(file)
-        .and_then(|file| file.metadata())
-        .map_err(wrong)?;
-    if found.is_file() && (!start || found.mode() & 0o100 != 0) {
-        Ok(())
-    } else {
-        Err(format!("{} can't be used", file.display()))
+    let found = fs::metadata(file).map_err(wrong)?;
+    // The bit for everybody, where the file is another's.
+    let bit = if found.uid() == user { 0o100 } else { 0o001 };
+    if !found.is_file() || (start && found.mode() & bit == 0) {
+        return Err(format!("{} can't be used", file.display()));
     }
+    fs::File::open(file).map(drop).map_err(wrong)
 }
 
 /// Make the folder unless it is there. It has to be this user's, and no symlink:
 /// others can write beside it.
 fn own_folder(folder: &Path, mode: u32, user: u32) -> Result<(), String> {
-    if fs::symlink_metadata(folder).is_err() {
-        // Another test may have made it since.
-        if let Err(why) = new_folder(folder, mode)
-            && fs::symlink_metadata(folder).is_err()
-        {
-            return Err(why);
-        }
+    let wrong = |error| format!("{}: {error}", folder.display());
+    match fs::DirBuilder::new().mode(mode).create(folder) {
+        Ok(()) => set_mode(folder, mode).map_err(wrong)?,
+        Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+        Err(error) => return Err(wrong(error)),
     }
     directory(folder)?;
     let owner = fs::symlink_metadata(folder)

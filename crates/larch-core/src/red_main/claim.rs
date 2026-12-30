@@ -167,10 +167,14 @@ impl Failure {
         }
     }
 
-    /// Whether two readings can be of one failure.
+    /// Whether two readings can be of one failure. A test may run in another
+    /// job next time, as in another shard.
     fn meets(&self, other: &Self) -> bool {
-        let same = |one: &str, two: &str| one == two || one == ANY || two == ANY;
-        same(&self.job, &other.job) && same(&self.test, &other.test)
+        let any = |one: &str, two: &str| one == ANY || two == ANY;
+        if any(&self.test, &other.test) {
+            return self.job == other.job || any(&self.job, &other.job);
+        }
+        self.test == other.test
     }
 }
 
@@ -427,6 +431,9 @@ pub struct Decision {
     pub record: Option<Claim>,
     /// Incidents whose issues are closed after the record is written.
     pub resolved: Vec<Incident>,
+    /// Incidents that nobody repairs any more although no repair is proven.
+    /// Main is green, so they may be flaky: their issues stay open and say so.
+    pub unproven: Vec<Incident>,
 }
 
 /// Decide what the session does.
@@ -447,9 +454,10 @@ pub fn decide(
         .as_ref()
         .is_some_and(|owner| owner.token == me.token);
     // A time far in the future is as wrong as one long ago.
-    let free = claim.owner.as_ref().is_none_or(|owner| {
+    let silent = |owner: &Owner| {
         me.owner_gone || me.now.abs_diff(owner.seen) >= CLAIM_STALE_AFTER_MINUTES * 60
-    });
+    };
+    let free = !mine && claim.owner.as_ref().is_none_or(silent);
     if mine {
         next.owner = Some(me.owner());
     }
@@ -477,6 +485,7 @@ pub fn decide(
         next.add(red, keys, me.incident);
     }
     let mut resolved = Vec::new();
+    let mut unproven = Vec::new();
     let held = if mine { Answer::Mine } else { Answer::Claimed };
     let answer = match (&mut next.repair, reading) {
         (Repair::Verifying { .. }, _) if mine => Answer::Verifying,
@@ -494,7 +503,7 @@ pub fn decide(
             }
         }
         (Repair::Working, Reading::Red { .. }) => {
-            if !mine && free {
+            if free {
                 next.give_to(me);
                 Answer::Mine
             } else {
@@ -502,17 +511,23 @@ pub fn decide(
             }
         }
         (_, Reading::Green { .. }) if !decides => held,
-        (Repair::Working | Repair::Waiting { .. }, Reading::Green { retried, .. }) => {
-            // It may be a flaky test, so a living owner goes on with what no
-            // merged repair of its own explains.
-            let ends = verified || free || (mine && retried);
+        (Repair::Working | Repair::Waiting { .. }, Reading::Green { seen, retried }) => {
             resolved = next
                 .incidents
                 .extract_if(.., |incident| {
-                    (ends || !incident.merge_commits.is_empty()) && incident.is_contained(contained)
+                    let by_retry = retried && incident.seen.run == seen.run;
+                    (by_retry || !incident.merge_commits.is_empty())
+                        && incident.is_contained(contained)
                 })
                 .collect();
-            if ends || (next.incidents.is_empty() && !resolved.is_empty()) {
+            // A living owner goes on with the others.
+            if free {
+                unproven = next
+                    .incidents
+                    .extract_if(.., |incident| incident.merge_commits.is_empty())
+                    .collect();
+            }
+            if verified || free || (next.incidents.is_empty() && !resolved.is_empty()) {
                 next.owner = None;
                 next.repair = Repair::Working;
             }
@@ -527,6 +542,7 @@ pub fn decide(
         answer,
         record: (next != *claim).then_some(next),
         resolved,
+        unproven,
     }
 }
 
@@ -630,6 +646,8 @@ mod tests {
         let whole = failure("a", "*");
         assert!(one.meets(&one) && one.meets(&whole) && whole.meets(&one));
         assert!(!one.meets(&failure("a", "y")) && !whole.meets(&failure("b", "*")));
+        assert!(one.meets(&failure("another shard", "x")));
+        assert!(!whole.meets(&failure("b", "x")));
     }
 
     #[test]
@@ -727,13 +745,16 @@ mod tests {
             other.generation, 2,
             "the next repair has a branch of its own"
         );
-        // A later run without that merge proves only the other failure.
+        // A later run without that merge proves nothing.
         let gone = me(B, 500);
         let elsewhere = decide(&other, GREEN, &BTreeSet::new(), &gone);
-        assert_eq!(elsewhere.resolved, other.incidents[1..]);
+        assert_eq!(
+            (elsewhere.resolved, &elsewhere.unproven[..]),
+            (vec![], &other.incidents[1..])
+        );
         assert_eq!(other.merge_commits(), BTreeSet::from([FIX]));
         let whole = decide(&other, GREEN, &other.merge_commits(), &gone);
-        assert_eq!(whole.resolved, other.incidents);
+        assert_eq!(whole.resolved, other.incidents[..1]);
     }
 
     #[test]
@@ -876,7 +897,7 @@ mod tests {
     }
 
     #[test]
-    fn green_by_another_change_ends_only_an_abandoned_claim() {
+    fn green_without_a_repair_closes_no_issue() {
         let claim = claimed();
         let alive = decide(&claim, GREEN, &BTreeSet::new(), &me(B, 1));
         assert_eq!((alive.answer, alive.record), (Answer::Green, None));
@@ -886,16 +907,19 @@ mod tests {
             Answer::Mine
         );
         let ended = decide(&claim, GREEN, &BTreeSet::new(), &me(B, 60));
-        assert_eq!(ended.resolved, claim.incidents);
-        let retried = decide(
-            &claim,
-            Reading::Green {
-                seen: Seen { run: 7, attempt: 2 },
-                retried: true,
-            },
-            &BTreeSet::new(),
-            &me(A, 1),
+        assert_eq!(
+            (ended.resolved, ended.unproven),
+            (vec![], claim.incidents.clone())
         );
+        assert_eq!(ended.record.expect("released").owner, None);
+        let retry_of = |run| Reading::Green {
+            seen: Seen { run, attempt: 2 },
+            retried: true,
+        };
+        // The retry of another run says nothing of this failure.
+        let other = decide(&claim, retry_of(8), &BTreeSet::new(), &me(A, 1));
+        assert_eq!((other.answer, other.resolved), (Answer::Mine, vec![]));
+        let retried = decide(&claim, retry_of(7), &BTreeSet::new(), &me(A, 1));
         assert_eq!(
             (retried.answer, retried.resolved),
             (Answer::Green, claim.incidents)
@@ -981,7 +1005,7 @@ mod tests {
         let claim = first.record.expect("claimed");
         let second = Reading::Green {
             seen: Seen { run: 7, attempt: 2 },
-            retried: false,
+            retried: true,
         };
         let ended = decide(&claim, second, &BTreeSet::new(), &me(B, 60));
         assert_eq!(ended.resolved, claim.incidents);

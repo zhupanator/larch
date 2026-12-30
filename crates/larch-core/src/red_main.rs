@@ -5,7 +5,10 @@
 
 pub mod claim;
 
-use crate::{WorkflowRun, logging_util::sanitize_diagnostic_line, redaction::redact};
+use crate::{
+    WorkflowRun, implement_epic::ci::github_reported_needs, logging_util::sanitize_diagnostic_line,
+    redaction::redact,
+};
 use regex::Regex;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -90,11 +93,12 @@ fn failed_test(line: &str, after_summary: bool) -> Option<String> {
 ///
 /// A job without a failed test in its log counts as a whole. So does each job
 /// when there are more tests than are kept, and a job about secrets, whose log
-/// isn't read. A `-gate` job only repeats the failure of others, so it counts
-/// when it is alone.
+/// isn't read. A job that only repeats the failure of others, by its log or by
+/// a name in `-gate`, counts when it is alone.
 #[must_use]
 pub fn failure_keys(failed_jobs: &[String], log: &str) -> BTreeSet<FailureKey> {
     let mut steps: BTreeMap<(&str, &str), (bool, BTreeSet<String>)> = BTreeMap::new();
+    let mut errors: BTreeMap<(&str, &str), Vec<String>> = BTreeMap::new();
     for row in log.lines() {
         let mut fields = row.splitn(3, '\t');
         let (Some(job), Some(step), Some(line)) = (fields.next(), fields.next(), fields.next())
@@ -107,6 +111,12 @@ pub fn failure_keys(failed_jobs: &[String], log: &str) -> BTreeSet<FailureKey> {
             continue;
         }
         let line = LINE_NOISE.replace_all(line, "");
+        if let Some(error) = line.strip_prefix("##[error]") {
+            errors
+                .entry((job, step))
+                .or_default()
+                .push(error.to_owned());
+        }
         let (summary, tests) = steps.entry((job, step)).or_default();
         // The output of a test may look like a failure or a summary too, so
         // only what follows the step's last summary counts.
@@ -130,7 +140,13 @@ pub fn failure_keys(failed_jobs: &[String], log: &str) -> BTreeSet<FailureKey> {
         job: job.to_owned(),
         test: ANY.to_owned(),
     };
-    let gate = |job: &String| job.ends_with("-gate");
+    let repeats = |job: &str| {
+        let mut own = errors.iter().filter(|((of, _), _)| *of == job);
+        own.next().is_some_and(|((_, step), messages)| {
+            github_reported_needs(&[(*step).to_owned()], messages).is_some()
+        }) && own.next().is_none()
+    };
+    let gate = |job: &String| job.ends_with("-gate") || repeats(job);
     let only_gates = failed_jobs.iter().all(gate);
     for job in failed_jobs.iter().filter(|job| only_gates || !gate(job)) {
         if !keys.iter().any(|key| &key.job == job) {
@@ -156,7 +172,12 @@ pub enum MainState {
     NoRuns,
     /// The newest run with a result succeeded. When that took more than one
     /// attempt, the jobs of the earlier ones tell whether main is good.
-    Green { run: WorkflowRun },
+    Green {
+        run: WorkflowRun,
+        /// Those of the runs before it that failed at least once, newest
+        /// first. Green after them proves no repair: the test may be flaky.
+        failed_before: Vec<WorkflowRun>,
+    },
     /// The newest run with a result failed.
     Red(RedRun),
     /// No run that was read has a result.
@@ -222,6 +243,10 @@ pub fn main_state(runs: &[WorkflowRun]) -> MainState {
     if good {
         return MainState::Green {
             run: newest.clone(),
+            failed_before: results
+                .filter(|(run, good)| !good || run.attempt > 1)
+                .map(|(run, _)| run.clone())
+                .collect(),
         };
     }
     let mut first_red = &newest.head_sha;
@@ -361,6 +386,40 @@ mod tests {
         );
     }
 
+    /// Run 52662409788 of larch, shortened.
+    #[test]
+    fn a_job_that_repeats_the_failure_of_a_shard_is_no_failure_of_its_own() {
+        let test = "larch-cli::integration bgjob::claims::every_direct_cleanup_keeps_the_directory_of_a_registered_job";
+        let shard = "rust-full shard 12\tRun this shard's tests\t2026-12-30T02:26:38.4329528Z ";
+        let gate = "rust-coverage\tRequire the selected Rust execution path to pass\t2026-12-30T02:27:13.4727813Z ";
+        let log = [
+            format!("{shard}        FAIL [   1.583s] ( 72/633) {test}"),
+            format!("{shard}    test bgjob::claims::every_direct_cleanup_keeps_the_directory_of_a_registered_job ... FAILED"),
+            format!("{shard}     Summary [  16.323s] 633 tests run: 632 passed, 1 failed, 9591 skipped"),
+            format!("{shard}        FAIL [   1.583s] ( 72/633) {test}"),
+            format!("{shard}##[error]Process completed with exit code 100."),
+            format!("{gate}##[error]rust-full shard result=failure"),
+            format!("{gate}##[error]Process completed with exit code 1."),
+        ]
+        .join("\n");
+        let failed = ["rust-full shard 12", "rust-coverage"].map(str::to_owned);
+        let keys = failure_keys(&failed, &log);
+        assert_eq!(
+            keys.into_iter().collect::<Vec<_>>(),
+            [key("rust-full shard 12", test)]
+        );
+        // A job that it needs was cancelled, so nothing else has failed.
+        let alone = log.replace("result=failure", "result=cancelled");
+        let keys = failure_keys(&failed[1..], &alone);
+        assert_eq!(
+            keys.into_iter().collect::<Vec<_>>(),
+            [key("rust-coverage", "*")]
+        );
+        // A fault of its own counts, even beside the repeated one.
+        let own = log + &format!("\n{gate}##[error]coverage is below 88%");
+        assert_eq!(failure_keys(&failed, &own).len(), 2);
+    }
+
     #[test]
     fn more_failures_than_are_kept_become_their_jobs_or_one() {
         let rows = |job: &str, count: usize| -> Vec<String> {
@@ -411,7 +470,8 @@ mod tests {
         assert_eq!(
             main_state(&runs[4..]),
             MainState::Green {
-                run: runs[4].clone()
+                run: runs[4].clone(),
+                failed_before: vec![runs[5].clone()],
             }
         );
         assert_eq!(main_state(&runs[..2]), MainState::Unknown);

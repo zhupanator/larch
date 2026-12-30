@@ -1631,6 +1631,71 @@ fn a_push_to_main_runs_all_tests_of_programs_built_from_nothing() {
     ));
 }
 
+/// A job that starts to install the toolchain beside its other steps waits for it
+/// before the first step that needs it, and a failed install is made again there.
+#[test]
+fn the_toolchain_is_installed_beside_other_steps() {
+    let start = "uses: ./.github/actions/rust-toolchain\n        with:\n          step: start\n";
+    let ci = read(".github/workflows/ci.yaml");
+    for id in [
+        "rust-full-shards",
+        "rust-full-whole-run-git",
+        "rust-full-policy",
+    ] {
+        let job = section(&ci, &format!("\n  {id}:"));
+        let (_, rest) = job.split_once(start).expect(id);
+        assert!(
+            rest.contains("uses: ./.github/actions/rust-test-programs"),
+            "{id}"
+        );
+    }
+    let programs = read(".github/actions/rust-test-programs/action.yaml");
+    assert!(programs.contains("rust-toolchain\n      with:\n        step: wait\n"));
+    let build = read(COVERAGE_BUILD);
+    let (_, rest) = build.split_once(start).expect("start");
+    assert!(rest.contains(
+        "step: wait\n      - uses: ./.github/actions/rust-coverage\n"
+    ));
+
+    let action = ".github/actions/rust-toolchain/action.yaml";
+    let folder = tempfile::tempdir().expect("folder");
+    let bin = folder.path().join("bin");
+    fs::create_dir(&bin).expect("bin");
+    let calls = folder.path().join("calls");
+    for (name, status) in [("rustup", 1), ("rustc", 0)] {
+        let program = bin.join(name);
+        let script = format!(
+            "#!/bin/sh\necho {name} \"$@\" >> '{}'\nexit {status}\n",
+            calls.display()
+        );
+        fs::write(&program, script).expect("program");
+        let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+        fs::set_permissions(&program, mode).expect("mode");
+    }
+    fs::write(
+        folder.path().join("rust-toolchain.toml"),
+        read("rust-toolchain.toml"),
+    )
+    .expect("toolchain file");
+    let step = |name: &str| {
+        let status = isolated("bash", folder.path())
+            .args(["-c", &step_script(action, name)])
+            .env("RUNNER_TEMP", folder.path())
+            .env(
+                "PATH",
+                format!("{}:/usr/bin:/bin:/usr/sbin:/sbin", bin.display()),
+            )
+            .status();
+        status.expect("bash").success()
+    };
+    assert!(step("Start to install the Rust toolchain"));
+    // The install failed, and so does the second one.
+    assert!(!step("Wait for the Rust toolchain"));
+    let called = fs::read_to_string(calls).expect("calls");
+    assert_eq!(called.matches("rustup toolchain install 1.").count(), 1);
+    assert!(called.ends_with("rustup component add llvm-tools-preview\n"));
+}
+
 /// A program that reads a red run finds the failed tests' names in an artifact.
 #[test]
 fn a_red_shard_lists_its_failed_tests() {

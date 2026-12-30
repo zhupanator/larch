@@ -1,0 +1,45 @@
+name: Rust toolchain
+description: Install the toolchain of rust-toolchain.toml, with llvm-tools, beside the steps that follow.
+
+# Without this the first `rustc` or `cargo` of a job installs it, and the job
+# waits for about ten seconds.
+inputs:
+  step:
+    description: "`start`, or `wait` before the first step that needs it."
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Start to install the Rust toolchain
+      if: inputs.step == 'start'
+      shell: bash
+      run: |
+        set -euo pipefail
+        channel="$(sed -n 's/^channel = "\([0-9.]*\)"$/\1/p' rust-toolchain.toml)"
+        test -n "$channel" || { printf '::error::rust-toolchain.toml names no version\n'; exit 1; }
+        # The runner ends no process of a finished step before the end of the job.
+        nohup bash -c '
+          rustup toolchain install "$1" --no-self-update --profile minimal \
+            --component clippy,rustfmt,llvm-tools-preview
+          printf "%s\n" "$?" > "$2.part"
+          mv "$2.part" "$2"
+        ' install "$channel" "$RUNNER_TEMP/rust-toolchain.status" \
+          > "$RUNNER_TEMP/rust-toolchain.log" 2>&1 < /dev/null &
+    - name: Wait for the Rust toolchain
+      if: inputs.step == 'wait'
+      shell: bash
+      run: |
+        set -euo pipefail
+        # A job that didn't start it here gets it from the first command that needs it.
+        [ -e "$RUNNER_TEMP/rust-toolchain.log" ] || { rustc --version; exit; }
+        for ((tenths = 0; tenths < 1200; tenths++)); do
+          [ ! -e "$RUNNER_TEMP/rust-toolchain.status" ] || break
+          sleep 0.1
+        done
+        cat "$RUNNER_TEMP/rust-toolchain.log"
+        if [ "$(cat "$RUNNER_TEMP/rust-toolchain.status" || true)" != 0 ]; then
+          printf '::warning::the toolchain did not arrive beside the other steps; installing it again\n'
+          rustup component add llvm-tools-preview
+        fi
+        rustc --version

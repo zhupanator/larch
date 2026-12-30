@@ -60,7 +60,7 @@ mistake in `deny.toml` are failures of the code.
 |---|---|
 | `--progress DIR` | Also write a small new file into `DIR` at each step and at least every 5 minutes. A step owner of `/implement-epic` gives its step directory, where a new file renews its deadline. |
 | `--measure` | Run in full whatever receipt there is, and share the run with nobody. |
-| `--threads N` | Give all test programs together `N` places in place of 16. The three longest run `N` tests at a time each, and 8 at most, the others half as many. All together can run more than `N`. |
+| `--threads N` | Give all test programs together `N` places in place of 20. The three longest run `N` tests at a time each, and 8 at most, the others half as many. All together can run more than `N`. |
 
 ## What it checks
 
@@ -108,7 +108,7 @@ the tests use a copy of larch in `target/validate/built/`, since Cargo replaces 
 the tests start.
 
 The test programs run side by side, the longest first and the small ones in the
-gaps. They share 16 places. The doctests start beside them at once. A
+gaps. They share 20 places. The doctests start beside them at once. A
 program takes about as many as it keeps processors busy: the table `NEEDS` in
 `suite.rs` says how many, and one that isn't in it takes 4. Cargo says which
 programs there are, and with which arguments and settings: it runs `cargo test`

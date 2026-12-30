@@ -1000,7 +1000,7 @@ fn a_compile_state_is_saved_with_the_settings_of_the_build_that_reads_it() {
             // Main, or a pull request that is not from a fork.
             "    if: github.ref == 'refs/heads/main' || github.event.pull_request.head.repo.full_name == github.repository\n",
             "fromJSON(github.event_name == 'pull_request' && '[\"unit\", \"integration\"]' ||",
-            "if: steps.build.outcome == 'success' || steps.clippy.outcome == 'success'\n        uses: actions/cache/save@",
+            "if: steps.build.outcome == 'success' || steps.clippy.outcome == 'success'\n        timeout-minutes: ${{ github.event_name == 'pull_request' && 1 || 5 }}\n        continue-on-error: true\n        uses: actions/cache/save@",
             // Main's own state is made from nothing.
             "        id: earlier\n        if: github.event_name == 'pull_request' && ",
             // Post-merge checks read every run of a push to main.

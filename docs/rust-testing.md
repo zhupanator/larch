@@ -768,8 +768,9 @@ follows:
   small run. A job that no check needs,
   `rust-toolchain`, packs the toolchain once; the jobs above unpack it beside the
   test programs, or let rustup install it. `rust-full-doctests` compiles and runs the
-  doctests. It starts from main's compile state of the
-  integration tests, which has the same crates as libraries, when one is there. It
+  doctests. It starts from the compile state of the integration tests, which has the
+  same crates as libraries, when one is there: main's, or that of the pull request
+  ([compile state](linting.md)). It
   uses the parallel front end, as the builds above do. A failed compilation is
   tried once more without both, a failed doctest never.
   `rust-full-policy` needs `larch` alone, so it starts before the

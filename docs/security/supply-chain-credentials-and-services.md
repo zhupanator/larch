@@ -220,8 +220,9 @@ history, through `.github/actions/pull-request-history`. That action accepts a
 shallow history only when every commit that either job scans has its parents, so
 each diff is the same as in the full history. Otherwise it fetches the full
 history, and fails when it can't. Other events always fetch the full history.
-After each merge the `secrets` job of `.github/workflows/after-merge.yaml` runs
-both scanners over every commit of `main`, with the same pins and checks.
+After each merge the jobs `secrets` and `secrets-verified` of
+`.github/workflows/after-merge.yaml` run the two scanners over every commit of
+`main`, with the same pins and checks.
 The gitleaks scanner itself remains a fixed
 Linux `v8.30.1` release with a fixed archive SHA-256 and extracted-binary
 SHA-256 in the workflow. The cache key binds the runner OS and architecture,

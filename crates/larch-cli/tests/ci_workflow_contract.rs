@@ -1956,7 +1956,8 @@ fn the_after_merge_checks_leave_nothing_out() {
 
     // Tools that start at once collide while they install the toolchain.
     for (id, job) in jobs(&workflow) {
-        if id == "secrets" {
+        if ["rust-deny", "secrets", "secrets-verified"].contains(&id.as_str()) {
+            assert!(!job.contains("cargo ") && !job.contains("make "), "{id}");
             continue;
         }
         let steps = job.split("\n      - ").skip(1).collect::<Vec<_>>();
@@ -2204,14 +2205,22 @@ fn the_after_merge_checks_accept_only_the_larch_of_their_commit() {
 #[test]
 fn the_after_merge_secret_scans_read_the_full_history() {
     let workflow = read(AFTER_MERGE);
-    let (_, secrets) = jobs(&workflow)
-        .into_iter()
-        .find(|(id, _)| id == "secrets")
-        .expect("secrets job");
+    let jobs = jobs(&workflow);
+    let scan = |scanner: &str| {
+        let (id, job) = jobs
+            .iter()
+            .find(|(_, job)| job.contains(scanner))
+            .unwrap_or_else(|| panic!("no job has {scanner}"));
+        // `larch red-main` reads no log of a job with this word in its name.
+        assert!(id.contains("secret"), "{id}");
+        assert!(job.contains("          fetch-depth: 0\n"), "{id}");
+        job
+    };
+    scan("uses: ./.github/actions/gitleaks-bootstrap\n");
+    let secrets = scan("uses: trufflesecurity/trufflehog@");
     assert_contains_all(
-        &secrets,
+        secrets,
         &[
-            "          fetch-depth: 0\n",
             "          head: ${{ github.sha }}\n",
             "          extra_args: --only-verified\n",
         ],

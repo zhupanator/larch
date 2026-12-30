@@ -158,6 +158,8 @@ pub fn run(
         directory: &request.directory,
         logs,
         memory_limit_kib: u64::MAX,
+        // `over` looks at the limit of a heavy run.
+        limit_s: u64::MAX,
         say: &|_| last.set(host.now()),
         programs: &|_| Err("a heavy run lists no test programs".to_owned().into()),
         places: &Cell::new(0),
@@ -189,7 +191,7 @@ pub fn run(
             format!("{name} was stopped at its limit of {limit_s} s{again}")
         }
         End::Cancelled { .. } => format!("{name} was stopped, since nobody waits for it any more"),
-        End::Trouble(why) => why,
+        End::Late { during: why } | End::Trouble(why) => why,
     }));
     // The time is looked at every few seconds, so a run can end past its limit.
     if wrong.is_empty() && over(last.get()) {

@@ -10,7 +10,7 @@
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
-use std::io::Write;
+use std::io::{Read as _, Seek as _, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Sender, channel};
@@ -19,10 +19,13 @@ use std::time::Duration;
 
 use crate::children::{self, Seen};
 use crate::host::{Ended, Host, Kind, Process, Running, Step};
+use crate::pins::TURN_LIMIT_S;
 use crate::suite::{self, Bad, Unlisted};
 
 const LOOK_AT_PROCESSES_S: u64 = 5;
 const POLL: Duration = Duration::from_millis(100);
+/// What counts at most between two looks at the clock: the Mac can have slept.
+const NAP_S: u64 = 5;
 /// Begins the line on a test that failed while others go on.
 pub const ALREADY: &str = "failed already: ";
 /// How many polls a stopped program gets to be gone.
@@ -34,6 +37,8 @@ pub struct Run<'a> {
     pub directory: &'a Path,
     pub logs: PathBuf,
     pub memory_limit_kib: u64,
+    /// How long it may go on once it has its turn.
+    pub limit_s: u64,
     /// Told each start and end.
     pub say: &'a dyn Fn(&str),
     /// The test programs that a step of `Kind::Lists` printed.
@@ -63,6 +68,10 @@ pub enum End {
         during: String,
     },
     Cancelled {
+        during: String,
+    },
+    /// It went on past its `limit_s`. The tests that hung are named too.
+    Late {
         during: String,
     },
     /// A program could not be started or looked after.
@@ -208,6 +217,51 @@ fn names(active: &[Active]) -> String {
     names.join(", ")
 }
 
+/// Tells whoever waits for a run that was `Late`.
+pub fn late(during: &str) -> String {
+    format!(
+        "stopped after {} minutes, since it held up everybody else, during {during}",
+        TURN_LIMIT_S / 60
+    )
+}
+
+/// The program with its tests that failed and those that hung, by the end of its log.
+fn hung(name: &str, log: &Path) -> String {
+    const END: u64 = 1024 * 1024;
+    let mut end = Vec::new();
+    if let Ok(mut log) = File::open(log) {
+        let from = log.metadata().map_or(0, |of| of.len().saturating_sub(END));
+        let _ = log.seek(SeekFrom::Start(from));
+        let _ = log.take(END).read_to_end(&mut end);
+    }
+    let log = String::from_utf8_lossy(&end);
+    let ended = |test: &str| {
+        ["", " - should panic"].iter().any(|kind| {
+            let line = format!("test {test}{kind} ... ");
+            log.lines()
+                .any(|one| one.len() > line.len() && one.starts_with(&line))
+        })
+    };
+    let hang: Vec<&str> = log
+        .lines()
+        .filter_map(|line| {
+            let line = line.strip_prefix("test ")?;
+            // With one test at a time the harness writes the name before the test runs.
+            line.strip_suffix(" has been running for over 60 seconds")
+                .or_else(|| line.strip_suffix(" ... "))
+        })
+        .filter(|test| !ended(test))
+        .collect();
+    let failed: Vec<&str> = suite::failed_tests(&log).collect();
+    let mut told = name.to_owned();
+    for (what, tests) in [("hung", hang), ("failed", failed)] {
+        if !tests.is_empty() {
+            told = format!("{told}, where {} {what}", tests.join(" and "));
+        }
+    }
+    told
+}
+
 pub fn memory_kib(processes: &[Process]) -> u64 {
     processes
         .iter()
@@ -220,9 +274,14 @@ impl Run<'_> {
     /// Run the steps to their end. Nothing that they started runs after it.
     pub fn all(&self, steps: &[Step]) -> Report {
         let mut state = State::default();
-        let ended = self.go(steps, &mut state);
+        let mut ended = self.go(steps, &mut state);
         // What has ended by itself has its own result, whatever ended the run.
         let taken = self.take_ended(&mut state);
+        let ran: Vec<_> = state
+            .active
+            .iter()
+            .map(|one| (one.name.clone(), one.log.clone()))
+            .collect();
         // Each is tried, whatever comes of the others.
         let stopped = [
             taken,
@@ -233,6 +292,15 @@ impl Run<'_> {
                 self.close(&mut state, parts, true)
             },
         ];
+        // Now nothing writes to the logs any more.
+        if let Ok(Some(End::Late { during })) = &mut ended {
+            let ran: Vec<String> = ran.iter().map(|(name, log)| hung(name, log)).collect();
+            *during = if ran.is_empty() {
+                "the end of its last program".to_owned()
+            } else {
+                ran.join("; ")
+            };
+        }
         let left: Vec<String> = stopped.into_iter().filter_map(Result::err).collect();
         Report {
             failures: state.failures.into_values().collect(),
@@ -247,7 +315,17 @@ impl Run<'_> {
             .iter()
             .any(|step| step.needs.iter().any(|name| name == TURN));
         let mut looked = 0;
+        let (mut spent, mut last_now) = (0, self.host.now());
         loop {
+            let now = self.host.now();
+            if !waits_for_turn {
+                spent += now.saturating_sub(last_now).min(NAP_S);
+            }
+            last_now = now;
+            if spent > self.limit_s {
+                let during = String::new();
+                return Ok(Some(End::Late { during }));
+            }
             if waits_for_turn && (self.has_turn)()? {
                 state.passed.insert(TURN.to_owned());
                 waits_for_turn = false;
@@ -711,6 +789,7 @@ mod tests {
             directory: home.path(),
             logs: home.path().to_owned(),
             memory_limit_kib: 9,
+            limit_s: u64::MAX,
             programs: &|_| Err(Unlisted::Trouble("no list".to_owned())),
             places: &Cell::new(16),
             say: &|line| {
@@ -913,6 +992,7 @@ mod tests {
                 directory: self.home.path(),
                 logs: self.home.path().to_owned(),
                 memory_limit_kib: 9,
+                limit_s: u64::MAX,
                 programs: &|list| {
                     assert_eq!(list, "the list");
                     Ok(programs.to_vec())
@@ -1074,6 +1154,7 @@ mod tests {
             directory: suite.home.path(),
             logs: suite.home.path().to_owned(),
             memory_limit_kib: 9,
+            limit_s: u64::MAX,
             programs: &|_| Ok(Vec::new()),
             places: &Cell::new(16),
             say: &|line| suite.said.borrow_mut().push(line.to_owned()),
@@ -1154,6 +1235,7 @@ mod tests {
             directory: home.path(),
             logs: home.path().to_owned(),
             memory_limit_kib: 9,
+            limit_s: u64::MAX,
             programs: &|_| Err(Unlisted::Trouble("no list".to_owned())),
             places: &Cell::new(16),
             say: &|_| {},
@@ -1204,6 +1286,7 @@ mod tests {
                 directory: home.path(),
                 logs: home.path().to_owned(),
                 memory_limit_kib: 9,
+                limit_s: u64::MAX,
                 programs: &|_| listed.take().expect("one list"),
                 places: &Cell::new(16),
                 say: &|line| assert!(!line.contains(SECRET)),
@@ -1248,6 +1331,59 @@ mod tests {
         assert!(why.starts_with("one needs none"), "{why}");
     }
 
+    #[test]
+    fn a_run_past_its_limit_is_stopped_and_names_the_tests_that_hang() {
+        let home = tempfile::tempdir().expect("home");
+        let long = |test: &str| format!("test {test} has been running for over 60 seconds\n");
+        let hangs = "tests, where a::hangs and a::alone hung, where a::bad failed";
+        let output = format!(
+            "\ntest a::bad ... FAILED\n{}{}{}test a::slow ... ok\n\
+             test a::panics - should panic ... ok\ntest a::alone ... ",
+            long("a::slow"),
+            long("a::panics"),
+            long("a::hangs")
+        );
+        // The Mac slept for an hour in the middle of the second run.
+        for (name, wait, nap, stopped_at) in [
+            ("hangs", 0, 0, 101),
+            ("waits", 500, 0, 601),
+            ("sleeps", 0, 3_600, 3_695),
+            ("ends", 500, 0, 590),
+        ] {
+            let host = FakeHost::default();
+            let lasts = if name == "ends" { 90 } else { 100_000 };
+            host.lasting.replace(vec![("tests", lasts)]);
+            let output = output.clone();
+            host.answers(move |_| Some((Some(0), output.clone())));
+            let slept = Cell::new(false);
+            let run = Run {
+                host: &host,
+                directory: home.path(),
+                logs: home.path().to_owned(),
+                memory_limit_kib: u64::MAX,
+                limit_s: 100,
+                programs: &|_| Err(Unlisted::Trouble("no list".to_owned())),
+                places: &Cell::new(16),
+                say: &|_| {},
+                goes_on: &|_| {
+                    if host.clock.get() >= 40 && !slept.replace(true) {
+                        host.clock.set(host.clock.get() + nap);
+                    }
+                    true
+                },
+                has_turn: &|| Ok(host.clock.get() >= wait),
+            };
+            let report = run.all(&[step("tests", &[TURN])]);
+            let late = End::Late {
+                during: hangs.to_owned(),
+            };
+            assert_eq!(report.end, (name != "ends").then_some(late), "{name}");
+            assert_eq!(report.left, None, "{name}");
+            let at = host.clock.get();
+            assert!((stopped_at..stopped_at + 10).contains(&at), "{name}: {at}");
+        }
+    }
+
     /// A run of real programs in `home`.
     fn really(home: &Path, steps: &[(&str, &str)], goes_on: &dyn Fn(&str) -> bool) -> Report {
         let steps: Vec<Step> = steps
@@ -1262,6 +1398,7 @@ mod tests {
             directory: home,
             logs: home.to_owned(),
             memory_limit_kib: u64::MAX,
+            limit_s: u64::MAX,
             programs: &|_| Err(Unlisted::Trouble("no list".to_owned())),
             places: &Cell::new(16),
             say: &|_| {},

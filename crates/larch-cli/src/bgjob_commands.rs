@@ -2159,7 +2159,11 @@ fn end_job(
     // the job.
     let _ = registry_root();
     let mut row = entry.clone();
+    let remake = || {
+        let _ = registry_root();
+    };
     let mut job = job_groups(entry, registry);
+    job.remake_place_with(&remake);
     // Lets a test take the registry away after the look above.
     let _ = phase_barrier("before-stop");
     let mut end = || {

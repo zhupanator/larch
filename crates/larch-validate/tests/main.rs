@@ -1,10 +1,14 @@
 //! The commands as they are run, each with a state directory of the test's own.
 
 use std::fs;
+use std::io::{BufReader, Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
 use std::process::{Command, Output};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 /// What a command of the driver says, and whether it succeeded.
 fn larch_validate(home: &Path, arguments: &[&str]) -> (bool, String) {
@@ -105,6 +109,56 @@ fn a_quick_run_begins_and_a_validation_is_started_and_waited_for() {
     let progress = fs::read_to_string(progress).expect("its progress");
     let went_on = progress.matches("goes on with a later commit").count();
     assert_eq!(went_on, 1, "{progress}");
+}
+
+/// A caller that reads nothing must not keep the turn from the others.
+#[test]
+fn a_command_gives_its_turn_away_though_its_output_is_stuck() {
+    let home = tempfile::tempdir().expect("home");
+    let home = home.path();
+    fs::create_dir(home.join("clone")).expect("directory");
+    let (reader, writer) = std::io::pipe().expect("a pipe");
+    let mut fills = writer.try_clone().expect("the pipe");
+    let stop = Arc::new(AtomicBool::new(false));
+    let stopped = Arc::clone(&stop);
+    let full = std::thread::spawn(move || {
+        while !stopped.load(Ordering::Acquire) {
+            fills.write_all(&[b'x'; 4096]).expect("the pipe");
+        }
+    });
+    std::thread::sleep(Duration::from_millis(500));
+    let mut driver = Command::new(env!("CARGO_BIN_EXE_larch-validate"))
+        .args(["shared", "--", "echo", "kept to the end"])
+        .current_dir(home.join("clone"))
+        .env("HOME", home)
+        .env("LARCH_VALIDATE_STATE", home.join("state"))
+        .stdout(writer)
+        .spawn()
+        .expect("the driver");
+    let ended = || {
+        let requests = fs::read_dir(home.join("state/requests")).ok()?;
+        let mut requests = requests.filter_map(|entry| Some(entry.ok()?.path()));
+        requests.find_map(|one| fs::read_to_string(one.join("status")).ok())
+    };
+    let result = (0..300).find_map(|_| {
+        std::thread::sleep(Duration::from_millis(100));
+        ended()
+    });
+    let still_there = driver.try_wait().expect("the driver").is_none();
+    // The next request removes what an ended quick run left.
+    let shows = "echo ${LARCH_VALIDATE_STATE+kept} $LARCH_TURN";
+    let (passed, text) = larch_validate(home, &["shared", "--", "sh", "-c", shows]);
+    assert!(passed && text.contains("kept held\n"), "{text}");
+    stop.store(true, Ordering::Release);
+    let mut told = String::new();
+    BufReader::new(reader)
+        .read_to_string(&mut told)
+        .expect("text");
+    full.join().expect("the pipe");
+    driver.wait().expect("the driver");
+    assert!(told.contains("kept to the end\n"), "{told}");
+    assert_eq!(result.as_deref(), Some("a quick run ended\n"));
+    assert!(still_there, "its output was not stuck");
 }
 
 /// Run a shell with the name `name`, in which `HOME` is a directory that has a

@@ -57,6 +57,22 @@ pub fn record(directory: &Path, running: &[Process]) -> Result<(), String> {
     write_whole(&path, &text)
 }
 
+/// Whether `pid` runs below a program that the record in `directory` names.
+pub fn is_below(directory: &Path, pid: u32, processes: &[Process]) -> bool {
+    let known = fs::read_to_string(directory.join(FILE)).unwrap_or_default();
+    let known: BTreeSet<&str> = known.lines().collect();
+    let mut next = Some(pid);
+    // A pid seen twice would be a circle.
+    let mut passed = BTreeSet::new();
+    while let Some(one) = next.and_then(|pid| processes.iter().find(|one| one.pid == pid)) {
+        if known.contains(format!("{}\t{}", one.pid, one.started).as_str()) {
+            return true;
+        }
+        next = passed.insert(one.pid).then_some(one.parent);
+    }
+    false
+}
+
 /// Processes that were seen, each by its pid and start time: another program
 /// may have the pid by now.
 pub type Seen = BTreeSet<(u32, String)>;

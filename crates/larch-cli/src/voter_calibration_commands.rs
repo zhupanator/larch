@@ -8,9 +8,9 @@
 //! helpers. Repository identity comes from `--repo` or gix-typed ambient
 //! origin resolution; no path shells out to `gh issue`, `gh api`, or raw Git.
 
+use crate::process_scope::{env, eprintln, println};
 use std::{
     collections::BTreeMap,
-    env,
     ffi::OsString,
     fs,
     path::{Path, PathBuf},

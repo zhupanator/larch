@@ -713,7 +713,7 @@ fn a_build_reads_the_compile_state_of_main_and_can_do_without() {
     assert_contains_all(
         restore,
         &[
-            "if: contains(fromJSON('[\"programs\", \"doctests\"]'), inputs.role) && inputs.target-cache && !inputs.from-nothing && github.event_name != 'push'\n",
+            "if: contains(fromJSON('[\"programs\", \"doctests\"]'), inputs.role) && inputs.target-cache && !inputs.from-nothing\n",
             "timeout-minutes: 1\n",
             "continue-on-error: true\n",
             "uses: actions/cache/restore@",
@@ -2106,10 +2106,9 @@ fn the_after_merge_checks_leave_nothing_out() {
 }
 
 /// After a merge no test is left out: the shards run the whole of what the three
-/// builds hold, `rust-coverage` asks for each of these jobs, and the builds start
-/// from nothing, so that a fault of main's compile state shows here.
+/// builds hold, and `rust-coverage` asks for each of these jobs.
 #[test]
-fn a_push_to_main_runs_all_tests_of_programs_built_from_nothing() {
+fn a_push_to_main_runs_all_tests() {
     let ci = read(".github/workflows/ci.yaml");
     let shards = section(&ci, "\n  rust-full-shards:");
     let tests = read(SHARD_TESTS);
@@ -2141,10 +2140,62 @@ fn a_push_to_main_runs_all_tests_of_programs_built_from_nothing() {
     for job in &RUST_JOBS_OF_MAIN[..10] {
         assert!(coverage.contains(&format!("needs.{job}.result")), "{job}");
     }
+}
+
+/// On main a build may start from the state of an earlier commit alone: one that was
+/// finished before this commit was made. Any other is as good as none.
+#[cfg(target_os = "linux")]
+#[test]
+fn main_starts_from_the_compile_state_of_an_earlier_commit_alone() {
+    const KEEP: &str = "Keep only a compile state that is older than this commit";
     let build = read(COVERAGE_BUILD);
-    assert!(build.contains(
-        "&& inputs.target-cache && !inputs.from-nothing && github.event_name != 'push'\n"
-    ));
+    let steps = build.split("\n      - ").collect::<Vec<_>>();
+    let at = |text: &str| steps.iter().position(|step| step.contains(text));
+    let keep = at(KEEP).expect("step");
+    assert_eq!(at("id: state\n").map(|n| n + 1), Some(keep));
+    assert_eq!(at("actions/rust-coverage\n").map(|n| n - 2), Some(keep));
+    assert_contains_all(
+        steps[keep],
+        &[
+            "        if: steps.state.outcome != 'skipped' && github.event_name == 'push'\n",
+            "          COMMITTED: ${{ github.event.head_commit.timestamp }}\n",
+            "          KEY: ${{ steps.state.outputs.cache-matched-key }}\n",
+        ],
+    );
+    let script = step_script(COVERAGE_BUILD, KEEP);
+    let kept_as = |key: &str, committed: &str, finished: Option<&str>| {
+        let home = tempfile::tempdir().expect("home");
+        let state = home.path().join(".cache/larch-compile-state");
+        fs::create_dir_all(&state).expect("state");
+        let run = |script: &str| {
+            let status = isolated("bash", &state)
+                .args(["-c", script])
+                .env("HOME", home.path())
+                .env("COMMITTED", committed)
+                .env("KEY", key)
+                .env("GITHUB_SHA", "b".repeat(40))
+                .status();
+            assert!(status.expect("bash").success(), "{script}");
+        };
+        if let Some(finished) = finished {
+            run(&format!("touch -d {finished} SHA256SUMS"));
+        }
+        run(&script);
+        state.exists()
+    };
+    let earlier = format!("compile-state-unit-{}", "a".repeat(40));
+    let kept = |committed: &str, finished| kept_as(&earlier, committed, finished);
+    let merged = "2026-12-30T07:15:57+01:00";
+    assert!(kept(merged, Some("2026-12-30T06:15:56Z")));
+    assert!(!kept(merged, Some("2026-12-30T06:15:57Z")));
+    assert!(!kept(merged, Some("2026-12-30T06:18:00Z")));
+    assert!(!kept(merged, None));
+    let own = format!("compile-state-unit-{}", "b".repeat(40));
+    for key in [own.as_str(), ""] {
+        assert!(!kept_as(key, merged, Some("2026-12-30T06:15:56Z")), "{key}");
+    }
+    assert!(!kept("", Some("2026-12-30T06:15:56Z")));
+    assert!(!kept("no date", Some("2026-12-30T06:15:56Z")));
 }
 
 /// Beside `CI`, each merge starts a run that builds the tests without main's compile

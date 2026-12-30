@@ -179,8 +179,11 @@ A run can restore caches from its own ref, a pull request's base branch, and the
 default branch. A cache saved by a pull request run belongs to its merge ref, so
 neither `main` nor another pull request can restore it. The checksums in a compile
 state show that it is whole, not who made it. A pull request whose own workflow
-saves a false one can deceive its own checks, as it can by changing them, so the
-run after the merge starts from nothing. Only a run on
+saves a false one can deceive its own checks, as it can by changing them. After the
+merge no build reads that one: `main` can restore only its own caches. The builds of
+`CI` for a push to `main` take a state only when its key names another commit and it
+was finished before the pushed commit was made. The workflow `Main from nothing` reads no state and runs the same tests, so
+it shows a fault that a state would hide. Clippy starts from nothing after a merge. Only a run on
 `refs/heads/main` can write a cache that other pull requests restore. A job that
 signs or publishes a release restores no Actions cache.
 

@@ -1318,8 +1318,9 @@ and a GitHub step summary. The dedicated policy job and combined benchmark jobs
 also publish a `rust-repository-policy-rule-timings-*` artifact. The coverage
 TSV records cache restore, tool setup, profile cleanup, compilation, doctests,
 tests, repository policy, report, plugin validation, each end-to-end total, and
-cache-candidate staging. A job that only compiles records the phases it has; the
-shards and `rust-coverage` run no such action, and their times are those of
+cache-candidate staging. A job that only compiles records the phases it has, and a
+build of the test programs shows them in its summary alone; the shards and
+`rust-coverage` run no such action, and their times are those of
 their steps. The policy artifact has one deterministically ordered
 `rule\tmilliseconds` table per policy path; it is written by the covered
 `larch lint all` invocation before its report. Cache

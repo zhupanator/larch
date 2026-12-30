@@ -1,6 +1,6 @@
 name: CodeQL
 
-# GitHub's code scanning of each commit on main. The Rust scan takes 13 minutes, so
+# GitHub's code scanning of each commit on main. The Rust scan takes 8 minutes, so
 # no pull request waits for it. A merge doesn't stop a scan that runs; of the merges
 # that wait, GitHub keeps the newest, whose tree holds what the others changed.
 # docs/security/supply-chain-credentials-and-services.md says what a red run means.
@@ -29,22 +29,83 @@ jobs:
       fail-fast: false
       matrix:
         language: [actions, c-cpp, rust]
+    env:
+      # The Rust code is read without `cfg(test)`, as larch ships.
+      CODEQL_EXTRACTOR_RUST_OPTION_CARGO_CFG_OVERRIDES: "-test"
+      CODEQL_EXTRACTOR_RUST_OPTION_CARGO_FEATURES: default
     steps:
       - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
         with:
           persist-credentials: false
-      # Without `queries` it is the default suite.
+      # Without `queries` it is the default suite. The file for Rust takes test code
+      # and some queries that only count out.
       - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           languages: ${{ matrix.language }}
           build-mode: none
+          # The CodeQL version that belongs to the action's commit.
+          tools: linked
+          config-file: ${{ matrix.language == 'rust' && './.github/codeql/rust.yml' || '' }}
       - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        id: scan
         with:
           category: /language:${{ matrix.language }}
+          # Packing the Rust database for GitHub takes 40 seconds.
+          upload-database: ${{ matrix.language != 'rust' }}
+      # A scan that can't read the code is green too. When this came, the extractor had
+      # one warning, a macro that failed, and it read 17 files without their module:
+      # test files, and those that other files `include!`. The scan's log names them.
+      - name: Refuse a Rust scan that misses code
+        if: matrix.language == 'rust'
+        env:
+          DATABASE: ${{ fromJSON(steps.scan.outputs.db-locations).rust }}
+        run: |
+          set -euo pipefail
+          export LC_ALL=C
+          # The patterns of the configuration, as regular expressions.
+          sed -n 's/^  - "\(.*\)"$/\1/p' .github/codeql/rust.yml \
+            | sed -e 's|\.|\\.|g' -e 's|\*\*/|@|g' -e 's|\*\*$|#|' -e 's|\*|[^/]*|g' \
+              -e 's|@|([^/]+/)*|g' -e 's|#|.*|' -e 's|.*|^&$|' > "$RUNNER_TEMP/left-out"
+          [ -s "$RUNNER_TEMP/left-out" ]
+          find crates -name '*.rs' | grep -vEf "$RUNNER_TEMP/left-out" \
+            | sed "s|^|${GITHUB_WORKSPACE#/}/|" | sort > "$RUNNER_TEMP/expected"
+          unzip -Z1 "$DATABASE/src.zip" | sort > "$RUNNER_TEMP/archive"
+          comm -23 "$RUNNER_TEMP/expected" "$RUNNER_TEMP/archive" > "$RUNNER_TEMP/missing"
+          sed 's/^/not scanned: /' "$RUNNER_TEMP/missing"
+          missing="$(wc -l < "$RUNNER_TEMP/missing" | tr -d ' ')"
+          cat "$DATABASE"/log/database-trace-command-*.log > "$RUNNER_TEMP/extraction"
+          grep -q 'total duration' "$RUNNER_TEMP/extraction"
+          errors="$(grep -cE 'ERROR|unable to archive' "$RUNNER_TEMP/extraction" || true)"
+          warnings="$(grep -c 'WARN' "$RUNNER_TEMP/extraction" || true)"
+          modules="$(grep -c 'semantic analyzer unavailable' "$RUNNER_TEMP/extraction" || true)"
+          printf '%s files missing, %s errors, %s warnings, %s files without their module\n' \
+            "$missing" "$errors" "$warnings" "$modules"
+          [ "$missing" -eq 0 ] && [ "$errors" -eq 0 ] && [ "$warnings" -le 10 ] && [ "$modules" -le 40 ]
+      # The action only warns when GitHub refuses the results or is slow to take them
+      # in, and then `findings` would read the alerts of an earlier scan.
+      - name: Refuse results that GitHub didn't take in
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SARIF: ${{ steps.scan.outputs.sarif-id }}
+        run: |
+          set -euo pipefail
+          status=missing
+          for attempt in 1 2 3 4 5 6 7 8 9 10; do
+            [ -n "$SARIF" ] || break
+            [ "$attempt" -eq 1 ] || sleep 15
+            status="$(gh api "repos/$GITHUB_REPOSITORY/code-scanning/sarifs/$SARIF" \
+              --jq .processing_status 2>/dev/null)" || status=unread
+            case "$status" in
+              complete) exit 0 ;;
+              failed) break ;;
+            esac
+          done
+          printf '::error::GitHub has not taken in the results of this scan\n'
+          exit 1
 
   # A scan with findings is green, so this job turns the run red. It stays red
-  # with each merge until the alert is closed. In test code an alert is a warning:
-  # nearly all of them are about made-up secrets.
+  # with each merge until the alert is closed. The Rust scan leaves test code out;
+  # an alert that CodeQL still places in test code is a warning.
   findings:
     needs: analyze
     runs-on: ubuntu-24.04
@@ -55,14 +116,8 @@ jobs:
       - name: Refuse a new alert outside the tests
         env:
           GH_TOKEN: ${{ github.token }}
-          # Outside the tests and open when this workflow came. Take a number out
-          # once its alert is closed.
-          KNOWN_ALERTS: ""
-          # The newest alert of that time. An older one in test code gives no warning,
-          # also when it opens again.
-          LAST_OLD_ALERT: "479"
-        # The log is public and an alert is not. So it names an alert's number alone,
-        # and no message of gh or jq.
+        # The log is public and an alert is not. So it names an alert's number, says
+        # whether it is in test code, and shows no message of gh or jq.
         run: |
           set -euo pipefail
           if ! gh api --paginate \
@@ -84,12 +139,9 @@ jobs:
           while read -r number in_test; do
             page="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/security/code-scanning/$number"
             if [ "$in_test" = true ]; then
-              [ "$number" -le "$LAST_OLD_ALERT" ] || printf '::warning::new alert %s in test code: %s\n' "$number" "$page"
+              printf '::warning::new alert %s in test code: %s\n' "$number" "$page"
               continue
             fi
-            case " $KNOWN_ALERTS " in
-              *" $number "*) continue ;;
-            esac
             new=$((new + 1))
             printf '::error::new alert %s: %s\n' "$number" "$page"
           done < "$RUNNER_TEMP/alerts"

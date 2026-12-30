@@ -7,7 +7,7 @@ use support::TempRepo;
 
 #[test]
 fn all_resolves_root_from_a_nested_working_directory() {
-    let repository = TempRepo::new();
+    let repository = TempRepo::with_git();
     repository.write("tracked.md", b"tracked\n");
     repository.commit_all();
     let nested = repository.path().join("nested/workdir");
@@ -243,7 +243,7 @@ fn skill_documentation_fails_closed_for_missing_symlinked_and_non_utf8_inputs() 
             "docs/skills.md: required documentation file is missing",
         ));
 
-    let symlinked = TempRepo::new();
+    let symlinked = TempRepo::with_git();
     symlinked.write("README-source.md", b"# source\n");
     fs::remove_file(symlinked.path().join("README.md")).expect("remove README");
     std::os::unix::fs::symlink("README-source.md", symlinked.path().join("README.md"))
@@ -636,7 +636,7 @@ fn git_push_refspec_requires_reasoned_test_only_suppressions() {
 
 #[test]
 fn literal_counts_covers_violations_fences_pragmas_and_untracked_markdown() {
-    let repository = TempRepo::new();
+    let repository = TempRepo::with_git();
     repository.write(
         "docs/policy.md",
         b"5 reviewers require a refresh.\n```markdown\n7 agents are fenced.\n```\n8 rows fixed by statute. <!-- lint-literal-counts: allow historical -->\n",
@@ -1086,7 +1086,7 @@ fn result_env_key_parity_skips_dynamic_or_non_result_env_writers() {
 fn tracked_symlink_fails_closed() {
     use std::os::unix::fs::symlink;
 
-    let repository = TempRepo::new();
+    let repository = TempRepo::with_git();
     repository.write("target.md", b"target\n");
     symlink("target.md", repository.path().join("link.md")).expect("fixture symlink");
     repository.commit_all();

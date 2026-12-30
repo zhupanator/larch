@@ -7,7 +7,7 @@ use std::{
 use clap::{Args, Subcommand, ValueEnum};
 
 use crate::{
-    GitCli, LintError, Repository, registered_rule_registry,
+    Git, GitCli, LintError, Repository, registered_rule_registry,
     runner::{ExitCode, render_error, render_findings, render_rule_list, render_warnings, run},
 };
 
@@ -156,18 +156,20 @@ enum CommandRegistryCommand {
 pub fn run_cli(arguments: LintArguments) -> ExitCode {
     let mut stdout = io::stdout().lock();
     let mut stderr = io::stderr().lock();
-    run_cli_with_io(arguments, None, &mut stdout, &mut stderr)
+    run_cli_with_io(arguments, None, &GitCli, &mut stdout, &mut stderr)
 }
 
 /// Run the lint domain with explicit process boundaries.
 ///
 /// This is public so integration tests can preserve per-command working
-/// directories without changing global process state.
+/// directories without changing global process state, and list a fixture's
+/// files without a Git repository.
 #[doc(hidden)]
 #[must_use]
 pub fn run_cli_with_io(
     arguments: LintArguments,
     current_dir: Option<&Path>,
+    git: &dyn Git,
     stdout: &mut impl Write,
     stderr: &mut impl Write,
 ) -> ExitCode {
@@ -186,6 +188,7 @@ pub fn run_cli_with_io(
         Command::All { timing_file } => execute_all(
             arguments.root.as_deref(),
             current_dir,
+            git,
             timing_file.as_deref(),
             stdout,
             stderr,
@@ -194,6 +197,7 @@ pub fn run_cli_with_io(
             &name,
             arguments.root.as_deref(),
             current_dir,
+            git,
             stdout,
             stderr,
         ),
@@ -201,6 +205,7 @@ pub fn run_cli_with_io(
             command,
             arguments.root.as_deref(),
             current_dir,
+            git,
             stdout,
             stderr,
         ),
@@ -211,10 +216,11 @@ fn execute_command_registry(
     command: CommandRegistryCommand,
     root: Option<&Path>,
     current_dir: Option<&Path>,
+    git: &dyn Git,
     stdout: &mut impl Write,
     stderr: &mut impl Write,
 ) -> ExitCode {
-    let repository = match discover_repository(root, current_dir, stderr) {
+    let repository = match discover_repository(root, current_dir, git, stderr) {
         Ok(repository) => repository,
         Err(exit) => return exit,
     };
@@ -250,11 +256,12 @@ fn write_command_output(output: &mut impl Write, value: &str) -> Result<(), Lint
 fn execute_all(
     root: Option<&Path>,
     current_dir: Option<&Path>,
+    git: &dyn Git,
     timing_file: Option<&Path>,
     stdout: &mut impl Write,
     stderr: &mut impl Write,
 ) -> ExitCode {
-    let repository = match discover_repository(root, current_dir, stderr) {
+    let repository = match discover_repository(root, current_dir, git, stderr) {
         Ok(repository) => repository,
         Err(exit) => return exit,
     };
@@ -279,6 +286,7 @@ fn execute_named(
     name: &str,
     root: Option<&Path>,
     current_dir: Option<&Path>,
+    git: &dyn Git,
     stdout: &mut impl Write,
     stderr: &mut impl Write,
 ) -> ExitCode {
@@ -289,7 +297,7 @@ fn execute_named(
     let Some(rule) = registry.get(name) else {
         return render_error(&LintError::new(format!("unknown rule: {name}")), stderr);
     };
-    let repository = match discover_repository(root, current_dir, stderr) {
+    let repository = match discover_repository(root, current_dir, git, stderr) {
         Ok(repository) => repository,
         Err(exit) => return exit,
     };
@@ -309,6 +317,7 @@ fn execute_named(
 fn discover_repository(
     root: Option<&Path>,
     current_dir: Option<&Path>,
+    git: &dyn Git,
     stderr: &mut impl Write,
 ) -> Result<Repository, ExitCode> {
     let start = match (root, current_dir) {
@@ -325,7 +334,7 @@ fn discover_repository(
             root.map_or_else(|| current_dir.clone(), |root| current_dir.join(root))
         }
     };
-    Repository::discover(&GitCli, &start).map_err(|error| render_error(&error, stderr))
+    Repository::discover(git, &start).map_err(|error| render_error(&error, stderr))
 }
 
 fn execute<'rule>(

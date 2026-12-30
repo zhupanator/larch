@@ -962,6 +962,8 @@ mod relocating_tests {
         let mut state = disk::read_state(&file).expect("state");
         "a/app!12".clone_into(&mut state.change);
         state.project_id = 7;
+        std::fs::remove_file(&file).expect("the fixture's own");
+        let file = file.with_file_name("forge.test_7.20261217T000000Z.999999999.json");
         disk::write_state(&file, &state).expect("write");
         let mut projects = std::mem::take(&mut forge.state().lift_projects);
         projects.get_mut("g/p").expect("project").id = 7;

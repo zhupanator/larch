@@ -16,7 +16,7 @@ use super::disk;
 use super::{
     ApprovalsLock, INTERRUPTED, LiftPlace, LiftSettings, LiftState, Outcome, PausedMr,
     RecordedSetting, ReportLine, RestoreWord, SettingRestore, Stop, cap, count_lift, first_note,
-    lifts_used, lock_line, restore_setting, state_path, window_left,
+    is_project_state, lifts_used, lock_line, restore_setting, state_path, window_left,
 };
 use crate::implement_epic::approvals::branch_matches;
 use crate::implement_epic::forge::{
@@ -204,13 +204,8 @@ impl Lifting<'_, '_> {
         }
     }
 
-    /// Post `body` on `!iid`, by the path that the project has at this moment.
-    /// When that can't be read, nothing is posted: it could reach another project.
     async fn note(&self, iid: u64, body: &str) {
-        if let Ok(project) = present_path(self.run.lift, &self.state).await {
-            let target = format!("{project}!{iid}");
-            let _ = self.run.forge.post_comment(&target, body).await;
-        }
+        let _ = self.run.lift.post_note(self.mr(iid), body).await;
     }
 
     /// Drop a paused MR's record after a refused cancel; when the state
@@ -518,7 +513,8 @@ impl Lifting<'_, '_> {
             self.lock = None;
         }
         let what = self.settled_as(&[Outcome::Restored, Outcome::Differs]);
-        if !what.is_empty() && !left {
+        // With no window opened, nothing was written, so nothing was put back.
+        if !what.is_empty() && !left && self.state.window_opened.is_some() {
             self.lines.push(ReportLine::Restored {
                 what,
                 seconds: self.state.seconds_lifted().unwrap_or(0),
@@ -634,8 +630,8 @@ impl Lifting<'_, '_> {
             head,
             &lifted,
         );
-        run.forge
-            .post_comment(&self.change, &note)
+        run.lift
+            .post_note(self.mr(self.iid), &note)
             .await
             .map_err(|failure| format!("the first note was refused: {failure}"))?;
         self.state.noted = true;
@@ -952,7 +948,7 @@ pub struct Restored {
 ///
 /// # Errors
 /// When the state file can't be read or records no MR, or another one than its
-/// `pr`, or when the recorded project can't be read.
+/// `pr`, or another project than its name, or when that project can't be read.
 pub async fn restore_state(run: &LiftRun<'_>, path: &Path) -> Result<Restored, String> {
     let state = disk::read_state(path)?;
     let already = Restored {
@@ -975,6 +971,13 @@ pub async fn restore_state(run: &LiftRun<'_>, path: &Path) -> Result<Restored, S
     let lock_path = place.lock(&run.settings.state_dir);
     if disk::live_holder(&lock_path, run.holds)?.is_some() {
         return Ok(under_way);
+    }
+    let name = path.file_name().and_then(|name| name.to_str());
+    if !name.is_some_and(|name| is_project_state(name, &state.host, state.project_id)) {
+        return Err(format!(
+            "{}: it records another project than its name",
+            path.display()
+        ));
     }
     if split_change(&state.change).is_none_or(|(_, iid)| iid != state.pr) {
         return Err(format!("{}: no MR is recorded", path.display()));
@@ -1005,6 +1008,13 @@ pub async fn restore_state(run: &LiftRun<'_>, path: &Path) -> Result<Restored, S
         merged_window: Vec::new(),
     };
     let left = lifting.restore().await;
+    // Also those that an earlier try settled so, and never told.
+    for setting in &lifting.state.settings {
+        let line = ReportLine::ChangedLeft(setting.name.clone());
+        if setting.outcome == Some(Outcome::ChangedLeft) && !lifting.lines.contains(&line) {
+            lifting.lines.push(line);
+        }
+    }
     if left {
         let paused: Vec<u64> = lifting
             .state
@@ -1076,10 +1086,6 @@ async fn restore_project(
     let under_way = |what: &Path| format!("a lift or a restore is under way: {}", what.display());
     let project = Some((host.as_str(), project_id));
     for path in disk::unrestored(dir, project)? {
-        let state = disk::read_state(&path)?;
-        if (state.host.as_str(), state.project_id) != (host.as_str(), project_id) {
-            return Err(format!("{}: it records another project", path.display()));
-        }
         let restored = restore_state(&run, &path).await?;
         lines.append(&mut texts(&restored.lines));
         match restored.word {

@@ -2821,6 +2821,13 @@ impl ApprovalLift for FakeRunForge {
         }))
     }
 
+    fn post_note<'a>(&'a self, mr: LiftMr, body: &'a str) -> RunFuture<'a, ()> {
+        Box::pin(async move {
+            let target = Self::lift_change(&self.state(), mr)?;
+            self.post_comment(&target, body).await.map(|_| ())
+        })
+    }
+
     fn mr_state(&self, mr: LiftMr) -> RunFuture<'_, ChangeState> {
         boxed(self.check("mr_state").and_then(|()| {
             let state = self.state();

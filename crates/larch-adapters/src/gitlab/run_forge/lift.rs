@@ -4,7 +4,9 @@
 //! 403 are denied, 405 and 406 rejected, anything else unclear. Also the
 //! lift's wall clock.
 
-use super::{GitLabRunForge, branch_names, failure, issue_parts, other, project as path_of};
+use super::{
+    GitLabRunForge, branch_names, failure, issue_parts, other, project as path_of, public_comment,
+};
 use larch_core::implement_epic::{
     forge::{
         ApprovalLift, ApprovalSetting, ApprovalWrite, AutoMerge, ChangeState, Failure, FailureKind,
@@ -187,6 +189,15 @@ impl GitLabRunForge<'_> {
             return Err(other(format!("project {wanted} is answered as {id}")));
         }
         Ok((host, path_of(&path)?.as_str().to_owned()))
+    }
+
+    async fn lift_note(&self, mr: LiftMr, body: &str) -> Result<(), Failure> {
+        let body = public_comment(body)?;
+        self.client
+            .create_merge_request_note_by_id(mr.project, mr.iid, &body, self.cancellation)
+            .await
+            .map(|_| ())
+            .map_err(|error| failure(&error))
     }
 
     async fn lift_mr_state(&self, mr: LiftMr) -> Result<ChangeState, Failure> {
@@ -439,6 +450,10 @@ impl ApprovalLift for GitLabRunForge<'_> {
         Box::pin(self.lift_project_by_id(id))
     }
 
+    fn post_note<'a>(&'a self, mr: LiftMr, body: &'a str) -> RunFuture<'a, ()> {
+        Box::pin(self.lift_note(mr, body))
+    }
+
     fn mr_state(&self, mr: LiftMr) -> RunFuture<'_, ChangeState> {
         Box::pin(self.lift_mr_state(mr))
     }
@@ -620,6 +635,10 @@ mod tests {
             ("POST", "/merge_requests/16/cancel_merge_when_pipeline_succeeds") => {
                 answer(422, &json!({"message": "422 Unprocessable"}))
             }
+            ("POST", "/merge_requests/12/notes") => answer(
+                201,
+                &json!({"id": 5, "body": "A note.", "author": {"id": 1, "username": "bot"}, "system": false, "created_at": "2027-01-15T08:00:05Z"}),
+            ),
             ("PUT" | "PATCH" | "POST", _) => answer(200, &json!({})),
             _ => answer(404, &json!({"message": "404 Not found"})),
         }
@@ -713,6 +732,7 @@ mod tests {
                 let written = forge.write_approval(mr(12), write).await;
                 written.expect(name);
             }
+            forge.post_note(mr(12), "A note.").await.expect("note");
         })
         .await;
         // The project is asked by its path once, and then goes by its id.
@@ -741,6 +761,11 @@ mod tests {
                     json!({"code_owner_approval_required": false}),
                 ),
                 ("POST", "/approvals", json!({"approvals_before_merge": 0})),
+                (
+                    "POST",
+                    "/merge_requests/12/notes",
+                    json!({"body": "A note."}),
+                ),
             ],
         );
     }

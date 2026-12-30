@@ -844,6 +844,8 @@ pub trait ApprovalLift: Send + Sync {
     fn project_key<'a>(&'a self, change: &'a str) -> RunFuture<'a, (String, u64)>;
     /// The host and the present path of the project with GitLab's numeric `id`.
     fn project_by_id(&self, id: u64) -> RunFuture<'_, (String, String)>;
+    /// Post a note on the MR, in the public form of every comment.
+    fn post_note<'a>(&'a self, mr: LiftMr, body: &'a str) -> RunFuture<'a, ()>;
     /// The MR's state.
     fn mr_state(&self, mr: LiftMr) -> RunFuture<'_, ChangeState>;
     /// Every approval setting of the MR's project, and the MR's own rules, each

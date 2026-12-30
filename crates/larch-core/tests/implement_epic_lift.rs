@@ -1000,15 +1000,12 @@ fn a_second_move_during_a_restore_changes_nothing_of_it() {
 }
 
 #[test]
-fn a_restore_that_can_not_place_its_project_still_restores_it_and_notes_nothing() {
+fn a_restore_after_a_move_in_the_window_reaches_nothing_at_the_old_path() {
     let world = world();
     let forge = Arc::clone(&world.forge);
-    // Within the window, where the lift knows the project's id.
     world.before("save_title", move || {
         move_and_reuse(&forge, "g/p", "g/new");
         forge.add_change(PR, "feature", &head());
-        let failing = &mut forge.state().failing;
-        failing.insert("project_by_id".to_owned());
     });
     let report = world.lift();
     assert!(!report.left_lifted, "{report:?}");
@@ -1017,6 +1014,7 @@ fn a_restore_that_can_not_place_its_project_still_restores_it_and_notes_nothing(
     assert_eq!(state.lift_projects["g/p"].settings[0].value, "0", "another project's");
     drop(state);
     assert_eq!(world.notes(PR), Vec::<String>::new());
+    assert_eq!(world.notes("g/new!12").len(), 2);
 }
 
 #[test]
@@ -1031,9 +1029,38 @@ fn a_landing_trusts_no_state_file_that_records_another_project() {
     let Recovery::Unknown { why, .. } = &recovery else {
         panic!("{recovery:?}");
     };
-    assert!(why.ends_with(": it records another project"), "{why}");
+    assert!(why.ends_with(": it records another project than its name"), "{why}");
+    // `approvals restore` neither.
+    let act = |run: &LiftRun<'_>| block_on(restore_state(run, &left));
+    let why = world.run_as(PID + 1, &nobody_holds, act).expect_err("another");
+    assert!(why.ends_with(": it records another project than its name"), "{why}");
     assert_eq!(world.calls().len(), calls);
     assert_eq!(world.unrestored(), [left]);
+}
+
+#[test]
+fn a_lift_that_wrote_nothing_tells_of_no_restore() {
+    let world = world();
+    world.forge.state().fail_times.insert("post_comment".to_owned(), 1);
+    let report = world.lift();
+    assert!(not_sent(&report) && !report.left_lifted, "{report:?}");
+    let told = lines(&report);
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].starts_with("lifted none\tthe first note was refused: "), "{told:?}");
+}
+
+#[test]
+fn a_later_restore_names_what_an_earlier_one_left_as_changed() {
+    let world = world();
+    world.add_other(13, "main");
+    let left = world.left_lifted();
+    world.project(|project| project.settings[0].value = "1".to_owned());
+    world.forge.state().fail_times.insert("read_auto_merge".to_owned(), 1);
+    let changed = ReportLine::ChangedLeft("rule Security".to_owned());
+    let (first, lines) = world.restore_later(&left);
+    assert!(first == RestoreWord::Left && lines.contains(&changed), "{lines:?}");
+    let (second, lines) = world.restore_later(&left);
+    assert_eq!((second, lines), (RestoreWord::ChangedLeft, vec![changed]));
 }
 
 #[test]

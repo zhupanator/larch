@@ -768,7 +768,7 @@ follows:
   small run. A job that no check needs,
   `rust-toolchain`, packs the toolchain once; the jobs above unpack it beside the
   test programs, or let rustup install it. `rust-full-doctests` compiles and runs the
-  doctests. On a pull request it starts from main's compile state of the
+  doctests. It starts from main's compile state of the
   integration tests, which has the same crates as libraries, when one is there. It
   uses the parallel front end, as the builds above do. A failed compilation is
   tried once more without both, a failed doctest never.
@@ -849,14 +849,19 @@ nothing and runs all of them, in the same shards, to show a fault of
 - A shard with failed tests uploads `failed-tests-<shard>` here too.
 - To see that it finds a fault, start it by hand on a branch that has one.
 
-The caches are still published by `main-cache-publication.yaml`.
+The caches are still published by `main-cache-publication.yaml`, and the compile
+state by `main-compile-state.yaml`.
 
 - Each commit has a concurrency group of its own, so the next merge cancels
   no run.
 - `build` compiles `larch` in the plain profile. The jobs that use it refuse it
   when it is missing, when its checksum differs, or when it is of another commit.
-- The builds of the test programs start from nothing here, not from
-  [main's compile state](linting.md), as in `Main from nothing`.
+- The builds of the test programs start from [main's compile state](linting.md), as
+  in a pull request, but only from one that was finished before this commit was
+  made, so of an earlier commit. Without one they start from nothing. That takes
+  about a minute longer. A run that is made again mostly has none, since the newest
+  state is then of its own commit or a later one.
+  `Main from nothing` never reads a state, and would show a fault of it.
 - The floor holds for the tests alone here. In a pull request the lines that the
   policy scan executes count too.
 - A job runs its later checks even when an earlier one failed, and a red shard

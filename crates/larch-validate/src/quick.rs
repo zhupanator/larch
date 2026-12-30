@@ -314,7 +314,9 @@ pub fn command(
 ) -> Result<(), String> {
     let place = Place::ask(host, queue, class)?;
     let logs = place.request.path("logs");
-    let shown = Shown::of(logs.join(format!("{}.log", step.name)));
+    let log = logs.join(format!("{}.log", step.name));
+    // Not before the turn: till then it says what it waits for.
+    let shown = RefCell::new(None);
     let Report {
         failures,
         end,
@@ -332,14 +334,18 @@ pub fn command(
             if !wanted() {
                 return Err("nobody waits for it any more".to_owned());
             }
-            place.has_turn()
+            let begins = place.has_turn()?;
+            if begins {
+                shown.replace(Some(Shown::of(log.clone())));
+            }
+            Ok(begins)
         },
     }
     .all(&[step.after(&[TURN])]);
     if left.is_none() {
         place.request.end("a quick run ended\n")?;
     }
-    shown.end(wanted);
+    drop(shown);
     let mut why: Vec<String> = failures
         .iter()
         .map(|failure| {

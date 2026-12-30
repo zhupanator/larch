@@ -206,9 +206,7 @@ pub fn run(
     if all_ended {
         request.end(&format!("{told}\n"))?;
     }
-    if let Some(shown) = shown {
-        shown.end(wanted);
-    }
+    drop(shown);
     if wrong.is_empty() {
         return Ok(told);
     }

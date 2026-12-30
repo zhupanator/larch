@@ -11,9 +11,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::thread::JoinHandle;
+use std::sync::mpsc::{Sender, channel};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use crate::children::{self, Seen};
@@ -68,49 +68,82 @@ pub enum End {
     Trouble(String),
 }
 
-/// Say it to who waits. `println!` would panic when they are gone and nobody reads any
-/// more, and then nothing would stop the programs of the run.
-pub fn tell(line: &str) {
-    let _ = writeln!(std::io::stdout(), "{line}");
+/// What the one thread that writes the output of a worker is given.
+enum Said {
+    Line(String),
+    /// What a program writes to this file, until the flag is set.
+    Log(PathBuf, Arc<AtomicBool>),
+    /// Sets the flag: all before it is written.
+    End(Arc<AtomicBool>),
 }
 
-/// Shows the output of a program, which goes to a file, while it runs. It has a thread of
-/// its own: a reader who takes nothing any more must not hold the queue up.
-pub struct Shown {
-    ended: Arc<AtomicBool>,
-    copies: JoinHandle<()>,
+/// A reader who takes nothing any more must not hold up a worker that has a turn, so
+/// another thread writes. When nobody reads, what is said is lost, and nothing else.
+fn say(what: Said) {
+    static WRITER: OnceLock<Sender<Said>> = OnceLock::new();
+    let writer = WRITER.get_or_init(|| {
+        let (writer, said) = channel();
+        std::thread::spawn(move || {
+            let mut out = std::io::stdout();
+            for one in said {
+                match one {
+                    Said::Line(line) => {
+                        let _ = writeln!(out, "{line}");
+                    }
+                    Said::Log(log, ended) => {
+                        let mut file = None;
+                        loop {
+                            // Asked first, so that what came before the end is copied.
+                            let last = ended.load(Ordering::Acquire);
+                            file = file.or_else(|| File::open(&log).ok());
+                            if let Some(file) = &mut file {
+                                let _ = std::io::copy(file, &mut out);
+                                let _ = out.flush();
+                            }
+                            if last {
+                                break;
+                            }
+                            std::thread::sleep(POLL);
+                        }
+                    }
+                    Said::End(written) => written.store(true, Ordering::Release),
+                }
+            }
+        });
+        writer
+    });
+    let _ = writer.send(what);
 }
+
+/// Say it to who waits.
+pub fn tell(line: &str) {
+    say(Said::Line(line.to_owned()));
+}
+
+/// Wait until all is written that was said, while anybody is there to read it. The run
+/// has given its turn away before.
+pub fn all_told(wanted: &dyn Fn() -> bool) {
+    let written = Arc::new(AtomicBool::new(false));
+    say(Said::End(Arc::clone(&written)));
+    while !written.load(Ordering::Acquire) && wanted() {
+        std::thread::sleep(POLL);
+    }
+}
+
+/// Shows what a program writes to a file, until this is dropped.
+pub struct Shown(Arc<AtomicBool>);
 
 impl Shown {
     pub fn of(log: PathBuf) -> Self {
         let ended = Arc::new(AtomicBool::new(false));
-        let told = Arc::clone(&ended);
-        let copies = std::thread::spawn(move || {
-            let mut file = None;
-            loop {
-                // Asked first, so that what came before the end is still copied.
-                let last = told.load(Ordering::Acquire);
-                file = file.or_else(|| File::open(&log).ok());
-                if let Some(file) = &mut file
-                    && std::io::copy(file, &mut std::io::stdout()).is_err()
-                {
-                    return;
-                }
-                if last {
-                    return;
-                }
-                std::thread::sleep(POLL);
-            }
-        });
-        Self { ended, copies }
+        say(Said::Log(log, Arc::clone(&ended)));
+        Self(ended)
     }
+}
 
-    /// Show the rest, while anybody is there to read it. The run has given its turn away.
-    pub fn end(self, wanted: &dyn Fn() -> bool) {
-        self.ended.store(true, Ordering::Release);
-        while !self.copies.is_finished() && wanted() {
-            std::thread::sleep(POLL);
-        }
+impl Drop for Shown {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
     }
 }
 

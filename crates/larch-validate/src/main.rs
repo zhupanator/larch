@@ -130,7 +130,10 @@ fn quick_worker(root: &Path, arguments: &[String]) -> Result<(), String> {
         answer_within: host::CALL,
     };
     let (queue, limit) = (open_queue()?, memory_limit_kib()?);
-    quick::run(&host, root, &queue, limit, options.tests, class, &asker())
+    let wanted = asker();
+    let ended = quick::run(&host, root, &queue, limit, options.tests, class, &wanted);
+    run::all_told(&wanted);
+    ended
 }
 
 /// The worker of `shared [--repair] [--asap] -- PROGRAM...`, in its own process group.
@@ -148,7 +151,10 @@ fn shared_worker(root: &Path, arguments: &[String]) -> Result<(), String> {
     };
     let (queue, limit) = (open_queue()?, memory_limit_kib()?);
     let step = Step::new("command", root, &argv).with_env(&host::kept());
-    quick::command(&host, &queue, limit, class, step, &asker())
+    let wanted = asker();
+    let ended = quick::command(&host, &queue, limit, class, step, &wanted);
+    run::all_told(&wanted);
+    ended
 }
 
 /// The worker of `heavy`, in its own process group.
@@ -176,8 +182,10 @@ fn heavy_worker(root: &Path, arguments: &[String]) -> Result<(), String> {
         shown,
         argv: &argv,
     };
-    let told = heavy::run(&host, &asker(), &open_queue()?, root, &one)?;
-    println!("{told}");
+    let wanted = asker();
+    let ended = heavy::run(&host, &wanted, &open_queue()?, root, &one);
+    run::all_told(&wanted);
+    println!("{}", ended?);
     Ok(())
 }
 

@@ -664,9 +664,9 @@ async fn read_workflow(
 
 /// The record with what GitHub says about the change that it waits for.
 async fn settle(forge: &dyn RepairForge, mut claim: Claim, me: &Me<'_>) -> Result<Claim, Failure> {
-    let (change, submitted) = match &claim.repair {
-        Repair::Waiting { change, .. } => (change.clone(), false),
-        Repair::Submitted { change } => (change.clone(), true),
+    let (change, submitted, taken) = match &claim.repair {
+        Repair::Waiting { change, taken } => (change.clone(), false, *taken),
+        Repair::Submitted { change } => (change.clone(), true, false),
         Repair::Working | Repair::Verifying { .. } => return Ok(claim),
     };
     let left = claim.owner.as_ref().is_none_or(|owner| {
@@ -687,6 +687,11 @@ async fn settle(forge: &dyn RepairForge, mut claim: Claim, me: &Me<'_>) -> Resul
                     taken: false,
                 };
             }
+        }
+        // Its new owner works on it, and has it reviewed again.
+        ChangeNow::Open { head } if taken && !left => {
+            let change = Change { head, ..change };
+            claim.repair = Repair::Waiting { change, taken };
         }
         // It isn't the reviewed change any more, so a new one is made.
         ChangeNow::Open { .. } | ChangeNow::Merged { .. } | ChangeNow::Closed => {

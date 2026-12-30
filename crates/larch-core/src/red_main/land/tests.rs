@@ -156,6 +156,15 @@ mod land_tests {
         let next = fake.enter(&b.at(2));
         assert_eq!(next.entry, Entry::Mine);
         assert_eq!(next.change().map(|change| change.number), Some(7));
+        // Its new owner pushes to it, and somebody else asks meanwhile.
+        fake.state(|state| state.change = Some(ChangeNow::Open { head: commit(71) }));
+        assert_eq!(fake.enter(&session("c").at(3)).entry, Entry::Claimed);
+        let own = fake.enter(&b.at(4));
+        assert_eq!(own.entry, Entry::Mine);
+        assert_eq!(own.change().map(|change| &*change.head), Some(&*commit(71)));
+        // Whoever takes it over then goes on with it.
+        let next = fake.enter(&session("c").at(4 + 60 * 60));
+        assert_eq!((next.entry, next.change()), (Entry::Mine, own.change()));
     }
 
     #[test]

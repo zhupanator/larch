@@ -6,7 +6,7 @@ use super::super::{
     checks::checked_round,
     handback::compiled,
     inputs,
-    rounds::{after_of, is_check},
+    rounds::{after_of, is_check, round_of_any},
 };
 use super::{
     Decision, Local, Step, UsageRow, answers, findings, list_round, reviewer_file, reviewer_round,
@@ -128,10 +128,8 @@ fn read_whole(
 fn left_open(step: &Step<'_>, reserved: &impl Fn(u32) -> Vec<String>) -> Vec<String> {
     let files = step.files;
     let list = |round: u32| files.get(&format!("findings-{round}.md"));
-    let rounds: BTreeSet<u32> = files
-        .keys()
-        .filter_map(|name| reviewer_round(name).or_else(|| list_round(name)))
-        .collect();
+    // A round only recorded, or only its calls, counts: its answers are missing.
+    let rounds: BTreeSet<u32> = files.keys().filter_map(|name| round_of_any(name)).collect();
     // As in a new session, for a step whose rounds nobody posted.
     if rounds.is_empty() {
         return vec!["unknown".to_owned()];
@@ -272,6 +270,8 @@ mod tests {
         assert_eq!(with(forged), ["1.1", "1.2", "round-2"]);
         let begun = ("findings-3-codex.md", "## 1. blocking: a third\n");
         assert_eq!(with(begun), ["1.1", "1.2", "round-3", "3.codex.1"]);
+        // Its call ended and its answer was never posted.
+        assert_eq!(with(("inputs-3.md", "")), ["1.1", "1.2", "round-3"]);
         let mut checked = whole.clone();
         check(&mut checked, &"b".repeat(40));
         assert_eq!(left(&checked), Vec::<String>::new());

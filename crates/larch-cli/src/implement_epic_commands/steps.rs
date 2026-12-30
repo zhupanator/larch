@@ -2682,30 +2682,39 @@ pub fn waiting_settle(args: &WaitingSettleArgs) -> Verb {
     Ok(Outcome::ok(vec![format!("settled {}", row.reference)]))
 }
 
-/// Refuse to settle `reference`, whose recorded answer accepts what merged of
-/// `step` (#10275), but as withdrawn and before it ended the step.
+/// Hold the question `row` to what `settle-merged` does with it (#10275):
+/// `accepts` says that its recorded answer accepts the merge. Whether it does.
+///
+/// # Errors
+/// Refuses it once its answer ended the step, whether or not this loop has the
+/// answer, and an acceptance that is not withdrawn: used up here, it would end
+/// nothing.
 fn keep_acceptance(
     run: &Run,
-    reference: &str,
-    step: &str,
+    row: &WaitingRow,
+    accepts: bool,
     withdrawn: Option<&str>,
-) -> Result<(), String> {
-    if withdrawn.is_none_or(|why| why.trim().is_empty()) {
-        return Err(format!(
-            "waiting-settle refused: {reference} accepts a merge no reviewer read: `settle-merged --step {step}` settles it, or --withdrawn <why> takes the question back"
-        ));
-    }
+) -> Result<bool, String> {
+    let reference = &row.reference;
+    let Some(step) = unreviewed::asks_of(&row.why) else {
+        return Ok(false);
+    };
     let table = run.table()?;
     let ended = table.get(step).is_some_and(|step| {
         let mut entries = unreviewed::all(&step.note);
-        entries.any(|entry| entry.question == reference)
+        entries.any(|entry| entry.question == *reference)
     });
     if ended {
         return Err(format!(
             "waiting-settle refused: {reference} already ended {step}: `settle-merged --step {step}` finishes it"
         ));
     }
-    Ok(())
+    if accepts && withdrawn.is_none_or(|why| why.trim().is_empty()) {
+        return Err(format!(
+            "waiting-settle refused: {reference} accepts a merge no reviewer read: `settle-merged --step {step}` settles it, or --withdrawn <why> takes the question back"
+        ));
+    }
+    Ok(accepts)
 }
 
 /// Protocol 2's `waiting-settle` (#9159): a question row's answer is the
@@ -2759,11 +2768,9 @@ pub fn settle_two(
                 "waiting-settle refused: the operator's answer to {reference} is not recorded; a question no longer asked is settled with --withdrawn <why>"
             ));
         }
-        // Used up here, the acceptance would end nothing (#10275).
         let accepts = answer.is_some_and(says_accept_unread);
-        let accepted = unreviewed::asks_of(&row.why).filter(|_| accepts);
-        if let Some(step) = accepted {
-            keep_acceptance(run, reference, step, withdrawn)?;
+        let accepted = keep_acceptance(run, &row, accepts, withdrawn)?;
+        if accepted {
             super::operator_answers::mark_withdrawn(run, &row)?;
         }
         if row.kind == WaitingKind::Person {
@@ -2775,7 +2782,7 @@ pub fn settle_two(
         let table = run.table()?;
         let has = |step: &str| table.get(step).is_some();
         let (row, mut logs) = waiting::settle_recorded(&mut rows, reference, answer, &now, &has)?;
-        if let Some(why) = withdrawn.filter(|_| answer.is_none() || accepted.is_some()) {
+        if let Some(why) = withdrawn.filter(|_| answer.is_none() || accepted) {
             let text = format!("{reference} withdrawn: {}", one_line(why));
             let step = logs.first().map_or("-", |log| log.step.as_str()).to_owned();
             logs.push(waiting::LogLine {

@@ -282,7 +282,10 @@ fn answered(
     let now = utc_now();
     let dir = loop_dir(run);
     let settle = |answer: Option<&str>, used: &dyn Fn() -> Result<(), String>| {
-        let Some(answer) = answer else {
+        // The entry of an ended step is its acceptance, also in a new loop,
+        // which has no record of the answer.
+        let entered = asked.is_none().then_some(ACCEPT_UNREAD);
+        let Some(answer) = answer.or(entered) else {
             return Ok(false);
         };
         if !says_accept_unread(answer) {

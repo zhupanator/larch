@@ -543,6 +543,13 @@ mod settling_merged_tests {
         change.base_commit = Some(sha('f'));
         drop(state);
         asks(&short("9cd"));
+        // The same at the very head that was read.
+        fixture.check(
+            &sha('d'),
+            "none",
+            "## 1. blocking: it loses a row (open after round 2)\nx\n",
+        );
+        asks(&short("9"));
         for round in [1, 2] {
             fs::remove_file(fixture.dir().join(Inputs::file(round))).expect("record");
         }
@@ -563,6 +570,10 @@ mod settling_merged_tests {
         assert_eq!(fixture.row("s1").state, StepState::Done);
         // As if it had stopped before the question left the list.
         fixture.run.save_waiting(&waiting).expect("waiting");
+        let late = steps::settle_two(&fixture.run, "q1", None, Some("late"), &Pace::fake(0));
+        assert!(late.expect_err("ended").contains("already ended s1"));
+        // Nor does it go in a new loop, which has no record of the answer.
+        fs::remove_file(fixture.looped.dir().join("answered.tsv")).expect("answers");
         let late = steps::settle_two(&fixture.run, "q1", None, Some("late"), &Pace::fake(0));
         assert!(late.expect_err("ended").contains("already ended s1"));
         forge.state().denied.remove("post_comment");

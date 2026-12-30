@@ -49,7 +49,7 @@ jobs:
         with:
           key: ${{ steps.main-cache-keys.outputs.rust-lint-deps }}
           fallback-key: ${{ steps.main-cache-keys.outputs.rust-lint-deps-fallback }}
-      # From nothing: no step here restores the compile state of main.
+      # No step here restores the compile state of main.
       - name: Check Rust formatting and run Clippy with warnings denied
         if: ${{ !cancelled() }}
         uses: ./.github/actions/rust-clippy

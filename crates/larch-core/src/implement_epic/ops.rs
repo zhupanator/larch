@@ -426,9 +426,9 @@ pub fn add_step(table: &mut StateTable, step: Step, first: bool) -> Result<(), S
     Ok(())
 }
 
-/// Whether work on `step` began, by its state or by what its row shows.
+/// Whether `step` has a PR, or work that was under review.
 fn has_work(step: &Step) -> bool {
-    step.state != StepState::Todo
+    !matches!(step.state, StepState::Todo | StepState::Doing)
         || !step.mr.is_empty()
         || !step.head.is_empty()
         || step.review != Review::None
@@ -437,8 +437,8 @@ fn has_work(step: &Step) -> bool {
 
 /// Set one column of a step.
 ///
-/// The state moves only through [`apply`]; a step with work changes its kind
-/// only to an issue step; an agreed step's PRs and heads are immutable; the
+/// The state moves only through [`apply`]; a step with a PR or a review
+/// changes its kind only to an issue step; an agreed step's PRs and heads are immutable; the
 /// first review's counts never go down without `force`.
 ///
 /// # Errors
@@ -467,7 +467,7 @@ pub fn set_field(
             let kind = StepKind::parse(value).ok_or("unknown kind")?;
             if kind != step.kind && kind != StepKind::Issue && has_work(step) {
                 return Err(format!(
-                    "`{name}` has work: it keeps its kind, or becomes an issue step"
+                    "`{name}` has a PR or a review: it keeps its kind, or becomes an issue step"
                 ));
             }
             step.kind = kind;
@@ -918,17 +918,20 @@ mod tests {
         }
     }
 
-    /// A step's kind is chosen before its work begins. After that it can only
-    /// become an issue step, which asks the most.
+    /// A step's kind is chosen before it has a PR or a review. After that it
+    /// can only become an issue step, which asks the most.
     #[test]
-    fn a_step_with_work_keeps_its_kind() {
-        let fresh = || StateTable::new(vec![Step::new("s", StepKind::Issue, Some("o/r#1"))]);
+    fn a_step_with_a_pr_or_a_review_keeps_its_kind() {
+        let fresh = || {
+            let mut step = Step::new("s", StepKind::Issue, Some("o/r#1"));
+            step.state = StepState::Doing;
+            StateTable::new(vec![step])
+        };
         for kind in ["skill", "person", "chore", "reformat"] {
             let mut table = fresh();
-            set_field(&mut table, "s", "kind", kind, false).expect("no work yet");
+            set_field(&mut table, "s", "kind", kind, false).expect("no PR yet");
             set_field(&mut table, "s", "kind", "issue", false).expect("and back");
-            let works: [&dyn Fn(&mut Step); 5] = [
-                &|step| step.state = StepState::Doing,
+            let works: [&dyn Fn(&mut Step); 4] = [
                 &|step| step.state = StepState::Review,
                 &|step| step.mr = vec!["o/r#10".to_owned()],
                 &|step| step.review = Review::Agreed,
@@ -939,7 +942,7 @@ mod tests {
                 work(&mut table.steps[0]);
                 let before = table.clone();
                 let refused = set_field(&mut table, "s", "kind", kind, true).expect_err(kind);
-                assert!(refused.contains("`s` has work"), "{refused}");
+                assert!(refused.contains("`s` has a PR or a review"), "{refused}");
                 assert_eq!(table, before);
                 set_field(&mut table, "s", "kind", "issue", false).expect("as it is");
                 table.steps[0].kind = StepKind::parse(kind).expect("kind");

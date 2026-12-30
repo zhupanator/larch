@@ -807,6 +807,7 @@ mod landing_v2_tests {
             for (waits, change) in [
                 ("", "s1"),
                 ("kind", "s1"),
+                ("issue", "s1"),
                 ("merge_after", "s2"),
                 ("blocked_by", "s2"),
             ] {
@@ -861,10 +862,10 @@ mod landing_v2_tests {
                 }
                 let mut table = landing.world.run.table().expect("table");
                 let changed = table.get_mut(change).expect("step");
-                if waits == "kind" {
-                    changed.kind = StepKind::Reformat;
-                } else {
-                    changed.state = StepState::Review;
+                match waits {
+                    "kind" => changed.kind = StepKind::Reformat,
+                    "issue" => changed.issue = Some(format!("{}#4", landing.project)),
+                    _ => changed.state = StepState::Review,
                 }
                 landing.world.run.save_table(&table).expect("table");
                 fs::remove_file(&lock).expect("let go");

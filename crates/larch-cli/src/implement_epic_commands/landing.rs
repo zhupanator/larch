@@ -1095,7 +1095,8 @@ struct Before {
 
 /// Whether the step read as `row` is `now` what the landing judged.
 fn unmoved(now: &Step, row: &Step) -> bool {
-    now.kind == row.kind && now.state == row.state && now.mr == row.mr && now.head == row.head
+    (now.kind == row.kind && now.issue == row.issue)
+        && (now.state == row.state && now.mr == row.mr && now.head == row.head)
 }
 
 /// Why the landing of the step read as `row` may not go on, by the table as

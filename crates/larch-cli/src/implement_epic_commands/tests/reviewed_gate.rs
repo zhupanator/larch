@@ -10,7 +10,7 @@ pub(in crate::implement_epic_commands::tests) mod reviewed_gate_tests {
         DecideArgs, Outcome, ReviewedArgs, StepArgs, StepOnlyArgs,
         deciding::decide,
         land_check::land_check,
-        landing::{land, record_landing},
+        landing::{land, land_given, record_landing},
         reviewing::reviewed,
         round_files::read_carried,
         steps,
@@ -186,6 +186,19 @@ pub(in crate::implement_epic_commands::tests) mod reviewed_gate_tests {
             })
         }
 
+        /// `land --prs … --heads …` of the step's PR.
+        fn land_given(&self) -> Vec<String> {
+            block_on(land_given(
+                self.world.dyn_forge(),
+                &self.world.pace,
+                &self.world.run,
+                &FakeWorkspace::default(),
+                "s1",
+                Some((vec![self.pr.clone()], vec![sha('a')])),
+            ))
+            .expect("land")
+        }
+
         /// `land --check` of the step's PR.
         fn check(&self) -> Vec<String> {
             block_on(land_check(
@@ -266,7 +279,12 @@ pub(in crate::implement_epic_commands::tests) mod reviewed_gate_tests {
                 assert!(checked[0].contains("no review of"), "{checked:?}");
                 reviewed_at(&gate.dir(), &sha('a'));
                 let checked = gate.check();
-                assert!(checked[0].starts_with("mergeable - "), "{checked:?}");
+                let passed = match kind {
+                    ForgeKind::GitHub => "mergeable - ",
+                    // The fixture has no merge request pipeline.
+                    ForgeKind::GitLab => "blocked pipeline missing ",
+                };
+                assert!(checked[0].starts_with(passed), "{checked:?}");
                 assert_eq!(
                     lines(gate.verb(&sha('a'), false)),
                     [format!("reviewed\ts1\t{READ}")]
@@ -274,15 +292,17 @@ pub(in crate::implement_epic_commands::tests) mod reviewed_gate_tests {
                 assert_eq!(gate.land().last().expect("a line"), "merged s1");
             }
             // A skill step's row holds its PRs' states, so its heads are given.
-            let gate = Gate::new(kind, StepState::Agreed, &sha('a'));
+            let gate = Gate::new(kind, StepState::Doing, &sha('a'));
             let mut table = gate.world.run.table().expect("table");
             let step = table.get_mut("s1").expect("s1");
             (step.kind, step.head) = (StepKind::Skill, vec!["open".to_owned()]);
             gate.world.run.save_table(&table).expect("table");
-            assert_eq!(gate.verb(&sha('a'), false).expect("blocked").code, 4);
-            let landed = gate.land();
+            assert!(gate.check()[0].contains("no review of"));
+            let landed = gate.land_given();
             let last = landed.last().expect("a line");
             assert!(last.starts_with("blocked no review of"), "{landed:?}");
+            reviewed_at(&gate.dir(), &sha('a'));
+            assert_eq!(gate.land_given().last().expect("a line"), "merged s1");
         }
     }
 

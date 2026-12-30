@@ -37,7 +37,7 @@ printf 'slot=%s|phase=%s|tool=%s|payload=%s|round=%s|artifact=%s|root=%s|site=%s
   "${CLAUDE_PLUGIN_ROOT:-}" "${LARCH_PANEL_SITE:-}" >> "$dir/launch-env.log"
 echo "CHILD_STDOUT=1"
 echo "stub launcher notice $name" >&2
-if [[ -f "$dir/SLOW-$name" ]]; then sleep 3; fi
+if [[ -f "$dir/SLOW-$name" ]]; then sleep "$(<"$dir/SLOW-$name")"; fi
 if [[ -f "$dir/FAIL-$name" ]]; then
   echo "launcher stub refused $name" >&2
   exit 7
@@ -94,6 +94,11 @@ impl Fixture {
 
     fn path(&self, name: &str) -> PathBuf {
         self.round.join(name)
+    }
+
+    /// Let the launch that writes `slot` take `seconds` longer.
+    fn slow(&self, slot: &str, seconds: &str) {
+        fs::write(self.path(&format!("SLOW-{slot}")), seconds).expect("write marker");
     }
 
     fn marker(&self, name: &str) {
@@ -922,7 +927,7 @@ fn straggler_cutoff_drops_the_slow_slot_once_the_half_mark_lands() {
     let prompt = fixture.path("prompt.txt");
     let fast = fixture.path("fast.txt");
     let slow = fixture.path("slow.txt");
-    fixture.marker("SLOW-slow.txt");
+    fixture.slow("slow.txt", "3");
     let manifest = fixture.manifest(&[
         row("fast", "codex", &fast, &prompt),
         row("slow", "cursor", &slow, &prompt),
@@ -964,7 +969,7 @@ fn a_single_slot_phase_never_arms_the_straggler_cutoff() {
     let fixture = Fixture::create();
     let prompt = fixture.path("prompt.txt");
     let slow = fixture.path("slow.txt");
-    fixture.marker("SLOW-slow.txt");
+    fixture.slow("slow.txt", "1");
     let manifest = fixture.manifest(&[row("slow", "codex", &slow, &prompt)]);
     let mut command = fixture.command();
     command.env("LARCH_REVIEWER_STRAGGLER_FLOOR_SECONDS", "0");

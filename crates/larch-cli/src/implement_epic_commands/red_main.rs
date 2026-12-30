@@ -17,7 +17,8 @@ use std::collections::BTreeMap;
 /// The projects whose repair the session gave up, one a line.
 const LEFT: &str = "red-main-left";
 /// How long a landing waits for a green default branch, and between two looks.
-const WAIT_SECONDS: i64 = 3000;
+/// The session waits for its landings, so it is short, and it lands again later.
+const WAIT_SECONDS: i64 = 600;
 const LOOK_SECONDS: u64 = 60;
 
 /// Put a `red-main <project> <answer> <issues>` line for each red default

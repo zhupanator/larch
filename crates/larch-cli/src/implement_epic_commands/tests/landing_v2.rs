@@ -1254,7 +1254,7 @@ mod landing_v2_tests {
 
     #[test]
     fn a_red_main_holds_the_merge_until_it_is_green_or_the_time_is_over() {
-        for (looks, want, seconds) in [(3, "merged s1", 180), (99, "blocked main is red ", 3000)] {
+        for (looks, want, seconds) in [(3, "merged s1", 180), (99, "blocked main is red ", 600)] {
             let landing = piped(ForgeKind::GitHub);
             let red = vec![8; looks].into();
             let project = landing.project.clone();

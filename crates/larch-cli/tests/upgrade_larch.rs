@@ -1121,7 +1121,7 @@ fn a_registry_that_fails_after_its_update_is_not_taken_for_empty() {
         assert!(!said.contains("plugin install larch"), "{flag}: {said}");
         let warned = warnings(&said);
         assert!(warned.iter().any(|line| line.contains("not a regular file")), "{flag}: {said}");
-        assert!(warned.iter().any(|line| line.contains("executable is not installed in")), "{flag}: {said}");
+        assert!(warned.iter().any(|line| line.contains("executable was not found")), "{flag}: {said}");
         assert_eq!(warned.len(), 4, "{said}");
         if flag == "damage_rows_after_update" {
             let named = "not readable in the plugin list";
@@ -1152,8 +1152,9 @@ fn an_install_for_the_home_directory_is_named_with_its_repair() {
 fn the_registry_of_another_account_is_upgraded_and_nothing_in_it_is_run() {
     for (state, warned) in [
         ("whole", ""),
-        ("no-executable", "larch's executable is not installed in "),
-        ("fail-late", "larch's executable is not installed in "),
+        ("no-executable", "larch's executable was not found as a regular file in "),
+        ("linked-executable", "larch's executable was not found as a regular file in "),
+        ("fail-late", "larch's executable was not found as a regular file in "),
         ("unmoved", "the update did not move it"),
         ("legacy", "its marketplace larch-local is not https://"),
     ] {
@@ -1168,6 +1169,11 @@ fn the_registry_of_another_account_is_upgraded_and_nothing_in_it_is_run() {
             // "unmoved" succeeds and leaves it.
             "no-executable" | "fail-late" | "unmoved" => {
                 fs::remove_file(root.join("bin/larch")).expect("not yet there");
+            }
+            "linked-executable" => {
+                let elsewhere = own.join("elsewhere");
+                fs::rename(root.join("bin/larch"), &elsewhere).expect("moved");
+                std::os::unix::fs::symlink(&elsewhere, root.join("bin/larch")).expect("link");
             }
             "legacy" => fs::write(own.join("legacy"), "").expect("legacy"),
             _ => {}
@@ -1211,7 +1217,7 @@ fn the_registry_of_another_account_is_upgraded_and_nothing_in_it_is_run() {
         for name in ["user", "project"] {
             assert_eq!(harness.other_version(Some(&own), name), version, "{state}");
         }
-        assert_eq!(root.join("bin/larch").exists(), ["whole", "legacy"].contains(&state), "{state}");
+        assert_eq!(root.join("bin/larch").exists(), ["whole", "legacy", "linked-executable"].contains(&state), "{state}");
         let log = fs::read_to_string(&harness.log).expect("log");
         assert!(!ran.exists(), "{state}: {said}");
         assert!(!log.contains("claude with another cache"), "{log}");

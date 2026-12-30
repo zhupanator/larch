@@ -9,6 +9,7 @@ use super::forge::{
     Mergeability, RebaseResult, Review, ReviewKind, RunForge, SquashPolicy,
 };
 use super::lift;
+use super::protocol;
 use super::settings::MergeMethod;
 use super::table::{StepKind, StepState, project_of};
 use super::timeline::is_full_sha;
@@ -747,7 +748,7 @@ pub fn check_given(
     prs: &[String],
     heads: &[String],
 ) -> Result<(), String> {
-    if protocol != 2 {
+    if !protocol::lands_given_heads(protocol) {
         return Err("--prs and --heads need a protocol-2 run; this run is protocol 1".to_owned());
     }
     if prs.is_empty() || heads.is_empty() {

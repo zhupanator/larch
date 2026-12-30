@@ -43,6 +43,7 @@ use larch_core::implement_epic::{
     last_line,
     lift::{self, left, lift_settings},
     ops::{Effect, Op, apply, write_heads},
+    protocol,
     reviewed::Verdict,
     scheduler,
     settings::{MergeMethod, Settings, limits},
@@ -2778,7 +2779,9 @@ async fn land_held(
         ));
         outcome = end;
     }
-    if let (2, Some(Landing::Conflict { pr, why })) = (table.protocol, &outcome) {
+    if protocol::logs_conflicts(table.protocol)
+        && let Some(Landing::Conflict { pr, why }) = &outcome
+    {
         let note = LandingNote::Conflict {
             pr: pr.clone(),
             why: why.clone(),

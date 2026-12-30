@@ -31,6 +31,7 @@ pub mod once;
 pub mod prices;
 
 use super::{
+    protocol,
     settings::ContextTiers,
     timeline::{Context, Tier},
 };
@@ -308,7 +309,7 @@ pub fn parse_transcript_as(text: &str, protocol: u8) -> Result<Transcript, Strin
 pub(crate) fn read_transcript(text: &str, protocol: u8) -> Transcript {
     let mut transcript = Transcript::default();
     let mut read = Read::default();
-    let two = protocol == 2;
+    let two = protocol::has_named_records(protocol);
     for line in text.lines().filter(|line| !line.trim().is_empty()) {
         let entry = serde_json::from_str::<Value>(line).ok();
         read.times.push(
@@ -832,7 +833,7 @@ pub fn read_agents_in(files: &[AgentFile], pricing: &Pricing, steps: &[String]) 
         1
     };
     for file in files {
-        if protocol == 2 && file.id == LOOP_AGENT {
+        if protocol::prices_driver_apart(protocol) && file.id == LOOP_AGENT {
             // Protocol 2 prices the loop driver by session interval
             // ([`driver`]); here its Agent calls alone are read.
             for tool_use in transcript_agent_calls(&file.transcript) {

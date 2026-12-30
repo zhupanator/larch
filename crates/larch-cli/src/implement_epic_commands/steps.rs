@@ -28,7 +28,7 @@ use larch_core::implement_epic::{
     limit,
     operator_answers::{answerable, says_accept_unread},
     ops::{ChildStatus, Effect, Op, add_step, apply, give_up, set_field},
-    reports, rounds, scheduler, settle as tally, skill_step, step_panel,
+    protocol, reports, rounds, scheduler, settle as tally, skill_step, step_panel,
     sync::NotChild,
     table::{
         MovedRow, StateTable, Step, StepKind, StepState, WaitingKind, WaitingRow, list, one_line,
@@ -990,7 +990,7 @@ fn step_brief(run: &Run, args: &BriefArgs, root: Option<&str>) -> Verb {
     }
     let root = root.ok_or_else(|| "CLAUDE_PLUGIN_ROOT is unset".to_owned())?;
     brief::check_root(root)?;
-    let template = template_text(&args.template, role, root)?;
+    let template = template_text(&args.template, role, root, run.protocol()?)?;
     let root = Some(root);
     let table = run.table()?;
     let step = super::advancing::ownable(run, named_step(&table, &args.step)?, role)?;
@@ -1142,8 +1142,13 @@ fn owner_values(
 ///
 /// # Errors
 /// Names a file that can't be read, and a root the brief cannot quote.
-fn template_text(template: &Path, role: brief::Role, root: &str) -> Result<String, String> {
-    let text = read_file(&owner_template(template, role))?;
+fn template_text(
+    template: &Path,
+    role: brief::Role,
+    root: &str,
+    protocol: u8,
+) -> Result<String, String> {
+    let text = read_file(&owner_template(template, role, protocol))?;
     Ok(brief::name_paths(
         role,
         &brief::fill_root(&text, root)?,
@@ -1152,16 +1157,17 @@ fn template_text(template: &Path, role: brief::Role, root: &str) -> Result<Strin
 }
 
 /// The template an owner's brief is filled from:
-/// `references/owner.md` gives way to its `references/v2/owner.md` (#9207).
+/// `references/owner.md` gives way to the protocol's own, `references/v2/owner.md`
+/// (#9207).
 /// #9212 removed version 58's `references/owner.md`, but a session brief
 /// filled before then still names it. Any other template is used as given.
-fn owner_template(template: &Path, role: brief::Role) -> PathBuf {
+fn owner_template(template: &Path, role: brief::Role, protocol: u8) -> PathBuf {
     let parent = template.parent();
     let shipped = template.file_name().is_some_and(|name| name == "owner.md")
         && parent
             .and_then(Path::file_name)
             .is_some_and(|name| name == "references");
-    let newer = parent.map(|parent| parent.join("v2/owner.md"));
+    let newer = parent.map(|parent| parent.join(protocol::briefs(protocol)).join("owner.md"));
     match newer {
         Some(newer) if role == brief::Role::Owner && shipped && newer.is_file() => newer,
         _ => template.to_path_buf(),

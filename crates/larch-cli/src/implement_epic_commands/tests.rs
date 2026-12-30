@@ -521,12 +521,12 @@ mod protocol_tests {
         fs::create_dir_all(references.join("v2")).expect("v2");
         fs::write(references.join("session.md"), "Session {{session}}.\n").expect("v1");
         assert_eq!(
-            session_template(root.path()),
+            session_template(root.path(), 2),
             Err("protocol 2 has no session brief in this larch".to_owned())
         );
         fs::write(references.join("v2/session.md"), "Session {{session}}.\n").expect("brief");
         assert_eq!(
-            session_template(root.path()),
+            session_template(root.path(), 2),
             Ok(references.join("v2/session.md"))
         );
     }

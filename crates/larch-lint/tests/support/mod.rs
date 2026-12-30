@@ -7,6 +7,7 @@ use std::{
 
 use assert_cmd::assert::Assert;
 use clap::Parser;
+use larch_lint::{Git, GitCli, LintError};
 use larch_test_support::{RunFolder, git, prepared};
 
 #[derive(Parser)]
@@ -47,6 +48,7 @@ impl LintTestCommand {
             Ok(cli) => larch_lint::run_cli_with_io(
                 cli.arguments,
                 Some(&self.current_dir),
+                git_of(&self.current_dir),
                 &mut stdout,
                 &mut stderr,
             )
@@ -78,19 +80,91 @@ fn exit_status(code: i32) -> ExitStatus {
     ExitStatus::from_raw(code as u32)
 }
 
-/// A copy of a repository without a commit, which has the fixture of all rules staged.
+/// The file at the top of a folder of [`TempRepo::new`] that keeps its last
+/// commit: the paths, each ended by NUL.
+const COMMITTED: &str = ".fixture-committed";
+
+/// Git for a folder of [`TempRepo::new`]: each file in it is one that Git lists,
+/// and those of the last commit are in the index. It knows no ignored files.
+/// `the_plain_listing_is_that_of_git` compares it with Git.
+struct PlainFiles;
+
+impl Git for PlainFiles {
+    fn repository_root(&self, cwd: &Path) -> Result<PathBuf, LintError> {
+        plain_root(cwd).ok_or_else(|| LintError::new("the fixture has no root"))
+    }
+
+    fn tracked_paths(&self, root: &Path) -> Result<Vec<u8>, LintError> {
+        Ok(files_below(root))
+    }
+
+    fn committed_paths(&self, root: &Path) -> Result<Vec<u8>, LintError> {
+        fs::read(root.join(COMMITTED)).map_err(|error| LintError::new(error.to_string()))
+    }
+}
+
+fn plain_root(cwd: &Path) -> Option<PathBuf> {
+    let real = |folder: &Path| folder.join(".git").exists();
+    let root = cwd
+        .ancestors()
+        .find(|folder| real(folder) || folder.join(COMMITTED).is_file())?;
+    (!real(root)).then(|| root.to_owned())
+}
+
+fn git_of(cwd: &Path) -> &'static dyn Git {
+    if plain_root(cwd).is_some() {
+        &PlainFiles
+    } else {
+        &GitCli
+    }
+}
+
+fn files_below(root: &Path) -> Vec<u8> {
+    let mut listed = Vec::new();
+    let mut folders = vec![root.to_owned()];
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(&folder).expect("read fixture folder") {
+            let entry = entry.expect("fixture entry");
+            let path = entry.path();
+            if entry.file_type().expect("fixture entry's kind").is_dir() {
+                folders.push(path);
+                continue;
+            }
+            let path = path.strip_prefix(root).expect("below the root");
+            if path != Path::new(COMMITTED) {
+                listed.extend_from_slice(path.as_os_str().as_encoded_bytes());
+                listed.push(0);
+            }
+        }
+    }
+    listed
+}
+
+/// A copy of a folder with the fixture of all rules staged and no commit.
 pub struct TempRepo {
     folder: RunFolder,
 }
 
 impl TempRepo {
+    /// For a test of what a rule says: the lint gets the files from
+    /// [`PlainFiles`], and no program of Git runs.
     pub fn new() -> Self {
+        let (folder, ()) = prepared("", |root| {
+            seed_tracked_tree(root);
+            commit_all(root, true);
+        });
+        Self { folder }
+    }
+
+    /// For a test of what Git decides: which folder is the root, and which files
+    /// it tracks, ignores or has in its index.
+    pub fn with_git() -> Self {
         let (folder, ()) = prepared("", |root| {
             git(root, &["init", "--quiet", "-b", "main"]);
             seed_tracked_tree(root);
             // The tree is staged and its objects are written, so `commit_all`
             // writes only what the test changed. There is no commit yet.
-            commit_all(root);
+            commit_all(root, false);
             git(root, &["update-ref", "-d", "refs/heads/main"]);
             fs::remove_dir_all(root.join(".git/logs")).expect("logs");
         });
@@ -106,7 +180,7 @@ impl TempRepo {
     }
 
     pub fn commit_all(&self) {
-        commit_all(self.path());
+        commit_all(self.path(), plain_root(self.path()).is_some());
     }
 
     pub fn command_from(cwd: impl Into<PathBuf>) -> LintTestCommand {
@@ -117,7 +191,11 @@ impl TempRepo {
     }
 }
 
-fn commit_all(root: &Path) {
+fn commit_all(root: &Path, plain: bool) {
+    if plain {
+        fs::write(root.join(COMMITTED), files_below(root)).expect("keep the commit");
+        return;
+    }
     git(root, &["add", "--all"]);
     let mut commit = vec!["-c", "user.email=fixture@example.invalid"];
     commit.extend(["-c", "user.name=Fixture"]);
@@ -315,5 +393,55 @@ fn copy_tree(root: &Path, source_dir: &Path, destination_prefix: &str) {
         }
         let contents = fs::read(entry.path()).expect("read seeded file");
         write(root, &format!("{destination_prefix}/{name}"), &contents);
+    }
+}
+
+/// The tests of the rules get their files from [`PlainFiles`], so it must say what
+/// Git says of the same files.
+#[test]
+fn the_plain_listing_is_that_of_git() {
+    let sorted = |listed: Result<Vec<u8>, LintError>| {
+        let listed = String::from_utf8(listed.expect("list the files")).expect("UTF-8 paths");
+        let mut paths: Vec<String> = listed.split_terminator('\0').map(Into::into).collect();
+        paths.sort();
+        paths
+    };
+    let [plain, real] = [
+        (TempRepo::new(), &PlainFiles as &dyn Git),
+        (TempRepo::with_git(), &GitCli),
+    ]
+    .map(|(repository, git)| {
+        let root = repository.path().canonicalize().expect("fixture root");
+        let mut seen = vec![
+            sorted(git.tracked_paths(&root)),
+            sorted(git.committed_paths(&root)),
+        ];
+        repository.write("docs/a b.md", b"committed\n");
+        repository.write("docs/gone.md", b"committed\n");
+        repository.commit_all();
+        fs::remove_file(root.join("docs/gone.md")).expect("remove a committed file");
+        repository.write(".hidden/new.md", b"untracked\n");
+        fs::create_dir(root.join("empty")).expect("empty folder");
+        std::os::unix::fs::symlink("docs", root.join("link")).expect("link to a folder");
+        assert_eq!(git.repository_root(&root.join("empty")), Ok(root.clone()));
+        // Git still lists the removed file, which `Repository` then leaves out.
+        let mut tracked = sorted(git.tracked_paths(&root));
+        tracked.retain(|path| path != "docs/gone.md");
+        seen.extend([tracked, sorted(git.committed_paths(&root))]);
+        seen
+    });
+    assert_eq!(plain, real);
+    for (paths, path, listed) in [
+        (2, "docs/a b.md", true),
+        (2, ".hidden/new.md", true),
+        (2, "link", true),
+        (3, "docs/gone.md", true),
+        (3, ".hidden/new.md", false),
+    ] {
+        assert_eq!(
+            real[paths].iter().any(|found| found == path),
+            listed,
+            "{path}"
+        );
     }
 }

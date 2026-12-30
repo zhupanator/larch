@@ -28,7 +28,8 @@ others; Apple has not confirmed it (#10207).
 
 - It takes its turn in the queue of `make validate`, so one heavy thing runs on
   the Mac at a time, over all clones and sessions. Without `CLEAN=1` it goes after
-  the validations, and after 30 minutes of waiting as one of them. See [the
+  the validations and quick runs, and after 30 minutes of waiting no later one goes
+  before it, but for the urgent ones. See [the
   order](validate.md#one-at-a-time).
 - It starts nothing when `fseventsd` has 200 MB of resident memory (RSS) or more,
   or 80 million context switches since it started, or can't be read. It says
@@ -46,9 +47,11 @@ others; Apple has not confirmed it (#10207).
 The limits stand in `crates/larch-validate/src/fsevents.rs`. They are guesses
 until the cost of our runs is measured.
 
-`make validate` and `make validate-quick` don't go through it. Both have a place in
-the same queue and a memory guard of their own. Never put `make validate-quick` or
-`make validate-wait` into `RUN`: they would wait for the run, and the run for them.
+`make validate` and `make validate-quick` don't go through it. Both have a place
+in the same queue and a memory guard of their own. A quick run of a branch from
+before that (#10357) knows no queue, and runs beside a heavy run. Never put
+`make validate-quick` or `make validate-wait` into `RUN`: they would wait for
+the run, and the run for them.
 
 ## Rules
 

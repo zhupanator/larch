@@ -13,7 +13,7 @@ use crate::children;
 use crate::git::Git;
 use crate::host::{Host, Step};
 use crate::pins::TEST_THREADS;
-use crate::queue::{Class, Queue, Request, Turn, try_lock, write_whole};
+use crate::queue::{Class, QUICK, Queue, Request, Turn, try_lock};
 use crate::run::{End, Failure, Report, Run, TURN};
 use crate::sets::{Mark, Tests, left_out, skipping};
 
@@ -134,9 +134,8 @@ impl<'a> Place<'a> {
     fn ask(host: &'a dyn Host, queue: &'a Queue, class: Class) -> Result<Self, String> {
         let _adding = queue.lock()?;
         let since = host.now();
-        let name = format!("quick-{}", std::process::id());
+        let name = format!("{QUICK}{}", std::process::id());
         let (request, alive) = queue.add(&name, class, since)?;
-        write_whole(&request.path("quick"), "")?;
         Ok(Self {
             host,
             queue,
@@ -155,16 +154,15 @@ impl<'a> Place<'a> {
     fn has_turn(&self) -> Result<bool, String> {
         let mut waits = self.waits.borrow_mut();
         let now = self.host.now();
-        if now < waits.look_at {
+        // The clock can be set back.
+        if (now + 1..=now + LOOK_S).contains(&waits.look_at) {
             return Ok(false);
         }
         waits.look_at = now + LOOK_S;
         match self.queue.turn(&self.request, now)? {
             Turn::Begun(_) => {
-                if !waits.told.is_empty() {
-                    let waited = now.saturating_sub(waits.since);
-                    println!("its turn has come after {waited} s");
-                }
+                let waited = now.saturating_sub(waits.since);
+                println!("its turn has come after {waited} s");
                 return Ok(true);
             }
             Turn::Ended => {
@@ -195,6 +193,7 @@ pub fn run(
     memory_limit_kib: u64,
     tests: Tests,
     class: Class,
+    wanted: &dyn Fn() -> bool,
 ) -> Result<(), String> {
     let git = Git::new(host, root);
     let changed = git.changed()?;
@@ -264,8 +263,13 @@ pub fn run(
         say: &|line| println!("{line}"),
         programs: &|_| Err("no step here lists test programs".to_owned().into()),
         places: TEST_THREADS,
-        goes_on: &|_| true,
-        has_turn: &|| place.as_ref().map_or(Ok(true), Place::has_turn),
+        goes_on: &|_| wanted(),
+        has_turn: &|| {
+            if !wanted() {
+                return Err("nobody waits for it any more".to_owned());
+            }
+            place.as_ref().map_or(Ok(true), Place::has_turn)
+        },
     };
     println!("logs: {}", directory.display());
     let Report {
@@ -306,7 +310,8 @@ fn wrong(failures: &[Failure], end: Option<End>, left: Option<String>) -> Vec<St
         })
         .collect();
     why.extend(end.map(|end| match end {
-        End::Memory { during, .. } | End::Cancelled { during } => {
+        End::Cancelled { during } => format!("nobody waits for it any more, during {during}"),
+        End::Memory { during, .. } => {
             format!("{during} was stopped to protect the machine, not for a fault of the code")
         }
         End::Trouble(why) => why,
@@ -438,13 +443,15 @@ fn compiled(root: &Path, affected: &BTreeSet<String>, left_out: &[Mark]) -> [Ste
 mod tests {
     use super::*;
     use crate::fake::{FakeHost, Home};
+    use std::rc::Rc;
 
     fn queue(root: &Path) -> Queue {
         Queue::open(root.join("state")).expect("queue")
     }
 
     fn go(host: &FakeHost, root: &Path) -> Result<(), String> {
-        run(host, root, &queue(root), 1, Tests::Mac, Class::Quick)
+        let queue = queue(root);
+        run(host, root, &queue, 1, Tests::Mac, Class::Quick, &|| true)
     }
 
     /// A clone in which larch-a is changed.
@@ -469,9 +476,40 @@ mod tests {
         assert!(matches!(queue.turn(&validation, 0), Ok(Turn::Begun(_))));
         host.lasting.replace(vec![("validate-linters", 9)]);
         host.appears.replace(Some((50, validation.path("status"))));
+        let (before, clock) = (host.take_answer(), Rc::clone(&host.clock));
+        let started = Rc::new(RefCell::new(Vec::new()));
+        let starts = Rc::clone(&started);
+        host.answers(move |line| {
+            for name in ["validate-linters", "cargo clippy", "--no-run"] {
+                if line.contains(name) {
+                    starts.borrow_mut().push((name, clock.get() >= 50));
+                }
+            }
+            before(line)
+        });
         assert_eq!(go(&host, root.path()), Ok(()));
-        assert!((50..60).contains(&host.clock.get()), "{}", host.clock.get());
-        assert!(host.was_asked("cargo clippy"));
+        let expected = [
+            ("validate-linters", false),
+            ("cargo clippy", true),
+            ("--no-run", true),
+        ];
+        assert_eq!(*started.borrow(), expected);
+        let requests = queue.requests().expect("requests");
+        assert!(requests[1].status().is_some(), "it has left the queue");
+    }
+
+    #[test]
+    fn a_run_that_nobody_waits_for_leaves_the_queue() {
+        let (root, host) = changed();
+        let queue = queue(root.path());
+        let (validation, _alive) = queue.add("x", Class::Validation, 0).expect("request");
+        assert!(matches!(queue.turn(&validation, 0), Ok(Turn::Begun(_))));
+        let clock = Rc::clone(&host.clock);
+        let wanted = move || clock.get() < 30;
+        let mac = Tests::Mac;
+        let why = run(&host, root.path(), &queue, 1, mac, Class::Quick, &wanted);
+        assert!(why.expect_err("no run").contains("nobody waits"));
+        assert!(host.clock.get() < 40 && !host.was_asked("cargo clippy"));
         let requests = queue.requests().expect("requests");
         assert!(requests[1].status().is_some(), "it has left the queue");
     }
@@ -664,6 +702,8 @@ mod tests {
         assert!(!host.was_asked("validate-linters"));
         drop(first);
         assert_eq!(go(&host, root.path()), Ok(()));
+        let requests = queue(root.path()).requests().expect("requests");
+        assert!(requests.is_empty(), "it had nothing to compile");
     }
 
     #[test]

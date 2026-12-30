@@ -318,12 +318,15 @@ class the order asked:
   passes nobody. So never do two run at once.
 - The quick run of a clone from before quick runs had turns knows no queue. It runs
   beside whatever has begun, and slows it. Merge `main` into such a branch.
+- A clone that has the classes but no turns for quick runs takes one for a
+  validation.
 
 `make validate-quick` stays in the foreground. Its linters run while it waits, and a
 failed one ends it, so that it leaves the queue. It says `waiting for its turn as a
 quick run, 2 before it: ...` when that changes and once a minute, and `its turn has
-come after 95 s` before it compiles. A caller with a time limit counts from there. An
-ended or killed quick run has left the queue at once. Never start one inside `RUN` of
+come after 95 s` before it compiles. A caller with a time limit counts from there. When
+the command is ended or killed, its worker stops what it started and leaves the queue
+within seconds. A run with nothing to compile takes no place. Never start one inside `RUN` of
 `make heavy`: each would wait for the other.
 
 Equal requests are joined: the same commit, remote, contract, tests and number of
@@ -344,7 +347,8 @@ minutes is stopped with what it started and fails the request, so it can't hold
 the queue.
 
 Each request keeps its progress and logs in a directory of its own. The last 20
-to end are kept, however many wait.
+to end are kept, however many wait. Those of quick runs go first: their logs are in
+the clone, in `target/validate/quick`.
 
 ## Protecting the Mac
 

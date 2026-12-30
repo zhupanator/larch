@@ -2,7 +2,8 @@
 //! class first, and within a class in the order they were asked. Quick runs share a
 //! turn.
 //!
-//! `~/.cache/larch-validate/requests/<number>-<identity>/` is one request:
+//! `~/.cache/larch-validate/requests/<number>-<identity>/` is one request. The identity
+//! of a quick run begins with `QUICK`.
 //!
 //! - `alive`: locked by the request's worker for its whole life. The system
 //!   frees the lock when the worker ends in any way, so no pid is ever trusted.
@@ -12,7 +13,6 @@
 //! - `wanted`: the identity it has now, if its asker went on to a later commit.
 //! - `class`: its `Class` as a number, and when it was asked. A request without it is
 //!   of an older larch-validate, which starts once every one asked before has ended.
-//! - `quick`: it is a quick run, whatever its class.
 //! - `began`: its turn has come, so its commit stays.
 //! - `progress`, `logs/`, `children`, `deadlines/`, `keep/`: see their writers.
 
@@ -32,6 +32,9 @@ pub const HEAVY_WAITS_S: u64 = 1800;
 /// So many quick runs share a turn. Four at once took 190 s on 2026-12-29, and one
 /// after the other 312 s.
 const QUICK_TOGETHER: usize = 4;
+
+/// Begins the identity of a quick run, whatever its class.
+pub const QUICK: &str = "quick-";
 
 /// What a request is for, the most urgent first. `docs/validate.md` says who may
 /// ask for which.
@@ -56,15 +59,15 @@ impl Class {
     ];
 
     /// The number in the file `class`. A larch-validate from before the quick runs had
-    /// turns knows 1 to 5, so these keep their meaning.
+    /// turns knows 1 to 5. For it a quick run is a validation: with a number that it
+    /// doesn't know, it and a quick run could each wait for the other.
     const fn number(self) -> u8 {
         match self {
             Self::Repair => 1,
             Self::CleanUp => 2,
             Self::Urgent => 3,
-            Self::Validation => 4,
+            Self::Quick | Self::Validation => 4,
             Self::Heavy => 5,
-            Self::Quick => 6,
         }
     }
 
@@ -192,12 +195,19 @@ impl Request {
                 .all(|one| fs::read_to_string(one).is_ok_and(|text| text == asker))
     }
 
+    fn is_quick(&self) -> bool {
+        self.identity.starts_with(QUICK)
+    }
+
     /// Its class, and when it was asked.
     fn class(&self) -> Option<(Class, u64)> {
         let text = fs::read_to_string(self.path("class")).ok()?;
         let (number, asked) = text.split_once(' ')?;
         let number: u8 = number.parse().ok()?;
-        let class = Class::EACH.into_iter().find(|one| one.number() == number)?;
+        let class = match Class::EACH.into_iter().find(|one| one.number() == number)? {
+            Class::Quick if !self.is_quick() => Class::Validation,
+            class => class,
+        };
         Some((class, asked.parse().ok()?))
     }
 
@@ -269,7 +279,7 @@ impl Queue {
                 continue;
             }
             // A quick run has told its result, and its logs are in its clone.
-            if old.path("quick").exists() {
+            if old.is_quick() {
                 let _ = fs::remove_dir_all(&old.directory);
             } else {
                 // The result is the last file that a request gets in its directory.
@@ -388,12 +398,11 @@ impl Queue {
         line.sort_by_key(|(place, ..)| *place);
         let mine = line.iter().position(|(_, one, _)| *one == me);
         let before = &line[..mine.ok_or("the worker does not hold its lock")?];
-        let is_quick = |one: &Request| one.path("quick").exists();
-        let shares = is_quick(&me)
+        let shares = me.is_quick()
             && before.len() < QUICK_TOGETHER
             && before
                 .iter()
-                .all(|((waits, ..), one, _)| !waits && is_quick(one));
+                .all(|((waits, ..), one, _)| !waits && one.is_quick());
         if before.is_empty() || shares {
             write_whole(&me.path("began"), "")?;
             return Ok(Turn::Begun(me.identity));
@@ -427,10 +436,12 @@ mod tests {
         queue.turn(request, now) == Ok(Turn::Begun("x".to_owned()))
     }
 
+    fn began(queue: &Queue, run: &Request, now: u64) -> bool {
+        queue.turn(run, now) == Ok(Turn::Begun("quick-1".to_owned()))
+    }
+
     fn quick(queue: &Queue, class: Class, now: u64) -> (Request, File) {
-        let (request, alive) = add(queue, class, now);
-        fs::write(request.path("quick"), "").expect("a quick run");
-        (request, alive)
+        queue.add("quick-1", class, now).expect("a request")
     }
 
     #[test]
@@ -453,7 +464,7 @@ mod tests {
             let _ = queue.turn(run, 0);
         }
         for (run, _) in &runs {
-            assert!(begins(&queue, run, 0));
+            assert!(began(&queue, run, 0));
         }
         let (fifth, _fifth_alive) = quick(&queue, Class::Repair, 0);
         let (repair, _repair_alive) = add(&queue, Class::Repair, 0);
@@ -462,19 +473,19 @@ mod tests {
         }
         runs[1].0.end("PASS\n").expect("end");
         assert!(waits(&queue, &repair, 0), "three run");
-        assert!(begins(&queue, &fifth, 0));
+        assert!(began(&queue, &fifth, 0));
     }
 
     #[test]
     fn a_stream_of_quick_runs_holds_no_validation_back_for_long() {
         let (_home, queue) = queue();
         let (running, _running_alive) = quick(&queue, Class::Quick, 0);
-        assert!(begins(&queue, &running, 0));
+        assert!(began(&queue, &running, 0));
         let (heavy, _heavy_alive) = add(&queue, Class::Heavy, 0);
         let (validation, _alive) = add(&queue, Class::Validation, 0);
         let (early, _early_alive) = quick(&queue, Class::Quick, 9);
         let (late, _late_alive) = quick(&queue, Class::Quick, 9);
-        assert!(begins(&queue, &early, VALIDATION_WAITS_S - 1));
+        assert!(began(&queue, &early, VALIDATION_WAITS_S - 1));
         assert!(waits(&queue, &late, VALIDATION_WAITS_S));
         running.end("PASS\n").expect("end");
         early.end("PASS\n").expect("end");
@@ -484,6 +495,20 @@ mod tests {
         );
         assert!(waits(&queue, &heavy, HEAVY_WAITS_S - 1));
         assert!(begins(&queue, &validation, HEAVY_WAITS_S - 1));
+    }
+
+    /// What a larch-validate that knows no quick runs reads is a validation. With a
+    /// number that it doesn't know, its urgent request and a quick run would wait for
+    /// each other.
+    #[test]
+    fn a_quick_run_is_a_validation_for_those_who_know_no_quick_runs() {
+        let (_home, queue) = queue();
+        let (run, _alive) = quick(&queue, Class::Quick, 7);
+        let text = fs::read_to_string(run.path("class")).expect("its class");
+        assert_eq!(text, "4 7");
+        assert_eq!(run.class(), Some((Class::Quick, 7)));
+        let (other, _other_alive) = add(&queue, Class::Validation, 7);
+        assert_eq!(other.class(), Some((Class::Validation, 7)));
     }
 
     /// Many agents ask for quick runs, and nobody reads their results here.
@@ -544,7 +569,10 @@ mod tests {
         let mut waiting: Vec<_> = Class::EACH
             .into_iter()
             .rev()
-            .map(|class| add(&queue, class, 0))
+            .map(|class| match class {
+                Class::Quick => quick(&queue, class, 0),
+                _ => add(&queue, class, 0),
+            })
             .collect();
         for (request, _) in &waiting {
             assert!(waits(&queue, request, 0));
@@ -559,7 +587,7 @@ mod tests {
             for (other, _) in &waiting {
                 assert!(waits(&queue, other, 0));
             }
-            assert!(begins(&queue, &next, 0));
+            assert!(matches!(queue.turn(&next, 0), Ok(Turn::Begun(_))));
             for (other, _) in &waiting {
                 assert!(waits(&queue, other, 0), "it runs");
             }

@@ -96,6 +96,14 @@ pub fn draft(args: &DraftArgs) -> Verb {
             step.decided_alone.get_or_insert(0);
         }
         let lock = StateLock::take(&run, "draft")?;
+        // Its work is no draft's, and the old rows would undo it.
+        let accepted = |step: &&Step| unreviewed::of(step).next().is_some();
+        if let Some(step) = run.kept_table()?.steps.iter().find(accepted) {
+            return Err(format!(
+                "draft refused: the operator accepted the merge of `{}`: nothing drafted",
+                step.name
+            ));
+        }
         run.save_table(&table)?;
         drop(lock);
         if no_skill_steps {
@@ -329,7 +337,7 @@ pub(super) fn step_local(
         let rows = run.waiting()?;
         for entry in unreviewed::of(named_step(&table, name)?) {
             let asks = |row: &WaitingRow| {
-                row.reference == entry.question && unreviewed::asks_of(&row.why) == Some(name)
+                row.reference == entry.question && unreviewed::asked(row) == Some(name)
             };
             if rows.iter().any(asks) {
                 return Err(format!(
@@ -2710,7 +2718,7 @@ fn keep_acceptance(
     withdrawn: Option<&str>,
 ) -> Result<bool, String> {
     let reference = &row.reference;
-    let Some(step) = unreviewed::asks_of(&row.why) else {
+    let Some(step) = unreviewed::asked(row) else {
         return Ok(false);
     };
     let table = run.table()?;

@@ -24,7 +24,7 @@ use larch_core::implement_epic::{
     operator_answers::{ACCEPT_UNREAD, says_accept_unread},
     ops::{Op, add, apply, remove, settled_effect},
     reviewed::{LastReading, Verdict},
-    table::{Step, StepKind, StepState, WaitingKind, WaitingRow, project_of},
+    table::{Step, StepKind, StepState, WaitingRow, project_of},
     timeline::is_full_sha,
     unreviewed::{self, Facts, Merge},
     utc_now,
@@ -59,7 +59,7 @@ pub fn settle_at(run: &Run, name: &str, pace: &Pace) -> Verb {
         let rows = run.waiting()?;
         let left = rows
             .iter()
-            .find(|row| row.reference == reference && unreviewed::asks_of(&row.why) == Some(name));
+            .find(|row| row.reference == reference && unreviewed::asked(row) == Some(name));
         if let Some(row) = left {
             answered(run, name, row, None, pace)?;
         }
@@ -251,10 +251,7 @@ fn ask(
     };
     lines.push(format!("waiting {} {verb}", row.reference));
     for other in run.waiting()? {
-        if other.kind == WaitingKind::Question
-            && other.reference != row.reference
-            && unreviewed::asks_of(&other.why) == Some(name)
-        {
+        if other.reference != row.reference && unreviewed::asked(&other) == Some(name) {
             lines.push(format!(
                 "stale {}: it asks about {name} as it was; take it back with `waiting-settle --withdrawn <why>`",
                 other.reference

@@ -9,7 +9,7 @@ use super::{
     elsewhere::{self, Elsewhere, Standing},
     lift::{note_parts, note_without, with_note},
     operator_answers::ACCEPT_UNREAD,
-    table::{Review, StateTable, Step, one_line},
+    table::{Review, StateTable, Step, WaitingKind, WaitingRow, one_line},
     timeline::is_full_sha,
     waiting::question_number,
 };
@@ -135,6 +135,14 @@ pub fn asks_of(question: &str) -> Option<&str> {
         .strip_prefix(' ')?
         .split_once(": ")?;
     (!step.contains(' ')).then_some(step)
+}
+
+/// The step whose merge the listed `row` asks about: only a question does.
+#[must_use]
+pub fn asked(row: &WaitingRow) -> Option<&str> {
+    (row.kind == WaitingKind::Question)
+        .then(|| asks_of(&row.why))
+        .flatten()
 }
 
 /// One PR's merge as the operator accepted it.

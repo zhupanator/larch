@@ -2251,6 +2251,18 @@ impl Run {
         self.save_table_whole(&table)
     }
 
+    /// The state as `state.tsv` has it, empty when there is none yet.
+    ///
+    /// # Errors
+    /// Refuses a malformed table, or one that is there but can't be read.
+    fn kept_table(&self) -> Result<StateTable, String> {
+        let text = self.read_kept("state.tsv")?;
+        if text.is_empty() {
+            return Ok(StateTable::default());
+        }
+        StateTable::parse_for(&text, self.protocol()?)
+    }
+
     /// Give each step the merges accepted without a review (#10275) that its
     /// saved row has, and no other: a note is free text that many commands
     /// write, and only [`Self::save_accepting`] adds one.
@@ -2259,12 +2271,7 @@ impl Run {
     /// Refuses a table without a step that has one, and a saved table that
     /// can't be read: nothing is lost by a write.
     fn keep_accepted(&self, table: &mut StateTable) -> Result<(), String> {
-        let text = self.read_kept("state.tsv")?;
-        let saved = if text.is_empty() {
-            StateTable::default()
-        } else {
-            StateTable::parse_for(&text, self.protocol()?)?
-        };
+        let saved = self.kept_table()?;
         let accepted = |step: &&Step| unreviewed::of(step).next().is_some();
         for step in saved.steps.iter().filter(accepted) {
             if table.get(&step.name).is_none() {

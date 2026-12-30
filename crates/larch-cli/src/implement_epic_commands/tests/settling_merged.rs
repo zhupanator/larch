@@ -8,9 +8,9 @@ mod settling_merged_tests {
         names, reviewed_at,
     };
     use crate::implement_epic_commands::{
-        CleanArgs, FileArgs, Outcome, ReviewedArgs, Run, StepArgs, StepOnlyArgs, binding::Pace,
-        checkpoint, cleaning, looping::record_answer_from, programs::set_test_programs,
-        reviewing::reviewed, settling_merged::settle_at, steps,
+        CleanArgs, DraftArgs, FileArgs, Outcome, ReviewedArgs, Run, StepArgs, StepOnlyArgs,
+        binding::Pace, checkpoint, cleaning, looping::record_answer_from,
+        programs::set_test_programs, reviewing::reviewed, settling_merged::settle_at, steps,
     };
     use larch_core::implement_epic::{
         blocks, checks,
@@ -18,7 +18,7 @@ mod settling_merged_tests {
         inputs::{Inputs, PrInput, SORTING, ended_call},
         origins::Input,
         rounds::compose_protocol_two_comment,
-        table::{Review, StateTable, Step, StepKind, StepState},
+        table::{Review, StateTable, Step, StepKind, StepState, WaitingKind},
         unreviewed,
     };
     use larch_test_support::{RecordedGit, git, prepared};
@@ -595,12 +595,52 @@ mod settling_merged_tests {
         let log = fs::read_to_string(fixture.dir().join("log.md")).expect("log");
         assert_eq!(log.matches("answer: q1").count(), 1, "{log}");
         assert_eq!(log.matches("Not reviewed:").count(), 1, "{log}");
-        // A question of another kind that has the number now is not this one.
-        let mut other = waiting;
-        other[0].why = "which one?".to_owned();
-        fixture.run.save_waiting(&other).expect("waiting");
-        let dropped = fixture.op("drop", None).expect_err("done");
-        assert!(!dropped.contains("still listed"), "{dropped}");
+        // Neither another question that has the number now nor a person's row
+        // that says the same is this question.
+        let mut question = waiting.clone();
+        question[0].why = "which one?".to_owned();
+        let mut person = waiting;
+        person[0].kind = WaitingKind::Person;
+        for other in [question, person] {
+            fixture.run.save_waiting(&other).expect("waiting");
+            let dropped = fixture.op("drop", None).expect_err("done");
+            assert!(!dropped.contains("still listed"), "{dropped}");
+            lines(fixture.settle());
+            assert_eq!(fixture.run.waiting().expect("waiting"), other);
+        }
+    }
+
+    /// The first draft, given again before a checkpoint, would put the old
+    /// verdict back: it is refused, and what the operator accepted stays.
+    #[test]
+    fn no_draft_replaces_an_accepted_merge() {
+        let fixture = Fixture::new(ForgeKind::GitHub);
+        let mut table = fixture.run.table().expect("table");
+        let step = table.get_mut("s1").expect("s1");
+        (step.state, step.review) = (StepState::Agreed, Review::Agreed);
+        let file = fixture.run.dir.join("draft.tsv");
+        fs::write(&file, table.render_for(2)).expect("draft");
+        let draft = || {
+            steps::draft(&DraftArgs {
+                run: fixture.run.dir.clone(),
+                file: file.clone(),
+                no_skill_steps: true,
+            })
+        };
+        let drafted = lines(draft());
+        assert!(
+            drafted.iter().any(|line| line.starts_with("draft 2 ")),
+            "{drafted:?}"
+        );
+        fixture.op("review", None).expect("review");
+        lines(fixture.settle());
+        fixture.answer("q1", YES);
+        lines(fixture.settle());
+        let state = fixture.run.dir.join("state.tsv");
+        let saved = fs::read(&state).expect("state");
+        let refused = draft().expect_err("accepted");
+        assert!(refused.contains("accepted the merge of `s1`"), "{refused}");
+        assert_eq!(fs::read(&state).expect("state"), saved);
     }
 
     /// Nobody accepted a merge but by the settlement: no other command saves
@@ -660,7 +700,8 @@ mod settling_merged_tests {
         fixture.run.save_table(&table).expect_err("not read");
         assert_eq!(fs::read(&state).expect("state"), broken);
         let log = fs::read_to_string(fixture.dir().join("log.md")).unwrap_or_default();
-        assert!(!log.contains("answer: q1:"), "{log}");
+        assert!(log.contains("answer: q1 holds s1"), "{log}");
+        assert!(!log.contains("answer: q1 holds s1: "), "{log}");
     }
 
     /// The issue closes with the last step that shares it, `clean` takes the

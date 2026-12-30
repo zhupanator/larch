@@ -125,8 +125,8 @@ pub fn write_whole(path: &Path, text: &str) -> Result<(), String> {
         .map_err(|error| format!("{}: {error}", path.display()))
 }
 
-/// The larch-validate of the later commit that a request is for now, in its
-/// directory. The one in the clone can be built anew before the turn comes.
+/// The larch-validate of the commit that a request is for, in its directory. The one
+/// in the clone can be built anew before the turn comes.
 pub fn program_of(identity: &str) -> String {
     format!("larch-validate-{identity}")
 }
@@ -177,11 +177,6 @@ impl Request {
             directory,
             identity,
         })
-    }
-
-    pub fn number(&self) -> Option<u64> {
-        let name = self.directory.file_name()?.to_str()?;
-        name.split('-').next()?.parse().ok()
     }
 
     pub fn path(&self, name: &str) -> PathBuf {
@@ -283,29 +278,22 @@ impl Queue {
         Ok(None)
     }
 
-    /// Whether a validation of `clone` waits or runs.
+    /// Whether a validation of `clone` waits or runs. The caller holds `lock`.
     pub fn has_live_of(&self, clone: &Path) -> Result<bool, String> {
         for request in self.requests()? {
-            let of = fs::read_to_string(request.path("clone"));
-            if of.is_ok_and(|of| Path::new(&of) == clone)
-                && request.status().is_none()
-                && request.is_alive()?
-            {
-                return Ok(true);
+            if request.status().is_some() || !request.is_alive()? {
+                continue;
+            }
+            match fs::read_to_string(request.path("clone")) {
+                Ok(of) if Path::new(&of) == clone => return Ok(true),
+                Err(error) if error.kind() != ErrorKind::NotFound => {
+                    return Err(format!("{}: {error}", request.directory.display()));
+                }
+                // Without it, it is of an older larch-validate, or no validation.
+                _ => {}
             }
         }
         Ok(false)
-    }
-
-    /// The numbers of the requests that wait or run.
-    pub fn live_numbers(&self) -> Result<Vec<u64>, String> {
-        let mut live = Vec::new();
-        for request in self.requests()? {
-            if request.status().is_none() && request.is_alive()? {
-                live.extend(request.number());
-            }
-        }
-        Ok(live)
     }
 
     /// Add a request that is asked `now`. The caller holds `lock`, and gives the

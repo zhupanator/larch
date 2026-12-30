@@ -86,7 +86,7 @@ fn dispatch(arguments: &[String]) -> Result<(), String> {
         "check" => report::check(&machine, &root, rest)?,
         "recall" => report::recall(&machine, &root)?,
         "worker" => work(&root, rest)?,
-        "clean" => println!("{}", clean(&machine, &root)?),
+        "clean" => println!("{}", clean(&root, rest)?),
         "record" => suite::record(rest)?,
         _ => return Err(format!("unknown command {verb}")),
     }
@@ -332,9 +332,9 @@ fn start(host: &Machine, root: &Path, options: &Options) -> Result<(), String> {
     let limit = memory_limit_kib()?;
     let queue = open_queue()?;
     let mut hasher = DefaultHasher::new();
-    // The word keeps an older larch from joining: it would not raise the class.
+    // The word keeps an older larch from joining: it would run in the clone itself.
     let settings = (
-        "classes",
+        "folders",
         git.remote_url()?,
         pins::CONTRACT,
         options.threads,
@@ -347,6 +347,11 @@ fn start(host: &Machine, root: &Path, options: &Options) -> Result<(), String> {
         identity = format!("{identity}-measured-{}-{}", std::process::id(), host.now());
     }
     fs::create_dir_all(root.join("target/validate")).map_err(|error| error.to_string())?;
+    // The branch can leave the commit before the turn comes. A folder that is broken is
+    // mended in the turn.
+    if let Err(why) = trees::keep(host, &queue, root, commit) {
+        println!("{commit} is in this clone alone until its turn, so amend nothing: {why}");
+    }
     let lock = queue.lock()?;
     let branch = git.branch()?;
     // Another asker can have gone on to a later commit, which has to stay.
@@ -361,26 +366,18 @@ fn start(host: &Machine, root: &Path, options: &Options) -> Result<(), String> {
         // A request goes on as the program of the later commit, which must read
         // what this one hands it.
         let contract = pins::CONTRACT;
-        format!("{root}\n{branch}\n{threads:?}\n{tools}\n{limit}\n{contract} {tests} classes")
+        format!("{root}\n{branch}\n{threads:?}\n{tools}\n{limit}\n{contract} {tests} folders")
     });
     let renewed = |mine: &String| queue.renewed(mine, &identity, options.class());
-    // The branch can leave the commit before the turn comes.
-    let keep = |request: &Request| {
-        let number = request.number().ok_or("a request without a number")?;
-        git.keep(number, commit)
-    };
     let (request, word) = if let Some(live) = queue.live(&identity)? {
         live.raise(options.class())?;
-        keep(&live)?;
         note(&live, options, host, mine.as_deref())?;
         (live, "joined")
     } else if let Some(waiting) = mine.as_ref().map(renewed).transpose()?.flatten() {
-        keep(&waiting)?;
         note(&waiting, options, host, mine.as_deref())?;
         (waiting, "put in the place of an earlier commit:")
     } else {
         let (request, alive) = queue.add(&identity, options.class(), host.now())?;
-        keep(&request)?;
         note(&request, options, host, mine.as_deref())?;
         write_whole(&request.path("clone"), &root.display().to_string())?;
         spawn(root, &request, alive, options)?;
@@ -442,12 +439,15 @@ fn note(
 fn spawn(root: &Path, request: &Request, alive: File, options: &Options) -> Result<(), String> {
     let log = File::create(request.path("worker.log")).map_err(|error| error.to_string())?;
     let errors = log.try_clone().map_err(|error| error.to_string())?;
-    let myself = std::env::current_exe().map_err(|error| error.to_string())?;
+    let program = request.path(&queue::program_of(&request.identity));
+    std::env::current_exe()
+        .and_then(|myself| fs::copy(myself, &program))
+        .map_err(|error| format!("{}: {error}", program.display()))?;
     let threads = options
         .threads
         .unwrap_or(pins::ALL_TEST_THREADS)
         .to_string();
-    let mut command = Command::new(myself); // lint-subprocess-via-runner: ok the worker outlives its parent, in a crate without dependencies
+    let mut command = Command::new(program); // lint-subprocess-via-runner: ok the worker outlives its parent, in a crate without dependencies
     command
         .arg("worker")
         .arg(&request.directory)
@@ -525,11 +525,16 @@ fn work(root: &Path, arguments: &[String]) -> Result<(), String> {
 /// it would now ask for another run.
 const ASKED_BEFORE: &str = "target/validate/request";
 
-/// Remove the folder in which the validations of this clone run. The tool stays.
-fn clean(host: &dyn Host, root: &Path) -> Result<String, String> {
-    let queue = open_queue()?;
+/// Remove the folder in which the validations of this clone run. As a clean-up of the
+/// queue, whose state directory can be named: a heavy run doesn't hand its settings on.
+fn clean(root: &Path, state: &[String]) -> Result<String, String> {
+    let queue = match state {
+        [] => open_queue()?,
+        [state] => Queue::open(PathBuf::from(state))?,
+        _ => return Err("usage: larch-validate clean [state directory]".to_owned()),
+    };
     let folder = trees::tree(&queue, root);
-    let what = if trees::remove_of(host, &queue, root)? {
+    let what = if trees::remove_of(&queue, root)? {
         "removed"
     } else {
         "there is no"
@@ -551,6 +556,10 @@ fn wait(host: &dyn Host, root: &Path, tests: Tests) -> Result<String, String> {
     let request = Request::at(PathBuf::from(directory.trim())).ok_or("no request directory")?;
     let began = host.now();
     loop {
+        // Another waiter of this clone, or its next commit, can have asked since.
+        if fs::read_to_string(root.join(asked_by(tests))).ok().as_ref() != Some(&directory) {
+            return Ok("WAIT this clone has asked for another validation now".to_owned());
+        }
         // Look at the worker first: it writes the status before it ends.
         let alive = request.is_alive()?;
         let status = request.status();

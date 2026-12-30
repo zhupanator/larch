@@ -21,15 +21,15 @@ that you can go on in it at once, edit, commit and switch: the validation runs i
 folder of its own. `make validate-wait` answers for the commit that was asked. When the
 clone is at another one by then, it says so and never `PASS`.
 
-That folder is `~/.cache/larch-validate/trees/<clone>-<hash of its path>/tree`, a git
-worktree on no branch. Each validation brings it to its commit and keeps its `target`, so a
-build after a change is as short as in the clone. It is not below the clone, since Cargo
-would read the clone's `.cargo/config.toml` too. Edit nothing in there: an edit during a
-validation, also if it was taken back, ends it with `FAIL ... was edited during the
-validation`. In its top directory, and in one with a `Cargo.toml`, a new file is
-seen only while it is there, since the checks write into them. Until a validation has
-ended, `refs/larch-validate-wanted/` keeps its commit from git's clean-up, also after an
-amend or a rebase.
+That folder is `~/.cache/larch-validate/trees/<clone>-<hash of its path>/tree`, a small
+repository of its own on no branch. Of the clone's settings it takes only the address of
+`origin`, without a password or token in it. `make validate` gives it the commit at once, so an amend
+or a rebase in the clone loses nothing. Each validation brings it to its commit and keeps its
+`target`, so a build after a change is as short as in the clone. It is not below the clone,
+since Cargo would read the clone's `.cargo/config.toml` too. Edit nothing in there: an edit
+during a validation, also if it was taken back, ends it with `FAIL ... was edited during the
+validation`. In its top directory, and in one with a `Cargo.toml`, a new file is seen only
+while it is there, since the checks write into them.
 
 The folder takes about 15 GB. `make validate-clean` removes that of this clone, in a turn of
 the queue. The next validation builds from nothing then. When a clone is gone, the next

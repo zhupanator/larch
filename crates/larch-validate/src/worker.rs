@@ -51,7 +51,7 @@ pub struct Worker<'a> {
     pub request: Request,
     /// Where it was asked, by a clone that can go on to something else.
     pub clone: PathBuf,
-    /// The worktree of the clone in which everything runs, see `trees.rs`.
+    /// The folder of the clone in which everything runs, see `trees.rs`.
     pub root: PathBuf,
     pub wanted: Checkout,
     pub settings: Settings,
@@ -130,12 +130,10 @@ impl Worker<'_> {
         {
             self.progress(&why);
         }
-        if let Err(why) = self.let_go() {
-            self.progress(&why);
-        }
         self.start_checks(&status);
         if status.starts_with("PASS") {
-            match self.git().prune(&self.wanted) {
+            // Another validation of the clone can have the folder by now.
+            match self.of_clone().prune(&self.wanted) {
                 Ok(0) => {}
                 Ok(count) => self.progress(&format!("removed {count} old receipts")),
                 Err(why) => self.progress(&format!("removed no old receipts: {why}")),
@@ -163,7 +161,7 @@ impl Worker<'_> {
                 self.progress(&format!("no check of #{number}, since there is no pass"));
                 continue;
             }
-            let started = report::start(&self.git(), number, &self.wanted.commit);
+            let started = report::start(&self.of_clone(), number, &self.wanted.commit);
             self.progress(&started.map_or_else(
                 |why| format!("the check of #{number} was not started: {why}"),
                 |()| format!("started the check of #{number}"),
@@ -173,6 +171,10 @@ impl Worker<'_> {
 
     fn git(&self) -> Git<'_> {
         Git::new(self.host, &self.root)
+    }
+
+    fn of_clone(&self) -> Git<'_> {
+        Git::new(self.host, &self.clone)
     }
 
     /// `found` gets what is seen of `fseventsd` before the checks.
@@ -209,20 +211,17 @@ impl Worker<'_> {
         ))
     }
 
-    /// Bring the worktree to the commit, now that nobody else has the turn.
+    /// Bring the folder to the commit, now that nobody else has the turn.
     fn take_tree(&self) -> Result<(), String> {
-        for line in trees::remove_left(self.host, self.queue) {
+        for line in trees::remove_left(self.queue) {
             self.progress(&line);
         }
         let program = std::env::current_exe().map_err(|error| error.to_string())?;
         let commit = &self.wanted.commit;
-        trees::prepare(self.host, self.queue, &self.clone, commit, &program).map(drop)
-    }
-
-    /// Let go of the commits of requests that have ended, this one among them.
-    fn let_go(&self) -> Result<(), String> {
-        let live = self.queue.live_numbers()?;
-        Git::new(self.host, &self.clone).let_go(&|number| live.contains(&number))
+        if let Some(why) = trees::prepare(self.host, self.queue, &self.clone, commit, &program)? {
+            self.progress(&format!("made the folder's repository anew: {why}"));
+        }
+        Ok(())
     }
 
     /// Use the receipt of the tree, or do every check and publish one.
@@ -640,6 +639,8 @@ mod tests {
 
     struct Scene {
         _home: Home,
+        clone: PathBuf,
+        /// Its folder, where the checks have to run.
         root: PathBuf,
         queue: Queue,
         request: Request,
@@ -697,14 +698,22 @@ mod tests {
                     format!("{COMMIT}\trefs/larch-validated/v1-all/{TREE}\n")
                 }
                 _ if line.ends_with("^{tree}") => TREE.to_owned(),
-                _ if line.starts_with("git rev-parse") => COMMIT.to_owned(),
+                _ if line.starts_with("git rev-parse") || line.ends_with(" rev-parse HEAD") => {
+                    COMMIT.to_owned()
+                }
                 _ => String::new(),
             };
             Some((Some(0), text))
         });
-        let root = home.path().to_owned();
+        let clone = home.path().join("clone");
+        fs::create_dir(&clone).expect("a clone");
+        let root = trees::tree(&queue, &clone);
+        fs::create_dir_all(root.join(".git")).expect("a repository");
+        let mark = root.with_file_name("clone");
+        fs::write(mark, clone.display().to_string()).expect("its mark");
         Scene {
             _home: home,
+            clone,
             root,
             queue,
             request,
@@ -718,7 +727,7 @@ mod tests {
             host: &scene.host,
             queue: &scene.queue,
             request: scene.request.clone(),
-            clone: scene.root.clone(),
+            clone: scene.clone.clone(),
             root: scene.root.clone(),
             wanted: Checkout {
                 commit: COMMIT.to_owned(),
@@ -759,6 +768,12 @@ mod tests {
         };
         assert_eq!(of("gitleaks detect --source .", &format!("..{COMMIT}")), 2);
         assert_eq!(of("git archive \"$2\"", COMMIT), 2);
+        // Nothing in the clone, but what comes after the turn: the next one may have the folder.
+        let places = scene.host.places.borrow();
+        let after = at("gh pr list").expect("the receipts are looked through");
+        assert!(after > push);
+        assert!(!places[..after].contains(&scene.clone));
+        assert!(!places[after..].contains(&scene.root));
     }
 
     #[test]

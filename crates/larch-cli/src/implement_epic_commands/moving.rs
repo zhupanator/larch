@@ -316,7 +316,8 @@ impl Standing {
     fn waits(&self) -> String {
         let to = &self.newest().to.root;
         format!(
-            "the run of {epic} is to go on with larch at {to}, and its next session is not started: start it with `claude --plugin-dir {to}` and `/implement-epic {epic}`, or cancel the move with {}. Nothing was changed.",
+            "the run of {epic} is to go on with larch at {to}, and its next session is not started: start it with `claude --plugin-dir {to}` and `/implement-epic {epic}{}`, or cancel the move with {}. Nothing was changed.",
+            super::urgent::suffix(Path::new(&self.newest().loop_dir)),
             self.cancel_command(),
             epic = self.moves.epic,
         )
@@ -1245,10 +1246,11 @@ fn lines(standing: &Standing, body: &str) -> Vec<String> {
     let epic = &standing.moves.epic;
     let dir = Path::new(&newest.loop_dir);
     let left = allowance::left(dir, epic, &standing.rows, body);
-    vec![
+    let lines = vec![
         format!("moved\t{epic}\t{}\t{}", newest.from.root, newest.to.root),
         format!("loop\t{}", newest.loop_dir),
         format!("restart\tclaude --plugin-dir {}", quoted(&newest.to.root)),
         left.line(epic, ""),
-    ]
+    ];
+    super::urgent::resumed(dir, lines)
 }

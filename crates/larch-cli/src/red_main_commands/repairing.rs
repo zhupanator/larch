@@ -128,6 +128,7 @@ pub fn land_command(arguments: &LandArguments) -> Result<String, String> {
     }
     let begin = Instant::now();
     loop {
+        let is_last = begin.elapsed().as_secs() >= arguments.wait_seconds;
         let own = Own {
             token: &token,
             now: now(),
@@ -141,10 +142,11 @@ pub fn land_command(arguments: &LandArguments) -> Result<String, String> {
                 head: &reviewed.head,
                 generation: reviewed.generation,
             },
-            arguments.may_merge
+            arguments.may_merge,
+            is_last
         ));
         let waits = matches!(landing, Err(_) | Ok(Landing::Waiting(_)));
-        if !waits || begin.elapsed().as_secs() >= arguments.wait_seconds {
+        if !waits || is_last {
             return landing.map(|landing| landed(&landing));
         }
         thread::sleep(LOOK_EVERY);

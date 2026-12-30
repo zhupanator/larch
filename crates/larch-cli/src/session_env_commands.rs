@@ -86,6 +86,7 @@ const PERSIST_RUN_FLAGS_USAGE: &str = concat!(
     "                                 [--self-review-requested SELF_REVIEW_REQUESTED]\n",
     "                                 [--self-implement-requested SELF_IMPLEMENT_REQUESTED]\n",
     "                                 [--difficulty-override DIFFICULTY_OVERRIDE]\n",
+    "                                 [--asap-requested ASAP_REQUESTED]\n",
 );
 const WRITE_RUN_PARAMS_USAGE: &str = concat!(
     "usage: session write-run-params [--output OUTPUT]\n",
@@ -585,6 +586,7 @@ pub fn persist_run_flags(arguments: &[OsString]) -> ExitCode {
         "--self-review-requested",
         "--self-implement-requested",
         "--difficulty-override",
+        "--asap-requested",
     ];
     let parsed = parse(arguments, options, 0);
     if let Some(error) = parsed.error() {
@@ -621,8 +623,9 @@ pub fn persist_run_flags(arguments: &[OsString]) -> ExitCode {
                 value("--self-implement-requested", "false"),
             ),
             ("DIFFICULTY_OVERRIDE", value("--difficulty-override", "")),
+            ("ASAP_REQUESTED", value("--asap-requested", "false")),
         ];
-        for (key, supplied) in rows.iter().take(5) {
+        for (key, supplied) in rows.iter().filter(|(key, _)| *key != "DIFFICULTY_OVERRIDE") {
             if !is_bool(supplied) {
                 return Err(format!(
                     "--{} must be true or false",

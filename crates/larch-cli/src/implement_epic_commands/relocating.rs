@@ -508,7 +508,8 @@ impl Change {
             to: Some(self.one.to.clone()),
         };
         let keep = |lines: &[String]| {
-            write_atomic(&dir.join("resume"), &allowance::kept_command(epic, lines))?;
+            let lines = super::urgent::resumed(dir, lines.to_vec());
+            write_atomic(&dir.join("resume"), &allowance::kept_command(epic, &lines))?;
             wrote()
         };
         ledger::conclude_moved(dir, &moved, pace, &keep)?;

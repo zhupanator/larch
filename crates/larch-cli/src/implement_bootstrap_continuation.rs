@@ -397,6 +397,8 @@ fn persist_run_flags(state: &mut BootstrapState, options: &BootstrapOptions) -> 
         OsString::from(&options.self_review_requested),
         OsString::from("--self-implement-requested"),
         OsString::from(&options.self_implement_requested),
+        OsString::from("--asap-requested"),
+        OsString::from(&options.asap_requested),
         OsString::from("--difficulty-override"),
         OsString::from(&options.difficulty_override),
     ]);
@@ -2266,6 +2268,7 @@ mod tests {
             non_interactive: String::new(),
             self_review_requested: String::new(),
             self_implement_requested: String::new(),
+            asap_requested: String::new(),
             skip_codex_probe: false,
             skip_cursor_probe: false,
         }

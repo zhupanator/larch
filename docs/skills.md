@@ -177,7 +177,7 @@ Measure voter agreement, severity spread, Calibration Score, and chronic outlier
 
 ### `/implement`
 
-**Arguments**: `[--merge] [--forked] [--draft] [--no-admin-fallback] [--no-logs-commit] [--coder <claude|codex|cursor>] [--run-id <ID>] [--force|-f] [--self-review] [--self-implement] [--difficulty <TRIVIAL|MODERATE|HARD>] <issue-N>`
+**Arguments**: `[--merge] [--forked] [--draft] [--no-admin-fallback] [--no-logs-commit] [--coder <claude|codex|cursor>] [--run-id <ID>] [--force|-f] [--self-review] [--self-implement] [--difficulty <TRIVIAL|MODERATE|HARD>] [--asap] <issue-N>`
 
 **Source**: [`skills/implement/SKILL.md`](../skills/implement/SKILL.md) · [Diagram](../skills/implement/diagram.svg)
 
@@ -197,7 +197,7 @@ On a GitLab `origin`, `/epic` creates a new group epic with no title prefix, in 
 
 ### `/implement-epic`
 
-**Arguments**: `<owner/repo#N | N | #N | &IID | group&IID | epic URL> [<continuation file>] [--limit <n>]`
+**Arguments**: `<owner/repo#N | N | #N | &IID | group&IID | epic URL> [<continuation file>] [--limit <n>] [--asap]`
 
 **Source**: [`skills/implement-epic/SKILL.md`](../skills/implement-epic/SKILL.md)
 
@@ -367,7 +367,7 @@ Each of these ordinary public skills forwards to an existing skill and ships und
 
 **Source**: [`skills/im/SKILL.md`](../skills/im/SKILL.md)
 
-Shortcut for `/implement --merge`. `/im <arguments>` is equivalent to `/implement --merge <arguments>`. Any `/implement` **public** flag (`--merge`, `--forked`, `--draft`, `--no-admin-fallback`, `--no-logs-commit`, `--coder`, `--run-id`) may appear after `--merge` and is forwarded verbatim; the mandatory **positional** `<issue-N>` (digits only) is forwarded as the sole non-flag tail. Removed argv surfaces (for example `--quick`, `--inline`, `--issue`) must not be passed.
+Shortcut for `/implement --merge`. `/im <arguments>` is equivalent to `/implement --merge <arguments>`. Any `/implement` **public** flag (`--merge`, `--forked`, `--draft`, `--no-admin-fallback`, `--no-logs-commit`, `--coder`, `--run-id`, `--asap`) may appear after `--merge` and is forwarded verbatim; the mandatory **positional** `<issue-N>` (digits only) is forwarded as the sole non-flag tail. Removed argv surfaces (for example `--quick`, `--inline`, `--issue`) must not be passed.
 
 ### `/f`
 

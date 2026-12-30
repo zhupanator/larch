@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # Fail-open SessionStart shim for the Rust health advisory.
 # set -e is omitted so every delegation failure reaches the stripped-PATH fallback.
 

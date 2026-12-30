@@ -2242,15 +2242,18 @@ mod tests {
                     .stdin(Stdio::piped())
                     .stdout(Stdio::piped())
                     .stderr(Stdio::piped());
-                let child = start(&mut command).expect("a start");
-                let output = child.wait_with_output().await.expect("its output");
-                String::from_utf8(output.stdout).expect("text")
+                let output = start(&mut command)?.wait_with_output().await?;
+                Ok::<_, io::Error>(String::from_utf8_lossy(&output.stdout).into_owned())
             })
         };
-        let own = open_files();
-        assert!(own.starts_with("/dev/fd/0 /dev/fd/1 /dev/fd/2"), "{own}");
+        let own = open_files().expect("a child that starts alone");
+        for stream in ["/dev/fd/0", "/dev/fd/1", "/dev/fd/2"] {
+            assert!(own.split_whitespace().any(|file| file == stream), "{own}");
+        }
         let at_once = std::sync::Barrier::new(THREADS);
-        let seen: Vec<String> = std::thread::scope(|scope| {
+        // A child that fails is judged after the last round: the other threads
+        // wait for this one at the start of each.
+        let seen: Vec<io::Result<String>> = std::thread::scope(|scope| {
             let threads: Vec<_> = (0..THREADS)
                 .map(|_| {
                     scope.spawn(|| {
@@ -2269,7 +2272,10 @@ mod tests {
                 .collect()
         });
         assert_eq!(seen.len(), THREADS * ROUNDS);
-        let foreign: Vec<_> = seen.iter().filter(|files| **files != own).collect();
+        let foreign: Vec<_> = seen
+            .iter()
+            .filter(|files| files.as_ref().ok() != Some(&own))
+            .collect();
         assert!(
             foreign.is_empty(),
             "{} of {}: {foreign:?}",

@@ -38,6 +38,7 @@ use nix::fcntl::{FcntlArg, FdFlag, OFlag, fcntl};
 
 use crate::{
     child_process::{ShutdownScope, keep_exit_code, shutdown_exit_code},
+    implement_epic_commands::urgent::is_step_of_one,
     programs::programs,
 };
 
@@ -290,6 +291,8 @@ struct Prepared {
     working_directory: PathBuf,
     directory: PathBuf,
     timeout: Duration,
+    /// Of a run whose checks are urgent.
+    is_urgent: bool,
     /// Held by this process and, being inherited, by the check and what it
     /// starts, so that the lock outlives a larch that was killed.
     _lock: File,
@@ -408,6 +411,7 @@ fn prepare(arguments: &RunArguments) -> Result<Prepared, Refusal> {
         working_directory,
         directory,
         timeout: Duration::from_secs(arguments.timeout_s),
+        is_urgent: checks.parent().is_some_and(is_step_of_one),
         _lock: lock,
     })
 }
@@ -824,6 +828,9 @@ impl Prepared {
             if let Some(value) = std::env::var_os(key.name()) {
                 request = request.with_environment(key, value);
             }
+        }
+        if self.is_urgent {
+            request = request.with_environment(ChildEnvironment::Asap, "1");
         }
         let runtime = LarchRuntime::current_thread().map_err(|error| error.to_string())?;
         let runner = programs();

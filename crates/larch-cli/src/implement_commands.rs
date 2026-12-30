@@ -101,10 +101,11 @@ const DEGRADED_GATE_HELP: &str = concat!(
 
 const BOOTSTRAP_PROGRAM: &str = "cli.py implement step-0-bootstrap";
 /// Boolean-valued options `step-0-bootstrap` validates after `argparse`.
-const BOOTSTRAP_BOOLEAN_FLAGS: [&str; 9] = [
+const BOOTSTRAP_BOOLEAN_FLAGS: [&str; 10] = [
     "--force-requested",
     "--self-review-requested",
     "--self-implement-requested",
+    "--asap-requested",
     "--forked-target",
     "--merge-requested",
     "--draft-requested",
@@ -112,7 +113,7 @@ const BOOTSTRAP_BOOLEAN_FLAGS: [&str; 9] = [
     "--no-logs-commit",
     "--non-interactive",
 ];
-const BOOTSTRAP_OPTIONS: [&str; 19] = [
+const BOOTSTRAP_OPTIONS: [&str; 20] = [
     "--mode",
     "--issue-number",
     "--preflight-tmpdir",
@@ -120,6 +121,7 @@ const BOOTSTRAP_OPTIONS: [&str; 19] = [
     "--force-requested",
     "--self-review-requested",
     "--self-implement-requested",
+    "--asap-requested",
     "--forked-target",
     "--merge-requested",
     "--draft-requested",
@@ -393,6 +395,7 @@ struct BootstrapRequest {
     force_requested: String,
     self_review_requested: String,
     self_implement_requested: String,
+    asap_requested: String,
     forked_target: String,
     merge_requested: String,
     draft_requested: String,
@@ -417,6 +420,7 @@ impl BootstrapRequest {
             force_requested: option_value(parsed, "--force-requested"),
             self_review_requested: option_value(parsed, "--self-review-requested"),
             self_implement_requested: option_value(parsed, "--self-implement-requested"),
+            asap_requested: option_value(parsed, "--asap-requested"),
             forked_target: option_value(parsed, "--forked-target"),
             merge_requested: option_value(parsed, "--merge-requested"),
             draft_requested: option_value(parsed, "--draft-requested"),
@@ -477,6 +481,7 @@ impl BootstrapRequest {
             &run_flags,
             "SELF_IMPLEMENT_REQUESTED",
         );
+        adopt_boolean(&mut self.asap_requested, &run_flags, "ASAP_REQUESTED");
         adopt_seed(&mut self.merge_requested, &seed, "MERGE");
         adopt_seed(&mut self.draft_requested, &seed, "DRAFT");
         adopt_seed(&mut self.no_admin_fallback, &seed, "NO_ADMIN_FALLBACK");
@@ -575,6 +580,8 @@ impl BootstrapRequest {
             &boolean(&self.self_review_requested),
             "--self-implement-requested",
             &boolean(&self.self_implement_requested),
+            "--asap-requested",
+            &boolean(&self.asap_requested),
             "--forked-target",
             &boolean(&self.forked_target),
             "--merge-requested",

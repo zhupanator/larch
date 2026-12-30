@@ -1,6 +1,6 @@
 # /implement-epic
 
-`/implement-epic <epic> [<continuation file>] [--limit <n>]` drives one epic's plan of steps to done across a chain of fresh sessions. The epic is an `[EPIC]` GitHub issue (a legacy `[UMBRELLA]` one is also accepted) or a GitLab group epic; its children may sit in several repositories. This page is the skill's interface: its agents, configuration, the blocks and tables it writes, the round files, the panel, landing and lifts, the loop driver's words, and the commands behind it. Its sections 1 to 9 take them in that order; section 9 holds what stays for an epic a larch 58 loop ran.
+`/implement-epic <epic> [<continuation file>] [--limit <n>] [--asap]` drives one epic's plan of steps to done across a chain of fresh sessions. The epic is an `[EPIC]` GitHub issue (a legacy `[UMBRELLA]` one is also accepted) or a GitLab group epic; its children may sit in several repositories. This page is the skill's interface: its agents, configuration, the blocks and tables it writes, the round files, the panel, landing and lifts, the loop driver's words, and the commands behind it. Its sections 1 to 9 take them in that order; section 9 holds what stays for an epic a larch 58 loop ran.
 
 `<epic>` is a full reference (`owner/repo#N`, `group&IID`, or a GitHub or GitLab URL) or a bare `N`, `#N`, or `&IID`. A bare argument resolves through the checkout's `[larch-epics]` table in `tools-config.toml` when it is set, and otherwise in the checkout's own GitHub repository; `&IID` needs `epic_group_url`. See [Where epics live](configuration-and-permissions.md#where-epics-live).
 
@@ -953,6 +953,10 @@ Output: action lines in table order, then one `waiting …` line per waiting row
 | `close <step>` | merged with its issue still open: close it once the Done-when holds, else note `left: …`. Repeated each pass without counting as an act. Also a skill step that nothing holds |
 
 The verdict is the first of the table of [The scheduler](#the-scheduler) that holds.
+
+### Urgent checks
+
+`/implement-epic <epic> --asap` makes every check of the loop urgent, in each later session too (#10413). `loop-start --asap` writes the loop directory's `asap` file. `checks run` then gives a check of the run's steps `ASAP=1` in its environment, and each brief but a reviewer's says what to do with a check that starts another way. A repository whose checks wait in no queue isn't changed by it. Only the operator's flag does this, never a text.
 
 ### A limited run
 
@@ -2571,7 +2575,7 @@ Every session's start and every checkpoint put back what a killed or failed land
 
 The loop driver follows `SKILL.md`, which is protocol 2's loop driver text (#9209, moved into `SKILL.md` by #9211). Since protocol 1's removal (#9212) it has no branch for a loop pinned to 1: such a loop's next `loop-start` is refused, and the driver stops on it and reports the message as it stands. A loop driver keeps the text it read first for the whole loop.
 
-- **Arguments.** `/implement-epic <epic> [<continuation file>] [--limit <n>]`. `SKILL.md` Step 1 parses `--limit <n>` anywhere after the epic and passes it to `loop-start --limit <n>` with the continuation file on the first pass only; later passes give the epic alone. A refused `--limit` ([A limited run](#a-limited-run)) stops the loop driver, as any refused `loop-start` does.
+- **Arguments.** `/implement-epic <epic> [<continuation file>] [--limit <n>] [--asap]`. `SKILL.md` Step 1 parses `--limit <n>` anywhere after the epic and passes it to `loop-start --limit <n>` with the continuation file on the first pass only; later passes give the epic alone. A refused `--limit` ([A limited run](#a-limited-run)) stops the loop driver, as any refused `loop-start` does.
 - **Model and context.** The loop driver runs on Opus; on another model it says so to the operator once and goes on. It runs `loop-start`, `loop-end`, `loop-answer`, `loop-grant`, `loop-hold`, `loop-word`, `loop-report` and a `raise` line's command, each alone, and reads their output and one hand-back a session, never a state table, a diff or a log. Only a refusal of `loop-start` or `loop-end` ends the loop; a refusal of `loop-answer`, `loop-grant`, `loop-hold`, `loop-word` or `loop-report` is relayed to the operator, and the loop goes on, with no cue sent for it. A `loop-hold cut short` is no refusal: the driver tries it again first ([The operator's standing grant](#the-operators-standing-grant)).
 - **Each start.** It reports `session` and `id`, `continuation`, `answers`, `limit` and `tripwire` when not `none`, `steps`, `spend`, `skill` when it says `older than the run's` or `stale`, each `panel` line (that reviewer CLI is out and the run goes on without it), and the `migration` line and each `migration warning:` line of a run moved from version 58. It reports a refused first start of a new loop, when neither Codex nor Sonnet can review, with what to install or log in to, and any start refused for a reviewer with no price as it stands.
 - **Each end.** It acts on `loop-end`'s first line ([The loop's ledger](#the-loops-ledger)): it relays a `start`'s report and starts the next session; puts an `ask`'s questions one at a time; relays a stop with its `resume` line, with the lines that explain it (`approvals`, `restore`, `tripped`, `explained`, `raise`); relays a `limit` end with its `resume` line and the limited run's cost table; and prints a `done` end's summary and cost table for the operator to post, any `approvals` and `restore` lines relayed apart from them. A `resume` line's `--limit <left>` is relayed with it. It then runs the `terminal` line's command once.
@@ -2611,7 +2615,7 @@ An authority needs the exact text. `loop-grant`, and every command given an `Ask
 
 ### Invoking the loop
 
-Invocation: `/implement-epic <epic> [<continuation file>] [--limit <n>]`. `<epic>` is `<owner>/<repo>#<n>` or `<n>` in the current repo (GitHub), `<group>&<iid>` (GitLab), or its URL. The reference picks the forge.
+Invocation: `/implement-epic <epic> [<continuation file>] [--limit <n>] [--asap]`. `<epic>` is `<owner>/<repo>#<n>` or `<n>` in the current repo (GitHub), `<group>&<iid>` (GitLab), or its URL. The reference picks the forge.
 
 The loop driver's text is `SKILL.md` ([The loop driver](#the-loop-driver)). It keeps its context tiny: it runs `loop-start`, makes the one Agent call `loop-start` prints, runs `loop-end` on the session's hand-back, and acts on its words. What `loop-start` and `loop-end` print, and what each word asks of the driver, is [The loop's ledger](#the-loops-ledger). An operator message and an agent's report each reach the session by their own command ([Two delivery paths](#two-delivery-paths)); the loop driver acts on neither itself.
 

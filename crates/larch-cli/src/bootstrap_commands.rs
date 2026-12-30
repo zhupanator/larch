@@ -203,6 +203,7 @@ pub struct BootstrapOptions {
     pub(crate) non_interactive: String,
     pub(crate) self_review_requested: String,
     pub(crate) self_implement_requested: String,
+    pub(crate) asap_requested: String,
     pub(crate) skip_codex_probe: bool,
     pub(crate) skip_cursor_probe: bool,
 }
@@ -233,6 +234,7 @@ impl BootstrapOptions {
             "--force-requested",
             "--self-review-requested",
             "--self-implement-requested",
+            "--asap-requested",
             "--non-interactive",
             "--difficulty",
         ];
@@ -263,6 +265,7 @@ impl BootstrapOptions {
             "--force-requested",
             "--self-review-requested",
             "--self-implement-requested",
+            "--asap-requested",
             "--non-interactive",
         ] {
             let supplied = value(&values, flag, "");
@@ -352,6 +355,7 @@ impl BootstrapOptions {
             ]),
             self_review_requested,
             self_implement_requested,
+            asap_requested: bool_or_default(&value(&values, "--asap-requested", "")),
             skip_codex_probe: false,
             skip_cursor_probe: false,
         })
@@ -1159,6 +1163,7 @@ fn print_invoke_usage() {
             "                        [--force-requested {,true,false}]\n",
             "                        [--self-review-requested {,true,false}]\n",
             "                        [--self-implement-requested {,true,false}]\n",
+            "                        [--asap-requested {,true,false}]\n",
             "                        [--non-interactive {,true,false}]\n",
             "                        [--difficulty {,TRIVIAL,MODERATE,HARD}]\n\n",
             "options:\n",
@@ -1178,6 +1183,7 @@ fn print_invoke_usage() {
             "  --force-requested {,true,false}\n",
             "  --self-review-requested {,true,false}\n",
             "  --self-implement-requested {,true,false}\n",
+            "  --asap-requested {,true,false}\n",
             "  --non-interactive {,true,false}\n",
             "  --difficulty {,TRIVIAL,MODERATE,HARD}\n",
         )

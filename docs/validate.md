@@ -299,7 +299,7 @@ class the order asked:
 |---|---|---|
 | 1 | `make validate REPAIR=1` | The repair of a red `main`, and nothing else. |
 | 2 | `make heavy CLEAN=1 ...` | A clean-up, which is stopped after about 60 s. See [Heavy runs](heavy-runs.md). |
-| 3 | `make validate ASAP=1` | Only what the operator asks to have early. |
+| 3 | `make validate ASAP=1` | Only what the operator asks to have early: every validation of an `/implement --asap` or `/implement-epic --asap` run, and nothing else on an agent's own judgment. |
 | 4 | `make validate-quick`, `make quick RUN=...` | Every quick run that has something to compile, and [smaller commands](heavy-runs.md#smaller-commands-that-compile-or-test). |
 | 5 | `make validate` | Every other validation. |
 | 6 | `make heavy ...`, `make validate ARGS=--measure` | Heavy runs and measurements. |

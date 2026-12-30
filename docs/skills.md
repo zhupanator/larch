@@ -177,7 +177,7 @@ Measure voter agreement, severity spread, Calibration Score, and chronic outlier
 
 ### `/implement`
 
-**Arguments**: `[--merge] [--forked] [--draft] [--no-admin-fallback] [--no-logs-commit] [--coder <claude|codex|cursor>] [--run-id <ID>] [--force|-f] [--self-review] [--self-implement] [--difficulty <TRIVIAL|MODERATE|HARD>] <issue-N>`
+**Arguments**: `[--merge] [--forked] [--draft] [--no-admin-fallback] [--no-logs-commit] [--coder <claude|codex|cursor>] [--run-id <ID>] [--force|-f] [--self-review] [--self-implement] [--difficulty <TRIVIAL|MODERATE|HARD>] [--asap] <issue-N>`
 
 **Source**: [`skills/implement/SKILL.md`](../skills/implement/SKILL.md) · [Diagram](../skills/implement/diagram.svg)
 
@@ -197,7 +197,7 @@ On a GitLab `origin`, `/epic` creates a new group epic with no title prefix, in 
 
 ### `/implement-epic`
 
-**Arguments**: `<owner/repo#N | N | #N | &IID | group&IID | epic URL> [<continuation file>] [--limit <n>]`
+**Arguments**: `<owner/repo#N | N | #N | &IID | group&IID | epic URL> [<continuation file>] [--limit <n>] [--asap]`
 
 **Source**: [`skills/implement-epic/SKILL.md`](../skills/implement-epic/SKILL.md)
 

@@ -532,6 +532,8 @@ pub enum ChildEnvironment {
     Display,
     GpgTty,
     GitTerminalPrompt,
+    /// The checks of this run are urgent in the queue of a repository.
+    Asap,
     GitEditor,
     /// Keeps the system Git configuration out of an isolated diff.
     GitConfigNoSystem,
@@ -758,6 +760,7 @@ impl ChildEnvironment {
             Self::Display => "DISPLAY",
             Self::GpgTty => "GPG_TTY",
             Self::GitTerminalPrompt => "GIT_TERMINAL_PROMPT",
+            Self::Asap => "ASAP",
             Self::GitEditor => "GIT_EDITOR",
             Self::GitConfigNoSystem => "GIT_CONFIG_NOSYSTEM",
             Self::GitConfigGlobal => "GIT_CONFIG_GLOBAL",
@@ -890,6 +893,7 @@ impl ChildEnvironment {
             Self::Display,
             Self::GpgTty,
             Self::GitTerminalPrompt,
+            Self::Asap,
         ]
         .into_iter()
     }

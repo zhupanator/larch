@@ -52,13 +52,14 @@ pub const WRITE_DESIGN_ENV_KEYS: [&str; 13] = [
 ];
 
 /// Keys the persisted implement run-flags file may carry.
-pub const RUN_FLAG_KEYS: [&str; 6] = [
+pub const RUN_FLAG_KEYS: [&str; 7] = [
     "QUICK_MODE",
     "NO_ISSUES",
     "FORCE_REQUESTED",
     "SELF_REVIEW_REQUESTED",
     "SELF_IMPLEMENT_REQUESTED",
     "DIFFICULTY_OVERRIDE",
+    "ASAP_REQUESTED",
 ];
 
 /// Ordered keys the finalize-state restore writes, first to last.
@@ -374,6 +375,7 @@ pub fn implement_run_launcher_text(pid: &str) -> String {
             "[ -f \"$LARCH_RUN_SH\" ] || {{ printf '%s\\n' \"implement-run: missing larch-run.sh: $LARCH_RUN_SH\" >&2; exit 2; }}\n",
             "[ -x \"$LARCH_RUN_SH\" ] || {{ printf '%s\\n' \"implement-run: larch-run.sh is not executable: $LARCH_RUN_SH\" >&2; exit 2; }}\n",
             "export IMPLEMENT_TMPDIR\n",
+            "if grep -qx 'ASAP_REQUESTED=true' \"$IMPLEMENT_TMPDIR/run-flags.sh\" 2>/dev/null; then export ASAP=1; else unset ASAP; fi\n",
             "export LARCH_CLAUDE_PID=\"${{LARCH_CLAUDE_PID:-{pid}}}\"\n",
             "exec \"$LARCH_RUN_SH\" \"$@\"\n",
         ),

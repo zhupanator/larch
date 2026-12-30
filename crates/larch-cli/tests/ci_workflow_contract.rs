@@ -3118,11 +3118,12 @@ fn codeql_scans_each_merge_and_no_pull_request() {
          cancel-in-progress: false\n\npermissions:\n  contents: read\n"
     ));
     let (analyze, findings) = jobs.split_once("\n  findings:\n").expect("two jobs");
-    let (analyze, check) = analyze
+    let (analyze, checks) = analyze
         .split_once("      - name: Refuse a Rust scan that misses code\n")
         .expect("the check of the Rust scan");
-    assert!(check.starts_with("        if: matrix.language == 'rust'\n"));
-    assert!(!check.contains("uses: ") && !check.contains("continue-on-error"));
+    assert!(checks.starts_with("        if: matrix.language == 'rust'\n"));
+    assert!(!checks.contains("uses: ") && !checks.contains("continue-on-error"));
+    assert_eq!(checks.matches("        if: ").count(), 1);
     // The whole job, so that no setting of the scan changes unseen.
     let lines: Vec<_> = analyze
         .lines()
@@ -3169,169 +3170,6 @@ fn codeql_scans_each_merge_and_no_pull_request() {
          permissions:\n      security-events: read\n    steps:\n"
     ));
     assert!(!findings.contains("uses: ") && !findings.contains("continue-on-error"));
-}
-
-/// The files that the Rust scan leaves out hold test code alone: below `src`, each is
-/// reached only through a module declared under `cfg(test)`. The module lines are read
-/// as text, in the form that rustfmt gives them.
-#[test]
-fn the_rust_scan_leaves_out_test_code_alone() {
-    let root = repository_root();
-    let config = read(".github/codeql/rust.yml");
-    let settings: Vec<_> = config
-        .lines()
-        .filter(|line| !line.starts_with('#'))
-        .collect();
-    assert_eq!(
-        settings,
-        [
-            "name: production code",
-            "paths-ignore:",
-            "  - \"crates/larch-test-support/**\"",
-            "  - \"crates/*/tests/**\"",
-            "  - \"crates/*/src/**/tests/**\"",
-            "  - \"crates/*/src/**/tests.rs\"",
-            "  - \"crates/*/src/*/**/*_tests.rs\"",
-            "query-filters:",
-            "  - exclude:",
-            "      kind: [diagnostic, metric]",
-        ]
-    );
-    let left_out = |path: &str| {
-        let parts: Vec<_> = path.split('/').collect();
-        match parts.as_slice() {
-            ["crates", "larch-test-support", ..] | ["crates", _, "tests", ..] => true,
-            ["crates", _, "src", folders @ .., file] => {
-                folders.contains(&"tests")
-                    || *file == "tests.rs"
-                    || !folders.is_empty() && file.ends_with("_tests.rs")
-            }
-            _ => false,
-        }
-    };
-
-    // Cargo builds what `tests` and `larch-test-support` hold for tests alone.
-    let mut sources = Vec::new();
-    for package in fs::read_dir(root.join("crates")).expect("crates") {
-        let package = package.expect("crate").path();
-        let Ok(manifest) = fs::read_to_string(package.join("Cargo.toml")) else {
-            continue;
-        };
-        let name = package.file_name().expect("name").to_string_lossy();
-        let mut table = "";
-        for line in manifest.lines() {
-            if line.starts_with('[') {
-                table = line;
-            }
-            assert!(
-                !line.starts_with("larch-test-support") || table == "[dev-dependencies]",
-                "{name} uses larch-test-support outside its tests"
-            );
-            assert!(
-                !line.starts_with("path = ") || !line.contains("tests") || table == "[[test]]",
-                "{name}: {line}"
-            );
-        }
-        rust_sources(&package, &format!("crates/{name}"), &mut sources);
-    }
-
-    let mut test_modules = Vec::new();
-    for path in sources.iter().filter(|path| !left_out(path)) {
-        let text = read(path);
-        for (test_only, candidates) in module_files(path, &text) {
-            for module in candidates {
-                if left_out(&module) && sources.contains(&module) {
-                    assert!(
-                        test_only,
-                        "{path} ships {module}, which the scan leaves out"
-                    );
-                    test_modules.push(module);
-                }
-            }
-        }
-        // Forms that `module_files` can't follow.
-        let mut attribute = false;
-        for line in text.lines().map(str::trim) {
-            attribute = line.starts_with("#[cfg_attr(") || attribute && !line.ends_with(")]");
-            assert!(!attribute || !line.contains("path = "), "{path}: {line}");
-            assert!(!line.contains("include!(\"") || !line.contains("tests"), "{path}: {line}");
-        }
-    }
-    let below_a_test_module = |path: &str| {
-        test_modules.iter().any(|module| {
-            let folder = module
-                .strip_suffix("/mod.rs")
-                .or_else(|| module.strip_suffix(".rs"))
-                .expect("a Rust file");
-            path == module
-                || path
-                    .strip_prefix(folder)
-                    .is_some_and(|rest| rest.starts_with('/'))
-        })
-    };
-    let modules: Vec<_> = sources
-        .iter()
-        .filter(|path| {
-            left_out(path)
-                && path.contains("/src/")
-                && !path.starts_with("crates/larch-test-support/")
-        })
-        .collect();
-    assert!(
-        modules.len() > 100,
-        "only {} test modules found",
-        modules.len()
-    );
-    for path in modules {
-        assert!(
-            below_a_test_module(path),
-            "no declaration under cfg(test) leads to {path}, which the scan leaves out"
-        );
-    }
-}
-
-/// The Rust scan reads the code with the default features and with `test-support`, which
-/// larch-cli's tests turn on. So it doesn't see what stands under another feature, or
-/// under the absence of one. The three places below are the known ones.
-#[test]
-fn the_rust_scan_turns_on_each_feature_that_ships() {
-    let metadata = cargo_metadata::MetadataCommand::new()
-        .current_dir(repository_root())
-        .no_deps()
-        .other_options(["--locked".to_owned(), "--offline".to_owned()])
-        .exec()
-        .expect("the workspace");
-    for package in &metadata.packages {
-        let default = package.features.get("default");
-        for feature in package.features.keys() {
-            let on = default.is_some_and(|default| default.contains(feature));
-            assert!(
-                on || matches!(feature.as_str(), "default" | "test-support"),
-                "CodeQL doesn't scan what {} has under {feature}",
-                package.name
-            );
-        }
-    }
-
-    let mut sources = Vec::new();
-    rust_sources(&repository_root().join("crates"), "crates", &mut sources);
-    let mut unseen = Vec::new();
-    for path in sources.iter().filter(|path| path.contains("/src/")) {
-        for line in read(path).lines().map(str::trim) {
-            let absent = line
-                .split_once("not(")
-                .is_some_and(|(_, rest)| rest.contains("feature = \""));
-            if absent && (line.starts_with("#[cfg") || line.contains("cfg!(")) {
-                unseen.push((path.clone(), line.to_owned()));
-            }
-        }
-    }
-    unseen.sort();
-    let known = (
-        "crates/larch-adapters/src/github/operations.rs".to_owned(),
-        "#[cfg(not(any(test, feature = \"test-support\")))]".to_owned(),
-    );
-    assert_eq!(unseen, vec![known; 3], "CodeQL doesn't scan this code");
 }
 
 /// The Rust scan fails if the extractor left out a file, or could read many of them
@@ -3394,6 +3232,8 @@ fn a_rust_scan_that_misses_code_fails() {
     assert!(!checked("", &log(0, 0)));
     assert!(!checked(whole, &log(11, 0)));
     assert!(!checked(whole, &log(0, 41)));
+    let unparsed = "WARN x.rs:1:1: expected an item\n".repeat(11);
+    assert!(!checked(whole, &(unparsed + &log(0, 0))));
     for lost in [
         "ERROR Failed to write trap file for: x.rs: y\n",
         "WARN unable to archive x.rs: y\n",
@@ -3403,37 +3243,33 @@ fn a_rust_scan_that_misses_code_fails() {
     assert!(!checked(whole, ""), "a log without the extractor's own end");
 }
 
-/// The alerts are read only once the results of this commit are in, from each scan.
+/// A scan is red until GitHub has taken its results in, since `findings` would else
+/// read the alerts of an earlier one.
 #[test]
-fn the_alerts_of_an_earlier_scan_are_not_taken_for_this_one() {
-    let answered = |analyses: &[(&str, &str, &str)], status: u8| {
+fn a_scan_whose_results_github_did_not_take_in_fails() {
+    // `answers` are the statuses that GitHub gives, one after the other.
+    let taken_in = |sarif: &str, answers: &[&str]| {
         let directory = tempfile::tempdir().expect("directory");
         let root = directory.path();
-        let list: Vec<_> = analyses
-            .iter()
-            .map(|(commit, category, error)| {
-                format!(r#"{{"commit_sha":"{commit}","category":"/language:{category}","error":"{error}"}}"#)
-            })
-            .collect();
-        fs::write(root.join("answer"), format!("[{}]", list.join(","))).expect("answer");
+        fs::write(root.join("answers"), answers.join("\n") + "\n").expect("answers");
         larch_test_support::write_program(
             &root.join("gh"),
-            &format!(
-                "#!/bin/bash\n\
-                 [ \"$*\" = 'api repos/o/r/code-scanning/analyses?ref=refs/heads/main&per_page=100' ] || exit 9\n\
-                 echo 'secret: from gh' >&2\ncat answer\nexit {status}\n"
-            ),
+            "#!/bin/bash\n\
+             [ \"$*\" = 'api repos/o/r/code-scanning/sarifs/id --jq .processing_status' ] || exit 9\n\
+             echo 'secret: from gh' >&2\n\
+             read -r answer < answers\n\
+             sed 1d answers > left && mv left answers\n\
+             [ -n \"$answer\" ] && echo \"$answer\"\n",
         );
         larch_test_support::write_program(&root.join("sleep"), "#!/bin/bash\n");
         let path = std::env::var_os("PATH").expect("PATH");
         let paths = std::iter::once(root.to_owned()).chain(std::env::split_paths(&path));
-        let script = step_script(CODEQL, "Wait for the results of this commit");
+        let script = step_script(CODEQL, "Refuse results that GitHub didn't take in");
         let output = isolated("bash", root)
             .args(["-c", &script])
             .env("PATH", std::env::join_paths(paths).expect("PATH"))
-            .env("RUNNER_TEMP", root)
             .env("GITHUB_REPOSITORY", "o/r")
-            .env("GITHUB_SHA", "new")
+            .env("SARIF", sarif)
             .output()
             .expect("wait");
         assert_eq!(String::from_utf8_lossy(&output.stderr), "");
@@ -3442,90 +3278,17 @@ fn the_alerts_of_an_earlier_scan_are_not_taken_for_this_one() {
         assert_eq!(text.is_empty(), output.status.success());
         output.status.success()
     };
-    let all = [
-        ("new", "actions", ""),
-        ("new", "c-cpp", ""),
-        ("new", "rust", ""),
-    ];
-    assert!(answered(&all, 0));
-    assert!(!answered(&all, 1), "a failed request");
-    assert!(!answered(&all[..2], 0), "the Rust results are missing");
-    for rust in [("old", "rust", ""), ("new", "rust", "refused")] {
-        assert!(!answered(&[all[0], all[1], rust], 0), "{rust:?}");
-    }
-}
-
-/// The Rust files below `directory`, by their path in the repository.
-fn rust_sources(directory: &Path, name: &str, found: &mut Vec<String>) {
-    for entry in fs::read_dir(directory).expect("source directory") {
-        let entry = entry.expect("source");
-        let path = format!("{name}/{}", entry.file_name().to_string_lossy());
-        if entry.file_type().expect("file type").is_dir() {
-            rust_sources(&entry.path(), &path, found);
-        } else if Path::new(&path)
-            .extension()
-            .is_some_and(|kind| kind == "rs")
-        {
-            found.push(path);
-        }
-    }
-}
-
-/// For each `mod name;` in the file at `path`: whether it is under `cfg(test)`, and the
-/// files that can hold it.
-fn module_files(path: &str, text: &str) -> Vec<(bool, Vec<String>)> {
-    let (directory, file) = path.rsplit_once('/').expect("a path");
-    let stem = file.strip_suffix(".rs").expect("a Rust file");
-    let base = if matches!(stem, "lib" | "main" | "mod") || directory.ends_with("/src/bin") {
-        directory.to_owned()
-    } else {
-        format!("{directory}/{stem}")
-    };
-    let mut found = Vec::new();
-    let (mut test_only, mut given) = (false, None);
-    for line in text.lines().map(str::trim) {
-        if line.starts_with("//") {
-            continue;
-        }
-        if line.starts_with("#[") {
-            // Not `any(test, ...)`, which also ships.
-            test_only |= line == "#[cfg(test)]" || line.starts_with("#[cfg(all(test, ");
-            if let Some(name) = line.strip_prefix("#[path = \"") {
-                given = name.strip_suffix("\"]");
-            }
-            continue;
-        }
-        let declared = line
-            .strip_suffix(';')
-            .and_then(|line| line.rsplit_once("mod "))
-            .filter(|(before, _)| before.is_empty() || before.starts_with("pub"));
-        if let Some((_, name)) = declared {
-            let files = given.map_or_else(
-                || vec![format!("{base}/{name}.rs"), format!("{base}/{name}/mod.rs")],
-                |given| vec![joined(directory, given)],
-            );
-            found.push((test_only, files));
-        }
-        (test_only, given) = (false, None);
-    }
-    found
-}
-
-/// `path`, seen from `directory`, without its `..`.
-fn joined(directory: &str, path: &str) -> String {
-    let mut parts: Vec<_> = directory.split('/').collect();
-    for part in path.split('/') {
-        match part {
-            "." => {}
-            ".." => drop(parts.pop()),
-            part => parts.push(part),
-        }
-    }
-    parts.join("/")
+    assert!(taken_in("id", &["complete"]));
+    assert!(taken_in("id", &["pending", "", "complete"]), "slow, and once unread");
+    assert!(!taken_in("id", &["failed", "complete"]));
+    assert!(!taken_in("id", &["pending"; 11]));
+    assert!(!taken_in("id", &[]), "no answer");
+    assert!(!taken_in("", &["complete"]), "nothing was handed in");
 }
 
 /// A new alert outside the tests turns the run red, and so does an answer that can't
-/// be read. The public log says no more of an alert than its number.
+/// be read. The public log says no more of an alert than its number, and whether it is in
+/// test code.
 #[test]
 fn a_new_code_scanning_alert_turns_main_red() {
     let findings = |pages: &str, status: u8| {

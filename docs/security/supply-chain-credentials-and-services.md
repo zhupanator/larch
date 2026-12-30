@@ -267,7 +267,7 @@ cancels a running scan. Of several waiting ones only the newest is kept. A commi
 that is passed over so gets no scan of its own, but the next one scans the whole
 tree with its changes. Only the scanning jobs hold `security-events: write`, to
 hand in their results. A finding therefore shows after the merge, not before it.
-The job `findings` waits until the results of the commit are in code scanning. It
+A scan fails until GitHub has taken its results in. The job `findings` then
 fails, and with it the run, while an alert is open that is not in test code. Fix
 the code, or dismiss the alert with its reason; then the next run is green, or
 this one when `findings` runs again. An alert that CodeQL places in test code is a

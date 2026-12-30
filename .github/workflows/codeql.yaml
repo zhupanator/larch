@@ -81,6 +81,27 @@ jobs:
           printf '%s files missing, %s errors, %s warnings, %s files without their module\n' \
             "$missing" "$errors" "$warnings" "$modules"
           [ "$missing" -eq 0 ] && [ "$errors" -eq 0 ] && [ "$warnings" -le 10 ] && [ "$modules" -le 40 ]
+      # The action only warns when GitHub refuses the results or is slow to take them
+      # in, and then `findings` would read the alerts of an earlier scan.
+      - name: Refuse results that GitHub didn't take in
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SARIF: ${{ steps.scan.outputs.sarif-id }}
+        run: |
+          set -euo pipefail
+          status=missing
+          for attempt in 1 2 3 4 5 6 7 8 9 10; do
+            [ -n "$SARIF" ] || break
+            [ "$attempt" -eq 1 ] || sleep 15
+            status="$(gh api "repos/$GITHUB_REPOSITORY/code-scanning/sarifs/$SARIF" \
+              --jq .processing_status 2>/dev/null)" || status=unread
+            case "$status" in
+              complete) exit 0 ;;
+              failed) break ;;
+            esac
+          done
+          printf '::error::GitHub has not taken in the results of this scan\n'
+          exit 1
 
   # A scan with findings is green, so this job turns the run red. It stays red
   # with each merge until the alert is closed. The Rust scan leaves test code out;
@@ -92,26 +113,6 @@ jobs:
     permissions:
       security-events: read
     steps:
-      # The scan's job is green too if GitHub is slow to take its results in, and then
-      # the open alerts are those of an earlier scan.
-      - name: Wait for the results of this commit
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          for attempt in 1 2 3 4 5 6 7 8 9 10; do
-            [ "$attempt" -eq 1 ] || sleep 15
-            if gh api "repos/$GITHUB_REPOSITORY/code-scanning/analyses?ref=refs/heads/main&per_page=100" \
-              2>/dev/null > "$RUNNER_TEMP/analyses" \
-              && jq -e --arg commit "$GITHUB_SHA" '
-                [.[] | select(.commit_sha == $commit and .error == "") | .category]
-                | contains(["/language:actions", "/language:c-cpp", "/language:rust"])
-              ' "$RUNNER_TEMP/analyses" > /dev/null 2>&1; then
-              exit 0
-            fi
-          done
-          printf '::error::the results of this commit are not in code scanning\n'
-          exit 1
       - name: Refuse a new alert outside the tests
         env:
           GH_TOKEN: ${{ github.token }}

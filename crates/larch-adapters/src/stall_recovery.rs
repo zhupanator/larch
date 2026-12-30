@@ -10,7 +10,7 @@ use larch_core::timestamp::{self, SecondsFormat};
 use larch_core::{
     Classification, ClassifyTextInput, CommentPolicy, CrStrip, DuplicatePolicy, FileFailureReport,
     IssueNormalization, KvDocument, NormalizeOutcomeInput, ParseOptions, RegistryEntry,
-    RepositoryRead, artifact_prefix_valid, classification_signature, classify_text,
+    RepositoryRead, RunLogLock, artifact_prefix_valid, classification_signature, classify_text,
     daemon_liveness, failure_detail_sidecar_name, first_nonempty, is_terminal_merge_result,
     kv_text, normalize_file_failure_report, normalize_issue_output, normalize_outcome_values,
     public_text_is_sensitive, read_for, redact, resume_hint_for, safe_bail_value,
@@ -825,15 +825,10 @@ fn append_escalation_tool_failure(root: &TemporaryRoot, reason: &str) {
 
 #[rustfmt::skip]
 fn append_execution_issue(root: &TemporaryRoot, path: &Path, entry: &str) -> Result<(), ()> {
-    let lock = path.with_file_name(format!("{}.lock.d", path.file_name().ok_or(())?.to_string_lossy()));
-    root.confine(&lock, PathIntent::Write).map_err(|_| ())?;
-    let acquired = (0..100).find_map(|attempt| match fs::create_dir(&lock) { Ok(()) => Some(true), Err(error) if error.kind() == ErrorKind::AlreadyExists && attempt < 99 => { std::thread::sleep(std::time::Duration::from_millis(50)); None }, Err(_) => Some(false) }).unwrap_or(false);
-    if !acquired { return Err(()); }
-    let result = (|| {
-        let text = if path.exists() { let mut file = open_regular_nofollow(path).ok_or(())?; let mut bytes = Vec::new(); file.read_to_end(&mut bytes).map_err(|_| ())?; String::from_utf8_lossy(&bytes).into_owned() } else { String::new() };
-        let rendered = render_execution_issue(&text, "Tool Failures", entry); atomic_write_utf8_in(root, path, &rendered, true, 0o600).map_err(|_| ())
-    })();
-    let _ = fs::remove_dir(lock); result
+    root.confine(&RunLogLock::path_for(path), PathIntent::Write).map_err(|_| ())?;
+    let _lock = RunLogLock::acquire(path).map_err(drop)?;
+    let text = if path.exists() { let mut file = open_regular_nofollow(path).ok_or(())?; let mut bytes = Vec::new(); file.read_to_end(&mut bytes).map_err(|_| ())?; String::from_utf8_lossy(&bytes).into_owned() } else { String::new() };
+    let rendered = render_execution_issue(&text, "Tool Failures", entry); atomic_write_utf8_in(root, path, &rendered, true, 0o600).map_err(|_| ())
 }
 
 #[rustfmt::skip]

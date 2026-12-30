@@ -1457,6 +1457,7 @@ mod tests {
         request.lease = Some(IssueMutationLease {
             run_id: String::from("run-7"),
             marker: String::from("implementation-lease"),
+            takeover: false,
         });
 
         let result = owner

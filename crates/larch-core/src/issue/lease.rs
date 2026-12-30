@@ -102,6 +102,16 @@ pub fn implementation_lease_is_expired(lease: &ImplementationLease, now: Timesta
         .is_some_and(|age| age >= IMPLEMENTATION_LEASE_STALE_AFTER_HOURS)
 }
 
+/// Return whether another run may take the issue over from the lease in `body`.
+///
+/// The one decision for the run that asks and for the guard of the write. Only
+/// a sole valid lease whose age is known gives way, and only once it expired.
+#[must_use]
+pub fn implementation_lease_may_be_taken_over(body: &str, now: Timestamp) -> bool {
+    parse_implementation_lease(body)
+        .is_some_and(|lease| implementation_lease_is_expired(&lease, now))
+}
+
 /// Render the exact v1 bytes for `lease`, refusing any invalid field.
 ///
 /// # Errors

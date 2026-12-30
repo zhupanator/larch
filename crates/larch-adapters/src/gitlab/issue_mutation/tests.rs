@@ -647,6 +647,7 @@ mod gitlab_issue_mutation_tests {
         block.lease = Some(IssueMutationLease {
             run_id: String::from("run-8"),
             marker: String::from("plan"),
+            takeover: false,
         });
         assert_eq!(
             reason(owner.apply(&NeverCancelled, &operator(), &block).await),
@@ -655,6 +656,7 @@ mod gitlab_issue_mutation_tests {
         block.lease = Some(IssueMutationLease {
             run_id: String::from("run-7"),
             marker: String::from("plan"),
+            takeover: false,
         });
         let verified = owner
             .apply(&NeverCancelled, &operator(), &block)
@@ -672,6 +674,7 @@ mod gitlab_issue_mutation_tests {
         lease.lease = Some(IssueMutationLease {
             run_id: String::from("run-7"),
             marker: String::from("implementation-lease"),
+            takeover: false,
         });
         let verified = owner
             .apply(&NeverCancelled, &operator(), &lease)

@@ -284,10 +284,10 @@ the list leaves out a file that ships. The scan fails if the extractor missed a
 file or reported an error, or if it could read many files or macros only in part.
 It reads the code as a Linux build with the default features and `test-support`.
 So it doesn't see code for macOS alone, nor the three places in `larch-adapters`
-that are compiled only without `test-support`. The queries that only describe the
-scan itself are left out too, so the status page of code scanning shows no line
-counts for Rust, and GitHub gets no copy of the Rust database, which larch doesn't
-use. All security queries of the suite run.
+that are compiled only without `test-support`. Some queries that only count, for
+the makers of CodeQL, are left out too, so the status page of code scanning shows
+no line counts for Rust. GitHub gets no copy of the Rust database, which larch
+doesn't use. All security queries of the suite run.
 
 Three jobs of each run build the coverage-instrumented test programs and `larch`
 from the checked-out commit. Each uploads an archive with the commit, SHA-256

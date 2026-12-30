@@ -9,8 +9,16 @@ paths-ignore:
   - "crates/*/src/**/tests/**"
   - "crates/*/src/**/tests.rs"
   - "crates/*/src/*/**/*_tests.rs"
-# Queries about the scan itself. The security queries of the default suite all run,
-# also those of a later CodeQL.
+# Queries that only count, for the makers of CodeQL. They take a minute. All others of
+# the default suite run, also those of a later CodeQL.
 query-filters:
   - exclude:
-      kind: [diagnostic, metric]
+      kind: metric
+  - exclude:
+      id:
+        - rust/diagnostics/ast-consistency-counts
+        - rust/diagnostics/cfg-consistency-counts
+        - rust/diagnostics/data-flow-consistency-counts
+        - rust/diagnostics/ssa-consistency-counts
+        - rust/diagnostics/type-inference-consistency-counts
+        - rust/diagnostics/unresolved-macro-calls

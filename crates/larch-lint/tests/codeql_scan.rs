@@ -60,11 +60,20 @@ fn left_out() -> GlobSet {
         .split_inclusive('\n')
         .filter(|line| !line.starts_with('#'))
         .collect();
+    let counts = [
+        "ast-consistency-counts",
+        "cfg-consistency-counts",
+        "data-flow-consistency-counts",
+        "ssa-consistency-counts",
+        "type-inference-consistency-counts",
+        "unresolved-macro-calls",
+    ];
+    let counts = counts.map(|name| format!("        - rust/diagnostics/{name}\n")).concat();
     assert_eq!(
         settings,
         format!(
             "name: production code\npaths-ignore:\n{listed}query-filters:\n  - exclude:\n      \
-             kind: [diagnostic, metric]\n"
+             kind: metric\n  - exclude:\n      id:\n{counts}"
         )
     );
     let mut set = GlobSetBuilder::new();

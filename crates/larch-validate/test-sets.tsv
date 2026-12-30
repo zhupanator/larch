@@ -461,6 +461,7 @@ larch-cli/larch	implement_epic_commands::tests::kept_installation::kept_installa
 larch-cli/larch	implement_epic_commands::tests::kept_installation::kept_installation_tests::patch_use_moves_a_run_to_a_copy_of_its_release_and_back	github	1.00 s of processor time
 larch-cli/larch	implement_epic_commands::tests::landing_queue::landing_queue_tests::a_reused_pid_holds_neither_the_lock_nor_a_place_in_the_queue	github	2.88 s of processor time
 larch-cli/larch	implement_epic_commands::tests::landing_queue::landing_queue_tests::a_wait_past_its_limit_gives_up_and_leaves_the_step_agreed	github	0.79 s of processor time
+larch-cli/larch	implement_epic_commands::tests::landing_queue::landing_queue_tests::landings_take_the_lock_in_the_order_they_asked	mac	locks taken at the same time on macOS
 larch-cli/larch	implement_epic_commands::tests::landing_queue::landing_queue_tests::three_takers_racing_a_dead_holders_lock_leave_it_to_one	mac	locks taken at the same time on macOS
 larch-cli/larch	implement_epic_commands::tests::lift_carry::lift_carry_tests::a_clean_merge_of_the_target_carries	github	0.36 s of processor time
 larch-cli/larch	implement_epic_commands::tests::lift_carry::lift_carry_tests::a_conflict_round_carries_only_on_a_clean_check	github	1.68 s of processor time
@@ -829,6 +830,7 @@ larch-cli/larch	implement_epic_commands::tests::whole_run::baseline::baseline_te
 larch-cli/larch	implement_epic_commands::tests::whole_run::coverage::scenarios::a_run_needs_codex_or_sonnet_and_goes_on_with_one	github	0.27 s of processor time
 larch-cli/larch	implement_epic_commands::tests::whole_run::coverage::scenarios::a_version_58_loop_crosses_the_switch_into_a_new_protocol_2_loop	github	4.07 s of processor time
 larch-cli/larch	implement_epic_commands::tests::whole_run::coverage::scenarios::a_version_58_session_drains_and_its_loop_is_refused_and_ended	github	0.74 s of processor time
+larch-cli/larch	implement_epic_commands::tests::whole_run::coverage::scenarios::an_epic_of_one_step_runs_from_its_plan_to_done	mac	a likely mistake: how the commands of a run fit together
 larch-cli/larch	implement_epic_commands::tests::whole_run::coverage::scenarios::child_issues_follow_the_operators_word	github	8.54 s of processor time
 larch-cli/larch	implement_epic_commands::tests::whole_run::coverage::scenarios::scenario_a_runs_an_epic_from_its_plan_to_done	github	13.22 s of processor time
 larch-cli/larch	implement_epic_commands::tests::whole_run::coverage::scenarios::scenario_b_goes_through_outages_and_a_red_to_done	github	5.52 s of processor time

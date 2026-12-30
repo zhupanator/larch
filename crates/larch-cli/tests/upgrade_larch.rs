@@ -1156,6 +1156,9 @@ fn the_registry_of_another_account_is_upgraded_and_nothing_in_it_is_run() {
         ("fail-late", "Install it in a terminal outside Claude Code: CLAUDE_PLUGIN_ROOT="),
         ("unmoved", "the update did not move it"),
         ("other-release", "does not hold larch 2.0.0 whole"),
+        ("linked-scripts", "does not hold larch 2.0.0 whole"),
+        ("linked-bin", "does not hold larch 2.0.0 whole"),
+        ("linked-plugins", "does not hold larch 2.0.0 whole"),
         ("legacy", "its marketplace larch-local is not https://"),
     ] {
         let harness = Harness::new();
@@ -1169,6 +1172,17 @@ fn the_registry_of_another_account_is_upgraded_and_nothing_in_it_is_run() {
             // "unmoved" succeeds and leaves it.
             "no-executable" | "fail-late" | "unmoved" => {
                 fs::remove_file(root.join("bin/larch")).expect("not yet there");
+            }
+            "linked-scripts" | "linked-bin" | "linked-plugins" => {
+                fs::remove_file(root.join("bin/larch")).expect("not yet there");
+                let from = match state {
+                    "linked-scripts" => root.join("scripts"),
+                    "linked-bin" => root.join("bin"),
+                    _ => own.join("plugins/cache"),
+                };
+                let to = own.join("elsewhere");
+                fs::rename(&from, &to).expect("moved");
+                std::os::unix::fs::symlink(&to, &from).expect("link");
             }
             "other-release" => {
                 fs::remove_file(root.join("bin/larch")).expect("not yet there");
@@ -1207,7 +1221,10 @@ fn the_registry_of_another_account_is_upgraded_and_nothing_in_it_is_run() {
         let said = said(&mut command);
         let warned_of = warnings(&said);
         assert_eq!(warned_of.is_empty(), warned.is_empty(), "{state}: {said}");
-        assert!(warned_of.iter().all(|line| line.contains(warned)), "{state}: {said}");
+        let (failed, others): (Vec<&str>, Vec<_>) =
+            warned_of.iter().partition(|line| line.contains("although this went wrong"));
+        assert_eq!(failed.len(), if state == "fail-late" { 2 } else { 0 }, "{state}: {said}");
+        assert!(others.iter().all(|line| line.contains(warned)), "{state}: {said}");
         assert!(said.contains("user scope, in the plugin registry of "), "{said}");
         let stays = ["legacy", "unmoved"].contains(&state);
         let version = if stays { "1.0.0" } else { "2.0.0" };

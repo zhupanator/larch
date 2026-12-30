@@ -10,7 +10,7 @@
 
 use super::{
     Context, INSTALLED_REGISTRY_RELATIVE, LARCH_ID, MARKETPLACE_SOURCE, USER_SCOPE,
-    executable_file, proven_by_preflight, relay, safe_root_file,
+    executable_file, proven_by_preflight, relay,
 };
 use crate::accounts::{read_regular, read_source};
 use larch_core::{
@@ -485,15 +485,16 @@ impl Others {
                 .map_or_else(|| "none".to_owned(), |was| was.install.at());
             eprintln!("  {shown}: {from} -> {}{gone}", install.at());
             self.moved |= from != install.at();
+            let refusal = was.and_then(|was| was.tried?.err());
             if is_old(install) {
-                let refusal = was
-                    .and_then(|was| was.tried?.err())
-                    .or_else(|| trusted.clone().err())
-                    .unwrap_or_else(|| Refusal {
-                        why: "the update did not move it".to_owned(),
-                        again: false,
-                    });
-                self.stays(install, registry, &refusal);
+                let refusal = refusal.or_else(|| trusted.clone().err());
+                self.stays(install, registry, refusal);
+            } else if let Some(refusal) = refusal {
+                self.warnings.push(format!(
+                    "larch is at {} for {shown} now, although this went wrong: {}.",
+                    install.at(),
+                    refusal.why
+                ));
             }
             self.check_directory(install, registry);
         }
@@ -556,13 +557,17 @@ impl Others {
         }
     }
 
-    fn stays(&mut self, install: &Install, registry: Registry<'_>, refusal: &Refusal) {
+    fn stays(&mut self, install: &Install, registry: Registry<'_>, refusal: Option<Refusal>) {
+        let refusal = refusal.unwrap_or_else(|| Refusal {
+            why: "the update did not move it".to_owned(),
+            again: false,
+        });
         self.warnings.push(format!(
             "larch stays at {} for {}: {}.{}",
             install.at(),
             install.shown(registry),
             refusal.why,
-            install.repair_after(registry, refusal, Repair::Update)
+            install.repair_after(registry, &refusal, Repair::Update)
         ));
     }
 
@@ -575,7 +580,7 @@ impl Others {
                     eprintln!("  {shown}: {} -> not known", install.at());
                     self.moved = true;
                     self.warnings.push(format!(
-                        "larch was updated for {shown}, but the list can't be read to prove it."
+                        "the update command succeeded for {shown}, but the list can't be read to prove it."
                     ));
                 }
                 Some(Err(refusal)) => self.warnings.push(format!(
@@ -642,12 +647,26 @@ impl Others {
             return;
         }
         let script = root.join("scripts/larch.sh");
-        let manifest = safe_root_file(&root, ".claude-plugin/plugin.json")
+        let manifest = root.join(".claude-plugin/plugin.json");
+        // A link on the way could lead to the files of another release.
+        let real_root = fs::canonicalize(config).map(|it| it.join(LARCH_CACHE).join(version));
+        let is_linked = |path: &Path| {
+            let is_missing = fs::symlink_metadata(path)
+                .is_err_and(|error| error.kind() == io::ErrorKind::NotFound);
+            let real = real_root.as_ref().ok().zip(path.strip_prefix(&root).ok());
+            !is_missing
+                && real.is_none_or(|(root, name)| {
+                    fs::canonicalize(path).ok().as_ref() != Some(&root.join(name))
+                })
+        };
+        let is_direct = ![&script, &manifest, &root.join("bin")]
+            .into_iter()
+            .any(|path| is_linked(path));
+        let manifest = read_regular(&manifest, SETTINGS_BYTES)
             .ok()
-            .and_then(|path| read_regular(&path, SETTINGS_BYTES).ok())
             .and_then(|text| serde_json::from_slice::<Value>(&text).ok());
         // The bootstrap installs what the manifest says.
-        let is_whole = safe_root_file(&root, "scripts/larch.sh").is_ok()
+        let is_whole = is_direct
             && executable_file(&script)
             && manifest.is_some_and(|manifest| manifest["version"].as_str() == Some(version));
         let quoted = |path: &Path| shell_quote(&path.to_string_lossy());

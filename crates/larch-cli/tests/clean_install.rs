@@ -1,4 +1,5 @@
 use std::{
+    collections::{BTreeMap, BTreeSet},
     env,
     ffi::OsString,
     fs,
@@ -3720,8 +3721,51 @@ fn record_launcher_answers(fixture: &CleanInstallFixture) -> PathBuf {
 /// arguments and exit status.
 const CALLS: &str = "CLEAN_INSTALL_CALLS";
 
-/// Cases that end their process, so each starts the executable.
-const ENDS_ITS_PROCESS: [&str; 1] = ["clean-install-design-log-publish"];
+/// A case that ends its process, so it starts the executable.
+const ENDS_ITS_PROCESS: &str = "clean-install-design-log-publish";
+
+/// Domains that read their verb themselves, so the executable's help lists none and
+/// each of their cases starts it. It lists those of every other domain.
+const LISTS_NO_VERBS: [&str; 2] = ["generate", "stall-recovery"];
+
+/// The matrix calls most cases inside the test program. This asks the executable
+/// itself, once a domain, whether it knows them.
+#[test]
+fn the_executable_lists_every_command_of_the_matrix() {
+    let mut domains: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    for case in CLEAN_INSTALL_CASES {
+        if !LISTS_NO_VERBS.contains(&case.domain) {
+            domains.entry(case.domain).or_default().insert(case.verb);
+        }
+    }
+    let mut unknown = Vec::new();
+    for (domain, verbs) in domains {
+        let output = Command::new(env!("CARGO_BIN_EXE_larch"))
+            .args([domain, "--help"])
+            .output()
+            .expect("ask for the help of a domain");
+        assert!(output.status.success(), "{domain}: {output:?}");
+        let help = String::from_utf8(output.stdout).expect("UTF-8 help");
+        let (_, commands) = help.split_once("\nCommands:\n").expect("its commands");
+        let (commands, _) = commands.split_once("\n\n").unwrap_or((commands, ""));
+        // A line of a description that goes on is indented further.
+        let listed: BTreeSet<&str> = commands
+            .lines()
+            .filter_map(|line| line.strip_prefix("  ").filter(|line| !line.starts_with(' ')))
+            .filter_map(|line| line.split_whitespace().next())
+            .collect();
+        unknown.extend(verbs.difference(&listed).map(|verb| format!("{domain} {verb}")));
+    }
+    assert_eq!(unknown, Vec::<String>::new());
+}
+
+/// The wrapper records its starts in this file beside it, if it is there, when it
+/// gets no `CLEAN_INSTALL_EVENTS`. Larch doesn't pass that on to what it starts.
+fn nested_events(fixture: &CleanInstallFixture) -> PathBuf {
+    let events = fixture.wrapper.with_file_name("nested-events");
+    fs::write(&events, b"").expect("clear nested events");
+    events
+}
 
 /// The folder that the cases run in, since an installed larch is not in larch's own
 /// repository. Two of them read all Markdown files of the one that they run in.
@@ -3737,16 +3781,22 @@ fn small_repository(fixture: &CleanInstallFixture) -> PathBuf {
 }
 
 /// Neither the launcher nor a second larch may have been started.
-fn started_nothing(id: &str, events: &Path, installed: &Path) {
-    let events = fs::read_to_string(events).expect("read clean-install events");
-    assert_eq!(events, "", "{id} started larch again");
+fn started_nothing(id: &str, events: &[PathBuf; 2], installed: &Path) {
+    for events in events {
+        let events = fs::read_to_string(events).expect("read clean-install events");
+        assert_eq!(events, "", "{id} started larch again");
+    }
     assert!(!installed.exists(), "{id}");
 }
 
-/// Answer each of the calls in this process, by what the executable's `main` calls.
-fn answer_calls(calls: &str) {
-    let calls: Vec<(String, Vec<String>, u8)> = serde_json::from_str(calls).expect("calls");
+/// Answer each of the calls in this process, by what the executable's `main` calls,
+/// and write down the ids of those answered.
+fn answer_calls(list: &Path) {
+    let calls = fs::read_to_string(list).expect("read calls");
+    let calls: Vec<(String, Vec<String>, u8)> = serde_json::from_str(&calls).expect("calls");
     let events = PathBuf::from(env::var_os("CLEAN_INSTALL_EVENTS").expect("events"));
+    let events = [list.with_file_name("nested-events"), events];
+    let mut answered = Vec::new();
     let installed = PathBuf::from(env::var_os("CLAUDE_PLUGIN_ROOT").expect("root"));
     let installed = installed.join("bin/larch");
     for (id, arguments, expected) in calls {
@@ -3754,20 +3804,24 @@ fn answer_calls(calls: &str) {
         let code = larch_cli::answer(given.collect());
         assert_eq!(code, ExitCode::from(expected), "{id}");
         started_nothing(&id, &events, &installed);
+        answered.push(id);
     }
+    fs::write(list.with_extension("answered"), answered.join("\n")).expect("write answered");
 }
 
 /// One process with the environment of an installed larch answers all cases of the
 /// partition, one after another: starting the executable for each took most of
 /// their time (#10256). A case with an environment of its own, or one that ends its
-/// process, starts the executable. So do those that go through the launcher.
+/// process, starts the executable. So do those of a domain whose help lists none,
+/// and those that go through the launcher.
 fn assert_clean_install_partition(partition: usize) {
     if let Some(calls) = env::var_os(CALLS) {
-        return answer_calls(&fs::read_to_string(calls).expect("read calls"));
+        return answer_calls(Path::new(&calls));
     }
     let fixture = clean_install_fixture();
     let installed = fixture.root.join("bin/larch");
     fs::write(&fixture.events, b"").expect("clear clean-install event log");
+    let events = [nested_events(&fixture), fixture.events.clone()];
     let environment = |launcher: &Command| -> Vec<(OsString, Option<OsString>)> {
         let set = launcher.get_envs();
         set.map(|(name, value)| (name.to_owned(), value.map(ToOwned::to_owned)))
@@ -3784,7 +3838,7 @@ fn assert_clean_install_partition(partition: usize) {
     };
     let shared = environment(&clean_install_command(&fixture, CLEAN_INSTALL_CASES[0], None));
     let repository = small_repository(&fixture);
-    let mut calls = Vec::new();
+    let (mut calls, mut ids) = (Vec::new(), Vec::new());
     for case in CLEAN_INSTALL_CASES
         .iter()
         .copied()
@@ -3795,7 +3849,9 @@ fn assert_clean_install_partition(partition: usize) {
         // After `/bin/bash larch.sh`.
         let arguments = launcher.get_args().skip(1);
         let own = environment(&launcher);
-        if own == shared && !ENDS_ITS_PROCESS.contains(&case.id) {
+        let starts = case.id == ENDS_ITS_PROCESS || LISTS_NO_VERBS.contains(&case.domain);
+        if own == shared && !starts {
+            ids.push(case.id);
             let arguments: Vec<_> = arguments.map(|word| word.to_str().expect("UTF-8")).collect();
             calls.push(serde_json::json!([case.id, arguments, case.expected_exit()]));
             continue;
@@ -3813,9 +3869,9 @@ fn assert_clean_install_partition(partition: usize) {
             case.id,
             String::from_utf8_lossy(&output.stderr)
         );
-        started_nothing(case.id, &fixture.events, &installed);
+        started_nothing(case.id, &events, &installed);
     }
-    let list = fixture.home.with_file_name("calls.json");
+    let list = fixture.wrapper.with_file_name("calls.json");
     fs::write(&list, serde_json::to_string(&calls).expect("calls")).expect("write calls");
     let test = format!("clean_install::rust_owned_selector_matrix_partition_{partition}_is_dispatched");
     let output = with(Command::new(env::current_exe().expect("test program")), &shared)
@@ -3830,6 +3886,8 @@ fn assert_clean_install_partition(partition: usize) {
         "{said}\n{}",
         String::from_utf8_lossy(&output.stderr)
     );
+    let answered = fs::read_to_string(list.with_extension("answered")).expect("read answered");
+    assert_eq!(answered.lines().collect::<Vec<_>>(), ids);
 }
 
 /// What the launcher started, its two questions in a fixed order, for it asks them
@@ -4648,6 +4706,7 @@ fn bootstrap_invoke_clean_install_runs_native_plan_coder_and_tail() {
 #[test]
 fn bootstrap_invoke_tracking_path_defers_unpublished_sentinel_and_activates_lease() {
     let tracking = fully_launched_tracking_fixture();
+    let nested = nested_events(&tracking.fixture);
     let output =
         invoke_tracking_bootstrap(&tracking, "tracking-run-8358", "true", "true", None, false);
 
@@ -4656,6 +4715,9 @@ fn bootstrap_invoke_tracking_path_defers_unpublished_sentinel_and_activates_leas
         "tracking bootstrap failed: {}",
         String::from_utf8_lossy(&output.stderr),
     );
+    // The matrix relies on this record to show that a case starts no launcher.
+    let nested = fs::read_to_string(nested).expect("read nested events");
+    assert!(nested.contains("\nissue state --issue 8358\n"), "{nested}");
     let stdout = String::from_utf8_lossy(&output.stdout);
     for expected in [
         "ISSUE_NUMBER=8358",
@@ -4845,7 +4907,7 @@ fn bootstrap_invoke_tracking_path_stops_when_external_coders_are_unavailable() {
 #[cfg(unix)]
 #[test]
 fn installed_preflight_refuses_an_open_blocker_before_reading_the_issue() {
-    let tracking = tracking_bootstrap_fixture();
+    let tracking = fully_launched_tracking_fixture();
     let preflight = tracking.fixture.root.join("installed-preflight");
     let run = || {
         installed_admission_command(&tracking)
@@ -4883,7 +4945,7 @@ fn installed_preflight_refuses_an_open_blocker_before_reading_the_issue() {
 #[cfg(unix)]
 #[test]
 fn installed_plan_check_refuses_an_invalid_plan_before_the_plan_write() {
-    let tracking = tracking_bootstrap_fixture();
+    let tracking = fully_launched_tracking_fixture();
     for (path, reason, writes) in [
         ("missing.md", "plan-contract:missing-updated-plan-path", false),
         ("README.md", "", true),
@@ -5035,8 +5097,9 @@ fn tracking_bootstrap_fixture() -> TrackingBootstrapFixture {
 
 /// The fixture whose launcher also stands where larch finds it for the
 /// commands, about 20, that it starts itself. In the other one a stand-in passes these on: each
-/// start of the launcher takes several times that of larch, it reads the words of
-/// none of these commands, and one test through all of them shows that it serves them.
+/// start of the launcher takes several times that of larch, and it reads the words of
+/// none of these commands. The tests of the full Step 0, of the preflight and of the
+/// plan check show with their commands that it serves them.
 #[cfg(unix)]
 fn fully_launched_tracking_fixture() -> TrackingBootstrapFixture {
     let fixture = clean_install_fixture();
@@ -5508,6 +5571,8 @@ fn clean_install_fixture() -> CleanInstallFixture {
 set -eu
 if [ -n "${CLEAN_INSTALL_EVENTS:-}" ]; then
   printf '%s\n' "$*" >> "$CLEAN_INSTALL_EVENTS"
+elif [ -f "${0%/*}/nested-events" ]; then
+  printf '%s\n' "$*" >> "${0%/*}/nested-events"
 fi
 recorded_answer=${0%/*}/answers/$*
 if [ -f "$recorded_answer" ]; then

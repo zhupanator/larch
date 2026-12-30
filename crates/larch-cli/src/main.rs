@@ -5362,7 +5362,10 @@ pub fn main(projection: Option<&'static str>, source: Option<&'static str>) -> E
 }
 
 /// Run the command that `given` calls, the program's name first, and return its
-/// exit code. Several can run one after another in a process.
+/// exit code.
+///
+/// Tests call several one after another in a process. A few commands end the
+/// process themselves, and the forge of the first folder is remembered.
 ///
 /// # Panics
 ///

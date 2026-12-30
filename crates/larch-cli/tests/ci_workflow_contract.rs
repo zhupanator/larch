@@ -369,6 +369,20 @@ fn the_shards_run_all_programs_that_this_run_built_and_one_report_holds_the_floo
     let shards = section(&workflow, "\n  rust-full-shards:");
     let coverage = section(&workflow, "\n  rust-coverage:");
 
+    // One fetch in 150 took minutes. Each has a limit, and the action fetches
+    // again after a red one.
+    let uses = workflow.matches("uses: ./.github/actions/rust-test-programs\n").count();
+    assert_eq!(uses, 4);
+    for text in [
+        "        timeout-minutes: 1\n        continue-on-error: true\n        uses: actions/download-artifact@",
+        "          fetched: ${{ steps.programs.outcome }}\n",
+    ] {
+        assert_eq!(workflow.matches(text).count(), uses, "{text}");
+    }
+    assert_eq!(
+        programs.matches("if: inputs.fetched != 'success'\n").count(),
+        2
+    );
     // Another run's artifact needs a run ID and a token.
     for text in [&programs, &shards, &coverage] {
         assert!(!text.contains("run-id:") && !text.contains("github-token:"));

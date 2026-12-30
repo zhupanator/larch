@@ -185,19 +185,16 @@ mod tests {
                         continue;
                     }
                     let compact: String = text.split_whitespace().collect();
-                    let count = compact
-                        .matches(concat!("env!(", "\"LARCH_RELEASE_"))
-                        .count();
-                    if count > 0 {
-                        readers.push((path, count));
-                    }
+                    let reads = compact.split(concat!("env!(", "\"LARCH_RELEASE_")).skip(1);
+                    let named = reads.filter_map(|read| Some(read.split_once('"')?.0.to_owned()));
+                    readers.extend(named.map(|name| (path.clone(), name)));
                 }
             }
         }
-        assert!(
-            matches!(&readers[..], [(path, 2)] if path.ends_with("larch-cli/src/main.rs")),
-            "{readers:?}"
-        );
+        let thin = |path: &Path| path.ends_with("larch-cli/src/main.rs");
+        assert!(readers.iter().all(|(path, _)| thin(path)), "{readers:?}");
+        let names: Vec<_> = readers.iter().map(|(_, name)| name.as_str()).collect();
+        assert_eq!(names, ["PROJECTION_COMMIT", "SOURCE_COMMIT"]);
     }
 
     #[test]

@@ -157,7 +157,7 @@ fn has(source: &Source, test: &str, mode: &str) -> bool {
 #[test]
 fn each_listed_test_is_in_the_source_with_its_allowance() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../larch-cli/src");
-    let files = Reader::read(root.join("main.rs"), root, Vec::new());
+    let files = Reader::read(root.join("lib.rs"), root, Vec::new());
     let rows = larch_unit_test_starts::rows();
     assert_ne!(rows.len(), 0);
     let mut wrong: Vec<_> = rows

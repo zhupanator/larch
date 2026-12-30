@@ -494,8 +494,8 @@ debate_state`.
   `fixtures/`. Update goldens only for an intentional, reviewed contract
   change. Keep the update switch opt-in and disabled in CI. The runner of
   [the environment of a test](#the-environment-of-a-test) passes on only the
-  switches it lists. `LARCH_WRITE_V2_BRIEFS=1 cargo test -p larch-cli --bin
-  larch brief` writes the filled briefs of `/implement-epic` again.
+  switches it lists. `LARCH_WRITE_V2_BRIEFS=1 cargo test -p larch-cli --lib
+  brief` writes the filled briefs of `/implement-epic` again.
 - Property tests cover parsers, codecs, path rules, and other broad input
   spaces. Fix the generator seed in failure output and keep shrinking enabled.
   A property test complements named boundary examples; it does not replace

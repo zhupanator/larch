@@ -5314,7 +5314,7 @@ fn arguments() -> Result<Vec<OsString>, String> {
 ///
 /// # Panics
 ///
-/// Panics if clap contradicts itself.
+/// Panics if clap contradicts itself, and at a second call in one process.
 pub fn main(projection: Option<&'static str>, source: Option<&'static str>) -> ExitCode {
     implement_epic_commands::version::set_built(projection, source);
     let metadata = larch_adapters::build_metadata();

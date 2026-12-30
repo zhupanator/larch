@@ -2,7 +2,7 @@
 //! reports what turned green without a repair.
 
 use super::{
-    ANY, MainState, SCAN_JOB,
+    MainState, SCAN_JOB, alert_keys,
     claim::{Claim, ClaimWrite, Ended, Failure as Broken, Incident, Seen, short_hash},
     enter::{KnownIssue, RepairForge, TRIES, keys_of, only_infra, parsed, write},
     issue::{self, Kind},
@@ -264,8 +264,9 @@ pub(super) async fn report(
 }
 
 /// File one ordinary issue for the alerts of the newest of the `scans` that no
-/// issue names. A closed one counts too: each scan names an alert again until
-/// somebody dismisses it.
+/// issue names. One that was closed lately counts too: each scan names an alert
+/// again until somebody dismisses it. One that is still open long after is worth
+/// a new issue.
 pub(super) async fn report_alerts(
     forge: &dyn RepairForge,
     scans: &[WorkflowRun],
@@ -281,9 +282,8 @@ pub(super) async fn report_alerts(
     let mut jobs = forge.failed_jobs(seen).await?;
     jobs.retain(|job| job.name == SCAN_JOB && !job.is_infra);
     if !jobs.is_empty() {
-        let mut keys = keys_of(forge, seen, &jobs).await?;
-        // Then the alerts couldn't be read.
-        keys.retain(|key| key.job != SCAN_JOB || key.test != ANY);
+        let log = forge.log(seen, &[SCAN_JOB.to_owned()]).await?;
+        let keys = alert_keys(&log.unwrap_or_default());
         let mut failures: Vec<_> = keys.iter().map(Broken::from).collect();
         if !failures.is_empty() {
             for own in without_twins(forge, forge.issues().await?).await? {

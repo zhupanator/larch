@@ -73,15 +73,17 @@ static NEXTEST: LazyLock<Regex> = LazyLock::new(|| {
     )
     .expect("nextest pattern")
 });
-/// A failed test of `cargo test`, the target at which make stopped, or an alert
-/// that [`SCAN_JOB`] names by its number.
+/// A failed test of `cargo test`, or the target at which make stopped.
 static FAILED: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
         r"^\s*test (?P<cargo>\S.*?) \.\.\. FAILED\s*$",
         r"|^make(?:\[\d+\])?: \*\*\* \[(?:[^\]]*: )?(?P<make>[^\]\s:]+)\] Error \d+\s*$",
-        r"|^##\[error\](?P<alert>new alert \d+): ",
     ))
     .expect("failed test pattern")
+});
+/// How [`SCAN_JOB`] names an alert.
+static ALERT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^##\[error\](?P<alert>new alert [1-9]\d{0,8}): ").expect("alert pattern")
 });
 /// What follows the name of a job in that of one of its matrix.
 static MATRIX: LazyLock<Regex> =
@@ -136,9 +138,7 @@ fn failed_test(line: &str, after_summary: bool) -> Option<(String, bool)> {
         return (after_summary && !passed).then(|| (found["test"].to_owned(), true));
     }
     let found = FAILED.captures(line)?;
-    let test = ["cargo", "make", "alert"]
-        .iter()
-        .find_map(|kind| found.name(kind))?;
+    let test = found.name("cargo").or_else(|| found.name("make"))?;
     Some((test.as_str().to_owned(), false))
 }
 
@@ -227,6 +227,22 @@ pub fn failure_keys(failed_jobs: &[String], log: &str) -> BTreeSet<FailureKey> {
         keys = BTreeSet::from([FailureKey::any()]);
     }
     keys
+}
+
+/// The alerts that [`SCAN_JOB`] names in a `log` such as [`failure_keys`] reads,
+/// the first [`MAX_FAILURE_KEYS`] of them. Nothing else that failed is one.
+#[must_use]
+pub fn alert_keys(log: &str) -> BTreeSet<FailureKey> {
+    let named = log.lines().filter_map(|row| {
+        let line = LINE_NOISE.replace_all(row.splitn(3, '\t').nth(2)?, "");
+        Some(FailureKey {
+            job: SCAN_JOB.to_owned(),
+            test: ALERT.captures(&line)?["alert"].to_owned(),
+            is_unique: false,
+        })
+    });
+    let all: BTreeSet<_> = named.collect();
+    all.into_iter().take(MAX_FAILURE_KEYS).collect()
 }
 
 /// What the push runs of one workflow say about the default branch.

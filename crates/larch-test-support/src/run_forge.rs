@@ -2110,6 +2110,9 @@ impl RunForge for FakeRunForge {
         project: &'a str,
         _branch: &'a str,
     ) -> RunFuture<'a, BTreeMap<String, u64>> {
+        if let Err(failure) = self.check("base_durations") {
+            return boxed(Err(failure));
+        }
         let state = self.state();
         boxed(Ok(state
             .durations

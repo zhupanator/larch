@@ -229,11 +229,39 @@ impl From<CiStop> for String {
     }
 }
 
-pub(super) fn fetch_related(path: &str) -> bool {
+fn fetch_related(path: &str) -> bool {
     path == ".gitmodules"
         || path == ".lfsconfig"
         || path == ".gitattributes"
         || path.starts_with(".githooks/")
+}
+
+/// What the text of `verdict` on `checks` needs of the forge: the seconds of
+/// each job in the branch `base`, and whether the change to it touches how
+/// sources are fetched. Neither is asked for when no line can depend on it.
+pub(super) async fn verdict_reads(
+    forge: &dyn RunForge,
+    project: &str,
+    base: &str,
+    head: &str,
+    verdict: CiVerdict,
+    checks: &[ci::Check],
+) -> (BTreeMap<String, u64>, bool) {
+    let durations = if verdict == CiVerdict::Green && ci::may_be_slow(checks) {
+        let read = forge.base_durations(project, base).await;
+        read.unwrap_or_default()
+    } else {
+        BTreeMap::new()
+    };
+    let fetch_changed = verdict == CiVerdict::Red
+        && ci::is_all_infra(checks)
+        && forge
+            .diff(project, base, head)
+            .await
+            .unwrap_or_default()
+            .keys()
+            .any(|path| fetch_related(path));
+    (durations, fetch_changed)
 }
 
 /// The source project and branch to ask whether the open `change` shows its
@@ -321,19 +349,8 @@ pub async fn ci_wait(
             // No verdict on a head the PR does not show yet.
             Decision::Final(_) if late => {}
             Decision::Final(verdict) => {
-                let base = if verdict == CiVerdict::Green {
-                    forge
-                        .base_durations(&project, &change.base)
-                        .await
-                        .unwrap_or_default()
-                } else {
-                    BTreeMap::new()
-                };
-                let diff = forge
-                    .diff(&project, &change.base, head)
-                    .await
-                    .unwrap_or_default();
-                let fetch_changed = diff.keys().any(|path| fetch_related(path));
+                let (base, fetch_changed) =
+                    verdict_reads(forge, &project, &change.base, head, verdict, &checks).await;
                 let lines = ci::render(verdict, &checks, &rerun, &base, &change.url, fetch_changed);
                 return Ok(CiResult {
                     verdict,

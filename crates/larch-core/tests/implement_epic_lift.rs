@@ -808,6 +808,9 @@ fn a_stop_during_the_rule_s_lookup_lifts_nothing() {
     let world = world();
     let term = Arc::clone(&world.term);
     world.before("rule_id", move || term.store(true, Ordering::SeqCst));
+    world.project(|project| {
+        project.merged_at.insert(16, 1_800_000_000);
+    });
     let report = world.lift();
     assert!(not_sent(&report), "{report:?}");
     assert_eq!(
@@ -821,6 +824,38 @@ fn a_stop_during_the_rule_s_lookup_lifts_nothing() {
     assert_eq!(lines(&report).len(), 1, "{report:?}");
     let note = world.notes(PR).pop().expect("the second note");
     assert!(note.starts_with("larch lifted none of the approval settings"), "{note}");
+    assert!(!note.contains("Merged while"), "{note}");
+}
+
+#[test]
+fn a_lift_killed_before_its_window_opened_tells_of_no_restore() {
+    let world = world();
+    let left = world.left_lifted();
+    let mut state = disk::read_state(&left).expect("state");
+    state.window_opened = None;
+    state.window_closed = None;
+    disk::write_state(&left, &state).expect("write");
+    world.project(|project| project.settings[0].value = "2".to_owned());
+    assert_eq!(world.restore_later(&left), (RestoreWord::Restored, Vec::new()));
+}
+
+#[test]
+fn a_lost_write_of_a_merged_mr_s_rule_is_told_as_left_lifted() {
+    let world = world();
+    world.project(|project| project.settings[0].mr_rule = true);
+    let forge = Arc::clone(&world.forge);
+    world.before("rule_id", move || {
+        let mut state = forge.state();
+        let project = state.lift_projects.get_mut("g/p").expect("project");
+        project.settings[0].value = "0".to_owned();
+        state.changes.get_mut(PR).expect("the MR").state = ChangeState::Merged;
+        state.fail_times.insert("write_approval".to_owned(), 1);
+    });
+    let report = world.lift();
+    assert!(lines(&report).contains(&"merged, left\trule Security".to_owned()), "{report:?}");
+    let note = world.notes(PR).pop().expect("the second note");
+    assert!(note.starts_with("larch put back none of the approval settings"), "{note}");
+    assert!(note.contains("Left lifted on this merged MR: rule Security."), "{note}");
 }
 
 #[test]

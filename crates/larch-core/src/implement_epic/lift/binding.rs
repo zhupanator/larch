@@ -342,6 +342,8 @@ impl Lifting<'_, '_> {
             let outcome = if current.is_some_and(|now| now.value == recorded.original) {
                 Some(Outcome::Restored)
             } else {
+                // Its write may have landed, whatever it answered.
+                self.untouched.retain(|name| name != &recorded.name);
                 match restore_setting(
                     &recorded.lifted,
                     current.map(|now| now.value.as_str()),
@@ -373,8 +375,6 @@ impl Lifting<'_, '_> {
     }
 
     async fn write_back(&mut self, recorded: &RecordedSetting) -> Option<Outcome> {
-        // It has the lifted value, whatever its write answered.
-        self.untouched.retain(|name| name != &recorded.name);
         let lift = self.run.lift;
         // A stop signal never cuts a restore short.
         let write = ApprovalWrite {
@@ -501,7 +501,9 @@ impl Lifting<'_, '_> {
             if self.state.window_opened.is_some() && self.state.window_closed.is_none() {
                 self.state.window_closed = Some(self.run.clock.now());
             }
-            self.merged_in_window().await;
+            if !self.lifted_nothing() {
+                self.merged_in_window().await;
+            }
             self.restore_paused().await;
         }
         let _ = self.save();
@@ -518,7 +520,7 @@ impl Lifting<'_, '_> {
             self.lock = None;
         }
         let what = self.settled_as(&[Outcome::Restored, Outcome::Differs]);
-        if !what.is_empty() && !left {
+        if !what.is_empty() && !left && !self.lifted_nothing() {
             self.lines.push(ReportLine::Restored {
                 what,
                 seconds: self.state.seconds_lifted().unwrap_or(0),
@@ -530,6 +532,11 @@ impl Lifting<'_, '_> {
             self.note(self.iid, &body).await;
         }
         left
+    }
+
+    /// Whether no setting was changed: the window opens before the first write.
+    const fn lifted_nothing(&self) -> bool {
+        self.state.window_opened.is_none() || self.untouched.len() == self.state.settings.len()
     }
 
     /// The names of the settings that ended as one of `outcomes`, without those
@@ -546,7 +553,7 @@ impl Lifting<'_, '_> {
 
     fn second_note(&self) -> String {
         let back = self.settled_as(&[Outcome::Restored, Outcome::Differs]);
-        let mut note = if self.untouched.len() == self.state.settings.len() {
+        let mut note = if self.lifted_nothing() {
             "larch lifted none of the approval settings for this merge after all.\n".to_owned()
         } else {
             format!(

@@ -720,7 +720,7 @@ mod tests {
         fs::create_dir_all(root.join(".git")).expect("a repository");
         let mark = root.with_file_name("clone");
         fs::write(mark, clone.display().to_string()).expect("its mark");
-        fs::write(request.path("origin"), "x\nx\n").expect("its remote");
+        fs::write(request.path(&format!("origin-{COMMIT}")), "x\nx\n").expect("its remote");
         Scene {
             _home: home,
             clone,
@@ -800,7 +800,9 @@ mod tests {
         // It keeps its turn, and no third commit takes it.
         assert!(scene.request.path("began").exists());
         assert_eq!(
-            scene.queue.renewed("mine", "third", Class::Validation),
+            scene
+                .queue
+                .renewed("mine", "third", Class::Validation, &|_| Ok(())),
             Ok(None)
         );
     }

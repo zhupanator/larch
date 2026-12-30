@@ -195,10 +195,6 @@ impl<'a> Git<'a> {
         Ok(names.map(ToOwned::to_owned).collect())
     }
 
-    pub fn remote_url(&self) -> Result<String, String> {
-        self.git(&["remote", "get-url", REMOTE])
-    }
-
     /// Where the commits that a push of `head` would add begin. It needs no fetch: an
     /// old `origin/main` only makes the range longer.
     pub fn base(&self, head: &str) -> Result<String, String> {

@@ -135,9 +135,14 @@ fn a_quick_run_begins_and_a_validation_is_started_and_waited_for() {
         .current_dir(&clone)
         .status();
     assert!(pushed.expect("git").success());
+    let earlier = home.join("state/requests/000000000004-earlier");
+    fs::create_dir(&earlier).expect("directory");
+    let alive = fs::File::create(earlier.join("alive")).expect("file");
+    alive.lock().expect("a lock");
     let (started, text) = larch_validate(home, &["start"]);
     assert!(started, "{text}");
     fs::write(clone.join("a"), "an edit\n").expect("file");
+    drop(alive);
     let (passed, result) = larch_validate(home, &["wait"]);
     assert!(passed && result.contains("covers this tree"), "{result}");
     let seen = fs::read_to_string(home.join("tools/bin/seen")).expect("the scans");

@@ -331,24 +331,24 @@ fn start(host: &Machine, root: &Path, options: &Options) -> Result<(), String> {
     // The worker reads it too, but only its log would tell of a mistake.
     let limit = memory_limit_kib()?;
     let queue = open_queue()?;
+    let (commit, tree) = (&wanted.commit, &wanted.tree);
+    fs::create_dir_all(root.join("target/validate")).map_err(|error| error.to_string())?;
+    // The branch can leave the commit before the turn comes.
+    let asked = trees::Asked::take(host, root, commit)?;
     let mut hasher = DefaultHasher::new();
     // The word keeps an older larch from joining: it would run in the clone itself.
     let settings = (
         "folders",
-        git.remote_url()?,
+        &asked.origin,
         pins::CONTRACT,
         options.threads,
         options.tests.name(),
     );
     settings.hash(&mut hasher);
-    let (commit, tree) = (&wanted.commit, &wanted.tree);
     let mut identity = format!("{commit}-{:016x}-{tree}", hasher.finish());
     if options.measure {
         identity = format!("{identity}-measured-{}-{}", std::process::id(), host.now());
     }
-    fs::create_dir_all(root.join("target/validate")).map_err(|error| error.to_string())?;
-    // The branch can leave the commit before the turn comes.
-    let asked = trees::Asked::take(host, root, commit)?;
     let lock = queue.lock()?;
     let branch = git.branch()?;
     // Another asker can have gone on to a later commit, which has to stay.
@@ -365,13 +365,13 @@ fn start(host: &Machine, root: &Path, options: &Options) -> Result<(), String> {
         let contract = pins::CONTRACT;
         format!("{root}\n{branch}\n{threads:?}\n{tools}\n{limit}\n{contract} {tests} folders")
     });
-    let renewed = |mine: &String| queue.renewed(mine, &identity, options.class());
+    let renewed =
+        |mine: &String| queue.renewed(mine, &identity, options.class(), &|old| asked.give(old));
     let (request, word) = if let Some(live) = queue.live(&identity)? {
         live.raise(options.class())?;
         note(&live, options, host, mine.as_deref())?;
         (live, "joined")
     } else if let Some(waiting) = mine.as_ref().map(renewed).transpose()?.flatten() {
-        asked.give(&waiting)?;
         note(&waiting, options, host, mine.as_deref())?;
         (waiting, "put in the place of an earlier commit:")
     } else {

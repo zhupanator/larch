@@ -362,12 +362,14 @@ impl Queue {
 
     /// The request of `asker` alone that waits, made one for `identity`: a clone
     /// went on to a later commit of its branch. It keeps its place and its worker,
-    /// and has the more urgent class of the two. The caller holds `lock`.
+    /// and has the more urgent class of the two. `give` hands it what the later commit
+    /// needs; when that fails it stays the earlier one's. The caller holds `lock`.
     pub fn renewed(
         &self,
         asker: &str,
         identity: &str,
         class: Class,
+        give: &dyn Fn(&Request) -> Result<(), String>,
     ) -> Result<Option<Request>, String> {
         for old in self.requests()? {
             if old.status().is_none()
@@ -376,6 +378,7 @@ impl Queue {
                 && old.is_alive()?
             {
                 hand_program(&old, identity)?;
+                give(&old)?;
                 // First, so that no repair is ever left with too low a class.
                 old.raise(class)?;
                 write_whole(&old.path("wanted"), identity)?;
@@ -800,7 +803,11 @@ mod tests {
         request.raise(Class::Urgent).expect("raised");
         assert_eq!(request.class(), Some((Class::Urgent, 7)));
         request.raise(Class::Validation).expect("kept");
-        let renewed = |class| queue.renewed("mine", "x", class).expect("renewed");
+        let renewed = |class| {
+            queue
+                .renewed("mine", "x", class, &|_| Ok(()))
+                .expect("renewed")
+        };
         assert!(renewed(Class::Heavy).is_some());
         assert_eq!(request.class(), Some((Class::Urgent, 7)));
         assert!(renewed(Class::Repair).is_some());
@@ -819,7 +826,12 @@ mod tests {
         let (_home, queue) = queue();
         let (request, _alive) = add(&queue, Class::Validation, 0);
         ask(&request, "1", "mine");
-        let later = queue.renewed("mine", "later", Class::Validation);
+        // Whatever fails on the way, it stays the earlier one's.
+        let fails = |_: &Request| Err("no space".to_owned());
+        let why = queue.renewed("mine", "later", Class::Validation, &fails);
+        assert_eq!(why, Err("no space".to_owned()));
+        assert!(!request.path("wanted").exists());
+        let later = queue.renewed("mine", "later", Class::Validation, &|_| Ok(()));
         let later = later.expect("renewed").expect("the one that waits");
         let turn = || Ok(Turn::Begun("later".to_owned()));
         assert_eq!(queue.turn(&request, 0), turn());
@@ -839,10 +851,13 @@ mod tests {
         ask(&request, "1", "mine");
         let (other, _other_alive) = queue.add("other", Class::Validation, 0).expect("other");
         ask(&other, "2", "another");
-        assert_eq!(queue.renewed("a third", "two", Class::Validation), Ok(None));
+        assert_eq!(
+            queue.renewed("a third", "two", Class::Validation, &|_| Ok(())),
+            Ok(None)
+        );
 
         let renewed = queue
-            .renewed("mine", "two", Class::Validation)
+            .renewed("mine", "two", Class::Validation, &|_| Ok(()))
             .expect("renewed");
         let renewed = renewed.expect("the one that waits");
         assert_eq!(renewed.directory, request.directory);
@@ -852,12 +867,12 @@ mod tests {
         assert_eq!(queue.live("two"), Ok(Some(renewed)));
         // And back again.
         queue
-            .renewed("mine", "one", Class::Validation)
+            .renewed("mine", "one", Class::Validation, &|_| Ok(()))
             .expect("renewed");
         assert_eq!(queue.live("one"), Ok(Some(request.clone())));
         assert_eq!(queue.turn(&request, 0), Ok(Turn::Begun("one".to_owned())));
         assert_eq!(
-            queue.renewed("mine", "two", Class::Validation),
+            queue.renewed("mine", "two", Class::Validation, &|_| Ok(())),
             Ok(None),
             "it has begun"
         );
@@ -871,7 +886,7 @@ mod tests {
         let (request, alive) = queue.add("one", Class::Validation, 0).expect("one");
         let renewed = || {
             queue
-                .renewed("mine", "two", Class::Validation)
+                .renewed("mine", "two", Class::Validation, &|_| Ok(()))
                 .expect("renewed")
                 .is_some()
         };

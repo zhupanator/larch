@@ -37,8 +37,12 @@ const OLD_BUILD: &str = "target/llvm-cov-target";
 /// In a request: the addresses to fetch from and to push to, and what its commit adds to
 /// the `origin/main` of the clone. They are all that is taken over of the clone's settings:
 /// where it may not push, its folder may not either.
-const ORIGIN: &str = "origin";
-const COMMIT: &str = "commit";
+fn origin_of(request: &Request, commit: &str) -> PathBuf {
+    request.path(&format!("origin-{commit}"))
+}
+fn bundle_of(request: &Request, commit: &str) -> PathBuf {
+    request.path(&format!("commit-{commit}"))
+}
 
 /// `address` without a password or token in it. Git asks its credential helper then.
 fn without_secret(address: &str) -> Result<String, String> {
@@ -62,8 +66,10 @@ fn without_secret(address: &str) -> Result<String, String> {
 /// What a request takes with it of its clone.
 #[derive(Debug)]
 pub struct Asked {
-    origin: String,
-    commit: Option<PathBuf>,
+    /// The addresses of `origin` to fetch from and to push to, each with its line's end.
+    pub origin: String,
+    commit: String,
+    bundle: Option<PathBuf>,
 }
 
 impl Asked {
@@ -93,13 +99,15 @@ impl Asked {
         if code == Some(0) {
             return Ok(Self {
                 origin,
-                commit: None,
+                commit: commit.to_owned(),
+                bundle: None,
             });
         }
         let name = format!("target/validate/asked.{}", std::process::id());
         let asked = Self {
             origin,
-            commit: Some(clone.join(&name)),
+            commit: commit.to_owned(),
+            bundle: Some(clone.join(&name)),
         };
         git(&["bundle", "create", "--quiet", &name, "HEAD", "--not", MAIN])?;
         let holds = git(&["bundle", "list-heads", &name])?;
@@ -109,14 +117,16 @@ impl Asked {
         Ok(asked)
     }
 
-    /// Give it to `request`, in the place of an earlier commit. The caller holds the
-    /// queue's `lock`, so it has not begun.
+    /// Give it to `request`, beside an earlier commit's, which counts until the request is
+    /// this one's.
     pub fn give(&self, request: &Request) -> Result<(), String> {
-        write_whole(&request.path(ORIGIN), &self.origin)?;
-        let path = request.path(COMMIT);
-        remove(&path)?;
-        if let Some(bundle) = &self.commit {
-            fs::copy(bundle, &path).map_err(|error| told(&path, &error))?;
+        write_whole(&origin_of(request, &self.commit), &self.origin)?;
+        if let Some(bundle) = &self.bundle {
+            let path = bundle_of(request, &self.commit);
+            let new = request.path("commit.new");
+            fs::copy(bundle, &new)
+                .and_then(|_| fs::rename(&new, &path))
+                .map_err(|error| told(&path, &error))?;
         }
         Ok(())
     }
@@ -124,7 +134,7 @@ impl Asked {
 
 impl Drop for Asked {
     fn drop(&mut self) {
-        if let Some(bundle) = &self.commit {
+        if let Some(bundle) = &self.bundle {
             let _ = fs::remove_file(bundle);
         }
     }
@@ -147,8 +157,11 @@ fn remove(path: &Path) -> Result<(), String> {
         Ok(_) => fs::remove_file(path),
     };
     match removed {
-        Err(error) if error.kind() != ErrorKind::NotFound => Err(told(path, &error)),
-        _ => Ok(()),
+        Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+            Ok(())
+        }
+        Err(error) => Err(told(path, &error)),
+        Ok(()) => Ok(()),
     }
 }
 
@@ -253,8 +266,8 @@ impl Own<'_> {
         }
     }
 
-    /// Have the repository, with the commit of `request` and the `origin/main` of `clone`.
-    fn fetch(&self, clone: &Path, request: &Request) -> Result<(), String> {
+    /// Have the repository, with the `commit` of `request` and the `origin/main` of `clone`.
+    fn fetch(&self, clone: &Path, request: &Request, commit: &str) -> Result<(), String> {
         let repository = self.tree.join(".git");
         // Each of them would lead git to another repository.
         let leads = ["commondir", "objects/info/alternates"];
@@ -265,7 +278,7 @@ impl Own<'_> {
         // It also mends one whose first `init` was killed.
         self.git(&["init", "--quiet", "--template="])?;
         self.git(&["config", "gc.auto", "0"])?;
-        let origin = request.path(ORIGIN);
+        let origin = origin_of(request, commit);
         let origin = fs::read_to_string(&origin).map_err(|error| told(&origin, &error))?;
         for (name, address) in ["url", "pushurl"].iter().zip(origin.lines()) {
             self.git(&["config", &format!("remote.origin.{name}"), address])?;
@@ -273,7 +286,7 @@ impl Own<'_> {
         let fetch = ["fetch", "--quiet", "--no-tags", "--no-write-fetch-head"];
         let main = "+refs/remotes/origin/main:refs/remotes/origin/main";
         self.git(&[&fetch[..], &[&clone.display().to_string(), main]].concat())?;
-        let bundle = request.path(COMMIT);
+        let bundle = bundle_of(request, commit);
         if bundle.exists() {
             self.git(&[&fetch[..], &[&bundle.display().to_string(), "HEAD"]].concat())?;
         }
@@ -282,14 +295,6 @@ impl Own<'_> {
 
     /// Bring the files to `commit`, with nothing beside them but `target`.
     fn moves(&self, commit: &str) -> Result<(), String> {
-        // A git that a killed worker had started can go on for some seconds.
-        let lock = self.tree.join(".git/index.lock");
-        for _ in 0..10 {
-            if lock.exists() {
-                self.host.sleep(Duration::from_secs(1));
-            }
-        }
-        remove(&lock)?;
         self.git(&["checkout", "--quiet", "--detach", "--force", commit])?;
         self.git(&["clean", "--quiet", "-ffdx", "--exclude=/target"])?;
         let head = self.git(&["rev-parse", "HEAD"])?;
@@ -321,7 +326,18 @@ pub fn prepare(
         tree: tree(queue, clone),
     };
     have_directory(&own.tree)?;
-    let fetched = || own.fetch(clone, request).and_then(|()| own.moves(commit));
+    // A git that a killed worker had started can go on for some seconds.
+    let lock = own.tree.join(".git/index.lock");
+    for _ in 0..10 {
+        if lock.exists() {
+            host.sleep(Duration::from_secs(1));
+        }
+    }
+    remove(&lock)?;
+    let fetched = || {
+        own.fetch(clone, request, commit)
+            .and_then(|()| own.moves(commit))
+    };
     let anew = if let Err(why) = fetched() {
         // All but what it has built, which is worth minutes.
         for one in fs::read_dir(&own.tree).map_err(|error| told(&own.tree, &error))? {
@@ -341,6 +357,10 @@ pub fn prepare(
     for one in [&target, &tools, &coverage] {
         have_directory(one)?;
         remove_links(one)?;
+    }
+    let debug = coverage.join("debug");
+    if debug.exists() {
+        remove_links(&debug)?;
     }
     let copy = tools.join("larch-validate");
     // A new file: macOS ends a program whose file was written over.
@@ -551,7 +571,8 @@ mod tests {
         run(&scene.clone, &["checkout", "--quiet", "--detach", "HEAD~1"]);
         // This one is on `origin/main` already.
         let one = &scene.ask();
-        assert!(two.path(COMMIT).exists() && !one.path(COMMIT).exists());
+        let bundled = |request: &Request| bundle_of(request, &request.identity).exists();
+        assert!(bundled(two) && !bundled(one));
         run(&scene.clone, &["checkout", "--quiet", "b"]);
         fs::write(scene.clone.join("a"), "an edit").expect("file");
         assert_eq!(scene.prepare(one), Ok(None));

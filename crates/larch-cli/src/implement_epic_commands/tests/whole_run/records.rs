@@ -114,8 +114,10 @@ fn protocol_2(session: &Session) -> bool {
 
 /// Each timeline line in the grammar of its phase, and of its note's form.
 fn timeline_lines(session: &Session) {
+    // A session of larch 58 on a migrated epic wrote protocol 1's.
+    let protocol = if protocol_2(session) { 2 } else { 1 };
     for entry in &session.timeline {
-        if let Err(why) = timeline::check(2, &entry.phase, &entry.text) {
+        if let Err(why) = timeline::check(protocol, &entry.phase, &entry.text) {
             panic!(
                 "session {} timeline `{}: {}`: {why}",
                 session.key, entry.phase, entry.text

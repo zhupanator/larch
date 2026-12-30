@@ -48,6 +48,12 @@ mod landing_rules_tests {
             .state()
             .diffs
             .insert(HEAD.to_owned(), change_of("x"));
+        for head in [HEAD, UPDATED, OTHER] {
+            world.forge.state().contents.insert(
+                format!("{project}:{head}:.gitlab-ci.yml"),
+                b"test: {}".to_vec(),
+            );
+        }
         world.forge.script_checks(
             &project,
             HEAD,

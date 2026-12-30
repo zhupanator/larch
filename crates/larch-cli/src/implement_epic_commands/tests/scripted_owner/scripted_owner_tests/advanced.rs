@@ -888,31 +888,35 @@ fn view_tells_what_is_gone_by(kind: ForgeKind) {
     assert!(has("round 2: findings-2.md round-2"), "{seen:?}");
 }
 
+// Of an operation, only the CI and the state of the PR differ by forge.
 on_both! {
-    late_on_github late_on_gitlab a_late_hand_back_holds_the_operation;
-    hold_on_github hold_on_gitlab a_hold_in_the_ci_wait_writes_nothing;
-    rule_on_github rule_on_gitlab a_new_rule_is_an_owners;
-    refused_on_github refused_on_gitlab a_refused_hand_back_gets_a_successor;
-    uncertain_on_github uncertain_on_gitlab an_uncertain_call_is_an_owners;
-    slow_on_github slow_on_gitlab slow_jobs_reach_the_reviewers;
-    unposted_on_github unposted_on_gitlab view_names_what_is_not_posted;
-    lost_on_github lost_on_gitlab a_lost_record_is_named;
-    receipt_on_github receipt_on_gitlab a_lost_receipt_is_named;
-    killed_on_github killed_on_gitlab a_call_cut_in_the_owner_wait_is_told;
-    overdue_on_github overdue_on_gitlab a_held_operation_hides_no_late_owner;
-    view_on_github view_on_gitlab view_tells_what_is_gone_by;
-    drained_on_github drained_on_gitlab a_drain_in_the_ci_wait_holds_the_review;
     infra_on_github infra_on_gitlab an_infrastructure_red_is_escalated;
-    reviewer_on_github reviewer_on_gitlab an_unavailable_reviewer_agrees_to_nothing;
-    order_on_github order_on_gitlab reordered_prs_are_an_owners;
-    post_on_github post_on_gitlab an_unconfirmed_post_is_asked_about;
-    watched_on_github watched_on_gitlab the_watch_sees_operations;
-    target_on_github target_on_gitlab a_moved_target_is_an_owners;
     clean_on_github clean_on_gitlab a_clean_step_is_agreed;
-    findings_on_github findings_on_gitlab findings_are_an_owners;
     red_on_github red_on_gitlab a_red_and_a_conflict_are_fixed;
-    holds_on_github holds_on_gitlab nothing_starts_over_a_hold;
-    moved_on_github moved_on_gitlab a_moved_head_is_an_owners;
-    cut_on_github cut_on_gitlab a_cut_operation_goes_on;
-    damaged_on_github damaged_on_gitlab a_damaged_record_is_named;
+}
+
+on_github! {
+    late_on_github a_late_hand_back_holds_the_operation;
+    hold_on_github a_hold_in_the_ci_wait_writes_nothing;
+    rule_on_github a_new_rule_is_an_owners;
+    refused_on_github a_refused_hand_back_gets_a_successor;
+    uncertain_on_github an_uncertain_call_is_an_owners;
+    slow_on_github slow_jobs_reach_the_reviewers;
+    unposted_on_github view_names_what_is_not_posted;
+    lost_on_github a_lost_record_is_named;
+    receipt_on_github a_lost_receipt_is_named;
+    killed_on_github a_call_cut_in_the_owner_wait_is_told;
+    overdue_on_github a_held_operation_hides_no_late_owner;
+    view_on_github view_tells_what_is_gone_by;
+    drained_on_github a_drain_in_the_ci_wait_holds_the_review;
+    reviewer_on_github an_unavailable_reviewer_agrees_to_nothing;
+    order_on_github reordered_prs_are_an_owners;
+    post_on_github an_unconfirmed_post_is_asked_about;
+    watched_on_github the_watch_sees_operations;
+    target_on_github a_moved_target_is_an_owners;
+    findings_on_github findings_are_an_owners;
+    holds_on_github nothing_starts_over_a_hold;
+    moved_on_github a_moved_head_is_an_owners;
+    cut_on_github a_cut_operation_goes_on;
+    damaged_on_github a_damaged_record_is_named;
 }

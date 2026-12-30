@@ -762,7 +762,9 @@ fn only_test_builds_and_clippy_use_the_parallel_front_end() {
         &start,
         &[
             "          front_end_threads=8 &&\n",
-            "RUSTC_BOOTSTRAP=1 exec timeout --signal=KILL 240 \"$@\" -Zthreads=%s -Zallow-features= -Ccodegen-units=",
+            "RUSTC_BOOTSTRAP=1 exec timeout --signal=KILL 240 \"$@\" -Zthreads=%s -Zallow-features= -Ccodegen-units=4000%s\\n' \\\n",
+            // Main's builds from nothing go on without it.
+            "if [ \"$CARGO_INCREMENTAL\" = 1 ]; then own_generics=' -Zshare-generics=no'; fi &&\n",
         ],
     );
     let clippy = read(".github/actions/rust-clippy/action.yaml");
@@ -781,7 +783,7 @@ fn only_test_builds_and_clippy_use_the_parallel_front_end() {
         AFTER_MERGE,
     ] {
         let text = read(other);
-        assert!(!text.contains("RUSTC_BOOTSTRAP") && !text.contains("-Zthreads"));
+        assert!(!text.contains("RUSTC_BOOTSTRAP") && !text.contains("-Zthreads") && !text.contains("-Zshare-generics") && !text.contains("-Zshare-generics"));
     }
 }
 

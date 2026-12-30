@@ -511,7 +511,7 @@ jobs:
   # Dependency policy is independent of compilation lint, so it runs in
   # parallel instead of extending the rust-lint critical path.
   rust-deny:
-    if: github.event_name != 'push'
+    if: github.event_name == 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -975,6 +975,8 @@ jobs:
           name: rust-repository-policy-rule-timings-opt0-sample1-policy
           path: ${{ runner.temp }}/rust-repository-policy-rules-*.tsv
           if-no-files-found: error
+      - name: Planted fault
+        run: exit 1
       - name: Run bootstrap integration with the coverage executable
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         env:

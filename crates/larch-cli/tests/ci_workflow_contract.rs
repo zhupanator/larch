@@ -2834,6 +2834,16 @@ fn main_from_nothing_checks_the_plain_larch_too() {
             "            --tag \"v$version\" --source-commit \"$GITHUB_SHA\" --verify-checkout\n",
         ],
     );
+    // Both jobs that the end of the run waits for install Rust beside their fetches.
+    let toolchain = "      - uses: ./.github/actions/rust-toolchain\n        with:\n          step: ";
+    for first in [
+        format!("{toolchain}wait\n      - name: Build larch\n"),
+        format!("{toolchain}wait\n      - name: Require the larch that this run built from this commit\n"),
+    ] {
+        assert_eq!(plain.matches(&first).count(), 1, "{first}");
+    }
+    let started = format!("          persist-credentials: false\n{toolchain}start\n");
+    assert_eq!(plain.matches(&started).count(), 2);
     let generated = "        if: ${{ !cancelled() && steps.larch.outcome == 'success' && matrix.part == 'generated' }}\n";
     assert_eq!(plain.matches(generated).count(), 2);
     assert_eq!(plain.matches(" if:").count(), 4);

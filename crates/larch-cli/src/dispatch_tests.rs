@@ -27,12 +27,14 @@ mod tests {
     /// A raw-argument domain parses its verb itself and lists none; its verbs come
     /// from [`raw_argument_verbs`].
     fn dispatched_commands(domain: Option<&str>) -> BTreeSet<String> {
-        let root = Cli::command();
+        let mut root = Cli::command();
+        // Clap adds its own `help` to all that it builds.
+        root.build();
         let command = domain.map_or(Some(&root), |domain| root.find_subcommand(domain));
         command
             .into_iter()
             .flat_map(clap::Command::get_subcommands)
-            .filter(|command| !command.is_hide_set())
+            .filter(|command| !command.is_hide_set() && command.get_name() != "help")
             .map(|command| command.get_name().to_owned())
             .collect()
     }
@@ -239,6 +241,26 @@ mod tests {
                 .unwrap_or_else(|error| panic!("{arguments:?}: {error}"));
             assert!(forge_guard::forge_scoped(&cli.domain), "{arguments:?}");
         }
+    }
+
+    /// Building the parser of every family is most of what a start of larch costs.
+    #[test]
+    fn a_family_is_built_only_when_it_is_called() {
+        let mut root = Cli::command();
+        let built = |root: &clap::Command| {
+            root.get_subcommands()
+                .filter(|family| family.has_subcommands())
+                .map(|family| family.get_name().to_owned())
+                .collect::<Vec<_>>()
+        };
+        // These two take arguments beside their commands, which `Later` can't hold.
+        assert_eq!(
+            built(&root),
+            ["status", "lint"],
+            "wrap a new family in `Later`"
+        );
+        root.build();
+        assert!(built(&root).len() > 80);
     }
 
     /// `tests/epic_commands.rs` runs one command of each pair and compares them.

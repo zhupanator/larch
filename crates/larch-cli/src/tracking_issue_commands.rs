@@ -3343,6 +3343,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)] // One lease: resumed, refused, and taken over once expired.
     fn initial_lease_resume_reuses_only_the_matching_active_lease() {
         let reference =
             larch_core::GitHubRepositoryRef::new("owner", "repo").expect("valid repository");

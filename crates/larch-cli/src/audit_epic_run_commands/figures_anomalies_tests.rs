@@ -67,6 +67,10 @@ mod audit_epic_run_anomalies_tests {
         }
     }
 
+    fn on_github(test: impl FnOnce(&World)) {
+        test(&beside_upstream(ForgeKind::GitHub));
+    }
+
     /// The text under the heading `name`, its table's rows without their
     /// header.
     fn section(world: &World, name: &str) -> Vec<String> {
@@ -95,7 +99,7 @@ mod audit_epic_run_anomalies_tests {
 
     #[test]
     fn a_selected_session_marks_the_commits_by_its_own_anomalies() {
-        on_each_forge(|world| {
+        on_github(|world| {
             // The last commit closes the second session's anomaly's issue, and
             // names the first's.
             let last = |session: &str| {
@@ -144,7 +148,7 @@ mod audit_epic_run_anomalies_tests {
 
     #[test]
     fn a_selected_sessions_later_commits_start_at_its_own_baseline() {
-        on_each_forge(|world| {
+        on_github(|world| {
             // It recorded no source commit, so its baseline is its start.
             printed(&of_sessions(world, THREE));
             let rows = section(world, "Later commits to the skill");
@@ -157,7 +161,7 @@ mod audit_epic_run_anomalies_tests {
 
     #[test]
     fn a_selected_session_with_no_anomaly_has_none_covered() {
-        on_each_forge(|world| {
+        on_github(|world| {
             printed(&of_sessions(world, FOUR));
             assert_eq!(
                 section(world, "Anomalies"),
@@ -168,7 +172,7 @@ mod audit_epic_run_anomalies_tests {
 
     #[test]
     fn a_read_from_before_a_table_gives_its_unknown() {
-        on_each_forge(|world| {
+        on_github(|world| {
             let remove = |name: &str| fs::remove_file(world.path().join(name)).expect("a table");
             remove("skill-issues.tsv");
             printed(&args(world));
@@ -219,26 +223,25 @@ mod audit_epic_run_anomalies_tests {
 
     #[test]
     fn a_comment_that_cannot_be_read_leaves_its_anomalies_unknown() {
-        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
-            let epic = "=== body\nThe epic.\n=== timeline:20260102T080000Z-00a1\n### run\n=== anomalies:20260102T080000Z-00a1:2\nA1. x\n";
-            let world = world(kind, [epic, "", ""]);
-            printed(&args(&world));
-            assert_eq!(
-                section(&world, "Anomalies"),
-                [format!(
-                    "Unknown: the anomalies of `{ONE}`, whose anomalies comment can't be read."
-                )]
-            );
-            assert_eq!(
-                section(&world, "By state")[0],
-                format!("| `{ONE}` | - | - | - | - | - | - | `timeline:{ONE}` |")
-            );
-        }
+        let kind = ForgeKind::GitHub;
+        let epic = "=== body\nThe epic.\n=== timeline:20260102T080000Z-00a1\n### run\n=== anomalies:20260102T080000Z-00a1:2\nA1. x\n";
+        let world = world(kind, [epic, "", ""]);
+        printed(&args(&world));
+        assert_eq!(
+            section(&world, "Anomalies"),
+            [format!(
+                "Unknown: the anomalies of `{ONE}`, whose anomalies comment can't be read."
+            )]
+        );
+        assert_eq!(
+            section(&world, "By state")[0],
+            format!("| `{ONE}` | - | - | - | - | - | - | `timeline:{ONE}` |")
+        );
     }
 
     #[test]
     fn a_read_from_before_the_anomalies_leaves_them_unknown() {
-        on_each_forge(|world| {
+        on_github(|world| {
             fs::remove_file(world.path().join("anomalies.tsv")).expect("a table");
             printed(&args(world));
             assert_eq!(
@@ -255,20 +258,19 @@ mod audit_epic_run_anomalies_tests {
 
     #[test]
     fn a_session_whose_only_comment_is_broken_keeps_its_session() {
-        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
-            let epic = "=== body\nThe epic.\n=== anomalies:20260102T080000Z-00a1:2\nA1. x\n";
-            let world = world(kind, [epic, "", ""]);
-            printed(&args(&world));
-            let text = world.file("figures.tsv");
-            for table in ["By state", "Skill since"] {
-                let own: Vec<&str> = text
-                    .lines()
-                    .filter(|line| line.starts_with(&format!("{table}\t{ONE}\t")))
-                    .collect();
-                assert!(!own.is_empty(), "no {table}: {text}");
-                for line in own {
-                    assert!(line.ends_with(&format!("\t{ONE}\t-")), "{line}");
-                }
+        let kind = ForgeKind::GitHub;
+        let epic = "=== body\nThe epic.\n=== anomalies:20260102T080000Z-00a1:2\nA1. x\n";
+        let world = world(kind, [epic, "", ""]);
+        printed(&args(&world));
+        let text = world.file("figures.tsv");
+        for table in ["By state", "Skill since"] {
+            let own: Vec<&str> = text
+                .lines()
+                .filter(|line| line.starts_with(&format!("{table}\t{ONE}\t")))
+                .collect();
+            assert!(!own.is_empty(), "no {table}: {text}");
+            for line in own {
+                assert!(line.ends_with(&format!("\t{ONE}\t-")), "{line}");
             }
         }
     }

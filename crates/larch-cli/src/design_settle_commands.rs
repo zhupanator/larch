@@ -4,6 +4,7 @@
 //! `design step5b-prepare`, and `design step5b-annotate`. Sibling commands run
 //! through the verified bootstrap seam.
 
+use crate::process_scope::{env, eprint, eprintln, print, println};
 use std::{
     collections::BTreeMap,
     ffi::OsString,
@@ -57,14 +58,14 @@ fn default_common_args() -> CommonArgs {
         ns: WrapperNs {
             session_env_path: String::new(),
             claude_pid: String::new(),
-            plugin_root: std::env::var("CLAUDE_PLUGIN_ROOT").unwrap_or_default(),
-            outcome: std::env::var("SUMMARY_OUTCOME").unwrap_or_default(),
+            plugin_root: env::var("CLAUDE_PLUGIN_ROOT").unwrap_or_default(),
+            outcome: env::var("SUMMARY_OUTCOME").unwrap_or_default(),
             issue_number: String::new(),
-            exit_code: std::env::var("CLARIFY_HARD_HALT_RC")
+            exit_code: env::var("CLARIFY_HARD_HALT_RC")
                 .ok()
                 .filter(|value| !value.is_empty())
                 .unwrap_or_else(|| "1".to_owned()),
-            failure_detail_log: std::env::var("CLARIFY_FAILURE_LOG").unwrap_or_default(),
+            failure_detail_log: env::var("CLARIFY_FAILURE_LOG").unwrap_or_default(),
             reason: "external tool unhealthy; re-run once it recovers.".to_owned(),
             tool: "degraded-tools-gate".to_owned(),
             public_argv: Vec::new(),
@@ -332,10 +333,10 @@ fn settle_design_tmpdir(env: &Env) -> Result<PathBuf, ExitCode> {
         return Err(ExitCode::from(2));
     }
     let cache = cleanup_cache_sessions_root(
-        std::env::var_os("XDG_CACHE_HOME").as_deref(),
-        std::env::var_os("HOME").as_deref(),
+        env::var_os("XDG_CACHE_HOME").as_deref(),
+        env::var_os("HOME").as_deref(),
     );
-    if let Err(error) = validate_design_tmpdir(raw, std::env::var_os("TMPDIR").as_deref(), &cache) {
+    if let Err(error) = validate_design_tmpdir(raw, env::var_os("TMPDIR").as_deref(), &cache) {
         eprintln!("ERROR={error}");
         return Err(ExitCode::from(2));
     }
@@ -418,15 +419,15 @@ fn build_settle_request(arguments: &[OsString]) -> Result<SettleRequest, ExitCod
         final_round_num: rounds
             .get("FINAL_ROUND_NUM")
             .cloned()
-            .unwrap_or_else(|| std::env::var("FINAL_ROUND_NUM").unwrap_or_default()),
+            .unwrap_or_else(|| env::var("FINAL_ROUND_NUM").unwrap_or_default()),
         step3_review_round_num: rounds
             .get("STEP3_REVIEW_ROUND_NUM")
             .cloned()
-            .unwrap_or_else(|| std::env::var("STEP3_REVIEW_ROUND_NUM").unwrap_or_default()),
+            .unwrap_or_else(|| env::var("STEP3_REVIEW_ROUND_NUM").unwrap_or_default()),
         env_round_num: rounds
             .get("ROUND_NUM")
             .cloned()
-            .unwrap_or_else(|| std::env::var("ROUND_NUM").unwrap_or_default()),
+            .unwrap_or_else(|| env::var("ROUND_NUM").unwrap_or_default()),
     })
 }
 

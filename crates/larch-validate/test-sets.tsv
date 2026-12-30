@@ -148,11 +148,7 @@ larch-cli/integration	cli::release_publication_commands_enter_the_rust_service_b
 larch-cli/integration	cli::release_stage_commands_enter_the_rust_service_boundary	github	1.70 s from start to end, seven others beside it
 larch-cli/integration	collector_commands::every_terminal_status_is_classified_from_its_sentinel	github	1.08 s from start to end, seven others beside it
 larch-cli/integration	design_gate_summary_recorded::recorded_design_gate_summary_contract	github	4.16 s from start to end, seven others beside it
-larch-cli/integration	design_settle_recorded::recorded_design_settlement_contract	mac	covers much code that no other test of the Mac does
 larch-cli/integration	design_settle_recorded::recorded_design_step5c_contract	mac	covers much code that no other test of the Mac does
-larch-cli/integration	design_step0_recorded::design_step0_recorded_verbs_contract	mac	covers much code that no other test of the Mac does
-larch-cli/integration	design_step1_recorded::recorded_design_step1_contract	mac	covers much code that no other test of the Mac does
-larch-cli/integration	design_terminal_recorded::recorded_design_terminal_contract	mac	covers much code that no other test of the Mac does
 larch-cli/integration	design_terminal_recorded::terminal_log_publish_reads_the_run_below_the_selected_state_root	mac	covers much code that no other test of the Mac does
 larch-cli/integration	design_terminal_recorded::terminal_log_publish_uses_real_dispatcher_and_reads_publish_ok	mac	covers much code that no other test of the Mac does
 larch-cli/integration	developer_tooling_commands::inventory_hooks_fail_without_their_inventory	github	2.27 s from start to end, seven others beside it

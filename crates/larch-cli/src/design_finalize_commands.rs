@@ -5,6 +5,7 @@
 //! cleanup work reuse their existing Rust command owners through the verified
 //! larch entrypoint. Inline tests pin the lifecycle contract.
 
+use crate::process_scope::{env, eprint, eprintln, println};
 use std::{
     collections::BTreeMap,
     ffi::OsString,
@@ -399,7 +400,7 @@ fn step_ctx(env: &Env, parsed: &WrapperArgs) -> StepCtx {
         session_id: env_get(env, "SESSION_ID", "").to_owned(),
         repo: env_get(env, "REPO", "").to_owned(),
         claude_pid: if parsed.claude_pid.is_empty() {
-            std::env::var("CLAUDE_PID").unwrap_or_default()
+            env::var("CLAUDE_PID").unwrap_or_default()
         } else {
             parsed.claude_pid.clone()
         },
@@ -1047,7 +1048,7 @@ fn parse_step5c_adapter_args(arguments: &[OsString]) -> Result<Step5cAdapterArgs
 fn ambient_step5c_env(parsed: &WrapperArgs) -> Env {
     let mut env = Env::new();
     for key in STEP5C_SESSION_ENV_KEYS {
-        if let Ok(value) = std::env::var(key) {
+        if let Ok(value) = env::var(key) {
             let _ = env.insert((*key).to_owned(), value);
         }
     }
@@ -1754,7 +1755,7 @@ fn step6_cleanup_with(arguments: &[OsString], runner: &dyn Step0Runner) -> ExitC
     touch(&design_tmpdir.join(".completed/step-6"));
     if let Some(run_id) = resolve_owned_run_id(&design_tmpdir) {
         let repo_root = resolve_persisted_repo_root(&design_tmpdir)
-            .or_else(|| std::env::current_dir().ok())
+            .or_else(|| env::current_dir().ok())
             .unwrap_or_else(|| PathBuf::from("."));
         let host = SystemProcessIdentityHost::new();
         if !has_live_entry(&host, &repo_root, &run_id) {

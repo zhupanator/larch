@@ -623,6 +623,7 @@ fn plan_named_block_lease(session_id: &str) -> Option<IssueMutationLease> {
     resolve_named_block_run_id(session_id).map(|run_id| IssueMutationLease {
         run_id,
         marker: PLAN_MARKER.to_owned(),
+        takeover: false,
     })
 }
 

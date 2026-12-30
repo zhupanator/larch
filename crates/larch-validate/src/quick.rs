@@ -67,12 +67,7 @@ pub fn affected(
                     file.starts_with(&directory) && name.contains(file_name(path))
                 })
             };
-            let is_slow_of = || {
-                let mut slow = SLOW_OF.iter();
-                slow.any(|(of, folder)| of == package && path.starts_with(folder))
-            };
-            let is_its_own = path.starts_with(&directory) || is_slow_of();
-            if is_for_all(path) || is_its_own || outside && is_named() {
+            if is_for_all(path) || path.starts_with(&directory) || outside && is_named() {
                 affected.insert(package.clone());
                 untested.truncate(before);
             }

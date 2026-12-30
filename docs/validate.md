@@ -181,8 +181,8 @@ catches a likely mistake, or because it covers much code.
   `SLOW_OF` there with the files whose change runs its slow tests.
 - After a rename, change the list. `each_listed_test_is_one_of_this_executable` and
   `each_marked_test_is_one_of_this_executable` fail on GitHub too when a mark names
-  no test, or an ignored one. For a test that Linux doesn't have, only the Mac sees
-  that. Two pull requests can pass alone and still leave such
+  no test, or an ignored one. Only a `mac` line without a test passes there, since
+  Linux may not have the test. Two pull requests can pass alone and still leave such
   a mark on `main`, as any two changes can break together. Then every validation
   fails until the list is repaired.
 

@@ -830,7 +830,6 @@ larch-cli/larch	implement_epic_commands::tests::whole_run::baseline::baseline_te
 larch-cli/larch	implement_epic_commands::tests::whole_run::coverage::scenarios::a_run_needs_codex_or_sonnet_and_goes_on_with_one	github	0.27 s of processor time
 larch-cli/larch	implement_epic_commands::tests::whole_run::coverage::scenarios::a_version_58_loop_crosses_the_switch_into_a_new_protocol_2_loop	github	4.07 s of processor time
 larch-cli/larch	implement_epic_commands::tests::whole_run::coverage::scenarios::a_version_58_session_drains_and_its_loop_is_refused_and_ended	github	0.74 s of processor time
-larch-cli/larch	implement_epic_commands::tests::whole_run::coverage::scenarios::an_epic_of_one_step_runs_from_its_plan_to_done	mac	a likely mistake: how the commands of a run fit together
 larch-cli/larch	implement_epic_commands::tests::whole_run::coverage::scenarios::child_issues_follow_the_operators_word	github	8.54 s of processor time
 larch-cli/larch	implement_epic_commands::tests::whole_run::coverage::scenarios::scenario_a_runs_an_epic_from_its_plan_to_done	github	13.22 s of processor time
 larch-cli/larch	implement_epic_commands::tests::whole_run::coverage::scenarios::scenario_b_goes_through_outages_and_a_red_to_done	github	5.52 s of processor time

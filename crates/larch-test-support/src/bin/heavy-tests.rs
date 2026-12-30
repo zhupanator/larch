@@ -3,8 +3,8 @@
 //!
 //! `heavy-tests <tests> <counts> <sets> [<again>]`: the tests that a shard ran, one a
 //! line, what `crates/larch-unit-test-starts/src/files.c` wrote for them, and the marks.
-//! With `<again>` none fails: that file gets those over the limit, one a line, to be run
-//! and judged once more. A test that asks until another thread is done makes more calls
+//! With `<again>` none fails: those over the limit get a warning, and that file their
+//! names, one a line, to be run and judged once more. A test that asks until another thread is done makes more calls
 //! on a busy machine.
 
 use std::{collections::BTreeMap, env, fs, process::ExitCode};
@@ -121,6 +121,9 @@ fn run(files: &[String]) -> Result<bool, String> {
         println!("{warning}");
     }
     if let Some(again) = again {
+        for (_, error) in &judged.errors {
+            println!("{}", error.replacen("::error", "::warning", 1));
+        }
         let names: Vec<&str> = judged.errors.iter().map(|(test, _)| *test).collect();
         fs::write(again, names.join("\n")).map_err(|error| format!("{again}: {error}"))?;
         return Ok(true);

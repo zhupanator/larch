@@ -1306,24 +1306,6 @@ clean_install_test = "clean-install-ci-rerun-failed"
 
 [[commands]]
 domain = "ci"
-verb = "rust-select"
-machine_stdout = true
-owner = "rust"
-planning_issue = 8216
-migration_issue = 8344
-clean_install_test = "clean-install-ci-rust-select"
-
-[[commands]]
-domain = "ci"
-verb = "rust-select-summary"
-machine_stdout = true
-owner = "rust"
-planning_issue = 8216
-migration_issue = 8344
-clean_install_test = "clean-install-ci-rust-select-summary"
-
-[[commands]]
-domain = "ci"
 verb = "stage-main-cache-candidate"
 machine_stdout = true
 owner = "rust"
@@ -7684,7 +7666,7 @@ rust = ["ci prepare-rust-integration-artifact", "ci stage-main-cache-candidate",
 [[callers]]
 path = ".github/workflows/ci.yaml"
 kind = "ci"
-rust = ["checks contains-pins", "ci rust-select", "ci rust-select-summary", "ci stage-main-cache-candidate", "ci stage-rust-policy-candidate", "lint all", "release plugin-runtime"]
+rust = ["checks contains-pins", "ci stage-main-cache-candidate", "ci stage-rust-policy-candidate", "lint all", "release plugin-runtime"]
 
 [[callers]]
 path = ".github/workflows/main-cache-publication.yaml"

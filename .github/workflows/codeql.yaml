@@ -57,7 +57,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           # Outside the tests and open when this workflow came. Take a number out
           # once its alert is closed.
-          KNOWN_ALERTS: "404 448"
+          KNOWN_ALERTS: ""
           # The newest alert of that time. An older one in test code gives no warning,
           # also when it opens again.
           LAST_OLD_ALERT: "479"

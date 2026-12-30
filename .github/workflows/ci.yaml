@@ -34,7 +34,6 @@ on:
   pull_request:
     branches:
       - main
-    types: [opened, synchronize, reopened, labeled, unlabeled]
   # A merge queue validates an integration candidate on a temporary ref. Keep
   # this separate from pull_request so every required check reports on the
   # candidate SHA before GitHub advances main.
@@ -63,11 +62,6 @@ env:
   # Per GitHub release notes 2025-09-19, Node 20 is removed from runners on
   # 2026-09-16; this env var becomes the default on 2026-06-02.
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
-  # Partial and skip completed their independent pull-request observation
-  # windows with zero false-safe decisions. Both still fall back to full on
-  # any selector or trust failure.
-  RUST_CI_PARTIAL_ENFORCEMENT: "true"
-  RUST_CI_SKIP_ENFORCEMENT: "true"
   # Give up on a stalled cache download after two minutes instead of ten, so
   # the job still has time to compile without the cache.
   SEGMENT_DOWNLOAD_TIMEOUT_MINS: "2"
@@ -381,296 +375,16 @@ jobs:
       - name: Run lintlang
         run: lintlang scan agents .claude/agents skills .claude/skills --min-severity high --fail-on fail
 
-  # The selector runs from the trusted PR-base checkout. Candidate code may
-  # describe its own diff, but it must not author the decision that decides
-  # whether its Rust compilation can be skipped.
-  rust-selection:
-    if: github.event_name == 'pull_request'
-    permissions:
-      contents: read
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    outputs:
-      mode: ${{ steps.effective-mode.outputs.mode }}
-      partial_doctest_packages: ${{ steps.proposed-selection.outputs.partial_doctest_packages }}
-      partial_packages: ${{ steps.proposed-selection.outputs.partial_packages }}
-      proposed_mode: ${{ steps.proposed-selection.outputs.mode }}
-    steps:
-      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
-        with:
-          persist-credentials: false
-          # The typed selector proves ancestry and reads the candidate diff.
-          # Supplying history through the checkout action means the workflow
-          # never mutates Git history itself. All branches and tags took 14 s.
-          # The base is normally the first parent of the tested merge. When it
-          # is out of reach, the missing proof still selects the full lane.
-          fetch-depth: 100
-          ref: ${{ github.sha }}
-      - name: Check out the trusted PR-base selector
-        id: selector-base
-        continue-on-error: true
-        uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
-        with:
-          ref: ${{ github.event.pull_request.base.sha }}
-          path: .rust-ci-selector-base
-          fetch-depth: 1
-          persist-credentials: false
-      - id: main-cache-keys
-        # A base/candidate cache-key schema transition must fail closed to the
-        # full Rust path instead of making the selector job terminally red.
-        continue-on-error: true
-        uses: ./.rust-ci-selector-base/.github/actions/main-cache-keys
-        with:
-          rust-policy-source-root: .rust-ci-selector-base
-      - name: Restore trusted main Rust policy binary
-        id: trusted-main-policy-cache
-        continue-on-error: true
-        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
-        with:
-          path: ${{ runner.temp }}/trusted-main-rust-policy
-          key: ${{ steps.main-cache-keys.outputs.rust-policy }}
-      - name: Verify trusted main Rust policy binary
-        id: trusted-main-policy-validation
-        env:
-          RUST_POLICY_INPUTS_SHA256: ${{ steps.main-cache-keys.outputs.rust-policy-inputs-sha256 }}
-          TRUSTED_POLICY_CACHE_HIT: ${{ steps.trusted-main-policy-cache.outputs.cache-hit }}
-        run: |
-          set -euo pipefail
-          policy_dir="$RUNNER_TEMP/trusted-main-rust-policy"
-          valid=false
-          if [ "$TRUSTED_POLICY_CACHE_HIT" = true ] && [ -d "$policy_dir" ]; then
-            if (
-              set -euo pipefail
-              test -n "$RUST_POLICY_INPUTS_SHA256"
-              for policy_file in larch larch.sha256 producer-ref rust-inputs-sha256 source-sha version; do
-                test -f "$policy_dir/$policy_file"
-                test ! -L "$policy_dir/$policy_file"
-              done
-              (
-                cd "$policy_dir"
-                sha256sum --check --strict larch.sha256
-              )
-              test "$(<"$policy_dir/rust-inputs-sha256")" = "$RUST_POLICY_INPUTS_SHA256"
-              test "$(<"$policy_dir/producer-ref")" = refs/heads/main
-              source_sha="$(<"$policy_dir/source-sha")"
-              [[ "$source_sha" =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]]
-              test "$("$policy_dir/larch" --version)" = "$(<"$policy_dir/version")"
-            ); then
-              valid=true
-            fi
-          fi
-          printf 'valid=%s\n' "$valid" >> "$GITHUB_OUTPUT"
-      - name: Select Rust CI mode from the trusted base
-        id: proposed-selection
-        env:
-          RUST_CI_EVENT_NAME: ${{ github.event_name }}
-          RUST_CI_BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          RUST_CI_HEAD_SHA: ${{ github.sha }}
-          RUST_POLICY_INPUTS_SHA256: ${{ steps.main-cache-keys.outputs.rust-policy-inputs-sha256 }}
-          TRUSTED_POLICY_VALID: ${{ steps.trusted-main-policy-validation.outputs.valid }}
-        run: |
-          set -euo pipefail
-          selector_result="$RUNNER_TEMP/rust-ci-selection.json"
-          selector_root="$GITHUB_WORKSPACE/.rust-ci-selector-base"
-          selector_binary="$RUNNER_TEMP/trusted-main-rust-policy/larch"
-          selector_history_source=depth-100-checkout
-          selector_history_milliseconds=0
-          selector_command_milliseconds=0
-          fallback_selection() {
-            fallback_reason="${1:-selector-workflow-failed}"
-            # Keep this fallback readable by a trusted base that predates the
-            # current selector schema.
-            FALLBACK_REASON="$fallback_reason" jq -cn '{
-              affected_packages: [],
-              base_sha: null,
-              base_source: "unavailable",
-              changed_paths: [],
-              dependency_policy: {
-                reason: "full-mode-requires-the-existing-rust-deny-lane",
-                required: true
-              },
-              doctest_packages: [],
-              event_name: "pull_request",
-              format_required: true,
-              full_run_trigger: env.FALLBACK_REASON,
-              head_sha: null,
-              mode: "full",
-              partial_commands: [],
-              reverse_dependents: [],
-              schema_version: 1,
-              skip_proof: null,
-              validation_owners: []
-            }' > "$selector_result"
-          }
-          if [ "${{ steps.selector-base.outcome }}" != success ] || [ ! -d "$selector_root" ]; then
-            selector_history_source=unavailable
-            printf '%s\n' '::warning::Trusted selector base checkout was unavailable; using the full Rust CI fallback.'
-            fallback_selection selector-base-checkout-unavailable
-          elif [ "$TRUSTED_POLICY_VALID" != true ] || [ ! -x "$selector_binary" ]; then
-            printf '%s\n' '::warning::Trusted main selector executable was unavailable or invalid; using the full Rust CI fallback.'
-            fallback_selection trusted-main-policy-unavailable-or-invalid
-          else
-            selector_command_started_milliseconds="$(date +%s%3N)"
-            if ! CLAUDE_PLUGIN_ROOT="$selector_root" LARCH_BINARY="$selector_binary" \
-              "$selector_root/scripts/larch.sh" ci rust-select \
-                --event-name "$RUST_CI_EVENT_NAME" \
-                --base-sha "$RUST_CI_BASE_SHA" \
-                --head-sha "$RUST_CI_HEAD_SHA" \
-                --repo-root "$GITHUB_WORKSPACE" > "$selector_result"; then
-              printf '%s\n' '::warning::Rust selector command failed; using the full Rust CI fallback.'
-              fallback_selection
-            fi
-            selector_command_milliseconds="$(( $(date +%s%3N) - selector_command_started_milliseconds ))"
-          fi
-          if [ ! -f "$selector_result" ]; then
-            fallback_selection selector-workflow-failed
-          fi
-          read_selection_outputs() {
-            mode="$(jq -er '
-              if .mode == "full" or .mode == "partial" or .mode == "skip" then .mode
-              else error("invalid Rust CI mode") end
-            ' "$selector_result")" || return 1
-            partial_packages="$(jq -ce '
-              def valid_packages:
-                type == "array" and length > 0 and
-                all(.[]; type == "string" and test("^[A-Za-z0-9][A-Za-z0-9_-]*$"));
-              if .mode == "partial" and (.affected_packages | valid_packages)
-              then .affected_packages
-              elif .mode == "full" or .mode == "skip" then []
-              else error("invalid partial package selection") end
-            ' "$selector_result")" || return 1
-            partial_doctest_packages="$(jq -ce '
-              def valid_packages:
-                type == "array" and all(.[]; type == "string" and test("^[A-Za-z0-9][A-Za-z0-9_-]*$"));
-              if .mode == "partial" and ((.doctest_packages // []) | valid_packages)
-              then (.doctest_packages // [])
-              elif .mode == "full" or .mode == "skip" then []
-              else error("invalid doctest package selection") end
-            ' "$selector_result")" || return 1
-            jq -en \
-              --argjson selected "$partial_packages" \
-              --argjson doctests "$partial_doctest_packages" \
-              'all($doctests[]; . as $doctest | ($selected | index($doctest) != null))' >/dev/null || return 1
-          }
-          if ! read_selection_outputs; then
-            printf '%s\n' '::warning::Rust selector result was malformed; using the full Rust CI fallback.'
-            fallback_selection
-            read_selection_outputs
-          fi
-          if [ "$TRUSTED_POLICY_VALID" = true ] && [ -x "$selector_binary" ] && ! CLAUDE_PLUGIN_ROOT="$selector_root" LARCH_BINARY="$selector_binary" \
-            "$selector_root/scripts/larch.sh" ci rust-select-summary \
-              --result-file "$selector_result" >> "$GITHUB_STEP_SUMMARY"; then
-            printf '%s\n' '::warning::Rust selector summary failed; the full fallback remains available.'
-          elif [ "$TRUSTED_POLICY_VALID" != true ] || [ ! -x "$selector_binary" ]; then
-            printf '%s\n' '## Rust CI selection'
-            printf '%s\n' "Proposed mode: \`full\` because the trusted selector executable was unavailable."
-          fi
-          if [ -z "$RUST_POLICY_INPUTS_SHA256" ]; then
-            printf '%s\n' '::warning::Trusted base cache-key action did not expose a Rust-input digest; the full fallback remains required.'
-          fi
-          {
-            printf 'RUST_SELECTION_HISTORY_MILLISECONDS=%s\n' "$selector_history_milliseconds"
-            printf 'RUST_SELECTION_HISTORY_SOURCE=%s\n' "$selector_history_source"
-            printf 'RUST_SELECTION_COMMAND_MILLISECONDS=%s\n' "$selector_command_milliseconds"
-          } >> "$GITHUB_ENV"
-          {
-            printf '## Rust CI selection setup timings\n\n'
-            printf '| Phase | Milliseconds | Detail |\n'
-            printf '| --- | ---: | --- |\n'
-            printf '| Candidate history | %s | %s |\n' "$selector_history_milliseconds" "$selector_history_source"
-            printf '| Selector command | %s | trusted-base wrapper with trusted-main CLI |\n' "$selector_command_milliseconds"
-          } >> "$GITHUB_STEP_SUMMARY"
-          {
-            printf 'mode=%s\n' "$mode"
-            printf 'partial_packages=%s\n' "$partial_packages"
-            printf 'partial_doctest_packages=%s\n' "$partial_doctest_packages"
-          } >> "$GITHUB_OUTPUT"
-      - name: Resolve effective Rust CI mode
-        id: effective-mode
-        env:
-          PROPOSED_MODE: ${{ steps.proposed-selection.outputs.mode }}
-          RUST_CI_FORCE_FULL: ${{ contains(github.event.pull_request.labels.*.name, 'full-rust-ci') }}
-          RUST_CI_PARTIAL_ENFORCEMENT: ${{ env.RUST_CI_PARTIAL_ENFORCEMENT }}
-          RUST_CI_SKIP_ENFORCEMENT: ${{ env.RUST_CI_SKIP_ENFORCEMENT }}
-          TRUSTED_POLICY_VALID: ${{ steps.trusted-main-policy-validation.outputs.valid }}
-        run: |
-          set -euo pipefail
-          mode="$PROPOSED_MODE"
-          effective_reason="selector-proposed-$mode"
-          rollout_state=not-applicable
-          observation_only=false
-          if [ "$RUST_CI_FORCE_FULL" = true ]; then
-            mode=full
-            effective_reason=forced-by-full-rust-ci-label
-            rollout_state=forced-full
-            printf '%s\n' 'The full-rust-ci pull-request label forced the full Rust CI path.' \
-              >> "$GITHUB_STEP_SUMMARY"
-          elif [ "$PROPOSED_MODE" = partial ] && [ "$RUST_CI_PARTIAL_ENFORCEMENT" != true ]; then
-            mode=full
-            effective_reason=partial-observation-window-open
-            rollout_state=observation
-            observation_only=true
-            printf '%s\n' 'Partial selection is under observation; the full Rust CI backstop remains required.' \
-              >> "$GITHUB_STEP_SUMMARY"
-          elif [ "$PROPOSED_MODE" = skip ] && [ "$RUST_CI_SKIP_ENFORCEMENT" != true ]; then
-            mode=full
-            effective_reason=skip-observation-window-open
-            rollout_state=observation
-            observation_only=true
-            printf '%s\n' 'Skip selection is under observation; the full Rust CI backstop remains required.' \
-              >> "$GITHUB_STEP_SUMMARY"
-          elif [ "$mode" = skip ] && [ "$TRUSTED_POLICY_VALID" != true ]; then
-            mode=full
-            effective_reason=trusted-main-policy-unavailable-or-invalid
-            rollout_state=blocked
-            printf '%s\n' 'Trusted main policy binary was unavailable or invalid; falling back to full Rust CI.' \
-              >> "$GITHUB_STEP_SUMMARY"
-          elif [ "$mode" = partial ] || [ "$mode" = skip ]; then
-            rollout_state=enforced
-          fi
-          selector_result="$RUNNER_TEMP/rust-ci-selection.json"
-          selector_result_next="$RUNNER_TEMP/rust-ci-selection-effective.json"
-          jq \
-            --arg effective_mode "$mode" \
-            --arg effective_reason "$effective_reason" \
-            --arg rollout_state "$rollout_state" \
-            --argjson observation_only "$observation_only" '
-            .proposed_mode = .mode |
-            .effective_mode = $effective_mode |
-            .effective_mode_reason = $effective_reason |
-            .rollout_state = $rollout_state |
-            .observation_only = $observation_only
-          ' "$selector_result" > "$selector_result_next"
-          mv "$selector_result_next" "$selector_result"
-          printf 'Effective execution mode: %s\n' "$mode" >> "$GITHUB_STEP_SUMMARY"
-          printf 'mode=%s\n' "$mode" >> "$GITHUB_OUTPUT"
-      - name: Upload Rust CI selection result
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: rust-ci-selection
-          path: ${{ runner.temp }}/rust-ci-selection.json
-          if-no-files-found: error
-      - name: Upload verified trusted main policy binary
-        if: steps.effective-mode.outputs.mode == 'skip'
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: trusted-main-rust-policy
-          path: ${{ runner.temp }}/trusted-main-rust-policy
-          if-no-files-found: error
-
   # Rust format and Clippy lane. Repository policy runs in the coverage
   # execution lane, while cargo-deny remains independent.
   rust-lint:
-    needs: [rust-selection]
-    if: ${{ !cancelled() && github.event_name != 'push' }}
+    if: github.event_name != 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
-      PARTIAL_PACKAGES_JSON: ${{ needs.rust-selection.outputs.partial_packages || '[]' }}
-      RUST_CI_MODE: ${{ github.event_name == 'pull_request' && needs.rust-selection.result == 'success' && needs.rust-selection.outputs.mode || 'full' }}
     steps:
       # Linux otherwise makes tar wait for the disk while it unpacks the caches.
       - name: Let files be written to the disk later
@@ -681,7 +395,6 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/rust-toolchain
-        if: env.RUST_CI_MODE != 'skip'
         with:
           step: start
       - id: main-cache-keys
@@ -690,7 +403,6 @@ jobs:
       # may stage a candidate, but the separate trusted main publisher is the
       # only production cache writer.
       - name: Restore Cargo inputs
-        if: env.RUST_CI_MODE != 'skip'
         id: cargo-inputs-cache
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
@@ -699,7 +411,6 @@ jobs:
             ~/.cargo/git
           key: ${{ steps.main-cache-keys.outputs.cargo-inputs }}
       - name: Restore Rust lint dependencies
-        if: env.RUST_CI_MODE != 'skip'
         id: rust-lint-deps-cache
         uses: ./.github/actions/restore-rust-lint-deps
         with:
@@ -709,7 +420,7 @@ jobs:
       # rust-coverage-build.yaml. The check after a merge takes no such state.
       - name: Restore the compile state of main
         id: state
-        if: env.RUST_CI_MODE == 'full' && github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request'
         timeout-minutes: 1
         continue-on-error: true
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
@@ -720,37 +431,10 @@ jobs:
       - uses: ./.github/actions/check-compile-state
         if: steps.state.outcome != 'skipped'
       - uses: ./.github/actions/rust-toolchain
-        if: env.RUST_CI_MODE != 'skip'
         with:
           step: wait
       - name: Check Rust formatting and run Clippy with warnings denied
-        if: env.RUST_CI_MODE == 'full'
         uses: ./.github/actions/rust-clippy
-      - name: Check Rust formatting
-        if: env.RUST_CI_MODE == 'partial'
-        run: make rust-fmt
-      - name: Run selected Clippy with warnings denied
-        if: env.RUST_CI_MODE == 'partial'
-        run: |
-          set -euo pipefail
-          package_args=()
-          while IFS= read -r package; do
-            case "$package" in
-              ''|*[!A-Za-z0-9_-]*|[-_]* ) printf 'invalid selected package: %s\n' "$package" >&2; exit 1 ;;
-              [0-9]* ) printf 'invalid selected package: %s\n' "$package" >&2; exit 1 ;;
-            esac
-            package_args+=(--package "$package")
-          done < <(printf '%s' "$PARTIAL_PACKAGES_JSON" | jq -er '
-            if type == "array" and length > 0 and all(.[]; type == "string") then .[]
-            else error("invalid selected packages") end
-          ')
-          cargo clippy "${package_args[@]}" --all-targets --all-features --locked -- -D warnings
-      - name: Record Rust lint skip ownership
-        if: env.RUST_CI_MODE == 'skip'
-        run: |
-          set -euo pipefail
-          printf '%s\n' 'Rust formatting and Clippy are not needed: the trusted selection proved a supplementary-only diff.' \
-            >> "$GITHUB_STEP_SUMMARY"
       - name: Prune workspace artifacts from Rust lint cache
         if: github.event_name == 'merge_group'
         run: cargo clean --workspace
@@ -827,12 +511,9 @@ jobs:
   # Dependency policy is independent of compilation lint, so it runs in
   # parallel instead of extending the rust-lint critical path.
   rust-deny:
-    needs: [rust-selection]
-    if: ${{ !cancelled() && github.event_name != 'push' }}
+    if: github.event_name != 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
-    env:
-      RUST_CI_MODE: ${{ github.event_name == 'pull_request' && needs.rust-selection.result == 'success' && needs.rust-selection.outputs.mode || 'full' }}
     steps:
       - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
         with:
@@ -841,7 +522,6 @@ jobs:
       # into the container that it builds first. The checksum pins it, so
       # dependency policy cannot change without a reviewed workflow edit.
       - name: Check Rust dependency policy
-        if: env.RUST_CI_MODE == 'full'
         env:
           CARGO_DENY_VERSION: "0.22.2"
           CARGO_DENY_ARCHIVE_SHA256: "9f831cfb5d03a5093c0810091a7bd3b5e4724a1288cbe5718d8ce8cef2590adf"
@@ -856,11 +536,6 @@ jobs:
           printf '%s  %s\n' "$CARGO_DENY_ARCHIVE_SHA256" "$archive" | sha256sum --check --strict -
           tar -xzf "$archive" -C "$RUNNER_TEMP" --strip-components=1 -- "$release/cargo-deny"
           "$RUNNER_TEMP/cargo-deny" --log-level warn --manifest-path ./Cargo.toml --locked --all-features check
-      - name: Record dependency policy skip ownership
-        if: env.RUST_CI_MODE != 'full'
-        run: |
-          set -euo pipefail
-          printf '%s\n' 'Dependency policy is unchanged by the selected non-full diff.' >> "$GITHUB_STEP_SUMMARY"
 
   # An accelerator: rustup unpacks for ten seconds, and this archive takes one. The
   # jobs that run test programs take it if it is there, and else ask rustup. So no
@@ -925,16 +600,11 @@ jobs:
           compression-level: 0
           retention-days: 1
 
-  # Every merge-group and manual run takes the full path. Pull requests enter it
-  # whenever selection is full or selection infrastructure cannot prove a
-  # narrower path.
+  # Every run takes the full path, a pull request's too.
   #
   # Compiling is most of it, and rustc works on a crate with little more than one
-  # core. So three machines compile a part of the test programs each, and start
-  # before the selection has decided. The other jobs run what they built, and
-  # compile nothing. When the selection is not full, no shard of the tests runs,
-  # but contains-pins, agent-sync and the harnesses use the builds, and the gates
-  # still ask for them: a red job is never passed over.
+  # core. So three machines compile a part of the test programs each. The other
+  # jobs run what they built, and compile nothing.
   rust-full-unit-programs:
     name: rust-full unit programs
     uses: ./.github/workflows/rust-coverage-build.yaml
@@ -962,8 +632,6 @@ jobs:
   # Cargo compiles the doctests while it runs them.
   rust-full-doctests:
     name: rust-full doctests
-    needs: [rust-selection]
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.rust-selection.result != 'success' || needs.rust-selection.outputs.mode == 'full') }}
     uses: ./.github/workflows/rust-coverage-build.yaml
     with:
       role: doctests
@@ -1081,8 +749,7 @@ jobs:
   # of `unit`; the two jobs below take the same steps for the others.
   rust-full-shards:
     name: rust-full shard ${{ matrix.shard }}
-    needs: [rust-selection, rust-full-unit-programs]
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.rust-selection.result != 'success' || needs.rust-selection.outputs.mode == 'full') && needs.rust-full-unit-programs.result == 'success' }}
+    needs: [rust-full-unit-programs]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     strategy:
@@ -1147,8 +814,7 @@ jobs:
 
   rust-full-integration-shards:
     name: rust-full integration shard ${{ matrix.shard }}
-    needs: [rust-selection, rust-full-integration-programs]
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.rust-selection.result != 'success' || needs.rust-selection.outputs.mode == 'full') && needs.rust-full-integration-programs.result == 'success' }}
+    needs: [rust-full-integration-programs]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     strategy:
@@ -1165,8 +831,7 @@ jobs:
 
   rust-full-other-shards:
     name: rust-full other shard ${{ matrix.shard }}
-    needs: [rust-selection, rust-full-other-programs]
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.rust-selection.result != 'success' || needs.rust-selection.outputs.mode == 'full') && needs.rust-full-other-programs.result == 'success' }}
+    needs: [rust-full-other-programs]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     strategy:
@@ -1186,8 +851,7 @@ jobs:
   # that takes those of all parts. They add nothing to the coverage.
   rust-full-whole-run-git:
     name: rust-full whole-run-git ${{ matrix.part }}
-    needs: [rust-selection, rust-full-unit-programs]
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.rust-selection.result != 'success' || needs.rust-selection.outputs.mode == 'full') && needs.rust-full-unit-programs.result == 'success' }}
+    needs: [rust-full-unit-programs]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     strategy:
@@ -1250,8 +914,7 @@ jobs:
   # shards, and its counters go to `rust-coverage` too.
   rust-full-policy:
     name: rust-full policy
-    needs: [rust-selection, rust-full-integration-programs]
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.rust-selection.result != 'success' || needs.rust-selection.outputs.mode == 'full') && needs.rust-full-integration-programs.result == 'success' }}
+    needs: [rust-full-integration-programs]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -1317,7 +980,6 @@ jobs:
         env:
           LARCH_TEST_RUST_BINARY: ${{ github.workspace }}/target/llvm-cov-target/debug/larch
           LLVM_PROFILE_FILE: ${{ runner.temp }}/larch-bootstrap-%p.profraw
-          RUST_CI_MODE: full
         run: |
           set -euo pipefail
           read -r LARCH_TEST_RUST_BINARY_SHA256 _ < <(sha256sum "$LARCH_TEST_RUST_BINARY")
@@ -1330,177 +992,12 @@ jobs:
           LLVM_PROFILE_FILE: ${{ runner.temp }}/larch-findings-%p.profraw
         run: make test-findings-classification
 
-  # The partial path has a strict package closure but still builds the CLI from
-  # the candidate, validates repository policy and plugin projection, and runs
-  # the same bootstrap integration checks. It deliberately omits only
-  # the full-workspace coverage threshold.
-  rust-partial:
-    name: rust-partial
-    needs: [rust-selection]
-    if: needs.rust-selection.result == 'success' && needs.rust-selection.outputs.mode == 'partial'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    env:
-      CARGO_INCREMENTAL: "0"
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_PROFILE_TEST_DEBUG: "0"
-      CARGO_PROFILE_TEST_OPT_LEVEL: "0"
-      PARTIAL_DOCTEST_PACKAGES_JSON: ${{ needs.rust-selection.outputs.partial_doctest_packages }}
-      PARTIAL_PACKAGES_JSON: ${{ needs.rust-selection.outputs.partial_packages }}
-    steps:
-      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
-        with:
-          persist-credentials: false
-      - id: main-cache-keys
-        uses: ./.github/actions/main-cache-keys
-      - name: Install pinned Rust toolchain
-        run: |
-          rustc --version
-          cargo --version
-      - name: Restore Cargo inputs
-        id: cargo-inputs-cache
-        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-          key: ${{ steps.main-cache-keys.outputs.cargo-inputs }}
-      - name: Run selected Rust tests and build the policy executable
-        run: |
-          set -euo pipefail
-          package_args=()
-          while IFS= read -r package; do
-            case "$package" in
-              ''|*[!A-Za-z0-9_-]*|[-_]*|[0-9]* ) printf 'invalid selected package: %s\n' "$package" >&2; exit 1 ;;
-            esac
-            package_args+=(--package "$package")
-          done < <(printf '%s' "$PARTIAL_PACKAGES_JSON" | jq -er '
-            if type == "array" and length > 0 and all(.[]; type == "string") then .[]
-            else error("invalid selected packages") end
-          ')
-          printf '%s' "$PARTIAL_PACKAGES_JSON" | jq -er 'index("larch-cli") != null' >/dev/null
-          cargo test "${package_args[@]}" --all-targets --all-features --locked
-
-          doctest_args=()
-          while IFS= read -r package; do
-            case "$package" in
-              ''|*[!A-Za-z0-9_-]*|[-_]*|[0-9]* ) printf 'invalid doctest package: %s\n' "$package" >&2; exit 1 ;;
-            esac
-            doctest_args+=(--package "$package")
-          done < <(printf '%s' "$PARTIAL_DOCTEST_PACKAGES_JSON" | jq -er '
-            if type == "array" and all(.[]; type == "string") then .[]
-            else error("invalid doctest packages") end
-          ')
-          if [ "${#doctest_args[@]}" -gt 0 ]; then
-            cargo test --doc "${doctest_args[@]}" --all-features --locked
-          fi
-          cargo build --package larch-cli --bin larch --all-features --locked
-          test -x "$GITHUB_WORKSPACE/target/debug/larch"
-      - name: Compare the stored git answers of the whole runs
-        run: make check-whole-run-git
-      - name: Run repository and plugin validation with the partial executable
-        env:
-          LLVM_PROFILE_FILE: ${{ runner.temp }}/larch-partial-policy-%p.profraw
-        run: |
-          set -euo pipefail
-          policy_larch="$GITHUB_WORKSPACE/target/debug/larch"
-          test -x "$policy_larch"
-          "$policy_larch" --version
-          "$policy_larch" lint all --timing-file "$RUNNER_TEMP/rust-partial-policy-rules.tsv"
-          CLAUDE_PLUGIN_ROOT="$GITHUB_WORKSPACE" LARCH_BINARY="$policy_larch" \
-            "$GITHUB_WORKSPACE/scripts/larch.sh" release plugin-runtime --output "$RUNNER_TEMP/plugin"
-      - name: Run bootstrap integration with the partial executable
-        env:
-          LARCH_TEST_RUST_BINARY: ${{ github.workspace }}/target/debug/larch
-          RUST_CI_MODE: partial
-        run: |
-          set -euo pipefail
-          read -r LARCH_TEST_RUST_BINARY_SHA256 _ < <(sha256sum "$LARCH_TEST_RUST_BINARY")
-          export LARCH_TEST_RUST_BINARY_SHA256
-          bash scripts/test-rust-integration-consumer.sh
-          LARCH_BINARY="$LARCH_TEST_RUST_BINARY" make test-findings-classification
-      - name: Summarize partial Rust selection
-        if: always()
-        run: |
-          set -euo pipefail
-          printf '## Partial Rust CI\n\nNo full-workspace coverage threshold ran. Selected package tests, applicable doctests, repository policy, plugin projection validation, and bootstrap integration remain required.\n' \
-            >> "$GITHUB_STEP_SUMMARY"
-
-  # A skip path never executes a PR-provided Rust binary. The selection job
-  # restores and validates an exact trusted-main cache entry first; this job
-  # validates that artifact again before policy, projection, and integration use.
-  rust-skip:
-    name: rust-skip
-    needs: [rust-selection]
-    if: needs.rust-selection.result == 'success' && needs.rust-selection.outputs.mode == 'skip'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
-        with:
-          persist-credentials: false
-      - name: Download verified trusted main policy binary
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with:
-          name: trusted-main-rust-policy
-          path: ${{ runner.temp }}/trusted-main-rust-policy
-      - name: Verify trusted main policy artifact
-        env:
-          RUST_POLICY_INPUTS_SHA256: ${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/**/Cargo.toml', 'rust-toolchain.toml', 'build.rs', 'crates/**/*.rs', '.cargo/**') }}
-        run: |
-          set -euo pipefail
-          test -n "$RUST_POLICY_INPUTS_SHA256"
-          policy_dir="$RUNNER_TEMP/trusted-main-rust-policy"
-          for policy_file in larch larch.sha256 producer-ref rust-inputs-sha256 source-sha version; do
-            test -f "$policy_dir/$policy_file"
-            test ! -L "$policy_dir/$policy_file"
-          done
-          (
-            cd "$policy_dir"
-            sha256sum --check --strict larch.sha256
-          )
-          # download-artifact materializes regular files without preserving the
-          # executable mode, so restore it only after the content check.
-          chmod 755 "$policy_dir/larch"
-          test -x "$policy_dir/larch"
-          test "$(<"$policy_dir/rust-inputs-sha256")" = "$RUST_POLICY_INPUTS_SHA256"
-          test "$(<"$policy_dir/producer-ref")" = refs/heads/main
-          source_sha="$(<"$policy_dir/source-sha")"
-          [[ "$source_sha" =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]]
-          test "$("$policy_dir/larch" --version)" = "$(<"$policy_dir/version")"
-      - name: Run repository and plugin validation with the trusted main executable
-        env:
-          LLVM_PROFILE_FILE: ${{ runner.temp }}/larch-trusted-main-policy-%p.profraw
-        run: |
-          set -euo pipefail
-          policy_larch="$RUNNER_TEMP/trusted-main-rust-policy/larch"
-          "$policy_larch" lint all --timing-file "$RUNNER_TEMP/rust-skip-policy-rules.tsv"
-          CLAUDE_PLUGIN_ROOT="$GITHUB_WORKSPACE" LARCH_BINARY="$policy_larch" \
-            "$GITHUB_WORKSPACE/scripts/larch.sh" release plugin-runtime --output "$RUNNER_TEMP/plugin"
-      - name: Run bootstrap integration with the trusted main executable
-        env:
-          LARCH_TEST_RUST_BINARY: ${{ runner.temp }}/trusted-main-rust-policy/larch
-          RUST_CI_MODE: skip
-        run: |
-          set -euo pipefail
-          read -r LARCH_TEST_RUST_BINARY_SHA256 _ < <(sha256sum "$LARCH_TEST_RUST_BINARY")
-          export LARCH_TEST_RUST_BINARY_SHA256
-          bash scripts/test-rust-integration-consumer.sh
-          LARCH_BINARY="$LARCH_TEST_RUST_BINARY" make test-findings-classification
-      - name: Summarize skipped Rust compilation
-        if: always()
-        run: |
-          set -euo pipefail
-          printf '## Rust compilation skipped\n\nTrusted-main repository policy, plugin projection validation, and bootstrap integration completed against a matching Rust-input identity.\n' \
-            >> "$GITHUB_STEP_SUMMARY"
-
   # `rust-coverage` is the last job of a run. What it needs of the test programs is
   # made here meanwhile, beside the shards: the sections with the coverage map, and
   # the two LLVM programs. So it needs neither a toolchain nor whole test programs.
   rust-full-report-programs:
     name: rust-full report programs
-    needs: [rust-selection, rust-full-unit-programs, rust-full-integration-programs, rust-full-other-programs]
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.rust-selection.result != 'success' || needs.rust-selection.outputs.mode == 'full') && needs.rust-full-unit-programs.result == 'success' && needs.rust-full-integration-programs.result == 'success' && needs.rust-full-other-programs.result == 'success' }}
+    needs: [rust-full-unit-programs, rust-full-integration-programs, rust-full-other-programs]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     env:
@@ -1607,12 +1104,12 @@ jobs:
           compression-level: 0
           retention-days: 1
 
-  # Publish the protected rust-coverage status directly from the selected
-  # producer path. Full mode also makes one report from the counters of every
-  # shard and of the policy scan, and applies the 88% line gate to it.
+  # The protected rust-coverage status. It requires every Rust test job, makes one
+  # report from the counters of every shard and of the policy scan, and applies the
+  # 88% line gate to it.
   rust-coverage:
     name: rust-coverage
-    needs: [rust-selection, rust-full-unit-programs, rust-full-integration-programs, rust-full-other-programs, rust-full-doctests, rust-full-shards, rust-full-integration-shards, rust-full-other-shards, rust-full-policy, rust-full-whole-run-git, rust-full-report-programs, rust-full-cache-candidates, rust-partial, rust-skip]
+    needs: [rust-full-unit-programs, rust-full-integration-programs, rust-full-other-programs, rust-full-doctests, rust-full-shards, rust-full-integration-shards, rust-full-other-shards, rust-full-policy, rust-full-whole-run-git, rust-full-report-programs, rust-full-cache-candidates]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -1622,11 +1119,8 @@ jobs:
       RUST_INTEGRATION_SHARD_COUNT: "6"
       RUST_OTHER_SHARD_COUNT: "4"
       RUST_WHOLE_RUN_GIT_PARTS: "3"
-    outputs:
-      mode: ${{ steps.verify-mode.outputs.mode }}
     steps:
-      - name: Require the selected Rust execution path to pass
-        id: verify-mode
+      - name: Require every Rust test job to pass
         env:
           EVENT_NAME: ${{ github.event_name }}
           FULL_POLICY_RESULT: ${{ needs.rust-full-policy.result }}
@@ -1640,69 +1134,27 @@ jobs:
           FULL_WHOLE_RUN_GIT_RESULT: ${{ needs.rust-full-whole-run-git.result }}
           FULL_REPORT_PROGRAMS_RESULT: ${{ needs.rust-full-report-programs.result }}
           CACHE_CANDIDATES_RESULT: ${{ needs.rust-full-cache-candidates.result }}
-          PARTIAL_RESULT: ${{ needs.rust-partial.result }}
-          SELECTION_MODE: ${{ needs.rust-selection.outputs.mode }}
-          SELECTION_RESULT: ${{ needs.rust-selection.result }}
-          SKIP_RESULT: ${{ needs.rust-skip.result }}
         run: |
           set -euo pipefail
-          if [ "$EVENT_NAME" = pull_request ] && [ "$SELECTION_RESULT" = success ]; then
-            mode="$SELECTION_MODE"
-          else
-            mode=full
-            [ "$EVENT_NAME" = push ] || printf '::warning::rust-selection result=%s; requiring the full Rust path.\n' "$SELECTION_RESULT"
-          fi
           test "$FULL_UNIT_RESULT" = success || { printf '::error::rust-full unit programs result=%s\n' "$FULL_UNIT_RESULT"; exit 1; }
           test "$FULL_INTEGRATION_RESULT" = success || { printf '::error::rust-full integration programs result=%s\n' "$FULL_INTEGRATION_RESULT"; exit 1; }
           test "$FULL_OTHER_RESULT" = success || { printf '::error::rust-full other programs result=%s\n' "$FULL_OTHER_RESULT"; exit 1; }
           candidates=skipped
           if [ "$EVENT_NAME" = merge_group ]; then candidates=success; fi
           test "$CACHE_CANDIDATES_RESULT" = "$candidates" || { printf '::error::rust-full cache candidates result=%s\n' "$CACHE_CANDIDATES_RESULT"; exit 1; }
-          case "$mode" in
-            full)
-              test "$FULL_SHARDS_RESULT" = success || { printf '::error::rust-full shard result=%s\n' "$FULL_SHARDS_RESULT"; exit 1; }
-              test "$FULL_INTEGRATION_SHARDS_RESULT" = success || { printf '::error::rust-full integration shard result=%s\n' "$FULL_INTEGRATION_SHARDS_RESULT"; exit 1; }
-              test "$FULL_OTHER_SHARDS_RESULT" = success || { printf '::error::rust-full other shard result=%s\n' "$FULL_OTHER_SHARDS_RESULT"; exit 1; }
-              test "$FULL_POLICY_RESULT" = success || { printf '::error::rust-full policy result=%s\n' "$FULL_POLICY_RESULT"; exit 1; }
-              test "$FULL_WHOLE_RUN_GIT_RESULT" = success || { printf '::error::rust-full whole-run-git result=%s\n' "$FULL_WHOLE_RUN_GIT_RESULT"; exit 1; }
-              test "$FULL_REPORT_PROGRAMS_RESULT" = success || { printf '::error::rust-full report programs result=%s\n' "$FULL_REPORT_PROGRAMS_RESULT"; exit 1; }
-              test "$FULL_DOCTESTS_RESULT" = success || { printf '::error::rust-full doctests result=%s\n' "$FULL_DOCTESTS_RESULT"; exit 1; }
-              test "$PARTIAL_RESULT" = skipped || { printf '::error::rust-partial result=%s\n' "$PARTIAL_RESULT"; exit 1; }
-              test "$SKIP_RESULT" = skipped || { printf '::error::rust-skip result=%s\n' "$SKIP_RESULT"; exit 1; }
-              ;;
-            partial)
-              test "$PARTIAL_RESULT" = success || { printf '::error::rust-partial result=%s\n' "$PARTIAL_RESULT"; exit 1; }
-              test "$FULL_SHARDS_RESULT" = skipped || { printf '::error::rust-full shard result=%s\n' "$FULL_SHARDS_RESULT"; exit 1; }
-              test "$FULL_INTEGRATION_SHARDS_RESULT" = skipped || { printf '::error::rust-full integration shard result=%s\n' "$FULL_INTEGRATION_SHARDS_RESULT"; exit 1; }
-              test "$FULL_OTHER_SHARDS_RESULT" = skipped || { printf '::error::rust-full other shard result=%s\n' "$FULL_OTHER_SHARDS_RESULT"; exit 1; }
-              test "$FULL_POLICY_RESULT" = skipped || { printf '::error::rust-full policy result=%s\n' "$FULL_POLICY_RESULT"; exit 1; }
-              test "$FULL_WHOLE_RUN_GIT_RESULT" = skipped || { printf '::error::rust-full whole-run-git result=%s\n' "$FULL_WHOLE_RUN_GIT_RESULT"; exit 1; }
-              test "$FULL_REPORT_PROGRAMS_RESULT" = skipped || { printf '::error::rust-full report programs result=%s\n' "$FULL_REPORT_PROGRAMS_RESULT"; exit 1; }
-              test "$FULL_DOCTESTS_RESULT" = skipped || { printf '::error::rust-full doctests result=%s\n' "$FULL_DOCTESTS_RESULT"; exit 1; }
-              test "$SKIP_RESULT" = skipped || { printf '::error::rust-skip result=%s\n' "$SKIP_RESULT"; exit 1; }
-              ;;
-            skip)
-              test "$SKIP_RESULT" = success || { printf '::error::rust-skip result=%s\n' "$SKIP_RESULT"; exit 1; }
-              test "$FULL_SHARDS_RESULT" = skipped || { printf '::error::rust-full shard result=%s\n' "$FULL_SHARDS_RESULT"; exit 1; }
-              test "$FULL_INTEGRATION_SHARDS_RESULT" = skipped || { printf '::error::rust-full integration shard result=%s\n' "$FULL_INTEGRATION_SHARDS_RESULT"; exit 1; }
-              test "$FULL_OTHER_SHARDS_RESULT" = skipped || { printf '::error::rust-full other shard result=%s\n' "$FULL_OTHER_SHARDS_RESULT"; exit 1; }
-              test "$FULL_POLICY_RESULT" = skipped || { printf '::error::rust-full policy result=%s\n' "$FULL_POLICY_RESULT"; exit 1; }
-              test "$FULL_WHOLE_RUN_GIT_RESULT" = skipped || { printf '::error::rust-full whole-run-git result=%s\n' "$FULL_WHOLE_RUN_GIT_RESULT"; exit 1; }
-              test "$FULL_REPORT_PROGRAMS_RESULT" = skipped || { printf '::error::rust-full report programs result=%s\n' "$FULL_REPORT_PROGRAMS_RESULT"; exit 1; }
-              test "$FULL_DOCTESTS_RESULT" = skipped || { printf '::error::rust-full doctests result=%s\n' "$FULL_DOCTESTS_RESULT"; exit 1; }
-              test "$PARTIAL_RESULT" = skipped || { printf '::error::rust-partial result=%s\n' "$PARTIAL_RESULT"; exit 1; }
-              ;;
-            *) printf '::error::invalid Rust CI mode=%s\n' "$mode"; exit 1 ;;
-          esac
-          printf 'mode=%s\n' "$mode" >> "$GITHUB_OUTPUT"
+          test "$FULL_SHARDS_RESULT" = success || { printf '::error::rust-full shard result=%s\n' "$FULL_SHARDS_RESULT"; exit 1; }
+          test "$FULL_INTEGRATION_SHARDS_RESULT" = success || { printf '::error::rust-full integration shard result=%s\n' "$FULL_INTEGRATION_SHARDS_RESULT"; exit 1; }
+          test "$FULL_OTHER_SHARDS_RESULT" = success || { printf '::error::rust-full other shard result=%s\n' "$FULL_OTHER_SHARDS_RESULT"; exit 1; }
+          test "$FULL_POLICY_RESULT" = success || { printf '::error::rust-full policy result=%s\n' "$FULL_POLICY_RESULT"; exit 1; }
+          test "$FULL_WHOLE_RUN_GIT_RESULT" = success || { printf '::error::rust-full whole-run-git result=%s\n' "$FULL_WHOLE_RUN_GIT_RESULT"; exit 1; }
+          test "$FULL_REPORT_PROGRAMS_RESULT" = success || { printf '::error::rust-full report programs result=%s\n' "$FULL_REPORT_PROGRAMS_RESULT"; exit 1; }
+          test "$FULL_DOCTESTS_RESULT" = success || { printf '::error::rust-full doctests result=%s\n' "$FULL_DOCTESTS_RESULT"; exit 1; }
       - name: Download the counters, the git answers and the programs for the report
-        if: steps.verify-mode.outputs.mode == 'full'
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           pattern: "@(rust-coverage-report|rust-coverage-profiles-*|whole-run-git-*)"
           path: ${{ runner.temp }}/results
       - name: Compare the stored git answers of the whole runs
-        if: steps.verify-mode.outputs.mode == 'full'
         run: |
           set -euo pipefail
           kit="$RUNNER_TEMP/rust-coverage-report"
@@ -1719,7 +1171,6 @@ jobs:
           LLVM_PROFILE_FILE="$RUNNER_TEMP/larch-git-%4m.profraw" \
             "$kit/store-git" whole-run check "$RUNNER_TEMP/whole-run-git.txt"
       - name: Report Rust coverage and enforce the line gate
-        if: steps.verify-mode.outputs.mode == 'full'
         run: |
           set -euo pipefail
           results="$RUNNER_TEMP/results"
@@ -1791,7 +1242,6 @@ jobs:
             }
           ' "$report"
       - name: Upload the Rust coverage report
-        if: steps.verify-mode.outputs.mode == 'full'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: rust-coverage-lcov
@@ -2014,7 +1464,7 @@ jobs:
   # passing accidentally.
   rust-gate:
     name: rust-gate
-    needs: [rust-lint, rust-deny, rust-full-unit-programs, rust-full-integration-programs, rust-full-other-programs, rust-full-doctests, rust-full-shards, rust-full-integration-shards, rust-full-other-shards, rust-full-policy, rust-full-whole-run-git, rust-full-report-programs, rust-partial, rust-skip]
+    needs: [rust-lint, rust-deny, rust-full-unit-programs, rust-full-integration-programs, rust-full-other-programs, rust-full-doctests, rust-full-shards, rust-full-integration-shards, rust-full-other-shards, rust-full-policy, rust-full-whole-run-git, rust-full-report-programs]
     if: always() && github.event_name != 'push'
     runs-on: ubuntu-24.04
     steps:
@@ -2033,36 +1483,19 @@ jobs:
           full_policy_result="${{ needs.rust-full-policy.result }}"
           full_git_result="${{ needs.rust-full-whole-run-git.result }}"
           full_report_result="${{ needs.rust-full-report-programs.result }}"
-          partial_result="${{ needs.rust-partial.result }}"
-          skip_result="${{ needs.rust-skip.result }}"
-          [ "$lint_result" = success ] || { echo "::error::rust-lint result=$lint_result"; exit 1; }
-          [ "$deny_result" = success ] || { echo "::error::rust-deny result=$deny_result"; exit 1; }
           # `implement-epic ci-wait` reads `<display name> result=failure`, or
           # `cancelled`, as an end of that job alone.
-          for lane in "rust-full unit programs $full_unit_result" \
+          for lane in "rust-lint $lint_result" "rust-deny $deny_result" \
+            "rust-full unit programs $full_unit_result" \
             "rust-full integration programs $full_integration_result" \
-            "rust-full other programs $full_other_result"; do
-            [ "${lane##* }" = success ] || { echo "::error::${lane% *} result=${lane##* }"; exit 1; }
-          done
-          for lane in "rust-full shard $full_shards_result" \
+            "rust-full other programs $full_other_result" \
+            "rust-full shard $full_shards_result" \
             "rust-full integration shard $full_integration_shards_result" \
             "rust-full other shard $full_other_shards_result" "rust-full policy $full_policy_result" \
             "rust-full whole-run-git $full_git_result" "rust-full report programs $full_report_result" \
-            "rust-full doctests $full_doctests_result" \
-            "rust-partial $partial_result" "rust-skip $skip_result"; do
-            case "${lane##* }" in
-              failure|cancelled) echo "::error::${lane% *} result=${lane##* }"; exit 1 ;;
-            esac
+            "rust-full doctests $full_doctests_result"; do
+            [ "${lane##* }" = success ] || { echo "::error::${lane% *} result=${lane##* }"; exit 1; }
           done
-          tests="$full_shards_result:$full_integration_shards_result:$full_other_shards_result"
-          case "$tests:$full_policy_result:$full_git_result:$full_report_result:$full_doctests_result:$partial_result:$skip_result" in
-            success:success:success:success:success:success:success:skipped:skipped|skipped:skipped:skipped:skipped:skipped:skipped:skipped:success:skipped|skipped:skipped:skipped:skipped:skipped:skipped:skipped:skipped:success) ;;
-            *)
-              printf '::error::invalid Rust producer results: shards=%s policy=%s whole-run-git=%s report-programs=%s doctests=%s partial=%s skip=%s\n' \
-                "$tests" "$full_policy_result" "$full_git_result" "$full_report_result" "$full_doctests_result" "$partial_result" "$skip_result"
-              exit 1
-              ;;
-          esac
 
   contains-pins:
     needs: [rust-full-integration-programs]

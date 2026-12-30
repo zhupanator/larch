@@ -148,8 +148,6 @@ fn build(directory: &Path) {
     env:
       COVERAGE_SHARD_COUNT: "3"
   rust-full-policy:
-  rust-partial:
-  rust-skip:
   rust-coverage:
     env:
       RUST_COVERAGE_SHARD_COUNT: "1"

@@ -2546,12 +2546,6 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
         "ci",
         "stage-rust-policy-candidate",
     ),
-    CleanInstallCase::new("clean-install-ci-rust-select", "ci", "rust-select"),
-    CleanInstallCase::new(
-        "clean-install-ci-rust-select-summary",
-        "ci",
-        "rust-select-summary",
-    ),
     CleanInstallCase::new(
         "clean-install-ci-stage-main-cache-candidate",
         "ci",

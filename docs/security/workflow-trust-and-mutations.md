@@ -955,79 +955,19 @@ cache-off as the paired control. The benchmark exists only to collect the
 independent warm-cache comparison; it does not authorize a pull request or
 normal manual run to publish compiler output.
 
-### CI Rust selection trust
+### CI Rust gates
 
-The pull-request `rust-selection` job has read-only workflow permissions. The
-checkout action supplies GitHub's tested merge candidate with its history
-to a depth of 100, and a separate checkout supplies the pull-request base. The job uses that base's
-`scripts/larch.sh` wrapper but does not build an executable there. It restores
-the exact `trusted-main-rust-policy` cache entry, validates its content-derived
-identity, and supplies that executable to the base wrapper's `ci rust-select`
-command. The command proves the base commit, candidate commit, and base ancestry
-before it reads the candidate diff. An invalid identity, unavailable history
-proof, missing or invalid trusted-main executable, or selector failure selects
-`full`. Candidate code can supply the tree being classified, but cannot author
-or execute the classifier that authorizes a non-full lane. Selector, workflow,
-coverage-action, Rust-input, and selector-redaction/workspace-metadata changes
-are explicit global `full` triggers or exact-cache misses.
-
-The selector validates commit identity, checked-out state, and base ancestry
-before it inspects a diff. Missing history, a malformed or empty diff, unknown
-path, metadata failure, unsupported workspace shape, and selector failure all
-become `full`. The partial decision is a strict Rust-source package closure
-derived from locked offline Cargo metadata. It includes normal, build, and dev
-reverse dependency edges; it must contain `larch-cli` and be smaller than the
-workspace. The selected lane builds that candidate executable, runs repository
-policy, plugin validation, and bootstrap integration with it, so it does not
-mistake an all-workspace closure for a partial path.
-
-Skip ownership is explicit rather than extension-based. Each root or path
-family in the allowlist names the normal lint, agent, plugin, and/or
-trusted-main repository-policy job that continues to validate it. The
-`trusted-main-rust-policy` cache trust contract is canonical in
-[Supply Chain, Credentials, and Services](supply-chain-credentials-and-services.md#ci-tool-bootstrap-and-caches).
-The selection job and skip job both verify that content-derived identity before
-they execute it. The selection job additionally executes it only through the
-trusted base wrapper. Its trusted base cache-key action derives the lookup key
-and expected Rust-input digest from that same isolated checkout, so candidate
-Rust files cannot name or validate an executable. The job uploads the verified
-handoff only for an effective `skip` decision. A cache miss or failed
-verification selects `full`; no pull-request-provided Rust binary is accepted
-for selection or `skip`.
-
-`RUST_CI_PARTIAL_ENFORCEMENT` and `RUST_CI_SKIP_ENFORCEMENT` are `true` only
-because each durable live record has at least three independent non-full
-proposals, successful full backstops, and zero false-safe results. Either class
-still falls back to `full` if trusted-main policy validation fails. Only a
-reviewed workflow update may set a class-specific value to `true`. A candidate
-checkout, selector output, cache result, or pull-request label cannot promote a
-class.
-
-Every dynamic JSON and summary string passes through the Rust core redaction
-boundary and a residual-secret rescan; redaction failure emits a static `full`
-result without changed-path data. The step summary HTML-escapes those redacted
-fields. The structured result preserves the classifier proposal and adds the
-effective execution mode, reason, rollout state, and observation flag after
-cache validation and any safe override; it is an artifact for audit, not an
-authorization token. The stable required `rust-coverage` status accepts only
-all successful full-mode producers or one successful alternative
-(`rust-partial` or `rust-skip`), with every unselected producer skipped. In
-full mode it requires the three builds of the test programs, every
-matrix cell of the three shard jobs, and the parallel `rust-full-policy` producer.
-Those jobs take the programs of their own run and commit alone. The aggregate
-requires the coverage counters of each of them before it applies the combined
-line gate to one report. The builds start before the selection has decided, and
-must succeed in every mode. The aggregate also requires the doctests, the
-comparison with the installed Git, and the job that prepares the programs for the
-report, whose commit it checks. The separately required `rust-gate`
-validates lint, dependency policy, the doctests, the comparison with the
-installed Git, and the raw producer-result shape without
-waiting for `rust-coverage`; either required status fails closed. An
-unavailable selector requires the full path, which must succeed before the
-stable status can pass. Main, manual,
-scheduled, merge-queue, and unknown events continue to run the full lane. The
-`full-rust-ci` label is a
-safe pull-request override because it can only force that same full path.
+Every event runs all Rust jobs. The stable required `rust-coverage` status passes
+only when all of them succeeded: the three builds of the test programs, every
+matrix cell of the three shard jobs, the parallel `rust-full-policy` job, the
+doctests, the comparison with the installed Git, and the job that prepares the
+programs for the report, whose commit it checks. In a merge-group run it requires
+the job that stages the cache candidates too. Those jobs take the programs of their
+own run and commit alone. The aggregate requires the coverage counters of each
+of them before it applies the combined line gate to one report.
+The separately required `rust-gate` requires lint, dependency policy and the same
+jobs, but for the cache candidates, without waiting for `rust-coverage`. A failed,
+cancelled or skipped job fails either status.
 
 ### The claim on the repair of a red default branch
 

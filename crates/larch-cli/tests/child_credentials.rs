@@ -382,14 +382,13 @@ fn cargo_keeps_the_tokens_of_its_registries() {
 /// Every place that lets a program keep some of the caller's credentials: its file,
 /// as what the program keeps them, and how the code names the program there or in
 /// the line before. Every other start keeps none.
-const KEEPING: [(&str, &str, &str); 22] = [
+const KEEPING: [(&str, &str, &str); 21] = [
     ("bgjob_commands.rs", "NestedLarch", "(executable)"),
     ("bgjob_commands.rs", "NestedLarch", "(executable)"),
     ("bgjob_commands.rs", "NestedLarch", "(executable)"),
     ("bgjob_commands.rs", "NestedLarch", "(&launch.program)"),
     ("checks_rust_clippy_commands.rs", "Needs::Cargo", "Command::new(program)"),
     ("checks_rust_clippy_commands.rs", "Needs::Cargo", "MetadataCommand::new()"),
-    ("ci_selection.rs", "Needs::Cargo", "MetadataCommand::new()"),
     ("design_step0_commands.rs", "NestedLarch", "entrypoint(plugin_root)"),
     ("design_step0_commands.rs", "NestedLarch", "entrypoint(plugin_root)"),
     ("design_step1_commands.rs", "NestedLarch", "(compose, "),

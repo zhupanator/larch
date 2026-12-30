@@ -2890,11 +2890,21 @@ fn main_from_nothing_checks_the_plain_larch_too() {
     // release's checking program runs all the same, and `checks` waits for neither.
     let prompts = section(&plain, "\n  prompt-text:");
     assert!(prompts.starts_with("\n    name: prompt-text and release-check\n    runs-on: "));
-    let (_, last) = prompts
-        .split_once("\n      - name: Run the harness of prompts and documents\n")
-        .expect("harness");
-    assert!(last.starts_with("        run: make test-prompt-text\n"));
-    assert!(last.contains("\n      - name: Build the release's checking program without the object stores and run it\n        if: ${{ !cancelled() }}\n        run: |\n          set -euo pipefail\n          cargo build --locked --package larch-adapters --no-default-features --bin larch-release-check\n"));
+    assert!(prompts.trim_end().ends_with(
+        r#"
+      - name: Run the harness of prompts and documents
+        run: make test-prompt-text
+      # The signing workflow builds it so. All else here builds larch-adapters with
+      # every feature, so a fault would first show in a release.
+      - name: Build the release's checking program without the object stores and run it
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          cargo build --locked --package larch-adapters --no-default-features --bin larch-release-check
+          version="$(jq -r .version .claude-plugin/plugin.json)"
+          target/debug/larch-release-check release asset-candidate --repo-root . \
+            --tag "v$version" --source-commit "$GITHUB_SHA" --verify-checkout"#
+    ));
     assert_eq!(plain.matches("larch-release-check release").count(), 1);
 }
 

@@ -124,8 +124,8 @@ pub trait Git {
     /// space and the path, ended by NUL.
     ///
     /// The tag is `?` for a path that is neither in the index nor ignored, `S` for
-    /// one in the index that a sparse checkout omits, and any other letter for one
-    /// in the index.
+    /// one in the index that is marked skip-worktree, as a sparse checkout marks
+    /// what it omits, and any other letter for one in the index.
     ///
     /// # Errors
     ///
@@ -263,7 +263,7 @@ impl Repository {
             LintError::new(format!("cannot canonicalize repository root: {error}"))
         })?;
         let listed = git.listed_paths(&root)?;
-        let discovered = parse_listed_paths(&listed, OMITTED)?;
+        let discovered = parse_listed_paths(&listed, SKIPPED)?;
         let committed = parse_listed_paths(&listed, UNTRACKED)?;
         let mut paths = Vec::with_capacity(discovered.len());
         let mut sources = BTreeMap::new();
@@ -498,9 +498,9 @@ impl Repository {
     }
 }
 
-/// The tags of [`Git::listed_paths`] for a path that only the index has, and for
-/// one that only the working tree has.
-const OMITTED: u8 = b'S';
+/// The tags of [`Git::listed_paths`] for a path that is marked skip-worktree, and
+/// for one that isn't in the index.
+const SKIPPED: u8 = b'S';
 const UNTRACKED: u8 = b'?';
 
 /// The sorted paths of all records but those tagged `left_out`.
@@ -593,7 +593,7 @@ mod tests {
     };
 
     use super::{
-        AnalysisCache, Git, LintError, OMITTED, PathSelector, RepoPath, Repository, UNTRACKED,
+        AnalysisCache, Git, LintError, PathSelector, RepoPath, Repository, SKIPPED, UNTRACKED,
         parse_listed_paths,
     };
     use crate::{Finding, Rule, RuleOutput, run};
@@ -639,7 +639,7 @@ mod tests {
     fn listed_paths_sort_into_the_working_tree_and_the_index() {
         let listed = b"? new.txt\0H z.md\0S sparse.txt\0H a b.md\0";
         for (left_out, expected) in [
-            (OMITTED, ["a b.md", "new.txt", "z.md"]),
+            (SKIPPED, ["a b.md", "new.txt", "z.md"]),
             (UNTRACKED, ["a b.md", "sparse.txt", "z.md"]),
         ] {
             assert_eq!(
@@ -660,7 +660,7 @@ mod tests {
             (b"H not-utf8-\xff\0", "not UTF-8"),
             (b"M both.md\0M both.md\0", "duplicate tracked path: both.md"),
         ] {
-            for left_out in [OMITTED, UNTRACKED] {
+            for left_out in [SKIPPED, UNTRACKED] {
                 let found = parse_listed_paths(listed, left_out)
                     .expect_err(error)
                     .to_string();

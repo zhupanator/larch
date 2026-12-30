@@ -114,6 +114,7 @@ impl From<&FailureKey> for Failure {
 }
 
 impl Failure {
+    /// Whether two readings can be of one failure.
     fn meets(&self, other: &Self) -> bool {
         self.job == other.job
             && (self.test == other.test || self.test == ANY_TEST || other.test == ANY_TEST)
@@ -151,8 +152,9 @@ impl Claim {
 
     /// Add what is new in `keys`; whether anything was.
     ///
-    /// A new key joins the oldest incident that it meets. Those that meet none
-    /// become one new incident.
+    /// A new test joins the oldest incident that it meets. Those that meet none
+    /// become one new incident. A job that names no test says nothing new of an
+    /// incident that it meets.
     fn add(&mut self, red: &RedRun, keys: &BTreeSet<FailureKey>, id: &str) -> bool {
         let mut unmet = Vec::new();
         let mut changed = false;
@@ -166,7 +168,9 @@ impl Claim {
                 .iter_mut()
                 .find(|incident| incident.failures.iter().any(|own| own.meets(&failure)));
             match met {
-                Some(incident) if incident.failures.len() < MAX_FAILURE_KEYS => {
+                Some(incident)
+                    if failure.test != ANY_TEST && incident.failures.len() < MAX_FAILURE_KEYS =>
+                {
                     incident.failures.push(failure);
                     changed = true;
                 }
@@ -222,7 +226,11 @@ impl Me<'_> {
 /// What main's newest run with a result says.
 #[derive(Clone, Copy, Debug)]
 pub enum Reading<'a> {
-    Green,
+    Green {
+        /// The failed run itself succeeded when GitHub's own failure was run
+        /// again, so nothing is left to repair.
+        retried: bool,
+    },
     Red {
         red: &'a RedRun,
         keys: &'a BTreeSet<FailureKey>,
@@ -280,7 +288,7 @@ pub fn decide(claim: &Claim, reading: Reading<'_>, contains_merge: bool, me: &Me
                 Answer::Claimed
             }
         }
-        (Repair::Verifying { .. }, Reading::Green) => {
+        (Repair::Verifying { .. }, Reading::Green { .. }) => {
             resolved = std::mem::take(&mut next.incidents);
             next.owner = None;
             next.repair = Repair::Working;
@@ -296,11 +304,11 @@ pub fn decide(claim: &Claim, reading: Reading<'_>, contains_merge: bool, me: &Me
                 held
             }
         }
-        (Repair::Working | Repair::Waiting { .. }, Reading::Green) => {
-            if mine {
+        (Repair::Working | Repair::Waiting { .. }, Reading::Green { retried }) => {
+            if mine && !retried {
                 Answer::Mine
             } else {
-                if free {
+                if free || mine {
                     resolved = std::mem::take(&mut next.incidents);
                     next.owner = None;
                     next.repair = Repair::Working;
@@ -330,12 +338,16 @@ pub fn decide(claim: &Claim, reading: Reading<'_>, contains_merge: bool, me: &Me
 
 #[cfg(test)]
 mod tests {
-    use super::{Answer, Change, Claim, Decision, Me, Reading, Repair, decide, short_hash};
+    use super::{
+        Answer, Change, Claim, Decision, Failure, Me, Reading, Repair, decide, short_hash,
+    };
     use crate::{
         WorkflowRun,
         red_main::{FailureKey, RedRun},
     };
     use std::collections::BTreeSet;
+
+    const GREEN: Reading<'static> = Reading::Green { retried: false };
 
     fn me(token: &'static str, minutes: i64) -> Me<'static> {
         Me {
@@ -400,6 +412,20 @@ mod tests {
     }
 
     #[test]
+    fn failures_meet_by_test_or_by_a_job_that_names_none() {
+        let failure = |job: &str, test: &str| {
+            Failure::from(&FailureKey {
+                job: job.to_owned(),
+                test: test.to_owned(),
+            })
+        };
+        let one = failure("a", "x");
+        let whole = failure("a", "*");
+        assert!(one.meets(&one) && one.meets(&whole) && whole.meets(&one));
+        assert!(!one.meets(&failure("a", "y")) && !whole.meets(&failure("b", "*")));
+    }
+
+    #[test]
     fn the_loser_of_a_race_reads_the_winners_claim() {
         let claim = claimed();
         assert_eq!((claim.generation, claim.incidents.len()), (1, 1));
@@ -453,18 +479,8 @@ mod tests {
         assert_eq!(more.answer, Answer::Claimed);
         assert_eq!(two.owner, claimed().owner, "the same owner, not renewed");
         assert_eq!(two.incidents.len(), 2);
-        // A job that names no test meets the oldest incident of the job.
-        let whole = on_red(&two, &["*"], false, &me("b", 1))
-            .record
-            .expect("added");
-        assert_eq!(
-            whole
-                .incidents
-                .iter()
-                .map(|one| one.failures.len())
-                .collect::<Vec<_>>(),
-            [2, 1]
-        );
+        // A job that names no test meets them and adds nothing.
+        assert_eq!(on_red(&two, &["*"], false, &me("b", 1)).record, None);
     }
 
     #[test]
@@ -482,10 +498,10 @@ mod tests {
             on_red(&merged, &["x"], false, &me("a", 1)).answer,
             Answer::Verifying
         );
-        let older = decide(&merged, Reading::Green, false, &me("b", 500));
+        let older = decide(&merged, GREEN, false, &me("b", 500));
         assert_eq!((older.record, older.resolved.len()), (None, 0));
 
-        let green = decide(&merged, Reading::Green, true, &me("b", 1));
+        let green = decide(&merged, GREEN, true, &me("b", 1));
         let ended = green.record.expect("ended");
         assert_eq!(
             (green.answer, green.resolved),
@@ -535,16 +551,21 @@ mod tests {
     #[test]
     fn green_by_another_change_ends_only_an_abandoned_claim() {
         let claim = claimed();
-        let alive = decide(&claim, Reading::Green, false, &me("b", 1));
+        let alive = decide(&claim, GREEN, false, &me("b", 1));
         assert_eq!((alive.answer, alive.record), (Answer::Green, None));
         // It may be a flaky test, so its owner goes on.
         assert_eq!(
-            decide(&claim, Reading::Green, false, &me("a", 1)).answer,
+            decide(&claim, GREEN, false, &me("a", 1)).answer,
             Answer::Mine
         );
-        let ended = decide(&claim, Reading::Green, false, &me("b", 60));
+        let ended = decide(&claim, GREEN, false, &me("b", 60));
         assert_eq!(ended.resolved, claim.incidents);
-        let nothing = decide(&Claim::default(), Reading::Green, false, &me("b", 0));
+        let retried = decide(&claim, Reading::Green { retried: true }, false, &me("a", 1));
+        assert_eq!(
+            (retried.answer, retried.resolved),
+            (Answer::Green, claim.incidents)
+        );
+        let nothing = decide(&Claim::default(), GREEN, false, &me("b", 0));
         assert_eq!((nothing.answer, nothing.record), (Answer::Green, None));
     }
 

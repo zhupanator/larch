@@ -38,13 +38,6 @@ pub struct FailureKey {
 }
 
 impl FailureKey {
-    /// Whether two readings can be of one failure.
-    #[must_use]
-    pub fn meets(&self, other: &Self) -> bool {
-        self.job == other.job
-            && (self.test == other.test || self.test == ANY_TEST || other.test == ANY_TEST)
-    }
-
     /// The name in one bounded line without secrets.
     #[must_use]
     pub fn display(&self) -> String {
@@ -133,11 +126,16 @@ pub struct RedRun {
 
 /// Whether a run says anything about its commit, and what.
 ///
-/// A run under way has no result yet. A cancelled or skipped one, or one with
-/// a conclusion that GitHub adds later, says nothing.
+/// A run under way has no result yet. One that is tried again counts as failed
+/// until it ends; the jobs of its earlier attempt tell whether it was. A
+/// cancelled or skipped one, or one with a conclusion that GitHub adds later,
+/// says nothing.
 fn result(run: &WorkflowRun) -> Option<bool> {
-    if !run.status.eq_ignore_ascii_case("completed") || run.head_sha.is_empty() {
+    if run.head_sha.is_empty() {
         return None;
+    }
+    if !run.status.eq_ignore_ascii_case("completed") {
+        return (run.attempt > 1).then_some(false);
     }
     match run.conclusion.as_deref()?.to_ascii_lowercase().as_str() {
         "success" => Some(true),
@@ -239,14 +237,6 @@ mod tests {
     }
 
     #[test]
-    fn failures_meet_by_test_or_by_a_job_that_names_none() {
-        assert!(key("a", "x").meets(&key("a", "x")));
-        assert!(key("a", "x").meets(&key("a", "*")) && key("a", "*").meets(&key("a", "x")));
-        assert!(!key("a", "x").meets(&key("a", "y")));
-        assert!(!key("a", "*").meets(&key("b", "*")));
-    }
-
-    #[test]
     fn a_shown_name_is_one_short_line_without_a_secret() {
         let secret = format!("ghp_{}", "a".repeat(36));
         let shown = key("job", &format!("`x`\n{secret} {}", "y".repeat(400))).display();
@@ -281,6 +271,12 @@ mod tests {
             }
         );
         assert_eq!(main_state(&runs[..2]), MainState::Unknown);
+        let retried = WorkflowRun {
+            attempt: 2,
+            ..run(9, "in_progress")
+        };
+        let runs = [retried, run(2, "success")];
+        assert!(matches!(main_state(&runs), MainState::Red(red) if red.first_red == "sha9"));
         assert_eq!(main_state(&[]), MainState::NoRuns);
     }
 }

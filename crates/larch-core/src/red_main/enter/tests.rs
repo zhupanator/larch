@@ -848,6 +848,25 @@ mod enter_tests {
     }
 
     #[test]
+    fn a_record_without_an_owner_holds_up_no_report() {
+        let a = session("a");
+        let fake = verifying(&a);
+        fake.change_claim(|claim| {
+            claim.owner = None;
+            claim.repair = Repair::Working;
+            // The branch was set back, so no run has this repair.
+            claim.incidents[0].merge_commits = vec![commit(9)];
+        });
+        fake.red(3, "x::bin other");
+        fake.green(4);
+        assert_eq!(fake.enter(&session("b").at(1)).entry, Entry::Green);
+        assert!(fake.claim().is_some_and(|claim| claim.owner.is_none()));
+        let issues = fake.issues();
+        assert_eq!(issues.len(), 2, "{issues:?}");
+        assert!(issues[1].1.body.contains("x::bin other"));
+    }
+
+    #[test]
     fn an_ordinary_twin_that_a_crash_left_is_closed_at_the_next_report() {
         let (fake, a) = (Fake::default(), session("a"));
         fake.red(2, "x::bin one");

@@ -331,8 +331,13 @@ async fn enter_once(
             Err(error) => entered.problem = Some(error.detail),
         }
     }
-    // While a claim is open, its owner may still prove a repair.
-    if entry == Entry::Green && entered.claim.is_none() && entered.problem.is_none() {
+    // The owner of a claim may still prove a repair. What a record without an
+    // owner keeps must not hold up the reports about everything else.
+    let is_owned = entered
+        .claim
+        .as_ref()
+        .is_some_and(|own| own.owner.is_some());
+    if entry == Entry::Green && !is_owned && entered.problem.is_none() {
         entered.problem = report(forge, &read, runs, reported).await;
     }
     Ok(Some(entered))

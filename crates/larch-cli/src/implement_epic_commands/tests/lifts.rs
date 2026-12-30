@@ -10,6 +10,7 @@ mod lifts_tests {
         lines,
         loop_ledger::loop_ledger_tests::{Loop, value},
         names,
+        old_epics::old_epics_tests::tree,
     };
     use crate::implement_epic_commands::{
         Outcome, Run, WaitingAddArgs, WaitingSettleArgs,
@@ -22,6 +23,7 @@ mod lifts_tests {
         waitlist,
     };
     use larch_core::implement_epic::{
+        blocks::parts::payload_hash,
         forge::{ChangeState, ForgeKind, Mergeability},
         operator_answers::{ANSWERED_HEADER_60, BOUND, BOUND_HEADER},
         table::{StateTable, Step, StepKind, StepState, WaitingKind, WaitingRow},
@@ -753,6 +755,40 @@ mod lifts_tests {
             assert_eq!(settle(&run, "p", None), Ok(vec!["settled\tp".to_owned()]));
             let marks = file(&dir.join("settling"));
             assert_eq!(marks.matches("p\t").count(), 1, "until published: {marks}");
+        }
+    }
+
+    /// A start finishes what a checkpoint of an earlier run published before it
+    /// was cut short, but leaves a run whose pin is lost as it is, and starts.
+    #[test]
+    fn a_start_writes_nothing_into_a_damaged_earlier_run() {
+        for (kind, sound) in [(ForgeKind::GitHub, true), (ForgeKind::GitLab, false)] {
+            let (looped, run) = running(kind);
+            let dir = looped.dir();
+            add(&run, "-", "s1", "Which way?", None).expect("question");
+            record_answer(&dir, "q1", "Left.", None, &Pace::fake(0)).expect("answer");
+            settle(&run, "q1", None).expect("settled");
+            let next = run.join("continue.md");
+            fs::write(&next, CONTINUATION).expect("continuation");
+            looped.hand_back(1, "next", &run, &next.display().to_string(), "none");
+            looped.end();
+            let marks = file(&dir.join("settling"));
+            assert!(marks.starts_with("q1\t"), "{marks}");
+            let wrote = payload_hash(&file(&run.join("epic.md")));
+            let publishing = format!("{marks}body {wrote}\n");
+            fs::write(run.join("publishing"), &publishing).expect("publishing");
+            if !sound {
+                fs::remove_file(run.join("protocol")).expect("no pin");
+            }
+            let before = tree(&run);
+            assert_eq!(value(&looped.start(), "session"), "2");
+            if sound {
+                assert_eq!(file(&run.join("publishing")), "");
+                assert_eq!(file(&dir.join("settling")), "");
+            } else {
+                assert_eq!(tree(&run), before);
+                assert_eq!(file(&dir.join("settling")), marks);
+            }
         }
     }
 

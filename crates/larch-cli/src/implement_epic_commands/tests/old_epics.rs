@@ -13,14 +13,16 @@ pub mod old_epics_tests {
         checkpoint::checkpoint,
         looping::{end_loop, record_answer},
         migrating::migrate,
+        origins::record_report,
         relocating::relocate,
         rule::{Change, write_change},
+        waitlist::add_row,
     };
     use larch_core::implement_epic::{
         blocks::{self, DurableState},
         forge::ForgeKind,
         settings::{Settings, pin_refused, protocol_1_refused},
-        table::{StateTable, Step, StepKind},
+        table::{StateTable, Step, StepKind, WaitingKind},
     };
     use larch_test_support::BodyEdit;
     use std::{
@@ -197,6 +199,33 @@ pub mod old_epics_tests {
         }
     }
 
+    /// The run of the session under way with such a pin takes no answer and no
+    /// report, and nothing of them is kept in its loop.
+    #[test]
+    fn a_damaged_active_run_takes_no_answer_and_no_report() {
+        for (text, found) in DAMAGED {
+            let looped = Loop::new(ForgeKind::GitHub);
+            let id = value(&looped.start(), "id").to_owned();
+            let run = looped.run(1, &id);
+            let opened = Run { dir: run.clone() };
+            let table = StateTable::new(vec![Step::new("s1", StepKind::Issue, None)]);
+            opened.save_table(&table).expect("table");
+            let holds = ["s1".to_owned()];
+            add_row(&opened, WaitingKind::Question, "q1", &holds, "Go on?").expect("question");
+            put_pin(&run.join("protocol"), text);
+            let files = tree(&looped.scratch());
+            let (dir, pace) = (looped.dir(), Pace::fake(0));
+            for refused in [
+                record_answer(&dir, "q1", "Yes.", None, &pace).map(drop),
+                record_report(&dir, "a", "A report.", looped.root(), &pace).map(drop),
+            ] {
+                let why = refused.expect_err("refused");
+                assert!(why.contains(found), "{text:?}: {why}");
+            }
+            assert_eq!(tree(&looped.scratch()), files, "{text:?}");
+        }
+    }
+
     /// Another run of the epic with such a pin stops no loop whose own pin is
     /// fine: it starts, ends and cleans its own clones, and leaves that run's.
     #[test]
@@ -204,16 +233,18 @@ pub mod old_epics_tests {
         for (text, _) in DAMAGED {
             let looped = Loop::new(ForgeKind::GitHub);
             let old = looped.scratch().join("implement-epic/a-app-1-Ab12Cd");
-            fs::create_dir_all(old.join("clones/s1-own-1/target")).expect("clone");
+            let clone = old.join("steps/s1/clones/own-1");
+            fs::create_dir_all(clone.join("target")).expect("clone");
             fs::write(old.join("epic"), format!("{}\n", looped.epic)).expect("epic");
             fs::write(old.join("session"), "1 20260101T000000Z\n").expect("session");
-            fs::write(old.join("clones/s1-own-1/work.rs"), "mine\n").expect("work");
+            fs::write(clone.join("work.rs"), "mine\n").expect("work");
             fs::write(old.join("protocol"), "2\n").expect("pin");
             put_pin(&old.join("protocol"), text);
             let files = tree(&old);
-            done(&looped);
+            let run = done(&looped);
             assert_eq!(looped.end()[0], "done", "{text:?}");
             assert_eq!(tree(&old), files, "{text:?}");
+            assert!(!run.join("steps/s1/clones/own-1").exists(), "{text:?}");
         }
     }
 
@@ -221,7 +252,10 @@ pub mod old_epics_tests {
     fn done(looped: &Loop) -> PathBuf {
         let id = value(&looped.start(), "id").to_owned();
         let run = looped.run(1, &id);
-        let clone = run.join("clones/s1-own-1");
+        let opened = Run { dir: run.clone() };
+        let table = StateTable::new(vec![Step::new("s1", StepKind::Issue, None)]);
+        opened.save_table(&table).expect("table");
+        let clone = run.join("steps/s1/clones/own-1");
         fs::create_dir_all(&clone).expect("clone");
         fs::write(clone.join("work.rs"), "mine\n").expect("work");
         let summary = finished(&run);

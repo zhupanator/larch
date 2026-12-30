@@ -5,7 +5,7 @@
 use super::installation_refusal::{Recovery, pin_evidence};
 use super::ledger::{LEDGER, RUN_TSV, choose_continuation, ledger, place_holding, read_pairs};
 use super::version::Release;
-use super::{ImplementEpicCommand, Run, check_pin, named_run, real_path, write_atomic};
+use super::{ImplementEpicCommand, Run, named_run, real_path, write_atomic};
 #[cfg(not(test))]
 use crate::child_credentials::{Needs, without_credentials};
 use larch_core::{
@@ -986,9 +986,7 @@ struct Place {
 fn place(command: &ImplementEpicCommand) -> Result<Option<Place>, String> {
     use ImplementEpicCommand as C;
     let of_loop = |dir: &Path| {
-        // Any one of protocol 2's own files marks its loop.
-        let two = dir.join(LEDGER).exists() || dir.join(INSTALLATION_FILE).exists();
-        Ok((two || check_pin(dir).is_ok()).then(|| Place {
+        Ok(Some(Place {
             run: None,
             dir: Some(dir.to_owned()),
         }))
@@ -1013,8 +1011,6 @@ fn place(command: &ImplementEpicCommand) -> Result<Option<Place>, String> {
         C::LoopGrant(args) => return of_loop(&args.dir),
         C::LoopWord(args) => return of_loop(&args.dir),
         C::LoopReport(args) => return of_loop(&args.dir),
-        C::Record(args) => Some(args.run.as_path()),
-        C::Checkpoint(args) => Some(args.run.as_path()),
         other => named_run(other),
     };
     let Some(run) = run.and_then(|run| Run::open(run).ok()) else {

@@ -101,18 +101,12 @@ fn is_of(own: &KnownIssue, incident: &Incident) -> bool {
     own.body.starts_with(&issue::marker(&incident.id))
 }
 
-/// The failures of `incident` that its issue doesn't name yet.
-fn missing(own: &KnownIssue, incident: &Incident) -> Vec<Broken> {
-    let named = issue::failures(&own.body);
-    let mut missing = incident.failures.clone();
-    missing.retain(|failure| !named.iter().any(|named| named.names(failure)));
-    missing
-}
-
-/// The text that names them.
+/// The text that names the failures of `incident` that its issue doesn't name.
 fn missing_lines(own: &KnownIssue, incident: &Incident) -> String {
-    let missing = missing(own, incident);
-    let lines: String = missing.iter().map(issue::failure_line).collect();
+    let named = issue::failures(&own.body);
+    let is_missing = |failure: &&Broken| !named.iter().any(|named| named.names(failure));
+    let missing = incident.failures.iter().filter(is_missing);
+    let lines: String = missing.map(issue::failure_line).collect();
     if lines.is_empty() {
         lines
     } else {
@@ -178,32 +172,23 @@ async fn end(
         let recorded = forge.issue(number).await?;
         own = recorded.filter(|own| is_of(own, incident));
     }
-    let Some(own) = own else {
-        // A proven repair needs no new issue. But a failure must not vanish.
+    let Some(own) = own.filter(|own| own.open || proof.is_some()) else {
+        // A proven repair needs no new issue. But a failure must not vanish,
+        // and whoever closed the issue didn't know what failed later.
         if proof.is_none() {
-            file(forge, Kind::Unrepaired, incident).await?;
+            let (known, failures) = (all.get_or_insert_default(), incident.failures.clone());
+            let commit = &incident.first_red;
+            report_one(forge, known, commit, incident.seen, failures).await?;
         }
         return Ok(());
     };
-    // The newest red run is named, so that no later reading takes an older one
-    // for a new failure.
-    let new = missing(&own, incident);
-    if !own.open && proof.is_none() && !new.is_empty() {
-        // Whoever closed the issue didn't know of these.
-        let rest = Incident {
-            id: short_hash(&format!("{} went on", incident.id)),
-            failures: new,
-            ..incident.clone()
-        };
-        return file(forge, Kind::Unrepaired, &rest).await.map(|_| ());
-    }
     let mut more = missing_lines(&own, incident);
     if !issue::runs(&own.body).contains(&incident.seen) {
         more.push_str(&issue::run_line(incident.seen, forge.repository()));
     }
     let Some(green) = proof else {
         let opening = issue::opening(Kind::Unrepaired);
-        if own.open && !own.body.contains(opening.trim_end()) {
+        if !own.body.contains(opening.trim_end()) {
             let title = issue::title(Kind::Unrepaired, incident);
             let more = format!("\n{opening}{more}");
             forge.add_to_issue(own.number, Some(&title), &more).await?;

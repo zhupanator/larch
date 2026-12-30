@@ -690,16 +690,17 @@ mod enter_tests {
     #[test]
     fn a_failure_that_the_owner_never_wrote_down_is_named_at_the_end() {
         for is_closed in [false, true] {
-            name_it_at_the_end(is_closed);
+            for first in ["", "x::bin one"] {
+                name_it_at_the_end(is_closed, first);
+            }
         }
     }
 
-    fn name_it_at_the_end(is_closed: bool) {
+    /// The job fails with test `first`, and then with test one.
+    fn name_it_at_the_end(is_closed: bool, first: &'static str) {
         let (fake, a, b) = (Fake::default(), session("a"), session("b"));
         let mut reported = BTreeSet::new();
-        // First the job fails without a test, then with one.
-        fake.run(2, 1, "completed", Some("failure"));
-        fake.fail(2, 1, &[("tests", false, "")]);
+        fake.red(2, first);
         fake.enter(&a.at(0));
         fake.state(|state| state.issues[0].1.open = !is_closed);
         fake.red(3, "x::bin one");

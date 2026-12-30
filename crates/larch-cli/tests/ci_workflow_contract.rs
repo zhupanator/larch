@@ -557,16 +557,16 @@ fn the_checks_that_run_the_built_larch_fail_without_it() {
             &job,
             &[
                 &format!("    needs: [{}]\n", needs.collect::<Vec<_>>().join(", ")),
-                "    if: always() && github.event_name != 'push'\n",
+                "    if: always()\n",
                 &format!("          programs: {}\n", builds.join("|")),
                 &environment(larch),
                 command,
             ],
         );
-        assert!(
-            !job.contains("continue-on-error: true\n        run:"),
-            "{id}"
-        );
+        // Only the fetch may fail, since the next step makes it again.
+        assert_eq!(job.matches("continue-on-error").count(), 1, "{id}");
+        assert!(job.contains("        continue-on-error: true\n        uses: actions/download-artifact@"));
+        assert_eq!(job.matches(" if:").count(), 1, "{id}: no step is left out");
         // The first step refuses each build that did not succeed.
         let (_, first) = job.split_once("    steps:\n").expect("steps");
         let step = first.split("\n      - ").next().expect("a step");
@@ -666,6 +666,7 @@ fn read(path: &str) -> String {
 }
 
 const AFTER_MERGE: &str = ".github/workflows/after-merge.yaml";
+const PLAIN_LARCH: &str = ".github/workflows/plain-larch.yaml";
 const CODEQL: &str = ".github/workflows/codeql.yaml";
 const COVERAGE_BUILD: &str = ".github/workflows/rust-coverage-build.yaml";
 const FROM_NOTHING: &str = ".github/workflows/main-from-nothing.yaml";
@@ -815,6 +816,7 @@ fn only_test_builds_and_clippy_use_the_parallel_front_end() {
         ".cargo/config.toml",
         ".github/workflows/rust-release-assets.yaml",
         AFTER_MERGE,
+        PLAIN_LARCH,
     ] {
         let text = read(other);
         for word in ["RUSTC_BOOTSTRAP", "-Zthreads", "-Zshare-generics"] {
@@ -1024,6 +1026,7 @@ fn only_the_main_publisher_saves_rust_dependency_caches() {
         AFTER_MERGE,
         COVERAGE_BUILD,
         FROM_NOTHING,
+        PLAIN_LARCH,
         SHARD_TESTS,
     ]
     .map(read)
@@ -1106,6 +1109,7 @@ fn only_the_main_publisher_saves_rust_dependency_caches() {
 fn rust_dependency_cache_consumers_match_the_published_profile() {
     let mut ci_jobs = jobs(&read(".github/workflows/ci.yaml"));
     ci_jobs.extend(jobs(&read(AFTER_MERGE)));
+    ci_jobs.extend(jobs(&read(PLAIN_LARCH)));
     let coverage_builds = jobs(&read(COVERAGE_BUILD));
     let consumers = ci_jobs
         .iter()
@@ -1128,10 +1132,10 @@ fn rust_dependency_cache_consumers_match_the_published_profile() {
         .collect::<Vec<_>>();
     assert_eq!(
         consumers,
-        ["rust-lint", "build", "prompt-text", "rust-lint"]
+        ["rust-lint", "rust-lint", "build", "prompt-text"]
     );
     for id in ["rust-full-cache-candidates", "build"] {
-        // The after-merge workflow has a `build` too.
+        // plain-larch.yaml has a `build` too.
         let (_, job) = coverage_builds
             .iter()
             .chain(&ci_jobs)
@@ -1968,6 +1972,10 @@ fn a_push_to_main_starts_all_rust_tests_the_after_merge_checks_and_the_recall() 
             assert!(!rest.contains("event_name"), "{id}: {condition}");
             continue;
         }
+        if ["contains-pins", "agent-sync", "test-harnesses"].contains(&id.as_str()) {
+            assert_eq!(condition, "always()", "{id}");
+            continue;
+        }
         if id == "after-merge" {
             assert_eq!(condition, "github.event_name == 'push'");
             assert_contains_all(&job, &["    uses: ./.github/workflows/after-merge.yaml\n"]);
@@ -2011,9 +2019,6 @@ fn the_after_merge_checks_leave_nothing_out() {
         &workflow,
         &[
             "  workflow_call:\n",
-            "make --keep-going -o build-larch-cli -o test-prompt-text test-harnesses\n",
-            "scripts/larch.sh generate check\n",
-            "scripts/larch.sh checks contains-pins --every-pin\n",
             "make lint-only\n",
             "shellcheck -x --exclude=SC2329 --\n",
             "agent-lint --pedantic .\n",
@@ -2021,13 +2026,6 @@ fn the_after_merge_checks_leave_nothing_out() {
             "lintlang scan agents .claude/agents skills .claude/skills --min-severity high --fail-on fail\n",
         ],
     );
-
-    // It runs the harness that the call above leaves out.
-    let prompts = section(&workflow, "\n  prompt-text:");
-    assert!(prompts.contains(
-        "      - name: Run the harness of prompts and documents\n        run: make test-prompt-text\n"
-    ));
-    assert!(!prompts.contains(" if: ") && !prompts.contains("continue-on-error"));
 
     // An input could turn the action into the publisher of the compile state,
     // which checks no format.
@@ -2097,6 +2095,26 @@ fn the_after_merge_checks_leave_nothing_out() {
             );
         }
     }
+}
+
+/// `run_test.rs` of larch-test-support shows that this runner isolates a test as
+/// run-test.sh does. The script is what nextest takes where none is named.
+#[test]
+fn the_shards_start_each_test_through_the_compiled_runner() {
+    let run = step_script(SHARD_TESTS, "Run this shard's tests");
+    // Whole lines, so none is a comment.
+    let at = |text: &str| run.find(&format!("\n{text}")).unwrap_or_else(|| panic!("missing {text}"));
+    let compiled = at(
+        "rustc --edition 2024 -o \"$RUNNER_TEMP/run-test\" crates/larch-test-support/src/bin/run-test.rs\n",
+    );
+    let named = at(
+        "export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER=\"$RUNNER_TEMP/run-test $GITHUB_WORKSPACE/crates/larch-test-support/isolation\"\n",
+    );
+    assert!(run.starts_with("set -euo pipefail\n") && compiled < named);
+    let run_all = at("cargo nextest run ");
+    assert!(named < run_all && at("export NEXTEST_DOUBLE_SPAWN=0\n") < run_all);
+    assert_eq!(run.matches("_RUNNER").count(), 1, "nothing changes it again");
+    assert!(read(".cargo/config.toml").contains("/isolation/run-test.sh\"\n"));
 }
 
 /// After a merge no test is left out: the shards run the whole of what the three
@@ -2259,6 +2277,7 @@ fn each_merge_starts_a_run_of_all_tests_built_from_nothing() {
         let (_, settings) = job.split_once("    runs-on: ").expect("runner");
         (settings.to_owned(), steps.trim_end().to_owned())
     };
+    wanted.push("plain-larch".to_owned());
     for (build, id, counters, _) in SHARDS {
         let heading = format!("\n  {id}:");
         // The runner, the partition and the environment are those of `CI`.
@@ -2492,13 +2511,58 @@ fn a_red_shard_lists_its_failed_tests() {
     assert_eq!(listed, "");
 }
 
+/// `Main from nothing` runs the harnesses and the checks of generated files and pins
+/// with a `larch` that isn't built for the coverage, as `CI` does with the one that is.
+#[test]
+fn main_from_nothing_checks_the_plain_larch_too() {
+    assert_eq!(
+        section(&read(FROM_NOTHING), "\n  plain-larch:").trim_end(),
+        format!("\n    uses: ./{PLAIN_LARCH}")
+    );
+    let plain = read(PLAIN_LARCH);
+    assert_contains_all(
+        &plain,
+        &[
+            "\non:\n  workflow_call:\n\npermissions:\n  contents: read\n\nenv:\n",
+            "\n  build:\n    runs-on: ubuntu-24.04\n",
+            "        run: cargo build --package larch-cli --bin larch --all-features --locked\n",
+            "\n  checks:\n    name: ${{ matrix.part }}\n    needs: [build]\n    runs-on: ubuntu-24.04\n    timeout-minutes: 20\n    strategy:\n      fail-fast: false\n      matrix:\n        part: [harnesses, generated]\n    steps:\n",
+            "      - name: Require the larch that this run built from this commit\n        id: larch\n        run: |\n",
+            "        if: matrix.part == 'harnesses'\n",
+            "        run: make --keep-going -o build-larch-cli -o test-prompt-text test-harnesses\n",
+            "        run: scripts/larch.sh generate check\n",
+            "        run: scripts/larch.sh checks contains-pins --every-pin\n",
+        ],
+    );
+    let generated = "        if: ${{ !cancelled() && steps.larch.outcome == 'success' && matrix.part == 'generated' }}\n";
+    assert_eq!(plain.matches(generated).count(), 2);
+    assert_eq!(plain.matches(" if:").count(), 3);
+    assert_eq!(plain.matches("          name: plain-larch\n").count(), 2);
+    for word in [
+        "continue-on-error",
+        "rust-test-programs",
+        "llvm-cov",
+        "compile-state",
+    ] {
+        assert!(!plain.contains(word), "{word}");
+    }
+    let ids = jobs(&plain).into_iter().map(|(id, _)| id);
+    assert_eq!(ids.collect::<Vec<_>>(), ["build", "checks", "prompt-text"]);
+
+    // It runs the harness that the call above leaves out.
+    let prompts = section(&plain, "\n  prompt-text:");
+    assert!(prompts.trim_end().ends_with(
+        "\n      - name: Run the harness of prompts and documents\n        run: make test-prompt-text"
+    ));
+}
+
 /// The shared `larch` is refused when it is missing, altered or of another commit.
 #[cfg(target_os = "linux")]
 #[test]
-fn the_after_merge_checks_accept_only_the_larch_of_their_commit() {
-    let pack = step_script(AFTER_MERGE, "Pack larch with its commit and checksum");
+fn the_checks_with_the_plain_larch_accept_only_that_of_their_commit() {
+    let pack = step_script(PLAIN_LARCH, "Pack larch with its commit and checksum");
     let require = step_script(
-        AFTER_MERGE,
+        PLAIN_LARCH,
         "Require the larch that this run built from this commit",
     );
     let accepts = |spoil: &dyn Fn(&Path)| {

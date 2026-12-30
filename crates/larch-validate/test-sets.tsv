@@ -123,18 +123,8 @@ larch-cli/integration	clean_install::hook_shims_emit_static_denies_when_no_verif
 larch-cli/integration	clean_install::installed_admission_refuses_a_stale_receipt_before_the_lease	github	10.08 s from start to end, seven others beside it
 larch-cli/integration	clean_install::installed_plan_check_refuses_an_invalid_plan_before_the_plan_write	github	2.56 s from start to end, seven others beside it
 larch-cli/integration	clean_install::installed_preflight_refuses_an_open_blocker_before_reading_the_issue	github	1.52 s from start to end, seven others beside it
-larch-cli/integration	clean_install::rust_owned_selector_matrix_partition_0_dispatches_in_the_executable	github	2.20 s from start to end, seven others beside it
-larch-cli/integration	clean_install::rust_owned_selector_matrix_partition_10_dispatches_in_the_executable	github	4.72 s from start to end, seven others beside it
-larch-cli/integration	clean_install::rust_owned_selector_matrix_partition_11_dispatches_in_the_executable	github	3.02 s from start to end, seven others beside it
-larch-cli/integration	clean_install::rust_owned_selector_matrix_partition_1_dispatches_in_the_executable	github	5.12 s from start to end, seven others beside it
-larch-cli/integration	clean_install::rust_owned_selector_matrix_partition_2_dispatches_in_the_executable	github	5.49 s from start to end, seven others beside it
-larch-cli/integration	clean_install::rust_owned_selector_matrix_partition_3_dispatches_in_the_executable	github	5.42 s from start to end, seven others beside it
-larch-cli/integration	clean_install::rust_owned_selector_matrix_partition_4_dispatches_in_the_executable	github	2.16 s from start to end, seven others beside it
-larch-cli/integration	clean_install::rust_owned_selector_matrix_partition_5_dispatches_in_the_executable	github	1.20 s from start to end, seven others beside it
-larch-cli/integration	clean_install::rust_owned_selector_matrix_partition_6_dispatches_in_the_executable	github	1.92 s from start to end, seven others beside it
-larch-cli/integration	clean_install::rust_owned_selector_matrix_partition_7_dispatches_in_the_executable	github	1.94 s from start to end, seven others beside it
-larch-cli/integration	clean_install::rust_owned_selector_matrix_partition_8_dispatches_in_the_executable	github	2.06 s from start to end, seven others beside it
-larch-cli/integration	clean_install::rust_owned_selector_matrix_partition_9_dispatches_in_the_executable	github	2.19 s from start to end, seven others beside it
+larch-cli/integration	clean_install::rust_owned_selector_matrix_partition_3_is_dispatched	github	0.28 s of processor time
+larch-cli/integration	clean_install::the_executable_lists_every_command_of_the_matrix	github	0.93 s of processor time
 larch-cli/integration	clean_install::the_installed_launcher_refuses_retired_operations_before_any_outside_program	github	1.31 s from start to end, seven others beside it
 larch-cli/integration	clean_install::the_verified_clean_install_script_dispatches_what_it_is_given	github	13.78 s from start to end, seven others beside it
 larch-cli/integration	cli::checkout_ours_preserves_conflict_stages_and_accepts_spaced_paths	github	0.67 s from start to end, seven others beside it
@@ -658,6 +648,7 @@ larch-cli/larch_cli	implement_epic_commands::tests::whole_run::baseline::baselin
 larch-cli/larch_cli	implement_epic_commands::tests::whole_run::baseline::baseline_tests::review_first_changes_the_listed_calls_of_a_finding_on_both_forges	github	2.04 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::whole_run::baseline::baseline_tests::review_first_changes_the_listed_calls_of_an_interrupted_review_on_both_forges	github	1.82 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::whole_run::coverage::scenarios::a_run_needs_codex_or_sonnet_and_goes_on_with_one	github	0.27 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::whole_run::coverage::scenarios::a_step_merged_by_hand_ends_on_the_operators_word	github	6283 opens and 1390 file changes
 larch-cli/larch_cli	implement_epic_commands::tests::whole_run::coverage::scenarios::a_transferred_step_goes_to_a_new_owner_at_its_triage	github	19963 opens and 3256 file changes
 larch-cli/larch_cli	implement_epic_commands::tests::whole_run::coverage::scenarios::a_version_58_loop_crosses_the_switch_into_a_new_protocol_2_loop	github	4.07 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::whole_run::coverage::scenarios::a_version_58_session_drains_and_its_loop_is_refused_and_ended	github	0.74 s of processor time

@@ -216,9 +216,9 @@ The job compiles neither `larch` nor its tests. It takes `larch` and the test pr
 from the test builds that every run makes of its commit (see
 [Rust testing](rust-testing.md)), puts `larch` at `target/debug/larch`, where
 some harnesses look for it, and passes `-o build-larch-cli`. `test-prompt-text`
-gets the test program through `CARGO_TEXT_TESTS`. After a merge the job `harnesses` of
-`.github/workflows/after-merge.yaml` runs all others, and `prompt-text` compiles this
-one's tests and runs it. Add a second shard only when
+gets the test program through `CARGO_TEXT_TESTS`. It runs after a merge too. Then
+`Main from nothing` also runs the harnesses, the check of generated files and the pins
+with a plainly built `larch` (`.github/workflows/plain-larch.yaml`). Add a second shard only when
 complete `larch ci-timing harness` evidence shows that one takes too long.
 
 ### Refreshing shard balance

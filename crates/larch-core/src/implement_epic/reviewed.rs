@@ -13,6 +13,10 @@
 //! last fix instead of the head read, and a merge of the target resolved by
 //! hand past the last reading is held until a reviewer reads it (#9910).
 
+mod last;
+
+pub use last::{LastReading, last_reading};
+
 use super::calls::Calls;
 use super::caps::{self, LastFix, REVIEW_CAP};
 use super::checks::Files;

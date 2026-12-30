@@ -1,0 +1,373 @@
+//! `settle-merged` (#10275): end a step in review whose PRs merged on the forge
+//! with what no reviewer read, on the operator's recorded word.
+//!
+//! A first call asks: larch writes the question from what the forge and the
+//! step's own files show. A later call reads both again, and only the answer
+//! to exactly the question they give now settles the step. It is no review:
+//! nothing here agrees the step, and the `reviewed` gate reads nothing of it.
+
+use super::{
+    Outcome, Run, StepOnlyArgs, Verb, advancing,
+    binding::{Pace, with_forge},
+    cleaning::still_owned,
+    lifting::loop_dir,
+    named_step,
+    operator_answers::{settle_question, withdrawn},
+    recording::StateLock,
+    recovering, reviewing, round_files, round_inputs,
+    steps::{keep_count, note_once, post_comment_once, settle_reads, write_status},
+    unfinished,
+    waitlist::{ask_once_locked, finish_ask, log_missing},
+};
+use larch_core::implement_epic::{
+    forge::{ChangeRequest, ChangeState, RunForge},
+    operator_answers::{ACCEPT_UNREAD, says_accept_unread},
+    ops::{Op, add, apply, remove, settled_effect},
+    reviewed::{LastReading, Verdict},
+    table::{Step, StepKind, StepState, WaitingRow, project_of},
+    timeline::is_full_sha,
+    unreviewed::{self, Facts, Merge},
+    utc_now,
+    waiting::{self, Change},
+};
+use std::collections::BTreeSet;
+
+pub fn settle_merged(args: &StepOnlyArgs) -> Verb {
+    settle_at(&Run::open(&args.run)?, &args.step, &Pace::real())
+}
+
+/// [`settle_merged`] at `pace`. A step it ended before is finished: the
+/// question it was settled by, its comment and its issue.
+///
+/// # Errors
+/// Refuses, changing nothing, a step that is not an issue step in review with
+/// all its PRs merged, one somebody may still work on, one whose review covers
+/// what merged, a failed read, and an answer in other words.
+pub fn settle_at(run: &Run, name: &str, pace: &Pace) -> Verb {
+    let refused = |why: String| format!("settle-merged refused: {why}");
+    if run.protocol()? != 2 {
+        return Err(refused("this run is protocol 1".to_owned()));
+    }
+    let step = named_step(&run.table()?, name)?.clone();
+    let settled_by = unreviewed::of(&step)
+        .next()
+        .filter(|_| step.state.is_landed());
+    let mut lines = Vec::new();
+    if let Some(entry) = settled_by {
+        same_issue(&step)?;
+        let reference = entry.question;
+        let rows = run.waiting()?;
+        let left = rows
+            .iter()
+            .find(|row| row.reference == reference && unreviewed::asked(row) == Some(name));
+        if let Some(row) = left {
+            answered(run, name, row, None, pace)?;
+        }
+    } else {
+        free(run, name).map_err(refused)?;
+        let read = with_forge(&run.epic(), async |forge, _| read(forge, run, &step).await)
+            .map_err(refused)?;
+        for line in &read.skipped {
+            eprintln!("{line}");
+            note_once(run, name, line)?;
+        }
+        let row = ask(run, &step, &read.facts, &mut lines).map_err(refused)?;
+        if !answered(run, name, &row, Some((&step, &read)), pace)? {
+            lines.push(format!(
+                "unanswered {}: step {name} stays in review until the operator's answer to it is recorded",
+                row.reference
+            ));
+            return Ok(Outcome::ok(lines));
+        }
+        lines.push(format!("settled {}", row.reference));
+    }
+    lines.extend(with_forge(&run.epic(), async |forge, _| {
+        publish(forge, run, name).await
+    })?);
+    Ok(Outcome::ok(lines))
+}
+
+/// Refuse a step that an agent, or a session that broke off, may still change.
+fn free(run: &Run, name: &str) -> Result<(), String> {
+    recovering::refuse(run, name)?;
+    unfinished::refuse(run, name)?;
+    advancing::refuse_owner(run, named_step(&run.table()?, name)?)?;
+    still_owned(run, name).map_or(Ok(()), |why| {
+        Err(format!(
+            "{why}: once the last agent of {name} ended, `step give-up {name}` takes it off the list"
+        ))
+    })
+}
+
+/// What a call read of the step.
+struct Read {
+    facts: Facts,
+    /// What the step's files showed.
+    reading: LastReading,
+    /// The comments the fetch skipped, one line each.
+    skipped: Vec<String>,
+}
+
+/// What merged of `step`, and what no reviewer read of it.
+///
+/// # Errors
+/// As [`settle_at`] refuses.
+async fn read(forge: &dyn RunForge, run: &Run, step: &Step) -> Result<Read, String> {
+    let name = &step.name;
+    if step.kind != StepKind::Issue || step.state != StepState::Review || step.mr.is_empty() {
+        return Err(format!(
+            "it settles an issue step in review with a PR, and `{name}` is a {} step in {} with {} PRs",
+            step.kind,
+            step.state,
+            step.mr.len()
+        ));
+    }
+    let Some(issue) = step.issue.clone() else {
+        return Err(format!("`{name}` has no issue"));
+    };
+    // What is published at the end is read first, so that nothing changes when
+    // the issue can't be read.
+    let comments = forge.comments(&issue).await;
+    comments.map_err(|error| format!("cannot read {issue}'s comments: {error}"))?;
+    let (changes, _) = reviewing::current(forge, &step.mr).await?;
+    for change in &changes {
+        if change.state != ChangeState::Merged {
+            return Err(format!("{} is not merged", change.reference));
+        }
+        if !is_full_sha(&change.head) {
+            return Err(format!(
+                "the forge names no full head of {}",
+                change.reference
+            ));
+        }
+    }
+    // This session may lack rounds, a fetch cut short having left some.
+    let mut skipped = round_files::fetch_step(forge, run, name, &step.mr).await?;
+    skipped.retain(|line| line.starts_with("skipped "));
+    let heads: Vec<String> = changes.iter().map(|change| change.head.clone()).collect();
+    let verdict = reviewing::gate(forge, run, step, &step.mr, &heads, false).await?;
+    let dir = run.step_dir(name)?;
+    let files = round_inputs::verified(forge, run, name, &dir, &[]).await?;
+    let whole = round_inputs::complete(forge, run, name, &dir, &files).await?;
+    if whole.iter().collect::<BTreeSet<_>>() != step.mr.iter().collect() {
+        return Err(format!(
+            "the PRs of `{name}` are {} by its records and {} by its row: put them right with `set` first",
+            whole.join(","),
+            step.mr.join(",")
+        ));
+    }
+    let Verdict::Blocked { why, .. } = verdict else {
+        return Err(format!(
+            "a review agreed to all that merged of `{name}`: its `merged` hand-back records it"
+        ));
+    };
+    let reading = reviewing::last_reading(run, step)?;
+    let mut merges = Vec::new();
+    for (at, change) in changes.iter().enumerate() {
+        let read = reading.heads[at].as_deref();
+        let whole = reading.bases[at].as_deref().zip(read);
+        let unread = unread(forge, change, whole).await?;
+        merges.push(Merge::new(&change.reference, &change.head, read, &unread));
+    }
+    let mut facts = Facts {
+        issue,
+        merges,
+        open: reading.open.clone(),
+        gate: None,
+    };
+    if facts.all_read() {
+        facts.gate = Some(why);
+    }
+    Ok(Read {
+        facts,
+        reading,
+        skipped,
+    })
+}
+
+/// The commits that merged with `change`, less those its last reading had in
+/// its diff, from its base to its head. All of them without a reading, or when
+/// its round recorded no base: the target may have been another one then.
+async fn unread(
+    forge: &dyn RunForge,
+    change: &ChangeRequest,
+    reading: Option<(&str, &str)>,
+) -> Result<Vec<String>, String> {
+    let (pr, head) = (&change.reference, change.head.as_str());
+    let project = project_of(pr).ok_or_else(|| format!("{pr} names no project"))?;
+    let between = async |from: &str, to: &str| {
+        let commits = forge.commits_between(project, from, to).await;
+        commits.map_err(|error| format!("the commits of {pr} can't be read: {error}"))
+    };
+    let base = change.base_commit.as_deref();
+    let base = base.ok_or_else(|| format!("merged {pr} has no recorded base commit"))?;
+    let mut unread = between(base, head).await?;
+    if let Some((base, read)) = reading {
+        let seen = between(base, read).await?;
+        unread.retain(|commit| !seen.contains(commit));
+        if read.eq_ignore_ascii_case(head) {
+            return Ok(unread);
+        }
+    }
+    // Another head than the one read is never shown as read.
+    if unread.is_empty() {
+        unread.push(head.to_owned());
+    }
+    Ok(unread)
+}
+
+/// Ask `facts` of the operator, once, holding the step. The question's row.
+/// A question about the step in other words than these facts give is named: no
+/// answer to it counts.
+fn ask(
+    run: &Run,
+    step: &Step,
+    facts: &Facts,
+    lines: &mut Vec<String>,
+) -> Result<WaitingRow, String> {
+    let name = &step.name;
+    let lock = StateLock::take(run, name)?;
+    free(run, name)?;
+    if run.table()?.get(name) != Some(step) {
+        return Err(format!("step {name} changed meanwhile: run it again"));
+    }
+    let added = ask_once_locked(
+        run,
+        &lock,
+        std::slice::from_ref(name),
+        &facts.question(name),
+    )?;
+    let row = added.row;
+    if !row.holds.contains(name) {
+        return Err(format!(
+            "{} asks this and does not hold {name}",
+            row.reference
+        ));
+    }
+    let verb = if added.change == Change::Added {
+        "added"
+    } else {
+        "kept"
+    };
+    lines.push(format!("waiting {} {verb}", row.reference));
+    for other in run.waiting()? {
+        if other.reference != row.reference && unreviewed::asked(&other) == Some(name) {
+            lines.push(format!(
+                "stale {}: it asks about {name} as it was; take it back with `waiting-settle --withdrawn <why>`",
+                other.reference
+            ));
+        }
+    }
+    Ok(row)
+}
+
+/// Settle the question `row` of the step `name` on the operator's recorded
+/// answer, and with `asked`, the step as it was read and its facts, end the
+/// step. Whether an answer is recorded.
+///
+/// # Errors
+/// Refuses other words than [`ACCEPT_UNREAD`], and a step or a row that
+/// changed, writing nothing.
+fn answered(
+    run: &Run,
+    name: &str,
+    row: &WaitingRow,
+    asked: Option<(&Step, &Read)>,
+    pace: &Pace,
+) -> Result<bool, String> {
+    let reference = row.reference.as_str();
+    let now = utc_now();
+    let dir = loop_dir(run);
+    let settle = |answer: Option<&str>, used: &dyn Fn() -> Result<(), String>| {
+        // The entry of an ended step is its acceptance: a new loop has no
+        // record of the answer, and an answer given since changes nothing.
+        if asked.is_some() {
+            let Some(answer) = answer else {
+                return Ok(false);
+            };
+            if !says_accept_unread(answer) {
+                return Err(format!(
+                    "settle-merged refused: the operator's answer to {reference} is not `{ACCEPT_UNREAD}`: step {name} stays in review; settle {reference} with `waiting-settle` and act on the answer"
+                ));
+            }
+            if let Some(dir) = &dir
+                && withdrawn(dir, row)?
+            {
+                return Err(format!(
+                    "settle-merged refused: {reference} was taken back: settle it with `waiting-settle --withdrawn <why>`, and run this again to ask anew"
+                ));
+            }
+        }
+        let lock = StateLock::take(run, name)?;
+        let changed = || format!("settle-merged refused: {name} or {reference} changed meanwhile");
+        settle_reads(run)?;
+        let mut rows = run.waiting()?;
+        let mut table = run.table()?;
+        let mut lists = run.lists();
+        if !rows.contains(row) {
+            return Err(changed());
+        }
+        if let Some((step, read)) = asked {
+            // Nobody may have begun on the step, or reviewed it, meanwhile.
+            free(run, name)?;
+            if table.get(name) != Some(step) || reviewing::last_reading(run, step)? != read.reading
+            {
+                return Err(changed());
+            }
+            let op = Op::SettleMerged(read.facts.accepted(reference));
+            apply(&mut table, &mut lists, name, &op)?;
+        } else {
+            add(&mut lists.finished, name);
+            remove(&mut lists.running, name);
+        }
+        finish_ask(run, &lock, row)?;
+        let has = |step: &str| table.get(step).is_some();
+        // Logged in the same words each time, so that it is logged once.
+        let (_, logs) =
+            waiting::settle_recorded(&mut rows, reference, Some(ACCEPT_UNREAD), &now, &has)?;
+        // The step first: a settle cut short finds its entry and writes the
+        // rest, the question last.
+        run.save_accepting(&table)?;
+        run.save_lists(&lists)?;
+        log_missing(run, &logs, &row.since)?;
+        for line in unreviewed::lines(named_step(&table, name)?) {
+            note_once(run, name, &line)?;
+        }
+        keep_count(run, reference)?;
+        used()?;
+        run.save_waiting(&rows)?;
+        Ok(true)
+    };
+    let places = dir.as_deref().map(|dir| (dir, run.dir.as_path()));
+    settle_question(pace, places, row, &now, settle)
+}
+
+/// Refuse a settled `step` whose issue is not the one the operator was told of:
+/// their word closes no other.
+fn same_issue(step: &Step) -> Result<(), String> {
+    let other = |entry: &unreviewed::Accepted| step.issue.as_ref() != Some(&entry.issue);
+    unreviewed::of(step).find(other).map_or(Ok(()), |entry| {
+        Err(format!(
+            "settle-merged refused: the operator's word was about {}, and `{}` has another issue now",
+            entry.issue, step.name
+        ))
+    })
+}
+
+/// Say on the settled step's issue what no reviewer read, once, and close the
+/// issue when every step that shares it is finished.
+async fn publish(forge: &dyn RunForge, run: &Run, name: &str) -> Result<Vec<String>, String> {
+    let table = run.table()?;
+    let step = named_step(&table, name)?;
+    same_issue(step)?;
+    let mut lines = vec![format!("step {name} {}", step.state)];
+    lines.extend(unreviewed::lines(step));
+    let effect = settled_effect(&table, name);
+    if let Some((issue, status)) = effect.child {
+        let text = format!("{} (/implement-epic)", unreviewed::lines(step).join("\n"));
+        post_comment_once(forge, &issue, &text).await?;
+        lines.push(write_status(forge, &issue, status).await);
+    }
+    lines.extend(effect.kept);
+    Ok(lines)
+}

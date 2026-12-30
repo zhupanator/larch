@@ -98,7 +98,7 @@ fn operation(verb: &str) -> Operation {
         "checks show" | "watch" | "wait" | "settle" | "check-worker" | "checks merge"
         | "post-merge" => Operation::Collection,
         "checkpoint" | "record" | "log" | "round-post" | "round-count" | "clean" | "transfer"
-        | "land-record" => Operation::Recording,
+        | "land-record" | "settle-merged" | "loop-answer" => Operation::Recording,
         _ => panic!("`{verb}` has no operation in host_calls.rs"),
     }
 }

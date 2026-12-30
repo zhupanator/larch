@@ -7409,6 +7409,15 @@ clean_install_test = "clean-install-implement-epic-waiting-settle"
 
 [[commands]]
 domain = "implement-epic"
+verb = "settle-merged"
+machine_stdout = false
+owner = "rust"
+planning_issue = 10275
+migration_issue = 10275
+clean_install_test = "clean-install-implement-epic-settle-merged"
+
+[[commands]]
+domain = "implement-epic"
 verb = "waiting-show"
 machine_stdout = false
 owner = "rust"
@@ -7682,11 +7691,6 @@ kind = "ci"
 rust = ["ci prepare-rust-integration-artifact", "ci stage-main-cache-candidate", "lint all", "release plugin-runtime"]
 
 [[callers]]
-path = ".github/workflows/after-merge.yaml"
-kind = "ci"
-rust = ["checks contains-pins", "generate check"]
-
-[[callers]]
 path = ".github/workflows/ci.yaml"
 kind = "ci"
 rust = ["checks contains-pins", "ci rust-select", "ci rust-select-summary", "ci stage-main-cache-candidate", "ci stage-rust-policy-candidate", "lint all", "release plugin-runtime"]
@@ -7695,6 +7699,11 @@ rust = ["checks contains-pins", "ci rust-select", "ci rust-select-summary", "ci 
 path = ".github/workflows/main-cache-publication.yaml"
 kind = "ci"
 rust = ["ci promote-rust-policy-candidate", "ci verify-main-cache-candidate"]
+
+[[callers]]
+path = ".github/workflows/plain-larch.yaml"
+kind = "ci"
+rust = ["checks contains-pins", "generate check"]
 
 [[callers]]
 path = ".github/workflows/rust-release-assets.yaml"

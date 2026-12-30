@@ -8,8 +8,8 @@
 
 use larch_core::audit_epic_run::RunFacts;
 use larch_test_support::{
-    AuditPanelClis, CLAUDE_SESSION, CODEX_THREAD as THREAD, RunFolder, codex_answers, git,
-    installed_git, prepared,
+    AuditPanelClis, CLAUDE_SESSION, CODEX_THREAD as THREAD, RunFolder, codex_answers, copy_folder,
+    git, installed_git, prepared,
 };
 use std::{
     fs,
@@ -44,18 +44,7 @@ impl World {
     /// Every CLI installed, logged in, its pins listed, and answering with
     /// `ONE_FINDING`, on a run of an epic on `forge`.
     fn on(forge: &str) -> Self {
-        Self::made(forge, false)
-    }
-
-    /// [`Self::on`] after earlier calls of the audit: the snapshot is taken, and
-    /// each reviewer and each judge has its clone. Unlike larch's, these clones
-    /// share no objects, and `panel/source` is not there.
-    fn audited(forge: &str) -> Self {
-        Self::made(forge, true)
-    }
-
-    fn made(forge: &str, audited: bool) -> Self {
-        let (root, head) = prepared(if audited { "audited" } else { "new" }, |root| {
+        let (root, head) = prepared("", |root| {
             for dir in ["bin", "home", "tmp", "cwd", "run", "larch"] {
                 fs::create_dir_all(root.join(dir)).expect("sandbox dir");
             }
@@ -72,19 +61,7 @@ impl World {
             git(&larch, &["init", "-q", "-b", "main"]);
             git(&larch, &["add", "-A"]);
             git(&larch, &["commit", "-qm", "first"]);
-            let head = git(&larch, &["rev-parse", "HEAD"]);
-            if audited {
-                let panel = root.join("run/panel");
-                for caller in REVIEWERS.into_iter().chain(["sort-opus", "sort-sonnet"]) {
-                    let dir = panel.join(caller);
-                    fs::create_dir_all(&dir).expect("a caller's directory");
-                    git(&dir, &["clone", "-q", larch.to_str().expect("path"), "clone"]);
-                    git(&dir.join("clone"), &["checkout", "-q", "--detach", &head]);
-                }
-                let snapshot = format!("snapshot commit {head} checkout\n");
-                fs::write(panel.join("snapshot"), snapshot).expect("snapshot");
-            }
-            head
+            git(&larch, &["rev-parse", "HEAD"])
         });
         let clis = AuditPanelClis::install(root.path());
         let world = Self { root, clis, head };
@@ -111,6 +88,24 @@ impl World {
         world.write("run/figures.md", "the figures\n");
 
         world.answer(ONE_FINDING);
+        world
+    }
+
+    /// [`Self::on`] after earlier calls of the audit: the snapshot is taken, and
+    /// each reviewer and each judge has its clone. They are plain copies of
+    /// the checkout, since CI gives each test a process and so has each test make
+    /// them. `panel/source` is not there.
+    fn audited(forge: &str) -> Self {
+        let world = Self::on(forge);
+        for caller in REVIEWERS.into_iter().chain(["sort-opus", "sort-sonnet"]) {
+            let dir = world.path("run/panel").join(caller);
+            fs::create_dir_all(&dir).expect("a caller's directory");
+            copy_folder(&world.path("larch"), &dir.join("clone")).expect("a clone");
+            // Detached, as larch leaves it.
+            fs::write(dir.join("clone/.git/HEAD"), format!("{}\n", world.head)).expect("HEAD");
+        }
+        let snapshot = format!("snapshot commit {} checkout\n", world.head);
+        world.write("run/panel/snapshot", &snapshot);
         world
     }
 

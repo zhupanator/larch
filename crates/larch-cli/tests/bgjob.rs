@@ -10,7 +10,7 @@
 use assert_cmd::Command as AssertCommand;
 use larch_adapters::SystemProcessIdentityHost;
 use larch_core::{
-    ENV_TEST_BGJOB_PHASE_BARRIER_DIR, ENV_TEST_BGJOB_STARTUP_ACK_TIMEOUT_S, ENV_TEST_BGJOB_STOP_GRACE_S, ENV_TEST_PATIENCE_S, KvDocument,
+    ENV_TEST_BGJOB_PHASE_BARRIER_DIR, ENV_TEST_BGJOB_STARTUP_ACK_TIMEOUT_S, ENV_TEST_BGJOB_BUDGET_S, ENV_TEST_BGJOB_STOP_GRACE_S, ENV_TEST_PATIENCE_S, KvDocument,
     ParseOptions, ProcessBirthIdentity, ProcessIdentityHost, RecordedProcessIdentity,
     RegistryEntry, RenderOptions, collect_process_group_members_checked, identity_to_json,
     read_entry, read_process_identity, result_env_path, write_entry_at,
@@ -46,6 +46,10 @@ const AMPLE_BUDGET_S: &str = "600";
 /// The time a job has between its TERM and the KILL, in place of two seconds.
 /// No test may need a job to end within it, only to be killed after it.
 const STOP_GRACE_S: &str = "0.2";
+
+/// What a budget of a second is cut to where a barrier holds it. It still takes time
+/// to go by.
+const LITTLE_BUDGET_S: &str = "0.01";
 
 /// How long a command that is to give up looks again, in place of seconds. It
 /// looks at least once.
@@ -83,7 +87,7 @@ impl Sandbox {
     /// Keep each daemon started from here on from judging its budget until
     /// [`Sandbox::release_budget`]. Without this, a short budget can end on a
     /// loaded machine before the job's command has done anything, and the test
-    /// has no kill to look at.
+    /// has no kill to look at. Once released, the budget is over at the next look.
     fn hold_budget(&mut self) {
         let barriers = self.session("barriers");
         fs::write(barriers.join("before-worker-reap.armed"), "").expect("arm barrier");
@@ -110,7 +114,9 @@ impl Sandbox {
             .env_remove(ENV_TEST_BGJOB_PHASE_BARRIER_DIR)
             .env_remove(ENV_TEST_BGJOB_STARTUP_ACK_TIMEOUT_S);
         if let Some(barriers) = &self.barriers {
-            command.env(ENV_TEST_BGJOB_PHASE_BARRIER_DIR, barriers);
+            command
+                .env(ENV_TEST_BGJOB_PHASE_BARRIER_DIR, barriers)
+                .env(ENV_TEST_BGJOB_BUDGET_S, LITTLE_BUDGET_S);
         }
         command
     }

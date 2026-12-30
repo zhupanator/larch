@@ -1,4 +1,4 @@
-//! What a command takes from its process: arguments, environment, folder,
+//! What a command takes from its process: environment, folder,
 //! input and output.
 //!
 //! A command module that imports [`env`], [`stdin`], [`stdout`], [`stderr`] and the print

@@ -61,6 +61,21 @@ pub(super) fn log_text(run: &Run, step: &str) -> Result<String, String> {
     }
 }
 
+/// Log each of `logs` that its log lacks since `since`, when the question they
+/// settle was asked: a settle cut short is made again.
+///
+/// # Errors
+/// Names a log that can't be read or written.
+pub(super) fn log_missing(run: &Run, logs: &[waiting::LogLine], since: &str) -> Result<(), String> {
+    for log in logs {
+        let written = log_text(run, &log.step)?;
+        if !waiting::logged_since(&written, since, &log.line) {
+            run.log(&log.step, &log.line)?;
+        }
+    }
+    Ok(())
+}
+
 /// Read the run files a protocol-2 add rewrites after its first write,
 /// `adds`, `questions` and the loop's `settling`, and `parked`: the steps
 /// parked so far.

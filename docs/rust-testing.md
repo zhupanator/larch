@@ -643,8 +643,17 @@ other tests and print their results too.
 ### The environment of a test
 
 Cargo starts every test through the runner that `.cargo/config.toml` names,
-`crates/larch-test-support/isolation/run-test.sh`. The test, and every program
-it starts, gets:
+`crates/larch-test-support/isolation/run-test.sh`. The shards on GitHub, which start
+a process for each test, use `run-test` of `larch-test-support` in its place: it does
+the same without a shell. Both follow one list, `isolation/environment.txt`, of what is
+set, passed on and made, and start no test when they can't do all of it, or when a
+stand-in or the list's last line is missing. To change what a test gets, change the
+list. `crates/larch-test-support/tests/run_test.rs`
+starts both among planted credentials and compares the whole environment and the
+folders. The compiled one never gives a test the developer's environment, as the
+script does for a live test, and leaves all that is made to the end of the job.
+
+The test, and every program it starts, gets:
 
 - a new, empty `HOME` below `target/test-home`. The tests
   of one process share it, so none can write to it: a test that needs a home
@@ -652,8 +661,11 @@ it starts, gets:
   the homes of ended processes, and so does
   `run-test.sh --clean`, which `make rust-test` calls at its end. A validation
   removes the folders of tests by `--clean-folders`, which ends when they are gone;
-- only the variables the runner lists. Your accounts, keys, tokens and `LARCH_*`
-  settings aren't among them. A new switch for tests must be added there;
+- only the variables that the list sets or keeps. Your accounts, your keys and every
+  `*_TOKEN` stay out, and so do `LARCH_*` settings but the few that it names. The
+  real `CARGO_HOME` and `RUSTUP_HOME` come in, since tests run Cargo. So do the
+  families that the list keeps, as `CARGO*`: a secret under such a name, other than
+  a token, would reach a test. A new switch for tests must be added there;
 - a `USER` and `LOGNAME` of its own process, since larch names locks and caches
   in `/tmp` by the user;
 - an empty `GIT_TEMPLATE_DIR`, so `git init` and `git clone` make no `hooks` and
@@ -831,15 +843,19 @@ that commit:
 - the same `rust-full` jobs and `rust-coverage` as for a pull request: all tests
   and doctests, the stored answers of git, the policy scan, plugin validation,
   bootstrap integration, findings classification, and the line floor;
+- `test-harnesses`, `agent-sync` and `contains-pins`, also as for a pull request, with
+  the `larch` of the integration build;
 - `after-merge`, which calls `.github/workflows/after-merge.yaml`: the linters,
-  format, Clippy, dependency policy, generated files, contains-pins, the
-  regression harnesses, and both secret scans over the full history;
+  format, Clippy, dependency policy, and both secret scans over the full history;
 - `receipt-recall` ([Validation on the Mac](validate.md)).
 
 Beside it, the same push starts `Main from nothing`
 (`.github/workflows/main-from-nothing.yaml`). It compiles the tests and doctests from
 nothing and runs all of them, in the same shards, to show a fault of
-[main's compile state](linting.md). It makes no coverage report and scans nothing.
+[main's compile state](linting.md). It also compiles `larch` in the plain profile and
+runs the harnesses, the check of generated files and the pins with it, since `CI` has
+only the `larch` built for the coverage. It makes no coverage report, and scans neither the
+policy nor for secrets.
 
 - No merge and no check waits for it.
 - By the rule of this repository, a red one makes `main` red until a later one is
@@ -853,8 +869,9 @@ state by `main-compile-state.yaml`.
 
 - Each commit has a concurrency group of its own, so the next merge cancels
   no run.
-- `build` compiles `larch` in the plain profile. The jobs that use it refuse it
-  when it is missing, when its checksum differs, or when it is of another commit.
+- In `Main from nothing`, `build` compiles `larch` in the plain profile. The jobs that
+  use it refuse it when it is missing, when its checksum differs, or when it is of
+  another commit.
 - The builds of the test programs start from [main's compile state](linting.md), as
   in a pull request, but only from one that was finished before this commit was
   made, so of an earlier commit. Without one they start from nothing. That takes
@@ -869,7 +886,7 @@ state by `main-compile-state.yaml`.
   `failed-tests.tsv` with a line for each failed test, its test program, a tab and
   its name.
 
-The jobs belong to the `CI` run, so `larch ci main-health` reads their result as
+The jobs of `CI` belong to one run, so `larch ci main-health` reads their result as
 that of any push run of `CI`. It reads the push runs of `Main from nothing` too,
 where a repository has that workflow, and so does `larch red-main`. Its newest
 run with a result decides: `main` is red from a failed run until a later one

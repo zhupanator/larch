@@ -6,7 +6,7 @@ implement_epic_commands::review_first::dispatch::tests::the_start_of_the_job_nee
 implement_epic_commands::review_first::dispatch::tests::the_start_of_the_job_needs_its_owner	child	daemon	0-1	runs itself again with an owner of the job and without one, which starts none
 implement_epic_commands::review_first::dispatch::tests::the_start_of_the_job_needs_its_owner	child	ps	0-1	runs itself again with an owner of the job and without one, which starts none
 implement_epic_commands::tests::elsewhere::elsewhere_tests::clean_reads_the_clone_whatever_the_environment_names	-	self	1	runs itself again in a process with an environment of its own
-implement_epic_commands::tests::epic_locks::epic_locks_tests::the_loops_process_is_found_past_the_shells	-	ps	5	asks the system about a real process
+implement_epic_commands::tests::epic_locks::epic_locks_tests::the_loops_process_is_found_past_the_shells	-	ps	2	asks the system about a real process
 implement_epic_commands::tests::epic_locks::epic_locks_tests::the_loops_process_is_found_past_the_shells	-	sh	1	a live process of a job or a script that larch starts
 implement_epic_commands::tests::review_cli::review_cli_tests::a_claude_login_replaced_within_a_session_stops_the_next_call	-	self	1	runs itself again in a process with an environment of its own
 implement_epic_commands::tests::review_cli::review_cli_tests::a_conversation_adopted_after_the_first_call_is_not_the_accounts	-	self	1	runs itself again in a process with an environment of its own

@@ -334,6 +334,9 @@ fn a_job_whose_registry_is_gone_ends_with_its_daemon() {
         let mut start = start_script(&sandbox, step, &tmpdir, budget_s, own_pid(), &script);
         start.arg(&written);
         start.env(ENV_TEST_BGJOB_PHASE_BARRIER_DIR, &barriers);
+        if budget_s == "1" {
+            start.env(ENV_TEST_BGJOB_BUDGET_S, LITTLE_BUDGET_S);
+        }
         assert_started(start);
         let entry = read_entry(&registry_row(&sandbox, step)).expect("row");
         let nested = written_pid(&written);
@@ -753,7 +756,9 @@ fn a_survivor_of_an_ordinary_stop_is_recovered_after_its_daemon_died() {
         fs::write(barriers.join(format!("{phase}.armed")), "").expect("arm barrier");
     }
     let mut start = start_script(&sandbox, step, &tmpdir, "1", own_pid(), &script);
-    start.env(ENV_TEST_BGJOB_PHASE_BARRIER_DIR, &barriers);
+    start
+        .env(ENV_TEST_BGJOB_PHASE_BARRIER_DIR, &barriers)
+        .env(ENV_TEST_BGJOB_BUDGET_S, LITTLE_BUDGET_S);
     assert_started(start);
     let row = registry_row(&sandbox, step);
     let entry = read_entry(&row).expect("row");

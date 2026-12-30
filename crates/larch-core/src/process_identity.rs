@@ -773,11 +773,47 @@ fn validate_recorded_command(
 }
 
 /// Recursively collect descendant pids of `pid`.
+///
+/// One read of the process table tells them all, without this process, those above it
+/// and whoever is below them. `pgrep` is asked for each, and what it says is taken as
+/// it is, when the table can't be read.
 #[must_use]
 pub fn collect_descendants(host: &dyn ProcessIdentityHost, pid: i32) -> Vec<i32> {
+    let Some(rows) = host.process_table() else {
+        return descendants_by_program(host, pid);
+    };
+    let row_of = |pid: i32| rows.iter().find(|row| row.pid == pid);
+    let mut own = vec![host.current_pid()];
+    while let Some(parent) = own.last().and_then(|pid| row_of(*pid)).map(|row| row.ppid)
+        && !own.contains(&parent)
+    {
+        own.push(parent);
+    }
+    let mut descendants = Vec::new();
+    let mut parents: Vec<&ProcessRow> = row_of(pid).into_iter().collect();
+    while let Some(parent) = parents.pop() {
+        // The parent may have ended, and its number may be a later process's.
+        let is_older = |row: &ProcessRow| parent.started <= row.started;
+        for row in rows.iter().filter(|row| row.ppid == parent.pid) {
+            if is_older(row)
+                && row.pid != pid
+                && !own.contains(&row.pid)
+                && !descendants.contains(&row.pid)
+            {
+                descendants.push(row.pid);
+                parents.push(row);
+            }
+        }
+    }
+    // The youngest generation first.
+    descendants.reverse();
+    descendants
+}
+
+fn descendants_by_program(host: &dyn ProcessIdentityHost, pid: i32) -> Vec<i32> {
     let mut descendants = Vec::new();
     for child in host.pgrep_children(pid) {
-        descendants.extend(collect_descendants(host, child));
+        descendants.extend(descendants_by_program(host, child));
         descendants.push(child);
     }
     descendants

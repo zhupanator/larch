@@ -560,6 +560,27 @@ pub(super) fn made_of(files: &Files, source: u32, into: u32, list: &str) -> Resu
     ))
 }
 
+/// The rounds whose findings `list`, round `into`'s, may be a check of: the one
+/// its records name, else each that has some.
+fn checked_rounds(into: u32, files: &Files, list: &str) -> Result<Vec<u32>, String> {
+    let mark = files.get(&format!("after-{into}.md"));
+    let known = inputs::of_round(files, into)?
+        .and_then(|record| record.source)
+        .or_else(|| mark.and_then(|text| rounds::after_of(text)))
+        .or_else(|| rounds::after_of(list));
+    Ok(known.map_or_else(|| sources(files, into), |source| vec![source]))
+}
+
+/// The round whose findings the check in round `into` checked, when its list
+/// is what its checkers' files make ([`verify`]). `None` also where two rounds
+/// fit: nothing then tells which it was.
+pub(super) fn checked_round(into: u32, files: &Files) -> Option<u32> {
+    let list = files.get(&format!("findings-{into}.md"))?;
+    let mut rounds = checked_rounds(into, files, list).ok()?;
+    rounds.retain(|round| made_of(files, *round, into, list).is_ok());
+    <[u32; 1]>::try_from(rounds).ok().map(|[round]| round)
+}
+
 /// Hold round `into`'s `findings-<into>.md` to its checkers' files: it is what
 /// [`merge`] makes of them. A check after agreement with no list is left to its
 /// `exhausted-<into>.md`.
@@ -577,11 +598,7 @@ pub fn verify(into: u32, files: &Files) -> Result<(), String> {
             "round {into}'s checks have no {name}: make it with `checks merge`"
         ));
     };
-    let known = inputs::of_round(files, into)?
-        .and_then(|record| record.source)
-        .or_else(|| mark.and_then(|text| rounds::after_of(text)))
-        .or_else(|| rounds::after_of(list));
-    let sources = known.map_or_else(|| sources(files, into), |source| vec![source]);
+    let sources = checked_rounds(into, files, list)?;
     let mut faults = Vec::new();
     for source in &sources {
         let Err(why) = made_of(files, *source, into, list) else {

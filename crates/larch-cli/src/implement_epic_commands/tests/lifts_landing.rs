@@ -1716,6 +1716,8 @@ pub(in crate::implement_epic_commands::tests) mod lifts_landing_tests {
                 .run
                 .write("protocol", "1\n")
                 .expect("protocol");
+            // A run of protocol 1 never had a table of the other form.
+            std::fs::remove_file(lifting.world.run.path("state.tsv")).expect("table");
             lifting.world.run.save_table(&table).expect("table");
             let checked = lifting.watch_check();
             let lines = lifting.land();

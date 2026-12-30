@@ -560,7 +560,7 @@ fn the_sweep_signals_no_process_that_took_a_jobs_number() {
 
     let unanswered = format!("unanswered s4 reused {group}");
     let mut sweep = sandbox.larch();
-    sweep.env(ENV_TEST_PATIENCE_S, "0.3");
+    sweep.env(ENV_TEST_PATIENCE_S, "0");
     let sweep = sweep.args(["implement-epic", "stop-jobs", "--run"]);
     sweep
         .arg(sandbox.run())

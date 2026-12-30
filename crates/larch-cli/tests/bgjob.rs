@@ -10,7 +10,7 @@
 use assert_cmd::Command as AssertCommand;
 use larch_adapters::SystemProcessIdentityHost;
 use larch_core::{
-    ENV_TEST_BGJOB_PHASE_BARRIER_DIR, ENV_TEST_BGJOB_STARTUP_ACK_TIMEOUT_S, ENV_TEST_BGJOB_STOP_GRACE_S, ENV_TEST_PATIENCE_S, KvDocument,
+    ENV_TEST_BGJOB_PHASE_BARRIER_DIR, ENV_TEST_BGJOB_STARTUP_ACK_TIMEOUT_S, ENV_TEST_BGJOB_BUDGET_S, ENV_TEST_BGJOB_STOP_GRACE_S, ENV_TEST_PATIENCE_S, KvDocument,
     ParseOptions, ProcessBirthIdentity, ProcessIdentityHost, RecordedProcessIdentity,
     RegistryEntry, RenderOptions, collect_process_group_members_checked, identity_to_json,
     read_entry, read_process_identity, result_env_path, write_entry_at,
@@ -83,7 +83,7 @@ impl Sandbox {
     /// Keep each daemon started from here on from judging its budget until
     /// [`Sandbox::release_budget`]. Without this, a short budget can end on a
     /// loaded machine before the job's command has done anything, and the test
-    /// has no kill to look at.
+    /// has no kill to look at. Once released, the budget is over at once.
     fn hold_budget(&mut self) {
         let barriers = self.session("barriers");
         fs::write(barriers.join("before-worker-reap.armed"), "").expect("arm barrier");
@@ -110,7 +110,9 @@ impl Sandbox {
             .env_remove(ENV_TEST_BGJOB_PHASE_BARRIER_DIR)
             .env_remove(ENV_TEST_BGJOB_STARTUP_ACK_TIMEOUT_S);
         if let Some(barriers) = &self.barriers {
-            command.env(ENV_TEST_BGJOB_PHASE_BARRIER_DIR, barriers);
+            command
+                .env(ENV_TEST_BGJOB_PHASE_BARRIER_DIR, barriers)
+                .env(ENV_TEST_BGJOB_BUDGET_S, "0");
         }
         command
     }
@@ -1761,7 +1763,7 @@ fn an_epic_landing_restores_within_its_grace_and_ends_at_once() {
     sandbox.hold_budget();
     let step = "epic-restore";
     let owner = std::process::id().try_into().expect("pid");
-    let script = "trap 'sleep 1; echo restored >\"$2\"; exit 0' TERM; : >\"$2.ready\"; while :; do sleep 0.2; done";
+    let script = "trap 'sleep 0.5; echo restored >\"$2\"; exit 0' TERM; : >\"$2.ready\"; while :; do sleep 0.2; done";
     let (_, file) = start_landing(&sandbox, step, "600", "1", owner, script);
     wait_for_file(&file.with_extension("ready"), "the landing's trap");
     sandbox.release_budget();

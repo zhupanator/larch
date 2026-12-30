@@ -334,6 +334,9 @@ fn a_job_whose_registry_is_gone_ends_with_its_daemon() {
         let mut start = start_script(&sandbox, step, &tmpdir, budget_s, own_pid(), &script);
         start.arg(&written);
         start.env(ENV_TEST_BGJOB_PHASE_BARRIER_DIR, &barriers);
+        if budget_s == "1" {
+            start.env(ENV_TEST_BGJOB_BUDGET_S, "0");
+        }
         assert_started(start);
         let entry = read_entry(&registry_row(&sandbox, step)).expect("row");
         let nested = written_pid(&written);
@@ -753,7 +756,9 @@ fn a_survivor_of_an_ordinary_stop_is_recovered_after_its_daemon_died() {
         fs::write(barriers.join(format!("{phase}.armed")), "").expect("arm barrier");
     }
     let mut start = start_script(&sandbox, step, &tmpdir, "1", own_pid(), &script);
-    start.env(ENV_TEST_BGJOB_PHASE_BARRIER_DIR, &barriers);
+    start
+        .env(ENV_TEST_BGJOB_PHASE_BARRIER_DIR, &barriers)
+        .env(ENV_TEST_BGJOB_BUDGET_S, "0");
     assert_started(start);
     let row = registry_row(&sandbox, step);
     let entry = read_entry(&row).expect("row");
@@ -973,7 +978,7 @@ fn teardown_gives_an_older_epic_job_its_grace() {
     let tmpdir = owned_session(&sandbox, "teardown-older");
     let plugin = sandbox.session("a plugin");
     let entry_point = plugin.join("larch.sh");
-    let script = "#!/bin/sh\nshift\ntrap 'sleep 1; echo cleaned >\"$2\"; exit 0' TERM\n: >\"$2.ready\"\nwhile :; do sleep 0.2; done\n";
+    let script = "#!/bin/sh\nshift\ntrap 'sleep 0.5; echo cleaned >\"$2\"; exit 0' TERM\n: >\"$2.ready\"\nwhile :; do sleep 0.2; done\n";
     larch_test_support::write_program(&entry_point, script);
     let cleaned = sandbox.root.path().join("cleaned");
     let mut start = raw_larch(&sandbox);

@@ -282,6 +282,11 @@ impl ProcessIdentityHost for SystemProcessIdentityHost {
     }
 
     fn parent_of(&self, process_id: i32) -> Option<i32> {
+        if process_id > 0
+            && let Some(Reading::Alive(row)) = read_process(process_id)
+        {
+            return Some(row.ppid);
+        }
         let process_id_text = process_id.to_string();
         let (_, stdout) = self
             .run_host_utility(
@@ -929,25 +934,45 @@ fn read_process(process_id: i32) -> Option<Reading> {
     }
     let process = Some(Pid::from_raw(process_id));
     let session = getsid(process);
-    let Ok(info) = kproc_info_raw(process_id) else {
-        // `libproc` has one error for a process that is gone and for a refusal.
-        return (getpgid(process) == Err(Errno::ESRCH)).then_some(Reading::Unsettled);
+    // Both calls read the same fields of the kernel's. The first one takes a third of
+    // the other's time, and refuses to tell of an ended process or another user's.
+    let (state, parent, group, started) = if let Ok(info) = pidinfo::<BSDInfo>(process_id, 0) {
+        if i32::try_from(info.pbi_pid) != Ok(process_id) {
+            return None;
+        }
+        let seconds = i64::try_from(info.pbi_start_tvsec).ok()?;
+        let microseconds = i64::try_from(info.pbi_start_tvusec).ok()?;
+        (
+            i8::try_from(info.pbi_status).ok()?,
+            i32::try_from(info.pbi_ppid).ok()?,
+            i32::try_from(info.pbi_pgid).ok()?,
+            seconds * 1_000_000 + microseconds,
+        )
+    } else {
+        let Ok(info) = kproc_info_raw(process_id) else {
+            // `libproc` has one error for a process that is gone and for a refusal.
+            return (getpgid(process) == Err(Errno::ESRCH)).then_some(Reading::Unsettled);
+        };
+        if info.kp_proc.p_pid != process_id {
+            return None;
+        }
+        let started = info.kp_proc.p_un;
+        (
+            info.kp_proc.p_stat,
+            info.kp_eproc.e_ppid,
+            info.kp_eproc.e_pgid,
+            started.tv_sec * 1_000_000 + i64::from(started.tv_usec),
+        )
     };
-    if info.kp_proc.p_pid != process_id {
-        return None;
-    }
-    // In microseconds.
-    let started = info.kp_proc.p_un;
-    let started = started.tv_sec * 1_000_000 + i64::from(started.tv_usec);
-    match (info.kp_proc.p_stat, session) {
+    match (state, session) {
         (ENDED, _) => Some(Reading::Ended(started)),
         (BEING_CREATED, _) | (_, Err(Errno::ESRCH)) => Some(Reading::Unsettled),
         // The same session before and after, so the group is one of it.
         (_, Ok(sid)) if getsid(process) == Ok(sid) => {
             let row = ProcessRow {
                 pid: process_id,
-                ppid: info.kp_eproc.e_ppid,
-                pgid: info.kp_eproc.e_pgid,
+                ppid: parent,
+                pgid: group,
                 sid: sid.as_raw(),
                 started,
             };
@@ -1670,6 +1695,23 @@ mod tests {
         let itself = find(own).expect("itself");
         assert_eq!((itself.pgid, itself.sid), (row.pgid, row.sid));
         assert_eq!(itself.ppid, host.parent_pid());
+        assert_eq!(host.parent_of(pid), Some(own));
+        #[cfg(target_os = "macos")]
+        {
+            // Both of the kernel's calls tell the same start time, and one of them
+            // tells of the first process, which is another user's.
+            let birth = super::probe_system_process_birth_identity(pid);
+            let ProcessBirthIdentityProbeOutput::Identity(ProcessBirthIdentity::Darwin {
+                seconds,
+                microseconds,
+            }) = birth
+            else {
+                panic!("{birth:?}");
+            };
+            let started = u64::try_from(row.started).expect("start time");
+            assert_eq!(started, seconds * 1_000_000 + microseconds);
+            assert_eq!(find(1).expect("the first process").ppid, 0);
+        }
         child.kill().expect("kill");
         let deadline = std::time::Instant::now() + Duration::from_secs(60);
         while find(pid).is_some() {

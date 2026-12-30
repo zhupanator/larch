@@ -941,7 +941,8 @@ fn is_alive(
 mod tests {
     use super::{
         EVIDENCE_NOT_STORED, JOB_GROUPS_POLL, JobGroups, JobStopRequest, ProcessRow,
-        STOP_TIME_LIMIT, TABLE_UNREADABLE, TERMINATE_CONFIRM_TIMEOUT, rest_until_gone,
+        STOP_TIME_LIMIT, TABLE_UNREADABLE, TERMINATE_CONFIRM_TIMEOUT, collect_descendants,
+        rest_until_gone,
     };
     use crate::{
         IdentityProbeOutput, ProcessBirthIdentity, ProcessBirthIdentityProbeOutput,
@@ -988,8 +989,6 @@ mod tests {
         /// A process that takes the place of the one with this PID just before
         /// that PID's birth identity is first probed, once.
         replace: RefCell<Option<(i32, Process)>>,
-        /// What the enumeration of the worker's descendants takes.
-        enumeration_takes: Cell<Duration>,
         /// Whether the worker's next probe after its coming TERM was stored
         /// fails, once.
         fail_before_term: Cell<bool>,
@@ -1211,7 +1210,6 @@ mod tests {
                 })
         }
         fn pgrep_children(&self, _pid: i32) -> Vec<i32> {
-            self.now.set(self.now.get() + self.enumeration_takes.get());
             Vec::new()
         }
         fn pgrep_group(&self, pgid: i32) -> Vec<i32> {
@@ -1587,15 +1585,36 @@ mod tests {
     }
 
     #[test]
+    fn the_descendants_come_from_one_read_of_the_table() {
+        let table = job(None, None);
+        // A child of the stranger's.
+        let child = process(51, 50, 51, 50, None);
+        table.processes.borrow_mut().push(child);
+        assert_eq!(collect_descendants(&table, WORKER), [CLI, WRAPPER]);
+        assert_eq!(collect_descendants(&table, 50), [51]);
+        // As with `pgrep`, larch itself, here the daemon, and whoever it started are
+        // left out.
+        assert_eq!(collect_descendants(&table, SESSION), [] as [i32; 0]);
+        assert_eq!(table.looks.get(), 3);
+    }
+
+    #[test]
     fn a_resumed_stop_counts_the_grace_from_the_signal() {
         let table = job(None, Some(0));
         let (worker, daemon) = (table.identity(WORKER), table.identity(DAEMON));
-        table.enumeration_takes.set(Duration::from_secs(40));
+        // The nth read of the table, the one for the worker's descendants, takes long.
+        let slow = |reads: usize| {
+            let takes = |table: &Table| table.now.set(table.now.get() + Duration::from_secs(40));
+            *table.next_change.borrow_mut() = Some((reads, Box::new(takes)));
+        };
         // Cut short before the signal: the next stop still asks the worker.
+        slow(3);
         let cut = Some(Duration::from_secs(30));
         assert_eq!(table.stop_within(&worker, &daemon, cut), STOP_TIME_LIMIT);
         assert_eq!(table.signaled(), []);
-        // Cut short after it: the enumeration took nothing from the grace.
+        // Cut short after it: the enumeration took nothing from the grace. Everybody
+        // is recorded by now, so one read less comes before it.
+        slow(2);
         let cut = Some(Duration::from_secs(45));
         assert_eq!(table.stop_within(&worker, &daemon, cut), STOP_TIME_LIMIT);
         assert_eq!(table.signaled(), [(WORKER, Term)]);
@@ -1905,7 +1924,12 @@ mod tests {
             } else {
                 back + JOB_GROUPS_POLL
             };
-            assert!(table.now.get() < last, "{:?}", table.now);
+            let first = if is_the_callers {
+                JOB_GROUPS_POLL * 3
+            } else {
+                back
+            };
+            assert!((first..last).contains(&table.now.get()), "{:?}", table.now);
         }
     }
 

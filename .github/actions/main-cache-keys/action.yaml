@@ -67,7 +67,7 @@ outputs:
     description: Exact coverage dependency cache key.
     value: ${{ steps.keys.outputs.coverage-target }}
   coverage-target-fallback:
-    description: Coverage dependency cache prefix for pull request restores; empty for every other event.
+    description: Coverage dependency cache prefix for pull requests and pushes to main in `CI`; empty otherwise.
     value: ${{ steps.keys.outputs.coverage-target-fallback }}
   compile-state:
     description: Prefix of the keys of main's compile state. The part of the tests and the commit follow it.
@@ -91,7 +91,7 @@ outputs:
     description: Exact pruned target/debug cache key.
     value: ${{ steps.keys.outputs.rust-lint-deps }}
   rust-lint-deps-fallback:
-    description: Pruned target/debug cache prefix for pull request restores; empty for every other event.
+    description: Pruned target/debug cache prefix for pull requests and pushes to main in `CI`; empty otherwise.
     value: ${{ steps.keys.outputs.rust-lint-deps-fallback }}
   rust-policy:
     description: Exact trusted main Rust policy cache key.
@@ -179,14 +179,17 @@ runs:
           "${{ inputs.coverage-linker }}" \
           "$RUST_TOOLCHAIN_HASH"
         rust_lint_deps_prefix="rust-lint-deps-v3-$RUNNER_OS-$RUNNER_ARCH-$RUST_TOOLCHAIN_HASH-"
-        # Only a pull request may start from an inexact cache. Merge-group runs
+        # Only a pull request and `CI` after a merge may start from an inexact cache.
+        # `Main from nothing` checks the same commit without one. Merge-group runs
         # stage cache candidates and must not carry over an older cache's files.
         coverage_target_fallback=""
         rust_lint_deps_fallback=""
-        if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
-          coverage_target_fallback="$coverage_target_prefix"
-          rust_lint_deps_fallback="$rust_lint_deps_prefix"
-        fi
+        case "$GITHUB_EVENT_NAME:$GITHUB_WORKFLOW" in
+          pull_request:*|push:CI)
+            coverage_target_fallback="$coverage_target_prefix"
+            rust_lint_deps_fallback="$rust_lint_deps_prefix"
+            ;;
+        esac
         {
           printf 'agent-lint=agent-lint-bin-%s-%s\n' "$RUNNER_OS" "$AGENT_LINT_VERSION"
           printf 'agnix=agnix-bin-%s-%s\n' "$RUNNER_OS" "$AGNIX_VERSION"

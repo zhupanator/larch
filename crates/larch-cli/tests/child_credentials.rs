@@ -206,7 +206,7 @@ fn bootstrap(sandbox: &Sandbox) -> PathBuf {
     let script = sandbox.root.join("plugin/scripts/larch.sh");
     let folder = script.parent().expect("folder");
     fs::create_dir_all(folder).expect("folder");
-    write_program(&script, &fs::read_to_string(source).expect("script"));
+    larch_test_support::install_script(&script, &fs::read_to_string(source).expect("script"));
     script
 }
 

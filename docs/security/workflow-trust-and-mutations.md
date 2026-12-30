@@ -1031,8 +1031,9 @@ safe pull-request override because it can only force that same full path.
 
 ### The claim on the repair of a red default branch
 
-`larch red-main enter` reads the push runs of the `CI` workflow on the default
-branch. When the newest result is red, one session claims the repair. The claim
+`larch red-main enter` reads the push runs of the workflows `CI` and `Main from
+nothing` on the default branch. When the newest result of one is red, one session
+claims the repair. The claim
 is the message of a commit under the ref `refs/larch-repair/v1`. GitHub changes
 the ref only if it still points where the writer read it, so of two sessions one
 wins.

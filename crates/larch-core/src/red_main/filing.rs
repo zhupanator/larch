@@ -305,6 +305,7 @@ async fn report_one(
         began: seen.run,
         in_repair: false,
         merge_commits: Vec::new(),
+        workflows: BTreeMap::new(),
     };
     let number = file(forge, Kind::Unrepaired, &incident).await?;
     known.push(KnownIssue {

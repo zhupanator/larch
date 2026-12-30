@@ -4,10 +4,13 @@
 //! compare-and-swap, so of two sessions one wins and the other reads again.
 //! This module decides what the next record is; it reads and writes nothing.
 
-use super::{ANY, FailureKey, MAX_FAILURE_KEYS, RedRun, shown};
+use super::{ANY, FailureKey, MAX_FAILURE_KEYS, RedRun, WORKFLOWS, shown};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
-use std::{collections::BTreeSet, fmt::Write as _};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt::Write as _,
+};
 
 /// How long an owner on another machine may stay silent.
 pub const CLAIM_STALE_AFTER_MINUTES: u64 = 60;
@@ -15,6 +18,7 @@ const RECORD_VERSION: u32 = 1;
 /// With [`MAX_FAILURE_KEYS`] this bounds the record.
 const MAX_INCIDENTS: usize = 20;
 const MAX_MERGES: usize = 20;
+const MAX_WORKFLOWS: usize = 10;
 /// Those that await an update of their issue; the rest wait in `incidents`.
 const MAX_ENDED: usize = 2 * MAX_INCIDENTS;
 
@@ -147,6 +151,10 @@ pub struct Incident {
     /// Its merged repairs. A run with all proves it if it is green, and proves
     /// them wrong if the failure is in it again.
     pub merge_commits: Vec<String>,
+    /// The newest red run with it of each workflow. Each of these workflows has
+    /// to prove the repair.
+    #[serde(default)]
+    pub workflows: BTreeMap<String, Seen>,
 }
 
 /// A [`FailureKey`] in the record: hashes to compare, and names to show.
@@ -244,7 +252,9 @@ impl Incident {
         }
     }
 
-    fn see(&mut self, seen: Seen) {
+    fn see(&mut self, seen: Seen, workflow: &str) {
+        let newest = self.workflows.entry(workflow.to_owned()).or_insert(seen);
+        *newest = seen.max(*newest);
         self.seen = self.seen.max(seen);
         self.began = self.began.min(seen.run);
     }
@@ -272,6 +282,23 @@ impl Incident {
                 .all(|commit| contained.contains(commit.as_str()))
     }
 
+    /// Whether each workflow that was red has a green run with all `commits`.
+    fn is_proven(&self, proofs: &BTreeMap<String, Proof>, commits: &[String]) -> bool {
+        self.workflows.keys().all(|name| {
+            let has_all = |proof: &Proof| commits.iter().all(|one| proof.contained.contains(one));
+            proofs.get(name).is_some_and(has_all)
+        })
+    }
+
+    /// Whether the only failed run succeeded when it was run again.
+    fn is_retried(&self, proofs: &BTreeMap<String, Proof>) -> bool {
+        self.workflows.keys().all(|name| {
+            proofs.get(name).is_some_and(|proof| {
+                proof.retried && self.began == proof.seen.run && self.seen.run == proof.seen.run
+            })
+        })
+    }
+
     fn is_sound(&self) -> bool {
         let mut commits = self
             .merge_commits
@@ -287,6 +314,8 @@ impl Incident {
             && names.all(|name| name == ANY || is_hash(name))
             && self.merge_commits.len() <= MAX_MERGES
             && self.failures.len() <= MAX_FAILURE_KEYS
+            && self.workflows.len() <= MAX_WORKFLOWS
+            && self.workflows.keys().all(|name| name.len() <= 100)
     }
 }
 
@@ -327,6 +356,11 @@ impl Claim {
             .filter(Self::is_sound)?;
         let ended = claim.ended.iter_mut().map(|one| &mut one.incident);
         for incident in claim.incidents.iter_mut().chain(ended) {
+            // An older larch read this workflow alone.
+            if incident.workflows.is_empty() {
+                let only = WORKFLOWS[0].name.to_owned();
+                incident.workflows.insert(only, incident.seen);
+            }
             for failure in &mut incident.failures {
                 failure.shown_job = shown(&failure.shown_job);
                 failure.shown_test = shown(&failure.shown_test);
@@ -376,6 +410,16 @@ impl Claim {
         serde_json::to_string(self)
     }
 
+    /// Take out the failures of a workflow that has no run any more, because
+    /// nothing can prove their repair.
+    fn end_lost(&mut self, proofs: &BTreeMap<String, Proof>) -> Vec<Incident> {
+        let is_lost = |one: &mut Incident| {
+            let mut names = one.workflows.keys();
+            names.any(|name| !proofs.contains_key(name))
+        };
+        self.incidents.extract_if(.., is_lost).collect()
+    }
+
     /// Add what is new in `keys`.
     ///
     /// What is new joins the oldest incident that it meets. Those that meet none
@@ -389,6 +433,7 @@ impl Claim {
         id: &str,
     ) {
         let seen = Seen::from(red);
+        let workflow = &red.run.workflow_name;
         let pending_failed = matches!(&self.repair, Repair::Verifying { merge_commit }
             if contained.contains(merge_commit.as_str()));
         let mut unmet = Vec::new();
@@ -401,7 +446,7 @@ impl Claim {
                     continue;
                 }
                 is_met = true;
-                incident.see(seen);
+                incident.see(seen, workflow);
                 if incident.is_contained(contained) {
                     incident.merge_commits.clear();
                 }
@@ -422,7 +467,7 @@ impl Claim {
         if self.incidents.len() >= MAX_INCIDENTS
             && let Some(last) = self.incidents.last_mut()
         {
-            last.see(seen);
+            last.see(seen, workflow);
             last.join(unmet);
             return;
         }
@@ -436,6 +481,7 @@ impl Claim {
             began: seen.run,
             in_repair: false,
             merge_commits: Vec::new(),
+            workflows: BTreeMap::from([(workflow.clone(), seen)]),
         };
         incident.join(unmet);
         self.incidents.push(incident);
@@ -533,19 +579,55 @@ impl Me<'_> {
     }
 }
 
-/// What main's newest run with a result says.
+/// The green run of a workflow, and what it can prove.
+#[derive(Clone, Debug)]
+pub struct Proof {
+    pub seen: Seen,
+    /// The failed run itself succeeded when GitHub's own failure was run
+    /// again, so nothing is left to repair.
+    pub retried: bool,
+    /// Those of [`Claim::merge_commits`] that the run contains.
+    pub contained: BTreeSet<String>,
+}
+
+/// What main's newest runs with a result say.
 #[derive(Clone, Copy, Debug)]
 pub enum Reading<'a> {
-    Green {
-        seen: Seen,
-        /// The failed run itself succeeded when GitHub's own failure was run
-        /// again, so nothing is left to repair.
-        retried: bool,
-    },
+    /// No workflow is red. By name, those with a green run.
+    Green(&'a BTreeMap<String, Proof>),
     Red {
         red: &'a RedRun,
         keys: &'a BTreeSet<FailureKey>,
+        /// Those of [`Claim::merge_commits`] that the run contains.
+        contained: &'a BTreeSet<&'a str>,
     },
+}
+
+impl Reading<'_> {
+    /// Whether it says something about `claim`. A run that is tried again says
+    /// nothing before it ends, and an older one nothing about a failure that was
+    /// seen since.
+    fn decides(self, claim: &Claim) -> bool {
+        match self {
+            Self::Green(proofs) => {
+                let mut reds = claim.incidents.iter().flat_map(|one| &one.workflows);
+                reds.all(|(name, red)| proofs.get(name).is_none_or(|proof| proof.seen > *red))
+            }
+            Self::Red { red, .. } => red.is_final(),
+        }
+    }
+
+    /// Whether the runs that judge the repair of `claim` contain its merge.
+    fn contains(self, claim: &Claim, merge: &str) -> bool {
+        match self {
+            Self::Green(proofs) => {
+                let mut repaired = claim.incidents.iter().filter(|one| one.in_repair);
+                proofs.values().any(|proof| proof.contained.contains(merge))
+                    && repaired.all(|one| one.is_proven(proofs, &[merge.to_owned()]))
+            }
+            Self::Red { contained, .. } => contained.contains(merge),
+        }
+    }
 }
 
 /// What the session does now.
@@ -576,15 +658,9 @@ pub struct Decision {
 /// Decide what the session does.
 ///
 /// The caller has asked GitHub about the change of a `Waiting` or `Submitted`
-/// record and put the outcome into it. `contained` holds those of
-/// [`Claim::merge_commits`] that the run of `reading` contains.
+/// record and put the outcome into it.
 #[must_use]
-pub fn decide(
-    claim: &Claim,
-    reading: Reading<'_>,
-    contained: &BTreeSet<&str>,
-    me: &Me<'_>,
-) -> Decision {
+pub fn decide(claim: &Claim, reading: Reading<'_>, me: &Me<'_>) -> Decision {
     let mut next = claim.clone();
     let mine = claim
         .owner
@@ -598,17 +674,16 @@ pub fn decide(
     if mine {
         next.owner = Some(me.owner());
     }
-    // A run that is tried again says nothing before it ends, and an older one
-    // nothing about a failure that was seen since.
-    let decides = match reading {
-        Reading::Green { seen, .. } => claim.incidents.iter().all(|one| seen > one.seen),
-        Reading::Red { red, .. } => red.is_final(),
+    let mut unproven = match reading {
+        Reading::Green(proofs) if free => next.end_lost(proofs),
+        _ => Vec::new(),
     };
+    let decides = reading.decides(&next);
     // Nor does a run say anything about a repair that it doesn't contain.
     let mut verified = false;
     if let Repair::Verifying { merge_commit } = &claim.repair
         && decides
-        && contained.contains(merge_commit.as_str())
+        && reading.contains(&next, merge_commit)
     {
         verified = true;
         for incident in &mut next.incidents {
@@ -619,11 +694,15 @@ pub fn decide(
         next.repair = Repair::Working;
         next.renew_branch();
     }
-    if let Reading::Red { red, keys } = reading {
+    if let Reading::Red {
+        red,
+        keys,
+        contained,
+    } = reading
+    {
         next.add(red, keys, contained, me.incident);
     }
     let mut resolved = Vec::new();
-    let mut unproven = Vec::new();
     let held = if mine { Answer::Mine } else { Answer::Claimed };
     let answer = match (&mut next.repair, reading) {
         (Repair::Verifying { .. }, _) if mine => Answer::Verifying,
@@ -648,25 +727,20 @@ pub fn decide(
                 held
             }
         }
-        (_, Reading::Green { .. }) if !decides => held,
-        (Repair::Working | Repair::Waiting { .. }, Reading::Green { seen, retried }) => {
-            resolved = next
-                .incidents
-                .extract_if(.., |incident| {
-                    let by_retry =
-                        retried && incident.began == seen.run && incident.seen.run == seen.run;
-                    (by_retry || !incident.merge_commits.is_empty())
-                        && incident.is_contained(contained)
-                })
-                .collect();
+        (_, Reading::Green(_)) if !decides => held,
+        (Repair::Working | Repair::Waiting { .. }, Reading::Green(proofs)) => {
+            let is_proven = |one: &mut Incident| {
+                (one.is_retried(proofs) || !one.merge_commits.is_empty())
+                    && one.merge_commits.len() < MAX_MERGES
+                    && one.is_proven(proofs, &one.merge_commits)
+            };
+            resolved = next.incidents.extract_if(.., is_proven).collect();
             // A living owner goes on with the others that can be proven.
-            unproven = next
-                .incidents
-                .extract_if(.., |incident| {
-                    (free && incident.merge_commits.is_empty())
-                        || ((free || verified) && incident.is_beyond_proof())
-                })
-                .collect();
+            let ended = next.incidents.extract_if(.., |incident| {
+                (free && incident.merge_commits.is_empty())
+                    || ((free || verified) && incident.is_beyond_proof())
+            });
+            unproven.extend(ended);
             if free || (next.incidents.is_empty() && (verified || !resolved.is_empty())) {
                 next.owner = None;
                 next.repair = Repair::Working;
@@ -689,14 +763,13 @@ pub fn decide(
 #[cfg(test)]
 mod tests {
     use super::{
-        Answer, Change, Claim, Decision, Failure, Incident, Me, Reading, Repair, Seen, Skill,
-        decide,
+        Answer, Change, Claim, Decision, Failure, Incident, Me, Proof, Repair, Seen, Skill,
     };
     use crate::{
         WorkflowRun,
         red_main::{FailureKey, RedRun},
     };
-    use std::collections::BTreeSet;
+    use std::collections::{BTreeMap, BTreeSet};
 
     const A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     const B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
@@ -706,6 +779,162 @@ mod tests {
     const GOOD: &str = "600d600d600d600d600d600d600d600d600d600d";
     const FIX: &str = "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1";
     const HEAD: &str = "eadeadeadeadeadeadeadeadeadeadeadeadead0";
+
+    #[test]
+    fn each_failure_is_proven_by_the_workflows_that_had_it() {
+        const BOTH: &[&str] = &["CI", "Second"];
+        // The repair of the first failure is merged. For each workflow: its run,
+        // and whether that contains the repair.
+        for (workflows, first, second, proven, answer) in [
+            (BOTH, Some((8, true)), Some((9, true)), true, Answer::Green),
+            (
+                BOTH,
+                Some((8, true)),
+                Some((9, false)),
+                false,
+                Answer::Verifying,
+            ),
+            // It has no run any more.
+            (BOTH, Some((8, true)), None, false, Answer::Verifying),
+            (
+                &BOTH[..1],
+                Some((8, true)),
+                Some((9, false)),
+                true,
+                Answer::Green,
+            ),
+            (&BOTH[..1], Some((8, true)), None, true, Answer::Green),
+            // Older than the failure.
+            (
+                BOTH,
+                Some((8, true)),
+                Some((6, true)),
+                false,
+                Answer::Verifying,
+            ),
+        ] {
+            let mut claim = claimed();
+            let seen = claim.incidents[0].seen;
+            claim.incidents[0].in_repair = true;
+            claim.incidents[0].workflows = workflows
+                .iter()
+                .map(|name| ((*name).to_owned(), seen))
+                .collect();
+            claim.repair = Repair::Verifying {
+                merge_commit: FIX.to_owned(),
+            };
+            let proofs = [("CI", first), ("Second", second)].into_iter();
+            let proofs = proofs.filter_map(|(name, run)| {
+                let (run, has_fix) = run?;
+                let proof = Proof {
+                    seen: Seen { run, attempt: 1 },
+                    retried: false,
+                    contained: has_fix.then(|| FIX.to_owned()).into_iter().collect(),
+                };
+                Some((name.to_owned(), proof))
+            });
+            let proofs = proofs.collect();
+            let green = super::decide(&claim, super::Reading::Green(&proofs), &me(A, 2));
+            assert_eq!(
+                !green.resolved.is_empty(),
+                proven,
+                "{workflows:?} {second:?}"
+            );
+            assert_eq!(green.answer, answer, "{workflows:?} {second:?}");
+            // Somebody else, once the owner is gone.
+            let is_lost = workflows.len() == 2 && second.is_none();
+            let later = super::decide(&claim, super::Reading::Green(&proofs), &me(B, 500));
+            assert_eq!(
+                !later.unproven.is_empty(),
+                is_lost,
+                "{workflows:?} {second:?}"
+            );
+            if is_lost {
+                assert_eq!(later.answer, Answer::Green);
+                assert_eq!(later.record.expect("a record").owner, None);
+            }
+        }
+    }
+
+    #[test]
+    fn a_workflow_that_is_gone_takes_no_proof_from_another() {
+        let mut claim = claimed();
+        let seen = claim.incidents[0].seen;
+        claim.incidents[0].in_repair = true;
+        let mut lost = claim.incidents[0].clone();
+        lost.id = B.to_owned();
+        lost.workflows = BTreeMap::from([("Second".to_owned(), seen)]);
+        claim.incidents.push(lost);
+        claim.repair = Repair::Verifying {
+            merge_commit: FIX.to_owned(),
+        };
+        for has_fix in [false, true] {
+            let proof = Proof {
+                seen: Seen { run: 8, attempt: 1 },
+                retried: false,
+                contained: has_fix.then(|| FIX.to_owned()).into_iter().collect(),
+            };
+            let proofs = BTreeMap::from([("CI".to_owned(), proof)]);
+            let green = super::decide(&claim, super::Reading::Green(&proofs), &me(B, 500));
+            assert_eq!(green.unproven, claim.incidents[1..]);
+            assert_eq!(green.resolved.len(), usize::from(has_fix));
+            let next = green.record.expect("a record");
+            assert_eq!(next.incidents.is_empty(), has_fix);
+            assert_eq!(next.repair == Repair::Working, has_fix);
+        }
+    }
+
+    #[test]
+    fn a_record_of_an_older_larch_names_the_one_workflow_it_read() {
+        let claim = claimed();
+        let text = claim.render().expect("JSON");
+        let named = serde_json::to_string(&claim.incidents[0].workflows).expect("JSON");
+        let old = text.replace(&format!(",\"workflows\":{named}"), "");
+        assert_ne!(old, text);
+        let read = Claim::parse(&old).expect("read");
+        assert_eq!(read.incidents[0].workflows, claim.incidents[0].workflows);
+    }
+
+    /// What the runs of `CI` alone say.
+    #[derive(Clone, Copy)]
+    enum Reading<'a> {
+        Green {
+            seen: Seen,
+            retried: bool,
+        },
+        Red {
+            red: &'a RedRun,
+            keys: &'a BTreeSet<FailureKey>,
+        },
+    }
+
+    fn decide(
+        claim: &Claim,
+        reading: Reading<'_>,
+        contained: &BTreeSet<&str>,
+        me: &Me<'_>,
+    ) -> Decision {
+        match reading {
+            Reading::Green { seen, retried } => {
+                let contained = contained.iter().map(ToString::to_string).collect();
+                let proof = Proof {
+                    seen,
+                    retried,
+                    contained,
+                };
+                let proofs = BTreeMap::from([("CI".to_owned(), proof)]);
+                super::decide(claim, super::Reading::Green(&proofs), me)
+            }
+            Reading::Red { red, keys } => {
+                let reading = super::Reading::Red {
+                    red,
+                    keys,
+                    contained,
+                };
+                super::decide(claim, reading, me)
+            }
+        }
+    }
 
     const GREEN: Reading<'static> = Reading::Green {
         seen: Seen { run: 8, attempt: 1 },

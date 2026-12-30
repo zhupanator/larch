@@ -10,14 +10,37 @@ pub mod issue;
 pub mod land;
 
 use crate::{
-    WorkflowRun, implement_epic::ci::github_reported_needs, logging_util::sanitize_diagnostic_line,
-    redaction::redact,
+    MAIN_HEALTH_DEFAULT_WORKFLOW, WorkflowRun, implement_epic::ci::github_reported_needs,
+    logging_util::sanitize_diagnostic_line, redaction::redact,
 };
 use regex::Regex;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::LazyLock,
 };
+
+/// A workflow whose push runs say whether the default branch is good.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Workflow {
+    pub name: &'static str,
+    /// By which GitHub lists its runs.
+    pub file: &'static str,
+}
+
+/// Each is judged by its own newest run with a result, and the default branch
+/// is red while one of them is. One that is missing, or has no result yet,
+/// counts for nothing unless it is the first.
+pub const WORKFLOWS: [Workflow; 2] = [
+    Workflow {
+        name: MAIN_HEALTH_DEFAULT_WORKFLOW,
+        file: "ci.yaml",
+    },
+    // The same tests, built without a cache.
+    Workflow {
+        name: "Main from nothing",
+        file: "main-from-nothing.yaml",
+    },
+];
 
 /// The test of a [`FailureKey`] whose job names none, and the job of one that
 /// stands for more failures than are kept.
@@ -190,7 +213,7 @@ pub fn failure_keys(failed_jobs: &[String], log: &str) -> BTreeSet<FailureKey> {
     keys
 }
 
-/// What the push runs of the default branch say about it.
+/// What the push runs of one workflow say about the default branch.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum MainState {
     /// The repository has no push run of the workflow.
@@ -254,7 +277,7 @@ fn result(run: &WorkflowRun) -> Option<bool> {
     final_result(run).or_else(|| (run.attempt > 1).then_some(false))
 }
 
-/// Classify `runs`, newest first. Unlike `classify_main_health`, a run under
+/// Classify the `runs` of one workflow, newest first. Unlike `classify_main_health`, a run under
 /// way hides no older failure.
 #[must_use]
 pub fn main_state(runs: &[WorkflowRun]) -> MainState {

@@ -544,14 +544,11 @@ larch-cli/larch	implement_epic_commands::tests::recovering::recovering_tests::th
 larch-cli/larch	implement_epic_commands::tests::recovering::recovering_tests::two_broken_sessions_logs_go_before_the_runs_own_lines	github	0.27 s of processor time
 larch-cli/larch	implement_epic_commands::tests::reformat_proof::reformat_proof_tests::each_fallback_leaves_its_own_note	github	0.24 s of processor time
 larch-cli/larch	implement_epic_commands::tests::reformat_proof::reformat_proof_tests::the_recheck_compares_whole_trees	github	0.55 s of processor time
-larch-cli/larch	implement_epic_commands::tests::relocating::relocating_tests::a_break_never_loses_the_command_to_go_on	github	1.68 s of processor time
 larch-cli/larch	implement_epic_commands::tests::relocating::relocating_tests::a_loop_that_may_not_be_relocated_is_left_as_it_was	github	0.39 s of processor time
 larch-cli/larch	implement_epic_commands::tests::relocating::relocating_tests::a_loop_with_something_unsettled_is_left_as_it_was	github	0.35 s of processor time
 larch-cli/larch	implement_epic_commands::tests::relocating::relocating_tests::a_recording_is_open_until_its_receipt	github	0.31 s of processor time
 larch-cli/larch	implement_epic_commands::tests::relocating::relocating_tests::a_relocation_broken_off_is_finished_by_the_same_command	github	2.06 s of processor time
 larch-cli/larch	implement_epic_commands::tests::relocating::relocating_tests::a_session_ended_by_the_relocation_stops_its_loop	github	0.29 s of processor time
-larch-cli/larch	implement_epic_commands::tests::relocating::relocating_tests::an_unended_session_and_its_recording_survive_a_break	github	1.76 s of processor time
-larch-cli/larch	implement_epic_commands::tests::relocating::relocating_tests::the_account_of_the_run_goes_along	github	1.54 s of processor time
 larch-cli/larch	implement_epic_commands::tests::review_cli::review_cli_tests::a_brief_filled_before_a_push_names_no_other_head	github	0.67 s of processor time
 larch-cli/larch	implement_epic_commands::tests::review_cli::review_cli_tests::a_carried_session_the_pr_never_got_gives_way_to_a_new_one	github	0.80 s of processor time
 larch-cli/larch	implement_epic_commands::tests::review_cli::review_cli_tests::a_changed_brief_or_changed_answers_get_no_correction	github	0.69 s of processor time

@@ -1747,6 +1747,25 @@ Each reviewer keeps one session for the whole step (#9181). Its review, votes an
 - **What is posted** is the answer as the call read it under the round lock with its record. One linked at the path while the post runs is never posted: the PR's answer is read back over it (`adopted <file>`).
 - **Lines** before the last, as they apply: `unposted <session file> <why>`, `unadopted <session file> <why>`, `adopted <session file>`, `set aside …`, `session … replaces …`. With the session on no comment of the PR, the answer is not posted: `unposted <file> its session <session file> is on no comment of the PR yet` when the session's post failed, or `unposted <file> its session <session file> is posted, but not read back as the PR's yet` when the post went through and the read-back did not confirm it; the owner posts the session file, adopts it, and calls again as attempt 2.
 
+### Protocol 3's shared records
+
+Inactive: protocol 3 can't be chosen yet, and protocol 2 neither writes nor reads these. They are what the parts of its review hand to each other, for a child and for the review of a whole epic, in `crates/larch-core/src/review_engine/`.
+
+| Record | Type | Holds |
+|---|---|---|
+| `review-call` | `call::CallId` | One call: its place, the reviewer and whom it stands for, its assignment, its duty (search, sort, join, position, discuss, check), its part and its attempt |
+| `review-claims` | `claims::Inventory` | A round's claims with every finder, the revisions read, the calls that answered, and the judge's groups, each with one decision or marked unfiltered |
+| `review-positions` | `position::Positions` | One negotiator's view of each item in one exchange, with its evidence |
+| `review-settlement` | `settled::Settlement` | Each settled item with its outcome, severity, condition, finders, evidence and any disagreement |
+| `review-left` | `left::Left` | What is left after the last round: repairs nobody checked, disagreements, serious items still open, missing coverage |
+| `review-landing` | `landing::Landing` | For each PR the head reviewed, the head that lands, and why each change between them needs no further review |
+
+- **The form.** JSON with the record's kind, the version of its form and its body. Each names its place: the subject's reference, the step or the cycle, and the round. That is its identity in every session, on every machine and in a comment.
+- **One reader.** `record::read` gives nothing only when there is no text. It refuses by name a record that is empty, cut or malformed, one with a field it does not know, one of a later version, and one of another kind, subject, step, cycle or round. A record of nothing, such as a round without a claim, says so itself. `record::write` writes none that the reader would refuse.
+- **References.** One record names another by its kind, place and digest, so a changed one no longer answers to the reference.
+- **What is not in them.** `review-landing` is evidence and no verdict. CI, approvals and the state of the PRs can change until the merge, so the gate reads them from the forge at the landing.
+- **A change of the form** that an older reader would misread or refuse, a new word included, raises the record's version.
+
 ## 5. The panel and review
 
 ### Reviewers

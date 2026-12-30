@@ -125,9 +125,10 @@ remote.
 
 ## Which tests run where
 
-GitHub runs all tests for each pull request and after its merge. A Mac leaves out
-the slowest, those that take more than about 0.22 s of processor time there. A few
-of them stay, since they alone cover much code: the 88% limit holds here too.
+GitHub runs all tests for each pull request that changes more than documentation,
+and after its merge. A Mac leaves out the slowest, those that take more than about
+0.22 s of processor time there. A few of them stay, since they alone cover much
+code: the 88% limit holds here too.
 
 `crates/larch-validate/test-sets.tsv` is the one place of these marks. A line has
 the program (Cargo's package and target), the full name of the test, `github` or
@@ -149,9 +150,9 @@ catches a likely mistake, or because it covers much code.
   fails until the list is repaired.
 
 `TESTS=all` leaves out none. On a Mac, that is for a change that needs macOS to
-judge it. A program gets the full name of each test that it is
-to leave out, and must then report just as many as left out. So every name was a
-test's, and all others ran. `make validate-quick` gives all programs the same names,
+judge it. A program gets the full name of each test that it is to leave out, and
+must then report just as many as left out. So every name was a test's, and all
+others ran. `make validate-quick` gives all programs the same names,
 so it would leave out a test of another program too that has the same full name.
 
 ## What covers macOS

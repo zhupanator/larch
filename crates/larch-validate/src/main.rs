@@ -234,7 +234,8 @@ fn start(host: &Machine, root: &Path, options: &Options) -> Result<(), String> {
     let branch = git.branch()?;
     // Another asker can have gone on to a later commit, which has to stay.
     if git.checkout()? != wanted {
-        return Err("the checkout moved meanwhile; run `make validate` again".to_owned());
+        let again = options.tests.call("validate");
+        return Err(format!("the checkout moved meanwhile; run `{again}` again"));
     }
     // Who measures, or is on no branch, wants this commit whatever comes later.
     let mine = (!options.measure && !branch.is_empty()).then(|| {
@@ -421,7 +422,7 @@ fn wait(host: &dyn Host, root: &Path, tests: Tests) -> Result<String, String> {
             return Ok("WAIT its place in the queue has a later commit now".to_owned());
         }
         if let Some(status) = status {
-            return tell(&Git::new(host, root), &request, &status);
+            return tell(&Git::new(host, root), &request, &status, tests);
         }
         if !alive {
             children::stop(host, &request.directory)?;
@@ -457,7 +458,7 @@ fn already_failed(progress: &str) -> Option<&str> {
 
 /// What a waiter is told of a result. When the checkout is another by now, it
 /// is no answer for it, but a failure is still told, as the other commit's.
-fn tell(git: &Git, request: &Request, status: &str) -> Result<String, String> {
+fn tell(git: &Git, request: &Request, status: &str, tests: Tests) -> Result<String, String> {
     let head = git.head()?;
     let told = told(request, status);
     let mut last_first = status.lines().rev();
@@ -466,7 +467,8 @@ fn tell(git: &Git, request: &Request, status: &str) -> Result<String, String> {
     if commit == head {
         return told;
     }
-    let other = format!("this result is not of {head}; run `make validate` again");
+    let again = tests.call("validate");
+    let other = format!("this result is not of {head}; run `{again}` again");
     Err(match told {
         Ok(_) => other,
         Err(why) => format!("{other}\n\n== The validation of {commit} ended with:\n{why}"),

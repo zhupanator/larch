@@ -144,6 +144,26 @@ impl Write for Out {
     }
 }
 
+/// The command's error output.
+pub struct Errors;
+
+pub const fn stderr() -> Errors {
+    Errors
+}
+
+impl Write for Errors {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        scoped(
+            |scope| scope.errors.write(bytes),
+            || io::stderr().write(bytes),
+        )
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        scoped(|_| Ok(()), || io::stderr().flush())
+    }
+}
+
 /// The part of `std::env` that commands use.
 pub mod env {
     use std::{

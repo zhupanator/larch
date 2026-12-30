@@ -120,7 +120,6 @@ fn finalize_state_cases() -> Vec<RecordedCase> {
         state_case("implement-finalize-postbump-rejects-empty-branch", "postbump", &POSTBUMP_STATE.replace("BRANCH_NAME=feature", "BRANCH_NAME="), vec![]),
         state_case("implement-finalize-postbump-rejects-missing-version", "postbump", &POSTBUMP_STATE.replace("BUMP_TYPE=NONE", "BUMP_TYPE=PATCH"), vec![]),
         state_case("implement-finalize-postbump-reports-non-repository", "postbump", POSTBUMP_STATE, vec![]),
-        state_case("implement-finalize-teardown-deactivates-run", "teardown", &format!("{COMMON}RUN_ID=run-8793\n"), vec![]),
         state_case("implement-finalize-teardown-preserves-stall-without-repository", "teardown", &COMMON.replace("STALL_TRACKING=false", "STALL_TRACKING=true"), vec![]),
         state_case("implement-finalize-teardown-skips-unowned-cleanup", "teardown", COMMON, vec![]),
     ]

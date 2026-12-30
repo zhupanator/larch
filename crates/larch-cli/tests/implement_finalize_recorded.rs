@@ -100,9 +100,10 @@ fn cleanup_cases() -> Vec<RecordedCase> {
     ]
 }
 
-/// Two cases of `implement-finalize` that need the real program: one starts
-/// `git`, the other removes the folder of a session that the run owns.
-fn finalize_cases() -> [RecordedCase; 2] {
+/// The cases of `implement-finalize` that need the real program: one starts
+/// `git`, one looks for the run's jobs in the registry below the home, and one
+/// removes the folder of a session that the run owns.
+fn finalize_cases() -> [RecordedCase; 3] {
     [
         case(
             "implement-finalize-postmerge-reports-non-repository",
@@ -112,6 +113,15 @@ fn finalize_cases() -> [RecordedCase; 2] {
                 SeedFile::text("session/bail", ""),
                 SeedFile::text("session/finalize-state.sh", &COMMON.replace("MERGE=false", "MERGE=true")),
             ],
+        ),
+        case(
+            "implement-finalize-teardown-deactivates-run",
+            "teardown",
+            &["--state-file", STATE, "--implement-tmpdir", TMPDIR],
+            vec![SeedFile::text(
+                "session/finalize-state.sh",
+                &format!("{COMMON}RUN_ID=run-8793\n"),
+            )],
         ),
         case(
             "implement-finalize-teardown-cleans-owned-session",

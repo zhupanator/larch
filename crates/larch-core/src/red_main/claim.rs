@@ -15,6 +15,8 @@ const RECORD_VERSION: u32 = 1;
 /// With [`MAX_FAILURE_KEYS`] this bounds the record.
 const MAX_INCIDENTS: usize = 20;
 const MAX_MERGES: usize = 20;
+/// Those that await an update of their issue; the rest wait in `incidents`.
+const MAX_ENDED: usize = 2 * MAX_INCIDENTS;
 
 /// The record. Without an owner nobody repairs.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -28,6 +30,19 @@ pub struct Claim {
     pub repair: Repair,
     /// The failures whose issues are open.
     pub incidents: Vec<Incident>,
+    /// Those that are over, until their issues say so. Whoever comes next does
+    /// that if the session that ended them couldn't.
+    pub ended: Vec<Ended>,
+}
+
+/// An incident that nobody has to repair any more.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Ended {
+    pub incident: Incident,
+    /// The run that proves its repair. Without one its issue stays open as an
+    /// ordinary one.
+    pub proof: Option<u64>,
 }
 
 impl Default for Claim {
@@ -38,6 +53,7 @@ impl Default for Claim {
             owner: None,
             repair: Repair::Working,
             incidents: Vec::new(),
+            ended: Vec::new(),
         }
     }
 }
@@ -174,6 +190,32 @@ impl Failure {
         }
     }
 
+    /// What an issue holds to be compared with a later failure.
+    #[must_use]
+    pub fn token(&self) -> String {
+        format!("{}.{}", self.job, self.test)
+    }
+
+    /// The failure of a [`Self::token`], without its names.
+    #[must_use]
+    pub fn from_token(token: &str) -> Option<Self> {
+        let (job, test) = token.split_once('.')?;
+        let is_sound = |name: &str| name == ANY || is_hash(name);
+        (is_sound(job) && is_sound(test)).then(|| Self {
+            job: job.to_owned(),
+            test: test.to_owned(),
+            shown_job: String::new(),
+            shown_test: String::new(),
+        })
+    }
+
+    /// Whether `self` surely names what `other` names. A whole job or a list cut
+    /// short doesn't name one of its tests.
+    #[must_use]
+    pub fn names(&self, other: &Self) -> bool {
+        self.test == other.test && (self.test != ANY || self.job == other.job)
+    }
+
     /// Whether two readings can be of one failure. A test may run in another
     /// job next time, as in another shard.
     fn meets(&self, other: &Self) -> bool {
@@ -282,7 +324,8 @@ impl Claim {
         let mut claim = serde_json::from_str::<Self>(text)
             .ok()
             .filter(Self::is_sound)?;
-        for incident in &mut claim.incidents {
+        let ended = claim.ended.iter_mut().map(|one| &mut one.incident);
+        for incident in claim.incidents.iter_mut().chain(ended) {
             for failure in &mut incident.failures {
                 failure.shown_job = shown(&failure.shown_job);
                 failure.shown_test = shown(&failure.shown_test);
@@ -308,6 +351,8 @@ impl Claim {
             && repair
             && self.incidents.len() <= MAX_INCIDENTS
             && self.incidents.iter().all(Incident::is_sound)
+            && self.ended.len() <= MAX_ENDED
+            && self.ended.iter().all(|one| one.incident.is_sound())
     }
 
     /// The commits whose presence in the run of a reading [`decide`] asks for.
@@ -394,10 +439,53 @@ impl Claim {
         self.incidents.push(incident);
     }
 
+    /// Remember that `incident` is over. The oldest goes when there are too
+    /// many; its issue then stays as it is.
+    pub fn end(&mut self, incident: Incident, proof: Option<u64>) {
+        if self.ended.len() >= MAX_ENDED {
+            self.ended.remove(0);
+        }
+        self.ended.push(Ended { incident, proof });
+    }
+
+    /// Whether the record says nothing, so that it can be removed.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.owner.is_none() && self.incidents.is_empty() && self.ended.is_empty()
+    }
+
+    /// Whether the session with `token` owns the repair.
+    #[must_use]
+    pub fn is_owned_by(&self, token: &str) -> bool {
+        let owner = self.owner.as_ref();
+        owner.is_some_and(|owner| owner.token == token)
+    }
+
     fn give_to(&mut self, me: &Me<'_>) {
         self.generation = self.generation.saturating_add(1);
         self.owner = Some(me.owner());
     }
+}
+
+/// The record as read.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct StoredClaim {
+    /// The commit that a change must still find.
+    pub commit: String,
+    pub text: String,
+}
+
+/// What became of a change of the record.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ClaimWrite {
+    Written,
+    /// Somebody else changed it first. Read it again.
+    Lost,
+    /// It was removed, but GitHub didn't say by whose change. What the caller
+    /// does after a removal must bear being done twice.
+    Gone,
+    /// This login may not write to the repository.
+    Refused(String),
 }
 
 /// The session that asks.
@@ -458,7 +546,7 @@ pub enum Answer {
 pub struct Decision {
     pub answer: Answer,
     pub record: Option<Claim>,
-    /// Incidents whose issues are closed after the record is written.
+    /// Incidents whose repair is proven, for [`Claim::ended`].
     pub resolved: Vec<Incident>,
     /// Incidents that nobody repairs any more although no repair is proven.
     /// Main is green, so they may be flaky: their issues stay open and say so.

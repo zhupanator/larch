@@ -37,7 +37,7 @@ pub use release::{
     PublicReleaseAsset, PublicReleaseDownloader, ReleaseFuture, ReleaseOperations,
     ReleaseServiceError, ReleaseTransport, RepoSlug, find_asset, validate_download_redirect,
 };
-pub use run_forge::GitHubRunForge;
+pub use run_forge::{GitHubRunForge, red_main::GitHubRepair};
 pub(crate) use run_forge::{settled_read, tried};
 
 use crate::forge::refuse_unported_forge;

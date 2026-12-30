@@ -62,8 +62,8 @@ fn each_harness_runs_where_a_started_vendor_is_found() {
         .collect::<BTreeSet<_>>();
     for harness in HARNESSES {
         let runs = makefile
-            .split("\n\n")
-            .flat_map(|rules| rules.lines().zip(rules.lines().skip(1)))
+            .lines()
+            .zip(makefile.lines().skip(1))
             .filter(|(_, line)| line.contains(harness) && !line.trim_start().starts_with('#'))
             .collect::<Vec<_>>();
         let [(rule, recipe)] = runs[..] else {

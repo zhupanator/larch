@@ -218,7 +218,7 @@ fn gate_case(gate: &str, mode: &str, result: &dyn Fn(&str) -> String) -> String 
             })
         {
             let value = fill(&format!("${{{{ {value}"));
-            case.push_str(&format!("export {variable}='{value}'\n"));
+            case.extend(["export ", variable, "='", &value, "'\n"]);
         }
     }
     case.push_str(&fill(&step_script(".github/workflows/ci.yaml", name)));

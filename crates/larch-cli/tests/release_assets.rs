@@ -6,15 +6,21 @@ use std::{
     process::Command,
 };
 
+use assert_cmd::Command as AssertCommand;
 use tempfile::TempDir;
 
-#[path = "support/release_asset_checks.rs"]
+#[path = "../../larch-adapters/tests/support/release_asset_checks.rs"]
 mod checks;
 
 use checks::{
-    SOURCE_COMMIT, TAG, TARGETS, VERSION, collect_args, fixture, larch, write_binary,
-    write_inputs, write_license,
+    SOURCE_COMMIT, TAG, TARGETS, VERSION, collect_args, fixture, write_binary, write_inputs,
+    write_license,
 };
+
+/// The program that these cases and the shared ones run.
+fn larch() -> AssertCommand {
+    AssertCommand::cargo_bin("larch").expect("larch binary")
+}
 
 #[test]
 fn package_matches_golden_bytes_and_is_deterministic() {
@@ -133,8 +139,10 @@ impl SignedRelease {
             fs::set_permissions(path, fs::Permissions::from_mode(0o755)).expect("chmod");
         };
         let binary = root.join("larch");
-        let identity =
-            format!(r#"{{"schema_version":1,"version":"{VERSION}","target":"{}"}}"#, TARGETS[0]);
+        let identity = format!(
+            r#"{{"schema_version":1,"version":"{VERSION}","target":"{}"}}"#,
+            TARGETS[0]
+        );
         script(
             &binary,
             &format!(
@@ -192,10 +200,9 @@ esac
 
     /// Run the bootstrap against attestations of these repositories.
     fn bootstrap(&self, published: &str, built: &str, arguments: &[&str]) -> std::process::Output {
-        let path = std::env::join_paths(
-            std::iter::once(self.root.join("bin"))
-                .chain(std::env::split_paths(&std::env::var_os("PATH").expect("PATH"))),
-        )
+        let path = std::env::join_paths(std::iter::once(self.root.join("bin")).chain(
+            std::env::split_paths(&std::env::var_os("PATH").expect("PATH")),
+        ))
         .expect("PATH");
         Command::new("/bin/bash")
             .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/larch.sh"))
@@ -230,7 +237,10 @@ fn the_bootstrap_installs_only_releases_of_the_trusted_repository() {
             assert_eq!(output.status.code(), Some(1), "{case}");
             let said = String::from_utf8_lossy(&output.stdout);
             assert!(!said.contains(VERSION), "{case}");
-            assert!(!String::from_utf8_lossy(&output.stderr).contains("unexpected"), "{case}");
+            assert!(
+                !String::from_utf8_lossy(&output.stderr).contains("unexpected"),
+                "{case}"
+            );
             assert!(!installed.exists(), "{case}");
         }
     }
@@ -243,9 +253,15 @@ fn the_bootstrap_installs_only_releases_of_the_trusted_repository() {
     assert!(!installed.exists(), "a preflight installs nothing");
     let install = release.bootstrap(NOW, NOW, &["--version"]);
     assert!(install.status.success(), "{install:?}");
-    assert_eq!(String::from_utf8_lossy(&install.stdout), format!("larch {VERSION}\n"));
+    assert_eq!(
+        String::from_utf8_lossy(&install.stdout),
+        format!("larch {VERSION}\n")
+    );
     assert!(installed.is_file());
-    assert!(!release.root.join("accounts").exists(), "the plugin isn't in Claude's cache");
+    assert!(
+        !release.root.join("accounts").exists(),
+        "the plugin isn't in Claude's cache"
+    );
 }
 
 /// The release before it makes the upgrade, and doesn't know this one's
@@ -266,7 +282,10 @@ fn an_installed_release_brings_the_account_launchers_up_to_date_once() {
         let trusted = "zhupanator/larch";
         let output = release.bootstrap(trusted, trusted, &["--version"]);
         assert!(output.status.success(), "{output:?}");
-        assert_eq!(String::from_utf8_lossy(&output.stdout), format!("larch {VERSION}\n"));
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            format!("larch {VERSION}\n")
+        );
     }
     let calls = fs::read_to_string(release.root.join("accounts")).expect("called");
     assert_eq!(calls, "accounts refresh-launchers\n");

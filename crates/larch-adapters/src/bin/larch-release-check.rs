@@ -5,7 +5,7 @@
 //! cache. This program needs neither larch's command line nor the clients of the
 //! object stores, so it is ready much sooner. It is never released.
 
-use std::{collections::BTreeMap, env, path::PathBuf, process::ExitCode, sync::Arc};
+use std::{collections::BTreeMap, env, ffi::OsString, path::PathBuf, process::ExitCode, sync::Arc};
 
 use larch_adapters::{
     NoopProcessObserver, TokioProcessRunner,
@@ -28,7 +28,10 @@ impl Options {
             let value = if FLAGS.contains(&name.as_str()) {
                 String::new()
             } else {
-                words.next().ok_or_else(|| format!("{name} has no value"))?
+                words
+                    .next()
+                    .filter(|value| !value.starts_with("--"))
+                    .ok_or_else(|| format!("{name} has no value"))?
             };
             if options.insert(name.clone(), value).is_some() {
                 return Err(format!("{name} is given twice"));
@@ -60,7 +63,10 @@ impl Options {
 }
 
 fn run() -> Result<ExitCode, String> {
-    let mut words = env::args().skip(1);
+    let words: Result<Vec<_>, _> = env::args_os().skip(1).map(OsString::into_string).collect();
+    let mut words = words
+        .map_err(|word| format!("not UTF-8: {}", word.display()))?
+        .into_iter();
     let command = [words.next(), words.next()]
         .map(Option::unwrap_or_default)
         .join(" ");

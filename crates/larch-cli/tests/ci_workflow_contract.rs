@@ -668,6 +668,10 @@ fn release_signing_compiles_its_own_unoptimized_tool_without_a_cache() {
             "--no-default-features --bin larch-release-check",
         ],
     );
+    let calls = |name: &str| step(&format!("larch-release-check\" release {name} \\\n"));
+    assert!(calls("asset-candidate").contains("--verify-checkout >> \"$GITHUB_OUTPUT\""));
+    assert!(calls("collect-assets").contains("--license \"$GITHUB_WORKSPACE/LICENSE\""));
+    assert!(calls("validate-assets").trim_end().ends_with("--verify-attestations"));
     // Without a `ref`, checkout uses the tag that the run was dispatched at.
     assert!(!step("actions/checkout@").contains("ref:"));
     assert!(!workflow.contains("actions/cache"));
@@ -2785,7 +2789,8 @@ fn main_from_nothing_checks_the_plain_larch_too() {
             "        run: make --keep-going -o build-larch-cli -o test-prompt-text test-harnesses\n",
             "        run: scripts/larch.sh generate check\n",
             "        run: scripts/larch.sh checks contains-pins --every-pin\n",
-            "        run: cargo check --locked --package larch-adapters --no-default-features --bin larch-release-check\n",
+            "          cargo build --locked --package larch-adapters --no-default-features --bin larch-release-check\n",
+            "            --tag \"v$version\" --source-commit \"$GITHUB_SHA\" --verify-checkout\n",
         ],
     );
     let generated = "        if: ${{ !cancelled() && steps.larch.outcome == 'success' && matrix.part == 'generated' }}\n";

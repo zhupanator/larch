@@ -309,10 +309,19 @@ fn validate_candidate(
     let root = repo_root
         .canonicalize()
         .map_err(|error| AssetError::new(format!("repo root is not readable: {error}")))?;
-    let plugin = object(
-        load_json(&root.join(".claude-plugin/plugin.json"))?,
-        "plugin manifest",
-    )?;
+    let manifest = root.join(".claude-plugin/plugin.json");
+    let plugin = object(load_json(&manifest)?, "plugin manifest")?;
+    // scripts/larch.sh refuses such a manifest, so no release may carry one.
+    let versions = fs::read_to_string(&manifest)
+        .map_err(|error| AssetError::new(format!("plugin manifest is not readable: {error}")))?
+        .lines()
+        .filter(|line| line.split('"').nth(1) == Some("version"))
+        .count();
+    if versions != 1 {
+        return Err(AssetError::new(
+            "plugin manifest must contain exactly one version string",
+        ));
+    }
     let plugin_version = string_field(&plugin, "version", "plugin manifest")?;
     let cargo_text = fs::read_to_string(root.join("Cargo.toml")).map_err(|error| {
         AssetError::new(format!(

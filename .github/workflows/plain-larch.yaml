@@ -66,8 +66,13 @@ jobs:
           retention-days: 1
       # The signing workflow builds it so. All else here builds larch-adapters with
       # every feature, so a fault would first show in a release.
-      - name: Check the release's checking program without the object stores
-        run: cargo check --locked --package larch-adapters --no-default-features --bin larch-release-check
+      - name: Build the release's checking program without the object stores and run it
+        run: |
+          set -euo pipefail
+          cargo build --locked --package larch-adapters --no-default-features --bin larch-release-check
+          version="$(jq -r .version .claude-plugin/plugin.json)"
+          target/debug/larch-release-check release asset-candidate --repo-root . \
+            --tag "v$version" --source-commit "$GITHUB_SHA" --verify-checkout
 
   checks:
     name: ${{ matrix.part }}

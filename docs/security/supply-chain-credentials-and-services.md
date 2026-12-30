@@ -798,7 +798,9 @@ through `scripts/larch.sh` with the validated `LARCH_BINARY` override. Its
 internal `--plugin-root` argument keeps upgrade state bound to the separately
 validated installed cache root. The `larch-runtime-entrypoint` rule rejects
 direct-binary release callers and any Python fallback in the launcher or the
-release asset workflow. `service-ownership` rejects a `gh` process in release or
+release asset workflow. That workflow may call the `larch-release-check` that it
+has just compiled, for its three checks alone; no launcher verifies it, since
+nothing but the tagged source goes into it. `service-ownership` rejects a `gh` process in release or
 upgrade code, `no-tracked-python-source` rejects the retired sources, and
 `command-registry` with the clean-install tests holds each release command to
 one owner and an installed case.

@@ -1,5 +1,6 @@
 //! What `larch` and `larch-release-check` must both accept and refuse. The tests of
-//! larch-cli and of larch-adapters each include this file.
+//! larch-cli and of larch-adapters each include this file, and `larch` of the module
+//! that does gives the program.
 
 use std::{
     fmt::Write as _,
@@ -8,9 +9,10 @@ use std::{
     process::Command,
 };
 
-use assert_cmd::Command as AssertCommand;
 use larch_adapters::release_assets::{PackageArguments, package};
 use tempfile::TempDir;
+
+use super::larch;
 
 pub const VERSION: &str = "1.2.3";
 pub const TAG: &str = "v1.2.3";
@@ -310,6 +312,79 @@ fn asset_candidate_rejects_malformed_metadata_and_identity_inputs() {
         .assert()
         .failure()
         .stderr(predicates::str::contains("source commit must be"));
+}
+
+/// scripts/larch.sh refuses to run with such a manifest.
+#[test]
+fn asset_candidate_wants_exactly_one_version_string() {
+    let root = TempDir::new().expect("temp");
+    fs::create_dir(root.path().join(".claude-plugin")).expect("plugin dir");
+    let cargo = "[workspace]\n[workspace.package]\nversion = \"1.2.3\"\n";
+    fs::write(root.path().join("Cargo.toml"), cargo).expect("cargo");
+    for (lines, accepted) in [
+        ("  \"version\": \"1.2.3\"\n", true),
+        (
+            "  \"version\": \"1.2.2\",\n  \"version\": \"1.2.3\"\n",
+            false,
+        ),
+        ("  \"a\": 1, \"version\": \"1.2.3\"\n", false),
+    ] {
+        let manifest = root.path().join(".claude-plugin/plugin.json");
+        fs::write(manifest, format!("{{\n{lines}}}\n")).expect("plugin");
+        let answer = larch()
+            .args(candidate_args(root.path(), TAG, SOURCE_COMMIT))
+            .assert();
+        if accepted {
+            answer.success();
+        } else {
+            answer
+                .failure()
+                .stderr(predicates::str::contains("exactly one version string"));
+        }
+    }
+}
+
+#[test]
+fn an_option_is_never_the_value_of_another() {
+    for (command, option, flag) in [
+        ("asset-candidate", "--source-commit", "--verify-checkout"),
+        ("validate-assets", "--license", "--verify-attestations"),
+    ] {
+        larch()
+            .args(["release", command, option, flag])
+            .assert()
+            .code(2)
+            .stderr(predicates::str::contains(option));
+    }
+}
+
+/// Asked for the attestations, it asks `gh` for its login first, which refuses here.
+#[test]
+fn a_valid_set_passes_and_its_attestations_are_looked_for_when_asked() {
+    let root = TempDir::new().expect("temp");
+    let (incoming, license) = package_all(root.path());
+    let output = root.path().join("release");
+    larch()
+        .args(collect_args(&incoming, &output, &license))
+        .assert()
+        .success();
+    let programs = root.path().join("programs");
+    fs::create_dir(&programs).expect("programs");
+    let gh = programs.join("gh");
+    fs::write(&gh, "#!/bin/sh\nexit 1\n").expect("gh");
+    make_executable(&gh);
+    let arguments = validate_args(&output, &license);
+    let validate = || {
+        let mut command = larch();
+        command.args(&arguments).env("PATH", &programs);
+        command
+    };
+    validate().assert().success();
+    validate()
+        .arg("--verify-attestations")
+        .assert()
+        .failure()
+        .stderr(predicates::str::contains("GitHub CLI"));
 }
 
 #[test]
@@ -643,14 +718,13 @@ pub fn write_binary(root: &Path, version: &str) -> PathBuf {
         format!("#!/bin/sh\n[ \"$1\" = --version ] || exit 2\nprintf 'larch {version}\\n'\n"),
     )
     .expect("binary");
-    let mut permissions = fs::metadata(&path).expect("meta").permissions();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        permissions.set_mode(0o755);
-    }
-    fs::set_permissions(&path, permissions).expect("chmod");
+    make_executable(&path);
     path
+}
+
+fn make_executable(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).expect("chmod");
 }
 
 pub fn collect_args(input: &Path, output: &Path, license: &Path) -> Vec<String> {
@@ -732,13 +806,4 @@ pub fn fixture(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../larch-cli/tests/fixtures")
         .join(name)
-}
-
-/// The program under test. Cargo names the checking program to the tests of its own
-/// package alone.
-pub fn larch() -> AssertCommand {
-    option_env!("CARGO_BIN_EXE_larch-release-check").map_or_else(
-        || AssertCommand::cargo_bin("larch").expect("larch binary"),
-        AssertCommand::new,
-    )
 }

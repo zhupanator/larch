@@ -2331,6 +2331,33 @@ fn main_starts_from_the_compile_state_of_an_earlier_commit_alone() {
     assert!(!kept("no date", Some("2026-12-30T06:15:56Z")));
 }
 
+/// The steps of a shard in `Main from nothing`, against those in `CI`.
+fn shard_steps_are_those_of_ci(steps: &str, ci: &str) {
+    // Nothing may stand between the archive and its tests.
+    let (_, rest) = steps
+        .split_once("      - uses: ./.github/actions/rust-test-programs\n")
+        .expect("programs");
+    assert_eq!(
+        rest,
+        "        timeout-minutes: 4\n        with:\n          programs: ${{ env.COVERAGE_PROGRAMS }}\n          fetched: ${{ steps.programs-again.outcome == 'success' && 'success' || steps.programs.outcome }}\n      - name: Run this shard's tests\n        uses: ./.github/actions/rust-test-shard"
+    );
+    // The steps are those of `CI` up to the tests, but for the toolchain:
+    // this run packs none.
+    let (ci, _) = ci
+        .split_once("      - uses: ./.github/actions/rust-coverage-counters\n")
+        .expect("counters");
+    assert_eq!(
+        steps.replace("*fetch", "*programs").replace("&fetch", "&programs"),
+        ci.trim_end()
+            .replace("*programs-2", "*programs")
+            .replace("&programs-2", "&programs")
+            .replace(
+                "rust-test-programs-@(${{ env.COVERAGE_PROGRAMS }}|toolchain)",
+                "rust-test-programs-${{ env.COVERAGE_PROGRAMS }}"
+            )
+    );
+}
+
 /// Beside `CI`, each merge starts a run that builds the tests without main's compile
 /// state and runs all of them. The next merge can't cancel it, and nothing in it
 /// may be left out or fail unseen.
@@ -2409,30 +2436,7 @@ fn each_merge_starts_a_run_of_all_tests_built_from_nothing() {
             "\n    name: rust-full {name} ${{{{ matrix.shard }}}}\n    needs: [{build}-programs]\n    runs-on: "
         )));
         if build == "unit" {
-            // Nothing may stand between the archive and its tests.
-            let (_, rest) = steps
-                .split_once("      - uses: ./.github/actions/rust-test-programs\n")
-                .expect("programs");
-            assert_eq!(
-                rest,
-                "        timeout-minutes: 4\n        with:\n          programs: ${{ env.COVERAGE_PROGRAMS }}\n          fetched: ${{ steps.programs-again.outcome == 'success' && 'success' || steps.programs.outcome }}\n      - name: Run this shard's tests\n        uses: ./.github/actions/rust-test-shard"
-            );
-            // The steps are those of `CI` up to the tests, but for the toolchain:
-            // this run packs none.
-            let ci = settings(&ci, "\n  rust-full-shards:").1;
-            let (ci, _) = ci
-                .split_once("      - uses: ./.github/actions/rust-coverage-counters\n")
-                .expect("counters");
-            assert_eq!(
-                steps.replace("*fetch", "*programs").replace("&fetch", "&programs"),
-                ci.trim_end()
-                    .replace("*programs-2", "*programs")
-                    .replace("&programs-2", "&programs")
-                    .replace(
-                        "rust-test-programs-@(${{ env.COVERAGE_PROGRAMS }}|toolchain)",
-                        "rust-test-programs-${{ env.COVERAGE_PROGRAMS }}"
-                    )
-            );
+            shard_steps_are_those_of_ci(&steps, &settings(&ci, "\n  rust-full-shards:").1);
         } else {
             assert_eq!(steps, "*shard-steps");
         }

@@ -15,7 +15,7 @@ use super::{
     looping::loop_dir,
     operator_answers::{hold_ledger, lift_begun, owed, reopen},
     origins::UNMATCHED,
-    read_file, real_path,
+    read_file, read_unchanged, real_path,
     steps::check_continuation_file,
     write_atomic,
 };
@@ -79,7 +79,7 @@ fn read(dir: &Path, name: &str) -> String {
 /// A key-tab-value file's pairs; lines of another form are skipped.
 #[must_use]
 pub fn read_pairs(path: &Path) -> BTreeMap<String, String> {
-    pairs_of(&fs::read_to_string(path).unwrap_or_default())
+    pairs_of(&read_unchanged(path).unwrap_or_default())
 }
 
 pub(super) fn pairs_of(text: &str) -> BTreeMap<String, String> {

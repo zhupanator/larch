@@ -249,9 +249,12 @@ impl ApprovalsLock {
         line: &str,
         holds: &dyn Fn(&str) -> bool,
     ) -> Result<Option<Self>, String> {
-        Ok(take_at(path, line, holds, 0)?.then(|| Self {
-            path: path.to_owned(),
-            line: line.to_owned(),
+        Ok(take_at(path, line, holds, 0)?.then(|| {
+            super::reread::forget();
+            Self {
+                path: path.to_owned(),
+                line: line.to_owned(),
+            }
         }))
     }
 
@@ -1096,8 +1099,8 @@ pub struct LiftState {
     pub host: String,
     pub project_id: u64,
     pub pr: u64,
-    /// The lifted MR's reference, such as `g/p!12`, which a later restore
-    /// reads and writes through.
+    /// The lifted MR's reference, such as `g/p!12`, as it was then. A later
+    /// restore finds the project by its id.
     #[serde(default)]
     pub change: String,
     pub head: String,

@@ -162,7 +162,7 @@ classes stay unpublished there, so CI downloads those inputs and Rust selection
 stays `full`. No pull-request artifact substitutes for a trusted producer.
 
 The `Main compile state` workflow saves rustc's incremental state of the three
-builds of test programs, one for each part and hour, under keys that hold the
+builds of test programs, one for each part and commit, under keys that hold the
 toolchain, the compiler settings and the dependencies. It runs for a push to
 `main` or a manual run on `main`, refuses every other ref, and has only
 `contents: read`. No workflow that a pull request runs saves a cache. The state

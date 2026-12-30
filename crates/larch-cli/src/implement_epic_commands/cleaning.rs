@@ -39,6 +39,7 @@ use larch_core::{
         handback::{Verdict, v2::parse_owner_v2},
         identity::step_prs,
         inputs, is_token,
+        reread::forget,
         table::{Step, StepState, is_sha, one_line, parse_list},
     },
 };
@@ -1260,7 +1261,10 @@ pub(super) fn hold_clones(run: &Run, step: &str, until: Option<Instant>) -> Held
             .map_err(|error| unheld(&error))?;
         loop {
             match HeldFile::try_lock(clones) {
-                Ok(held) => return Ok(held),
+                Ok(held) => {
+                    forget();
+                    return Ok(held);
+                }
                 Err((again, fs::TryLockError::WouldBlock)) if Instant::now() < last => {
                     clones = again;
                     std::thread::sleep(Duration::from_millis(100));

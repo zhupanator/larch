@@ -1493,9 +1493,11 @@ twice.
 A protocol-2 landing first recovers its project (#9774). Holding the project's
 landing lock, and before it trusts or changes anything there, it restores each
 state file of that host and numeric project id not marked restored, and of no
-other project. It writes only after the recorded MR's path is shown to belong
-to that host and id still, since a renamed project's old path can be given to
-another one. A state
+other project. It reads and writes the settings and auto-merges and posts its
+notes by that id, wherever the project was moved, and never by its path, which
+can be given to another one (#10222). A project that can't be read by its id has
+nothing written, and neither has one that a state file of another name records.
+A state
 directory, lock or state file it can't read, or a live process that holds the
 approvals lock, ends the landing with nothing changed; only a state directory
 that was never made counts as clean. An approvals lock is abandoned when its
@@ -1750,6 +1752,7 @@ A round's inputs (#9764), `inputs-<n>.md` and its additions, say what a round's 
 - **Carried copies.** A copy that no fetch has verified binds no call, is never posted, and gives way to the comment that counts.
 - **Before a call.** `review-cli` posts the record and the call's part on the step's first PR and reads them back, or no CLI starts. A different PR, order, head, diff base, source, target, merge commit or set of findings is refused, and so is an open PR whose target's tip the forge does not show. A retry of an answered call is held to the record's PRs before it posts anything, and what it posts goes to the first PR the record names.
 - **Whose PR.** A PR is the step's by the state table, an earlier `inputs-<n>.md` record of the step (never one quoted in another file), a head committed in a clone of the step, or a branch of its own project named for the step's issue and a description naming it. Neither the caller's word nor a description alone is enough.
+- **What a command reads again.** On a Mac, on APFS, a command gives the text it read before of a round's or a session's file, or of a few files of its run named in `reread.rs`, when `lstat` shows the same device, inode, size, and times of change (#10169). So it misses a change that alters none of these. It looks each time, and once it has taken a lock, other than that of a step's log, it reads each file from the disk again. Every other file is read in full each time, above all locks, writers' marks and `carried` lists.
 - **At the landing.** The gate reads the record again and blocks on another step's or other PRs' record, on answers whose heads are missing or disagree, on a merged slot that holds another merge or whose merge commit is not named, and on a PR whose merge base with its target, as the forge has it now, is not proven read. A merged lower PR proves nothing by the name of its branch: a branch still targeted must hold the head that merged, since anyone who can push may have reset it. A forge read that fails proves nothing.
 
 See [A round's inputs](../implement-epic.md#a-rounds-inputs).

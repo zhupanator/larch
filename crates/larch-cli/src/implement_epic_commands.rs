@@ -80,6 +80,7 @@ mod splitting;
 mod step_log;
 mod steps;
 mod unfinished;
+pub mod urgent;
 pub mod version;
 mod waitlist;
 pub mod watching;
@@ -1693,6 +1694,9 @@ pub struct LoopStartArgs {
     /// Protocol 2: start a limited run of at most this many steps (#9161).
     #[arg(long)]
     limit: Option<String>,
+    /// The checks of the loop's runs are urgent, from here on (#10413).
+    #[arg(long)]
+    asap: bool,
     /// The lifecycle context of the skill that invoked this one: under
     /// `/run-and-debug` the session reports larch's bugs as it works (#9915).
     #[arg(long)]

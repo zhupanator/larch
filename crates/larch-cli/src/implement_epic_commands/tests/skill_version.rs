@@ -304,6 +304,7 @@ mod skill_version_tests {
                 root,
                 workdir,
                 limit: None,
+                asap: false,
                 debugged: false,
             },
             None,

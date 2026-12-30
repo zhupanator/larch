@@ -56,45 +56,26 @@ fn the_stored_metadata_is_what_cargo_says() {
     );
 }
 
-/// Both commands that ask for it, where Cargo has an answer and where it has none.
+/// Clippy of the changed packages asks for it. Here Cargo has no answer.
 #[test]
-fn larch_reads_cargos_answer_and_tells_that_there_is_none() {
+fn larch_tells_that_cargo_has_no_answer() {
     let folder = RunFolder::new();
     let root = folder.path();
-    let commit = |name: &str, text: &str| {
+    let add = |name: &str, text: &str| {
         fs::create_dir_all(root.join(name).parent().expect("folder")).expect("folder");
         fs::write(root.join(name), text).expect(name);
-        git(root, &["add", "--all"]);
-        git(root, &["commit", "--quiet", "-m", name]);
-        git(root, &["rev-parse", "HEAD"])
     };
     git(root, &["init", "--quiet"]);
     let place = root.to_str().expect("text");
 
     let clippy = ["checks", "rust-clippy", "--repo-root", place];
     // However the folders above it look, Cargo finds this one.
-    commit("Cargo.toml", "no manifest\n");
-    commit("crates/x/src/lib.rs", "");
+    add("Cargo.toml", "no manifest\n");
+    add("crates/x/src/lib.rs", "");
+    git(root, &["add", "--all"]);
+    git(root, &["commit", "--quiet", "-m", "no manifest"]);
     let (code, _, errors) = larch(&[&clippy[..], &["crates/x/src/lib.rs"]].concat());
     assert_eq!(code, Some(1), "{errors}");
     let told = "RUST_CLIPPY_HOOK_RAN=false REASON=cargo-metadata-failed";
     assert!(errors.lines().any(|line| line == told), "{errors}");
-
-    write_cargo_workspace(root);
-    let base = commit("README.md", "A workspace.\n");
-    let head = commit("leaf/src/lib.rs", "pub fn value() -> u8 { 2 }\n");
-    let select = ["ci", "rust-select", "--event-name", "pull_request"];
-    let where_ = [
-        "--base-sha",
-        &base,
-        "--head-sha",
-        &head,
-        "--repo-root",
-        place,
-    ];
-    let (_, said, errors) = larch(&[&select[..], &where_].concat());
-    let selection: Value = serde_json::from_str(&said).expect("JSON");
-    assert_eq!(selection["mode"], "partial", "{said}{errors}");
-    let affected = serde_json::json!(["larch-cli", "leaf"]);
-    assert_eq!(selection["affected_packages"], affected, "{said}");
 }

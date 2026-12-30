@@ -836,7 +836,6 @@ runs:
       if: success() && steps.coverage-init.outputs.primary == 'true' && env.COVERAGE_RUN_BOOTSTRAP_INTEGRATION == 'true' && env.RUST_COVERAGE_EXECUTION_ROLE != 'candidates'
       env:
         LARCH_TEST_RUST_BINARY: ${{ github.workspace }}/target/llvm-cov-target/debug/larch
-        RUST_CI_MODE: full
       shell: bash
       run: |
         set -euo pipefail

@@ -1,7 +1,6 @@
 #[derive(Clone, Copy)]
 pub enum QuoteEscaping {
     Preserve,
-    Decimal,
     Hexadecimal,
 }
 
@@ -17,7 +16,6 @@ pub fn escape_html(value: &str, quote_escaping: QuoteEscaping) -> String {
             }
             '\'' => match quote_escaping {
                 QuoteEscaping::Preserve => escaped.push('\''),
-                QuoteEscaping::Decimal => escaped.push_str("&#39;"),
                 QuoteEscaping::Hexadecimal => escaped.push_str("&#x27;"),
             },
             _ => escaped.push(character),
@@ -32,10 +30,6 @@ mod tests {
 
     #[test]
     fn escapes_markup_and_optional_attribute_quotes() {
-        assert_eq!(
-            escape_html("<&>\"'", QuoteEscaping::Decimal),
-            "&lt;&amp;&gt;&quot;&#39;"
-        );
         assert_eq!(
             escape_html("<&>\"'", QuoteEscaping::Hexadecimal),
             "&lt;&amp;&gt;&quot;&#x27;"

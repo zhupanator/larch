@@ -161,8 +161,7 @@ coverage action. Both compile the checked-out `main` commit from an empty target
 directory, remove workspace products, and save the result. They run no test and
 read no artifact or cache from a pull request. They hold only `contents: read`.
 A coverage cache above its limit fails the job. The Cargo-input, coverage-tool, and `trusted-main-rust-policy`
-classes stay unpublished there, so CI downloads those inputs and Rust selection
-stays `full`. No pull-request artifact substitutes for a trusted producer.
+classes stay unpublished there, so CI downloads the first two. No pull-request artifact substitutes for a trusted producer.
 
 The `Main compile state` workflow saves rustc's incremental state of the three
 builds of test programs and of Clippy, one for each part and commit, under keys that hold the
@@ -290,12 +289,10 @@ cache. The jobs hold only `contents: read`.
 `rust-full-policy` is the only job that runs plugin validation. It also runs the
 bootstrap integration harness with the coverage-target executable after
 verifying that executable's checksum and version, and the single
-repository-policy scan. The selected `rust-partial` and `rust-skip` producers
-run the same bootstrap integration contract with their candidate-built or
-trusted-main executable. Every selected producer runs lifecycle start/finalize
-through `scripts/larch.sh`, proves profiles cannot escape into the temporary
-client repository, and runs the findings-classification contract before the
-required checks can pass.
+repository-policy scan. The harness runs lifecycle start/finalize
+through `scripts/larch.sh` and proves profiles cannot escape into the temporary
+client repository. The job also runs the findings-classification contract before
+the required checks can pass.
 
 The stable `rust-coverage` job first requires the builds, the complete matrix
 and the policy job to pass. It downloads the counters of this run by a fixed
@@ -305,14 +302,14 @@ line in the report fails it. The 88% line threshold is calculated from the
 report's `LF` and `LH` totals, and malformed totals fail closed. The job uploads
 the report under the legacy stable artifact and member names.
 
-On an exact Rust-policy miss, `rust-full-cache-candidates` of a successful full-mode merge-group
+On an exact Rust-policy miss, `rust-full-cache-candidates` of a successful merge-group
 run stages and verifies a policy-cache candidate after the coverage target has
 been pruned. No other job can stage or upload that candidate. It verifies
 the preserved integration artifact's regular-file shape,
 existing SHA-256, Rust-input digest, source SHA, and version before copying it,
 then proves the staged executable against that same checksum. Its internal
 provenance is the fixed `merge-group` label; pull requests, manual runs, and
-other full lanes cannot stage a publishable policy candidate. After generic
+other jobs cannot stage a publishable policy candidate. After generic
 candidate verification proves the final `main` SHA, the trusted publisher alone
 rewrites that one provenance field to `refs/heads/main` and rechecks the bundle.
 
@@ -325,25 +322,7 @@ policy job, which runs the plugin validation. Its exact key binds the runner OS
 and architecture plus tracked crate Rust sources (not generated target output),
 root and crate manifests, root or crate build scripts, lockfile, toolchain, and
 Cargo configuration. It has no restore-key fallback.
-For a pull request, the isolated base checkout's trusted cache-key action
-derives both the exact lookup key and the expected Rust-input digest. Candidate
-files cannot choose either value. CI then checks every expected member is a
-regular, non-symlink file; verifies the executable checksum; matches that base
-digest; requires `refs/heads/main` provenance; validates the recorded source
-SHA shape; and compares the executable's reported version. The selection job
-supplies the executable only to the trusted pull-request-base wrapper. A miss,
-corruption, unpublished base-input identity, or metadata mismatch produces a
-static `full` selection without compiling or executing pull-request code. The
-skip lane is the only consumer of an artifact handoff, so selection uploads the
-verified cache files only when `skip` is the effective mode. The skip lane
-repeats the same checks after that handoff.
-
-Skip enforcement is enabled only after its independent pull-request observation
-window records the required live evidence. Cache restoration and verification
-authorize only the trusted-base selection command and the existing verified
-handoff: an unavailable or invalid trusted main artifact leaves the proposed
-and effective mode `full`. Once enabled, the same cache checks are required at
-both the selection and handoff boundaries.
+The cache is made only with a merge queue, and no job reads it now.
 
 ### Release provenance and attestations
 

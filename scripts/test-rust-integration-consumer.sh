@@ -25,11 +25,6 @@ read_kv() {
 
 required_env LARCH_TEST_RUST_BINARY
 required_env LARCH_TEST_RUST_BINARY_SHA256
-required_env RUST_CI_MODE
-case "$RUST_CI_MODE" in
-    full|partial|skip) ;;
-    *) fail "RUST_CI_MODE must be full, partial, or skip" ;;
-esac
 
 BINARY=$LARCH_TEST_RUST_BINARY
 [ -f "$BINARY" ] || fail "selected Rust executable is not a regular file"
@@ -97,10 +92,8 @@ CONTEXT_FILE=$(read_kv "$START_ENV" CONTEXT_FILE)
 [ "$(read_kv "$FINAL_ENV" LIFECYCLE_TERMINALIZED)" = true ] \
     || fail "lifecycle finalize did not report terminalization"
 
-if [ "$RUST_CI_MODE" != partial ]; then
-    set -- "$PROFILE_DIR"/larch-rust-*.profraw
-    [ -f "$1" ] || fail "coverage-built Rust executable did not write a profile"
-fi
+set -- "$PROFILE_DIR"/larch-rust-*.profraw
+[ -f "$1" ] || fail "coverage-built Rust executable did not write a profile"
 if find "$CLIENT_REPO" -type f -name 'default_*.profraw' -print -quit | grep -q .; then
     fail "Rust coverage escaped into the client repository"
 fi

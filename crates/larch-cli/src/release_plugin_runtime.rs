@@ -43,7 +43,6 @@ const DIRECT_FILES: &[&str] = &[
     "docs/run-logs-required-files.tsv",
     "docs/run-logs.md",
     "docs/rust-async-runtime.md",
-    "docs/rust-ci-selection-observation.md",
     "docs/rust-testing.md",
     "docs/security/README.md",
     "docs/skills.md",
@@ -574,7 +573,6 @@ mod tests {
         assert!(paths.contains("docs/run-log-layout-migration-2026-07-24.md"));
         assert!(paths.contains("docs/run-log-old-prefix-cleanup-2026-12-01.md"));
         assert!(paths.contains("docs/rust-async-runtime.md"));
-        assert!(paths.contains("docs/rust-ci-selection-observation.md"));
         assert!(paths.contains("docs/rust-testing.md"));
         assert!(paths.contains("docs/security/README.md"));
         assert!(paths.contains("docs/security/workflow.md"));
@@ -956,7 +954,6 @@ mod tests {
                 "docs/dev-hook-audit.md",
                 "docs/progress-reporting.md",
                 "docs/rust-async-runtime.md",
-                "docs/rust-ci-selection-observation.md",
                 "docs/rust-testing.md",
             ],
         );
@@ -965,7 +962,7 @@ mod tests {
         assert_eq!(
             runtime_paths(&root),
             Err(
-                "plugin runtime projection inputs are missing: docs/ci-latency-evidence.md, docs/dev-hook-audit.md, docs/progress-reporting.md, docs/rust-async-runtime.md, docs/rust-ci-selection-observation.md, docs/rust-testing.md"
+                "plugin runtime projection inputs are missing: docs/ci-latency-evidence.md, docs/dev-hook-audit.md, docs/progress-reporting.md, docs/rust-async-runtime.md, docs/rust-testing.md"
                     .to_owned()
             )
         );

@@ -304,7 +304,7 @@ enum Domain {
     /// `/implement` checks-loop attribution reads.
     #[command(subcommand)]
     Checks(Later<ChecksCommand>),
-    /// Fail-closed Rust CI selection, history helpers, and main-cache candidates.
+    /// CI status and history helpers, and main-cache candidates.
     #[command(subcommand)]
     Ci(Later<CiCommand>),
     /// One session repairs a red default branch, and the others go on.

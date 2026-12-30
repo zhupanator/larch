@@ -465,7 +465,7 @@ fn instrumented(places: &Places) -> Vec<Step> {
             "bootstrap",
             "sum=\"$(shasum -a 256 \"$LARCH_BINARY\")\"
              LARCH_TEST_RUST_BINARY=\"$LARCH_BINARY\" LARCH_TEST_RUST_BINARY_SHA256=\"${sum%% *}\" \\
-                 RUST_CI_MODE=full bash scripts/test-rust-integration-consumer.sh
+                 bash scripts/test-rust-integration-consumer.sh
              through_make test-findings-classification",
         ),
         // `-o` leaves out the one harness of Rust tests. It would compile them

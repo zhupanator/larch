@@ -177,7 +177,7 @@ archive by its manifest.
   the first copy; only those with `@WORKSPACE@` are written for each test.
 - `make store-git` writes every archive with the installed `git`, and
   `make check-stored-git` compares them with new ones. CI runs the check in
-  the first of the `rust-full-other-shards`, for pull requests in full mode and
+  the first of the `rust-full-other-shards`, for pull requests and
   after each merge. No test runs either.
 - `test_data/git/changes/` also holds `answers.txt`: what `git` answered about
   its commits, merge bases, merges and conflicts when it was stored. A test of
@@ -328,7 +328,7 @@ in process:
   differs, is missing or is no longer asked for fails, and so do two answers to
   one request. CI collects the answers in the three parts of
   `rust-full-whole-run-git` and compares them all in `rust-coverage`, for pull
-  requests and after each merge, and in `rust-partial`. How
+  requests and after each merge. How
   git packs and compresses objects depends on its version, so objects are
   compared by their names and contents.
 - The lines are sorted by their keys. After a merge conflict in the file, keep
@@ -751,31 +751,24 @@ Don't use a debug build of larch for work that must outlast a crash of the Mac.
 Coverage is CI-only. The required Rust jobs currently divide ownership as
 follows:
 
-- `rust-lint` runs format and Clippy with dev/test debug output disabled. In full
-  mode a pull request starts from main's compile state, and every event checks
-  once more from nothing when a check fails; that result counts. Partial mode
-  checks the selected packages once, without a state.
+- `rust-lint` runs format and Clippy with dev/test debug output disabled. A pull
+  request starts from main's compile state, and every event checks once more from
+  nothing when a check fails; that result counts.
 - `rust-deny` runs the locked all-feature dependency policy in parallel.
 - Three jobs, `rust-full-unit-programs`, `rust-full-integration-programs` and
   `rust-full-other-programs`, build the coverage-instrumented test programs:
   the unit tests of `larch-cli`, its integration tests with `larch` itself, and
   the other crates. They run on machines of their own, since rustc works on one
-  crate with little more than one core, and start before the selection has
-  decided. Each uploads a nextest archive for the jobs of its own run. In
-  every mode `contains-pins`, `agent-sync` and `test-harnesses` run `larch` from
-  them. In partial and skip mode no shard of the tests runs, but the required
-  checks still ask for the success of the builds.
+  crate with little more than one core. Each uploads a nextest archive for the
+  jobs of its own run. `contains-pins`, `agent-sync` and `test-harnesses` run
+  `larch` from them too.
 - The three matrices of shards, `rust-full-policy`, `rust-full-whole-run-git`,
-  `rust-full-report-programs` and `rust-full-doctests` are the other full-mode producers; `rust-partial` and
-  `rust-skip` are the mutually exclusive alternatives. `rust-coverage` is the
-  stable required aggregate and full-mode coverage gate. Under `if: always()`,
-  it validates the selected mode and the results of the jobs that add to the
-  coverage, then passes only when they succeed and the alternatives are skipped.
-  `rust-gate` independently validates `rust-lint`, `rust-deny`, and all
+  `rust-full-report-programs` and `rust-full-doctests` are the other producers.
+  `rust-coverage` is the stable required aggregate and coverage gate. Under
+  `if: always()`, it passes only when every producer succeeded.
+  `rust-gate` independently requires `rust-lint`, `rust-deny`, and all
   producers, without waiting for `rust-coverage`. Both checks are required, so a
-  red producer or too low a coverage blocks the merge. The selected producer
-  also runs the bootstrap integration consumer before `rust-coverage` reports
-  success.
+  red or skipped producer or too low a coverage blocks the merge.
 - Three matrices own the full locked-workspace test coverage, one for each build,
   so that its tests start as soon as it is there: `rust-full-shards` for the unit
   tests of `larch-cli`, `rust-full-integration-shards` and
@@ -817,23 +810,8 @@ follows:
   directory for that. The publisher asks for its success, and may promote a
   candidate only after its SHA becomes the current `main` SHA, then rewrites and
   revalidates its `refs/heads/main` provenance.
-  The composed full mode is the only path that enforces full-workspace
-  coverage. The
-  `merge_group` `checks_requested` trigger runs the same full, read-only path
-  for a merge-queue candidate. Manual dispatches and merge-queue runs use the
-  full shard and policy path, and so does a push to `main`, which also runs the
-  trusted cache publication. Pull requests use that full path when selection is `full` or
-  selection cannot prove a narrower path.
-- `rust-partial` and `rust-skip` may be the selected producer only for pull
-  requests. `rust-partial` runs the selector-proven package closure without a
-  misleading full-workspace coverage threshold. `rust-skip` runs no
-  pull-request Rust binary; it validates and uses the exact trusted-main policy
-  executable instead. Both producers retain repository policy, plugin
-  projection validation, and direct bootstrap integration. Full, partial, and
-  skip each run `scripts/test-rust-integration-consumer.sh` with the selected
-  executable and then run the findings-classification contract. The harness
-  requires an explicit mode and rejects default profile files in the temporary
-  client repository.
+  Pull requests, merge-queue runs, manual dispatches and a push to `main` all
+  take this path. A push to `main` also runs the trusted cache publication.
 - All coverage phases write to `larch-%4m.profraw`: the processes of one
   executable share four files and merge their counters into them under a lock.
   Each shard then merges its files into one, and `rust-coverage` merges those.
@@ -1010,132 +988,6 @@ the stable findings, warnings, and name-sorted timing rows. A priority change
 requires current-tree and triggering-fixture output equivalence plus comparable
 full-policy timing evidence.
 
-### Pull-request Rust selection
-
-`rust-selection` runs only for pull requests. The checkout action supplies the
-tested merge candidate with its history to a depth of 100, and a second checkout
-action supplies the pull-request base in an isolated directory. The trusted base copy of the
-cache-key action derives both the exact `trusted-main-rust-policy` key and its
-Rust-input digest from that isolated base, never from candidate files. The job
-restores and validates that exact entry, then invokes `ci rust-select` through
-the base's `scripts/larch.sh` wrapper with the validated executable. The base
-checkout therefore owns the command surface and expected content identity,
-while the candidate remains diff data. The typed command proves the base and
-candidate commit identities and ancestry before it reads that diff.
-
-A missing trusted checkout, empty base-input digest, cache miss, invalid
-executable, malformed identity, unavailable history proof, or command failure
-selects `full`. A candidate Rust-input change does not invent a cache key that
-only the unmerged candidate could publish; the trusted-base classifier decides
-whether that change is a global or package-scoped input. A new or unpublished
-trusted-base Rust-input identity still misses safely. The first pull request
-carrying a new selector command can likewise fall back when its base predates
-that command. Selection never compiles or executes pull-request code.
-
-The selector inspects the candidate checkout only as data. A pull request
-cannot change selector code and use that change to choose a narrower path;
-changes to the selector, CI workflow, coverage action, or its redaction and
-workspace-metadata dependencies are global inputs and run `full`.
-
-The selector verifies both commits, the candidate checkout, and base ancestry
-before it reads the diff. An unavailable history proof, missing commit,
-non-ancestor base, empty or malformed diff, unsupported status, metadata parse
-failure, unknown path, unsupported workspace shape, or internal error selects
-`full`. It emits one redacted deterministic JSON result as the
-`rust-ci-selection` artifact and renders a concise step summary. Every dynamic
-field crosses the Rust core redaction boundary and a residual-secret rescan; a
-scrub failure emits a static `full` result with no changed-path data. The
-summary HTML-escapes the redacted data. The artifact preserves the classifier's
-`mode` as `proposed_mode` and records the lane's `effective_mode`, reason,
-`rollout_state`, and `observation_only` value after trusted-cache validation
-and any `full-rust-ci` override; the summary shows both proposed and effective
-execution decisions.
-
-`RUST_CI_PARTIAL_ENFORCEMENT` and `RUST_CI_SKIP_ENFORCEMENT` are `true` after
-their recorded independent pull-request windows had successful full backstops
-and zero false-safe results. A proposed non-full mode executes only when
-trusted-main policy verification succeeds; a cache miss or verification
-failure remains `full`.
-
-The workflow enforces these modes after both live observation windows completed:
-
-- `full` runs format, full Clippy, dependency policy, full coverage, doctests,
-  repository policy, plugin projection validation, and the Linux artifact for
-  bootstrap integration tests. Manual dispatches and merge-queue runs always take
-  this path. A push to `main` runs [everything once more](#after-each-merge)
-  in jobs of its own.
-- `partial` accepts only Rust-source changes whose Cargo-metadata package
-  closure is a strict subset of the workspace and contains `larch-cli`. The
-  closure includes every transitive normal, build, and dev reverse dependency edge,
-  has deterministic ordering, and every changed path must belong to exactly one
-  Cargo target source root. `rust-lint` runs workspace format plus selected
-  locked all-feature Clippy. `rust-partial` runs selected locked all-feature
-  tests and applicable library doctests, builds the candidate `larch` binary,
-  runs repository policy and plugin projection validation with it, and uploads
-  it for bootstrap integration. It does not claim or enforce the full-workspace
-  coverage threshold. Dependency policy is skipped only because manifests,
-  lockfile, Cargo configuration, and deny inputs are all global `full` inputs.
-- `skip` accepts only supplementary paths with explicit owners: root
-  documentation/configuration files, and the Markdown below `docs/` (except
-  `docs/stall-recovery-report.md`, which tests copy). Tests read the skills, the
-  agents and their scripts, and `make validate` leaves the slowest of these tests to
-  GitHub, so a change of one of those is `full`. The selector records every applicable owner. The normal lint,
-  agent, and generated-plugin checks still validate their owned content. Rust
-  repository policy and plugin generation run through a verified
-  trusted-main executable; bootstrap integration receives that same verified
-  executable. No pull-request Rust binary runs in this path. The `rust-skip`
-  job's elapsed duration is the selected execution-path measurement;
-  `rust-coverage` and `rust-gate` prove required status coverage but do not
-  replace that duration.
-
-For `skip`, the trusted main publisher promotes an immutable
-`trusted-main-rust-policy` cache entry only from a successful merge-group
-full-mode artifact whose SHA exactly became `main`. Its key and metadata bind
-the Linux binary to tracked crate Rust sources (never generated target output),
-root and crate manifests, root or crate build scripts, lockfile, toolchain,
-and `.cargo/` inputs. The cache has no broad fallback. For pull requests, both
-the lookup key and expected input digest come from the isolated trusted base;
-candidate Rust files cannot choose either value. The selection job verifies
-regular-file shape, content checksum, input identity,
-`refs/heads/main` provenance, source-SHA shape, and executable version before
-it permits an enforced `skip` or uses the executable to calculate any non-full
-proposal. The selection job uploads the verified handoff only when `skip`
-is the effective mode. The `rust-skip` job verifies the downloaded files again.
-Full and partial decisions do not pay for that artifact transfer. A cache miss
-or any validation failure selects `full` before another lane can rely on it.
-
-`Cargo.lock`, any Cargo manifest, `rust-toolchain.toml`, `.cargo/`, build
-scripts, Makefiles, `clippy.toml`, `deny.toml`, Rust CI/profile files, selector machinery,
-and the `skills/implement-epic` files larch-core compiles in (`prices.tsv`,
-`reviewers.tsv`, `SKILL.md`, and `references/*.md`) are global inputs and always
-select `full`. `rust-coverage` remains the stable
-required status: it accepts either all successful full-mode producers or one
-successful alternative (`rust-partial` or `rust-skip`), with every unselected
-producer skipped. The three builds must succeed in every mode. An unavailable selector defaults to `full`, and the
-aggregate passes only when that full path succeeds. The
-merge group is the per-merge full-run backstop; manual dispatch provides a
-full rerun. To force the full
-path while debugging a pull request, apply the `full-rust-ci` label; label and
-unlabel events rerun CI, and that label can only narrow toward the safer
-`full` mode.
-
-Promotion is intentionally manual and class-specific. Keep an unproven class's
-enforcement value `false` until the live record has at least three independent
-pull requests with proposed non-full decisions, every retained full backstop is
-successful, and that class has no false-safe result. A reviewed workflow change
-may then set only that proven class to `true`; a selector result, cache result,
-label, or pull-request-controlled input can never flip the value. The promoting
-change is global and therefore cannot supply its own selected-path timing; the
-next eligible pull request must record it against the comparable full control.
-The other class remains in observation until its evidence meets the same rule.
-
-The independent historical classifier replays are recorded in
-[`rust-ci-selection-observation.md`](rust-ci-selection-observation.md). They
-show useful decisions and successful historical full backstops, but do not
-substitute for live selected-path results. Future changes to a selector,
-ownership rule, policy-binary identity, or cache schema start fresh classifier
-and live selected-path comparisons rather than inheriting this record.
-
 ### Coverage-profile measurement contract
 
 A profile comparison uses the same commit, `ubuntu-24.04` runner, pinned
@@ -1160,7 +1012,7 @@ A manual dispatch with `rust_phase_overlap_benchmark=true` runs the
 three `parallel` candidate samples at one commit on `ubuntu-24.04`. Every cell
 uses the same pinned coverage tools, dependency-cache policy, test profile,
 `NEXTEST_TEST_THREADS=16`, and 88.000% line threshold. The matrix is
-observational and cannot mutate the protected full-mode producers. A reviewed
+observational and cannot mutate the protected `rust-full-*` producers. A reviewed
 workflow change is required to promote a proven phase mode.
 
 After compilation and the required doctests, the candidate starts nextest and
@@ -1317,7 +1169,7 @@ A final production claim needs three comparable warm full-path successful
 `push` runs on `refs/heads/main` after the relevant repair. Record each run's
 direct URL and the results for every `rust-full shard N` cell, `rust-full
 policy`, `rust-coverage`, `rust-gate`, and
-the selected producer's bootstrap integration step.
+the bootstrap integration step of `rust-full policy`.
 For every sample, link each build's coverage-timing TSV and the LCOV artifact. Record each job duration, cache hit
 or miss, restored bytes and restore time, compile time, cache-save outcome and
 time, and end-to-end time. Keep warm exact hits separate from cold or miss

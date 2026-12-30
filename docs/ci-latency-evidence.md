@@ -212,6 +212,8 @@ The following six successful `push` runs were the recent warm full-path regressi
 
 ## Pull-request selector evidence
 
+This is a record of August 2026. The selector is gone since December 2026. In this repository it always chose all tests, and every pull request runs them.
+
 Selector evidence includes a full control, an eligible partial classification, and an enforced safe skip. It is not mixed into main-ref or production-push medians.
 
 | Class | Run | Selector observation | Raw execution result | Queue / trigger / active / runner | Final job |

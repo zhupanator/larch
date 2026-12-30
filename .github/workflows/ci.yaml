@@ -1039,8 +1039,12 @@ jobs:
           python-version: "3.11"
       - name: Start to install pre-commit for relevant-checks coverage
         run: |
-          nohup bash -c 'python -m pip install pre-commit; echo "$?" > "$1.part"; mv "$1.part" "$1"' \
-            pre-commit "$RUNNER_TEMP/pre-commit.status" > "$RUNNER_TEMP/pre-commit.log" 2>&1 < /dev/null &
+          (
+            status=0
+            python -m pip install pre-commit || status=$?
+            printf '%s\n' "$status" > "$RUNNER_TEMP/pre-commit.part"
+            mv "$RUNNER_TEMP/pre-commit.part" "$RUNNER_TEMP/pre-commit.status"
+          ) > "$RUNNER_TEMP/pre-commit.log" 2>&1 < /dev/null &
       # One fetch in 150 took 212 s, where 15 are usual. After a minute the action
       # below fetches again, without a limit.
       - name: Fetch the Rust test programs of this run
@@ -1063,7 +1067,7 @@ jobs:
             [ ! -e "$RUNNER_TEMP/pre-commit.status" ] || break
             sleep 0.1
           done
-          test "$(cat "$RUNNER_TEMP/pre-commit.status")" = 0 || { cat "$RUNNER_TEMP/pre-commit.log"; exit 1; }
+          [ "$(cat "$RUNNER_TEMP/pre-commit.status")" = 0 ] || { cat "$RUNNER_TEMP/pre-commit.log"; exit 1; }
           target="$GITHUB_WORKSPACE/target/llvm-cov-target"
           # With %4m the processes of one executable share four files and merge
           # their counters into them under a lock.

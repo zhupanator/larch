@@ -705,7 +705,7 @@ follows:
   decided. Each uploads a nextest archive for the jobs of its own run. In
   partial and skip mode nothing uses them, but the required checks still ask
   for their success.
-- `rust-full-shards`, `rust-full-policy`, `rust-full-whole-run-git` and
+- The three matrices of shards, `rust-full-policy`, `rust-full-whole-run-git` and
   `rust-full-doctests` are the other full-mode producers; `rust-partial` and
   `rust-skip` are the mutually exclusive alternatives. `rust-coverage` is the
   stable required aggregate and full-mode coverage gate. Under `if: always()`,
@@ -716,13 +716,16 @@ follows:
   red producer or too low a coverage blocks the merge. The selected producer
   also runs the bootstrap integration consumer before `rust-coverage` reports
   success.
-- The `rust-full-shards` matrix owns the full locked-workspace test coverage.
-  Its cells compile nothing. They fetch the three archives with a limit of one
-  minute, and once more without a limit if that is not enough. The action `rust-test-programs` checks the commit
-  and checksums of the three archives, unpacks them, and joins their lists of
-  test programs. It fails when a target of the workspace that has tests is in no
-  archive or in two. Each cell then runs `--partition hash:N/16` of all tests
-  and uploads its coverage counters. `rust-full-doctests` compiles and runs the
+- Three matrices own the full locked-workspace test coverage, one for each build,
+  so that its tests start as soon as it is there: `rust-full-shards` for the unit
+  tests of `larch-cli`, `rust-full-integration-shards` and
+  `rust-full-other-shards`. Their cells compile nothing. They fetch the archive
+  of their build with a limit of one minute, and once more without a limit if
+  that is not enough. The action `rust-test-programs` checks its commit and
+  checksums. Each cell then runs one `--partition hash:N/COUNT` of the archive's
+  tests and uploads its coverage counters. In `rust-coverage` the same action
+  joins the three archives, and fails when a target of the workspace that has
+  tests is in no archive or in two. `rust-full-doctests` compiles and runs the
   doctests. `rust-full-policy` needs `larch` alone, so it starts before the
   cells. It runs the single `larch lint all` scan, plugin projection validation
   and the bootstrap integration checks, and uploads its counters and per-rule
@@ -826,7 +829,8 @@ The production matrix uses 16 hash partitions. This is a measured tradeoff,
 not a claim that hash partitioning balances test runtime exactly. The shards
 compile nothing: they run the programs of the three builds, so one more shard
 costs its setup, not one more build. The policy job runs in parallel with them.
-A resize changes only the test matrix; `rust-coverage` expects the counters of
+A resize changes only the matrix of the unit tests, which are about half of the
+time of all tests; `rust-coverage` expects the counters of
 the policy job in addition to those of the configured shard count.
 
 The next measurement is from the time when every shard compiled the workspace.

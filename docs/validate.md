@@ -62,6 +62,16 @@ mistake in `deny.toml` are failures of the code.
 | `--measure` | Run in full whatever receipt there is, and share the run with nobody. |
 | `--threads N` | Give all test programs together `N` places in place of 20. The three longest run `N` tests at a time each, and 8 at most, the others half as many. All together can run more than `N`. |
 
+## Why a quick run is not enough before a push
+
+- It has no policy scan, no shell harnesses, no coverage and no check of the dependencies.
+  CI would find most of these faults only after the push.
+- It scans for no secrets. `make validate` does so before the commits are public.
+
+A review need not wait for the validation. Start both on the same commit, where the reviewers
+can read it in a local clone. The review holds for the pushed head only if that is the same
+commit.
+
 ## What it checks
 
 Each step starts as soon as the steps it needs have passed, so most of them run

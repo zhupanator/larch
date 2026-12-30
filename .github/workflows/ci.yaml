@@ -684,6 +684,8 @@ jobs:
       PARTIAL_PACKAGES_JSON: ${{ needs.rust-selection.outputs.partial_packages || '[]' }}
       RUST_CI_MODE: ${{ github.event_name == 'pull_request' && needs.rust-selection.result == 'success' && needs.rust-selection.outputs.mode || 'full' }}
     steps:
+      # Linux otherwise makes tar wait for the disk while it unpacks the caches.
+      - run: sudo sysctl vm.dirty_ratio=80 vm.dirty_background_ratio=60
       - uses: actions/checkout@v6
         with:
           persist-credentials: false

@@ -686,7 +686,10 @@ jobs:
       RUST_CI_MODE: ${{ github.event_name == 'pull_request' && needs.rust-selection.result == 'success' && needs.rust-selection.outputs.mode || 'full' }}
     steps:
       # Linux otherwise makes tar wait for the disk while it unpacks the caches.
-      - run: sudo sysctl vm.dirty_ratio=80 vm.dirty_background_ratio=60
+      - name: Let files be written to the disk later
+        run: |
+          sudo sysctl vm.dirty_ratio=80 vm.dirty_background_ratio=60 \
+            || printf '::warning::the settings for writing to the disk stay as they are; the check takes longer\n'
       - uses: actions/checkout@v6
         with:
           persist-credentials: false

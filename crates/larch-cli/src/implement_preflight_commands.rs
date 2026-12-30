@@ -1684,11 +1684,12 @@ mod tests {
             "name": "CI",
             "run_attempt": 1,
         }]});
-        service([IssueServiceExchange::any_json(
-            200,
-            serde_json::to_vec(&runs).expect("runs body"),
-        )
-        .expect("runs response")])
+        // The workflow beside `CI` has no run.
+        let others = json!({"total_count": 0, "workflow_runs": []});
+        service([runs, others].map(|runs| {
+            let body = serde_json::to_vec(&runs).expect("runs body");
+            IssueServiceExchange::any_json(200, body).expect("runs response")
+        }))
     }
 
     #[test]
@@ -1955,6 +1956,8 @@ mod tests {
             .expect("issue response"),
             IssueServiceExchange::any_json(200, br#"{"workflow_runs":[]}"#.to_vec())
                 .expect("runs response"),
+            IssueServiceExchange::any_json(200, br#"{"workflow_runs":[]}"#.to_vec())
+                .expect("runs response"),
         ]);
 
         let code = with_test_github_service(github, || run(&request(&tmpdir, false)));
@@ -2034,10 +2037,10 @@ mod tests {
                 );
             }
             if expected == ExitCode::SUCCESS {
-                exchanges.push(
+                exchanges.extend([(), ()].map(|()| {
                     IssueServiceExchange::any_json(200, br#"{"workflow_runs":[]}"#.to_vec())
-                        .expect("runs response"),
-                );
+                        .expect("runs response")
+                }));
             }
             let (github, server) = service(exchanges);
 

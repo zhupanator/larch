@@ -149,6 +149,7 @@ mod tests {
             began: 7,
             in_repair: false,
             merge_commits: Vec::new(),
+            workflows: std::collections::BTreeMap::new(),
         }
     }
 

@@ -872,8 +872,7 @@ policy nor for secrets.
 
 - No merge and no check waits for it.
 - By the rule of this repository, a red one makes `main` red until a later one is
-  green. No program checks that yet: `larch ci main-health` reads `CI` alone, so
-  look at both runs.
+  green. `larch ci main-health` and `larch red-main` read both workflows.
 - Each commit has a run of its own, and the next merge cancels none.
 - A shard with failed tests uploads `failed-tests-<shard>` here too.
 - To see that it finds a fault, start it by hand on a branch that has one.
@@ -901,7 +900,12 @@ state by `main-compile-state.yaml`.
   its name.
 
 The jobs of `CI` belong to one run, so `larch ci main-health` reads their result as
-that of any push run of `CI`. What installed versions do with it:
+that of any push run of `CI`. It reads the push runs of `Main from nothing` too,
+where a repository has that workflow, and so does `larch red-main`. Its newest
+run with a result decides: `main` is red from a failed run until a later one
+succeeds. A run that is under way or missing holds nothing up. The list of these
+workflows is `WORKFLOWS` in `crates/larch-core/src/red_main.rs`. What installed
+versions do with it:
 
 - `/implement --merge` waits up to 600 s for the run of the newest commit on
   `main` before it merges, and for the run of its own merge commit after that. A

@@ -1,10 +1,12 @@
 #[cfg(test)]
 mod land_tests {
-    use super::super::{Checks, LandForge, Landing, Look, Merge, Own, change_own, give_up, land};
+    use super::super::{
+        Agreed, Checks, LandForge, Landing, Look, Merge, Own, change_own, give_up, land,
+    };
     use crate::{
         implement_epic::forge::RunFuture,
         red_main::{
-            claim::{Me, Repair},
+            claim::{Change, Me, Repair},
             enter::{
                 ChangeNow, Entry,
                 tests::enter_tests::{Fake, Session, block_on, commit, done, session},
@@ -21,7 +23,7 @@ mod land_tests {
     }
 
     impl LandForge for Pull {
-        fn look(&self, _: u64) -> RunFuture<'_, Look> {
+        fn look(&self, _: u64, _: bool) -> RunFuture<'_, Look> {
             done(self.look.lock().expect("a look").clone())
         }
 
@@ -70,7 +72,14 @@ mod land_tests {
             token: me.token,
             now: me.now,
         };
-        block_on(land(fake, pull, own, 7, &commit(70), me.may_merge)).expect("an answer")
+        let generation = fake.claim().map_or(0, |claim| claim.generation);
+        let head = &commit(70);
+        let agreed = Agreed {
+            number: 7,
+            head,
+            generation,
+        };
+        block_on(land(fake, pull, own, agreed, me.may_merge)).expect("an answer")
     }
 
     fn done_as(number: u64) -> Merge {
@@ -101,7 +110,8 @@ mod land_tests {
         let spoils: [Spoil; 7] = [
             |look| look.now = ChangeNow::Open { head: commit(71) },
             |look| look.now = ChangeNow::Closed,
-            |look| "larch/another-1".clone_into(&mut look.branch),
+            // A branch of the same generation, but another incident's.
+            |look| "larch/red-main-0123456789ab-1".clone_into(&mut look.branch),
             |look| look.is_ours = false,
             |look| look.is_draft = true,
             |look| look.obstacle = Some("a conflict".to_owned()),
@@ -189,6 +199,52 @@ mod land_tests {
             Landing::Merged { commit: commit(3) }
         );
         assert_eq!(pull.merges(), 1);
+    }
+
+    #[test]
+    fn a_change_that_left_the_queue_is_not_put_into_it_again_and_again() {
+        let a = session("a");
+        let (fake, pull) = repair(&a, Merge::Asked);
+        assert!(matches!(step(&fake, &pull, &a.at(1)), Landing::Waiting(_)));
+        assert!(matches!(step(&fake, &pull, &a.at(2)), Landing::Ready(_)));
+        assert_eq!(pull.merges(), 1);
+    }
+
+    #[test]
+    fn an_agreement_from_before_somebody_else_had_the_claim_counts_no_more() {
+        let a = session("a");
+        let (fake, pull) = repair(&a, done_as(3));
+        let own = Own {
+            token: &a.token,
+            now: 1,
+        };
+        let agreed = Agreed {
+            number: 7,
+            head: &commit(70),
+            generation: fake.claim().expect("a claim").generation,
+        };
+        fake.change_claim(|claim| claim.generation += 2);
+        let landing = block_on(land(&fake, &pull, own, agreed, true));
+        assert!(matches!(landing, Ok(Landing::Unfit(_))), "{landing:?}");
+        assert_eq!(pull.merges(), 0);
+    }
+
+    #[test]
+    fn a_claim_that_names_one_pull_request_is_for_no_other() {
+        let a = session("a");
+        let (fake, pull) = repair(&a, done_as(3));
+        fake.change_claim(|claim| {
+            claim.repair = Repair::Waiting {
+                change: Change {
+                    number: 8,
+                    head: commit(70),
+                    generation: claim.generation,
+                },
+                taken: true,
+            };
+        });
+        assert!(matches!(step(&fake, &pull, &a.at(1)), Landing::Unfit(_)));
+        assert_eq!(pull.merges(), 0);
     }
 
     #[test]

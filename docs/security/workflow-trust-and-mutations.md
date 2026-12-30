@@ -1056,9 +1056,10 @@ wins.
 - `larch red-main land` merges a repair only while its session has the claim, with
   the run's own right to merge, and only at the head that a reviewer agreed to. It
   asks GitHub each time that the pull request is open, no draft, on this repair's
-  branch in this repository, goes to the default branch, and has no failed or
-  unfinished check. GitHub then merges that head or nothing. It never uses a right
-  to bypass the rules.
+  branch in this repository, goes to the default branch, and has no failed check
+  and no unfinished one that the branch may require. GitHub then merges that head
+  or nothing. It asks for no merge while a review is owed or GitHub calls the pull
+  request blocked, because an administrator's login would bypass the rule.
 - That agreement comes from `larch red-main review`, which starts one external
   reviewer without the right to write, and it stays in a private file of the
   session. An agreement in the claim or on GitHub counts for nothing, so whoever

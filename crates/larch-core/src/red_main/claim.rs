@@ -228,6 +228,13 @@ impl Failure {
 }
 
 impl Incident {
+    /// The branch of the repair that begins with this incident. No other repair
+    /// has this name.
+    #[must_use]
+    pub fn branch(&self, generation: u32) -> String {
+        format!("larch/red-main-{}-{generation}", &self.id[..12])
+    }
+
     fn meets(&self, failure: &Failure) -> bool {
         self.failures.iter().any(|own| own.meets(failure))
     }

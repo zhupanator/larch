@@ -9,6 +9,7 @@ use larch_core::{
             RunFuture,
         },
         landing::{MergeCall, settle_merge},
+        timeline::is_full_sha,
     },
     red_main::{
         enter::ChangeNow,
@@ -17,11 +18,11 @@ use larch_core::{
 };
 
 impl GitHubRepair<'_> {
-    async fn read_look(&self, number: u64) -> Result<Look, Failure> {
+    async fn read_look(&self, number: u64, needs_checks: bool) -> Result<Look, Failure> {
         let name = self.issue_name(number);
         let default_branch = self.forge.settings(self.project).await?.default_branch;
         let change = self.forge.read_change(&name).await?;
-        let is_open = change.state == ChangeState::Open;
+        let is_open = needs_checks && change.state == ChangeState::Open;
         let is_queued = is_open && change.queue && self.forge.queued(&name).await?;
         let checks = if is_open {
             checks_of(self.forge.gating_ci(&name, &change.head).await?)
@@ -33,7 +34,16 @@ impl GitHubRepair<'_> {
 
     async fn merge_at(&self, number: u64, head: &str) -> Result<Merge, Failure> {
         let name = self.issue_name(number);
+        let settings = self.forge.settings(self.project).await?;
         let change = self.forge.read_change(&name).await?;
+        // The next look says what has changed.
+        if change.state != ChangeState::Open || change.base != settings.default_branch {
+            return Ok(Merge::Asked);
+        }
+        // GitHub would let an administrator merge all the same.
+        if let Mergeability::ReviewRequired(review) = change.mergeable {
+            return Ok(Merge::Refused(review.why));
+        }
         if change.queue {
             // Its merge doesn't wait behind others, where GitHub allows that.
             let mut answer = self.forge.enqueue_at(&name, head, true).await;
@@ -42,7 +52,12 @@ impl GitHubRepair<'_> {
             }
             return self.settled(&name, head, MergeCall::Queue, answer).await;
         }
-        for method in self.forge.settings(self.project).await?.methods {
+        if change.mergeable != Mergeability::Clean {
+            return Ok(Merge::Refused(
+                "GitHub doesn't allow the merge yet".to_owned(),
+            ));
+        }
+        for method in settings.methods {
             let answer = self.forge.merge(&name, head, method, None).await;
             if answer != Ok(MergeResult::MethodNotAllowed) {
                 return self.settled(&name, head, MergeCall::Merge, answer).await;
@@ -125,7 +140,16 @@ fn look_of(
     } else {
         None
     };
-    let now = match (change.state, change.merge_commit) {
+    // GitHub works out whether it can be merged, or a rule is still open.
+    let is_blocked = change.mergeable == Mergeability::Pending && !change.queue;
+    let checks = if checks == Checks::Passed && is_blocked {
+        Checks::Waiting
+    } else {
+        checks
+    };
+    // It can say that it merged before it says how.
+    let commit = change.merge_commit.filter(|commit| is_full_sha(commit));
+    let now = match (change.state, commit) {
         (ChangeState::Open, _) => ChangeNow::Open { head: change.head },
         (ChangeState::Merged, Some(commit)) => ChangeNow::Merged {
             head: change.head,
@@ -149,8 +173,8 @@ fn look_of(
 }
 
 impl LandForge for GitHubRepair<'_> {
-    fn look(&self, number: u64) -> RunFuture<'_, Look> {
-        Box::pin(self.read_look(number))
+    fn look(&self, number: u64, needs_checks: bool) -> RunFuture<'_, Look> {
+        Box::pin(self.read_look(number, needs_checks))
     }
 
     fn merge<'a>(&'a self, number: u64, head: &'a str) -> RunFuture<'a, Merge> {
@@ -182,6 +206,8 @@ mod tests {
     const COMMIT: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
     const PULL: &str = "/repos/o/r/pulls/5";
     const COMPARE: &str = "/repos/o/r/compare/main...aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const COMPARE_OTHER: &str =
+        "/repos/o/r/compare/other...aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
     fn repo() -> Answer {
         let repo = json!({"full_name": "o/r", "default_branch": "main",
@@ -191,10 +217,14 @@ mod tests {
 
     /// What one read of the open pull request asks.
     fn change(has_queue: bool) -> [Answer; 3] {
-        let pull = json!({"state": "open", "node_id": "P", "mergeable_state": "clean",
+        change_as("main", "clean", None, has_queue)
+    }
+
+    fn change_as(base: &str, state: &str, decision: Option<&str>, has_queue: bool) -> [Answer; 3] {
+        let pull = json!({"state": "open", "node_id": "P", "mergeable_state": state,
             "head": {"sha": HEAD, "ref": "larch/red-main-1-1", "repo": {"full_name": "o/r"}},
-            "base": {"sha": COMMIT, "ref": "main", "repo": {"full_name": "o/r"}}});
-        let state = json!({"data": {"repository": {"pullRequest": {"reviewDecision": null,
+            "base": {"sha": COMMIT, "ref": base, "repo": {"full_name": "o/r"}}});
+        let state = json!({"data": {"repository": {"pullRequest": {"reviewDecision": decision,
             "isMergeQueueEnabled": has_queue, "reviewThreads": {"nodes": []}}}}});
         let compare = json!({"behind_by": 0, "merge_base_commit": {"sha": COMMIT}});
         [
@@ -205,29 +235,53 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_merged_pull_request_is_seen_with_its_commit() {
-        let [_, state, _] = change(false);
-        let pull = json!({"state": "closed", "merged": true, "merge_commit_sha": COMMIT,
-            "head": {"sha": HEAD, "ref": "larch/red-main-1-1", "repo": {"full_name": "f/r"}},
-            "base": {"sha": COMMIT, "ref": "main", "repo": {"full_name": "o/r"}}});
-        let (service, _) = scripted(vec![repo(), ("GET", PULL, 200, pull), state]);
-        let cancellation = crate::runtime::Cancellation::new();
-        let forge = GitHubRunForge::new(&service, &cancellation);
-        let look = GitHubRepair::new(&forge, "o/r", 0).look(5).await;
-        let expected = Look {
-            now: ChangeNow::Merged {
-                head: HEAD.to_owned(),
-                commit: COMMIT.to_owned(),
-            },
-            branch: "larch/red-main-1-1".to_owned(),
-            // It came from a fork.
-            is_ours: false,
-            is_draft: false,
-            is_queued: false,
-            obstacle: None,
-            checks: Checks::Waiting,
-        };
-        assert_eq!(look, Ok(expected));
+    async fn a_merged_pull_request_is_seen_once_its_commit_is_known() {
+        for commit in [Some(COMMIT), None] {
+            let [_, state, _] = change(false);
+            let pull = json!({"state": "closed", "merged": true, "merge_commit_sha": commit,
+                "head": {"sha": HEAD, "ref": "b", "repo": {"full_name": "f/r"}},
+                "base": {"sha": COMMIT, "ref": "main", "repo": {"full_name": "o/r"}}});
+            let (service, _) = scripted(vec![repo(), ("GET", PULL, 200, pull), state]);
+            let cancellation = crate::runtime::Cancellation::new();
+            let forge = GitHubRunForge::new(&service, &cancellation);
+            let look = GitHubRepair::new(&forge, "o/r", 0).look(5, true).await;
+            let expected = commit.map(|commit| Look {
+                now: ChangeNow::Merged {
+                    head: HEAD.to_owned(),
+                    commit: commit.to_owned(),
+                },
+                branch: "b".to_owned(),
+                // It came from a fork.
+                is_ours: false,
+                is_draft: false,
+                is_queued: false,
+                obstacle: None,
+                checks: Checks::Waiting,
+            });
+            assert_eq!(look.ok(), expected);
+        }
+    }
+
+    #[tokio::test]
+    async fn nothing_is_asked_that_only_a_bypass_or_another_branch_would_allow() {
+        let owed = Merge::Refused("a review is required".to_owned());
+        let not_yet = Merge::Refused("GitHub doesn't allow the merge yet".to_owned());
+        for (base, state, decision, expected) in [
+            ("main", "blocked", Some("REVIEW_REQUIRED"), owed),
+            ("main", "blocked", None, not_yet),
+            ("other", "clean", None, Merge::Asked),
+        ] {
+            let [pull, review, (_, _, _, compare)] = change_as(base, state, decision, false);
+            let compare = ("GET", COMPARE, 200, compare.clone());
+            let other = ("GET", COMPARE_OTHER, 200, compare.3.clone());
+            let (service, log) = scripted(vec![repo(), pull, review, compare, other]);
+            let cancellation = crate::runtime::Cancellation::new();
+            let forge = GitHubRunForge::new(&service, &cancellation);
+            let merge = GitHubRepair::new(&forge, "o/r", 0).merge(5, HEAD).await;
+            assert_eq!(merge, Ok(expected), "{base} {state}");
+            let log = log.lock().expect("log").clone();
+            assert!(!log.iter().any(|line| line.starts_with("PUT")), "{log:?}");
+        }
     }
 
     #[tokio::test]
@@ -237,7 +291,8 @@ mod tests {
         let queued =
             json!({"data": {"enqueuePullRequest": {"mergeQueueEntry": {"state": "QUEUED"}}}});
         for (first, sent) in [(queued.clone(), 1), (refused, 2)] {
-            let mut answers = Vec::from(change(true));
+            let mut answers = vec![repo()];
+            answers.extend(change(true));
             for answer in [first, queued.clone()] {
                 answers.extend(change(true));
                 answers.push(("POST", "/graphql", 200, answer));
@@ -248,9 +303,12 @@ mod tests {
             let merge = GitHubRepair::new(&forge, "o/r", 0).merge(5, HEAD).await;
             assert_eq!(merge, Ok(Merge::Asked));
             let log = log.lock().expect("log").clone();
-            let posts = log.iter().filter(|line| line.contains("graphql")).count();
-            // Each enqueue reads the pull request first, as the merge does.
-            assert_eq!(posts, 1 + 2 * sent, "{log:?}");
+            let asked: Vec<_> = log
+                .iter()
+                .filter(|line| line.contains("mutation"))
+                .map(|line| (line.contains("jump:true"), line.contains(HEAD)))
+                .collect();
+            assert_eq!(asked, [(true, true), (false, true)][..sent], "{log:?}");
         }
     }
 

@@ -48,8 +48,10 @@ pub enum Merge {
 
 /// What [`land`] asks of the forge beside the claim.
 pub trait LandForge: Send + Sync {
-    fn look(&self, number: u64) -> RunFuture<'_, Look>;
-    /// Merge the pull request if `head` is still its head.
+    /// Without `needs_checks` the queue and the checks aren't read.
+    fn look(&self, number: u64, needs_checks: bool) -> RunFuture<'_, Look>;
+    /// Merge the pull request if `head` is still its head and nothing is owed.
+    /// A right to bypass a rule is never used.
     fn merge<'a>(&'a self, number: u64, head: &'a str) -> RunFuture<'a, Merge>;
 }
 
@@ -59,6 +61,15 @@ pub struct Own<'a> {
     pub token: &'a str,
     /// In seconds since 1970.
     pub now: i64,
+}
+
+/// What a reviewer agreed to.
+#[derive(Clone, Copy, Debug)]
+pub struct Agreed<'a> {
+    pub number: u64,
+    pub head: &'a str,
+    /// Of the claim. Another one says that somebody else had it since.
+    pub generation: u32,
 }
 
 /// How far the merge is.
@@ -136,20 +147,20 @@ pub async fn give_up(forge: &dyn RepairForge, own: Own<'_>) -> Result<Option<Cla
 /// # Errors
 /// What is wrong with it.
 pub fn check_change(claim: &Claim, number: u64, look: &Look) -> Result<u32, String> {
-    let generation = match &claim.repair {
-        Repair::Waiting { change, .. } | Repair::Submitted { change }
-            if change.number == number =>
-        {
-            change.generation
+    let (generation, known) = match &claim.repair {
+        Repair::Waiting { change, .. } | Repair::Submitted { change } => {
+            (change.generation, Some(change.number))
         }
-        _ => claim.generation,
+        Repair::Working | Repair::Verifying { .. } => (claim.generation, None),
     };
+    if let Some(known) = known.filter(|known| *known != number) {
+        return Err(format!("the claim is for pull request {known}"));
+    }
     if !look.is_ours {
         return Err("it doesn't go from this repository to its default branch".to_owned());
     }
-    let has_name = look.branch.starts_with("larch/red-main-")
-        && look.branch.ends_with(&format!("-{generation}"));
-    if !has_name {
+    let mut names = claim.incidents.iter().map(|one| one.branch(generation));
+    if !names.any(|name| name == look.branch) {
         return Err(format!("{} is not this repair's branch", look.branch));
     }
     if look.is_draft {
@@ -158,8 +169,8 @@ pub fn check_change(claim: &Claim, number: u64, look: &Look) -> Result<u32, Stri
     Ok(generation)
 }
 
-/// Do the next step towards the merge of change `number`, whose head `agreed` a
-/// reviewer has agreed to. The caller repeats it while it says `Waiting`.
+/// Do the next step towards the merge of what a reviewer `agreed` to. The caller
+/// repeats it while it says `Waiting`.
 ///
 /// # Errors
 /// When GitHub can't be asked. The claim then stands as it was written last.
@@ -167,8 +178,7 @@ pub async fn land(
     forge: &dyn RepairForge,
     changes: &dyn LandForge,
     own: Own<'_>,
-    number: u64,
-    agreed: &str,
+    agreed: Agreed<'_>,
     may_merge: bool,
 ) -> Result<Landing, Failure> {
     let stored = forge.read_claim().await?;
@@ -180,14 +190,19 @@ pub async fn land(
             commit: merge_commit,
         });
     }
-    let look = changes.look(number).await?;
+    if claim.generation != agreed.generation {
+        let why = "nobody has reviewed it since this session has the claim";
+        return Ok(Landing::Unfit(why.to_owned()));
+    }
+    let Agreed { number, head, .. } = agreed;
+    let look = changes.look(number, true).await?;
     let generation = match check_change(&claim, number, &look) {
         Ok(generation) => generation,
         Err(why) => return Ok(Landing::Unfit(why)),
     };
     let change = Change {
         number,
-        head: agreed.to_owned(),
+        head: head.to_owned(),
         generation,
     };
     let is_submitted = claim.repair
@@ -195,12 +210,12 @@ pub async fn land(
             change: change.clone(),
         };
     match &look.now {
-        ChangeNow::Merged { head, commit } if head == agreed => {
+        ChangeNow::Merged { head: at, commit } if at == head => {
             return merged(forge, own, &change, commit).await;
         }
-        ChangeNow::Open { head } if head == agreed => {}
-        ChangeNow::Open { head } => {
-            return Ok(Landing::Unfit(format!("nobody has reviewed {head}")));
+        ChangeNow::Open { head: at } if at == head => {}
+        ChangeNow::Open { head: at } => {
+            return Ok(Landing::Unfit(format!("nobody has reviewed {at}")));
         }
         ChangeNow::Merged { .. } | ChangeNow::Closed => {
             return Ok(Landing::Unfit(
@@ -211,6 +226,11 @@ pub async fn land(
     if is_submitted && look.is_queued {
         return wait(forge, own, &claim, "for the merge queue").await;
     }
+    // Asking again and again could put it into the queue for ever.
+    if is_submitted {
+        let why = "GitHub didn't merge it, or took it out of the queue";
+        return hand_over(forge, own, change, why.to_owned()).await;
+    }
     if let Some(why) = look.obstacle {
         return Ok(Landing::Unfit(why));
     }
@@ -218,7 +238,7 @@ pub async fn land(
         Checks::Failed(names) => {
             return Ok(Landing::Unfit(format!("failed: {}", names.join(", "))));
         }
-        Checks::Waiting => return wait(forge, own, &claim, "for the checks").await,
+        Checks::Waiting => return wait(forge, own, &claim, "for GitHub to allow the merge").await,
         Checks::Passed => {}
     }
     if !may_merge {
@@ -232,7 +252,7 @@ pub async fn land(
     if set(forge, own, &change, repair).await?.is_none() {
         return Ok(Landing::NotMine);
     }
-    match changes.merge(number, agreed).await? {
+    match changes.merge(number, head).await? {
         Merge::Merged { commit } => merged(forge, own, &change, &commit).await,
         Merge::Asked => Ok(Landing::Waiting("for GitHub to merge it")),
         Merge::Refused(why) => hand_over(forge, own, change, why).await,

@@ -162,17 +162,11 @@ impl Entered {
         }
     }
 
-    /// The branch of the repair that this session makes. No other repair has
-    /// this name.
+    /// The branch of the repair that this session makes.
     #[must_use]
     pub fn branch(&self) -> Option<String> {
         let claim = self.claim.as_ref()?;
-        let first = claim.incidents.first()?;
-        Some(format!(
-            "larch/red-main-{}-{}",
-            &first.id[..12],
-            claim.generation
-        ))
+        Some(claim.incidents.first()?.branch(claim.generation))
     }
 
     /// The pull request of a repair that is ready.

@@ -9,11 +9,11 @@ use crate::{
 use clap::{Args, ValueEnum};
 use larch_adapters::github::{GitHubRepair, GitHubRunForge};
 use larch_core::{
-    GitHubTransportPolicy, RepositoryRead as _, Revision, private_atomic_write,
+    ChildEnvironment, GitHubTransportPolicy, RepositoryRead as _, Revision, private_atomic_write,
     red_main::{
         claim::Claim,
         enter::ChangeNow,
-        land::{LandForge as _, Landing, Own, change_own, check_change, give_up, land},
+        land::{Agreed, LandForge as _, Landing, Own, change_own, check_change, give_up, land},
     },
     sanitize_diagnostic_line,
 };
@@ -79,6 +79,8 @@ pub struct GiveUpArguments {
 struct Reviewed {
     change: u64,
     head: String,
+    /// Of the claim, so that it ends when somebody else gets the claim.
+    generation: u32,
     rounds: u32,
     agreed: bool,
 }
@@ -134,8 +136,11 @@ pub fn land_command(arguments: &LandArguments) -> Result<String, String> {
             repair,
             repair,
             own,
-            number,
-            &reviewed.head,
+            Agreed {
+                number,
+                head: &reviewed.head,
+                generation: reviewed.generation,
+            },
             arguments.may_merge
         ));
         let waits = matches!(landing, Err(_) | Ok(Landing::Waiting(_)));
@@ -168,7 +173,10 @@ pub fn review_command(arguments: &ReviewArguments) -> Result<String, String> {
     };
     let read = ask!(&project, |repair| async {
         let claim = change_own(repair, own, &|_| {}).await?;
-        Ok::<_, larch_core::implement_epic::forge::Failure>((claim, repair.look(number).await?))
+        Ok::<_, larch_core::implement_epic::forge::Failure>((
+            claim,
+            repair.look(number, false).await?,
+        ))
     })?;
     let (Some(claim), look) = read else {
         return Ok("RED_MAIN_REVIEW=not-mine\n".to_owned());
@@ -206,7 +214,12 @@ pub fn review_command(arguments: &ReviewArguments) -> Result<String, String> {
         REVIEW_SECONDS.to_string().into(),
     ];
     let limit = Duration::from_secs(REVIEW_SECONDS + 120);
-    let run = run_verified_larch_with_options_in(&launch, &[], &worktree, limit)?;
+    // The reviewer reads what this variable names, before its own directory.
+    let environment = [(
+        ChildEnvironment::ClaudeProjectDir,
+        worktree.clone().into_os_string(),
+    )];
+    let run = run_verified_larch_with_options_in(&launch, &environment, &worktree, limit)?;
     let text = fs::read_to_string(&output).unwrap_or_default();
     let agreed = verdict(&text).filter(|_| run.status().success());
     let Some(agreed) = agreed else {
@@ -220,6 +233,7 @@ pub fn review_command(arguments: &ReviewArguments) -> Result<String, String> {
     let reviewed = Reviewed {
         change: number,
         head,
+        generation: claim.generation,
         rounds,
         agreed,
     };
@@ -325,6 +339,7 @@ mod tests {
         let reviewed = Reviewed {
             change: 7,
             head: "abc".to_owned(),
+            generation: 1,
             rounds: 2,
             agreed: true,
         };

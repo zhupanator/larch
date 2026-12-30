@@ -5,9 +5,13 @@
 #   own <mode> <folder>  shared by all runs. Made if it isn't there. It must be a
 #                        directory of this user, not a symlink.
 #   new <mode> <folder>  made for this one process. It must not be there yet.
+#   need <file>          must be there.
+#   run <file>           must be there and executable.
 #   set <name> <value>   given to every test. Without a value it is empty.
 #   drop <pattern>       never passed on, also where a `keep` names it.
 #   keep <pattern>       passed on where it is set.
+#
+#   end                  the last line. Without it the list is cut, and no test starts.
 #
 # Nothing else of the caller's environment reaches a test. A pattern may hold `*`.
 # In a folder or a value stand
@@ -31,6 +35,12 @@ set LARCH_TEST_ISOLATED 1
 set LARCH_TEST_RUN_FOLDER @runs@
 set HOME @homes@/@process@
 # Refusing stand-ins come before any installed vendor CLI.
+run @isolation@/bin/agent
+run @isolation@/bin/claude
+run @isolation@/bin/codex
+run @isolation@/bin/cursor
+run @isolation@/bin/cursor-agent
+run @isolation@/bin/gh
 set PATH @isolation@/bin:@path@
 # larch names locks and caches in the shared /tmp by the user.
 set USER larch-test-@pid@
@@ -49,6 +59,7 @@ set LARCH_EXTERNAL_STARTUP_LOCK_DELAY 0
 # One authority that no server has a certificate of; its key is gone. Octocrab
 # loads the system's certificates for each client, which takes long on a Mac,
 # unless this names others.
+need @isolation@/no-authority.pem
 set SSL_CERT_FILE @isolation@/no-authority.pem
 # Tests that run Cargo need the toolchain, which rustup finds by the home.
 set CARGO_HOME @cargo@
@@ -80,3 +91,4 @@ keep LARCH_COLLECT_GIT
 keep LARCH_FILE_COUNTS
 keep LARCH_UPDATE_RECORDED_GOLDENS
 keep LARCH_WRITE_V2_BRIEFS
+end

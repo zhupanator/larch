@@ -2106,13 +2106,15 @@ fn the_shards_start_each_test_through_the_compiled_runner() {
     let run = step_script(SHARD_TESTS, "Run this shard's tests");
     let at = |text: &str| run.find(text).unwrap_or_else(|| panic!("missing {text}"));
     let compiled = at(
-        "rustc --edition 2024 -O -o \"$RUNNER_TEMP/run-test\" crates/larch-test-support/src/bin/run-test.rs\n",
+        "rustc --edition 2024 -o \"$RUNNER_TEMP/run-test\" crates/larch-test-support/src/bin/run-test.rs\n",
     );
     let named = at(
         "export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER=\"$RUNNER_TEMP/run-test $GITHUB_WORKSPACE/crates/larch-test-support/isolation\"\n",
     );
     assert!(at("set -euo pipefail\n") < compiled && compiled < named);
-    assert!(named < at("cargo nextest run "));
+    let run_all = at("cargo nextest run ");
+    assert!(named < run_all && at("export NEXTEST_DOUBLE_SPAWN=0\n") < run_all);
+    assert_eq!(run.matches("_RUNNER").count(), 1, "nothing changes it again");
     assert!(read(".cargo/config.toml").contains("/isolation/run-test.sh\"\n"));
 }
 

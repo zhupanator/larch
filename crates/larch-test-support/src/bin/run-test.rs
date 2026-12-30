@@ -16,7 +16,8 @@ use std::{
     hash::{BuildHasher as _, RandomState},
     io::ErrorKind,
     os::unix::{
-        fs::{DirBuilderExt as _, MetadataExt as _},
+        ffi::OsStrExt as _,
+        fs::{DirBuilderExt as _, MetadataExt as _, PermissionsExt as _},
         process::CommandExt as _,
     },
     path::{Path, PathBuf},
@@ -24,7 +25,7 @@ use std::{
 };
 
 /// Without these a list has lost a part, and protects no one.
-const NEEDED: [&str; 5] = ["HOME", "PATH", "USER", "LOGNAME", "LARCH_TEST_ISOLATED"];
+const NEEDED: [&str; 3] = ["USER", "LOGNAME", "LARCH_TEST_ISOLATED"];
 
 fn main() -> ExitCode {
     let mut arguments = env::args_os().skip(1);
@@ -60,17 +61,27 @@ fn isolate(isolation: &Path, caller: &Environment) -> Result<Environment, String
     let isolation = isolation
         .canonicalize()
         .map_err(|error| format!("{}: {error}", isolation.display()))?;
+    if isolation.as_os_str().as_bytes().contains(&b':') {
+        return Err("the path of the checkout has a colon".to_owned());
+    }
     let file = isolation.join("environment.txt");
     let list = fs::read_to_string(&file).map_err(|error| format!("{}: {error}", file.display()))?;
     let marks = Marks::new(&isolation, caller)?;
     let mut environment = Environment::new();
     let (mut keeps, mut drops) = (Vec::new(), Vec::new());
-    let mut new_home = None;
-    for line in list.lines().map(str::trim) {
+    let (mut new_home, mut owned, mut ended) = (None, None, false);
+    for line in list.split('\n').map(|line| line.trim_matches(' ')) {
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
         let refused = || format!("{}: not a line: `{line}`", file.display());
+        if ended || line.contains(|sign: char| sign.is_ascii_control()) {
+            return Err(refused());
+        }
+        if line == "end" {
+            ended = true;
+            continue;
+        }
         let (verb, rest) = line.split_once(' ').ok_or_else(refused)?;
         match verb {
             "own" | "new" => {
@@ -79,11 +90,13 @@ fn isolate(isolation: &Path, caller: &Environment) -> Result<Environment, String
                 let folder = PathBuf::from(marks.expand(folder)?);
                 if verb == "own" {
                     own_folder(&folder, mode, marks.user)?;
+                    owned = Some(folder);
                 } else {
                     new_folder(&folder, mode)?;
                     new_home = Some(folder);
                 }
             }
+            "need" | "run" => there(Path::new(&marks.expand(rest)?), verb == "run")?,
             "set" => {
                 let (name, value) = rest.split_once(' ').unwrap_or((rest, ""));
                 let capital = |b: u8| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_';
@@ -106,9 +119,23 @@ fn isolate(isolation: &Path, caller: &Environment) -> Result<Environment, String
         }
     }
     let incomplete = |what: &str| Err(format!("{}: {what}", file.display()));
-    let home = environment.get(OsStr::new("HOME")).map(PathBuf::from);
-    if new_home.is_none() || home != new_home {
+    if !ended {
+        return incomplete("its end is missing");
+    }
+    let folder = |name: &str| environment.get(OsStr::new(name)).map(PathBuf::from);
+    if new_home.is_none() || folder("HOME") != new_home {
         return incomplete("it gives no home of its own");
+    }
+    if owned.is_none() || folder("LARCH_TEST_RUN_FOLDER") != owned {
+        return incomplete("it gives no folder for the tests' files");
+    }
+    let mut first = isolation.join("bin").into_os_string();
+    first.push(":");
+    let path = environment.get(OsStr::new("PATH"));
+    if !path.is_some_and(|path| {
+        path.len() > first.len() && path.as_bytes().starts_with(first.as_bytes())
+    }) {
+        return incomplete("PATH doesn't start with the stand-ins");
     }
     if let Some(name) = NEEDED
         .iter()
@@ -119,17 +146,22 @@ fn isolate(isolation: &Path, caller: &Environment) -> Result<Environment, String
     if keeps.is_empty() || drops.is_empty() {
         return incomplete("it keeps or drops nothing");
     }
+    pass_on(caller, &keeps, &drops, &mut environment);
+    Ok(environment)
+}
+
+/// Add what the caller has, the list keeps and nothing has set.
+fn pass_on(caller: &Environment, keeps: &[&str], drops: &[&str], environment: &mut Environment) {
     for (name, value) in caller {
         // No shell can use a variable with another name.
         let Some(text) = name.to_str().filter(|name| is_name(name)) else {
             continue;
         };
         let named = |patterns: &[&str]| patterns.iter().any(|pattern| matches(pattern, text));
-        if named(&keeps) && !named(&drops) && !environment.contains_key(name) {
+        if named(keeps) && !named(drops) && !environment.contains_key(name) {
             environment.insert(name.clone(), value.clone());
         }
     }
-    Ok(environment)
 }
 
 const fn in_name(byte: u8) -> bool {
@@ -230,17 +262,34 @@ fn new_folder(folder: &Path, mode: u32) -> Result<(), String> {
     fs::DirBuilder::new()
         .mode(mode)
         .create(folder)
+        // The umask took its part of the mode.
+        .and_then(|()| fs::set_permissions(folder, fs::Permissions::from_mode(mode)))
         .map_err(|error| format!("{}: {error}", folder.display()))
+}
+
+/// That the file is there, and can be started if a test finds it on its `PATH`.
+fn there(file: &Path, start: bool) -> Result<(), String> {
+    let wrong = |error| format!("{}: {error}", file.display());
+    let found = fs::File::open(file)
+        .and_then(|file| file.metadata())
+        .map_err(wrong)?;
+    if found.is_file() && (!start || found.mode() & 0o100 != 0) {
+        Ok(())
+    } else {
+        Err(format!("{} can't be used", file.display()))
+    }
 }
 
 /// Make the folder unless it is there. It has to be this user's, and no symlink:
 /// others can write beside it.
 fn own_folder(folder: &Path, mode: u32, user: u32) -> Result<(), String> {
-    match fs::DirBuilder::new().mode(mode).create(folder) {
-        Err(error) if error.kind() != ErrorKind::AlreadyExists => {
-            return Err(format!("{}: {error}", folder.display()));
+    if fs::symlink_metadata(folder).is_err() {
+        // Another test may have made it since.
+        if let Err(why) = new_folder(folder, mode)
+            && fs::symlink_metadata(folder).is_err()
+        {
+            return Err(why);
         }
-        _ => {}
     }
     directory(folder)?;
     let owner = fs::symlink_metadata(folder)

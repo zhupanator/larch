@@ -161,24 +161,47 @@ expand() {
     expanded="$expanded$rest"
 }
 
+# `env` below would take such a program for a setting, and start its first argument.
+case "$1" in
+*=*) refuse "\`$1\` has a \`=\`" ;;
+esac
+# PATH would have two folders in place of the stand-ins'.
+case "$here" in
+*:*) refuse "the path of the checkout has a colon" ;;
+esac
 kept=()
 given="|"
 passed=""
 dropped=""
 made=""
+owned=""
+ended=""
 [ -r "$here/environment.txt" ] || refuse "can't be read"
-while read -r verb rest || [ -n "$verb" ]; do
+while IFS=" " read -r verb rest || [ -n "$verb" ]; do
     case "$verb" in
     "" | "#"*) continue ;;
+    esac
+    [ -z "$ended" ] || refuse "it goes on after its end"
+    case "$verb $rest" in
+    *[[:cntrl:]]*) refuse "a tab or another control character in \`$verb\`" ;;
+    esac
+    case "$verb" in
     own | new)
         expand "${rest#* }"
         if [ "$verb" = own ]; then
             own_folder "${rest%% *}" "$expanded"
+            owned="$expanded"
         else
             mkdir -m "${rest%% *}" "$expanded"
             made="$expanded"
         fi
         ;;
+    need | run)
+        expand "$rest"
+        [ -f "$expanded" ] && [ -r "$expanded" ] || refuse "$expanded is missing"
+        [ "$verb" = need ] || [ -x "$expanded" ] || refuse "$expanded can't be started"
+        ;;
+    end) ended=1 ;;
     set)
         name="${rest%% *}"
         case "$name" in
@@ -188,7 +211,11 @@ while read -r verb rest || [ -n "$verb" ]; do
         expand "${rest# }"
         kept+=("$name=$expanded")
         given="$given$name|"
-        [ "$name" != HOME ] || home="$expanded"
+        case "$name" in
+        HOME) home="$expanded" ;;
+        PATH) path="$expanded" ;;
+        LARCH_TEST_RUN_FOLDER) runs="$expanded" ;;
+        esac
         ;;
     drop | keep)
         case "$rest" in
@@ -204,8 +231,14 @@ while read -r verb rest || [ -n "$verb" ]; do
     esac
 done <"$here/environment.txt"
 # A list that lost a part protects no one.
+[ -n "$ended" ] || refuse "its end is missing"
 [ -n "$made" ] && [ "${home:-}" = "$made" ] || refuse "it gives no home of its own"
-for name in PATH USER LOGNAME LARCH_TEST_ISOLATED; do
+[ -n "$owned" ] && [ "${runs:-}" = "$owned" ] || refuse "it gives no folder for the tests' files"
+case "${path:-}" in
+"$here/bin:"?*) ;;
+*) refuse "PATH doesn't start with the stand-ins" ;;
+esac
+for name in USER LOGNAME LARCH_TEST_ISOLATED; do
     case "$given" in
     *"|$name|"*) ;;
     *) refuse "it doesn't set $name" ;;
@@ -214,9 +247,14 @@ done
 [ -n "$passed" ] && [ -n "$dropped" ] || refuse "it keeps or drops nothing"
 
 shopt -s extglob
+# The caller's BASHOPTS may have set it.
+shopt -u nocasematch
 passed="@(${passed#|})"
 dropped="@(${dropped#|})"
-for name in $(compgen -e); do
+names="$(compgen -e)"
+IFS=$'\n'
+set -f
+for name in $names; do
     # Bash 3.2 also lists what is no name for a shell, as `LC_A-B`.
     # shellcheck disable=SC2053 # patterns
     if [[ $name != *[!A-Za-z0-9_]* && $name == $passed && $name != $dropped && $given != *"|$name|"* ]]; then

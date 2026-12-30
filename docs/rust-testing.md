@@ -646,8 +646,9 @@ Cargo starts every test through the runner that `.cargo/config.toml` names,
 `crates/larch-test-support/isolation/run-test.sh`. The shards on GitHub, which start
 a process for each test, use `run-test` of `larch-test-support` in its place: it does
 the same without a shell. Both follow one list, `isolation/environment.txt`, of what is
-set, passed on and made, and start no test when they can't do all of it. To change
-what a test gets, change the list. `crates/larch-test-support/tests/run_test.rs`
+set, passed on and made, and start no test when they can't do all of it, or when a
+stand-in or the list's last line is missing. To change what a test gets, change the
+list. `crates/larch-test-support/tests/run_test.rs`
 starts both among planted credentials and compares the whole environment and the
 folders. The compiled one never gives a test the developer's environment, as the
 script does for a live test, and removes nothing.
@@ -661,7 +662,8 @@ The test, and every program it starts, gets:
   `run-test.sh --clean`, which `make rust-test` calls at its end. A validation
   removes the folders of tests by `--clean-folders`, which ends when they are gone;
 - only the variables on that list. Your accounts, keys, tokens and `LARCH_*`
-  settings aren't among them. A new switch for tests must be added there;
+  settings aren't among them. The real `CARGO_HOME` and `RUSTUP_HOME` are, since
+  tests run Cargo, and every `CARGO*` and `RUST*` but the tokens. A new switch for tests must be added there;
 - a `USER` and `LOGNAME` of its own process, since larch names locks and caches
   in `/tmp` by the user;
 - an empty `GIT_TEMPLATE_DIR`, so `git init` and `git clone` make no `hooks` and

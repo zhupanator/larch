@@ -11,6 +11,7 @@ use std::{
     os::unix::{
         ffi::OsStringExt as _,
         fs::{MetadataExt as _, PermissionsExt as _, symlink},
+        process::ExitStatusExt as _,
     },
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -25,12 +26,15 @@ enum Runner {
 }
 const RUNNERS: [Runner; 2] = [Runner::Script, Runner::Compiled];
 
+const STAND_INS: [&str; 6] = ["agent", "claude", "codex", "cursor", "cursor-agent", "gh"];
+
 /// A checkout with the runners alone, and a folder for temporary files beside it.
 struct Checkout(tempfile::TempDir);
 
-/// What a runner did: its test's exit code, what that wrote, and its pid.
+/// What a runner did: its test's exit code or signal, what that wrote, and its pid.
 struct Ran {
     code: Option<i32>,
+    signal: Option<i32>,
     output: Vec<u8>,
     errors: String,
     pid: u32,
@@ -46,11 +50,14 @@ impl Checkout {
         ] {
             fs::create_dir_all(folder).expect("a folder");
         }
-        for file in ["run-test.sh", "environment.txt"] {
-            let from = Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("isolation")
-                .join(file);
-            fs::copy(from, checkout.isolation().join(file)).expect("a copy");
+        let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("isolation");
+        let mut files = ["run-test.sh", "environment.txt", "no-authority.pem"]
+            .map(PathBuf::from)
+            .to_vec();
+        files.extend(STAND_INS.map(|name| Path::new("bin").join(name)));
+        fs::create_dir(checkout.isolation().join("bin")).expect("a folder");
+        for file in files {
+            fs::copy(from.join(&file), checkout.isolation().join(&file)).expect("a copy");
         }
         checkout
     }
@@ -123,11 +130,11 @@ impl Checkout {
                     &file
                 };
                 made.insert(format!("{name}/{shown}"), bits(&entry.path()));
-                assert_eq!(
-                    fs::read_dir(entry.path()).expect("a folder").count(),
-                    0,
-                    "{file}"
-                );
+                // The umask may close the mark to everybody.
+                if shown != "<parent>" {
+                    let inside = fs::read_dir(entry.path()).expect("a folder");
+                    assert_eq!(inside.count(), 0, "{file}");
+                }
             }
         }
         made
@@ -145,6 +152,7 @@ fn run(command: &mut Command) -> Ran {
     let output = child.wait_with_output().expect("an end");
     Ran {
         code: output.status.code(),
+        signal: output.status.signal(),
         output: output.stdout,
         errors: String::from_utf8_lossy(&output.stderr).into_owned(),
         pid,
@@ -152,7 +160,7 @@ fn run(command: &mut Command) -> Ran {
 }
 
 /// What `env -0` wrote, with `<process>` and `<pid>` for what names this one.
-fn environment(ran: &Ran) -> BTreeMap<String, OsString> {
+fn environment_of(ran: &Ran) -> BTreeMap<String, OsString> {
     assert_eq!(ran.code, Some(0), "{}", ran.errors);
     let mut environment = BTreeMap::new();
     for line in ran
@@ -167,6 +175,7 @@ fn environment(ran: &Ran) -> BTreeMap<String, OsString> {
         let name = String::from_utf8(line[..at].to_vec()).expect("a name");
         let value = match std::str::from_utf8(&line[at + 1..]) {
             Ok(value) if name == "HOME" => {
+                assert!(Path::new(value).is_dir(), "the home that was made");
                 let (homes, process) = value.rsplit_once('/').expect("a home");
                 let number = process
                     .strip_prefix(&format!("{}-", ran.pid))
@@ -259,7 +268,7 @@ fn both_runners_give_a_test_the_same_and_nothing_that_was_planted() {
             command.env(name, "planted");
         }
         let ran = run(&mut command);
-        let environment = environment(&ran);
+        let environment = environment_of(&ran);
         let root = checkout.root();
         let below = |path: &str| root.join(path).into_os_string();
         let mut expected: BTreeMap<String, OsString> = [
@@ -296,21 +305,29 @@ fn both_runners_give_a_test_the_same_and_nothing_that_was_planted() {
         assert_eq!(marked, runner == Runner::Script);
         assert!(!checkout.root().join("developer").exists(), "{runner:?}");
         let again = run(&mut command);
-        assert_eq!(
-            names_of(&again),
-            expected.keys().cloned().collect::<Vec<_>>()
-        );
+        assert_eq!(environment_of(&again), expected, "{runner:?}, again");
+        for name in STAND_INS {
+            let mut command = checkout.command(runner);
+            let found = run(command.args(["/bin/sh", "-c", "command -v \"$0\"", name]));
+            assert_eq!(
+                String::from_utf8_lossy(&found.output).trim_end(),
+                checkout
+                    .isolation()
+                    .join("bin")
+                    .join(name)
+                    .to_string_lossy(),
+                "{runner:?}"
+            );
+        }
         let runs = checkout.runs();
         let runs = runs.file_name().expect("a name").to_string_lossy();
         assert_eq!(
             made.iter()
+                // The umask decides on this one, which holds nothing but homes.
+                .filter(|(name, _)| *name != "test-home")
                 .map(|(name, mode)| (name.as_str(), mode & 0o7777))
                 .collect::<Vec<_>>(),
-            [
-                (&*runs, 0o700),
-                ("test-home", 0o755),
-                ("test-home/<process>", 0o500)
-            ],
+            [(&*runs, 0o700), ("test-home/<process>", 0o500)],
             "{runner:?}"
         );
         given.push(made);
@@ -318,14 +335,10 @@ fn both_runners_give_a_test_the_same_and_nothing_that_was_planted() {
     assert_eq!(given[0], given[1]);
 }
 
-fn names_of(ran: &Ran) -> Vec<String> {
-    environment(ran).into_keys().collect()
-}
-
 /// Something that is wrong with a checkout.
 type Fault = (&'static str, fn(&Checkout));
 
-const FAULTS: [Fault; 19] = [
+const FAULTS: [Fault; 31] = [
     ("no list", |at| {
         fs::remove_file(at.list()).expect("the list");
     }),
@@ -334,6 +347,38 @@ const FAULTS: [Fault; 19] = [
         fs::write(at.list(), "").expect("the list");
     }),
     ("a list cut before what is kept", |at| cut(at, "\nkeep ")),
+    ("a list cut among what is kept", |at| cut(at, "\nkeep TZ")),
+    ("a list without its end", |at| without(at, "end")),
+    ("a list that goes on after its end", |at| {
+        replaced(at, "\nend", "\nend\nkeep GH*");
+    }),
+    ("a list with the line ends of Windows", |at| {
+        replaced(at, "\n", "\r\n");
+    }),
+    ("a tab in the list", |at| {
+        replaced(at, "keep TZ", "keep\tTZ");
+    }),
+    ("an empty path", |at| {
+        replaced(at, "set PATH @isolation@/bin:@path@", "set PATH");
+    }),
+    ("a path without the stand-ins", |at| {
+        replaced(at, "@isolation@/bin:@path@", "@path@");
+    }),
+    ("a list without the folder of the files", |at| {
+        without(at, "own ");
+    }),
+    ("a list that doesn't name that folder", |at| {
+        without(at, "set LARCH_TEST_RUN_FOLDER ");
+    }),
+    ("no stand-in", |at| {
+        fs::remove_file(at.isolation().join("bin/codex")).expect("the stand-in");
+    }),
+    ("a stand-in that can't be started", |at| {
+        mode(&at.isolation().join("bin/gh"), 0o600);
+    }),
+    ("no certificate", |at| {
+        fs::remove_file(at.isolation().join("no-authority.pem")).expect("the certificate");
+    }),
     ("a list cut before what is dropped", |at| cut(at, "\ndrop ")),
     ("a list cut before the settings", |at| cut(at, "\nset ")),
     ("a list without a home", |at| without(at, "set HOME ")),
@@ -415,37 +460,33 @@ fn no_runner_starts_a_test_that_it_cant_isolate() {
 #[test]
 fn the_compiled_runner_isolates_whatever_it_starts() {
     let checkout = Checkout::new();
-    // Beside a folder `build` stand the programs that `cargo run` starts.
     let program = checkout.root().join("debug/planted");
-    fs::create_dir_all(program.with_file_name("build")).expect("a folder");
+    fs::create_dir_all(checkout.root().join("debug")).expect("a folder");
     write_program(&program, "#!/bin/sh\nexec /usr/bin/env -0\n");
-    let isolated = |runner| {
+    let names = |runner, live: &str| {
         let mut command = checkout.command(runner);
-        command.arg(&program).arg("--ignored");
         command
-            .env("LARCH_LIVE_SMOKE", "1")
+            .arg(&program)
+            .arg("--ignored")
+            .env("LARCH_LIVE_SMOKE", live)
             .env("GH_TOKEN", "planted");
-        run(&mut command)
-    };
-    let names = |ran: &Ran| {
-        let output = String::from_utf8_lossy(&ran.output).into_owned();
-        output
+        String::from_utf8_lossy(&run(&mut command).output)
             .split('\0')
             .filter_map(|line| Some(line.split('=').next()?.to_owned()))
             .collect::<Vec<_>>()
     };
-    let given = names(&isolated(Runner::Compiled));
-    assert!(
-        given.contains(&"LARCH_TEST_ISOLATED".to_owned()),
-        "{given:?}"
-    );
-    assert!(
-        !given
-            .iter()
-            .any(|name| name.starts_with("LARCH_LIVE") || name == "GH_TOKEN")
-    );
-    // So the case above is one that the script passes on.
-    assert!(names(&isolated(Runner::Script)).contains(&"GH_TOKEN".to_owned()));
+    let has = |names: &[String], name: &str| names.iter().any(|one| one == name);
+    let check = |live| {
+        let given = names(Runner::Compiled, live);
+        assert!(has(&given, "LARCH_TEST_ISOLATED"), "{given:?}");
+        assert!(!has(&given, "GH_TOKEN") && !has(&given, "LARCH_LIVE_SMOKE"));
+        // So this is a case that the script passes on.
+        assert!(has(&names(Runner::Script, live), "GH_TOKEN"));
+    };
+    check("1");
+    // Beside a folder `build` stand the programs that `cargo run` starts.
+    fs::create_dir(program.with_file_name("build")).expect("a folder");
+    check("0");
 }
 
 #[test]
@@ -463,17 +504,82 @@ fn the_compiled_runner_counts_no_starts_and_says_so() {
 
 /// The runner becomes the test, so nextest sees how that ended.
 #[test]
-fn the_compiled_runner_passes_on_the_arguments_and_the_end_of_the_test() {
+fn both_runners_pass_on_the_arguments_and_the_end_of_the_test() {
+    for runner in RUNNERS {
+        let checkout = Checkout::new();
+        let ends = |script: &str| {
+            let mut command = checkout.command(runner);
+            command.current_dir(checkout.temporary());
+            command.args(["/bin/sh", "-c", script, "sh", "a b", "", "--exact"]);
+            run(&mut command)
+        };
+        let ran = ends("printf '%s|' \"$@\" \"$(pwd -P)\"; exit 7");
+        let shown = format!("a b||--exact|{}|", checkout.temporary().display());
+        assert_eq!(String::from_utf8_lossy(&ran.output), shown, "{runner:?}");
+        assert_eq!(ran.code, Some(7), "{runner:?}");
+        assert_eq!(ends("kill -9 $$").signal, Some(9), "{runner:?}");
+    }
+}
+
+/// A colon would cut the folder of the stand-ins in two.
+#[test]
+fn no_runner_starts_a_test_in_a_checkout_with_a_colon() {
     let checkout = Checkout::new();
-    let ends = |script: &str| {
-        let mut command = checkout.command(Runner::Compiled);
-        run(command.args(["/bin/sh", "-c", script, "sh", "a b", "", "--exact"]))
-    };
-    let ran = ends("printf '%s|' \"$@\"; exit 7");
-    assert_eq!(
-        (ran.code, &ran.output[..]),
-        (Some(7), &b"a b||--exact|"[..])
-    );
-    let ran = ends("kill -9 $$");
-    assert_eq!(ran.code, None, "ended by a signal");
+    let odd = checkout.root().join("a:b");
+    fs::create_dir(&odd).expect("a folder");
+    for part in ["crates", "target"] {
+        fs::rename(checkout.root().join(part), odd.join(part)).expect("a move");
+    }
+    let isolation = odd.join(ISOLATION);
+    let mut script = Command::new(isolation.join("run-test.sh")); // lint-subprocess-via-runner: ok the program under test
+    let mut compiled = Command::new(env!("CARGO_BIN_EXE_run-test")); // lint-subprocess-via-runner: ok the program under test
+    compiled.arg(&isolation);
+    for command in [&mut script, &mut compiled] {
+        command
+            .env("TMPDIR", checkout.temporary())
+            .args(["/bin/echo", "started"]);
+        let ran = run(command);
+        assert_ne!(ran.code, Some(0));
+        assert!(
+            ran.output.is_empty() && ran.errors.contains("colon"),
+            "{}",
+            ran.errors
+        );
+    }
+}
+
+/// The script starts it by `env`, which would take the name for a setting.
+#[test]
+fn the_script_refuses_a_program_with_an_equals_sign() {
+    let checkout = Checkout::new();
+    let mut command = checkout.command(Runner::Script);
+    let ran = run(command.args(["/x/a=b/test", "/bin/echo", "started"]));
+    assert_ne!(ran.code, Some(0));
+    assert!(ran.output.is_empty(), "started its argument");
+}
+
+/// The caller's options of Bash, and its umask, change nothing.
+#[test]
+fn the_callers_shell_changes_nothing() {
+    for runner in RUNNERS {
+        let checkout = Checkout::new();
+        let inner = checkout.command(runner);
+        let mut command = Command::new("/bin/sh"); // lint-subprocess-via-runner: ok it sets the umask of the program under test
+        command
+            .args(["-c", "umask 0500; exec \"$0\" \"$@\""])
+            .arg(inner.get_program())
+            .args(inner.get_args())
+            .args(["/usr/bin/env", "-0"])
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("TMPDIR", checkout.temporary())
+            .env("BASHOPTS", "nocasematch")
+            .env("rust_planted", "planted");
+        // Made before: the umask is also that of the folders above.
+        fs::create_dir(checkout.homes()).expect("a folder");
+        let ran = run(&mut command);
+        assert!(!environment_of(&ran).contains_key("rust_planted"));
+        let made = checkout.made(ran.pid);
+        assert_eq!(made["test-home/<process>"] & 0o7777, 0o500, "{runner:?}");
+    }
 }

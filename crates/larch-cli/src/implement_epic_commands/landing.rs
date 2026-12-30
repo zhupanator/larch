@@ -685,7 +685,12 @@ impl Stops {
     async fn pause(&mut self, pace: &Pace, seconds: u64) -> Option<&'static str> {
         #[cfg(test)]
         {
-            let millis = TEST_POLL_MILLIS.with(std::cell::Cell::get);
+            let mut millis = TEST_POLL_MILLIS.with(std::cell::Cell::get);
+            // A fake clock takes no time, so without a rest the landing would look
+            // for the lock thousands of times until the other thread lets it go.
+            if TEST_ENDLESS_QUEUE.with(std::cell::Cell::get) {
+                millis = millis.max(1);
+            }
             if millis > 0 {
                 std::thread::sleep(std::time::Duration::from_millis(millis));
             }

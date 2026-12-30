@@ -303,9 +303,11 @@ impl Worker<'_> {
             }
             _ => String::new(),
         };
+        let commit = &self.wanted.commit;
+        let tests = self.settings.tests;
+        let (wait, again) = (tests.call("validate-wait"), tests.call("validate"));
         Err(Stop::Failed(format!(
-            "the checkout was edited during the validation, so nothing is known of {}. Leave it alone until `make validate-wait` has answered, and run `make validate` again: {why}{also}",
-            self.wanted.commit
+            "the checkout was edited during the validation, so nothing is known of {commit}. Leave it alone until `{wait}` has answered, and run `{again}` again: {why}{also}"
         )))
     }
 

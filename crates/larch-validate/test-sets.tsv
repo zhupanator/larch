@@ -3,10 +3,8 @@ larch-cli/integration	account_launchers::a_launch_that_could_sign_in_otherwise_i
 larch-cli/integration	account_launchers::a_launch_through_another_command_keeps_the_account	github	18.13 s from start to end in one run on a busy Mac
 larch-cli/integration	account_launchers::a_rotated_key_ends_a_probes_verdict	github	14.34 s from start to end in one run on a busy Mac
 larch-cli/integration	account_launchers::a_standalone_cursor_agent_is_found_under_an_account_alone	github	16.69 s from start to end in one run on a busy Mac
-larch-cli/integration	account_launchers::implementers_drafters_and_repairs	github	23.65 s from start to end in one run on a busy Mac
 larch-cli/integration	account_launchers::repairs_and_evaluations_in_process	github	18.91 s from start to end in one run on a busy Mac
 larch-cli/integration	account_launchers::reviewer_probes	mac	the accounts of the reviewers, without the keychain of macOS
-larch-cli/integration	account_launchers::reviews_and_general_execution	github	24.36 s from start to end in one run on a busy Mac
 larch-cli/integration	account_launchers::without_accounts_general_execution_keeps_the_chosen_codex_home	github	0.90 s from start to end in one run on a busy Mac
 larch-cli/integration	accounts::one_account_is_set_up_the_same_from_a_session_and_a_terminal	github	1.77 s from start to end in one run on a busy Mac
 larch-cli/integration	accounts::what_is_no_step_of_the_operation_is_refused	github	1.20 s from start to end in one run on a busy Mac

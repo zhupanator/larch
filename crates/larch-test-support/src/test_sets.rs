@@ -34,10 +34,9 @@ pub fn wrong_marks(program: &str, tests: &BTreeSet<String>) -> Vec<String> {
         .filter_map(|line| {
             let line = line.strip_prefix(program)?.strip_prefix('\t')?;
             let (test, rest) = line.split_once('\t')?;
-            let of_macos = !cfg!(target_os = "macos") && rest.starts_with("mac\t");
-            (!of_macos).then_some(test)
+            let may_be_missing = !cfg!(target_os = "macos") && rest.starts_with("mac\t");
+            let is_wrong = ignored.contains(test) || !tests.contains(test) && !may_be_missing;
+            is_wrong.then(|| test.to_owned())
         })
-        .filter(|test| !tests.contains(*test) || ignored.contains(*test))
-        .map(str::to_owned)
         .collect()
 }

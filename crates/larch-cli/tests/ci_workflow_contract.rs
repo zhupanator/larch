@@ -1657,48 +1657,60 @@ fn the_toolchain_is_installed_beside_other_steps() {
         "step: wait\n      - uses: ./.github/actions/rust-coverage\n"
     ));
 
-    let action = ".github/actions/rust-toolchain/action.yaml";
+    // The background install fails, and the step that waits makes a second one.
     let folder = tempfile::tempdir().expect("folder");
     let bin = folder.path().join("bin");
     fs::create_dir(&bin).expect("bin");
-    let calls = folder.path().join("calls");
-    for (name, status) in [("rustup", 1), ("rustc", 0), ("cargo", 0)] {
+    let install = "case \"$*\" in *' install '*) \
+        if [ -e installed-once ]; then exit 0; fi; touch installed-once; exit 1;; esac";
+    for (name, does) in [
+        ("rustup", install),
+        ("rustc", ""),
+        ("cargo", ""),
+        ("timeout", "shift 2; exec \"$@\""),
+    ] {
         let program = bin.join(name);
-        let script = format!(
-            "#!/bin/sh\necho {name} \"$@\" >> '{}'\nexit {status}\n",
-            calls.display()
-        );
-        fs::write(&program, script).expect("program");
+        fs::write(
+            &program,
+            format!("#!/bin/sh\necho {name} $* >> calls\n{does}\n"),
+        )
+        .expect("program");
         let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
         fs::set_permissions(&program, mode).expect("mode");
     }
+    let file = |name: &str| folder.path().join(name);
     fs::write(
-        folder.path().join("rust-toolchain.toml"),
-        read("rust-toolchain.toml"),
+        file("rust-toolchain.toml"),
+        "[toolchain]\nchannel = \"1.2.3\"\n",
     )
     .expect("toolchain file");
-    let step = |name: &str| {
-        let status = isolated("bash", folder.path())
-            .args(["-c", &step_script(action, name)])
+    for step in [
+        "Start to install the Rust toolchain",
+        "Wait for the Rust toolchain",
+    ] {
+        let script = step_script(".github/actions/rust-toolchain/action.yaml", step);
+        let output = isolated("bash", folder.path())
+            .args(["-c", &script])
             .env("RUNNER_TEMP", folder.path())
-            .env("GITHUB_ENV", folder.path().join("env"))
+            .env("GITHUB_ENV", file("env"))
             .env(
                 "PATH",
                 format!("{}:/usr/bin:/bin:/usr/sbin:/sbin", bin.display()),
             )
-            .status();
-        status.expect("bash").success()
-    };
-    assert!(step("Start to install the Rust toolchain"));
-    // The install failed, and so does the second one.
-    assert!(!step("Wait for the Rust toolchain"));
-    let called = fs::read_to_string(calls).expect("calls");
-    assert_eq!(called.matches("rustup toolchain install 1.").count(), 1);
-    let last = called.lines().last().expect("call");
-    assert!(last.starts_with("rustup toolchain uninstall 1."), "{last}");
-    // No other program may start a second install meanwhile.
-    let set = fs::read_to_string(folder.path().join("env")).expect("env");
-    assert_eq!(set, "RUSTUP_AUTO_INSTALL=0\n");
+            .output()
+            .expect("bash");
+        assert!(output.status.success(), "{step}: {output:?}");
+    }
+    let calls = fs::read_to_string(file("calls")).expect("calls");
+    let rustup: Vec<_> = calls.lines().filter(|l| l.starts_with("rustup ")).collect();
+    let install = "rustup toolchain install 1.2.3 --no-self-update --profile minimal --component clippy,rustfmt,llvm-tools-preview";
+    assert_eq!(
+        rustup,
+        [install, "rustup toolchain uninstall 1.2.3", install]
+    );
+    // No other program may start an install meanwhile.
+    let set = fs::read_to_string(file("env")).expect("env");
+    assert_eq!(set, "RUSTUP_AUTO_INSTALL=0\nRUSTUP_AUTO_INSTALL=1\n");
 }
 
 /// A program that reads a red run finds the failed tests' names in an artifact.

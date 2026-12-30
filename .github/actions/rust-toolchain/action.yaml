@@ -16,19 +16,26 @@ runs:
       shell: bash
       run: |
         set -euo pipefail
+        cat > "$RUNNER_TEMP/rust-toolchain.sh" <<'SCRIPT'
+        set -euo pipefail
         channel="$(sed -n 's/^channel = "\([0-9.]*\)"$/\1/p' rust-toolchain.toml)"
-        test -n "$channel" || { printf '::error::rust-toolchain.toml names no version\n'; exit 1; }
+        test -n "$channel" || { printf 'rust-toolchain.toml names no version\n'; exit 1; }
+        [ "${1:-}" != again ] || rustup toolchain uninstall "$channel" || true
+        rustup toolchain install "$channel" --no-self-update --profile minimal \
+          --component clippy,rustfmt,llvm-tools-preview
+        SCRIPT
         # Two installs at one time leave a toolchain without some programs. pip, for
         # one, asks `rustc` for its version, and that would start the second.
         printf 'RUSTUP_AUTO_INSTALL=0\n' >> "$GITHUB_ENV"
+        : > "$RUNNER_TEMP/rust-toolchain.log"
         # The runner ends no process of a finished step before the end of the job.
+        # `timeout` ends the install with all its processes.
         nohup bash -c '
-          rustup toolchain install "$1" --no-self-update --profile minimal \
-            --component clippy,rustfmt,llvm-tools-preview
-          printf "%s\n" "$?" > "$2.part"
-          mv "$2.part" "$2"
-        ' install "$channel" "$RUNNER_TEMP/rust-toolchain.status" \
-          > "$RUNNER_TEMP/rust-toolchain.log" 2>&1 < /dev/null &
+          status=0
+          timeout --kill-after=5 120 bash "$1.sh" || status=$?
+          printf "%s\n" "$status" > "$1.part"
+          mv "$1.part" "$1.status"
+        ' install "$RUNNER_TEMP/rust-toolchain" >> "$RUNNER_TEMP/rust-toolchain.log" 2>&1 < /dev/null &
     - name: Wait for the Rust toolchain
       if: inputs.step == 'wait'
       shell: bash
@@ -36,17 +43,20 @@ runs:
         set -euo pipefail
         # A job that didn't start it here gets it from the first command that needs it.
         [ -e "$RUNNER_TEMP/rust-toolchain.log" ] || { rustc --version; exit; }
-        for ((tenths = 0; tenths < 1200; tenths++)); do
+        # Longer than the install may take, so none runs any more after this.
+        for ((tenths = 0; tenths < 1400; tenths++)); do
           [ ! -e "$RUNNER_TEMP/rust-toolchain.status" ] || break
           sleep 0.1
         done
         cat "$RUNNER_TEMP/rust-toolchain.log"
-        if [ "$(cat "$RUNNER_TEMP/rust-toolchain.status" || true)" != 0 ] || ! cargo --version; then
+        test -e "$RUNNER_TEMP/rust-toolchain.status" || {
+          printf '::error::the install of the toolchain neither ended nor could be stopped\n'
+          exit 1
+        }
+        whole() { cargo --version && rustc --version; }
+        if [ "$(< "$RUNNER_TEMP/rust-toolchain.status")" != 0 ] || ! whole; then
           printf '::warning::the toolchain did not arrive whole beside the other steps; installing it again\n'
-          channel="$(sed -n 's/^channel = "\([0-9.]*\)"$/\1/p' rust-toolchain.toml)"
-          rustup toolchain uninstall "$channel"
-          rustup toolchain install "$channel" --no-self-update --profile minimal \
-            --component clippy,rustfmt,llvm-tools-preview
+          bash "$RUNNER_TEMP/rust-toolchain.sh" again
+          whole
         fi
-        rustc --version
         printf 'RUSTUP_AUTO_INSTALL=1\n' >> "$GITHUB_ENV"

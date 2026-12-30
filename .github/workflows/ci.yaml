@@ -41,7 +41,7 @@ on:
   merge_group:
     types: [checks_requested]
   # Each merge runs everything once more, in the `after-merge`, `rust-full` and
-  # `rust-coverage` jobs, and `receipt-recall` looks at the checks of the open pull requests.
+  # `rust-coverage` jobs, `test-harnesses`, `agent-sync` and `contains-pins`, and `receipt-recall` looks at the checks of the open pull requests.
   push:
     branches:
       - main
@@ -73,9 +73,9 @@ env:
   SEGMENT_DOWNLOAD_TIMEOUT_MINS: "2"
 
 jobs:
-  # After each merge everything runs once, on Linux: this, and the `rust-full` jobs
-  # and `rust-coverage` below, which run all tests. The other jobs check pull
-  # requests and merge groups instead.
+  # After each merge everything runs once, on Linux: this, the `rust-full` jobs and
+  # `rust-coverage` below, which run all tests, `test-harnesses`, `agent-sync` and
+  # `contains-pins`. The other jobs check pull requests and merge groups instead.
   after-merge:
     if: github.event_name == 'push'
     uses: ./.github/workflows/after-merge.yaml

@@ -567,6 +567,7 @@ fn the_checks_that_run_the_built_larch_fail_without_it() {
             !job.contains("continue-on-error: true\n        run:"),
             "{id}"
         );
+        assert_eq!(job.matches(" if:").count(), 1, "{id}: no step is left out");
         // The first step refuses each build that did not succeed.
         let (_, first) = job.split_once("    steps:\n").expect("steps");
         let step = first.split("\n      - ").next().expect("a step");
@@ -1132,10 +1133,10 @@ fn rust_dependency_cache_consumers_match_the_published_profile() {
         .collect::<Vec<_>>();
     assert_eq!(
         consumers,
-        ["rust-lint", "build", "prompt-text", "rust-lint"]
+        ["rust-lint", "rust-lint", "build", "prompt-text"]
     );
     for id in ["rust-full-cache-candidates", "build"] {
-        // The after-merge workflow has a `build` too.
+        // plain-larch.yaml has a `build` too.
         let (_, job) = coverage_builds
             .iter()
             .chain(&ci_jobs)
@@ -2504,9 +2505,10 @@ fn main_from_nothing_checks_the_plain_larch_too() {
         &plain,
         &[
             "\non:\n  workflow_call:\n\npermissions:\n  contents: read\n\nenv:\n",
+            "\n  build:\n    runs-on: ubuntu-24.04\n",
             "        run: cargo build --package larch-cli --bin larch --all-features --locked\n",
-            "    needs: [build]\n",
-            "        part: [harnesses, generated]\n",
+            "\n  checks:\n    name: ${{ matrix.part }}\n    needs: [build]\n    runs-on: ubuntu-24.04\n    timeout-minutes: 20\n    strategy:\n      fail-fast: false\n      matrix:\n        part: [harnesses, generated]\n    steps:\n",
+            "      - name: Require the larch that this run built from this commit\n        id: larch\n        run: |\n",
             "        if: matrix.part == 'harnesses'\n",
             "        run: make --keep-going -o build-larch-cli -o test-prompt-text test-harnesses\n",
             "        run: scripts/larch.sh generate check\n",
@@ -2515,7 +2517,8 @@ fn main_from_nothing_checks_the_plain_larch_too() {
     );
     let generated = "        if: ${{ !cancelled() && steps.larch.outcome == 'success' && matrix.part == 'generated' }}\n";
     assert_eq!(plain.matches(generated).count(), 2);
-    assert_eq!(plain.matches(" if: ").count(), 3);
+    assert_eq!(plain.matches(" if:").count(), 3);
+    assert_eq!(plain.matches("          name: plain-larch\n").count(), 2);
     for word in [
         "continue-on-error",
         "rust-test-programs",
@@ -2529,10 +2532,9 @@ fn main_from_nothing_checks_the_plain_larch_too() {
 
     // It runs the harness that the call above leaves out.
     let prompts = section(&plain, "\n  prompt-text:");
-    assert!(prompts.contains(
-        "      - name: Run the harness of prompts and documents\n        run: make test-prompt-text\n"
+    assert!(prompts.trim_end().ends_with(
+        "\n      - name: Run the harness of prompts and documents\n        run: make test-prompt-text"
     ));
-    assert!(!prompts.contains(" if: ") && !prompts.contains("continue-on-error"));
 }
 
 /// The shared `larch` is refused when it is missing, altered or of another commit.

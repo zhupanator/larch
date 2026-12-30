@@ -842,7 +842,8 @@ Beside it, the same push starts `Main from nothing`
 nothing and runs all of them, in the same shards, to show a fault of
 [main's compile state](linting.md). It also compiles `larch` in the plain profile and
 runs the harnesses, the check of generated files and the pins with it, since `CI` has
-only the `larch` built for the coverage. It makes no coverage report and scans nothing.
+only the `larch` built for the coverage. It makes no coverage report, and scans neither the
+policy nor for secrets.
 
 - No merge and no check waits for it.
 - By the rule of this repository, a red one makes `main` red until a later one is
@@ -874,7 +875,7 @@ state by `main-compile-state.yaml`.
   `failed-tests.tsv` with a line for each failed test, its test program, a tab and
   its name.
 
-The jobs belong to the `CI` run, so `larch ci main-health` reads their result as
+The jobs of `CI` belong to one run, so `larch ci main-health` reads their result as
 that of any push run of `CI`. What installed versions do with it:
 
 - `/implement --merge` waits up to 600 s for the run of the newest commit on

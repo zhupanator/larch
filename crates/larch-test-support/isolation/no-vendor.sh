@@ -11,7 +11,10 @@ installed="$(mktemp -d "${TMPDIR:-/tmp}/no-vendor.XXXXXX")"
 trap 'rm -rf -- "$installed"' EXIT
 for vendor in "$here"/bin/*; do
     program="$installed/${vendor##*/}"
-    printf '#!/bin/sh\necho "${0##*/} $*" >>"%s"\n' "$installed/started" >"$program"
+    cat >"$program" <<'EOF'
+#!/bin/sh
+echo "${0##*/} $*" >>"${0%/*}/started"
+EOF
     chmod +x "$program"
 done
 
@@ -20,6 +23,6 @@ PATH="$installed:$PATH" "$@" || status=$?
 if [ -e "$installed/started" ]; then
     echo "$* started an installed vendor program:" >&2
     cat "$installed/started" >&2
-    exit 1
+    [ "$status" -ne 0 ] || status=1
 fi
 exit "$status"

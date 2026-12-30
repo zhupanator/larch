@@ -20,10 +20,12 @@ pub const CLAUDE_SESSION: &str = "4f1c2a3b-5d6e-4f70-8a9b-0c1d2e3f4a5b";
 /// programs would cost more than the call of larch under test.
 const RECORD: &str = r#"
 printf '%s\n' "$@" > "$HOME/argv"
+end='
+'
 prompt=
-while IFS= read -r line || [ -n "$line" ]; do prompt="$prompt$line
-"; done
-printf '%s' "$prompt" > "$HOME/stdin"
+while IFS= read -r line || [ -n "$line" ]; do prompt="$prompt$line$end"; done
+while [ "${prompt%"$end"}" != "$prompt" ]; do prompt=${prompt%"$end"}; done
+printf '%s\n' "$prompt" > "$HOME/stdin"
 pwd -P > "$HOME/cwd"
 task=
 case "$prompt" in *"/.git/scratch/"*"/brief.md"*) task=${prompt%%/brief.md*}; task=${task##*/.git/scratch/};; esac
@@ -38,22 +40,26 @@ printf '%s\n' "$@" > "$HOME/log/$reviewer-$task-$attempt.argv"
 read -r tree < .git/HEAD
 case "$tree" in ref:*) tree=$(git rev-parse HEAD);; esac
 { pwd -P; printf '%s\n' "$tree"; } > "$HOME/log/$reviewer-$task-$attempt.tree"
+line_of_answer() {
+  case "$line" in *@HEAD@*) line="${line%%@HEAD@*}$head${line#*@HEAD@}";; esac
+  printf '%s%s' "$line" "$1"
+}
+# With $1 after each line, and $2 after a last one that has no end.
 answer() {
   from="$HOME/answer"
   for kept in "$reviewer-$task" "$reviewer-$task-$attempt"; do
     [ -e "$HOME/answers/$kept" ] && from="$HOME/answers/$kept"
   done
   read -r head < ".git/scratch/$task/head"
-  while IFS= read -r line || [ -n "$line" ]; do
-    case "$line" in *@HEAD@*) line="${line%%@HEAD@*}$head${line#*@HEAD@}";; esac
-    printf '%s%s' "$line" "$1"
-  done < "$from"
+  {
+    while IFS= read -r line; do line_of_answer "$1"; done
+    [ -z "$line" ] || line_of_answer "$2"
+  } < "$from"
 }
-json() { printf '{"type":"result","subtype":"success","is_error":false,"session_id":"%s","usage":{"input_tokens":5,"output_tokens":2},"result":"%s"}\n' "$1" "$(answer '\n')"; }
+json() { printf '{"type":"result","subtype":"success","is_error":false,"session_id":"%s","usage":{"input_tokens":5,"output_tokens":2},"result":"%s"}\n' "$1" "$(answer '\n' '\n')"; }
 thread() {
   while [ $# -gt 1 ]; do [ "$1" = --output-last-message ] && out="$2"; last="$2"; shift; done
-  answer '
-' > "$out"
+  answer "$end" '' > "$out"
 }
 "#;
 

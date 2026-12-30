@@ -61,18 +61,22 @@ fn each_harness_runs_where_a_started_vendor_is_found() {
         .flat_map(str::split_whitespace)
         .collect::<BTreeSet<_>>();
     for harness in HARNESSES {
-        let recipe = makefile
+        let runs = makefile
             .split("\n\n")
-            .find(|rule| rule.contains(harness))
-            .unwrap_or_else(|| panic!("no rule runs {harness}"));
+            .flat_map(|rules| rules.lines().zip(rules.lines().skip(1)))
+            .filter(|(_, line)| line.contains(harness) && !line.trim_start().starts_with('#'))
+            .collect::<Vec<_>>();
+        let [(rule, recipe)] = runs[..] else {
+            panic!("{harness} runs elsewhere too: {runs:?}")
+        };
         assert!(
-            recipe.contains(&format!(
-                "LARCH_BINARY=\"$(HARNESS_LARCH)\" {NO_VENDOR} bash {harness}"
+            recipe.ends_with(&format!(
+                " env LARCH_BINARY=\"$(HARNESS_LARCH)\" {NO_VENDOR} bash {harness}"
             )),
             "{recipe}"
         );
-        let target = Path::new(harness).file_stem().expect("a name");
-        assert!(all.contains(target.to_str().expect("UTF-8")), "{harness}");
+        let (target, _) = rule.split_once(':').expect("a rule");
+        assert!(all.contains(target), "{target}");
     }
 }
 
@@ -91,6 +95,9 @@ fn a_started_vendor_fails_its_harness() {
         assert_eq!(code, Some(1), "{name}: {said}");
         assert!(said.ends_with(&format!(":\n{name} --version\n")), "{said}");
     }
+    let (code, said) = run("codex exec; exit 143");
+    assert_eq!(code, Some(143), "{said}");
+    assert!(said.contains("started an installed vendor"), "{said}");
     assert_eq!(run("exit 3"), (Some(3), String::new()));
 }
 

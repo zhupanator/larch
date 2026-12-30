@@ -747,6 +747,7 @@ fn the_script_resumes_an_urgent_run_as_one() {
         ("L1\n", "/c.md --asap", &[], "/c.md --asap"),
         // Another loop of the epic had it.
         ("L0\n", "/c.md", &[], "/c.md"),
+        ("L0\n", "/c.md", &["--asap"], "/c.md --asap"),
     ] {
         put(&own.join("asap"), flag.as_bytes());
         put(&own.join("resume"), format!("/implement-epic a/app#1 {resume}\n").as_bytes());

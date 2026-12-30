@@ -12,15 +12,21 @@ use std::path::Path;
 /// The file of the loop directory that holds the id of the urgent loop. A later
 /// loop of the epic takes the same directory with another id.
 const URGENT: &str = "asap";
+/// The flag as a command that goes on ends with it.
+pub const FLAG: &str = " --asap";
 const PART: &str = "
 **Urgent checks.** The operator started this run with `--asap`. `checks run` marks its checks as urgent by itself. Run each other check that waits in a queue of the repository in its class for urgent work, as the repository's rules name it. Mark nothing else.
 ";
 
-/// Note it for the loop that `loop-start` answered with `lines`.
+/// Note it for the loop that `loop-start` answered with `lines`. A start that
+/// sends the driver to another installation started none: that one's notes it.
 ///
 /// # Errors
 /// Names the file that can't be written.
 pub fn note(lines: &[String]) -> Result<(), String> {
+    if lines.iter().any(|line| line.starts_with("installation\t")) {
+        return Ok(());
+    }
     let dir = lines
         .iter()
         .find_map(|line| line.strip_prefix("loop\t"))
@@ -43,7 +49,7 @@ pub fn resumed(dir: &Path, mut lines: Vec<String>) -> Vec<String> {
 /// What a command to go on with the loop in `dir` ends with.
 pub fn suffix(dir: &Path) -> &'static str {
     if is_loop_urgent(dir, &read(dir, "loop")) {
-        " --asap"
+        FLAG
     } else {
         ""
     }
@@ -117,6 +123,8 @@ mod tests {
         };
         assert_eq!((of(&own), brief_part(&own, false)), (Some(false), ""));
         assert_eq!(resume()[1], "resume\t/implement-epic e");
+        note(&["installation\t/root\t/file".to_owned()]).expect("another one's");
+        assert_eq!(of(&own), Some(false));
         note(&[format!("loop\t{}", place.display())]).expect("noted");
         assert_eq!((of(&own), of(&next)), (Some(true), Some(false)));
         assert_eq!(resume(), ["stop\twhy", "resume\t/implement-epic e --asap"]);

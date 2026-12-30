@@ -566,6 +566,7 @@ pub struct Start<'a> {
     pub dir: &'a Path,
     pub given: Option<&'a Path>,
     pub limit: Option<usize>,
+    pub asap: bool,
     pub body: &'a str,
 }
 
@@ -577,6 +578,7 @@ impl Start<'_> {
             dir: self.dir,
             given: self.given,
             limit: self.limit,
+            asap: self.asap,
             body: Some(self.body),
         }
     }
@@ -1155,6 +1157,7 @@ pub fn admit_verb(command: &ImplementEpicCommand) -> Result<Option<PathBuf>, Str
         dir,
         given: None,
         limit: None,
+        asap: false,
         body: None,
     };
     let found = running(root);

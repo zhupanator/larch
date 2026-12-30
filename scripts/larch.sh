@@ -1387,7 +1387,7 @@ EOF_LOOPS
 # the run before it does. An epic argument that does not say whose epic it is,
 # is left to larch, which checks the same once it has resolved it.
 check_moves() {
-    local verb="$1" records="" record="" epic="" loop="" run="$epic_run" shown="" of="" of_loop="" of_dir="" by="" bound="" give_up="" words=""
+    local verb="$1" records="" record="" epic="" loop="" run="$epic_run" shown="" of="" of_loop="" of_dir="" by="" bound="" give_up="" words="" asap=""
     records="$(records_of_command "$verb")"
     [ -n "$records" ] || return 0
     find_sha_command
@@ -1425,7 +1425,9 @@ check_moves() {
                 refuse_moved "the run of $epic: larch cannot tell which installation it moved to. Put $record and the ledger $move_loop/sessions.tsv back as they were${give_up}"
                 ;;
             prepared)
-                [ "$verb" = loop-start ] || refuse_moved "the run of $epic is to go on with larch at $move_root, and its next session is not started: start it with \`claude --plugin-dir $move_root\` and \`/implement-epic $epic\`, or cancel the move with \`larch patch use $move_cancel --epic $epic\`"
+                asap=""
+                if is_urgent "$move_loop"; then asap=" --asap"; fi
+                [ "$verb" = loop-start ] || refuse_moved "the run of $epic is to go on with larch at $move_root, and its next session is not started: start it with \`claude --plugin-dir $move_root\` and \`/implement-epic $epic$asap\`, or cancel the move with \`larch patch use $move_cancel --epic $epic\`"
                 ;;
         esac
         if [ "$move_ran" = before ] || { [ -n "$shown" ] && [ "$move_ran" = none ] && [ "$move_stage" = taken ]; }; then

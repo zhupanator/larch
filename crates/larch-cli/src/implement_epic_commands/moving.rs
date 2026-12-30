@@ -316,7 +316,8 @@ impl Standing {
     fn waits(&self) -> String {
         let to = &self.newest().to.root;
         format!(
-            "the run of {epic} is to go on with larch at {to}, and its next session is not started: start it with `claude --plugin-dir {to}` and `/implement-epic {epic}`, or cancel the move with {}. Nothing was changed.",
+            "the run of {epic} is to go on with larch at {to}, and its next session is not started: start it with `claude --plugin-dir {to}` and `/implement-epic {epic}{}`, or cancel the move with {}. Nothing was changed.",
+            super::urgent::suffix(Path::new(&self.newest().loop_dir)),
             self.cancel_command(),
             epic = self.moves.epic,
         )

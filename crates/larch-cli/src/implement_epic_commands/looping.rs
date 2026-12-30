@@ -134,6 +134,7 @@ pub fn start(args: &LoopStartArgs) -> Verb {
             root: Path::new(&root),
             workdir: &workdir,
             limit: args.limit.as_deref(),
+            asap: args.asap,
             debugged: super::debugging::from_debugger(args.parent_context.as_deref())?,
         },
         args.continuation.as_deref(),
@@ -234,6 +235,8 @@ pub struct LoopPlace<'a> {
     pub workdir: &'a Path,
     /// `--limit <n>` as given: a new limited run starts here (#9161).
     pub limit: Option<&'a str>,
+    /// `--asap`, which a refusal's command must keep (#10413).
+    pub asap: bool,
     /// `/run-and-debug` runs the epic (#9915).
     pub debugged: bool,
 }
@@ -363,6 +366,7 @@ pub fn start_loop(
         dir: &two_dir,
         given,
         limit,
+        asap: site.asap,
         body: &body,
     };
     let located = ledger::locate(site.scratch, &host, site.epic).map_err(|why| {

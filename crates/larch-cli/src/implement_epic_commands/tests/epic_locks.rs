@@ -588,6 +588,7 @@ mod epic_locks_tests {
                     root: self.root.path(),
                     workdir: &scratch,
                     limit: None,
+                    asap: false,
                     debugged: false,
                 },
                 None,

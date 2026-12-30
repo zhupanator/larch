@@ -80,7 +80,7 @@ impl Sandbox {
     /// Another command of `checks` on the same checkout and step.
     fn other(&self, verb: &str, words: &[&str]) -> (Option<i32>, String) {
         let mut command = self.command(words);
-        command[2] = verb.to_owned();
+        verb.clone_into(&mut command[2]);
         told(&self.spawnable(&command).output().expect(verb))
     }
 
@@ -993,7 +993,7 @@ fn a_check_runs_once_on_a_tree() {
     assert_eq!(once(&a), (true, 1));
     // A successor's launch of its own finds a record of its own.
     let (_, answer) = sandbox.run(&["--once", "--launch", "next", "cargo", "test", "a"]);
-    assert!(answer.contains("(") && answer.contains("checks/1)"), "{answer}");
+    assert!(answer.contains("passed on this tree (") && answer.contains("checks/1)"), "{answer}");
     let (code, found) = sandbox.other("find", &["--launch", "next", "cargo", "test", "a"]);
     assert_eq!(code, Some(0), "{found}");
     assert_eq!(sandbox.ran(), 1);

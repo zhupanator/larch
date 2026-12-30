@@ -7,7 +7,8 @@
 pub(in crate::implement_epic_commands::tests) mod reviewed_gate_tests {
     use super::super::{FakeWorkspace, World, block_on, check, lines, names, reviewed_at};
     use crate::implement_epic_commands::{
-        Outcome, ReviewedArgs, StepArgs, StepOnlyArgs,
+        DecideArgs, Outcome, ReviewedArgs, StepArgs, StepOnlyArgs,
+        deciding::decide,
         landing::{land, record_landing},
         reviewing::reviewed,
         round_files::read_carried,
@@ -487,6 +488,59 @@ pub(in crate::implement_epic_commands::tests) mod reviewed_gate_tests {
             assert!(last.contains("a push after the last fix"), "{landed:?}");
             assert_eq!(gate.state(), StepState::Agreed);
         }
+    }
+
+    /// Past the cap, an ordinary check that leaves the panel's finding open
+    /// blocks the step by name, though its last fix is there. Only `decide`
+    /// for that finding lets `record` agree and `land` merge the same head.
+    #[test]
+    fn a_finding_a_check_leaves_open_past_the_cap_needs_its_decision() {
+        let (read, fix, head) = (sha('a'), sha('f'), sha('d'));
+        let gate = Gate::new(ForgeKind::GitHub, StepState::Review, &head);
+        gate.capped(&read, &fix);
+        for (id, line) in [(&read, "read"), (&fix, "fix"), (&head, "checked")] {
+            gate.change(id, line);
+        }
+        {
+            let mut state = gate.world.forge.state();
+            let base = state.changes[&gate.pr].base.clone();
+            let project = &gate.project;
+            state.histories.insert(
+                format!("{project}:{base}...{head}"),
+                vec![read.clone(), fix.clone(), head.clone()],
+            );
+            state
+                .histories
+                .insert(format!("{project}:{base}...{read}"), vec![read.clone()]);
+            for (left, right, of) in [(&fix, &read, &read), (&fix, &head, &fix)] {
+                state
+                    .merge_bases
+                    .insert(format!("{project}:{left}:{right}"), of.clone());
+            }
+            drop(state);
+        }
+        let open = format!(
+            "heads: {head}\nsettled: none\nlater: none\n## 1. blocking: a bug (open after round 4)\n"
+        );
+        gate.file("findings-5-codex.md", &format!("{open}x\n"));
+        gate.file("findings-5.md", &format!("{open}raised by: codex\nx\n"));
+        let refused = gate.record(&head).expect_err("open");
+        assert!(
+            refused.contains("finding 1 of findings-5.md blocks, and no decided-5.md decides it"),
+            "{refused}"
+        );
+        assert_eq!(gate.state(), StepState::Review);
+        let decided = lines(decide(&DecideArgs {
+            dir: gate.dir(),
+            round: 5,
+            finding: 1,
+            why: "the issue rules the rewrite out".to_owned(),
+            pr: None,
+        }));
+        assert_eq!(decided.last().map(String::as_str), Some("decided 5 1"));
+        assert_eq!(lines(gate.record(&head)), ["next agreed"]);
+        assert_eq!(gate.state(), StepState::Agreed);
+        assert_eq!(gate.land().last().map(String::as_str), Some("merged s1"));
     }
 
     /// #9766: a decision closes its own finding alone. A failed job or a

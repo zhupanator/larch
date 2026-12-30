@@ -16,7 +16,7 @@ pub(in crate::implement_epic_commands::tests) mod left_jobs_tests {
         TerminateSignal, checked_dir,
         implement_epic::{
             forge::ForgeKind,
-            table::{StateTable, Step, StepKind, StepState},
+            table::{StateTable, Step, StepKind, StepState, WaitingKind, WaitingRow},
         },
         resolve_run_id, write_entry_at,
     };
@@ -263,6 +263,59 @@ pub(in crate::implement_epic_commands::tests) mod left_jobs_tests {
             log.contains(" note: stopped ci: left running by an owner the session gave up on"),
             "{log}"
         );
+    }
+
+    /// An owner given up on, but not stopped yet, starts another job: the
+    /// session end's sweep stops that one alone, with its own reason.
+    #[test]
+    fn the_sweep_stops_the_job_started_after_the_steps_jobs_were_stopped() {
+        let (world, registry) = world();
+        let dir = world.run.step_dir("s4").expect("dir");
+        let stop = |step: Option<&str>| {
+            stop_jobs(&StopJobsArgs {
+                run: world.run.dir.clone(),
+                step: step.map(str::to_owned),
+            })
+            .expect("stop-jobs")
+            .lines
+        };
+        let _first = leave(&dir, &registry, "green-3");
+        assert_eq!(stop(Some("s4")), ["stopped s4 green-3"]);
+        // A question holds the step, given up on, until its owner has stopped.
+        let held = WaitingRow {
+            kind: WaitingKind::Question,
+            reference: "q1".to_owned(),
+            holds: vec!["s4".to_owned()],
+            why: "stop s4 own and say when it has stopped".to_owned(),
+            since: "2026-01-01T00:00:00Z".to_owned(),
+        };
+        world.run.save_waiting(&[held]).expect("waiting");
+        let later = leave(&dir, &registry, "green-4");
+        let before = processes().signals().len();
+        assert_eq!(stop(None), ["stopped s4 green-4"]);
+        let sent: Vec<_> = processes().signals()[before..]
+            .iter()
+            .map(|signal| (signal.pgid, signal.signal))
+            .collect();
+        assert_eq!(
+            sent,
+            [
+                (later.pid, TerminateSignal::Term),
+                (later.pid, TerminateSignal::Kill)
+            ]
+        );
+        let kills = fs::read_to_string(dir.join("bgjob/green-4.kill.log.jsonl")).expect("kill log");
+        assert!(kills.contains("SIGKILL"), "{kills}");
+        let log = world.run.read("steps/s4/log.md");
+        for (job, why) in [
+            ("green-3", "left running by an owner the session gave up on"),
+            ("green-4", "left running when the session ended"),
+        ] {
+            let note = format!(" note: stopped {job}: ");
+            assert_eq!(log.matches(&note).count(), 1, "{log}");
+            assert!(log.contains(&format!("{note}{why}")), "{log}");
+        }
+        assert_eq!(stop(None), Vec::<String>::new());
     }
 
     /// `record --reply` with a reply out of form and no fixer running stops

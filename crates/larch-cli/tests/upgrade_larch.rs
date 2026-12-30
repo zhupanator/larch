@@ -1154,6 +1154,7 @@ fn the_registry_of_another_account_is_upgraded_and_nothing_in_it_is_run() {
         ("whole", ""),
         ("no-executable", "Install it in a terminal outside Claude Code: CLAUDE_PLUGIN_ROOT="),
         ("fail-late", "Install it in a terminal outside Claude Code: CLAUDE_PLUGIN_ROOT="),
+        ("unmoved", "the update did not move it"),
         ("other-release", "does not hold larch 2.0.0 whole"),
         ("legacy", "its marketplace larch-local is not https://"),
     ] {
@@ -1164,11 +1165,10 @@ fn the_registry_of_another_account_is_upgraded_and_nothing_in_it_is_run() {
         install_root(&root, "2.0.0", &harness.state, &harness.registry, &ran);
         fs::write(own.join("plugins/installed_plugins.json"), "{}").expect("registry");
         match state {
-            "no-executable" => fs::remove_file(root.join("bin/larch")).expect("not yet there"),
-            // Its update moves it and fails all the same.
-            "fail-late" => {
+            // The update of "fail-late" moves it and fails all the same, that of
+            // "unmoved" succeeds and leaves it.
+            "no-executable" | "fail-late" | "unmoved" => {
                 fs::remove_file(root.join("bin/larch")).expect("not yet there");
-                fs::write(own.join("fail-late"), "").expect("fail late");
             }
             "other-release" => {
                 fs::remove_file(root.join("bin/larch")).expect("not yet there");
@@ -1195,6 +1195,9 @@ fn the_registry_of_another_account_is_upgraded_and_nothing_in_it_is_run() {
         harness.other(Some(&own), "user", "user", "-");
         let project = harness.project("project");
         harness.other(Some(&own), "project", "project", &project.to_string_lossy());
+        for directory in [&own, &project] {
+            fs::write(directory.join(state), "").expect("what the update does");
+        }
         let mut command = harness.command();
         // Current for the user, so the fake keeps a registry linked to.
         harness.set_installed("2.0.0");
@@ -1206,7 +1209,8 @@ fn the_registry_of_another_account_is_upgraded_and_nothing_in_it_is_run() {
         assert_eq!(warned_of.is_empty(), warned.is_empty(), "{state}: {said}");
         assert!(warned_of.iter().all(|line| line.contains(warned)), "{state}: {said}");
         assert!(said.contains("user scope, in the plugin registry of "), "{said}");
-        let version = if state == "legacy" { "1.0.0" } else { "2.0.0" };
+        let stays = ["legacy", "unmoved"].contains(&state);
+        let version = if stays { "1.0.0" } else { "2.0.0" };
         for name in ["user", "project"] {
             assert_eq!(harness.other_version(Some(&own), name), version, "{state}");
         }
@@ -1362,6 +1366,7 @@ for row in "$rows"/*; do
       [ ! -e "$directory/refuse" ] || exit 1
       [ ! -e "$directory/vanish" ] || {{ rm "$row"; exit 1; }}
       : > '{state}/updated'
+      [ ! -e "$directory/unmoved" ] || exit 0
       printf '%s\n%s\n2.0.0\n' "$scope" "$directory" > "$row"
       [ ! -e "$directory/fail-late" ] || exit 1
     fi

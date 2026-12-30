@@ -10,7 +10,7 @@
 
 use super::{
     Context, INSTALLED_REGISTRY_RELATIVE, LARCH_ID, MARKETPLACE_SOURCE, USER_SCOPE,
-    proven_by_preflight, relay,
+    executable_file, proven_by_preflight, relay, safe_root_file,
 };
 use crate::accounts::{read_regular, read_source};
 use larch_core::{
@@ -425,13 +425,8 @@ impl Others {
         } else {
             Ok(())
         };
-        if !before.iter().any(movable)
-            && let Err(refusal) = &trusted
-        {
-            self.warnings.push(format!(
-                "larch was left as it is{of}: {}. Run /upgrade-larch again once that is solved.",
-                refusal.why
-            ));
+        if !before.iter().any(movable) {
+            self.name_distrust(&of, &trusted);
         }
         let mut earlier: Vec<Earlier> = before
             .into_iter()
@@ -467,7 +462,12 @@ impl Others {
         self.name_faults(&of, after.faults);
         if trusted.is_ok() {
             let listed = after.installs.iter().filter(|it| !is_old(it));
-            let moved = earlier.iter().filter_map(Earlier::if_current);
+            // What the attempt tells counts only where the list doesn't.
+            let is_unlisted = |was: &&Earlier| {
+                !is_whole && !after.installs.iter().any(|it| was.install.is_same(it))
+            };
+            let moved = earlier.iter().filter(is_unlisted);
+            let moved = moved.filter_map(Earlier::if_current);
             self.name_missing_executable(registry, version, listed.chain(moved));
         }
         for install in &after.installs {
@@ -535,6 +535,15 @@ impl Others {
             if !is_whole {
                 self.check_directory(&install, registry);
             }
+        }
+    }
+
+    fn name_distrust(&mut self, of: &str, trusted: &Result<(), Refusal>) {
+        if let Err(refusal) = trusted {
+            self.warnings.push(format!(
+                "larch was left as it is{of}: {}. Run /upgrade-larch again once that is solved.",
+                refusal.why
+            ));
         }
     }
 
@@ -633,11 +642,13 @@ impl Others {
             return;
         }
         let script = root.join("scripts/larch.sh");
-        let manifest = read_regular(&root.join(".claude-plugin/plugin.json"), SETTINGS_BYTES)
+        let manifest = safe_root_file(&root, ".claude-plugin/plugin.json")
             .ok()
+            .and_then(|path| read_regular(&path, SETTINGS_BYTES).ok())
             .and_then(|text| serde_json::from_slice::<Value>(&text).ok());
         // The bootstrap installs what the manifest says.
-        let is_whole = script.is_file()
+        let is_whole = safe_root_file(&root, "scripts/larch.sh").is_ok()
+            && executable_file(&script)
             && manifest.is_some_and(|manifest| manifest["version"].as_str() == Some(version));
         let quoted = |path: &Path| shell_quote(&path.to_string_lossy());
         let install = if is_whole {

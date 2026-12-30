@@ -33,7 +33,15 @@ Parse from `$ARGUMENTS` before any Bash helper runs. All boolean flags default t
 
 ## Pre-lifecycle bootstrap
 
-This is a dev-only checkout skill. Before starting the shared lifecycle:
+This is a dev-only checkout skill. A checkout serves one `/release` at a time. While
+one runs there, start no other, and none of the `make release-*` targets by hand: each
+deletes the driver that the running release uses, and `make release-driver-source` also
+moves the checkout. If that happened, wait until the other one has ended. From Step 5
+on, then run the `## Driver source` fence again. Before Step 5, give this run up as the
+end of that section says, without the failure command when no lifecycle has started.
+Then start `/release` again.
+
+Before starting the shared lifecycle:
 
 1. When `$ARGUMENTS` leads with
    `--lifecycle-parent-context <absolute-context-path>`, consume that one pair,
@@ -133,8 +141,11 @@ DRIVER_SOURCE="$DRIVER_SOURCE" make --silent release-driver-source
 The target builds the driver of the present checkout, which fetches
 `origin/main`, moves the checkout, and builds the driver again there. It refuses
 a source that is no commit of `origin/main`, and a checkout with uncommitted or
-ignored source files or with files that Git does not check. If the present
-checkout can't be built, run `git checkout --detach "$DRIVER_SOURCE"` first.
+ignored source files or with files that Git does not check. It also refuses to
+overwrite an ignored file that the source tracks. Then ask the operator to run the
+command in its error in a terminal of their own. It names that file: move it away, and
+run this fence again. If the present checkout can't be built, run
+`git checkout --no-overwrite-ignore --detach "$DRIVER_SOURCE"` first.
 
 Continue only after `DRIVER_READY`. Cargo compiles nothing when the driver
 already matches; it only puts the executable back. The `make` target deletes the

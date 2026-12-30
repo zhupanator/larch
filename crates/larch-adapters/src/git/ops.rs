@@ -362,6 +362,11 @@ pub enum CheckoutRequest {
     Detach {
         target: GitRef,
     },
+    /// Like `Detach`, but refuse when `target` tracks a file that is ignored
+    /// here. Git overwrites such a file otherwise.
+    DetachKeepingIgnored {
+        target: GitRef,
+    },
 }
 impl CheckoutRequest {
     fn argv(&self) -> Result<Vec<OsString>, GitCliInputError> {
@@ -424,6 +429,11 @@ impl CheckoutRequest {
                 Ok(a)
             }
             Self::Detach { target } => Ok(vec!["--detach".into(), target.as_os_str().into()]),
+            Self::DetachKeepingIgnored { target } => Ok(vec![
+                "--no-overwrite-ignore".into(),
+                "--detach".into(),
+                target.as_os_str().into(),
+            ]),
         }
     }
 }

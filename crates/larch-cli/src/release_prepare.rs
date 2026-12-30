@@ -24,7 +24,7 @@ use larch_adapters::{
 
 use crate::git_command_runtime::GitCommandRuntime;
 use crate::programs::programs;
-use crate::release_common::{self, semver};
+use crate::release_common::{self, ORIGIN_MAIN, semver};
 use larch_core::{
     ChangeKind, GitPath, Head, ObjectId, RepositoryRead, Revision, SafeText, StatusOptions, emit_kv,
 };
@@ -32,6 +32,7 @@ use serde_json::Value;
 
 use crate::github_repository_resolution::{parse_github_remote_url, validate_repo_slug};
 
+const LOCAL_MAIN: &str = "refs/heads/main";
 const PLUGIN_JSON: &str = ".claude-plugin/plugin.json";
 const TRANSPARENT_LOG_PREFIX: &str = "chore(larch-logs): ";
 const TRANSPARENT_CHANGELOG_PREFIX: &str = "Update CHANGELOG for ";
@@ -592,7 +593,7 @@ async fn prepare_with_service<S: ReleasePlanningService + ?Sized>(
             format!("baseline tag not resolvable: {baseline}"),
         )
     })?;
-    let release_id = resolve(repository, "origin/main")
+    let release_id = resolve(repository, ORIGIN_MAIN)
         .map_err(|_| PrepareError::new("origin-main-unresolvable", "origin/main not resolvable"))?;
     let release_sha = release_id.to_hex();
     let window_base = release_window_base(repository, &baseline_id, &release_id)
@@ -844,10 +845,10 @@ fn verify_main_worktree(repository: &GixRepository) -> Result<(), PrepareError> 
     let Head::Symbolic { name, target } = head else {
         return Err(PrepareError::new("not-on-main", "HEAD is not local main"));
     };
-    if name.as_bytes() != b"refs/heads/main" {
+    if name.as_bytes() != LOCAL_MAIN.as_bytes() {
         return Err(PrepareError::new("not-on-main", "HEAD is not local main"));
     }
-    let main = resolve(repository, "main")
+    let main = resolve(repository, LOCAL_MAIN)
         .map_err(|_| PrepareError::new("not-on-main", "main is not resolvable"))?;
     if target != main {
         return Err(PrepareError::new(
@@ -908,11 +909,11 @@ fn classify(
             true,
         )
     } else {
-        let base = resolve(repository, "origin/main")
+        let base = resolve(repository, ORIGIN_MAIN)
             .ok()
             .and_then(|main| repository.merge_base(&main, &compare).ok())
             .or_else(|| {
-                resolve(repository, "main")
+                resolve(repository, LOCAL_MAIN)
                     .ok()
                     .and_then(|main| repository.merge_base(&main, &compare).ok())
             })

@@ -594,6 +594,57 @@ mod release_prepare_tests {
     }
 
     #[test]
+    fn a_branch_or_tag_with_the_short_name_is_not_taken_for_main() {
+        let fixture = release_repository();
+        git(fixture.path(), &["branch", "origin/main", "v1.2.3"]);
+        git(fixture.path(), &["tag", "main", "v1.2.3"]);
+        let repository = GixRepository::open(fixture.path()).expect("open repository");
+        let head = resolve(&repository, "HEAD").expect("head").to_hex();
+        let assert_base_is_head = || {
+            let found = classify(fixture.path(), &repository, None, None, true).expect("bump");
+            let base = format!("**Base commit**: `{}`", &head[..7]);
+            assert!(found.reasoning.contains(&base), "{}", found.reasoning);
+        };
+
+        verify_main_worktree(&repository).expect("local main");
+        assert_base_is_head();
+
+        let output = tempfile::tempdir().expect("output directory");
+        let output_root = TemporaryRoot::resolve(Some(output.path())).expect("temporary root");
+        let service = FakeReleaseService {
+            latest: Some("v1.2.3".to_owned()),
+            pulls: BTreeMap::from([(42, pull_request(42, "Feature"))]),
+            ..FakeReleaseService::default()
+        };
+        let arguments = PrepareArguments {
+            repository: GitHubRepositoryRef::new("o", "r").expect("repository reference"),
+            bump: None,
+            out_dir: output.path().to_path_buf(),
+            no_fetch: false,
+        };
+        LarchRuntime::current_thread()
+            .expect("test runtime")
+            .block_on(prepare_with_service(
+                &arguments,
+                &output_root,
+                fixture.path(),
+                &repository,
+                &service,
+                &Cancellation::new(),
+            ))
+            .expect("prepare from the fetched tip");
+        let rows = fs::read_to_string(output.path().join("pr-list.tsv")).expect("release rows");
+        assert!(rows.starts_with("42\t"), "{rows:?}");
+
+        // Without `origin/main` the local branch stands in.
+        git(
+            fixture.path(),
+            &["update-ref", "-d", "refs/remotes/origin/main"],
+        );
+        assert_base_is_head();
+    }
+
+    #[test]
     fn prepare_rejects_invalid_baseline_and_open_release_branch() {
         let fixture = release_repository();
         let repository = GixRepository::open(fixture.path()).expect("open repository");

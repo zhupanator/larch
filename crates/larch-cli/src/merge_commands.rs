@@ -3,8 +3,11 @@ use crate::{
         choice_error, option_text, parse_python_int, parse_required_with_help, python_repr,
         usage_error,
     },
-    release_common::{ProductionReleaseServices, plugin_version_at, repo_slug, semver},
+    release_common::{
+        ORIGIN_MAIN, ProductionReleaseServices, plugin_version_at, repo_slug, semver,
+    },
 };
+use larch_adapters::GixRepository;
 use larch_adapters::github::{
     LiveMutationRequest, MergeStateStatus, PullRequestMerge, PullRequestMergeMethod,
     PullRequestMergeResult, PullRequestQueueResult, ReleaseCandidatePullRequestState, RepoSlug,
@@ -177,36 +180,7 @@ impl MergeServices for ProductionReleaseServices {
         self.fetch_origin_main()
     }
     fn version_bump(&mut self) -> Result<Option<VersionBump>, String> {
-        let main = self
-            .repository
-            .resolve_revision(&Revision::new(b"origin/main"))
-            .map_err(|error| error.to_string())?;
-        let head = self
-            .repository
-            .resolve_revision(&Revision::new(b"HEAD"))
-            .map_err(|error| error.to_string())?;
-        let commits = self
-            .repository
-            .walk_commits_range(&main, &head, VERSION_WALK_LIMIT + 1)
-            .map_err(|error| error.to_string())?;
-        if commits.len() > VERSION_WALK_LIMIT {
-            return Err("version-race commit window exceeds its bound".to_owned());
-        }
-        for commit in commits {
-            let subject = String::from_utf8_lossy(&commit.subject);
-            let Some(version) = bump_version(&subject) else {
-                continue;
-            };
-            let parent = commit
-                .parents
-                .first()
-                .ok_or_else(|| "version bump commit has no parent".to_owned())?;
-            return Ok(Some(VersionBump {
-                parent: parent.to_hex(),
-                version: version.to_owned(),
-            }));
-        }
-        Ok(None)
+        version_bump_in(&self.repository)
     }
     fn plugin_version(&mut self, revision: &str) -> Result<String, String> {
         plugin_version_at(&self.repository, revision)
@@ -411,6 +385,35 @@ fn stable_review<S: MergeServices>(
         )),
     }
 }
+fn version_bump_in(repository: &GixRepository) -> Result<Option<VersionBump>, String> {
+    let main = repository
+        .resolve_revision(&Revision::new(ORIGIN_MAIN.as_bytes()))
+        .map_err(|error| error.to_string())?;
+    let head = repository
+        .resolve_revision(&Revision::new(b"HEAD"))
+        .map_err(|error| error.to_string())?;
+    let commits = repository
+        .walk_commits_range(&main, &head, VERSION_WALK_LIMIT + 1)
+        .map_err(|error| error.to_string())?;
+    if commits.len() > VERSION_WALK_LIMIT {
+        return Err("version-race commit window exceeds its bound".to_owned());
+    }
+    for commit in commits {
+        let subject = String::from_utf8_lossy(&commit.subject);
+        let Some(version) = bump_version(&subject) else {
+            continue;
+        };
+        let parent = commit
+            .parents
+            .first()
+            .ok_or_else(|| "version bump commit has no parent".to_owned())?;
+        return Ok(Some(VersionBump {
+            parent: parent.to_hex(),
+            version: version.to_owned(),
+        }));
+    }
+    Ok(None)
+}
 fn version_race<S: MergeServices>(services: &mut S) -> Option<Outcome> {
     if services.fetch_main().is_err() {
         return Some(Outcome::new(
@@ -423,7 +426,7 @@ fn version_race<S: MergeServices>(services: &mut S) -> Option<Outcome> {
         Ok(None) => return None,
         Err(error) => return Some(Outcome::new("error", error)),
     };
-    let origin = services.plugin_version("origin/main").unwrap_or_default();
+    let origin = services.plugin_version(ORIGIN_MAIN).unwrap_or_default();
     if semver(&origin).is_none() {
         return Some(Outcome::new(
             "error",
@@ -460,7 +463,7 @@ fn version_race<S: MergeServices>(services: &mut S) -> Option<Outcome> {
             "git fetch origin main failed (pre-merge re-fetch)",
         ));
     }
-    let refreshed = services.plugin_version("origin/main").unwrap_or_default();
+    let refreshed = services.plugin_version(ORIGIN_MAIN).unwrap_or_default();
     if semver(&refreshed).is_some() && refreshed == bump.version {
         return Some(Outcome::new(
             "version_already_published",
@@ -712,6 +715,7 @@ mod tests {
     use PullRequestMergeResult as MR;
     use PullRequestQueueResult as QR;
     use ReleaseCandidatePullRequestState as PS;
+    use larch_test_support::{RunFolder, git};
     use std::collections::VecDeque;
     #[derive(Default)]
     struct Fake {
@@ -762,7 +766,9 @@ mod tests {
         fn version_bump(&mut self) -> Result<Option<VersionBump>, String> {
             self.bump.clone().unwrap_or(Ok(None))
         }
-        fn plugin_version(&mut self, _: &str) -> Result<String, String> {
+        fn plugin_version(&mut self, revision: &str) -> Result<String, String> {
+            // A local branch can have the short name.
+            assert_ne!(revision, "origin/main");
             self.versions.pop_front().unwrap_or(Ok(String::new()))
         }
         fn sleep(&mut self, _: Duration) {}
@@ -965,6 +971,23 @@ mod tests {
         assert_eq!(
             version_race(&mut racing(&["1.0.0", "1.0.0", "invalid"])),
             None
+        );
+    }
+    #[test]
+    fn a_local_branch_with_the_short_name_hides_no_version_bump() {
+        let directory = RunFolder::new();
+        let git = |arguments: &[&str]| git(directory.path(), arguments);
+        git(&["init", "--quiet"]);
+        git(&["commit", "--quiet", "--allow-empty", "-m", "base"]);
+        git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        let parent = git(&["rev-parse", "HEAD"]);
+        git(&["commit", "--quiet", "--allow-empty", "-m", "Release v1.2.3"]);
+        git(&["branch", "origin/main"]);
+        let repository = GixRepository::open(directory.path()).expect("repository");
+        let version = "1.2.3".to_owned();
+        assert_eq!(
+            version_bump_in(&repository),
+            Ok(Some(VersionBump { parent, version }))
         );
     }
     #[test]

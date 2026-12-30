@@ -46,7 +46,6 @@ const ASSET_RUN_COMPLETION_TIMEOUT: Duration = Duration::from_hours(1);
 const ASSET_RUN_COMPLETION_INTERVAL: Duration = Duration::from_secs(5);
 const ASSET_RUN_NOT_COMPLETED: &str = "asset workflow run did not complete in time";
 const ASSET_RUN_WAIT_CANCELLED: &str = "asset workflow run wait cancelled";
-const ORIGIN_MAIN: &str = "origin/main";
 
 pub fn ensure_policy(repo: &str) -> ExitCode {
     release_common::command(
@@ -614,7 +613,7 @@ fn stage_with(
     let pull_request = services.pull_request(&slug, pr)?;
     let source_commit = release_common::merged_release_commit(&pull_request)?.to_owned();
     services.fetch_main()?;
-    if !services.is_ancestor(&source_commit, ORIGIN_MAIN)? {
+    if !services.is_ancestor(&source_commit, release_common::ORIGIN_MAIN)? {
         return Err("merged release commit is not an ancestor of origin/main".to_owned());
     }
     if services.plugin_version_at(&source_commit)? != version {
@@ -1330,7 +1329,9 @@ mod tests {
         ) -> Result<ReleaseCandidatePullRequest, String> {
             Ok(self.pr.clone())
         }
-        fn is_ancestor(&self, _ancestor: &str, _descendant: &str) -> Result<bool, String> {
+        fn is_ancestor(&self, _ancestor: &str, descendant: &str) -> Result<bool, String> {
+            // A local branch can have the short name.
+            assert_eq!(descendant, "refs/remotes/origin/main");
             Ok(self.ancestor)
         }
         fn plugin_version_at(&self, _oid: &str) -> Result<String, String> {

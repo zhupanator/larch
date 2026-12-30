@@ -1448,10 +1448,11 @@ guarantee without a build after the version write:
 - It builds the current checkout before its first Rust-backed command. That
   driver only prepares the release, because local `main` may lag it.
 - Before the cut, one fence requires a source commit that is on `origin/main`
-  and checks it out. It then requires a checkout without uncommitted or
-  untracked files, without ignored files in `crates/`, and without files that
-  the index hides from `git status`. Only then does it run the same locked Cargo
-  build, `make release-driver`. The source is the pinned `RELEASE_SHA`.
+  and checks it out, but never over an ignored file. It then requires a
+  checkout without uncommitted or untracked files, without ignored files in
+  `crates/`, and without files that the index hides from `git status`. Only then
+  does it run the same locked Cargo build, `make release-driver`. The source is
+  the pinned `RELEASE_SHA`.
 - That target deletes the driver first and names the target directory. A driver
   exists afterwards only if this build succeeded there.
 - Cargo compiles again when a source file changed, and

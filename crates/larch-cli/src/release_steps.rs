@@ -316,22 +316,24 @@ pub fn driver_source(commit: &str) -> Step {
             .map_err(|error| error.to_string())
     };
     let merged = resolve(&format!("{commit}^{{commit}}"))
-        .and_then(|commit| {
-            repository
-                .is_ancestor(&commit, &resolve("refs/remotes/origin/main")?)
-                .map_err(|error| error.to_string())
-        })
-        .unwrap_or(false);
-    if !merged {
+        .ok()
+        .filter(|commit| {
+            resolve("refs/remotes/origin/main")
+                .is_ok_and(|main| repository.is_ancestor(commit, &main).unwrap_or(false))
+        });
+    let Some(source) = merged.map(|commit| commit.to_hex()) else {
         return Err("the driver source is not a commit of origin/main.".to_owned());
-    }
-    let target = GitRef::new(commit).map_err(|error| error.to_string())?;
+    };
+    let target = GitRef::new(&source).map_err(|error| error.to_string())?;
     git.runtime
-        .block_on(
-            git.git_cli()
-                .checkout(CheckoutRequest::Detach { target }, &git.cancellation),
-        )
-        .map_err(|error| error.to_string())?;
+        .block_on(git.git_cli().checkout(
+            CheckoutRequest::DetachKeepingIgnored { target },
+            &git.cancellation,
+        ))
+        .map_err(|error| {
+            // What Git printed isn't repeated: a hook can print there too.
+            format!("{error}. `git checkout --no-overwrite-ignore --detach {source}` shows the reason, such as a file in the way.")
+        })?;
     require_committed_source(&checkout.root)?;
     let built = without_credentials(Command::new("make"), Needs::Nothing) // lint-subprocess-via-runner: ok the Makefile owns how the driver is built
         .args(["--silent", "release-driver"])

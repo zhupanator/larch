@@ -12,10 +12,12 @@ use std::time::Duration;
 
 /// What a command of the driver says, and whether it succeeded.
 fn larch_validate(home: &Path, arguments: &[&str]) -> (bool, String) {
+    let path = std::env::var("PATH").expect("a path");
     let ended = Command::new(env!("CARGO_BIN_EXE_larch-validate"))
         .args(arguments)
         .current_dir(home.join("clone"))
         .env("HOME", home)
+        .env("PATH", format!("{}/tools/bin:{path}", home.display()))
         .env("LARCH_VALIDATE_STATE", home.join("state"))
         .env("LARCH_VALIDATE_TOOLS", home.join("tools"))
         .output()
@@ -35,7 +37,8 @@ fn git(clone: &Path, arguments: &[&str]) {
     assert!(status.success(), "git {arguments:?}");
 }
 
-/// Every pinned tool, as far as it tells its version.
+/// Every pinned tool, as far as it tells its version. The scan for secrets keeps what `a`
+/// holds where it runs.
 fn tools(bin: &Path) {
     fs::create_dir_all(bin).expect("directory");
     let pins = include_str!("../src/pins.rs");
@@ -47,7 +50,13 @@ fn tools(bin: &Path) {
     };
     for (name, version) in values("name: \"").iter().zip(values("version: \"")) {
         let program = bin.join(name);
-        fs::write(&program, format!("#!/bin/sh\necho {version}\n")).expect("tool");
+        fs::write(
+            &program,
+            format!(
+                "#!/bin/sh\n[ \"$1\" != detect ] || cat a >> \"${{0%/*}}/seen\"\necho {version}\n"
+            ),
+        )
+        .expect("tool");
         fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).expect("mode");
     }
 }
@@ -62,6 +71,7 @@ fn a_quick_run_begins_and_a_validation_is_started_and_waited_for() {
     fs::create_dir_all(&workflows).expect("directory");
     fs::create_dir(clone.join("crates")).expect("directory");
     fs::write(clone.join(".gitignore"), "target\n").expect("file");
+    fs::write(clone.join("a"), "one\n").expect("file");
     for name in ["lint", "agent-linters"] {
         fs::write(workflows.join(format!("requirements-{name}.txt")), "").expect("file");
     }
@@ -88,10 +98,8 @@ fn a_quick_run_begins_and_a_validation_is_started_and_waited_for() {
     alive.lock().expect("a lock");
     let (started, text) = larch_validate(home, &["start"]);
     assert!(started && text.starts_with("started"), "{text}");
-    git(
-        &clone,
-        &["commit", "--quiet", "--allow-empty", "--message", "Two"],
-    );
+    fs::write(clone.join("a"), "two\n").expect("file");
+    git(&clone, &["commit", "--quiet", "--all", "--message", "Two"]);
     let (renewed, text) = larch_validate(home, &["start", "--asap"]);
     assert!(renewed && text.starts_with("put in the place"), "{text}");
     let (joined, text) = larch_validate(home, &["start", "--repair"]);
@@ -102,6 +110,7 @@ fn a_quick_run_begins_and_a_validation_is_started_and_waited_for() {
     drop(alive);
     let (_, result) = larch_validate(home, &["wait"]);
     git(&clone, &["checkout", "--quiet", "-"]);
+    fs::remove_file(clone.join("an-edit")).expect("gone");
     assert!(result.contains("That is no result for"), "{result}");
     let (_, result) = larch_validate(home, &["wait"]);
     assert!(result.starts_with("FAIL git ls-remote failed"), "{result}");
@@ -117,6 +126,22 @@ fn a_quick_run_begins_and_a_validation_is_started_and_waited_for() {
     let progress = fs::read_to_string(progress).expect("its progress");
     let went_on = progress.matches("goes on with a later commit").count();
     assert_eq!(went_on, 1, "{progress}");
+
+    // With a receipt only the scans are left. They read the commit, whatever the clone does.
+    git(home, &["init", "--quiet", "--bare", "origin"]);
+    let push = "git push --quiet origin HEAD:refs/larch-validated/v1-mac/$(git rev-parse HEAD:)";
+    let pushed = Command::new("sh")
+        .args(["-c", push])
+        .current_dir(&clone)
+        .status();
+    assert!(pushed.expect("git").success());
+    let (started, text) = larch_validate(home, &["start"]);
+    assert!(started, "{text}");
+    fs::write(clone.join("a"), "an edit\n").expect("file");
+    let (passed, result) = larch_validate(home, &["wait"]);
+    assert!(passed && result.contains("covers this tree"), "{result}");
+    let seen = fs::read_to_string(home.join("tools/bin/seen")).expect("the scans");
+    assert_eq!(seen, "two\n".repeat(3));
 }
 
 /// A caller that reads nothing must not keep the turn from the others.

@@ -4,9 +4,11 @@
 //! `~/.cache/larch-validate/trees/<name of the clone>-<hash of its path>/` has:
 //!
 //! - `clone`: the path of the clone. Without it nothing in the folder is touched.
-//! - `tree/`: a small repository of its own, on no branch, with its own `target`. It gets
-//!   the asked commit at once and never cleans up, so a commit that the clone gives up by
-//!   an amend or a rebase stays until its turn.
+//! - `tree/`: a small repository of its own, on no branch, with its own `target`.
+//!
+//! Only who has the turn changes it. What is asked waits in the request: the commit as a
+//! bundle, since an amend or a rebase can take it from the clone, and the addresses of
+//! `origin`.
 //!
 //! The folder is not inside the clone, since Cargo reads the settings of each directory
 //! above it: those of the clone as it is now would apply too, and not only the commit's.
@@ -15,10 +17,11 @@ use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use crate::git::Git;
 use crate::host::Host;
-use crate::queue::{Queue, write_whole};
+use crate::queue::{Queue, Request, write_whole};
 
 /// Beside `requests/`.
 const TREES: &str = "trees";
@@ -31,24 +34,100 @@ const GONE: &str = ".gone";
 /// The coverage build of a larch-validate that still ran in the clone itself.
 const OLD_BUILD: &str = "target/llvm-cov-target";
 
-/// The addresses of the clone's remote. They are all that is taken over of its settings:
+/// In a request: the addresses to fetch from and to push to, and what its commit adds to
+/// the `origin/main` of the clone. They are all that is taken over of the clone's settings:
 /// where it may not push, its folder may not either.
-const ADDRESSES: [&str; 2] = ["remote.origin.url", "remote.origin.pushurl"];
+const ORIGIN: &str = "origin";
+const COMMIT: &str = "commit";
 
 /// `address` without a password or token in it. Git asks its credential helper then.
-fn without_secret(address: &str) -> String {
+fn without_secret(address: &str) -> Result<String, String> {
+    if address.contains('?') {
+        return Err("the address of origin has a query, which can hold a credential".to_owned());
+    }
     let Some((scheme, rest)) = address.split_once("://") else {
-        return address.to_owned();
+        return Ok(address.to_owned());
     };
     let (host, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
     let Some((user, host)) = host.rsplit_once('@') else {
-        return address.to_owned();
+        return Ok(address.to_owned());
     };
-    let user = user.split(':').next().unwrap_or_default();
-    if scheme.starts_with("http") {
-        return format!("{scheme}://{host}{path}");
+    if scheme.to_ascii_lowercase().starts_with("http") {
+        return Ok(format!("{scheme}://{host}{path}"));
     }
-    format!("{scheme}://{user}@{host}{path}")
+    let user = user.split(':').next().unwrap_or_default();
+    Ok(format!("{scheme}://{user}@{host}{path}"))
+}
+
+/// What a request takes with it of its clone.
+#[derive(Debug)]
+pub struct Asked {
+    origin: String,
+    commit: Option<PathBuf>,
+}
+
+impl Asked {
+    /// Take `commit` of `clone`, which is its `HEAD`.
+    pub fn take(host: &dyn Host, clone: &Path, commit: &str) -> Result<Self, String> {
+        const MAIN: &str = "refs/remotes/origin/main";
+        let git = |arguments: &[&str]| match Git::new(host, clone).ask("git", arguments)? {
+            (Some(0), text) => Ok(text.trim_end().to_owned()),
+            (_, text) => Err(format!("git {} failed: {}", arguments[0], text.trim())),
+        };
+        let mut origin = String::new();
+        for of in [
+            &["remote", "get-url", "origin"][..],
+            &["remote", "get-url", "--push", "origin"],
+        ] {
+            let address = without_secret(&git(of)?)?;
+            // A path can be one from the clone.
+            let address = if address.contains(':') {
+                address
+            } else {
+                clone.join(address).display().to_string()
+            };
+            origin = format!("{origin}{address}\n");
+        }
+        let (code, _) =
+            Git::new(host, clone).ask("git", &["merge-base", "--is-ancestor", commit, MAIN])?;
+        if code == Some(0) {
+            return Ok(Self {
+                origin,
+                commit: None,
+            });
+        }
+        let name = format!("target/validate/asked.{}", std::process::id());
+        let asked = Self {
+            origin,
+            commit: Some(clone.join(&name)),
+        };
+        git(&["bundle", "create", "--quiet", &name, "HEAD", "--not", MAIN])?;
+        let holds = git(&["bundle", "list-heads", &name])?;
+        if holds != format!("{commit} HEAD") {
+            return Err("the checkout moved meanwhile".to_owned());
+        }
+        Ok(asked)
+    }
+
+    /// Give it to `request`, in the place of an earlier commit. The caller holds the
+    /// queue's `lock`, so it has not begun.
+    pub fn give(&self, request: &Request) -> Result<(), String> {
+        write_whole(&request.path(ORIGIN), &self.origin)?;
+        let path = request.path(COMMIT);
+        remove(&path)?;
+        if let Some(bundle) = &self.commit {
+            fs::copy(bundle, &path).map_err(|error| told(&path, &error))?;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Asked {
+    fn drop(&mut self) {
+        if let Some(bundle) = &self.commit {
+            let _ = fs::remove_file(bundle);
+        }
+    }
 }
 
 fn told(path: &Path, error: &std::io::Error) -> String {
@@ -78,6 +157,18 @@ fn have_directory(path: &Path) -> Result<(), String> {
     if !is_directory(path) {
         remove(path)?;
         fs::create_dir(path).map_err(|error| told(path, &error))?;
+    }
+    Ok(())
+}
+
+/// Remove the links in `directory`. Neither Cargo nor a check makes one there, and a
+/// clean-up would follow it.
+fn remove_links(directory: &Path) -> Result<(), String> {
+    for entry in fs::read_dir(directory).map_err(|error| told(directory, &error))? {
+        let entry = entry.map_err(|error| told(directory, &error))?;
+        if entry.file_type().is_ok_and(|kind| kind.is_symlink()) {
+            remove(&entry.path())?;
+        }
     }
     Ok(())
 }
@@ -122,10 +213,12 @@ fn have_folder(queue: &Queue, clone: &Path) -> Result<(), String> {
         return Ok(());
     }
     let mut inside = fs::read_dir(&folder).map_err(|error| told(&folder, &error))?;
-    // A start that was killed leaves the mark's draft at most.
-    let draft = format!("{MARK}.");
-    if !inside.all(|one| one.is_ok_and(|one| one.file_name().to_string_lossy().starts_with(&draft)))
-    {
+    // One that was killed leaves the mark's draft at most.
+    let draft = |one: &fs::DirEntry| {
+        let name = one.file_name().to_string_lossy().into_owned();
+        name.starts_with(&format!("{MARK}.")) && one.file_type().is_ok_and(|kind| kind.is_file())
+    };
+    if !inside.all(|one| one.is_ok_and(|one| draft(&one))) {
         return Err(format!(
             "{} is not marked as the folder of {}; look at it and remove it",
             folder.display(),
@@ -160,48 +253,43 @@ impl Own<'_> {
         }
     }
 
-    /// Have the repository, with `commit` and `origin/main` of `clone`.
-    fn fetch(&self, clone: &Path, commit: &str) -> Result<(), String> {
-        have_directory(&self.tree)?;
+    /// Have the repository, with the commit of `request` and the `origin/main` of `clone`.
+    fn fetch(&self, clone: &Path, request: &Request) -> Result<(), String> {
+        let repository = self.tree.join(".git");
+        // Each of them would lead git to another repository.
+        let leads = ["commondir", "objects/info/alternates"];
+        if !is_directory(&repository) || leads.iter().any(|one| repository.join(one).exists()) {
+            remove(&repository)?;
+        }
+        have_directory(&repository)?;
         // It also mends one whose first `init` was killed.
         self.git(&["init", "--quiet", "--template="])?;
-        // What no branch leads to must stay, however long its request waits.
-        let mut settings = vec![("gc.auto", "0".to_owned())];
-        for name in ADDRESSES {
-            let found = Git::new(self.host, clone).ask("git", &["config", "--get", name])?;
-            settings.push((name, without_secret(found.1.trim_end())));
+        self.git(&["config", "gc.auto", "0"])?;
+        let origin = request.path(ORIGIN);
+        let origin = fs::read_to_string(&origin).map_err(|error| told(&origin, &error))?;
+        for (name, address) in ["url", "pushurl"].iter().zip(origin.lines()) {
+            self.git(&["config", &format!("remote.origin.{name}"), address])?;
         }
-        for (name, value) in settings {
-            let (_, now) = self.ask(&["config", "--local", "--get", name])?;
-            if now.trim_end() == value {
-                continue;
-            }
-            if value.is_empty() {
-                self.git(&["config", "--unset-all", name])?;
-            } else {
-                self.git(&["config", name, &value])?;
-            }
+        let fetch = ["fetch", "--quiet", "--no-tags", "--no-write-fetch-head"];
+        let main = "+refs/remotes/origin/main:refs/remotes/origin/main";
+        self.git(&[&fetch[..], &[&clone.display().to_string(), main]].concat())?;
+        let bundle = request.path(COMMIT);
+        if bundle.exists() {
+            self.git(&[&fetch[..], &[&bundle.display().to_string(), "HEAD"]].concat())?;
         }
-        let clone = clone.display().to_string();
-        self.git(&[
-            "fetch",
-            "--quiet",
-            "--no-tags",
-            "--no-write-fetch-head",
-            &clone,
-            commit,
-            "+refs/remotes/origin/main:refs/remotes/origin/main",
-        ])
-        .map(drop)
+        Ok(())
     }
 
     /// Bring the files to `commit`, with nothing beside them but `target`.
     fn moves(&self, commit: &str) -> Result<(), String> {
-        if !is_directory(&self.tree.join(".git")) {
-            return Err("it has no repository".to_owned());
+        // A git that a killed worker had started can go on for some seconds.
+        let lock = self.tree.join(".git/index.lock");
+        for _ in 0..10 {
+            if lock.exists() {
+                self.host.sleep(Duration::from_secs(1));
+            }
         }
-        // Nobody else works here, so it is of a git that was killed.
-        remove(&self.tree.join(".git/index.lock"))?;
+        remove(&lock)?;
         self.git(&["checkout", "--quiet", "--detach", "--force", commit])?;
         self.git(&["clean", "--quiet", "-ffdx", "--exclude=/target"])?;
         let head = self.git(&["rev-parse", "HEAD"])?;
@@ -216,37 +304,25 @@ impl Own<'_> {
     }
 }
 
-fn own<'a>(host: &'a dyn Host, queue: &Queue, clone: &Path) -> Own<'a> {
-    Own {
-        host,
-        tree: tree(queue, clone),
-    }
-}
-
-/// Give `commit` of `clone` to its folder. This doesn't touch the files there, which a
-/// validation can be reading.
-pub fn keep(host: &dyn Host, queue: &Queue, clone: &Path, commit: &str) -> Result<(), String> {
-    have_folder(queue, clone)?;
-    own(host, queue, clone).fetch(clone, commit)
-}
-
-/// Bring the folder of `clone` to `commit`. It takes `program`, which its test programs are
-/// listed with. The caller has the turn, so nobody else works there. It says why it had to
+/// Bring the folder of `clone` to `commit`, which `request` holds. It takes `program`, which
+/// its test programs are listed with. The caller has the turn, so nobody else works there. It says why it had to
 /// make the repository anew, if it had to.
 pub fn prepare(
     host: &dyn Host,
     queue: &Queue,
     clone: &Path,
+    request: &Request,
     commit: &str,
     program: &Path,
 ) -> Result<Option<String>, String> {
     have_folder(queue, clone)?;
-    let own = own(host, queue, clone);
+    let own = Own {
+        host,
+        tree: tree(queue, clone),
+    };
     have_directory(&own.tree)?;
-    let fetched = || own.fetch(clone, commit).and_then(|()| own.moves(commit));
-    let anew = if own.moves(commit).is_err()
-        && let Err(why) = fetched()
-    {
+    let fetched = || own.fetch(clone, request).and_then(|()| own.moves(commit));
+    let anew = if let Err(why) = fetched() {
         // All but what it has built, which is worth minutes.
         for one in fs::read_dir(&own.tree).map_err(|error| told(&own.tree, &error))? {
             let one = one.map_err(|error| told(&own.tree, &error))?;
@@ -261,8 +337,11 @@ pub fn prepare(
     };
     let target = own.tree.join(TARGET);
     let tools = target.join("validate");
-    have_directory(&target)?;
-    have_directory(&tools)?;
+    let coverage = target.join("llvm-cov-target");
+    for one in [&target, &tools, &coverage] {
+        have_directory(one)?;
+        remove_links(one)?;
+    }
     let copy = tools.join("larch-validate");
     // A new file: macOS ends a program whose file was written over.
     remove(&copy)?;
@@ -270,11 +349,13 @@ pub fn prepare(
     Ok(anew)
 }
 
-/// Remove the coverage build in the clone itself, once its folder has one.
+/// Remove the coverage build in the clone itself, once its folder has a whole one, of which
+/// `larch` is among the last.
 pub fn remove_old_build(queue: &Queue, clone: &Path) -> Result<bool, String> {
     let old = clone.join(OLD_BUILD);
-    let stands = is_directory(&tree(queue, clone).join(OLD_BUILD).join("debug"));
-    if !stands || !is_directory(&clone.join(TARGET)) || !is_directory(&old) {
+    let stands = tree(queue, clone).join(OLD_BUILD).join("debug/larch");
+    let own = [clone, &clone.join(TARGET), &old];
+    if !stands.is_file() || !own.into_iter().all(is_directory) {
         return Ok(false);
     }
     remove(&old).map(|()| true)
@@ -294,7 +375,7 @@ pub fn remove_of(queue: &Queue, clone: &Path) -> Result<bool, String> {
     let mut gone = folder.clone().into_os_string();
     gone.push(GONE);
     let gone = PathBuf::from(gone);
-    if clone_of(&gone).is_some() {
+    if clone_of(&gone).as_deref() == Some(clone) {
         discard(&gone)?;
     }
     {
@@ -377,7 +458,6 @@ mod tests {
         home: PathBuf,
         queue: Queue,
         clone: PathBuf,
-        commits: [String; 2],
     }
 
     const HOST: Machine = Machine {
@@ -397,27 +477,41 @@ mod tests {
             run(&main, &["add", "."]);
             run(&main, &["commit", "--quiet", "--message", "One"]);
             run(&main, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
-            run(&main, &["config", "remote.origin.url", "/nowhere"]);
+            run(
+                &main,
+                &["config", "remote.origin.url", "https://u:token@localhost/x"],
+            );
             run(
                 &main,
                 &["worktree", "add", "--quiet", "-b", "b", "../clone"],
             );
-            let one = run(&clone, &["rev-parse", "HEAD"]);
             fs::write(clone.join("a"), "2").expect("file");
             run(&clone, &["commit", "--quiet", "--all", "--message", "Two"]);
-            let two = run(&clone, &["rev-parse", "HEAD"]);
             Self {
                 queue: Queue::open(home.join("state")).expect("queue"),
                 _home: directory,
                 home,
                 clone,
-                commits: [one, two],
             }
         }
 
-        fn prepare(&self, commit: &str) -> Result<Option<String>, String> {
+        /// A request for what the clone is at.
+        fn ask(&self) -> Request {
+            let commit = run(&self.clone, &["rev-parse", "HEAD"]);
+            fs::create_dir_all(self.clone.join("target/validate")).expect("directory");
+            let asked = Asked::take(&HOST, &self.clone, &commit).expect("asked");
+            let (request, _) = self
+                .queue
+                .add(&commit, Class::Validation, 0)
+                .expect("request");
+            asked.give(&request).expect("given");
+            request
+        }
+
+        fn prepare(&self, request: &Request) -> Result<Option<String>, String> {
             let program = std::env::current_exe().expect("a program");
-            prepare(&HOST, &self.queue, &self.clone, commit, &program)
+            let commit = &request.identity;
+            prepare(&HOST, &self.queue, &self.clone, request, commit, &program)
         }
 
         /// What `a` holds in the folder, once that is whole and on no branch.
@@ -433,6 +527,7 @@ mod tests {
     fn no_secret_of_an_address_is_taken_over() {
         for (address, taken) in [
             ("https://github.com/o/r.git", "https://github.com/o/r.git"),
+            ("HTTPS://token@github.com/o/r", "HTTPS://github.com/o/r"),
             ("https://token@github.com/o/r", "https://github.com/o/r"),
             (
                 "https://u:token@github.com/o/r@1",
@@ -442,23 +537,34 @@ mod tests {
             ("git@github.com:o/r.git", "git@github.com:o/r.git"),
             ("/a/path@1", "/a/path@1"),
         ] {
-            assert_eq!(without_secret(address), taken);
+            assert_eq!(without_secret(address).as_deref(), Ok(taken));
         }
+        assert!(without_secret("https://localhost/x?key=1").is_err());
     }
 
     #[test]
     fn a_folder_has_the_commit_alone_whatever_was_left_in_it() {
         let _alone = starts();
         let scene = Scene::new();
-        let [one, two] = &scene.commits;
         let tree = tree(&scene.queue, &scene.clone);
+        let two = &scene.ask();
+        run(&scene.clone, &["checkout", "--quiet", "--detach", "HEAD~1"]);
+        // This one is on `origin/main` already.
+        let one = &scene.ask();
+        assert!(two.path(COMMIT).exists() && !one.path(COMMIT).exists());
+        run(&scene.clone, &["checkout", "--quiet", "b"]);
         fs::write(scene.clone.join("a"), "an edit").expect("file");
         assert_eq!(scene.prepare(one), Ok(None));
         assert_eq!(scene.a(), "1");
         let edit = fs::read_to_string(scene.clone.join("a"));
         assert_eq!(edit.expect("a"), "an edit");
-        let url = run(&tree, &["config", "--local", "remote.origin.url"]);
-        assert_eq!(url, "/nowhere");
+        for name in ["url", "pushurl"] {
+            let url = run(
+                &tree,
+                &["config", "--local", &format!("remote.origin.{name}")],
+            );
+            assert_eq!(url, "https://localhost/x");
+        }
         assert!(!tree.join(".git/hooks").exists());
 
         // The build stays and the rest goes. Some of it takes a new repository.
@@ -469,7 +575,7 @@ mod tests {
         fs::create_dir(&elsewhere).expect("directory");
         fs::write(elsewhere.join("larch-validate"), "theirs").expect("file");
         let tools = tree.join("target/validate");
-        let harm: [(bool, &dyn Fn()); 7] = [
+        let harm: [(bool, &dyn Fn()); 8] = [
             (false, &|| fs::write(tree.join("a"), "left").expect("file")),
             (false, &|| {
                 fs::write(tree.join("new"), "left").expect("file");
@@ -482,6 +588,10 @@ mod tests {
                 std::os::unix::fs::symlink(&elsewhere, &tools).expect("a link");
             }),
             (false, &|| fs::remove_dir_all(&git).expect("gone")),
+            (false, &|| {
+                fs::remove_dir_all(&git).expect("gone");
+                fs::copy(scene.clone.join(".git"), &git).expect("a file");
+            }),
             (true, &|| fs::write(git.join("config"), "[").expect("file")),
             (true, &|| {
                 run(&tree, &["update-index", "--skip-worktree", "a"]);
@@ -495,6 +605,7 @@ mod tests {
             assert_eq!(scene.a(), "2", "{case}");
             assert!(build.exists() && !tree.join("new").exists(), "{case}");
         }
+        assert_eq!(run(&scene.clone, &["branch", "--show-current"]), "b");
         let theirs = fs::read_to_string(elsewhere.join("larch-validate"));
         assert_eq!(theirs.expect("a file"), "theirs");
     }
@@ -503,16 +614,18 @@ mod tests {
     fn an_asked_commit_outlives_an_amend_and_the_clean_up_of_the_clone() {
         let _alone = starts();
         let scene = Scene::new();
-        let two = &scene.commits[1];
-        keep(&HOST, &scene.queue, &scene.clone, two).expect("kept");
-        assert!(!tree(&scene.queue, &scene.clone).join("a").exists());
+        let two = &scene.ask();
         let amend = ["commit", "--quiet", "--amend", "--message", "Other"];
         run(&scene.clone, &amend);
         run(&scene.clone, &["reflog", "expire", "--expire=now", "--all"]);
         run(&scene.clone, &["gc", "--quiet", "--prune=now"]);
-        let (there, _) = ask(&scene.clone, &["cat-file", "-e", two]);
+        let (there, _) = ask(&scene.clone, &["cat-file", "-e", &two.identity]);
         assert_ne!(there, Some(0), "git kept it");
         assert_eq!(scene.prepare(two), Ok(None));
+        assert_eq!(scene.a(), "2");
+        // Nor does it go with the folder's repository.
+        fs::write(tree(&scene.queue, &scene.clone).join(".git/config"), "[").expect("file");
+        assert!(scene.prepare(two).expect("a tree").is_some());
         assert_eq!(scene.a(), "2");
     }
 
@@ -524,16 +637,20 @@ mod tests {
         let folder = folder(queue, clone);
         let trees = queue.root.join(TREES);
         fs::create_dir_all(folder.join("somebody's")).expect("directory");
-        let why = scene.prepare(&scene.commits[0]).expect_err("no mark");
+        let asked = scene.ask();
+        let why = scene.prepare(&asked).expect_err("no mark");
         assert!(why.contains("is not marked"), "{why}");
         fs::rename(folder.join("somebody's"), trees.join("somebody's")).expect("moved");
-        assert_eq!(scene.prepare(&scene.commits[0]), Ok(None));
+        assert_eq!(scene.prepare(&asked), Ok(None));
 
         // The build of an older larch-validate goes once this one has its own.
         let old = clone.join(OLD_BUILD);
         fs::create_dir_all(&old).expect("directory");
         assert_eq!(remove_old_build(queue, clone), Ok(false));
-        fs::create_dir_all(folder.join(TREE).join(OLD_BUILD).join("debug")).expect("directory");
+        let debug = folder.join(TREE).join(OLD_BUILD).join("debug");
+        fs::create_dir_all(&debug).expect("directory");
+        assert_eq!(remove_old_build(queue, clone), Ok(false));
+        fs::write(debug.join("larch"), "").expect("file");
         assert_eq!(remove_old_build(queue, clone), Ok(true));
         assert!(!old.exists() && clone.join("a").exists());
 

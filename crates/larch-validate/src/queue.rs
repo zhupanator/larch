@@ -131,6 +131,18 @@ pub fn program_of(identity: &str) -> String {
     format!("larch-validate-{identity}")
 }
 
+/// Give `request` this process's program as the one of `identity`. The worker can be
+/// running the one that is there, so it gets another file.
+pub fn hand_program(request: &Request, identity: &str) -> Result<PathBuf, String> {
+    let program = request.path(&program_of(identity));
+    let new = request.path("program.new");
+    std::env::current_exe()
+        .and_then(|myself| fs::copy(myself, &new))
+        .and_then(|_| fs::rename(&new, &program))
+        .map_err(|error| format!("{}: {error}", program.display()))?;
+    Ok(program)
+}
+
 fn open_lock(path: &Path) -> Result<File, String> {
     File::options()
         .create(true)
@@ -363,10 +375,7 @@ impl Queue {
                 && old.is_only_of(asker)
                 && old.is_alive()?
             {
-                let program = old.path(&program_of(identity));
-                std::env::current_exe()
-                    .and_then(|myself| fs::copy(myself, &program))
-                    .map_err(|error| format!("{}: {error}", program.display()))?;
+                hand_program(&old, identity)?;
                 // First, so that no repair is ever left with too low a class.
                 old.raise(class)?;
                 write_whole(&old.path("wanted"), identity)?;

@@ -347,11 +347,8 @@ fn start(host: &Machine, root: &Path, options: &Options) -> Result<(), String> {
         identity = format!("{identity}-measured-{}-{}", std::process::id(), host.now());
     }
     fs::create_dir_all(root.join("target/validate")).map_err(|error| error.to_string())?;
-    // The branch can leave the commit before the turn comes. A folder that is broken is
-    // mended in the turn.
-    if let Err(why) = trees::keep(host, &queue, root, commit) {
-        println!("{commit} is in this clone alone until its turn, so amend nothing: {why}");
-    }
+    // The branch can leave the commit before the turn comes.
+    let asked = trees::Asked::take(host, root, commit)?;
     let lock = queue.lock()?;
     let branch = git.branch()?;
     // Another asker can have gone on to a later commit, which has to stay.
@@ -374,10 +371,12 @@ fn start(host: &Machine, root: &Path, options: &Options) -> Result<(), String> {
         note(&live, options, host, mine.as_deref())?;
         (live, "joined")
     } else if let Some(waiting) = mine.as_ref().map(renewed).transpose()?.flatten() {
+        asked.give(&waiting)?;
         note(&waiting, options, host, mine.as_deref())?;
         (waiting, "put in the place of an earlier commit:")
     } else {
         let (request, alive) = queue.add(&identity, options.class(), host.now())?;
+        asked.give(&request)?;
         note(&request, options, host, mine.as_deref())?;
         write_whole(&request.path("clone"), &root.display().to_string())?;
         spawn(root, &request, alive, options)?;
@@ -439,10 +438,7 @@ fn note(
 fn spawn(root: &Path, request: &Request, alive: File, options: &Options) -> Result<(), String> {
     let log = File::create(request.path("worker.log")).map_err(|error| error.to_string())?;
     let errors = log.try_clone().map_err(|error| error.to_string())?;
-    let program = request.path(&queue::program_of(&request.identity));
-    std::env::current_exe()
-        .and_then(|myself| fs::copy(myself, &program))
-        .map_err(|error| format!("{}: {error}", program.display()))?;
+    let program = queue::hand_program(request, &request.identity)?;
     let threads = options
         .threads
         .unwrap_or(pins::ALL_TEST_THREADS)
@@ -556,13 +552,14 @@ fn wait(host: &dyn Host, root: &Path, tests: Tests) -> Result<String, String> {
     let request = Request::at(PathBuf::from(directory.trim())).ok_or("no request directory")?;
     let began = host.now();
     loop {
-        // Another waiter of this clone, or its next commit, can have asked since.
-        if fs::read_to_string(root.join(asked_by(tests))).ok().as_ref() != Some(&directory) {
-            return Ok("WAIT this clone has asked for another validation now".to_owned());
-        }
         // Look at the worker first: it writes the status before it ends.
         let alive = request.is_alive()?;
         let status = request.status();
+        // Last, since the clone can have asked for its next commit meanwhile.
+        let asked = fs::read_to_string(root.join(asked_by(tests)));
+        if asked.map_err(|error| format!("what was asked can't be read: {error}"))? != directory {
+            return Ok("WAIT this clone has asked for another validation now".to_owned());
+        }
         // With a result, the commit no longer changes.
         let now = Request::at(request.directory.clone()).ok_or("no request directory")?;
         if now.identity != request.identity {

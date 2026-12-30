@@ -181,12 +181,16 @@ impl Worker<'_> {
     fn validate(&self, found: &mut Option<Result<Look, String>>) -> Result<String, Stop> {
         let mut paused = 0;
         self.wait_for_turn(&mut paused)?;
-        self.take_tree().map_err(Stop::Broken)?;
+        for line in trees::remove_left(self.queue) {
+            self.progress(&line);
+        }
         let look = fsevents::look(self.host);
         self.progress(&fsevents::line(None, &look));
         *found = Some(look);
         let began = self.host.now();
         for attempt in 0..=MACHINE_RETRIES {
+            // Also after a pause, in which nothing was looked at.
+            self.take_tree().map_err(Stop::Broken)?;
             match self.attempt(began) {
                 Err(Stop::Machine(why)) => {
                     write_whole(&self.queue.root.join(HOLD), &why)?;
@@ -196,13 +200,14 @@ impl Worker<'_> {
                     }
                     self.pause(&why, &mut paused)?;
                 }
-                ended => {
+                Err(ended) => return Err(ended),
+                Ok(how) => {
                     match trees::remove_old_build(self.queue, &self.clone) {
                         Ok(false) => {}
                         Ok(true) => self.progress("removed the old build in the clone"),
                         Err(why) => self.progress(&why),
                     }
-                    return ended;
+                    return Ok(how);
                 }
             }
         }
@@ -213,12 +218,16 @@ impl Worker<'_> {
 
     /// Bring the folder to the commit, now that nobody else has the turn.
     fn take_tree(&self) -> Result<(), String> {
-        for line in trees::remove_left(self.queue) {
-            self.progress(&line);
-        }
         let program = std::env::current_exe().map_err(|error| error.to_string())?;
         let commit = &self.wanted.commit;
-        if let Some(why) = trees::prepare(self.host, self.queue, &self.clone, commit, &program)? {
+        if let Some(why) = trees::prepare(
+            self.host,
+            self.queue,
+            &self.clone,
+            &self.request,
+            commit,
+            &program,
+        )? {
             self.progress(&format!("made the folder's repository anew: {why}"));
         }
         Ok(())
@@ -711,6 +720,7 @@ mod tests {
         fs::create_dir_all(root.join(".git")).expect("a repository");
         let mark = root.with_file_name("clone");
         fs::write(mark, clone.display().to_string()).expect("its mark");
+        fs::write(request.path("origin"), "x\nx\n").expect("its remote");
         Scene {
             _home: home,
             clone,

@@ -209,7 +209,7 @@ validate-tools: $(VALIDATE_DRIVER)
 
 # Removes the folder in which this clone's validations run, with its build.
 validate-clean: $(VALIDATE_DRIVER)
-	@$(VALIDATE_RUN) heavy --clean validate-clean 60 $(VALIDATE_DRIVER) clean $(LARCH_VALIDATE_STATE)
+	@$(VALIDATE_RUN) heavy --clean validate-clean 60 $(VALIDATE_DRIVER) clean $(if $(LARCH_VALIDATE_STATE),"$(LARCH_VALIDATE_STATE)")
 
 # For use while working. It gives no receipt.
 validate-quick: $(VALIDATE_DRIVER)

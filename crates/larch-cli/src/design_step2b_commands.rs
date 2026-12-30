@@ -15,8 +15,8 @@
 //! `plan validate`, `agent launch-*-drafter`, `run-log`, `token`, `timing`) are
 //! reached through the verified `scripts/larch.sh` entrypoint.
 
-use crate::process_scope::{env, eprint, eprintln, print, println};
 use crate::child_credentials::{Needs, without_credentials};
+use crate::process_scope::{env, eprint, eprintln, print, println};
 use std::{
     collections::BTreeMap,
     ffi::OsString,
@@ -1104,11 +1104,7 @@ pub fn validate_design_tmpdir_result(candidate: &str) -> Result<(), String> {
         env::var_os("XDG_CACHE_HOME").as_deref(),
         env::var_os("HOME").as_deref(),
     );
-    validate_design_tmpdir(
-        candidate,
-        env::var_os("TMPDIR").as_deref(),
-        &cache_root,
-    )
+    validate_design_tmpdir(candidate, env::var_os("TMPDIR").as_deref(), &cache_root)
 }
 
 pub fn resolve_design_tmpdir(raw: &str) -> PathBuf {

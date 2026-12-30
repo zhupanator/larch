@@ -4,8 +4,8 @@
 //! verbs (`plan-review`, `plan-block`, `scope-anchor`, `design driver`,
 //! `bgjob`, `timing`) stay behind the verified `scripts/larch.sh` entrypoint.
 
-use crate::process_scope::{env, eprint};
 use crate::child_credentials::{Needs, without_credentials};
+use crate::process_scope::{env, eprint};
 use std::{
     ffi::OsString,
     fs,

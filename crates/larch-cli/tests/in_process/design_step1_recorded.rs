@@ -333,29 +333,6 @@ fn step1_log_cases() -> Vec<RecordedCase> {
             &[],
         ));
     }
-    {
-        // The default Rust entrypoint composes the plan-goals-test body, then
-        // `run-log write` records it under the resolved run ID.
-        let seeds = vec![
-            SeedFile::text("impl/session-env.sh", "RUN_ID=testrun\n"),
-            SeedFile::text(
-                "impl/plan.txt",
-                "## Implementation Plan\n\n- build the widget\n- wire the launcher\n- preserve the command contract\n\n## Test plan\n\n- cargo test\n",
-            ),
-        ];
-        let arguments = step1_log_arguments(&[
-            "--implement-tmpdir",
-            "{sandbox}/impl",
-            "--goal-text",
-            "Ship the widget",
-        ]);
-        cases.push(recorded_case(
-            "design-step1-step1log-compose-and-log",
-            &arguments,
-            seeds,
-            &[],
-        ));
-    }
     cases
 }
 

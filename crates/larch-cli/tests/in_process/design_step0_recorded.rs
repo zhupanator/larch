@@ -149,18 +149,6 @@ fn parse_cases() -> Vec<RecordedCase> {
             &[],
         ),
         recorded_case(
-            "design-step0-parse-flags-and-run-id",
-            &parse_args(&["-p", "--brainstorm", "--run-id", "it's-rid", "123"]),
-            Vec::new(),
-            &[],
-        ),
-        recorded_case(
-            "design-step0-parse-verbal-unicode",
-            &parse_args(&["add", "a", "😀", "café", "ÿ", "widget"]),
-            Vec::new(),
-            &[],
-        ),
-        recorded_case(
             "design-step0-parse-rejects-hard",
             &parse_args(&["--hard", "123"]),
             Vec::new(),

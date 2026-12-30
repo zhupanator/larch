@@ -21,7 +21,6 @@
 use crate::process_scope::{env, println};
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
-    env,
     ffi::OsString,
     fs,
     path::{Path, PathBuf},

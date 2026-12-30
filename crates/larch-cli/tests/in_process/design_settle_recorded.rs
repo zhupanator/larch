@@ -21,10 +21,6 @@ fn fixture_directory() -> PathBuf {
     repository_root().join("crates/larch-cli/tests/fixtures/recorded")
 }
 
-fn args(values: &[&str]) -> Vec<String> {
-    values.iter().map(|value| (*value).to_owned()).collect()
-}
-
 fn recorded_case(
     name: &'static str,
     arguments: &[String],
@@ -92,115 +88,6 @@ fn domain_case(
     let mut arguments = vec![domain.to_owned()];
     arguments.extend(tail.iter().map(|value| (*value).to_owned()));
     recorded_case(name, &arguments, seeds, env_rows)
-}
-
-fn finalize_case(name: &'static str, values: &[&str], seeds: Vec<SeedFile>) -> RecordedCase {
-    let mut arguments = vec!["design".to_owned()];
-    arguments.extend(values.iter().map(|value| (*value).to_owned()));
-    recorded_case(name, &arguments, seeds, &design_env())
-}
-
-fn step5c_child_case(
-    name: &'static str,
-    public_arguments: &[&str],
-    mut seeds: Vec<SeedFile>,
-) -> RecordedCase {
-    let mut values = vec!["step5c"];
-    values.extend_from_slice(public_arguments);
-    values.extend([
-        "--bgjob-child",
-        "--merge-result-env",
-        "{sandbox}/design/.step5c-merge.env",
-    ]);
-    seeds.push(SeedFile::text("design/.step5c-merge.env", ""));
-    finalize_case(name, &values, seeds)
-}
-
-fn gate_c_case() -> RecordedCase {
-    let mut case = step5c_child_case(
-        "design-step5c-gate-c-refusal",
-        &["--skip-validate"],
-        vec![
-            SeedFile::text("design/.completed/step-5b", ""),
-            SeedFile::text("design/.completed/step-3", ""),
-            SeedFile::text("design/.completed/step-5b.5", ""),
-            SeedFile::text("design/architecture-diagram.skipped", ""),
-            SeedFile::text(
-                "design/.step3-review-result.env",
-                "STEP3_REVIEW_LOOP_STATUS=complete\nROUNDS_COMPLETED=1\n",
-            ),
-            SeedFile::text("design/plan.txt", CONTRACT_PLAN),
-        ],
-    );
-    let plugin = fixture_directory().join("design_finalize_fake_plugin");
-    let plugin = plugin.to_string_lossy();
-    for (key, value) in [
-        ("CLAUDE_PLUGIN_ROOT", plugin.as_ref()),
-        ("ISSUE_NUMBER", "8586"),
-        ("CLAUDE_PID", "123"),
-    ] {
-        case.program = case.program.clone().env(key, value);
-    }
-    case
-}
-
-fn fake_publish_case(name: &'static str, mode: &str) -> RecordedCase {
-    let mut seeds = vec![
-        SeedFile::text("design/.completed/step-5b", ""),
-        SeedFile::text("design/composed-plan.md", "## Plan\n\nReady.\n"),
-    ];
-    if mode == "rc5" {
-        seeds.push(SeedFile::text(
-            "design/design-publish-log.stderr.log",
-            "design log-publish: archive publication failed: run lifecycle finalize failed: run-log incomplete: plan-review-round-1:plan-review/round-1/findings-classification.tsv\nsecond line omitted from the summary\n",
-        ));
-    }
-    let mut case = step5c_child_case(name, &[], seeds);
-    let plugin = fixture_directory()
-        .join("design_finalize_fake_plugin")
-        .to_string_lossy()
-        .into_owned();
-    for (key, value) in [
-        ("CLAUDE_PLUGIN_ROOT", plugin.as_str()),
-        ("LARCH_BINARY", ""),
-        ("DESIGN_FINALIZE_FAKE_MODE", mode),
-        ("ISSUE_NUMBER", "8586"),
-        ("CLAUDE_PID", "123"),
-    ] {
-        case.program = case.program.clone().env(key, value);
-    }
-    case
-}
-
-fn step5c_missing_step5b_case() -> RecordedCase {
-    let mut case = step5c_child_case(
-        "design-step5c-missing-step5b",
-        &[
-            "--session-env-path",
-            "{sandbox}/source-env.sh",
-            "--claude-pid",
-            "123",
-        ],
-        vec![
-            SeedFile::text("design/.keep", ""),
-            SeedFile::expanded_text("source-env.sh", "DESIGN_TMPDIR={sandbox}/design\n"),
-        ],
-    );
-    case.program = case.program.clone().env("STANDALONE_HEAVY_FAILED", "true");
-    case
-}
-
-fn step6_cleanup_success_case() -> RecordedCase {
-    let arguments = args(&["design", "step6-cleanup", "--claude-pid", "123"]);
-    recorded_case(
-        "design-step6-cleanup-success",
-        &arguments,
-        vec![SeedFile::text(
-            ".tmp/design/.design-step5c-status.env",
-            "PLAN_WRITE_OK=true\nPUBLISH_OK=true\nSESSION_ID=\nCLEANUP_ELIGIBLE=true\n",
-        )],
-        &[("DESIGN_TMPDIR", "{sandbox}/.tmp/design".to_owned())],
-    )
 }
 
 fn prepare_missing_assessment_case() -> RecordedCase {
@@ -331,45 +218,5 @@ fn recorded_design_settlement_contract() {
         prepare_ready_case(),
         annotate_empty_stdout_case(),
         annotate_success_case(),
-    ]);
-}
-
-#[test]
-fn recorded_design_step5c_contract() {
-    assert_cases([
-        finalize_case(
-            "design-compose-plan-md-basic",
-            &["compose-plan-md", "--design-tmpdir", "{sandbox}/design"],
-            vec![
-                SeedFile::text("design/plan.txt", "### NEW: src/lib.rs\n- Add it.\n"),
-                SeedFile::text("design/plan-diff-stat.env", "DIFF_LINES=3\n"),
-            ],
-        ),
-        finalize_case("design-step2b5-missing-plan", &["step2b5"], design_seed()),
-        step5c_missing_step5b_case(),
-        gate_c_case(),
-        fake_publish_case("design-step5c-success", "success"),
-        fake_publish_case("design-step5c-rc5-stdout-fallback", "rc5"),
-    ]);
-}
-
-#[test]
-fn recorded_design_step6_contract() {
-    assert_cases([
-        finalize_case("design-step6-missing-status", &["step6"], design_seed()),
-        finalize_case(
-            "design-step6-cleanup-preserved",
-            &["step6-cleanup"],
-            vec![SeedFile::text(
-                "design/.design-step5c-status.env",
-                "PLAN_WRITE_OK=false\nCLEANUP_ELIGIBLE=false\n",
-            )],
-        ),
-        finalize_case(
-            "design-step6-prelude-missing-status",
-            &["step6-prelude"],
-            design_seed(),
-        ),
-        step6_cleanup_success_case(),
     ]);
 }

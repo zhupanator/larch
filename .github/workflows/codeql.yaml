@@ -1,0 +1,97 @@
+name: CodeQL
+
+# GitHub's code scanning of each commit on main. The Rust scan takes 13 minutes, so
+# no pull request waits for it. A merge doesn't stop a scan that runs; of the merges
+# that wait, GitHub keeps the newest, whose tree holds what the others changed.
+# docs/security/supply-chain-credentials-and-services.md says what a red run means.
+on:
+  push:
+    branches:
+      - main
+
+concurrency:
+  group: codeql-main
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  analyze:
+    name: Analyze (${{ matrix.language }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      # To hand the results to code scanning.
+      security-events: write
+    strategy:
+      fail-fast: false
+      matrix:
+        language: [actions, c-cpp, rust]
+    steps:
+      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
+        with:
+          persist-credentials: false
+      # Without `queries` it is the default suite.
+      - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: none
+      - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          category: /language:${{ matrix.language }}
+
+  # A scan with findings is green, so this job turns the run red. It stays red
+  # with each merge until the alert is closed. In test code an alert is a warning:
+  # nearly all of them are about made-up secrets.
+  findings:
+    needs: analyze
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      security-events: read
+    steps:
+      - name: Refuse a new alert outside the tests
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # Outside the tests and open when this workflow came. Take a number out
+          # once its alert is closed.
+          KNOWN_ALERTS: "5 279 384 385 386 389 390 391 400 401 404 407 412 413 428 430 431 432 433 448"
+          # The newest alert of that time. An older one in test code gives no warning,
+          # also when it opens again.
+          LAST_OLD_ALERT: "479"
+        # The log is public and an alert is not. So it names an alert's number alone,
+        # and no message of gh or jq.
+        run: |
+          set -euo pipefail
+          if ! gh api --paginate \
+            "repos/$GITHUB_REPOSITORY/code-scanning/alerts?state=open&ref=refs/heads/main&per_page=100" \
+            2>/dev/null > "$RUNNER_TEMP/pages" \
+            || ! jq -rs '
+              def check(ok): if ok then . else error("unexpected") end;
+              check(length > 0) | map(check(type == "array")) | add
+              | check((map(.number) | unique | length) == length) | .[]
+              | check(.state == "open" and (.number | type == "number" and (tostring | test("^[1-9][0-9]{0,8}$"))))
+              | .number as $number | .most_recent_instance.classifications
+              | check(type == "array" and all(.[]; type == "string"))
+              | "\($number) \(index("test") != null)"
+            ' "$RUNNER_TEMP/pages" 2>/dev/null > "$RUNNER_TEMP/alerts"; then
+            printf '::error::the open alerts could not be read\n'
+            exit 1
+          fi
+          new=0
+          while read -r number in_test; do
+            page="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/security/code-scanning/$number"
+            if [ "$in_test" = true ]; then
+              [ "$number" -le "$LAST_OLD_ALERT" ] || printf '::warning::new alert %s in test code: %s\n' "$number" "$page"
+              continue
+            fi
+            case " $KNOWN_ALERTS " in
+              *" $number "*) continue ;;
+            esac
+            new=$((new + 1))
+            printf '::error::new alert %s: %s\n' "$number" "$page"
+          done < "$RUNNER_TEMP/alerts"
+          printf '%s alerts are open, %s of them new outside the tests\n' "$(wc -l < "$RUNNER_TEMP/alerts" | tr -d ' ')" "$new"
+          [ "$new" -eq 0 ]

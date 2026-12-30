@@ -58,6 +58,8 @@ drop *_TOKEN
 # A Cargo that a test starts uses the runner of .cargo/config.toml.
 drop CARGO_TARGET_*_RUNNER
 drop NEXTEST_DOUBLE_SPAWN
+# A program that is built for coverage sets it for itself.
+drop __LLVM_PROFILE_RT_INIT_ONCE
 
 keep CARGO*
 keep RUST*

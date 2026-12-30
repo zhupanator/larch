@@ -186,7 +186,7 @@ fn environment(ran: &Ran) -> BTreeMap<String, OsString> {
 }
 
 /// Nobody expects these. The first ones hold a credential, or lead to one.
-const PLANTED: [&str; 30] = [
+const PLANTED: [&str; 31] = [
     "GH_TOKEN",
     "GITHUB_TOKEN",
     "LARCH_GH_TOKEN",
@@ -215,6 +215,7 @@ const PLANTED: [&str; 30] = [
     "LANGUAGE",
     "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER",
     "NEXTEST_DOUBLE_SPAWN",
+    "__LLVM_PROFILE_RT_INIT_ONCE",
     // No shell can use these two, the second of which looks like one that is kept.
     "BASH_FUNC_planted%%",
     "LC_PLANTED-NAME",

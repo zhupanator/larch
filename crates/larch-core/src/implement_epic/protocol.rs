@@ -11,6 +11,13 @@ const fn since_two(protocol: u8) -> bool {
     protocol >= 2
 }
 
+/// Whether a released larch runs it. An earlier one's records are only read,
+/// and a later one's belong to a later larch.
+#[must_use]
+pub const fn runs(protocol: u8) -> bool {
+    protocol == 2
+}
+
 /// The records' forms: tables read by column name, with every column, waiting
 /// kind, session verdict, skill-step field, timeline phase and transcript
 /// entry that version 58 did not know.

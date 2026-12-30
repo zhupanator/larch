@@ -97,6 +97,7 @@ mod tests;
 use clap::{Args, Subcommand};
 use larch_core::implement_epic::{
     ops::RunLists,
+    protocol,
     settings::{self, Settings},
     table::{
         FoundRow, MovedRow, StateTable, Step, WaitingRow, parse_found_for, parse_list,
@@ -1905,7 +1906,7 @@ fn refuse_protocol_one(command: &ImplementEpicCommand) -> Result<(), String> {
     use ImplementEpicCommand as C;
     let removed = |what: &str| Err(settings::protocol_1_refused(what));
     match command {
-        C::StartRun(StartRunArgs { protocol: 1, .. }) => {
+        C::StartRun(args) if !protocol::runs(args.protocol) => {
             return removed("a run started without `--protocol 2`");
         }
         C::Round(RoundArgs { dir: Some(_), .. }) => return removed("`round --dir`"),
@@ -2001,7 +2002,7 @@ pub fn pin_of(dir: &Path) -> Result<Pin, String> {
     let has = |name: &str| dir.join(name).exists();
     match fs::read_to_string(&path) {
         Ok(text) => match settings::parse_protocol(&text) {
-            Some(2) => Ok(Pin::Two),
+            Some(protocol) if protocol::runs(protocol) => Ok(Pin::Two),
             Some(_) => Ok(Pin::One),
             None => Err(format!(
                 "{}: `{}` is not a protocol (1 or 2)",

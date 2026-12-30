@@ -1128,7 +1128,10 @@ mod grants_tests {
         ] {
             let error = result.expect_err("protocol 1");
             assert!(
-                error.ends_with("refused: protocol 1 has no standing grant"),
+                error.ends_with(&format!(
+                    "refused: {} is no protocol-2 loop directory",
+                    dir.display()
+                )),
                 "{error}"
             );
         }

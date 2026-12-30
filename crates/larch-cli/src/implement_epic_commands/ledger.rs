@@ -317,10 +317,10 @@ pub(super) fn refuse_old_beside(dir: &Path, epic: &str) -> Result<(), String> {
             .any(|name| root.join(name).exists())
             && pin_of(root) == Ok(Pin::One)
     };
-    match super::cleaning::roots_in(parent, epic).0.iter().find(begun) {
-        Some(old) => Err(protocol_1_refused(&old.display().to_string())),
-        None => Ok(()),
-    }
+    let roots = super::cleaning::roots_in(parent, epic).0;
+    roots.iter().find(begun).map_or(Ok(()), |old| {
+        Err(protocol_1_refused(&old.display().to_string()))
+    })
 }
 
 /// Issue session start time for `epic`, whose key is `key`, under the
@@ -1710,6 +1710,17 @@ fn cancelled_lines(mut lines: Vec<String>, valid: bool, resume: String) -> Vec<S
     ]
 }
 
+/// Refuse the end of session `n`, whose id is `id`, where the run it left is
+/// not of protocol 2, before anything changes. What of that run can't be read
+/// is told by the end itself.
+fn check_ended(dir: &Path, epic: &str, n: u32, id: &str) -> Result<(), String> {
+    let handed = handback_run(dir, n);
+    match session_run(dir, handed.as_deref(), epic, n, id) {
+        Ok(Some(dir)) => Run { dir }.protocol().map(drop),
+        _ => Ok(()),
+    }
+}
+
 /// [`conclude`], or with `relocated` [`conclude_moved`].
 fn conclude_as(
     dir: &Path,
@@ -1731,12 +1742,7 @@ fn conclude_as(
     let limited = loop_limit(dir, &epic, &rows);
     let grants = Evidence::<Grant>::read(dir)?;
     let cancel = cancel || stopped(dir, &rows)?.as_deref() == Some(CANCELLED);
-    // The run whose state the session left is judged by its pin before
-    // anything here changes; what of it can't be read is told below.
-    let handed = handback_run(dir, n);
-    if let Ok(Some(dir)) = session_run(dir, handed.as_deref(), &epic, n, &id) {
-        Run { dir }.protocol()?;
-    }
+    check_ended(dir, &epic, n, &id)?;
     remove_asked(dir)?;
     let now = EpicRead::new(&epic, epic_now, relocated.map(|(place, _)| place));
     let left = || match limited {

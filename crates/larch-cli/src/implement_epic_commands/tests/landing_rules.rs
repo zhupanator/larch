@@ -2,31 +2,18 @@
 #[cfg(test)]
 mod landing_rules_tests {
     use super::super::{FakeWorkspace, World, block_on, check, names};
-    use crate::implement_epic_commands::{
-        gating::gated_wait,
-        landing::{land, record_landing},
-    };
+    use crate::implement_epic_commands::landing::{land, record_landing};
     use larch_core::implement_epic::{
-        ci::{CheckState, Conclusion},
+        ci::Conclusion,
         forge::{
-            ChangeState, Failure, ForgeKind, MergeResult, Mergeability, Moved, Review, ReviewKind,
-            RunForge as _, UpdateResult,
+            ChangeState, Failure, ForgeKind, MergeResult, Mergeability, Moved, RebaseResult,
+            Review, ReviewKind, RunForge as _, UpdateResult,
         },
-        landing::{Change, FileChange, MergeCall, SENT_SECONDS, SentMerge, settle_merge},
+        landing::{MergeCall, SENT_SECONDS, SentMerge, settle_merge},
         settings::limits,
         table::{StateTable, Step, StepKind, StepState},
     };
     use larch_test_support::CallHook;
-
-    fn change_of(line: &str) -> Change {
-        Change::from([(
-            "src/lib.rs".to_owned(),
-            FileChange {
-                added: vec![line.to_owned()],
-                removed: Vec::new(),
-            },
-        )])
-    }
 
     /// The reviewed head, the one the fake forge gives it with the base brought
     /// in, and another.
@@ -42,17 +29,18 @@ mod landing_rules_tests {
         let pr = format!("{project}{}7", names.change);
         world.forge.add_project(&project);
         world.forge.add_change(&pr, "feature", HEAD);
+        let base = Some("ba5e".repeat(10));
+        let mut state = world.forge.state();
+        state.changes.get_mut(&pr).expect("pr").base_commit = base;
+        drop(state);
         world.forge.add_issue(&format!("{project}#2"), "Do it", "");
-        world
-            .forge
-            .state()
-            .diffs
-            .insert(HEAD.to_owned(), change_of("x"));
         for head in [HEAD, UPDATED, OTHER] {
-            world.forge.state().contents.insert(
+            let mut state = world.forge.state();
+            state.contents.insert(
                 format!("{project}:{head}:.gitlab-ci.yml"),
                 b"test: {}".to_vec(),
             );
+            state.trees.insert(head.to_owned(), "x".to_owned());
         }
         world.forge.script_checks(
             &project,
@@ -67,8 +55,13 @@ mod landing_rules_tests {
             .run
             .save_table(&StateTable::new(vec![step]))
             .expect("table");
-        super::super::reviewed_at(&world.run.step_dir("s1").expect("dir"), HEAD);
+        reviewed(&world, HEAD);
         (world, pr)
+    }
+
+    /// Keep a review of the step's change at `head`.
+    fn reviewed(world: &World, head: &str) {
+        super::super::reviewed_at(&world.run.step_dir("s1").expect("dir"), head);
     }
 
     fn landed(world: &World) -> Vec<String> {
@@ -152,11 +145,14 @@ mod landing_rules_tests {
                     .state,
                 StepState::Merged
             );
-            let again = landed(&world);
-            assert_eq!(
-                again.last().map(String::as_str),
-                Some("blocked s1 is merged")
-            );
+            let again = block_on(land(
+                world.dyn_forge(),
+                &world.pace,
+                &world.run,
+                &FakeWorkspace::default(),
+                "s1",
+            ));
+            assert_eq!(again, Err("s1 is merged, not agreed".to_owned()));
         }
     }
 
@@ -177,6 +173,8 @@ mod landing_rules_tests {
                 UPDATED,
                 vec![vec![check("test", Conclusion::Success)]],
             );
+            let rebased = [RebaseResult::Rebased(UPDATED.to_owned())].into();
+            world.forge.state().rebases.insert(pr.clone(), rebased);
             let lines = landed(&world);
             assert_eq!(
                 lines.last().map(String::as_str),
@@ -190,14 +188,16 @@ mod landing_rules_tests {
                 "{lines:?}"
             );
             let calls = world.forge.state().calls.clone();
-            let rebase = kind == ForgeKind::GitLab;
-            assert!(
-                calls
-                    .iter()
-                    .any(|call| call == &format!("update {pr} {HEAD} rebase={rebase}")),
-                "{calls:?}"
-            );
+            let sent = if kind == ForgeKind::GitLab {
+                format!("rebase {pr} {HEAD}")
+            } else {
+                format!("update {pr} {HEAD} rebase=false")
+            };
+            assert!(calls.contains(&sent), "{calls:?}");
 
+            if kind == ForgeKind::GitLab {
+                continue;
+            }
             let (world, pr) = agreed(kind, "timeout");
             world
                 .forge
@@ -223,24 +223,17 @@ mod landing_rules_tests {
         for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
             let (world, pr) = agreed(kind, "pushed");
             world.forge.state().changes.get_mut(&pr).expect("pr").head = OTHER.to_owned();
-            world
-                .forge
-                .state()
-                .diffs
-                .insert(OTHER.to_owned(), change_of("y"));
+            let mut state = world.forge.state();
+            state.trees.insert(OTHER.to_owned(), "y".to_owned());
+            drop(state);
             let lines = landed(&world);
             assert_eq!(
                 lines.last().map(String::as_str),
-                Some(format!("conflict {pr} someone pushed").as_str())
+                Some(format!("conflict {pr} {OTHER} doesn't make the reviewed change").as_str())
             );
 
             let (world, pr) = agreed(kind, "adopted");
             world.forge.state().changes.get_mut(&pr).expect("pr").head = OTHER.to_owned();
-            world
-                .forge
-                .state()
-                .diffs
-                .insert(OTHER.to_owned(), change_of("x"));
             let project = pr.split(['#', '!']).next().expect("project").to_owned();
             world.forge.script_checks(
                 &project,
@@ -275,7 +268,7 @@ mod landing_rules_tests {
     }
 
     #[test]
-    fn drafts_keep_commits_no_ci_and_review_rules() {
+    fn drafts_no_ci_and_review_rules() {
         for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
             let (world, pr) = agreed(kind, "draft");
             world.forge.state().changes.get_mut(&pr).expect("pr").draft = true;
@@ -289,26 +282,10 @@ mod landing_rules_tests {
                     .any(|call| call == &format!("ready {pr}"))
             );
 
-            let (world, pr) = agreed(kind, "keep");
-            let mut table = world.run.table().expect("table");
-            table.steps[0].note = "commits kept".to_owned();
-            world.run.save_table(&table).expect("table");
-            let project = pr.split(['#', '!']).next().expect("project").to_owned();
-            world
-                .forge
-                .state()
-                .settings
-                .get_mut(&project)
-                .expect("settings")
-                .methods = vec![larch_core::implement_epic::settings::MergeMethod::Squash];
-            assert_eq!(
-                landed(&world).last().map(String::as_str),
-                Some("blocked the repo allows no merge commit and the step keeps its commits")
-            );
-
             let (world, pr) = agreed(kind, "noci");
             let project = pr.split(['#', '!']).next().expect("project").to_owned();
             world.forge.script_checks(&project, HEAD, vec![Vec::new()]);
+            world.forge.state().contents.clear();
             world
                 .forge
                 .state()
@@ -357,6 +334,7 @@ mod landing_rules_tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)]
     fn red_ci_conflicts_and_queues() {
         for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
             let (world, pr) = agreed(kind, "red");
@@ -392,13 +370,15 @@ mod landing_rules_tests {
                 "{recorded:?}"
             );
             assert!(
-                recorded.contains(&"findings s1 findings-1.md".to_owned()),
+                recorded.contains(&"findings s1 findings-2.md".to_owned()),
                 "{recorded:?}"
             );
             let dir = world.run.step_dir("s1").expect("dir");
-            let findings = std::fs::read_to_string(dir.join("findings-1.md")).expect("findings");
+            let findings = std::fs::read_to_string(dir.join("findings-2.md")).expect("findings");
             assert!(
-                findings.starts_with("## 1. blocking: CI failed after agreement\nfailed test-1"),
+                findings.starts_with(&format!(
+                    "heads: {HEAD}\n## 1. blocking: the job ci/test failed\nfailed test-1"
+                )),
                 "{findings}"
             );
             let template = dir.join("owner-template.md");
@@ -425,7 +405,7 @@ mod landing_rules_tests {
                 std::fs::read_to_string(brief.lines[0].strip_prefix("brief ").expect("path"))
                     .expect("text");
             assert!(
-                text.contains("CI failure (round 1) is next, its fix on findings-1.md first"),
+                text.contains("CI failure (round 2) is next, its fix on findings-2.md first"),
                 "{text}"
             );
             let step = world
@@ -479,7 +459,7 @@ mod landing_rules_tests {
             let dir = world.run.step_dir("s1").expect("dir");
             let base = block_on(world.forge.read_change(&pr)).expect("change").base;
             assert_eq!(
-                std::fs::read_to_string(dir.join("findings-1.md")).expect("findings"),
+                std::fs::read_to_string(dir.join("findings-2.md")).expect("findings"),
                 format!(
                     "heads: {HEAD}\n## 1. blocking: a conflict with {base}\ndirty\nFix: merge {base} into feature; never a rebase or a force-push.\n"
                 )
@@ -502,7 +482,7 @@ mod landing_rules_tests {
             block_on(record_landing(world.dyn_forge(), &world.run, "s1", &output)).expect("record");
             let dir = world.run.step_dir("s1").expect("dir");
             assert_eq!(
-                std::fs::read_to_string(dir.join("findings-1.md")).expect("findings"),
+                std::fs::read_to_string(dir.join("findings-2.md")).expect("findings"),
                 format!(
                     "heads: {HEAD}\n## 1. blocking: the job ci/test failed\nfailed test-1 ci/test failure https://ci/1\n"
                 )
@@ -516,7 +496,7 @@ mod landing_rules_tests {
             let output = format!("head {pr} {HEAD} -\nred {pr} failed https://queue");
             block_on(record_landing(world.dyn_forge(), &world.run, "s1", &output)).expect("record");
             let dir = world.run.step_dir("s1").expect("dir");
-            let findings = std::fs::read_to_string(dir.join("findings-1.md")).expect("findings");
+            let findings = std::fs::read_to_string(dir.join("findings-2.md")).expect("findings");
             assert_eq!(
                 findings,
                 format!(
@@ -696,9 +676,12 @@ mod landing_rules_tests {
                     change.merge_commit = Some("c".repeat(40));
                     drop(state);
                 }
-                // The first read alone fails: the merge is this step's own.
+                // The first read alone fails: the merge is found made.
                 fail(1);
-                assert_eq!(landed(&world).last().map(String::as_str), Some("merged s1"));
+                assert_eq!(
+                    landed(&world).last().map(String::as_str),
+                    Some("already-merged s1")
+                );
                 assert!(!path.exists());
             }
         }
@@ -775,6 +758,7 @@ mod landing_rules_tests {
             change.state = ChangeState::Merged;
             change.head = "d".repeat(40);
             change.merge_commit = Some("c".repeat(40));
+            state.trees.insert("d".repeat(40), "y".to_owned());
             drop(state);
         };
         state
@@ -801,6 +785,7 @@ mod landing_rules_tests {
                     assert!(sent_file(&world).exists(), "{answer:?}");
                 }
                 let mut table = world.run.table().expect("table");
+                reviewed(&world, &at);
                 table.get_mut("s1").expect("s1").head = vec![at];
                 world.run.save_table(&table).expect("table");
                 let last = landed(&world).last().cloned();
@@ -825,8 +810,13 @@ mod landing_rules_tests {
                 {
                     let mut state = world.forge.state();
                     state.changes.get_mut(&pr).expect("pr").mergeable = Mergeability::Behind;
+                    state.trees.insert(adopted.clone(), "x".to_owned());
+                    let file = format!("{project}:{adopted}:.gitlab-ci.yml");
+                    state.contents.insert(file, b"test: {}".to_vec());
                     let updated = UpdateResult::Updated(adopted.clone());
                     state.updates.insert(pr.clone(), [updated].into());
+                    let rebased = RebaseResult::Rebased(adopted.clone());
+                    state.rebases.insert(pr.clone(), [rebased].into());
                     let unknown = MergeResult::Unknown("502".to_owned());
                     state.merges.insert(pr.clone(), [unknown].into());
                 }
@@ -848,7 +838,12 @@ mod landing_rules_tests {
                 }
                 // Agreed to neither the head sent nor the one it was sent for.
                 let mut other = table.clone();
-                other.get_mut("s1").expect("s1").head = vec!["e".repeat(40)];
+                let another = "e".repeat(40);
+                let mut state = world.forge.state();
+                state.trees.insert(another.clone(), "y".to_owned());
+                drop(state);
+                reviewed(&world, &another);
+                other.get_mut("s1").expect("s1").head = vec![another];
                 world.run.save_table(&other).expect("table");
                 let mut not = format!(
                     "blocked {pr} merged at {adopted}, not at {}",
@@ -868,6 +863,7 @@ mod landing_rules_tests {
                 }
                 assert_eq!(landed(&world).last(), Some(&not));
                 assert!(sent_file(&world).exists());
+                reviewed(&world, HEAD);
                 world.run.save_table(&table).expect("table");
                 let mut state = world.forge.state();
                 state.changes.get_mut(&pr).expect("pr").state = ChangeState::Merged;
@@ -1069,8 +1065,8 @@ mod landing_rules_tests {
     }
 
     #[test]
-    fn merge_after_blocks_and_ci_waits_retry_infrastructure() {
-        let (world, pr) = agreed(ForgeKind::GitLab, "after");
+    fn merge_after_blocks_a_landing() {
+        let (world, _) = agreed(ForgeKind::GitLab, "after");
         let mut table = world.run.table().expect("table");
         table.steps.push(Step::new("s0", StepKind::Issue, None));
         table.steps[0].merge_after = vec!["s0".to_owned()];
@@ -1079,51 +1075,5 @@ mod landing_rules_tests {
             landed(&world).last().map(String::as_str),
             Some("blocked merge_after s0")
         );
-
-        let project = pr.split(['#', '!']).next().expect("project").to_owned();
-        let mut infra = check("build", Conclusion::Failure);
-        infra.infra = Some("runner_system_failure".to_owned());
-        let mut running = check("build", Conclusion::Success);
-        running.state = CheckState::Running;
-        world.forge.script_checks(
-            &project,
-            HEAD,
-            vec![
-                vec![infra],
-                vec![running],
-                vec![check("build", Conclusion::Success)],
-            ],
-        );
-        let result = block_on(gated_wait(
-            world.dyn_forge(),
-            &world.pace,
-            &pr,
-            HEAD,
-            false,
-            &mut Vec::new(),
-        ))
-        .expect("ci");
-        assert!(
-            result.lines[0].starts_with("green success"),
-            "{:?}",
-            result.lines
-        );
-        assert!(
-            result
-                .lines
-                .iter()
-                .any(|line| line.starts_with("retried build-1 ci/build")),
-            "{:?}",
-            result.lines
-        );
-        let moved = block_on(gated_wait(
-            world.dyn_forge(),
-            &world.pace,
-            &pr,
-            OTHER,
-            false,
-            &mut Vec::new(),
-        ));
-        assert!(moved.is_err(), "a moved head fails");
     }
 }

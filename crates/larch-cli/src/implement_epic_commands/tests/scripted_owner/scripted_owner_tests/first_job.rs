@@ -1548,28 +1548,33 @@ fn a_failed_clone_spends_no_call(kind: ForgeKind) {
     assert_eq!(owner.cli_calls(), [1, 1, 0, 1]);
 }
 
+// The collection asks no forge which one it is. What both show is a whole
+// review and a post that is read back.
 on_both! {
     one_entry_on_github one_entry_on_gitlab one_entry_collects_the_panel;
-    failures_on_github failures_on_gitlab failures_are_retried_then_stood_in_for;
-    a_cut_job_on_github a_cut_job_on_gitlab a_cut_job_goes_on_with_no_second_call;
     a_lost_reply_on_github a_lost_reply_on_gitlab a_lost_reply_is_no_second_post;
-    a_post_on_github a_post_on_gitlab a_post_nobody_knows_of_is_held;
-    uncertain_on_github uncertain_on_gitlab an_uncertain_call_is_never_made_again_by_itself;
-    a_replaced_session_on_github a_replaced_session_on_gitlab a_replaced_session_is_noted;
-    a_spent_retry_on_github a_spent_retry_on_gitlab a_spent_retry_leaves_the_reviewer_out;
-    an_older_review_on_github an_older_review_on_gitlab an_older_review_asks_only_who_is_left;
-    a_failed_clone_on_github a_failed_clone_on_gitlab a_failed_clone_spends_no_call;
-    no_panel_on_github no_panel_on_gitlab a_round_with_no_panel_anywhere_asks_for_one;
-    unsorted_on_github unsorted_on_gitlab an_older_review_is_not_sorted;
-    a_row_alone_on_github a_row_alone_on_gitlab a_failed_attempt_with_a_row_alone_is_not_made_again;
-    another_name_on_github another_name_on_gitlab a_live_job_of_another_name_is_waited_for;
-    unrecorded_on_github unrecorded_on_gitlab a_charge_that_is_not_recorded_holds_every_call;
-    a_last_charge_on_github a_last_charge_on_gitlab a_whole_panel_waits_for_its_last_charge;
-    a_cut_row_on_github a_cut_row_on_gitlab a_row_cut_short_is_made_whole_first;
-    another_record_on_github another_record_on_gitlab another_sorting_record_on_the_pr_holds_the_outcome;
-    a_judge_on_github a_judge_on_gitlab an_uncertain_judge_is_not_asked_again_by_itself;
-    a_clean_review_on_github a_clean_review_on_gitlab a_clean_review_stays_open_while_a_post_is_owed;
-    unconfirmed_on_github unconfirmed_on_gitlab an_unconfirmed_record_holds_the_outcome;
-    a_key_mark_on_github a_key_mark_on_gitlab an_owed_answer_with_a_key_mark_is_replaced;
-    a_saved_answer_on_github a_saved_answer_on_gitlab a_saved_answer_of_a_lost_call_is_used;
+}
+
+on_github! {
+    failures_on_github failures_are_retried_then_stood_in_for;
+    a_cut_job_on_github a_cut_job_goes_on_with_no_second_call;
+    a_post_on_github a_post_nobody_knows_of_is_held;
+    uncertain_on_github an_uncertain_call_is_never_made_again_by_itself;
+    a_replaced_session_on_github a_replaced_session_is_noted;
+    a_spent_retry_on_github a_spent_retry_leaves_the_reviewer_out;
+    an_older_review_on_github an_older_review_asks_only_who_is_left;
+    a_failed_clone_on_github a_failed_clone_spends_no_call;
+    no_panel_on_github a_round_with_no_panel_anywhere_asks_for_one;
+    unsorted_on_github an_older_review_is_not_sorted;
+    a_row_alone_on_github a_failed_attempt_with_a_row_alone_is_not_made_again;
+    another_name_on_github a_live_job_of_another_name_is_waited_for;
+    unrecorded_on_github a_charge_that_is_not_recorded_holds_every_call;
+    a_last_charge_on_github a_whole_panel_waits_for_its_last_charge;
+    a_cut_row_on_github a_row_cut_short_is_made_whole_first;
+    another_record_on_github another_sorting_record_on_the_pr_holds_the_outcome;
+    a_judge_on_github an_uncertain_judge_is_not_asked_again_by_itself;
+    a_clean_review_on_github a_clean_review_stays_open_while_a_post_is_owed;
+    unconfirmed_on_github an_unconfirmed_record_holds_the_outcome;
+    a_key_mark_on_github an_owed_answer_with_a_key_mark_is_replaced;
+    a_saved_answer_on_github a_saved_answer_of_a_lost_call_is_used;
 }

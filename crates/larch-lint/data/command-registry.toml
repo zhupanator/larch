@@ -7863,7 +7863,7 @@ rust = ["debate abort-run", "debate adjudicate", "debate adjudication-preview", 
 [[callers]]
 path = "skills/design/SKILL.md"
 kind = "skill"
-rust = ["agent collect-results", "agent degraded-tools-gate", "architectural-guidelines read", "architectural-invariants read", "bgjob start", "bgjob wait", "design clarify", "design dialectic-gatec", "design dialectic-write-candidates", "design driver", "design file-oos-prepare", "design init-runparams", "design log-publish", "design parse-flags", "design pause-load", "design postplan-emit", "design prelude", "design publish", "design read-result-env", "design render-final-summary", "design route", "design step0-session", "design step2b-drafter", "design step2b-postplan", "design step2b5", "design step3-continuation-entry", "design step35-settle", "design step3b-entry", "design step5c", "difficulty render-rubric", "dirty-tree checkpoint", "mermaid sanitize", "named-block write", "plan check-size", "plan parse-commands", "plan-review continuation", "plan-review emit", "plan-review filter-gate-b-skipped", "plan-review finalize", "plan-review gate-b-dedup", "plan-review normalize-status", "plan-review panel-dispatch", "plan-review persist-accepted-audit", "plan-review preview", "plan-review run", "plan-review snapshot-pre-review", "plan-review step3-gate-b-bypass", "plan-review step3-mav", "plan-review step3-state", "plan-review tally", "review aggregate-findings", "run-log append-failure", "session write-run-params", "timing record-round"]
+rust = ["agent collect-results", "agent degraded-tools-gate", "architectural-guidelines read", "architectural-invariants read", "bgjob start", "bgjob wait", "design clarify", "design dialectic-gatec", "design dialectic-write-candidates", "design driver", "design file-oos-prepare", "design init-runparams", "design log-publish", "design parse-flags", "design pause-load", "design postplan-emit", "design prelude", "design publish", "design read-result-env", "design render-final-summary", "design route", "design step0-parse", "design step0-session", "design step2b-drafter", "design step2b-postplan", "design step2b5", "design step3-continuation-entry", "design step35-settle", "design step3b-entry", "design step5c", "difficulty render-rubric", "dirty-tree checkpoint", "mermaid sanitize", "named-block write", "plan check-size", "plan parse-commands", "plan-review continuation", "plan-review emit", "plan-review filter-gate-b-skipped", "plan-review finalize", "plan-review gate-b-dedup", "plan-review normalize-status", "plan-review panel-dispatch", "plan-review persist-accepted-audit", "plan-review preview", "plan-review run", "plan-review snapshot-pre-review", "plan-review step3-gate-b-bypass", "plan-review step3-mav", "plan-review step3-state", "plan-review tally", "red-main enter", "review aggregate-findings", "run-log append-failure", "session write-run-params", "timing record-round"]
 
 [[callers]]
 path = "skills/design/references/approval-gates-explicit.md"
@@ -8088,7 +8088,7 @@ rust = ["bgjob start", "checks run", "implement-epic wait", "pr create"]
 [[callers]]
 path = "skills/implement-epic/references/v2/session.md"
 kind = "skill"
-rust = ["bgjob start", "bgjob wait", "implement-epic land"]
+rust = ["bgjob start", "bgjob wait", "implement-epic land", "red-main give-up"]
 
 [[callers]]
 path = "skills/implement-epic/references/v2/skill-step.md"

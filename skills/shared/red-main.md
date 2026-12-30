@@ -46,7 +46,7 @@ Add `--may-merge` only when the person who started this run gave it the right to
 
 To give up, run `red-main give-up`, and tell the person why. Never leave the claim behind without that.
 
-Run `review`, `land` and the checks of step 3 as larch bgjobs, as the calling skill does with its own long steps, with the run's own temporary directory or a new one. The answer is then in the job's `stdout.log`. Every half hour of work or waiting, run `enter` again: it keeps the claim, which others may take after an hour of silence.
+Run `review`, `land` and the checks of step 3 as larch bgjobs, as the calling skill does with its own long steps, with the run's own temporary directory or a new one. Once the wait says `DONE` with `BGJOB_RC=0`, the answer is in the job's `stdout.log`, even when the calling skill normally requires it in the result env. Every half hour of work or waiting, run `enter` again: it keeps the claim, which others may take after an hour of silence.
 
 ## When a merge waits
 

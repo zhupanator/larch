@@ -501,8 +501,6 @@ runs:
           # of the second build: it hides an option that rustc no longer knows.
           export CARGO_INCREMENTAL=1 && own_generics= &&
           if [ "$CARGO_INCREMENTAL" = 1 ]; then own_generics=' -Zshare-generics=no'; fi &&
-          own_generics= &&
-          export CARGO_INCREMENTAL=1 && own_generics= &&
           front_end_threads=8 &&
           if [ "$front_end_threads" -gt 0 ]; then
             printf '#!/bin/bash\nRUSTC_BOOTSTRAP=1 exec timeout --signal=KILL 240 "$@" -Zthreads=%s -Zallow-features= -Ccodegen-units=4000%s\n' \

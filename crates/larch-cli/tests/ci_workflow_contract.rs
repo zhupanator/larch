@@ -783,7 +783,9 @@ fn only_test_builds_and_clippy_use_the_parallel_front_end() {
         AFTER_MERGE,
     ] {
         let text = read(other);
-        assert!(!text.contains("RUSTC_BOOTSTRAP") && !text.contains("-Zthreads") && !text.contains("-Zshare-generics") && !text.contains("-Zshare-generics"));
+        for word in ["RUSTC_BOOTSTRAP", "-Zthreads", "-Zshare-generics"] {
+            assert!(!text.contains(word), "{other}: {word}");
+        }
     }
 }
 

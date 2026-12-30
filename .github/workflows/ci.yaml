@@ -255,7 +255,7 @@ jobs:
   test-harnesses:
     needs: [rust-full-integration-programs, rust-full-other-programs]
     # The gate below refuses a skipped shard.
-    if: always() && github.event_name != 'push'
+    if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     strategy:
@@ -2024,7 +2024,7 @@ jobs:
   contains-pins:
     needs: [rust-full-integration-programs]
     # GitHub counts a skipped check as passed, so these always run.
-    if: always() && github.event_name != 'push'
+    if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -2187,7 +2187,7 @@ jobs:
   agent-sync:
     needs: [rust-full-integration-programs]
     # GitHub counts a skipped check as passed, so these always run.
-    if: always() && github.event_name != 'push'
+    if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:

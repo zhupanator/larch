@@ -1,0 +1,152 @@
+name: Checks with the plain larch
+
+# Compiles `larch` as Cargo does by default, and runs the harnesses and the checks of
+# generated files and pins with it. `CI` runs them with the `larch` that it built for
+# the coverage, which differs: code can ask for `cfg(coverage)`, and it counts what
+# runs. `Main from nothing` calls this after each merge.
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+  SEGMENT_DOWNLOAD_TIMEOUT_MINS: "2"
+
+jobs:
+  # Compiles `larch` in the plain profile. `checks` uses it.
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    # This profile matches the published dependencies.
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - id: main-cache-keys
+        uses: ./.github/actions/main-cache-keys
+      # First, since tools that start at once collide while installing it.
+      - name: Install pinned Rust toolchain
+        run: |
+          rustc --version
+          cargo --version
+      - name: Restore Cargo inputs
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: ${{ steps.main-cache-keys.outputs.cargo-inputs }}
+      - name: Restore Rust lint dependencies
+        uses: ./.github/actions/restore-rust-lint-deps
+        with:
+          key: ${{ steps.main-cache-keys.outputs.rust-lint-deps }}
+          fallback-key: ${{ steps.main-cache-keys.outputs.rust-lint-deps-fallback }}
+      - name: Build larch
+        run: cargo build --package larch-cli --bin larch --all-features --locked
+      - name: Pack larch with its commit and checksum
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/larch"
+          cp target/debug/larch "$RUNNER_TEMP/larch/larch"
+          cd "$RUNNER_TEMP/larch"
+          printf '%s\n' "$GITHUB_SHA" > commit
+          sha256sum larch commit > SHA256SUMS
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: plain-larch
+          path: ${{ runner.temp }}/larch
+          if-no-files-found: error
+          retention-days: 1
+
+  checks:
+    name: ${{ matrix.part }}
+    needs: [build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [harnesses, generated]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      # First, since tools that start at once collide while installing it.
+      - name: Install pinned Rust toolchain
+        run: |
+          rustc --version
+          cargo --version
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: plain-larch
+          path: ${{ runner.temp }}/larch
+      - name: Require the larch that this run built from this commit
+        id: larch
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/larch"
+          for file in SHA256SUMS commit larch; do
+            test -f "$file" && test ! -L "$file" || { echo "::error::the shared larch lacks $file"; exit 1; }
+          done
+          test "$(cut -c 67- SHA256SUMS)" = "$(printf 'larch\ncommit')"
+          sha256sum --check --strict SHA256SUMS
+          test "$(<commit)" = "$GITHUB_SHA" || { echo "::error::the shared larch is of another commit"; exit 1; }
+          mkdir -p "$GITHUB_WORKSPACE/target/debug"
+          install -m 755 larch "$GITHUB_WORKSPACE/target/debug/larch"
+          {
+            echo "LARCH_BINARY=$GITHUB_WORKSPACE/target/debug/larch"
+            echo "CLAUDE_PLUGIN_ROOT=$GITHUB_WORKSPACE"
+          } >> "$GITHUB_ENV"
+      - name: Run test harnesses
+        if: matrix.part == 'harnesses'
+        # `-o` keeps make from building larch again, and leaves out what the job
+        # `prompt-text` runs.
+        run: make --keep-going -o build-larch-cli -o test-prompt-text test-harnesses
+      - name: Check generated files
+        if: ${{ !cancelled() && steps.larch.outcome == 'success' && matrix.part == 'generated' }}
+        run: scripts/larch.sh generate check
+      - name: Run contains-pin scanner
+        if: ${{ !cancelled() && steps.larch.outcome == 'success' && matrix.part == 'generated' }}
+        run: scripts/larch.sh checks contains-pins --every-pin
+
+  # The one harness that needs a build with Cargo, of larch-lint's tests. They need
+  # no `larch`, so they don't wait for `build`.
+  prompt-text:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    # This profile matches the published dependencies.
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - id: main-cache-keys
+        uses: ./.github/actions/main-cache-keys
+      # First, since tools that start at once collide while installing it.
+      - name: Install pinned Rust toolchain
+        run: |
+          rustc --version
+          cargo --version
+      - name: Restore Cargo inputs
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: ${{ steps.main-cache-keys.outputs.cargo-inputs }}
+      - name: Restore Rust lint dependencies
+        uses: ./.github/actions/restore-rust-lint-deps
+        with:
+          key: ${{ steps.main-cache-keys.outputs.rust-lint-deps }}
+          fallback-key: ${{ steps.main-cache-keys.outputs.rust-lint-deps-fallback }}
+      - name: Run the harness of prompts and documents
+        run: make test-prompt-text

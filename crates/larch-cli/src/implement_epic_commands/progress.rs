@@ -30,10 +30,8 @@ fn machine_in(dir: &Path) -> Result<String, String> {
             return Err(failed(error));
         }
         let made = dir.join(format!("machine.{}", std::process::id()));
-        let id: String = (0..4)
-            .map(|_| format!("{:04x}", ledger::suffix()))
-            .collect();
-        write_atomic(&made, &format!("m-{id}\n"))?;
+        let [a, b, c, d] = std::array::from_fn(|_| ledger::suffix());
+        write_atomic(&made, &format!("m-{a:04x}{b:04x}{c:04x}{d:04x}\n"))?;
         // Two starts at once agree on the first one's name.
         let linked = fs::hard_link(&made, &path);
         let _ = fs::remove_file(&made);

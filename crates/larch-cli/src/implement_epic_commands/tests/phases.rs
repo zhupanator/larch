@@ -65,8 +65,9 @@ mod phases_tests {
     /// What the epic holds: its description and comments.
     fn epic(looped: &Loop) -> (String, Vec<Comment>) {
         let state = looped.world.forge.state();
-        let epic = &state.issues[looped.epic];
-        (epic.body.clone(), epic.comments.clone())
+        let epic = state.issues[looped.epic].clone();
+        drop(state);
+        (epic.body, epic.comments)
     }
 
     fn set_body(looped: &Loop, body: &str) {

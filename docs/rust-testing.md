@@ -705,8 +705,9 @@ follows:
   the other crates. They run on machines of their own, since rustc works on one
   crate with little more than one core, and start before the selection has
   decided. Each uploads a nextest archive for the jobs of its own run. In
-  partial and skip mode nothing uses them, but the required checks still ask
-  for their success.
+  every mode `contains-pins`, `agent-sync` and `test-harnesses` run `larch` from
+  them. In partial and skip mode no shard of the tests runs, but the required
+  checks still ask for the success of the builds.
 - The three matrices of shards, `rust-full-policy`, `rust-full-whole-run-git`,
   `rust-full-report-programs` and `rust-full-doctests` are the other full-mode producers; `rust-partial` and
   `rust-skip` are the mutually exclusive alternatives. `rust-coverage` is the

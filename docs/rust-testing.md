@@ -844,7 +844,7 @@ nothing and runs all of them, in the same shards, to show a fault of
   green. No program checks that yet: `larch ci main-health` reads `CI` alone, so
   look at both runs.
 - Each commit has a run of its own, and the next merge cancels none.
-- A red shard uploads `failed-tests-<shard>` here too.
+- A shard with failed tests uploads `failed-tests-<shard>` here too.
 - To see that it finds a fault, start it by hand on a branch that has one.
 
 The caches are still published by `main-cache-publication.yaml`.
@@ -859,7 +859,7 @@ The caches are still published by `main-cache-publication.yaml`.
   policy scan executes count too.
 - A job runs its later checks even when an earlier one failed, and a red shard
   runs its other tests, so one run names everything that is wrong.
-- A red shard uploads `failed-tests-<shard>`, in a pull request too: a file
+- A shard with failed tests uploads `failed-tests-<shard>`, in a pull request too: a file
   `failed-tests.tsv` with a line for each failed test, its test program, a tab and
   its name.
 

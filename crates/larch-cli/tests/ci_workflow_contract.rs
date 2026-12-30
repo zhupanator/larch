@@ -2120,7 +2120,7 @@ fn each_merge_starts_a_run_of_all_tests_built_from_nothing() {
         &workflow,
         &[
             "name: Main from nothing\n",
-            "\non:\n  push:\n    branches:\n      - main\n  # For a branch with a planted fault.\n  workflow_dispatch:\n\npermissions:\n  contents: read\n",
+            "\non:\n  push:\n    branches:\n      - main\n  # For a branch with a planted fault.\n  workflow_dispatch:\n\npermissions:\n  contents: read\n\nenv:\n",
         ],
     );
     for word in [
@@ -2179,29 +2179,40 @@ fn each_merge_starts_a_run_of_all_tests_built_from_nothing() {
             "\n    name: rust-full {name} ${{{{ matrix.shard }}}}\n    needs: [{build}-programs]\n    runs-on: "
         )));
         if build == "unit" {
-            let steps = steps
-                .lines()
-                .filter(|line| line.starts_with("      - ") || line.starts_with("        uses: "))
-                .collect::<Vec<_>>();
+            // Nothing may stand between the archive and its tests.
+            let (setup, rest) = steps
+                .split_once("      - uses: ./.github/actions/rust-test-programs\n")
+                .expect("programs");
             assert_eq!(
-                steps,
-                [
-                    "      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1",
-                    "      - uses: ./.github/actions/rust-toolchain",
-                    "      - uses: actions/setup-python@v6",
-                    "      - name: Start to install pre-commit for relevant-checks coverage",
-                    "      - uses: ./.github/actions/rust-test-programs",
-                    "      - name: Run this shard's tests",
-                    "        uses: ./.github/actions/rust-test-shard",
-                ]
+                rest,
+                "        with:\n          programs: ${{ env.COVERAGE_PROGRAMS }}\n          fetched: none\n      - name: Run this shard's tests\n        uses: ./.github/actions/rust-test-shard"
             );
+            // The rest is the setup of `CI`, which also fetches the toolchain it packed.
+            let ci = settings(&ci, "\n  rust-full-shards:").1;
+            let plain = |steps: &str| {
+                steps
+                    .lines()
+                    .filter(|line| !line.trim_start().starts_with('#'))
+                    .map(|line| format!("{line}\n"))
+                    .collect::<String>()
+            };
+            assert!(plain(&ci).starts_with(&plain(setup)));
         } else {
             assert_eq!(steps, "*shard-steps");
         }
         wanted.push(id.to_owned());
     }
-    let ids = jobs(&workflow).into_iter().map(|(id, _)| id);
-    assert_eq!(ids.collect::<Vec<_>>(), wanted);
+    let (_, all) = workflow.split_once("\njobs:\n").expect("jobs");
+    let ids = all
+        .lines()
+        .filter(|line| !line.trim_start().starts_with('#'))
+        .filter(|line| !line.is_empty() && !line.starts_with("    "))
+        .collect::<Vec<_>>();
+    let wanted = wanted
+        .iter()
+        .map(|id| format!("  {id}:"))
+        .collect::<Vec<_>>();
+    assert_eq!(ids, wanted);
 }
 
 /// A build of the test programs restores its caches beside the install, and waits

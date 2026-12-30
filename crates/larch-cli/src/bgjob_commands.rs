@@ -30,22 +30,23 @@ use larch_core::{
     BGJOB_STDOUT_TAIL_KEY, BGJOB_WAIT_DEFAULT_CHUNK_S, BGJOB_WAIT_HARD_DEADLINE_GRACE_S,
     BGJOB_WAIT_LEASE_TTL_S, BGJOB_WAIT_MAX_CHUNK_S, BgjobError, DaemonStatus, DaemonTermination,
     ENV_BGJOB_CAFFEINATE, EVIDENCE_NOT_STORED, JobSpec, JobStopRequest, LaunchGate,
-    MonitorLivenessState, ORDINARY_STOP_GRACE, OwnerIdentity, PROBE_ATTEMPTS, ParseOptions,
-    ProcessBirthIdentity, ProcessIdentityHost, RecordedProcessIdentity, RegistryEntry, RegistryRow,
-    SlotLock, ValidationResult, bgjob_dir, check_monitor_liveness, checked_dir, child_liveness,
+    MonitorLivenessState, OwnerIdentity, PROBE_ATTEMPTS, ParseOptions, ProcessBirthIdentity,
+    ProcessIdentityHost, RecordedProcessIdentity, RegistryEntry, RegistryRow, SlotLock,
+    ValidationResult, bgjob_dir, check_monitor_liveness, checked_dir, child_liveness,
     clear_completion_residue, collect_process_group_members_checked, daemon_liveness,
     daemon_poll_interval_s, daemon_status_path, daemon_status_rows, ensure_under, entry_stop_grace,
     epic_stop_grace_from_env, epoch_now, finish_completion_transaction, is_epic_command,
     is_same_job, iter_entries, job_groups, log_paths, log_tail_bytes, merge_rows, ordered_rows,
-    orphan_diagnostic, owner_grace_s, owner_pid_candidate, parse_daemon_status,
-    parse_single_kv_row, patience, phase_barrier, prepare_completion_transaction,
-    private_atomic_write, read_confined_regular_tail, read_confined_result_env, read_for_at,
-    read_live_process_identity, read_merge_result_env, read_process_identity, read_row,
-    refresh_wait_lease, registry_path, registry_root, render_rows, request_stop, resolve_run_id,
-    result_env_path, result_rows, startup_ack_timeout_s, startup_env_path, startup_in_progress,
-    startup_rows, stop_is_requested, unlink_entry, validate_merge_result_env, validate_run_id,
-    validate_slug, validate_terminal_stdout_key, validate_timing_overrides, wait_lease_is_fresh_at,
-    worker_status_path, write_entry, write_merge_result_env as write_merge_result_env_file,
+    ordinary_stop_grace, orphan_diagnostic, owner_grace_s, owner_pid_candidate,
+    parse_daemon_status, parse_single_kv_row, patience, phase_barrier,
+    prepare_completion_transaction, private_atomic_write, read_confined_regular_tail,
+    read_confined_result_env, read_for_at, read_live_process_identity, read_merge_result_env,
+    read_process_identity, read_row, refresh_wait_lease, registry_path, registry_root, render_rows,
+    request_stop, resolve_run_id, result_env_path, result_rows, startup_ack_timeout_s,
+    startup_env_path, startup_in_progress, startup_rows, stop_is_requested, unlink_entry,
+    validate_merge_result_env, validate_run_id, validate_slug, validate_terminal_stdout_key,
+    validate_timing_overrides, wait_lease_is_fresh_at, worker_status_path, write_entry,
+    write_merge_result_env as write_merge_result_env_file,
 };
 use nix::{
     sys::signal::{Signal, killpg},
@@ -492,7 +493,7 @@ fn stop_once(host: &dyn ProcessIdentityHost, parsed: &StopArguments) -> Result<S
         }
         thread::sleep(STOP_POLL);
     }
-    let grace = entry_stop_grace(&entry)?.unwrap_or(ORDINARY_STOP_GRACE);
+    let grace = entry_stop_grace(&entry)?.unwrap_or_else(ordinary_stop_grace);
     if !asked {
         request_stop(&entry).map_err(|error| one_line(&error))?;
     }
@@ -1482,6 +1483,7 @@ fn write_daemon_termination(
     if !root.is_dir() {
         return Ok(());
     }
+    phase_barrier("before-termination-gate").map_err(|error| one_line(&error))?;
     // The monitor has removed the row by now unless it failed, so only the gate
     // keeps a removal of the session directory from running at the same time.
     let _gate = enter_launch()?;
@@ -2027,6 +2029,7 @@ fn monitor(
                 BGJOB_WAIT_LEASE_TTL_S,
                 step.wall_time_s,
             ) {
+                let _ = phase_barrier("orphan-kept-by-lease");
                 pause_for_end(host, &mut worker.gate, poll);
                 continue;
             }
@@ -2116,7 +2119,7 @@ struct TeardownRequest<'a> {
 fn stop_grace(entry: &RegistryEntry) -> Duration {
     entry
         .teardown_grace_ms
-        .map_or(ORDINARY_STOP_GRACE, Duration::from_millis)
+        .map_or_else(ordinary_stop_grace, Duration::from_millis)
 }
 
 /// End every process group of a job within its one grace, and prove it.
@@ -2676,7 +2679,7 @@ pub fn stop_jobs_under(
                 scope.spawn(handed_on(move || {
                     let grace = match grace.map_or_else(|| entry_stop_grace(entry), |g| Ok(Some(g)))
                     {
-                        Ok(grace) => grace.unwrap_or(ORDINARY_STOP_GRACE),
+                        Ok(grace) => grace.unwrap_or_else(ordinary_stop_grace),
                         Err(why) => return JobStop::NotAsked(why),
                     };
                     stop_entry(path, entry, grace, caller, reason)

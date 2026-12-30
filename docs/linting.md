@@ -60,7 +60,7 @@ Larch uses [pre-commit](https://pre-commit.com/) as the source of truth for lint
 
 Install the pinned toolchain with [rustup](https://rustup.rs/). The
 `rust-toolchain.toml` file installs the required `rustfmt` and Clippy
-components. Run `make rust-check` after Rust changes. It discovers the changed
+components. `make rust-check` is an optional look at Rust changes before the push. It discovers the changed
 paths and invokes the same bounded targeted-Clippy driver as pre-commit. It does
 not build every target, run tests, or create coverage artifacts. CI owns the
 exhaustive lint, build, test, dependency-policy, and coverage lanes behind the

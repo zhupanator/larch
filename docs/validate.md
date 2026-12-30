@@ -218,17 +218,17 @@ tests of that package, and one in `test_data/git-answers/` those of
 
 Larch ships only for macOS, and GitHub's CI, the run after a merge included, is on
 Linux. So whoever changes code that behaves differently on macOS runs its tests by name on
-a Mac before the merge. In a command below, add the name of a test or module after `--`
-to run fewer:
+a Mac before the merge. To run fewer, put the name of a test or a smaller module in the
+place of the names after `--`:
 
 | Change | Tests |
 |---|---|
 | Starting, listing and stopping processes, pipes, open files | `cargo test -p larch-adapters --lib -- process`, `cargo test -p larch-adapters --test integration -- process_identity`, `cargo test -p larch-core --lib -- process_identity` |
-| Background jobs and their end | `cargo test -p larch-cli --test integration -- bgjob`, `... -- implement_epic_stop_jobs` |
+| Background jobs and their end | `cargo test -p larch-cli --test integration -- bgjob`, `cargo test -p larch-cli --test integration -- implement_epic_stop_jobs`, `cargo test -p larch-cli --lib -- caffeinate_wrap` |
 | Certificates | `cargo test -p larch-adapters --lib -- certificates` |
-| Reading files again, exclusive rename | `cargo test -p larch-core --lib -- reread publish` |
+| Reading files again, exclusive rename | `cargo test -p larch-core --lib -- reread publish`, `cargo test -p larch-cli --lib -- a_lock_taken_forgets` |
 | Installation, `scripts/larch.sh`, Bash 3.2 | `cargo test -p larch-cli --test integration -- clean_install patch_launcher session_setup` |
-| Hooks and other shell scripts | the `make test-<name>` of the script |
+| Hooks and other shell scripts | the `make test-<name>` of the script, if it has one, else its tests in `crates/larch-cli/tests/clean_install.rs` |
 | Anything else under `cfg(target_os = "macos")` | the tests beside it |
 
 `make validate` on a Mac runs all of these but the tests that the list gives to GitHub. No workflow uses a Mac: the operator removed the

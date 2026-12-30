@@ -10,7 +10,7 @@ use super::{
     checkpoint::{durable, not_adopted_line, session_start, unadopt},
     finding,
     handles::Holder,
-    named_step, posting, read_file, read_optional_file,
+    named_step, posting, read_file, read_optional_file, read_unchanged,
     recording::{StateLock, keep_line},
     recovering::refuse_hiding,
     round_names, step_log,
@@ -2028,7 +2028,10 @@ pub(super) fn settle_files(dir: &Path) -> Result<BTreeMap<String, String>, Strin
         let entry = entry.map_err(|error| format!("{}: {error}", dir.display()))?;
         let name = entry.file_name().to_string_lossy().into_owned();
         if tally::reads(&name) && entry.file_type().is_ok_and(|kind| kind.is_file()) {
-            files.insert(name, read_file(&entry.path())?);
+            let path = entry.path();
+            let text =
+                read_unchanged(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+            files.insert(name, text);
         }
     }
     Ok(files)

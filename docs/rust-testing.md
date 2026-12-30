@@ -177,7 +177,7 @@ archive by its manifest.
   the first copy; only those with `@WORKSPACE@` are written for each test.
 - `make store-git` writes every archive with the installed `git`, and
   `make check-stored-git` compares them with new ones. CI runs the check in
-  `rust-full-whole-run-git` for pull requests, and in `rust-lint` after each merge. No test runs
+  `rust-full-whole-run-git`, for pull requests and after each merge. No test runs
   either.
 - `test_data/git/changes/` also holds `answers.txt`: what `git` answered about
   its commits, merge bases, merges and conflicts when it was stored. A test of
@@ -325,8 +325,8 @@ in process:
   writes the file.
 - `make check-whole-run-git` runs them so too, and compares: an answer that
   differs, is missing or is no longer asked for fails, and so do two answers to
-  one request. CI runs the comparison in `rust-full-whole-run-git` and
-  `rust-partial`, and after each merge in the coverage job. How
+  one request. CI runs the comparison in `rust-full-whole-run-git`, for pull
+  requests and after each merge, and in `rust-partial`. How
   git packs and compresses objects depends on its version, so objects are
   compared by their names and contents.
 - The lines are sorted by their keys. After a merge conflict in the file, keep
@@ -746,8 +746,8 @@ follows:
   coverage. The
   `merge_group` `checks_requested` trigger runs the same full, read-only path
   for a merge-queue candidate. Manual dispatches and merge-queue runs use the
-  full shard and policy path; a normal `main` push runs only trusted cache
-  publication. Pull requests use that full path when selection is `full` or
+  full shard and policy path, and so does a push to `main`, which also runs the
+  trusted cache publication. Pull requests use that full path when selection is `full` or
   selection cannot prove a narrower path.
 - `rust-partial` and `rust-skip` may be the selected producer only for pull
   requests. `rust-partial` runs the selector-proven package closure without a
@@ -774,25 +774,33 @@ follows:
 
 ### After each merge
 
-Every push to `main` starts the `CI` workflow, and there its `after-merge` job
-and `receipt-recall` ([Validation on the Mac](validate.md)). The first calls `.github/workflows/after-merge.yaml`, which runs every
-check on Linux for that commit: the linters, format, Clippy, dependency policy,
-the policy scan, generated files, contains-pins, plugin validation, bootstrap
-integration, findings classification, the regression harnesses, all tests and
-doctests, and both secret scans over the full history. The caches are still
-published by `main-cache-publication.yaml`.
+Every push to `main` starts the `CI` workflow, which runs every check on Linux for
+that commit:
+
+- the same `rust-full` jobs and `rust-coverage` as for a pull request: all tests
+  and doctests, the stored answers of git, the policy scan, plugin validation,
+  bootstrap integration, findings classification, and the line floor;
+- `after-merge`, which calls `.github/workflows/after-merge.yaml`: the linters,
+  format, Clippy, dependency policy, generated files, contains-pins, the
+  regression harnesses, and both secret scans over the full history;
+- `receipt-recall` ([Validation on the Mac](validate.md)).
+
+The caches are still published by `main-cache-publication.yaml`.
 
 - Each commit has a concurrency group of its own, so the next merge cancels
   no run.
 - `build` compiles `larch` in the plain profile. The jobs that use it refuse it
   when it is missing, when its checksum differs, or when it is of another commit.
-- `tests` compiles the instrumented `larch` itself and runs all tests in one job,
-  with the line floor and the exclusions of a pull request. The policy scan runs
-  with the plain `larch`, so the lines that only it executes count on a pull
-  request and not here.
-- A job runs its later checks even when an earlier one failed, so one run names
-  everything that is wrong. There are few jobs because pull requests share the
-  limit on jobs at one time.
+- The builds of the test programs start from nothing here, not from
+  [main's compile state](linting.md). This is on purpose: it is the one run that
+  would show a fault of that state.
+- The floor holds for the tests alone here. In a pull request the lines that the
+  policy scan executes count too.
+- A job runs its later checks even when an earlier one failed, and a red shard
+  runs its other tests, so one run names everything that is wrong.
+- A red shard uploads `failed-tests-<shard>`, in a pull request too: a file
+  `failed-tests.tsv` with a line for each failed test, its test program, a tab and
+  its name.
 
 The jobs belong to the `CI` run, so `larch ci main-health` reads their result as
 that of any push run of `CI`. What installed versions do with it:
@@ -1203,8 +1211,7 @@ A final production claim needs three comparable warm full-path successful
 direct URL and the results for every `rust-full shard N` cell, `rust-full
 policy`, `rust-coverage`, `rust-gate`, and
 the selected producer's bootstrap integration step.
-The jobs do not run after a merge now, so this evidence needs a workflow that
-runs them there. For every sample, link each build's coverage-timing TSV and the LCOV artifact. Record each job duration, cache hit
+For every sample, link each build's coverage-timing TSV and the LCOV artifact. Record each job duration, cache hit
 or miss, restored bytes and restore time, compile time, cache-save outcome and
 time, and end-to-end time. Keep warm exact hits separate from cold or miss
 samples. Report raw values and medians. A pull-request or manual run does not

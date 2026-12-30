@@ -249,9 +249,12 @@ impl ApprovalsLock {
         line: &str,
         holds: &dyn Fn(&str) -> bool,
     ) -> Result<Option<Self>, String> {
-        Ok(take_at(path, line, holds, 0)?.then(|| Self {
-            path: path.to_owned(),
-            line: line.to_owned(),
+        Ok(take_at(path, line, holds, 0)?.then(|| {
+            super::reread::forget();
+            Self {
+                path: path.to_owned(),
+                line: line.to_owned(),
+            }
         }))
     }
 

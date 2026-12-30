@@ -2113,6 +2113,12 @@ pub const LIMIT_FILE: &str = "limit";
 /// The steps a limited run has counted, one per line (#9161).
 pub const COUNTED_FILE: &str = "counted";
 
+#[cfg(test)]
+thread_local! {
+    /// How many times this thread read and parsed the state of a run.
+    static TABLES_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// One session's run directory.
 #[derive(Clone, Debug)]
 pub struct Run {
@@ -2140,7 +2146,7 @@ impl Run {
     /// A file's text, or empty when it is missing.
     #[must_use]
     pub fn read(&self, name: &str) -> String {
-        fs::read_to_string(self.path(name)).unwrap_or_default()
+        read_unchanged(&self.path(name)).unwrap_or_default()
     }
 
     /// A file that writes build on: its text, empty when it is missing.
@@ -2194,7 +2200,18 @@ impl Run {
     /// # Errors
     /// Refuses a malformed table.
     fn saved_table(&self) -> Result<StateTable, String> {
+        #[cfg(test)]
+        TABLES_READ.set(TABLES_READ.get() + 1);
         StateTable::parse_for(&self.read("state.tsv"), self.protocol()?)
+    }
+
+    /// [`Self::saved_table`] from the disk, to prove that a state was saved.
+    ///
+    /// # Errors
+    /// As [`Self::saved_table`].
+    fn table_on_disk(&self) -> Result<StateTable, String> {
+        forget();
+        self.saved_table()
     }
 
     /// Save a state [`Self::table`] gave, keeping what an unfinished
@@ -2455,4 +2472,7 @@ pub fn read_file(path: &Path) -> Result<String, String> {
     fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))
 }
 
-pub use larch_core::implement_epic::read_optional_file;
+pub use larch_core::implement_epic::{
+    read_optional_file,
+    reread::{forget, read_unchanged},
+};

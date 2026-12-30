@@ -331,7 +331,11 @@ pub(super) fn renamed_file(dir: &Path) -> Option<PathBuf> {
     Some(dir.parent()?.parent()?.join(inputs::RENAMED_FILE))
 }
 
-fn trusted_by(
+/// [`trusted_files`], each file by `read`.
+///
+/// # Errors
+/// As [`trusted_files`], and `read`'s.
+pub(super) fn trusted_by(
     dir: &Path,
     mut list: impl FnMut() -> Result<Carried, String>,
     read: fn(&Path) -> Result<Option<String>, String>,

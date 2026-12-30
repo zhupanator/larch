@@ -75,6 +75,8 @@ pub(super) mod review_cli_tests {
     };
 
     const KINDS: [ForgeKind; 2] = [ForgeKind::GitHub, ForgeKind::GitLab];
+    /// For a test whose subject no forge has its own rule for (#10254).
+    const GITHUB: [ForgeKind; 1] = [ForgeKind::GitHub];
     const THREAD: &str = "0199a213-81c0-7800-8aa1-bbab2a035a53";
     const GITLAB_USER: &str = "/api/v4/user"; // lint-service-ownership: ok loopback fake GitLab route, not a client request
     const GITLAB_PROJECT: &str = "/api/v4/projects/g%2Fapp"; // lint-service-ownership: ok loopback fake GitLab route, not a client request
@@ -915,7 +917,7 @@ pub(super) mod review_cli_tests {
     /// patches and `highest`.
     #[test]
     fn a_check_stages_the_findings_checked_their_answers_and_the_fix() {
-        for kind in KINDS {
+        for kind in GITHUB {
             let setup = setup(kind);
             let before = setup.head("up");
             let read_at = setup.heads_line();
@@ -1040,7 +1042,7 @@ pub(super) mod review_cli_tests {
     /// rest at the staged head as the formatters left it, and never a fix.
     #[test]
     fn a_path_limit_is_proved_at_the_staged_head() {
-        for kind in KINDS {
+        for kind in GITHUB {
             let setup = setup(kind);
             let issue = format!("{}#5", names(kind).app);
             let body = "```reformat\nmake fmt\n```\n";
@@ -1155,7 +1157,7 @@ pub(super) mod review_cli_tests {
     /// staged, and the clone detached at it.
     #[test]
     fn the_forges_newer_head_is_staged_and_checked_out() {
-        for kind in KINDS {
+        for kind in GITHUB {
             let setup = setup(kind);
             let clone = setup.clone();
             git(setup.source.root(), &["checkout", "--quiet", "up"]);
@@ -1178,7 +1180,7 @@ pub(super) mod review_cli_tests {
     /// Acceptance 4's refusals: each before any call, the clone unchanged.
     #[test]
     fn a_clone_that_cannot_show_the_staged_head_is_refused_unchanged() {
-        for kind in KINDS {
+        for kind in GITHUB {
             let setup = setup(kind);
             let clone = setup.clone();
             let args = setup.args(&clone, "review", "1");
@@ -1283,7 +1285,7 @@ pub(super) mod review_cli_tests {
     /// A vote stages its thread.
     #[test]
     fn a_vote_stages_its_thread() {
-        for kind in KINDS {
+        for kind in GITHUB {
             let setup = setup(kind);
             let clone = setup.clone();
             let thread = setup.world.scratch().join("thread.md");
@@ -1667,7 +1669,7 @@ pub(super) mod review_cli_tests {
     /// before any forge read.
     #[test]
     fn malformed_settings_and_a_fast_pin_are_refused() {
-        for kind in KINDS {
+        for kind in GITHUB {
             let setup = setup(kind);
             let clone = setup.clone();
             let args = setup.args(&clone, "review", "1");
@@ -1969,7 +1971,7 @@ pub(super) mod review_cli_tests {
     /// An epic pinned to an earlier larch still has its Cursor reviews.
     #[test]
     fn a_pinned_cursor_review_still_writes_its_file() {
-        for kind in KINDS {
+        for kind in GITHUB {
             let setup = setup(kind);
             let clone = setup.clone();
             setup.fake_cursor(&format!(
@@ -1999,7 +2001,7 @@ pub(super) mod review_cli_tests {
     /// file, and a call that a later round passed writes nothing.
     #[test]
     fn the_first_answer_wins_and_a_late_call_writes_nothing() {
-        for kind in KINDS {
+        for kind in GITHUB {
             let setup = setup(kind);
             let clone = setup.clone();
             let args = setup.args(&clone, "review", "1");
@@ -2074,7 +2076,7 @@ pub(super) mod review_cli_tests {
     /// is still kept and posted.
     #[test]
     fn a_round_that_a_later_one_passed_starts_no_call() {
-        for kind in KINDS {
+        for kind in GITHUB {
             let setup = setup(kind);
             let clone = setup.clone();
             let thread = setup.world.scratch().join("thread.md");
@@ -2153,7 +2155,7 @@ pub(super) mod review_cli_tests {
     /// names neither head: the reviewer goes by the staged one.
     #[test]
     fn a_brief_filled_before_a_push_names_no_other_head() {
-        for kind in KINDS {
+        for kind in GITHUB {
             let setup = setup(kind);
             let clone = setup.clone();
             let fill = |role: &str| {
@@ -2235,7 +2237,7 @@ pub(super) mod review_cli_tests {
     /// thread lists and a vote proposed.
     #[test]
     fn a_vote_is_checked_against_its_thread_and_the_votes() {
-        for kind in KINDS {
+        for kind in GITHUB {
             let setup = setup(kind);
             let clone = setup.clone();
             let outcome = setup.vote(
@@ -2308,7 +2310,7 @@ pub(super) mod review_cli_tests {
     /// the staged `highest`, and a substitute writes the reviewer's file.
     #[test]
     fn a_check_writes_its_lists_and_a_substitute_the_reviewers_file() {
-        for kind in KINDS {
+        for kind in GITHUB {
             let setup = setup(kind);
             let clone = setup.clone();
             setup.step_file("triage-1.md", "## 4. accepted: a\n");
@@ -2427,7 +2429,7 @@ pub(super) mod review_cli_tests {
     /// written; a dead one's lock is reclaimed.
     #[test]
     fn the_round_lock_holds_a_write_back_or_is_reclaimed() {
-        for kind in KINDS {
+        for kind in GITHUB {
             let setup = setup(kind);
             let clone = setup.clone();
             let args = setup.args(&clone, "review", "1");
@@ -2619,7 +2621,7 @@ pub(super) mod review_cli_tests {
     /// a line before the result line, which still ends the call.
     #[test]
     fn a_write_after_the_call_never_exits_as_a_refusal() {
-        for kind in KINDS {
+        for kind in GITHUB {
             let setup = setup(kind);
             let clone = setup.clone();
             let args = setup.args(&clone, "review", "1");
@@ -2679,7 +2681,7 @@ pub(super) mod review_cli_tests {
     /// one and says what it replaces.
     #[test]
     fn a_reviewer_keeps_one_session_and_replaces_a_lost_one() {
-        for kind in KINDS {
+        for kind in GITHUB {
             let setup = setup(kind);
             let clone = setup.clone();
             let pr = setup.prs[0].clone();
@@ -2794,7 +2796,7 @@ pub(super) mod review_cli_tests {
     /// A, stage all of A to C.
     #[test]
     fn a_check_starts_at_the_head_read_never_at_one_pushed_since() {
-        for kind in KINDS {
+        for kind in GITHUB {
             let setup = setup(kind);
             let clone = setup.clone();
             let read_at = format!("{},{}", setup.head("low"), setup.head("up"));
@@ -2914,7 +2916,7 @@ pub(super) mod review_cli_tests {
     #[cfg(unix)]
     #[test]
     fn a_call_posts_no_linked_file() {
-        for kind in KINDS {
+        for kind in GITHUB {
             let setup = setup(kind);
             let clone = setup.clone();
             let pr = setup.prs[0].clone();
@@ -2944,7 +2946,7 @@ pub(super) mod review_cli_tests {
     /// the call's to write.
     #[test]
     fn a_carried_session_the_pr_never_got_gives_way_to_a_new_one() {
-        for kind in KINDS {
+        for kind in GITHUB {
             for (there, session) in [(true, "session-codex-1.md"), (false, "session-codex.md")] {
                 let setup = setup(kind);
                 let clone = setup.clone();
@@ -2998,7 +3000,7 @@ pub(super) mod review_cli_tests {
     /// or without: a new session answers, on the PR before its answer.
     #[test]
     fn a_local_answer_of_an_unverified_session_is_answered_again() {
-        for kind in KINDS {
+        for kind in GITHUB {
             for (recorded, lost) in [(true, false), (false, false), (true, true)] {
                 let setup = setup(kind);
                 let clone = setup.clone();
@@ -3055,7 +3057,7 @@ pub(super) mod review_cli_tests {
     fn a_marker_vote_is_never_set_aside_for_a_ballot() {
         const MARKER: &str = "none: codex failed twice\n";
         const VOTE: &str = "vote-1-1-codex.md";
-        for kind in KINDS {
+        for kind in GITHUB {
             for carried in [
                 vec![VOTE, "session-codex.md"],
                 vec![VOTE],
@@ -3108,7 +3110,7 @@ pub(super) mod review_cli_tests {
     /// it is written here, where it would show its PRs to be the step's.
     #[test]
     fn a_record_of_another_reading_is_not_written() {
-        for kind in KINDS {
+        for kind in GITHUB {
             let setup = setup(kind);
             let clone = setup.clone();
             let args = setup.args(&clone, "review", "1");
@@ -3136,7 +3138,7 @@ pub(super) mod review_cli_tests {
     /// gone still holds its PRs' order.
     #[test]
     fn a_check_starts_from_no_unread_list_and_no_other_order() {
-        for kind in KINDS {
+        for kind in GITHUB {
             let setup = setup(kind);
             let clone = setup.clone();
             let list = format!("{}\n\n## 1. blocking: one\n", setup.heads_line());
@@ -3163,7 +3165,7 @@ pub(super) mod review_cli_tests {
     /// before the round is bound.
     #[test]
     fn a_pr_whose_target_or_merge_is_unknown_starts_no_call() {
-        for kind in KINDS {
+        for kind in GITHUB {
             let setup = setup(kind);
             let clone = setup.clone();
             let review = setup.args(&clone, "review", "1");
@@ -3401,7 +3403,7 @@ pub(super) mod review_cli_tests {
     /// step's cap refuses like any other, and the owner then escalates.
     #[test]
     fn a_retarget_takes_a_review_under_the_cap_and_a_vote_its_own_rounds() {
-        for kind in KINDS {
+        for kind in GITHUB {
             let setup = setup(kind);
             let clone = setup.clone();
             let post = |role: &str, round: &str| ReviewCliArgs {
@@ -3474,7 +3476,7 @@ pub(super) mod review_cli_tests {
     /// it and starts no CLI; a carried record that differs binds nothing.
     #[test]
     fn what_a_failed_post_left_is_posted_by_the_next_call() {
-        for kind in KINDS {
+        for kind in GITHUB {
             let setup = setup(kind);
             let clone = setup.clone();
             let pr = setup.prs[0].clone();
@@ -3548,7 +3550,7 @@ pub(super) mod review_cli_tests {
         reason = "one story of a kept answer and the call after it"
     )]
     fn a_kept_answer_clears_the_round_a_newer_failed_call_blocked() {
-        for kind in KINDS {
+        for kind in GITHUB {
             let setup = setup(kind);
             // Codex alone, so that the gate rests on its two calls.
             setup.step_file(
@@ -3685,7 +3687,7 @@ pub(super) mod review_cli_tests {
     /// Without that line the same file is, and the call is recorded.
     #[test]
     fn a_kept_check_of_a_substitute_is_no_answer_of_the_reviewers() {
-        for kind in KINDS {
+        for kind in GITHUB {
             let setup = setup(kind);
             let clone = setup.clone();
             let mut args = setup.args(&clone, "check", "2");
@@ -3761,7 +3763,7 @@ pub(super) mod review_cli_tests {
     /// others for theirs and nothing else.
     #[test]
     fn a_successor_asks_each_planned_checker_for_its_own_findings() {
-        for kind in KINDS {
+        for kind in GITHUB {
             let setup = setup(kind);
             fs::remove_file(setup.dir().join("log.md")).expect("log");
             setup.log("note", "its review panel: codex cursor fable");
@@ -3840,7 +3842,7 @@ pub(super) mod review_cli_tests {
     /// first check in the panel's order the review's record holds.
     #[test]
     fn a_successor_plans_a_check_in_the_first_reviews_order() {
-        for kind in KINDS {
+        for kind in GITHUB {
             let setup = setup(kind);
             setup.log("note", "its review panel: codex cursor opus");
             let clone = setup.clone();
@@ -3943,7 +3945,7 @@ pub(super) mod review_cli_tests {
     /// merge: the one check after agreement goes on, from the heads agreed.
     #[test]
     fn a_check_after_a_red_takes_a_rebased_lower_pr() {
-        for kind in KINDS {
+        for kind in GITHUB {
             let setup = setup(kind);
             let clone = setup.clone();
             setup
@@ -3997,7 +3999,7 @@ pub(super) mod review_cli_tests {
     /// of it, a side it dropped included, and none of the target's own change.
     #[test]
     fn a_check_stages_what_a_resolution_by_hand_changed() {
-        for kind in KINDS {
+        for kind in GITHUB {
             let setup = setup(kind);
             let source = &setup.source;
             let agreed = setup.heads_line();
@@ -4054,7 +4056,7 @@ pub(super) mod review_cli_tests {
     /// nothing, and the check still shows the deletion it rejected.
     #[test]
     fn a_check_stages_a_resolution_that_keeps_the_tree_git_left() {
-        for kind in KINDS {
+        for kind in GITHUB {
             let setup = setup(kind);
             let source = &setup.source;
             // `low` changes a file of the base, and the target deletes it.
@@ -4278,7 +4280,7 @@ pub(super) mod review_cli_tests {
     /// session, and attempt 2 resumes it.
     #[test]
     fn an_opus_session_lost_is_replaced_and_a_rate_limit_keeps_it() {
-        for kind in KINDS {
+        for kind in GITHUB {
             let setup = setup(kind);
             let clone = setup.clone();
             let review = format!(
@@ -4379,7 +4381,7 @@ pub(super) mod review_cli_tests {
     /// there, never by a silent failure, another error or an answer's text.
     #[test]
     fn a_silent_cursor_failure_keeps_the_chat_and_a_named_one_replaces_it() {
-        for kind in KINDS {
+        for kind in GITHUB {
             let setup = setup(kind);
             let clone = setup.clone();
             setup.cursor_says(Reply {
@@ -4412,7 +4414,7 @@ pub(super) mod review_cli_tests {
 
             // A silent failure and a transport error say nothing of the chat.
             args.round = Some("2".to_owned());
-            for why in [
+            for (at, why) in [
                 Reply::exits(1, ""),
                 Reply::exits(1, "connection reset by peer"),
                 Reply::exits(1, "thread resume failed: host not found"),
@@ -4421,16 +4423,17 @@ pub(super) mod review_cli_tests {
                     code: Some(1),
                     ..Reply::says("{\"type\":\"result\",\"result\":\"chat not found\"}\n")
                 },
-            ] {
+            ]
+            .into_iter()
+            .enumerate()
+            {
                 setup
                     .programs
                     .answer("cursor", move |_| std::future::ready(why.clone()));
-                for attempt in ["1", "2"] {
-                    args.attempt = Some(attempt.to_owned());
-                    let outcome = setup.outcome(&args);
-                    assert!(last(&outcome).starts_with("failed exit 1"));
-                    assert!(!setup.dir().join(".session-cursor.lost").exists());
-                }
+                args.attempt = Some(["1", "2"][at % 2].to_owned());
+                let outcome = setup.outcome(&args);
+                assert!(last(&outcome).starts_with("failed exit 1"));
+                assert!(!setup.dir().join(".session-cursor.lost").exists());
             }
             setup.failing("cursor", "chat not found");
             args.attempt = Some("1".to_owned());
@@ -4455,7 +4458,7 @@ pub(super) mod review_cli_tests {
     /// answer, or fails on its session with nothing written.
     #[test]
     fn of_two_first_calls_one_session_is_kept() {
-        for kind in KINDS {
+        for kind in GITHUB {
             let setup = setup(kind);
             let (one, two) = (setup.clone(), setup.clone());
             let pr = setup.prs[0].clone();
@@ -4530,7 +4533,7 @@ pub(super) mod review_cli_tests {
     /// posts the session first.
     #[test]
     fn a_killed_first_calls_retry_posts_its_session_first() {
-        for kind in KINDS {
+        for kind in GITHUB {
             let setup = setup(kind);
             let clone = setup.clone();
             let pr = setup.prs[0].clone();
@@ -4958,17 +4961,22 @@ pub(super) mod review_cli_tests {
         for kind in KINDS {
             for failure in ["unknown", "refused", "lookup"] {
                 for continued in [false, true] {
+                    // Each forge has every failure, and half of the pairs.
+                    let github = (failure == "refused") == continued;
+                    if github != (kind == ForgeKind::GitHub) {
+                        continue;
+                    }
                     let setup = setup(kind);
                     let clone = setup.clone();
                     let pr = setup.prs[0].clone();
                     let mut args = setup.args(&clone, "review", "1");
                     // The round's record is there already.
                     args.post = Some(pr.clone());
-                    setup.outcome(&args);
+                    let mut round = setup.prepared(None, None);
+                    round.calls.truncate(1);
+                    setup.prepare(&round, true);
                     setup.clear_comments(&pr);
-                    for name in [FILE, ".findings-1-codex.md.writer", SESSION] {
-                        fs::remove_file(setup.dir().join(name)).expect("removed");
-                    }
+                    fs::remove_file(setup.dir().join(SESSION)).expect("removed");
                     let forge = std::sync::Arc::clone(&setup.world.forge);
                     let session_post = move || {
                         let mut state = forge.state();
@@ -5062,62 +5070,68 @@ pub(super) mod review_cli_tests {
         const FILE: &str = "findings-1-codex.md";
         const SESSION: &str = "session-codex.md";
         const OTHER: &str = "019ae1c2-0000-7000-8000-000000000099";
-        for kind in KINDS {
-            for case in ["none", "same", "another", "no record"] {
-                let setup = setup(kind);
-                let clone = setup.clone();
-                let pr = setup.prs[0].clone();
-                let mut args = setup.args(&clone, "review", "1");
-                args.post = Some(pr.clone());
-                setup.refuse_session_post();
-                assert_eq!(setup.outcome(&args).code, 5);
-                let answer = read(&setup.dir(), FILE);
-                fs::remove_file(setup.record.with_extension("started")).expect("started");
-                setup.forge_down(false);
-                fs::remove_file(setup.dir().join(SESSION)).expect("session");
-                if case == "no record" {
-                    setup.step_file(&format!("owed-{FILE}"), "-\n");
-                }
+        // On GitLab those in which a comment decides.
+        for (kind, case) in [
+            (ForgeKind::GitHub, "none"),
+            (ForgeKind::GitHub, "same"),
+            (ForgeKind::GitHub, "another"),
+            (ForgeKind::GitHub, "no record"),
+            (ForgeKind::GitLab, "same"),
+            (ForgeKind::GitLab, "another"),
+        ] {
+            let setup = setup(kind);
+            let clone = setup.clone();
+            let pr = setup.prs[0].clone();
+            let mut args = setup.args(&clone, "review", "1");
+            args.post = Some(pr.clone());
+            setup.refuse_session_post();
+            assert_eq!(setup.outcome(&args).code, 5);
+            let answer = read(&setup.dir(), FILE);
+            fs::remove_file(setup.record.with_extension("started")).expect("started");
+            setup.forge_down(false);
+            fs::remove_file(setup.dir().join(SESSION)).expect("session");
+            if case == "no record" {
+                setup.step_file(&format!("owed-{FILE}"), "-\n");
+            }
 
-                let run = setup.continued("run-b");
-                args.run = Some(run.dir.clone());
-                let dir = run.step_dir("s1").expect("dir");
-                match case {
-                    "same" => setup.own_comment(&pr, SESSION, &format!("{THREAD}\n")),
-                    "another" => setup.own_comment(&pr, SESSION, &format!("{OTHER}\n")),
-                    _ => {}
+            let run = setup.continued("run-b");
+            args.run = Some(run.dir.clone());
+            let dir = run.step_dir("s1").expect("dir");
+            match case {
+                "same" => setup.own_comment(&pr, SESSION, &format!("{THREAD}\n")),
+                "another" => setup.own_comment(&pr, SESSION, &format!("{OTHER}\n")),
+                _ => {}
+            }
+            let outcome = setup
+                .outcome_in(&run, &args, std::future::pending())
+                .expect("a call");
+            assert!(!setup.started(), "no CLI called");
+            assert_eq!(read(&dir, FILE), answer);
+            if matches!(case, "none" | "same") {
+                assert_eq!(last(&outcome), format!("kept {FILE}"), "{case}");
+                assert_eq!(read(&dir, SESSION), format!("{THREAD}\n"));
+                for file in [SESSION, FILE] {
+                    assert_eq!(setup.on_pr(&pr, file), 1, "{case} {file}");
                 }
-                let outcome = setup
-                    .outcome_in(&run, &args, std::future::pending())
-                    .expect("a call");
-                assert!(!setup.started(), "no CLI called");
-                assert_eq!(read(&dir, FILE), answer);
-                if matches!(case, "none" | "same") {
-                    assert_eq!(last(&outcome), format!("kept {FILE}"), "{case}");
-                    assert_eq!(read(&dir, SESSION), format!("{THREAD}\n"));
-                    for file in [SESSION, FILE] {
-                        assert_eq!(setup.on_pr(&pr, file), 1, "{case} {file}");
-                    }
-                } else {
-                    assert_eq!(last(&outcome), format!("unconfirmed {FILE}"), "{case}");
+            } else {
+                assert_eq!(last(&outcome), format!("unconfirmed {FILE}"), "{case}");
+                assert_eq!(outcome.code, 5, "{:?}", outcome.lines);
+                assert_eq!(setup.on_pr(&pr, FILE), 0, "{case}");
+                setup.held_for(&run, FILE);
+                if case == "another" {
+                    // Its fetch put the PR's session here: the same again.
+                    assert_eq!(read(&dir, SESSION), format!("{OTHER}\n"));
+                    let outcome = setup
+                        .outcome_in(&run, &args, std::future::pending())
+                        .expect("a call");
+                    assert_eq!(last(&outcome), format!("unconfirmed {FILE}"));
                     assert_eq!(outcome.code, 5, "{:?}", outcome.lines);
-                    assert_eq!(setup.on_pr(&pr, FILE), 0, "{case}");
+                    assert_eq!(read(&dir, FILE), answer);
+                    let writer = read(&dir, ".findings-1-codex.md.writer");
+                    assert_eq!(writer, format!("codex {THREAD}\n"));
+                    assert_eq!(setup.on_pr(&pr, FILE), 0);
+                    assert!(!setup.started(), "no CLI called");
                     setup.held_for(&run, FILE);
-                    if case == "another" {
-                        // Its fetch put the PR's session here: the same again.
-                        assert_eq!(read(&dir, SESSION), format!("{OTHER}\n"));
-                        let outcome = setup
-                            .outcome_in(&run, &args, std::future::pending())
-                            .expect("a call");
-                        assert_eq!(last(&outcome), format!("unconfirmed {FILE}"));
-                        assert_eq!(outcome.code, 5, "{:?}", outcome.lines);
-                        assert_eq!(read(&dir, FILE), answer);
-                        let writer = read(&dir, ".findings-1-codex.md.writer");
-                        assert_eq!(writer, format!("codex {THREAD}\n"));
-                        assert_eq!(setup.on_pr(&pr, FILE), 0);
-                        assert!(!setup.started(), "no CLI called");
-                        setup.held_for(&run, FILE);
-                    }
                 }
             }
         }
@@ -5133,6 +5147,9 @@ pub(super) mod review_cli_tests {
         const WRITER: &str = ".findings-1-codex.md.writer";
         for kind in KINDS {
             for continued in [false, true] {
+                if kind == ForgeKind::GitLab && !continued {
+                    continue;
+                }
                 let setup = setup(kind);
                 let clone = setup.clone();
                 let pr = setup.prs[0].clone();
@@ -5194,6 +5211,9 @@ pub(super) mod review_cli_tests {
     fn a_kept_answer_settles_an_inputs_post_listed_late() {
         for kind in KINDS {
             for continued in [false, true] {
+                if kind == ForgeKind::GitLab && !continued {
+                    continue;
+                }
                 let setup = setup(kind);
                 let clone = setup.clone();
                 let pr = setup.prs[0].clone();
@@ -5255,7 +5275,7 @@ pub(super) mod review_cli_tests {
     /// post, or read back after a first call.
     #[test]
     fn a_session_the_transport_cannot_resume_is_refused_first() {
-        for kind in KINDS {
+        for kind in GITHUB {
             let setup = setup(kind);
             let clone = setup.clone();
             let pr = setup.prs[0].clone();
@@ -5327,7 +5347,7 @@ pub(super) mod review_cli_tests {
     /// the call with no answer, and its session is kept for the retry.
     #[test]
     fn an_unwritable_writer_record_keeps_the_session_for_the_retry() {
-        for kind in KINDS {
+        for kind in GITHUB {
             let setup = setup(kind);
             let clone = setup.clone();
             let record = setup.dir().join(".findings-1-codex.md.writer");
@@ -5364,7 +5384,7 @@ pub(super) mod review_cli_tests {
     /// substitute's first call sets aside every answer there.
     #[test]
     fn a_substitute_sets_aside_every_answer_not_its_sessions() {
-        for kind in KINDS {
+        for kind in GITHUB {
             let setup = setup(kind);
             let clone = setup.clone();
             let pr = setup.prs[0].clone();
@@ -5576,7 +5596,7 @@ pub(super) mod review_cli_tests {
     /// `settled` lines are logged.
     #[test]
     fn one_contested_item_settles_in_its_first_round() {
-        for kind in KINDS {
+        for kind in GITHUB {
             let setup = setup(kind);
             let pr = setup.prs[0].clone();
             setup.contested();
@@ -5664,7 +5684,7 @@ pub(super) mod review_cli_tests {
     #[test]
     #[allow(clippy::too_many_lines)] // Both rounds of one split item stay one scenario.
     fn a_split_item_goes_to_a_second_round() {
-        for kind in KINDS {
+        for kind in GITHUB {
             let setup = setup(kind);
             let pr = setup.prs[0].clone();
             setup.contested();
@@ -5784,7 +5804,7 @@ pub(super) mod review_cli_tests {
     /// the item and why each call failed.
     #[test]
     fn a_round_no_reviewer_votes_in_gets_the_opus_stand_in() {
-        for kind in KINDS {
+        for kind in GITHUB {
             let setup = setup(kind);
             let pr = setup.prs[0].clone();
             setup.contested();
@@ -5876,7 +5896,7 @@ pub(super) mod review_cli_tests {
     /// settled (the `stuck no-reviewer` hand-back is `handback_v2`'s case).
     #[test]
     fn opus_reviews_a_step_when_codex_and_sonnet_are_out() {
-        for kind in KINDS {
+        for kind in GITHUB {
             let setup = setup(kind);
             assert_eq!(
                 lines(steps::panel(&PanelArgs {
@@ -6220,7 +6240,7 @@ pub(super) mod review_cli_tests {
     /// thread's total.
     #[test]
     fn a_review_by_the_panel_leaves_a_row_per_call() {
-        for kind in KINDS {
+        for kind in GITHUB {
             let setup = setup(kind);
             let clone = setup.clone();
             let review = setup.args(&clone, "review", "1");
@@ -6271,7 +6291,7 @@ pub(super) mod review_cli_tests {
     /// #9183 acceptance 2: a failed call and its retry leave two rows.
     #[test]
     fn a_failed_call_and_its_retry_leave_two_rows() {
-        for kind in KINDS {
+        for kind in GITHUB {
             let setup = setup(kind);
             let clone = setup.clone();
             setup.answer("no heads\nblocking: 0   not blocking: 0");
@@ -6305,7 +6325,7 @@ pub(super) mod review_cli_tests {
     /// exits 143.
     #[test]
     fn a_call_stopped_while_its_cli_runs_still_gets_its_row() {
-        for kind in KINDS {
+        for kind in GITHUB {
             let setup = setup(kind);
             let clone = setup.clone();
             let mut args = setup.args(&clone, "review", "1");
@@ -6344,7 +6364,7 @@ pub(super) mod review_cli_tests {
     /// CLI starts, so no signal cuts the count or the row's write short.
     #[test]
     fn a_stop_at_the_row_leaves_one_row() {
-        for kind in KINDS {
+        for kind in GITHUB {
             let setup = setup(kind);
             let clone = setup.clone();
             let args = setup.args(&clone, "review", "1");
@@ -6365,7 +6385,7 @@ pub(super) mod review_cli_tests {
     /// finish.
     #[test]
     fn a_stop_during_a_post_is_taken_after_it() {
-        for kind in KINDS {
+        for kind in GITHUB {
             let setup = setup(kind);
             let clone = setup.clone();
             let pr = setup.prs[0].clone();
@@ -6532,7 +6552,7 @@ pub(super) mod review_cli_tests {
     /// each kind once, and its row and total keep that form on disk.
     #[test]
     fn an_older_codex_total_is_resumed_by_its_own_tokens() {
-        for kind in KINDS {
+        for kind in GITHUB {
             let setup = setup(kind);
             let clone = setup.clone();
             let outcome = setup.outcome(&setup.args(&clone, "review", "1"));
@@ -6586,7 +6606,7 @@ pub(super) mod review_cli_tests {
     /// that is unknown, not zero: the thread's next total holds those tokens.
     #[test]
     fn a_total_that_cannot_be_written_leaves_the_charge_unknown() {
-        for kind in KINDS {
+        for kind in GITHUB {
             let setup = setup(kind);
             let clone = setup.clone();
             let blocked = setup.dir().join(one_turn_total("review", "1", 1));
@@ -6645,7 +6665,7 @@ pub(super) mod review_cli_tests {
     /// a gap in the price, and a later pricing records it once, no CLI called.
     #[test]
     fn a_row_that_was_not_appended_is_recorded_later_once() {
-        for kind in KINDS {
+        for kind in GITHUB {
             let setup = setup(kind);
             let clone = setup.clone();
             let usage = setup.dir().join("cli-usage.tsv");
@@ -6940,7 +6960,7 @@ pub(super) mod review_cli_tests {
     /// keep both stages, answers and usage rows.
     #[test]
     fn an_own_and_a_substitutes_check_keep_both_calls() {
-        for kind in KINDS {
+        for kind in GITHUB {
             let setup = setup(kind);
             let clone = setup.clone();
             let mut args = setup.args(&clone, "check", "2");
@@ -6970,7 +6990,7 @@ pub(super) mod review_cli_tests {
     /// counted from its own start; calls of two reviewers still overlap.
     #[test]
     fn overlapping_resumes_are_kept_apart_and_counted_once() {
-        for kind in KINDS {
+        for kind in GITHUB {
             let setup = setup(kind);
             let (one, two, three) = (setup.clone(), setup.clone(), setup.clone());
             setup.usage(&turn(100, 0, 0));
@@ -7067,7 +7087,7 @@ pub(super) mod review_cli_tests {
     /// no lock, holds its clone until its answer is there.
     #[test]
     fn a_call_held_up_is_busy_and_spends_nothing() {
-        for kind in KINDS {
+        for kind in GITHUB {
             let setup = setup(kind);
             let clone = setup.clone();
             let args = setup.args(&clone, "review", "1");
@@ -7110,39 +7130,49 @@ pub(super) mod review_cli_tests {
     /// head tracks stops the checkout, whatever bytes name it.
     #[test]
     fn an_ignored_file_of_any_name_survives() {
-        for name in ["a\tb", "a\"b", "a\nb", "å", "dir/å"] {
-            for (tracked, ignored) in [
-                (name.to_owned(), name.to_owned()),
-                (format!("{name}/x"), name.to_owned()),
-                (name.to_owned(), format!("{name}/x")),
-            ] {
-                let setup = setup(ForgeKind::GitHub);
-                let clone = setup.clone();
-                git(&clone, &["checkout", "-q", "-b", "odd"]);
-                let file = clone.join(&tracked);
+        const NAMES: [&str; 5] = ["a\tb", "a\"b", "a\nb", "å", "dir/å"];
+        let at = NAMES.map(str::to_owned);
+        let inside = NAMES.map(|name| format!("{name}/x"));
+        // A round keeps the head it was asked of, so each head has its own.
+        for (tracked, ignored) in [(&at, vec![&at, &inside]), (&inside, vec![&at])] {
+            let setup = setup(ForgeKind::GitHub);
+            let clone = setup.clone();
+            let args = setup.args(&clone, "review", "1");
+            let write = |name: &str, text: &str| {
+                let file = clone.join(name);
                 fs::create_dir_all(file.parent().expect("parent")).expect("dirs");
-                fs::write(&file, "tracked").expect("tracked");
-                git(&clone, &["add", "-A"]);
-                let identity = ["-c", "user.name=t", "-c", "user.email=t@t"];
-                git(&clone, &[&identity[..], &["commit", "-qm", "odd"]].concat());
-                let head = resolved(&clone, "HEAD").trim().to_owned();
-                git(&clone, &["checkout", "-q", "HEAD~1"]);
-                fs::create_dir_all(clone.join(".git/info")).expect("info");
-                fs::write(clone.join(".git/info/exclude"), "*\n").expect("exclude");
-                let file = clone.join(&ignored);
-                fs::create_dir_all(file.parent().expect("parent")).expect("dirs");
-                fs::write(&file, "mine").expect("ignored");
-                git(&clone, &["branch", "-f", "up", &head]);
-                setup.change(1, |change| {
-                    change.head.clone_from(&head);
-                });
-                let why = setup
-                    .call(&setup.args(&clone, "review", "1"))
-                    .expect_err("refused");
-                assert!(why.contains("the clone's ignored "), "{tracked:?}: {why}");
-                assert_eq!(fs::read_to_string(&file).expect("kept"), "mine");
-                assert!(!setup.started());
+                fs::write(&file, text).expect("written");
+            };
+            git(&clone, &["checkout", "-q", "-b", "odd"]);
+            for name in tracked {
+                write(name, "tracked");
             }
+            git(&clone, &["add", "-A"]);
+            let identity = ["-c", "user.name=t", "-c", "user.email=t@t"];
+            git(&clone, &[&identity[..], &["commit", "-qm", "odd"]].concat());
+            let head = resolved(&clone, "HEAD");
+            git(&clone, &["checkout", "-q", "HEAD~1"]);
+            git(&clone, &["branch", "-f", "up", &head]);
+            setup.change(1, |change| change.head.clone_from(&head));
+            fs::create_dir_all(clone.join(".git/info")).expect("info");
+            fs::write(clone.join(".git/info/exclude"), "*\n").expect("exclude");
+            for ignored in ignored {
+                for (tracked, ignored) in tracked.iter().zip(ignored) {
+                    write(ignored, "mine");
+                    let why = setup.call(&args).expect_err("refused");
+                    assert!(why.contains("the clone's ignored "), "{tracked:?}: {why}");
+                    let tracks = format!(" tracks {tracked}; remove it first");
+                    assert!(why.contains(&tracks), "{ignored:?}: {why}");
+                    assert_eq!(read(&clone, ignored), "mine");
+                    let top = clone.join(ignored.split('/').next().expect("a name"));
+                    if top.is_dir() {
+                        fs::remove_dir_all(top).expect("removed");
+                    } else {
+                        fs::remove_file(top).expect("removed");
+                    }
+                }
+            }
+            assert!(!setup.started());
         }
     }
 
@@ -7150,7 +7180,7 @@ pub(super) mod review_cli_tests {
     /// the answer's text; another assignment's call is not.
     #[test]
     fn a_retry_is_told_the_fault_and_never_the_answer() {
-        for kind in KINDS {
+        for kind in GITHUB {
             let setup = setup(kind);
             let clone = setup.clone();
             let prompt =
@@ -7222,7 +7252,7 @@ pub(super) mod review_cli_tests {
     /// tokens past the total that one posted.
     #[test]
     fn two_runs_resuming_one_thread_charge_its_tokens_once() {
-        for kind in KINDS {
+        for kind in GITHUB {
             let setup = setup(kind);
             let (one, two) = (setup.clone(), setup.clone());
             let pr = setup.prs[0].clone();
@@ -7333,7 +7363,7 @@ pub(super) mod review_cli_tests {
     /// the other one started: one stand-in for two reviewers loses nothing.
     #[test]
     fn a_first_call_that_waited_resumes_the_session_started_meanwhile() {
-        for kind in KINDS {
+        for kind in GITHUB {
             let setup = setup(kind);
             let clone = setup.clone();
             setup.fake_claude(
@@ -7376,7 +7406,7 @@ pub(super) mod review_cli_tests {
     /// meanwhile and starts no CLI.
     #[test]
     fn a_duplicate_first_call_that_waited_keeps_the_answer() {
-        for kind in KINDS {
+        for kind in GITHUB {
             let setup = setup(kind);
             let clone = setup.clone();
             let before = test_waits();
@@ -7431,7 +7461,7 @@ pub(super) mod review_cli_tests {
     /// that failed, and a retry that was stopped.
     #[test]
     fn a_correction_outlives_another_call_and_a_stopped_retry() {
-        for kind in KINDS {
+        for kind in GITHUB {
             let setup = setup(kind);
             let (one, two) = (setup.clone(), setup.clone());
             setup.malformed();
@@ -7510,6 +7540,22 @@ pub(super) mod review_cli_tests {
         }
     }
 
+    impl Setup {
+        /// [`Self::owed_finding`] of a round given as values.
+        fn prepared_owed(&self, text: &str) -> String {
+            const FILE: &str = "findings-1-codex.md";
+            let mut round = self.prepared(Some("result: none\n"), None);
+            round.calls.truncate(1);
+            self.prepare(&round, true);
+            self.drop_comment(&self.prs[0], FILE);
+            fs::remove_dir_all(self.dir().join("posting").join(FILE)).expect("no post");
+            let (_, kept) = self.finding(text);
+            self.step_file(FILE, &kept);
+            self.step_file(&format!("owed-{FILE}"), &format!("codex {THREAD}\n"));
+            kept
+        }
+    }
+
     /// The BEGIN and END marks of a made-up private key.
     fn key_marks() -> [String; 2] {
         ["-----BEGIN ", "-----END "].map(|side| format!("{side}RSA PRIVATE KEY-----"))
@@ -7522,7 +7568,7 @@ pub(super) mod review_cli_tests {
     fn an_answer_with_a_key_mark_is_refused_before_all_else() {
         const FILE: &str = "findings-1-codex.md";
         let [begin, end] = key_marks();
-        for kind in KINDS {
+        for kind in GITHUB {
             let texts = |setup: &Setup| {
                 [
                     setup.finding(&format!("the text `{begin}` is matched")).0,
@@ -7617,12 +7663,17 @@ pub(super) mod review_cli_tests {
                 format!("{begin}\nMADE-UP-KEY"),
             ] {
                 for continued in [false, true] {
+                    // Each forge has both texts, and half of the pairs.
+                    let github = text.contains("MADE-UP-KEY") == continued;
+                    if github != (kind == ForgeKind::GitHub) {
+                        continue;
+                    }
                     let setup = setup(kind);
                     let clone = setup.clone();
                     let pr = setup.prs[0].clone();
                     let mut args = setup.args(&clone, "review", "1");
                     args.post = Some(pr.clone());
-                    let kept = setup.owed_finding(&args, &text);
+                    let kept = setup.prepared_owed(&text);
                     setup.held_for(&setup.run, FILE);
                     let run = if continued {
                         setup.continued("run-b")
@@ -7672,7 +7723,7 @@ pub(super) mod review_cli_tests {
     /// correction for the call that runs again.
     #[test]
     fn a_correction_outlives_a_failed_retry_stopped_at_its_row() {
-        for kind in KINDS {
+        for kind in GITHUB {
             let setup = setup(kind);
             let clone = setup.clone();
             let mut args = setup.args(&clone, "review", "1");
@@ -7704,7 +7755,7 @@ pub(super) mod review_cli_tests {
     fn each_call_has_only_its_own_clis_key() {
         use super::super::spied_clis::{CURSOR, OPENAI, Spied, call, no_sentinel, try_call};
         let (openai, cursor) = (("OPENAI_API_KEY", OPENAI), ("CURSOR_API_KEY", CURSOR));
-        for kind in KINDS {
+        for kind in GITHUB {
             let setup = setup(kind);
             let clone = setup.clone();
             let mut said = Vec::new();

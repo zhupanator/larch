@@ -7648,7 +7648,7 @@ rust = ["ci prepare-rust-integration-artifact", "ci stage-main-cache-candidate",
 [[callers]]
 path = ".github/workflows/after-merge.yaml"
 kind = "ci"
-rust = ["checks contains-pins", "generate check", "lint all", "release plugin-runtime"]
+rust = ["checks contains-pins", "generate check"]
 
 [[callers]]
 path = ".github/workflows/ci.yaml"

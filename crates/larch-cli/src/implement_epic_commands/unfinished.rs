@@ -50,7 +50,10 @@ pub(super) const KEPT_HERE: &str = "recordings-kept";
 /// Names a file that can't be read: what it holds is then unknown.
 pub(super) fn read(dir: &Path) -> Result<Option<Unfinished>, String> {
     let path = dir.join(RECORDING);
-    let text = match fs::read_to_string(&path) {
+    // Protocol 2 comes here for every step at each reading of the state, and
+    // mostly nothing is there. On the Mac measured, a look that finds nothing
+    // cost about half as much as an open that fails.
+    let text = match fs::metadata(&path).and_then(|_| fs::read_to_string(&path)) {
         Ok(text) => text,
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(format!("{}: {error}", path.display())),

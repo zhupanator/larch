@@ -17,6 +17,7 @@ use larch_core::{
     implement_epic::{
         panel_pins::Cli,
         panel_sessions,
+        reread::forget,
         settings::ProbeLimits,
         staging::{holds, invocation_name, is_stage, legacy_stage_cli, output_name},
     },
@@ -167,6 +168,7 @@ impl Apart {
             })
             .await?;
         };
+        forget();
         // Who holds it is for another call's `busy` line alone.
         let _ = held.set_len(0);
         let _ = (&*held).write_all(self.who.as_bytes());

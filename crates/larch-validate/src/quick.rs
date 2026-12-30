@@ -686,6 +686,28 @@ mod tests {
     }
 
     #[test]
+    fn a_quick_run_that_hangs_gives_its_turn_away() {
+        for command_alone in [true, false] {
+            let (root, host) = changed();
+            host.lasting
+                .replace(vec![("cargo build", 100_000), ("clippy", 100_000)]);
+            let queue = queue(root.path());
+            let why = if command_alone {
+                let step = Step::new("command", root.path(), &["cargo", "build"]);
+                command(&host, &queue, 1, Class::Quick, step, &|| true)
+            } else {
+                go(&host, root.path())
+            };
+            let why = why.expect_err("no pass");
+            assert!(why.contains("stopped after 15 minutes"), "{why}");
+            assert!((900..950).contains(&host.clock.get()));
+            let (next, _alive) = queue.add("x", Class::Validation, 0).expect("request");
+            let now = host.clock.get();
+            assert!(matches!(queue.turn(&next, now), Ok(Turn::Begun(_))));
+        }
+    }
+
+    #[test]
     fn a_failed_linter_gives_the_place_in_the_queue_up_at_once() {
         let (root, host) = changed();
         let queue = queue(root.path());

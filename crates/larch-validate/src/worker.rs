@@ -522,6 +522,7 @@ impl Worker<'_> {
         if failures.is_empty() && left.is_none() {
             return stop.map_or(Ok(()), Err);
         }
+        let mut also = None;
         match stop {
             // The next run has to wait for the memory all the same.
             Some(Stop::Machine(why)) => {
@@ -531,7 +532,11 @@ impl Worker<'_> {
                     self.progress(&why);
                 }
             }
-            Some(Stop::Failed(why) | Stop::Broken(why)) => self.progress(&why),
+            Some(Stop::Failed(why)) => {
+                self.progress(&why);
+                also = Some(why);
+            }
+            Some(Stop::Broken(why)) => self.progress(&why),
             None | Some(Stop::OnAnother(_)) => {}
         }
         if failures.is_empty() {
@@ -541,7 +546,10 @@ impl Worker<'_> {
         if let Some(why) = left {
             self.progress(&why);
         }
-        Err(self.failed(&failures)?)
+        Err(match (self.failed(&failures)?, also) {
+            (Stop::Failed(first), Some(why)) => Stop::Failed(format!("{first}\n{why}")),
+            (failed, _) => failed,
+        })
     }
 
     /// Judge the failures of a run by the first that is one of the code. It
@@ -840,6 +848,26 @@ mod tests {
         assert!(!scene.host.was_asked("--all-features fetch"));
         assert!(!scene.host.was_asked("test-harnesses"));
         assert!(!scene.host.was_asked("git push"));
+    }
+
+    #[test]
+    fn a_validation_that_hangs_fails_and_gives_its_turn_away() {
+        for broken in ["", "checks contains-pins"] {
+            let scene = scene(false, broken);
+            scene.host.lasting.replace(vec![("lint all", 100_000)]);
+            let (next, _alive) = scene.queue.add("y", Class::Validation, 1).expect("request");
+            let status = result(&scene, true);
+            let first = if broken.is_empty() {
+                "stopped"
+            } else {
+                "contains-pins"
+            };
+            assert!(status.starts_with(&format!("FAIL {first}")), "{status}");
+            assert!(status.contains("stopped after 15 minutes"), "{status}");
+            assert!(!scene.host.was_asked("git push"));
+            let now = scene.host.clock.get();
+            assert!(matches!(scene.queue.turn(&next, now), Ok(Turn::Begun(_))));
+        }
     }
 
     /// Clippy runs beside the fetch of the advisories and needs none of them, so

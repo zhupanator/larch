@@ -10,7 +10,7 @@
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
-use std::io::Write;
+use std::io::{Read as _, Seek as _, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Sender, channel};
@@ -25,7 +25,7 @@ use crate::suite::{self, Bad, Unlisted};
 const LOOK_AT_PROCESSES_S: u64 = 5;
 const POLL: Duration = Duration::from_millis(100);
 /// What counts at most between two looks at the clock: the Mac can have slept.
-const NAP_S: u64 = 60;
+const NAP_S: u64 = 5;
 /// Begins the line on a test that failed while others go on.
 pub const ALREADY: &str = "failed already: ";
 /// How many polls a stopped program gets to be gone.
@@ -70,7 +70,7 @@ pub enum End {
     Cancelled {
         during: String,
     },
-    /// It went on past its `limit_s`. The tests that still ran are named too.
+    /// It went on past its `limit_s`. The tests that hung are named too.
     Late {
         during: String,
     },
@@ -220,35 +220,46 @@ fn names(active: &[Active]) -> String {
 /// Tells whoever waits for a run that was `Late`.
 pub fn late(during: &str) -> String {
     format!(
-        "stopped {} minutes after its turn began, since it holds up everybody else; still running: {during}",
+        "stopped after {} minutes, since it held up everybody else, during {during}",
         TURN_LIMIT_S / 60
     )
 }
 
-/// The programs, each with its tests that the test harness called long and that have not
-/// ended since.
-fn still_running(active: &[Active]) -> String {
-    let told: Vec<String> = active
-        .iter()
-        .map(|one| {
-            let log = fs::read(&one.log).unwrap_or_default();
-            let log = String::from_utf8_lossy(&log);
-            let tests: Vec<&str> = log
-                .lines()
-                .filter_map(|line| {
-                    let line = line.strip_prefix("test ")?;
-                    line.strip_suffix(" has been running for over 60 seconds")
-                })
-                .filter(|test| !log.contains(&format!("\ntest {test} ... ")))
-                .collect();
-            if tests.is_empty() {
-                one.name.clone()
-            } else {
-                format!("{} with {}", one.name, tests.join(" and "))
-            }
+/// The program with its tests that failed and those that hung, by the end of its log.
+fn hung(name: &str, log: &Path) -> String {
+    const END: u64 = 1024 * 1024;
+    let mut end = Vec::new();
+    if let Ok(mut log) = File::open(log) {
+        let from = log.metadata().map_or(0, |of| of.len().saturating_sub(END));
+        let _ = log.seek(SeekFrom::Start(from));
+        let _ = log.take(END).read_to_end(&mut end);
+    }
+    let log = String::from_utf8_lossy(&end);
+    let ended = |test: &str| {
+        ["", " - should panic"].iter().any(|kind| {
+            let line = format!("test {test}{kind} ... ");
+            log.lines()
+                .any(|one| one.len() > line.len() && one.starts_with(&line))
         })
+    };
+    let hang: Vec<&str> = log
+        .lines()
+        .filter_map(|line| {
+            let line = line.strip_prefix("test ")?;
+            // With one test at a time the harness writes the name before the test runs.
+            line.strip_suffix(" has been running for over 60 seconds")
+                .or_else(|| line.strip_suffix(" ... "))
+        })
+        .filter(|test| !ended(test))
         .collect();
-    told.join(", ")
+    let failed: Vec<&str> = suite::failed_tests(&log).collect();
+    let mut told = name.to_owned();
+    for (what, tests) in [("hung", hang), ("failed", failed)] {
+        if !tests.is_empty() {
+            told = format!("{told}, where {} {what}", tests.join(" and "));
+        }
+    }
+    told
 }
 
 pub fn memory_kib(processes: &[Process]) -> u64 {
@@ -263,9 +274,14 @@ impl Run<'_> {
     /// Run the steps to their end. Nothing that they started runs after it.
     pub fn all(&self, steps: &[Step]) -> Report {
         let mut state = State::default();
-        let ended = self.go(steps, &mut state);
+        let mut ended = self.go(steps, &mut state);
         // What has ended by itself has its own result, whatever ended the run.
         let taken = self.take_ended(&mut state);
+        let ran: Vec<_> = state
+            .active
+            .iter()
+            .map(|one| (one.name.clone(), one.log.clone()))
+            .collect();
         // Each is tried, whatever comes of the others.
         let stopped = [
             taken,
@@ -276,6 +292,11 @@ impl Run<'_> {
                 self.close(&mut state, parts, true)
             },
         ];
+        // Now nothing writes to the logs any more.
+        if let Ok(Some(End::Late { during })) = &mut ended {
+            let ran: Vec<String> = ran.iter().map(|(name, log)| hung(name, log)).collect();
+            *during = ran.join("; ");
+        }
         let left: Vec<String> = stopped.into_iter().filter_map(Result::err).collect();
         Report {
             failures: state.failures.into_values().collect(),
@@ -298,7 +319,7 @@ impl Run<'_> {
             }
             last_now = now;
             if spent > self.limit_s {
-                let during = still_running(&state.active);
+                let during = String::new();
                 return Ok(Some(End::Late { during }));
             }
             if waits_for_turn && (self.has_turn)()? {
@@ -1310,16 +1331,19 @@ mod tests {
     fn a_run_past_its_limit_is_stopped_and_names_the_tests_that_hang() {
         let home = tempfile::tempdir().expect("home");
         let long = |test: &str| format!("test {test} has been running for over 60 seconds\n");
+        let hangs = "tests, where a::hangs and a::alone hung, where a::bad failed";
         let output = format!(
-            "\ntest a::quick ... ok\n{}{}test a::slow ... ok\n",
+            "\ntest a::bad ... FAILED\n{}{}{}test a::slow ... ok\n\
+             test a::panics - should panic ... ok\ntest a::alone ... ",
             long("a::slow"),
+            long("a::panics"),
             long("a::hangs")
         );
         // The Mac slept for an hour in the middle of the second run.
         for (name, wait, nap, stopped_at) in [
             ("hangs", 0, 0, 101),
             ("waits", 500, 0, 601),
-            ("sleeps", 0, 3_600, 3_641),
+            ("sleeps", 0, 3_600, 3_695),
             ("ends", 500, 0, 590),
         ] {
             let host = FakeHost::default();
@@ -1347,7 +1371,7 @@ mod tests {
             };
             let report = run.all(&[step("tests", &[TURN])]);
             let late = End::Late {
-                during: "tests with a::hangs".to_owned(),
+                during: hangs.to_owned(),
             };
             assert_eq!(report.end, (name != "ends").then_some(late), "{name}");
             assert_eq!(report.left, None, "{name}");

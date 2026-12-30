@@ -165,8 +165,7 @@ impl Entered {
     /// The branch of the repair that this session makes.
     #[must_use]
     pub fn branch(&self) -> Option<String> {
-        let claim = self.claim.as_ref()?;
-        Some(claim.incidents.first()?.branch(claim.generation))
+        self.claim.as_ref()?.branch()
     }
 
     /// The pull request of a repair that is ready.
@@ -582,7 +581,7 @@ async fn settle(forge: &dyn RepairForge, mut claim: Claim, me: &Me<'_>) -> Resul
         // It isn't the reviewed change any more, so a new one is made.
         ChangeNow::Open { .. } | ChangeNow::Merged { .. } | ChangeNow::Closed => {
             claim.repair = Repair::Working;
-            claim.generation = claim.generation.saturating_add(1);
+            claim.renew_branch();
             for incident in &mut claim.incidents {
                 incident.in_repair = false;
             }

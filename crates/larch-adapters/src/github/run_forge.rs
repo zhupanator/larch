@@ -2310,20 +2310,20 @@ impl<'a> GitHubRunForge<'a> {
         Ok(merge_result(status, &value))
     }
 
-    /// Put the change into the merge queue, in front of the others if `jumps`.
-    async fn enqueue_at(
+    /// Put the pull request that GitHub describes as `value` into the merge
+    /// queue, in front of the others if `jumps`.
+    async fn enqueue_read(
         &self,
-        change: &str,
+        value: &Value,
         head: &str,
         jumps: bool,
     ) -> Result<MergeResult, Failure> {
-        let (_, value) = self.change(change).await?;
         let mutation = if jumps {
             "mutation($id:ID!,$head:GitObjectID){enqueuePullRequest(input:{pullRequestId:$id,expectedHeadOid:$head,jump:true}){mergeQueueEntry{state}}}"
         } else {
             "mutation($id:ID!,$head:GitObjectID){enqueuePullRequest(input:{pullRequestId:$id,expectedHeadOid:$head}){mergeQueueEntry{state}}}"
         };
-        let variables = json!({"id": text(&value, "node_id"), "head": head});
+        let variables = json!({"id": text(value, "node_id"), "head": head});
         let body = json!({"query": mutation, "variables": variables});
         match self.json(Method::Post, "/graphql", Some(&body)).await {
             Ok(answer) => enqueue_result(&answer),
@@ -3673,7 +3673,8 @@ impl GitHubRunForge<'_> {
     }
 
     async fn enqueue(&self, change: &str, head: &str) -> Result<MergeResult, Failure> {
-        self.enqueue_at(change, head, false).await
+        let (_, value) = self.change(change).await?;
+        self.enqueue_read(&value, head, false).await
     }
 
     async fn queued(&self, change: &str) -> Result<bool, Failure> {

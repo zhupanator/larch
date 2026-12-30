@@ -206,8 +206,26 @@ mod land_tests {
         let a = session("a");
         let (fake, pull) = repair(&a, Merge::Asked);
         assert!(matches!(step(&fake, &pull, &a.at(1)), Landing::Waiting(_)));
-        assert!(matches!(step(&fake, &pull, &a.at(2)), Landing::Ready(_)));
+        // A change that has to be repaired isn't ready.
+        let checks = Checks::Failed(vec!["tests".to_owned()]);
+        pull.change(|look| look.checks = checks.clone());
+        assert!(matches!(step(&fake, &pull, &a.at(2)), Landing::Unfit(_)));
+        pull.change(|look| look.checks = Checks::Passed);
+        assert!(matches!(step(&fake, &pull, &a.at(3)), Landing::Ready(_)));
         assert_eq!(pull.merges(), 1);
+    }
+
+    #[test]
+    fn a_ready_change_stays_this_repairs_when_its_first_failure_is_over() {
+        let a = session("a");
+        let (fake, pull) = repair(&a, done_as(3));
+        fake.change_claim(|claim| {
+            let mut other = claim.incidents[0].clone();
+            other.id = "f".repeat(32);
+            claim.incidents = vec![other];
+        });
+        let merged = Landing::Merged { commit: commit(3) };
+        assert_eq!(step(&fake, &pull, &a.at(1)), merged);
     }
 
     #[test]
@@ -238,7 +256,6 @@ mod land_tests {
                 change: Change {
                     number: 8,
                     head: commit(70),
-                    generation: claim.generation,
                 },
                 taken: true,
             };

@@ -26,6 +26,8 @@ pub struct Claim {
     /// For the name of a repair's branch, so none is used twice. An owner is
     /// known by its token alone, because others can raise this too.
     pub generation: u32,
+    /// The incident that names this generation's branch, also once it is over.
+    lead: Option<String>,
     pub owner: Option<Owner>,
     pub repair: Repair,
     /// The failures whose issues are open.
@@ -50,6 +52,7 @@ impl Default for Claim {
         Self {
             version: RECORD_VERSION,
             generation: 0,
+            lead: None,
             owner: None,
             repair: Repair::Working,
             incidents: Vec::new(),
@@ -102,8 +105,6 @@ pub enum Repair {
 pub struct Change {
     pub number: u64,
     pub head: String,
-    /// The owner that made its branch.
-    pub generation: u32,
 }
 
 /// One attempt of a run. Later ones are greater.
@@ -228,13 +229,6 @@ impl Failure {
 }
 
 impl Incident {
-    /// The branch of the repair that begins with this incident. No other repair
-    /// has this name.
-    #[must_use]
-    pub fn branch(&self, generation: u32) -> String {
-        format!("larch/red-main-{}-{generation}", &self.id[..12])
-    }
-
     fn meets(&self, failure: &Failure) -> bool {
         self.failures.iter().any(|own| own.meets(failure))
     }
@@ -354,6 +348,7 @@ impl Claim {
             Repair::Verifying { merge_commit } => is_commit(merge_commit),
         };
         self.version == RECORD_VERSION
+            && self.lead.as_deref().is_none_or(is_hash)
             && owner
             && repair
             && self.incidents.len() <= MAX_INCIDENTS
@@ -468,8 +463,26 @@ impl Claim {
         owner.is_some_and(|owner| owner.token == token)
     }
 
-    fn give_to(&mut self, me: &Me<'_>) {
+    /// The branch of the repair that the owner makes. No other repair has this
+    /// name, and it stays while the failures it is for change.
+    #[must_use]
+    pub fn branch(&self) -> Option<String> {
+        let lead = self.lead.as_ref()?;
+        Some(format!(
+            "larch/red-main-{}-{}",
+            &lead[..12],
+            self.generation
+        ))
+    }
+
+    /// Give the next repair a branch of its own.
+    pub(super) fn renew_branch(&mut self) {
         self.generation = self.generation.saturating_add(1);
+        self.lead = self.incidents.first().map(|one| one.id.clone());
+    }
+
+    fn give_to(&mut self, me: &Me<'_>) {
+        self.renew_branch();
         self.owner = Some(me.owner());
     }
 }
@@ -604,8 +617,7 @@ pub fn decide(
             }
         }
         next.repair = Repair::Working;
-        // A further repair gets a branch of its own.
-        next.generation = next.generation.saturating_add(1);
+        next.renew_branch();
     }
     if let Reading::Red { red, keys } = reading {
         next.add(red, keys, contained, me.incident);
@@ -770,7 +782,6 @@ mod tests {
         Change {
             number: 9,
             head: HEAD.to_owned(),
-            generation: 1,
         }
     }
 
@@ -1035,7 +1046,7 @@ mod tests {
             change: change(),
             taken: true,
         };
-        assert_eq!(record.repair, taken, "the change keeps its own generation");
+        assert_eq!(record.repair, taken, "the change stays the same");
         // Nobody takes it from an owner who reviews it.
         let third = on_red(&record, &["x"], &[], &me(C, 2));
         assert_eq!((third.answer, third.record), (Answer::Claimed, None));
@@ -1089,7 +1100,10 @@ mod tests {
         let green = decide(&other, GREEN, &BTreeSet::from([FIX]), &me(A, 2));
         assert_eq!(green.resolved, other.incidents[..1]);
         assert_eq!(green.answer, Answer::Mine);
-        assert_eq!(green.record.expect("kept").incidents, other.incidents[1..]);
+        let kept = green.record.expect("kept");
+        assert_eq!(kept.incidents, other.incidents[1..]);
+        assert!(kept.branch().is_some());
+        assert_eq!(kept.branch(), other.branch(), "its branch has begun");
 
         // A history without the first repair proves the second alone.
         let second = verifying(other, LATER);

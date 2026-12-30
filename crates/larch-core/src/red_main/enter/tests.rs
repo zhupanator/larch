@@ -436,7 +436,6 @@ pub(in crate::red_main) mod enter_tests {
                 change: Change {
                     number: 7,
                     head: commit(3),
-                    generation: claim.generation,
                 },
             };
         });
@@ -489,7 +488,6 @@ pub(in crate::red_main) mod enter_tests {
                     change: Change {
                         number: 7,
                         head: commit(3),
-                        generation: claim.generation,
                     },
                     taken: false,
                 };

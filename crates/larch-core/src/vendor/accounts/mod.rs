@@ -16,7 +16,8 @@ pub mod signin;
 pub mod vendors;
 
 pub use config::{
-    AccountEntry, AccountsDocument, AccountsFault, RESERVED_DOMAINS, home_of, parse_accounts,
+    AccountEntry, AccountsDocument, AccountsFault, RESERVED_DOMAINS, home_of, is_label,
+    parse_accounts,
 };
 pub use health::{
     AccountHealth, AccountIdentity, AccountReading, LOGIN_EXPIRY_WARNING, UNCONFIRMED, judge,

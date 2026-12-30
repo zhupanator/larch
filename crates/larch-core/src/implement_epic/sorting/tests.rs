@@ -149,4 +149,43 @@ mod sorting_tests {
             );
         }
     }
+
+    /// #9990 acceptance 12: none of these is an answer on a round's one claim.
+    #[test]
+    fn a_faulty_answer_on_one_claim_decides_nothing() {
+        let one = Inventory::collect(&[raised("codex", 1, "wrong", "src/a.rs:1")]);
+        let no_line = |number: u32| {
+            format!(
+                "line {number} is no `<id> | <decision> | <reason> | <evidence>` with a permitted pair"
+            )
+        };
+        let undecided = "B001 is not decided";
+        for (answer, fault) in [
+            ("", undecided.to_owned()),
+            ("Nothing to keep.", format!("{}; {undecided}", no_line(1))),
+            (
+                "B001 | KEEP | minor | a",
+                format!("{}; {undecided}", no_line(1)),
+            ),
+            (
+                "B001 | KEEP | harm |",
+                format!("{}; {undecided}", no_line(1)),
+            ),
+            (
+                "B001 | KEEP | harm | a\nB001 | KEEP | harm | a",
+                "B001 is decided twice".to_owned(),
+            ),
+            (
+                "B001 | KEEP | harm | a\nB002 | KEEP | harm | a",
+                "line 2 decides a claim it was not given".to_owned(),
+            ),
+            ("Here it is:\nB001 | KEEP | harm | a", no_line(1)),
+        ] {
+            assert_eq!(
+                read_answer(&one, Subject::Change, answer),
+                Err(fault),
+                "{answer}"
+            );
+        }
+    }
 }

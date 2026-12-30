@@ -76,6 +76,31 @@ fn a_quick_run_begins_and_a_validation_is_started_and_waited_for() {
     assert!(started, "{text}");
     let (_, result) = larch_validate(home, &["wait"]);
     assert!(result.starts_with("FAIL git ls-remote failed"), "{result}");
+
+    // While an earlier request runs, the clone goes on to a second commit.
+    let earlier = home.join("state/requests/000000000002-earlier");
+    fs::create_dir(&earlier).expect("directory");
+    let alive = fs::File::create(earlier.join("alive")).expect("file");
+    alive.lock().expect("a lock");
+    let (started, text) = larch_validate(home, &["start"]);
+    assert!(started && text.starts_with("started"), "{text}");
+    git(
+        &clone,
+        &["commit", "--quiet", "--allow-empty", "--message", "Two"],
+    );
+    let (renewed, text) = larch_validate(home, &["start"]);
+    assert!(renewed && text.starts_with("put in the place"), "{text}");
+    drop(alive);
+    let (_, result) = larch_validate(home, &["wait"]);
+    assert!(result.starts_with("FAIL git ls-remote failed"), "{result}");
+    let progress = text
+        .lines()
+        .find_map(|line| line.strip_prefix("progress: "));
+    let progress = Path::new(progress.expect("its progress"));
+    assert!(progress.starts_with(home) && progress.to_string_lossy().contains("/000000000003-"));
+    let progress = fs::read_to_string(progress).expect("its progress");
+    let went_on = progress.matches("goes on with a later commit").count();
+    assert_eq!(went_on, 1, "{progress}");
 }
 
 /// Run a shell with the name `name`, in which `HOME` is a directory that has a

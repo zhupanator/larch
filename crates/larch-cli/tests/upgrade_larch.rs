@@ -117,6 +117,27 @@ impl Harness {
         fs::write(self.state.join(name), "1").expect("flag");
     }
 
+    /// Record an install beside the user-scope one, in the registry of `config`
+    /// or in the shared one.
+    fn other(&self, config: Option<&Path>, name: &str, scope: &str, directory: &str) {
+        let rows = config.unwrap_or(&self.state).join("others");
+        fs::create_dir_all(&rows).expect("rows");
+        fs::write(rows.join(name), format!("{scope}\n{directory}\n1.0.0\n")).expect("row");
+    }
+
+    fn other_version(&self, config: Option<&Path>, name: &str) -> String {
+        let row = config.unwrap_or(&self.state).join("others").join(name);
+        let row = fs::read_to_string(row).expect("row");
+        row.lines().nth(2).expect("version").to_owned()
+    }
+
+    /// A project's directory, as Claude Code records it.
+    fn project(&self, name: &str) -> PathBuf {
+        let path = self.home.join(name);
+        fs::create_dir_all(path.join(".claude")).expect("project");
+        fs::canonicalize(path).expect("physical")
+    }
+
     fn clear(&self, name: &str) {
         let _ = fs::remove_file(self.state.join(name));
     }
@@ -814,6 +835,8 @@ fn a_registry_that_cannot_be_read_after_the_install_is_not_rolled_back() {
 fn two_upgrades_at_once_install_once() {
     let harness = Harness::new();
     harness.flag("slow_install");
+    // The one that installs nothing looks at the other installs too.
+    harness.other(None, "managed", "managed", "-");
     std::thread::scope(|scope| {
         for account in ["one", "two"] {
             let mut command = harness.command();
@@ -823,7 +846,10 @@ fn two_upgrades_at_once_install_once() {
                     .args(["upgrade-larch", "run"])
                     .assert()
                     .success()
-                    .stderr(predicate::str::contains("LARCH_RESTART_REQUIRED=true"))
+                    .stderr(
+                        predicate::str::contains("LARCH_RESTART_REQUIRED=true")
+                            .and(predicate::str::contains("Warning: larch stays at 1.0.0 for managed scope")),
+                    )
             });
         }
     });
@@ -905,6 +931,346 @@ fn a_terminated_upgrade_ends_its_child_and_restores_the_registry() {
         );
     }
 }
+
+/// What an upgrade said, which must succeed.
+fn said(command: &mut Command) -> String {
+    let output = command.args(["upgrade-larch", "run"]).output().expect("run");
+    let said = String::from_utf8(output.stderr).expect("text");
+    assert!(output.status.success(), "{said}");
+    said
+}
+
+fn warnings(said: &str) -> Vec<&str> {
+    said.lines().filter(|line| line.starts_with("Warning: ")).collect()
+}
+
+/// #10230: also when the user scope is already current. What can't be moved is
+/// named with its repair and undoes nothing.
+#[test]
+fn every_other_install_moves_with_the_user_scope_one() {
+    for current in [false, true] {
+        let harness = Harness::new();
+        // Another plugin's row is no reason to fail, whatever it holds.
+        harness.flag("foreign_row");
+        let [moves, local, refuses] =
+            ["moves", "it's local", "refuses"].map(|name| harness.project(name));
+        fs::write(refuses.join("refuse"), "").expect("refuse");
+        let old = r#"{"extraKnownMarketplaces":{"larch-local":{"source":{"source":"url","url":"https://old"}}}}"#;
+        let settings = moves.join(".claude/settings.json");
+        fs::write(&settings, old).expect("settings");
+        fs::write(local.join(".claude/settings.local.json"), "{").expect("damaged settings");
+        let gone = harness.home.join("gone");
+        for (scope, directory) in [
+            ("project", &moves),
+            ("local", &local),
+            ("project", &refuses),
+            ("project", &gone),
+            ("managed", &moves),
+        ] {
+            let name = format!("{scope}-{}", directory.file_name().expect("name").display());
+            harness.other(None, &name, scope, &directory.to_string_lossy());
+        }
+        let mut command = harness.command();
+        if current {
+            harness.set_installed("2.0.0");
+            command.env("CLAUDE_PLUGIN_ROOT", &harness.new_root);
+        }
+        let said = said(&mut command);
+        assert_eq!(harness.installed_version(), "2.0.0");
+        for (name, version) in [
+            ("project-moves", "2.0.0"),
+            ("local-it's local", "2.0.0"),
+            ("project-refuses", "1.0.0"),
+            ("project-gone", "1.0.0"),
+            ("managed-moves", "1.0.0"),
+        ] {
+            assert_eq!(harness.other_version(None, name), version, "{name}");
+        }
+        assert!(said.contains("LARCH_RESTART_REQUIRED=true"), "{said}");
+        assert_eq!(said.contains("LARCH_NEW_VERSION_INSTALLED=true"), !current);
+        assert!(said.contains(&format!("project scope, {}: 1.0.0 -> 2.0.0", moves.display())));
+        let warned = warnings(&said);
+        let warned_of = |parts: &[&str]| {
+            warned.iter().any(|line| parts.iter().all(|part| line.contains(part)))
+        };
+        let update = "env -u CLAUDE_CONFIG_DIR -u CLAUDE_CODE_PLUGIN_CACHE_DIR claude plugin update larch@larch-local --scope project";
+        assert!(warned_of(&["refuses: claude plugin update larch@larch-local failed", "Repair: cd ", update]), "{said}");
+        assert!(warned_of(&["gone: its directory is not there", "Once the directory is back: cd ", update]), "{said}");
+        assert!(warned_of(&["managed scope", "larch doesn't change an install of this scope"]), "{said}");
+        assert!(warned_of(&["settings.json names another source"]), "{said}");
+        assert!(warned_of(&["settings.local.json could not be checked"]), "{said}");
+        assert_eq!(warned.len(), 5, "{said}");
+        assert!(said.trim_end().ends_with(warned.last().expect("a warning")), "{said}");
+        assert_eq!(fs::read_to_string(&settings).expect("settings"), old);
+        assert!(!gone.exists());
+        let log = fs::read_to_string(&harness.log).expect("log");
+        assert_eq!(log.matches("--preflight-release 2.0.0").count(), 1, "{log}");
+    }
+}
+
+/// An upgrade that has nothing to do for the user scope proves the release
+/// before it moves another install to it.
+#[test]
+fn no_other_install_moves_to_an_unproven_release() {
+    for flag in ["fail_preflight", "skip_pin_proof"] {
+        let harness = Harness::new();
+        harness.set_installed("2.0.0");
+        harness.flag(flag);
+        let project = harness.project("project");
+        harness.other(None, "project", "project", &project.to_string_lossy());
+        let said = said(harness.command().env("CLAUDE_PLUGIN_ROOT", &harness.new_root));
+        assert_eq!(harness.other_version(None, "project"), "1.0.0");
+        assert!(!said.contains("LARCH_RESTART_REQUIRED=true"), "{said}");
+        assert_eq!(warnings(&said).len(), 1, "{said}");
+        assert!(warnings(&said)[0].contains("preflight"), "{said}");
+    }
+}
+
+/// An update that the list no longer proves still needs a restart, and is named.
+#[test]
+fn a_list_that_fails_after_the_updates_hides_none_of_them() {
+    let harness = Harness::new();
+    harness.set_installed("2.0.0");
+    harness.flag("fail_list_after_update");
+    let home = fs::canonicalize(&harness.home).expect("physical");
+    let refuses = harness.project("refuses");
+    fs::write(refuses.join("refuse"), "").expect("refuse");
+    for directory in [&home, &refuses] {
+        let name = directory.file_name().expect("name").to_string_lossy();
+        harness.other(None, &name, "project", &directory.to_string_lossy());
+    }
+    let said = said(harness.command().env("CLAUDE_PLUGIN_ROOT", &harness.new_root));
+    assert!(said.contains("LARCH_RESTART_REQUIRED=true"), "{said}");
+    for part in [
+        "home, but the list can't be read to prove it",
+        "larch was at 1.0.0 for project scope",
+        "larch is installed a second time",
+    ] {
+        assert!(warnings(&said).iter().any(|line| line.contains(part)), "{part}: {said}");
+    }
+}
+
+/// A row that is gone after its update is no success, and a foreign
+/// marketplace's release isn't run, also where nothing has to move.
+#[test]
+fn a_lost_install_and_a_foreign_marketplace_are_named() {
+    let harness = Harness::new();
+    harness.set_installed("2.0.0");
+    let lost = harness.project("lost");
+    fs::write(lost.join("vanish"), "").expect("vanish");
+    harness.other(None, "lost", "project", &lost.to_string_lossy());
+    let own = harness.home.join("own");
+    let root = own.join("plugins/cache/larch-local/larch/2.0.0");
+    install_root(&root, "2.0.0", &harness.state, &harness.registry, &harness.log);
+    fs::remove_file(root.join("bin/larch")).expect("not yet there");
+    fs::write(own.join("plugins/installed_plugins.json"), "{}").expect("registry");
+    fs::write(own.join("legacy"), "").expect("legacy");
+    fs::write(own.join("forget"), "").expect("forget");
+    harness.other(Some(&own), "user", "user", "-");
+    let row = own.join("others/user");
+    let current = fs::read_to_string(&row).expect("row").replace("1.0.0", "2.0.0");
+    fs::write(&row, current).expect("current");
+    let mut command = harness.command();
+    command
+        .env("CLAUDE_PLUGIN_ROOT", &harness.new_root)
+        .env("CLAUDE_CONFIG_DIR", &own);
+    let said = said(&mut command);
+    let warned = warnings(&said);
+    assert_eq!(warned.len(), 3, "{said}");
+    assert!(warned[0].contains("no longer in the plugin list for project scope"), "{said}");
+    assert!(warned[0].contains("plugin update larch@larch-local failed"), "{said}");
+    assert!(warned[0].contains("claude plugin install larch@larch-local --scope project"), "{said}");
+    assert!(!warned[0].contains("plugin uninstall"), "{said}");
+    assert!(warned[1].contains("was left as it is in the plugin registry of "), "{said}");
+    // No command against that marketplace, also for a row that is gone.
+    assert!(warned[2].contains("no longer in the plugin list for user scope"), "{said}");
+    assert!(!warned[2].contains("plugin install"), "{said}");
+    assert!(!root.join("bin/larch").exists(), "{said}");
+}
+
+/// An account's own registry is named also when the list can't prove its update.
+/// A row that turns unreadable isn't taken for a removal, and a pipe in place of
+/// a registry isn't waited for.
+#[test]
+fn a_registry_that_fails_after_its_update_is_not_taken_for_empty() {
+    for flag in ["fail_list_after_update", "damage_rows_after_update"] {
+        let harness = Harness::new();
+        harness.set_installed("2.0.0");
+        harness.flag(flag);
+        let own = harness.home.join("own");
+        let root = own.join("plugins/cache/larch-local/larch/2.0.0");
+        install_root(&root, "2.0.0", &harness.state, &harness.registry, &harness.log);
+        fs::remove_file(root.join("bin/larch")).expect("not yet there");
+        fs::write(own.join("plugins/installed_plugins.json"), "{}").expect("registry");
+        harness.other(Some(&own), "user", "user", "-");
+        let pipe = harness.home.join("pipe");
+        fs::create_dir_all(pipe.join("plugins")).expect("plugins");
+        let made = std::process::Command::new("/usr/bin/mkfifo") // lint-subprocess-via-runner: ok test-only pipe
+            .arg(pipe.join("plugins/installed_plugins.json"))
+            .status();
+        assert!(made.expect("mkfifo").success());
+        let directory = harness.home.join(".config/larch");
+        fs::create_dir_all(&directory).expect("directory");
+        fs::write(
+            directory.join("larch.toml"),
+            "[accounts.own]\nclaude = \"~/own\"\n[accounts.pipe]\nclaude = \"~/pipe\"\n",
+        )
+        .expect("accounts");
+        let said = said(harness.command().env("CLAUDE_PLUGIN_ROOT", &harness.new_root));
+        assert!(said.contains("LARCH_RESTART_REQUIRED=true"), "{flag}: {said}");
+        assert!(!said.contains("plugin install larch"), "{flag}: {said}");
+        let warned = warnings(&said);
+        assert!(warned.iter().any(|line| line.contains("not a regular file")), "{flag}: {said}");
+        assert!(warned.iter().any(|line| line.contains("bin/larch, was not found")), "{flag}: {said}");
+        assert_eq!(warned.len(), 4, "{said}");
+        if flag == "damage_rows_after_update" {
+            let named = "not readable in the plugin list";
+            assert!(warned.iter().any(|line| line.contains(named)), "{said}");
+        }
+    }
+}
+
+/// #10229: the entry moves like any other, and its repair is named until it is
+/// gone. Another directory's entry is never named so.
+#[test]
+fn an_install_for_the_home_directory_is_named_with_its_repair() {
+    let harness = Harness::new();
+    let home = fs::canonicalize(&harness.home).expect("physical");
+    harness.other(None, "home", "project", &home.to_string_lossy());
+    let project = harness.project("project");
+    harness.other(None, "project", "project", &project.to_string_lossy());
+    let said = said(&mut harness.command());
+    let claude = "env -u CLAUDE_CONFIG_DIR -u CLAUDE_CODE_PLUGIN_CACHE_DIR claude plugin";
+    let repair = format!("Repair: cd ~ && {claude} uninstall larch@larch-local --scope project && {claude} enable larch@larch-local --scope user");
+    assert_eq!(said.matches(&repair).count(), 1, "{said}");
+    assert_eq!(warnings(&said).len(), 1, "{said}");
+    assert_eq!(harness.other_version(None, "home"), "2.0.0");
+}
+
+/// Nothing is run in the cache of that registry, whatever is in it.
+#[test]
+fn the_registry_of_another_account_is_upgraded_and_nothing_in_it_is_run() {
+    for (state, warned) in [
+        ("whole", ""),
+        ("no-executable", "larch's executable, bin/larch, was not found"),
+        ("linked-executable", "larch's executable, bin/larch, was not found"),
+        ("fail-late", "larch's executable, bin/larch, was not found"),
+        ("unmoved", "the update did not move it"),
+        ("legacy", "its marketplace larch-local is not https://"),
+    ] {
+        let harness = Harness::new();
+        let own = harness.home.join("own");
+        let root = own.join("plugins/cache/larch-local/larch/2.0.0");
+        let ran = own.join("ran");
+        install_root(&root, "2.0.0", &harness.state, &harness.registry, &ran);
+        fs::write(own.join("plugins/installed_plugins.json"), "{}").expect("registry");
+        match state {
+            // The update of "fail-late" moves it and fails all the same, that of
+            // "unmoved" succeeds and leaves it.
+            "no-executable" | "fail-late" | "unmoved" => {
+                fs::remove_file(root.join("bin/larch")).expect("not yet there");
+            }
+            "linked-executable" => {
+                let elsewhere = own.join("elsewhere");
+                fs::rename(root.join("bin/larch"), &elsewhere).expect("moved");
+                std::os::unix::fs::symlink(&elsewhere, root.join("bin/larch")).expect("link");
+            }
+            "legacy" => fs::write(own.join("legacy"), "").expect("legacy"),
+            _ => {}
+        }
+        // One without a registry, one that shares the default account's whole
+        // directory, and one that shares the registry's file alone.
+        let [shared, linked] = ["shared", "linked"].map(|name| harness.home.join(name));
+        fs::create_dir_all(&shared).expect("shared");
+        fs::create_dir_all(linked.join("plugins")).expect("linked");
+        std::os::unix::fs::symlink(harness.home.join(".claude/plugins"), shared.join("plugins"))
+            .expect("link");
+        std::os::unix::fs::symlink(&harness.registry, linked.join("plugins/installed_plugins.json"))
+            .expect("link");
+        let directory = harness.home.join(".config/larch");
+        fs::create_dir_all(&directory).expect("directory");
+        let accounts = ["own", "shared", "linked", "without"]
+            .map(|label| format!("[accounts.{label}]\nclaude = \"~/{label}\"\n"));
+        fs::write(directory.join("larch.toml"), accounts.concat()).expect("accounts");
+        harness.other(Some(&own), "user", "user", "-");
+        let project = harness.project("project");
+        harness.other(Some(&own), "project", "project", &project.to_string_lossy());
+        for directory in [&own, &project] {
+            fs::write(directory.join(state), "").expect("what the update does");
+        }
+        let mut command = harness.command();
+        // Current for the user, so the fake keeps a registry linked to.
+        harness.set_installed("2.0.0");
+        command
+            .env("CLAUDE_PLUGIN_ROOT", &harness.new_root)
+            .env("CLAUDE_CODE_PLUGIN_CACHE_DIR", "/elsewhere");
+        let said = said(&mut command);
+        let warned_of = warnings(&said);
+        let (failed, others): (Vec<&str>, Vec<_>) =
+            warned_of.iter().partition(|line| line.contains("although this went wrong"));
+        assert_eq!(failed.len(), if state == "fail-late" { 2 } else { 0 }, "{state}: {said}");
+        assert_eq!(others.is_empty(), warned.is_empty(), "{state}: {said}");
+        assert!(others.iter().all(|line| line.contains(warned)), "{state}: {said}");
+        // The docs use the directory named here as the root of the bootstrap.
+        let named = format!("in the release directory {}. Until", root.display());
+        let is_named = others.iter().any(|line| line.contains(&named));
+        assert_eq!(is_named, warned.contains("bin/larch"), "{state}: {said}");
+        assert!(said.contains("user scope, in the plugin registry of "), "{said}");
+        let stays = ["legacy", "unmoved"].contains(&state);
+        let version = if stays { "1.0.0" } else { "2.0.0" };
+        for name in ["user", "project"] {
+            assert_eq!(harness.other_version(Some(&own), name), version, "{state}");
+        }
+        assert_eq!(root.join("bin/larch").exists(), ["whole", "legacy", "linked-executable"].contains(&state), "{state}");
+        let log = fs::read_to_string(&harness.log).expect("log");
+        assert!(!ran.exists(), "{state}: {said}");
+        assert!(!log.contains("claude with another cache"), "{log}");
+        for other in ["shared", "linked", "without"] {
+            assert!(!log.contains(&format!("claude under {}", harness.home.join(other).display())));
+        }
+    }
+}
+
+/// The rollback check compares the registry, so nothing else moves before the
+/// user-scope result is final.
+#[test]
+fn a_failed_upgrade_leaves_every_other_install() {
+    let harness = Harness::new();
+    harness.flag("fail_bootstrap_2.0.0");
+    let project = harness.project("project");
+    harness.other(None, "project", "project", &project.to_string_lossy());
+    harness.command().args(["upgrade-larch", "run"]).assert().failure();
+    assert_eq!(harness.installed_version(), "1.0.0");
+    assert_eq!(harness.other_version(None, "project"), "1.0.0");
+    let log = fs::read_to_string(&harness.log).expect("log");
+    assert!(!log.contains("--scope"), "{log}");
+}
+
+/// A launcher edited otherwise is named, and stops nothing.
+#[test]
+fn an_upgrade_has_existing_launchers_refuse_the_home_directory() {
+    let harness = Harness::new();
+    let launchers = harness.home.join(".local/bin");
+    fs::create_dir_all(&launchers).expect("directory");
+    let edited = format!("{EARLIER_LAUNCHER}# mine\n");
+    fs::write(launchers.join("claude-own"), EARLIER_LAUNCHER).expect("launcher");
+    fs::write(launchers.join("claude-edited"), &edited).expect("launcher");
+    let said = said(&mut harness.command());
+    assert!(said.contains("~/.local/bin/claude-own was updated"), "{said}");
+    assert!(warnings(&said)[0].contains("~/.local/bin/claude-edited may still start"), "{said}");
+    let read = |name: &str| fs::read_to_string(launchers.join(name)).expect("launcher");
+    assert!(read("claude-own").contains("[ . -ef \"$HOME\" ]"));
+    assert_eq!(read("claude-edited"), edited);
+}
+
+/// As larch 61.3.0 wrote it.
+pub const EARLIER_LAUNCHER: &str = r#"#!/bin/sh
+# Written by larch. Change accounts with larch-accounts.
+unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN ANTHROPIC_AWS_API_KEY ANTHROPIC_BASE_URL CLAUDE_CODE_OAUTH_REFRESH_TOKEN CLAUDE_CODE_OAUTH_TOKEN CLAUDE_CODE_USE_ANTHROPIC_AWS CLAUDE_CODE_USE_BEDROCK CLAUDE_CODE_USE_FOUNDRY CLAUDE_CODE_USE_VERTEX CLAUDE_CONFIG_DIR CODEX_ACCESS_TOKEN CODEX_API_KEY CODEX_HOME CURSOR_API_ENDPOINT CURSOR_API_KEY CURSOR_API_KEY_FILE CURSOR_AUTH_TOKEN CURSOR_AUTH_TOKEN_FILE GROK_BUILD_API_KEY LARCH_ACCOUNT LARCH_ACCOUNTS_DOCUMENT OPENAI_API_KEY OPENAI_BASE_URL
+export CLAUDE_CONFIG_DIR='/u/own'
+export CLAUDE_CODE_PLUGIN_CACHE_DIR="$HOME/.claude/plugins"
+exec claude "$@"
+"#;
 
 fn install_root(root: &Path, version: &str, state: &Path, registry: &Path, log: &Path) {
     fs::create_dir_all(root.join(".claude-plugin")).expect("manifest dir");
@@ -992,6 +1358,45 @@ fn claude_script(
         r#"#!/bin/sh
 printf 'claude %s\n' "$*" >> '{log}'
 [ -z "$CLAUDE_CONFIG_DIR" ] || echo "claude under $CLAUDE_CONFIG_DIR" >> '{log}'
+rows='{state}/others'
+[ -z "$CLAUDE_CONFIG_DIR" ] || rows="$CLAUDE_CONFIG_DIR/others"
+[ -z "$CLAUDE_CODE_PLUGIN_CACHE_DIR" ] || echo 'claude with another cache' >> '{log}'
+if [ "$*" = 'plugin list --json' ] && [ -f '{state}/fail_list_after_update' ] && [ -f '{state}/updated' ]; then exit 1; fi
+others=''
+for row in "$rows"/*; do
+  [ -f "$row" ] || continue
+  {{ read -r scope; read -r directory; read -r version; }} < "$row"
+  if [ "$*" = "plugin update larch@larch-local --scope $scope" ]; then
+    here="$(pwd -P)"
+    [ "$scope" != user ] || directory="$(cd "$CLAUDE_CONFIG_DIR" && pwd -P)"
+    if [ "$here" = "$directory" ] && {{ [ -z "$CLAUDE_CONFIG_DIR" ] || [ -f "$CLAUDE_CONFIG_DIR/refreshed" ]; }}; then
+      [ ! -e "$directory/refuse" ] || exit 1
+      [ ! -e "$directory/vanish" ] || {{ rm "$row"; exit 1; }}
+      : > '{state}/updated'
+      [ ! -e "$directory/unmoved" ] || exit 0
+      printf '%s\n%s\n2.0.0\n' "$scope" "$directory" > "$row"
+      [ ! -e "$directory/fail-late" ] || exit 1
+    fi
+  fi
+  if [ "$version" = 2.0.0 ]; then root='{new_root}'; else root='{old_root}'; fi
+  [ -z "$CLAUDE_CONFIG_DIR" ] || root="$CLAUDE_CONFIG_DIR/plugins/cache/larch-local/larch/$version"
+  [ ! -f '{state}/damage_rows_after_update' ] || [ ! -f '{state}/updated' ] || root='x","projectPath":7,"y":"'
+  project=",\"projectPath\":\"$directory\""
+  [ "$scope" != user ] || project=''
+  others="$others,{{\"id\":\"larch@larch-local\",\"version\":\"$version\",\"scope\":\"$scope\",\"installPath\":\"$root\"$project}}"
+done
+if [ -n "$CLAUDE_CONFIG_DIR" ]; then
+  case "$*" in
+    'plugin list --json')
+      printf '[%s]\n' "${{others#,}}"
+      [ ! -e "$CLAUDE_CONFIG_DIR/forget" ] || rm "$rows"/* ;;
+    'plugin marketplace update larch-local') : > "$CLAUDE_CONFIG_DIR/refreshed" ;;
+    'plugin marketplace list --json')
+      [ -f "$CLAUDE_CONFIG_DIR/legacy" ] && url=legacy || url='{source}'
+      printf '[{{"name":"larch-local","source":"url","url":"%s"}}]\n' "$url" ;;
+  esac
+  exit 0
+fi
 installed="$(/usr/bin/sed -n 's/.*"version":"\([^"]*\)".*/\1/p' '{registry}' 2>/dev/null)"
 case "$*" in
   'plugin list --json')
@@ -1006,6 +1411,7 @@ case "$*" in
     if [ -f '{state}/user_scope_conflict' ]; then
       entries="$entries,{{\"id\":\"larch@larch-local\",\"version\":\"9.9.9\"$scope_user,\"installPath\":\"$root/conflict\"}}"
     fi
+    [ ! -f '{state}/foreign_row' ] || entries="$entries,{{\"id\":\"other@market\",\"projectPath\":7,\"version\":7,\"installPath\":7,\"scope\":7}}"
     if [ -f '{state}/project_scope_pin' ]; then
       entries="$entries,{{\"id\":\"larch@larch-local\",\"version\":\"1.0.0\",\"scope\":\"project\",\"installPath\":\"{old_root}\",\"projectPath\":\"{state}/other-clone\"}}"
     fi
@@ -1015,7 +1421,7 @@ case "$*" in
     if [ -f '{state}/project_scope_pin_unscoped' ]; then
       entries="$entries,{{\"id\":\"larch@larch-local\",\"version\":\"1.0.0\",\"installPath\":\"{old_root}\",\"projectPath\":\"{state}/other-clone\"}}"
     fi
-    printf '[%s]\n' "$entries"
+    printf '[%s]\n' "$entries$others"
     ;;
   'plugin marketplace list --json')
     if [ "$(/bin/cat '{state}/marketplace')" = remote ]; then

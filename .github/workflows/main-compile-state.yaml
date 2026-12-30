@@ -1,0 +1,142 @@
+name: Main compile state
+
+# Compiling larch's own crates is the longest part of a pull request's CI. rustc can
+# start from what it remembers of an earlier build, so this saves that for main.
+# Not in `Main cache publication`, where a newer merge cancels the run: merges can
+# come faster than a build is done, and then nothing would ever be saved.
+on:
+  push:
+    branches:
+      - main
+    # What makes a state old. After any other merge the last one still serves:
+    # rustc sees a changed file that a crate embeds, and compiles what uses it.
+    paths:
+      - "crates/**"
+      - Cargo.toml
+      - Cargo.lock
+      - build.rs
+      - rust-toolchain.toml
+      - ".cargo/**"
+      - .github/actions/main-cache-keys/**
+      - .github/actions/rust-coverage/**
+      - .github/workflows/main-compile-state.yaml
+      - .github/workflows/rust-coverage-build.yaml
+  workflow_dispatch:
+
+# A running one is finished, and the newest merge replaces a waiting one.
+concurrency:
+  group: main-compile-state
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  state:
+    name: main-compile-state ${{ matrix.programs }}
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        programs: [unit, integration, other]
+    env:
+      FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+      SEGMENT_DOWNLOAD_TIMEOUT_MINS: "2"
+      CARGO_NEXTEST_VERSION: "0.9.137"
+      CARGO_NEXTEST_ARCHIVE_SHA256: "38fd6275e111b200bbbed1bd2ae91cbb0d7edd28504879875cff2b3d96f3f311"
+      CARGO_NEXTEST_BINARY_SHA256: "9c05bd3c7c5da1286b193873f12b37db386485fa483d8fa0554e68a53d9df550"
+      CARGO_LLVM_COV_VERSION: "0.8.7"
+      CARGO_LLVM_COV_ARCHIVE_SHA256: "9a75fe29538d3800b3da57f6f6efb64cba5c720a257bf0cb8b51f39d495a9168"
+      CARGO_LLVM_COV_BINARY_SHA256: "8bff2fb8e14655f92d50afe7873945c6e46981505f3f3469683bf11da1ff8042"
+      RUST_COVERAGE_MIN_LINES: "88.000"
+      RUST_COVERAGE_IGNORE_REGEX: '(^|/)(crates/larch-test-support|tests|fixtures)(/|$)|/build\.rs$'
+      CARGO_INCREMENTAL: "1"
+      COVERAGE_PUBLISH_STATE: "true"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_PROFILE_TEST_OPT_LEVEL: "0"
+      NEXTEST_TEST_THREADS: "16"
+      COVERAGE_PROFILE_BENCHMARK: "false"
+      COVERAGE_PROFILE_SAMPLE: "1"
+      RUST_COVERAGE_PHASE_MODE: sequential
+      RUST_COVERAGE_EXECUTION_ROLE: programs
+      COVERAGE_PROGRAMS: ${{ matrix.programs }}
+      COVERAGE_LCOV_ARTIFACT_SUFFIX: -state${{ matrix.programs }}
+      COVERAGE_TIMING_ARTIFACT_SUFFIX: -opt0-sample1-state${{ matrix.programs }}
+      COVERAGE_RUN_BOOTSTRAP_INTEGRATION: "false"
+      COVERAGE_TARGET_CACHE_ENABLED: "true"
+      COVERAGE_TARGET_CACHE_SCHEMA: "v3"
+      COVERAGE_TARGET_CACHE_KEY_PREFIX: "coverage-target-deps"
+      COVERAGE_TARGET_CACHE_PUBLICATION: "main-cache-candidate"
+      COVERAGE_TARGET_CACHE_MAX_BYTES: "2000000000"
+      RUST_COVERAGE_TARGET_TRIPLE: "x86_64-unknown-linux-gnu"
+      RUST_COVERAGE_FEATURE_MODE: "all-features"
+      RUST_COVERAGE_LINKER: "runner-default"
+    steps:
+      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            /*
+            !/larch-logs/
+          sparse-checkout-cone-mode: false
+      - name: Start Rust coverage job timing
+        run: |
+          set -euo pipefail
+          printf 'COVERAGE_JOB_TIMING_STARTED=%s\n' "$(date +%s)" >> "$GITHUB_ENV"
+      - id: main-cache-keys
+        uses: ./.github/actions/main-cache-keys
+      # GitHub drops the caches that were not read for the longest time.
+      - name: Name the compile state of this commit
+        id: state
+        env:
+          PREFIX: ${{ steps.main-cache-keys.outputs.compile-state }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF" = refs/heads/main
+          printf 'key=%s%s-%s\n' "$PREFIX" "$COVERAGE_PROGRAMS" "$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+      - name: Look for the compile state of this commit
+        id: saved
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ~/.cache/larch-compile-state
+          key: ${{ steps.state.outputs.key }}
+          lookup-only: true
+      # Without a state pull requests only compile longer, so a red build is no
+      # red run of main. `CI` compiles the same code and says what is wrong.
+      - id: build
+        uses: ./.github/actions/rust-coverage
+        if: steps.saved.outputs.cache-hit != 'true'
+        # Below the job's limit, which would turn the run red.
+        timeout-minutes: 15
+        continue-on-error: true
+        env:
+          CARGO_INPUTS_CACHE_KEY: ${{ steps.main-cache-keys.outputs.cargo-inputs }}
+          CARGO_LLVM_COV_CACHE_KEY: ${{ steps.main-cache-keys.outputs.cargo-llvm-cov }}
+          CARGO_NEXTEST_CACHE_KEY: ${{ steps.main-cache-keys.outputs.cargo-nextest }}
+          COVERAGE_TARGET_CACHE_KEY: ${{ steps.main-cache-keys.outputs.coverage-target }}
+          COVERAGE_TARGET_CACHE_FALLBACK_KEY: ${{ steps.main-cache-keys.outputs.coverage-target-fallback }}
+          RUST_POLICY_INPUTS_SHA256: ${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/**/Cargo.toml', 'rust-toolchain.toml', 'build.rs', 'crates/**/*.rs', '.cargo/**') }}
+      - name: Save the compile state of main
+        if: github.ref == 'refs/heads/main' && steps.build.outcome == 'success'
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ~/.cache/larch-compile-state
+          key: ${{ steps.state.outputs.key }}
+      # The save step is green even when the cache takes nothing, such as when the
+      # storage is full and the cache can only be read.
+      - name: Look for the saved compile state
+        id: check
+        if: steps.saved.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ~/.cache/larch-compile-state
+          key: ${{ steps.state.outputs.key }}
+          lookup-only: true
+      - name: Say that no compile state was saved
+        if: steps.saved.outputs.cache-hit != 'true' && steps.check.outputs.cache-hit != 'true'
+        env:
+          BUILD: ${{ steps.build.outcome }}
+        run: printf '::warning::no compile state of the %s test programs was saved (build %s)\n' "$COVERAGE_PROGRAMS" "$BUILD"

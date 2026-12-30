@@ -1503,9 +1503,11 @@ twice.
 A protocol-2 landing first recovers its project (#9774). Holding the project's
 landing lock, and before it trusts or changes anything there, it restores each
 state file of that host and numeric project id not marked restored, and of no
-other project. It writes only after the recorded MR's path is shown to belong
-to that host and id still, since a renamed project's old path can be given to
-another one. A state
+other project. It reads and writes the settings and auto-merges and posts its
+notes by that id, wherever the project was moved, and never by its path, which
+can be given to another one (#10222). A project that can't be read by its id has
+nothing written, and neither has one that a state file of another name records.
+A state
 directory, lock or state file it can't read, or a live process that holds the
 approvals lock, ends the landing with nothing changed; only a state directory
 that was never made counts as clean. An approvals lock is abandoned when its

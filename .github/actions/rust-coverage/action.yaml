@@ -495,6 +495,13 @@ runs:
           unset CARGO_LLVM_COV_SHOW_ENV &&
           cargo nextest run "${selection[@]}" --all-features --locked \
             --target-dir "$coverage_target_dir" --no-run &&
+          if [ "${COVERAGE_PUBLISH_STATE:-false}" = true ]; then
+            # Not Cargo's fingerprints: with them Cargo could take an old program
+            # for a new one. rustc compares what it reads by content.
+            mkdir -p "$HOME/.cache/larch-compile-state" &&
+            mv "$coverage_target_dir/debug/incremental" "$HOME/.cache/larch-compile-state/"
+            exit
+          fi &&
           programs="$RUNNER_TEMP/rust-test-programs" &&
           mkdir "$programs" &&
           cargo nextest archive "${selection[@]}" --all-features --locked \
@@ -672,7 +679,7 @@ runs:
           fi
         done
     - name: Upload the Rust test programs
-      if: success() && env.RUST_COVERAGE_EXECUTION_ROLE == 'programs'
+      if: success() && env.RUST_COVERAGE_EXECUTION_ROLE == 'programs' && env.COVERAGE_PUBLISH_STATE != 'true'
       uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
       with:
         name: rust-test-programs-${{ env.COVERAGE_PROGRAMS }}

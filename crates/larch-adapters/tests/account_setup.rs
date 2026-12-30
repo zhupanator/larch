@@ -2,7 +2,7 @@
 #![cfg(unix)]
 
 use larch_adapters::{
-    account_files::INSTALLED_ROOT,
+    account_files::{INSTALLED_ROOT, launchers_to_refresh, refresh_launchers},
     account_health::{AccountReport, inspect_vendors},
     account_leftovers::LoginRecord,
     account_login::{ActionUnderWay, LoginFailure, OperatorPort},
@@ -19,6 +19,7 @@ use larch_core::{
     },
 };
 use larch_test_support::{Invented, run_to_limit, run_with_time_while};
+use sha2::{Digest as _, Sha256};
 use std::{
     ffi::OsString,
     fs, io,
@@ -770,6 +771,139 @@ fn the_launchers_start_the_account_and_the_installed_larch() {
         "#!/bin/sh\n[ \"$*\" != 'plugin list --json' ] || { cat \"$HOME/list.json\"; exit 1; }\n",
     );
     refused("claude plugin list failed");
+}
+
+/// #10229: Claude Code counts the default account's settings as a project's
+/// there, so nothing of an account with its own configuration starts.
+#[test]
+fn an_account_with_its_own_configuration_does_not_start_in_the_home_directory() {
+    let world = set_up(Interface::Terminal);
+    world.script("bin/claude", "#!/bin/sh\necho \"started $*\"\n");
+    let linked = world.home.join("linked");
+    symlink(&world.home, &linked).expect("link");
+    let elsewhere = tempfile::tempdir().expect("another folder");
+    let below = world.home.join("below");
+    fs::create_dir_all(&below).expect("folder");
+    let start = |label: &str, home: &Path, directory: &Path, arguments: &[&str]| {
+        let launcher = world.home.join(format!(".local/bin/claude-{label}"));
+        let output = Command::new(launcher) // lint-subprocess-via-runner: ok test-only launcher to run
+            .args(arguments)
+            .current_dir(directory)
+            .env_clear()
+            .env("HOME", home)
+            .env("PATH", format!("{}:/usr/bin:/bin", world.home.join("bin").display()))
+            .output()
+            .expect("run");
+        let said = String::from_utf8([output.stdout, output.stderr].concat()).expect("text");
+        (output.status.success(), said)
+    };
+    let real = world.home.as_path();
+    for arguments in [&[][..], &["-p", "a b"], &["plugin", "disable", "x"]] {
+        let started = (true, format!("started {}\n", arguments.join(" ")));
+        for (home, directory) in [(real, real), (linked.as_path(), real), (real, linked.as_path())] {
+            let (success, said) = start("corporate", home, directory, arguments);
+            assert!(!success && !said.contains("started"), "{said}");
+            assert!(said.contains("doesn't start in your home directory"), "{said}");
+            assert!(said.contains("Start it in another folder"), "{said}");
+            assert_eq!(start("private", home, directory, arguments), started);
+        }
+        for directory in [below.as_path(), elsewhere.path()] {
+            assert_eq!(start("corporate", real, directory, arguments), started);
+        }
+    }
+}
+
+/// An upgrade puts the refusal into what an earlier larch wrote, in place of the
+/// edit made by hand until then. It needs neither the accounts nor the record.
+#[test]
+fn existing_launchers_get_the_refusal_and_nothing_else() {
+    let world = set_up(Interface::Terminal);
+    let (corporate, private) = (".local/bin/claude-corporate", ".local/bin/claude-private");
+    let [set_up, default] = [corporate, private].map(|name| world.read(name));
+    // The whole of what 61.3.0 wrote, with the edit made by hand. It stays as
+    // it is, whatever larch writes later.
+    let marked = r#"#!/bin/sh
+# Written by larch. Change accounts with larch-accounts.
+unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN ANTHROPIC_AWS_API_KEY ANTHROPIC_BASE_URL CLAUDE_CODE_OAUTH_REFRESH_TOKEN CLAUDE_CODE_OAUTH_TOKEN CLAUDE_CODE_USE_ANTHROPIC_AWS CLAUDE_CODE_USE_BEDROCK CLAUDE_CODE_USE_FOUNDRY CLAUDE_CODE_USE_VERTEX CLAUDE_CONFIG_DIR CODEX_ACCESS_TOKEN CODEX_API_KEY CODEX_HOME CURSOR_API_ENDPOINT CURSOR_API_KEY CURSOR_API_KEY_FILE CURSOR_AUTH_TOKEN CURSOR_AUTH_TOKEN_FILE GROK_BUILD_API_KEY LARCH_ACCOUNT LARCH_ACCOUNTS_DOCUMENT OPENAI_API_KEY OPENAI_BASE_URL
+export CLAUDE_CONFIG_DIR='/u/own'
+export CLAUDE_CODE_PLUGIN_CACHE_DIR="$HOME/.claude/plugins"
+# Edited by hand until larch#10229 is fixed: in the home directory, the default
+# account's settings would count as a project's and install larch a second time.
+if [ "$(pwd -P)" = "$(cd "$HOME" && pwd -P)" ]; then
+  set -- --setting-sources user "$@"
+fi
+exec claude "$@"
+"#
+        .replace("/u/own", world.home.join("own").to_str().expect("text"));
+    let refresh = || refresh_launchers(&world.home);
+    assert_eq!(refresh(), Vec::<String>::new());
+    let at = marked.find("# Edited by hand").expect("the edit");
+    let (before, rest) = marked.split_at(at);
+    let last = "exec claude \"$@\"\n";
+    let by_hand = rest.strip_suffix(last).expect("the last line");
+    let refusal = set_up.find("if [ . -ef").expect("the refusal");
+    let refusal = set_up[refusal..].strip_suffix(last).expect("the last line");
+    let written = format!("{before}{refusal}{last}");
+    let record = ".local/state/larch/account-launchers.json";
+    let digest = |text: &str| larch_core::hex_lower(&Sha256::digest(text));
+    let earlier = format!("{before}{last}");
+    let recorded = world.read(record).replace(&digest(&set_up), &digest(&earlier));
+    // A renamed account's launcher keeps the directory it selects.
+    let renamed = ".local/bin/claude-before";
+    for found in [&earlier, &marked] {
+        for name in [corporate, renamed] {
+            world.write(name, found);
+        }
+        // What is allowed of the file stays, and what isn't larch's is skipped.
+        let path = |name: &str| world.home.join(name);
+        fs::set_permissions(path(renamed), fs::Permissions::from_mode(0o700)).expect("mode");
+        world.write(".local/bin/claude-corporate.bak", found);
+        if fs::symlink_metadata(path(".local/bin/claude-link")).is_err() {
+            symlink(path(".local/bin/claude-corporate.bak"), path(".local/bin/claude-link")).expect("link");
+        }
+        fs::rename(world.home.join(".config"), world.home.join("away")).expect("no accounts");
+        fs::remove_file(world.home.join(record)).expect("no record");
+        let named = ["claude-before", "claude-corporate"].map(str::to_owned);
+        assert_eq!(launchers_to_refresh(&world.home), (named.to_vec(), Vec::new()));
+        let notes = refresh();
+        assert!(notes.len() == 2 && notes.iter().all(|note| note.contains(" was updated")), "{notes:?}");
+        for name in [corporate, renamed] {
+            assert_eq!(world.read(name), written);
+        }
+        let mode = fs::metadata(path(renamed)).expect("there").permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+        assert_eq!(&world.read(".local/bin/claude-corporate.bak"), found);
+        assert_eq!(refresh(), Vec::<String>::new());
+        fs::rename(world.home.join("away"), world.home.join(".config")).expect("accounts");
+        world.write(record, &recorded);
+    }
+    assert_eq!(world.read(private), default);
+    // Any other edit stays, wherever the known one is.
+    let edits = [
+        format!("{before}# mine\n{last}"),
+        format!("{by_hand}{before}{last}"),
+        format!("{before}{last}# mine\n"),
+        earlier.replacen("unset ", "unset HOME ", 1),
+        format!("{earlier}{refusal}"),
+    ];
+    for edit in &edits {
+        world.write(renamed, edit);
+        let notes = refresh();
+        assert!(matches!(&notes[..], [note] if note.starts_with("Warning: ~/.local/bin/claude-before ")), "{notes:?}");
+        assert_eq!(&world.read(renamed), edit);
+    }
+    fs::remove_file(world.home.join(renamed)).expect("removed");
+    fs::set_permissions(world.home.join(corporate), fs::Permissions::from_mode(0o200)).expect("mode");
+    // What can't be read isn't known to be larch's.
+    let notes = refresh();
+    assert!(matches!(&notes[..], [note] if note.contains("claude-corporate: ") && !note.contains("delete")), "{notes:?}");
+    assert_eq!(launchers_to_refresh(&world.home).1.len(), 1);
+    fs::set_permissions(world.home.join(corporate), fs::Permissions::from_mode(0o755)).expect("mode");
+    // The launcher is still larch's own, by the record of what it was before.
+    let remove = Begin::Remove { label: "corporate".to_owned() };
+    let started = world.plan(Interface::Terminal, remove).expect("started");
+    world.go_on(Interface::Terminal, started, &[], &[]);
+    assert_eq!(world.read(corporate), "");
 }
 
 /// Codex and Cursor go through what differs in them: the proof of Cursor's

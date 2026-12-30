@@ -13,7 +13,16 @@ pub use std::{
 };
 
 #[cfg(test)]
-pub use tests::{env, stderr, stdin, stdout};
+pub use tests::{env, nested_output, stderr, stdin, stdout};
+
+/// Run `command`, which starts another larch, to its end.
+///
+/// # Errors
+/// The program can't be started.
+#[cfg(not(test))]
+pub fn nested_output(command: &mut std::process::Command) -> std::io::Result<std::process::Output> {
+    command.output() // lint-subprocess-via-runner: ok the caller's typed seam made the command
+}
 #[cfg(test)]
 macro_rules! scoped_print {
     ($($text:tt)*) => { $crate::process_scope::tests::print(&format!($($text)*)) };
@@ -29,6 +38,7 @@ macro_rules! scoped_eprint {
 }
 #[cfg(test)]
 macro_rules! scoped_eprintln {
+    () => { $crate::process_scope::tests::eprint("\n") };
     ($($text:tt)*) => { $crate::process_scope::tests::eprint(&(format!($($text)*) + "\n")) };
 }
 #[cfg(test)]

@@ -3092,7 +3092,7 @@ fn run(
         }
         Domain::CiTiming(Later(command)) => Ok(ci_timing::run(command)),
         Domain::Ci(Later(command)) => Ok(ci_selection::run(command)),
-        Domain::RedMain(Later(command)) => Ok(red_main_commands::run(command)),
+        Domain::RedMain(Later(command)) => Ok(red_main_commands::run(&command)),
         Domain::ArchitecturalAssessment(Later(command)) => Ok(match command {
             ArchitecturalAssessmentCommand::Materialize(arguments) => {
                 architectural_assessment_commands::materialize_command(&arguments.arguments)

@@ -1,5 +1,5 @@
 #[cfg(test)]
-mod enter_tests {
+pub(in crate::red_main) mod enter_tests {
     use super::super::{
         ChangeNow, Entered, Entry, FailedJob, KnownIssue, PushRun, RepairForge, Retry, enter,
     };
@@ -19,7 +19,7 @@ mod enter_tests {
         task::{Context, Poll, Waker},
     };
 
-    fn block_on<F: Future>(future: F) -> F::Output {
+    pub(in crate::red_main) fn block_on<F: Future>(future: F) -> F::Output {
         let mut future = pin!(future);
         let mut context = Context::from_waker(Waker::noop());
         loop {
@@ -33,7 +33,7 @@ mod enter_tests {
     type Job = (&'static str, bool, &'static str);
 
     #[derive(Default)]
-    struct State {
+    pub(in crate::red_main) struct State {
         /// Newest first.
         runs: Vec<PushRun>,
         /// By run and attempt.
@@ -41,7 +41,7 @@ mod enter_tests {
         claim: Option<StoredClaim>,
         writes: u32,
         /// Another session's record, written just before the next write.
-        rival: Option<Claim>,
+        pub(in crate::red_main) rival: Option<Claim>,
         is_reader: bool,
         issues: Vec<(String, KnownIssue)>,
         comments: Vec<(u64, String)>,
@@ -53,7 +53,7 @@ mod enter_tests {
         /// Another session files the same issue just before the next one.
         is_filed_twice: bool,
         logged: Vec<String>,
-        change: Option<ChangeNow>,
+        pub(in crate::red_main) change: Option<ChangeNow>,
         log_reads: usize,
         reads: usize,
     }
@@ -61,18 +61,18 @@ mod enter_tests {
     /// GitHub with one repository. Commits are numbers, and each run contains the
     /// commits up to its own.
     #[derive(Default)]
-    struct Fake(Mutex<State>);
+    pub(in crate::red_main) struct Fake(Mutex<State>);
 
-    fn commit(number: u64) -> String {
+    pub(in crate::red_main) fn commit(number: u64) -> String {
         format!("{number:040}")
     }
 
-    fn done<'a, T: Send + 'a>(value: T) -> RunFuture<'a, T> {
+    pub(in crate::red_main) fn done<'a, T: Send + 'a>(value: T) -> RunFuture<'a, T> {
         Box::pin(std::future::ready(Ok(value)))
     }
 
     impl Fake {
-        fn state<T>(&self, use_it: impl FnOnce(&mut State) -> T) -> T {
+        pub(in crate::red_main) fn state<T>(&self, use_it: impl FnOnce(&mut State) -> T) -> T {
             use_it(&mut self.0.lock().expect("state"))
         }
 
@@ -96,11 +96,11 @@ mod enter_tests {
             });
         }
 
-        fn green(&self, id: u64) {
+        pub(in crate::red_main) fn green(&self, id: u64) {
             self.run(id, 1, "completed", Some("success"));
         }
 
-        fn red(&self, id: u64, test: &'static str) {
+        pub(in crate::red_main) fn red(&self, id: u64, test: &'static str) {
             self.run(id, 1, "completed", Some("failure"));
             self.fail(id, 1, &[("tests", false, test)]);
         }
@@ -109,21 +109,21 @@ mod enter_tests {
             self.state(|state| state.failed.insert((id, attempt), jobs.to_vec()));
         }
 
-        fn claim(&self) -> Option<Claim> {
+        pub(in crate::red_main) fn claim(&self) -> Option<Claim> {
             self.state(|state| state.claim.as_ref().and_then(|own| Claim::parse(&own.text)))
         }
 
-        fn change_claim(&self, change: impl FnOnce(&mut Claim)) {
+        pub(in crate::red_main) fn change_claim(&self, change: impl FnOnce(&mut Claim)) {
             let mut claim = self.claim().expect("a claim");
             change(&mut claim);
             self.state(|state| store(state, &claim));
         }
 
-        fn issues(&self) -> Vec<(String, KnownIssue)> {
+        pub(in crate::red_main) fn issues(&self) -> Vec<(String, KnownIssue)> {
             self.state(|state| state.issues.clone())
         }
 
-        fn enter(&self, me: &Me<'_>) -> Entered {
+        pub(in crate::red_main) fn enter(&self, me: &Me<'_>) -> Entered {
             self.enter_with(me, &mut BTreeSet::new())
         }
 
@@ -295,12 +295,12 @@ mod enter_tests {
         }
     }
 
-    struct Session {
-        token: String,
+    pub(in crate::red_main) struct Session {
+        pub(in crate::red_main) token: String,
         incident: String,
     }
 
-    fn session(name: &str) -> Session {
+    pub(in crate::red_main) fn session(name: &str) -> Session {
         Session {
             token: short_hash(name),
             incident: short_hash(&format!("incident of {name}")),
@@ -308,7 +308,7 @@ mod enter_tests {
     }
 
     impl Session {
-        fn at(&self, now: i64) -> Me<'_> {
+        pub(in crate::red_main) fn at(&self, now: i64) -> Me<'_> {
             Me {
                 token: &self.token,
                 skill: Skill::Implement,
@@ -436,7 +436,6 @@ mod enter_tests {
                 change: Change {
                     number: 7,
                     head: commit(3),
-                    generation: claim.generation,
                 },
             };
         });
@@ -489,7 +488,6 @@ mod enter_tests {
                     change: Change {
                         number: 7,
                         head: commit(3),
-                        generation: claim.generation,
                     },
                     taken: false,
                 };

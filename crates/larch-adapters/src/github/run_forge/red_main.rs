@@ -1,5 +1,7 @@
 //! GitHub for [`larch_core::red_main::enter`] (#10291).
 
+mod landing;
+
 use super::{
     AUTHORIZATION, Conclusion, GitHubRunForge, Method, encode_path_segment, failure, job_entry,
     parts, repository, route, text,
@@ -197,6 +199,14 @@ impl<'a> GitHubRepair<'a> {
         let head = value.pointer("/head/sha").and_then(Value::as_str);
         let is_merged = value.get("merged").and_then(Value::as_bool);
         let commit = value.get("merge_commit_sha").and_then(Value::as_str);
+        // In another branch it repairs nothing here.
+        let base = value.pointer("/base/ref").and_then(Value::as_str);
+        let default = value
+            .pointer("/base/repo/default_branch")
+            .and_then(Value::as_str);
+        if base.is_some() && default.is_some() && base != default {
+            return Ok(ChangeNow::Closed);
+        }
         match (text(&value, "state").as_str(), is_merged, head, commit) {
             ("open", _, Some(head), _) => Ok(ChangeNow::Open {
                 head: head.to_owned(),
@@ -528,6 +538,11 @@ mod tests {
             ),
             (
                 json!({"state": "closed", "merged": false, "head": head, "merge_commit_sha": "m"}),
+                Some(ChangeNow::Closed),
+            ),
+            (
+                json!({"state": "closed", "merged": true, "head": head, "merge_commit_sha": "m",
+                    "base": {"ref": "release", "repo": {"default_branch": "main"}}}),
                 Some(ChangeNow::Closed),
             ),
             (json!({"state": "closed"}), None),

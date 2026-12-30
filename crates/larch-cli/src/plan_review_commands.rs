@@ -1,8 +1,8 @@
 //! Topology anchor: round gated static plus dynamic.
 
+use crate::process_scope::{env, eprintln, print, println};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    env,
     ffi::OsString,
     fs,
     path::{Path, PathBuf},
@@ -11,9 +11,9 @@ use std::{
 };
 
 use clap::Subcommand;
-use larch_adapters::{ensure_directory_chain, validate_design_tmpdir};
+use larch_adapters::ensure_directory_chain;
 use larch_core::{
-    cleanup_cache_sessions_root, emit_kv, redact_secrets_only, redact_sensitive_paths,
+    emit_kv, redact_secrets_only, redact_sensitive_paths,
     review::{
         PLAN_REVIEW_SLOTS_MANIFEST, VoterOutputBinding, VoterPathsFilePolicy, VoterRowLayout,
         VoterSlotPolicy, VoterSlotState, voter_states_from_bindings, voter_status_rows,
@@ -1579,14 +1579,7 @@ fn parse_integer(value: &str, option: &str) -> Result<i64, String> {
 }
 
 fn validated_design_tmpdir(candidate: &str, create: bool) -> Result<PathBuf, String> {
-    validate_design_tmpdir(
-        candidate,
-        env::var_os("TMPDIR").as_deref(),
-        &cleanup_cache_sessions_root(
-            env::var_os("XDG_CACHE_HOME").as_deref(),
-            env::var_os("HOME").as_deref(),
-        ),
-    )?;
+    crate::design_terminal_commands::allowed_design_tmpdir(candidate)?;
     let path = PathBuf::from(candidate);
     if path.symlink_metadata().is_ok_and(|data| data.is_symlink()) {
         return Err("design-tmpdir: path must not be a symlink".to_owned());
@@ -1692,6 +1685,7 @@ mod loop_implementation {
         clippy::too_many_lines,
     )] // Frozen Python transaction order stays compact enough for #8449's explicit line budget.
 
+    use crate::process_scope::{env, eprintln, print, println, stderr, stdout};
     use crate::{
         argparse_compat::{ParsedCommandLine, missing, parse_required_with_help as parsed, parse_required_with_help_allow_unknown as parsed_known, parse_with_flags, python_repr, usage_error},
         child_process::ensure_owned_process_group,
@@ -1717,7 +1711,7 @@ mod loop_implementation {
     use serde_json::Value;
     use sha2::{Digest as _, Sha256};
     use std::{
-        collections::{BTreeMap, BTreeSet}, env, ffi::OsString, fs,
+        collections::{BTreeMap, BTreeSet}, ffi::OsString, fs,
         io::{self, Write as _}, path::{Path, PathBuf}, process::{Command, ExitCode}, time::{Duration, SystemTime, UNIX_EPOCH},
     };
 
@@ -1798,7 +1792,7 @@ mod loop_implementation {
     fn write_count(root: &Path, count: u64) { let _ = write(root, &root.join("review-round-count.txt"), &format!("{count}\n")); }
     fn completed(root: &Path, both: bool) -> Result<(), String> { let directory=root.join(".completed");if directory.is_symlink()||directory.exists()&&!directory.is_dir(){return Err(format!("refusing invalid completion directory: {}",directory.display()));}fs::create_dir_all(&directory).map_err(|error|format!("failed to create completion directory {}: {error}",directory.display()))?;for name in if both { &["step-3", "step-3.5"][..] } else { &["step-3"][..] } { let path=directory.join(name); if path.is_symlink() || path.exists() && !path.is_file() { return Err(format!("refusing invalid completion marker: {}",path.display())); } touch(&path).map_err(|error|format!("failed to write completion marker {}: {error}",path.display()))?; } Ok(()) }
     fn child_owned(args: Vec<OsString>) -> Result<larch_core::ProcessOutput, String> { run_verified_larch(&args) }
-    fn forward(output: &larch_core::ProcessOutput) { let _ = io::stdout().write_all(output.stdout()); let _ = io::stderr().write_all(output.stderr()); }
+    fn forward(output: &larch_core::ProcessOutput) { let _ = stdout().write_all(output.stdout()); let _ = stderr().write_all(output.stderr()); }
     fn code(output: &larch_core::ProcessOutput) -> i32 { output.status().code().unwrap_or(1) }
     fn kv_text(text: &str) -> BTreeMap<String, String> { let document=KvDocument::parse(text,ParseOptions::legacy()).expect("legacy result envelope parser accepts every text input");let mut out=document.select(DuplicatePolicy::Last);out.remove("");out.retain(|_,value|!value.contains(['\n','\r']));out }
     fn progress_note(root:&Path,text:&str){let mut candidates=vec![env::var("LARCH_RUN_ID").unwrap_or_default()];for name in ["session-env.sh","source-env.sh"]{if let Some(value)=env_rows(&root.join(name)).get("LARCH_RUN_ID"){candidates.push(value.clone());}}let Some(run_id)=candidates.into_iter().find(|value|validate_progress_run_id(value).is_some())else{return;};let Ok(repo)=env::current_dir()else{return;};let _=child_owned(vec!["progress".into(),"note".into(),"--repo-root".into(),repo.into_os_string(),"--run-id".into(),run_id.into(),"--skill".into(),"design".into(),"--step".into(),"3".into(),text.into()]);}
@@ -1935,7 +1929,7 @@ mod loop_implementation {
         let panel=match panel{Ok(value)=>value,Err(error)=>{eprintln!("plan-review round: {error}");input.panel.exit_code=1;materialize_status(root,round,Some(""),true);return finish_round(root,round,run_plan_review_round(round,&input),values,false)}};
         let collect_start=epoch_s_f64();
         input.panel.exit_code=code(&panel);
-        if input.panel.exit_code!=0{let _=io::stderr().write_all(panel.stderr());materialize_status(root,round,Some(""),true);return finish_round(root,round,run_plan_review_round(round,&input),values,false);}
+        if input.panel.exit_code!=0{let _=stderr().write_all(panel.stderr());materialize_status(root,round,Some(""),true);return finish_round(root,round,run_plan_review_round(round,&input),values,false);}
         transcript.push_str(&String::from_utf8_lossy(panel.stdout()));
         let panel_kv=kv_text(&String::from_utf8_lossy(panel.stdout()));
         input.panel.panel_pruned_empty=panel_kv.get("PANEL_PRUNED_EMPTY").map(String::as_str)==Some("true");
@@ -2120,7 +2114,7 @@ mod loop_implementation {
     fn gate_b_start(root:&Path,round_start:u64,end:u64,output:&str)->Option<u64>{let mut latest=None;for line in read(&root.join("timing-ledger.tsv")).lines(){let cols=line.split('\t').collect::<Vec<_>>();if cols.len()<13||cols[0]!="v1"||cols[1]!="vendor"{continue;}if cols[6]=="gate-b-apply"&&Path::new(cols[10]).file_name().and_then(|v|v.to_str())==Some(output){return None;}if cols[6]=="gate-b-apply"{continue;}let Ok(start)=cols[7].parse::<u64>()else{continue;};let Ok(row_end)=cols[8].parse::<u64>()else{continue;};if row_end<=round_start||start>=end{continue;}latest=Some(latest.map_or(row_end,|value:u64|value.max(row_end)));}latest.filter(|value|*value<end)}
     fn write_round_meta(root:&Path,round:u64){let _=child_owned(vec!["progress".into(),"write-design-round-meta".into(),"--round-dir".into(),root.join(format!("plan-review/round-{round}")).into_os_string()]);let start=read(&root.join(format!("plan-review/round-{round}/round-start-s"))).trim().parse::<u64>().ok();if let Some(start)=start.filter(|v|*v>0){let end=now_s();let ledger=root.join("timing-ledger.tsv");let timing_env=[(ChildEnvironment::LarchTimingSkill,OsString::from("design")),(ChildEnvironment::LarchTimingLedger,ledger.clone().into_os_string()),(ChildEnvironment::DesignTmpdir,root.as_os_str().into())];if root.join(format!(".gate-b-postapply-ready-{round}")).is_file(){let output=format!("gate-b-apply-round-{round}.out");if let Some(gate_start)=gate_b_start(root,start,end,&output){let args=vec!["timing".into(),"record-vendor-task".into(),"--ledger".into(),ledger.clone().into_os_string(),"--vendor".into(),"claude".into(),"--task-kind".into(),"gate-b-apply".into(),"--start-s".into(),gate_start.to_string().into(),"--end-s".into(),end.to_string().into(),"--output".into(),output.into(),"--exit-code".into(),"0".into(),"--status".into(),"complete".into()];let _=run_verified_larch_with_environment(&args,&timing_env);}}let args=super::step3_round_timing_arguments(root,round,start,end);let _=run_verified_larch_with_environment(&args,&timing_env);}}
     fn clear_scout(root:&Path){if let Ok(entries)=fs::read_dir(root){for entry in entries.flatten(){let name=entry.file_name().to_string_lossy().into_owned();if name=="scout-plan-manifest.json"||name.starts_with("scout-plan-manifest.json.candidate.")||name.starts_with("scout-plan-manifest.json.filtered."){remove(&entry.path());}}}}
-    fn revise(root:&Path,round:u64,values:&mut BTreeMap<String,String>)->i32{let before=snapshot(root,round);let current=phase(root,round);let ready=root.join(format!(".gate-b-postapply-ready-{round}")).is_file();if before.is_file()&&root.join("plan.txt").is_file()&&fs::read(&before).ok()!=fs::read(root.join("plan.txt")).ok(){if current=="awaiting-post-apply"||ready{return dedup(root,round,values);}if current=="awaiting-revise"{let _=fs::copy(&before,root.join("plan.txt"));}}write_phase(root,round,"awaiting-revise");clear_scout(root);let args=vec!["--design-tmpdir".into(),root.as_os_str().into(),"--plan-file".into(),root.join("plan.txt").into_os_string(),"--findings-file".into(),root.join("accepted-plan-findings.md").into_os_string(),"--feature-file".into(),root.join("feature-description.txt").into_os_string(),"--round-num".into(),round.to_string().into(),"--codex-binary-found".into(),env::var_os("CODEX_BINARY_FOUND").unwrap_or_default(),"--cursor-binary-found".into(),env::var_os("CURSOR_BINARY_FOUND").unwrap_or_default(),"--patch-format".into(),"file-replacement".into()];let(rc,stdout,stderr)=if let Some(path)=env::var_os("RUN_STEP3_REVISE_PLAN_WITH_WATERFALL_SH").map(PathBuf::from).filter(|p|!p.as_os_str().is_empty()){run_override(&path,&args,root)}else{match run_verified_larch_with_timeout(&std::iter::once(OsString::from("plan")).chain(std::iter::once(OsString::from("revise-waterfall"))).chain(args).collect::<Vec<_>>(),Duration::from_mins(15)){Ok(out)=>(code(&out),String::from_utf8_lossy(out.stdout()).into_owned(),String::from_utf8_lossy(out.stderr()).into_owned()),Err(error)=>(1,String::new(),error.to_string())}};let stderr=redact_secrets_only(&stderr);if !stderr.is_empty(){let _=io::stderr().write_all(stderr.as_bytes());if !stderr.ends_with('\n'){eprintln!();}}let status=kv_text(&stdout).get("REVISE_STATUS").cloned().unwrap_or_default();if rc!=0||!matches!(status.as_str(),"ok"|"ok-fallback"){emit_kv("WARN",if status.starts_with("failed-"){"revise waterfall failed all tiers (see revise.env)"}else{"revise waterfall failed before a successful tier (see revise.env)"});write_phase(root,round,"awaiting-apply");return 21;}write_round_meta(root,round);write_phase(root,round,"awaiting-post-apply");dedup(root,round,values)}
+    fn revise(root:&Path,round:u64,values:&mut BTreeMap<String,String>)->i32{let before=snapshot(root,round);let current=phase(root,round);let ready=root.join(format!(".gate-b-postapply-ready-{round}")).is_file();if before.is_file()&&root.join("plan.txt").is_file()&&fs::read(&before).ok()!=fs::read(root.join("plan.txt")).ok(){if current=="awaiting-post-apply"||ready{return dedup(root,round,values);}if current=="awaiting-revise"{let _=fs::copy(&before,root.join("plan.txt"));}}write_phase(root,round,"awaiting-revise");clear_scout(root);let args=vec!["--design-tmpdir".into(),root.as_os_str().into(),"--plan-file".into(),root.join("plan.txt").into_os_string(),"--findings-file".into(),root.join("accepted-plan-findings.md").into_os_string(),"--feature-file".into(),root.join("feature-description.txt").into_os_string(),"--round-num".into(),round.to_string().into(),"--codex-binary-found".into(),env::var_os("CODEX_BINARY_FOUND").unwrap_or_default(),"--cursor-binary-found".into(),env::var_os("CURSOR_BINARY_FOUND").unwrap_or_default(),"--patch-format".into(),"file-replacement".into()];let(rc,stdout,stderr)=if let Some(path)=env::var_os("RUN_STEP3_REVISE_PLAN_WITH_WATERFALL_SH").map(PathBuf::from).filter(|p|!p.as_os_str().is_empty()){run_override(&path,&args,root)}else{match run_verified_larch_with_timeout(&std::iter::once(OsString::from("plan")).chain(std::iter::once(OsString::from("revise-waterfall"))).chain(args).collect::<Vec<_>>(),Duration::from_mins(15)){Ok(out)=>(code(&out),String::from_utf8_lossy(out.stdout()).into_owned(),String::from_utf8_lossy(out.stderr()).into_owned()),Err(error)=>(1,String::new(),error.to_string())}};let stderr=redact_secrets_only(&stderr);if !stderr.is_empty(){let _=crate::process_scope::stderr().write_all(stderr.as_bytes());if !stderr.ends_with('\n'){eprintln!();}}let status=kv_text(&stdout).get("REVISE_STATUS").cloned().unwrap_or_default();if rc!=0||!matches!(status.as_str(),"ok"|"ok-fallback"){emit_kv("WARN",if status.starts_with("failed-"){"revise waterfall failed all tiers (see revise.env)"}else{"revise waterfall failed before a successful tier (see revise.env)"});write_phase(root,round,"awaiting-apply");return 21;}write_round_meta(root,round);write_phase(root,round,"awaiting-post-apply");dedup(root,round,values)}
     fn pause_env(root:&Path)->i32{if let Some(path)=env::var_os("RUN_STEP3_DESIGN_PAUSE_SAVE_SH").map(PathBuf::from).filter(|p|!p.as_os_str().is_empty()){let mut args=vec!["--design-tmpdir".into(),root.as_os_str().into()];if let Some(issue)=env::var_os("ISSUE_NUMBER").filter(|v|!v.is_empty()){args.extend(["--issue".into(),issue]);}return run_override(&path,&args,root).0;}let mut args=vec!["design".into(),"pause-save".into(),"--design-tmpdir".into(),root.as_os_str().into()];if let Some(issue)=env::var_os("ISSUE_NUMBER").filter(|v|!v.is_empty()){args.extend(["--issue".into(),issue]);}run_verified_larch(&args).map_or(1,|out|code(&out))}
     fn post_apply(root:&Path,round:u64,values:&mut BTreeMap<String,String>)->i32{let args=[OsString::from("--design-tmpdir"),root.as_os_str().into(),"--with-plan-size".into()];progress_note(root,&format!("round {round}: plan-review post-apply running"));let rc=if let Some(path)=env::var_os("RUN_STEP3_POSTPLAN_EMIT_SH").map(PathBuf::from).filter(|p|!p.as_os_str().is_empty()){run_override(&path,&args,root).0}else{let command=std::iter::once(OsString::from("design")).chain(std::iter::once(OsString::from("postplan-emit"))).chain(args).collect::<Vec<_>>();run_verified_larch_with_timeout(&command,Duration::from_mins(15)).map_or(1,|out|code(&out))};if rc==0{progress_note(root,&format!("round {round}: plan-review awaiting continuation"));write_phase(root,round,"awaiting-continuation");return 0;}if rc==11{return pause_env(root);}values.insert("POSTPLAN_RC".into(),rc.to_string());if matches!(rc,10|12|13){32}else{33}}
     fn continuation_child(root:&Path,approve:bool)->BTreeMap<String,String>{if let Some(path)=env::var_os("RUN_STEP3_CONTINUATION_SH").map(PathBuf::from).filter(|p|!p.as_os_str().is_empty()){let args=[OsString::from("--design-tmpdir"),root.as_os_str().into(),"--approve-requested".into(),if approve{"true".into()}else{"false".into()}];let(rc,out,_)=run_override(&path,&args,root);if rc!=0{return BTreeMap::from([("PLAN_REVIEW_CONTINUE".into(),"false".into()),("PLAN_REVIEW_CONTINUE_REASON".into(),"continuation-failed".into())]);}let values=kv_text(&out);if values.contains_key("PLAN_REVIEW_CONTINUE"){return values;}return BTreeMap::from([("PLAN_REVIEW_CONTINUE".into(),"false".into()),("PLAN_REVIEW_CONTINUE_REASON".into(),"continuation-malformed".into())]);}match child_owned(vec!["plan-review".into(),"continuation".into(),"--design-tmpdir".into(),root.as_os_str().into(),"--approve-requested".into(),if approve{"true".into()}else{"false".into()}]){Ok(out)if out.status().success()=>{let values=kv_text(&String::from_utf8_lossy(out.stdout()));if values.contains_key("PLAN_REVIEW_CONTINUE"){values}else{BTreeMap::from([("PLAN_REVIEW_CONTINUE".into(),"false".into()),("PLAN_REVIEW_CONTINUE_REASON".into(),"continuation-malformed".into())])}},_=>BTreeMap::from([("PLAN_REVIEW_CONTINUE".into(),"false".into()),("PLAN_REVIEW_CONTINUE_REASON".into(),"continuation-failed".into())])}}
@@ -2297,6 +2291,7 @@ mod loop_implementation {
 mod implementation {
     #![allow(clippy::cast_precision_loss, clippy::format_collect, clippy::format_push_string, clippy::if_not_else, clippy::option_if_let_else, clippy::struct_field_names, clippy::suboptimal_flops, clippy::too_many_lines)] // Frozen scoring arithmetic, table rendering, and transaction order intentionally mirror Python.
 
+    use crate::process_scope::{env, eprintln, print, println};
     use crate::{argparse_compat::{ParsedCommandLine, parse_required_with_help as parsed, parse_with_flags, usage_error}, plan_quality_commands::reconcile_gate_b_oversize_override};
     use larch_adapters::{TemporaryRoot, atomic_write_utf8_in, ensure_directory_chain, validate_design_tmpdir};
     use larch_core::review::{
@@ -2308,7 +2303,6 @@ mod implementation {
     use sha2::{Digest as _, Sha256};
     use std::{
         collections::{BTreeMap, BTreeSet, HashSet},
-        env,
         ffi::OsString,
         fs,
         path::{Path, PathBuf},

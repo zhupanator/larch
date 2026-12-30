@@ -1,0 +1,330 @@
+//! What the owner of the claim does with its repair: keep the claim while it
+//! works, hand a ready change over, merge it, or give up.
+
+use super::{
+    claim::{Change, Claim, ClaimWrite, Repair},
+    enter::{ChangeNow, RepairForge, TRIES, parsed, write},
+};
+use crate::implement_epic::forge::{Failure, FailureKind, RunFuture};
+
+/// How long the owner's last call may be past before a wait renews it.
+const RENEW_AFTER_SECONDS: u64 = 10 * 60;
+
+/// A repair's pull request as the merge needs it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Look {
+    pub now: ChangeNow,
+    pub branch: String,
+    /// Its branch is in this repository, and it goes to the default branch.
+    pub is_ours: bool,
+    pub is_draft: bool,
+    /// The merge queue has it.
+    pub is_queued: bool,
+    /// Why it has to change before it can be merged, as after a conflict.
+    pub obstacle: Option<String>,
+    pub checks: Checks,
+}
+
+/// The checks at a pull request's head.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Checks {
+    Passed,
+    Waiting,
+    /// The names of those that failed.
+    Failed(Vec<String>),
+}
+
+/// GitHub's answer to a merge.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Merge {
+    Merged {
+        commit: String,
+    },
+    /// The queue has it, or GitHub didn't say. The next look tells.
+    Asked,
+    /// It surely didn't happen.
+    Refused(String),
+}
+
+/// What [`land`] asks of the forge beside the claim.
+pub trait LandForge: Send + Sync {
+    /// Without `needs_checks` the queue and the checks aren't read.
+    fn look(&self, number: u64, needs_checks: bool) -> RunFuture<'_, Look>;
+    /// Merge the pull request if `head` is still its head and nothing is owed.
+    /// A right to bypass a rule is never used.
+    fn merge<'a>(&'a self, number: u64, head: &'a str) -> RunFuture<'a, Merge>;
+}
+
+/// The owner as it calls.
+#[derive(Clone, Copy, Debug)]
+pub struct Own<'a> {
+    pub token: &'a str,
+    /// In seconds since 1970.
+    pub now: i64,
+}
+
+/// What a reviewer agreed to.
+#[derive(Clone, Copy, Debug)]
+pub struct Agreed<'a> {
+    pub number: u64,
+    pub head: &'a str,
+    /// Of the claim. Another one says that somebody else had it since.
+    pub generation: u32,
+}
+
+/// How far the merge is.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Landing {
+    /// This session has no claim any more. It leaves the repair alone.
+    NotMine,
+    /// Look again later.
+    Waiting(&'static str),
+    /// The change isn't fit to be merged. Repair it, and have it reviewed again.
+    Unfit(String),
+    /// The change is ready, and somebody else has to merge it.
+    Ready(String),
+    /// Merged. The run of the default branch decides.
+    Merged { commit: String },
+}
+
+/// Change the record of the session `own`, which also renews it.
+///
+/// Returns `None` when the session has no claim.
+///
+/// # Errors
+/// When GitHub can't be asked, or others keep changing the record.
+pub async fn change_own(
+    forge: &dyn RepairForge,
+    own: Own<'_>,
+    change: &(dyn Fn(&mut Claim) + Sync),
+) -> Result<Option<Claim>, Failure> {
+    for _ in 0..TRIES {
+        let stored = forge.read_claim().await?;
+        let Some(before) = parsed(stored.as_ref())?.filter(|claim| claim.is_owned_by(own.token))
+        else {
+            return Ok(None);
+        };
+        let mut next = before.clone();
+        if let Some(owner) = &mut next.owner {
+            owner.seen = own.now;
+        }
+        change(&mut next);
+        let Some(known) = next.incidents.first().map(|one| one.first_red.clone()) else {
+            return Ok(Some(before));
+        };
+        if next == before {
+            return Ok(Some(before));
+        }
+        let commit = stored.as_ref().map(|stored| stored.commit.as_str());
+        match write(forge, commit, Some(&next), &known).await? {
+            ClaimWrite::Written => return Ok(Some(next)),
+            ClaimWrite::Lost | ClaimWrite::Gone => {}
+            ClaimWrite::Refused(why) => return Err(Failure::new(FailureKind::Denied, why)),
+        }
+    }
+    Err(Failure::new(
+        FailureKind::Conflict,
+        "other sessions kept changing the claim on main's repair",
+    ))
+}
+
+/// Leave the repair to the next session that asks. A ready change stays ready.
+///
+/// # Errors
+/// As [`change_own`].
+pub async fn give_up(forge: &dyn RepairForge, own: Own<'_>) -> Result<Option<Claim>, Failure> {
+    change_own(forge, own, &|claim| {
+        claim.owner = None;
+        if let Repair::Waiting { taken, .. } = &mut claim.repair {
+            *taken = false;
+        }
+    })
+    .await
+}
+
+/// Whether `look` is the change that the owner of `claim` made, or took over.
+///
+/// # Errors
+/// What is wrong with it.
+pub fn check_change(claim: &Claim, number: u64, look: &Look) -> Result<(), String> {
+    let known = match &claim.repair {
+        Repair::Waiting { change, .. } | Repair::Submitted { change } => Some(change.number),
+        Repair::Working | Repair::Verifying { .. } => None,
+    };
+    if let Some(known) = known.filter(|known| *known != number) {
+        return Err(format!("the claim is for pull request {known}"));
+    }
+    if !look.is_ours {
+        return Err("it doesn't go from this repository to its default branch".to_owned());
+    }
+    // The record names the change of an earlier owner by its number.
+    if known.is_none() && claim.branch().as_ref() != Some(&look.branch) {
+        return Err(format!("{} is not this repair's branch", look.branch));
+    }
+    if look.is_draft {
+        return Err("it is a draft".to_owned());
+    }
+    Ok(())
+}
+
+/// Do the next step towards the merge of what a reviewer `agreed` to. The caller
+/// repeats it while it says `Waiting`.
+///
+/// # Errors
+/// When GitHub can't be asked. The claim then stands as it was written last.
+pub async fn land(
+    forge: &dyn RepairForge,
+    changes: &dyn LandForge,
+    own: Own<'_>,
+    agreed: Agreed<'_>,
+    may_merge: bool,
+) -> Result<Landing, Failure> {
+    let stored = forge.read_claim().await?;
+    let Some(claim) = parsed(stored.as_ref())?.filter(|claim| claim.is_owned_by(own.token)) else {
+        return Ok(Landing::NotMine);
+    };
+    if let Repair::Verifying { merge_commit } = claim.repair {
+        return Ok(Landing::Merged {
+            commit: merge_commit,
+        });
+    }
+    if claim.generation != agreed.generation {
+        let why = "nobody has reviewed it since this session has the claim";
+        return Ok(Landing::Unfit(why.to_owned()));
+    }
+    let Agreed { number, head, .. } = agreed;
+    let look = changes.look(number, true).await?;
+    if let Err(why) = check_change(&claim, number, &look) {
+        return Ok(Landing::Unfit(why));
+    }
+    let change = Change {
+        number,
+        head: head.to_owned(),
+    };
+    let is_submitted = claim.repair
+        == Repair::Submitted {
+            change: change.clone(),
+        };
+    match &look.now {
+        ChangeNow::Merged { head: at, commit } if at == head => {
+            return merged(forge, own, &change, commit).await;
+        }
+        ChangeNow::Open { head: at } if at == head => {}
+        ChangeNow::Open { head: at } => {
+            return Ok(Landing::Unfit(format!("nobody has reviewed {at}")));
+        }
+        ChangeNow::Merged { .. } | ChangeNow::Closed => {
+            return Ok(Landing::Unfit(
+                "it was closed, or merged elsewhere".to_owned(),
+            ));
+        }
+    }
+    if is_submitted && look.is_queued {
+        return wait(forge, own, &claim, "for the merge queue").await;
+    }
+    if let Some(why) = look.obstacle {
+        return Ok(Landing::Unfit(why));
+    }
+    if let Checks::Failed(names) = look.checks {
+        return Ok(Landing::Unfit(format!("failed: {}", names.join(", "))));
+    }
+    // Asking again and again could put it into the queue for ever.
+    if is_submitted {
+        let why = "GitHub didn't merge it, or took it out of the queue";
+        return hand_over(forge, own, change, why.to_owned()).await;
+    }
+    if look.checks == Checks::Waiting {
+        return wait(forge, own, &claim, "for GitHub to allow the merge").await;
+    }
+    if !may_merge {
+        let why = "this run may not merge".to_owned();
+        return hand_over(forge, own, change, why).await;
+    }
+    // Written first: whoever comes after a crash asks GitHub what happened.
+    let repair = Repair::Submitted {
+        change: change.clone(),
+    };
+    if set(forge, own, &change, repair).await?.is_none() {
+        return Ok(Landing::NotMine);
+    }
+    match changes.merge(number, head).await? {
+        Merge::Merged { commit } => merged(forge, own, &change, &commit).await,
+        Merge::Asked => Ok(Landing::Waiting("for GitHub to merge it")),
+        Merge::Refused(why) => hand_over(forge, own, change, why).await,
+    }
+}
+
+/// Leave a ready change to a session that may merge it, or to a person.
+async fn hand_over(
+    forge: &dyn RepairForge,
+    own: Own<'_>,
+    change: Change,
+    why: String,
+) -> Result<Landing, Failure> {
+    let repair = Repair::Waiting {
+        change: change.clone(),
+        taken: false,
+    };
+    let is_mine = set(forge, own, &change, repair).await?.is_some();
+    Ok(if is_mine {
+        Landing::Ready(why)
+    } else {
+        Landing::NotMine
+    })
+}
+
+async fn merged(
+    forge: &dyn RepairForge,
+    own: Own<'_>,
+    change: &Change,
+    commit: &str,
+) -> Result<Landing, Failure> {
+    let repair = Repair::Verifying {
+        merge_commit: commit.to_owned(),
+    };
+    // The merge stands, whoever has the claim now, and that one finds it.
+    set(forge, own, change, repair).await?;
+    Ok(Landing::Merged {
+        commit: commit.to_owned(),
+    })
+}
+
+/// Set how far the repair with `change` is. It is for every failure known when
+/// it became ready; [`Claim`] tells what failed later.
+async fn set(
+    forge: &dyn RepairForge,
+    own: Own<'_>,
+    change: &Change,
+    repair: Repair,
+) -> Result<Option<Claim>, Failure> {
+    change_own(forge, own, &|claim| {
+        let is_known = matches!(&claim.repair,
+            Repair::Waiting { change: known, .. } | Repair::Submitted { change: known }
+                if known == change);
+        if !is_known {
+            for incident in &mut claim.incidents {
+                incident.in_repair = true;
+            }
+        }
+        claim.repair = repair.clone();
+    })
+    .await
+}
+
+async fn wait(
+    forge: &dyn RepairForge,
+    own: Own<'_>,
+    claim: &Claim,
+    what: &'static str,
+) -> Result<Landing, Failure> {
+    let seen = claim.owner.as_ref().map_or(0, |owner| owner.seen);
+    if own.now.abs_diff(seen) >= RENEW_AFTER_SECONDS
+        && change_own(forge, own, &|_| {}).await?.is_none()
+    {
+        return Ok(Landing::NotMine);
+    }
+    Ok(Landing::Waiting(what))
+}
+
+#[cfg(test)]
+mod tests;

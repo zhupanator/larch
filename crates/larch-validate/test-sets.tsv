@@ -588,8 +588,9 @@ larch-cli/larch_cli	implement_epic_commands::tests::scheduler_v2::scheduler_v2_t
 larch-cli/larch_cli	implement_epic_commands::tests::scheduler_v2::scheduler_v2_tests::a_protocol_two_run_goes_from_its_draft_to_done	mac	a likely mistake: the order of a run's steps
 larch-cli/larch_cli	implement_epic_commands::tests::scripted_driver::scripted_driver_tests::an_invocation_runs_its_one_terminal_command_at_its_end	github	0.52 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::scripted_driver::scripted_driver_tests::each_way_an_invocation_ends_runs_its_own_command	github	1.28 s of processor time
-larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::a_clean_later_review_lands_with_nothing_more_to_write	github	2.84 s of processor time
-larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::a_later_review_with_a_finding_left_does_not_land	github	2.83 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::a_clean_later_review_lands_with_nothing_more_to_write_on_github	github	1.4 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::a_clean_later_review_lands_with_nothing_more_to_write_on_gitlab	github	1.4 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::a_later_review_with_a_finding_left_does_not_land	github	1.4 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::a_scripted_owner_lands_its_step_on_gitlab	github	1.45 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::advanced::killed_on_github	github	0.65 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::advanced::late_on_github	github	9249 opens and 2407 file changes

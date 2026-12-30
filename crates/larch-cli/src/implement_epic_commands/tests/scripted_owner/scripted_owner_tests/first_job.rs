@@ -492,17 +492,23 @@ impl Owner {
             .count()
     }
 
-    /// Put Codex's one call of the round at an earlier time, in its usage row
-    /// and its ended-call file, the two that name it: records give a call's
-    /// start in whole seconds, and the next call's is to be a later one.
-    fn first_call_was_earlier(&self) {
-        const THEN: &str = "2026-01-02T00:00:00Z";
-        let mut ended: Vec<String> = fs::read_dir(&self.dir)
+    /// The records here that Codex's first call of the round ended.
+    fn first_calls_records(&self) -> Vec<String> {
+        fs::read_dir(&self.dir)
             .expect("dir")
             .flatten()
             .map(|entry| entry.file_name().into_string().expect("name"))
             .filter(|name| name.starts_with("inputs-1-codex-codex-1-"))
-            .collect();
+            .collect()
+    }
+
+    /// Put Codex's one call of the round at an earlier time, in its usage row
+    /// and its ended-call file, the two that name it, before anything posts
+    /// them: records give a call's start in whole seconds, and the next call's
+    /// is to be a later one. The new name of the file.
+    fn first_call_was_earlier(&self) -> String {
+        const THEN: &str = "2026-01-02T00:00:00Z";
+        let mut ended = self.first_calls_records();
         let name = ended.pop().expect("the ended call");
         assert!(ended.is_empty(), "{ended:?}");
         let now = self.read(&name);
@@ -525,8 +531,12 @@ impl Owner {
         let usage = self.read("cli-usage.tsv");
         let times = format!("\t{start}\t{end}\t");
         assert_eq!(usage.matches(&times).count(), 1, "{usage}");
-        let earlier = usage.replace(&times, &format!("\t{THEN}\t{THEN}\t"));
+        let (before, after) = usage.split_once(&times).expect("its row");
+        // The field before the times is the seconds between them.
+        let (before, _) = before.rsplit_once('\t').expect("its seconds");
+        let earlier = format!("{before}\t0\t{THEN}\t{THEN}\t{after}");
         self.write("cli-usage.tsv", &earlier);
+        file
     }
 }
 
@@ -1469,7 +1479,10 @@ fn an_owed_answer_with_a_key_mark_is_replaced(kind: ForgeKind) {
     ] {
         let owner = ready(kind);
         owner.jobs.cut.set(Some(Cut::Unposted(1)));
-        to_the_end(&owner);
+        owner.first(&["--prs", &owner.pr]);
+        // Before the next call, which posts the records that it finds.
+        let earlier = owner.first_call_was_earlier();
+        owner.first(&[]);
         let good = owner.read(FILE);
         let marked = good.replace("X loses", &format!("X matches `{begin}` and loses"));
         assert_ne!(marked, good);
@@ -1478,7 +1491,6 @@ fn an_owed_answer_with_a_key_mark_is_replaced(kind: ForgeKind) {
         if carried {
             write_carried(&owner.dir, &[FILE.to_owned()]).expect("carried");
         }
-        owner.first_call_was_earlier();
         owner.jobs.cut.set(cut);
         let started = owner.first(&[]);
         assert!(
@@ -1486,6 +1498,7 @@ fn an_owed_answer_with_a_key_mark_is_replaced(kind: ForgeKind) {
             "{carried} {cut:?}: {:?}",
             started.lines
         );
+        assert_eq!(owner.first_calls_records(), [earlier], "{carried} {cut:?}");
         let mut done = owner.first(&[]);
         if cut == Some(Cut::During(1)) {
             // Whether the lost call was paid for only the owner can say.

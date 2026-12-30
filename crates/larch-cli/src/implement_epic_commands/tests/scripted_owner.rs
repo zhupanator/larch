@@ -37,7 +37,8 @@ mod scripted_owner_tests {
         )*};
     }
 
-    /// Each case on GitHub alone, since no forge decides anything in it.
+    /// Each case on GitHub alone: what a forge decides in it, like green CI, is
+    /// shown on both by a case of [`on_both`].
     macro_rules! on_github {
         ($($github:ident $case:ident;)*) => {$(
             #[test]
@@ -1032,8 +1033,13 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
     }
 
     #[test]
-    fn a_clean_later_review_lands_with_nothing_more_to_write() {
+    fn a_clean_later_review_lands_with_nothing_more_to_write_on_github() {
         a_later_review(ForgeKind::GitHub, true);
+    }
+
+    #[test]
+    fn a_clean_later_review_lands_with_nothing_more_to_write_on_gitlab() {
+        a_later_review(ForgeKind::GitLab, true);
     }
 
     #[test]

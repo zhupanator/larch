@@ -109,7 +109,7 @@ pub(crate) fn edit_document(
     announce: impl FnOnce(&str, FileIdentity) -> Result<(), String>,
 ) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt as _;
-    let source = read_source(user_home).map_err(|error| error.for_operator())?;
+    let source = read_source(user_home).map_err(|error| error.to_string())?;
     if identity(source.as_deref()) != document {
         return Err(format!("~/{ACCOUNTS_FILE} was changed; try again"));
     }

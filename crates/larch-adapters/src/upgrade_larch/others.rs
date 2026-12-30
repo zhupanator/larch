@@ -15,7 +15,7 @@ use super::{
 use crate::accounts::{read_regular, read_source};
 use larch_core::{
     account_vendors,
-    accounts::{AccountRole, AccountsFault, CLAUDE_CONFIG_DIR_ENV, parse_accounts},
+    accounts::{AccountRole, CLAUDE_CONFIG_DIR_ENV, parse_accounts},
     shell_quote,
 };
 use serde::Deserialize;
@@ -186,11 +186,11 @@ fn other_registries(home: &Path, session: Option<PathBuf>) -> (Vec<PathBuf>, Vec
 /// The Claude configurations of the accounts in `larch.toml`.
 fn account_configs(home: &Path) -> Result<Vec<PathBuf>, String> {
     let vendors = account_vendors();
-    let Some(source) = read_source(home).map_err(|error| error.for_operator())? else {
+    let Some(source) = read_source(home).map_err(|error| error.to_string())? else {
         return Ok(Vec::new());
     };
     let document = parse_accounts(&source, home, &vendors).map_err(|faults| {
-        let faults: Vec<_> = faults.iter().map(AccountsFault::for_operator).collect();
+        let faults: Vec<_> = faults.iter().map(ToString::to_string).collect();
         faults.join("; ")
     })?;
     let hosts = vendors.iter().filter(|it| it.role() == AccountRole::Host);
@@ -820,5 +820,16 @@ mod tests {
             matches!(&repairs[..], [Ok(_), Err(_), Err(_)]),
             "{repairs:?}"
         );
+        // A session keeps what is said of the accounts' file, so no names.
+        fs::write(
+            home.join(".config/larch/larch.toml"),
+            "[accounts.own]\nclaude = \"~/own\"\nstray = 1\n",
+        )
+        .expect("accounts");
+        let repairs = format!("{:?}", home_install_repairs(&home, None));
+        assert!(repairs.contains("line 3: unknown field"), "{repairs}");
+        for name in ["stray", "account own"] {
+            assert!(!repairs.contains(name), "{repairs}");
+        }
     }
 }

@@ -404,14 +404,14 @@ fn the_shards_run_all_programs_that_this_run_built_and_one_report_holds_the_floo
             // file for each process.
             "LLVM_PROFILE_FILE=\"$target/larch-%4m.profraw\"",
             "--partition \"hash:$COVERAGE_SHARD_INDEX/$COVERAGE_SHARD_COUNT\"",
-            "name: rust-coverage-profiles-shard-${{ matrix.shard }}\n",
+            "uses: ./.github/actions/rust-coverage-counters\n        with:\n          source: shard-${{ matrix.shard }}\n",
         ],
     );
     assert_contains_all(
         &section(&workflow, "\n  rust-full-policy:"),
         &[
             "scripts/larch.sh lint all ",
-            "name: rust-coverage-profiles-policy\n",
+            "uses: ./.github/actions/rust-coverage-counters\n        with:\n          source: policy\n",
         ],
     );
     assert_contains_all(

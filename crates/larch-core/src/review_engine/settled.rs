@@ -45,7 +45,7 @@ pub struct Item {
 pub enum Settled {
     Repair {
         severity: Severity,
-        condition: Condition,
+        condition: Box<Condition>,
     },
     /// The evidence refutes it.
     Refuted,

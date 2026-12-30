@@ -193,7 +193,7 @@ fn settlement() -> Settlement {
             finders: vec![finding("child-generic", 1), finding("child-generic", 2)],
             outcome: Settled::Repair {
                 severity: Severity::Critical,
-                condition: Condition {
+                condition: Box::new(Condition {
                     failure: "a cut file is taken as empty".to_owned(),
                     required: Wording::Position {
                         record: reference(&positions()),
@@ -201,7 +201,7 @@ fn settlement() -> Settlement {
                     },
                     cases: vec!["cut in the last line".to_owned()],
                     proof: "a test that cuts at every byte".to_owned(),
-                },
+                }),
             },
             evidence: evidence(),
             disagreement: Some(apart()),

@@ -67,6 +67,8 @@ pub trait RepairForge: Send + Sync {
     /// The push runs of the default branch, those of each of [`WORKFLOWS`]
     /// newest first.
     fn runs(&self) -> RunFuture<'_, Vec<PushRun>>;
+    /// The push runs of [`SCAN`](super::SCAN), newest first.
+    fn scans(&self) -> RunFuture<'_, Vec<PushRun>>;
     /// The jobs that failed in one attempt of a run.
     fn failed_jobs(&self, seen: Seen) -> RunFuture<'_, Vec<FailedJob>>;
     /// The log of `jobs` as [`failure_keys`] reads it, `None` when it is gone.
@@ -441,8 +443,13 @@ async fn report(
     runs: &[PushRun],
     reported: &mut BTreeSet<Seen>,
 ) -> Option<String> {
+    let scans = forge.scans().await;
     // What GitHub doesn't list any more needs no memory.
-    reported.retain(|seen| runs.iter().any(|own| own.run.database_id == seen.run));
+    if let Ok(scans) = &scans {
+        let all = runs.iter().chain(scans);
+        let listed: BTreeSet<_> = all.map(|own| own.run.database_id).collect();
+        reported.retain(|seen| listed.contains(&seen.run));
+    }
     let Read::Green(green) = read else {
         return None;
     };
@@ -452,7 +459,13 @@ async fn report(
     };
     // The oldest first, before it is too old to be reported.
     let failed: Vec<_> = green.failed_before.iter().filter(is_recent).rev().collect();
-    let done = filing::report(forge, &failed, reported).await;
+    let done = match (filing::report(forge, &failed, reported).await, scans) {
+        (Err(error), _) | (_, Err(error)) => Err(error),
+        (Ok(()), Ok(scans)) => {
+            let scans: Vec<_> = scans.into_iter().map(|own| own.run).collect();
+            filing::report_alerts(forge, &scans, reported).await
+        }
+    };
     done.err().map(|error| error.detail)
 }
 

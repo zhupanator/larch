@@ -42,6 +42,18 @@ pub const WORKFLOWS: [Workflow; 2] = [
     },
 ];
 
+/// Scans the default branch for weak code.
+///
+/// Its red is of another kind: the code works, the alert may be a false alarm that only a person can dismiss, and each
+/// run is red until then. So nobody claims it and no merge waits: it gets one
+/// ordinary issue.
+pub const SCAN: Workflow = Workflow {
+    name: "CodeQL",
+    file: "codeql.yaml",
+};
+/// The job of [`SCAN`] that fails while a new alert is open.
+pub const SCAN_JOB: &str = "findings";
+
 /// The test of a [`FailureKey`] whose job names none, and the job of one that
 /// stands for more failures than are kept.
 pub const ANY: &str = "*";
@@ -68,6 +80,10 @@ static FAILED: LazyLock<Regex> = LazyLock::new(|| {
         r"|^make(?:\[\d+\])?: \*\*\* \[(?:[^\]]*: )?(?P<make>[^\]\s:]+)\] Error \d+\s*$",
     ))
     .expect("failed test pattern")
+});
+/// How [`SCAN_JOB`] names an alert.
+static ALERT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^##\[error\](?P<alert>new alert [1-9]\d{0,8}): ").expect("alert pattern")
 });
 /// What follows the name of a job in that of one of its matrix.
 static MATRIX: LazyLock<Regex> =
@@ -211,6 +227,21 @@ pub fn failure_keys(failed_jobs: &[String], log: &str) -> BTreeSet<FailureKey> {
         keys = BTreeSet::from([FailureKey::any()]);
     }
     keys
+}
+
+/// The alerts that [`SCAN_JOB`] names in a `log` such as [`failure_keys`] reads.
+/// Nothing else that failed is one.
+#[must_use]
+pub fn alert_keys(log: &str) -> BTreeSet<FailureKey> {
+    let alert = |row: &str| {
+        let line = LINE_NOISE.replace_all(row.splitn(3, '\t').nth(2)?, "");
+        Some(FailureKey {
+            job: SCAN_JOB.to_owned(),
+            test: ALERT.captures(&line)?["alert"].to_owned(),
+            is_unique: false,
+        })
+    };
+    log.lines().filter_map(alert).collect()
 }
 
 /// What the push runs of one workflow say about the default branch.

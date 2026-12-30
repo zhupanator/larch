@@ -50,6 +50,24 @@ the limits below, and returns once they are confirmed gone.
   nothing confirms what may still run as this job's. `job-of-another-step` and
   `job-of-another-tmpdir` mean that the registry row found is another job's.
 
+## A repeated `bgjob adapt`
+
+`bgjob adapt` launches a step's job, joins the one that runs, or returns the
+result of one that finished. With `--input-fingerprint` it answers only for a job
+of the same inputs:
+
+- `BGJOB_ERROR=input-fingerprint-mismatch`: a job of other inputs still has the
+  step. Neither its `STARTED` nor its result is yours. Wait for its end, or stop
+  it, before you ask again. The result of an ended job of other inputs is cleared,
+  and the work starts fresh.
+- A job whose daemon died is recovered first. What its worker finished is
+  returned, not done again. Work starts fresh only when there is no result to
+  return and every process of the old job is proven gone. That is also so with
+  `--replace-completed-result`, except that without a fingerprint nothing shows
+  whose inputs a recovered result has, so it is replaced.
+- `BGJOB_ERROR=registry-recovery-failed`: that recovery could not be finished.
+  The step's stderr log says why, and nothing was started.
+
 ## Logs of each start
 
 A job writes to `$TMPDIR/bgjob/<step>.stdout.log` and `<step>.stderr.log`, or to
@@ -129,6 +147,18 @@ After `DONE`, parse all rows and read `$IMPLEMENT_TMPDIR/bgjob/implement-step5-r
 ## Step 8 handoff carve-out
 
 Do not apply the generic `BGJOB_RC=0` success gate to `ship route-exit`. Step 8 reads the direct ship outcome KVs and numeric driver rc from the bgjob result env. The orchestrator validates those route inputs rather than treating `BGJOB_RC=0` alone as success.
+
+## Failed heartbeats and rows that stay
+
+A daemon that can't write its heartbeat, as on a full disk, notes
+`BGJOB_TEARDOWN_CONTEXT=heartbeat-failed` once in the step's stderr log and goes on
+watching the job within its budget. It writes again at its next look. A daemon that
+lost its registry row still ends its job.
+
+`bgjob reap` removes the rows of ended jobs. For each row that it can't read it prints
+`BGJOB_KEPT=<path>: <reason>; <remedy>` and exits 2. When only the session directory
+is gone, as after a reboot, it removes the row once every process of the job is
+proven gone, and until then keeps it with that line.
 
 ## Parallel external lanes
 

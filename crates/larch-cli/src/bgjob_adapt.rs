@@ -11,7 +11,9 @@ use crate::{
 #[cfg(unix)]
 use larch_adapters::same_file_stat_metadata;
 use larch_adapters::{
-    SystemProcessIdentityHost, refuses_symlink, validate_design_tmpdir as validate_session_tmpdir,
+    SystemProcessIdentityHost,
+    bgjob_recovery::{BgjobRecoveryOutcome, RecoveryRequest, recover_claimed_slot},
+    refuses_symlink, validate_design_tmpdir as validate_session_tmpdir,
 };
 use larch_core::{
     BGJOB_INPUT_FP_SUFFIX, BGJOB_RC_KEY, BGJOB_STATUS_DONE, BGJOB_STATUS_KEY, BGJOB_STATUS_STARTED,
@@ -544,7 +546,21 @@ trait AdapterHost {
     fn daemon_liveness(&self, entry: &RegistryEntry) -> LivenessVerdict;
     fn child_liveness(&self, entry: &RegistryEntry) -> LivenessVerdict;
     fn plugin_root(&self, tmpdir: &Path) -> DecisionResult<PathBuf>;
+    fn recover(&self, slot: &SlotLock, entry: &RegistryEntry) -> BgjobRecoveryOutcome;
     fn start(&self, request: &StartRequest, slot: &SlotLock) -> DecisionResult<String>;
+}
+
+fn recover_with(
+    host: &dyn ProcessIdentityHost,
+    slot: &SlotLock,
+    entry: &RegistryEntry,
+) -> BgjobRecoveryOutcome {
+    let request = RecoveryRequest {
+        caller: "bgjob-adapt",
+        context: "adapt-daemon-dead",
+        until: None,
+    };
+    recover_claimed_slot(host, slot, entry, request)
 }
 
 struct SystemAdapterHost {
@@ -634,6 +650,10 @@ impl AdapterHost for SystemAdapterHost {
         rehydrate_plugin_root(tmpdir)
     }
 
+    fn recover(&self, slot: &SlotLock, entry: &RegistryEntry) -> BgjobRecoveryOutcome {
+        recover_with(&self.identity_host, slot, entry)
+    }
+
     fn start(&self, request: &StartRequest, slot: &SlotLock) -> DecisionResult<String> {
         let mut spec = request.spec.clone();
         spec.owner = OwnerIdentity {
@@ -718,8 +738,11 @@ impl<Host: AdapterHost> Adapter<'_, Host> {
     fn decide(&self) -> DecisionResult<String> {
         let mut completed = self.read_completed_result()?;
         if completed.is_some() && !self.options.replace_completed_result {
-            self.require_ended_job()?;
-            if self.completed_is_stale()?
+            let is_ending = self.require_ended_job()?;
+            if is_ending {
+                self.require_same_inputs()?;
+            }
+            if self.is_of_other_inputs()?
                 || (!self.options.input_fingerprint.is_empty()
                     && completed
                         .as_deref()
@@ -734,6 +757,17 @@ impl<Host: AdapterHost> Adapter<'_, Host> {
         let mut snapshot = self.snapshot_registry()?;
         if self.options.replace_completed_result {
             self.replacement_registry_check(&snapshot)?;
+            if completed.is_none() {
+                // What a recovery just published, nobody has seen, so there is
+                // nothing to replace when it is of these very inputs.
+                completed = self.read_completed_result()?;
+                if !self.options.input_fingerprint.is_empty()
+                    && !self.is_of_other_inputs()?
+                    && let Some(output) = completed
+                {
+                    return Ok(output);
+                }
+            }
             snapshot = self.snapshot_registry()?;
         }
         if completed.is_some() {
@@ -759,8 +793,8 @@ impl<Host: AdapterHost> Adapter<'_, Host> {
     /// Refuse a result while its job may still run. A daemon ends its job
     /// before it publishes, but one of an older larch did not see every group
     /// of it, so a row left without a live daemon must be of a job that is
-    /// proven gone.
-    fn require_ended_job(&self) -> DecisionResult<()> {
+    /// proven gone. Whether a live daemon still has the row.
+    fn require_ended_job(&self) -> DecisionResult<bool> {
         let mut snapshot = self.snapshot_registry()?;
         if snapshot.invalid {
             // A daemon that just finished took its row away during the look.
@@ -770,11 +804,11 @@ impl<Host: AdapterHost> Adapter<'_, Host> {
             return Err(DecisionError::token("registry-invalid"));
         }
         let Some(entry) = &snapshot.entry else {
-            return Ok(());
+            return Ok(false);
         };
         let daemon_state = process_state(&self.host.daemon_liveness(entry));
         if daemon_state.live {
-            return Ok(());
+            return Ok(true);
         }
         let child_state = process_state(&self.host.child_liveness(entry));
         if child_state.live && daemon_state.proven_dead {
@@ -783,7 +817,7 @@ impl<Host: AdapterHost> Adapter<'_, Host> {
         if !daemon_state.proven_dead || !child_state.proven_dead {
             return Err(DecisionError::token("registry-identity-unverifiable"));
         }
-        Ok(())
+        Ok(false)
     }
 
     fn read_completed_result(&self) -> DecisionResult<Option<String>> {
@@ -921,17 +955,22 @@ impl<Host: AdapterHost> Adapter<'_, Host> {
         Ok(())
     }
 
-    fn clear_expired(&self, snapshot: &RegistrySnapshot) -> DecisionResult<()> {
-        self.raise_if_result()?;
+    /// Recover the job of a dead daemon: what its worker finished is published,
+    /// and the row goes once every process group of it is proven gone.
+    fn recover_abandoned(&self, snapshot: &RegistrySnapshot) -> DecisionResult<()> {
         let current = self.verify_same_snapshot(snapshot)?;
-        self.raise_if_result()?;
-        let current = self.verify_same_snapshot(&current)?;
-        unlink_regular_under(&current.path, self.registry_root, "registry-clear-failed")
-    }
-
-    fn clear_verified_dead_registry(&self, snapshot: &RegistrySnapshot) -> DecisionResult<()> {
-        let current = self.verify_same_snapshot(snapshot)?;
-        unlink_regular_under(&current.path, self.registry_root, "registry-clear-failed")
+        let Some(entry) = &current.entry else {
+            return Ok(());
+        };
+        match self.host.recover(self.slot, entry) {
+            BgjobRecoveryOutcome::Recovered | BgjobRecoveryOutcome::Gone => Ok(()),
+            BgjobRecoveryOutcome::Unverified(_) => {
+                Err(DecisionError::token("registry-identity-unverifiable"))
+            }
+            BgjobRecoveryOutcome::Busy | BgjobRecoveryOutcome::Failed(_) => {
+                Err(DecisionError::token("registry-recovery-failed"))
+            }
+        }
     }
 
     fn handle_expired(
@@ -946,9 +985,12 @@ impl<Host: AdapterHost> Adapter<'_, Host> {
         if !daemon_state.proven_dead || !child_state.proven_dead {
             return Err(DecisionError::token("registry-identity-unverifiable"));
         }
-        self.clear_expired(snapshot)?;
+        self.recover_abandoned(snapshot)?;
         if let Some(output) = self.read_completed_result()? {
-            return Ok(output);
+            if !self.is_of_other_inputs()? {
+                return Ok(output);
+            }
+            self.invalidate_completed_result()?;
         }
         self.start_fresh()
     }
@@ -972,6 +1014,7 @@ impl<Host: AdapterHost> Adapter<'_, Host> {
         if !child_state.live && child_state.identity_mismatch {
             return Err(DecisionError::token("registry-identity-unverifiable"));
         }
+        self.require_same_inputs()?;
         if let Some(output) = self.read_completed_result()? {
             return Ok(output);
         }
@@ -998,10 +1041,20 @@ impl<Host: AdapterHost> Adapter<'_, Host> {
         if !daemon_state.proven_dead || !child_state.proven_dead {
             return Err(DecisionError::token("registry-identity-unverifiable"));
         }
-        self.clear_verified_dead_registry(snapshot)
+        self.recover_abandoned(snapshot)
     }
 
-    fn completed_is_stale(&self) -> DecisionResult<bool> {
+    /// Refuse the step's job, and any result of it, when it is of other inputs
+    /// than the caller's.
+    fn require_same_inputs(&self) -> DecisionResult<()> {
+        if self.is_of_other_inputs()? {
+            return Err(DecisionError::token("input-fingerprint-mismatch"));
+        }
+        Ok(())
+    }
+
+    /// Whether the step's last start was for other inputs than the caller names.
+    fn is_of_other_inputs(&self) -> DecisionResult<bool> {
         if self.options.input_fingerprint.is_empty() {
             return Ok(false);
         }
@@ -1018,12 +1071,13 @@ impl<Host: AdapterHost> Adapter<'_, Host> {
     }
 
     fn write_input_fingerprint(&self) -> DecisionResult<()> {
-        if self.options.input_fingerprint.is_empty() {
-            return Ok(());
-        }
         let root = bgjob_dir(&self.spec.tmpdir)
             .map_err(|_| DecisionError::token("input-fp-write-failed"))?;
         let path = root.join(format!("{}{}", self.spec.step, BGJOB_INPUT_FP_SUFFIX));
+        if self.options.input_fingerprint.is_empty() {
+            // An earlier start's would name inputs that this one may not have.
+            return unlink_regular_under(&path, &self.spec.tmpdir, "input-fp-write-failed");
+        }
         private_atomic_write(
             &path,
             &format!("{}\n", self.options.input_fingerprint),
@@ -1039,9 +1093,7 @@ impl<Host: AdapterHost> Adapter<'_, Host> {
 
     fn start_fresh(&self) -> DecisionResult<String> {
         let plugin_root = self.host.plugin_root(&self.spec.tmpdir)?;
-        if let Some(output) = self.read_completed_result()? {
-            return Ok(output);
-        }
+        self.raise_if_result()?;
         let final_registry = self.snapshot_registry()?;
         if final_registry.invalid || final_registry.entry.is_some() {
             return Err(DecisionError::token("registry-replaced"));
@@ -1150,6 +1202,7 @@ impl<Host: AdapterHost> Adapter<'_, Host> {
             return Ok(());
         };
         self.require_ended_job()?;
+        self.require_same_inputs()?;
         Err(DecisionError::done(output))
     }
 }
@@ -1408,15 +1461,15 @@ fn unlink_regular_under(path: &Path, root: &Path, failure: &'static str) -> Deci
 #[cfg(test)]
 mod tests {
     use super::{
-        AdaptOptions, Adapter, AdapterHost, DecisionResult, JobSpec, LivenessVerdict,
-        OwnerIdentity, RegistryEntry, SessionValues, SlotLock, StartRequest, SystemAdapterHost,
-        adapt, build_request, format_done, has_top_level_option, log_paths, parse_arguments,
-        parse_completed_rows, parse_resolver_arguments, parse_single_kv_row, plugin_root_from_file,
-        process_state, read_trusted_regular, rehydrate_plugin_root_from, resolve_run_id,
-        resolve_session_env, resolve_session_env_argv, resolve_tmpdir, result_env_path,
-        run_with_host, session_env_source, stat_fingerprint, trusted_session_link,
-        unlink_regular_under, valid_owner_pid, validate_design_tmpdir, validate_started_stdout,
-        write_stdout,
+        AdaptOptions, Adapter, AdapterHost, BgjobRecoveryOutcome, DecisionResult, JobSpec,
+        LivenessVerdict, OwnerIdentity, RegistryEntry, SessionValues, SlotLock, StartRequest,
+        SystemAdapterHost, adapt, build_request, format_done, has_top_level_option, log_paths,
+        parse_arguments, parse_completed_rows, parse_resolver_arguments, parse_single_kv_row,
+        plugin_root_from_file, process_state, read_trusted_regular, recover_with,
+        rehydrate_plugin_root_from, resolve_run_id, resolve_session_env, resolve_session_env_argv,
+        resolve_tmpdir, result_env_path, run_with_host, session_env_source, stat_fingerprint,
+        trusted_session_link, unlink_regular_under, valid_owner_pid, validate_design_tmpdir,
+        validate_started_stdout, write_stdout,
     };
     use larch_core::{
         BGJOB_HEARTBEAT_STALE_AFTER_S, ParseOptions, ProcessBirthIdentity, RecordedProcessIdentity,
@@ -1471,6 +1524,10 @@ mod tests {
             Ok(self.plugin_root.clone())
         }
 
+        fn recover(&self, slot: &SlotLock, entry: &RegistryEntry) -> BgjobRecoveryOutcome {
+            recover_with(&FakeProcessHost::new(&[]), slot, entry)
+        }
+
         fn start(&self, request: &StartRequest, _slot: &SlotLock) -> DecisionResult<String> {
             self.starts.fetch_add(1, Ordering::SeqCst);
             let entry = RegistryEntry {
@@ -1519,6 +1576,8 @@ mod tests {
         daemon: LivenessVerdict,
         child: LivenessVerdict,
         start_error: Option<&'static str>,
+        /// The result that the job publishes just as its child is looked at.
+        publishes: Option<PathBuf>,
         captured: Mutex<Option<StartRequest>>,
     }
 
@@ -1530,6 +1589,7 @@ mod tests {
                 daemon,
                 child,
                 start_error: None,
+                publishes: None,
                 captured: Mutex::new(None),
             }
         }
@@ -1553,11 +1613,18 @@ mod tests {
         }
 
         fn child_liveness(&self, _entry: &RegistryEntry) -> LivenessVerdict {
+            if let Some(result) = &self.publishes {
+                fs::write(result, "BGJOB_RC=0\nSTEP=demo-step\n").expect("result");
+            }
             self.child.clone()
         }
 
         fn plugin_root(&self, _tmpdir: &Path) -> DecisionResult<PathBuf> {
             Ok(self.plugin_root.clone())
+        }
+
+        fn recover(&self, slot: &SlotLock, entry: &RegistryEntry) -> BgjobRecoveryOutcome {
+            recover_with(&FakeProcessHost::new(&[]), slot, entry)
         }
 
         fn start(&self, request: &StartRequest, _slot: &SlotLock) -> DecisionResult<String> {
@@ -1629,8 +1696,8 @@ mod tests {
                 .expect("cwd")
                 .canonicalize()
                 .expect("canonical cwd"),
-            daemon: FakeHost::identity(11),
-            child: FakeHost::identity(12),
+            daemon: FakeProcessHost::identity(FAKE_DAEMON_PID),
+            child: FakeProcessHost::identity(FAKE_CHILD_PID),
             child_allows_exec: true,
             owner: None,
             start_epoch: 1,
@@ -1947,10 +2014,111 @@ mod tests {
                 Some(token) => assert_eq!(result.expect_err("decision failure").token, token),
                 None => assert_eq!(
                     result.expect("reattached result"),
-                    "BGJOB_STATUS=STARTED STEP=demo-step PGID=303\n"
+                    "BGJOB_STATUS=STARTED STEP=demo-step PGID=12\n"
                 ),
             }
             assert_eq!(host.starts.load(Ordering::SeqCst), 0);
+        }
+    }
+
+    /// Neither the job of other inputs nor its result is the caller's, whether it
+    /// runs, has just published or publishes during the look.
+    #[test]
+    fn a_job_of_other_inputs_is_refused_and_keeps_its_result() {
+        for (published, publishes) in [(false, false), (true, false), (false, true)] {
+            let sandbox = tempfile::tempdir().expect("tempdir");
+            let registry = sandbox.path().join("registry");
+            fs::create_dir_all(&registry).expect("registry");
+            let job = spec(sandbox.path());
+            let row = write_entry_at(&active_entry(&job), Some(&registry)).expect("row");
+            fs::write(job.tmpdir.join("bgjob/demo-step.input-fp"), "theirs\n").expect("inputs");
+            let result = result_env_path(&job.tmpdir, &job.step).expect("result path");
+            if published {
+                fs::write(&result, "BGJOB_RC=0\nSTEP=demo-step\n").expect("result");
+            }
+            let host = ScenarioHost {
+                publishes: publishes.then(|| result.clone()),
+                ..ScenarioHost::new(sandbox.path().to_path_buf(), verdict(true), verdict(true))
+            };
+            let ask = |inputs: &str| {
+                let options = AdaptOptions {
+                    input_fingerprint: inputs.to_owned(),
+                    ..AdaptOptions::default()
+                };
+                run_scenario(&host, &registry, job.clone(), options)
+            };
+            let refused = ask("mine").expect_err("a job of other inputs").token;
+            assert_eq!(refused, "input-fingerprint-mismatch");
+            assert_eq!(result.exists(), published || publishes);
+            assert!(row.exists());
+
+            let theirs = ask("theirs").expect("the job of these inputs");
+            let status = if published || publishes {
+                "DONE"
+            } else {
+                "STARTED"
+            };
+            assert!(
+                theirs.starts_with(&format!("BGJOB_STATUS={status}")),
+                "{theirs}"
+            );
+            assert_eq!(host.starts.load(Ordering::SeqCst), 0);
+        }
+    }
+
+    /// A dead daemon's worker recorded its end. Whether that is the answer or the
+    /// work starts again: of the inputs `asked`, with or without a replacement.
+    #[test]
+    fn recovered_work_is_returned_unless_other_inputs_are_asked_for() {
+        for (asked, replace_completed_result, is_returned) in [
+            ("theirs", false, true),
+            ("theirs", true, true),
+            ("", false, true),
+            // Nothing shows that the caller has seen the inputs of that work.
+            ("", true, false),
+            ("mine", false, false),
+            ("mine", true, false),
+        ] {
+            let sandbox = tempfile::tempdir().expect("tempdir");
+            let registry = sandbox.path().join("registry");
+            fs::create_dir_all(&registry).expect("registry");
+            let job = spec(sandbox.path());
+            let row = write_entry_at(&dead_entry(&job), Some(&registry)).expect("row");
+            let inputs = job.tmpdir.join("bgjob/demo-step.input-fp");
+            fs::write(&inputs, "theirs\n").expect("inputs");
+            let status = job.tmpdir.join("bgjob/demo-step.worker-status.env");
+            fs::write(status, "WORKER_RC=0\nSTEP=demo-step\n").expect("the worker's end");
+            let gone = || dead_verdict("missing-pid");
+            let host = ScenarioHost::new(sandbox.path().to_path_buf(), gone(), gone());
+            let options = AdaptOptions {
+                input_fingerprint: asked.to_owned(),
+                replace_completed_result,
+                ..AdaptOptions::default()
+            };
+            let case = format!("{asked:?}, {replace_completed_result}");
+            let output = run_scenario(&host, &registry, job, options).expect(&case);
+            let status = if is_returned {
+                "DONE\nBGJOB_RC=0"
+            } else {
+                "STARTED"
+            };
+            assert!(
+                output.starts_with(&format!("BGJOB_STATUS={status}")),
+                "{case}: {output}"
+            );
+            assert_eq!(
+                host.starts.load(Ordering::SeqCst),
+                usize::from(!is_returned),
+                "{case}"
+            );
+            assert!(!row.exists(), "{case}");
+            // The inputs of a start that names none are unknown, not an earlier one's.
+            let stored = fs::read_to_string(&inputs).unwrap_or_default();
+            assert_eq!(
+                stored.trim(),
+                if is_returned { "theirs" } else { asked },
+                "{case}"
+            );
         }
     }
 
@@ -2011,7 +2179,7 @@ mod tests {
         };
         assert_eq!(
             adapter(BGJOB_HEARTBEAT_STALE_AFTER_S).expect("fresh when the slot was taken"),
-            "BGJOB_STATUS=STARTED STEP=demo-step PGID=303\n"
+            "BGJOB_STATUS=STARTED STEP=demo-step PGID=12\n"
         );
         assert_eq!(
             adapter(BGJOB_HEARTBEAT_STALE_AFTER_S + 1)
@@ -2207,7 +2375,7 @@ mod tests {
                 .expect("read fingerprint"),
             "fresh"
         );
-        assert!(!adapter.completed_is_stale().expect("fresh fingerprint"));
+        assert!(!adapter.is_of_other_inputs().expect("fresh fingerprint"));
 
         let result = result_env_path(&job.tmpdir, &job.step).expect("result path");
         fs::write(&result, "BGJOB_RC=0\nSTEP=demo-step\n").expect("completed result");

@@ -28,6 +28,8 @@ use tempfile::TempDir;
 
 #[path = "support/bgjob_claims.rs"]
 mod claims;
+#[path = "support/bgjob_tracking.rs"]
+mod tracking;
 
 /// Between two looks that start `ps` or `pgrep`.
 const POLL: Duration = Duration::from_millis(100);

@@ -872,6 +872,19 @@ runs. It does not prevent lid-close sleep, clamshell sleep, forced sleep, or
 shutdown. The persistent bgjob worker remains the process-group leader and
 retains its normal teardown responsibilities.
 
+## Background calls while a larch job is registered
+
+larch's hook denies a Bash call with `run_in_background: true` while the registry of
+background jobs has a row for the clone, except for the documented `bgjob wait`. The
+denial names the row's file.
+
+The row normally goes when its job ends. A row left behind is cleared by
+`scripts/larch.sh bgjob reap`, which each session start runs too. It also removes a
+row whose session directory is gone, as after a reboot, once every process of the job is
+proven gone. For a row that it can't read or prove ended, it prints
+`BGJOB_KEPT=<path>: <reason>; <remedy>`. Follow the remedy; remove the file by hand
+only when nothing of its job runs any more.
+
 ## Optional dedicated-runner background-task clamp
 
 After a workflow has migrated to bgjob waits, operators running dedicated autonomous sessions may set `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1` to make Claude background tasks unavailable at the product layer. This is optional and has tradeoffs: it also disables background subagents and Ctrl+B behavior in that session.

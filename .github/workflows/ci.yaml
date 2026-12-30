@@ -2244,8 +2244,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
 
-  # Generator and local metadata drift checks. Uses a sparse checkout because
-  # Legacy larch-logs fixtures are not part of the generated runtime surface.
+  # Generator and local metadata drift checks.
   agent-sync:
     needs: [rust-full-integration-programs]
     # GitHub counts a skipped check as passed, so these always run.
@@ -2284,9 +2283,8 @@ jobs:
           LLVM_PROFILE_FILE: ${{ runner.temp }}/uncounted-%4m.profraw
         run: make agent-sync CARGO_RUN_LARCH="$LARCH_BINARY"
 
-  # Verified secret scan of every commit that the PR adds. Kept separate from
-  # `agent-sync` so generated-file checks can use sparse checkout without
-  # weakening scan scope. It doesn't see what only a merge adds; `gitleaks` does.
+  # Verified secret scan of every commit that the PR adds. It doesn't see what
+  # only a merge adds; `gitleaks` does.
   trufflehog:
     if: github.event_name != 'push'
     runs-on: ubuntu-latest

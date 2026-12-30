@@ -487,7 +487,7 @@ mod tests {
             Ok(self.root.clone())
         }
 
-        fn tracked_paths(&self, _root: &Path) -> Result<Vec<u8>, LintError> {
+        fn listed_paths(&self, _root: &Path) -> Result<Vec<u8>, LintError> {
             Ok(self.stream.clone())
         }
     }
@@ -500,7 +500,7 @@ mod tests {
         let repository = Repository::discover(
             &FakeGit {
                 root: temporary.path().to_path_buf(),
-                stream: b"crates/demo/src/gate.rs\0".to_vec(),
+                stream: b"H crates/demo/src/gate.rs\0".to_vec(),
             },
             temporary.path(),
         )

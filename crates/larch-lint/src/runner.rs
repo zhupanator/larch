@@ -639,8 +639,8 @@ mod tests {
             Ok(self.root.clone())
         }
 
-        fn tracked_paths(&self, _root: &Path) -> Result<Vec<u8>, LintError> {
-            Ok(b"fixture.md\0".to_vec())
+        fn listed_paths(&self, _root: &Path) -> Result<Vec<u8>, LintError> {
+            Ok(b"H fixture.md\0".to_vec())
         }
     }
 
@@ -820,8 +820,8 @@ mod tests {
             Ok(self.0.clone())
         }
 
-        fn tracked_paths(&self, _root: &Path) -> Result<Vec<u8>, LintError> {
-            Ok(b"a.rs\0b.rs\0c.rs\0".to_vec())
+        fn listed_paths(&self, _root: &Path) -> Result<Vec<u8>, LintError> {
+            Ok(b"H a.rs\0H b.rs\0H c.rs\0".to_vec())
         }
     }
 

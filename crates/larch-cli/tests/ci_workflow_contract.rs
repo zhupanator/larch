@@ -951,12 +951,12 @@ fn a_compile_state_that_is_not_whole_is_removed() {
         let home = tempfile::tempdir().expect("directory");
         let state = home.path().join(".cache/larch-compile-state");
         fs::create_dir_all(state.join("incremental")).expect("state");
-        let make = "for ((i = 1; i <= $1; i++)); do echo $i > \"incremental/a $i\"; done
+        let files_and_sums = "for ((i = 1; i <= $1; i++)); do echo $i > \"incremental/a $i\"; done
             sha256sum incremental/* > SHA256SUMS";
-        let made = isolated("bash", &state)
-            .args(["-ec", &format!("{make}\n{damage}"), "make", &files.to_string()])
+        let status = isolated("bash", &state)
+            .args(["-ec", &format!("{files_and_sums}\n{damage}"), "bash", &files.to_string()])
             .status();
-        assert!(made.expect("make").success());
+        assert!(status.expect("state").success());
         let check = isolated("bash", home.path())
             .args(["-c", &script])
             .env("HOME", home.path())

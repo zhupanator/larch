@@ -140,6 +140,7 @@ fn pause_for_end(
     limit: Duration,
     asked: &dyn Fn() -> bool,
 ) {
+    let began = Instant::now();
     let mut left = limit;
     while !left.is_zero() {
         let part = left.min(STOP_LOOK);
@@ -150,7 +151,7 @@ fn pause_for_end(
             Err(error) if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
             _ => break,
         }
-        left -= part;
+        left = limit.saturating_sub(began.elapsed());
         if left.is_zero() || asked() {
             return;
         }
@@ -2005,8 +2006,8 @@ fn monitor(
             .max(0.0),
     );
     let budget = Duration::from_secs(u64::try_from(spec.budget_s.max(0)).unwrap_or(u64::MAX));
-    // A request that can't be read ends the pause too: the loop then says why.
-    let is_asked = |entry: &RegistryEntry| !matches!(stop_is_requested(entry), Ok(false));
+    // A request that can't be read is left to the loop's own look, which ends the job.
+    let is_asked = |entry: &RegistryEntry| matches!(stop_is_requested(entry), Ok(true));
     let mut monitor_state = MonitorLivenessState::new(host);
     let (terminal, elapsed) = loop {
         let step =
@@ -2787,13 +2788,13 @@ fn stop_entry_with(
 #[cfg(test)]
 mod tests {
     use super::{
-        CAFFEINATE_PATH, JobStop, MIN_POLL_SLEEP, RESULT_POLL, StartArguments, WORKER_END_POLL,
-        WaitArguments, build_spec, daemon_arguments, dead_rows, done_rows, finish_start,
-        inherited_owner, kill_and_reap, one_line, open_verified_log, owner_from_rows, owner_rows,
-        parse_start, parse_wait, parse_write_merge_result_env, pause_for_end, pause_for_result,
-        poll_sleep, read_completed_result, read_merge_text, read_result, reap_entries,
-        remove_result_residue, stop_entry_with, validate_worker_program_with_path, wait_once,
-        wait_output_at, wait_rows, wall_epoch, worker_command_for, write_result,
+        CAFFEINATE_PATH, JobStop, MIN_POLL_SLEEP, RESULT_POLL, STOP_LOOK, StartArguments,
+        WORKER_END_POLL, WaitArguments, build_spec, daemon_arguments, dead_rows, done_rows,
+        finish_start, inherited_owner, kill_and_reap, one_line, open_verified_log, owner_from_rows,
+        owner_rows, parse_start, parse_wait, parse_write_merge_result_env, pause_for_end,
+        pause_for_result, poll_sleep, read_completed_result, read_merge_text, read_result,
+        reap_entries, remove_result_residue, stop_entry_with, validate_worker_program_with_path,
+        wait_once, wait_output_at, wait_rows, wall_epoch, worker_command_for, write_result,
     };
     use larch_core::{
         BGJOB_ELAPSED_KEY, BGJOB_RC_KEY, BGJOB_WAIT_DEFAULT_CHUNK_S, BGJOB_WAIT_MAX_CHUNK_S,
@@ -2977,7 +2978,16 @@ mod tests {
         pause_for_end(&host, &mut gate, limit, &|| false);
         assert!(began.elapsed() >= limit, "the worker lives");
         // A request to stop the job ends it too, long before the limit (#10323).
-        pause_for_end(&host, &mut gate, Duration::from_secs(600), &|| true);
+        let (began, looks) = (Instant::now(), Cell::new(0));
+        pause_for_end(&host, &mut gate, Duration::from_secs(600), &|| {
+            looks.set(looks.get() + 1);
+            looks.get() == 2
+        });
+        assert_eq!(looks.get(), 2);
+        assert!(
+            began.elapsed() >= STOP_LOOK * 2,
+            "it pauses between two looks"
+        );
         assert!(began.elapsed() < Duration::from_secs(300), "asked to stop");
         assert_eq!(host.monotonic_now(), Duration::ZERO);
         drop(worker);

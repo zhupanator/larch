@@ -1115,10 +1115,11 @@ fn render_shard_list(count: u32) -> String {
 
 fn rust_workflow_shard_count(source: &str) -> Result<u32, String> {
     let (_, body, _) = split_rust_production_block(source)?;
-    let matrix_line = unique_rust_line(body, RUST_SHARD_MATRIX_PREFIX, "matrix")?;
+    let unit = unit_shard_job(body);
+    let matrix_line = unique_rust_line(unit, RUST_SHARD_MATRIX_PREFIX, "matrix")?;
     let matrix = matrix_shard_count(matrix_line, RUST_SHARD_MATRIX_PREFIX, "Rust coverage")?;
     let producer = rust_configured_shard_count(
-        body,
+        unit,
         RUST_PRODUCER_SHARD_COUNT_PREFIX,
         "producer environment",
     )?;
@@ -1146,9 +1147,10 @@ fn rewrite_rust_workflow_shard_count(source: &str, count: u32) -> Result<String,
     if previous == count {
         return Ok(source.to_owned());
     }
-    let matrix = unique_rust_line(body, RUST_SHARD_MATRIX_PREFIX, "matrix")?;
+    let unit = unit_shard_job(body);
+    let matrix = unique_rust_line(unit, RUST_SHARD_MATRIX_PREFIX, "matrix")?;
     let producer = unique_rust_line(
-        body,
+        unit,
         RUST_PRODUCER_SHARD_COUNT_PREFIX,
         "producer environment",
     )?;
@@ -1195,6 +1197,15 @@ fn split_rust_production_block(source: &str) -> Result<(&str, &str, &str), Strin
             format!("rebalance-tests cannot find the Rust coverage job boundary in {CI_WORKFLOW}")
         })?;
     Ok((before, body, after))
+}
+
+/// The first job of the block, which runs larch-cli's unit tests. The shards of the
+/// other builds, in the jobs after it, keep their number.
+fn unit_shard_job(body: &str) -> &str {
+    let next = body.match_indices("\n  ").find(|(at, line)| {
+        body[at + line.len()..].starts_with(|first: char| first.is_ascii_alphanumeric())
+    });
+    next.map_or(body, |(at, _)| &body[..at])
 }
 
 fn unique_rust_line<'a>(body: &'a str, prefix: &str, label: &str) -> Result<&'a str, String> {

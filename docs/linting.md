@@ -261,7 +261,7 @@ Rust mode reads complete jobs-API cohorts for the configured
 the other two builds keep their number. The legacy monolithic `rust-full` job is a valid
 one-shard baseline. A resize updates the matrix, producer count, and
 `rust-coverage` gate's test-report count in one atomic workflow write. The
-policy job's counters remain the one additional input of the report. Verification
+counters of those other shards and of the policy job remain inputs of the report. Verification
 requires every expected shard in every dispatched run, then rejects a slowest
 shard above the approved baseline cap or `--max-rust-shard-wall-clock`
 (default 600s). Missing, skipped, duplicate, or incomplete job rows stop the

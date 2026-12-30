@@ -825,13 +825,14 @@ that of any push run of `CI`. What installed versions do with it:
 
 ### Rust coverage shard count
 
-The production matrix uses 16 hash partitions. This is a measured tradeoff,
+The tests run in 22 hash partitions: 12 of larch-cli's unit tests, 6 of its
+integration tests and 4 of all other tests. This is a measured tradeoff,
 not a claim that hash partitioning balances test runtime exactly. The shards
 compile nothing: they run the programs of the three builds, so one more shard
 costs its setup, not one more build. The policy job runs in parallel with them.
 A resize changes only the matrix of the unit tests, which are about half of the
-time of all tests; `rust-coverage` expects the counters of
-the policy job in addition to those of the configured shard count.
+time of all tests. `rust-coverage` expects the counters of every partition of the
+three matrices, and those of the policy job.
 
 The next measurement is from the time when every shard compiled the workspace.
 

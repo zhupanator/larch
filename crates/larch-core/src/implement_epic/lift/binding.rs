@@ -181,6 +181,9 @@ struct Lifting<'r, 'a> {
     lines: Vec<ReportLine>,
     /// Other MRs GitLab merged while the settings were lifted.
     merged_window: Vec<u64>,
+    /// The recorded settings that this lift is not known to have changed. A
+    /// restore of an earlier lift can't tell, and has none here.
+    untouched: Vec<String>,
 }
 
 impl Lifting<'_, '_> {
@@ -370,6 +373,8 @@ impl Lifting<'_, '_> {
     }
 
     async fn write_back(&mut self, recorded: &RecordedSetting) -> Option<Outcome> {
+        // It has the lifted value, whatever its write answered.
+        self.untouched.retain(|name| name != &recorded.name);
         let lift = self.run.lift;
         // A stop signal never cuts a restore short.
         let write = ApprovalWrite {
@@ -513,8 +518,7 @@ impl Lifting<'_, '_> {
             self.lock = None;
         }
         let what = self.settled_as(&[Outcome::Restored, Outcome::Differs]);
-        // With no window opened, nothing was written, so nothing was put back.
-        if !what.is_empty() && !left && self.state.window_opened.is_some() {
+        if !what.is_empty() && !left {
             self.lines.push(ReportLine::Restored {
                 what,
                 seconds: self.state.seconds_lifted().unwrap_or(0),
@@ -528,11 +532,13 @@ impl Lifting<'_, '_> {
         left
     }
 
-    /// The names of the settings that ended as one of `outcomes`.
+    /// The names of the settings that ended as one of `outcomes`, without those
+    /// that the lift never changed.
     fn settled_as(&self, outcomes: &[Outcome]) -> String {
         let settings = self.state.settings.iter();
         settings
             .filter(|setting| setting.outcome.is_some_and(|is| outcomes.contains(&is)))
+            .filter(|setting| !self.untouched.contains(&setting.name))
             .map(|setting| setting.name.as_str())
             .collect::<Vec<_>>()
             .join(", ")
@@ -540,15 +546,19 @@ impl Lifting<'_, '_> {
 
     fn second_note(&self) -> String {
         let back = self.settled_as(&[Outcome::Restored, Outcome::Differs]);
-        let mut note = format!(
-            "larch {} the approval settings lifted for this merge. They were lifted for {} seconds.\n",
-            if back.is_empty() {
-                "put back none of"
-            } else {
-                "restored"
-            },
-            self.state.seconds_lifted().unwrap_or(0)
-        );
+        let mut note = if self.untouched.len() == self.state.settings.len() {
+            "larch lifted none of the approval settings for this merge after all.\n".to_owned()
+        } else {
+            format!(
+                "larch {} the approval settings lifted for this merge. They were lifted for {} seconds.\n",
+                if back.is_empty() {
+                    "put back none of"
+                } else {
+                    "restored"
+                },
+                self.state.seconds_lifted().unwrap_or(0)
+            )
+        };
         let left = self.settled_as(&[Outcome::MergedLeft]);
         if !left.is_empty() {
             let _ = writeln!(note, "Left lifted on this merged MR: {left}.");
@@ -618,6 +628,7 @@ impl Lifting<'_, '_> {
                 mr_rule: setting.mr_rule,
                 outcome: None,
             });
+            self.untouched.push(setting.name.clone());
         }
         self.save()?;
         let lifted: Vec<(String, String)> = chosen
@@ -653,6 +664,7 @@ impl Lifting<'_, '_> {
                 .write_approval(self.mr(self.iid), write)
                 .await
                 .map_err(|failure| format!("{} can't be lifted: {failure}", setting.name))?;
+            self.untouched.retain(|name| name != &setting.name);
             let back = run
                 .lift
                 .approval_settings(self.mr(self.iid))
@@ -838,6 +850,7 @@ async fn start<'r, 'a>(
         lock: Some(lock),
         lines: Vec::new(),
         merged_window: Vec::new(),
+        untouched: Vec::new(),
     })
 }
 
@@ -935,7 +948,8 @@ pub async fn merge_lifting_approval(run: &LiftRun<'_>, request: &LiftRequest<'_>
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Restored {
     pub word: RestoreWord,
-    /// The MR whose lift the file records; empty when it can't be read.
+    /// The MR whose lift the file records, by its project's present path when
+    /// something is left; empty when it can't be read.
     pub change: String,
     pub lines: Vec<ReportLine>,
 }
@@ -1006,6 +1020,7 @@ pub async fn restore_state(run: &LiftRun<'_>, path: &Path) -> Result<Restored, S
         lock: Some(lock),
         lines: Vec::new(),
         merged_window: Vec::new(),
+        untouched: Vec::new(),
     };
     let left = lifting.restore().await;
     // Also those that an earlier try settled so, and never told.
@@ -1017,9 +1032,11 @@ pub async fn restore_state(run: &LiftRun<'_>, path: &Path) -> Result<Restored, S
     }
     if left {
         // Its project may have moved again, and the report names the MR.
-        if let Ok(project) = present_path(run.lift, &lifting.state).await {
-            lifting.change = format!("{project}!{}", lifting.iid);
-        }
+        let now = present_path(run.lift, &lifting.state).await;
+        lifting.change = now.map_or_else(
+            |_| String::new(),
+            |project| format!("{project}!{}", lifting.iid),
+        );
         let paused: Vec<u64> = lifting
             .state
             .outstanding_paused()
@@ -1094,6 +1111,12 @@ async fn restore_project(
         lines.append(&mut texts(&restored.lines));
         match restored.word {
             RestoreWord::UnderWay => return Err(under_way(&path)),
+            RestoreWord::Left if restored.change.is_empty() => {
+                return Err(format!(
+                    "{}: left lifted, and its project can't be read",
+                    path.display()
+                ));
+            }
             RestoreWord::Left => return Ok(Some(restored.change)),
             RestoreWord::Restored | RestoreWord::AlreadyRestored | RestoreWord::ChangedLeft => {}
         }

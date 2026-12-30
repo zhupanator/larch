@@ -817,6 +817,10 @@ fn a_stop_during_the_rule_s_lookup_lifts_nothing() {
     assert!(!world.calls().iter().any(|call| call.starts_with("write approval")));
     assert_eq!(world.value("rule Security"), "2");
     assert_eq!(world.unrestored().len(), 0);
+    // So neither the report nor the note tells of a restore.
+    assert_eq!(lines(&report).len(), 1, "{report:?}");
+    let note = world.notes(PR).pop().expect("the second note");
+    assert!(note.starts_with("larch lifted none of the approval settings"), "{note}");
 }
 
 #[test]
@@ -1001,20 +1005,34 @@ fn a_second_move_during_a_restore_changes_nothing_of_it() {
 
 #[test]
 fn a_recovery_that_leaves_something_names_the_mr_where_it_is_now() {
-    let world = world();
-    world.left_lifted();
-    world.forge.move_lift_project("g/p", "g/new");
-    let forge = Arc::clone(&world.forge);
-    world.before("rule_id", move || {
-        move_and_reuse(&forge, "g/new", "g/last");
-        forge.state().fail_times.insert("write_approval".to_owned(), 1);
-    });
-    let act = |run: &LiftRun<'_>| block_on(recover(run, "g/new!12"));
-    let recovery = world.run_as(PID + 1, &nobody_holds, act);
-    let Recovery::Left { change, .. } = &recovery else {
-        panic!("{recovery:?}");
-    };
-    assert_eq!(change, "g/last!12");
+    for read in [true, false] {
+        let world = world();
+        let left = world.left_lifted();
+        world.forge.move_lift_project("g/p", "g/new");
+        let forge = Arc::clone(&world.forge);
+        world.before("rule_id", move || {
+            move_and_reuse(&forge, "g/new", "g/last");
+            let mut state = forge.state();
+            state.fail_times.insert("write_approval".to_owned(), 1);
+            if !read {
+                state.failing.insert("project_by_id".to_owned());
+            }
+        });
+        let act = |run: &LiftRun<'_>| block_on(recover(run, "g/new!12"));
+        let lines = match world.run_as(PID + 1, &nobody_holds, act) {
+            Recovery::Left { change, report } if read => {
+                assert_eq!(change, "g/last!12");
+                report.lines
+            }
+            Recovery::Unknown { lines, why } if !read => {
+                assert!(why.ends_with("left lifted, and its project can't be read"), "{why}");
+                lines
+            }
+            other => panic!("{other:?}"),
+        };
+        assert!(lines[0].starts_with("left lifted\trule Security\t"), "{lines:?}");
+        assert_eq!(world.unrestored(), [left]);
+    }
 }
 
 #[test]

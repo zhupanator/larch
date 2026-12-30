@@ -89,6 +89,10 @@ pub const DEADLINE_S: u64 = 7_200;
 /// What a run is taken to need while no earlier one was measured.
 pub const EXPECTED_RUN_S: u64 = 900;
 
+/// How long a validation or a quick run may keep its turn, so that a test that hangs
+/// doesn't stop everybody. The longest sound ones took about 4 minutes.
+pub const TURN_LIMIT_S: u64 = 900;
+
 /// One call of `make validate-wait`, inside a foreground limit of 170 s.
 pub const WAIT_S: u64 = 150;
 

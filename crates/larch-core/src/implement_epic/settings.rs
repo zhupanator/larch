@@ -2,6 +2,8 @@
 //! `LARCH_IMPLEMENT_EPIC_<NAME>` environment variable; unset or blank keeps
 //! the default, and a malformed value is refused rather than guessed.
 
+use super::protocol;
+
 /// One `/implement-epic` setting: its name and its default, as the docs list them.
 pub const SETTINGS: [(&str, &str); 25] = [
     ("AGENTS", "12"),
@@ -303,8 +305,8 @@ pub fn protocol_setting(lookup: impl Fn(&str) -> Option<String>) -> Result<u8, S
     lookup(&format!("{ENV_PREFIX}PROTOCOL"))
         .filter(|text| !text.trim().is_empty())
         .map_or(Ok(2), |text| match parse_protocol(&text) {
-            Some(2) => Ok(2),
-            Some(1) => Err(format!(
+            Some(protocol) if protocol::runs(protocol) => Ok(protocol),
+            Some(protocol) if protocol::was_removed(protocol) => Err(format!(
                 "{ENV_PREFIX}PROTOCOL=1 asks for protocol 1, larch 58's, which is removed: unset it or set it to 2"
             )),
             _ => Err(format!("{ENV_PREFIX}PROTOCOL must be 2 or unset")),

@@ -1094,8 +1094,11 @@ fn a_crate_keeps_its_identity_when_only_its_version_changes() {
         assert_ne!(named[0], named[1]);
     }
     // rustc hears of one folder and one name for both versions, and Cargo finds the
-    // files of each under its own.
-    let writes = "#!/bin/bash\nprintf '%s\\n' \"$@\"\nprintf '%s' \"$VERSION\" > \"$9/liblarch_core${7#extra-filename=}.rmeta\"\n";
+    // files of each under its own, the library's before the compiler ends.
+    let writes = "#!/bin/bash\nset -e; printf '%s\\n' \"$@\"; own=\"${7#extra-filename=}\"\n\
+        for file in liblarch_core@.rmeta liblarch_core@.rlib larch_core@ larch_core@.d; do\n\
+        printf '%s' \"$VERSION\" > \"$9/${file/@/$own}\"\n\
+        test \"$(cat \"$9/${file/@/-$VERSION}\")\" = \"$VERSION\"\ndone\n";
     larch_test_support::write_program(&bin.join("writes"), writes);
     let folder = |hash: &str| root.join("deps/larch-core").join(hash).join("out");
     let told = [old, new].map(|hash| {
@@ -1117,8 +1120,10 @@ fn a_crate_keeps_its_identity_when_only_its_version_changes() {
     assert_eq!(told[0], told[1]);
     assert!(!told[0].contains(old), "{}", told[0]);
     for hash in [old, new] {
-        let file = folder(hash).join(format!("liblarch_core-{hash}.rmeta"));
-        assert_eq!(fs::read_to_string(file).expect("Cargo's name"), hash);
+        for (before, after) in [("lib", ".rmeta"), ("lib", ".rlib"), ("", ""), ("", ".d")] {
+            let file = folder(hash).join(format!("{before}larch_core-{hash}{after}"));
+            assert_eq!(fs::read_to_string(file).expect("Cargo's name"), hash);
+        }
     }
     // A build that neither saves nor reads a state compiles as Cargo says, and so do
     // the crates that Clippy doesn't check.

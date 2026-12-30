@@ -521,7 +521,8 @@ runs:
           # rustc also compiles every object again when the folder or the names of its
           # files have changed, and both have such a hash. So it writes through a link
           # with the identity for a name, and Cargo finds the files by links with the
-          # names that it chose.
+          # names that it chose. These come before the compiler: the next crate reads
+          # the `.rmeta` as soon as rustc has written it.
           own_generics= && same_crate= &&
           if [ "$CARGO_INCREMENTAL" = 1 ]; then
             own_generics=' -Zshare-generics=no' &&

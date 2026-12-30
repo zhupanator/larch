@@ -722,6 +722,96 @@ mod enter_tests {
         assert_eq!(issues.iter().filter(named).count(), 1, "{issues:?}");
     }
 
+    /// What can happen to a claimed failure while nobody proves a repair.
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    enum Event {
+        /// A person closes every issue that is open.
+        Close,
+        /// The owner has been silent for too long.
+        End,
+        /// The test fails in run 10, and run 11 is green.
+        Fail,
+    }
+
+    /// While a claim is open nothing is reported, and once it is gone each
+    /// failed attempt is. So the later failure is never lost and never filed
+    /// twice, whatever comes first and whoever looks in between.
+    #[test]
+    fn a_later_failure_is_reported_once_in_every_order_of_events() {
+        use Event::{Close, End, Fail};
+        for order in [
+            [Close, End, Fail],
+            [Close, Fail, End],
+            [End, Close, Fail],
+            [End, Fail, Close],
+            [Fail, Close, End],
+            [Fail, End, Close],
+        ] {
+            for looks in 0..16 {
+                later_failure(order, looks);
+            }
+        }
+    }
+
+    /// `looks` has a bit for each moment at which another session enters.
+    fn later_failure(order: [Event; 3], looks: u32) {
+        let (fake, a, b, c) = (Fake::default(), session("a"), session("b"), session("c"));
+        let mut reported = BTreeSet::new();
+        let mut now = 0;
+        fake.red(2, "x::bin one");
+        fake.enter(&a.at(now));
+        fake.green(3);
+        let mut moment = 0;
+        let mut look = |now: i64| {
+            if looks & (1 << moment) != 0 {
+                fake.enter_with(&b.at(now), &mut reported);
+                // Whoever repairs is the only one.
+                let entered = fake.enter(&c.at(now));
+                assert_ne!(entered.entry, Entry::Mine, "{order:?} {looks:b}");
+            }
+            moment += 1;
+        };
+        for event in order {
+            now += 1;
+            match event {
+                Event::Close => fake.state(|state| {
+                    for (_, own) in &mut state.issues {
+                        own.open = false;
+                    }
+                }),
+                Event::End => now += 60 * 60,
+                Event::Fail => {
+                    fake.red(10, "x::bin one");
+                    look(now);
+                    fake.green(11);
+                }
+            }
+            look(now);
+        }
+        for _ in 0..2 {
+            now += 60 * 60;
+            fake.enter_with(&c.at(now), &mut reported);
+        }
+        let (case, issues) = (format!("{order:?} {looks:b}"), fake.issues());
+        assert_eq!(fake.claim(), None, "{case}");
+        let names_it = |(_, own): &&(String, KnownIssue)| {
+            let is_run = issue::runs(&own.body).iter().any(|own| own.run == 10);
+            is_run && own.body.contains("x::bin one")
+        };
+        assert_eq!(
+            issues.iter().filter(names_it).count(),
+            1,
+            "{case}: {issues:#?}"
+        );
+        let open = issues.iter().filter(|(_, own)| own.open).count();
+        assert!(open <= 1, "{case}: {issues:#?}");
+        // Whoever closed an issue before the failure doesn't hide it.
+        let place = |event| order.iter().position(|own| *own == event);
+        if place(Event::Close) < place(Event::Fail) {
+            assert_eq!(open, 1, "{case}: {issues:#?}");
+        }
+    }
+
     #[test]
     fn a_red_run_that_nobody_saw_before_the_repair_is_covered_by_it() {
         for (head, count) in [(3, 1), (5, 2)] {

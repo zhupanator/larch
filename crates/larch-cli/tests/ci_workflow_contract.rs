@@ -580,7 +580,7 @@ fn only_the_builds_of_test_programs_use_the_parallel_front_end() {
         &programs,
         &[
             "          front_end_threads=8 &&\n",
-            "RUSTC_BOOTSTRAP=1 exec timeout --kill-after=5 240 \"$@\" -Zthreads=%s",
+            "RUSTC_BOOTSTRAP=1 exec timeout --signal=KILL 240 \"$@\" -Zthreads=%s -Zallow-features=",
         ],
     );
     for word in ["RUSTC_BOOTSTRAP", "-Zthreads"] {

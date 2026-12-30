@@ -467,7 +467,8 @@ pub fn set_field(
             let kind = StepKind::parse(value).ok_or("unknown kind")?;
             if kind != step.kind && kind != StepKind::Issue && has_work(step) {
                 return Err(format!(
-                    "`{name}` has a PR or a review: it keeps its kind, or becomes an issue step"
+                    "`{name}` is {} and too far on for another kind: it keeps its own, or becomes an issue step",
+                    step.state
                 ));
             }
             step.kind = kind;
@@ -942,7 +943,7 @@ mod tests {
                 work(&mut table.steps[0]);
                 let before = table.clone();
                 let refused = set_field(&mut table, "s", "kind", kind, true).expect_err(kind);
-                assert!(refused.contains("`s` has a PR or a review"), "{refused}");
+                assert!(refused.contains("too far on for another kind"), "{refused}");
                 assert_eq!(table, before);
                 set_field(&mut table, "s", "kind", "issue", false).expect("as it is");
                 table.steps[0].kind = StepKind::parse(kind).expect("kind");

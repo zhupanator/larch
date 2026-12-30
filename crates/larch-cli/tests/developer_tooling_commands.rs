@@ -365,7 +365,9 @@ fn inventory_hooks_fail_without_their_inventory() {
     });
     assert_eq!(syntax, shellcheck);
 
-    // The listed file is checked, and a file off the inventory is not.
+    // The listed file is checked, and a file off the inventory is not, alone
+    // or beside it.
+    run(hooks[0], &["scripts/bad.sh"]).success();
     run(hooks[0], &["scripts/good.sh", "scripts/bad.sh"]).success();
     write(root, inventory, b"scripts/good.sh\nscripts/bad.sh\n");
     run(hooks[0], &["scripts/bad.sh"]).failure();

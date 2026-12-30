@@ -237,7 +237,9 @@ fn a_secret_is_only_in_the_raw_log() {
 /// What `words` prove by an output that larch has read from no program.
 fn read(words: &[&str], stdout: &str, stderr: &str) -> Reading {
     let words: Vec<String> = words.iter().map(|word| (*word).to_owned()).collect();
-    let mut reader = Reader::new(&CheckCommand::parse(&words).expect("a supported check"));
+    let command = CheckCommand::parse(&words).expect("a supported check");
+    assert_eq!(command.program().executable(), words[0]);
+    let mut reader = Reader::new(&command);
     let streams = [(Stream::Stdout, stdout), (Stream::Stderr, stderr)];
     let lines = streams.iter().flat_map(|(stream, text)| text.lines().map(move |line| (*stream, line)));
     for (at, (stream, line)) in (1..).zip(lines) {
@@ -249,7 +251,8 @@ fn read(words: &[&str], stdout: &str, stderr: &str) -> Reading {
 /// Each kind's pass, a failure with a clean output, and output that larch
 /// doesn't know, judged on the texts. How a real program's streams and status
 /// get there is the same for each kind, so each program is started for one pass
-/// here, and `cargo test` for the rest in [`no_failure_reads_as_a_pass`].
+/// here, `pre-commit` for a failure too, whose answer counts the hooks, and
+/// `cargo test` for the rest in [`no_failure_reads_as_a_pass`].
 #[test]
 fn each_kind_passes_on_its_own_evidence_alone() {
     let built = "    Finished `dev` profile [unoptimized] target(s) in 0.1s\n";
@@ -282,6 +285,11 @@ fn each_kind_passes_on_its_own_evidence_alone() {
             assert_eq!(hooks, words[0] == "pre-commit", "{answer}");
         }
     }
+    let (sandbox, code, answer) = run_kind(&["pre-commit", "run"], HOOKS, "", "exit 3");
+    assert_eq!(code, Some(3), "{answer}");
+    let record = sandbox.record();
+    assert_eq!((record.end, record.verdict), (CheckEnd::Exited(3), Verdict::Failed));
+    assert!(answer.contains("hooks: 1 passed, 1 skipped"), "{answer}");
 }
 
 #[test]

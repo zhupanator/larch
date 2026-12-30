@@ -16,6 +16,7 @@ use crate::Cli;
 
 /// What one command reads and has written.
 struct Scope {
+    arguments: Vec<OsString>,
     environment: BTreeMap<OsString, OsString>,
     folder: PathBuf,
     input: Cursor<Vec<u8>>,
@@ -56,6 +57,7 @@ pub fn output(command: &Command, input: &[u8]) -> Output {
         "a command that first looks at the folder's forge needs the real program for this variable"
     );
     let scope = Scope {
+        arguments: arguments.clone(),
         environment: changed(BTreeMap::new(), command),
         folder: command
             .get_current_dir()

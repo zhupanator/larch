@@ -2843,6 +2843,16 @@ fn main_from_nothing_checks_the_plain_larch_too() {
             "            --tag \"v$version\" --source-commit \"$GITHUB_SHA\" --verify-checkout\n",
         ],
     );
+    // `build` installs Rust beside the restores, which may not call it.
+    let toolchain = "- uses: ./.github/actions/rust-toolchain\n        with:\n          step: ";
+    let build = section(&plain, "\n  build:");
+    let (setup, _) = build
+        .split_once(&format!("{toolchain}wait\n      - name: Build larch\n"))
+        .expect("wait");
+    let (_, beside) = setup
+        .split_once(&format!("{toolchain}start\n"))
+        .expect("start");
+    assert!(!beside.contains(" run: "), "{beside}");
     let generated = "        if: ${{ !cancelled() && steps.larch.outcome == 'success' && matrix.part == 'generated' }}\n";
     assert_eq!(plain.matches(generated).count(), 2);
     assert_eq!(plain.matches(" if:").count(), 4);

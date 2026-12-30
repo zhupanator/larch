@@ -26,11 +26,11 @@ use larch_core::implement_epic::{
     looping::recorded_entry,
     operator_answers::{
         ASKED, Answered, Bound, LEDGER_LOCK, Occurrence, grant_of, in_answers_md, lift_suffix,
-        parse_asked, shown_as,
+        parse_asked, says_accept_unread, shown_as,
     },
     origins::Input,
     table::WaitingRow,
-    utc_now,
+    unreviewed, utc_now,
 };
 use std::{
     fs,
@@ -592,7 +592,9 @@ pub fn record(
     if binding.is_some() == grant.is_some() {
         let bound = binding
             .as_ref()
-            .map(|bound| lift_suffix(&bound.pr, &bound.head));
+            .map(|bound| lift_suffix(&bound.pr, &bound.head))
+            // The operator must have seen the very facts accepted (#10275).
+            .or_else(|| accepts_unread(&found.question, answer).then(|| found.question.clone()));
         let recorded = answered.count(&found.asked) > 0;
         take_input(
             dir,
@@ -641,6 +643,11 @@ pub fn record(
     }
     lines.extend(ended.iter().map(|grant| format!("ended {grant}")));
     Ok(lines)
+}
+
+/// Whether `answer` accepts the merge that `question` of `settle-merged` states.
+fn accepts_unread(question: &str, answer: &str) -> bool {
+    unreviewed::asks_of(question).is_some() && says_accept_unread(answer)
 }
 
 /// Settle the question or person `row` of protocol 2, given its loop

@@ -9,11 +9,13 @@ mod settling_merged_tests {
     };
     use crate::implement_epic_commands::{
         CleanArgs, FileArgs, Outcome, Run, StepArgs, binding::Pace, checkpoint, cleaning,
-        looping::record_answer, programs::set_test_programs, settling_merged::settle_at, steps,
+        looping::record_answer_from, programs::set_test_programs, settling_merged::settle_at,
+        steps,
     };
     use larch_core::implement_epic::{
         blocks,
         forge::{ChangeState, ForgeKind},
+        origins::Input,
         table::{Review, StateTable, Step, StepKind, StepState},
     };
     use larch_test_support::{RecordedGit, git, prepared};
@@ -99,8 +101,27 @@ mod settling_merged_tests {
         }
 
         fn answer(&self, question: &str, words: &str) {
-            record_answer(&self.looped.dir(), question, words, None, &Pace::fake(0))
+            self.shown(question, words, ToOwned::to_owned)
                 .expect("answer");
+        }
+
+        /// Record `words`, given when the host showed the question's text as
+        /// `shown` makes it.
+        fn shown(
+            &self,
+            question: &str,
+            words: &str,
+            shown: impl Fn(&str) -> String,
+        ) -> Result<Vec<String>, String> {
+            let rows = self.run.waiting().expect("waiting");
+            let row = rows.iter().find(|row| row.reference == question);
+            let input = Input {
+                id: format!("{question} {words}"),
+                asked: Some(format!("{question}: {}", shown(&row.expect("row").why))),
+                text: words.to_owned(),
+            };
+            let (dir, pace) = (self.looped.dir(), Pace::fake(0));
+            record_answer_from(&dir, question, words, None, &[input], &pace)
         }
 
         /// The table, the waiting list, the issue and its comments.
@@ -220,6 +241,23 @@ mod settling_merged_tests {
         assert_eq!(fixture.row("s1").note, "");
         // The stale acceptance goes, and ends nothing.
         steps::settle_two(&fixture.run, "q3", None, Some("stale"), &pace).expect("stale");
+        assert_eq!(fixture.row("s1").state, StepState::Review);
+    }
+
+    /// An acceptance given to other facts than the question's, as an agent
+    /// might show them, is not recorded.
+    #[test]
+    fn the_operator_must_have_seen_the_whole_question() {
+        let fixture = Fixture::new(ForgeKind::GitHub);
+        lines(fixture.settle());
+        for other in [
+            |_: &str| "may the step end?".to_owned(),
+            |text: &str| text.replace("bbbbbbbbbbbb,", ""),
+        ] {
+            let refused = fixture.shown("q1", YES, other).expect_err("not shown");
+            assert!(refused.contains("nothing recorded"), "{refused}");
+        }
+        assert!(lines(fixture.settle())[1].starts_with("unanswered q1"));
         assert_eq!(fixture.row("s1").state, StepState::Review);
     }
 

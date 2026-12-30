@@ -50,6 +50,7 @@ pub fn settle_at(run: &Run, name: &str, pace: &Pace) -> Verb {
     let step = named_step(&run.table()?, name)?.clone();
     let settled_by = unreviewed::all(&step.note)
         .next()
+        .filter(|_| step.state.is_landed())
         .map(|entry| entry.question);
     let mut lines = Vec::new();
     if let Some(reference) = settled_by {

@@ -234,7 +234,9 @@ pub fn noted(note: &str, entries: &[Accepted]) -> String {
                 ..other
             })
     };
-    entries.iter().fold(note.to_owned(), |note, entry| {
+    // An answer of another time gives way to this one.
+    let kept = note_without(note, |part| Accepted::parse(part).is_some());
+    entries.iter().fold(kept, |note, entry| {
         let note = settled(entry).map_or_else(|| note.clone(), |other| other.noted(&note));
         with_note(&note, &entry.entry())
     })
@@ -349,6 +351,9 @@ mod tests {
         assert_ne!(asked, other.question("s1"));
         assert!(asked.contains("cccccccccccc,dddddddddddd") && asked.contains("3.1"));
         assert_eq!(asks_of("Whether settle-merged s1: x"), None);
+        // The next session reads it back from the epic as it was asked.
+        let public = crate::redact_issue_description_outbound(&asked);
+        assert_eq!(public.as_deref(), Ok(asked.as_str()));
         for (answer, accepts) in [
             ("accept unread", true),
             ("Accept unread.", true),

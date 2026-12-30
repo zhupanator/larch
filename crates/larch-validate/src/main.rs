@@ -163,7 +163,8 @@ fn shared_worker(root: &Path, arguments: &[String]) -> Result<(), String> {
         answer_within: host::CALL,
     };
     let (queue, limit) = (open_queue()?, memory_limit_kib()?);
-    let step = Step::new("command", root, &argv).with_env(&host::kept());
+    let mut step = Step::new("command", root, &argv);
+    step.keeps_settings = true;
     let wanted = asker();
     let ended = quick::command(&host, &queue, limit, class, step, &wanted);
     end_worker(ended, &wanted);

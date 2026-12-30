@@ -33,6 +33,9 @@ pub struct Step {
     pub kind: Kind,
     /// It asks GitHub, so it keeps `SIGN_IN`.
     pub signs_in: bool,
+    /// It is the caller's own command, so it keeps their settings, but for those of the
+    /// `make` that started it.
+    pub keeps_settings: bool,
     /// How long a call may take, where it is less than for others.
     pub within: Option<Duration>,
 }
@@ -75,6 +78,7 @@ impl Step {
             needs: Vec::new(),
             kind: Kind::Program,
             signs_in: false,
+            keeps_settings: false,
             within: None,
         }
     }
@@ -172,20 +176,6 @@ fn foreign(name: &str) -> bool {
         && !matches!(name, "CARGO_HOME" | "RUSTUP_HOME" | "LARCH_VALIDATE_TOOLS")
 }
 
-/// The settings of the caller that a command of theirs keeps, though a check doesn't.
-/// Those of `make` are for the programs that it starts itself.
-pub fn kept() -> Vec<(String, String)> {
-    std::env::vars_os()
-        .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)))
-        .filter(|(name, _)| foreign(name) && !withheld(name, false))
-        .filter(|(name, _)| {
-            !["MAKE", "MFLAGS", "LARCH_TURN"]
-                .iter()
-                .any(|make| name.starts_with(make))
-        })
-        .collect()
-}
-
 /// The credentials that validation needs, each of them for `gh`, and for `git`
 /// where `gh` is its credential helper: they read pull requests, fetch, and push
 /// a receipt. `gh auth login` needs neither variable, but GitHub's own runners
@@ -209,8 +199,10 @@ fn withheld(name: &str, signs_in: bool) -> bool {
 fn command(step: &Step) -> Result<Command, String> {
     let (program, arguments) = step.argv.split_first().ok_or("a step without a program")?;
     let mut command = Command::new(program); // lint-subprocess-via-runner: ok the one runner of a crate without dependencies
+    let of_make = |name: &str| name.starts_with("MAKE") || name == "MFLAGS";
+    let taken = |name: &str| foreign(name) && (!step.keeps_settings || of_make(name));
     for (name, _) in std::env::vars_os() {
-        if name.to_str().is_some_and(foreign) {
+        if name.to_str().is_some_and(taken) {
             command.env_remove(name);
         }
     }

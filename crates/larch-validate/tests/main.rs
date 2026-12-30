@@ -146,8 +146,9 @@ fn a_command_gives_its_turn_away_though_its_output_is_stuck() {
     });
     let still_there = driver.try_wait().expect("the driver").is_none();
     // The next request removes what an ended quick run left.
-    let (passed, text) = larch_validate(home, &["shared", "--", "true"]);
-    assert!(passed, "{text}");
+    let shows = "echo ${LARCH_VALIDATE_STATE+kept} $LARCH_TURN";
+    let (passed, text) = larch_validate(home, &["shared", "--", "sh", "-c", shows]);
+    assert!(passed && text.contains("kept held\n"), "{text}");
     stop.store(true, Ordering::Release);
     let mut told = String::new();
     BufReader::new(reader)

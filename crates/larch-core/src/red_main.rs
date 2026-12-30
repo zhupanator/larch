@@ -42,6 +42,9 @@ static FAILED: LazyLock<Regex> = LazyLock::new(|| {
     ))
     .expect("failed test pattern")
 });
+/// What follows the name of a job in that of one of its matrix.
+static MATRIX: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^(?: \d+| \(.*\))?$").expect("matrix pattern"));
 /// The time GitHub writes before each line, and colours.
 static LINE_NOISE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^\d{4}-\d{2}-\d{2}T[\d:.]+Z |\x1b\[[0-9;]*m").expect("line noise pattern")
@@ -99,10 +102,10 @@ fn failed_test(line: &str, after_summary: bool) -> Option<(String, bool)> {
 /// The failures of `failed_jobs`, by a log of `job\tstep\tline` rows as
 /// [`crate::render_failed_job_log`] gives it.
 ///
-/// A job without a failed test in its log counts as a whole. So does each job
-/// when there are more tests than are kept, and a job about secrets, whose log
-/// isn't read. A job whose log only repeats the failure of others counts when
-/// it is alone.
+/// A job without a failed test in its log counts as a whole, and so does one
+/// about secrets, whose log isn't read. A job whose log only repeats the
+/// failure of others counts when it is alone. More failures than are kept
+/// become the one key that can be any of them.
 #[must_use]
 pub fn failure_keys(failed_jobs: &[String], log: &str) -> BTreeSet<FailureKey> {
     let mut steps: BTreeMap<(&str, &str), StepTests> = BTreeMap::new();
@@ -151,13 +154,13 @@ pub fn failure_keys(failed_jobs: &[String], log: &str) -> BTreeSet<FailureKey> {
         is_unique: false,
     };
     // Each job that it names has to be another failed one, by its name or as
-    // one of a matrix.
+    // one of a matrix: `name 12`, `name (a, b)`.
     let failed = |need: &str, gate: &str| {
         failed_jobs.iter().any(|job| {
             job != gate
                 && job
                     .strip_prefix(need)
-                    .is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
+                    .is_some_and(|rest| MATRIX.is_match(rest))
         })
     };
     let gate = |gate: &String| {
@@ -176,9 +179,6 @@ pub fn failure_keys(failed_jobs: &[String], log: &str) -> BTreeSet<FailureKey> {
     }
     if keys.is_empty() {
         keys.insert(whole(WHOLE_RUN));
-    }
-    if keys.len() > MAX_FAILURE_KEYS {
-        keys = keys.iter().map(|key| whole(&key.job)).collect();
     }
     if keys.len() > MAX_FAILURE_KEYS {
         keys = BTreeSet::from([FailureKey::any()]);
@@ -433,6 +433,9 @@ mod tests {
             keys.into_iter().collect::<Vec<_>>(),
             [key("rust-coverage", "*")]
         );
+        let docs = ["build docs", "rust-coverage"].map(str::to_owned);
+        let build = alone.replace("rust-full shard result", "build result");
+        assert_eq!(failure_keys(&docs, &build).len(), 2, "another job");
         // The job it names isn't among the failed ones, so its word counts.
         let policy = ["rust-full policy", "rust-coverage"].map(str::to_owned);
         assert_eq!(failure_keys(&policy, &alone).len(), 2);
@@ -445,7 +448,7 @@ mod tests {
     }
 
     #[test]
-    fn more_failures_than_are_kept_become_their_jobs_or_one() {
+    fn more_failures_than_are_kept_become_one_that_can_be_any() {
         let rows = |job: &str, count: usize| -> Vec<String> {
             (0..count)
                 .map(|id| format!("{job}\tRun\ttest t{id} ... FAILED"))
@@ -454,10 +457,7 @@ mod tests {
         let failed = ["a", "b"].map(str::to_owned);
         let log = rows("a", 50).join("\n");
         let keys = failure_keys(&failed, &log);
-        assert_eq!(
-            keys.into_iter().collect::<Vec<_>>(),
-            [key("a", "*"), key("b", "*")]
-        );
+        assert_eq!(keys.into_iter().collect::<Vec<_>>(), [key("*", "*")]);
         let jobs: Vec<_> = (0..51).map(|id| format!("j{id}")).collect();
         assert_eq!(failure_keys(&[], "").len(), 1, "a run without a job");
         let keys = failure_keys(&jobs, "");

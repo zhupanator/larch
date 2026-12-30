@@ -190,20 +190,12 @@ impl Incident {
         self.failures.iter().any(|own| own.meets(failure))
     }
 
-    /// Add `more` failures, for which no repair was made. Too many become their
-    /// jobs, too many jobs one.
+    /// Add `more` failures, for which no repair was made. Too many become the
+    /// one that can be any.
     fn join(&mut self, more: Vec<Failure>) {
         self.in_repair = false;
         self.merge_commits.clear();
         self.failures.extend(more);
-        if self.failures.len() > MAX_FAILURE_KEYS {
-            let mut jobs = BTreeSet::new();
-            self.failures.retain(|one| jobs.insert(one.job.clone()));
-            for failure in &mut self.failures {
-                ANY.clone_into(&mut failure.test);
-                ANY.clone_into(&mut failure.shown_test);
-            }
-        }
         if self.failures.len() > MAX_FAILURE_KEYS {
             self.failures = vec![Failure::from(&FailureKey::any())];
         }
@@ -886,9 +878,9 @@ mod tests {
         assert_eq!(last.failures.len(), 1);
         assert_eq!(
             (&*last.failures[0].test, &*last.failures[0].display()),
-            ("*", "tests")
+            ("*", "more failures than are listed")
         );
-        // The whole of one job hides no other job.
+        // Even so a further failure is named.
         let lint = BTreeSet::from([FailureKey {
             job: "lint".to_owned(),
             test: "*".to_owned(),
@@ -1079,6 +1071,18 @@ mod tests {
         // It may be among the failures of a job that names none.
         let whole = after(&merged, numbered(9), "*", &[FIX]);
         assert_eq!(closes(&whole, 10, 1, false), Vec::<String>::new());
+        // Or among more failures than are kept, in whatever job.
+        let many = RedRun {
+            run: numbered(9),
+            ..red()
+        };
+        let reading = Reading::Red {
+            red: &many,
+            keys: &BTreeSet::from([FailureKey::any()]),
+        };
+        let many = decide(&merged, reading, &BTreeSet::from([FIX]), &me(A, 1));
+        let many = many.record.expect("added");
+        assert_eq!(closes(&many, 10, 1, false), Vec::<String>::new());
         // It is back in the repair's own run, whose retry was cancelled.
         let own = tried_again(8, "completed");
         let own = after(&verifying(claimed(), FIX), own, "x", &[FIX]);

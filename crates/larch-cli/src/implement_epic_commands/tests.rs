@@ -264,9 +264,9 @@ impl World {
         std::fs::create_dir_all(dir.join("steps")).expect("run dir");
         super::locks::set_test_locks(Some(scratch_path.join("locks")));
         let run = Run { dir };
-        run.write("epic", &format!("{epic}\n")).expect("epic");
-        run.write("session", "1 20260101T000000Z\n")
-            .expect("session");
+        // Plain writes: nobody else knows this folder yet.
+        std::fs::write(run.path("epic"), format!("{epic}\n")).expect("epic");
+        std::fs::write(run.path("session"), "1 20260101T000000Z\n").expect("session");
         Self {
             forge,
             run,

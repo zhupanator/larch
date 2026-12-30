@@ -436,6 +436,9 @@ mod tests {
         // The job it names isn't among the failed ones, so its word counts.
         let policy = ["rust-full policy", "rust-coverage"].map(str::to_owned);
         assert_eq!(failure_keys(&policy, &alone).len(), 2);
+        let named = ["lint", "rust-gate"].map(str::to_owned);
+        let cancelled = alone.replace("rust-coverage", "rust-gate");
+        assert_eq!(failure_keys(&named, &cancelled).len(), 2);
         // A fault of its own counts, even beside the repeated one.
         let own = log + &format!("\n{gate}##[error]coverage is below 88%");
         assert_eq!(failure_keys(&failed, &own).len(), 2);

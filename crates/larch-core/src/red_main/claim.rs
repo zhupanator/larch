@@ -333,10 +333,9 @@ impl Claim {
 
     /// Add what is new in `keys`.
     ///
-    /// A new test joins the oldest incident that it meets. Those that meet none
-    /// become one new incident. A job that names no test says nothing new of an
-    /// incident that it meets. In doubt an incident loses the proof of its
-    /// repair, so that its issue stays open.
+    /// What is new joins the oldest incident that it meets. Those that meet none
+    /// become one new incident. An incident that may have failed in a run with
+    /// its repair loses that proof, so that its issue stays open.
     fn add(
         &mut self,
         red: &RedRun,
@@ -345,10 +344,12 @@ impl Claim {
         id: &str,
     ) {
         let seen = Seen::from(red);
+        let pending_failed = matches!(&self.repair, Repair::Verifying { merge_commit }
+            if contained.contains(merge_commit.as_str()));
         let mut unmet = Vec::new();
         for failure in keys.iter().map(Failure::from) {
             let known = |incident: &Incident| incident.failures.contains(&failure);
-            let mut is_new = failure.test != ANY && !self.incidents.iter().any(known);
+            let mut is_new = !self.incidents.iter().any(known);
             let mut is_met = false;
             for incident in &mut self.incidents {
                 if !incident.meets(&failure) {
@@ -356,10 +357,11 @@ impl Claim {
                 }
                 is_met = true;
                 incident.see(seen);
-                // The whole job may have failed for another reason than its test.
-                let again = failure.test != ANY || incident.failures.contains(&failure);
-                if again && incident.is_contained(contained) {
+                if incident.is_contained(contained) {
                     incident.merge_commits.clear();
+                }
+                if pending_failed {
+                    incident.in_repair = false;
                 }
                 if std::mem::take(&mut is_new) {
                     incident.join(vec![failure.clone()]);
@@ -753,8 +755,11 @@ mod tests {
         assert_eq!(more.answer, Answer::Claimed);
         assert_eq!(two.owner, claimed().owner, "the same owner, not renewed");
         assert_eq!(two.incidents.len(), 2);
-        // A job that names no test meets them and adds nothing.
-        assert_eq!(on_red(&two, &["*"], &[], &me(B, 1)).record, None);
+        // A job that names no test may hide more, so the oldest takes it.
+        let whole = on_red(&two, &["*"], &[], &me(B, 1)).record.expect("more");
+        let counts = whole.incidents.iter().map(|one| one.failures.len());
+        assert_eq!(counts.collect::<Vec<_>>(), [2, 1]);
+        assert_eq!(on_red(&whole, &["*"], &[], &me(B, 1)).record, None);
     }
 
     #[test]
@@ -1071,9 +1076,13 @@ mod tests {
             let again = after(&merged, run, "x", &[FIX]);
             assert_eq!(closes(&again, 10, 1, false), Vec::<String>::new());
         }
-        // The whole job may have failed for another reason.
+        // It may be among the failures of a job that names none.
         let whole = after(&merged, numbered(9), "*", &[FIX]);
-        assert_eq!(closes(&whole, 10, 1, false), ["tests: x"]);
+        assert_eq!(closes(&whole, 10, 1, false), Vec::<String>::new());
+        // It is back in the repair's own run, whose retry was cancelled.
+        let own = tried_again(8, "completed");
+        let own = after(&verifying(claimed(), FIX), own, "x", &[FIX]);
+        assert_eq!(closes(&own, 9, 1, false), Vec::<String>::new());
         // What an incident gets later is not repaired.
         let mut full = merged;
         full.incidents.swap(0, 1);
@@ -1119,7 +1128,13 @@ mod tests {
         };
         for reading in [again, older] {
             let seen = decide(&merged, reading, &fix, &me(B, 1));
-            assert_eq!((seen.answer, seen.record), (Answer::Claimed, None));
+            let repair = seen
+                .record
+                .map_or_else(|| merged.repair.clone(), |next| next.repair);
+            assert_eq!(
+                (seen.answer, repair),
+                (Answer::Claimed, merged.repair.clone())
+            );
             let owner = decide(&merged, reading, &fix, &me(A, 1));
             assert_eq!(owner.answer, Answer::Verifying);
         }

@@ -260,8 +260,8 @@ hand in their results. A finding therefore shows after the merge, not before it.
 The job `findings` fails, and with it the run, while an alert is open that is
 neither in test code nor in the workflow's list of older alerts. Fix the code, or
 dismiss the alert with its reason; then the next run is green, or this one when
-`findings` runs again. A new alert in test code is a warning of the run. The log
-is public and the alerts are not, so it gives their numbers only.
+`findings` runs again. A new alert in test code is a warning of the run; one that
+is older than the workflow is not named, also when it opens again. The log is public and the alerts are not, so it gives their numbers only.
 `/implement-epic` reads this run in its `post-merge` check; `larch ci main-health`
 reads the workflow `CI` unless it is given another one.
 

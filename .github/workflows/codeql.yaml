@@ -58,7 +58,8 @@ jobs:
           # Outside the tests and open when this workflow came. Take a number out
           # once its alert is closed.
           KNOWN_ALERTS: "5 279 384 385 386 389 390 391 400 401 404 407 412 413 428 430 431 432 433 448"
-          # The newest alert of that time.
+          # The newest alert of that time. An older one in test code gives no warning,
+          # also when it opens again.
           LAST_OLD_ALERT: "479"
         # The log is public and an alert is not. So it names an alert's number alone,
         # and no message of gh or jq.
@@ -69,8 +70,9 @@ jobs:
             2>/dev/null > "$RUNNER_TEMP/pages" \
             || ! jq -rs '
               def check(ok): if ok then . else error("unexpected") end;
-              check(length > 0) | map(check(type == "array")) | add | .[]
-              | check(.state == "open" and (.number | type == "number" and . > 0 and . == floor))
+              check(length > 0) | map(check(type == "array")) | add
+              | check((map(.number) | unique | length) == length) | .[]
+              | check(.state == "open" and (.number | type == "number" and . > 0 and . < 1e9 and . == floor))
               | .number as $number | .most_recent_instance.classifications
               | check(type == "array" and all(.[]; type == "string"))
               | "\($number) \(index("test") != null)"

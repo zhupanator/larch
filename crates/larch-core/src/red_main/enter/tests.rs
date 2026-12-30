@@ -667,7 +667,7 @@ mod enter_tests {
             let issues = fake.issues();
             let open: Vec<_> = issues.iter().map(|(_, own)| own.open).collect();
             assert_eq!(open, [!proven, false]);
-            assert_eq!(issues[0].0.starts_with("[BUG]"), !proven);
+            assert_eq!(issues[0].0.contains("without a proven repair"), !proven);
         }
     }
 

@@ -885,10 +885,10 @@ jobs:
       - name: Pack the toolchain
         run: |
           set -euo pipefail
+          # Asked here, where rust-toolchain.toml lies. Elsewhere it is another one.
+          toolchain="$(rustc --print sysroot)"
           mkdir "$RUNNER_TEMP/packed"
           cd "$RUNNER_TEMP/packed"
-          toolchain="$(rustc --print sysroot)"
-          printf '%s\n' "$toolchain"
           tar -cf - -C "$(dirname "$toolchain")" --exclude=share "$(basename "$toolchain")" \
             | zstd -T0 -1 -q -o toolchain.tar.zst
           sha256sum toolchain.tar.zst > toolchain.sha256

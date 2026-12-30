@@ -8,7 +8,7 @@ use std::{
     any::Any,
     collections::{BTreeMap, BTreeSet, VecDeque},
     fmt,
-    io::{self, ErrorKind, Read as _, Write as _},
+    io::{self, Read as _, Write as _},
     net::{Shutdown, SocketAddr, TcpListener, TcpStream},
     path::Path,
     sync::{
@@ -577,6 +577,7 @@ pub struct IssueServiceStub {
     requests: Arc<Mutex<Vec<IssueServiceRequest>>>,
     completed: mpsc::Receiver<()>,
     stopped: Arc<AtomicBool>,
+    listening: Arc<Mutex<bool>>,
     address: SocketAddr,
     worker: Option<JoinHandle<io::Result<()>>>,
 }
@@ -623,24 +624,34 @@ impl IssueServiceStub {
         let worker_requests = Arc::clone(&requests);
         let stopped = Arc::new(AtomicBool::new(false));
         let worker_stopped = Arc::clone(&stopped);
+        let listening = Arc::new(Mutex::new(true));
+        let worker_listening = Arc::clone(&listening);
         let (complete, completed) = mpsc::channel();
         if responder.is_exhausted() {
             let _ = complete.send(());
         }
         let worker = thread::spawn(move || {
-            serve_issue_stub(
-                listener,
+            let served = serve_issue_stub(
+                &listener,
                 responder,
-                worker_requests,
-                worker_stopped,
-                complete,
-            )
+                &worker_requests,
+                &worker_stopped,
+                &complete,
+            );
+            let mut listening = worker_listening
+                .lock()
+                .map_err(|_| io::Error::other("issue stub lock poisoned"))?;
+            *listening = false;
+            drop(listener);
+            drop(listening);
+            served
         });
         Ok(Self {
             base_url,
             requests,
             completed,
             stopped,
+            listening,
             address,
             worker: Some(worker),
         })
@@ -687,21 +698,36 @@ impl IssueServiceStub {
         let Some(worker) = self.worker.take() else {
             return Ok(());
         };
-        // The worker waits for a connection, so this one lets it look. None is
-        // accepted when it ended by itself, with an error that `join` returns.
         self.stopped.store(true, Ordering::SeqCst);
-        match TcpStream::connect(self.address) {
-            Ok(_) => {}
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    ErrorKind::ConnectionRefused | ErrorKind::ConnectionReset
-                ) => {}
-            Err(error) => return Err(error),
-        }
+        self.wake_worker()?;
         worker
             .join()
             .map_err(|_| io::Error::other("issue stub worker panicked"))?
+    }
+}
+
+impl IssueServiceStub {
+    /// The worker waits for a connection, so this one lets it look at `stopped`.
+    /// It closes the listener under the lock: none is made to a listener that is
+    /// gone, whose port another stub may hold by now.
+    fn wake_worker(&self) -> io::Result<()> {
+        let mut tries = 0;
+        loop {
+            let listening = self
+                .listening
+                .lock()
+                .map_err(|_| io::Error::other("issue stub lock poisoned"))?;
+            if !*listening {
+                return Ok(());
+            }
+            match TcpStream::connect(self.address) {
+                Ok(_) => return Ok(()),
+                Err(error) if tries == 100 => return Err(error),
+                Err(_) => tries += 1,
+            }
+            drop(listening);
+            thread::sleep(Duration::from_millis(10));
+        }
     }
 }
 
@@ -1101,20 +1127,19 @@ impl Responder {
     }
 }
 
-#[allow(clippy::needless_pass_by_value)] // The worker owns its listener and channels for the thread lifetime.
 fn serve_issue_stub(
-    listener: TcpListener,
+    listener: &TcpListener,
     mut responder: Responder,
-    requests: Arc<Mutex<Vec<IssueServiceRequest>>>,
-    stopped: Arc<AtomicBool>,
-    complete: mpsc::Sender<()>,
+    requests: &Arc<Mutex<Vec<IssueServiceRequest>>>,
+    stopped: &AtomicBool,
+    complete: &mpsc::Sender<()>,
 ) -> io::Result<()> {
     loop {
         let (socket, _) = listener.accept()?;
         if stopped.load(Ordering::SeqCst) {
             break;
         }
-        serve_issue_request(socket, &mut responder, &requests)?;
+        serve_issue_request(socket, &mut responder, requests)?;
         if responder.is_exhausted() {
             let _ = complete.send(());
         }

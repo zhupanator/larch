@@ -17,7 +17,7 @@ use super::{
 use larch_core::implement_epic::{
     authority::session_comments,
     bindings::transcript_id,
-    blocks::{self, parts},
+    blocks::parts,
     cost::{
         AgentFile, Amount, CheckpointLine, Members, Pricing, Skills, StepFigures, check_note,
         check_priced, cli::CALLS_GAP, loop_missing_line, missing_lines, parse_context_line,

@@ -72,7 +72,7 @@ pub enum End {
 enum Said {
     Line(String),
     /// What a program writes to this file, until the flag is set.
-    Log(PathBuf, Arc<AtomicBool>),
+    Log(File, Arc<AtomicBool>),
     /// Sets the flag: all before it is written.
     End(Arc<AtomicBool>),
 }
@@ -90,16 +90,12 @@ fn say(what: Said) {
                     Said::Line(line) => {
                         let _ = writeln!(out, "{line}");
                     }
-                    Said::Log(log, ended) => {
-                        let mut file = None;
+                    Said::Log(mut log, ended) => {
                         loop {
                             // Asked first, so that what came before the end is copied.
                             let last = ended.load(Ordering::Acquire);
-                            file = file.or_else(|| File::open(&log).ok());
-                            if let Some(file) = &mut file {
-                                let _ = std::io::copy(file, &mut out);
-                                let _ = out.flush();
-                            }
+                            let _ = std::io::copy(&mut log, &mut out);
+                            let _ = out.flush();
                             if last {
                                 break;
                             }
@@ -134,10 +130,14 @@ pub fn all_told(wanted: &dyn Fn() -> bool) {
 pub struct Shown(Arc<AtomicBool>);
 
 impl Shown {
-    pub fn of(log: PathBuf) -> Self {
+    /// The file is made here and opened at once: with the request's result, another may
+    /// remove it before it is read.
+    pub fn of(log: &Path) -> Result<Self, String> {
+        let open = File::create(log).and_then(|_| File::open(log));
+        let log = open.map_err(|error| format!("{}: {error}", log.display()))?;
         let ended = Arc::new(AtomicBool::new(false));
         say(Said::Log(log, Arc::clone(&ended)));
-        Self(ended)
+        Ok(Self(ended))
     }
 }
 

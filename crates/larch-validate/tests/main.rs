@@ -1,11 +1,13 @@
 //! The commands as they are run, each with a state directory of the test's own.
 
 use std::fs;
-use std::io::Write;
+use std::io::{BufReader, Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
 use std::process::{Command, Output};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 /// What a command of the driver says, and whether it succeeded.
@@ -117,11 +119,16 @@ fn a_command_gives_its_turn_away_though_its_output_is_stuck() {
     fs::create_dir(home.join("clone")).expect("directory");
     let (reader, writer) = std::io::pipe().expect("a pipe");
     let mut fills = writer.try_clone().expect("the pipe");
-    // It ends when the reader is gone.
-    let full = std::thread::spawn(move || while fills.write_all(&[b'x'; 4096]).is_ok() {});
+    let stop = Arc::new(AtomicBool::new(false));
+    let stopped = Arc::clone(&stop);
+    let full = std::thread::spawn(move || {
+        while !stopped.load(Ordering::Acquire) {
+            fills.write_all(&[b'x'; 4096]).expect("the pipe");
+        }
+    });
     std::thread::sleep(Duration::from_millis(500));
     let mut driver = Command::new(env!("CARGO_BIN_EXE_larch-validate"))
-        .args(["shared", "--", "true"])
+        .args(["shared", "--", "echo", "kept to the end"])
         .current_dir(home.join("clone"))
         .env("HOME", home)
         .env("LARCH_VALIDATE_STATE", home.join("state"))
@@ -138,9 +145,17 @@ fn a_command_gives_its_turn_away_though_its_output_is_stuck() {
         ended()
     });
     let still_there = driver.try_wait().expect("the driver").is_none();
-    drop(reader);
+    // The next request removes what an ended quick run left.
+    let (passed, text) = larch_validate(home, &["shared", "--", "true"]);
+    assert!(passed, "{text}");
+    stop.store(true, Ordering::Release);
+    let mut told = String::new();
+    BufReader::new(reader)
+        .read_to_string(&mut told)
+        .expect("text");
     full.join().expect("the pipe");
     driver.wait().expect("the driver");
+    assert!(told.contains("kept to the end\n"), "{told}");
     assert_eq!(result.as_deref(), Some("a quick run ended\n"));
     assert!(still_there, "its output was not stuck");
 }

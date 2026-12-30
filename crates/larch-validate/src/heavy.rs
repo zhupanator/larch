@@ -141,7 +141,11 @@ pub fn run(
         "{name} runs, its output goes to {}",
         log.display()
     ));
-    let shown = asked.shown.then(|| Shown::of(log.clone()));
+    let shown = if asked.shown {
+        Some(Shown::of(&log)?)
+    } else {
+        None
+    };
     let began = host.now();
     // Of whole seconds, only one more than the limit is surely over it.
     let over = |at: u64| limit_s > 0 && at.saturating_sub(began) > limit_s;

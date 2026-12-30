@@ -114,6 +114,19 @@ fn detached(worker: &str, arguments: &[String], no_pass: &str) -> Result<(), Str
     }
 }
 
+/// End a worker with all told, or without it when nobody is there. `main` would print the
+/// failure itself, and could wait for a reader for ever.
+fn end_worker(ended: Result<(), String>, wanted: &dyn Fn() -> bool) {
+    let failed = ended.is_err();
+    if let Err(why) = ended {
+        run::tell(&format!("FAIL {why}"));
+    }
+    run::all_told(wanted);
+    if failed {
+        std::process::exit(1);
+    }
+}
+
 /// Whether the process that started this worker still runs: it holds the other end of
 /// the worker's standard input.
 fn asker() -> impl Fn() -> bool {
@@ -132,8 +145,8 @@ fn quick_worker(root: &Path, arguments: &[String]) -> Result<(), String> {
     let (queue, limit) = (open_queue()?, memory_limit_kib()?);
     let wanted = asker();
     let ended = quick::run(&host, root, &queue, limit, options.tests, class, &wanted);
-    run::all_told(&wanted);
-    ended
+    end_worker(ended, &wanted);
+    Ok(())
 }
 
 /// The worker of `shared [--repair] [--asap] -- PROGRAM...`, in its own process group.
@@ -153,8 +166,8 @@ fn shared_worker(root: &Path, arguments: &[String]) -> Result<(), String> {
     let step = Step::new("command", root, &argv).with_env(&host::kept());
     let wanted = asker();
     let ended = quick::command(&host, &queue, limit, class, step, &wanted);
-    run::all_told(&wanted);
-    ended
+    end_worker(ended, &wanted);
+    Ok(())
 }
 
 /// The worker of `heavy`, in its own process group.
@@ -184,8 +197,7 @@ fn heavy_worker(root: &Path, arguments: &[String]) -> Result<(), String> {
     };
     let wanted = asker();
     let ended = heavy::run(&host, &wanted, &open_queue()?, root, &one);
-    run::all_told(&wanted);
-    println!("{}", ended?);
+    end_worker(ended.map(|told| run::tell(&told)), &wanted);
     Ok(())
 }
 

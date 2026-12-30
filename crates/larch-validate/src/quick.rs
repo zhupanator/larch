@@ -336,7 +336,7 @@ pub fn command(
             }
             let begins = place.has_turn()?;
             if begins {
-                shown.replace(Some(Shown::of(log.clone())));
+                shown.replace(Some(Shown::of(&log)?));
             }
             Ok(begins)
         },

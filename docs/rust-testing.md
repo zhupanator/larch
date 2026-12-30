@@ -688,9 +688,10 @@ A test binary you start by hand is outside this promise: it runs in your own
 environment. Don't start one. `cargo run` isn't changed.
 
 A shell harness that runs a larch command which can start a vendor starts itself
-again through the same runner. `crates/larch-cli/tests/harness_vendors.rs` lists
-these harnesses, and fails when one of them is missing there or starts an
-installed vendor program.
+again through the same runner. Its rule in the Makefile runs it through
+`crates/larch-test-support/isolation/no-vendor.sh`, which fails when it starts an
+installed vendor program. `crates/larch-cli/tests/harness_vendors.rs` lists these
+harnesses, and fails when one is missing there or runs in another way.
 
 A live-smoke test keeps your own environment when it runs with `--ignored` and
 its `LARCH_LIVE_…=1` switch.

@@ -172,7 +172,6 @@ larch-cli/integration	git_commands::check_remote_branch_reports_present_for_loca
 larch-cli/integration	git_commands::commit_matches_the_shared_semantic_snapshot_oracle	mac	covers much code that no other test of the Mac does
 larch-cli/integration	git_commands::force_push_reports_a_successful_leased_update	mac	covers much code that no other test of the Mac does
 larch-cli/integration	git_commands::push_network_failures_preserve_the_command_contracts	mac	covers much code that no other test of the Mac does
-larch-cli/integration	harness_vendors::the_harnesses_start_no_installed_vendor	mac	that no test starts an installed vendor's program
 larch-cli/integration	implement_closeout_recorded::recorded_implement_closeout_contract	mac	covers much code that no other test of the Mac does
 larch-cli/integration	implement_epic_cleanup::a_clone_with_a_linked_worktree_stays_for_it	github	0.61 s from start to end, seven others beside it
 larch-cli/integration	implement_epic_cleanup::clean_asks_git_of_the_clone_whatever_the_environment_names	github	0.77 s from start to end, seven others beside it

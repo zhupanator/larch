@@ -16,33 +16,44 @@ pub const CLAUDE_SESSION: &str = "4f1c2a3b-5d6e-4f70-8a9b-0c1d2e3f4a5b";
 /// and by its reviewer, task and attempt, and its answer chosen: the one kept
 /// for this attempt, else for this task, else `home/answer`, with the staged
 /// head in it. Four calls may run at once, so none reads back a file that
-/// another may write.
+/// another may write. The shell does nearly all of it itself: a dozen started
+/// programs would cost more than the call of larch under test.
 const RECORD: &str = r#"
 printf '%s\n' "$@" > "$HOME/argv"
-prompt=$(cat)
-printf '%s\n' "$prompt" > "$HOME/stdin"
+prompt=
+while IFS= read -r line || [ -n "$line" ]; do prompt="$prompt$line
+"; done
+printf '%s' "$prompt" > "$HOME/stdin"
 pwd -P > "$HOME/cwd"
-task=$(printf '%s\n' "$prompt" | sed -n 's|.*/\.git/scratch/\([a-z]*-[0-9]*\)/brief\.md.*|\1|p' | head -n 1)
+task=
+case "$prompt" in *"/.git/scratch/"*"/brief.md"*) task=${prompt%%/brief.md*}; task=${task##*/.git/scratch/};; esac
 reviewer=$name
 if [ "$name" = claude ]; then
   case " $* " in *" claude-fable"*) reviewer=fable;; *" claude-sonnet"*) reviewer=sonnet;; *) reviewer=opus;; esac
 fi
 attempt=1
 while [ -e "$HOME/log/$reviewer-$task-$attempt.argv" ]; do attempt=$((attempt + 1)); done
-mkdir -p "$HOME/log"
+[ -d "$HOME/log" ] || mkdir -p "$HOME/log"
 printf '%s\n' "$@" > "$HOME/log/$reviewer-$task-$attempt.argv"
-{ pwd -P; git rev-parse HEAD; } > "$HOME/log/$reviewer-$task-$attempt.tree"
+read -r tree < .git/HEAD
+case "$tree" in ref:*) tree=$(git rev-parse HEAD);; esac
+{ pwd -P; printf '%s\n' "$tree"; } > "$HOME/log/$reviewer-$task-$attempt.tree"
 answer() {
   from="$HOME/answer"
   for kept in "$reviewer-$task" "$reviewer-$task-$attempt"; do
     [ -e "$HOME/answers/$kept" ] && from="$HOME/answers/$kept"
   done
-  sed "s|@HEAD@|$(cat ".git/scratch/$task/head")|" "$from"
+  read -r head < ".git/scratch/$task/head"
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in *@HEAD@*) line="${line%%@HEAD@*}$head${line#*@HEAD@}";; esac
+    printf '%s%s' "$line" "$1"
+  done < "$from"
 }
-json() { printf '{"type":"result","subtype":"success","is_error":false,"session_id":"%s","usage":{"input_tokens":5,"output_tokens":2},"result":"%s"}\n' "$1" "$(answer | awk '{printf "%s\\n", $0}')"; }
+json() { printf '{"type":"result","subtype":"success","is_error":false,"session_id":"%s","usage":{"input_tokens":5,"output_tokens":2},"result":"%s"}\n' "$1" "$(answer '\n')"; }
 thread() {
   while [ $# -gt 1 ]; do [ "$1" = --output-last-message ] && out="$2"; last="$2"; shift; done
-  answer > "$out"
+  answer '
+' > "$out"
 }
 "#;
 

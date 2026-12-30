@@ -116,6 +116,13 @@ pub const fn build_metadata() -> BuildMetadata {
 #[cfg(test)]
 mod tests {
     use super::build_metadata;
+    use larch_test_support::{listed_tests, wrong_marks};
+
+    #[test]
+    fn each_marked_test_is_one_of_this_executable() {
+        let wrong = wrong_marks("larch-adapters/larch_adapters", &listed_tests(&[]));
+        assert_eq!(wrong, [""; 0], "test-sets.tsv: ignored, or no test");
+    }
 
     #[test]
     fn build_metadata_uses_the_workspace_version() {

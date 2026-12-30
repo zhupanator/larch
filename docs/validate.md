@@ -175,6 +175,9 @@ catches a likely mistake, or because it covers much code.
   processes are stopped, keeps a cheap test on the Mac.
 - A test that exists only on macOS can't be left to GitHub, whose Linux wouldn't run
   it.
+- A program of another package than `larch-cli` can have marks too, once it has a
+  test `each_marked_test_is_one_of_this_executable` and stands in the list of
+  `the_list_is_right` in `sets.rs`.
 - After a rename, change the list. `each_listed_test_is_one_of_this_executable` and
   `each_marked_test_is_one_of_this_executable` fail on GitHub too when a mark names
   no test, or an ignored one. Two pull requests can pass alone and still leave such
@@ -188,7 +191,10 @@ others ran.
 
 `make validate-quick` also runs the slow integration tests of `larch-cli` in a
 changed file, and in one named after a changed command: a change in
-`src/git_commands.rs` runs all of `tests/git.rs` and `tests/git_*.rs`.
+`src/git_commands.rs` runs all of `tests/git.rs` and `tests/git_*.rs`. Of the
+slow tests of another package it runs those of a changed module or test file: a
+change in `crates/larch-adapters/src/git/` runs the comparisons with the installed
+git there.
 
 ## What covers macOS
 

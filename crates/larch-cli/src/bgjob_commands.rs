@@ -52,6 +52,7 @@ use nix::{
     unistd::{Pid, dup2_stderr, dup2_stdin, getpgid, setsid},
 };
 use std::{
+    cell::Cell,
     env,
     ffi::{OsStr, OsString},
     fs::{self, File},
@@ -123,20 +124,21 @@ struct SpawnedWorker {
     gate: UnixStream,
 }
 
-impl SpawnedWorker {
-    /// Pause for `limit`, or until the worker is gone.
-    ///
-    /// The kernel closes a worker's files a moment before it can be reaped, so
-    /// one whose files are closed already gets a short pause.
-    fn pause(&mut self, host: &dyn ProcessIdentityHost, limit: Duration) {
-        if limit.is_zero() || self.gate.set_read_timeout(Some(limit)).is_err() {
-            return host.sleep(limit);
-        }
-        match self.gate.read(&mut [0]) {
-            Err(error) if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
-            _ => host.sleep(limit.min(WORKER_END_POLL)),
+/// Pause for `limit`, or until the worker at the other end of `gate` is gone.
+///
+/// The kernel closes a worker's files a moment before it can be reaped, so one
+/// whose files are closed already gets a short pause. macOS then also refuses
+/// the time limit.
+fn pause_for_end(host: &dyn ProcessIdentityHost, gate: &mut UnixStream, limit: Duration) {
+    if !limit.is_zero() && gate.set_read_timeout(Some(limit)).is_ok() {
+        match gate.read(&mut [0]) {
+            Err(error) if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
+                return;
+            }
+            _ => {}
         }
     }
+    host.sleep(limit.min(WORKER_END_POLL));
 }
 
 struct SpawnedDaemonMonitor {
@@ -2025,13 +2027,13 @@ fn monitor(
                 BGJOB_WAIT_LEASE_TTL_S,
                 step.wall_time_s,
             ) {
-                worker.pause(host, poll);
+                pause_for_end(host, &mut worker.gate, poll);
                 continue;
             }
             append_orphan_diagnostic(spec, validation, step.owner_failure_count);
             break (MonitorTerminal::Teardown(BGJOB_RC_ORPHANED), elapsed);
         }
-        worker.pause(host, poll);
+        pause_for_end(host, &mut worker.gate, poll);
     };
     let (rc_token, teardown_reason) = match terminal {
         MonitorTerminal::Exited(rc) => (rc, "child-exited"),
@@ -2258,9 +2260,9 @@ fn wait_once(
     let hard_deadline =
         deadline.saturating_add(Duration::from_secs(BGJOB_WAIT_HARD_DEADLINE_GRACE_S));
     let result = || read_completed_result(&tmpdir, &result_path, &step);
+    let told = Cell::new(false);
     let pause = || {
-        let left = deadline.saturating_sub(host.monotonic_now());
-        pause_for_result(host, parsed.poll_interval_s, left, &|| result().is_some());
+        pause_for_result(host, deadline, parsed.poll_interval_s, &told, &result);
     };
     // The first look at the daemon has the hard deadline, so that a wait of no
     // seconds still sees one that is dead. Each later one ends with the wait.
@@ -2413,25 +2415,30 @@ fn startup_marker_live(tmpdir: &Path, step: &str) -> bool {
     startup_in_progress(&rows, step, epoch_now())
 }
 
-/// Sleep until the next look, or until the completed result is there. One that
-/// was there before is no reason to go on: that needs something else to change.
-fn pause_for_result(
+/// Sleep until the next look, or until the completed result is there. That ends one
+/// pause alone, which `told` keeps: a wait that goes on needs something else to
+/// change.
+fn pause_for_result<T>(
     host: &dyn ProcessIdentityHost,
+    deadline: Duration,
     poll_interval_s: f64,
-    left: Duration,
-    is_complete: &dyn Fn() -> bool,
+    told: &Cell<bool>,
+    result: &dyn Fn() -> Option<T>,
 ) {
-    let mut rest = poll_sleep(poll_interval_s, left);
-    if is_complete() {
-        return host.sleep(rest);
-    }
-    while !rest.is_zero() {
-        let part = rest.min(RESULT_POLL);
-        host.sleep(part);
-        if is_complete() {
+    let now = host.monotonic_now();
+    let until = now + poll_sleep(poll_interval_s, deadline.saturating_sub(now));
+    loop {
+        let left = until.saturating_sub(host.monotonic_now());
+        if left.is_zero() {
             return;
         }
-        rest -= part;
+        if told.get() {
+            return host.sleep(left);
+        }
+        if result().is_some() {
+            return told.set(true);
+        }
+        host.sleep(left.min(RESULT_POLL));
     }
 }
 
@@ -2739,13 +2746,13 @@ fn stop_entry_with(
 #[cfg(test)]
 mod tests {
     use super::{
-        CAFFEINATE_PATH, JobStop, MIN_POLL_SLEEP, RESULT_POLL, StartArguments, WaitArguments,
-        build_spec, daemon_arguments, dead_rows, done_rows, finish_start, inherited_owner,
-        kill_and_reap, one_line, open_verified_log, owner_from_rows, owner_rows, parse_start,
-        parse_wait, parse_write_merge_result_env, pause_for_result, poll_sleep,
-        read_completed_result, read_merge_text, read_result, reap_entries, remove_result_residue,
-        stop_entry_with, validate_worker_program_with_path, wait_once, wait_output_at, wait_rows,
-        wall_epoch, worker_command_for, write_result,
+        CAFFEINATE_PATH, JobStop, MIN_POLL_SLEEP, RESULT_POLL, StartArguments, WORKER_END_POLL,
+        WaitArguments, build_spec, daemon_arguments, dead_rows, done_rows, finish_start,
+        inherited_owner, kill_and_reap, one_line, open_verified_log, owner_from_rows, owner_rows,
+        parse_start, parse_wait, parse_write_merge_result_env, pause_for_end, pause_for_result,
+        poll_sleep, read_completed_result, read_merge_text, read_result, reap_entries,
+        remove_result_residue, stop_entry_with, validate_worker_program_with_path, wait_once,
+        wait_output_at, wait_rows, wall_epoch, worker_command_for, write_result,
     };
     use larch_core::{
         BGJOB_ELAPSED_KEY, BGJOB_RC_KEY, BGJOB_WAIT_DEFAULT_CHUNK_S, BGJOB_WAIT_MAX_CHUNK_S,
@@ -2760,10 +2767,11 @@ mod tests {
     };
     use nix::{sys::signal::killpg, unistd::Pid};
     use std::{
+        cell::Cell,
         env,
         ffi::{OsStr, OsString},
         fs,
-        os::unix::process::CommandExt as _,
+        os::unix::{net::UnixStream, process::CommandExt as _},
         path::{Path, PathBuf},
         process::{Child, Command},
         time::Duration,
@@ -2885,22 +2893,51 @@ mod tests {
         assert!(row.exists() && host.signals().is_empty());
     }
 
-    /// A pause ends early for a result that came during it alone (#10263).
+    /// A result ends one pause, also one that came between the wait's look and
+    /// its pause (#10263). Reading it costs time, which is no reason to go past
+    /// the limit.
     #[test]
-    fn a_pause_ends_with_the_result_that_comes_during_it() {
-        let limit = Duration::from_millis(1025);
-        let left = Duration::from_secs(30);
-        for (complete_from, slept) in [
-            (Duration::from_millis(1), RESULT_POLL),
-            (Duration::from_millis(60), RESULT_POLL * 2),
-            (Duration::ZERO, limit),
+    fn a_completed_result_ends_one_pause() {
+        let limit = Duration::from_secs(600);
+        let read = Duration::from_millis(3);
+        for (complete_from, heard) in [
+            (Duration::ZERO, read),
+            (Duration::from_millis(60), (RESULT_POLL + read) * 2 + read),
             (Duration::MAX, limit),
         ] {
             let host = FakeProcessHost::new(&[]);
-            pause_for_result(&host, 1.025, left, &|| {
-                host.monotonic_now() >= complete_from
-            });
-            assert_eq!(host.monotonic_now(), slept, "{complete_from:?}");
+            let told = Cell::new(false);
+            let result = || {
+                host.sleep(read);
+                (host.monotonic_now() >= complete_from).then_some(())
+            };
+            pause_for_result(&host, Duration::MAX, 600.0, &told, &result);
+            let took = host.monotonic_now();
+            assert!(
+                took >= heard && took <= heard + read,
+                "{complete_from:?} {took:?}"
+            );
+            pause_for_result(&host, Duration::MAX, 600.0, &told, &result);
+            let next = host.monotonic_now().saturating_sub(took);
+            assert!(
+                next >= limit && next <= limit + read,
+                "{complete_from:?} {next:?}"
+            );
+        }
+    }
+
+    /// The daemon's pause ends with its worker, which is then about to be
+    /// reaped, and with its time while the worker lives (#10263).
+    #[test]
+    fn the_daemons_pause_ends_with_the_worker() {
+        let host = FakeProcessHost::new(&[]);
+        let (mut gate, worker) = UnixStream::pair().expect("gate");
+        pause_for_end(&host, &mut gate, Duration::from_millis(1));
+        assert_eq!(host.monotonic_now(), Duration::ZERO, "the worker lives");
+        drop(worker);
+        for looks in 1..=2 {
+            pause_for_end(&host, &mut gate, Duration::from_secs(600));
+            assert_eq!(host.monotonic_now(), WORKER_END_POLL * looks);
         }
     }
 

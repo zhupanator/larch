@@ -2338,10 +2338,10 @@ mod tests {
                 let status = if letter == red { "fail" } else { "pass" };
                 Ok(output(0, &format!("MAIN_CI_STATUS={status}\n")))
             });
-            let reason = match main_health_gate(&context, None, false) {
-                Ok(red) => red.map_or_else(String::new, |red| red.needs_user_reason),
-                Err(_) => "stalled".to_owned(),
-            };
+            let reason = main_health_gate(&context, None, false).map_or_else(
+                |_| "stalled".to_owned(),
+                |red| red.map_or_else(String::new, |red| red.needs_user_reason),
+            );
             assert_eq!(reason, expected, "{heads}");
             assert_eq!(*asked.lock().expect("asked"), looks, "{heads}");
             clear_hooks();

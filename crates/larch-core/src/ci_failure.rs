@@ -792,7 +792,7 @@ mod tests {
         let red = run(2, "completed", Some("failure"), "bad");
         let under_way = run(3, "in_progress", None, "next");
         for (runs, status) in [
-            (vec![under_way.clone(), red.clone(), green.clone()], "fail"),
+            (vec![under_way.clone(), red, green.clone()], "fail"),
             (vec![under_way.clone(), green], "skip"),
             (vec![under_way], "pending"),
             (vec![], "skip"),

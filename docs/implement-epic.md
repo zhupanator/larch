@@ -101,7 +101,7 @@ The session brief, `references/v2/session.md`, gives each step in full; in outli
 1. **Start**: `start-run` makes the run directory, reads the epic and loads its state block if it has one. It refuses a closed epic.
 2. **Plan or resume** ([Drafting the state table](#drafting-the-state-table)), or with a state: `waiting-check`, then the scheduler. After a broken session, `recover` first ([After a broken session](#after-a-broken-session)). Either way, `continuation-read`, whose `First` and `Instructions` are done before the first scheduler pass. A hand-back the epic never recorded (`ahead <step> …`) is recorded first.
 3. **Watch** while agents work ([Waiting without turns](#waiting-without-turns)).
-4. **Act on every scheduler line** in order ([The scheduler's lines (`next`)](#the-schedulers-lines-next)).
+4. **Act on every scheduler line** in order, a `land` after all others but before the verdict ([The scheduler's lines (`next`)](#the-schedulers-lines-next)).
 5. **One step**: `brief` writes the owner's brief, `step start` and one Agent call start it, and `record` takes its hand-back ([The owner's hand-back](#the-owners-hand-back)). Act on `next`:
    - `merged`: `post-merge` for each `landed <project> <commit>` line;
    - `review-required`: it waits on its approval row;

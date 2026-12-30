@@ -794,6 +794,8 @@ The caches are still published by `main-cache-publication.yaml`.
 - The builds of the test programs start from nothing here, not from
   [main's compile state](linting.md). This is on purpose: it is the one run that
   would show a fault of that state.
+- The floor holds for the tests alone here. In a pull request the lines that the
+  policy scan executes count too.
 - A job runs its later checks even when an earlier one failed, and a red shard
   runs its other tests, so one run names everything that is wrong.
 - A red shard uploads `failed-tests-<shard>`, in a pull request too: a file

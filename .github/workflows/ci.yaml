@@ -1071,11 +1071,13 @@ jobs:
         if: failure()
         run: |
           set -euo pipefail
+          # The output of a test may look like a summary too. The last one counts.
           awk '
-            /^ *Summary \[/ { summary = 1; next }
-            summary && / \[ *[0-9.]+s\] / && !/^ *(PASS|SLOW|LEAK|FLAKY) / { print $(NF - 1) "\t" $NF }
-          ' "$RUNNER_TEMP/tests.log" \
-            | sort -u | tee "$RUNNER_TEMP/failed-tests.tsv"
+            /^ *Summary \[/ { split("", failed); next }
+            /^ *[A-Z][A-Z0-9 +-]* \[ *[0-9.]+s\] (\( *[0-9]+\/ *[0-9]+\) )?[A-Za-z0-9_:\/-]+ [A-Za-z0-9_:-]+$/ \
+              && !/^ *(PASS|SLOW|LEAK|FLAKY) / { failed[$(NF - 1) "\t" $NF] }
+            END { for (test in failed) print test }
+          ' "$RUNNER_TEMP/tests.log" | sort > "$RUNNER_TEMP/failed-tests.tsv"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: failure()
         with:
@@ -1172,10 +1174,13 @@ jobs:
           path: ${{ runner.temp }}/rust-test-programs
           merge-multiple: true
       - uses: ./.github/actions/rust-test-programs
+        id: ready
         with:
           programs: integration
           fetched: ${{ steps.programs.outcome }}
-      - name: Run repository policy and plugin validation with the coverage executable
+      # The steps after the scan run even when it failed, so one run names
+      # everything that is wrong.
+      - name: Run repository policy with the coverage executable
         env:
           CLAUDE_PLUGIN_ROOT: ${{ github.workspace }}
           LARCH_BINARY: ${{ github.workspace }}/target/llvm-cov-target/debug/larch
@@ -1185,9 +1190,14 @@ jobs:
           test -x "$LARCH_BINARY"
           scripts/larch.sh --version
           scripts/larch.sh lint all --timing-file "$RUNNER_TEMP/rust-repository-policy-rules-16.tsv"
-          # This call is no part of the coverage.
-          LLVM_PROFILE_FILE="$RUNNER_TEMP/larch-coverage-validation-%p.profraw" \
-            scripts/larch.sh release plugin-runtime --output "$RUNNER_TEMP/plugin"
+      # This call is no part of the coverage.
+      - name: Validate the plugin with the coverage executable
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        env:
+          CLAUDE_PLUGIN_ROOT: ${{ github.workspace }}
+          LARCH_BINARY: ${{ github.workspace }}/target/llvm-cov-target/debug/larch
+          LLVM_PROFILE_FILE: ${{ runner.temp }}/larch-coverage-validation-%p.profraw
+        run: scripts/larch.sh release plugin-runtime --output "$RUNNER_TEMP/plugin"
       - name: Pack the coverage counters
         run: |
           set -euo pipefail
@@ -1207,6 +1217,7 @@ jobs:
           path: ${{ runner.temp }}/rust-repository-policy-rules-*.tsv
           if-no-files-found: error
       - name: Run bootstrap integration with the coverage executable
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         env:
           LARCH_TEST_RUST_BINARY: ${{ github.workspace }}/target/llvm-cov-target/debug/larch
           LLVM_PROFILE_FILE: ${{ runner.temp }}/larch-bootstrap-%p.profraw
@@ -1216,7 +1227,12 @@ jobs:
           read -r LARCH_TEST_RUST_BINARY_SHA256 _ < <(sha256sum "$LARCH_TEST_RUST_BINARY")
           export LARCH_TEST_RUST_BINARY_SHA256
           bash scripts/test-rust-integration-consumer.sh
-          LARCH_BINARY="$LARCH_TEST_RUST_BINARY" make test-findings-classification
+      - name: Run findings classification with the coverage executable
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        env:
+          LARCH_BINARY: ${{ github.workspace }}/target/llvm-cov-target/debug/larch
+          LLVM_PROFILE_FILE: ${{ runner.temp }}/larch-findings-%p.profraw
+        run: make test-findings-classification
 
   # The partial path has a strict package closure but still builds the CLI from
   # the candidate, validates repository policy and plugin projection, and runs
@@ -1503,6 +1519,11 @@ jobs:
           profiles="$RUNNER_TEMP/rust-coverage-profiles"
           target="$GITHUB_WORKSPACE/target/llvm-cov-target"
           sources=(policy)
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            # On main the tests alone have to reach the floor.
+            sources=()
+            rm -r -- "$profiles/rust-coverage-profiles-policy"
+          fi
           for ((shard = 1; shard <= RUST_COVERAGE_SHARD_COUNT; shard++)); do
             sources+=("shard-$shard")
           done

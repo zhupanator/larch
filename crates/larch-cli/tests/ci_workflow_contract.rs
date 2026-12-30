@@ -1638,7 +1638,8 @@ fn a_red_shard_lists_its_failed_tests() {
     let folder = tempfile::tempdir().expect("folder");
     fs::write(
         folder.path().join("tests.log"),
-        "        FAIL [   0.010s] ( 3/ 9) larch-core early::line\n\
+        "     Summary [   1.000s] 1 test run: 0 passed, 1 failed\n\
+         \x20       FAIL [   0.010s] (1/1) larch-core printed::by_a_test\n\
          ────────────\n     Summary [   2.000s] 9 tests run: 5 passed, 4 failed\n\
          \x20       SLOW [  61.000s] ( 1/ 9) larch-core slow::one\n\
          \x20       FAIL [   0.010s] ( 3/ 9) larch-cli::bin/larch some::test\n\

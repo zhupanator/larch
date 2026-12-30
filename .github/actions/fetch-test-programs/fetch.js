@@ -15,9 +15,13 @@ const fetch = (part) => new Promise((resolve, reject) => {
     const env = { ...process.env, INPUT_PATTERN: prefix + part, INPUT_PATH: folder, "INPUT_SKIP-DECOMPRESS": "false" };
     const one = spawn(process.execPath, [official], { env, stdio: "inherit" });
     tries.push(one);
+    // One that is left would hold up the end of this step.
+    process.on("exit", () => one.kill("SIGKILL"));
     one.on("exit", (code) => {
+      if (tries.won) return;
       one.failed = code !== 0;
       if (one.failed) return tries.every((each) => each.failed) && reject(new Error(`no ${prefix}${part}`));
+      tries.won = true;
       clearTimeout(second);
       tries.forEach((each) => each.kill("SIGKILL"));
       // Nothing is there if the run has no such file: rust-test-programs looks.

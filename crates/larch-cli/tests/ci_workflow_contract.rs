@@ -664,9 +664,44 @@ fn release_signing_compiles_its_own_unoptimized_tool_without_a_cache() {
         step("cargo build"),
         &[
             "CARGO_PROFILE_RELEASE_OPT_LEVEL: \"0\"",
-            "cargo build --locked --release --package larch-cli",
+            "cargo build --locked --release --package larch-adapters \\\n",
+            "--no-default-features --bin larch-release-check",
         ],
     );
+    let calls = |name: &str| step(&format!("larch-release-check\" release {name} \\\n"));
+    assert!(calls("asset-candidate").contains("--verify-checkout >> \"$GITHUB_OUTPUT\""));
+    assert!(calls("collect-assets").contains("--license \"$GITHUB_WORKSPACE/LICENSE\""));
+    assert!(calls("validate-assets").trim_end().ends_with("--verify-attestations"));
+    // Either validator is compiled from the checkout, and the three calls find it.
+    assert!(workflow.contains(
+        "options: [larch-release-check, larch]\n        default: larch-release-check\n"
+    ));
+    assert_eq!(workflow.matches("inputs.validator").count(), 1);
+    let compile = step_script(
+        ".github/workflows/rust-release-assets.yaml",
+        "Build the validation executable without optimization",
+    );
+    for (validator, package) in [
+        ("larch-release-check", "--package larch-adapters --no-default-features --bin larch-release-check"),
+        ("larch", "--package larch-cli"),
+    ] {
+        let directory = tempfile::tempdir().expect("directory");
+        // This cargo writes what it was asked for into the program that it builds.
+        let script = format!(
+            "cargo() {{ mkdir -p target/release; echo \"$*\" > \"target/release/${{!#}}\"; \
+             [ \"${{!#}}\" != larch-cli ] || mv target/release/larch-cli target/release/larch; }}\n{compile}"
+        );
+        let status = isolated("bash", directory.path())
+            .args(["-c", &script])
+            .env("VALIDATOR", validator)
+            .status();
+        assert!(status.expect("bash").success());
+        let built = directory.path().join("target/release/larch-release-check");
+        assert_eq!(
+            fs::read_to_string(built).expect("the program that is called"),
+            format!("build --locked --release {package}\n")
+        );
+    }
     // Without a `ref`, checkout uses the tag that the run was dispatched at.
     assert!(!step("actions/checkout@").contains("ref:"));
     assert!(!workflow.contains("actions/cache"));
@@ -2792,6 +2827,8 @@ fn main_from_nothing_checks_the_plain_larch_too() {
             "        run: make --keep-going -o build-larch-cli -o test-prompt-text test-harnesses\n",
             "        run: scripts/larch.sh generate check\n",
             "        run: scripts/larch.sh checks contains-pins --every-pin\n",
+            "          cargo build --locked --package larch-adapters --no-default-features --bin larch-release-check\n",
+            "            --tag \"v$version\" --source-commit \"$GITHUB_SHA\" --verify-checkout\n",
         ],
     );
     let generated = "        if: ${{ !cancelled() && steps.larch.outcome == 'success' && matrix.part == 'generated' }}\n";

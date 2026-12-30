@@ -93,6 +93,7 @@ fn write_release_registry(repository: &TempRepo) {
     let mut registry = String::from("schema_version = 3\n");
     for (domain, verb) in [
         ("plugin", "read-version"),
+        ("release", "asset-candidate"),
         ("release", "finish"),
         ("upgrade-larch", "run"),
     ] {
@@ -194,13 +195,19 @@ fn larch_runtime_entrypoint_requires_the_launcher_in_the_release_workflow() {
     write_release_registry(&repository);
     repository.write(
         ".github/workflows/rust-release-assets.yaml",
-        b"jobs:\n  build:\n    steps:\n      - run: |\n          LARCH_BINARY=\"$GITHUB_WORKSPACE/target/release/larch\" \\\n            \"$GITHUB_WORKSPACE/scripts/larch.sh\" release finish\n      - run: ./target/release/larch release finish\n      - run: |\n          set -euo pipefail\n          \"$release_larch\" release finish --notes \"$(cat notes.md)\"\n",
+        b"jobs:\n  build:\n    steps:\n      - run: |\n          LARCH_BINARY=\"$GITHUB_WORKSPACE/target/release/larch\" \\\n            \"$GITHUB_WORKSPACE/scripts/larch.sh\" release finish\n      - run: ./target/release/larch release finish\n      - run: |\n          set -euo pipefail\n          \"$release_larch\" release finish --notes \"$(cat notes.md)\"\n          target/release/larch-release-check release asset-candidate\n          target/release/larch-release-check release finish\n",
+    );
+    repository.write(
+        "scripts/check.sh",
+        b"#!/usr/bin/env bash\ntarget/release/larch-release-check release asset-candidate\n",
     );
 
     assert_eq!(
         entrypoint_findings(&repository),
         ".github/workflows/rust-release-assets.yaml:7: command caller bypasses scripts/larch.sh: release finish\n\
-         .github/workflows/rust-release-assets.yaml:10: command caller bypasses scripts/larch.sh: release finish\n"
+         .github/workflows/rust-release-assets.yaml:10: command caller bypasses scripts/larch.sh: release finish\n\
+         .github/workflows/rust-release-assets.yaml:12: command caller bypasses scripts/larch.sh: release finish\n\
+         scripts/check.sh:2: command caller bypasses scripts/larch.sh: release asset-candidate\n"
     );
 }
 

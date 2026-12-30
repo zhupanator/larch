@@ -34,6 +34,14 @@ pub(super) const LAUNCHER_PATH: &str = "scripts/larch.sh";
 const BINARY_PATH: &str = "bin/larch";
 const LINT_CRATE_PREFIX: &str = "crates/larch-lint/";
 const RELEASE_WORKFLOW_PATH: &str = ".github/workflows/rust-release-assets.yaml";
+/// The checking program that the release workflow builds, and nothing ships.
+const RELEASE_CHECK_PATH: &str = "target/release/larch-release-check";
+/// The commands that it has.
+const RELEASE_CHECKS: [&str; 3] = [
+    "release asset-candidate",
+    "release collect-assets",
+    "release validate-assets",
+];
 const RETIRED_DISPATCHER: &str = "python/cli.py";
 const RETIRED_PACKAGE_MESSAGE: &str =
     "packaged source references a retired Python dispatcher, package, or test path";
@@ -266,7 +274,10 @@ fn check_release_callers(
         else {
             continue;
         };
-        if !runs_program(command, LAUNCHER_PATH) {
+        let checks = path == RELEASE_WORKFLOW_PATH
+            && RELEASE_CHECKS.contains(&selector.as_str())
+            && runs_program(command, RELEASE_CHECK_PATH);
+        if !checks && !runs_program(command, LAUNCHER_PATH) {
             findings.push(Finding::new(
                 path,
                 line_number(command.line()),

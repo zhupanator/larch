@@ -3240,6 +3240,7 @@ dependencies = [
 name = "larch-adapters"
 version = "61.3.1"
 dependencies = [
+ "assert_cmd",
  "automod",
  "aws-config",
  "aws-runtime",
@@ -3263,6 +3264,7 @@ dependencies = [
  "libproc",
  "nix",
  "octocrab",
+ "predicates",
  "regex",
  "reqwest",
  "rustls",
@@ -3278,6 +3280,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-util",
+ "toml",
  "tower",
  "unicase",
  "unicode-normalization",

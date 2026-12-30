@@ -48,7 +48,7 @@ indexmap = { version = "2.14.2", default-features = false, features = ["serde", 
 inventory = { version = "0.3.25", default-features = false }
 jiff = { version = "1.0.3", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
 libproc = { version = "=0.15.0", default-features = false }
-larch-adapters = { version = "=61.3.1", path = "crates/larch-adapters" }
+larch-adapters = { version = "=61.3.1", path = "crates/larch-adapters", default-features = false }
 larch-core = { version = "=61.3.1", path = "crates/larch-core" }
 larch-harness-mark = { version = "=61.3.1", path = "crates/larch-harness-mark" }
 larch-lint = { version = "=61.3.1", path = "crates/larch-lint" }

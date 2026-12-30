@@ -884,12 +884,22 @@ fn build_assets_with(
         .iter()
         .map(|run| run.database_id)
         .collect();
+    // The workflow comes from the tag. If its small program failed there, a repeated
+    // start validates with all of larch.
+    let validator = if earlier.is_empty() {
+        "larch-release-check"
+    } else {
+        "larch"
+    };
     let completed = release_build::timed("signing workflow", || {
         services.dispatch_workflow(&WorkflowDispatchRequest {
             repository: repository.clone(),
             workflow: ASSET_WORKFLOW.to_owned(),
             git_reference: tag.clone(),
-            inputs: BTreeMap::from([("fragment".to_owned(), built.fragment)]),
+            inputs: BTreeMap::from([
+                ("fragment".to_owned(), built.fragment),
+                ("validator".to_owned(), validator.to_owned()),
+            ]),
         })?;
         let run = registered_run(services, &repository, &filters, &earlier, source_commit)?;
         completed_run(services, &repository, run.database_id)
@@ -2115,12 +2125,29 @@ mod tests {
             [
                 format!("build v1.2.3 {PROJECTION} {SOURCE}"),
                 "upload larch.tar.gz to 42".to_owned(),
-                "dispatch rust-release-assets.yaml at v1.2.3 with {\"fragment\": \"fragment\"}"
+                "dispatch rust-release-assets.yaml at v1.2.3 with {\"fragment\": \"fragment\", \"validator\": \"larch\"}"
                     .to_owned(),
                 format!("forget {PROJECTION}"),
             ]
         );
         assert_eq!(services.clock.now().elapsed(), Duration::ZERO);
+    }
+
+    /// The tag's workflow can't be repaired, so only a start after an earlier signing
+    /// run, as in the test above, validates with all of larch.
+    #[test]
+    fn build_assets_validates_with_the_small_program_at_the_first_start() {
+        let first = FakeServices {
+            runs: RefCell::new(VecDeque::from([Vec::new(), vec![run(11, PROJECTION)]])),
+            ..buildable()
+        };
+        assert_eq!(build_assets(&first).expect("run").database_id, 11);
+        let events = first.events.borrow();
+        assert!(
+            events
+                .iter()
+                .any(|event| event.contains("\"validator\": \"larch-release-check\""))
+        );
     }
 
     #[test]

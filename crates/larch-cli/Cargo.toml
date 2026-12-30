@@ -34,7 +34,7 @@ csv.workspace = true
 flate2.workspace = true
 indexmap.workspace = true
 jiff.workspace = true
-larch-adapters.workspace = true
+larch-adapters = { workspace = true, features = ["object-storage"] }
 larch-core.workspace = true
 larch-harness-mark.workspace = true
 larch-lint.workspace = true

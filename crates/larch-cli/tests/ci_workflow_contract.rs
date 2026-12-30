@@ -335,8 +335,8 @@ fn the_required_rust_checks_always_run_and_name_the_job_that_failed() {
     }
 }
 
-/// One job compares the stored answers and repositories of git, before a merge and
-/// after it.
+/// Git's stored answers and repositories are compared once, before a merge and after
+/// it. The parts of the whole runs together run all of them.
 #[test]
 fn the_stored_git_data_is_compared_once_before_and_after_a_merge() {
     let workflow = read(".github/workflows/ci.yaml");
@@ -345,8 +345,20 @@ fn the_stored_git_data_is_compared_once_before_and_after_a_merge() {
         &[
             "programs: unit|other\n",
             "-E 'package(larch-cli) & kind(bin) & test(/::whole_run::/)'",
-            "\"$target/debug/store-git\" whole-run check \"$LARCH_COLLECT_GIT\"",
+            "        part: [1, 2, 3]\n",
+            "WHOLE_RUN_GIT_PART: ${{ matrix.part }}/${{ strategy.job-total }}\n",
+            "--partition \"hash:$WHOLE_RUN_GIT_PART\"",
+            "path: ${{ runner.temp }}/whole-run-git-${{ matrix.part }}.txt\n          if-no-files-found: error\n",
+            "matrix.part == 1 }}\n",
             "run: target/llvm-cov-target/debug/store-git check\n",
+        ],
+    );
+    assert_contains_all(
+        &section(&workflow, "\n  rust-coverage:"),
+        &[
+            "      RUST_WHOLE_RUN_GIT_PARTS: \"3\"\n",
+            "part <= RUST_WHOLE_RUN_GIT_PARTS",
+            "debug/store-git whole-run check \"$RUNNER_TEMP/whole-run-git.txt\"\n",
         ],
     );
     assert!(!read(AFTER_MERGE).contains("stored-git"));
@@ -404,14 +416,14 @@ fn the_shards_run_all_programs_that_this_run_built_and_one_report_holds_the_floo
             // file for each process.
             "LLVM_PROFILE_FILE=\"$target/larch-%4m.profraw\"",
             "--partition \"hash:$COVERAGE_SHARD_INDEX/$COVERAGE_SHARD_COUNT\"",
-            "name: rust-coverage-profiles-shard-${{ matrix.shard }}\n",
+            "uses: ./.github/actions/rust-coverage-counters\n        with:\n          source: shard-${{ matrix.shard }}\n",
         ],
     );
     assert_contains_all(
         &section(&workflow, "\n  rust-full-policy:"),
         &[
             "scripts/larch.sh lint all ",
-            "name: rust-coverage-profiles-policy\n",
+            "uses: ./.github/actions/rust-coverage-counters\n        with:\n          source: policy\n",
         ],
     );
     assert_contains_all(
@@ -1629,6 +1641,88 @@ fn a_push_to_main_runs_all_tests_of_programs_built_from_nothing() {
     assert!(build.contains(
         "if: inputs.role == 'programs' && inputs.target-cache && github.event_name != 'push'\n"
     ));
+}
+
+/// A job that starts to install the toolchain beside its other steps waits for it
+/// before the first step that needs it, and a failed install is made again there.
+#[test]
+fn the_toolchain_is_installed_beside_other_steps() {
+    let start = "uses: ./.github/actions/rust-toolchain\n        with:\n          step: start\n";
+    let ci = read(".github/workflows/ci.yaml");
+    for id in [
+        "rust-full-shards",
+        "rust-full-whole-run-git",
+        "rust-full-policy",
+    ] {
+        let job = section(&ci, &format!("\n  {id}:"));
+        let (_, rest) = job.split_once(start).expect(id);
+        assert!(
+            rest.contains("uses: ./.github/actions/rust-test-programs"),
+            "{id}"
+        );
+    }
+    let programs = read(".github/actions/rust-test-programs/action.yaml");
+    assert!(programs.contains("rust-toolchain\n      with:\n        step: wait\n"));
+    let build = read(COVERAGE_BUILD);
+    let (_, rest) = build.split_once(start).expect("start");
+    assert!(rest.contains(
+        "step: wait\n      - uses: ./.github/actions/rust-coverage\n"
+    ));
+
+    // The background install fails, and the step that waits makes a second one.
+    let folder = tempfile::tempdir().expect("folder");
+    let bin = folder.path().join("bin");
+    fs::create_dir(&bin).expect("bin");
+    let install = "case \"$*\" in *' install '*) \
+        if [ -e installed-once ]; then exit 0; fi; touch installed-once; exit 1;; esac";
+    for (name, does) in [
+        ("rustup", install),
+        ("rustc", ""),
+        ("cargo", ""),
+        ("timeout", "shift 2; exec \"$@\""),
+    ] {
+        let program = bin.join(name);
+        fs::write(
+            &program,
+            format!("#!/bin/sh\necho {name} $* >> calls\n{does}\n"),
+        )
+        .expect("program");
+        let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+        fs::set_permissions(&program, mode).expect("mode");
+    }
+    let file = |name: &str| folder.path().join(name);
+    fs::write(
+        file("rust-toolchain.toml"),
+        "[toolchain]\nchannel = \"1.2.3\"\n",
+    )
+    .expect("toolchain file");
+    for step in [
+        "Start to install the Rust toolchain",
+        "Wait for the Rust toolchain",
+    ] {
+        let script = step_script(".github/actions/rust-toolchain/action.yaml", step);
+        let output = isolated("bash", folder.path())
+            .args(["-c", &script])
+            .env("RUNNER_TEMP", folder.path())
+            .env("GITHUB_ENV", file("env"))
+            .env(
+                "PATH",
+                format!("{}:/usr/bin:/bin:/usr/sbin:/sbin", bin.display()),
+            )
+            .output()
+            .expect("bash");
+        assert!(output.status.success(), "{step}: {output:?}");
+    }
+    let calls = fs::read_to_string(file("calls")).expect("calls");
+    let rustup: Vec<_> = calls.lines().filter(|l| l.starts_with("rustup ")).collect();
+    let install = "rustup toolchain install 1.2.3 --no-self-update --profile minimal --component clippy,rustfmt,llvm-tools-preview";
+    assert_eq!(
+        rustup,
+        [install, "rustup toolchain uninstall 1.2.3", install]
+    );
+    // No other program may start an install meanwhile.
+    let set = fs::read_to_string(file("env")).expect("env");
+    assert_eq!(set, "RUSTUP_AUTO_INSTALL=0\nRUSTUP_AUTO_INSTALL=1\n");
 }
 
 /// A program that reads a red run finds the failed tests' names in an artifact.

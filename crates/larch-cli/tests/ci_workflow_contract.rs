@@ -425,6 +425,15 @@ fn the_stored_git_data_is_compared_once_before_and_after_a_merge() {
     );
 }
 
+/// The text without what lets the first two fetches of the test programs fail, and
+/// leaves out the second after a good first.
+fn without_fetches(text: &str) -> String {
+    let fetch = "        continue-on-error: true\n        uses: actions/download-artifact@";
+    assert_eq!(text.matches(fetch).count(), 2);
+    text.replace(fetch, "        uses: actions/download-artifact@")
+        .replace("        if: steps.programs.outcome != 'success'\n", "")
+}
+
 #[test]
 fn the_shards_run_all_programs_that_this_run_built_and_one_report_holds_the_floor() {
     let workflow = read(".github/workflows/ci.yaml");
@@ -433,15 +442,28 @@ fn the_shards_run_all_programs_that_this_run_built_and_one_report_holds_the_floo
     let coverage = section(&workflow, "\n  rust-coverage:");
     let kept = section(&workflow, "\n  rust-full-report-programs:");
 
-    // One fetch in 150 took minutes. Each has a limit, and the action fetches
-    // again after a red one.
-    let uses = workflow.matches("uses: ./.github/actions/rust-test-programs\n").count();
-    assert_eq!(uses, 7);
-    for text in [
-        "        timeout-minutes: 1\n        continue-on-error: true\n        uses: actions/download-artifact@",
-        "          fetched: ${{ steps.programs.outcome }}\n",
-    ] {
-        assert_eq!(workflow.matches(text).count(), uses, "{text}");
+    // Some fetches hang. Two have a limit of their own, and the action makes the
+    // last one within its own limit. Only that one makes the job red.
+    let from_nothing = read(".github/workflows/main-from-nothing.yaml");
+    for (workflow, uses) in [(&workflow, 7), (&from_nothing, 1)] {
+        for (text, count) in [
+            ("uses: ./.github/actions/rust-test-programs\n", uses),
+            (
+                "        id: programs\n        timeout-minutes: 1\n        continue-on-error: true\n        uses: actions/download-artifact@",
+                uses,
+            ),
+            (
+                "        id: programs-again\n        if: steps.programs.outcome != 'success'\n        timeout-minutes: 1\n        continue-on-error: true\n        uses: actions/download-artifact@",
+                uses,
+            ),
+            ("        timeout-minutes: 3\n        with:\n          programs: ", uses),
+            (
+                "          fetched: ${{ steps.programs-again.outcome == 'success' && 'success' || steps.programs.outcome }}\n",
+                uses,
+            ),
+        ] {
+            assert_eq!(workflow.matches(text).count(), count, "{text}");
+        }
     }
     assert_eq!(
         programs.matches("if: inputs.fetched != 'success'\n").count(),
@@ -567,14 +589,14 @@ fn the_checks_that_run_the_built_larch_fail_without_it() {
                 command,
             ],
         );
-        // Only the fetch may fail, since the next step makes it again.
-        assert_eq!(job.matches("continue-on-error").count(), 1, "{id}");
-        assert!(
-            job.contains(
-                "        continue-on-error: true\n        uses: actions/download-artifact@"
-            )
+        // Only the first two fetches may fail, since the next step makes another.
+        let job_without_fetches = without_fetches(&job);
+        assert!(!job_without_fetches.contains("continue-on-error"), "{id}");
+        assert_eq!(
+            job_without_fetches.matches(" if:").count(),
+            1,
+            "{id}: no step is left out"
         );
-        assert_eq!(job.matches(" if:").count(), 1, "{id}: no step is left out");
         // The first step refuses each build that did not succeed.
         let (_, first) = job.split_once("    steps:\n").expect("steps");
         let step = first.split("\n      - ").next().expect("a step");
@@ -2337,7 +2359,7 @@ fn each_merge_starts_a_run_of_all_tests_built_from_nothing() {
         "event_name",
         "|| true",
     ] {
-        assert!(!workflow.contains(word), "{word}");
+        assert!(!without_fetches(&workflow).contains(word), "{word}");
     }
     assert_eq!(workflow.matches("permissions:").count(), 1);
     let mut wanted = Vec::new();
@@ -2385,20 +2407,22 @@ fn each_merge_starts_a_run_of_all_tests_built_from_nothing() {
             "\n    name: rust-full {name} ${{{{ matrix.shard }}}}\n    needs: [{build}-programs]\n    runs-on: "
         )));
         if build == "unit" {
-            // Nothing may stand between the archive and its tests.
-            let (setup, rest) = steps
-                .split_once("      - uses: ./.github/actions/rust-test-programs\n")
-                .expect("programs");
-            assert_eq!(
-                rest,
-                "        with:\n          programs: ${{ env.COVERAGE_PROGRAMS }}\n          fetched: none\n      - name: Run this shard's tests\n        uses: ./.github/actions/rust-test-shard"
-            );
-            // `CI` fetches the archive in a step of its own, with a time limit.
+            // The steps are those of `CI` up to the tests, but for the toolchain:
+            // this run packs none.
             let ci = settings(&ci, "\n  rust-full-shards:").1;
-            let (before, _) = ci
-                .split_once("      - name: Fetch the Rust test programs of this run\n")
-                .expect("fetch");
-            assert_eq!(setup, before);
+            let (ci, _) = ci
+                .split_once("      - uses: ./.github/actions/rust-coverage-counters\n")
+                .expect("counters");
+            assert_eq!(
+                steps.replace("*fetch", "*programs").replace("&fetch", "&programs"),
+                ci.trim_end()
+                    .replace("*programs-2", "*programs")
+                    .replace("&programs-2", "&programs")
+                    .replace(
+                        "rust-test-programs-@(${{ env.COVERAGE_PROGRAMS }}|toolchain)",
+                        "rust-test-programs-${{ env.COVERAGE_PROGRAMS }}"
+                    )
+            );
         } else {
             assert_eq!(steps, "*shard-steps");
         }

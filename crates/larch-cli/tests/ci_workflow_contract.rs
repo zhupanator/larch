@@ -517,7 +517,7 @@ fn main_alone_saves_its_compile_state_and_compiles_like_a_pull_request() {
             "    if: github.ref == 'refs/heads/main'\n",
             "if: github.ref == 'refs/heads/main' && steps.build.outcome == 'success'\n        uses: actions/cache/save@",
             // Post-merge checks read every run of a push to main.
-            "        continue-on-error: true\n",
+            "        timeout-minutes: 15\n        continue-on-error: true\n",
         ],
     );
     assert_eq!(state.matches("actions/cache/save@").count(), 1);

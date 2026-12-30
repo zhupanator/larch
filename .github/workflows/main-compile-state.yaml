@@ -22,7 +22,7 @@ jobs:
     name: main-compile-state ${{ matrix.programs }}
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
@@ -94,6 +94,8 @@ jobs:
       - id: build
         uses: ./.github/actions/rust-coverage
         if: steps.saved.outputs.cache-hit != 'true'
+        # Below the job's limit, which would turn the run red.
+        timeout-minutes: 15
         continue-on-error: true
         env:
           CARGO_INPUTS_CACHE_KEY: ${{ steps.main-cache-keys.outputs.cargo-inputs }}

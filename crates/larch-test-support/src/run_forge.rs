@@ -335,9 +335,12 @@ pub struct FakeState {
     /// moved there.
     pub moved: Option<Moved>,
     /// Where each old name's repository went: a read of an epic or a change of
-    /// that project and each call of an approval lift there are refused as moved,
-    /// and no other call is.
+    /// that project is refused as moved there, and so is a call of an approval
+    /// lift whose project's id isn't known yet. No other call is.
     pub moved_projects: BTreeMap<String, Moved>,
+    /// The id of each lift project asked for, by its path then, which every later
+    /// call of a lift goes by, as GitLab's.
+    pub lift_ids: BTreeMap<String, u64>,
     /// Operation names that fail as a 502 this many more times.
     pub fail_times: BTreeMap<String, u32>,
     /// Operations named in `fail_times` first pass this many more times.
@@ -1112,17 +1115,34 @@ impl FakeRunForge {
         })
     }
 
+    /// The present path of the project of `change`, found by its id once a lift
+    /// knows it, and the change's reference there.
+    fn lift_place(state: &FakeState, change: &str) -> Result<(String, String), Failure> {
+        let (project, iid) = change.rsplit_once('!').unwrap_or((change, ""));
+        let path = if let Some(id) = state.lift_ids.get(project) {
+            Self::lift_path(state, *id)?
+        } else if let Some(place) = state.moved_projects.get(project) {
+            return Err(Failure::moved(place.clone()));
+        } else {
+            project.to_owned()
+        };
+        let present = format!("{path}!{iid}");
+        Ok((path, present))
+    }
+
+    fn lift_path(state: &FakeState, id: u64) -> Result<String, Failure> {
+        let mut projects = state.lift_projects.iter();
+        projects
+            .find(|(_, project)| project.id == id)
+            .map(|(path, _)| path.clone())
+            .ok_or_else(|| not_found(&id.to_string()))
+    }
+
     fn lift_project<'s>(
         state: &'s mut FakeState,
         change: &str,
     ) -> Result<&'s mut FakeLiftProject, Failure> {
-        let project = change
-            .rsplit_once('!')
-            .map_or(change, |(project, _)| project)
-            .to_owned();
-        if let Some(place) = state.moved_projects.get(&project) {
-            return Err(Failure::moved(place.clone()));
-        }
+        let (project, _) = Self::lift_place(state, change)?;
         state
             .lift_projects
             .get_mut(&project)
@@ -1164,12 +1184,10 @@ impl FakeRunForge {
 
     /// An MR of a lift project, its state read from the change when listed.
     fn auto_merge_view(state: &FakeState, change: &str, iid: u64) -> Option<AutoMerge> {
-        let project = change
-            .rsplit_once('!')
-            .map_or(change, |(project, _)| project);
+        let (project, _) = Self::lift_place(state, change).ok()?;
         let mut view = state
             .lift_projects
-            .get(project)?
+            .get(&project)?
             .auto_merge
             .get(&iid)?
             .clone();
@@ -2798,28 +2816,32 @@ impl ApprovalLift for FakeRunForge {
     fn project_key<'a>(&'a self, change: &'a str) -> RunFuture<'a, (String, u64)> {
         boxed(self.check("project_key").and_then(|()| {
             let mut state = self.state();
+            let path = change.rsplit_once('!').map_or(change, |(path, _)| path);
+            // It is asked by the path, whatever was known of it.
+            state.lift_ids.remove(path);
             let project = Self::lift_project(&mut state, change)?;
-            Ok((project.host.clone(), project.id))
+            let key = (project.host.clone(), project.id);
+            state.lift_ids.insert(path.to_owned(), key.1);
+            Ok(key)
         }))
     }
 
-    fn project_path(&self, id: u64) -> RunFuture<'_, String> {
-        boxed(self.check("project_path").and_then(|()| {
-            let state = self.state();
-            let mut projects = state.lift_projects.iter();
-            projects
-                .find(|(_, project)| project.id == id)
-                .map(|(path, _)| path.clone())
-                .ok_or_else(|| not_found(&id.to_string()))
+    fn project_by_id(&self, id: u64) -> RunFuture<'_, (String, String)> {
+        boxed(self.check("project_by_id").and_then(|()| {
+            let mut state = self.state();
+            let path = Self::lift_path(&state, id)?;
+            state.lift_ids.insert(path.clone(), id);
+            Ok((state.lift_projects[&path].host.clone(), path))
         }))
     }
 
     fn approval_settings<'a>(&'a self, change: &'a str) -> RunFuture<'a, Vec<ApprovalSetting>> {
         self.lift_answer(self.check("approval_settings").and_then(|()| {
             let mut state = self.state();
+            let (_, present) = Self::lift_place(&state, change)?;
             let project = Self::lift_project(&mut state, change)?;
             let mut settings = project.settings.clone();
-            settings.extend(project.mr_rules.get(change).cloned().unwrap_or_default());
+            settings.extend(project.mr_rules.get(&present).cloned().unwrap_or_default());
             Ok(settings)
         }))
     }
@@ -2843,12 +2865,13 @@ impl ApprovalLift for FakeRunForge {
         });
         self.lift_answer(ready.and_then(|()| {
             let mut state = self.state();
+            let (_, present) = Self::lift_place(&state, change)?;
             let merged = state
                 .changes
-                .get(change)
+                .get(&present)
                 .is_some_and(|item| item.state == ChangeState::Merged);
             let project = Self::lift_project(&mut state, change)?;
-            let own = project.mr_rules.entry(change.to_owned()).or_default();
+            let own = project.mr_rules.entry(present).or_default();
             let setting = project
                 .settings
                 .iter_mut()
@@ -2945,10 +2968,7 @@ impl ApprovalLift for FakeRunForge {
     fn save_title<'a>(&'a self, change: &'a str, iid: u64) -> RunFuture<'a, ()> {
         boxed(self.check("save_title").and_then(|()| {
             let mut state = self.state();
-            Self::lift_project(&mut state, change)?;
-            let project = change
-                .rsplit_once('!')
-                .map_or(change, |(project, _)| project);
+            let (project, _) = Self::lift_place(&state, change)?;
             let target = format!("{project}!{iid}");
             let owed = Self::live_owed(&state, &target);
             state.owed.insert(target, owed);

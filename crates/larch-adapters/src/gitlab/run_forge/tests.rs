@@ -2082,8 +2082,9 @@ pub(super) mod gitlab_run_forge_tests {
             }
             // A lift's restore finds the project by its number (#10222).
             let lift: &dyn larch_core::implement_epic::forge::ApprovalLift = &forge;
-            assert_eq!(lift.project_path(7).await.as_deref(), Ok("new/p"));
-            lift.project_path(8).await.expect_err("another one");
+            let (_, path) = lift.project_by_id(7).await.expect("by its number");
+            assert_eq!(path, "new/p");
+            lift.project_by_id(8).await.expect_err("another one");
             let asked: Vec<String> = asked
                 .lock()
                 .expect("asked")

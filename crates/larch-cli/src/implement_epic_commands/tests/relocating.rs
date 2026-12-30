@@ -41,6 +41,7 @@ mod relocating_tests {
         landing::{SentMerge, lock_line},
         last_line,
         ledger::ledger_running,
+        lift::disk,
         relocation::rename_project,
         rounds::compose_protocol_two_comment,
         table::{StateTable, Step, StepKind, StepState},
@@ -948,16 +949,21 @@ mod relocating_tests {
         assert_eq!(row.issue.as_deref(), Some("new/r#5"));
     }
 
-    /// A GitLab project moved while a lift of its approvals was outstanding. The
-    /// loop is refused until they are restored, and the restore finds the project
-    /// by its number, so neither waits for the other (#10222).
+    /// The loop's own project moved while a lift of its approvals was outstanding.
+    /// The loop is refused until they are restored, and the restore finds the
+    /// project by its number, so neither waits for the other (#10222).
     #[test]
     fn approvals_lifted_across_a_move_are_restored_and_the_loop_goes_on() {
         let stopped = stopped();
         let forge = &stopped.looped.world.forge;
         forge.add_change("g/p!12", "feature", &"a".repeat(40));
         let file = killed_lift(&stopped.looped.world);
-        forge.move_lift_project("g/p", "g/new");
+        // The lift was of `a/app`, which is `new/r` now.
+        let mut state = disk::read_state(&file).expect("state");
+        "a/app!12".clone_into(&mut state.change);
+        disk::write_state(&file, &state).expect("write");
+        forge.move_lift_project("g/p", "new/r");
+        assert!(forge.state().moved_projects.contains_key("a/app"));
         let why = stopped.relocate("new/r", false).expect_err("outstanding");
         assert!(
             why.contains("run `implement-epic approvals restore`"),
@@ -965,7 +971,7 @@ mod relocating_tests {
         );
         let restored = approvals_restore(&ApprovalsRestoreArgs { state: Vec::new() });
         assert_eq!(lines(restored), [format!("restored {}", file.display())]);
-        let setting = forge.state().lift_projects["g/new"].settings[0].clone();
+        let setting = forge.state().lift_projects["new/r"].settings[0].clone();
         assert_eq!(setting.value, "2");
         stopped.relocate("new/r", false).expect("relocated");
         stopped.goes_on();

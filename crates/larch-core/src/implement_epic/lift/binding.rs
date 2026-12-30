@@ -64,23 +64,20 @@ fn split_change(change: &str) -> Option<(&str, u64)> {
 }
 
 /// The MR of `state` by the path that its project has now, which may not be the
-/// recorded one. The project is found by its recorded id, and its path is then
-/// asked for that id again, since every write goes by the path.
+/// recorded one. The project is found by its recorded id, so it is no other.
 ///
 /// # Errors
-/// When the project can't be read, or its path isn't the recorded project's.
+/// When the project can't be read, or is another host's.
 async fn present_change(lift: &dyn ApprovalLift, state: &LiftState) -> Result<String, String> {
-    let (recorded, on) = (state.project_id, &state.host);
-    let unread = |failure| format!("project {recorded} on {on} can't be read: {failure}");
-    let project = lift.project_path(recorded).await.map_err(unread)?;
-    let change = format!("{project}!{}", state.pr);
-    let (host, id) = lift.project_key(&change).await.map_err(unread)?;
-    if (&host, id) == (on, recorded) {
-        Ok(change)
+    let (id, on) = (state.project_id, &state.host);
+    let (host, project) = lift
+        .project_by_id(id)
+        .await
+        .map_err(|failure| format!("project {id} on {on} can't be read: {failure}"))?;
+    if &host == on {
+        Ok(format!("{project}!{}", state.pr))
     } else {
-        Err(format!(
-            "{project} is now project {id} on {host}, not {recorded} on {on}"
-        ))
+        Err(format!("project {id} was read on {host}, not on {on}"))
     }
 }
 
@@ -176,6 +173,9 @@ struct Lifting<'r, 'a> {
     change: String,
     project: String,
     iid: u64,
+    /// Whether `change` is known to be the project's present path. When a restore
+    /// can't tell, it posts no note, which could reach another project.
+    placed: bool,
     state: LiftState,
     path: PathBuf,
     /// The project's approvals lock, kept past this process when the restore
@@ -205,7 +205,7 @@ impl Lifting<'_, '_> {
     }
 
     async fn note(&self, target: &str, body: &str) -> bool {
-        self.run.forge.post_comment(target, body).await.is_ok()
+        self.placed && self.run.forge.post_comment(target, body).await.is_ok()
     }
 
     /// Drop a paused MR's record after a refused cancel; when the state
@@ -479,15 +479,18 @@ impl Lifting<'_, '_> {
     /// Restore everything, as every exit does. Returns whether anything was
     /// left.
     async fn restore(&mut self) -> bool {
-        // The project may have moved while its settings were lifted, and its old
-        // path may be another one's by now.
-        if let Ok(change) = present_change(self.run.lift, &self.state).await
-            && let Some((project, _)) = split_change(&change)
-        {
-            project.clone_into(&mut self.project);
+        // The project may have moved while its settings were lifted. The settings
+        // are written by its id, but the MR is read and noted by its path.
+        let state = if let Ok(change) = present_change(self.run.lift, &self.state).await {
+            if let Some((project, _)) = split_change(&change) {
+                project.clone_into(&mut self.project);
+            }
             self.change = change;
-        }
-        let state = self.run.forge.read_change(&self.change).await.ok();
+            self.run.forge.read_change(&self.change).await.ok()
+        } else {
+            self.placed = false;
+            None
+        };
         let merged = state
             .as_ref()
             .is_some_and(|change| change.state == ChangeState::Merged);
@@ -515,14 +518,8 @@ impl Lifting<'_, '_> {
             let _ = self.save();
             self.lock = None;
         }
-        if !self.state.settings.is_empty() && !left {
-            let what = self
-                .state
-                .settings
-                .iter()
-                .map(|setting| setting.name.clone())
-                .collect::<Vec<_>>()
-                .join(", ");
+        let what = self.settled_as(&[Outcome::Restored, Outcome::Differs]);
+        if !what.is_empty() && !left {
             self.lines.push(ReportLine::Restored {
                 what,
                 seconds: self.state.seconds_lifted().unwrap_or(0),
@@ -536,20 +533,31 @@ impl Lifting<'_, '_> {
         left
     }
 
+    /// The names of the settings that ended as one of `outcomes`.
+    fn settled_as(&self, outcomes: &[Outcome]) -> String {
+        let settings = self.state.settings.iter();
+        settings
+            .filter(|setting| setting.outcome.is_some_and(|is| outcomes.contains(&is)))
+            .map(|setting| setting.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
     fn second_note(&self) -> String {
         let mut note = format!(
             "larch restored the approval settings lifted for this merge. They were lifted for {} seconds.\n",
             self.state.seconds_lifted().unwrap_or(0)
         );
-        let left: Vec<&str> = self
-            .state
-            .settings
-            .iter()
-            .filter(|setting| setting.outcome == Some(Outcome::MergedLeft))
-            .map(|setting| setting.name.as_str())
-            .collect();
+        let left = self.settled_as(&[Outcome::MergedLeft]);
         if !left.is_empty() {
-            let _ = writeln!(note, "Left lifted on this merged MR: {}.", left.join(", "));
+            let _ = writeln!(note, "Left lifted on this merged MR: {left}.");
+        }
+        let changed = self.settled_as(&[Outcome::ChangedLeft]);
+        if !changed.is_empty() {
+            let _ = writeln!(
+                note,
+                "Changed by someone meanwhile, and left so: {changed}."
+            );
         }
         let named = |list: &[u64]| {
             list.iter()
@@ -825,6 +833,7 @@ async fn start<'r, 'a>(
         change: pr.to_owned(),
         project: project.to_owned(),
         iid,
+        placed: true,
         state,
         path,
         lock: Some(lock),
@@ -935,12 +944,12 @@ pub struct Restored {
 /// Restore one state file, as rule 10 does, its second note included:
 /// skipped as `under way` while a live process holds its project's lock.
 ///
-/// The restore writes by the path that the recorded project has now, so also
-/// after the project moved, and never to another one at the recorded path.
+/// The restore writes by the recorded project's id, so also after the project
+/// moved, and never to another one that has the recorded path by now.
 ///
 /// # Errors
-/// When the state file can't be read or records no MR, or when the recorded
-/// project can't be read or isn't found at its own path.
+/// When the state file can't be read or records no MR, or another one than its
+/// `pr`, or when the recorded project can't be read.
 pub async fn restore_state(run: &LiftRun<'_>, path: &Path) -> Result<Restored, String> {
     let state = disk::read_state(path)?;
     let already = Restored {
@@ -964,7 +973,7 @@ pub async fn restore_state(run: &LiftRun<'_>, path: &Path) -> Result<Restored, S
     if disk::live_holder(&lock_path, run.holds)?.is_some() {
         return Ok(under_way);
     }
-    if split_change(&state.change).is_none() {
+    if split_change(&state.change).is_none_or(|(_, iid)| iid != state.pr) {
         return Err(format!("{}: no MR is recorded", path.display()));
     }
     let line = lock_line(run.pid, &path.display().to_string(), run.start);
@@ -972,11 +981,15 @@ pub async fn restore_state(run: &LiftRun<'_>, path: &Path) -> Result<Restored, S
         return Ok(under_way);
     };
     // Read again under the lock: another restore may have finished meanwhile.
+    let first = (state.host, state.project_id, state.pr);
     let state = disk::read_state(path)?;
     if state.restored {
         return Ok(already);
     }
     let named = |why: String| format!("{}: {why}", path.display());
+    if (&state.host, state.project_id, state.pr) != (&first.0, first.1, first.2) {
+        return Err(named("it records another lift now".to_owned()));
+    }
     let change = present_change(run.lift, &state).await.map_err(named)?;
     let (project, iid) =
         split_change(&change).ok_or_else(|| named(format!("{change} is no MR")))?;
@@ -985,6 +998,7 @@ pub async fn restore_state(run: &LiftRun<'_>, path: &Path) -> Result<Restored, S
         change: change.clone(),
         project: project.to_owned(),
         iid,
+        placed: true,
         state,
         path: path.to_path_buf(),
         lock: Some(lock),

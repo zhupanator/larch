@@ -832,10 +832,13 @@ pub struct ApprovalWrite<'a> {
 /// [`FailureKind::Rejected`] for a 405 or 406; any other kind is an unclear
 /// answer.
 pub trait ApprovalLift: Send + Sync {
-    /// The host and GitLab's numeric id of the change's project.
+    /// The host and GitLab's numeric id of the change's project. From then on
+    /// every other call here for a change of that path goes to the project with
+    /// that id, wherever it is moved and whoever gets the path.
     fn project_key<'a>(&'a self, change: &'a str) -> RunFuture<'a, (String, u64)>;
-    /// The path that the project with GitLab's numeric `id` has now.
-    fn project_path(&self, id: u64) -> RunFuture<'_, String>;
+    /// The host of the project with GitLab's numeric `id` and the path that it
+    /// has now, which is bound to the id as by `project_key`.
+    fn project_by_id(&self, id: u64) -> RunFuture<'_, (String, String)>;
     /// Every approval setting of the change's project, and the change's own
     /// rules, each read whole.
     fn approval_settings<'a>(&'a self, change: &'a str) -> RunFuture<'a, Vec<ApprovalSetting>>;

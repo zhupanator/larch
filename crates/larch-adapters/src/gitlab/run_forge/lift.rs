@@ -18,6 +18,7 @@ use larch_core::implement_epic::{
 };
 use reqwest::Method;
 use serde_json::{Value, json};
+use std::sync::PoisonError;
 
 /// The wall clock, for a lift and a restore.
 #[derive(Clone, Copy, Debug, Default)]
@@ -162,33 +163,53 @@ impl GitLabRunForge<'_> {
         }
     }
 
-    async fn lift_project_key(&self, change: &str) -> Result<(String, u64), Failure> {
-        let (path, _) = issue_parts(change)?;
-        let project = self.value(&["projects", path.as_str()]).await?;
+    /// The host, the present path and the id of the project read from `segment`,
+    /// its path or its id.
+    async fn lift_project(&self, segment: &str) -> Result<(String, String, u64), Failure> {
+        let project = self.value(&["projects", segment]).await?;
         let id = project
             .get("id")
             .and_then(Value::as_u64)
             .ok_or_else(|| other("the project has no id"))?;
         let host = self.client.origin.host_str().unwrap_or_default().to_owned();
+        let path = project.get("path_with_namespace").and_then(Value::as_str);
+        Ok((host, path.unwrap_or_default().to_owned(), id))
+    }
+
+    fn lift_bind(&self, path: &str, id: u64) {
+        let mut ids = self.lift_ids.lock().unwrap_or_else(PoisonError::into_inner);
+        ids.insert(path.to_owned(), id);
+    }
+
+    async fn lift_project_key(&self, change: &str) -> Result<(String, u64), Failure> {
+        let (path, _) = issue_parts(change)?;
+        let (host, _, id) = self.lift_project(path.as_str()).await?;
+        self.lift_bind(path.as_str(), id);
         Ok((host, id))
     }
 
-    async fn lift_project_path(&self, id: u64) -> Result<String, Failure> {
-        let project = self.value(&["projects", &id.to_string()]).await?;
-        if project.get("id").and_then(Value::as_u64) != Some(id) {
-            return Err(other(format!("project {id} is answered as another one")));
+    async fn lift_project_by_id(&self, wanted: u64) -> Result<(String, String), Failure> {
+        let (host, path, id) = self.lift_project(&wanted.to_string()).await?;
+        if id != wanted {
+            return Err(other(format!("project {wanted} is answered as {id}")));
         }
-        project
-            .get("path_with_namespace")
-            .and_then(Value::as_str)
-            .and_then(|path| path_of(path).ok())
-            .map(|path| path.as_str().to_owned())
-            .ok_or_else(|| other(format!("project {id} has no path")))
+        let path = path_of(&path)?.as_str().to_owned();
+        self.lift_bind(&path, id);
+        Ok((host, path))
+    }
+
+    /// The project of `change` as a call names it, by its id once it is known, and
+    /// the change's iid.
+    fn lift_parts(&self, change: &str) -> Result<(String, u64), Failure> {
+        let (path, iid) = issue_parts(change)?;
+        let ids = self.lift_ids.lock().unwrap_or_else(PoisonError::into_inner);
+        let known = ids.get(path.as_str()).map(u64::to_string);
+        Ok((known.unwrap_or_else(|| path.as_str().to_owned()), iid))
     }
 
     async fn lift_settings(&self, change: &str) -> Result<Vec<ApprovalSetting>, Failure> {
-        let (path, iid) = issue_parts(change)?;
-        let (path, iid) = (path.as_str().to_owned(), iid.to_string());
+        let (path, iid) = self.lift_parts(change)?;
+        let iid = iid.to_string();
         let mut settings = Vec::new();
         let setting = |name: String, value: String, lifted: &str| ApprovalSetting {
             name,
@@ -289,8 +310,8 @@ impl GitLabRunForge<'_> {
             stopped,
         }: ApprovalWrite<'_>,
     ) -> Result<(), Failure> {
-        let (path, iid) = issue_parts(change)?;
-        let (path, iid) = (path.as_str().to_owned(), iid.to_string());
+        let (path, iid) = self.lift_parts(change)?;
+        let iid = iid.to_string();
         let count = || {
             value
                 .parse::<u64>()
@@ -332,7 +353,7 @@ impl GitLabRunForge<'_> {
     }
 
     async fn lift_auto_merging(&self, change: &str) -> Result<Vec<AutoMerge>, Failure> {
-        let (path, own) = issue_parts(change)?;
+        let (path, own) = self.lift_parts(change)?;
         let rows: Vec<Value> = self
             .client
             .get_paged(
@@ -355,7 +376,7 @@ impl GitLabRunForge<'_> {
         from: u64,
         to: u64,
     ) -> Result<Vec<u64>, Failure> {
-        let (path, own) = issue_parts(change)?;
+        let (path, own) = self.lift_parts(change)?;
         let after = i64::try_from(from)
             .ok()
             .and_then(|seconds| jiff::Timestamp::from_second(seconds).ok())
@@ -374,7 +395,7 @@ impl GitLabRunForge<'_> {
     }
 
     async fn lift_read_mr(&self, change: &str, iid: u64) -> Result<Value, Failure> {
-        let (path, _) = issue_parts(change)?;
+        let (path, _) = self.lift_parts(change)?;
         let iid = iid.to_string();
         self.value(&["projects", path.as_str(), "merge_requests", &iid])
             .await
@@ -398,7 +419,7 @@ impl GitLabRunForge<'_> {
         method: Method,
         body: Value,
     ) -> Result<(), Failure> {
-        let (path, _) = issue_parts(change)?;
+        let (path, _) = self.lift_parts(change)?;
         let iid = iid.to_string();
         let at = [
             &["projects", path.as_str(), "merge_requests", iid.as_str()][..],
@@ -425,8 +446,8 @@ impl ApprovalLift for GitLabRunForge<'_> {
         Box::pin(self.lift_project_key(change))
     }
 
-    fn project_path(&self, id: u64) -> RunFuture<'_, String> {
-        Box::pin(self.lift_project_path(id))
+    fn project_by_id(&self, id: u64) -> RunFuture<'_, (String, String)> {
+        Box::pin(self.lift_project_by_id(id))
     }
 
     fn approval_settings<'a>(&'a self, change: &'a str) -> RunFuture<'a, Vec<ApprovalSetting>> {
@@ -549,7 +570,9 @@ mod tests {
             .path
             .split_once('?')
             .unwrap_or((request.path.as_str(), ""));
-        let rest = path.strip_prefix("/api/v4/projects/g%2Fp").unwrap_or(path);
+        let projects = path.strip_prefix("/api/v4/projects/").unwrap_or(path);
+        let rest = projects.strip_prefix("g%2Fp");
+        let rest = rest.or_else(|| projects.strip_prefix("42")).unwrap_or(path);
         let mr = |iid: u64, set: bool| {
             json!({"iid": iid, "state": "opened", "target_branch": "main", "sha": HEAD,
                 "title": format!("T{iid}"), "merge_when_pipeline_succeeds": set,
@@ -632,10 +655,11 @@ mod tests {
         stub.finish().expect("stub")
     }
 
-    /// Assert the writes the stub received, by method, path under project
-    /// `g/p`, and JSON body.
+    /// Assert the writes the stub received, by method, path under `project`, and
+    /// JSON body.
     fn assert_writes(
         requests: &[larch_test_support::IssueServiceRequest],
+        project: &str,
         expected: Vec<(&str, &str, Value)>,
     ) {
         let got: Vec<(String, String, Value)> = requests
@@ -649,7 +673,7 @@ mod tests {
         let expected: Vec<(String, String, Value)> = expected
             .into_iter()
             .map(|(method, path, body)| {
-                let path = format!("/api/v4/projects/g%2Fp{path}");
+                let path = format!("/api/v4/projects/{project}{path}");
                 (method.to_owned(), path, body)
             })
             .collect();
@@ -699,8 +723,16 @@ mod tests {
             }
         })
         .await;
+        // The project is asked by its path once, and then goes by its id.
+        assert_eq!(requests[0].path, "/api/v4/projects/g%2Fp");
+        assert!(
+            requests[1..]
+                .iter()
+                .all(|request| !request.path.contains("g%2Fp"))
+        );
         assert_writes(
             &requests,
+            "42",
             vec![
                 (
                     "PUT",
@@ -754,7 +786,7 @@ mod tests {
                 "/api/v4/projects/g%2Fp/merge_requests/12/approval_rules",
             ]
         );
-        assert_writes(&requests, Vec::new());
+        assert_writes(&requests, "g%2Fp", Vec::new());
     }
 
     #[tokio::test]
@@ -796,7 +828,7 @@ mod tests {
             json!({"sha": HEAD, "merge_when_pipeline_succeeds": true, "squash": true,
                 "should_remove_source_branch": false}),
         ));
-        assert_writes(&requests, expected);
+        assert_writes(&requests, "g%2Fp", expected);
         let merged = requests
             .iter()
             .find(|request| request.path.contains("state=merged"))

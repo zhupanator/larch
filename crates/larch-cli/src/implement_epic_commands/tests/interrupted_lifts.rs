@@ -357,7 +357,7 @@ mod interrupted_lifts_tests {
             }),
             ("a project that isn't found by its number", |lifting| {
                 let failing = &mut lifting.world.forge.state().failing;
-                failing.insert("project_path".to_owned());
+                failing.insert("project_by_id".to_owned());
             }),
         ];
         for (what, damage) in damages {
@@ -388,7 +388,7 @@ mod interrupted_lifts_tests {
         another_project(&lifting, "0");
         let left = disk::unrestored(&state_dir(&lifting), None).expect("left");
         let mut state = disk::read_state(&left[0]).expect("state");
-        OTHER_PR.clone_into(&mut state.change);
+        state.change = format!("g/app!{}", state.pr);
         disk::write_state(&left[0], &state).expect("write");
         lands_after_the_restore(&lifting);
         let state = lifting.world.forge.state();

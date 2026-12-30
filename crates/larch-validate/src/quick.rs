@@ -13,7 +13,7 @@ use crate::checks::{self, BUILT, Places};
 use crate::children;
 use crate::git::Git;
 use crate::host::{Host, Kind, Step};
-use crate::pins::{ALL_TEST_THREADS, TEST_THREADS};
+use crate::pins::TEST_THREADS;
 use crate::queue::{Class, QUICK, Queue, Request, Turn, try_lock};
 use crate::run::{End, Failure, Report, Run, Shown, TURN, tell};
 use crate::sets::{Mark, Tests, left_out};
@@ -447,10 +447,14 @@ fn goes_with(mark: &Mark, changed: &[String]) -> bool {
         })
 }
 
-/// How many places for test programs a quick run has beside others: they divide those of
-/// a validation, and each has at least what one program can take.
+/// What the quick runs of a turn have together. A validation has more, which nobody has
+/// measured with several quick runs at once.
+const ALL_PLACES: u32 = 16;
+
+/// How many places for test programs a quick run has beside others: they divide them, and
+/// each has at least what one program can take.
 fn places_of(runs: u32) -> u32 {
-    (ALL_TEST_THREADS / runs.max(1)).max(TEST_THREADS)
+    (ALL_PLACES / runs.max(1)).max(TEST_THREADS)
 }
 
 /// A program is named `package/target`, and no step has such a name.

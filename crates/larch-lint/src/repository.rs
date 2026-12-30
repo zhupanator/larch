@@ -46,7 +46,7 @@ impl<T> Default for AnalysisCache<T> {
 }
 
 /// A validated, UTF-8 repository-relative path.
-#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct RepoPath(String);
 
 impl RepoPath {
@@ -292,6 +292,7 @@ struct Snapshot {
     bash_syntax: BTreeMap<RepoPath, OnceLock<Result<Arc<tree_sitter::Tree>, String>>>,
     command_registry_analysis: OnceLock<Arc<CommandRegistryAnalysis>>,
     facts: Mutex<HashMap<TypeId, Arc<dyn Any + Send + Sync>>>,
+    file_facts: Mutex<HashMap<(TypeId, RepoPath), Arc<dyn Any + Send + Sync>>>,
 }
 
 impl Repository {
@@ -348,6 +349,7 @@ impl Repository {
                 bash_syntax,
                 command_registry_analysis: OnceLock::new(),
                 facts: Mutex::default(),
+                file_facts: Mutex::default(),
             }),
             paths,
         })
@@ -400,6 +402,27 @@ impl Repository {
                 .lock()
                 .expect("facts lock is not poisoned")
                 .entry(TypeId::of::<T>())
+                .or_insert_with(|| Arc::new(AnalysisCache::<T>::new())),
+        );
+        cache
+            .downcast::<AnalysisCache<T>>()
+            .expect("a fact is stored under its own type")
+            .get_or_init(read)
+    }
+
+    /// Return what `read` finds in the file at `path`. It runs once for each type
+    /// `T` and file: in `Rule::preparation`, or else when a rule first asks.
+    pub(crate) fn file_fact<T: Any + Send + Sync>(
+        &self,
+        path: &RepoPath,
+        read: impl FnOnce() -> Result<T, LintError>,
+    ) -> Result<Arc<T>, LintError> {
+        let cache = Arc::clone(
+            self.snapshot
+                .file_facts
+                .lock()
+                .expect("file facts lock is not poisoned")
+                .entry((TypeId::of::<T>(), path.clone()))
                 .or_insert_with(|| Arc::new(AnalysisCache::<T>::new())),
         );
         cache

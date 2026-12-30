@@ -72,6 +72,21 @@ jobs:
           printf 'COVERAGE_JOB_TIMING_STARTED=%s\n' "$(date +%s)" >> "$GITHUB_ENV"
       - id: main-cache-keys
         uses: ./.github/actions/main-cache-keys
+      # What rustc remembers of compiling a recent main. The newest one will do:
+      # rustc compares it with the sources by content. Without one it takes longer.
+      - name: Restore the compile state of main
+        id: state
+        if: inputs.role == 'programs'
+        timeout-minutes: 1
+        continue-on-error: true
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ~/.cache/larch-compile-state
+          key: ${{ steps.main-cache-keys.outputs.compile-state }}${{ inputs.programs }}-newest
+          restore-keys: ${{ steps.main-cache-keys.outputs.compile-state }}${{ inputs.programs }}-
+      - name: Remove a compile state that came broken
+        if: steps.state.outcome == 'failure'
+        run: rm -rf -- "$HOME/.cache/larch-compile-state"
       - uses: ./.github/actions/rust-coverage
         env:
           CARGO_INPUTS_CACHE_KEY: ${{ steps.main-cache-keys.outputs.cargo-inputs }}

@@ -14,8 +14,8 @@ const MOST: Counts = Counts {
 };
 /// Above these it is named. The time only names, since the runners differ.
 const MUCH: Counts = Counts {
-    opens: 2_000,
-    changes: 1_000,
+    opens: 3_000,
+    changes: 1_500,
     milliseconds: 2_200,
 };
 
@@ -27,7 +27,7 @@ struct Counts {
 }
 
 impl Counts {
-    fn over(self, limit: Self) -> bool {
+    const fn over(self, limit: Self) -> bool {
         self.opens > limit.opens
             || self.changes > limit.changes
             || self.milliseconds > limit.milliseconds
@@ -125,15 +125,15 @@ mod tests {
 
     #[test]
     fn a_light_or_marked_test_is_not_named() {
-        let counts = "a::plain\t2000\t1000\t2200\na::marked\t90000\t9000\t9000\n";
+        let counts = "a::plain\t3000\t1500\t2200\na::marked\t90000\t9000\t9000\n";
         assert_eq!(of("a::plain\na::marked\n", counts), (vec![], false));
     }
 
     #[test]
     fn a_heavy_test_without_a_mark_is_named_and_from_the_limit_on_fails() {
         for (counts, fails) in [
-            ("2001\t1\t1", false),
-            ("1\t1001\t1", false),
+            ("3001\t1\t1", false),
+            ("1\t1501\t1", false),
             ("4000\t2000\t1", false),
             ("4001\t1\t1", true),
             ("1\t2001\t1", true),

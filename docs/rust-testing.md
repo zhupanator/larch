@@ -607,7 +607,7 @@ these calls in every unit test (`crates/larch-unit-test-starts/src/files.c`), an
 
 - fails the shard above 4,000 opens or 2,000 changes. Changes are files and folders
   created, renamed, linked or removed.
-- is named in a warning above 2,000 opens, 1,000 changes or 2.2 s of processor time.
+- is named in a warning above 3,000 opens, 1,500 changes or 2.2 s of processor time.
 
 Give such a test the state that it needs in place of the steps that lead there, or
 test the logic in `larch-core`. A test that has to be heavy gets a line: `pr` or `merge`,

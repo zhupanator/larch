@@ -330,26 +330,36 @@ async fn enter_once(
             Err(error) => entered.problem = Some(error.detail),
         }
     }
-    if let Read::Green {
-        run, failed_before, ..
-    } = &read
-        && entry == Entry::Green
-        && entered.problem.is_none()
-    {
-        let is_recent = |failed: &&WorkflowRun| {
-            runs.iter()
-                .any(|own| own.is_recent && own.run.database_id == failed.database_id)
-        };
-        let again = (run.attempt > 1).then_some(run);
-        // The oldest first, before it is too old to be reported.
-        let failed = again.into_iter().chain(failed_before).filter(is_recent);
-        let failed: Vec<_> = failed.rev().collect();
-        entered.problem = filing::report(forge, &failed, reported)
-            .await
-            .err()
-            .map(|error| error.detail);
+    if entry == Entry::Green && entered.problem.is_none() {
+        entered.problem = report(forge, &read, runs, reported).await;
     }
     Ok(Some(entered))
+}
+
+/// Report what failed lately on a main that is green again, and return why that
+/// wasn't possible.
+async fn report(
+    forge: &dyn RepairForge,
+    read: &Read,
+    runs: &[PushRun],
+    reported: &mut BTreeSet<Seen>,
+) -> Option<String> {
+    let Read::Green {
+        run, failed_before, ..
+    } = read
+    else {
+        return None;
+    };
+    let is_recent = |failed: &&WorkflowRun| {
+        runs.iter()
+            .any(|own| own.is_recent && own.run.database_id == failed.database_id)
+    };
+    let again = (run.attempt > 1).then_some(run);
+    // The oldest first, before it is too old to be reported.
+    let failed = again.into_iter().chain(failed_before).filter(is_recent);
+    let failed: Vec<_> = failed.rev().collect();
+    let done = filing::report(forge, &failed, reported).await;
+    done.err().map(|error| error.detail)
 }
 
 /// Replace the record of commit `before` by `claim`, or remove it.

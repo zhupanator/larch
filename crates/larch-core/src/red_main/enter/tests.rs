@@ -448,7 +448,7 @@ mod enter_tests {
             state.change = Some(ChangeNow::Merged {
                 head: commit(3),
                 commit: commit(4),
-            })
+            });
         });
         assert_eq!(fake.enter(&a.at(2)).entry, Entry::Verifying);
         // A green run without the repair proves nothing.

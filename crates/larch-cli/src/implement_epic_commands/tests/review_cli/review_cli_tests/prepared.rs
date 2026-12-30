@@ -96,6 +96,7 @@ mod prepared_tests {
                 };
                 args.post = posted.then(|| called.prs[0].clone());
                 let outcome = called.outcome(&args);
+                assert_eq!(outcome.code, 0, "{:?}", outcome.lines);
                 assert_eq!(last(&outcome), format!("wrote findings-1-{cli}.md"));
             }
             let lost = clis.len() == 1;
@@ -127,7 +128,7 @@ mod prepared_tests {
             assert_eq!(prepared.len(), left.len(), "{:?}", prepared.keys());
             let comments = |setup: &Setup| {
                 let state = setup.world.forge.state();
-                let of_pr = |pr: &String| format!("{:?}", state.changes[pr].comments);
+                let of_pr = |pr: &String| state.changes[pr].comments.clone();
                 setup.prs.each_ref().map(of_pr)
             };
             assert_eq!(comments(&given), comments(&called));

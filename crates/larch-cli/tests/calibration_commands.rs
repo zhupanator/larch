@@ -92,7 +92,7 @@ fn recorded_corpus_is_byte_exact_and_read_only() {
 
 #[test] #[rustfmt::skip]
 fn snapshot_matches_golden() {
-    let temp = TempDir::new().unwrap(); let root = temp.path(); assert!(Command::new("git").args(["init", "--quiet"]).current_dir(root).status().unwrap().success());
+    let temp = TempDir::new().unwrap(); let root = temp.path(); larch_test_support::git(root, &["init", "--quiet"]);
     let round = root.join("larch-logs/implement/run-a/round-1"); fs::create_dir_all(&round).unwrap();
     fs::write(round.join("findings-classification.tsv"), concat!(
         "finding_id\treviewer_slots\tvoting_result\tv1_vote\tv1_correctness\tv1_severity\tv1_quality\tv1_uncertain\tv1_tool\tv2_vote\tv2_correctness\tv2_severity\tv2_quality\tv2_uncertain\tv2_tool\tv3_vote\tv3_correctness\tv3_severity\tv3_quality\tv3_uncertain\tv3_tool\n",

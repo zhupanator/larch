@@ -812,11 +812,7 @@ fn codex_negotiation_round_records_a_failed_reviewer_in_its_sidecar() {
 fn codex_exec_resolves_its_workdir_from_the_repository_when_none_is_given() {
     let fixture = DraftFixture::new();
     // A real work tree so the default-workdir resolution has something to find.
-    let mut init = AssertCommand::new("git");
-    init.current_dir(&fixture.repo).args(["init", "--quiet"]);
-    if init.assert().try_success().is_err() {
-        return;
-    }
+    larch_test_support::git(&fixture.repo, &["init", "--quiet"]);
     vendor_fixture(&fixture.path, "codex", &codex_writing("done\n"));
     let output = fixture.path.join("codex-exec-output.txt");
 

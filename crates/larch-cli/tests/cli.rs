@@ -226,7 +226,12 @@ where
         .expect("Git should launch")
 }
 
-fn git<I, S>(root: &Path, arguments: I)
+/// A simple step of a setup, without a program.
+fn git<const N: usize>(root: &Path, arguments: [&str; N]) {
+    larch_test_support::git(root, &arguments);
+}
+
+fn real_git<I, S>(root: &Path, arguments: I)
 where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
@@ -305,7 +310,7 @@ fn command_at(root: &Path, arguments: &[&str]) -> Command {
 fn merge_conflict_repository(path: &Path) -> tempfile::TempDir {
     let directory = repository();
     fs::write(directory.path().join(path), b"base\n").expect("seed conflict path");
-    git(
+    real_git(
         directory.path(),
         [OsStr::new("add"), OsStr::new("--"), path.as_os_str()],
     );
@@ -353,7 +358,7 @@ fn rebase_conflict_repository() -> tempfile::TempDir {
 fn delete_modify_conflict_repository() -> tempfile::TempDir {
     let directory = repository();
     git(directory.path(), ["branch", "other"]);
-    git(directory.path(), ["rm", "--quiet", "--", "tracked.txt"]);
+    real_git(directory.path(), ["rm", "--quiet", "--", "tracked.txt"]);
     git(
         directory.path(),
         ["commit", "--quiet", "-m", "delete on main"],
@@ -374,13 +379,13 @@ fn configure_failing_smudge_filter(root: &Path, path: &OsStr) {
     let mut attributes = path.as_encoded_bytes().to_vec();
     attributes.extend_from_slice(b" filter=larch-test\n");
     fs::write(root.join(".gitattributes"), attributes).expect("write filter attributes");
-    git(root, ["config", "filter.larch-test.clean", "cat"]);
-    git(root, ["config", "filter.larch-test.smudge", "false"]);
-    git(root, ["config", "filter.larch-test.required", "true"]);
+    real_git(root, ["config", "filter.larch-test.clean", "cat"]);
+    real_git(root, ["config", "filter.larch-test.smudge", "false"]);
+    real_git(root, ["config", "filter.larch-test.required", "true"]);
 }
 
 fn assert_fsck(root: &Path) {
-    git(root, ["fsck", "--full", "--no-dangling"]);
+    real_git(root, ["fsck", "--full", "--no-dangling"]);
 }
 
 #[test]
@@ -652,7 +657,7 @@ fn clean_tree_reports_clean_and_tracked_or_untracked_dirty_state() {
         .stderr("");
 
     fs::remove_file(repository.path().join("tracked.txt")).expect("remove dirty fixture");
-    git(repository.path(), ["checkout", "--", "tracked.txt"]);
+    real_git(repository.path(), ["checkout", "--", "tracked.txt"]);
     fs::write(repository.path().join("untracked.txt"), "new\n").expect("untracked file");
     command_at(repository.path(), &["git", "clean-tree"])
         .assert()
@@ -876,7 +881,7 @@ fn interrupted_rebase_controls_retain_state_and_allow_recovery() {
         );
         assert_fsck(repository.path());
 
-        git(
+        real_git(
             repository.path(),
             ["config", "filter.larch-test.smudge", "cat"],
         );
@@ -1027,7 +1032,7 @@ fn check_phantom_dirty_classifies_clean_tracked_phantom_and_mixed_states() {
         .stdout("STATUS=tracked-only\n")
         .stderr("");
 
-    git(repository.path(), ["checkout", "--", "tracked.txt"]);
+    real_git(repository.path(), ["checkout", "--", "tracked.txt"]);
     fs::write(repository.path().join("new path.txt"), "new\n").expect("new untracked path");
     command_at_owned(repository.path(), &arguments())
         .assert()

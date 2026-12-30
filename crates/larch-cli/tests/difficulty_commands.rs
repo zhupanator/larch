@@ -3,7 +3,7 @@
 use std::{
     fs,
     path::{Path, PathBuf},
-    process::{Command as ProcessCommand, Output},
+    process::{Output},
 };
 
 use assert_cmd::Command;
@@ -503,10 +503,5 @@ fn write_record_refresh_reads_git_changed_paths() {
 }
 
 fn git(root: &Path, args: &[&str]) {
-    let status = ProcessCommand::new("git") // lint-subprocess-via-runner: ok test-only Git fixture
-        .args(args)
-        .current_dir(root)
-        .status()
-        .expect("git");
-    assert!(status.success(), "git {args:?} failed");
+    larch_test_support::git(root, args);
 }

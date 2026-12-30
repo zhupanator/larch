@@ -123,33 +123,10 @@ fn recovery_paths_capture_postlaunch_writes_porcelain() {
     let tmp = root.path().join("tmp");
     fs::create_dir_all(&repo).expect("repo");
     fs::create_dir_all(&tmp).expect("tmp");
-    let init = std::process::Command::new("git")
-        .args(["init", "-q"])
-        .current_dir(&repo)
-        .status()
-        .expect("git init");
-    assert!(init.success());
+    larch_test_support::git(&repo, &["init", "-q"]);
     fs::write(repo.join("tracked.txt"), b"body").expect("file");
-    let add = std::process::Command::new("git")
-        .args(["add", "tracked.txt"])
-        .current_dir(&repo)
-        .status()
-        .expect("git add");
-    assert!(add.success());
-    let commit = std::process::Command::new("git")
-        .args([
-            "-c",
-            "user.email=t@t",
-            "-c",
-            "user.name=t",
-            "commit",
-            "-qm",
-            "init",
-        ])
-        .current_dir(&repo)
-        .status()
-        .expect("git commit");
-    assert!(commit.success());
+    larch_test_support::git(&repo, &["add", "tracked.txt"]);
+    larch_test_support::git(&repo, &["commit", "-qm", "init"]);
     fs::write(repo.join("new.txt"), b"new").expect("untracked");
     for name in [
         "step2-prelaunch-porcelain.nul",

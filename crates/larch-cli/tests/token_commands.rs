@@ -56,12 +56,7 @@ fn claude_source_replays_a_snapshot_whose_session_dir_is_not_on_disk() {
     let base = fs::canonicalize(directory.path()).expect("canonical root");
     let repo = base.join("repo");
     fs::create_dir_all(&repo).expect("repo dir");
-    let git = Command::new("git")
-        .args(["init", "--quiet", "-b", "main"])
-        .current_dir(&repo)
-        .status()
-        .expect("fixture git should launch");
-    assert!(git.success());
+    larch_test_support::git(&repo, &["init", "--quiet", "-b", "main"]);
     let repo_canonical = fs::canonicalize(&repo).expect("canonical repo");
     let dashed = repo_canonical.to_string_lossy().replace('/', "-");
     let home = base.join("home");

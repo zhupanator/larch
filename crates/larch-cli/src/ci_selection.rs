@@ -791,6 +791,10 @@ fn global_input_trigger(path: &str) -> Option<&'static str> {
         | "crates/larch-cli/src/html.rs"
         | "crates/larch-cli/src/main.rs"
         | "crates/larch-core/src/redaction.rs" => Some("global-input:rust-selector"),
+        // Which tests a run takes, and what takes them.
+        "crates/larch-validate/test-sets.tsv" | "crates/larch-validate/src/sets.rs" => {
+            Some("global-input:test-sets")
+        }
         "skills/implement-epic/prices.tsv"
         | "skills/implement-epic/reviewers.tsv"
         | "skills/implement-epic/SKILL.md" => Some("global-input:rust-compiled-skill-data"),
@@ -1559,6 +1563,10 @@ mod tests {
         assert_eq!(
             global_input_trigger("crates/other/Cargo.toml"),
             Some("global-input:cargo-manifest")
+        );
+        assert_eq!(
+            global_input_trigger("crates/larch-validate/test-sets.tsv"),
+            Some("global-input:test-sets")
         );
         assert_eq!(
             global_input_trigger("crates/larch-core/src/redaction.rs"),

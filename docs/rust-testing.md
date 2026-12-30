@@ -739,7 +739,9 @@ follows:
   red producer or too low a coverage blocks the merge. The selected producer
   also runs the bootstrap integration consumer before `rust-coverage` reports
   success.
-- The `rust-full-shards` matrix owns the full locked-workspace test coverage.
+- The `rust-full-shards` matrix owns the full locked-workspace test coverage. It
+  alone runs the slowest tests before a merge: `make validate` leaves them out by
+  [a list of marks](validate.md#which-tests-run-where).
   Its cells compile nothing. They fetch the three archives with a limit of one
   minute, and once more without a limit if that is not enough. The action `rust-test-programs` checks the commit
   and checksums of the three archives, unpacks them, and joins their lists of

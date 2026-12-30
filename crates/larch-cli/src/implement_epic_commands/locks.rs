@@ -12,6 +12,7 @@ use larch_adapters::{SystemProcessIdentityHost, runtime::LarchRuntime};
 use larch_core::implement_epic::{
     forge::ForgeKind,
     holder, lift,
+    reread::forget,
     settings::{Settings, limits},
 };
 use larch_core::{HeldFile, IdentityProbeOutput, ProcessIdentityHost as _, parse_ps_identity};
@@ -166,7 +167,11 @@ pub fn link_whole(path: &Path, line: &str) -> Result<std::io::Result<()>, String
 
 /// Create `path` holding `line`, whole. Returns whether it was made.
 pub(super) fn create(path: &Path, line: &str) -> Result<bool, String> {
-    larch_core::implement_epic::lift::create(path, line)
+    larch_core::implement_epic::lift::create(path, line).inspect(|made| {
+        if *made {
+            forget();
+        }
+    })
 }
 
 /// What one try at a lock did.
@@ -190,7 +195,10 @@ pub(super) fn try_lock(path: &Path, line: &str) -> Result<bool, String> {
 /// holder whose line it held.
 pub(super) fn take(path: &Path, line: &str) -> Result<Taken, String> {
     match link_whole(path, line)? {
-        Ok(()) => return Ok(Taken::Made),
+        Ok(()) => {
+            forget();
+            return Ok(Taken::Made);
+        }
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
         Err(error) => return Err(format!("{}: {error}", path.display())),
     }
@@ -254,6 +262,7 @@ pub(super) fn take_over(
     let taken = match fs::read_to_string(path) {
         Ok(now) if now == read => {
             replace(path, line)?;
+            forget();
             Taken::Over(read.to_owned())
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {

@@ -7,10 +7,13 @@
 #![cfg(unix)]
 
 use std::{
-    env, fs,
+    env,
+    ffi::OsString,
+    fs,
+    io::Write as _,
     os::unix::fs::PermissionsExt as _,
     path::{Path, PathBuf},
-    process::{Command, Output},
+    process::{Command, Output, Stdio},
     sync::OnceLock,
 };
 
@@ -49,7 +52,7 @@ if [ "$LARCH_BINARY" != "$CLAUDE_PLUGIN_ROOT/target/release/larch" ] || [ "$CLAU
   printf 'larch with another driver: %s\n' "$LARCH_BINARY" >> "$CALLS"
   exit 1
 fi
-built="$(cat "$LARCH_BINARY.built-at")"
+read -r built < "$LARCH_BINARY.built-at"
 printf '%s %s\n' "$built" "$*" >> "$CALLS.drivers"
 bug() { [ "$command" != "$BROKEN" ] || git cat-file -e "$built:fixed.txt" || exit 1; }
 flag() {
@@ -126,21 +129,25 @@ esac
 /// Puts [`DRIVER_STUB`] below `--target-dir`, as the real build puts the driver,
 /// and tells it the version of the source it was built from.
 const CARGO_STUB: &str = r#"#!/usr/bin/env bash
-printf 'cargo %s head=%s\n' "$*" "$(git rev-parse HEAD)" >> "$CALLS"
+head="$(git rev-parse HEAD)"
+printf 'cargo %s head=%s\n' "$*" "$head" >> "$CALLS"
 while [ "$#" -gt 1 ] && [ "$1" != --target-dir ]; do shift; done
 version="$(sed -n 's/.*"version": "\(.*\)".*/\1/p' .claude-plugin/plugin.json)"
 ln -f "$DRIVER_STUB" "$2/release/larch"
-printf '%s\n' "$version" "$BUILT_LARCH" > "$2/release/larch.build"
-git rev-parse HEAD > "$2/release/larch.built-at"
+check="$("$BUILT_LARCH" bootstrap self-check | sed 's/"version":"[^"]*"/"version":"'"$version"'"/')"
+printf '%s\n' "$version" "$BUILT_LARCH" "$check" > "$2/release/larch.build"
+printf '%s\n' "$head" > "$2/release/larch.built-at"
 "#;
-/// The driver, which is this build's larch but for the version it reports. Every
-/// build links the same file, which macOS checks once.
+/// The driver, which is this build's larch but for the version it reports. What
+/// larch says of itself was asked when the driver was built. Every build links
+/// the same file, which macOS checks once. Larch runs under another name, so that
+/// a list of processes does not show this test as a release.
 const DRIVER_STUB: &str = r#"#!/bin/bash
-{ read -r version && read -r larch; } < "$0.build" || exit 1
+{ read -r version && read -r larch && read -r check; } < "$0.build" || exit 1
 case "$*" in
   --version) echo "larch $version" ;;
-  "bootstrap self-check") "$larch" "$@" | sed 's/"version":"[^"]*"/"version":"'"$version"'"/' ;;
-  *) exec "$larch" "$@" ;;
+  "bootstrap self-check") printf '%s\n' "$check" ;;
+  *) exec -a larch-under-test "$larch" "$@" ;;
 esac
 "#;
 /// An installed pre-commit hook, reduced to its one compiling check.
@@ -216,17 +223,16 @@ fn version(directory: &Path) -> String {
     plugin["version"].as_str().expect("version").to_owned()
 }
 
-/// Stands for the test's own folder in the files of [`Prepared`].
-const ROOT: &str = "@ROOT@";
+/// The file by which the release is ahead of the operator's `main`.
+const MERGED: (&str, &str) = ("merged.txt", "merged elsewhere\n");
 
-/// A path below the test's own folder, and a file's bytes and mode; a folder has
-/// none.
-type Entry = (PathBuf, Option<(Vec<u8>, u32)>);
-
-/// `origin.git` and `checkout` of a [`Fixture`], as `git` made them once for all
-/// tests of this process.
+/// The commits of a [`Fixture`], which `git` packs once for all tests of this
+/// process, and the files of the first one.
 struct Prepared {
-    entries: Vec<Entry>,
+    files: Vec<(String, String)>,
+    /// The pack and its index, by file name.
+    pack: Vec<(OsString, Vec<u8>)>,
+    lagging: String,
     release_sha: String,
 }
 
@@ -237,108 +243,141 @@ impl Prepared {
     }
 
     fn make() -> Self {
-        let temporary = TempDir::new().expect("temporary directory");
-        let root = temporary.path().canonicalize().expect("canonical root");
-        let checkout = root.join("checkout");
-        let hooks = root.join("hooks");
-        git(&root, &["init", "-q", "--bare", "-b", "main", "origin.git"]);
-        git(&root, &["init", "-q", "-b", "main", "checkout"]);
-        for (key, value) in [
-            ("user.email", "ci@example.test"),
-            ("user.name", "Larch CI"),
-            ("commit.gpgsign", "false"),
-            ("core.hooksPath", hooks.to_str().expect("path")),
-            // A link that another test makes to one of the shared scripts
-            // changes the time of its inode, and nothing of the checkout.
-            ("core.trustctime", "false"),
-        ] {
-            git(&checkout, &["config", key, value]);
-        }
         let source = workspace();
-        let copy = |path: &str| {
-            let contents = fs::read_to_string(source.join(path)).expect("source file");
-            write(&checkout.join(path), &contents, 0o644);
-        };
-        RELEASE_FILES.into_iter().for_each(copy);
+        let read = |path: &str| fs::read_to_string(source.join(path)).expect("source file");
+        let mut paths = RELEASE_FILES.map(str::to_owned).to_vec();
         for member in fs::read_dir(source.join("crates")).expect("crates") {
             let name = member.expect("crate").file_name();
             let manifest = format!("crates/{}/Cargo.toml", name.to_string_lossy());
             if source.join(&manifest).is_file() {
-                copy(&manifest);
+                paths.push(manifest);
             }
         }
-        install_scripts(&checkout);
-        write(
-            &checkout.join(".gitignore"),
-            "/target/\n*.local.rs\n",
-            0o644,
-        );
-        copy("Makefile");
-        copy("crates/larch-core/data/credential-names.mk");
-        git(&checkout, &["add", "."]);
-        git(&checkout, &["commit", "-qm", "base"]);
-        let lagging = git(&checkout, &["rev-parse", "HEAD"]);
-        write(&checkout.join("merged.txt"), "merged elsewhere\n", 0o644);
-        git(&checkout, &["add", "."]);
-        git(&checkout, &["commit", "-qm", "merged elsewhere"]);
-        let release_sha = git(&checkout, &["rev-parse", "HEAD"]);
-        let origin = root.join("origin.git");
-        git(
-            &checkout,
-            &["remote", "add", "origin", origin.to_str().expect("path")],
-        );
-        git(&checkout, &["push", "-q", "-u", "origin", "main"]);
-        git(&checkout, &["reset", "-q", "--hard", &lagging]);
-        let mut entries = Vec::new();
-        for part in ["origin.git", "checkout"] {
-            Self::read(&root, Path::new(part), &mut entries);
-        }
+        paths.push("Makefile".to_owned());
+        paths.push("crates/larch-core/data/credential-names.mk".to_owned());
+        let mut files: Vec<_> = paths
+            .into_iter()
+            .map(|path| {
+                let contents = read(&path);
+                (path, contents)
+            })
+            .collect();
+        files.push((".gitignore".to_owned(), "/target/\n*.local.rs\n".to_owned()));
+
+        let bootstrap = read("scripts/larch.sh");
+        let mut base: Vec<_> = files
+            .iter()
+            .map(|(path, contents)| ("100644", path.as_str(), contents.as_str()))
+            .collect();
+        base.push(("100755", "scripts/larch.sh", LARCH_STUB));
+        base.push(("100755", "scripts/real-larch.sh", &bootstrap));
+        let temporary = TempDir::new().expect("temporary directory");
+        let origin = temporary.path();
+        repository(origin, "bare = true");
+        let merged = [("100644", MERGED.0, MERGED.1)];
+        let release_sha = commit_to_main(origin, &[("base", &base), ("merged elsewhere", &merged)]);
+        let lagging = git(origin, &["rev-parse", "main^"]);
+        let pack = fs::read_dir(origin.join("objects/pack"))
+            .expect("pack")
+            .map(|entry| {
+                let entry = entry.expect("entry");
+                (entry.file_name(), fs::read(entry.path()).expect("pack file"))
+            })
+            .collect();
         Self {
-            entries,
+            files,
+            pack,
+            lagging,
             release_sha,
         }
     }
 
-    /// Add what is at `path` below `root`. Git's sample hooks are of no use, and
-    /// each test installs the scripts itself.
-    fn read(root: &Path, path: &Path, entries: &mut Vec<Entry>) {
-        if path.ends_with("hooks") || path == Path::new("checkout/scripts") {
-            return;
-        }
-        let at = root.join(path);
-        let kind = fs::symlink_metadata(&at).expect("prepared entry");
-        if kind.is_dir() {
-            entries.push((path.to_owned(), None));
-            for entry in fs::read_dir(&at).expect("prepared folder") {
-                Self::read(root, &path.join(entry.expect("entry").file_name()), entries);
-            }
-            return;
-        }
-        assert!(kind.is_file(), "{}", path.display());
-        let mut bytes = fs::read(&at).expect("prepared file");
-        if path.ends_with("config") {
-            let text = String::from_utf8(bytes).expect("Git configuration");
-            bytes = text.replace(root.to_str().expect("path"), ROOT).into_bytes();
-        }
-        entries.push((path.to_owned(), Some((bytes, kind.permissions().mode()))));
-    }
+    /// Make `origin.git`, and a `checkout` whose `main` is one commit behind. Its
+    /// files are those of `main`, or of the release when `at_the_release`.
+    fn write(&self, root: &Path, at_the_release: bool) {
+        let (origin, checkout) = (root.join("origin.git"), root.join("checkout"));
+        let main = format!("{}\n", self.release_sha);
+        repository(&origin, "bare = true");
+        fs::write(origin.join("refs/heads/main"), &main).expect("main");
 
-    fn write(&self, root: &Path) {
-        for (path, contents) in &self.entries {
-            let at = root.join(path);
-            let Some((bytes, mode)) = contents else {
-                fs::create_dir(at).expect("folder");
-                continue;
-            };
-            if path.ends_with("config") {
-                let text = str::from_utf8(bytes).expect("Git configuration");
-                fs::write(&at, text.replace(ROOT, root.to_str().expect("path"))).expect("file");
-            } else {
-                fs::write(&at, bytes).expect("file");
+        let git_dir = checkout.join(".git");
+        // A link that another test makes to one of the shared scripts changes
+        // the time of its inode, and nothing of the checkout.
+        let settings = format!(
+            "bare = false\n\ttrustctime = false\n\thooksPath = {}\n[remote \"origin\"]\n\turl = {}\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n[branch \"main\"]\n\tremote = origin\n\tmerge = refs/heads/main",
+            root.join("hooks").display(),
+            origin.display(),
+        );
+        repository(&git_dir, &settings);
+        fs::write(git_dir.join("refs/heads/main"), format!("{}\n", self.lagging)).expect("main");
+        write(&git_dir.join("refs/remotes/origin/main"), &main, 0o644);
+        for (name, bytes) in &self.pack {
+            for repository in [&origin, &git_dir] {
+                fs::write(repository.join("objects/pack").join(name), bytes).expect("pack file");
             }
-            fs::set_permissions(&at, fs::Permissions::from_mode(*mode)).expect("mode");
+        }
+        for (path, contents) in &self.files {
+            write(&checkout.join(path), contents, 0o644);
+        }
+        if at_the_release {
+            fs::write(git_dir.join("HEAD"), &main).expect("HEAD");
+            write(&checkout.join(MERGED.0), MERGED.1, 0o644);
+        }
+        install_scripts(&checkout);
+        git(&checkout, &["reset", "-q"]);
+    }
+}
+
+/// An empty Git repository at `directory`, with `core` in that section of its
+/// settings. Git starts none of its housekeeping, which adds programs to every
+/// fetch and push and would find nothing to do.
+fn repository(directory: &Path, core: &str) {
+    for folder in ["objects/pack", "refs/heads"] {
+        fs::create_dir_all(directory.join(folder)).expect("folder");
+    }
+    fs::write(directory.join("HEAD"), "ref: refs/heads/main\n").expect("HEAD");
+    let settings = format!(
+        "[user]\n\tname = Larch CI\n\temail = ci@example.test\n[commit]\n\tgpgsign = false\n[gc]\n\tauto = 0\n[maintenance]\n\tauto = false\n[receive]\n\tautogc = false\n[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\t{core}\n"
+    );
+    fs::write(directory.join("config"), settings).expect("settings");
+}
+
+/// A commit's subject, and the files it writes: a mode, a path and what it holds.
+type Change<'a> = (&'a str, &'a [(&'a str, &'a str, &'a str)]);
+
+/// Commit `changes` one after another to the `main` of the bare repository
+/// `origin`. Returns the last commit.
+fn commit_to_main(origin: &Path, changes: &[Change<'_>]) -> String {
+    let main = origin.join("refs/heads/main");
+    let mut from = if main.exists() { "from refs/heads/main^0\n" } else { "" };
+    let mut stream = Vec::new();
+    for (subject, files) in changes {
+        let size = subject.len();
+        // Each later commit follows the one before it in the stream.
+        let from = std::mem::take(&mut from);
+        write!(
+            stream,
+            "commit refs/heads/main\ncommitter Larch CI <ci@example.test> now\ndata {size}\n{subject}\n{from}"
+        )
+        .expect("commit");
+        for (mode, path, contents) in *files {
+            let size = contents.len();
+            write!(stream, "M {mode} inline {path}\ndata {size}\n{contents}\n").expect("file");
         }
     }
+    let mut import = Command::new("git")
+        .args(["-c", "fastimport.unpackLimit=1", "fast-import"])
+        .args(["--quiet", "--date-format=now"])
+        .current_dir(origin)
+        .stdin(Stdio::piped())
+        .spawn()
+        .expect("git runs");
+    let mut input = import.stdin.take().expect("input");
+    input.write_all(&stream).expect("commits");
+    drop(input);
+    assert!(import.wait().expect("git ends").success(), "commits to main");
+    let main = fs::read_to_string(main).expect("main");
+    main.trim().to_owned()
 }
 
 /// The checkout's two scripts: the stub of larch's entry point, and that itself.
@@ -361,14 +400,56 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
+        Self::make(false)
+    }
+
+    /// As the `## Driver source` fence leaves the checkout: at the release, with
+    /// the driver that was built there.
+    fn with_driver() -> Self {
+        let release = Self::make(true);
+        let build = "cargo build --target-dir \"$CHECKOUT_ROOT/target\"";
+        let output = release.run(build, "");
+        assert!(output.status.success(), "{output:?}");
+        release.calls();
+        release
+    }
+
+    /// As [`CUT`] leaves it too: the candidate's branch, worktree and record.
+    /// [`the_release_branch_is_cut_beside_a_checkout_that_keeps_its_driver`] and
+    /// [`an_earlier_candidate_and_its_record_are_left_alone`] show that it does.
+    /// The candidate is merged. Returns its commit.
+    fn with_merged_candidate() -> (Self, String) {
+        let release = Self::with_driver();
+        let new = RELEASE_FILES.map(|path| {
+            let old = fs::read_to_string(release.checkout.join(path)).expect("release file");
+            old.replace(OLD, NEW)
+        });
+        let files: Vec<_> = RELEASE_FILES
+            .iter()
+            .zip(&new)
+            .map(|(path, contents)| ("100644", *path, contents.as_str()))
+            .collect();
+        let candidate = commit_to_main(&release.origin(), &[("Release", &files)]);
+        git(&release.checkout, &["fetch", "-q", "origin", "main"]);
+        let branch = format!("release/v{NEW}");
+        let worktree = release.worktree.to_str().expect("path");
+        let add = ["worktree", "add", "-q", "-b", &branch, worktree, &candidate];
+        git(&release.checkout, &add);
+        let source = format!("BASELINE_TAG=v1.0.0\nRELEASE_SHA={}\n", release.release_sha);
+        write(&release.record("-notes.redacted.md"), "notes\n", 0o644);
+        write(&release.record("-prs.tsv"), "1\tone\n", 0o644);
+        write(&release.record(".env"), &source, 0o644);
+        (release, candidate)
+    }
+
+    fn make(at_the_release: bool) -> Self {
         let temporary = TempDir::new().expect("temporary directory");
         let root = temporary.path().canonicalize().expect("canonical root");
         let checkout = root.join("checkout");
         let hooks = root.join("hooks");
         fs::create_dir(&hooks).expect("hooks");
         let prepared = Prepared::get();
-        prepared.write(&root);
-        install_scripts(&checkout);
+        prepared.write(&root, at_the_release);
         write_program(&hooks.join("pre-commit"), COMMIT_HOOK);
         let stale = "#!/bin/sh\necho stale\n";
         write(&checkout.join("target/release/larch"), stale, 0o755);
@@ -435,6 +516,10 @@ impl Fixture {
         String::from_utf8_lossy(&output.stdout).into_owned()
     }
 
+    fn origin(&self) -> PathBuf {
+        self.root.join("origin.git")
+    }
+
     fn driver(&self) -> PathBuf {
         self.checkout.join("target/release/larch")
     }
@@ -445,6 +530,17 @@ impl Fixture {
         let calls = fs::read_to_string(&path).unwrap_or_default();
         let _absent = fs::remove_file(path);
         calls.lines().map(str::to_owned).collect()
+    }
+
+    /// The `## Driver source` fence refuses `source`, and leaves no driver.
+    fn refuse_driver(&self, source: &str, reason: &str) {
+        let output = self.run(&fence(DRIVER), source);
+        assert!(!output.status.success());
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(reason), "{stderr}");
+        // Only the driver that refused was built, and it is gone.
+        assert_eq!(self.calls().len(), 1);
+        assert!(!self.driver().exists());
     }
 
     /// Drop the build of the driver that only moved the checkout.
@@ -484,22 +580,16 @@ impl Fixture {
 
     /// Build the driver and commit the candidate. Returns that commit.
     fn cut(&self) -> String {
-        self.succeed(DRIVER);
-        self.forget_first_build();
         self.succeed(CUT);
         git(&self.worktree, &["rev-parse", "HEAD"])
-    }
-
-    /// Put the release commit on `origin/main`, as the merged PR does.
-    fn merge(&self, commit: &str) {
-        let target = format!("{commit}:refs/heads/main");
-        git(&self.checkout, &["push", "-q", "origin", &target]);
     }
 }
 
 #[test]
 fn the_release_branch_is_cut_beside_a_checkout_that_keeps_its_driver() {
     let release = Fixture::new();
+    release.succeed(DRIVER);
+    release.forget_first_build();
     let commit = release.cut();
 
     assert_eq!(release.head(), release.release_sha);
@@ -536,7 +626,7 @@ fn the_release_branch_is_cut_beside_a_checkout_that_keeps_its_driver() {
 
 #[test]
 fn an_earlier_candidate_and_its_record_are_left_alone() {
-    let release = Fixture::new();
+    let release = Fixture::with_driver();
     let candidate = release.cut();
     let record = format!("BASELINE_TAG=v1.0.0\nRELEASE_SHA={}\n", release.release_sha);
     let read = |suffix| fs::read_to_string(release.record(suffix)).expect("record");
@@ -559,9 +649,7 @@ fn an_earlier_candidate_and_its_record_are_left_alone() {
 
 #[test]
 fn a_candidate_without_its_baseline_or_source_is_not_begun() {
-    let release = Fixture::new();
-    release.succeed(DRIVER);
-    release.calls();
+    let release = Fixture::with_driver();
     for (missing, reason) in [
         ("BASELINE_TAG", "the baseline tag is empty"),
         ("RELEASE_SHA", "the release SHA is empty"),
@@ -581,8 +669,7 @@ fn a_candidate_without_its_baseline_or_source_is_not_begun() {
 /// record cannot pass for that of the next one.
 #[test]
 fn a_failed_copy_leaves_no_complete_record_of_an_abandoned_candidate() {
-    let release = Fixture::new();
-    release.cut();
+    let (release, _candidate) = Fixture::with_merged_candidate();
     let worktree = release.worktree.to_str().expect("path");
     let remove = ["worktree", "remove", "--force", worktree];
     git(&release.checkout, &remove);
@@ -605,8 +692,7 @@ fn a_failed_copy_leaves_no_complete_record_of_an_abandoned_candidate() {
 
 #[test]
 fn a_failed_ci_wait_does_not_reach_the_merge() {
-    let release = Fixture::new();
-    release.cut();
+    let (release, _candidate) = Fixture::with_merged_candidate();
     for extra in [("FAILING", "ci wait"), ("CI_ACTION", "bail")] {
         let _earlier = release.calls();
         let output = release.run_with(&fence(MERGE), "", &[extra]);
@@ -621,9 +707,7 @@ fn a_failed_ci_wait_does_not_reach_the_merge() {
 
 #[test]
 fn a_failed_stage_does_not_reach_the_asset_job() {
-    let release = Fixture::new();
-    release.succeed(DRIVER);
-    let _build = release.calls();
+    let release = Fixture::with_driver();
     for failing in ["release stage", "release reconcile-notes"] {
         let output = release.run_with(&fence(STAGE), "", &[("FAILING", failing)]);
         assert!(!output.status.success(), "{failing}: {output:?}");
@@ -642,8 +726,7 @@ fn a_failed_stage_does_not_reach_the_asset_job() {
 
 #[test]
 fn an_empty_baseline_stages_nothing_and_leaves_no_earlier_stage() {
-    let release = Fixture::new();
-    release.succeed(DRIVER);
+    let release = Fixture::with_driver();
     let tags = || git(&release.checkout, &["tag", "--list"]);
     let refused = || {
         let output = release.run_with(&fence(STAGE), "", &[("BASELINE_TAG", "")]);
@@ -665,8 +748,7 @@ fn an_empty_baseline_stages_nothing_and_leaves_no_earlier_stage() {
 /// release would drop the ones that merged during the run.
 #[test]
 fn recorded_notes_and_pr_list_change_together() {
-    let release = Fixture::new();
-    release.cut();
+    let (release, _candidate) = Fixture::with_merged_candidate();
     let read = |suffix| fs::read_to_string(release.record(suffix)).expect("record");
     let added = [("ADDED", "1")];
     let reconciled = "1\tone\n2\ttwo\n";
@@ -702,15 +784,7 @@ fn recorded_notes_and_pr_list_change_together() {
 fn the_driver_is_never_built_from_uncommitted_or_unmerged_source() {
     let release = Fixture::new();
     let head = release.head();
-    let refuse = |source: &str, reason: &str| {
-        let output = release.run(&fence(DRIVER), source);
-        assert!(!output.status.success());
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(stderr.contains(reason), "{stderr}");
-        // Only the driver that refused was built, and it is gone.
-        assert_eq!(release.calls().len(), 1);
-        assert!(!release.driver().exists());
-    };
+    let refuse = |source: &str, reason: &str| release.refuse_driver(source, reason);
 
     write(&release.checkout.join("stray.rs"), "\n", 0o644);
     refuse(&release.release_sha, "uncommitted changes");
@@ -730,20 +804,6 @@ fn the_driver_is_never_built_from_uncommitted_or_unmerged_source() {
     refuse(&release.head(), "not a commit of origin/main");
     git(&release.checkout, &["reset", "-q", "--hard", &head]);
 
-    // `git status` shows neither an ignored source file nor a hidden change.
-    let ignored = release.checkout.join("crates/rule.local.rs");
-    write(&ignored, "\n", 0o644);
-    refuse(&release.release_sha, "uncommitted changes");
-    fs::remove_file(ignored).expect("remove");
-    for (hide, show) in [
-        ("--assume-unchanged", "--no-assume-unchanged"),
-        ("--skip-worktree", "--no-skip-worktree"),
-    ] {
-        git(&release.checkout, &["update-index", hide, "Makefile"]);
-        refuse(&release.release_sha, "Git does not check every file");
-        git(&release.checkout, &["update-index", show, "Makefile"]);
-    }
-
     // A hook of the checkout can add source too.
     let hook = release.root.join("hooks/post-checkout");
     write_program(&hook, "#!/bin/sh\ntouch generated.rs\n");
@@ -757,6 +817,26 @@ fn the_driver_is_never_built_from_uncommitted_or_unmerged_source() {
         "#!/usr/bin/env bash\ncase \" $* \" in *\" checkout \"*) exit 1 ;; esac\nPATH=\"$REAL_PATH\" exec git \"$@\"\n",
     );
     refuse(&release.release_sha, "");
+}
+
+#[test]
+fn the_driver_is_never_built_from_source_that_git_does_not_show() {
+    let release = Fixture::new();
+    let refuse = |source: &str, reason: &str| release.refuse_driver(source, reason);
+
+    // `git status` shows neither an ignored source file nor a hidden change.
+    let ignored = release.checkout.join("crates/rule.local.rs");
+    write(&ignored, "\n", 0o644);
+    refuse(&release.release_sha, "uncommitted changes");
+    fs::remove_file(ignored).expect("remove");
+    for (hide, show) in [
+        ("--assume-unchanged", "--no-assume-unchanged"),
+        ("--skip-worktree", "--no-skip-worktree"),
+    ] {
+        git(&release.checkout, &["update-index", hide, "Makefile"]);
+        refuse(&release.release_sha, "Git does not check every file");
+        git(&release.checkout, &["update-index", show, "Makefile"]);
+    }
 }
 
 #[test]
@@ -775,11 +855,8 @@ fn a_failed_build_leaves_no_driver_to_run() {
 
 #[test]
 fn a_resumed_release_rebuilds_the_driver_at_the_chosen_source() {
-    let release = Fixture::new();
-    let merged = release.cut();
-    release.merge(&merged);
+    let (release, merged) = Fixture::with_merged_candidate();
     git(&release.checkout, &["checkout", "-q", "main"]);
-    let _cut = release.calls();
 
     for (source, expected) in [(&release.release_sha, OLD), (&merged, NEW)] {
         // A new file: the driver is a link to a shared one.
@@ -863,12 +940,14 @@ impl Fixture {
     fn step(&self, marker: &str, broken: &str) -> bool {
         let output = self.run_with(&fence(marker), "", &[("BROKEN", broken)]);
         if output.status.success() && marker == MERGE {
-            self.on_main(|other| {
-                let checkout = self.checkout.to_str().expect("path");
-                let branch = format!("release/v{NEW}");
-                git(other, &["fetch", "-q", checkout, &branch]);
-                git(other, &["merge", "-q", "--no-edit", "FETCH_HEAD"]);
-            });
+            // As the forge does it, so the checkout knows nothing of it.
+            let origin = self.origin();
+            let branch = format!("release/v{NEW}");
+            git(&origin, &["fetch", "-q", "../checkout", &branch]);
+            let tree = git(&origin, &["merge-tree", "--write-tree", "main", "FETCH_HEAD"]);
+            let parents = ["-p", "main", "-p", "FETCH_HEAD", "-m", "merge"];
+            let merged = git(&origin, &[&["commit-tree", &tree][..], &parents].concat());
+            git(&origin, &["update-ref", "refs/heads/main", &merged]);
         }
         let Some((name, wanted)) = job(marker).filter(|_| output.status.success()) else {
             return output.status.success();
@@ -894,22 +973,7 @@ impl Fixture {
 
     /// The commit that `origin`'s `stable` names.
     fn pin(&self) -> String {
-        git(&self.root.join("origin.git"), &["rev-parse", "stable"])
-    }
-
-    /// Change `origin/main` from a clone of its own. Returns its new commit.
-    fn on_main(&self, change: impl Fn(&Path)) -> String {
-        let other = self.root.join("other");
-        if !other.exists() {
-            git(&self.root, &["clone", "-q", "origin.git", "other"]);
-            git(&other, &["config", "user.email", "ci@example.test"]);
-            git(&other, &["config", "user.name", "Larch CI"]);
-            git(&other, &["config", "commit.gpgsign", "false"]);
-        }
-        git(&other, &["pull", "-q", "--ff-only"]);
-        change(&other);
-        git(&other, &["push", "-q", "origin", "main"]);
-        git(&other, &["rev-parse", "HEAD"])
+        git(&self.origin(), &["rev-parse", "stable"])
     }
 
     /// Every larch command so far, each after the commit of its driver.
@@ -938,12 +1002,9 @@ fn values<'a>(commands: &'a [(String, String)], flag: &str) -> Vec<&'a str> {
 /// same release.
 fn assert_repaired_driver_finishes(stop: &Stop) {
     let broken = stop.broken;
-    let release = Fixture::new();
-    let earlier = release.head();
-    git(
-        &release.checkout,
-        &["push", "-q", "origin", "HEAD:refs/heads/stable"],
-    );
+    let release = Fixture::with_driver();
+    let earlier = Prepared::get().lagging.clone();
+    fs::write(release.origin().join("refs/heads/stable"), &earlier).expect("stable");
     release.cut();
     for marker in stop.done {
         assert!(release.step(marker, broken), "{broken}: {marker}");
@@ -959,11 +1020,10 @@ fn assert_repaired_driver_finishes(stop: &Stop) {
     assert_eq!(release.events(), history(stop.left, &tagged), "{broken}");
     assert_eq!(release.pin(), earlier, "{broken}");
 
-    let fix = release.on_main(|other| {
-        write(&other.join("fixed.txt"), "the fix\n", 0o644);
-        git(other, &["add", "."]);
-        git(other, &["commit", "-qm", "fix the driver"]);
-    });
+    let fix = commit_to_main(
+        &release.origin(),
+        &[("fix the driver", &[("100644", "fixed.txt", "the fix\n")])],
+    );
     let output = release.run(&fence(DRIVER), &fix);
     assert!(output.status.success(), "{broken}: {output:?}");
     release.assert_built_at(&release.calls()[1], &fix);
@@ -1054,14 +1114,12 @@ fn a_resumed_release_is_told_to_keep_its_source_and_its_lifecycle() {
     }
 }
 
+/// The unit test of `release_steps::flags` has every other way to write them.
 #[test]
 fn approval_is_skipped_only_when_the_arguments_say_so() {
     let release = Fixture::new();
     for (arguments, skip) in [
-        ("", "false"),
-        ("--bump minor", "false"),
         ("--dry-run", "false"),
-        ("--skip-approve", "true"),
         ("--bump minor -s", "true"),
     ] {
         let extra = [("ARGUMENTS", arguments), ("FAILING", "run-log lifecycle-start")];
@@ -1077,20 +1135,10 @@ fn approval_is_skipped_only_when_the_arguments_say_so() {
         drivers.iter().filter(|(_, command)| command.starts_with("run-log")).count()
     };
     let before = started(&release);
-    for refused in [
-        "--bump minor --lifecycle-parent-context /tmp/context",
-        "--approve",
-        "--fast",
-        "--bump=",
-        "--bump huge",
-        "--repo=",
-        "--bump minor --bump minor",
-        "--repo a/b --repo=c/d",
-    ] {
-        let output = release.run_with(&fence(START), "", &[("ARGUMENTS", refused)]);
-        assert!(!output.status.success(), "{refused}: {output:?}");
-        assert_eq!(started(&release), before, "{refused}");
-    }
+    let refused = "--bump huge";
+    let output = release.run_with(&fence(START), "", &[("ARGUMENTS", refused)]);
+    assert!(!output.status.success(), "{refused}: {output:?}");
+    assert_eq!(started(&release), before, "{refused}");
 }
 
 #[test]
@@ -1147,8 +1195,7 @@ fn a_release_started_by_a_skill_is_a_run_of_its_own_below_it() {
 
 #[test]
 fn the_restart_state_is_printed_for_a_later_shell() {
-    let release = Fixture::new();
-    release.succeed(DRIVER);
+    let release = Fixture::with_driver();
     let none = "MARKETPLACE_RECONCILED=false\nNEW_VERSION_INSTALLED=false\nRESTART_REQUIRED=false\n";
     assert_eq!(release.succeed(RESTART_STATE), none);
     let state = "MARKETPLACE_RECONCILED=false\nNEW_VERSION_INSTALLED=true\nRESTART_REQUIRED=true\n";
@@ -1174,9 +1221,7 @@ fn the_restart_state_is_printed_for_a_later_shell() {
 /// what the upgrade said it changed is kept even when it then failed.
 #[test]
 fn the_local_install_is_refreshed_or_warned_about_and_its_state_is_kept() {
-    let release = Fixture::new();
-    release.succeed(DRIVER);
-    release.calls();
+    let release = Fixture::with_driver();
     let state = release.root.join("notes/release-step7.env");
     let install = |extra: &[(&str, &str)]| {
         let output = release.run_with(&fence(INSTALL), "", extra);
@@ -1237,9 +1282,7 @@ fn the_local_install_is_refreshed_or_warned_about_and_its_state_is_kept() {
 
 #[test]
 fn cleanup_removes_the_worktree_and_branch_and_then_needs_no_driver() {
-    let release = Fixture::new();
-    let merged = release.cut();
-    release.merge(&merged);
+    let (release, merged) = Fixture::with_merged_candidate();
     write(&release.worktree.join("target/left"), "ignored\n", 0o644);
 
     let stdout = release.succeed(CLEAN_UP);
@@ -1268,16 +1311,15 @@ fn cleanup_removes_the_worktree_and_branch_and_then_needs_no_driver() {
 }
 
 #[test]
-fn cleanup_handles_a_vanished_worktree_and_keeps_uncommitted_work() {
-    let release = Fixture::new();
-    let merged = release.cut();
-    release.merge(&merged);
+fn cleanup_handles_a_vanished_worktree() {
+    let (release, _candidate) = Fixture::with_merged_candidate();
     fs::remove_dir_all(&release.worktree).expect("purged temporary directory");
     assert!(release.succeed(CLEAN_UP).contains("BRANCH_DELETED=true"));
+}
 
-    let release = Fixture::new();
-    let merged = release.cut();
-    release.merge(&merged);
+#[test]
+fn cleanup_keeps_uncommitted_work() {
+    let (release, _candidate) = Fixture::with_merged_candidate();
     write(&release.worktree.join("repair.rs"), "work\n", 0o644);
     let output = release.run(&fence(CLEAN_UP), "");
     assert!(output.status.success(), "{output:?}");

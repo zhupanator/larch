@@ -342,18 +342,27 @@ mod review_engine_tests {
 
     /// Every kind of place that is not `place(1)`.
     fn elsewhere() -> Vec<Place> {
-        let units = [
+        let mut units = vec![
             Unit::Child {
                 step: "8".to_owned(),
             },
             Unit::Epic { cycle: 1 },
-            Unit::Repairs { cycle: 1 },
-            Unit::Resolution,
-            Unit::Closing,
         ];
+        // Four remedies in turn, more than a search has rounds.
+        for check in ["repair", "smaller", "off", "revert"] {
+            let check = check.to_owned();
+            units.push(Unit::Repairs {
+                cycle: 1,
+                check: check.clone(),
+            });
+            units.push(Unit::Resolution {
+                check: check.clone(),
+            });
+            units.push(Unit::Closing { check });
+        }
         let mut places: Vec<_> = units
-            .map(|unit| Place { unit, ..place(1) })
             .into_iter()
+            .map(|unit| Place { unit, ..place(1) })
             .collect();
         places.push(place(2));
         places.push(Place {
@@ -473,8 +482,15 @@ mod review_engine_tests {
             .collect();
         assert_eq!(claims.len(), places.len());
         let mut late = nothing_left(place(1));
-        late.place.unit = Unit::Repairs { cycle: 4 };
+        late.place.unit = Unit::Repairs {
+            cycle: 4,
+            check: "repair".to_owned(),
+        };
         assert!(write(&late).expect_err("cycle").contains("cycle 4"));
+        late.place.unit = Unit::Resolution {
+            check: String::new(),
+        };
+        assert!(write(&late).expect_err("name").contains("no check's name"));
     }
 
     #[test]

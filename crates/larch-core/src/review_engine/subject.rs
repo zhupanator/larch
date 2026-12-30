@@ -126,7 +126,8 @@ impl Digest {
 
 /// The one review a record belongs to: a child's, a cycle of an epic's, or a
 /// check after a cycle's searches. A check spends no round of a search, and its
-/// claims are its own.
+/// claims are its own. There may be any number of them, some at the same time,
+/// so each has a name.
 #[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub enum Unit {
@@ -136,14 +137,19 @@ pub enum Unit {
     Epic {
         cycle: u8,
     },
-    /// The check of a cycle's repairs.
+    /// A check of a cycle's repairs.
     Repairs {
         cycle: u8,
+        check: String,
     },
-    /// The checks of the epic's resolution, after its last cycle.
-    Resolution,
-    /// The check of what landed late, before the epic closes.
-    Closing,
+    /// A check in the epic's resolution, such as that of one remedy.
+    Resolution {
+        check: String,
+    },
+    /// A check of what landed late, before the epic closes.
+    Closing {
+        check: String,
+    },
 }
 
 /// A round of the review of one unit of `subject`.
@@ -157,7 +163,7 @@ pub struct Place {
 }
 
 impl Place {
-    /// Refuse a blank subject, a step of no name, and a round or cycle outside
+    /// Refuse a blank subject, a step or check of no name, and a round or cycle outside
     /// 1 to [`LIMIT`].
     ///
     /// # Errors
@@ -173,12 +179,21 @@ impl Place {
         if self.subject.is_empty() || self.subject.contains(char::is_whitespace) {
             return Err(format!("`{}` is no subject's reference", self.subject));
         }
-        match &self.unit {
-            Unit::Child { step } if !is_token(step) => {
-                return Err(format!("`{step}` is no step's name"));
+        let named = |what: &str, name: &str| {
+            if is_token(name) {
+                Ok(())
+            } else {
+                Err(format!("`{name}` is no {what}'s name"))
             }
-            Unit::Child { .. } | Unit::Resolution | Unit::Closing => {}
-            Unit::Epic { cycle } | Unit::Repairs { cycle } => within("cycle", *cycle)?,
+        };
+        match &self.unit {
+            Unit::Child { step } => named("step", step)?,
+            Unit::Epic { cycle } => within("cycle", *cycle)?,
+            Unit::Repairs { cycle, check } => {
+                within("cycle", *cycle)?;
+                named("check", check)?;
+            }
+            Unit::Resolution { check } | Unit::Closing { check } => named("check", check)?,
         }
         within("round", self.round)
     }
@@ -195,9 +210,11 @@ impl fmt::Display for Place {
         match &self.unit {
             Unit::Child { step } => write!(f, "step {step}")?,
             Unit::Epic { cycle } => write!(f, "cycle {cycle}")?,
-            Unit::Repairs { cycle } => write!(f, "the repairs of cycle {cycle}")?,
-            Unit::Resolution => f.write_str("the resolution")?,
-            Unit::Closing => f.write_str("the closing")?,
+            Unit::Repairs { cycle, check } => {
+                write!(f, "check {check} of the repairs of cycle {cycle}")?;
+            }
+            Unit::Resolution { check } => write!(f, "check {check} in the resolution")?,
+            Unit::Closing { check } => write!(f, "check {check} before the closing")?,
         }
         write!(f, " of {}, round {}", self.subject, self.round)
     }

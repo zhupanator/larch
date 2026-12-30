@@ -494,9 +494,9 @@ runs:
             export RUSTC_WORKSPACE_WRAPPER="$RUNNER_TEMP/rustc-parallel"
           fi &&
           state="$HOME/.cache/larch-compile-state/incremental" &&
-          if [ "${COVERAGE_PUBLISH_STATE:-false}" != true ] && [ -d "$state" ]; then
+          if [ "${COVERAGE_PUBLISH_STATE:-false}" != true ] && [ -d "$state" ] &&
             mkdir -p "$coverage_target_dir/debug" &&
-            mv "$state" "$coverage_target_dir/debug/" &&
+            mv "$state" "$coverage_target_dir/debug/"; then
             export CARGO_INCREMENTAL=1
           fi
         }
@@ -573,19 +573,22 @@ runs:
         # This keeps required doctests visible and locked without rebuilding
         # the workspace in Cargo's default target directory.
         run_doctests() (
-          eval "$(cargo llvm-cov show-env --sh)" &&
+          environment="$(cargo llvm-cov show-env --sh)" &&
+          eval "$environment" &&
           unset CARGO_LLVM_COV_SHOW_ENV &&
           require_pooled_profile &&
           doctests() {
             cargo test --doc --workspace --all-features --locked \
               --target-dir "$coverage_target_dir"
           } &&
-          # The other roles have compiled the workspace already.
+          # The other roles have compiled the workspace already. `true` in the place
+          # of rustdoc compiles the crates and runs no doctest, so that only a failed
+          # compilation is tried again, never a failed doctest.
           if [ "$RUST_COVERAGE_EXECUTION_ROLE" = doctests ]; then
-            start_from_state && { doctests || { start_from_nothing && doctests; }; }
-          else
-            doctests
-          fi
+            start_from_state &&
+            { RUSTDOC=true doctests || { start_from_nothing && RUSTDOC=true doctests; }; }
+          fi &&
+          doctests
         )
         if [ "$RUST_COVERAGE_EXECUTION_ROLE" = doctests ]; then
           run_timed doctests run_doctests

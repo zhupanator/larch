@@ -733,8 +733,9 @@ follows:
   keeps the sections with the coverage map of each program, LLVM's two programs,
   and the call of `llvm-cov` that cargo-llvm-cov makes. It fails unless the kept
   sections give the same report as the whole programs, for the counters of one
-  small run. `rust-full-doctests` compiles and runs the
-  doctests. `rust-full-policy` needs `larch` alone, so it starts before the
+  small run. `rust-full-doctests` compiles and runs the doctests, from main's
+  compile state of the integration tests, which has the same crates as libraries.
+  `rust-full-policy` needs `larch` alone, so it starts before the
   cells. It runs the single `larch lint all` scan, plugin projection validation
   and the bootstrap integration checks, and uploads its counters and per-rule
   timing artifacts. `rust-full-whole-run-git` makes

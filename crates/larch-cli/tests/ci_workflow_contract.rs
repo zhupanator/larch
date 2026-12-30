@@ -670,11 +670,11 @@ fn a_build_reads_the_compile_state_of_main_and_can_do_without() {
     assert_contains_all(
         restore,
         &[
-            "if: inputs.role == 'programs' && inputs.target-cache && github.event_name != 'push'\n",
+            "if: contains(fromJSON('[\"programs\", \"doctests\"]'), inputs.role) && inputs.target-cache && github.event_name != 'push'\n",
             "timeout-minutes: 1\n",
             "continue-on-error: true\n",
             "uses: actions/cache/restore@",
-            "restore-keys: ${{ steps.main-cache-keys.outputs.compile-state }}${{ inputs.programs }}-",
+            "restore-keys: ${{ steps.main-cache-keys.outputs.compile-state }}${{ inputs.programs || 'integration' }}-",
         ],
     );
     let clippy = read(".github/workflows/ci.yaml");
@@ -707,17 +707,25 @@ fn a_build_reads_the_compile_state_of_main_and_can_do_without() {
         ],
     );
     let action = read(".github/actions/rust-coverage/action.yaml");
-    let programs = section(&action, "\n        compile_and_archive_programs() (");
-    let (_, again) = programs
-        .split_once("{ compile || {")
-        .expect("second build after a failed one");
-    let mut rest = again;
+    // The start of a function's text, which goes on to the end of the script.
+    let function = |name: &str| section(&action, &format!("\n        {name}() "));
+    assert_contains_all(
+        &function("compile_and_archive_programs"),
+        &[
+            "          start_from_state &&\n",
+            "          { compile || {\n",
+            "            start_from_nothing &&\n            compile\n",
+        ],
+    );
+    assert!(function("run_doctests").contains(
+        "            start_from_state && { doctests || { start_from_nothing && doctests; }; }\n"
+    ));
+    let mut rest = &function("start_from_nothing")[..];
     for step in [
         "export CARGO_INCREMENTAL=0 &&",
         "unset RUSTC_WORKSPACE_WRAPPER &&",
         "cargo clean --workspace",
-        "rm -rf -- \"$coverage_target_dir/debug/incremental\" &&",
-        "compile\n",
+        "rm -rf -- \"$coverage_target_dir/debug/incremental\"\n        }\n",
     ] {
         rest = rest
             .split_once(step)
@@ -735,9 +743,9 @@ fn a_build_reads_the_compile_state_of_main_and_can_do_without() {
 fn only_the_builds_of_test_programs_and_clippy_use_the_parallel_front_end() {
     let path = ".github/actions/rust-coverage/action.yaml";
     let action = read(path);
-    let programs = section(&action, "\n        compile_and_archive_programs() (");
+    let start = section(&action, "\n        start_from_state() {");
     assert_contains_all(
-        &programs,
+        &start,
         &[
             "          front_end_threads=8 &&\n",
             "RUSTC_BOOTSTRAP=1 exec timeout --signal=KILL 240 \"$@\" -Zthreads=%s -Zallow-features=",

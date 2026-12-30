@@ -20,5 +20,7 @@ const start = (folder) => {
     if (code === 0 || running === 0) process.exit(code ?? 1);
   });
 };
+// At its time limit too this process ends by itself, and so ends its tries.
+["SIGINT", "SIGTERM"].forEach((signal) => process.on(signal, () => process.exit(1)));
 start(`${to}.first`);
 setTimeout(start, 8000, `${to}.second`);

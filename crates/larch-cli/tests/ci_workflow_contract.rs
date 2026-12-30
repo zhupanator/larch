@@ -557,7 +557,11 @@ fn the_checks_that_run_the_built_larch_fail_without_it() {
             &job,
             &[
                 &format!("    needs: [{}]\n", needs.collect::<Vec<_>>().join(", ")),
-                "    if: always()\n",
+                if id == "test-harnesses" {
+                    "    if: ${{ !cancelled() }}\n"
+                } else {
+                    "    if: always()\n"
+                },
                 &format!("          programs: {}\n", builds.join("|")),
                 &environment(larch),
                 command,
@@ -565,7 +569,11 @@ fn the_checks_that_run_the_built_larch_fail_without_it() {
         );
         // Only the fetch may fail, since the next step makes it again.
         assert_eq!(job.matches("continue-on-error").count(), 1, "{id}");
-        assert!(job.contains("        continue-on-error: true\n        uses: actions/download-artifact@"));
+        assert!(
+            job.contains(
+                "        continue-on-error: true\n        uses: actions/download-artifact@"
+            )
+        );
         assert_eq!(job.matches(" if:").count(), 1, "{id}: no step is left out");
         // The first step refuses each build that did not succeed.
         let (_, first) = job.split_once("    steps:\n").expect("steps");
@@ -840,7 +848,7 @@ fn clippy_runs(
     if with_state {
         fs::create_dir_all(root.join(".cache/larch-compile-state/incremental/old")).expect("state");
     }
-    executable(
+    larch_test_support::write_program(
         &bin.join("make"),
         &format!(
             "#!/bin/bash\necho \"$CARGO_INCREMENTAL ${{RUSTC_WRAPPER:+parallel }}$(ls target/debug/incremental 2>/dev/null || true)\" >> runs\n\
@@ -848,17 +856,17 @@ fn clippy_runs(
              [ \"$(wc -l < runs)\" -gt {failures} ]\n"
         ),
     );
-    executable(
+    larch_test_support::write_program(
         &bin.join("cargo"),
         "#!/bin/bash\n[ \"$*\" = 'clean --workspace' ]\n",
     );
-    executable(
+    larch_test_support::write_program(
         &bin.join("clippy-driver"),
         "#!/bin/bash\necho \"${RUSTC_BOOTSTRAP-stable} $*\" >> driver\n\
          [ -f target ] || { mkdir -p target/debug/incremental && echo new > target/debug/incremental/new; }\n",
     );
     // macOS has none.
-    executable(&bin.join("timeout"), "#!/bin/bash\nshift 2\nexec \"$@\"\n");
+    larch_test_support::write_program(&bin.join("timeout"), "#!/bin/bash\nshift 2\nexec \"$@\"\n");
     let path = std::env::var_os("PATH").expect("PATH");
     let paths = std::iter::once(bin).chain(std::env::split_paths(&path));
     let script = step_script(
@@ -1401,12 +1409,6 @@ fn isolated(program: &str, directory: &Path) -> std::process::Command {
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_NOSYSTEM", "1");
     command
-}
-
-fn executable(program: &Path, text: &str) {
-    fs::write(program, text).expect("program");
-    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
-    fs::set_permissions(program, mode).expect("mode");
 }
 
 fn git(directory: &Path, arguments: &[&str]) -> String {
@@ -1980,7 +1982,7 @@ fn each_build_has_all_its_shards() {
             &job,
             &[
                 &format!("needs: [rust-selection, rust-full-{build}-programs]\n"),
-                &format!("&& needs.rust-full-{build}-programs.result == 'success'\n"),
+                &format!("&& needs.rust-full-{build}-programs.result == 'success' }}}}\n"),
                 "fail-fast: false\n",
                 "      COVERAGE_SHARD_INDEX: ${{ matrix.shard }}\n",
                 &format!("      COVERAGE_SHARD_COUNT: \"{count}\"\n"),
@@ -2023,7 +2025,7 @@ fn a_push_to_main_starts_all_rust_tests_the_after_merge_checks_and_the_recall() 
         if RUST_JOBS_OF_MAIN.contains(&id.as_str()) {
             // Only a pull request may choose less than all tests.
             let rest = condition
-                .replace("always()", "")
+                .replace("${{ !cancelled()", "")
                 .replace(
                     "(github.event_name != 'pull_request' || needs.rust-selection.result != 'success' || needs.rust-selection.outputs.mode == 'full')",
                     "",
@@ -2032,7 +2034,8 @@ fn a_push_to_main_starts_all_rust_tests_the_after_merge_checks_and_the_recall() 
             continue;
         }
         if ["contains-pins", "agent-sync", "test-harnesses"].contains(&id.as_str()) {
-            assert_eq!(condition, "always()", "{id}");
+            let either = ["always()", "${{ !cancelled() }}"];
+            assert!(either.contains(&condition), "{id}: {condition}");
             continue;
         }
         if id == "after-merge" {
@@ -2064,11 +2067,40 @@ fn a_push_to_main_starts_all_rust_tests_the_after_merge_checks_and_the_recall() 
             .any(|start| {
                 condition
                     .trim_start_matches("always() && ")
+                    .trim_start_matches("${{ !cancelled() && ")
                     .starts_with(start)
             }),
             "{id} runs on a push: {condition}"
         );
     }
+}
+
+/// A cancelled run ends its jobs, since the run of a newer push waits for them. A
+/// job with `always()` runs on, so only the gates have that, which must refuse a
+/// cancelled job, and two short jobs that are required by name: skipped they would
+/// count as passed.
+#[test]
+fn only_the_gates_and_two_required_jobs_outlast_a_cancelled_run() {
+    let ci = read(".github/workflows/ci.yaml");
+    let mut lasting = Vec::new();
+    for (id, job) in jobs(&ci) {
+        let condition = job
+            .lines()
+            .find_map(|line| line.strip_prefix("    if: "))
+            .unwrap_or_default();
+        if condition.contains("always()") {
+            lasting.push(id);
+        } else if condition.contains("cancelled()") {
+            // Without the braces YAML takes the `!` for a tag.
+            assert!(condition.starts_with("${{ !cancelled() "), "{id}");
+        }
+    }
+    let gates = ["test-harnesses-gate", "rust-coverage", "rust-gate"];
+    let required = ["contains-pins", "agent-sync"];
+    lasting.sort();
+    let mut expected = [&gates[..], &required[..]].concat();
+    expected.sort_unstable();
+    assert_eq!(lasting, expected);
 }
 
 #[test]
@@ -2464,7 +2496,7 @@ fn the_toolchain_is_installed_beside_other_steps() {
         ("cargo", ""),
         ("timeout", "shift 2; exec \"$@\""),
     ] {
-        executable(
+        larch_test_support::write_program(
             &bin.join(name),
             &format!("#!/bin/sh\necho {name} $* >> calls\n{does}\n"),
         );
@@ -2698,26 +2730,63 @@ fn the_after_merge_secret_scans_read_the_full_history() {
         // `larch red-main` reads no log of a job with this word in its name.
         assert!(id.contains("secret"), "{id}");
         assert!(!job.contains("continue-on-error"), "{id}");
-        assert!(
-            !job.lines()
-                .any(|line| line.starts_with("    name: ") || line.starts_with("    if: ")),
-            "{id}"
-        );
+        // So it has no condition, and its name begins with its id.
+        let keys = job
+            .lines()
+            .filter_map(|line| line.strip_prefix("    "))
+            .filter(|line| !line.starts_with([' ', '#']))
+            .collect::<Vec<_>>();
+        let name = format!("name: {id} ${{{{ matrix.part }}}}");
+        let runner = "runs-on: ubuntu-24.04";
+        let wanted = if id == "secrets" {
+            vec![runner, "timeout-minutes: 30", "env:", "steps:"]
+        } else {
+            vec![&*name, runner, "timeout-minutes: 30", "strategy:", "steps:"]
+        };
+        assert_eq!(keys, wanted, "{id}");
         assert!(job.contains("          fetch-depth: 0\n"), "{id}");
         job
     };
     scan("uses: ./.github/actions/gitleaks-bootstrap\n");
     let secrets = scan("uses: trufflesecurity/trufflehog@");
-    assert_contains_all(
-        secrets,
-        &[
-            "      - name: Scan the full history with TruffleHog\n        if: ${{ !cancelled() }}\n        uses: trufflesecurity/",
-            "          head: ${{ github.sha }}\n",
-            "          extra_args: --only-verified\n",
-        ],
+    // This is its last step, in full.
+    let steps = secrets
+        .lines()
+        .filter(|line| !line.trim_start().starts_with('#'))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let (_, scan) = steps
+        .split_once("      - name: Scan this part of the history with TruffleHog\n")
+        .expect("scan");
+    assert_eq!(
+        scan.trim_end(),
+        "        if: ${{ !cancelled() }}\n        uses: trufflesecurity/trufflehog@4ef51f69ca6347aaa76a5e64a87eac9c0c909f71\n        with:\n          version: 3.100.1\n          path: ./\n          base: ${{ matrix.base }}\n          head: ${{ matrix.head || github.sha }}\n          extra_args: --only-verified"
     );
-    // TruffleHog scans a range when it gets a base.
-    assert!(!secrets.contains("base:"));
+    // The first part has no base, each other one begins where the one before ends,
+    // and the last ends with the commit of the run. So no commit is left out.
+    let (_, matrix) = secrets
+        .split_once("      fail-fast: false\n      matrix:\n        include:\n")
+        .expect("matrix");
+    let (matrix, _) = matrix.split_once("    steps:\n").expect("steps");
+    let mut heads = matrix
+        .lines()
+        .filter_map(|line| line.strip_prefix("            head: "))
+        .collect::<Vec<_>>();
+    assert_eq!(heads.pop(), Some("\"\""));
+    assert_eq!(heads.len(), 2, "three parts");
+    let mut wanted = String::new();
+    let mut base = "\"\"";
+    for (part, head) in (1..).zip(heads.iter().copied().chain(["\"\""])) {
+        let entry = format!(
+            "          - part: {part}\n            base: {base}\n            head: {head}\n"
+        );
+        wanted.push_str(&entry);
+        base = head;
+    }
+    assert_eq!(matrix, wanted);
+    for head in heads {
+        assert!(head.len() == 40 && head.bytes().all(|byte| byte.is_ascii_hexdigit()));
+    }
 
     let scans = |path: &str, step: &str| {
         step_script(path, step)
@@ -2863,7 +2932,7 @@ fn a_new_code_scanning_alert_turns_main_red() {
         let directory = tempfile::tempdir().expect("directory");
         let root = directory.path();
         fs::write(root.join("answer"), pages).expect("answer");
-        executable(
+        larch_test_support::write_program(
             &root.join("gh"),
             &format!(
                 "#!/bin/bash\n\

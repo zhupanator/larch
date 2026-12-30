@@ -7,8 +7,6 @@ larch-cli/integration	account_launchers::repairs_and_evaluations_in_process	gith
 larch-cli/integration	account_launchers::reviewer_probes	mac	the accounts of the reviewers, without the keychain of macOS
 larch-cli/integration	accounts::one_account_is_set_up_the_same_from_a_session_and_a_terminal	github	0.50 s from start to end, seven others beside it
 larch-cli/integration	agent_commands::gather_branch_context_prefers_origin_main_when_local_main_is_stale	github	1.04 s from start to end, seven others beside it
-larch-cli/integration	agent_commands::run_external_agent_deadline_kills_the_whole_vendor_process_group	github	2.09 s from start to end, seven others beside it
-larch-cli/integration	agent_commands::wait_reviewers_preserves_validation_and_completion_rows	github	1.45 s from start to end, seven others beside it
 larch-cli/integration	analyze_bugs_runtime::a_changed_python_test_is_run_and_its_end_is_told	mac	covers much code that no other test of the Mac does
 larch-cli/integration	audit_epic_run_panel::a_break_of_the_answers_form_is_a_failure	github	0.98 s from start to end, seven others beside it
 larch-cli/integration	audit_epic_run_panel::a_codex_review_is_staged_called_kept_and_written_once	github	1.34 s from start to end, seven others beside it
@@ -100,15 +98,11 @@ larch-cli/integration	checks_run::each_kind_tells_every_end_apart	github	1.31 s 
 larch-cli/integration	checks_run::make_rust_check_passes_only_on_its_evidence	mac	a likely mistake: what the output of make means
 larch-cli/integration	checks_same::a_comparison_heeds_no_hook_or_variable_of_the_caller	github	2.47 s from start to end, seven others beside it
 larch-cli/integration	child_credentials::the_bootstrap_gives_every_credential_to_larch_alone	mac	which program gets a credential on macOS
-larch-cli/integration	ci_launcher_commands::a_timed_out_claude_launch_publishes_the_timeout_exit	github	1.05 s from start to end, seven others beside it
-larch-cli/integration	ci_launcher_commands::a_timed_out_codex_launch_publishes_the_stall_record	github	1.06 s from start to end, seven others beside it
 larch-cli/integration	ci_workflow_contract::a_pull_request_checkout_shows_the_scanners_what_the_full_history_shows	github	2.42 s from start to end, seven others beside it
 larch-cli/integration	ci_workflow_contract::a_required_rust_check_refuses_each_job_that_did_not_do_its_work	github	9.12 s from start to end, seven others beside it
 larch-cli/integration	ci_workflow_contract::dependency_cache_keys_ignore_releases_and_fall_back_only_for_pull_requests_and_main	github	0.49 s from start to end, seven others beside it
 larch-cli/integration	ci_workflow_contract::gitleaks_scans_from_the_merge_base_or_else_the_parent	github	0.59 s from start to end, seven others beside it
-larch-cli/integration	ci_workflow_contract::the_merge_queue_alone_picks_who_produces_rust_caches	github	1.07 s from start to end, seven others beside it
 larch-cli/integration	ci_workflow_contract::the_publisher_reads_the_merge_queue_or_fails	github	2.39 s from start to end, seven others beside it
-larch-cli/integration	claude_commands::subprocess_fast_fails_degraded_auth_and_preserves_failure_artifacts	github	0.55 s from start to end, seven others beside it
 larch-cli/integration	clean_install::advisory_hook_shims_fail_open_when_no_verified_binary_is_available	github	0.57 s from start to end, seven others beside it
 larch-cli/integration	clean_install::bootstrap_invoke_clean_install_runs_native_plan_coder_and_tail	github	2.13 s from start to end, seven others beside it
 larch-cli/integration	clean_install::bootstrap_invoke_stdout_is_pinned_for_fresh_and_resume_paths	github	1.04 s from start to end, seven others beside it
@@ -127,23 +121,17 @@ larch-cli/integration	clean_install::rust_owned_selector_matrix_partition_3_is_d
 larch-cli/integration	clean_install::the_executable_lists_every_command_of_the_matrix	github	0.93 s of processor time
 larch-cli/integration	clean_install::the_installed_launcher_refuses_retired_operations_before_any_outside_program	github	1.31 s from start to end, seven others beside it
 larch-cli/integration	clean_install::the_verified_clean_install_script_dispatches_what_it_is_given	github	13.78 s from start to end, seven others beside it
-larch-cli/integration	cli::checkout_ours_preserves_conflict_stages_and_accepts_spaced_paths	github	0.67 s from start to end, seven others beside it
-larch-cli/integration	cli::checkout_ours_preserves_missing_stages_on_failure	github	0.58 s from start to end, seven others beside it
 larch-cli/integration	cli::checkout_ours_preserves_state_when_a_required_filter_fails	github	1.53 s from start to end, seven others beside it
 larch-cli/integration	cli::interrupted_rebase_controls_retain_state_and_allow_recovery	github	4.63 s from start to end, seven others beside it
 larch-cli/integration	cli::lint_rule_accepts_an_explicit_repository_root	github	1.36 s from start to end, seven others beside it
 larch-cli/integration	cli::rebase_abort_is_idempotent_and_restores_pre_rebase_state	github	2.62 s from start to end, seven others beside it
 larch-cli/integration	cli::rebase_skip_preserves_git_diagnostics_and_completes_the_rebase	github	2.67 s from start to end, seven others beside it
-larch-cli/integration	cli::release_publication_commands_enter_the_rust_service_boundary	github	0.99 s from start to end, seven others beside it
-larch-cli/integration	cli::release_stage_commands_enter_the_rust_service_boundary	github	1.70 s from start to end, seven others beside it
-larch-cli/integration	collector_commands::every_terminal_status_is_classified_from_its_sentinel	github	1.08 s from start to end, seven others beside it
 larch-cli/integration	design_gate_summary_recorded::recorded_design_gate_summary_contract	github	4.16 s from start to end, seven others beside it
 larch-cli/integration	design_settle_recorded::recorded_design_step5c_contract	mac	covers much code that no other test of the Mac does
 larch-cli/integration	design_terminal_recorded::terminal_log_publish_reads_the_run_below_the_selected_state_root	mac	covers much code that no other test of the Mac does
 larch-cli/integration	design_terminal_recorded::terminal_log_publish_uses_real_dispatcher_and_reads_publish_ok	mac	covers much code that no other test of the Mac does
 larch-cli/integration	developer_tooling_commands::inventory_hooks_fail_without_their_inventory	github	2.27 s from start to end, seven others beside it
 larch-cli/integration	drafter_commands::a_second_launch_waits_for_the_lock_that_the_first_keeps_for_its_delay	mac	exists only on macOS
-larch-cli/integration	drafter_commands::claude_drafter_reports_a_deadline_as_a_timeout_status	github	1.05 s from start to end, seven others beside it
 larch-cli/integration	epic_commands::every_epic_verb_prints_usage_for_help_and_usage_refusals	github	0.65 s from start to end, seven others beside it
 larch-cli/integration	eval_research::eval_research_writes_a_baseline_from_launched_entries	github	1.06 s from start to end, seven others beside it
 larch-cli/integration	fetch_by_id_git::an_object_is_fetched_by_its_id_and_an_absent_one_is_refused	github	0.43 s from start to end, seven others beside it
@@ -181,7 +169,6 @@ larch-cli/integration	implement_epic_reviewers::a_cli_not_logged_in_says_why_in_
 larch-cli/integration	implement_epic_reviewers::a_codex_model_list_past_its_cap_says_so	github	0.76 s from start to end, seven others beside it
 larch-cli/integration	implement_epic_reviewers::a_pinned_model_missing_from_the_list_makes_its_cli_unavailable	github	0.45 s from start to end, seven others beside it
 larch-cli/integration	implement_epic_reviewers::a_probe_past_its_limit_is_killed_with_what_it_started	github	6.25 s from start to end, seven others beside it
-larch-cli/integration	implement_epic_reviewers::a_probe_whose_helper_keeps_its_output_open_is_cut_off	github	2.25 s from start to end, seven others beside it
 larch-cli/integration	implement_epic_reviewers::with_run_each_line_is_logged_with_its_utc_time	github	0.49 s from start to end, seven others beside it
 larch-cli/integration	implement_epic_stop_jobs::a_job_of_a_broken_session_holds_its_step_while_it_lives	mac	whether a real process lives on macOS
 larch-cli/integration	implement_epic_stop_jobs::a_record_and_a_clean_run_as_jobs_of_the_step_stop_the_others_alone	github	2.73 s from start to end, seven others beside it
@@ -216,7 +203,6 @@ larch-cli/integration	push_rebase::rebase_no_push_replays_nonconflicting_work_on
 larch-cli/integration	push_rebase::rebase_no_push_reports_conflict_and_aborts_without_keep	mac	covers much code that no other test of the Mac does
 larch-cli/integration	push_rebase::rebase_pushes_a_rebased_branch_with_a_force_with_lease	mac	covers much code that no other test of the Mac does
 larch-cli/integration	push_rebase::rebase_updates_an_existing_remote_branch_after_main_advances	mac	covers much code that no other test of the Mac does
-larch-cli/integration	recorded_git::a_mirror_takes_the_place_of_a_fork	github	0.68 s from start to end, seven others beside it
 larch-cli/integration	recorded_git::a_push_with_a_lease_needs_the_branch_as_it_was_fetched	github	1.02 s from start to end, seven others beside it
 larch-cli/integration	recorded_git::a_remote_lists_a_ref_and_a_submodule_stays	github	0.65 s from start to end, seven others beside it
 larch-cli/integration	release_assets::an_installed_release_brings_the_account_launchers_up_to_date_once	mac	an installed release, its linked cache and the launchers
@@ -262,8 +248,6 @@ larch-cli/integration	review_and_fix_commands::implementation::step5_loop_commit
 larch-cli/integration	review_commands::aggregate_findings_preserves_the_merged_finding_wire	mac	covers much code that no other test of the Mac does
 larch-cli/integration	review_core_contract::tests::core_enforces_argument_grammar_and_the_round_cap_before_running_reviewers	github	0.46 s from start to end, seven others beside it
 larch-cli/integration	review_core_contract::tests::core_fails_closed_when_oos_snapshot_or_classification_persistence_fails	github	0.50 s from start to end, seven others beside it
-larch-cli/integration	review_core_contract::tests::core_replays_snapshot_when_aggregation_returns_zero_merges	github	0.42 s from start to end, seven others beside it
-larch-cli/integration	review_core_contract::tests::core_runs_the_verified_nested_round_and_lifecycle_hooks	github	0.46 s from start to end, seven others beside it
 larch-cli/integration	review_core_contract::tests::core_uses_session_and_fallback_timing_lifecycle_inputs	github	0.84 s from start to end, seven others beside it
 larch-cli/integration	review_dispatch_panel::dispatch_panel_contract	mac	covers much code that no other test of the Mac does
 larch-cli/integration	run_and_debug::a_check_keeps_a_dispute_open_and_sorts_its_new_finding	github	1.46 s from start to end, seven others beside it
@@ -309,11 +293,6 @@ larch-cli/integration	upgrade_larch::scopeless_rows_count_as_user_scope_only_whe
 larch-cli/integration	upgrade_larch::the_registry_of_another_account_is_upgraded_and_nothing_in_it_is_run	mac	linked registries, and which program an account runs
 larch-cli/integration	upgrade_larch::two_upgrades_at_once_install_once	github	1.74 s from start to end, seven others beside it
 larch-cli/integration	validate_merged_commands::prepare_selects_first_parent_merges_and_excludes_flush_release_and_logs	github	1.22 s from start to end, seven others beside it
-larch-cli/integration	voter_dispatch_commands::a_dropped_middle_slot_degrades_the_panel_without_backfill	github	3.11 s from start to end, seven others beside it
-larch-cli/integration	voter_dispatch_commands::a_failed_snapshot_leaves_no_stale_calibration_file	github	3.09 s from start to end, seven others beside it
-larch-cli/integration	voter_dispatch_commands::a_failed_waterfall_reports_a_degraded_dispatch	github	3.20 s from start to end, seven others beside it
-larch-cli/integration	voter_dispatch_commands::a_full_panel_publishes_three_launched_voters	github	2.44 s from start to end, seven others beside it
-larch-cli/integration	waterfall_commands::a_single_slot_phase_never_arms_the_straggler_cutoff	github	3.23 s from start to end, seven others beside it
 larch-cli/larch_cli	audit_epic_commands::github::tests::audit_epic_github_tests::the_github_snapshot_audits_the_same_items_as_the_epic_hierarchy	github	0.24 s of processor time
 larch-cli/larch_cli	audit_epic_run_commands::figures_against_tests::audit_epic_run_figures_against_tests::selected_sessions_are_the_columns_and_the_other_epics_stay	mac	covers much code that no other test of the Mac does
 larch-cli/larch_cli	audit_epic_run_commands::figures_against_tests::audit_epic_run_figures_against_tests::what_no_reviewer_state_or_found_table_tells_is_unknown	mac	covers much code that no other test of the Mac does

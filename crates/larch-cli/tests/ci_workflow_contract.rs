@@ -428,10 +428,12 @@ fn the_stored_git_data_is_compared_once_before_and_after_a_merge() {
 /// The text without what lets the first two fetches of the test programs fail, and
 /// leaves out the second after a good first.
 fn without_fetches(text: &str) -> String {
+    let left_out = "        id: programs-again\n        if: steps.programs.outcome != 'success'\n";
     let fetch = "        continue-on-error: true\n        uses: actions/download-artifact@";
+    assert_eq!(text.matches(left_out).count(), 1);
     assert_eq!(text.matches(fetch).count(), 2);
-    text.replace(fetch, "        uses: actions/download-artifact@")
-        .replace("        if: steps.programs.outcome != 'success'\n", "")
+    text.replace(left_out, "")
+        .replace(fetch, "        uses: actions/download-artifact@")
 }
 
 #[test]
@@ -456,7 +458,7 @@ fn the_shards_run_all_programs_that_this_run_built_and_one_report_holds_the_floo
                 "        id: programs-again\n        if: steps.programs.outcome != 'success'\n        timeout-minutes: 1\n        continue-on-error: true\n        uses: actions/download-artifact@",
                 uses,
             ),
-            ("        timeout-minutes: 3\n        with:\n          programs: ", uses),
+            ("        timeout-minutes: 4\n        with:\n          programs: ", uses),
             (
                 "          fetched: ${{ steps.programs-again.outcome == 'success' && 'success' || steps.programs.outcome }}\n",
                 uses,
@@ -2407,6 +2409,14 @@ fn each_merge_starts_a_run_of_all_tests_built_from_nothing() {
             "\n    name: rust-full {name} ${{{{ matrix.shard }}}}\n    needs: [{build}-programs]\n    runs-on: "
         )));
         if build == "unit" {
+            // Nothing may stand between the archive and its tests.
+            let (_, rest) = steps
+                .split_once("      - uses: ./.github/actions/rust-test-programs\n")
+                .expect("programs");
+            assert_eq!(
+                rest,
+                "        timeout-minutes: 4\n        with:\n          programs: ${{ env.COVERAGE_PROGRAMS }}\n          fetched: ${{ steps.programs-again.outcome == 'success' && 'success' || steps.programs.outcome }}\n      - name: Run this shard's tests\n        uses: ./.github/actions/rust-test-shard"
+            );
             // The steps are those of `CI` up to the tests, but for the toolchain:
             // this run packs none.
             let ci = settings(&ci, "\n  rust-full-shards:").1;

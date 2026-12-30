@@ -47,6 +47,10 @@ const AMPLE_BUDGET_S: &str = "600";
 /// No test may need a job to end within it, only to be killed after it.
 const STOP_GRACE_S: &str = "0.2";
 
+/// What a budget of a second is cut to where a barrier holds it. It still takes time
+/// to go by.
+const LITTLE_BUDGET_S: &str = "0.01";
+
 /// How long a command that is to give up looks again, in place of seconds. It
 /// looks at least once.
 const LITTLE_PATIENCE_S: &str = "0.3";
@@ -83,7 +87,7 @@ impl Sandbox {
     /// Keep each daemon started from here on from judging its budget until
     /// [`Sandbox::release_budget`]. Without this, a short budget can end on a
     /// loaded machine before the job's command has done anything, and the test
-    /// has no kill to look at. Once released, the budget is over at once.
+    /// has no kill to look at. Once released, the budget is over at the next look.
     fn hold_budget(&mut self) {
         let barriers = self.session("barriers");
         fs::write(barriers.join("before-worker-reap.armed"), "").expect("arm barrier");
@@ -112,7 +116,7 @@ impl Sandbox {
         if let Some(barriers) = &self.barriers {
             command
                 .env(ENV_TEST_BGJOB_PHASE_BARRIER_DIR, barriers)
-                .env(ENV_TEST_BGJOB_BUDGET_S, "0");
+                .env(ENV_TEST_BGJOB_BUDGET_S, LITTLE_BUDGET_S);
         }
         command
     }
@@ -1764,7 +1768,9 @@ fn an_epic_landing_restores_within_its_grace_and_ends_at_once() {
     let step = "epic-restore";
     let owner = std::process::id().try_into().expect("pid");
     let script = "trap 'sleep 0.5; echo restored >\"$2\"; exit 0' TERM; : >\"$2.ready\"; while :; do sleep 0.2; done";
-    let (_, file) = start_landing(&sandbox, step, "600", "1", owner, script);
+    let (row, file) = start_landing(&sandbox, step, "600", "1", owner, script);
+    let entry = read_entry(&row).expect("registry entry");
+    assert_eq!(entry.teardown_grace_ms, Some(600_000));
     wait_for_file(&file.with_extension("ready"), "the landing's trap");
     sandbox.release_budget();
     let settled = wait_until_settled_within(HANGS, &sandbox, step, &sandbox.session(step));

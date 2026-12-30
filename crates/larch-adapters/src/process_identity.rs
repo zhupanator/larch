@@ -1698,18 +1698,18 @@ mod tests {
         assert_eq!(host.parent_of(pid), Some(own));
         #[cfg(target_os = "macos")]
         {
-            // Both of the kernel's calls tell the same start time, and one of them
-            // tells of the first process, which is another user's.
-            let birth = super::probe_system_process_birth_identity(pid);
-            let ProcessBirthIdentityProbeOutput::Identity(ProcessBirthIdentity::Darwin {
-                seconds,
-                microseconds,
-            }) = birth
-            else {
-                panic!("{birth:?}");
-            };
-            let started = u64::try_from(row.started).expect("start time");
-            assert_eq!(started, seconds * 1_000_000 + microseconds);
+            // The kernel's other call says the same. It alone tells of the first
+            // process, which is another user's.
+            let info = libproc::proc_pid::kproc_info_raw(pid).expect("the other call");
+            let started = info.kp_proc.p_un;
+            assert_eq!(
+                row.started,
+                started.tv_sec * 1_000_000 + i64::from(started.tv_usec)
+            );
+            assert_eq!(
+                (row.ppid, row.pgid),
+                (info.kp_eproc.e_ppid, info.kp_eproc.e_pgid)
+            );
             assert_eq!(find(1).expect("the first process").ppid, 0);
         }
         child.kill().expect("kill");
@@ -1717,7 +1717,7 @@ mod tests {
         while find(pid).is_some() {
             assert!(std::time::Instant::now() < deadline, "still in the table");
         }
-        assert!(matches!(super::read_process(pid), Some(Reading::Ended(_))));
+        assert_eq!(super::read_process(pid), Some(Reading::Ended(row.started)));
         child.wait().expect("collect");
     }
 

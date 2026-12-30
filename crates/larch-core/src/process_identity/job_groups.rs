@@ -1588,9 +1588,13 @@ mod tests {
     fn the_descendants_come_from_one_read_of_the_table() {
         let table = job(None, None);
         // A child of the stranger's.
-        let child = process(51, 50, 51, 50, None);
-        table.processes.borrow_mut().push(child);
-        assert_eq!(collect_descendants(&table, WORKER), [CLI, WRAPPER]);
+        table.start(process(51, 50, 51, 50, None));
+        // The parent of 52 ended, and a later process of the job has its PID.
+        table.start(process(52, 31, 52, 52, None));
+        let mut later = process(31, WRAPPER, 31, SESSION, None);
+        later.birth = 900;
+        table.start(later);
+        assert_eq!(collect_descendants(&table, WORKER), [31, CLI, WRAPPER]);
         assert_eq!(collect_descendants(&table, 50), [51]);
         // As with `pgrep`, larch itself, here the daemon, and whoever it started are
         // left out.
@@ -1604,8 +1608,9 @@ mod tests {
         let (worker, daemon) = (table.identity(WORKER), table.identity(DAEMON));
         // The nth read of the table, the one for the worker's descendants, takes long.
         let slow = |reads: usize| {
-            let takes = |table: &Table| table.now.set(table.now.get() + Duration::from_secs(40));
-            *table.next_change.borrow_mut() = Some((reads, Box::new(takes)));
+            table.before_table(reads, |table| {
+                table.now.set(table.now.get() + Duration::from_secs(40));
+            });
         };
         // Cut short before the signal: the next stop still asks the worker.
         slow(3);

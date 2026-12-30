@@ -772,27 +772,38 @@ fn validate_recorded_command(
     }
 }
 
-/// Recursively collect descendant pids of `pid`, without this process and those above
-/// it. One read of the process table tells them all; `pgrep` is asked for each when
-/// that can't be read.
+/// Recursively collect descendant pids of `pid`.
+///
+/// Left out are this process, those above it, and whoever is below them. One read of the process table tells them all; `pgrep` is
+/// asked for each when that can't be read.
 #[must_use]
 pub fn collect_descendants(host: &dyn ProcessIdentityHost, pid: i32) -> Vec<i32> {
+    let own_pid = host.current_pid();
     let Some(rows) = host.process_table() else {
-        return descendants_by_program(host, pid);
+        let mut own = collect_ancestor_pids(host, own_pid, 32);
+        own.push(own_pid);
+        return descendants_by_program(host, pid, &own);
     };
-    let mut own = vec![host.current_pid()];
-    while let Some(row) = rows.iter().find(|row| Some(&row.pid) == own.last())
-        && !own.contains(&row.ppid)
+    let row_of = |pid: i32| rows.iter().find(|row| row.pid == pid);
+    let mut own = vec![own_pid];
+    while let Some(parent) = own.last().and_then(|pid| row_of(*pid)).map(|row| row.ppid)
+        && !own.contains(&parent)
     {
-        own.push(row.ppid);
+        own.push(parent);
     }
     let mut descendants = Vec::new();
-    let mut parents = vec![pid];
+    let mut parents: Vec<&ProcessRow> = row_of(pid).into_iter().collect();
     while let Some(parent) = parents.pop() {
-        for row in rows.iter().filter(|row| row.ppid == parent) {
-            if row.pid != pid && !own.contains(&row.pid) && !descendants.contains(&row.pid) {
+        // The parent may have ended, and its number may be a later process's.
+        let is_older = |row: &ProcessRow| parent.started <= row.started;
+        for row in rows.iter().filter(|row| row.ppid == parent.pid) {
+            if is_older(row)
+                && row.pid != pid
+                && !own.contains(&row.pid)
+                && !descendants.contains(&row.pid)
+            {
                 descendants.push(row.pid);
-                parents.push(row.pid);
+                parents.push(row);
             }
         }
     }
@@ -801,11 +812,13 @@ pub fn collect_descendants(host: &dyn ProcessIdentityHost, pid: i32) -> Vec<i32>
     descendants
 }
 
-fn descendants_by_program(host: &dyn ProcessIdentityHost, pid: i32) -> Vec<i32> {
+fn descendants_by_program(host: &dyn ProcessIdentityHost, pid: i32, own: &[i32]) -> Vec<i32> {
     let mut descendants = Vec::new();
     for child in host.pgrep_children(pid) {
-        descendants.extend(descendants_by_program(host, child));
-        descendants.push(child);
+        if !own.contains(&child) {
+            descendants.extend(descendants_by_program(host, child, own));
+            descendants.push(child);
+        }
     }
     descendants
 }
@@ -2748,6 +2761,10 @@ mod tests {
         host.children.insert(2, Vec::new());
         host.groups.insert(9, vec![9, 10, 10]);
         assert_eq!(collect_descendants(&host, 1), vec![2]);
+        // This process and what is below it are left out without a table too.
+        host.children.insert(2, vec![3, host.current_pid()]);
+        host.children.insert(host.current_pid(), vec![4]);
+        assert_eq!(collect_descendants(&host, 1), vec![3, 2]);
         assert_eq!(collect_process_group_members(&host, 9), vec![9, 10]);
         assert!(probe_process_identity(&host, 0, "").identity.is_none());
         assert_eq!(

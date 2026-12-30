@@ -398,17 +398,7 @@ impl GitHubActionsService for OctocrabGitHubService {
         run_id: u64,
         cancellation: &'service dyn ProcessCancellation,
     ) -> GitHubActionsFuture<'service, WorkflowLogArchive> {
-        Box::pin(self.with_cancellation(cancellation, async move {
-            require_positive_id(run_id)?;
-            tokio::time::timeout(LOG_TIMEOUT, self.download_logs(repository, run_id))
-                .await
-                .map_err(|_| {
-                    self.error(
-                        GitHubActionsErrorKind::DeadlineExceeded,
-                        "GitHub workflow log download exceeded its time limit",
-                    )
-                })?
-        }))
+        Box::pin(self.download_attempt_logs(repository, run_id, None, cancellation))
     }
 }
 
@@ -651,13 +641,37 @@ impl OctocrabGitHubService {
         mutation_response(self, &response, expected)
     }
 
+    /// The logs of one attempt of a run, or of the newest.
+    pub(crate) async fn download_attempt_logs(
+        &self,
+        repository: &GitHubRepositoryRef,
+        run_id: u64,
+        attempt: Option<u32>,
+        cancellation: &dyn ProcessCancellation,
+    ) -> Result<WorkflowLogArchive, GitHubActionsError> {
+        self.with_cancellation(cancellation, async move {
+            require_positive_id(run_id)?;
+            tokio::time::timeout(LOG_TIMEOUT, self.download_logs(repository, run_id, attempt))
+                .await
+                .map_err(|_| {
+                    self.error(
+                        GitHubActionsErrorKind::DeadlineExceeded,
+                        "GitHub workflow log download exceeded its time limit",
+                    )
+                })?
+        })
+        .await
+    }
+
     async fn download_logs(
         &self,
         repository: &GitHubRepositoryRef,
         run_id: u64,
+        attempt: Option<u32>,
     ) -> Result<WorkflowLogArchive, GitHubActionsError> {
+        let attempt = attempt.map_or_default(|attempt| format!("/attempts/{attempt}"));
         let route = format!(
-            "{}/actions/runs/{run_id}/logs",
+            "{}/actions/runs/{run_id}{attempt}/logs",
             repository_route(repository)
         );
         self.download(&route, &["application/zip", "application/octet-stream"])

@@ -102,9 +102,6 @@ jobs:
           restore-keys: ${{ steps.main-cache-keys.outputs.compile-state }}${{ inputs.programs || 'integration' }}-
       - uses: ./.github/actions/check-compile-state
         if: steps.state.outcome != 'skipped'
-      - uses: ./.github/actions/rust-toolchain
-        with:
-          step: wait
       - uses: ./.github/actions/rust-coverage
         env:
           CARGO_INPUTS_CACHE_KEY: ${{ steps.main-cache-keys.outputs.cargo-inputs }}

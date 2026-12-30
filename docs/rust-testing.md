@@ -513,7 +513,9 @@ resolve DNS or contact a non-loopback address.
 Do not depend on an installed executable unless the test covers an approved
 executable compatibility boundary. The process adapter may invoke Git.
 `VendorProcessHarness` may invoke its Cargo-built fake vendors. Everything else
-uses `FakeProcessRunner`. Real Claude, Codex, Cursor, service credentials, and
+uses `FakeProcessRunner`. The tests of who judges GitHub's certificates
+(`crates/larch-adapters/src/github/certificates/tests.rs`) also call `openssl`, for
+an authority that is new for each run: the LibreSSL of macOS or a current OpenSSL. Real Claude, Codex, Cursor, service credentials, and
 remote endpoints belong only in explicit live-smoke runs.
 Tests that need vendor process timing use `VendorProcessHarness` with
 `TokioProcessRunner`. Never append the ambient `PATH`; a missing fake must fail
@@ -662,10 +664,12 @@ it starts, gets:
   it since 2.31. It has no effect on the receiving side of a local push, where
   Git clears `GIT_CONFIG_COUNT`, nor on the Git that larch's own commands start;
 - an `SSL_CERT_FILE` with one authority that no server has a certificate of.
-  Octocrab's default connector reads it in place of the system's certificates.
-  On a Mac those take over a tenth of a second to load for each client, even one
-  that only reaches a local server without TLS. The clients of `reqwest` don't
-  read it on a Mac, and load nothing when they are built;
+  larch's clients of GitHub and Octocrab's default connector trust it alone, in
+  place of the system's certificates, so none of them gets an answer from the real
+  GitHub. Octocrab's connector would also take over a tenth of a second on a Mac
+  to load those for each client, even one that only reaches a local server without
+  TLS. The clients of `reqwest` don't read it on a Mac, and load nothing when they
+  are built;
 - a `PATH` on which refusing stand-ins for `claude`, `codex` and Cursor's
   executables come first. They exit with 97.
 

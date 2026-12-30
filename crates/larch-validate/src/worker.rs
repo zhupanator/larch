@@ -453,6 +453,7 @@ impl Worker<'_> {
                 .collect()
             },
             places: self.settings.threads,
+            has_turn: &|| Ok(true),
             goes_on: &|running| {
                 self.sign_of_life(&format!("still running: {running}"));
                 true

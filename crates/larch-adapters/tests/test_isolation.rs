@@ -157,8 +157,8 @@ fn a_test_gets_no_setting_of_the_developer() {
     }
 }
 
-/// Loading the system's certificates takes long on a Mac, and each client of
-/// GitHub that a test makes would do it.
+/// Without it, a client of GitHub would trust the real servers, and one of
+/// Octocrab's own would load the system's certificates, which takes long on a Mac.
 #[test]
 fn a_test_is_given_one_certificate_in_place_of_the_systems() {
     let trusted = PathBuf::from(env::var_os("SSL_CERT_FILE").expect("SSL_CERT_FILE"));
@@ -172,8 +172,8 @@ fn a_test_is_given_one_certificate_in_place_of_the_systems() {
     assert!(trusted.starts_with("-----BEGIN CERTIFICATE-----"));
 }
 
-/// Only here does a client of GitHub load the system's certificates, as in the
-/// shipped larch: in a process of its own, without the runner's one.
+/// A client of GitHub without the runner's certificate, as in the shipped larch, so
+/// in a process of its own. Off a Mac it needs the system's certificates.
 #[test]
 fn a_client_of_github_finds_the_systems_certificates() {
     if env::var_os("SSL_CERT_FILE").is_some() {

@@ -41,6 +41,9 @@ google-cloud-storage = { version = "=1.22.0", default-features = false, features
 http = { version = "1.5.0", default-features = false, features = ["std"] }
 http-body = { version = "1.1.0", default-features = false }
 http-body-util = { version = "0.1.5", default-features = false }
+# With the versions that octocrab and reqwest use: larch builds octocrab's client itself.
+hyper-rustls = { version = "=0.27.10", default-features = false, features = ["aws-lc-rs", "http1", "native-tokio", "rustls-platform-verifier", "tls12"] }
+hyper-util = { version = "=0.1.21", default-features = false, features = ["client-legacy", "http1", "tokio"] }
 indexmap = { version = "2.14.2", default-features = false, features = ["serde", "std"] }
 inventory = { version = "0.3.25", default-features = false }
 jiff = { version = "1.0.3", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
@@ -61,6 +64,8 @@ proc-macro2 = { version = "1.0.107", default-features = false, features = ["span
 reqwest = { version = "0.13.5", default-features = false, features = ["blocking", "json", "rustls"] }
 regex = { version = "1.13.2", default-features = false, features = ["std", "perf", "unicode-gencat", "unicode-perl"] }
 rustix = { version = "1.1.6", default-features = false, features = ["fs", "std"] }
+rustls = { version = "=0.23.46", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+rustls-platform-verifier = { version = "=0.7.1", default-features = false }
 serde = { version = "1.0.229", default-features = false, features = ["derive", "std"] }
 serde_json = { version = "1.0.157", default-features = false, features = ["std", "arbitrary_precision"] }
 sha2 = { version = "=0.11.3", default-features = false }

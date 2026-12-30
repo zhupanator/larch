@@ -2056,6 +2056,33 @@ fn a_push_to_main_runs_all_tests_of_programs_built_from_nothing() {
     ));
 }
 
+/// A build of the test programs restores its caches beside the install, and waits
+/// for it before the first `cargo`.
+#[test]
+fn the_test_builds_restore_their_caches_beside_the_install() {
+    let build = read(COVERAGE_BUILD);
+    let (_, rest) = build
+        .split_once(
+            "uses: ./.github/actions/rust-toolchain\n        with:\n          step: start\n",
+        )
+        .expect("start");
+    let (rest, _) = rest
+        .split_once("      - uses: ./.github/actions/rust-coverage\n")
+        .expect("coverage action");
+    let action = read(".github/actions/rust-coverage/action.yaml");
+    let (before, _) = action
+        .split_once("    - id: wait-toolchain\n      uses: ./.github/actions/rust-toolchain\n      with:\n        step: wait\n    - name: Verify pinned coverage tools\n")
+        .expect("wait before the first use");
+    assert!(before.contains("- name: Restore coverage dependencies\n"));
+    for line in rest.lines().chain(before.lines()).map(str::trim_start) {
+        let command = line.trim_start_matches("- ").trim_start_matches("run: ");
+        let runs = ["cargo ", "rustc ", "rustup "]
+            .iter()
+            .any(|tool| command.starts_with(tool) || line.contains(&format!("$({tool}")));
+        assert!(!runs && line != "step: wait", "{line}");
+    }
+}
+
 /// A job that starts to install the toolchain beside its other steps waits for it
 /// before the first step that needs it, and a failed install is made again there.
 #[test]
@@ -2102,11 +2129,6 @@ fn the_toolchain_is_installed_beside_other_steps() {
             "rust-toolchain\n      if: inputs.toolchain != 'false'\n      with:\n        step: wait\n",
         ],
     );
-    let build = read(COVERAGE_BUILD);
-    let (_, rest) = build.split_once(start).expect("start");
-    assert!(rest.contains(
-        "step: wait\n      - uses: ./.github/actions/rust-coverage\n"
-    ));
 
     // The background install fails, and the step that waits makes a second one.
     let folder = tempfile::tempdir().expect("folder");
@@ -2131,8 +2153,10 @@ fn the_toolchain_is_installed_beside_other_steps() {
         "[toolchain]\nchannel = \"1.2.3\"\n",
     )
     .expect("toolchain file");
+    // Another wait after that makes no third one.
     for step in [
         "Start to install the Rust toolchain",
+        "Wait for the Rust toolchain",
         "Wait for the Rust toolchain",
     ] {
         let script = step_script(".github/actions/rust-toolchain/action.yaml", step);
@@ -2158,7 +2182,10 @@ fn the_toolchain_is_installed_beside_other_steps() {
     );
     // No other program may start an install meanwhile.
     let set = fs::read_to_string(file("env")).expect("env");
-    assert_eq!(set, "RUSTUP_AUTO_INSTALL=0\nRUSTUP_AUTO_INSTALL=1\n");
+    assert_eq!(
+        set,
+        "RUSTUP_AUTO_INSTALL=0\n".to_owned() + &"RUSTUP_AUTO_INSTALL=1\n".repeat(2)
+    );
 }
 
 /// A program that reads a red run finds the failed tests' names in an artifact.

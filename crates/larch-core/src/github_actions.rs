@@ -134,13 +134,24 @@ fn render_archive(archive: &WorkflowLogArchive, failed_jobs: &[&str]) -> Result<
             return Err(());
         }
         let name = entry.name().map_err(|_| ())?;
-        let job = name.split('/').next().unwrap_or_default();
-        if !failed_jobs.contains(&job) {
+        let folder = name.split('/').next().unwrap_or_default();
+        if archived_job(folder, failed_jobs).is_none() {
             continue;
         }
         read_entry(&mut entry, &mut output)?;
     }
     Ok(output)
+}
+
+/// The job of `jobs` whose log lies in the archive's `folder`.
+///
+/// A job of a called workflow has a slash in its name, as in
+/// `after-merge / tests`. Its folder has an underscore there.
+#[must_use]
+pub fn archived_job<'a, S: AsRef<str>>(folder: &str, jobs: &'a [S]) -> Option<&'a str> {
+    jobs.iter()
+        .map(AsRef::as_ref)
+        .find(|job| *job == folder || job.replace('/', "_") == folder)
 }
 
 /// Open a workflow log ZIP after enforcing the shared entry-count limit.

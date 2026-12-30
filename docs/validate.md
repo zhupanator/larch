@@ -60,7 +60,7 @@ mistake in `deny.toml` are failures of the code.
 |---|---|
 | `--progress DIR` | Also write a small new file into `DIR` at each step and at least every 5 minutes. A step owner of `/implement-epic` gives its step directory, where a new file renews its deadline. |
 | `--measure` | Run in full whatever receipt there is, and share the run with nobody. |
-| `--threads N` | Give all test programs together `N` places in place of 16. The three longest run `N` tests at a time each, and 8 at most, the others half as many. All together can run more than `N`. |
+| `--threads N` | Give all test programs together `N` places in place of 20. The three longest run `N` tests at a time each, and 8 at most, the others half as many. All together can run more than `N`. |
 
 ## What it checks
 

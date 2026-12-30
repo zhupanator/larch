@@ -502,23 +502,24 @@ impl TokioProcessRunner {
         if interrupted.is_none() && request.reaps_group_on_exit() {
             reap_left_behind(&mut child, request.shutdown_grace()).await;
         }
-        let (finished, cut_off) = finish_streams(&mut child, streams, &request, deadline).await;
-        if cut_off {
-            interrupted = interrupted.or_else(|| Some(late_capture(keeps_status)));
-        }
+        let given_up = given_up(cancellation, deadline, late_capture(keeps_status));
+        let (finished, cut_off) =
+            finish_streams(&mut child, streams, &request, given_up, interrupted).await;
+        interrupted = interrupted.or(cut_off);
         let captured_pair = match finished {
             Ok(captured) => captured,
             Err(error) => {
-                let event = if cut_off {
-                    ProcessEventKind::TimedOut
-                } else {
-                    ProcessEventKind::Failed
+                let event = match cut_off {
+                    Some(ProcessErrorKind::Cancelled) => ProcessEventKind::Cancelled,
+                    Some(_) => ProcessEventKind::TimedOut,
+                    None => ProcessEventKind::Failed,
                 };
                 self.observe(event, &request, None);
-                if !keeps_status {
+                if !keeps_status && cut_off != Some(ProcessErrorKind::Cancelled) {
                     return Err(error);
                 }
                 // The child has ended, and its status outlives the lost output.
+                // A cancellation without it would say that the child never ran.
                 let ended = ProcessOutput::new(
                     ProcessStatus::new(status.success(), status.code()),
                     Vec::new(),
@@ -1702,45 +1703,64 @@ impl Captures {
     }
 }
 
-/// Wait for the child's pipes to close, at most until `deadline`.
+/// Why to wait no longer for the output: a cancellation, or `late` at the deadline.
+async fn given_up(
+    cancellation: &dyn ProcessCancellation,
+    deadline: time::Instant,
+    late: ProcessErrorKind,
+) -> ProcessErrorKind {
+    tokio::select! {
+        biased;
+        () = cancellation.cancelled() => ProcessErrorKind::Cancelled,
+        () = time::sleep_until(deadline) => late,
+    }
+}
+
+/// Wait for the child's pipes to close, at most until `given_up`.
 ///
 /// A process the leader left behind can hold a pipe open after the leader
-/// exits, so the deadline bounds this wait too. Past it the leader's process
-/// group, which lives while any member does, gets TERM, then KILL after the
-/// grace. Pipes still open after one more grace are abandoned. The flag says
-/// whether the deadline cut the wait off.
+/// exits, so the deadline and a cancellation bound this wait too. Then the
+/// leader's process group, which lives while any member does, gets TERM, then
+/// KILL after the grace. After a cancellation that `interrupted` the child it
+/// has had both, and gets no more: its number may be another's by now. Pipes
+/// still open after one more grace are abandoned. The kind says why the wait was
+/// cut off: what `interrupted` the child, or else what ended the wait.
 async fn finish_streams(
     child: &mut OwnedChild,
     streams: Captures,
     request: &ProcessRequest,
-    deadline: time::Instant,
-) -> (Result<CapturedPair, ProcessError>, bool) {
+    given_up: impl Future<Output = ProcessErrorKind>,
+    interrupted: Option<ProcessErrorKind>,
+) -> (Result<CapturedPair, ProcessError>, Option<ProcessErrorKind>) {
     let aborts = streams.abort_handles();
     let finish = streams.finish();
     tokio::pin!(finish);
-    if let Ok(finished) = time::timeout_at(deadline, &mut finish).await {
-        return (finished, false);
-    }
+    let kind = tokio::select! {
+        biased;
+        finished = &mut finish => return (finished, None),
+        kind = given_up => interrupted.unwrap_or(kind),
+    };
     // Signals are best effort: the bounded waits below decide the outcome.
-    let _term = child.request_shutdown();
+    let signals = interrupted != Some(ProcessErrorKind::Cancelled);
+    if signals {
+        let _term = child.request_shutdown();
+    }
     let graceful = time::timeout(request.shutdown_grace(), &mut finish).await;
-    let _kill = child.force_kill();
+    if signals {
+        let _kill = child.force_kill();
+    }
     if let Ok(finished) = graceful {
-        return (finished, true);
+        return (finished, Some(kind));
     }
     if let Ok(finished) = time::timeout(request.shutdown_grace(), &mut finish).await {
-        return (finished, true);
+        return (finished, Some(kind));
     }
     for abort in aborts {
         abort.abort();
     }
     (
-        Err(ProcessError::new(
-            ProcessErrorKind::TimedOut,
-            interruption_message(ProcessErrorKind::TimedOut),
-            None,
-        )),
-        true,
+        Err(ProcessError::new(kind, interruption_message(kind), None)),
+        Some(kind),
     )
 }
 
@@ -2335,6 +2355,27 @@ mod tests {
         std::fs::write(ran, "").expect("ran");
     }
 
+    /// `recipe`, to be run by `make` in `place`.
+    #[cfg(unix)]
+    fn made(
+        place: &Path,
+        recipe: &str,
+        timeout: Duration,
+        grace: Duration,
+        limit: usize,
+    ) -> ProcessRequest {
+        std::fs::write(place.join("Makefile"), format!("all:\n\t@{recipe}\n")).expect("makefile");
+        ProcessRequest::new(
+            ExternalProgram::Check(larch_core::checked_run::CheckProgram::Make),
+            ["all"],
+            place.to_path_buf(),
+            timeout,
+            grace,
+            NonZeroUsize::new(limit).expect("limit"),
+        )
+        .expect("request")
+    }
+
     /// Run `recipe` by `make` in `place`, its output going to sinks.
     #[cfg(unix)]
     fn sunk<C: larch_core::ProcessCancellation>(
@@ -2343,16 +2384,7 @@ mod tests {
         timeout: Duration,
         cancellation: C,
     ) -> impl Future<Output = Result<ProcessOutput, ProcessError>> {
-        std::fs::write(place.join("Makefile"), format!("all:\n\t@{recipe}\n")).expect("makefile");
-        let request = ProcessRequest::new(
-            ExternalProgram::Check(larch_core::checked_run::CheckProgram::Make),
-            ["all"],
-            place.to_path_buf(),
-            timeout,
-            Duration::from_millis(50),
-            NonZeroUsize::MIN,
-        )
-        .expect("request");
+        let request = made(place, recipe, timeout, Duration::from_millis(50), 1);
         let sinks = ProcessSinks {
             stdout: Box::new(io::sink()),
             stderr: Box::new(io::sink()),
@@ -2448,6 +2480,134 @@ mod tests {
             let status = output.expect("the status").status();
             assert_eq!(status.code(), Some(code), "{end:?}");
         }
+    }
+
+    /// A process that a program left behind in a session of its own, with its
+    /// output. Nobody stops it but this.
+    #[cfg(unix)]
+    struct LeftBehind<'a>(&'a Path);
+
+    #[cfg(unix)]
+    impl LeftBehind<'_> {
+        /// Starts it as the Perl program `then`. `child` names `make` once the
+        /// process has lost its parent.
+        fn recipe(then: &str, last: &str) -> String {
+            format!(
+                "echo said; (perl -MPOSIX -e '$$| = 1; POSIX::setsid() > 0 or die; open(F, \">pid\") or die; print F \"$$$$\\n\"; close F; {then}' &); while ! test -s pid; do sleep 0.02; done; echo $$PPID >child; {last}"
+            )
+        }
+
+        fn number(&self, name: &str) -> Option<nix::unistd::Pid> {
+            let text = std::fs::read_to_string(self.0.join(name)).ok()?;
+            let number = text.strip_suffix('\n')?.parse().expect("process ID");
+            Some(nix::unistd::Pid::from_raw(number))
+        }
+
+        fn lives(&self, name: &str) -> Option<bool> {
+            let number = self.number(name)?;
+            Some(nix::sys::signal::kill(number, None) != Err(nix::errno::Errno::ESRCH))
+        }
+    }
+
+    #[cfg(unix)]
+    impl Drop for LeftBehind<'_> {
+        fn drop(&mut self) {
+            if let Some(number) = self.number("pid") {
+                let _ = nix::sys::signal::kill(number, nix::sys::signal::Signal::SIGKILL);
+            }
+        }
+    }
+
+    /// Cancels `call` once `ready`, and gives its end with the time that it took.
+    #[cfg(unix)]
+    fn cancelled_when(
+        ready: impl Fn() -> bool,
+        cancellation: &Cancellation,
+        call: impl Future<Output = Result<ProcessOutput, ProcessError>>,
+    ) -> (ProcessError, Duration) {
+        LarchRuntime::new().expect("runtime").block_on(async {
+            tokio::pin!(call);
+            let started = time::timeout(Duration::from_mins(1), async {
+                while !ready() {
+                    time::sleep(Duration::from_millis(5)).await;
+                }
+            });
+            tokio::select! {
+                early = &mut call => panic!("ended before the stop: {early:?}"),
+                started = started => started.expect("the program gets there"),
+            }
+            cancellation.cancel();
+            let since = std::time::Instant::now();
+            (call.await.expect_err("stopped"), since.elapsed())
+        })
+    }
+
+    /// Something left behind can hold the output open. A stop ends the call all
+    /// the same, whether the program still runs or has ended, and never says
+    /// that it did not run.
+    #[cfg(unix)]
+    #[test]
+    fn a_stop_ends_a_call_whose_output_something_else_holds_open() {
+        const LIMIT: Duration = Duration::from_mins(5);
+        for (runs_on, sinks) in [(true, false), (true, true), (false, false), (false, true)] {
+            let place = tempfile::tempdir().expect("place"); // lint-tempfile-dir: ok a test's own directory
+            let left = LeftBehind(place.path());
+            let last = if runs_on { "exec sleep 600" } else { "exit 0" };
+            let recipe = LeftBehind::recipe("sleep 600", last);
+            let cancellation = Cancellation::new();
+            let stop = cancellation.clone();
+            let call = async {
+                if sinks {
+                    sunk(place.path(), &recipe, LIMIT, stop).await
+                } else {
+                    let request = made(
+                        place.path(),
+                        &recipe,
+                        LIMIT,
+                        Duration::from_millis(50),
+                        4096,
+                    );
+                    TokioProcessRunner::default().run(request, &stop).await
+                }
+            };
+            let ready = || left.lives("child") == Some(runs_on);
+            let (error, took) = cancelled_when(ready, &cancellation, call);
+            let what = format!("runs on: {runs_on}, sinks: {sinks}, {took:?}: {error:?}");
+            assert_eq!(left.lives("pid"), Some(true), "{what}");
+            assert_eq!(error.kind(), ProcessErrorKind::Cancelled, "{what}");
+            assert!(!error.never_started(), "{what}");
+            let output = error.output().expect("the status");
+            assert_eq!(output.status().success(), !runs_on, "{what}");
+            assert!(
+                output.stdout_truncated() && output.stderr_truncated(),
+                "{what}"
+            );
+            assert!(took < LIMIT / 5, "{what}");
+        }
+    }
+
+    /// Output that ends within the grace after the stop is kept whole.
+    #[cfg(unix)]
+    #[test]
+    fn a_stopped_call_keeps_the_output_that_comes_soon_after() {
+        let place = tempfile::tempdir().expect("place"); // lint-tempfile-dir: ok a test's own directory
+        let left = LeftBehind(place.path());
+        // It ends a moment after `make`.
+        let then = "select(undef, undef, undef, 0.02) until -s \"child\"; open(F, \"child\"); my $$child = <F>; select(undef, undef, undef, 0.02) while kill(0, $$child); select(undef, undef, undef, 0.2); print \"late\\n\"";
+        let recipe = LeftBehind::recipe(then, "exec sleep 600");
+        let grace = Duration::from_mins(1);
+        let request = made(place.path(), &recipe, Duration::from_mins(5), grace, 4096);
+        let cancellation = Cancellation::new();
+        let stop = cancellation.clone();
+        let runner = TokioProcessRunner::default();
+        let ready = || left.lives("child") == Some(true);
+        let (error, took) = cancelled_when(ready, &cancellation, runner.run(request, &stop));
+        assert_eq!(error.kind(), ProcessErrorKind::Cancelled, "{error:?}");
+        let output = error.output().expect("the output");
+        assert_eq!(output.stdout(), b"said\nlate\n");
+        assert!(!output.stdout_truncated() && !output.stderr_truncated());
+        assert!(!output.status().success());
+        assert!(took < grace, "{took:?}");
     }
 
     /// A deadline that stops the child is a time-out. One that only ends the

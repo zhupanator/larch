@@ -462,6 +462,43 @@ impl Owner {
             .filter(|row| row.contains("\treview\t"))
             .count()
     }
+
+    /// Put Codex's one call of the round at an earlier time, in its usage row
+    /// and its ended-call file, the two that name it: records give a call's
+    /// start in whole seconds, and the next call's is to be a later one.
+    fn first_call_was_earlier(&self) {
+        const THEN: &str = "2026-01-02T00:00:00Z";
+        let mut ended: Vec<String> = fs::read_dir(&self.dir)
+            .expect("dir")
+            .flatten()
+            .map(|entry| entry.file_name().into_string().expect("name"))
+            .filter(|name| name.starts_with("inputs-1-codex-codex-1-"))
+            .collect();
+        let name = ended.pop().expect("the ended call");
+        assert!(ended.is_empty(), "{ended:?}");
+        let now = self.read(&name);
+        let of = |key: &str| {
+            let mut lines = now.lines();
+            lines
+                .find_map(|line| line.strip_prefix(key))
+                .expect("a time")
+                .to_owned()
+        };
+        let (start, end) = (of("start: "), of("end: "));
+        let record = self.read("inputs-1.md");
+        let ended = |start: &str, end: &str| {
+            inputs::ended_call(&record, (1, "codex"), ("codex", 1), (start, end), "ok")
+        };
+        assert_eq!(ended(&start, &end), (name.clone(), now));
+        let (file, text) = ended(THEN, THEN);
+        fs::remove_file(self.dir.join(name)).expect("the ended call");
+        self.write(&file, &text);
+        let usage = self.read("cli-usage.tsv");
+        let times = format!("\t{start}\t{end}\t");
+        assert_eq!(usage.matches(&times).count(), 1, "{usage}");
+        let earlier = usage.replace(&times, &format!("\t{THEN}\t{THEN}\t"));
+        self.write("cli-usage.tsv", &earlier);
+    }
 }
 
 /// An owner whose PR waits for its first review, by the counting fakes.
@@ -1412,8 +1449,7 @@ fn an_owed_answer_with_a_key_mark_is_replaced(kind: ForgeKind) {
         if carried {
             write_carried(&owner.dir, &[FILE.to_owned()]).expect("carried");
         }
-        // Starts are whole seconds, and the next call's is a later one.
-        std::thread::sleep(std::time::Duration::from_millis(1_100));
+        owner.first_call_was_earlier();
         owner.jobs.cut.set(cut);
         let started = owner.first(&[]);
         assert!(

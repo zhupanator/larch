@@ -799,7 +799,7 @@ fn only_test_builds_and_clippy_use_the_parallel_front_end() {
             "          front_end_threads=8 &&\n",
             "RUSTC_BOOTSTRAP=1 exec timeout --signal=KILL 240 \"$@\" -Zthreads=%s -Zallow-features= -Fstable-features -Ccodegen-units=4000%s\\n' \\\n              \"$front_end_threads\" \"$own_generics\" > \"$RUNNER_TEMP/rustc-parallel\" &&\n",
             // Main's builds from nothing go on without it.
-            "if [ \"$CARGO_INCREMENTAL\" = 1 ]; then own_generics=' -Zshare-generics=no'; fi &&\n",
+            "          own_generics= &&\n          if [ \"$CARGO_INCREMENTAL\" = 1 ]; then own_generics=' -Zshare-generics=no'; fi &&\n",
         ],
     );
     let clippy = read(".github/actions/rust-clippy/action.yaml");

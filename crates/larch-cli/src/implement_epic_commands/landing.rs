@@ -1942,6 +1942,10 @@ impl Lander<'_> {
             }
         };
         if stale {
+            self.forge
+                .read_change(&attempt.pr)
+                .await
+                .map_err(|error| error.to_string())?;
             return self.bring_up(attempt).await;
         }
         self.privileged(attempt, &authorization).await

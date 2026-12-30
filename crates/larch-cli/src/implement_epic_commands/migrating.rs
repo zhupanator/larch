@@ -7,7 +7,7 @@ use super::{
     MigrateArgs, Outcome, Run, Verb,
     binding::{Pace, epic_host, normalize_epic, with_forge},
     checkpoint::{clean_parts, post_parts},
-    ledger::v2_loop_dir,
+    ledger::{check_begun, v2_loop_dir},
     locks::{EpicLocks, hold_blocking, unlock, write_line},
     looping::epic_locks,
     reviewing::gate,
@@ -89,6 +89,7 @@ pub fn migrate(args: &MigrateArgs) -> Verb {
     let scratch = super::real_path(&args.scratch)?;
     let host = epic_host(&epic)?;
     let loop_dir = v2_loop_dir(&scratch, &host, &epic);
+    check_begun(&loop_dir)?;
     let locks = epic_locks(&epic, &scratch, &|name: &str| std::env::var(name).ok())?;
     let request = Request {
         epic: &epic,

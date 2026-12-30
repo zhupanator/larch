@@ -1,25 +1,25 @@
-//! What is left of protocol 1, larch 58's: an epic, a loop or a run of it is
-//! refused by one message, and nothing of it is changed, on the forge or on
+//! An epic whose records are of protocol 1, and a loop or run directory whose
+//! `protocol` file is not `2`: refused, with nothing changed on the forge or on
 //! disk. `protocol.rs` has the check before every verb.
 #[cfg(test)]
-mod old_epics_tests {
+pub mod old_epics_tests {
     use super::super::{
         World, block_on,
         loop_ledger::loop_ledger_tests::{Loop, finished, value},
     };
     use crate::implement_epic_commands::{
-        LoopRelocateArgs, RecordSessionArgs, Run,
+        LoopRelocateArgs, MigrateArgs, Run,
         binding::Pace,
         checkpoint::checkpoint,
-        looping::{end_loop, loop_dir, record_answer},
-        record_session::record_session,
+        looping::{end_loop, record_answer},
+        migrating::migrate,
         relocating::relocate,
         rule::{Change, write_change},
     };
     use larch_core::implement_epic::{
         blocks::{self, DurableState},
         forge::ForgeKind,
-        settings::{Settings, protocol_1_refused},
+        settings::{Settings, pin_refused, protocol_1_refused},
         table::{StateTable, Step, StepKind},
     };
     use larch_test_support::BodyEdit;
@@ -45,7 +45,7 @@ mod old_epics_tests {
     }
 
     /// Every file under `dir`, with its bytes.
-    fn tree(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    pub fn tree(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
         let mut files = BTreeMap::new();
         for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
             let path = entry.path();
@@ -58,26 +58,6 @@ mod old_epics_tests {
             }
         }
         files
-    }
-
-    /// Larch 58's loop directory of the epic: sessions 1 and 3, the newest
-    /// one's hand-back `verdict`, and answers the operator gave since.
-    fn old_loop(looped: &Loop, verdict: Option<&str>, answers: bool) -> PathBuf {
-        let old = loop_dir(&looped.scratch(), looped.epic);
-        fs::create_dir_all(&old).expect("old");
-        fs::write(old.join("epic"), format!("{}\n", looped.epic)).expect("epic");
-        fs::write(old.join("sessions"), "1\n3\n").expect("sessions");
-        if let Some(verdict) = verdict {
-            let summary = if verdict == "done" { "/s.md" } else { "none" };
-            let text = format!(
-                "session: 3\nverdict: {verdict}\nrun: /r\ncontinuation: /c\nsummary: {summary}\nwhy: w\n"
-            );
-            fs::write(old.join("session-3.md"), text).expect("hand-back");
-        }
-        if answers {
-            fs::write(old.join("answers.md"), "## q1\ngo\n").expect("answers");
-        }
-        old
     }
 
     /// `loop-start` is refused for `what`, twice alike, and neither the
@@ -99,84 +79,22 @@ mod old_epics_tests {
         assert_eq!(looped.world.forge.state().calls, calls);
     }
 
+    /// An epic with records of protocol 1 is refused by `loop-start`; one that
+    /// no run recorded anything on starts.
     #[test]
-    fn loop_start_leaves_an_old_epic_and_its_loop_as_they_are() {
+    fn loop_start_leaves_an_old_epic_and_starts_a_new_one() {
         for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
-            // The records on the epic tell, with or without a loop here.
             let looped = Loop::new(kind);
             set_body(&looped.world, looped.epic, &old_body());
             refuses(&looped, "the epic's state block");
-            old_loop(&looped, Some("next"), false);
-            refuses(&looped, "the epic's state block");
-
-            // A closed one needs no other larch.
-            let mut state = looped.world.forge.state();
-            state.issues.get_mut(looped.epic).expect("epic").open = false;
-            drop(state);
-            fs::remove_dir_all(looped.scratch()).expect("no loop");
-            assert_eq!(
-                looped.start_in_scratch(),
-                Err(format!(
-                    "{} is closed: there is no run to start",
-                    looped.epic
-                ))
-            );
-
-            // Its running loop does, before its first records and after.
-            for (verdict, answers) in [
-                (None, false),
-                (Some("next"), false),
-                (Some("blocked"), true),
-            ] {
-                let looped = Loop::new(kind);
-                let old = old_loop(&looped, verdict, answers);
-                refuses(&looped, &old.display().to_string());
-            }
-            let looped = Loop::new(kind);
-            let old = old_loop(&looped, None, false);
-            fs::write(old.join("session-3.md"), "junk\n").expect("hand-back");
-            fs::write(old.join("broken"), "\n").expect("broken");
-            refuses(&looped, &old.display().to_string());
+            set_body(&looped.world, looped.epic, "Plan.\n");
+            assert_eq!(value(&looped.start(), "session"), "1");
         }
     }
 
-    /// An ended loop of larch 58, or a lone run of it, whose epic has no
-    /// records: the epic was begun, so it is not taken for a new one. Once
-    /// the epic has records of protocol 2, they are only left as they are.
-    #[test]
-    fn an_epic_begun_by_larch_58_is_not_taken_for_a_new_one() {
-        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
-            let ended = |looped: &Loop, verdict| old_loop(looped, Some(verdict), false);
-            for verdict in ["done", "tripwire", "blocked"] {
-                let looped = Loop::new(kind);
-                let old = ended(&looped, verdict);
-                refuses(&looped, &old.display().to_string());
-            }
-            let looped = Loop::new(kind);
-            let run = looped.scratch().join("implement-epic/a-app-1-Ab12Cd");
-            fs::create_dir_all(&run).expect("run");
-            fs::write(run.join("epic"), format!("{}\n", looped.epic)).expect("epic");
-            fs::write(run.join("state.tsv"), "").expect("state");
-            refuses(&looped, &run.display().to_string());
-            // Another epic's says nothing of this one.
-            fs::write(run.join("epic"), "other/x#9\n").expect("epic");
-            looped.start();
-
-            let looped = Loop::new(kind);
-            let old = ended(&looped, "tripwire");
-            let state = blocks::render_state_for(&DurableState::default(), 2);
-            let body = blocks::write_block("Plan.\n", "state", Some(&state)).expect("state");
-            set_body(&looped.world, looped.epic, &body);
-            let files = tree(&old);
-            let printed = looped.start();
-            assert_eq!(value(&printed, "loop"), looped.dir().display().to_string());
-            assert_eq!(tree(&old), files);
-        }
-    }
-
-    /// The new loop's own directory: pinned to 1, or a loop of protocol 2
-    /// that lost its pin or has a damaged one, it is refused; one that only
-    /// a broken-off first start made goes on.
+    /// The loop's own directory with a `protocol` file that holds something
+    /// else than `2` or is lost is refused; one that only a broken-off first
+    /// start made goes on.
     #[test]
     fn loop_start_reads_the_pin_of_the_loop_it_goes_on_with() {
         let kind = ForgeKind::GitHub;
@@ -195,92 +113,108 @@ mod old_epics_tests {
         looped.end();
 
         let pin = looped.dir().join("protocol");
-        fs::write(&pin, "1\n").expect("pin");
-        refuses_pin(
-            &looped,
-            &protocol_1_refused(&looped.dir().display().to_string()),
-        );
-        fs::write(&pin, "x\n").expect("pin");
-        refuses_pin(&looped, "`x` is not a protocol (1 or 2)");
-        fs::write(&pin, "").expect("pin");
-        refuses_pin(&looped, "`` is not a protocol (1 or 2)");
-        fs::remove_file(&pin).expect("no pin");
-        refuses_pin(&looped, "lost its `protocol` file: nothing was changed");
+        for (text, found) in DAMAGED {
+            put_pin(&pin, text);
+            let files = tree(&looped.scratch());
+            let refused = looped.start_in_scratch().expect_err("refused");
+            let why = pin_refused(&looped.dir().display().to_string(), found);
+            assert!(refused.contains(&why), "{refused}");
+            assert_eq!(tree(&looped.scratch()), files);
+        }
         fs::write(&pin, "2\n").expect("pin");
         assert_eq!(value(&looped.start(), "session"), "2");
     }
 
-    /// `loop-start` is refused with `why` in its message, nothing changed.
-    fn refuses_pin(looped: &Loop, why: &str) {
-        let files = tree(&looped.scratch());
-        let refused = looped.start_in_scratch().expect_err("refused");
-        assert!(refused.contains(why), "{refused}");
-        assert_eq!(tree(&looped.scratch()), files);
-    }
+    /// Pins that are not protocol 2's, and what the refusal says of them.
+    const DAMAGED: [(Option<&str>, &str); 5] = [
+        (Some("1\n"), "holds `1`"),
+        (Some("3\n"), "holds `3`"),
+        (Some("x\n"), "holds `x`"),
+        (Some(""), "holds ``"),
+        (None, "is missing"),
+    ];
 
-    /// The verbs that take a loop or a run themselves, called past the check
-    /// before every verb, change nothing of an old one.
-    #[test]
-    fn a_loop_of_larch_58_is_not_ended_answered_or_moved() {
-        let looped = Loop::new(ForgeKind::GitHub);
-        let old = old_loop(&looped, Some("done"), false);
-        fs::write(old.join("asked.tsv"), "q1\tWhich?\n").expect("asked");
-        let files = tree(&looped.scratch());
-        let refused = protocol_1_refused(&old.display().to_string());
-        let pace = Pace::fake(0);
-        assert_eq!(
-            end_loop(&old, &|_| None, &pace).map(drop),
-            Err(refused.clone())
-        );
-        assert_eq!(
-            record_answer(&old, "q1", "go", None, &pace).map(drop),
-            Err(refused.clone())
-        );
-        let args = LoopRelocateArgs {
-            dir: old,
-            from: None,
-            to: "new/name".to_owned(),
-            dry_run: false,
-        };
-        assert_eq!(relocate(&args, &pace).map(drop), Err(refused));
-        assert_eq!(tree(&looped.scratch()), files);
-    }
-
-    /// `loop-end` of a session whose run is of protocol 1, or has a damaged
-    /// pin, is refused, nothing changed: not the loop, the run or its clones.
-    #[test]
-    fn loop_end_refuses_a_session_s_old_or_damaged_run() {
-        for (pin, why) in [
-            (Some("1\n"), "is of protocol 1, larch 58's"),
-            (Some("x\n"), "`x` is not a protocol (1 or 2)"),
-            (None, "lost its `protocol` file"),
-        ] {
-            let looped = Loop::new(ForgeKind::GitHub);
-            let run = done(&looped);
-            match pin {
-                Some(pin) => fs::write(run.join("protocol"), pin).expect("pin"),
-                None => fs::remove_file(run.join("protocol")).expect("no pin"),
-            }
-            let files = tree(&looped.scratch());
-            let refused = looped.end_as(false).expect_err("refused");
-            assert!(refused.contains(why), "{pin:?}: {refused}");
-            assert_eq!(tree(&looped.scratch()), files, "{pin:?}");
+    fn put_pin(file: &Path, text: Option<&str>) {
+        match text {
+            Some(text) => fs::write(file, text).expect("pin"),
+            None => fs::remove_file(file).expect("no pin"),
         }
     }
 
-    /// The cleaning at a loop's end leaves the clones of another run of the
-    /// epic, one of larch 58, and still deletes its own.
+    /// The verbs that find or check their loop themselves change nothing of
+    /// one with such a pin.
     #[test]
-    fn the_end_of_a_loop_cleans_no_run_of_larch_58() {
+    fn a_loop_of_another_protocol_is_not_ended_answered_moved_or_migrated() {
         let looped = Loop::new(ForgeKind::GitHub);
-        let run = done(&looped);
-        let old = run.with_file_name("a-app-1-Ab12Cd");
-        fs::create_dir_all(old.join("clones/s1-own-1/target")).expect("clone");
-        fs::write(old.join("epic"), format!("{}\n", looped.epic)).expect("epic");
-        fs::write(old.join("clones/s1-own-1/work.rs"), "mine\n").expect("work");
-        let files = tree(&old);
-        assert_eq!(looped.end()[0], "done");
-        assert_eq!(tree(&old), files);
+        looped.start();
+        let dir = looped.dir();
+        let pace = Pace::fake(0);
+        for (text, found) in DAMAGED {
+            put_pin(&dir.join("protocol"), text);
+            let files = tree(&looped.scratch());
+            let refused = pin_refused(&dir.display().to_string(), found);
+            let relocated = LoopRelocateArgs {
+                dir: dir.clone(),
+                from: None,
+                to: "new/name".to_owned(),
+                dry_run: false,
+            };
+            let migrated = MigrateArgs {
+                scratch: looped.scratch(),
+                epic: looped.epic.to_owned(),
+                step: "s1".to_owned(),
+                head: format!("acme/app#7={}", "a".repeat(40)),
+                dry_run: false,
+            };
+            for said in [
+                end_loop(&dir, &|_| None, &pace).map(drop),
+                record_answer(&dir, "q1", "go", None, &pace).map(drop),
+                relocate(&relocated, &pace).map(drop),
+                migrate(&migrated).map(drop),
+            ] {
+                assert_eq!(said, Err(refused.clone()), "{text:?}");
+            }
+            assert_eq!(tree(&looped.scratch()), files);
+        }
+    }
+
+    /// `loop-end` of a session whose run has such a pin is refused, nothing
+    /// changed: not the loop, the run or its clones; also where the end finds
+    /// the run itself, its hand-back broken.
+    #[test]
+    fn loop_end_refuses_a_session_s_damaged_run() {
+        for (text, found) in DAMAGED {
+            let looped = Loop::new(ForgeKind::GitHub);
+            let run = done(&looped);
+            put_pin(&run.join("protocol"), text);
+            for _ in 0..2 {
+                let files = tree(&looped.scratch());
+                let refused = looped.end_as(false).expect_err("refused");
+                assert!(refused.contains(found), "{text:?}: {refused}");
+                assert_eq!(tree(&looped.scratch()), files, "{text:?}");
+                fs::write(looped.dir().join("session-1.md"), "junk\n").expect("hand-back");
+            }
+        }
+    }
+
+    /// Another run of the epic with such a pin stops no loop whose own pin is
+    /// fine: it starts, ends and cleans its own clones, and leaves that run's.
+    #[test]
+    fn a_damaged_run_beside_it_stops_no_loop_and_is_left() {
+        for (text, _) in DAMAGED {
+            let looped = Loop::new(ForgeKind::GitHub);
+            let old = looped.scratch().join("implement-epic/a-app-1-Ab12Cd");
+            fs::create_dir_all(old.join("clones/s1-own-1/target")).expect("clone");
+            fs::write(old.join("epic"), format!("{}\n", looped.epic)).expect("epic");
+            fs::write(old.join("session"), "1 20260101T000000Z\n").expect("session");
+            fs::write(old.join("clones/s1-own-1/work.rs"), "mine\n").expect("work");
+            fs::write(old.join("protocol"), "2\n").expect("pin");
+            put_pin(&old.join("protocol"), text);
+            let files = tree(&old);
+            done(&looped);
+            assert_eq!(looped.end()[0], "done", "{text:?}");
+            assert_eq!(tree(&old), files, "{text:?}");
+        }
     }
 
     /// Session 1 of a new loop, done, with a clone in its run: the run.
@@ -355,29 +289,5 @@ mod old_epics_tests {
                 }
             }
         }
-    }
-
-    /// `record-session --key`, which has no run to tell the protocol, writes
-    /// no costs to an epic of protocol 1.
-    #[test]
-    fn record_session_without_a_run_reads_the_epic_s_protocol() {
-        let looped = Loop::new(ForgeKind::GitHub);
-        set_body(&looped.world, looped.epic, &old_body());
-        let args = RecordSessionArgs {
-            epic: looped.epic.to_owned(),
-            session: 1,
-            run: None,
-            key: Some("20260101T000000Z".to_owned()),
-            transcript: Some(looped.transcript.clone()),
-            note: "lost".to_owned(),
-        };
-        assert_eq!(
-            record_session(&args).map(drop),
-            Err(protocol_1_refused("the epic's state block"))
-        );
-        let comments = looped.world.forge.state().issues[looped.epic]
-            .comments
-            .len();
-        assert_eq!(comments, 0);
     }
 }

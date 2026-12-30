@@ -280,6 +280,15 @@ pub fn parse_protocol(text: &str) -> Option<u8> {
     }
 }
 
+/// What larch says of `what`, a run or loop directory whose `protocol` file
+/// `found` something else than `2`: nothing of it is changed.
+#[must_use]
+pub fn pin_refused(what: &str, found: &str) -> String {
+    format!(
+        "{what}: its `protocol` file {found}, and this larch runs protocol 2 alone: nothing was changed. If it is of protocol 2, put the file back with the one line `2`; larch 61.4.0 is the last version that runs protocol 1"
+    )
+}
+
 /// What larch says of `what`, a run, loop or epic of protocol 1, which is
 /// larch 58's: this larch neither goes on with it nor changes it.
 ///

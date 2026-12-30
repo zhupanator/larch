@@ -9,16 +9,14 @@ use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     fmt,
     io::{self, Read as _, Write as _},
-    net::{Shutdown, SocketAddr, TcpListener, TcpStream},
+    net::{Shutdown, TcpListener, TcpStream},
     path::Path,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
-        mpsc,
-    },
+    sync::{Arc, Mutex, mpsc},
     thread::{self, JoinHandle},
     time::Duration,
 };
+
+use tokio::{net, runtime, sync::oneshot};
 
 use crate::{
     BoundedBytes, ExecutionSnapshot, HttpResponse, HttpResponseBuilder, HttpResponseError,
@@ -576,9 +574,7 @@ pub struct IssueServiceStub {
     base_url: String,
     requests: Arc<Mutex<Vec<IssueServiceRequest>>>,
     completed: mpsc::Receiver<()>,
-    stopped: Arc<AtomicBool>,
-    listening: Arc<Mutex<bool>>,
-    address: SocketAddr,
+    shutdown: Option<oneshot::Sender<()>>,
     worker: Option<JoinHandle<io::Result<()>>>,
 }
 
@@ -618,41 +614,30 @@ impl IssueServiceStub {
 
     fn start_responder(responder: Responder) -> io::Result<Self> {
         let listener = TcpListener::bind("127.0.0.1:0")?;
-        let address = listener.local_addr()?;
-        let base_url = format!("http://{address}/");
+        listener.set_nonblocking(true)?;
+        let base_url = format!("http://{}/", listener.local_addr()?);
         let requests = Arc::new(Mutex::new(Vec::new()));
         let worker_requests = Arc::clone(&requests);
-        let stopped = Arc::new(AtomicBool::new(false));
-        let worker_stopped = Arc::clone(&stopped);
-        let listening = Arc::new(Mutex::new(true));
-        let worker_listening = Arc::clone(&listening);
+        let runtime = runtime::Builder::new_current_thread().enable_io().build()?;
+        let (shutdown, receiver) = oneshot::channel();
         let (complete, completed) = mpsc::channel();
         if responder.is_exhausted() {
             let _ = complete.send(());
         }
         let worker = thread::spawn(move || {
-            let served = serve_issue_stub(
-                &listener,
+            runtime.block_on(serve_issue_stub(
+                listener,
                 responder,
-                &worker_requests,
-                &worker_stopped,
-                &complete,
-            );
-            let mut listening = worker_listening
-                .lock()
-                .map_err(|_| io::Error::other("issue stub lock poisoned"))?;
-            *listening = false;
-            drop(listener);
-            drop(listening);
-            served
+                worker_requests,
+                receiver,
+                complete,
+            ))
         });
         Ok(Self {
             base_url,
             requests,
             completed,
-            stopped,
-            listening,
-            address,
+            shutdown: Some(shutdown),
             worker: Some(worker),
         })
     }
@@ -695,39 +680,15 @@ impl IssueServiceStub {
     }
 
     fn stop(&mut self) -> io::Result<()> {
+        if let Some(sender) = self.shutdown.take() {
+            let _ = sender.send(());
+        }
         let Some(worker) = self.worker.take() else {
             return Ok(());
         };
-        self.stopped.store(true, Ordering::SeqCst);
-        self.wake_worker()?;
         worker
             .join()
             .map_err(|_| io::Error::other("issue stub worker panicked"))?
-    }
-}
-
-impl IssueServiceStub {
-    /// The worker waits for a connection, so this one lets it look at `stopped`.
-    /// It closes the listener under the lock: none is made to a listener that is
-    /// gone, whose port another stub may hold by now.
-    fn wake_worker(&self) -> io::Result<()> {
-        let mut tries = 0;
-        loop {
-            let listening = self
-                .listening
-                .lock()
-                .map_err(|_| io::Error::other("issue stub lock poisoned"))?;
-            if !*listening {
-                return Ok(());
-            }
-            match TcpStream::connect(self.address) {
-                Ok(_) => return Ok(()),
-                Err(error) if tries == 100 => return Err(error),
-                Err(_) => tries += 1,
-            }
-            drop(listening);
-            thread::sleep(Duration::from_millis(10));
-        }
     }
 }
 
@@ -1127,19 +1088,22 @@ impl Responder {
     }
 }
 
-fn serve_issue_stub(
-    listener: &TcpListener,
+#[allow(clippy::needless_pass_by_value)] // The worker owns its listener and channels for the thread lifetime.
+async fn serve_issue_stub(
+    listener: TcpListener,
     mut responder: Responder,
-    requests: &Arc<Mutex<Vec<IssueServiceRequest>>>,
-    stopped: &AtomicBool,
-    complete: &mpsc::Sender<()>,
+    requests: Arc<Mutex<Vec<IssueServiceRequest>>>,
+    mut shutdown: oneshot::Receiver<()>,
+    complete: mpsc::Sender<()>,
 ) -> io::Result<()> {
+    let listener = net::TcpListener::from_std(listener)?;
     loop {
-        let (socket, _) = listener.accept()?;
-        if stopped.load(Ordering::SeqCst) {
-            break;
-        }
-        serve_issue_request(socket, &mut responder, requests)?;
+        let (socket, _) = tokio::select! {
+            biased;
+            _ = &mut shutdown => break,
+            accepted = listener.accept() => accepted?,
+        };
+        serve_issue_request(socket.into_std()?, &mut responder, &requests)?;
         if responder.is_exhausted() {
             let _ = complete.send(());
         }
@@ -1158,6 +1122,7 @@ fn serve_issue_request(
     responder: &mut Responder,
     requests: &Arc<Mutex<Vec<IssueServiceRequest>>>,
 ) -> io::Result<()> {
+    socket.set_nonblocking(false)?;
     let request = read_issue_request(&mut socket)?;
     requests
         .lock()

@@ -862,7 +862,17 @@ mod tests {
             skip_approve: true,
         };
         assert_eq!(flags("--dry-run --bump minor -s --repo a/b"), Ok(both));
-        assert_eq!(flags(""), Ok(Flags::default()));
+        for (given, skip_approve) in [
+            ("--skip-approve", true),
+            ("--bump minor -s", true),
+            ("", false),
+        ] {
+            let expected = Flags {
+                skip_approve,
+                ..Flags::default()
+            };
+            assert_eq!(flags(given), Ok(expected), "{given}");
+        }
         for bump in ["major", "minor", "patch"] {
             let given = format!("--bump={bump} --repo=a/b");
             assert_eq!(flags(&given), Ok(Flags::default()));
@@ -882,9 +892,11 @@ mod tests {
             "--repo=-s",
             "--bump minor --bump=minor",
             "--repo a/b --repo c/d",
+            "--repo a/b --repo=c/d",
             "--dry-run --dry-run",
             "--skip-approve -s",
             "--fast",
+            "--bump minor --lifecycle-parent-context /tmp/context",
             "now",
         ] {
             assert!(flags(refused).is_err(), "{refused}");

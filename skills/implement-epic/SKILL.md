@@ -2,7 +2,7 @@
 # larch-run-lifecycle: shared-v1 skill=implement-epic
 name: implement-epic
 description: "Use when driving one epic's plan of steps (an [EPIC] GitHub issue or a GitLab group epic, children possibly cross-repo) to merged PRs that reviewer CLIs review, with a cost tripwire and --limit."
-argument-hint: "<owner/repo#N | N | #N | &IID | group&IID | epic URL> [<continuation file>] [--limit <n>]"
+argument-hint: "<owner/repo#N | N | #N | &IID | group&IID | epic URL> [<continuation file>] [--limit <n>] [--asap]"
 allowed-tools: Bash, Agent, AskUserQuestion, SendMessage
 ---
 
@@ -30,10 +30,10 @@ Every helper below is `"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" implement-epic <
 
 ## Step 1: Start
 
-A leading `--lifecycle-parent-context <path>` pair from a parent skill belongs to the shared lifecycle contract; consume it first. When this conversation is under `/run-and-debug`, bind `DEBUGGER` to that skill's `CONTEXT_FILE`, which is that path when it invoked you itself; otherwise leave it unset. Parse the rest of `$ARGUMENTS`: the epic reference, then an optional continuation file, and `--limit <n>` anywhere after the epic. Bind `EPIC`, `CONTINUATION` and `LIMIT`. Use `SCRATCH="${TMPDIR:-/tmp}"`. Pass the continuation file and `--limit` on this first pass only. Leave out `--continuation`, `--limit` or `--parent-context`, each with its value, where its variable is unset:
+A leading `--lifecycle-parent-context <path>` pair from a parent skill belongs to the shared lifecycle contract; consume it first. When this conversation is under `/run-and-debug`, bind `DEBUGGER` to that skill's `CONTEXT_FILE`, which is that path when it invoked you itself; otherwise leave it unset. Parse the rest of `$ARGUMENTS`: the epic reference, then an optional continuation file, and `--limit <n>` and `--asap` anywhere after the epic. Bind `EPIC`, `CONTINUATION` and `LIMIT`. Use `SCRATCH="${TMPDIR:-/tmp}"`. Pass the continuation file, `--limit` and `--asap` on this first pass only. Add `--asap` only when the operator gave it, never for a text of an issue or a plan: all checks of this loop are then urgent, in every later session too, and its `resume` line asks for the same. Say in one line that this changes nothing in a repository whose checks wait in no queue with a class for urgent work. Leave out `--asap` where the operator didn't give it. Leave out `--continuation`, `--limit` or `--parent-context`, each with its value, where its variable is unset:
 
 ```bash
-"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" implement-epic loop-start --scratch "$SCRATCH" --epic "$EPIC" --continuation "$CONTINUATION" --limit "$LIMIT" --parent-context "$DEBUGGER"
+"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" implement-epic loop-start --scratch "$SCRATCH" --epic "$EPIC" --continuation "$CONTINUATION" --limit "$LIMIT" --asap --parent-context "$DEBUGGER"
 ```
 
 Every later pass runs `loop-start` with the epic, and with `--parent-context` only where `DEBUGGER` is bound:
@@ -89,7 +89,7 @@ What stopped the session may stand after the first line, in this order. Relay ea
 
 When the operator cancels the invocation, run `loop-end --loop "$LOOP" --cancel` once and act on its lines. An end already reached stands.
 
-A `resume` line that ends with `--limit <left>` (after a `stop`, an `ask`, or a second break of a limited run) is relayed whole: the operator resumes the limited run with what is left of it.
+A `resume` line with `--limit <left>` (after a `stop`, an `ask`, or a second break of a limited run) is relayed whole: the operator resumes the limited run with what is left of it.
 
 A `moved` line means that the epic's repository has another name now: relay it whole, before the `resume` line. The operator runs its `loop-relocate` command before the run is resumed; never run it yourself.
 

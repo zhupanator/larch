@@ -62,6 +62,10 @@ shows the output of the command. The command keeps the caller's settings, but
 gets no credentials. `REPAIR=1` and `ASAP=1` go with it as with `make
 validate-quick`. Run it as a background job: the wait can take many minutes.
 
+A single `cargo test`, without quotes or anything else of the shell, goes on from what
+`make validate-quick` has built, if it has `--all-features` too. A plain `cargo test`
+outside of `make` can't: it compiles larch's crates once more, see `docs/validate.md`.
+
 These take their turn by themselves:
 
 | Turn | Targets |

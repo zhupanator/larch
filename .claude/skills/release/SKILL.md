@@ -188,7 +188,7 @@ The `AskUserQuestion` includes `NEW_VERSION`, `BUMP_TYPE`, `PR_COUNT`, and a pre
 - **Change bump (major/minor/patch)** — re-run prepare with the chosen override, then re-confirm
 - **Cancel** — stop (default when `PR_COUNT=0` unless the operator explicitly overrides)
 
-## Step 5 — Merge the candidate, then validate its post-merge draft
+## Step 5 — Merge the candidate, then build and sign its post-merge draft
 
 First run the `## Driver source` fence with `DRIVER_SOURCE` set to
 `RELEASE_SHA`.
@@ -340,34 +340,9 @@ above. Each start has its own log: `$NOTES_DIR/bgjob/release-assets.stderr.log`
 holds the last one, and `release-assets.stderr.<n>.log` the `n`th earlier one,
 counted from the first.
 
-`release validate-draft` and `release finish` read the tagged commit from the
-local tag unless `--source-commit` gives it.
-
-After the job succeeds, validate the uploaded draft against the exact
-tagged projection commit. This downloads three assets one after the other, and
-each may take 10 minutes, so it runs as a job too:
-
-```bash
-LARCH_CLAUDE_PID="$PPID" CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$PWD/target/release/larch" "$PWD/scripts/larch.sh" bgjob start \
-  --step release-validate-draft \
-  --tmpdir "$NOTES_DIR" \
-  --budget-s 3600 \
-  -- "$PWD/scripts/larch.sh" release validate-draft \
-  --version "$NEW_VERSION" --repo "$REPO" --pr "$PR_NUMBER"
-```
-
-Continue only when the launch prints `BGJOB_STATUS=STARTED STEP=release-validate-draft`.
-Wait for the job only through this command, with Bash `timeout: 330000`:
-
-```bash
-# lint-consecutive-bash: ok the wait repeats in its own calls after the launch
-CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$PWD/target/release/larch" "$PWD/scripts/larch.sh" bgjob wait \
-  --step release-validate-draft \
-  --tmpdir "$NOTES_DIR" \
-  --max-wait-s 270
-```
-
-On `BGJOB_STATUS=WAIT`, repeat the identical wait immediately. Emit no prose and call no other tool between waits. On `BGJOB_STATUS=DONE`, read `$NOTES_DIR/bgjob/release-validate-draft.result.env` and `$NOTES_DIR/bgjob/release-validate-draft.stdout.log`. Continue only when the first has `BGJOB_RC=0` and the second has `DRAFT_ASSETS_VALID=true`. Otherwise the job failed. With `BGJOB_RC=1`, its error is the last `ERROR=` line of `$NOTES_DIR/bgjob/release-validate-draft.stderr.log`, which holds only the last start.
+`release finish` reads the tagged commit from the local tag unless
+`--source-commit` gives it. It validates the uploaded draft before it publishes;
+no separate step does.
 
 The authoritative tag and assets now name a projection commit whose first
 parent is the commit GitHub placed on `main`. `release finish` proves that
@@ -385,18 +360,15 @@ is one. Run `git worktree remove --force` on the release worktree, then
 recovery record too. Before a new `/release`, also run
 `git checkout main`.
 
-If the draft validation job ends with
-`GitHub download of release asset <name> exceeded its limit of 10 minutes`, it
-has changed nothing, and the uploaded assets stay usable: repeat only the
-validate-draft fence and its wait. A connection that stalls fails sooner, after
-30 seconds, with `GitHub transport failed`: repeat the same two fences then too.
-If either error comes back, find a faster or steadier connection first.
-
-If staging, `release build-assets`, or draft validation fails in another way
-after merge, keep the merged PR, tag, and mutable draft for repair, and never
+If staging or `release build-assets` fails after merge, or Step 6 refuses the
+draft's assets, keep the merged PR, tag, and mutable draft for repair, and never
 cut a second version. For recovery, run the `## Driver source` fence. Then repeat the
 stage fence and all that follows it: reconciliation, the asset fence, its wait,
-the validate-draft fence, and its wait. A repeated `release build-assets` replaces the earlier upload.
+and Step 6. A repeated `release build-assets` replaces the earlier upload.
+It removes no asset with a name that the release doesn't use. Such an asset fails
+the last upload step of the signing workflow, and Step 6 calls it `unexpected`.
+Then stop, and show the operator "Rollback before publication" in
+`$PWD/.claude/skills/release/references/first-projection-release-runbook.md`.
 It uploads the archive kept for this tagged commit again if that still passes
 validation, and otherwise builds from the tag. After a build that failed or was
 stopped, it continues from that build's compiled work, if the tagged commit is
@@ -413,8 +385,10 @@ tag, follow the rollback sections of
 
 ## Step 6 — Publish the immutable Release, promote Latest, and advance the content pin
 
-This downloads the three assets again, once before publication and once after, so
-it runs as a job with time for all six downloads:
+This validates the draft's three assets against the exact tagged commit before
+publication, and the published ones again after it. It downloads them one after
+the other each time, and each download may take 10 minutes, so it runs as a job
+with time for all six:
 
 ```bash
 LARCH_CLAUDE_PID="$PPID" CLAUDE_PLUGIN_ROOT="$PWD" LARCH_BINARY="$PWD/target/release/larch" "$PWD/scripts/larch.sh" bgjob start \
@@ -442,13 +416,15 @@ On `BGJOB_STATUS=WAIT`, repeat the identical wait immediately. Emit no prose and
 
 Last, it fast-forwards `refs/heads/stable` to the tagged commit and re-reads the remote branch to confirm it. That branch is what `.claude-plugin/marketplace.json` pins installed plugin content to, so this ordering guarantees an install never fetches content for a version whose verified binary does not exist yet. A pin failure fails the command: the release is published but no installer would receive it, so re-run Step 6 rather than continuing. `RELEASE_PIN_REF` and `RELEASE_PIN_OID` report the advanced pin on success. Re-running is safe; the command skips the push when the branch already names the tagged commit.
 
-If Step 6 fails after Step 5 merged the release PR, do **not** re-run full `/release`. Run the `## Driver source` fence, then only the two Step 6 fences above, the start and its wait, with the same version, PR, and source commit. That includes an asset download that stalled or exceeded its limit of 10 minutes, whether it failed before or after publication.
+If Step 6 fails after Step 5 merged the release PR, do **not** re-run full `/release`. If it refuses the assets of a draft, for their names, sizes, digests, content or attestations, a repeat would refuse them again: replace them first, as the recovery at the end of Step 5 says. After any other failure run the `## Driver source` fence, then only the two Step 6 fences above, the start and its wait, with the same version, PR, and source commit. Write `release finish --resume` for `release finish` in the start fence.
 
-That repeat never creates another tag or Release. If publication already succeeded, it verifies the same immutable release and resumes Latest promotion.
+That repeat never creates another tag or Release. If publication already succeeded, it verifies the same immutable release and resumes Latest promotion. Without `--resume` the command refuses a Release that is published already. In the first call of a release that means that something else published it: stop, and tell the operator.
+
+An asset download that takes too long ends with `GitHub download of release asset <name> exceeded its limit of 10 minutes`. One that stalls ends sooner, after 30 seconds, with `GitHub transport failed`. The uploaded assets stay usable after both, so repeat Step 6 in this way. If either error comes back, find a faster or steadier connection first.
 
 **When it refuses because of another release.** Right before it publishes, and again right before it promotes, `release finish` reads Latest and `stable`. It goes on only when Latest names no newer version and `stable` is missing, names the tagged commit, or can fast-forward to it. Otherwise it changes neither Latest nor `stable`, and the error ends with `v<version> stays as it is`. A refusal at the first check leaves a draft a draft. A refusal before the promotion can follow this run's own publication: the release is then published and immutable, but not Latest. So confirm its state with `gh release view "v${NEW_VERSION}" --repo "$REPO" --json isDraft` before any draft rollback. Act on the reason the error gives:
 
-- `a newer release is current`: this version can't become current any more. Stop here, skip Step 7 for it, and don't run `release promote`, which would make Latest and `stable` name different releases. If `/upgrade-larch` reports such a mismatch for the newer version, that release's own Step 6 was interrupted: re-run its two fences with the newer version, PR, and source commit.
+- `a newer release is current`: this version can't become current any more. Stop here, skip Step 7 for it, and don't run `release promote`, which would make Latest and `stable` name different releases. If `/upgrade-larch` reports such a mismatch for the newer version, that release's own Step 6 was interrupted: re-run its two fences with `--resume` and the newer version, PR, and source commit.
 - `has diverged`: `stable` holds a commit that the tagged commit doesn't descend from. Follow the section on refusals in `$PWD/.claude/skills/release/references/first-projection-release-runbook.md`. Never force-push `stable`.
 - `could not be read`, `cannot be fetched`, or `cannot compare Latest`: the check had no answer, so it refused. Fix the cause, then re-run Step 6.
 
@@ -519,8 +495,7 @@ Runtime helpers:
 - `"$PWD/scripts/larch.sh" release stage`: resolve the merged PR commit, build and tag its projection commit, and create or verify its draft Release; `--dry-run` builds and proves the projection only, with no tag, push, or draft
 - `"$PWD/scripts/larch.sh" release reconcile-notes`: recompute `baseline..SOURCE_COMMIT` PRs, write additions vs prepare's list, and surface `ADDED_PR_COUNT`
 - `"$PWD/scripts/larch.sh" release build-assets`: build the tagged commit on this Mac, upload the archive to the draft, and wait for the asset workflow to sign it
-- `"$PWD/scripts/larch.sh" release validate-draft`: verify the projection-tag-bound draft and complete asset set before publication
-- `"$PWD/scripts/larch.sh" release finish`: revalidate, refuse a version that can no longer become current, publish immutable, verify release attestations, promote Latest, and fast-forward the marketplace-pinned `stable` branch to the tagged commit
+- `"$PWD/scripts/larch.sh" release finish`: validate the draft and its complete asset set, refuse a version that can no longer become current, publish immutable, verify release attestations, promote Latest, and fast-forward the marketplace-pinned `stable` branch to the tagged commit
 - `"$PWD/scripts/larch.sh" release promote`: promote a specific release after `finish`, or during promote-only recovery
 - `"$PWD/scripts/larch.sh" release promote-latest`: one-off Latest promotion for the most recently published non-draft release
 

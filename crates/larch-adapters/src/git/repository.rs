@@ -592,6 +592,46 @@ impl GixRepository {
         Ok(object.data.clone())
     }
 
+    /// Whether `from` does not reach one of `tips`. Many tips cost one walk, not one
+    /// each. A tip that can't be read doesn't count.
+    #[must_use]
+    pub fn any_unreached(&self, from: &ObjectId, tips: &[&ObjectId]) -> bool {
+        let is_unreached = |tip: &ObjectId| self.is_ancestor(tip, from).ok() == Some(false);
+        if tips.len() > 1 {
+            match self.first_unreached(from, tips) {
+                Ok(None) => return false,
+                Ok(Some(found)) if tips.contains(&&found) && is_unreached(&found) => return true,
+                // A commit that can't be read, or clocks that differ much between
+                // authors, for which the walk can miss that `from` reaches it.
+                Ok(Some(_)) | Err(_) => {}
+            }
+        }
+        tips.iter().any(|tip| is_unreached(tip))
+    }
+
+    /// The first commit of a walk from `tips` that `from` does not seem to reach.
+    fn first_unreached(
+        &self,
+        from: &ObjectId,
+        tips: &[&ObjectId],
+    ) -> Result<Option<ObjectId>, RepositoryError> {
+        let repository = self.local()?;
+        let hidden = gix_id(from, repository.object_hash())?;
+        let tips = tips
+            .iter()
+            .map(|tip| gix_id(tip, repository.object_hash()))
+            .collect::<Result<Vec<_>, _>>()?;
+        repository
+            .rev_walk(tips)
+            .with_hidden([hidden])
+            .all()
+            .map_err(|_| error(RepositoryErrorKind::CorruptRepository))?
+            .next()
+            .transpose()
+            .map(|info| info.map(|info| object_id(&info.id)))
+            .map_err(|_| error(RepositoryErrorKind::MissingObject))
+    }
+
     /// Count commits reachable from `include` and not from `exclude` (`exclude..include`).
     ///
     /// # Errors
@@ -2056,8 +2096,8 @@ const fn config_scope(source: gix::config::Source) -> ConfigScope {
 
 #[cfg(test)]
 mod tests {
-    use super::{GixRepository, map_open_error, map_status_error};
-    use larch_core::{GitPath, RepositoryErrorKind, StatusOptions};
+    use super::{GixRepository, map_open_error, map_status_error, object_id};
+    use larch_core::{GitPath, RepositoryErrorKind, RepositoryRead as _, StatusOptions};
     use larch_test_support::{GitFixture, GitRepository, git};
     use std::{
         fs::File,
@@ -2272,6 +2312,103 @@ mod tests {
             !error
                 .to_string()
                 .contains(secret_path.to_string_lossy().as_ref())
+        );
+    }
+
+    /// A commit of the empty tree with `parents`, made at `seconds`.
+    fn commit(
+        repository: &gix::Repository,
+        parents: &[gix::ObjectId],
+        seconds: i64,
+    ) -> gix::ObjectId {
+        let who = gix::actor::Signature {
+            name: "Test".into(),
+            email: "test@example.invalid".into(),
+            time: gix::date::Time::new(seconds, 0),
+        };
+        let commit = gix::objs::Commit {
+            tree: repository.empty_tree().id,
+            parents: parents.iter().copied().collect(),
+            author: who.clone(),
+            committer: who,
+            encoding: None,
+            message: format!("at {seconds}").into(),
+            extra_headers: Vec::new(),
+        };
+        repository
+            .write_object(&commit)
+            .expect("write commit")
+            .detach()
+    }
+
+    /// One walk for many tips says what a look at each says: in histories with
+    /// merges and with clocks that run backwards, in a shallow clone, and with a
+    /// commit missing.
+    #[test]
+    fn one_walk_for_many_tips_answers_as_a_look_at_each() {
+        let mut seed = 7_u64;
+        let mut random = |below: usize| {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            usize::try_from(seed >> 33).expect("a small number") % below
+        };
+        let (mut reached, mut unreached, mut by_the_walk) = (0, 0, 0);
+        for state in ["whole", "shallow", "a commit missing"] {
+            let root = tempfile::tempdir().expect("root"); // lint-tempfile-dir: ok a disposable repository
+            let repository = gix::init(root.path()).expect("init");
+            let mut histories = Vec::new();
+            let mut cuts = String::new();
+            for history in 0..5 {
+                let mut commits: Vec<gix::ObjectId> = Vec::new();
+                for at in 0..12 {
+                    let mut parents = Vec::new();
+                    for _ in 0..at.min(1 + random(2)) {
+                        let parent = commits[at - 1 - random(at.min(4))];
+                        if !parents.contains(&parent) {
+                            parents.push(parent);
+                        }
+                    }
+                    let later = if history % 2 == 0 {
+                        at * 100
+                    } else {
+                        random(3000)
+                    };
+                    let seconds = i64::try_from(1_000_000 + history + later).expect("small");
+                    commits.push(commit(&repository, &parents, seconds));
+                }
+                let cut = commits[2 + random(6)].to_string();
+                if state == "shallow" {
+                    cuts = format!("{cuts}{cut}\n");
+                    std::fs::write(root.path().join(".git/shallow"), &cuts).expect("cut");
+                } else if state == "a commit missing" {
+                    let object = root.path().join(".git/objects").join(&cut[..2]);
+                    std::fs::remove_file(object.join(&cut[2..])).expect("the commit");
+                }
+                histories.push(commits);
+            }
+            let reader = GixRepository::open(root.path()).expect("open");
+            for commits in histories {
+                for _ in 0..12 {
+                    let from = object_id(&commits[commits.len() - 1 - random(4)]);
+                    let ids: Vec<_> = (0..2 + random(4))
+                        .map(|_| object_id(&commits[random(commits.len())]))
+                        .collect();
+                    let tips: Vec<_> = ids.iter().collect();
+                    let each = tips
+                        .iter()
+                        .any(|tip| reader.is_ancestor(tip, &from).ok() == Some(false));
+                    assert_eq!(reader.any_unreached(&from, &tips), each, "{state}");
+                    *(if each { &mut unreached } else { &mut reached }) += 1;
+                    if matches!(reader.first_unreached(&from, &tips), Ok(None)) {
+                        by_the_walk += 1;
+                    }
+                }
+            }
+        }
+        assert!(
+            reached > 20 && unreached > 20 && by_the_walk > 20,
+            "{reached} {unreached} {by_the_walk}"
         );
     }
 }

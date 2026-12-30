@@ -13,16 +13,22 @@ Plan.
 | p1 | Todo | a/app#9 | - | Leaf a/app#9 |
 <!-- implement-epic:plan:end -->
 <!-- implement-epic:state:begin -->
+Protocol: 2
+
+Written by larch 61.4.0.
+
+Migrated from protocol 1 at 2026-12-30T22:01:23Z: b102 p101 s1 s2 s3 s4 r1 p1
+
 ```state.tsv
-step	kind	issue	blocked_by	merge_after	state	mr	head	review	rounds	blocking	other	capped	red_after	note
-b102	issue	a/lib#102	-	-	todo	-	-	-	0	0	0	0	0	-
-p101	person	a/app#101	-	-	todo	-	-	-	0	0	0	0	0	-
-s1	issue	a/lib#2	-	-	done	a/lib#11	a1a1a1a	agreed	1	1	0	0	0	-
-s2	issue	a/app#3	s1	-	review	a/app#12	b2b2b2b	disputed	2	2	1	1	0	-
-s3	issue	a/lib#4	s1	-	agreed	a/lib#13	c3c3c3c	agreed	1	1	0	0	0	-
-s4	issue	a/app#5	s1	-	agreed	a/app#14,a/lib#15	d4d4d4d,e5e5e5e	agreed	1	1	0	0	0	-
-r1	reformat	a/app#6	-	-	agreed	a/app#103	c0ffee1	agreed	0	0	0	0	0	-
-p1	person	a/app#9	-	-	todo	-	-	-	0	0	0	0	0	-
+step	kind	issue	blocked_by	merge_after	state	mr	head	review	rounds	blocking	other	capped	red_after	note	decided_alone
+b102	issue	a/lib#102	-	-	todo	-	-	-	0	0	0	0	0	-	-
+p101	person	a/app#101	-	-	todo	-	-	-	0	0	0	0	0	-	-
+s1	issue	a/lib#2	-	-	done	a/lib#11	a1a1a1a000000000000000000000000000000000	agreed	1	1	0	0	0	-	-
+s2	issue	a/app#3	s1	-	review	a/app#12	HEAD-OF-s2	disputed	2	2	1	1	0	-	-
+s3	issue	a/lib#4	s1	-	review	a/lib#13	HEAD-OF-s3	-	1	1	0	0	0	-	-
+s4	issue	a/app#5	s1	-	review	a/app#14,a/lib#15	d4d4d4d000000000000000000000000000000000,HEAD-OF-s4	-	1	1	0	0	0	-	-
+r1	reformat	a/app#6	-	-	agreed	a/app#103	HEAD-OF-r1	agreed	0	0	0	0	0	-	-
+p1	person	a/app#9	-	-	todo	-	-	-	0	0	0	0	0	-	-
 ```
 
 ```waiting.tsv
@@ -32,9 +38,9 @@ person	p101	s2	2026-12-14T20:16:24Z	Decide finding 2
 ```
 
 ```found.tsv
-issue	step	bug_of
-a/app#101	s2	-
-a/lib#102	s2	s1
+issue	found_in	against	filed	adopt
+a/app#101	s2	-	-	-
+a/lib#102	s2	s1	-	-
 ```
 
 ```moved.tsv

@@ -12,7 +12,7 @@ use super::{
 };
 use larch_core::implement_epic::{
     authority::session_comments,
-    cost::{Pricing, render_agents, render_rows},
+    cost::{Pricing, render_agents},
     cost_table::{Charged, Inputs, StepInput, none_line, render},
     forge::RunForge,
     parse_utc,
@@ -78,30 +78,25 @@ enum Scope {
 }
 
 /// What [`priced_now`] gives.
-type PricedNow = (Vec<CostRow>, Option<String>, bool, Vec<String>);
+type PricedNow = (Vec<CostRow>, Option<String>, Vec<String>);
 
 /// The run's own session priced now from its transcripts, as a checkpoint
-/// prices it: its rows, the prices' date, whether its loop row prices
-/// the whole transcript (protocol 1), and what may be missing. `None` when it can't be.
+/// prices it: its rows, the prices' date and what may be missing. `None` when
+/// it can't be.
 fn priced_now(run: &Run) -> Option<PricedNow> {
     let settings = Run::settings().ok()?;
     let pricing = pricing(run, &settings).ok()?;
     let found = session_costs(run, None, &pricing).ok()?;
     let (session, key) = run.session();
-    let two = run.protocol().ok()? == 2;
-    let text = if two {
-        let now = jiff::Timestamp::now().as_millisecond();
-        let loop_row = at_checkpoint(run, &pricing, now).ok()?;
-        render_agents(&key, session, &found.rows, loop_row.row())
-    } else {
-        render_rows(&key, session, &found.rows, found.driver.as_ref())
-    };
+    let now = jiff::Timestamp::now().as_millisecond();
+    let loop_row = at_checkpoint(run, &pricing, now).ok()?;
+    let text = render_agents(&key, session, &found.rows, loop_row.row());
     let (costs, _) = parse_costs(&text).ok()?;
     let date = match &pricing {
         Pricing::Table(table) => Some(table.read_date().to_owned()),
         Pricing::Compiled => None,
     };
-    Some((costs.rows, date, !two, found.gaps))
+    Some((costs.rows, date, found.gaps))
 }
 
 /// One session's comments, read.
@@ -255,13 +250,13 @@ fn scoped_lines(run: &Run, scope: &Scope) -> Result<Vec<String>, String> {
         for key in &keys {
             let comment = recorded.get(key).and_then(|session| session.costs.as_ref());
             if *key == own {
-                if let Some((rows, date, whole_loop, missing)) = &now {
+                if let Some((rows, date, missing)) = &now {
                     dates.extend(date.clone());
                     inputs.sessions.push(Charged {
                         key: key.clone(),
                         rows: rows.clone(),
                         floor: None,
-                        whole_loop: *whole_loop,
+                        whole_loop: false,
                         missing: missing.clone(),
                     });
                     continue;

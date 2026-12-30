@@ -238,7 +238,7 @@ mod parts_tests {
         assert_eq!(parse_list("state", &folded).map(|list| list.len()), Ok(1));
         assert!(has_list(&folded));
         // The shared reader refuses a block whose parts are not put back.
-        assert!(crate::implement_epic::blocks::read_state(&written, 2).is_err());
+        assert!(crate::implement_epic::blocks::read_state(&written).is_err());
     }
 
     #[test]

@@ -621,6 +621,7 @@ mod epic_locks_tests {
             let id = cells.next().expect("id").to_owned();
             let run = self.scratch(&format!("{name}-run-{session}"));
             fs::create_dir_all(&run).expect("run");
+            fs::write(run.join("protocol"), "2\n").expect("protocol");
             fs::write(
                 run.join("run.tsv"),
                 format!("epic\t{}\nsession\t{session}\nid\t{id}\n", self.epic()),
@@ -916,84 +917,6 @@ mod epic_locks_tests {
         let name = epic_lock_name(ForgeKind::GitLab, "host", "acme/x&1");
         assert_eq!(locks.write, dir.join(format!("{name}.write")));
         assert_eq!(locks.looping, dir.join(format!("{name}.loop")));
-    }
-
-    /// Acceptance 11: the version-58 live fixture resumed under protocol 1
-    /// takes no lock and writes no writer line, a changed body fails its
-    /// checkpoint once, and two loop-starts both go on.
-    fn protocol_one_unchanged(kind: ForgeKind) {
-        use super::super::v58_fixtures::v58_fixture_tests::{fixture_dir, load, start_run_v58};
-        let n = names(kind);
-        let world = load(kind, &fixture_dir(kind, "live"));
-        let started = crate::implement_epic_commands::checkpoint::start_run(&start_run_v58(
-            &world.scratch().join("s2"),
-            n.epic,
-            2,
-            &[],
-        ))
-        .expect("start-run");
-        let run = Run {
-            dir: PathBuf::from(started.lines[0].strip_prefix("run ").expect("run line")),
-        };
-        assert_eq!(run.protocol(), Ok(1));
-        let lock = locks(&world, kind).write;
-        world.forge.state().watch = Some(lock);
-        checkpoint_on(&world, &run, &super::super::Pace::fake(0)).expect("checkpoint");
-        let text = body(&world, kind);
-        assert!(!text.contains("implement-epic:writer"), "{text}");
-        assert!(
-            world
-                .forge
-                .state()
-                .watched
-                .iter()
-                .all(|seen| seen.ends_with("false"))
-        );
-        assert!(!world.scratch().join("locks").exists(), "no lock");
-
-        // A changed body fails it once, as today.
-        let mut table = run.table().expect("table");
-        table.steps[0].note = "changed".to_owned();
-        run.save_table(&table).expect("table");
-        world.forge.state().watched.clear();
-        world
-            .forge
-            .state()
-            .body_edits
-            .push_back(BodyEdit::Append(PERSON.to_owned()));
-        let before = writes(&world);
-        assert!(checkpoint_on(&world, &run, &super::super::Pace::fake(0)).is_err());
-        assert_eq!(writes(&world), before);
-        assert_eq!(world.forge.state().watched, ["read false", "write false"]);
-
-        // A loop-start asked for protocol 1 is refused (#9212), taking no lock.
-        let loops = Loops {
-            world,
-            root: plugin_root(),
-            kind,
-        };
-        let a = StandIn::new();
-        let refused = loops
-            .start_with(
-                "one",
-                &[
-                    ("PROTOCOL", "1".to_owned()),
-                    ("LOOP_PID", a.pid().to_string()),
-                ],
-                &NoStops,
-            )
-            .expect_err("protocol 1 start");
-        assert!(
-            refused.starts_with("protocol 1 was removed in larch "),
-            "{refused}"
-        );
-        assert!(!loops.world.scratch().join("locks").exists(), "no lock");
-    }
-
-    #[test]
-    fn protocol_one_is_unchanged_on_both_forges() {
-        protocol_one_unchanged(ForgeKind::GitHub);
-        protocol_one_unchanged(ForgeKind::GitLab);
     }
 
     /// A gone holder and a live one, judged without `ps`.

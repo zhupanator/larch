@@ -1285,6 +1285,7 @@ fn remove_live_execution_issue(log: &Path, entry: &str) -> Result<(), String> {
     if !log.is_file() {
         return Ok(());
     }
+    let _lock = larch_core::RunLogLock::acquire(log)?;
     let text = fs::read_to_string(log).map_err(|error| error.to_string())?;
     let mut removed = false;
     let kept: Vec<&str> = text

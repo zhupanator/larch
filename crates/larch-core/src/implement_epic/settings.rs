@@ -39,15 +39,11 @@ pub const ENV_PREFIX: &str = "LARCH_IMPLEMENT_EPIC_";
 
 /// Protocol 2's limit per step, in cents, with `TRIPWIRE` unset (#9845).
 pub const TRIPWIRE_CENTS: u64 = 10_000;
-/// Protocol 1's, as version 58 had it.
-pub const V58_TRIPWIRE_CENTS: u64 = 2_000;
 
 /// Fixed limits the spec names but does not make configurable.
 pub mod limits {
     /// A comment longer than this continues in a `:2` comment.
     pub const COMMENT_SPLIT: usize = 65_000;
-    /// GitHub's cap on an issue body and on each comment.
-    pub const BODY_CAP: usize = crate::epic_parts::GITHUB_DESCRIPTION_LIMIT;
     /// Protocol 2: the whole epic body's limit on GitHub, in characters.
     pub const GITHUB_BODY_LIMIT: usize = 65_536;
     /// Protocol 2: the whole epic body's limit on GitLab, in UTF-8 bytes,
@@ -109,8 +105,6 @@ pub mod limits {
     pub const MEASURE_EVERY_CALLS: u32 = 30;
     /// The local-command timeout in seconds, set through the Bash parameter.
     pub const LOCAL_COMMAND_SECONDS: u64 = 170;
-    /// A driver costs line is written at most this often, plus the last one.
-    pub const DRIVER_LINE_SECONDS: i64 = 600;
     /// An epic's write lock (protocol 2): the longest wait for it, its poll,
     /// and the reads of a body that changed before the write gives up.
     pub const EPIC_LOCK_WAIT_SECONDS: u64 = 300;
@@ -286,41 +280,41 @@ pub fn parse_protocol(text: &str) -> Option<u8> {
     }
 }
 
-/// What a verb of a run pinned to protocol 1 refuses with, in the larch
-/// `version` that removed protocol 1 (#9212 rule 5).
+/// What larch says of `what`, a run or loop directory whose `protocol` file
+/// `found` something else than `2`: nothing of it is changed.
 #[must_use]
-pub fn protocol_1_removed(version: &str) -> String {
+pub fn pin_refused(what: &str, found: &str) -> String {
     format!(
-        "protocol 1 was removed in larch {version}: hand back, record and checkpoint; the next /implement-epic migrates the epic"
+        "{what}: its `protocol` file {found}, and this larch runs protocol 2 alone: nothing was changed. If it is of protocol 2, put the file back with the one line `2`; larch 61.4.0 is the last version that runs protocol 1"
     )
 }
 
-/// What `loop-start` refuses a loop of `epic` pinned to protocol 1 with, in
-/// the larch `version` that removed protocol 1 (#9212 rule 6).
+/// What larch says of `what`, a run, loop or epic of protocol 1, which is
+/// larch 58's: this larch neither goes on with it nor changes it.
+///
+/// larch 61.4.0 is the last that ends such a run and migrates such an epic.
 #[must_use]
-pub fn protocol_1_loop_removed(version: &str, epic: &str) -> String {
+pub fn protocol_1_refused(what: &str) -> String {
     format!(
-        "protocol 1 was removed in larch {version}: start /implement-epic {epic} again; the new loop migrates the epic"
+        "{what} is of protocol 1, larch 58's, which this larch no longer runs: it was left as it is. larch 61.4.0 is the last version that can finish or migrate it: start /implement-epic on the epic with that version (docs/implement-epic.md, \"Epics run by larch 58\", says how)"
     )
 }
 
-/// The protocol a new loop takes, always 2: `PROTOCOL` unset, blank or `2`.
-/// `1` is refused with [`protocol_1_removed`] for the running larch
-/// `version` (#9212), so a script that sets `2` keeps working.
+/// The protocol a new loop takes, always 2: `PROTOCOL` unset, blank or `2`,
+/// so a script that sets `2` keeps working.
 ///
 /// Kept apart from [`Settings`] because only `loop-start` reads it.
 ///
 /// # Errors
 /// Refuses `1` as removed, and any value other than `2` as malformed.
-pub fn protocol_setting(
-    lookup: impl Fn(&str) -> Option<String>,
-    version: &str,
-) -> Result<u8, String> {
+pub fn protocol_setting(lookup: impl Fn(&str) -> Option<String>) -> Result<u8, String> {
     lookup(&format!("{ENV_PREFIX}PROTOCOL"))
         .filter(|text| !text.trim().is_empty())
         .map_or(Ok(2), |text| match parse_protocol(&text) {
             Some(2) => Ok(2),
-            Some(_) => Err(protocol_1_removed(version)),
+            Some(_) => Err(format!(
+                "{ENV_PREFIX}PROTOCOL=1 asks for protocol 1, larch 58's, which is removed: unset it or set it to 2"
+            )),
             None => Err(format!("{ENV_PREFIX}PROTOCOL must be 2 or unset")),
         })
 }
@@ -614,15 +608,17 @@ mod tests {
     #[test]
     fn protocol_setting_takes_two_and_refuses_one_as_removed() {
         for setting in [&[][..], &[("PROTOCOL", " ")], &[("PROTOCOL", "2")]] {
-            assert_eq!(protocol_setting(lookup(setting), "59.0.0"), Ok(2));
+            assert_eq!(protocol_setting(lookup(setting)), Ok(2));
         }
         assert_eq!(
-            protocol_setting(lookup(&[("PROTOCOL", "1")]), "59.0.0"),
-            Err("protocol 1 was removed in larch 59.0.0: hand back, record and checkpoint; the next /implement-epic migrates the epic".to_owned())
+            protocol_setting(lookup(&[("PROTOCOL", "1")])),
+            Err(format!(
+                "{ENV_PREFIX}PROTOCOL=1 asks for protocol 1, larch 58's, which is removed: unset it or set it to 2"
+            ))
         );
         for value in ["3", "two", "0", "12"] {
             assert_eq!(
-                protocol_setting(lookup(&[("PROTOCOL", value)]), "59.0.0"),
+                protocol_setting(lookup(&[("PROTOCOL", value)])),
                 Err(format!("{ENV_PREFIX}PROTOCOL must be 2 or unset")),
                 "{value}"
             );

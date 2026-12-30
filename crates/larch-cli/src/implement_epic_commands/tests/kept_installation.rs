@@ -831,6 +831,8 @@ mod kept_installation_tests {
         let id = id.expect("id");
         let copied = kept.world.scratch().join("copied");
         put(&copied, INSTALLATION_FILE, &text);
+        put(&copied, "epic", &format!("{}\n", kept.epic));
+        put(&copied, "protocol", "2\n");
         let copied = copied.display().to_string();
         for (looped, epic, id) in [
             (&copied, kept.epic, id),
@@ -1635,7 +1637,18 @@ mod kept_installation_tests {
 
     fn migrating_args(kept: &Kept) -> crate::implement_epic_commands::MigrateArgs {
         let scratch = kept.scratch.display().to_string();
-        let line = ["x", "migrate", "--epic", kept.epic, "--scratch", &scratch];
+        let line = [
+            "x",
+            "migrate",
+            "--epic",
+            kept.epic,
+            "--scratch",
+            &scratch,
+            "--step",
+            "s1",
+            "--head",
+            "a/app#1=x",
+        ];
         match Line::try_parse_from(line).expect("migrate").verb {
             ImplementEpicCommand::Migrate(args) => args,
             _ => panic!("migrate"),
@@ -1858,7 +1871,17 @@ mod kept_installation_tests {
             stopped(&kept, None);
             let old = kept.last_id();
             let scratch = kept.scratch.display().to_string();
-            let migrate = ["migrate", "--epic", kept.epic, "--scratch", &scratch];
+            let migrate = [
+                "migrate",
+                "--epic",
+                kept.epic,
+                "--scratch",
+                &scratch,
+                "--step",
+                "s1",
+                "--head",
+                "a/app#1=x",
+            ];
             let record = |key: &str| {
                 why(&[
                     "record-session",
@@ -1997,7 +2020,7 @@ mod kept_installation_tests {
             body.clone_into(&mut state.issues.get_mut(kept.epic).expect("epic").body);
         };
         set(&body.replace("Protocol: 2", "Protocol: 1"));
-        says(move_to(&kept, &target), "is not protocol 2's");
+        says(move_to(&kept, &target), "is of protocol 1");
         set(&body);
         move_to(&kept, &target).expect("quiet");
     }
@@ -2232,57 +2255,15 @@ mod kept_installation_tests {
         }
     }
 
-    /// What version 58 left of the epic beside a protocol-2 loop, its ended
-    /// loop and its runs, is no run of that loop (#9917).
+    /// A run of the epic that can't be read holds a move (#9917).
     #[test]
-    fn an_ended_version_58_loop_does_not_hold_the_run() {
+    fn a_run_that_can_t_be_read_holds_the_move() {
         for kind in KINDS {
             let kept = Kept::new(kind);
             let target = beside(&kept, "private");
             stopped(&kept, None);
-            let slug = kept.epic.replace(['/', '#', '&'], "-");
-            let epic = format!("{}\n", kept.epic);
-            let old = kept.dir().with_file_name(format!("loop-{slug}"));
-            let ran = kept
-                .dir()
-                .with_file_name(format!("{slug}-20250101T000000Z"));
-            for (path, text) in [("epic", epic.as_str()), ("sessions", "1\n")] {
-                put(&old, path, text);
-            }
-            for (path, text) in [
-                ("epic", epic.as_str()),
-                ("session", "1 20250101T000000Z\n"),
-                ("state.tsv", ""),
-            ] {
-                put(&ran, path, text);
-            }
-            says(move_to(&kept, &target), "run.tsv");
-            let handback = format!(
-                "session: 1\nverdict: blocked\nrun: {}\ncontinuation: none\nsummary: none\nwhy: it stopped\n",
-                ran.display()
-            );
-            put(&old, "session-1.md", &handback);
-            let own = kept.dir().join("session-1.md");
-            let text = fs::read_to_string(&own).expect("hand-back");
-            // With the loop's own hand-back, and by its newest run without.
-            for text in [text.as_str(), "damaged\n"] {
-                fs::write(&own, text).expect("hand-back");
-                move_to(&kept, &target).expect("moved");
-                undo(&kept).expect("cancelled");
-            }
-            // One that still runs holds it, until it is marked ended.
-            put(
-                &old,
-                "session-1.md",
-                &handback
-                    .replace("blocked", "next")
-                    .replace("continuation: none", "continuation: epic"),
-            );
-            says(move_to(&kept, &target), "run.tsv");
-            put(&old, "ended", "refused 60.0.0 2026-01-01T00:00:00Z\n");
-            // A protocol-2 run that can't be read still holds it.
             let cut = kept.dir().with_file_name("cut");
-            put(&cut, "epic", &epic);
+            put(&cut, "epic", &format!("{}\n", kept.epic));
             put(&cut, "protocol", "2\n");
             says(move_to(&kept, &target), "run.tsv");
             fs::remove_dir_all(&cut).expect("removed");

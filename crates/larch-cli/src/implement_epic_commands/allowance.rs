@@ -247,15 +247,13 @@ fn step_names(path: &Path, text: &str) -> Result<Vec<String>, String> {
 impl Run {
     /// The run's limit and count, checked against its `run.tsv`, the loop's
     /// records, and the last description it read or wrote; `None` for a run
-    /// deliberately unlimited, and under protocol 1.
+    /// deliberately unlimited.
     ///
     /// # Errors
     /// Says `remaining limit unknown` and names the record that can't be
     /// read, is malformed, or that another contradicts.
     pub fn allowance(&self) -> Result<Option<Allowance>, String> {
-        if self.protocol()? != 2 {
-            return Ok(None);
-        }
+        self.protocol()?;
         self.checked_allowance().map_err(|why| unknown(&why))
     }
 
@@ -292,7 +290,7 @@ impl Run {
         }
         let epic = self.dir.join("epic.md");
         let body = read_optional(&epic)?.unwrap_or_default();
-        let saved = blocks::read_state(&body, 2)?.map(|read| read.state);
+        let saved = blocks::read_state(&body)?;
         let allowance = Allowance { limit, counted };
         self.check_saved(&allowance, &body)
             .map_err(|why| format!("{}: {why}", epic.display()))?;

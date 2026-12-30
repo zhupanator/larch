@@ -148,9 +148,7 @@ pub async fn sort_findings(
     (setup, admitted): (&CallSetup<'_>, &Admitted<'_>),
     stop: impl Future<Output = ()> + Send,
 ) -> Verb {
-    if run.protocol()? != 2 {
-        return Err("sort-findings is protocol 2's; this run is protocol 1".to_owned());
-    }
+    run.protocol()?;
     named_step(&run.table()?, &args.step)?;
     let dir = run.step_dir(&args.step)?;
     let prs = parse_prs(&args.prs, forge.kind())?;

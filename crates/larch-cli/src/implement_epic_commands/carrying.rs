@@ -503,11 +503,7 @@ fn joined_log(
 /// check, and any carried path rule 6 refuses, copying nothing.
 pub fn read(run_dir: &Path, file: Option<&Path>) -> Verb {
     let run = Run::open(run_dir)?;
-    if run.protocol()? != 2 {
-        return Err(
-            "continuation-read is protocol 2's: a protocol-1 run carries nothing".to_owned(),
-        );
-    }
+    run.protocol()?;
     let stale = match file {
         Some(_) => None,
         None => super::recovering::stale_continuation(&run)?,

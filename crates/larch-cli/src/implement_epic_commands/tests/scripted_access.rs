@@ -26,8 +26,7 @@ mod scripted_access_tests {
     }
 
     /// Step `s1` on issue 8 of the app project by `ann`, who can write there
-    /// and only read the lib project. The run is of protocol 1, which settles
-    /// a question on the answer the test gives.
+    /// and only read the lib project.
     fn world(kind: ForgeKind, step: StepKind, body: &str) -> World {
         let n = names(kind);
         let world = World::new(kind, n.epic);
@@ -118,15 +117,15 @@ mod scripted_access_tests {
             ] {
                 assert!(why.contains(part), "{part}: {why}");
             }
-            // The operator says yes: the unchanged block still does nothing.
+            // With the question settled the unchanged block still does nothing.
             let settled = lines(waiting_settle(&WaitingSettleArgs {
                 run: world.run.dir.clone(),
                 reference: "q1".to_owned(),
-                answer: Some("yes".to_owned()),
+                answer: None,
                 lift: None,
-                withdrawn: None,
+                withdrawn: Some("answered yes".to_owned()),
             }));
-            assert_eq!(settled, ["settled q1"]);
+            assert_eq!(settled, ["settled\tq1"]);
             held(&world, &chore_run(&world).0);
 
             world.forge.set_tier(n.lib, "ann", AccessTier::Write);

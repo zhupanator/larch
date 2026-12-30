@@ -106,7 +106,7 @@ mod resume_tests {
             scratch: world.scratch().join("session-1"),
             epic: EPIC.to_owned(),
             session: 1,
-            protocol: 1,
+            protocol: 2,
             transcript: None,
             session_id: None,
             loop_dir: None,
@@ -117,7 +117,7 @@ mod resume_tests {
         assert_eq!(
             std::fs::read_to_string(std::path::Path::new(run_dir).join("protocol"))
                 .expect("protocol"),
-            "1\n"
+            "2\n"
         );
         let second = lines(start_run(&StartRunArgs {
             scratch: world.scratch().join("session-1b"),

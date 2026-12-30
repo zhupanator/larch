@@ -485,8 +485,7 @@ fn opened(args: &ReviewFirstArgs) -> Result<(Run, Context), String> {
     if let Some(path) = &args.context_file {
         brief::refuse_rewrite_in("context", &read_file(path)?)?;
     }
-    let (run, context) =
-        round_files::protocol_two(&args.run, &args.step, &args.prs, "review-first")?;
+    let (run, context) = round_files::protocol_two(&args.run, &args.step, &args.prs)?;
     if let Some(left) =
         (context.prs.iter()).find(|pr| !args.prs.is_empty() && !args.prs.contains(pr))
     {

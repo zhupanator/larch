@@ -3,12 +3,9 @@
 //! hand-back recorded as before on a resumed version-58 fixture.
 #[cfg(test)]
 mod handback_v2_tests {
-    use super::super::{
-        FakeWorkspace, World, block_on, lines, names, v58_fixtures::v58_fixture_tests,
-    };
+    use super::super::{FakeWorkspace, World, block_on, lines, names};
     use crate::implement_epic_commands::{
-        BriefArgs, Outcome, Run, StepOnlyArgs,
-        checkpoint::start_run,
+        Outcome, StepOnlyArgs,
         landing::{land, record_landing},
         steps,
     };
@@ -665,83 +662,6 @@ mod handback_v2_tests {
     fn left_and_the_forms_faults_on_both_forges() {
         for kind in KINDS {
             left_and_the_form(kind);
-        }
-    }
-
-    /// Acceptance 10: protocol 1 records version 58's hand-back, a disputed
-    /// escalation at a short head, on a resumed version-58 fixture.
-    #[test]
-    fn protocol_one_records_a_version_58_hand_back_as_before() {
-        for kind in KINDS {
-            let n = names(kind);
-            let dir = v58_fixture_tests::fixture_dir(kind, "live");
-            let world = v58_fixture_tests::load(kind, &dir);
-            let started = lines(start_run(&v58_fixture_tests::start_run_v58(
-                &world.scratch().join("s2"),
-                n.epic,
-                2,
-                &[],
-            )));
-            let run = Run {
-                dir: started[0].strip_prefix("run ").expect("run line").into(),
-            };
-            assert_eq!(run.protocol(), Ok(1));
-            // #9212: `brief` is refused for a run pinned to 1; `record` stays.
-            let template = world.scratch().join("owner.md");
-            std::fs::write(&template, "You own {{step}} of {{epic}}.\n").expect("template");
-            let refused = steps::brief(&BriefArgs {
-                run: run.dir.clone(),
-                step: "s2".to_owned(),
-                work: None,
-                role: "owner".to_owned(),
-                template,
-                why: Some("other".to_owned()),
-                number: None,
-                context_file: None,
-                findings_file: None,
-                values: Vec::new(),
-                size: None,
-                reviewer: None,
-            })
-            .map(|_| ())
-            .expect_err("brief is refused on a run pinned to 1");
-            assert!(
-                refused.starts_with("protocol 1 was removed in larch "),
-                "{refused}"
-            );
-            let pr2 = format!("{}{}12", n.app, n.change);
-            let handback = format!(
-                "step: s2\nverdict: escalate\nmr: {pr2}\nhead: b2b2b2b\nmerged: -\nlanding: -\ndone_by: -\nred_after: 0\nrounds: 3\nblocking: 2\nother: 1\ncapped: 1\nescalate: disputed findings-4.md 1\nfound: none\n"
-            );
-            let handback_file = run.step_dir("s2").expect("dir").join("handback.md");
-            // #9328: a `note:` line is refused whole, naming the step log.
-            let state = std::fs::read_to_string(run.dir.join("state.tsv")).expect("state");
-            std::fs::write(&handback_file, format!("{handback}note: CI was red once\n"))
-                .expect("handback");
-            let refusal = steps::record(&StepOnlyArgs {
-                run: run.dir.clone(),
-                step: "s2".to_owned(),
-            })
-            .map(|_| ())
-            .expect_err("a note line is refused");
-            assert!(refusal.contains("`log --phase note`"), "{refusal}");
-            assert_eq!(
-                std::fs::read_to_string(run.dir.join("state.tsv")).expect("state"),
-                state
-            );
-            std::fs::write(&handback_file, handback).expect("handback");
-            let recorded = lines(steps::record(&StepOnlyArgs {
-                run: run.dir.clone(),
-                step: "s2".to_owned(),
-            }));
-            assert_eq!(
-                recorded,
-                ["escalate disputed findings-4.md 1", "next escalate"]
-            );
-            let table = run.table().expect("table");
-            let step = table.get("s2").expect("s2");
-            assert_eq!((step.review, step.rounds), (Review::Disputed, 3));
-            assert_eq!(step.head, ["b2b2b2b"]);
         }
     }
 }

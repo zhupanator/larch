@@ -6,11 +6,7 @@
 #[cfg(test)]
 mod approvals_lift_tests {
     use super::super::{World, block_on, names};
-    use crate::implement_epic_commands::{
-        Run,
-        landing::{land, record_landing},
-        locks::set_test_locks,
-    };
+    use crate::implement_epic_commands::landing::record_landing;
     use larch_core::implement_epic::{
         approvals::{ClassicProtection, GitHubBranch, Ruleset},
         forge::{
@@ -22,7 +18,6 @@ mod approvals_lift_tests {
         table::{StateTable, Step, StepKind, StepState},
     };
     use larch_test_support::{CallHook, FakeApprovalBranch, run_account};
-    use std::path::PathBuf;
 
     const PROJECT: &str = "acme/widgets";
     const PR: &str = "acme/widgets#12";
@@ -472,51 +467,5 @@ mod approvals_lift_tests {
             assert_eq!(step.note, after);
             assert_eq!(step.state, StepState::Merged);
         }
-    }
-
-    #[test]
-    fn protocol_one_lands_an_owed_approval_as_review_required_with_no_lift() {
-        use super::super::v58_fixtures::v58_fixture_tests::{fixture_dir, load, start_run_v58};
-        let kind = ForgeKind::GitHub;
-        let n = names(kind);
-        let world = load(kind, &fixture_dir(kind, "live"));
-        let started = crate::implement_epic_commands::checkpoint::start_run(&start_run_v58(
-            &world.scratch().join("s2"),
-            n.epic,
-            2,
-            &[],
-        ))
-        .expect("start-run");
-        let run = Run {
-            dir: PathBuf::from(started.lines[0].strip_prefix("run ").expect("run line")),
-        };
-        assert_eq!(run.protocol(), Ok(1));
-        let pr = format!("{}{}13", n.lib, n.change);
-        world
-            .forge
-            .state()
-            .changes
-            .get_mut(&pr)
-            .expect("s3's PR")
-            .mergeable =
-            Mergeability::ReviewRequired(Review::new(ReviewKind::Approval, "notapproved"));
-        set_test_locks(Some(world.scratch().join("locks")));
-        let lines = block_on(land(
-            world.dyn_forge(),
-            &world.pace,
-            &run,
-            &super::super::FakeWorkspace::default(),
-            "s3",
-        ))
-        .expect("land");
-        set_test_locks(None);
-        assert_eq!(
-            lines.last().map(String::as_str),
-            Some(format!("review-required {pr} notapproved").as_str())
-        );
-        assert!(
-            !calls(&world).iter().any(|call| call.starts_with("lift ")),
-            "no admin merge is sent"
-        );
     }
 }

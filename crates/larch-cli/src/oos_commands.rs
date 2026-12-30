@@ -37,9 +37,9 @@ use larch_adapters::git::GixRepository;
 use larch_core::{
     ACCEPTED_OOS_FILENAMES, AcceptedSource, DispositionCounters, DispositionState, DuplicatePolicy,
     FILE_CONFLICT_DEFAULT_CLUSTER_CAP, FILE_CONFLICT_DEFAULT_GLOBAL_CAP, IssueCapError, KvDocument,
-    ManifestObservation, ParseOptions, RepositoryRead as _, Revision, accepted_stable_ids,
-    apply_issue_cap, count_filed_urls_strict_files, count_filed_urls_union_files,
-    count_inline_triage_occurrences, count_non_security_oos_blocks,
+    ManifestObservation, ParseOptions, RepositoryRead as _, Revision, RunLogLock,
+    accepted_stable_ids, apply_issue_cap, count_filed_urls_strict_files,
+    count_filed_urls_union_files, count_inline_triage_occurrences, count_non_security_oos_blocks,
     count_rejected_oos_markers_from_ndjson, existing_oos_identities, has_unclosed_fence,
     next_oos_number, normalize_oos_block_header, normalize_title, parse_conflict_cap,
     parse_issue_input, plan_file_conflict_deps, python_str, read_universal_newlines,
@@ -151,6 +151,13 @@ pub fn append_failure_log(log: &Path, site: &str, tool: &str, rc: i32, output: &
         entry.push_str(output.trim_end());
         entry.push('\n');
     }
+    let _lock = match RunLogLock::acquire(log) {
+        Ok(lock) => lock,
+        Err(error) => {
+            eprintln!("{site}: the failure of {tool} was not logged: {error}");
+            return;
+        }
+    };
     let existing = read_universal_newlines(log).unwrap_or_default();
     let _written = fs::write(log, existing + &entry);
 }

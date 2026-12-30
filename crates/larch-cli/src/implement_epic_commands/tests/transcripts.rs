@@ -10,14 +10,12 @@ mod transcript_tests {
         PriceArgs, StartRunArgs,
         bindings::{read_binding, set_test_var, write_binding},
         checkpoint::{checkpoint, start_run},
-        looping::prepare,
-        watching::{driver_transcript, find_transcripts, price, project_key},
+        watching::{driver_transcript, find_transcripts, price},
     };
     use larch_core::implement_epic::{bindings::Binding, forge::ForgeKind};
     use std::{
         fs,
         path::{Path, PathBuf},
-        time::{Duration, SystemTime},
     };
 
     const ID: &str = "0b6fd1c2";
@@ -188,12 +186,7 @@ mod transcript_tests {
         let transcript = projects.join("-work").join(format!("{ID}.jsonl"));
         agent(&projects.join("-work").join(ID), "right", "session 1");
         fs::write(&transcript, "").expect("transcript");
-        let cwd = std::env::current_dir().expect("cwd");
-        agent(
-            &projects.join(project_key(&cwd)).join("newer"),
-            "decoy",
-            "session 1",
-        );
+        agent(&projects.join("-other").join("newer"), "decoy", "session 1");
 
         let started = lines(start_run(&StartRunArgs {
             scratch: world.scratch().join("s"),
@@ -223,27 +216,6 @@ mod transcript_tests {
             .expect("read")
             .expect("binding");
         assert_eq!(bound.agents, ["right"]);
-    }
-
-    /// Protocol 1 numbers from the ledger alone.
-    #[test]
-    fn protocol_one_numbers_from_the_ledger_alone() {
-        let world = world(ForgeKind::GitHub);
-        let transcript = world.claude_session(ID);
-        agent(&transcript.with_extension(""), "b", "session 3");
-        let old = world.scratch().join("old");
-        fs::create_dir_all(&old).expect("old");
-        fs::write(old.join("sessions"), "1\n").expect("ledger");
-        let printed = prepare(
-            &old,
-            "o/r#1",
-            None,
-            "steps none",
-            "Session {{session}}.\n",
-            &old,
-        )
-        .expect("prepare");
-        assert_eq!(printed[1], "session 2", "{printed:?}");
     }
 
     fn priced_refusal(world: &World, transcript: &Path) -> String {
@@ -306,14 +278,13 @@ mod transcript_tests {
         let transcript = world.claude_session(ID);
         agent(&transcript.with_extension(""), "s", "session 1");
         world.run.write("protocol", "2\n").expect("protocol");
-        let description = "session 1";
-        let error = find_transcripts(&world.run, None, description).expect_err("unknown");
+        let error = find_transcripts(&world.run, None).expect_err("unknown");
         assert!(error.starts_with("the transcript is unknown"), "{error}");
         write_binding(&binding(&world, "other/epic#9", &transcript)).expect("binding");
-        assert!(find_transcripts(&world.run, None, description).is_err());
+        assert!(find_transcripts(&world.run, None).is_err());
         write_binding(&binding(&world, names(kind).epic, &transcript)).expect("binding");
         assert_eq!(
-            find_transcripts(&world.run, None, description),
+            find_transcripts(&world.run, None),
             Ok(transcript.with_extension(""))
         );
     }
@@ -540,40 +511,5 @@ mod transcript_tests {
             checkpoints(ForgeKind::GitHub),
             checkpoints(ForgeKind::GitLab)
         );
-    }
-
-    #[test]
-    fn protocol_one_keeps_the_newest_directory_rule_and_writes_no_binding() {
-        let kind = ForgeKind::GitHub;
-        let n = names(kind);
-        let world = world(kind);
-        let projects = world.scratch().join("home/.claude/projects");
-        let cwd = std::env::current_dir().expect("cwd");
-        let project = projects.join(project_key(&cwd));
-        agent(&project.join("newer"), "b", "session 1");
-        agent(&project.join("older"), "a", "session 1");
-        let past = SystemTime::now() - Duration::from_secs(3600);
-        fs::File::open(project.join("older/subagents"))
-            .and_then(|dir| dir.set_modified(past))
-            .expect("mtime");
-        assert_eq!(
-            find_transcripts(&world.run, None, "session 1"),
-            Ok(project.join("newer"))
-        );
-
-        let transcript = world.claude_session(ID);
-        agent(&transcript.with_extension(""), "s1", "session 1");
-        let bound = binding(&world, n.epic, &transcript);
-        write_binding(&bound).expect("binding");
-        lines(block_on(checkpoint(
-            world.dyn_forge(),
-            &world.run,
-            Some(&transcript.with_extension("")),
-            false,
-            false,
-        )));
-        assert_eq!(read_binding(KEY, n.epic).expect("read"), Some(bound));
-        let costs = costs_comment(&world, n.epic);
-        assert!(!costs.contains("\ntranscript "), "{costs}");
     }
 }

@@ -237,35 +237,8 @@ mod blocks_tests {
     }
 
     #[test]
-    fn continuations_have_a_fixed_form() {
-        let good = "#### Where the run stands\nx\n#### First\nnone.\n#### Instructions\nnone.\n";
-        assert_eq!(check_continuation(good), Ok(()));
-        assert!(check_continuation(&format!("## Status\n{good}")).is_err());
-        assert!(
-            check_continuation("#### First\n#### Where the run stands\n#### Instructions\n")
-                .is_err()
-        );
-        assert!(
-            check_continuation(&format!("{good}<!-- implement-epic:state:begin -->\n")).is_err()
-        );
-        assert!(check_continuation(&format!("{good}{}", "line\n".repeat(60))).is_err());
-        assert!(check_continuation(&format!("{good}#hashtag\n")).is_ok());
-    }
-
-    #[test]
-    fn checkpoint_and_summary_lines() {
+    fn the_steps_line_counts_each_state() {
         assert_eq!(steps_line(&table()), "steps 4 0 1 0 0 0 2 1");
-        let text = summary(
-            "U",
-            "[EPIC] Fix it",
-            4,
-            &["https://x/o/r".to_owned()],
-            " Done. ",
-        );
-        assert_eq!(
-            text,
-            "FYI: Epic done: U\n[EPIC] Fix it\nChild Issues: 4\nAffected Repos:\nhttps://x/o/r\nSummary: Done.\n"
-        );
     }
 
     #[test]
@@ -287,12 +260,20 @@ mod blocks_tests {
             Err("this epic's records are protocol 9, newer than this larch reads".to_owned())
         );
         let body = "x\n<!-- implement-epic:state:begin -->\nProtocol: 9\n<!-- implement-epic:state:end -->\n";
-        assert!(read_state(body, 1).is_err());
-        assert!(read_state(body, 2).is_err());
-        assert_eq!(read_state("no blocks\n", 2), Ok(None));
+        assert!(read_state(body).is_err());
+        assert_eq!(read_state("no blocks\n"), Ok(None));
         let body = write_block("x\n", "state", Some(&two)).expect("write");
-        let read = read_state(&body, 2).expect("read").expect("state");
-        assert_eq!((read.protocol, read.state), (2, state));
+        assert_eq!(read_state(&body), Ok(Some(state.clone())));
+        assert_eq!(check_protocol(&body), Ok(()));
+        assert_eq!(check_protocol("no blocks\n"), Ok(()));
+        // An old epic's records are refused, never read as this protocol's.
+        for old in [render_state(&state), format!("Protocol: 1\n{two}")] {
+            let body = write_block("x\n", "state", Some(&old)).expect("write");
+            let refused =
+                crate::implement_epic::settings::protocol_1_refused("the epic's state block");
+            assert_eq!(read_state(&body), Err(refused.clone()));
+            assert_eq!(check_protocol(&body), Err(refused));
+        }
     }
 
     #[test]
@@ -307,13 +288,11 @@ mod blocks_tests {
             format!("{b}S\n{e}{e}"),
         ] {
             assert_eq!(check_pairs(&body), Err(broken.to_owned()), "{body}");
-            assert_eq!(read_state(&body, 2), Err(broken.to_owned()), "{body}");
+            assert_eq!(read_state(&body), Err(broken.to_owned()), "{body}");
         }
         let fenced = format!("{b}S\n{e}```text\n{b}{e}{e}```\n");
         assert_eq!(check_pairs(&fenced), Ok(()));
         assert_eq!(check_pairs("nothing\n"), Ok(()));
-        // Protocol 1 keeps today's reading.
-        assert!(read_state(&format!("{b}S\n{b}T\n{e}"), 1).is_ok());
     }
 
     #[test]

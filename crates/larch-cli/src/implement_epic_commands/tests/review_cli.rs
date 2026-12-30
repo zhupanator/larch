@@ -1705,18 +1705,6 @@ pub(super) mod review_cli_tests {
         }
     }
 
-    /// Protocol 1 never calls it.
-    #[test]
-    fn a_protocol_one_run_is_refused() {
-        let setup = setup(ForgeKind::GitHub);
-        let clone = setup.clone();
-        setup.run.write("protocol", "1\n").expect("protocol");
-        let error = setup
-            .call(&setup.args(&clone, "review", "1"))
-            .expect_err("protocol 1");
-        assert!(error.contains("protocol 2's"), "{error}");
-    }
-
     // `review-cli`: a review's answer (#9180).
 
     const CHAT: &str = "62455177-16ee-4324-b2cf-32e9af7a640a";

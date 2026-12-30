@@ -1065,14 +1065,9 @@ mod work_outside_tests {
         command: ImplementEpicCommand,
     }
 
-    /// Acceptance 10: under protocol 1, `brief` refuses a description with
-    /// no step, as version 58 does, and `--work` with it.
+    /// `brief` takes a step, or `--work` in its place.
     #[test]
-    fn protocol_one_briefs_name_a_step() {
-        let setup = setup(ForgeKind::GitHub, 1);
-        let error = steps::brief_at(&setup.brief_args(Some("q6"), "", "review"), Some(ROOT))
-            .expect_err("protocol 1");
-        assert!(error.contains("protocol 2's"), "{error}");
+    fn a_brief_names_a_step_or_work() {
         let parsed = Line::try_parse_from([
             "larch",
             "brief",
@@ -1100,10 +1095,6 @@ mod work_outside_tests {
             ])
             .is_ok()
         );
-        let error = setup
-            .call(&setup.args("codex", 1, 1))
-            .expect_err("protocol 1");
-        assert!(error.contains("protocol 2's"), "{error}");
     }
 
     /// #9785 acceptance 2: a work's calls, `create-chat` included, each get

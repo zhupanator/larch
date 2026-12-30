@@ -1,13 +1,12 @@
 //! The protocol-2 CI wait (#9146) on both fake forges: the gating CI, CI
-//! started once, patient reads, and full SHAs; protocol 1 kept as it was.
+//! started once, patient reads, and full SHAs.
 #[cfg(test)]
 mod gating_tests {
     use super::super::{FakeWorkspace, World, block_on, check, names, rechecked};
     use crate::implement_epic_commands::{
-        CiWaitArgs,
         gating::{How, gated_wait, gated_wait_after},
         land_check::land_check,
-        landing::{CiResult, CiStopKind, ci_wait_for, ci_wait_verb, land, land_given, patient},
+        landing::{CiResult, CiStop, CiStopKind, land, land_given, patient},
         scripted::{reformat_make, reformat_settle},
     };
     use larch_core::implement_epic::{
@@ -40,6 +39,12 @@ mod gating_tests {
         world.forge.add_project(&project);
         world.forge.add_change(&pr, "feature", HEAD);
         (world, pr, project)
+    }
+
+    /// The wait for CI on `pr` at `HEAD`.
+    fn waited_for(world: &World, pr: &str) -> Result<CiResult, CiStop> {
+        let (forge, notes) = (world.dyn_forge(), &mut Vec::new());
+        block_on(gated_wait(forge, &world.pace, pr, HEAD, false, notes))
     }
 
     fn wait(
@@ -554,140 +559,90 @@ mod gating_tests {
     #[test]
     fn a_retry_held_while_its_run_is_going_is_asked_again_and_turns_green() {
         let held = usize::try_from(limits::CI_INFRA_RETRIES).expect("retries");
-        for protocol in [1, 2] {
-            let (world, pr) = held_retries(held, held + 1);
-            let mut notes = Vec::new();
-            let result = if protocol == 2 {
-                block_on(gated_wait(
-                    world.dyn_forge(),
-                    &world.pace,
-                    &pr,
-                    HEAD,
-                    false,
-                    &mut notes,
-                ))
-            } else {
-                block_on(ci_wait_for(
-                    world.dyn_forge(),
-                    &world.pace,
-                    1,
-                    &pr,
-                    HEAD,
-                    false,
-                ))
-            };
-            let result = result.expect("green");
-            assert_eq!(result.verdict, CiVerdict::Green, "protocol {protocol}");
-            assert_eq!(retry_calls(&world), held + 1, "protocol {protocol}");
-            if protocol == 2 {
-                assert_eq!(notes.len(), held, "{notes:?}");
-                assert!(
-                    notes[0].starts_with("retry of build-1 ci/build held until its run finishes"),
-                    "{notes:?}"
-                );
-            }
-        }
+        let (world, pr) = held_retries(held, held + 1);
+        let mut notes = Vec::new();
+        let result = block_on(gated_wait(
+            world.dyn_forge(),
+            &world.pace,
+            &pr,
+            HEAD,
+            false,
+            &mut notes,
+        ));
+        let result = result.expect("green");
+        assert_eq!(result.verdict, CiVerdict::Green);
+        assert_eq!(retry_calls(&world), held + 1);
+        assert_eq!(notes.len(), held, "{notes:?}");
+        assert!(
+            notes[0].starts_with("retry of build-1 ci/build held until its run finishes"),
+            "{notes:?}"
+        );
     }
 
     /// #9756: a gate that failed only with an infrastructure failure does not
     /// stop the retry. The failed job alone is rerun, and the gate with it.
     #[test]
     fn a_gate_beside_an_infrastructure_failure_is_rerun_with_it_and_turns_green() {
-        for protocol in [1, 2] {
-            let (world, pr, project) = world(ForgeKind::GitHub);
-            let mut root = check("deny", Conclusion::Failure);
-            root.infra = Some("action-image".to_owned());
-            let mut gate = check("gate", Conclusion::Failure);
-            gate.infra = Some(larch_core::implement_epic::ci::NEEDS_FAILED.to_owned());
-            world.forge.script_checks(
-                &project,
-                HEAD,
+        let (world, pr, project) = world(ForgeKind::GitHub);
+        let mut root = check("deny", Conclusion::Failure);
+        root.infra = Some("action-image".to_owned());
+        let mut gate = check("gate", Conclusion::Failure);
+        gate.infra = Some(larch_core::implement_epic::ci::NEEDS_FAILED.to_owned());
+        world.forge.script_checks(
+            &project,
+            HEAD,
+            vec![
+                vec![root, gate],
                 vec![
-                    vec![root, gate],
-                    vec![
-                        check("deny", Conclusion::Success),
-                        check("gate", Conclusion::Success),
-                    ],
+                    check("deny", Conclusion::Success),
+                    check("gate", Conclusion::Success),
                 ],
-            );
-            let result = block_on(ci_wait_for(
-                world.dyn_forge(),
-                &world.pace,
-                protocol,
-                &pr,
-                HEAD,
-                false,
-            ))
-            .expect("green");
-            assert_eq!(result.verdict, CiVerdict::Green, "protocol {protocol}");
-            let calls = world.forge.state().calls.clone();
-            let retried: Vec<&String> = calls
-                .iter()
-                .filter(|call| call.starts_with("retry "))
-                .collect();
-            assert_eq!(retried.len(), 1, "{retried:?}");
-            assert!(retried[0].contains("deny-1"), "{retried:?}");
-        }
+            ],
+        );
+        let result = waited_for(&world, &pr).expect("green");
+        assert_eq!(result.verdict, CiVerdict::Green);
+        let calls = world.forge.state().calls.clone();
+        let retried: Vec<&String> = calls
+            .iter()
+            .filter(|call| call.starts_with("retry "))
+            .collect();
+        assert_eq!(retried.len(), 1, "{retried:?}");
+        assert!(retried[0].contains("deny-1"), "{retried:?}");
     }
 
     /// Any other refused retry still ends either wait with the forge's error.
     #[test]
     fn a_retry_refused_otherwise_still_fails_the_wait() {
-        for protocol in [1, 2] {
-            let (world, pr) = held_retries(0, 1);
-            world
-                .forge
-                .script_refusal("retry_job", FailureKind::Denied, "no");
-            let result = block_on(ci_wait_for(
-                world.dyn_forge(),
-                &world.pace,
-                protocol,
-                &pr,
-                HEAD,
-                false,
-            ));
-            assert_eq!(
-                result.err().as_deref(),
-                Some("denied: no"),
-                "protocol {protocol}"
-            );
-            assert_eq!(retry_calls(&world), 1, "protocol {protocol}");
-        }
+        let (world, pr) = held_retries(0, 1);
+        world
+            .forge
+            .script_refusal("retry_job", FailureKind::Denied, "no");
+        let result = waited_for(&world, &pr);
+        assert_eq!(result.err().as_deref(), Some("denied: no"));
+        assert_eq!(retry_calls(&world), 1);
     }
 
     /// #9413: a retry held for the whole wait never turns the wait red: it
-    /// ends at the 2 h limit under both protocols.
+    /// ends at the 2 h limit.
     #[test]
     fn a_retry_held_for_the_whole_wait_ends_at_the_limit_not_red() {
         let polls = limits::CI_LIMIT_SECONDS / limits::CI_POLL_SECONDS;
         let held = usize::try_from(polls).expect("polls") + 10;
-        for protocol in [1, 2] {
-            let (world, pr, project) = world(ForgeKind::GitHub);
-            for _ in 0..held {
-                world.forge.script_refusal(
+        let (world, pr, project) = world(ForgeKind::GitHub);
+        for _ in 0..held {
+            world.forge.script_refusal(
                     "retry_job",
                     FailureKind::StillRunning,
                     "/repos/o/r/actions/jobs/1/rerun returned 403: The workflow run containing this job is already running",
                 );
-            }
-            let mut infra = check("build", Conclusion::Failure);
-            infra.infra = Some("runner_system_failure".to_owned());
-            world.forge.script_checks(&project, HEAD, vec![vec![infra]]);
-            let result = block_on(ci_wait_for(
-                world.dyn_forge(),
-                &world.pace,
-                protocol,
-                &pr,
-                HEAD,
-                false,
-            ));
-            let error = result.expect_err("the limit, not a verdict");
-            assert!(
-                error.contains("did not finish within 7200 s"),
-                "protocol {protocol}: {error}"
-            );
-            assert!(retry_calls(&world) < held, "protocol {protocol}");
         }
+        let mut infra = check("build", Conclusion::Failure);
+        infra.infra = Some("runner_system_failure".to_owned());
+        world.forge.script_checks(&project, HEAD, vec![vec![infra]]);
+        let result = waited_for(&world, &pr);
+        let error = result.expect_err("the limit, not a verdict");
+        assert!(error.contains("did not finish within 7200 s"), "{error}");
+        assert!(retry_calls(&world) < held);
     }
 
     /// The checks, a file that the PR changes, the verdict's lines, and what was read.
@@ -752,99 +707,31 @@ mod gating_tests {
                 &[],
             ),
         ];
-        for protocol in [1, 2] {
-            for (checks, changed, lines, reads) in &cases {
-                let (world, pr, project) = world(ForgeKind::GitHub);
-                let base = BTreeMap::from([("ci/build".to_owned(), 10)]);
-                world.forge.state().durations.insert(project.clone(), base);
-                let diff = Change::from([((*changed).to_owned(), FileChange::default())]);
-                world.forge.state().diffs.insert(HEAD.to_owned(), diff);
-                let (sent, asked) = std::sync::mpsc::channel();
-                for operation in ["base_durations", "diff"] {
-                    let sent = sent.clone();
-                    let hook = CallHook(Box::new(move || sent.send(operation).expect("told")));
-                    let mut state = world.forge.state();
-                    state.before.insert(operation.to_owned(), hook);
-                }
-                world
-                    .forge
-                    .script_checks(&project, HEAD, vec![checks.to_vec()]);
-                let result = block_on(ci_wait_for(
-                    world.dyn_forge(),
-                    &world.pace,
-                    protocol,
-                    &pr,
-                    HEAD,
-                    false,
-                ))
-                .expect("a verdict");
-                let change = block_on(world.dyn_forge().read_change(&pr)).expect("the PR");
-                let said: Vec<_> = result
-                    .lines
-                    .iter()
-                    .map(|line| line.replace(&change.url, "PR"))
-                    .collect();
-                assert_eq!(said, *lines, "protocol {protocol}");
-                assert_eq!(asked.try_iter().collect::<Vec<_>>(), *reads, "{lines:?}");
+        for (checks, changed, lines, reads) in &cases {
+            let (world, pr, project) = world(ForgeKind::GitHub);
+            let base = BTreeMap::from([("ci/build".to_owned(), 10)]);
+            world.forge.state().durations.insert(project.clone(), base);
+            let diff = Change::from([((*changed).to_owned(), FileChange::default())]);
+            world.forge.state().diffs.insert(HEAD.to_owned(), diff);
+            let (sent, asked) = std::sync::mpsc::channel();
+            for operation in ["base_durations", "diff"] {
+                let sent = sent.clone();
+                let hook = CallHook(Box::new(move || sent.send(operation).expect("told")));
+                let mut state = world.forge.state();
+                state.before.insert(operation.to_owned(), hook);
             }
-        }
-    }
-
-    #[test]
-    fn protocol_one_waits_as_version_58_did() {
-        let (world, pr, project) = world(ForgeKind::GitLab);
-        world
-            .forge
-            .state()
-            .requires_checks
-            .insert(project.clone(), false);
-        merged_results(&world, &pr, &project, Some([TIP, HEAD]));
-        let result = block_on(ci_wait_for(
-            world.dyn_forge(),
-            &world.pace,
-            1,
-            &pr,
-            HEAD,
-            false,
-        ));
-        assert_eq!(
-            result.expect("none").lines,
-            ["none - - -"],
-            "protocol 1 reads pipelines by SHA and never sees a merged-results one"
-        );
-
-        let (world, pr, project) = self::world(ForgeKind::GitLab);
-        world.forge.add_change(&pr, "feature", "abcdef1");
-        world.forge.script_checks(
-            &project,
-            "abcdef1",
-            vec![vec![check("build", Conclusion::Success)]],
-        );
-        let result = block_on(ci_wait_for(
-            world.dyn_forge(),
-            &world.pace,
-            1,
-            &pr,
-            "abcdef1",
-            false,
-        ));
-        assert_eq!(result.expect("a short SHA").verdict, CiVerdict::Green);
-
-        for (start, option) in [(true, "--start"), (false, "--ended")] {
-            let refused = ci_wait_verb(&CiWaitArgs {
-                run: world.run.dir.clone(),
-                pr: pr.clone(),
-                head: "abcdef1".to_owned(),
-                start,
-                ended: !start,
-                step: None,
-            });
-            assert_eq!(
-                refused.err(),
-                Some(format!(
-                    "{option} needs a protocol-2 run; this run is protocol 1"
-                ))
-            );
+            world
+                .forge
+                .script_checks(&project, HEAD, vec![checks.to_vec()]);
+            let result = waited_for(&world, &pr).expect("a verdict");
+            let change = block_on(world.dyn_forge().read_change(&pr)).expect("the PR");
+            let said: Vec<_> = result
+                .lines
+                .iter()
+                .map(|line| line.replace(&change.url, "PR"))
+                .collect();
+            assert_eq!(said, *lines);
+            assert_eq!(asked.try_iter().collect::<Vec<_>>(), *reads, "{lines:?}");
         }
     }
 
@@ -1340,22 +1227,6 @@ mod gating_tests {
     }
 
     #[test]
-    fn protocol_one_waits_out_a_conflict_as_before() {
-        let (world, pr, _) = world(ForgeKind::GitHub);
-        reads(&world, &pr, &[Mergeability::Conflict]);
-        let result = block_on(ci_wait_for(
-            world.dyn_forge(),
-            &world.pace,
-            1,
-            &pr,
-            HEAD,
-            false,
-        ));
-        timed_out(result.map_err(String::from));
-        assert_eq!(waited(&world), 7_200);
-    }
-
-    #[test]
     fn a_downstream_note_is_said_once_and_named_at_the_limit() {
         let (world, pr, project) = world(ForgeKind::GitLab);
         merged_results(&world, &pr, &project, Some([TIP, HEAD]));
@@ -1649,12 +1520,7 @@ mod gating_tests {
     /// #10081: the change shows a push some time after its branch took it.
     #[test]
     fn a_head_the_change_shows_late_is_waited_for() {
-        for (kind, protocol) in [
-            (ForgeKind::GitHub, 1),
-            (ForgeKind::GitHub, 2),
-            (ForgeKind::GitLab, 1),
-            (ForgeKind::GitLab, 2),
-        ] {
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
             let late = |tip: &str, reads: usize| {
                 let (world, pr, project) = world(kind);
                 let mut state = world.forge.state();
@@ -1678,20 +1544,19 @@ mod gating_tests {
                     ..FakePipeline::default()
                 };
                 world.forge.set_head_pipeline(&pr, "60", pipeline);
-                let forge = world.dyn_forge();
-                let result = block_on(ci_wait_for(forge, &world.pace, protocol, &pr, HEAD, false));
+                let result = waited_for(&world, &pr);
                 (result, waited(&world))
             };
             let (result, seconds) = late(HEAD, 4);
             assert_eq!(result.expect("green").verdict, CiVerdict::Green);
-            assert_eq!(seconds, 120, "{kind:?} {protocol}");
+            assert_eq!(seconds, 120, "{kind:?}");
             // Its usual limit holds.
             let (result, _) = late(HEAD, 1000);
             timed_out(result.map_err(String::from));
             // The branch itself is at another commit.
             let (result, seconds) = late(MERGE, 1000);
             assert_eq!(result.expect_err("moved").kind, CiStopKind::MovedHead);
-            assert_eq!(seconds, 0, "{kind:?} {protocol}");
+            assert_eq!(seconds, 0, "{kind:?}");
         }
     }
 
@@ -1717,12 +1582,7 @@ mod gating_tests {
     /// #10081: the time CI has to come starts once the change shows the head.
     #[test]
     fn ci_that_registers_after_a_late_head_is_shown_is_waited_for() {
-        for (kind, protocol) in [
-            (ForgeKind::GitHub, 1),
-            (ForgeKind::GitHub, 2),
-            (ForgeKind::GitLab, 1),
-            (ForgeKind::GitLab, 2),
-        ] {
+        for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
             let (world, pr, project) = world(kind);
             let tip = Branch {
                 head: HEAD.to_owned(),
@@ -1734,12 +1594,9 @@ mod gating_tests {
             let late = vec![MERGE.to_owned(); 20];
             state.late_heads.insert(pr.clone(), late);
             drop(state);
-            // Protocol 1 reads the checks of a head shown late too.
-            let unread = if protocol == 1 { 20 } else { 0 };
-            let mut checks = vec![Vec::new(); unread + 1];
-            checks.push(vec![check("ci", Conclusion::Success)]);
+            let checks = vec![Vec::new(), vec![check("ci", Conclusion::Success)]];
             world.forge.script_checks(&project, HEAD, checks);
-            if (kind, protocol) == (ForgeKind::GitLab, 2) {
+            if kind == ForgeKind::GitLab {
                 let pipeline = FakePipeline {
                     change: pr.clone(),
                     project,
@@ -1749,43 +1606,27 @@ mod gating_tests {
                 };
                 registers_after(&world.forge, 20, (pr.clone(), pipeline));
             }
-            let forge = world.dyn_forge();
-            let result = block_on(ci_wait_for(forge, &world.pace, protocol, &pr, HEAD, false));
+            let result = waited_for(&world, &pr);
             assert_eq!(result.expect("green").verdict, CiVerdict::Green);
-            assert_eq!(waited(&world), 630, "{kind:?} {protocol}");
+            assert_eq!(waited(&world), 630, "{kind:?}");
         }
     }
 
     #[test]
     fn a_wait_tells_a_moved_head_from_every_other_stop() {
-        for protocol in [1, 2] {
-            let kind = |set: &dyn Fn(&World, &str)| {
-                let (world, pr, _) = world(ForgeKind::GitHub);
-                set(&world, &pr);
-                block_on(ci_wait_for(
-                    world.dyn_forge(),
-                    &world.pace,
-                    protocol,
-                    &pr,
-                    HEAD,
-                    false,
-                ))
-                .expect_err("no verdict")
-                .kind
-            };
-            let moved = kind(&|world, pr| world.forge.add_change(pr, "feature", MERGE));
-            assert_eq!(moved, CiStopKind::MovedHead, "protocol {protocol}");
-            let closed = kind(&|world, pr| {
-                let mut state = world.forge.state();
-                state.changes.get_mut(pr).expect("change").state = ChangeState::Closed;
-            });
-            assert_eq!(closed, CiStopKind::Closed, "protocol {protocol}");
-            assert_eq!(
-                kind(&|_, _| ()),
-                CiStopKind::TimedOut,
-                "protocol {protocol}"
-            );
-        }
+        let kind = |set: &dyn Fn(&World, &str)| {
+            let (world, pr, _) = world(ForgeKind::GitHub);
+            set(&world, &pr);
+            waited_for(&world, &pr).expect_err("no verdict").kind
+        };
+        let moved = kind(&|world, pr| world.forge.add_change(pr, "feature", MERGE));
+        assert_eq!(moved, CiStopKind::MovedHead);
+        let closed = kind(&|world, pr| {
+            let mut state = world.forge.state();
+            state.changes.get_mut(pr).expect("change").state = ChangeState::Closed;
+        });
+        assert_eq!(closed, CiStopKind::Closed);
+        assert_eq!(kind(&|_, _| ()), CiStopKind::TimedOut);
     }
 
     #[test]

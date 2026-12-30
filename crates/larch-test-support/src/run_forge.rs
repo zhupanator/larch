@@ -412,7 +412,7 @@ pub struct FakeState {
     pub calls: Vec<String>,
     pub next_number: u64,
     /// The head a created change gets on a branch not in `branches`, in place
-    /// of the short `c0ffee1` that version 58's fixtures hold.
+    /// of the short `c0ffee1`.
     pub created_head: Option<String>,
     /// Edits applied one per body write, before its compare.
     pub body_edits: VecDeque<BodyEdit>,
@@ -2158,7 +2158,7 @@ impl RunForge for FakeRunForge {
                 .calls
                 .push(format!("update {change} {head} rebase={may_rebase}"));
             let result = scripted.unwrap_or_else(|| {
-                UpdateResult::Updated(format!("{}e", &head[..head.len().min(6)]))
+                UpdateResult::Updated(format!("{}e", &head[..head.len().saturating_sub(1)]))
             });
             let item = state
                 .changes

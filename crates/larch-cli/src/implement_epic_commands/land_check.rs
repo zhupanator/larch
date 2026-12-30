@@ -36,7 +36,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// Check step `name` landing `prs` at `heads` under protocol 2: one line a PR.
 ///
 /// # Errors
-/// A protocol-1 run, refused `--prs`/`--heads`, or a forge or file error.
+/// Refused `--prs`/`--heads`, or a forge or file error.
 pub async fn land_check(
     forge: &dyn RunForge,
     pace: &Pace,
@@ -46,9 +46,6 @@ pub async fn land_check(
     heads: &[String],
 ) -> Result<Vec<String>, String> {
     let table = run.table()?;
-    if table.protocol != 2 {
-        return Err("--check needs a protocol-2 run; this run is protocol 1".to_owned());
-    }
     let row = table.get(name).ok_or_else(|| format!("no step `{name}`"))?;
     check_given(table.protocol, row.state, &row.mr, prs, heads)?;
     round_inputs::hold_own(forge, run, row, prs).await?;

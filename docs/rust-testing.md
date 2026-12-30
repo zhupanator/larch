@@ -177,8 +177,8 @@ archive by its manifest.
   the first copy; only those with `@WORKSPACE@` are written for each test.
 - `make store-git` writes every archive with the installed `git`, and
   `make check-stored-git` compares them with new ones. CI runs the check in
-  `rust-full-whole-run-git`, for pull requests and after each merge. No test runs
-  either.
+  the first of the `rust-full-other-shards`, for pull requests in full mode and
+  after each merge. No test runs either.
 - `test_data/git/changes/` also holds `answers.txt`: what `git` answered about
   its commits, merge bases, merges and conflicts when it was stored. A test of
   code that asks whether two heads make the same change takes these answers. One
@@ -750,7 +750,7 @@ follows:
   `rust-full-other-shards`. Their cells compile no test program. They fetch the archive
   of their build with a limit of one minute, and once more without a limit if
   that is not enough. The action `rust-test-programs` checks its commit and
-  checksums. Each cell then runs one `--partition hash:N/COUNT` of the archive's
+  checksums. Each cell then runs one `--partition slice:N/COUNT` of the archive's
   tests and uploads its coverage counters. In
   `rust-full-report-programs` the same action joins the three archives, and fails
   when a target of the workspace that has tests is in no archive or in two. That
@@ -769,8 +769,8 @@ follows:
   cells. It runs the single `larch lint all` scan, plugin projection validation
   and the bootstrap integration checks, and uploads its counters and per-rule
   timing artifacts. `rust-full-whole-run-git` makes
-  [the stored answers of git](#stored-answers-of-git-in-a-whole-run) and the
-  stored repositories anew and compares them. It adds nothing to the coverage.
+  [the stored answers of git](#stored-answers-of-git-in-a-whole-run) anew. It
+  adds nothing to the coverage.
   `rust-coverage` requires the counters of each cell and of the policy scan,
   makes one report of them over all test programs, requires lines of every
   crate in it, and applies the 88% line threshold to its `LF`/`LH` totals.
@@ -864,9 +864,11 @@ that of any push run of `CI`. What installed versions do with it:
 
 ### Rust coverage shard count
 
-The tests run in 22 hash partitions: 12 of larch-cli's unit tests, 6 of its
-integration tests and 4 of all other tests. This is a measured tradeoff,
-not a claim that hash partitioning balances test runtime exactly. The shards
+The tests run in 22 parts: 12 of larch-cli's unit tests, 6 of its integration
+tests and 4 of all other tests. nextest deals the tests out in turn, by their
+names, so neighbours of one module, which often cost alike, go to different
+shards. `.config/nextest.toml` names the long tests, which start first in each
+shard. Neither balances the time exactly. The shards
 compile no test program: they run those of the three builds, so one more shard
 costs its setup, not one more build. The policy job runs in parallel with them.
 A resize changes only the matrix of the unit tests, which are about half of the

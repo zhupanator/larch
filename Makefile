@@ -373,8 +373,8 @@ test-record-plan-review-round-timing:
 
 
 
-test-token-vendor-scrapers:
-	$(HARNESS_MARK) --label $@ -- bash scripts/test-token-vendor-scrapers.sh
+test-token-vendor-scrapers: build-larch-cli
+	$(HARNESS_MARK) --label $@ -- env LARCH_BINARY="$(HARNESS_LARCH)" crates/larch-test-support/isolation/no-vendor.sh bash scripts/test-token-vendor-scrapers.sh
 
 test-token-claude-source:
 	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --test integration token_commands::claude_source_
@@ -779,7 +779,7 @@ build-larch-cli:
 
 .PHONY: build-larch-cli
 test-prompt-template-invariants: build-larch-cli
-	$(HARNESS_MARK) --label $@ -- env LARCH_BINARY="$(HARNESS_LARCH)" bash scripts/test-prompt-template-invariants.sh
+	$(HARNESS_MARK) --label $@ -- env LARCH_BINARY="$(HARNESS_LARCH)" crates/larch-test-support/isolation/no-vendor.sh bash scripts/test-prompt-template-invariants.sh
 
 
 test-collect-findings:
@@ -888,7 +888,7 @@ test-no-grouped-reuse-guard:
 	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --test integration waterfall_commands::dispatcher_carries_no_grouped_reuse_machinery
 
 test-external-tool-registry: build-larch-cli
-	$(HARNESS_MARK) --label $@ -- env LARCH_BINARY="$(HARNESS_LARCH)" bash scripts/test-external-tool-registry.sh
+	$(HARNESS_MARK) --label $@ -- env LARCH_BINARY="$(HARNESS_LARCH)" crates/larch-test-support/isolation/no-vendor.sh bash scripts/test-external-tool-registry.sh
 
 test-launch-claude-subprocess:
 	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --test integration -- claude_commands::subprocess_

@@ -843,8 +843,7 @@ nothing and runs all of them, in the same shards, to show a fault of
 
 - No merge and no check waits for it.
 - By the rule of this repository, a red one makes `main` red until a later one is
-  green. No program checks that yet: `larch ci main-health` reads `CI` alone, so
-  look at both runs.
+  green. `larch ci main-health` and `larch red-main` read both workflows.
 - Each commit has a run of its own, and the next merge cancels none.
 - A shard with failed tests uploads `failed-tests-<shard>` here too.
 - To see that it finds a fault, start it by hand on a branch that has one.

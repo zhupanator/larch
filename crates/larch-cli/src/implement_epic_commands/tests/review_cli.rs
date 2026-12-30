@@ -7529,9 +7529,9 @@ pub(super) mod review_cli_tests {
         ["-----BEGIN ", "-----END "].map(|side| format!("{side}RSA PRIVATE KEY-----"))
     }
 
-    /// #10119: an answer that names a private key's BEGIN mark in prose, or
-    /// holds a key, whole or cut off, is refused by its line, and nothing of it
-    /// is kept, posted, printed or told its reviewer, whatever its form.
+    /// #10119: an answer that holds a private key, whole or cut off, is refused
+    /// by its line, and nothing of it is kept, posted, printed or told its
+    /// reviewer. larch-core's tests hold a mark within a line.
     #[test]
     fn an_answer_with_a_key_mark_is_refused_before_all_else() {
         const FILE: &str = "findings-1-codex.md";

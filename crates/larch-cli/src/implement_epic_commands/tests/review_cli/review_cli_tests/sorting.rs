@@ -1066,6 +1066,7 @@ mod sorting_tests {
             let clones = [setup.clone(), setup.clone()];
             let mut round = setup.prepared(Some(&format!("{line}result: none\n")), None);
             round.calls.truncate(1);
+            round.inputs.panel.push("fable".to_owned());
             setup.prepare(&round, false);
             assert!(read(&setup.dir(), "findings-1-codex.md").contains(line));
             if in_table {
@@ -2040,7 +2041,12 @@ mod sorting_tests {
     /// record comes first.
     #[test]
     fn a_failed_call_never_takes_a_lost_ones_hold() {
-        for (held_part, other, number) in [("sonnet", "codex", 1), ("codex", "sonnet", 2)] {
+        for (failed, lost, held_part) in [
+            ("1-1-1", "9-1-1", "sonnet"),
+            ("9-1-1", "1-1-1", "sonnet"),
+            ("1-1-1", "9-1-1", "codex"),
+            ("9-1-1", "1-1-1", "codex"),
+        ] {
             let setup = setup(ForgeKind::GitHub);
             let clones = [setup.clone(), setup.clone()];
             let calls = [
@@ -2049,42 +2055,44 @@ mod sorting_tests {
             ];
             let args = check_of(&setup, &calls);
             let launched = Arc::new(tokio::sync::Notify::new());
+            let (other, number) = if held_part == "sonnet" {
+                ("codex", 1)
+            } else {
+                ("sonnet", 2)
+            };
             setup.claude_steps(&[hangs(&launched), reviews(&settles(&setup, number))]);
             cut_panel(&setup, &args, &launched);
             let dir = setup.dir();
-            let of_calls = || {
-                let mut names = listed(&dir);
-                names.retain(|name| {
-                    name.starts_with(".cli-call-") || name.starts_with(".cli-lost-")
-                });
-                names
-            };
-            let records = of_calls();
+            let mut records = listed(&dir);
+            records.retain(|name| name.starts_with(".cli-call-"));
             assert_eq!(records.len(), 1, "{records:?}");
             let record = read(&dir, &records[0]);
             let row = record.lines().nth(1).expect("a row");
+            fs::remove_file(dir.join(&records[0])).expect("the record");
             let ended = row.replace("\tlost\t", "\tfailed\t");
+            for (name, text) in [
+                (
+                    failed,
+                    format!("ended\n{ended}\nassignment 0123456789ab for {other}\n"),
+                ),
+                (
+                    lost,
+                    format!("open\n{row}\nassignment 0123456789ab for {held_part}\n"),
+                ),
+            ] {
+                setup.step_file(&format!(".cli-call-{name}"), &text);
+            }
             setup.step_file("cli-usage.tsv", &format!("{USAGE_HEADER}\n"));
             let mode = fs::Permissions::from_mode(0o444);
             fs::set_permissions(dir.join("cli-usage.tsv"), mode).expect("read-only");
-            for (failed, lost) in [("1-1-1", "9-1-1"), ("9-1-1", "1-1-1")] {
-                for name in of_calls() {
-                    fs::remove_file(dir.join(name)).expect("removed");
-                }
-                let of = |part| format!("assignment 0123456789ab for {part}\n");
-                let text = format!("ended\n{ended}\n{}", of(other));
-                setup.step_file(&format!(".cli-call-{failed}"), &text);
-                let text = format!("open\n{row}\n{}", of(held_part));
-                setup.step_file(&format!(".cli-call-{lost}"), &text);
-                for _ in 0..2 {
-                    let held = panel(&setup, &args);
-                    let lines = held_lines(&held);
-                    assert_eq!(lines.len(), 1, "{lines:?}");
-                    let start = format!("uncertain {held_part} attempt 1 of ");
-                    assert!(lines[0].starts_with(&start), "{failed}: {lines:?}");
-                }
+            for _ in 0..2 {
+                let held = panel(&setup, &args);
+                let lines = held_lines(&held);
+                assert_eq!(lines.len(), 1, "{lines:?}");
+                let start = format!("uncertain {held_part} attempt 1 of ");
+                assert!(lines[0].starts_with(&start), "{failed}: {lines:?}");
             }
-            assert_eq!(setup.claude_calls().len(), 2, "{held_part}");
+            assert_eq!(setup.claude_calls().len(), 2, "{failed}: {held_part}");
         }
     }
 

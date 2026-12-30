@@ -71,7 +71,19 @@ fn dispatch(arguments: &[String]) -> Result<(), String> {
     match verb.as_str() {
         "start" => start(&machine, &root, &Options::parse(rest)?)?,
         "wait" => println!("{}", wait(&machine, &root, tests_of(rest)?)?),
-        "quick" => quick::run(&machine, &root, memory_limit_kib()?, tests_of(rest)?)?,
+        "quick" => {
+            let options = Options::parse(rest)?;
+            let class = options.of_quick()?;
+            let queue = open_queue()?;
+            quick::run(
+                &machine,
+                &root,
+                &queue,
+                memory_limit_kib()?,
+                options.tests,
+                class,
+            )?;
+        }
         "heavy" => heavy(rest)?,
         "heavy-worker" => heavy_worker(&root, rest)?,
         "tools" => tools::install(&machine, &tools::directory()?, &root)?,
@@ -207,18 +219,37 @@ impl Options {
         }
     }
 
+    /// The class of a quick run, which takes no other options.
+    fn of_quick(&self) -> Result<Class, String> {
+        let known = Self {
+            tests: self.tests,
+            repair: self.repair,
+            asap: self.asap,
+            ..Self::default()
+        };
+        if *self != known {
+            return Err(
+                "usage: larch-validate quick [--tests mac|all] [--repair] [--asap]".to_owned(),
+            );
+        }
+        Ok(match self.class() {
+            Class::Validation => Class::Quick,
+            urgent => urgent,
+        })
+    }
+
     /// The pull request to check after a pass. Only all tests answer for one.
     fn answered(&self) -> Option<u64> {
         self.pr.filter(|_| self.tests == Tests::All)
     }
 }
 
-/// What `quick` is to run, and `wait` to wait for.
+/// What `wait` is to wait for.
 fn tests_of(arguments: &[String]) -> Result<Tests, String> {
     match arguments {
         [] => Ok(Tests::default()),
         [option, name] if option == "--tests" => Tests::named(name),
-        _ => Err("usage: larch-validate quick|wait [--tests mac|all]".to_owned()),
+        _ => Err("usage: larch-validate wait [--tests mac|all]".to_owned()),
     }
 }
 
@@ -555,6 +586,12 @@ mod tests {
             let words: Vec<String> = words.split_whitespace().map(ToOwned::to_owned).collect();
             let options = Options::parse(&words).expect("options");
             assert_eq!(options.class(), class, "{words:?}");
+            let quick = match class {
+                Class::Validation => Ok(Class::Quick),
+                _ if options.measure => Err(()),
+                urgent => Ok(urgent),
+            };
+            assert_eq!(options.of_quick().map_err(drop), quick, "{words:?}");
         }
     }
 

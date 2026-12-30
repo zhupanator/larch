@@ -46,10 +46,9 @@ others; Apple has not confirmed it (#10207).
 The limits stand in `crates/larch-validate/src/fsevents.rs`. They are guesses
 until the cost of our runs is measured.
 
-`make validate` and `make validate-quick` don't go through it. A validation has a
-place in the queue and a memory guard of its own. A quick one has the guard, but
-no place in the queue, so it can run beside a heavy run. Never put `make validate-wait`
-into `RUN`: the validation would wait for the run, and the run for it.
+`make validate` and `make validate-quick` don't go through it. Both have a place in
+the same queue and a memory guard of their own. Never put `make validate-quick` or
+`make validate-wait` into `RUN`: they would wait for the run, and the run for them.
 
 ## Rules
 

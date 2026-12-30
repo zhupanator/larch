@@ -149,6 +149,7 @@ pub fn run(
         say: &|_| last.set(host.now()),
         programs: &|_| Err("a heavy run lists no test programs".to_owned().into()),
         places: 0,
+        has_turn: &|| Ok(true),
         goes_on: &|_| {
             stopped_late.set(over(host.now()));
             wanted() && !stopped_late.get()

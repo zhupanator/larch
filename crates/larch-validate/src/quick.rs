@@ -1,9 +1,11 @@
 //! `make validate-quick`: at the same time the linters on the changed files, and
 //! Clippy and the build of the tests of what a change affects; then these tests.
-//! It gives no receipt.
+//! It gives no receipt. What compiles waits for a turn in the queue of the Mac, which
+//! up to four quick runs share.
 
+use std::cell::RefCell;
 use std::collections::BTreeSet;
-use std::fs;
+use std::fs::{self, File};
 use std::path::Path;
 
 use crate::checks::{self, Places};
@@ -11,8 +13,8 @@ use crate::children;
 use crate::git::Git;
 use crate::host::{Host, Step};
 use crate::pins::TEST_THREADS;
-use crate::queue::try_lock;
-use crate::run::{End, Report, Run};
+use crate::queue::{Class, Queue, Request, Turn, try_lock, write_whole};
+use crate::run::{End, Failure, Report, Run, TURN};
 use crate::sets::{Mark, Tests, left_out, skipping};
 
 /// The list of the test sets. A test of this package checks the names in it.
@@ -107,11 +109,92 @@ fn packages(root: &Path) -> Result<Vec<(String, Vec<String>)>, String> {
     Ok(packages)
 }
 
+/// How often the queue is looked at, and how often a waiting run says that it waits.
+const LOOK_S: u64 = 2;
+const SAYS_S: u64 = 60;
+
+/// The place of a quick run in the queue. It ends with this process, however that ends.
+struct Place<'a> {
+    host: &'a dyn Host,
+    queue: &'a Queue,
+    request: Request,
+    _alive: File,
+    waits: RefCell<Waits>,
+}
+
+/// What a waiting run has done so far.
+struct Waits {
+    since: u64,
+    look_at: u64,
+    say_at: u64,
+    told: String,
+}
+
+impl<'a> Place<'a> {
+    fn ask(host: &'a dyn Host, queue: &'a Queue, class: Class) -> Result<Self, String> {
+        let _adding = queue.lock()?;
+        let since = host.now();
+        let name = format!("quick-{}", std::process::id());
+        let (request, alive) = queue.add(&name, class, since)?;
+        write_whole(&request.path("quick"), "")?;
+        Ok(Self {
+            host,
+            queue,
+            request,
+            _alive: alive,
+            waits: RefCell::new(Waits {
+                since,
+                look_at: 0,
+                say_at: 0,
+                told: String::new(),
+            }),
+        })
+    }
+
+    /// Whether its turn has come. It says what it waits for.
+    fn has_turn(&self) -> Result<bool, String> {
+        let mut waits = self.waits.borrow_mut();
+        let now = self.host.now();
+        if now < waits.look_at {
+            return Ok(false);
+        }
+        waits.look_at = now + LOOK_S;
+        match self.queue.turn(&self.request, now)? {
+            Turn::Begun(_) => {
+                if !waits.told.is_empty() {
+                    let waited = now.saturating_sub(waits.since);
+                    println!("its turn has come after {waited} s");
+                }
+                return Ok(true);
+            }
+            Turn::Ended => {
+                let status = self.request.status().unwrap_or_default();
+                return Err(format!("it got no turn: {}", status.trim_end()));
+            }
+            Turn::Left(dead) => {
+                for one in dead {
+                    children::stop(self.host, &one.directory)?;
+                }
+            }
+            Turn::Waits(words) => {
+                if words != waits.told || now >= waits.say_at {
+                    println!("{words}");
+                    waits.told = words;
+                    waits.say_at = now + SAYS_S;
+                }
+            }
+        }
+        Ok(false)
+    }
+}
+
 pub fn run(
     host: &dyn Host,
     root: &Path,
+    queue: &Queue,
     memory_limit_kib: u64,
     tests: Tests,
+    class: Class,
 ) -> Result<(), String> {
     let git = Git::new(host, root);
     let changed = git.changed()?;
@@ -140,6 +223,13 @@ pub fn run(
     };
     // What a quick run that was killed has left would hold the build directory.
     children::stop(host, &directory)?;
+    // What a killed run leaves is on record at its place in the queue, and is stopped
+    // before anything else begins.
+    let place = if affected.is_empty() {
+        None
+    } else {
+        Some(Place::ask(host, queue, class)?)
+    };
     let places = Places {
         root,
         request: &directory,
@@ -166,13 +256,16 @@ pub fn run(
     }
     let run = Run {
         host,
-        directory: &directory,
+        directory: place
+            .as_ref()
+            .map_or(&directory, |one| &one.request.directory),
         logs: directory.clone(),
         memory_limit_kib,
         say: &|line| println!("{line}"),
         programs: &|_| Err("no step here lists test programs".to_owned().into()),
         places: TEST_THREADS,
         goes_on: &|_| true,
+        has_turn: &|| place.as_ref().map_or(Ok(true), Place::has_turn),
     };
     println!("logs: {}", directory.display());
     let Report {
@@ -180,6 +273,30 @@ pub fn run(
         end,
         left,
     } = run.all(&steps);
+    // Without a result the next one waits for this process to end, and then stops
+    // what is left.
+    if let Some(place) = &place
+        && left.is_none()
+    {
+        place.request.end("a quick run ended\n")?;
+    }
+    let why = wrong(&failures, end, left);
+    if !why.is_empty() {
+        return Err(why.join("\n\n"));
+    }
+    let ran = if affected.is_empty() {
+        "ran no tests".to_owned()
+    } else {
+        let log = fs::read(directory.join("tests.log")).unwrap_or_default();
+        counted(&String::from_utf8_lossy(&log))
+            .unwrap_or_else(|| "how many tests ran is not known".to_owned())
+    };
+    println!("PASS: {ran}. This is no full validation and gives no receipt; run `make validate`");
+    Ok(())
+}
+
+/// All that kept a run from passing.
+fn wrong(failures: &[Failure], end: Option<End>, left: Option<String>) -> Vec<String> {
     let mut why: Vec<String> = failures
         .iter()
         .map(|one| {
@@ -195,18 +312,7 @@ pub fn run(
         End::Trouble(why) => why,
     }));
     why.extend(left);
-    if !why.is_empty() {
-        return Err(why.join("\n\n"));
-    }
-    let ran = if affected.is_empty() {
-        "ran no tests".to_owned()
-    } else {
-        let log = fs::read(directory.join("tests.log")).unwrap_or_default();
-        counted(&String::from_utf8_lossy(&log))
-            .unwrap_or_else(|| "how many tests ran is not known".to_owned())
-    };
-    println!("PASS: {ran}. This is no full validation and gives no receipt; run `make validate`");
-    Ok(())
+    why
 }
 
 /// Whether the test is one of the package.
@@ -303,8 +409,9 @@ fn compiled(root: &Path, affected: &BTreeSet<String>, left_out: &[Mark]) -> [Ste
                 "warnings",
             ],
         )
-        .with_env(&[("CARGO_TARGET_DIR".to_owned(), clippy)]),
-        step("build", "test", &["--all-features", "--locked", "--no-run"]),
+        .with_env(&[("CARGO_TARGET_DIR".to_owned(), clippy)])
+        .after(&[TURN]),
+        step("build", "test", &["--all-features", "--locked", "--no-run"]).after(&[TURN]),
         step(
             "tests",
             "test",
@@ -331,6 +438,63 @@ fn compiled(root: &Path, affected: &BTreeSet<String>, left_out: &[Mark]) -> [Ste
 mod tests {
     use super::*;
     use crate::fake::{FakeHost, Home};
+
+    fn queue(root: &Path) -> Queue {
+        Queue::open(root.join("state")).expect("queue")
+    }
+
+    fn go(host: &FakeHost, root: &Path) -> Result<(), String> {
+        run(host, root, &queue(root), 1, Tests::Mac, Class::Quick)
+    }
+
+    /// A clone in which larch-a is changed.
+    fn changed() -> (Home, FakeHost) {
+        let root = Home::new(tempfile::tempdir().expect("root"));
+        let directory = root.path().join("crates/larch-a");
+        fs::create_dir_all(&directory).expect("directory");
+        fs::write(directory.join("Cargo.toml"), "").expect("manifest");
+        let host = FakeHost::default();
+        host.answers(|line| {
+            let is_diff = line.starts_with("git diff");
+            is_diff.then(|| (Some(0), "crates/larch-a/src/lib.rs\n".to_owned()))
+        });
+        (root, host)
+    }
+
+    #[test]
+    fn what_compiles_waits_for_its_turn_and_the_linters_do_not() {
+        let (root, host) = changed();
+        let queue = queue(root.path());
+        let (validation, _alive) = queue.add("x", Class::Validation, 0).expect("request");
+        assert!(matches!(queue.turn(&validation, 0), Ok(Turn::Begun(_))));
+        host.lasting.replace(vec![("validate-linters", 9)]);
+        host.appears.replace(Some((50, validation.path("status"))));
+        assert_eq!(go(&host, root.path()), Ok(()));
+        assert!((50..60).contains(&host.clock.get()), "{}", host.clock.get());
+        assert!(host.was_asked("cargo clippy"));
+        let requests = queue.requests().expect("requests");
+        assert!(requests[1].status().is_some(), "it has left the queue");
+    }
+
+    #[test]
+    fn a_failed_linter_gives_the_place_in_the_queue_up_at_once() {
+        let (root, host) = changed();
+        let queue = queue(root.path());
+        let (validation, _alive) = queue.add("x", Class::Validation, 0).expect("request");
+        assert!(matches!(queue.turn(&validation, 0), Ok(Turn::Begun(_))));
+        let before = host.take_answer();
+        host.answers(move |line| {
+            if line.contains("validate-linters") {
+                return Some((Some(2), "FAIL one".to_owned()));
+            }
+            before(line)
+        });
+        let why = go(&host, root.path()).expect_err("a failure");
+        assert!(why.starts_with("linters failed"), "{why}");
+        assert!(host.clock.get() < 9 && !host.was_asked("cargo clippy"));
+        let requests = queue.requests().expect("requests");
+        assert!(requests[1].status().is_some(), "it has left the queue");
+    }
 
     /// The affected packages, and the files that affect none.
     fn names(changed: &[&str]) -> (Vec<String>, Vec<String>) {
@@ -398,7 +562,7 @@ mod tests {
             };
             Some((Some(0), text.to_owned()))
         });
-        run(&host, root.path(), 1, Tests::Mac).expect("a pass");
+        go(&host, root.path()).expect("a pass");
         assert!(host.was_asked("cargo test --package larch-a --all-features --locked --no-run"));
         assert!(
             host.was_asked("cargo test --package larch-a --all-features --locked --no-fail-fast")
@@ -480,7 +644,7 @@ mod tests {
         let [clippy, build, tests] = compiled(Path::new("/clone"), &affected, &[mark]);
         assert!(tests.argv.join(" ").ends_with("--exact --skip a::b"));
         assert_eq!((&clippy, &build), (&steps[0], &steps[1]));
-        assert!(steps[..2].iter().all(|step| step.needs.is_empty()));
+        assert!(steps[..2].iter().all(|step| step.needs == [TURN]));
     }
 
     #[test]
@@ -492,14 +656,14 @@ mod tests {
         let first = try_lock(&directory.join("lock")).expect("a lock");
         assert!(first.is_some());
         let host = FakeHost::default();
-        let why = run(&host, root.path(), 1, Tests::Mac).expect_err("the first still runs");
+        let why = go(&host, root.path()).expect_err("the first still runs");
         assert!(
             why.starts_with("another `make validate-quick` runs"),
             "{why}"
         );
         assert!(!host.was_asked("validate-linters"));
         drop(first);
-        assert_eq!(run(&host, root.path(), 1, Tests::Mac), Ok(()));
+        assert_eq!(go(&host, root.path()), Ok(()));
     }
 
     #[test]
@@ -521,7 +685,7 @@ mod tests {
         });
         let compiled = vec![("cargo clippy", 60), ("--no-run", 60)];
         host.lasting.replace(compiled);
-        let why = run(&host, root.path(), 1, Tests::Mac).expect_err("a failure");
+        let why = go(&host, root.path()).expect_err("a failure");
         assert!(why.starts_with("linters failed\nFAIL one\n"), "{why}");
         assert!(why.ends_with("more\nFAIL two"), "{why}");
         assert_eq!(host.signalled().len(), 2);
@@ -540,7 +704,7 @@ mod tests {
                 _ if line.starts_with("git grep") => Some((code, String::new())),
                 _ => None,
             });
-            run(&host, root.path(), 1, Tests::Mac)
+            go(&host, root.path())
         };
         assert_eq!(search(Some(1)), Ok(()));
         for code in [None, Some(2), Some(128)] {

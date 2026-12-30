@@ -10,7 +10,7 @@ larch versions don't know it. The driver is `crates/larch-validate`.
 | Command | What it does |
 |---|---|
 | `make validate-tools` | Installs the pinned tools. Needed once, and again when a pin changes. |
-| `make validate-quick` | For use while working. Runs the linters on the changed files, and at the same time Clippy and the build of the tests of the affected packages. These tests start once they are built, beside Clippy. A failed linter ends the rest. When it passes, its last line says how many unit and integration tests ran. One at a time in a clone. Gives no receipt. |
+| `make validate-quick` | For use while working. Runs the linters on the changed files, and at the same time Clippy and the build of the tests of the affected packages. These tests start once they are built, beside Clippy. A failed linter ends the rest. When it passes, its last line says how many unit and integration tests ran. One at a time in a clone. Before it compiles it waits for its [turn](#one-at-a-time). Gives no receipt. |
 | `make validate` | Starts the full validation of `HEAD` in the background, or joins an equal one, and returns. |
 | `make validate TESTS=all PR=<number>` | The same with all tests, and starts the receipt check of that pull request once the code passed. A failure is told only by `make validate-wait TESTS=all`. With fewer tests it starts no check. |
 | `make validate-wait` | Waits at most 150 s and says `WAIT`, `PASS` or `FAIL`. Call it again on `WAIT`. The first test that fails ends one wait at once: `WAIT ... failed already: <test>`. |
@@ -291,25 +291,40 @@ ends it at once. Until it can fetch `main`, it tries again every 30 s.
 
 ## One at a time
 
-All clones on the machine share one queue in `~/.cache/larch-validate/`. The
-lowest class goes first, and within a class the order asked:
+All clones on the machine share one queue in `~/.cache/larch-validate/`, for
+validations, quick runs and heavy runs. The lowest class goes first, and within a
+class the order asked:
 
 | Class | Asked with | For whom |
 |---|---|---|
 | 1 | `make validate REPAIR=1` | The repair of a red `main`, and nothing else. |
 | 2 | `make heavy CLEAN=1 ...` | A clean-up, which is stopped after about 60 s. See [Heavy runs](heavy-runs.md). |
 | 3 | `make validate ASAP=1` | Only what the operator asks to have early. |
-| 4 | `make validate` | Every other validation. |
-| 5 | `make heavy ...`, `make validate ARGS=--measure` | Heavy runs and measurements. |
+| 4 | `make validate-quick` | Every quick run that has something to compile. |
+| 5 | `make validate` | Every other validation. |
+| 6 | `make heavy ...`, `make validate ARGS=--measure` | Heavy runs and measurements. |
 
+- `REPAIR=1` and `ASAP=1` also go with `make validate-quick`.
+- Up to 4 quick runs share a turn. Nothing else runs beside them. Four at once took
+  about 190 s, and one after the other 312 s.
 - `REPAIR=1` wins over `ASAP=1`. Mark nothing as urgent on your own judgment: once
   everything is, the classes are worth nothing.
 - What has begun is never broken off for a more urgent request.
-- After 30 minutes of waiting, class 5 counts as class 4. Classes 1 to 3 can still
-  pass it.
+- After 10 minutes of waiting a validation counts as class 4, and after 30 minutes
+  a heavy run or measurement does. So no quick run or validation that is asked later
+  goes before it. Classes 1 to 3 still can.
 - `make validate-wait` says the class of the request and of all that stand before it.
 - A request of a larch-validate from before the classes is passed by nobody, and
   passes nobody. So never do two run at once.
+- The quick run of a clone from before quick runs had turns knows no queue. It runs
+  beside whatever has begun, and slows it. Merge `main` into such a branch.
+
+`make validate-quick` stays in the foreground. Its linters run while it waits, and a
+failed one ends it, so that it leaves the queue. It says `waiting for its turn as a
+quick run, 2 before it: ...` when that changes and once a minute, and `its turn has
+come after 95 s` before it compiles. A caller with a time limit counts from there. An
+ended or killed quick run has left the queue at once. Never start one inside `RUN` of
+`make heavy`: each would wait for the other.
 
 Equal requests are joined: the same commit, remote, contract, tests and number of
 threads. While it waits, the joined one gets the more urgent class of the two.

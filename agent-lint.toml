@@ -660,6 +660,7 @@ conditional-sources = [
   "skills/design/references/decompose-panel.md",
   "skills/design/references/dialectic-clarifier.md",
   "skills/design/references/validator-failure.md",
+  "skills/shared/red-main.md",
 ]
 # Issue #9013 replaces wrapper basenames with explicit verified-entrypoint and
 # PID-keyed session invocations. These values match the reviewed v4.0.2 report.

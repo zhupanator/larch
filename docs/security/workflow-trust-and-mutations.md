@@ -1036,7 +1036,8 @@ nothing` on the default branch. When the newest result of one is red, one sessio
 claims the repair. The claim
 is the message of a commit under the ref `refs/larch-repair/v1`. GitHub changes
 the ref only if it still points where the writer read it, so of two sessions one
-wins. `/implement` runs the command before anything else, except in a fork. The
+wins. `/implement` and
+`/design` run the command before anything else, `/implement` not in a fork. The
 person who starts a run gives it the right to merge with `--merge`, and no text
 of an issue or a plan does.
 

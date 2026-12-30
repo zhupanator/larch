@@ -90,6 +90,16 @@ Consolidated NEVER rules from the steps below. Each gives WHY; step-local mentio
 
 Print: `> **🔶 /design 0: setup**`
 
+### Red default branch
+
+Run this first of all, before Step 0a:
+
+```bash
+LARCH_CLAUDE_PID="$PPID" "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" red-main enter --skill design
+```
+
+On `RED_MAIN=mine`, **MANDATORY: READ ENTIRE FILE**: `${CLAUDE_PLUGIN_ROOT}/skills/shared/red-main.md`, and repair the default branch before Step 0a. `/design` never merges, so never add `--may-merge`: the repair ends as a finished pull request, and you tell the operator so. On `claimed`, `retrying` or `refused`, say in one line that the default branch is red, with `RED_MAIN_ISSUES`, and go on. Otherwise just go on.
+
 ### 0-pre: Public argv validation (before session setup)
 
 **When**: immediately before Step 0a. No `session setup`, `DESIGN_TMPDIR`, or Final summary block on this path.

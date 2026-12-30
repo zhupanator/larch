@@ -588,7 +588,7 @@ pub fn plan_rows(
             });
             PlanRow {
                 step: step.name.clone(),
-                status: plan_status(step.state).to_owned(),
+                status: super::unreviewed::plan_status(step, plan_status(step.state)),
                 issue: step.issue.clone().unwrap_or_else(|| "-".to_owned()),
                 blocked_by: if step.blocked_by.is_empty() {
                     "-".to_owned()

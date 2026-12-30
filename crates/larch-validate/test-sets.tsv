@@ -648,6 +648,7 @@ larch-cli/larch_cli	implement_epic_commands::tests::whole_run::baseline::baselin
 larch-cli/larch_cli	implement_epic_commands::tests::whole_run::baseline::baseline_tests::review_first_changes_the_listed_calls_of_a_finding_on_both_forges	github	2.04 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::whole_run::baseline::baseline_tests::review_first_changes_the_listed_calls_of_an_interrupted_review_on_both_forges	github	1.82 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::whole_run::coverage::scenarios::a_run_needs_codex_or_sonnet_and_goes_on_with_one	github	0.27 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::whole_run::coverage::scenarios::a_step_merged_by_hand_ends_on_the_operators_word	github	6283 opens and 1390 file changes
 larch-cli/larch_cli	implement_epic_commands::tests::whole_run::coverage::scenarios::a_transferred_step_goes_to_a_new_owner_at_its_triage	github	19963 opens and 3256 file changes
 larch-cli/larch_cli	implement_epic_commands::tests::whole_run::coverage::scenarios::a_version_58_loop_crosses_the_switch_into_a_new_protocol_2_loop	github	4.07 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::whole_run::coverage::scenarios::a_version_58_session_drains_and_its_loop_is_refused_and_ended	github	0.74 s of processor time

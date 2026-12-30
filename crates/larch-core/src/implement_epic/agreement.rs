@@ -33,7 +33,7 @@ pub const RECHECK_FILE: &str = "reformat-recheck.txt";
 /// owes: none, or all a recheck found beyond the formatters of the step's one
 /// PR, at the head and from the base the round read. Neither a note nor the
 /// caller's list shows that, and nothing shows it of another head.
-fn whole(step: &Step<'_>, record: Option<&Inputs>) -> bool {
+pub(super) fn whole(step: &Step<'_>, record: Option<&Inputs>) -> bool {
     let Some(record) = record.filter(|record| !record.paths.is_empty()) else {
         return true;
     };

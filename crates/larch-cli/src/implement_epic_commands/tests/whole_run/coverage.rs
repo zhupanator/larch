@@ -6,6 +6,7 @@ use super::{
     body_cap::body_cap,
     children::children,
     harness::{Harness, plugin_root},
+    merged_by_hand::merged_by_hand,
     migrated::{finished, live},
     plan_to_done::plan_to_done,
     protocol_one::drains,
@@ -82,6 +83,8 @@ scenarios! {
         "j. a move to a patched copy", scenario_j;
     a_transferred_step_goes_to_a_new_owner_at_its_triage:
         "a transferred step", transferred;
+    a_step_merged_by_hand_ends_on_the_operators_word:
+        "merged by hand", merged_by_hand;
     child_issues_follow_the_operators_word:
         "child issues", children;
     the_worst_case_folds_on_github_and_fits_on_gitlab:

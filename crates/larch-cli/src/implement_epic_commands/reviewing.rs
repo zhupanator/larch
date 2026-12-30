@@ -20,7 +20,7 @@ use larch_core::implement_epic::{
     forge::{ChangeRequest, ChangeState, RunForge},
     inputs::drop_strays,
     read_evidence,
-    reviewed::{self, Resolution, Verdict},
+    reviewed::{self, LastReading, Resolution, Verdict},
     rounds,
     table::{Step, StepKind, StepState},
 };
@@ -149,6 +149,26 @@ pub(super) fn local(
         heads,
         migrated(run, step),
     )))
+}
+
+/// What the files of the issue step `step` show of its last reading (#10275):
+/// no verdict.
+///
+/// # Errors
+/// As [`local`].
+pub(super) fn last_reading(run: &Run, step: &Step) -> Result<LastReading, String> {
+    let dir = run.step_dir(&step.name)?;
+    let (files, usage, recheck, _) = inputs(step, &dir)?;
+    let judged = judged(
+        step,
+        &files,
+        (usage.as_deref(), recheck.as_deref()),
+        &step.mr,
+        &[],
+        migrated(run, step),
+    );
+    let reserved = |round| super::merge_target::reserved_prs(&dir, round);
+    Ok(reviewed::last_reading(&judged, reserved))
 }
 
 /// The verdict of a step with a round file whose post is not confirmed: a later

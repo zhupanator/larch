@@ -62,14 +62,14 @@ fn launch(number: usize, state: CheckState) -> Launch {
     }
 }
 
-fn here() -> Option<Subject> {
-    Some(subject(TREE, "", "tools"))
+fn here() -> Subject {
+    subject(TREE, "", "tools")
 }
 
 #[test]
 fn only_the_last_run_of_the_same_check_on_the_same_subject_counts() {
     let pass = |words, subject| done(ended(words, subject, Verdict::Passed));
-    let asked = start("cargo test a", here());
+    let asked = start("cargo test a", Some(here()));
     let counted = |states: Vec<CheckState>| {
         let launches: Vec<Launch> = (1..)
             .zip(states)
@@ -77,10 +77,10 @@ fn only_the_last_run_of_the_same_check_on_the_same_subject_counts() {
             .collect();
         earlier_pass(&asked, &launches).map(|(_, first)| first.to_owned())
     };
-    let same = || pass("cargo test a", here());
+    let same = || pass("cargo test a", Some(here()));
     assert_eq!(counted(vec![same()]).as_deref(), Some("/step/checks/1"));
     for (what, other) in [
-        ("other tests", pass("cargo test b", here())),
+        ("other tests", pass("cargo test b", Some(here()))),
         (
             "another tree",
             pass("cargo test a", Some(subject("2222", "", "tools"))),
@@ -96,18 +96,18 @@ fn only_the_last_run_of_the_same_check_on_the_same_subject_counts() {
         ("a checkout with changes", pass("cargo test a", None)),
         (
             "an unfinished run",
-            CheckState::Unfinished(start("cargo test a", here())),
+            CheckState::Unfinished(start("cargo test a", Some(here()))),
         ),
         (
             "a running one",
-            CheckState::Running(start("cargo test a", here())),
+            CheckState::Running(start("cargo test a", Some(here()))),
         ),
     ] {
         assert_eq!(counted(vec![other]), None, "{what}");
     }
     let changed = CheckRecord {
         held: false,
-        ..ended("cargo test a", here(), Verdict::Passed)
+        ..ended("cargo test a", Some(here()), Verdict::Passed)
     };
     assert_eq!(counted(vec![done(changed)]), None);
     for verdict in [
@@ -116,13 +116,13 @@ fn only_the_last_run_of_the_same_check_on_the_same_subject_counts() {
         Verdict::Unverified,
         Verdict::Lost,
     ] {
-        let later = done(ended("cargo test a", here(), verdict));
+        let later = done(ended("cargo test a", Some(here()), verdict));
         assert_eq!(counted(vec![same(), later]), None, "{verdict:?}");
     }
     // A launch that ran nothing names the run that it counted on.
     let repeat = CheckRecord {
         repeats: Some("/step/checks/1".to_owned()),
-        ..ended("cargo test a", here(), Verdict::Passed)
+        ..ended("cargo test a", Some(here()), Verdict::Passed)
     };
     assert_eq!(
         counted(vec![same(), done(repeat)]).as_deref(),
@@ -151,7 +151,7 @@ fn a_demanded_check_without_a_proven_pass_is_missing_and_says_why() {
         (Verdict::Unverified, "an output that nobody vouched for"),
     ];
     for (verdict, why) in cases {
-        let state = done(ended("cargo test a", here(), verdict));
+        let state = done(ended("cargo test a", Some(here()), verdict));
         let (text, exit) = owed(
             &demanded("cargo test a"),
             TREE,
@@ -186,7 +186,7 @@ fn a_demanded_check_without_a_proven_pass_is_missing_and_says_why() {
 #[test]
 fn a_pass_is_owed_no_more_and_the_owners_word_is_told_apart() {
     let one = |verdict, vouched: Option<&str>| {
-        let state = done(ended("make validate", here(), verdict));
+        let state = done(ended("make validate", Some(here()), verdict));
         let launch = Launch {
             vouched: vouched.map(str::to_owned),
             ..launch(1, state)

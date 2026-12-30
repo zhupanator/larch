@@ -4,7 +4,7 @@
 use super::CALLER_ENVIRONMENT;
 use larch_adapters::GixRepository;
 use larch_core::{
-    ChildEnvironment, RepositoryRead as _, Revision, StatusOptions, checked_run::Subject,
+    ChildEnvironment, RepositoryRead as _, Revision, StatusOptions, checked_run::Subject, hex_lower,
 };
 use sha2::{Digest as _, Sha256};
 use std::{
@@ -70,7 +70,7 @@ pub(super) fn tools() -> String {
     for directory in env::split_paths(&path) {
         add_directory(&mut digest, &directory);
     }
-    let home = env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+    let home = env::var_os("HOME").map_or_default(PathBuf::from);
     let place =
         |name: &str, usual: &str| env::var_os(name).map_or_else(|| home.join(usual), PathBuf::from);
     let rustup = place("RUSTUP_HOME", ".rustup");
@@ -86,11 +86,7 @@ pub(super) fn tools() -> String {
     ] {
         add_file(&mut digest, &file);
     }
-    digest
-        .finalize()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+    hex_lower(&digest.finalize())
 }
 
 fn add(digest: &mut Sha256, bytes: &[u8]) {

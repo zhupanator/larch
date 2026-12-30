@@ -1067,7 +1067,7 @@ fn what_the_repository_demands_is_passed_or_missing_on_the_tree() {
     sandbox.commit("a.rs", "two");
     assert_eq!(sandbox.owed(&[test]).0, Some(8), "another tree");
     for (script, why) in [
-        (&no_test(), "ran no test"),
+        (no_test().as_str(), "ran no test"),
         ("kill -9 $$", "ended by a signal"),
     ] {
         let sandbox = Sandbox::committed(script);

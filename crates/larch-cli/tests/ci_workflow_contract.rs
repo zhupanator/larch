@@ -527,6 +527,7 @@ fn read(path: &str) -> String {
 }
 
 const AFTER_MERGE: &str = ".github/workflows/after-merge.yaml";
+const CODEQL: &str = ".github/workflows/codeql.yaml";
 const COVERAGE_BUILD: &str = ".github/workflows/rust-coverage-build.yaml";
 const COVERAGE_CACHE_LIMIT: &str = "COVERAGE_TARGET_CACHE_MAX_BYTES: \"2000000000\"";
 
@@ -2010,4 +2011,69 @@ fn a_checkout_keeps_the_token_only_for_a_job_that_fetches() {
         checkouts_that_keep_the_token(&format!("  one:\n{step}{setting}{step}  two:\n{step}")),
         ["one", "two"]
     );
+}
+
+fn executable(program: &Path, text: &str) {
+    fs::write(program, text).expect("program");
+    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    fs::set_permissions(program, mode).expect("mode");
+}
+
+/// CodeQL scans main alone, whole, and with no more rights than it needs.
+#[test]
+fn codeql_scans_each_merge_and_no_pull_request() {
+    let workflow = read(CODEQL);
+    assert_contains_all(
+        &workflow,
+        &[
+            "\non:\n  push:\n    branches:\n      - main\n\nconcurrency:\n",
+            "  cancel-in-progress: false\n\npermissions:\n  contents: read\n\njobs:\n",
+            "        language: [actions, c-cpp, rust]\n",
+            "          category: /language:${{ matrix.language }}\n",
+        ],
+    );
+    assert_eq!(workflow.matches(": write").count(), 1);
+    assert!(!workflow.contains("paths") && !workflow.contains("continue-on-error"));
+    for line in workflow.lines().filter(|line| line.contains("uses: ")) {
+        let (_, commit) = line.split_once('@').expect(line);
+        let commit = commit.split(' ').next().expect(line);
+        assert!(commit.len() == 40 && commit.bytes().all(|byte| byte.is_ascii_hexdigit()));
+    }
+}
+
+/// A new alert outside the tests turns the run red, and the public log says no more
+/// of it than its number.
+#[test]
+fn a_new_code_scanning_alert_turns_main_red() {
+    let findings = |answer: &str, status: u8| {
+        let directory = tempfile::tempdir().expect("directory");
+        let root = directory.path();
+        executable(
+            &root.join("gh"),
+            &format!("#!/bin/bash\nprintf '{answer}'\nexit {status}\n"),
+        );
+        let path = std::env::var_os("PATH").expect("PATH");
+        let paths = std::iter::once(root.to_owned()).chain(std::env::split_paths(&path));
+        let output = isolated("bash", root)
+            .args([
+                "-c",
+                &step_script(CODEQL, "Refuse an open alert outside the tests"),
+            ])
+            .env("PATH", std::env::join_paths(paths).expect("PATH"))
+            .env("KNOWN_ALERTS", "5 27")
+            .env("GITHUB_REPOSITORY", "o/r")
+            .env("GITHUB_SERVER_URL", "https://github.com")
+            .output()
+            .expect("findings");
+        let text = String::from_utf8(output.stdout).expect("UTF-8");
+        (output.status.success(), text)
+    };
+    let summary = |new, tests| format!("{new} new alerts outside the tests, {tests} alerts in tests\n");
+    assert_eq!(findings("", 0), (true, summary(0, 0)));
+    let known = "5 false\\n27 false\\n28 true\\n";
+    assert_eq!(findings(known, 0), (true, summary(0, 1)));
+    let error = "::error::code scanning alert 7 is open: https://github.com/o/r/security/code-scanning/7\n";
+    let new = format!("{known}7 false\\n");
+    assert_eq!(findings(&new, 0), (false, format!("{error}{}", summary(1, 1))));
+    assert!(!findings(known, 1).0, "a failed request is no clean answer");
 }

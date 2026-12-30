@@ -1,0 +1,80 @@
+name: CodeQL
+
+# GitHub's code scanning of each commit on main. The Rust scan takes 13 minutes, so
+# no pull request waits for it. A merge doesn't stop a scan that runs; of the merges
+# that wait, GitHub keeps the newest, whose tree holds what the others changed.
+# docs/security/supply-chain-credentials-and-services.md says what a red run means.
+on:
+  push:
+    branches:
+      - main
+
+concurrency:
+  group: codeql-main
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  analyze:
+    name: Analyze (${{ matrix.language }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      # To hand the results to code scanning.
+      security-events: write
+    strategy:
+      fail-fast: false
+      matrix:
+        language: [actions, c-cpp, rust]
+    steps:
+      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
+        with:
+          persist-credentials: false
+      # Without `queries` it is the default suite.
+      - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: none
+      - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          category: /language:${{ matrix.language }}
+
+  # A scan with findings is green, so this job turns the run red. It stays red
+  # with each merge until the alert is closed.
+  findings:
+    needs: analyze
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      security-events: read
+    steps:
+      - name: Refuse an open alert outside the tests
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # Open when this workflow came. Take a number out once its alert is closed.
+          KNOWN_ALERTS: "5 279 384 385 386 389 390 391 400 401 404 407 412 413 428 430 431 432 433 448"
+        run: |
+          set -euo pipefail
+          alerts="$(gh api --paginate \
+            "repos/$GITHUB_REPOSITORY/code-scanning/alerts?state=open&ref=refs/heads/main&per_page=100" \
+            --jq '.[] | "\(.number) \(.most_recent_instance.classifications | index("test") != null)"')"
+          new=0
+          tests=0
+          while read -r number in_test; do
+            case "$number $in_test" in
+              ' ') continue ;;
+              *' true') tests=$((tests + 1)); continue ;;
+            esac
+            case " $KNOWN_ALERTS " in
+              *" $number "*) continue ;;
+            esac
+            new=$((new + 1))
+            # The log is public and an alert is not, so it names the number alone.
+            printf '::error::code scanning alert %s is open: %s/%s/security/code-scanning/%s\n' \
+              "$number" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$number"
+          done <<< "$alerts"
+          printf '%s new alerts outside the tests, %s alerts in tests\n' "$new" "$tests"
+          [ "$new" -eq 0 ]

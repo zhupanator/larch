@@ -247,6 +247,19 @@ scan as independent required steps. Its named workflow steps and cache-hit summa
 record the checkout, preparation, working-tree, and history timing phases for
 cold and warm comparisons.
 
+CodeQL scans each commit on `main` through `.github/workflows/codeql.yaml`, and no
+pull request: GitHub Actions files, C and Rust, with the default query suite and
+the action pinned by commit, which also fixes the CodeQL version. A merge never
+cancels a running scan. Of several waiting ones only the newest is kept, and it
+scans the whole tree. Only the scanning jobs hold `security-events: write`, to
+hand in their results. A finding therefore shows after the merge, not before it.
+The job `findings` fails, and with it the run, while an alert is open that is
+neither in test code nor in the workflow's list of older alerts. Fix the code, or
+dismiss the alert with its reason; then the next run is green, or this one when
+`findings` runs again. Alerts in test code turn nothing red. The log is public and
+the alerts are not, so it gives their numbers only. `/implement-epic` reads this
+run in its `post-merge` check, but `larch ci main-health` reads only `CI`.
+
 Three jobs of each run build the coverage-instrumented test programs and `larch`
 from the checked-out commit. Each uploads an archive with the commit, SHA-256
 checksums, and the pinned test tools whose checksums it verified. The jobs that

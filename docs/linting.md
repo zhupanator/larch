@@ -350,8 +350,9 @@ timeout, `max_entries_to_build=1`, `max_entries_to_merge=1`,
 `min_entries_to_merge=1`, `min_entries_to_merge_wait_minutes=0`, and squash
 merges. The workflow receives `merge_group` `checks_requested` events and runs
 the full, read-only validation lane before each merge. A push to `main`
-runs every check [once more](rust-testing.md#after-each-merge), and starts the
-trusted cache-publication workflow. That one may publish an expensive
+runs every check [once more](rust-testing.md#after-each-merge), starts
+`Main from nothing`, which compiles and runs the tests without main's compile state,
+and starts the trusted cache-publication workflow. That one may publish an expensive
 cache only from a successful `CI` merge-group source with the exact final main
 SHA, or, when `main` has no merge queue, by compiling the dependencies
 from the `main` checkout. Merge-group validation itself cannot write a cache. The publisher's

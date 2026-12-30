@@ -310,7 +310,7 @@ fn wait_until_settled_without_lease(sandbox: &Sandbox, step: &str, tmpdir: &Path
     let deadline = Instant::now() + HANGS;
     while Instant::now() < deadline {
         if result.is_file() {
-            return wait_once(sandbox, step, tmpdir, "1");
+            return wait_until_settled(sandbox, step, tmpdir);
         }
         sleep(QUICK_POLL);
     }

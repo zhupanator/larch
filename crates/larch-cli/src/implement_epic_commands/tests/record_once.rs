@@ -17,11 +17,12 @@ mod record_once_tests {
         utc_now,
     };
     use larch_test_support::CallHook;
-    use nix::{sys::stat::Mode, unistd::mkfifo};
+    use nix::{fcntl::OFlag, sys::stat::Mode, unistd::mkfifo};
     use std::{
         fmt::Write as _,
         fs,
-        path::PathBuf,
+        os::unix::fs::OpenOptionsExt as _,
+        path::{Path, PathBuf},
         time::{Duration, Instant, SystemTime},
     };
 
@@ -1127,6 +1128,29 @@ mod record_once_tests {
         assert_ne!(body(), before);
     }
 
+    /// The writer of a named pipe, once its reader is there.
+    fn writer(pipe: &Path) -> fs::File {
+        let writer = fs::OpenOptions::new().write(true).open(pipe);
+        writer.expect("writer")
+    }
+
+    /// Closes the `writer` of `pipe` and waits until its reader has gone on, by
+    /// `done`. On macOS a reader can miss that the writer has closed, and wait for
+    /// ever. So one more comes and closes until then.
+    fn ended(writer: fs::File, pipe: &Path, done: impl Fn() -> bool) {
+        drop(writer);
+        let deadline = Instant::now() + Duration::from_mins(1);
+        while !done() {
+            assert!(Instant::now() < deadline, "{} is read on", pipe.display());
+            std::thread::sleep(Duration::from_millis(5));
+            // Refused if nobody reads any more.
+            let _ = fs::OpenOptions::new()
+                .write(true)
+                .custom_flags(OFlag::O_NONBLOCK.bits())
+                .open(pipe);
+        }
+    }
+
     /// One recording's state lock is held from its save of the state through
     /// its receipt, so another step's record waits and reads both.
     #[test]
@@ -1143,29 +1167,27 @@ mod record_once_tests {
         let mr = pr(kind, 51);
         write(&world, "s4", &form(kind, "s4", "agreed", &[("mr", &mr)]));
         // Its log is read for the fixers before anything is recorded, and
-        // again right after the save of the state: hold it there.
+        // again right after the save of the state: hold it there. Each read has
+        // an empty pipe of its own.
         let log = dir(&world, "s3").join("log.md");
-        mkfifo(&log, Mode::S_IRUSR | Mode::S_IWUSR).expect("fifo");
+        let pipes = ["first", "second"].map(|name| {
+            let pipe = world.scratch().join(name);
+            mkfifo(&pipe, Mode::S_IRUSR | Mode::S_IWUSR).expect("fifo");
+            pipe
+        });
+        fs::hard_link(&pipes[0], &log).expect("log");
         std::thread::scope(|scope| {
             let first = scope.spawn(|| lines(record(&world, "s3")));
-            // An empty log to the first read.
-            drop(
-                fs::OpenOptions::new()
-                    .write(true)
-                    .open(&log)
-                    .expect("writer"),
-            );
-            let deadline = Instant::now() + Duration::from_secs(60);
-            while saved(&world, "s3").red_after == 0 {
-                assert!(Instant::now() < deadline, "the state is not saved");
-                std::thread::sleep(Duration::from_millis(5));
-            }
+            let held = writer(&pipes[0]);
+            fs::remove_file(&log).expect("log");
+            fs::hard_link(&pipes[1], &log).expect("log");
+            ended(held, &pipes[0], || saved(&world, "s3").red_after == 1);
             let lock = fs::read_to_string(world.run.dir.join("state.lock"));
             let other = scope.spawn(|| lines(record(&world, "s4")));
             // Its reader is there once this opens; the log is a file after.
-            let writer = fs::OpenOptions::new().write(true).open(&log);
+            let held = writer(&pipes[1]);
             fs::remove_file(&log).expect("log");
-            drop(writer.expect("writer"));
+            ended(held, &pipes[1], || first.is_finished());
             assert!(lock.expect("held").contains(" state s3 "));
             assert_eq!(first.join().expect("s3"), ["next more"]);
             assert_eq!(other.join().expect("s4"), ["next agreed"]);

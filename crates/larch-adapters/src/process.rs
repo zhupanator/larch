@@ -2217,9 +2217,13 @@ mod tests {
         nix::unistd::mkfifo(&asked, nix::sys::stat::Mode::S_IRWXU).expect("pipe");
         let cancellation = Cancellation::new();
         let stop = cancellation.clone();
-        // Reads what the child writes once it has its question.
+        // Reads what the child writes once it has its question, and not the
+        // pipe's end: on macOS that can stay away, though the writer has closed.
         let stopper = std::thread::spawn(move || {
-            assert_eq!(std::fs::read(asked).expect("asked"), b"asked\n");
+            let mut said = [0; 6];
+            std::io::Read::read_exact(&mut File::open(asked).expect("pipe"), &mut said)
+                .expect("asked");
+            assert_eq!(&said, b"asked\n");
             stop.cancel();
         });
         let request = server(place.path(), "echo asked > asked");

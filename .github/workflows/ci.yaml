@@ -1551,6 +1551,8 @@ jobs:
           mapfile -t arguments < "$KIT/arguments"
           (cd "$KIT/programs" && LD_LIBRARY_PATH="$KIT/lib" "$KIT/bin/llvm-cov" "${arguments[@]}") > "$RUNNER_TEMP/kept.info"
           grep -q '^LF:' "$RUNNER_TEMP/whole.info"
+          # cargo-llvm-cov leaves out the last line end.
+          printf '\n' >> "$RUNNER_TEMP/whole.info"
           cmp "$RUNNER_TEMP/whole.info" "$RUNNER_TEMP/kept.info"
           tar --zstd -cf "$RUNNER_TEMP/rust-coverage-report.tar.zst" -C "$KIT" .
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1

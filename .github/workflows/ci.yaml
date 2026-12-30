@@ -891,23 +891,28 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
+      # No fault here makes the run red: then there is no archive, and rustup is asked.
+      - continue-on-error: true
+        uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
         with:
           persist-credentials: false
           sparse-checkout: |
             /.github/actions/
             /rust-toolchain.toml
           sparse-checkout-cone-mode: false
-      - uses: ./.github/actions/rust-toolchain
+      - continue-on-error: true
+        uses: ./.github/actions/rust-toolchain
         with:
           step: start
-      # No fault here makes the run red: then there is no archive, and rustup is asked.
       - uses: ./.github/actions/rust-toolchain
+        id: installed
         continue-on-error: true
+        timeout-minutes: 2
         with:
           step: wait
       - name: Pack the toolchain
         id: pack
+        if: steps.installed.outcome == 'success'
         continue-on-error: true
         timeout-minutes: 1
         run: |

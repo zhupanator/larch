@@ -1918,6 +1918,7 @@ fn the_toolchain_is_installed_beside_other_steps() {
             "sha256sum toolchain.tar.zst > toolchain.sha256\n",
             "printf '%s\\n' \"$GITHUB_SHA\" > toolchain.commit\n",
             "name: rust-test-programs-toolchain\n",
+            "if: steps.installed.outcome == 'success'\n",
             "if: steps.pack.outcome == 'success'\n",
         ],
     );

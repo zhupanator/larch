@@ -16,8 +16,8 @@ pub const ANSWER_BYTES: usize = 7_900;
 /// Bytes kept free for the heading of a group of lines, twice, since adding
 /// lines can split a group.
 const GROUP_BYTES: usize = 128;
-const NAME_CHARS: usize = 300;
-const WHY_CHARS: usize = 600;
+pub(super) const NAME_CHARS: usize = 300;
+pub(super) const WHY_CHARS: usize = 600;
 /// What ends a line of which only the start is shown.
 const CUT: &str = " [… the rest of this line isn't shown]";
 
@@ -270,6 +270,9 @@ fn heading(record: &CheckRecord, directory: &str) -> String {
     if because.is_empty() && !why.is_empty() {
         let _ = writeln!(text, "why: {why}");
     }
+    if let Some(first) = &record.repeats {
+        let _ = writeln!(text, "nothing ran for it: it counts on {first}");
+    }
     let _ = writeln!(text, "log: {directory}");
     text
 }
@@ -354,14 +357,19 @@ pub fn render(
     directory: &str,
     view: Option<&dyn LineSource>,
 ) -> String {
-    if matches!(record.verdict, Verdict::Passed | Verdict::NotApplicable) {
+    if record.repeats.is_some()
+        || matches!(record.verdict, Verdict::Passed | Verdict::NotApplicable)
+    {
         let why = if record.why.is_empty() {
             String::new()
         } else {
             format!("; {}", one_line(&record.why, WHY_CHARS))
         };
+        let earlier = record.repeats.as_ref().map_or_else(String::new, |first| {
+            format!("; not run again, the same check passed on this tree ({first})")
+        });
         return format!(
-            "check {}: {}{}{}{why}; {} s; log {directory}\n",
+            "check {}: {}{}{}{why}{earlier}; {} s; log {directory}\n",
             record.verdict.words(),
             command_words(&record.start),
             tests_words(record),

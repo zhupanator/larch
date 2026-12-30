@@ -2702,6 +2702,27 @@ A failed check may itself exit 2 or 80 to 86. The answer's first line tells the 
 
 In the foreground the briefs give `--timeout-s 160`, below the Bash call's 170 s. A longer check is a `check-<k>` or `fix-<n>-check-<k>` job around the same command, whose `rc` is then the exit above. Stopping the job stops the check and all it started.
 
+##### What a check counts for
+
+The commands are there (#10467), but no brief uses them until protocol 3 does. An owner of protocol 2 runs its checks as before.
+
+There are two levels. While working, the owner runs the few tests that the change affects, and shows a repair by a test that fails without it. What else has to run, the repository's own instructions decide, and larch adds nothing to them. A full validation that they demand runs once for the push. Where CI runs the suite, CI is the full check.
+
+```text
+larch.sh checks run --once <the other arguments of checks run>
+larch.sh checks vouch --check <the log> --text <what the output shows>
+larch.sh checks vouch --repo-root <clone> [--directory <dir>] --tmpdir <step dir> --text <what the output shows> -- <the words of a check run by hand>
+larch.sh checks owed --repo-root <clone> --tmpdir <step dir> --demanded <file> [--head <commit>]
+```
+
+- **For which tree**: a result counts for the Git tree of the commit checked out, so a new commit with the same content, as after a changed message, keeps it. The checkout has to be without a change or an untracked file at the check's start and at its end. Otherwise the result is told as always, but counts for no tree: commit first, then check. Git's ignored files are no part of the tree.
+- **For the same check only**: the same words, in the same directory of the checkout, with the same tools and settings. Those are one digest of larch's version, every program on `PATH`, the Rust toolchains, the user's Cargo and Git settings and the environment the check gets, but for `CARGO_TARGET_DIR`. It goes by size and time of change. What a check gets over the network isn't seen.
+- **`--once`** looks in the step directory, which all agents of a step share, so a successor and the session agent count on what the first owner ran. When the last such run is a proven pass, nothing runs: the answer names that run, the launch gets a record of its own, and the exit is 0. A failed, `unverified`, unfinished or empty run never counts, and a later failure ends an earlier pass.
+- **`vouch`** records the owner's word for a check that exited 0 with an output that larch doesn't know, or for one that `checks run` doesn't support and that was run by hand on the commit now checked out. It is refused for any other end, and `--once` doesn't count on it.
+- **`owed`** runs nothing. It says of each check that the repository demands whether it passed on the tree of `--head`, by default `HEAD`. The file is `{"read": ["AGENTS.md"], "checks": [{"rule": "AGENTS.md:27", "words": ["make", "validate"]}]}`, each check with a `directory` where it isn't the top. `read` names the files whose rules were read, also when they demand no check. Exit 0 means that all passed or none is demanded, 7 that nothing is missing but something rests on the owner's word, 8 that something is missing.
+- **Never skipped**: a demanded check that ran no test, was killed, ran out of time, is still running or can't run is `missing`, with the reason. It is never told as passed.
+- **What it is no proof of**: the owner writes the list and the words of `vouch`. A gate that uses them needs someone else to confirm both, and CI on the head stays a condition of its own.
+
 #### Table rows in a conflict
 
 `larch implement-epic rows --clone <dir> [--run <run dir> --step <step>] <path>...` (#9194) resolves the one kind of merge conflict that needs no judgment: rows of one Markdown table changed on both sides. It runs in a clone where a merge is under way and refuses (exit 1) a directory that is not a git work tree, one with no `MERGE_HEAD`, an unknown `--step`, or an index it cannot read.

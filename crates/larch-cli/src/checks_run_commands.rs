@@ -29,7 +29,7 @@ use larch_core::{
     checked_run::{
         CHECK_SCHEMA_VERSION, CheckCommand, CheckEnd, CheckProgram, CheckRecord, CheckStart,
         CheckState, EXIT_REFUSED, EXIT_UNPROVEN, EXIT_UNSUPPORTED, LineSource, Reader, Reading,
-        Stream, Verdict, about, judge, one_line, page, render,
+        Stream, Subject, Verdict, about, earlier_pass, judge, one_line, page, render,
     },
     durable::flush,
     private_key_line, redact_output_line, redact_secrets_streaming,
@@ -43,8 +43,11 @@ use crate::{
 };
 
 mod find;
+mod owed;
+mod subject;
 
 pub use find::{find, last_of_each};
+pub use owed::{OwedArguments, VouchArguments, owed, vouch};
 
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
 /// Longest line read whole, so that a secret is never cut in two. The rest of a
@@ -99,6 +102,10 @@ pub struct RunArguments {
     /// `checks find` tells its record from every other by it.
     #[arg(long, value_parser = launch_name)]
     launch: Option<String>,
+    /// Run nothing when this very check passed already on the same tree of a
+    /// commit, with the same tools, in the same private directory.
+    #[arg(long)]
+    once: bool,
     /// The check's words: cargo test, clippy, check, build or fmt --check,
     /// pre-commit run, agent-lint or make <target>, with their arguments.
     #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
@@ -182,7 +189,13 @@ pub fn run(arguments: &RunArguments) -> ExitCode {
 
 /// The answer and exit status of `checks run`, or why it refuses.
 pub fn answer(arguments: &RunArguments) -> Result<(String, u8), Refusal> {
-    prepare(arguments).map(|prepared| prepared.run(&redact))
+    let prepared = prepare(arguments)?;
+    if arguments.once
+        && let Some(answer) = prepared.repeat()?
+    {
+        return Ok(answer);
+    }
+    Ok(prepared.run(&redact))
 }
 
 /// What the check recorded in `directory` is and how it ended, then its
@@ -288,7 +301,7 @@ struct Prepared {
     command: CheckCommand,
     start: CheckStart,
     /// Where the check runs, which `start` holds only as text.
-    working_directory: PathBuf,
+    place: Place,
     directory: PathBuf,
     timeout: Duration,
     /// Whether the epic's run whose step asks is urgent, if one asks.
@@ -317,17 +330,55 @@ fn canonical_directory(path: &Path, name: &str) -> Result<PathBuf, String> {
 struct Asked {
     command: CheckCommand,
     start: CheckStart,
+    place: Place,
+}
+
+/// A checkout, a directory in it and a private directory outside it.
+#[derive(Debug)]
+struct Place {
+    repository: GixRepository,
+    repo_root: PathBuf,
     working_directory: PathBuf,
     /// Where the records are.
     checks: PathBuf,
 }
 
-fn asked(arguments: &RunArguments) -> Result<Asked, Refusal> {
-    let command = CheckCommand::parse(&arguments.check).map_err(|why| Refusal {
-        exit: EXIT_UNSUPPORTED,
-        why,
-    })?;
-    let repo_root = canonical_directory(&arguments.repo_root, "--repo-root")?;
+impl Place {
+    /// What a check of `words` starts as here and now.
+    fn start(&self, words: Vec<String>, launch: Option<String>) -> CheckStart {
+        let head = self
+            .repository
+            .head()
+            .ok()
+            .and_then(|head| match head {
+                Head::Symbolic { target, .. } | Head::Detached { target } => Some(target.to_hex()),
+                Head::Unborn { .. } => None,
+            })
+            .unwrap_or_else(|| "-".to_owned());
+        CheckStart {
+            schema_version: CHECK_SCHEMA_VERSION,
+            command: words,
+            repo_root: self.repo_root.display().to_string(),
+            working_directory: self.working_directory.display().to_string(),
+            head,
+            started_at: SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs(),
+            launch,
+            subject: self.subject(),
+        }
+    }
+
+    /// What a check here looks at now.
+    fn subject(&self) -> Option<Subject> {
+        let directory = self.working_directory.strip_prefix(&self.repo_root).ok()?;
+        subject::subject(&self.repository, directory)
+    }
+}
+
+fn asked_place(repo_root: &Path, directory: Option<&Path>, tmpdir: &Path) -> Result<Place, String> {
+    let repo_root = canonical_directory(repo_root, "--repo-root")?;
     let repository = GixRepository::discover(&repo_root)
         .ok()
         .filter(|repository| {
@@ -347,53 +398,49 @@ fn asked(arguments: &RunArguments) -> Result<Asked, Refusal> {
                 repo_root.display()
             )
         })?;
-    let working_directory = match &arguments.directory {
+    let working_directory = match directory {
         None => repo_root.clone(),
         Some(directory) => canonical_directory(&repo_root.join(directory), "--directory")?,
     };
     if !working_directory.starts_with(&repo_root) {
-        return Err("--directory is outside the checkout".to_owned().into());
+        return Err("--directory is outside the checkout".to_owned());
     }
-    if command.program() == CheckProgram::Make && working_directory != repo_root {
+    let tmpdir = canonical_directory(tmpdir, "--tmpdir")?;
+    if tmpdir.starts_with(&repo_root) {
+        return Err(
+            "--tmpdir is inside the checkout, whose cleanup would delete the log".to_owned(),
+        );
+    }
+    Ok(Place {
+        repository,
+        repo_root,
+        working_directory,
+        checks: tmpdir.join("checks"),
+    })
+}
+
+fn asked(arguments: &RunArguments) -> Result<Asked, Refusal> {
+    let command = CheckCommand::parse(&arguments.check).map_err(|why| Refusal {
+        exit: EXIT_UNSUPPORTED,
+        why,
+    })?;
+    let place = asked_place(
+        &arguments.repo_root,
+        arguments.directory.as_deref(),
+        &arguments.tmpdir,
+    )?;
+    if command.program() == CheckProgram::Make && place.working_directory != place.repo_root {
         return Err(Refusal {
             exit: EXIT_UNSUPPORTED,
             why: "make: it runs in the checkout's top directory alone; another one has another makefile"
                 .to_owned(),
         });
     }
-    let tmpdir = canonical_directory(&arguments.tmpdir, "--tmpdir")?;
-    if tmpdir.starts_with(&repo_root) {
-        return Err(
-            "--tmpdir is inside the checkout, whose cleanup would delete the log"
-                .to_owned()
-                .into(),
-        );
-    }
-    let head = repository
-        .head()
-        .ok()
-        .and_then(|head| match head {
-            Head::Symbolic { target, .. } | Head::Detached { target } => Some(target.to_hex()),
-            Head::Unborn { .. } => None,
-        })
-        .unwrap_or_else(|| "-".to_owned());
-    let start = CheckStart {
-        schema_version: CHECK_SCHEMA_VERSION,
-        command: command.words().to_vec(),
-        repo_root: repo_root.display().to_string(),
-        working_directory: working_directory.display().to_string(),
-        head,
-        started_at: SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs(),
-        launch: arguments.launch.clone(),
-    };
+    let start = place.start(command.words().to_vec(), arguments.launch.clone());
     Ok(Asked {
         command,
         start,
-        working_directory,
-        checks: tmpdir.join("checks"),
+        place,
     })
 }
 
@@ -401,17 +448,16 @@ fn prepare(arguments: &RunArguments) -> Result<Prepared, Refusal> {
     let Asked {
         command,
         start,
-        working_directory,
-        checks,
+        place,
     } = asked(arguments)?;
-    let (directory, lock) = reserve(&checks, &start)?;
+    let (directory, lock) = reserve(&place.checks, &start)?;
     Ok(Prepared {
         command,
         start,
-        working_directory,
         directory,
         timeout: Duration::from_secs(arguments.timeout_s),
-        is_urgent: checks.parent().and_then(step_urgency),
+        is_urgent: place.checks.parent().and_then(step_urgency),
+        place,
         _lock: lock,
     })
 }
@@ -550,6 +596,8 @@ fn settle_with(lock: &File, directory: &Path, start: &CheckStart) -> Result<(), 
         tests: None,
         hooks: None,
         warnings: 0,
+        held: false,
+        repeats: None,
     };
     write_json(directory, RESULT_FILE, &record)
         .map_err(|error| format!("{}: {error}", directory.display()))
@@ -694,6 +742,30 @@ fn end_of(result: ChildEnd) -> Ended {
 }
 
 impl Prepared {
+    /// Count on an earlier pass of this check on this tree, if there is one: its
+    /// result stands for this launch too, and nothing runs.
+    fn repeat(&self) -> Result<Option<(String, u8)>, String> {
+        let checks = self.directory.parent().unwrap_or(&self.directory);
+        // An earlier record that can't be read may be a later failure.
+        let mut launches = owed::recorded(checks)?;
+        let own = self.directory.display().to_string();
+        launches.retain(|launch| launch.directory != own);
+        let Some((passed, first)) = earlier_pass(&self.start, &launches) else {
+            return Ok(None);
+        };
+        let record = CheckRecord {
+            start: self.start.clone(),
+            repeats: Some(first.to_owned()),
+            ..passed.clone()
+        };
+        write_json(&self.directory, RESULT_FILE, &record)
+            .map_err(|error| format!("{}: {error}", self.directory.display()))?;
+        Ok(Some((
+            render(&record, &Reading::default(), &own, None),
+            record.exit,
+        )))
+    }
+
     fn run(&self, redact: &Redact) -> (String, u8) {
         let clock = Instant::now();
         // Held to the end: a signal then waits until the result is written.
@@ -772,6 +844,8 @@ impl Prepared {
             tests: reading.tests,
             hooks: reading.hooks,
             warnings: reading.warnings,
+            held: self.start.subject.is_some() && self.start.subject == self.place.subject(),
+            repeats: None,
         };
         if let Err(error) = write_json(&self.directory, RESULT_FILE, &record) {
             let why = format!("the result could not be recorded: {error}");
@@ -816,7 +890,7 @@ impl Prepared {
         let mut request = ProcessRequest::new(
             ExternalProgram::Check(self.command.program()),
             &self.command.words()[1..],
-            self.working_directory.clone(),
+            self.place.working_directory.clone(),
             self.timeout,
             SHUTDOWN_GRACE,
             // The sinks take every byte; nothing is captured in memory.

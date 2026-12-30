@@ -64,6 +64,7 @@ mod checked_run_tests {
                 head: "-".to_owned(),
                 started_at: 0,
                 launch: None,
+                subject: None,
             },
             seconds: 4,
             end,
@@ -76,6 +77,8 @@ mod checked_run_tests {
             tests: reading.tests,
             hooks: reading.hooks,
             warnings: reading.warnings,
+            held: false,
+            repeats: None,
         }
     }
 

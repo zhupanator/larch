@@ -73,9 +73,9 @@ pub fn last_of_each(checks: &Path) -> Result<Vec<(String, Option<String>)>, Stri
 /// The records of the launch asked for or, when it has no name, of every launch
 /// of the same check. One that can't be read may be among them, so it is an
 /// error and no absence.
-fn matching(Asked { start, checks, .. }: &Asked) -> Result<Vec<PathBuf>, String> {
+fn matching(Asked { start, place, .. }: &Asked) -> Result<Vec<PathBuf>, String> {
     let mut matching = Vec::new();
-    for (earlier, directory) in launches(checks)? {
+    for (earlier, directory) in launches(&place.checks)? {
         let same = start.is_same_check(&earlier);
         if start.launch.is_none() && same {
             matching.push(directory);
@@ -96,7 +96,7 @@ fn matching(Asked { start, checks, .. }: &Asked) -> Result<Vec<PathBuf>, String>
 ///
 /// # Errors
 /// Names a record that can't be read.
-fn launches(checks: &Path) -> Result<Vec<(CheckStart, PathBuf)>, String> {
+pub(super) fn launches(checks: &Path) -> Result<Vec<(CheckStart, PathBuf)>, String> {
     let failed = |place: &Path, error: io::Error| format!("{}: {error}", place.display());
     let starting = match open_file(&checks.join(LOCK_FILE)) {
         Ok(starting) => starting,

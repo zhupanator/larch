@@ -8,13 +8,18 @@
 mod answer;
 mod command;
 mod reading;
+mod standing;
+#[cfg(test)]
+mod standing_tests;
 #[cfg(test)]
 mod tests;
 
 pub use answer::{ANSWER_BYTES, LineSource, about, one_line, page, render, several};
 pub use command::{CheckCommand, CheckKind, CheckProgram};
 pub use reading::{Block, BlockClass, HookCounts, Reader, Reading, Stream, TestCounts};
+pub use standing::{Demand, Demanded, Launch, Standing, Subject, earlier_pass, owed, standing};
 
+use answer::{NAME_CHARS, WHY_CHARS};
 use serde::{Deserialize, Serialize};
 
 /// The status of `checks run` when the check itself exited 0 and that is no
@@ -41,6 +46,11 @@ pub const EXIT_UNSUPPORTED: u8 = 2;
 pub const EXIT_NO_RECORD: u8 = 3;
 /// `checks find` knows several records that may be the launch's.
 pub const EXIT_AMBIGUOUS: u8 = 4;
+
+/// `checks owed`: nothing is missing, and a check rests on the owner's word.
+pub const EXIT_VOUCHED: u8 = 7;
+/// `checks owed`: a demanded check isn't shown to have passed.
+pub const EXIT_MISSING: u8 = 8;
 
 /// How the check itself ended.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -155,6 +165,9 @@ pub struct CheckStart {
     /// private directory has.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launch: Option<String>,
+    /// What the check looks at, when it is a commit without any change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subject: Option<Subject>,
 }
 
 impl CheckStart {
@@ -188,6 +201,12 @@ pub struct CheckRecord {
     #[serde(default)]
     pub hooks: Option<HookCounts>,
     pub warnings: u64,
+    /// Whether the start's subject was still the same when the check had ended.
+    #[serde(default)]
+    pub held: bool,
+    /// The record of the run that this launch counts on, having run nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repeats: Option<String>,
 }
 
 /// What a check's private files tell of it.

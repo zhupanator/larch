@@ -255,7 +255,9 @@ jobs:
   test-harnesses:
     needs: [rust-full-integration-programs, rust-full-other-programs]
     # The gate below refuses a skipped shard.
-    if: always() && github.event_name != 'push'
+    # Not `always()`: such a job outlasts a cancelled run, and the next push to the
+    # pull request waits for it.
+    if: ${{ !cancelled() && github.event_name != 'push' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     strategy:
@@ -652,7 +654,7 @@ jobs:
   # execution lane, while cargo-deny remains independent.
   rust-lint:
     needs: [rust-selection]
-    if: always() && github.event_name != 'push'
+    if: ${{ !cancelled() && github.event_name != 'push' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
@@ -818,7 +820,7 @@ jobs:
   # parallel instead of extending the rust-lint critical path.
   rust-deny:
     needs: [rust-selection]
-    if: always() && github.event_name != 'push'
+    if: ${{ !cancelled() && github.event_name != 'push' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
@@ -953,7 +955,7 @@ jobs:
   rust-full-doctests:
     name: rust-full doctests
     needs: [rust-selection]
-    if: always() && (github.event_name != 'pull_request' || needs.rust-selection.result != 'success' || needs.rust-selection.outputs.mode == 'full')
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.rust-selection.result != 'success' || needs.rust-selection.outputs.mode == 'full') }}
     uses: ./.github/workflows/rust-coverage-build.yaml
     with:
       role: doctests
@@ -1072,7 +1074,7 @@ jobs:
   rust-full-shards:
     name: rust-full shard ${{ matrix.shard }}
     needs: [rust-selection, rust-full-unit-programs]
-    if: always() && (github.event_name != 'pull_request' || needs.rust-selection.result != 'success' || needs.rust-selection.outputs.mode == 'full') && needs.rust-full-unit-programs.result == 'success'
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.rust-selection.result != 'success' || needs.rust-selection.outputs.mode == 'full') && needs.rust-full-unit-programs.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     strategy:
@@ -1129,7 +1131,7 @@ jobs:
   rust-full-integration-shards:
     name: rust-full integration shard ${{ matrix.shard }}
     needs: [rust-selection, rust-full-integration-programs]
-    if: always() && (github.event_name != 'pull_request' || needs.rust-selection.result != 'success' || needs.rust-selection.outputs.mode == 'full') && needs.rust-full-integration-programs.result == 'success'
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.rust-selection.result != 'success' || needs.rust-selection.outputs.mode == 'full') && needs.rust-full-integration-programs.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     strategy:
@@ -1147,7 +1149,7 @@ jobs:
   rust-full-other-shards:
     name: rust-full other shard ${{ matrix.shard }}
     needs: [rust-selection, rust-full-other-programs]
-    if: always() && (github.event_name != 'pull_request' || needs.rust-selection.result != 'success' || needs.rust-selection.outputs.mode == 'full') && needs.rust-full-other-programs.result == 'success'
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.rust-selection.result != 'success' || needs.rust-selection.outputs.mode == 'full') && needs.rust-full-other-programs.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     strategy:
@@ -1168,7 +1170,7 @@ jobs:
   rust-full-whole-run-git:
     name: rust-full whole-run-git ${{ matrix.part }}
     needs: [rust-selection, rust-full-unit-programs]
-    if: always() && (github.event_name != 'pull_request' || needs.rust-selection.result != 'success' || needs.rust-selection.outputs.mode == 'full') && needs.rust-full-unit-programs.result == 'success'
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.rust-selection.result != 'success' || needs.rust-selection.outputs.mode == 'full') && needs.rust-full-unit-programs.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     strategy:
@@ -1224,7 +1226,7 @@ jobs:
   rust-full-policy:
     name: rust-full policy
     needs: [rust-selection, rust-full-integration-programs]
-    if: always() && (github.event_name != 'pull_request' || needs.rust-selection.result != 'success' || needs.rust-selection.outputs.mode == 'full') && needs.rust-full-integration-programs.result == 'success'
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.rust-selection.result != 'success' || needs.rust-selection.outputs.mode == 'full') && needs.rust-full-integration-programs.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -1465,7 +1467,7 @@ jobs:
   rust-full-report-programs:
     name: rust-full report programs
     needs: [rust-selection, rust-full-unit-programs, rust-full-integration-programs, rust-full-other-programs]
-    if: always() && (github.event_name != 'pull_request' || needs.rust-selection.result != 'success' || needs.rust-selection.outputs.mode == 'full') && needs.rust-full-unit-programs.result == 'success' && needs.rust-full-integration-programs.result == 'success' && needs.rust-full-other-programs.result == 'success'
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.rust-selection.result != 'success' || needs.rust-selection.outputs.mode == 'full') && needs.rust-full-unit-programs.result == 'success' && needs.rust-full-integration-programs.result == 'success' && needs.rust-full-other-programs.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     env:

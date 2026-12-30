@@ -459,8 +459,9 @@ fn rust_workflow_shard_count_rewrite_updates_the_three_lockstep_fields() {
 
     let real = include_str!("../../../../.github/workflows/ci.yaml");
     let count = rust_workflow_shard_count(real).expect("the shards of this repository");
-    let resized = rewrite_rust_workflow_shard_count(real, count + 1).expect("resize");
-    assert_eq!(rust_workflow_shard_count(&resized), Ok(count + 1));
+    let other = if count == 1 { 2 } else { count - 1 };
+    let resized = rewrite_rust_workflow_shard_count(real, other).expect("resize");
+    assert_eq!(rust_workflow_shard_count(&resized), Ok(other));
 }
 
 #[test]

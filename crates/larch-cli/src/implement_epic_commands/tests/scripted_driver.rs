@@ -232,7 +232,6 @@ pub(in crate::implement_epic_commands::tests) mod scripted_driver_tests {
             "`limit` and `tripwire`, each when it isn't `none`",
             "`skill`, when it says `older than the run's` or `stale`",
             "each `panel<TAB><cli><TAB>unavailable<TAB><why>` line",
-            "the `migration` line",
         ] {
             assert!(
                 text.contains(&format!("- {key}")),

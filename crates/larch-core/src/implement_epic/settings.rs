@@ -282,8 +282,9 @@ pub fn parse_protocol(text: &str) -> Option<u8> {
 }
 
 /// What larch says of `what`, a run, loop or epic of protocol 1, which is
-/// larch 58's: this larch neither goes on with it nor changes it. larch 61.4.0
-/// is the last that ends such a run and migrates such an epic.
+/// larch 58's: this larch neither goes on with it nor changes it.
+///
+/// larch 61.4.0 is the last that ends such a run and migrates such an epic.
 #[must_use]
 pub fn protocol_1_refused(what: &str) -> String {
     format!(

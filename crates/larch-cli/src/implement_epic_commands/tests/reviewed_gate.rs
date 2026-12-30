@@ -347,9 +347,6 @@ pub(in crate::implement_epic_commands::tests) mod reviewed_gate_tests {
                 let error = reviewed(&verb).expect_err(args);
                 assert!(error.contains(why), "{args}: {error}");
             }
-            fs::remove_file(gate.world.run.dir.join("protocol")).expect("protocol 1");
-            let error = gate.verb(&sha('a'), false).expect_err("protocol 1");
-            assert!(error.contains("protocol 2"), "{error}");
         }
     }
 

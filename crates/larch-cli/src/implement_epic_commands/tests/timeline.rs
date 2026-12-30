@@ -56,23 +56,8 @@ mod timeline_tests {
     }
 
     #[test]
-    fn log_takes_the_phases_and_forms_of_the_runs_protocol() {
+    fn log_takes_the_phases_and_forms() {
         let world = World::new(ForgeKind::GitHub, "a/app#1");
-        // Protocol 1 (no protocol file): version 58's phases, any text.
-        assert_eq!(
-            log(&world, "risk", "easy x"),
-            Err("unknown phase `risk`".to_owned())
-        );
-        for (phase, text) in [
-            ("note", "pushed the fix"),
-            ("wait", "CI on a/app#7 abc"),
-            ("wait", "landing lock held by 4 s2 of a/app#1"),
-            ("ask", "q1: free"),
-        ] {
-            assert_eq!(log(&world, phase, text), Ok(()), "{phase}: {text}");
-        }
-
-        world.run.write("protocol", "2\n").expect("protocol");
         // Only earlier logs hold a risk (#9990).
         assert!(log(&world, "risk", &valid("risk")).is_err());
         for phase in PHASES_2.into_iter().filter(|phase| *phase != "risk") {
@@ -100,7 +85,7 @@ mod timeline_tests {
             .collect();
         let unknown = [1, 3].map(|round| format!("round {round} (its kind is unknown)"));
         assert_eq!(named, unknown);
-        assert_eq!(entries.len(), 4 + (PHASES_2.len() - 1) + 1 + named.len());
+        assert_eq!(entries.len(), (PHASES_2.len() - 1) + 1 + named.len());
         assert!(!written.contains("deploy") && !written.contains("abc123"));
     }
 

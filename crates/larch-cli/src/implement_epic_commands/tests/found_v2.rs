@@ -1,7 +1,7 @@
 //! What a run finds under protocol 2 (#9206): `found`'s arguments, its
 //! checks before filing, retries, `--issue`, the found row's date, and
 //! adoption at the child limit or after a passing failure, on both fake
-//! forges; and a protocol-1 run of `found`, unchanged.
+//! forges.
 #[cfg(test)]
 mod found_v2_tests {
     use super::super::{World, block_on, lines, names};
@@ -25,7 +25,7 @@ mod found_v2_tests {
 
     /// An epic with children `#2` to `#5` worked by steps `s1`, `s2`, `s4`
     /// and `s7`, and a run of `protocol`.
-    fn world(kind: ForgeKind, protocol: u8) -> World {
+    fn world(kind: ForgeKind) -> World {
         let n = names(kind);
         let world = World::new(kind, n.epic);
         world.forge.add_project(n.app);
@@ -45,10 +45,6 @@ mod found_v2_tests {
                 .parent = Some(n.epic.to_owned());
             steps.push(Step::new(name, StepKind::Issue, Some(&reference)));
         }
-        world
-            .run
-            .write("protocol", &format!("{protocol}\n"))
-            .expect("protocol");
         world
             .run
             .save_table(&StateTable::new(steps))
@@ -91,7 +87,7 @@ mod found_v2_tests {
 
     /// Acceptance 1: labels, blockers, a merge order, and the found row.
     fn files_a_bug_with_its_columns(kind: ForgeKind) {
-        let world = world(kind, 2);
+        let world = world(kind);
         let mut bug = args(&world, kind, "A leak");
         bug.step = "s4".to_owned();
         bug.against = Some("s2".to_owned());
@@ -152,7 +148,7 @@ mod found_v2_tests {
 
     /// Acceptance 2: refusals file nothing and change nothing.
     fn refuses_before_filing(kind: ForgeKind) {
-        let world = world(kind, 2);
+        let world = world(kind);
         let state = world.run.read("state.tsv");
         let calls = world.forge.state().calls.len();
         let issues = world.forge.state().issues.len();
@@ -200,7 +196,7 @@ mod found_v2_tests {
     /// Acceptance 3: a retry with `--name` comments on its step's issue,
     /// never on an older open issue with the same title.
     fn a_retry_comments_on_its_own_issue(kind: ForgeKind) {
-        let world = world(kind, 2);
+        let world = world(kind);
         let mut retry = args(&world, kind, "Retry me");
         retry.name = Some("leak".to_owned());
         let first = lines(found(&retry));
@@ -233,7 +229,7 @@ mod found_v2_tests {
     /// Acceptance 4: `--issue` comments on an open issue with the title, and
     /// is refused for a closed one or another title.
     fn comments_on_a_named_issue(kind: ForgeKind) {
-        let world = world(kind, 2);
+        let world = world(kind);
         let mut named_issue = args(&world, kind, "Leaf 5");
         named_issue.issue = Some(5);
         let printed = lines(found(&named_issue));
@@ -268,7 +264,7 @@ mod found_v2_tests {
     /// Acceptance 5: an open issue with the title gets a comment, and no
     /// second row or step.
     fn an_open_issue_with_the_title_gets_a_comment(kind: ForgeKind) {
-        let world = world(kind, 2);
+        let world = world(kind);
         let bug = args(&world, kind, "A leak");
         let first = lines(found(&bug));
         let filed = named(&first[0]);
@@ -299,7 +295,7 @@ mod found_v2_tests {
     /// Acceptance 6: a child-limit refusal marks `adopt` and the epic once,
     /// asks nothing, and child sync does not try again.
     fn at_the_child_limit(kind: ForgeKind) {
-        let world = world(kind, 2);
+        let world = world(kind);
         world.forge.script_refusal(
             "add_child",
             FailureKind::ChildLimit,
@@ -371,7 +367,7 @@ mod found_v2_tests {
     /// marks nothing, prints no line, and clears an earlier mark.
     fn an_issue_already_a_child_is_adopted(kind: ForgeKind) {
         for (failure, text) in REFUSED_CHILD {
-            let world = world(kind, 2);
+            let world = world(kind);
             world.forge.script_refusal("add_child", failure, text);
             let named_issue = on_a_child(&world, kind);
             let printed = lines(found(&named_issue));
@@ -392,38 +388,26 @@ mod found_v2_tests {
         }
     }
 
-    /// An issue whose parent is not the epic is still not adopted: protocol 2
-    /// prints why and marks nothing; protocol 1 marks the epic once.
+    /// An issue whose parent is not the epic is still not adopted: the line
+    /// says why, and nothing is marked.
     fn an_issue_with_another_parent_is_not_adopted(kind: ForgeKind) {
-        for protocol in [2, 1] {
-            let world = world(kind, protocol);
-            let five = issue(kind, 5);
-            world
-                .forge
-                .state()
-                .issues
-                .get_mut(&five)
-                .expect("issue")
-                .parent = Some("another epic".to_owned());
-            let mut bug = on_a_child(&world, kind);
-            if protocol == 1 {
-                bug.against = None;
-                bug.issue = None;
-            }
-            let printed = lines(found(&bug));
-            let line = if protocol == 2 {
-                format!("differs\ts2\t{five}\tnot adopted: another parent: ")
-            } else {
-                format!("differs s2 {five} not adopted: another parent")
-            };
-            assert!(
-                printed.iter().any(|printed| printed.starts_with(&line)),
-                "{printed:?}"
-            );
-            let marks = usize::from(protocol == 1);
-            assert_eq!(marked(&world, kind, &five), marks);
-            assert_eq!(world.run.waiting().expect("waiting").len(), 0);
-        }
+        let world = world(kind);
+        let five = issue(kind, 5);
+        world
+            .forge
+            .state()
+            .issues
+            .get_mut(&five)
+            .expect("issue")
+            .parent = Some("another epic".to_owned());
+        let printed = lines(found(&on_a_child(&world, kind)));
+        let line = format!("differs\ts2\t{five}\tnot adopted: another parent: ");
+        assert!(
+            printed.iter().any(|printed| printed.starts_with(&line)),
+            "{printed:?}"
+        );
+        assert_eq!(marked(&world, kind, &five), 0);
+        assert_eq!(world.run.waiting().expect("waiting").len(), 0);
     }
 
     /// Acceptances 7 and 8: a timeout, or a refusal of another kind whatever
@@ -437,7 +421,7 @@ mod found_v2_tests {
                 "the epic is at its limit of children",
             ),
         ] {
-            let world = world(kind, 2);
+            let world = world(kind);
             world.forge.script_refusal("add_child", failure, text);
             let bug = args(&world, kind, "A leak");
             let printed = lines(found(&bug));
@@ -485,7 +469,7 @@ mod found_v2_tests {
     #[test]
     fn a_person_find_cut_short_keeps_its_holds() {
         for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
-            let world = world(kind, 2);
+            let world = world(kind);
             let mut person = args(&world, kind, "Decide it");
             person.kind = "person".to_owned();
             person.against = Some("none".to_owned());
@@ -545,7 +529,7 @@ mod found_v2_tests {
     #[test]
     fn a_retry_racing_with_the_persons_completion_holds_nothing() {
         for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
-            let world = world(kind, 2);
+            let world = world(kind);
             let mut person = args(&world, kind, "Decide it");
             person.kind = "person".to_owned();
             person.against = Some("none".to_owned());

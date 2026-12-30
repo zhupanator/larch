@@ -1,7 +1,6 @@
 //! Child issues and the epic's end under protocol 2 (#9167): `step done`,
 //! `reopen --person`, the children counts, the child limit, `finish`, and the
-//! continuation of a closed epic, on both fake forges; and a protocol-1 run
-//! of the same fixtures, unchanged.
+//! continuation of a closed epic, on both fake forges.
 #[cfg(test)]
 mod child_issues_tests {
     use super::super::{World, block_on, lines, names};
@@ -32,7 +31,7 @@ mod child_issues_tests {
 
     /// An epic with children `#2` to `#9` in the app project, and a run of
     /// `protocol`.
-    fn world(kind: ForgeKind, protocol: u8) -> World {
+    fn world(kind: ForgeKind) -> World {
         let n = names(kind);
         let world = World::new(kind, n.epic);
         world.forge.add_project(n.app);
@@ -40,10 +39,6 @@ mod child_issues_tests {
         for number in 2..=9 {
             child(&world, kind, number);
         }
-        world
-            .run
-            .write("protocol", &format!("{protocol}\n"))
-            .expect("protocol");
         world
     }
 
@@ -120,7 +115,7 @@ mod child_issues_tests {
     }
 
     fn done_with_no_pr(kind: ForgeKind) {
-        let world = world(kind, 2);
+        let world = world(kind);
         table(
             &world,
             kind,
@@ -213,7 +208,7 @@ mod child_issues_tests {
     }
 
     fn reopened_on_the_operators_word(kind: ForgeKind) {
-        let world = world(kind, 2);
+        let world = world(kind);
         table(
             &world,
             kind,
@@ -281,8 +276,8 @@ mod child_issues_tests {
         reopened_on_the_operators_word(ForgeKind::GitLab);
     }
 
-    fn counted(kind: ForgeKind, protocol: u8) -> String {
-        let world = world(kind, protocol);
+    fn counted(kind: ForgeKind) -> String {
+        let world = world(kind);
         table(
             &world,
             kind,
@@ -322,17 +317,12 @@ mod child_issues_tests {
     #[test]
     fn children_count_by_their_status_on_both_forges() {
         for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
-            assert_eq!(counted(kind, 2), "children 6 2 1 1 2 1");
-            assert_eq!(
-                counted(kind, 1),
-                "children 6 4 1 1 0 0",
-                "protocol 1 as today"
-            );
+            assert_eq!(counted(kind), "children 6 2 1 1 2 1");
         }
     }
 
     fn at_the_child_limit(kind: ForgeKind) {
-        let world = world(kind, 2);
+        let world = world(kind);
         let epic = names(kind).epic;
         for number in 10..102 {
             child(&world, kind, number);
@@ -436,8 +426,8 @@ mod child_issues_tests {
     /// #9356: at the child limit, a step's issue added with `add` and an
     /// issue with another parent are refused once and ask nothing, and no
     /// later checkpoint tries them again; any other refusal still asks.
-    fn refused_once(kind: ForgeKind, protocol: u8) {
-        let world = world(kind, protocol);
+    fn refused_once(kind: ForgeKind) {
+        let world = world(kind);
         for number in 10..102 {
             child(&world, kind, number);
         }
@@ -532,16 +522,15 @@ mod child_issues_tests {
     }
 
     #[test]
-    fn a_plan_issue_the_forge_will_not_make_a_child_is_refused_once_under_both_protocols() {
+    fn a_plan_issue_the_forge_will_not_make_a_child_is_refused_once() {
         for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
-            refused_once(kind, 2);
-            refused_once(kind, 1);
+            refused_once(kind);
         }
     }
 
     /// An epic at its limit of 100 children, with step s1 on issue 2.
-    fn at_the_limit(kind: ForgeKind, protocol: u8) -> World {
-        let world = world(kind, protocol);
+    fn at_the_limit(kind: ForgeKind) -> World {
+        let world = world(kind);
         for number in 10..102 {
             child(&world, kind, number);
         }
@@ -561,8 +550,8 @@ mod child_issues_tests {
     /// #9356: a refused add whose mark can't be read or posted (the epic's
     /// comments fail to read) asks nothing and fails no sync; the next sync
     /// tries the add and the mark again.
-    fn unmarked(kind: ForgeKind, protocol: u8) {
-        let world = at_the_limit(kind, protocol);
+    fn unmarked(kind: ForgeKind) {
+        let world = at_the_limit(kind);
         let limited = issue(kind, 300);
         world.forge.add_issue(&limited, "Added", "A leaf.\n");
         added(&world, "s2", &limited);
@@ -596,15 +585,14 @@ mod child_issues_tests {
     #[test]
     fn a_refusal_whose_mark_fails_asks_nothing_and_is_tried_again() {
         for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
-            unmarked(kind, 2);
-            unmarked(kind, 1);
+            unmarked(kind);
         }
     }
 
     /// #9356: `split` at the child limit records the new issue on the step,
     /// marks the epic once, and succeeds, so a rerun files no duplicate.
-    fn split_at_the_limit(kind: ForgeKind, protocol: u8) {
-        let world = at_the_limit(kind, protocol);
+    fn split_at_the_limit(kind: ForgeKind) {
+        let world = at_the_limit(kind);
         let body = world.scratch().join("part.md");
         std::fs::write(&body, "A part.").expect("body");
         let printed = lines(steps::split(&SplitArgs {
@@ -641,8 +629,7 @@ mod child_issues_tests {
     #[test]
     fn split_at_the_child_limit_records_the_issue_and_marks_it_once() {
         for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
-            split_at_the_limit(kind, 2);
-            split_at_the_limit(kind, 1);
+            split_at_the_limit(kind);
         }
     }
 
@@ -656,8 +643,8 @@ mod child_issues_tests {
             .open = false;
     }
 
-    fn finished(kind: ForgeKind, protocol: u8) -> (World, Vec<String>, u8) {
-        let world = world(kind, protocol);
+    fn finished(kind: ForgeKind) -> (World, Vec<String>, u8) {
+        let world = world(kind);
         for number in 2..=9 {
             close(&world, &issue(kind, number));
         }
@@ -672,7 +659,7 @@ mod child_issues_tests {
         for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
             let epic = names(kind).epic;
             // An open epic with a todo step: the step, exit 1, nothing closed.
-            let (world, open, code) = finished(kind, 2);
+            let (world, open, code) = finished(kind);
             assert_eq!((open, code), (vec!["open step s9 todo".to_owned()], 1));
             assert!(world.forge.state().issues[epic].open);
 
@@ -723,19 +710,11 @@ mod child_issues_tests {
                 block_on(finish_epic(world.dyn_forge(), &world.run, "Shipped.")).expect("finish");
             assert_eq!(outcome.lines[0], format!("closed {epic}"));
             assert!(!world.forge.state().issues[epic].open);
-
-            // Protocol 1 says already-closed on a closed epic with a todo step, as today.
-            let (world, _, _) = finished(kind, 1);
-            close(&world, epic);
-            let outcome =
-                block_on(finish_epic(world.dyn_forge(), &world.run, "Shipped.")).expect("finish");
-            assert_eq!(outcome.lines[0], "already-closed");
-            assert_eq!(outcome.code, 0);
         }
     }
 
-    fn continuation_of_a_closed_epic(kind: ForgeKind, protocol: u8) -> (Vec<String>, bool) {
-        let world = world(kind, protocol);
+    fn continuation_of_a_closed_epic(kind: ForgeKind) -> (Vec<String>, bool) {
+        let world = world(kind);
         let epic = names(kind).epic;
         table(&world, kind, &[("s2", Some(2), StepState::Todo, false)]);
         world
@@ -770,20 +749,14 @@ mod child_issues_tests {
     }
 
     #[test]
-    fn a_checkpoint_drops_a_closed_epics_continuation_under_protocol_two() {
+    fn a_checkpoint_drops_a_closed_epics_continuation() {
         for kind in [ForgeKind::GitHub, ForgeKind::GitLab] {
-            let (written, kept) = continuation_of_a_closed_epic(kind, 2);
+            let (written, kept) = continuation_of_a_closed_epic(kind);
             assert!(
                 written.contains(&"continuation dropped".to_owned()),
                 "{written:?}"
             );
             assert!(!kept);
-            let (written, kept) = continuation_of_a_closed_epic(kind, 1);
-            assert!(
-                written.contains(&"continuation written".to_owned()),
-                "{written:?}"
-            );
-            assert!(kept, "protocol 1 keeps the block without --epic-closed");
         }
     }
 }

@@ -621,6 +621,7 @@ mod epic_locks_tests {
             let id = cells.next().expect("id").to_owned();
             let run = self.scratch(&format!("{name}-run-{session}"));
             fs::create_dir_all(&run).expect("run");
+            fs::write(run.join("protocol"), "2\n").expect("protocol");
             fs::write(
                 run.join("run.tsv"),
                 format!("epic\t{}\nsession\t{session}\nid\t{id}\n", self.epic()),

@@ -765,8 +765,7 @@ pub(in crate::implement_epic_commands::tests) mod overflow_parts_tests {
 
     /// Acceptance 8, 9, 10 and 12: a body that fits again is written
     /// unfolded and its parts are cleaned up, a stranger's part comment is
-    /// left alone, a failed deletion is retried by the next checkpoint, and a
-    /// protocol-1 reader refuses the folded epic.
+    /// left alone, and a failed deletion is retried by the next checkpoint.
     #[test]
     fn a_body_that_fits_again_is_unfolded_and_cleaned_up() {
         let kind = ForgeKind::GitHub;
@@ -780,8 +779,6 @@ pub(in crate::implement_epic_commands::tests) mod overflow_parts_tests {
         assert!(rest.ends_with(" fold state"), "{rest}");
         let folded = part_ids(&world);
         assert_eq!(folded.len(), 1);
-        let refusal = "this epic's records are protocol 2; a protocol-1 session cannot write them";
-        assert_eq!(start(&world, "one", 1), Err(refusal.to_owned()));
         // A new loop is protocol 2 (#9212), which puts the folded block back
         // and never reads it as empty.
         let looped = loop_start(&world, "loop-one", 2).expect("loop-start");

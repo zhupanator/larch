@@ -1672,6 +1672,11 @@ mod tests {
         ]));
 
         assert_eq!(code, ExitCode::SUCCESS);
+        assert_eq!(verbs(&calls).len(), 2);
+        assert_eq!(
+            recorded_value(&calls, "lifecycle-start", "--run-id").as_deref(),
+            Some("run-4")
+        );
         clear_hooks();
     }
 

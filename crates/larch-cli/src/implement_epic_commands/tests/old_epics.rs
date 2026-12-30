@@ -93,9 +93,8 @@ mod old_epics_tests {
             );
         }
         assert_eq!(tree(&looped.scratch()), files);
-        let state = looped.world.forge.state();
-        assert_eq!(state.issues[looped.epic].body, body);
-        assert!(state.issues[looped.epic].comments.is_empty());
+        let issue = looped.world.forge.state().issues[looped.epic].clone();
+        assert_eq!((issue.body, issue.comments.len()), (body, 0));
     }
 
     #[test]
@@ -370,7 +369,9 @@ mod old_epics_tests {
             record_session(&args).map(drop),
             Err(protocol_1_refused("the epic's state block"))
         );
-        let state = looped.world.forge.state();
-        assert!(state.issues[looped.epic].comments.is_empty());
+        let comments = looped.world.forge.state().issues[looped.epic]
+            .comments
+            .len();
+        assert_eq!(comments, 0);
     }
 }

@@ -1955,7 +1955,7 @@ fn check_loop_pin(dir: &Path) -> Result<(), String> {
 
 /// What a run or loop directory's `protocol` file says it is.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum Pin {
+pub enum Pin {
     /// A protocol that this larch runs, 2 or newer.
     At(u8),
     /// Protocol 1's: its file says so, or it has none and no file that only
@@ -1997,7 +1997,7 @@ fn lost_pin(dir: &Path, name: &str) -> String {
 /// Refuses a file that holds no protocol or one this larch doesn't run, and a directory of protocol
 /// 2 that lost its file: it is damaged, and no older larch may take it for a
 /// run of protocol 1.
-pub(crate) fn pin_of(dir: &Path) -> Result<Pin, String> {
+pub fn pin_of(dir: &Path) -> Result<Pin, String> {
     let path = dir.join("protocol");
     let has = |name: &str| dir.join(name).exists();
     match fs::read_to_string(&path) {

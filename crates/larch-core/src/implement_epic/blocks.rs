@@ -456,6 +456,7 @@ pub fn read_state(body: &str, runs: &Runs) -> Result<Option<DurableState>, Strin
 
 /// Refuse an epic whose `body` holds the records of a protocol this larch
 /// doesn't write: larch 58's, protocol 1, a newer larch's or an unknown one.
+///
 /// Else its protocol: `None` for a body with no state block. One whose block is
 /// folded is judged as it is.
 ///

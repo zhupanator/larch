@@ -412,7 +412,7 @@ pub struct FakeState {
     pub calls: Vec<String>,
     pub next_number: u64,
     /// The head a created change gets on a branch not in `branches`, in place
-    /// of the short `c0ffee1` that version 58's fixtures hold.
+    /// of the short `c0ffee1`.
     pub created_head: Option<String>,
     /// Edits applied one per body write, before its compare.
     pub body_edits: VecDeque<BodyEdit>,

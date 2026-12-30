@@ -1,5 +1,6 @@
-//! What an epic migrated from protocol 1 (#9141) still needs: the rounds
-//! version 58 counted, the state block's migration line, and the rules of
+//! What an epic migrated from protocol 1 (#9141) still needs.
+//!
+//! That is the rounds version 58 counted, the state block's migration line, and the rules of
 //! `migrate --step --head`, which answers a head the migration held. larch
 //! 61.4.0 is the last that migrates an epic.
 

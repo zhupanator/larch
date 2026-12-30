@@ -2097,6 +2097,26 @@ fn the_after_merge_checks_leave_nothing_out() {
     }
 }
 
+/// `run_test.rs` of larch-test-support shows that this runner isolates a test as
+/// run-test.sh does. The script is what nextest takes where none is named.
+#[test]
+fn the_shards_start_each_test_through_the_compiled_runner() {
+    let run = step_script(SHARD_TESTS, "Run this shard's tests");
+    // Whole lines, so none is a comment.
+    let at = |text: &str| run.find(&format!("\n{text}")).unwrap_or_else(|| panic!("missing {text}"));
+    let compiled = at(
+        "rustc --edition 2024 -o \"$RUNNER_TEMP/run-test\" crates/larch-test-support/src/bin/run-test.rs\n",
+    );
+    let named = at(
+        "export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER=\"$RUNNER_TEMP/run-test $GITHUB_WORKSPACE/crates/larch-test-support/isolation\"\n",
+    );
+    assert!(run.starts_with("set -euo pipefail\n") && compiled < named);
+    let run_all = at("cargo nextest run ");
+    assert!(named < run_all && at("export NEXTEST_DOUBLE_SPAWN=0\n") < run_all);
+    assert_eq!(run.matches("_RUNNER").count(), 1, "nothing changes it again");
+    assert!(read(".cargo/config.toml").contains("/isolation/run-test.sh\"\n"));
+}
+
 /// After a merge no test is left out: the shards run the whole of what the three
 /// builds hold, and `rust-coverage` asks for each of these jobs.
 #[test]

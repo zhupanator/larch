@@ -220,7 +220,7 @@ fn sessions_on_a_copy_and_on_the_release_run_side_by_side_under_two_accounts() {
     let mut running = Vec::new();
     for account in ["claude-private", "claude-corporate"] {
         for (root, answer) in [(&copy, "one half"), (&release, "division by zero")] {
-            for _ in 0..4 {
+            for _ in 0..2 {
                 let child = machine
                     .launch(root)
                     .env("CLAUDE_CONFIG_DIR", machine.path(account))

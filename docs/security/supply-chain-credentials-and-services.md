@@ -228,7 +228,6 @@ After each merge the jobs `secrets` and `secrets-verified` of
 `main`, with the same pins and checks. TruffleHog does it in three parts on machines of
 their own. Each begins after the commit where the one before ends, and the last one
 ends with the merged commit, so together they read every commit that one scan would.
-A part whose base is not an ancestor of its head fails.
 The gitleaks scanner itself remains a fixed
 Linux `v8.30.1` release with a fixed archive SHA-256 and extracted-binary
 SHA-256 in the workflow. The cache key binds the runner OS and architecture,

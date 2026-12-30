@@ -9,7 +9,7 @@ inputs:
     description: The outcome of the caller's own fetches, which have a time limit. A step in here can't have one, so the caller limits this action as a whole.
     required: true
   toolchain:
-    description: Whether to install Rust as well. A job that only starts what was built needs none.
+    description: Whether to install Rust as well. A job that only starts what was built needs none. `started` if the caller installs it beside this.
     required: false
     default: "true"
 
@@ -41,7 +41,7 @@ runs:
         mkdir -p "$target" "$HOME/.cargo/bin"
         # The toolchain of this run, unpacked beside the programs. Without it, or with
         # one that isn't whole, rustup installs it, which takes seven seconds longer.
-        if [ "$TOOLCHAIN" = false ]; then
+        if [ "$TOOLCHAIN" = false ] || [ "$TOOLCHAIN" = started ]; then
           :
         elif (cd "$source" && sha256sum --check --strict toolchain.sha256) \
           && [ "$(< "$source/toolchain.commit")" = "$GITHUB_SHA" ]; then

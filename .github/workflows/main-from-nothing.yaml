@@ -79,10 +79,11 @@ jobs:
       - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
         with:
           persist-credentials: false
-      # This run packs no toolchain, so rustup installs it.
+      # This run packs no toolchain. rustup installs it beside the steps up to the
+      # tests: it takes longer than they do.
       - uses: ./.github/actions/rust-toolchain
         with:
-          step: later
+          step: start
       - uses: actions/setup-python@v6
         with:
           python-version: "3.11"
@@ -117,6 +118,7 @@ jobs:
         timeout-minutes: 4
         with:
           programs: ${{ env.COVERAGE_PROGRAMS }}
+          toolchain: started
           fetched: ${{ steps.programs-again.outcome == 'success' && 'success' || steps.programs.outcome }}
       - name: Run this shard's tests
         uses: ./.github/actions/rust-test-shard

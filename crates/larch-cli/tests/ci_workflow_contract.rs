@@ -2456,10 +2456,10 @@ fn shard_steps_are_those_of_ci(steps: &str, ci: &str) {
         .expect("programs");
     assert_eq!(
         rest,
-        "        timeout-minutes: 4\n        with:\n          programs: ${{ env.COVERAGE_PROGRAMS }}\n          fetched: ${{ steps.programs-again.outcome == 'success' && 'success' || steps.programs.outcome }}\n      - name: Run this shard's tests\n        uses: ./.github/actions/rust-test-shard"
+        "        timeout-minutes: 4\n        with:\n          programs: ${{ env.COVERAGE_PROGRAMS }}\n          toolchain: started\n          fetched: ${{ steps.programs-again.outcome == 'success' && 'success' || steps.programs.outcome }}\n      - name: Run this shard's tests\n        uses: ./.github/actions/rust-test-shard"
     );
     // The steps are those of `CI` up to the tests, but for the toolchain:
-    // this run packs none.
+    // this run packs none, and starts to install it at once.
     let (ci, _) = ci
         .split_once("      - uses: ./.github/actions/rust-coverage-counters\n")
         .expect("counters");
@@ -2471,6 +2471,11 @@ fn shard_steps_are_those_of_ci(steps: &str, ci: &str) {
             .replace(
                 "rust-test-programs-@(${{ env.COVERAGE_PROGRAMS }}|toolchain)",
                 "rust-test-programs-${{ env.COVERAGE_PROGRAMS }}"
+            )
+            .replace("          step: later\n", "          step: start\n")
+            .replace(
+                "          fetched: ",
+                "          toolchain: started\n          fetched: "
             )
     );
 }
@@ -2640,6 +2645,8 @@ fn the_toolchain_is_installed_beside_other_steps() {
         &[
             "sha256sum --check --strict toolchain.sha256) \\\n          && [ \"$(< \"$source/toolchain.commit\")\" = \"$GITHUB_SHA\" ]; then\n",
             "pattern: rust-test-programs-@(${{ inputs.programs }})\n",
+            // Two installs at one time leave a toolchain without some programs.
+            "if [ \"$TOOLCHAIN\" = false ] || [ \"$TOOLCHAIN\" = started ]; then\n          :\n        elif ",
             "        else\n          bash \"$RUNNER_TEMP/rust-toolchain-aside.sh\" \"$RUNNER_TEMP/rust-toolchain.sh\"\n",
             "rust-toolchain\n      if: inputs.toolchain != 'false'\n      with:\n        step: wait\n",
         ],

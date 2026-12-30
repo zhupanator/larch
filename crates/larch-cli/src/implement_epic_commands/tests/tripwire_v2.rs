@@ -997,6 +997,7 @@ mod tripwire_v2_tests {
                 dir: first.world.scratch().join("third"),
             };
             fs::create_dir_all(&third.dir).expect("third");
+            third.write("protocol", "2\n").expect("protocol");
             let carried = block_on(carry_costs(
                 first.world.dyn_forge(),
                 first.epic,

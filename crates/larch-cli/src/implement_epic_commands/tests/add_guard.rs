@@ -1,7 +1,7 @@
 //! `add`'s chore guard (#9164): under protocol 2, `add --issue` reads the
 //! issue and refuses a step whose kind disagrees with the issue's chore mark,
-//! or an issue it can't read, with the table unchanged; protocol 1 and
-//! `add` without `--issue` read nothing. On both fake forges.
+//! or an issue it can't read, with the table unchanged; `add` without
+//! `--issue` reads nothing. On both fake forges.
 #[cfg(test)]
 mod add_guard_tests {
     use super::super::{World, lines, names};
@@ -13,7 +13,7 @@ mod add_guard_tests {
     };
     use std::fs;
 
-    fn world(kind: ForgeKind, protocol: u8) -> World {
+    fn world(kind: ForgeKind) -> World {
         let n = names(kind);
         let world = World::new(kind, n.epic);
         world.forge.add_issue(n.epic, "[EPIC] Ship it", "Plan.\n");
@@ -27,10 +27,6 @@ mod add_guard_tests {
         world
             .forge
             .add_issue(&format!("{}#11", n.app), "Unmarked", "Work.\n");
-        world
-            .run
-            .write("protocol", &format!("{protocol}\n"))
-            .expect("protocol");
         let first = Step::new("s1", StepKind::Issue, Some(&format!("{}#2", n.app)));
         world
             .run
@@ -64,7 +60,7 @@ mod add_guard_tests {
 
     fn guarded(kind: ForgeKind) {
         let n = names(kind);
-        let world = world(kind, 2);
+        let world = world(kind);
         let before = table(&world);
         let marked = format!("{}#9", n.app);
         assert_eq!(
@@ -110,17 +106,6 @@ mod add_guard_tests {
             Ok(vec!["added s3".to_owned()])
         );
         assert_eq!(world.run.table().expect("table").steps.len(), 3);
-
-        // Protocol 1 reads nothing and adds as today.
-        let old = self::world(kind, 1);
-        assert_eq!(
-            add(&old, "s2", "issue", Some(&marked)),
-            Ok(vec!["added s2".to_owned()])
-        );
-        assert_eq!(
-            add(&old, "s3", "chore", Some(&missing)),
-            Ok(vec!["added s3".to_owned()])
-        );
     }
 
     #[test]

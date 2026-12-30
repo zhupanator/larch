@@ -197,21 +197,6 @@ mod checks_tests {
                 .expect_err("refused")
                 .contains("--round `one` is no whole number")
         );
-        let v1 = self::world("");
-        let at = v1.run.step_dir("s1").expect("step").display().to_string();
-        assert_eq!(
-            run(&[
-                "merge", "--dir", &at, "--round", "1", "--into", "2", "codex", "cursor", "opus",
-            ]),
-            Err("checks merge is protocol 2's; this run is protocol 1".to_owned())
-        );
-        assert!(
-            !v1.run
-                .step_dir("s1")
-                .expect("step")
-                .join("findings-2.md")
-                .exists()
-        );
     }
 
     /// Acceptance 5 and 7: a substitute, and no reviewer left exiting 1

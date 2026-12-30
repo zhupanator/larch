@@ -550,12 +550,12 @@ mod protocol_tests {
     }
 
     #[test]
-    fn a_run_without_a_protocol_file_is_protocol_one() {
+    fn a_run_without_a_protocol_file_is_refused() {
         let temp = tempfile::tempdir().expect("tmp");
         let run = Run {
             dir: temp.path().to_path_buf(),
         };
-        assert_eq!(run.protocol(), Ok(1));
+        assert!(run.protocol().is_err_and(|why| why.contains("protocol 1")));
         run.write("protocol", "2\n").expect("write");
         assert_eq!(run.protocol(), Ok(2));
         run.write("protocol", "9\n").expect("write");

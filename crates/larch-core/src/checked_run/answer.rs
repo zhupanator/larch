@@ -16,8 +16,8 @@ pub const ANSWER_BYTES: usize = 7_900;
 /// Bytes kept free for the heading of a group of lines, twice, since adding
 /// lines can split a group.
 const GROUP_BYTES: usize = 128;
-pub(crate) const NAME_CHARS: usize = 300;
-pub(crate) const WHY_CHARS: usize = 600;
+pub const NAME_CHARS: usize = 300;
+pub const WHY_CHARS: usize = 600;
 /// What ends a line of which only the start is shown.
 const CUT: &str = " [… the rest of this line isn't shown]";
 

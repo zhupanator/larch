@@ -614,8 +614,9 @@ fn only_the_builds_of_test_programs_and_clippy_use_the_parallel_front_end() {
     );
     let clippy = read(".github/actions/rust-clippy/action.yaml");
     assert!(clippy.contains(
-        "*clippy-driver) RUSTC_BOOTSTRAP=1 exec timeout --signal=KILL 240 \"$@\" -Zthreads=8 -Zallow-features= ;;\n"
+        "*clippy-driver) RUSTC_BOOTSTRAP=1 exec \"$@\" -Zthreads=8 -Zallow-features= -Fstable-features ;;\n"
     ));
+    assert!(clippy.contains("timeout --signal=KILL 300 \"${checks[@]}\"\n"));
     for word in ["RUSTC_BOOTSTRAP", "-Zthreads"] {
         assert_eq!(action.matches(word).count(), 1);
         assert_eq!(clippy.matches(word).count(), 1);
@@ -631,11 +632,16 @@ fn only_the_builds_of_test_programs_and_clippy_use_the_parallel_front_end() {
     }
 }
 
-/// Runs the step of the rust-clippy action with a `make` that fails as often as
-/// told, and gives its success and what each run of `make` saw.
-fn clippy_runs(with_state: bool, failures: usize) -> (bool, Vec<String>) {
-    let directory = tempfile::tempdir().expect("directory");
-    let root = directory.path();
+/// Runs the step of the rust-clippy action in `root` with a `make` that fails as
+/// often as told, and gives its success and what each run of `make` saw. That
+/// `make` starts Clippy's driver as Cargo does, which writes its arguments to
+/// `driver` and leaves something in the incremental folder.
+fn clippy_runs(
+    root: &Path,
+    publish: bool,
+    with_state: bool,
+    failures: usize,
+) -> (bool, Vec<String>) {
     let bin = root.join("bin");
     fs::create_dir(&bin).expect("bin");
     if with_state {
@@ -645,10 +651,21 @@ fn clippy_runs(with_state: bool, failures: usize) -> (bool, Vec<String>) {
         &bin.join("make"),
         &format!(
             "#!/bin/bash\necho \"$CARGO_INCREMENTAL ${{RUSTC_WRAPPER:+parallel }}$(ls target/debug/incremental 2>/dev/null || true)\" >> runs\n\
+             $RUSTC_WRAPPER bin/clippy-driver rustc\n\
              [ \"$(wc -l < runs)\" -gt {failures} ]\n"
         ),
     );
-    executable(&bin.join("cargo"), "#!/bin/bash\n[ \"$*\" = 'clean --workspace' ]\n");
+    executable(
+        &bin.join("cargo"),
+        "#!/bin/bash\n[ \"$*\" = 'clean --workspace' ]\n",
+    );
+    executable(
+        &bin.join("clippy-driver"),
+        "#!/bin/bash\necho \"${RUSTC_BOOTSTRAP:-stable} $*\" >> driver\n\
+         [ -f target ] || { mkdir -p target/debug/incremental && echo new > target/debug/incremental/new; }\n",
+    );
+    // macOS has none.
+    executable(&bin.join("timeout"), "#!/bin/bash\nshift 2\nexec \"$@\"\n");
     let path = std::env::var_os("PATH").expect("PATH");
     let paths = std::iter::once(bin).chain(std::env::split_paths(&path));
     let script = step_script(
@@ -661,7 +678,7 @@ fn clippy_runs(with_state: bool, failures: usize) -> (bool, Vec<String>) {
         .env("PATH", std::env::join_paths(paths).expect("PATH"))
         .env("HOME", root)
         .env("RUNNER_TEMP", root)
-        .env("PUBLISH_STATE", "false")
+        .env("PUBLISH_STATE", publish.to_string())
         .env("CARGO_INCREMENTAL", "0")
         .output()
         .expect("run Clippy step");
@@ -675,11 +692,70 @@ fn clippy_runs(with_state: bool, failures: usize) -> (bool, Vec<String>) {
 /// What Clippy finds stays red, and a good change doesn't turn red by the state.
 #[test]
 fn clippy_checks_again_from_nothing_after_a_failure() {
-    assert_eq!(clippy_runs(true, 0), (true, vec!["1 parallel old".into()]));
-    assert_eq!(clippy_runs(false, 0), (true, vec!["0 parallel".into()]));
+    let runs = |with_state, failures| {
+        let root = tempfile::tempdir().expect("directory");
+        let runs = clippy_runs(root.path(), false, with_state, failures);
+        let driver = fs::read_to_string(root.path().join("driver")).expect("driver");
+        let parallel = "1 rustc -Zthreads=8 -Zallow-features= -Fstable-features";
+        let expected = [parallel, "stable rustc"];
+        assert_eq!(
+            driver.lines().collect::<Vec<_>>(),
+            expected[..runs.1.len()]
+        );
+        runs
+    };
+    assert_eq!(runs(true, 0), (true, vec!["1 parallel old".into()]));
+    assert_eq!(runs(false, 0), (true, vec!["0 parallel".into()]));
     let twice = vec!["1 parallel old".into(), "0".into()];
-    assert_eq!(clippy_runs(true, 1), (true, twice.clone()));
-    assert_eq!(clippy_runs(true, 2), (false, twice));
+    assert_eq!(runs(true, 1), (true, twice.clone()));
+    assert_eq!(runs(true, 2), (false, twice));
+
+    // A state that can't be moved to its place, since a file is in the way.
+    let root = tempfile::tempdir().expect("directory");
+    fs::write(root.path().join("target"), "").expect("file");
+    let (_, seen) = clippy_runs(root.path(), false, true, 0);
+    assert_eq!(seen, ["0"]);
+}
+
+/// The state that main saves holds nothing but what rustc remembers, and a pull
+/// request's check starts from it with the same flags and settings.
+#[test]
+fn clippy_starts_from_the_state_that_main_published() {
+    let main = tempfile::tempdir().expect("directory");
+    let published = clippy_runs(main.path(), true, false, 0);
+    assert_eq!(published, (true, vec!["1 parallel".into()]));
+    let state = main.path().join(".cache/larch-compile-state");
+    let mut names: Vec<_> = fs::read_dir(&state)
+        .expect("state")
+        .map(|entry| entry.expect("entry").file_name())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["SHA256SUMS", "incremental"]);
+
+    let pull = tempfile::tempdir().expect("directory");
+    fs::create_dir(pull.path().join(".cache")).expect("cache");
+    fs::rename(&state, pull.path().join(".cache/larch-compile-state")).expect("restore");
+    let whole = step_script(
+        ".github/actions/check-compile-state/action.yaml",
+        "Remove a compile state that is not whole",
+    );
+    let check = isolated("bash", pull.path())
+        .args(["-c", &whole])
+        .env("HOME", pull.path())
+        .status();
+    assert!(check.expect("check").success());
+    let checked = clippy_runs(pull.path(), false, false, 0);
+    assert_eq!(checked, (true, vec!["1 parallel new".into()]));
+    let driver = |root: &Path| fs::read_to_string(root.join("driver")).expect("driver");
+    assert_eq!(driver(main.path()), driver(pull.path()));
+    // One action holds the settings of both.
+    assert_contains_all(
+        &read(".github/actions/rust-clippy/action.yaml"),
+        &[
+            "        CARGO_PROFILE_DEV_DEBUG: \"0\"\n        CARGO_PROFILE_TEST_DEBUG: \"0\"\n",
+            "        unset CARGO_PROFILE_TEST_OPT_LEVEL\n",
+        ],
+    );
 }
 
 /// rustc uses main's compile state only for a build with the same settings.

@@ -173,7 +173,10 @@ do not use it.
 GitHub [scopes each cache to the ref that created it](https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching).
 A run can restore caches from its own ref, a pull request's base branch, and the
 default branch. A cache saved by a pull request run belongs to its merge ref, so
-neither `main` nor another pull request can restore it. Only a run on
+neither `main` nor another pull request can restore it. The checksums in a compile
+state show that it is whole, not who made it. A pull request whose own workflow
+saves a false one can deceive its own checks, as it can by changing them, so the
+run after the merge starts from nothing. Only a run on
 `refs/heads/main` can write a cache that other pull requests restore. A job that
 signs or publishes a release restores no Actions cache.
 

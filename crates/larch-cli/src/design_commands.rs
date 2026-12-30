@@ -11,6 +11,7 @@
 //! `TITLE_FILTER_REASON` stdout grammar is preserved for the remaining
 //! `lifecycle` and `archival` reasons.
 
+use crate::process_scope::{eprintln, println};
 use std::{
     ffi::OsString,
     fmt::Write as _,

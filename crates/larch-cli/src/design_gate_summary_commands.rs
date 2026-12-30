@@ -12,6 +12,7 @@
 //! in-process Rust `render run-summary` owner with the compatibility argument
 //! grammar, then applies the enrichment and prefix passes.
 
+use crate::process_scope::{env, eprintln, print, println};
 use std::{
     collections::{BTreeMap, BTreeSet},
     ffi::OsString,
@@ -1653,7 +1654,7 @@ fn render_final_summary_impl(arguments: &[OsString]) -> ExitCode {
     let run_id_raw = if parsed.session_id_set {
         parsed.session_id_arg.clone()
     } else {
-        std::env::var("SESSION_ID").unwrap_or_default()
+        env::var("SESSION_ID").unwrap_or_default()
     };
     let run_id = if run_id_raw.is_empty() {
         "unknown".to_owned()
@@ -1663,7 +1664,7 @@ fn render_final_summary_impl(arguments: &[OsString]) -> ExitCode {
     let issue = if parsed.issue_number_set {
         parsed.issue_number_arg.clone()
     } else {
-        std::env::var("ISSUE_NUMBER").unwrap_or_default()
+        env::var("ISSUE_NUMBER").unwrap_or_default()
     };
     let issue_url = if !issue.is_empty()
         && issue != "0"
@@ -1748,7 +1749,7 @@ fn render_final_summary_impl(arguments: &[OsString]) -> ExitCode {
 /// of `render_final_summary_main`.
 fn resolve_validated_tmpdir(parsed: &FinalSummaryArgs) -> Result<PathBuf, ExitCode> {
     let design_tmpdir_str = if parsed.design_tmpdir_arg.is_empty() {
-        std::env::var("DESIGN_TMPDIR").unwrap_or_default()
+        env::var("DESIGN_TMPDIR").unwrap_or_default()
     } else {
         parsed.design_tmpdir_arg.clone()
     };

@@ -1,14 +1,13 @@
-#[path = "support/recorded.rs"]
-#[allow(dead_code)]
-mod recorded_support;
-
 use std::{
     env,
     path::{Path, PathBuf},
 };
 
+use super::recorded_support::{
+    NormalizationRule, Program, RecordedCase, SeedFile, assert_recorded_case,
+};
+use crate::process_scope::tests::output;
 use larch_core::review::code_review_classification_header;
-use recorded_support::{NormalizationRule, RecordedCase, Program, SeedFile, assert_recorded_case};
 
 const DESIGN_HEADER: &str =
     "finding_id\tfinding_reviewers\tvoting_result\tv1_vote\tv2_vote\tv3_vote\tscope";
@@ -101,7 +100,7 @@ fn recorded_case(
 ) -> RecordedCase {
     RecordedCase {
         name,
-        program: Program::new(env!("CARGO_BIN_EXE_larch"))
+        program: Program::called(output)
             .args(
                 ["difficulty-calibration", "analyze"]
                     .into_iter()

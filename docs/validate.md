@@ -286,13 +286,32 @@ ends it at once. Until it can fetch `main`, it tries again every 30 s.
 
 ## One at a time
 
-All clones on the machine share one queue in `~/.cache/larch-validate/`, and
-requests take turns in the order asked. Equal requests are joined: the same
-commit, remote, contract, tests and number of threads.
+All clones on the machine share one queue in `~/.cache/larch-validate/`. The
+lowest class goes first, and within a class the order asked:
+
+| Class | Asked with | For whom |
+|---|---|---|
+| 1 | `make validate REPAIR=1` | The repair of a red `main`, and nothing else. |
+| 2 | `make heavy CLEAN=1 ...` | A clean-up, for 60 s at most. See [Heavy runs](heavy-runs.md). |
+| 3 | `make validate ASAP=1` | Only what the operator asks to have early, also through the option `--asap` of larch's skills. |
+| 4 | `make validate` | Every other validation. |
+| 5 | `make heavy ...`, `make validate ARGS=--measure` | Heavy runs and measurements. |
+
+- `REPAIR=1` wins over `ASAP=1`. Mark nothing as urgent on your own judgment: once
+  everything is, the classes are worth nothing.
+- What has begun is never broken off for a more urgent request.
+- After 30 minutes of waiting, class 5 counts as class 4. Classes 1 to 3 can still
+  pass it.
+- `make validate-wait` says the class of the request and of all that stand before it.
+- A request of a larch-validate from before the classes is passed by nobody, and
+  passes nobody. So never do two run at once.
+
+Equal requests are joined: the same commit, remote, contract, tests and number of
+threads. The joined one has the more urgent class of the two.
 
 A clone can go on to a later commit while its request waits. The next `make
-validate` puts that commit in the place of the earlier one, and `make
-validate-wait` says so at once. This is done for the same clone and branch, until
+validate` puts that commit in the place of the earlier one, with the more urgent
+class of the two, and `make validate-wait` says so at once. This is done for the same clone and branch, until
 the turn comes, unless somebody else asked for the earlier commit too. A
 measurement and a commit on no branch keep their place for themselves.
 

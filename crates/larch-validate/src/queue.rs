@@ -1,4 +1,5 @@
-//! The requests of all clones on this machine, in the order they were asked.
+//! The requests of all clones on this machine. One runs at a time: the most urgent
+//! class first, and within a class in the order they were asked.
 //!
 //! `~/.cache/larch-validate/requests/<number>-<identity>/` is one request:
 //!
@@ -8,6 +9,8 @@
 //!   `FAIL` or `MACHINE`.
 //! - `askers/`: the clone, branch and settings of each asker.
 //! - `wanted`: the identity it has now, if its asker went on to a later commit.
+//! - `class`: its `Class` as a number, and when it was asked. A request without it is
+//!   of an older larch-validate, which starts once every one asked before has ended.
 //! - `began`: its turn has come, so its commit stays.
 //! - `progress`, `logs/`, `children`, `deadlines/`, `keep/`: see their writers.
 
@@ -16,6 +19,53 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 const KEPT: usize = 20;
+
+/// A heavy run that has waited this long counts as a validation.
+pub const HEAVY_WAITS_S: u64 = 1800;
+
+/// What a request is for, the most urgent first. `docs/validate.md` says who may
+/// ask for which.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Class {
+    Repair = 1,
+    CleanUp,
+    Urgent,
+    Validation,
+    Heavy,
+}
+
+impl Class {
+    const EACH: [Self; 5] = [
+        Self::Repair,
+        Self::CleanUp,
+        Self::Urgent,
+        Self::Validation,
+        Self::Heavy,
+    ];
+
+    const fn words(self) -> &'static str {
+        match self {
+            Self::Repair => "a repair of main",
+            Self::CleanUp => "a clean-up",
+            Self::Urgent => "an urgent validation",
+            Self::Validation => "a validation",
+            Self::Heavy => "a heavy run or measurement",
+        }
+    }
+}
+
+/// What a request finds when it asks for its turn.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Turn {
+    /// It has begun, as the request with this identity.
+    Begun(String),
+    /// It waits. The words name its class and those before it.
+    Waits(String),
+    /// These died and left programs, which have to be stopped first.
+    Left(Vec<Request>),
+    /// Another gave it a result.
+    Ended,
+}
 
 pub struct Queue {
     pub root: PathBuf,
@@ -116,6 +166,28 @@ impl Request {
                 .all(|one| fs::read_to_string(one).is_ok_and(|text| text == asker))
     }
 
+    /// Its class, and when it was asked.
+    fn class(&self) -> Option<(Class, u64)> {
+        let text = fs::read_to_string(self.path("class")).ok()?;
+        let (number, asked) = text.split_once(' ')?;
+        let number: u8 = number.parse().ok()?;
+        let class = Class::EACH.into_iter().find(|one| *one as u8 == number)?;
+        Some((class, asked.parse().ok()?))
+    }
+
+    fn write_class(&self, class: Class, asked: u64) -> Result<(), String> {
+        write_whole(&self.path("class"), &format!("{} {asked}", class as u8))
+    }
+
+    /// Give it `class` if that is more urgent than its own. The caller holds the
+    /// queue's `lock`.
+    pub fn raise(&self, class: Class) -> Result<(), String> {
+        match self.class() {
+            Some((now, asked)) if class < now => self.write_class(class, asked),
+            _ => Ok(()),
+        }
+    }
+
     /// Give the request its result, unless it has one.
     pub fn end(&self, text: &str) -> Result<(), String> {
         if self.status().is_some() {
@@ -159,9 +231,9 @@ impl Queue {
         Ok(None)
     }
 
-    /// Add a request at the end. The caller holds `lock`, and gives the
+    /// Add a request that is asked `now`. The caller holds `lock`, and gives the
     /// returned `alive` lock to the worker it starts.
-    pub fn add(&self, identity: &str) -> Result<(Request, File), String> {
+    pub fn add(&self, identity: &str, class: Class, now: u64) -> Result<(Request, File), String> {
         let requests = self.requests()?;
         let mut ended = Vec::new();
         for old in &requests {
@@ -189,6 +261,7 @@ impl Queue {
         let request = Request::at(directory).ok_or("a request without a number")?;
         let alive =
             try_lock(&request.path("alive"))?.ok_or("another worker has the new request")?;
+        request.write_class(class, now)?;
         Ok((request, alive))
     }
 
@@ -204,9 +277,14 @@ impl Queue {
     }
 
     /// The request of `asker` alone that waits, made one for `identity`: a clone
-    /// went on to a later commit of its branch. It keeps its place and its worker.
-    /// The caller holds `lock`.
-    pub fn renewed(&self, asker: &str, identity: &str) -> Result<Option<Request>, String> {
+    /// went on to a later commit of its branch. It keeps its place and its worker,
+    /// and has the more urgent class of the two. The caller holds `lock`.
+    pub fn renewed(
+        &self,
+        asker: &str,
+        identity: &str,
+        class: Class,
+    ) -> Result<Option<Request>, String> {
         for old in self.requests()? {
             if old.status().is_none()
                 && !old.path("began").exists()
@@ -217,6 +295,8 @@ impl Queue {
                 std::env::current_exe()
                     .and_then(|myself| fs::copy(myself, &program))
                     .map_err(|error| format!("{}: {error}", program.display()))?;
+                // First, so that no repair is ever left with too low a class.
+                old.raise(class)?;
                 write_whole(&old.path("wanted"), identity)?;
                 return Ok(Request::at(old.directory));
             }
@@ -224,37 +304,68 @@ impl Queue {
         Ok(None)
     }
 
-    /// Fix what a request is to judge, now that its turn has come: its identity.
-    /// There is none if somebody has ended it meanwhile.
-    pub fn begin(&self, request: &Request) -> Result<Option<String>, String> {
+    /// Let `request` begin if nothing else is under way and it is the first of those
+    /// that wait. This is one look under the lock, so never do two begin.
+    pub fn turn(&self, request: &Request, now: u64) -> Result<Turn, String> {
         let _lock = self.lock()?;
-        let now = Request::at(request.directory.clone()).ok_or("no request directory")?;
-        if now.status().is_some() {
-            return Ok(None);
+        let me = Request::at(request.directory.clone()).ok_or("no request directory")?;
+        if me.status().is_some() {
+            return Ok(Turn::Ended);
         }
-        write_whole(&now.path("began"), "")?;
-        Ok(Some(now.identity))
-    }
-
-    /// Whether every request asked before this one has ended. The dead ones
-    /// among them are returned, for their programs have to be stopped first. One
-    /// that has a result but could not stop its programs holds the turn until its
-    /// worker is dead too.
-    pub fn turn(&self, request: &Request) -> Result<(bool, Vec<Request>), String> {
-        let mut dead = Vec::new();
-        for earlier in self.requests()? {
-            if earlier.directory >= request.directory {
-                break;
-            }
-            if earlier.is_alive()? {
-                if earlier.status().is_none() || earlier.path("children").exists() {
-                    return Ok((false, dead));
+        // It went on as the program of a later commit, in the turn that it has.
+        if me.path("began").exists() {
+            return Ok(Turn::Begun(me.identity));
+        }
+        let (mut line, mut left) = (Vec::new(), Vec::new());
+        // Nothing passes a request without a class in either direction: it looks at
+        // the numbers alone.
+        let mut older = 0;
+        for one in self.requests()? {
+            let has_programs = one.path("children").exists();
+            if !one.is_alive()? {
+                if has_programs {
+                    left.push(one);
                 }
-            } else if earlier.path("children").exists() {
-                dead.push(earlier);
+                continue;
             }
+            // With a result and programs it could not stop them.
+            if one.status().is_some() && !has_programs {
+                continue;
+            }
+            let class = one.class();
+            let rank = class.map(|(class, asked)| {
+                let waited = now.saturating_sub(asked);
+                if class == Class::Heavy && waited >= HEAVY_WAITS_S {
+                    Class::Validation
+                } else {
+                    class
+                }
+            });
+            let waits = !one.path("began").exists();
+            let words = class.map_or("one of an older larch-validate", |(class, _)| class.words());
+            // `false` comes before `true`, and requests come in the order asked.
+            line.push(((waits, older, rank.is_none(), rank), one, words));
+            older += u32::from(rank.is_none());
         }
-        Ok((true, dead))
+        if !left.is_empty() {
+            return Ok(Turn::Left(left));
+        }
+        line.sort_by_key(|(place, ..)| *place);
+        let before: Vec<&str> = line
+            .iter()
+            .take_while(|(_, one, _)| one.directory != me.directory)
+            .map(|(.., words)| *words)
+            .collect();
+        if before.is_empty() {
+            write_whole(&me.path("began"), "")?;
+            return Ok(Turn::Begun(me.identity));
+        }
+        let mine = me.class().map_or("a request", |(class, _)| class.words());
+        Ok(Turn::Waits(format!(
+            "waiting for its turn as {mine}, {} before it: {}",
+            before.len(),
+            before.join(", ")
+        )))
     }
 }
 
@@ -269,35 +380,135 @@ mod tests {
         (home, queue)
     }
 
+    fn add(queue: &Queue, class: Class, now: u64) -> (Request, File) {
+        queue.add("x", class, now).expect("a request")
+    }
+
+    fn begins(queue: &Queue, request: &Request, now: u64) -> bool {
+        queue.turn(request, now) == Ok(Turn::Begun("x".to_owned()))
+    }
+
+    fn waits(queue: &Queue, request: &Request, now: u64) -> bool {
+        matches!(queue.turn(request, now), Ok(Turn::Waits(_)))
+    }
+
     #[test]
-    fn requests_take_turns_in_the_order_asked() {
+    fn requests_of_a_class_take_turns_in_the_order_asked() {
         let (_home, queue) = queue();
-        let (first, first_alive) = queue.add("one").expect("first");
-        let (second, _second_alive) = queue.add("two").expect("second");
-        assert_eq!(queue.turn(&first).expect("turn"), (true, vec![]));
-        assert_eq!(queue.turn(&second).expect("turn"), (false, vec![]));
+        let (first, first_alive) = add(&queue, Class::Validation, 0);
+        let (second, _second_alive) = add(&queue, Class::Validation, 0);
+        assert!(waits(&queue, &second, 0));
+        assert!(begins(&queue, &first, 0));
+        assert!(waits(&queue, &second, 0));
 
         fs::write(first.path("children"), "1\tnow").expect("children");
         drop(first_alive);
-        assert_eq!(queue.turn(&second).expect("turn"), (true, vec![first]));
+        assert_eq!(queue.turn(&second, 0), Ok(Turn::Left(vec![first.clone()])));
+        fs::remove_file(first.path("children")).expect("stopped");
+        assert!(begins(&queue, &second, 0));
     }
 
     #[test]
     fn a_result_does_not_give_the_turn_away_while_programs_are_left() {
         let (_home, queue) = queue();
-        let (first, first_alive) = queue.add("one").expect("first");
-        let (second, _second_alive) = queue.add("two").expect("second");
+        let (first, first_alive) = add(&queue, Class::Validation, 0);
+        let (second, _second_alive) = add(&queue, Class::Validation, 0);
+        assert!(begins(&queue, &first, 0));
         fs::write(first.path("children"), "1\tnow").expect("children");
         first.end("FAIL they still run\n").expect("end");
-        assert_eq!(queue.turn(&second).expect("turn"), (false, vec![]));
+        assert!(waits(&queue, &second, 0));
 
         drop(first_alive);
-        assert_eq!(
-            queue.turn(&second).expect("turn"),
-            (true, vec![first.clone()])
-        );
+        assert_eq!(queue.turn(&second, 0), Ok(Turn::Left(vec![first.clone()])));
         fs::remove_file(first.path("children")).expect("stopped");
-        assert_eq!(queue.turn(&second).expect("turn"), (true, vec![]));
+        assert!(begins(&queue, &second, 0));
+    }
+
+    #[test]
+    fn the_most_urgent_class_goes_first_but_ends_nothing_under_way() {
+        let (_home, queue) = queue();
+        let (running, _running_alive) = add(&queue, Class::Heavy, 0);
+        assert!(begins(&queue, &running, 0));
+        let mut waiting: Vec<_> = Class::EACH
+            .into_iter()
+            .rev()
+            .map(|class| add(&queue, class, 0))
+            .collect();
+        for (request, _) in &waiting {
+            assert!(waits(&queue, request, 0));
+        }
+        let (urgent, _) = &waiting[2];
+        let words = "waiting for its turn as an urgent validation, 3 before it: a heavy run or \
+                     measurement, a repair of main, a clean-up";
+        assert_eq!(queue.turn(urgent, 0), Ok(Turn::Waits(words.to_owned())));
+
+        running.end("PASS\n").expect("end");
+        while let Some((next, _alive)) = waiting.pop() {
+            for (other, _) in &waiting {
+                assert!(waits(&queue, other, 0));
+            }
+            assert!(begins(&queue, &next, 0));
+            for (other, _) in &waiting {
+                assert!(waits(&queue, other, 0), "it runs");
+            }
+            next.end("PASS\n").expect("end");
+        }
+    }
+
+    #[test]
+    fn a_heavy_run_counts_as_a_validation_after_half_an_hour() {
+        let (_home, queue) = queue();
+        let (heavy, _heavy_alive) = add(&queue, Class::Heavy, 0);
+        let (validation, _validation_alive) = add(&queue, Class::Validation, 5);
+        assert!(waits(&queue, &heavy, HEAVY_WAITS_S - 1));
+        assert!(waits(&queue, &validation, HEAVY_WAITS_S));
+        let (urgent, _urgent_alive) = add(&queue, Class::Urgent, HEAVY_WAITS_S);
+        assert!(waits(&queue, &heavy, HEAVY_WAITS_S));
+        urgent.end("PASS\n").expect("end");
+        assert!(begins(&queue, &heavy, HEAVY_WAITS_S));
+    }
+
+    /// An older larch-validate starts as soon as every lower number has ended.
+    #[test]
+    fn nothing_passes_a_request_of_an_older_larch_validate() {
+        let (_home, queue) = queue();
+        let (heavy, _heavy_alive) = add(&queue, Class::Heavy, 0);
+        let (older, _older_alive) = add(&queue, Class::Validation, 0);
+        fs::remove_file(older.path("class")).expect("no class");
+        let (repair, _repair_alive) = add(&queue, Class::Repair, 0);
+        assert!(waits(&queue, &repair, 0));
+        assert!(begins(&queue, &heavy, 0));
+        heavy.end("PASS\n").expect("end");
+        assert!(waits(&queue, &repair, 0), "the older one runs now");
+        older.end("PASS\n").expect("end");
+        assert!(begins(&queue, &repair, 0));
+    }
+
+    #[test]
+    fn an_equal_or_later_request_can_only_raise_the_class() {
+        let (_home, queue) = queue();
+        let (request, _alive) = add(&queue, Class::Validation, 7);
+        ask(&request, "1", "mine");
+        request.raise(Class::Urgent).expect("raised");
+        assert_eq!(request.class(), Some((Class::Urgent, 7)));
+        request.raise(Class::Validation).expect("kept");
+        let renewed = |class| queue.renewed("mine", "x", class).expect("renewed");
+        assert!(renewed(Class::Heavy).is_some());
+        assert_eq!(request.class(), Some((Class::Urgent, 7)));
+        assert!(renewed(Class::Repair).is_some());
+        assert_eq!(request.class(), Some((Class::Repair, 7)));
+    }
+
+    /// The worker of a request that has begun goes on as the program of a later
+    /// commit, and asks for its turn again.
+    #[test]
+    fn a_turn_that_has_come_is_kept_when_a_repair_is_asked_for() {
+        let (_home, queue) = queue();
+        let (request, _alive) = add(&queue, Class::Validation, 0);
+        assert!(begins(&queue, &request, 0));
+        let (repair, _repair_alive) = add(&queue, Class::Repair, 0);
+        assert!(begins(&queue, &request, 0));
+        assert!(waits(&queue, &repair, 0));
     }
 
     fn ask(request: &Request, pid: &str, asker: &str) {
@@ -307,33 +518,46 @@ mod tests {
     #[test]
     fn a_later_commit_of_a_branch_keeps_the_place_of_the_one_that_waits() {
         let (_home, queue) = queue();
-        let (request, _alive) = queue.add("one").expect("one");
+        let (request, _alive) = queue.add("one", Class::Validation, 0).expect("one");
         ask(&request, "1", "mine");
-        let (other, _other_alive) = queue.add("other").expect("other");
+        let (other, _other_alive) = queue.add("other", Class::Validation, 0).expect("other");
         ask(&other, "2", "another");
-        assert_eq!(queue.renewed("a third", "two"), Ok(None));
+        assert_eq!(queue.renewed("a third", "two", Class::Validation), Ok(None));
 
-        let renewed = queue.renewed("mine", "two").expect("renewed");
+        let renewed = queue
+            .renewed("mine", "two", Class::Validation)
+            .expect("renewed");
         let renewed = renewed.expect("the one that waits");
         assert_eq!(renewed.directory, request.directory);
-        assert_eq!(queue.turn(&other), Ok((false, vec![])));
+        assert!(waits(&queue, &other, 0));
         // Only who asks for the later commit shares it.
         assert_eq!(queue.live("one"), Ok(None));
         assert_eq!(queue.live("two"), Ok(Some(renewed)));
         // And back again.
-        queue.renewed("mine", "one").expect("renewed");
+        queue
+            .renewed("mine", "one", Class::Validation)
+            .expect("renewed");
         assert_eq!(queue.live("one"), Ok(Some(request.clone())));
-        assert_eq!(queue.begin(&request), Ok(Some("one".to_owned())));
-        assert_eq!(queue.renewed("mine", "two"), Ok(None), "it has begun");
+        assert_eq!(queue.turn(&request, 0), Ok(Turn::Begun("one".to_owned())));
+        assert_eq!(
+            queue.renewed("mine", "two", Class::Validation),
+            Ok(None),
+            "it has begun"
+        );
         other.end("MACHINE\n").expect("an end");
-        assert_eq!(queue.begin(&other), Ok(None), "it has ended");
+        assert_eq!(queue.turn(&other, 0), Ok(Turn::Ended));
     }
 
     #[test]
     fn a_commit_that_another_wants_too_is_kept() {
         let (_home, queue) = queue();
-        let (request, alive) = queue.add("one").expect("one");
-        let renewed = || queue.renewed("mine", "two").expect("renewed").is_some();
+        let (request, alive) = queue.add("one", Class::Validation, 0).expect("one");
+        let renewed = || {
+            queue
+                .renewed("mine", "two", Class::Validation)
+                .expect("renewed")
+                .is_some()
+        };
         assert!(!renewed(), "an older larch asked");
         ask(&request, "1", "mine");
         ask(&request, "2", "another");
@@ -347,7 +571,7 @@ mod tests {
     #[test]
     fn an_equal_request_is_shared_only_while_it_is_under_way() {
         let (_home, queue) = queue();
-        let (first, alive) = queue.add("same").expect("first");
+        let (first, alive) = queue.add("same", Class::Validation, 0).expect("first");
         assert_eq!(queue.live("same").expect("live"), Some(first.clone()));
         assert_eq!(queue.live("other").expect("live"), None);
         first.end("PASS\n").expect("end");
@@ -356,7 +580,7 @@ mod tests {
         assert_eq!(queue.live("same").expect("live"), None);
         drop(alive);
 
-        let (_second, alive) = queue.add("same").expect("second");
+        let (_second, alive) = queue.add("same", Class::Validation, 0).expect("second");
         drop(alive);
         assert_eq!(queue.live("same").expect("live"), None, "its worker died");
     }
@@ -364,11 +588,13 @@ mod tests {
     #[test]
     fn old_requests_are_removed_but_not_what_still_has_programs() {
         let (_home, queue) = queue();
-        let (kept, alive) = queue.add("children").expect("request");
+        let (kept, alive) = queue
+            .add("children", Class::Validation, 0)
+            .expect("request");
         fs::write(kept.path("children"), "1\tnow").expect("children");
         drop(alive);
         for _ in 0..KEPT + 5 {
-            drop(queue.add("x").expect("request"));
+            drop(queue.add("x", Class::Validation, 0).expect("request"));
         }
         let left = queue.requests().expect("requests");
         assert_eq!(left.first(), Some(&kept));
@@ -378,14 +604,14 @@ mod tests {
     #[test]
     fn a_result_is_kept_however_many_requests_wait() {
         let (_home, queue) = queue();
-        let (judged, alive) = queue.add("judged").expect("request");
+        let (judged, alive) = queue.add("judged", Class::Validation, 0).expect("request");
         let mut waiting = Vec::new();
         for _ in 0..KEPT + 5 {
-            waiting.push(queue.add("x").expect("request"));
+            waiting.push(queue.add("x", Class::Validation, 0).expect("request"));
         }
         fs::write(judged.path("status"), "PASS").expect("status");
         drop(alive);
-        let (_, _alive) = queue.add("next").expect("request");
+        let (_, _alive) = queue.add("next", Class::Validation, 0).expect("request");
         assert_eq!(judged.status().as_deref(), Some("PASS"));
         assert_eq!(queue.requests().expect("requests").len(), waiting.len() + 2);
     }
@@ -393,14 +619,14 @@ mod tests {
     #[test]
     fn the_last_to_end_is_kept_though_it_was_asked_first() {
         let (_home, queue) = queue();
-        let (judged, alive) = queue.add("judged").expect("request");
+        let (judged, alive) = queue.add("judged", Class::Validation, 0).expect("request");
         for _ in 0..KEPT + 5 {
-            drop(queue.add("x").expect("request"));
+            drop(queue.add("x", Class::Validation, 0).expect("request"));
         }
         std::thread::sleep(std::time::Duration::from_millis(20));
         judged.end("PASS").expect("end");
         drop(alive);
-        let (_, _alive) = queue.add("next").expect("request");
+        let (_, _alive) = queue.add("next", Class::Validation, 0).expect("request");
         assert_eq!(judged.status().as_deref(), Some("PASS"));
         assert_eq!(queue.requests().expect("requests").len(), KEPT + 1);
     }

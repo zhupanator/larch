@@ -88,7 +88,7 @@ fn a_quick_run_begins_and_a_validation_is_started_and_waited_for() {
         &clone,
         &["commit", "--quiet", "--allow-empty", "--message", "Two"],
     );
-    let (renewed, text) = larch_validate(home, &["start"]);
+    let (renewed, text) = larch_validate(home, &["start", "--asap"]);
     assert!(renewed && text.starts_with("put in the place"), "{text}");
     drop(alive);
     let (_, result) = larch_validate(home, &["wait"]);
@@ -98,6 +98,8 @@ fn a_quick_run_begins_and_a_validation_is_started_and_waited_for() {
         .find_map(|line| line.strip_prefix("progress: "));
     let progress = Path::new(progress.expect("its progress"));
     assert!(progress.starts_with(home) && progress.to_string_lossy().contains("/000000000003-"));
+    let class = fs::read_to_string(progress.with_file_name("class")).expect("its class");
+    assert!(class.starts_with("3 "), "{class}");
     let progress = fs::read_to_string(progress).expect("its progress");
     let went_on = progress.matches("goes on with a later commit").count();
     assert_eq!(went_on, 1, "{progress}");

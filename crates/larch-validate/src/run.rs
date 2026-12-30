@@ -979,6 +979,20 @@ mod tests {
     }
 
     #[test]
+    fn a_program_without_places_starts_beside_full_ones_and_is_waited_for() {
+        let suite = Suite::new(&[("free", 90), ("one", 60), ("two", 50), ("next", 10)]);
+        let programs = [("free", 0), ("one", 8), ("two", 8), ("next", 8)];
+        let programs = programs.map(|(name, places)| tests(name, places));
+        assert_eq!(suite.run(&programs, &|_| true), Report::default());
+        let said = suite.said.borrow();
+        let at = |line: &str| said.iter().any(|one| one.starts_with(line));
+        assert!(at("50 two passed in 50 s"), "{said:?}");
+        assert!(at("60 next passed in 10 s"), "{said:?}");
+        assert!(at("90 free passed in 90 s"), "{said:?}");
+        assert!(at("90 after started"), "{said:?}");
+    }
+
+    #[test]
     fn a_failed_test_program_ends_no_other_and_the_code_counts_before_the_machine() {
         type Case = (Option<i32>, Option<i32>, Option<i32>);
         let cases: [Case; 4] = [

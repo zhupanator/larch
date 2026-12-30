@@ -395,8 +395,8 @@ impl Suite<'_> {
         doctests.extend([config, own, "--doc", "--", "--test-threads", &threads]);
         // They take some seconds, which the step would wait for at its end. So they
         // start first, beside what fills the places. With one place all go one by one.
-        // This Cargo builds nothing and leaves `debug/larch` alone. Each crate has its
-        // own count of them.
+        // Only the examples are compiled, and `debug/larch` stays as it is, since Cargo
+        // builds it for integration tests. Each crate has its own count of them.
         let kind = Kind::Tests {
             places: u32::from(self.threads == 1),
             left_out: None,

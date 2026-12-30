@@ -1756,7 +1756,7 @@ fn the_merge_queue_alone_picks_who_produces_rust_caches() {
 }
 
 /// The jobs of `CI` that run on a push to main as on a pull request.
-const RUST_JOBS_OF_MAIN: [&str; 11] = [
+const RUST_JOBS_OF_MAIN: [&str; 12] = [
     "rust-full-unit-programs",
     "rust-full-integration-programs",
     "rust-full-other-programs",
@@ -1768,6 +1768,7 @@ const RUST_JOBS_OF_MAIN: [&str; 11] = [
     "rust-full-policy",
     "rust-full-report-programs",
     "rust-coverage",
+    "rust-toolchain",
 ];
 
 /// The jobs that run the tests of each build: the build, its shards, how their
@@ -1984,6 +1985,7 @@ fn a_push_to_main_runs_all_tests_of_programs_built_from_nothing() {
 #[test]
 fn the_toolchain_is_installed_beside_other_steps() {
     let start = "uses: ./.github/actions/rust-toolchain\n        with:\n          step: start\n";
+    let later = start.replace("step: start", "step: later");
     let ci = read(".github/workflows/ci.yaml");
     for id in [
         "rust-full-shards",
@@ -1993,16 +1995,36 @@ fn the_toolchain_is_installed_beside_other_steps() {
         "rust-full-report-programs",
     ] {
         let job = section(&ci, &format!("\n  {id}:"));
-        let (_, rest) = job.split_once(start).expect(id);
+        let (_, rest) = job.split_once(&later).expect(id);
         assert!(
-            rest.contains("uses: ./.github/actions/rust-test-programs"),
+            rest.contains("uses: ./.github/actions/rust-test-programs")
+                && rest.contains("|toolchain)\n"),
             "{id}"
         );
+        assert!(!job.contains("[rust-toolchain") && !job.contains(", rust-toolchain"), "{id} waits");
     }
+    // The archive of the toolchain is of this commit and whole, or rustup installs it.
+    let (_, rest) = section(&ci, "\n  rust-toolchain:").split_once(start).map(|(a, b)| (a.to_owned(), b.to_owned())).expect("start");
+    assert_contains_all(
+        &rest,
+        &[
+            "sha256sum toolchain.tar.zst > toolchain.sha256\n",
+            "printf '%s\\n' \"$GITHUB_SHA\" > toolchain.commit\n",
+            "name: rust-test-programs-toolchain\n",
+            "if: steps.installed.outcome == 'success'\n",
+            "if: steps.pack.outcome == 'success'\n",
+        ],
+    );
     let programs = read(".github/actions/rust-test-programs/action.yaml");
-    assert!(programs.contains(
-        "rust-toolchain\n      if: inputs.toolchain != 'false'\n      with:\n        step: wait\n"
-    ));
+    assert_contains_all(
+        &programs,
+        &[
+            "sha256sum --check --strict toolchain.sha256) \\\n          && [ \"$(< \"$source/toolchain.commit\")\" = \"$GITHUB_SHA\" ]; then\n",
+            "pattern: rust-test-programs-@(${{ inputs.programs }})\n",
+            "        else\n          bash \"$RUNNER_TEMP/rust-toolchain-aside.sh\" \"$RUNNER_TEMP/rust-toolchain.sh\"\n",
+            "rust-toolchain\n      if: inputs.toolchain != 'false'\n      with:\n        step: wait\n",
+        ],
+    );
     let build = read(COVERAGE_BUILD);
     let (_, rest) = build.split_once(start).expect("start");
     assert!(rest.contains(
@@ -2040,6 +2062,7 @@ fn the_toolchain_is_installed_beside_other_steps() {
         let output = isolated("bash", folder.path())
             .args(["-c", &script])
             .env("RUNNER_TEMP", folder.path())
+            .env("STEP", "start")
             .env("GITHUB_ENV", file("env"))
             .env(
                 "PATH",

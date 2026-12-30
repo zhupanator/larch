@@ -57,7 +57,8 @@ subjectAltName = DNS:localhost
         let folder = made.path();
         fs::create_dir(folder.join("trusted")).expect("folder");
         fs::write(folder.join("openssl.cnf"), OPENSSL).expect("settings");
-        let new = "-newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -config openssl.cnf";
+        // LibreSSL names the curve only when told to, and rustls takes no other key.
+        let new = "-newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -pkeyopt ec_param_enc:named_curve -nodes -config openssl.cnf";
         openssl(
             folder,
             &format!(

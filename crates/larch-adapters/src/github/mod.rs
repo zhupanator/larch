@@ -2,6 +2,7 @@
 //! pull-request, review, issue-graph, and release operations built on it.
 
 mod attestation;
+mod certificates;
 mod epic_forge;
 mod issue_mutation;
 mod mutation_auth;
@@ -42,8 +43,15 @@ pub(crate) use run_forge::{settled_read, tried};
 
 use crate::forge::refuse_unported_forge;
 use bytes::Bytes;
-use http::header::{CONTENT_LENGTH, HeaderName};
+use http::{
+    HeaderValue, Uri,
+    header::{CONTENT_LENGTH, HeaderName, USER_AGENT},
+};
 use http_body_util::{BodyExt, LengthLimitError, Limited};
+use hyper_util::{
+    client::legacy::{Client, connect::Connect},
+    rt::TokioExecutor,
+};
 use jiff::Timestamp;
 use larch_core::{
     ExternalProcessRunner, GitHubToken, GitHubTransportPolicy, ProcessCancellation,
@@ -52,8 +60,13 @@ use larch_core::{
 pub use larch_core::{
     GitHubTokenError as GitHubCredentialError, GitHubTokenErrorKind as GitHubCredentialErrorKind,
 };
-use octocrab::Octocrab;
-use std::{error::Error, fmt, future::Future, ops::Deref, path::Path, time::Duration};
+use octocrab::{
+    AuthState, OctoBody, Octocrab, OctocrabBuilder,
+    service::middleware::{
+        auth_header::AuthHeaderLayer, base_uri::BaseUriLayer, extra_headers::ExtraHeadersLayer,
+    },
+};
+use std::{error::Error, fmt, future::Future, ops::Deref, path::Path, sync::Arc, time::Duration};
 use tokio::sync::Mutex;
 use url::Url;
 
@@ -171,9 +184,9 @@ pub struct OctocrabGitHubService {
 /// The GitHub service of a release command, with the two clients that only
 /// release assets need.
 ///
-/// Each client loads the system's certificates, which takes over a tenth of a
-/// second on a Mac, so other commands build [`OctocrabGitHubService`] alone. A
-/// release command builds all three before it changes anything.
+/// Other commands build [`OctocrabGitHubService`] alone: off a Mac, each client
+/// loads the system's certificates. A release command builds all three before it
+/// changes anything.
 pub struct OctocrabReleaseService {
     github: OctocrabGitHubService,
     /// Client for release-asset binary downloads. It omits the
@@ -216,7 +229,7 @@ impl OctocrabReleaseService {
             credential,
             GitHubTransportPolicy::github_com(),
         )?;
-        let configuration = |error: octocrab::Error| {
+        let configuration = |error: ClientBuildError| {
             GitHubClientError::Configuration(github.redactor.safe_text(error.to_string()))
         };
         let download_client = build_client(
@@ -519,12 +532,15 @@ async fn acquire_credential<R: ExternalProcessRunner + ?Sized>(
     Ok(GitHubCredential::from(credential))
 }
 
+/// Why a client can't be built. It names no credential.
+type ClientBuildError = Box<dyn Error + Send + Sync>;
+
 fn build_client(
     credential: &GitHubCredential,
     policy: GitHubTransportPolicy,
     api_base: &str,
     headers: &[(&'static str, &'static str)],
-) -> octocrab::Result<Octocrab> {
+) -> Result<Octocrab, ClientBuildError> {
     build_client_with_upload_base(credential, policy, api_base, api_base, headers)
 }
 
@@ -532,7 +548,7 @@ fn build_upload_client(
     credential: &GitHubCredential,
     api_base: &str,
     upload_base: &str,
-) -> octocrab::Result<Octocrab> {
+) -> Result<Octocrab, ClientBuildError> {
     build_client_with_upload_base(
         credential,
         GitHubTransportPolicy::asset_upload(),
@@ -548,28 +564,65 @@ fn build_client_with_upload_base(
     api_base: &str,
     upload_base: &str,
     headers: &[(&'static str, &'static str)],
-) -> octocrab::Result<Octocrab> {
-    let mut builder = Octocrab::builder()
-        .personal_token(credential.expose().to_owned())
+) -> Result<Octocrab, ClientBuildError> {
+    let connector = Octocrab::builder()
         .set_connect_timeout(Some(policy.connect_timeout()))
         .set_read_timeout(Some(policy.read_timeout()))
         .set_write_timeout(Some(policy.write_timeout()))
-        .base_uri(api_base)?
-        .upload_uri(upload_base)?;
-    for &(name, value) in headers {
-        builder = builder.add_header(HeaderName::from_static(name), value.to_owned());
-    }
-    builder.build()
+        .set_connect_timeout_service(certificates::connector()?);
+    let authorization = HeaderValue::try_from(format!("Bearer {}", credential.expose()))?;
+    assemble_client(
+        connector,
+        Some(authorization),
+        headers,
+        api_base,
+        upload_base,
+    )
 }
 
-pub(super) fn build_public_client(api_base: &str, timeout: Duration) -> octocrab::Result<Octocrab> {
-    Octocrab::builder()
+fn build_public_client(api_base: &str, timeout: Duration) -> Result<Octocrab, ClientBuildError> {
+    let connector = Octocrab::builder()
         .set_connect_timeout(Some(timeout))
         .set_read_timeout(Some(timeout))
         .set_write_timeout(Some(timeout))
-        .base_uri(api_base)?
-        .upload_uri(api_base)?
-        .build()
+        .set_connect_timeout_service(certificates::connector()?);
+    assemble_client(connector, None, &[], api_base, api_base)
+}
+
+/// What `OctocrabBuilder::build` puts together, layer for layer, but with a given
+/// connector: Octocrab's own one always loads the system's certificates. The
+/// authorization goes to the API's and the upload host alone.
+fn assemble_client<C: Connect + Clone + Send + Sync + 'static>(
+    connector: C,
+    authorization: Option<HeaderValue>,
+    headers: &[(&'static str, &'static str)],
+    api_base: &str,
+    upload_base: &str,
+) -> Result<Octocrab, ClientBuildError> {
+    let api_base = Uri::try_from(api_base)?;
+    let mut sent = vec![(USER_AGENT, HeaderValue::from_static("octocrab"))];
+    for &(name, value) in headers {
+        sent.push((
+            HeaderName::from_static(name),
+            HeaderValue::from_static(value),
+        ));
+    }
+    let client = Client::builder(TokioExecutor::new()).build::<_, OctoBody>(connector);
+    let built = OctocrabBuilder::new_empty()
+        .with_service(client)
+        .with_layer(&ExtraHeadersLayer::new(Arc::new(sent)))
+        .with_layer(&BaseUriLayer::new(api_base.clone()))
+        .with_layer(&AuthHeaderLayer::new(
+            authorization,
+            api_base,
+            Uri::try_from(upload_base)?,
+        ))
+        .with_auth(AuthState::None)
+        .build();
+    match built {
+        Ok(client) => Ok(client),
+        Err(never) => match never {},
+    }
 }
 
 fn octocrab_api_version_is_exact() -> bool {

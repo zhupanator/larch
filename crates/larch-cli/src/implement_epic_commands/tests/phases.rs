@@ -223,8 +223,16 @@ mod phases_tests {
             let (first, _) = session(&looped, 1, 3);
             let begun = progress(&first);
             assert_eq!(begun.position, Position::START);
-            let long = "n".repeat(parts::limit(kind).0);
-            first.save_table(&table(kind, 3, &long)).expect("table");
+            // Twice what a comment holds, in lines that each fit one.
+            let long = "n".repeat(parts::limit(kind).0 / 10);
+            let mut whole = table(kind, 3, &long);
+            for n in 2..=20 {
+                let mut step = whole.steps[0].clone();
+                step.name = format!("s{n}");
+                step.issue = Some(format!("{}#{}", names(kind).app, n + 1));
+                whole.steps.push(step);
+            }
+            first.save_table(&whole).expect("table");
             checkpoint(&looped, &first).expect("first checkpoint");
             move_to(&first, REVIEW);
             checkpoint(&looped, &first).expect("the review begins");

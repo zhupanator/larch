@@ -22,7 +22,7 @@ use super::table::{
 };
 use crate::{DescriptionWriter, check_shared_description_write};
 use std::collections::BTreeMap;
-use std::fmt::Write as _;
+use std::{fmt::Write as _, num::NonZeroU8};
 
 pub mod parts;
 mod public;
@@ -388,9 +388,10 @@ pub fn state_protocol(content: &str) -> Result<u8, String> {
     };
     let number = number.trim();
     number
-        .parse()
+        .parse::<NonZeroU8>()
         .ok()
-        .filter(|protocol: &u8| *protocol != 0 && protocol.to_string() == number)
+        .map(NonZeroU8::get)
+        .filter(|protocol| protocol.to_string() == number)
         .ok_or_else(|| format!("the epic's state block names the unknown protocol `{number}`"))
 }
 

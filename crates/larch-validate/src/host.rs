@@ -522,19 +522,22 @@ mod tests {
 
     #[test]
     fn a_pipe_gives_whole_text_and_waits_for_no_program_that_holds_it() {
-        let _alone = starts();
         let home = tempfile::tempdir().expect("home");
         let host = Machine {
             own_groups: true,
             answer_within: CALL,
         };
         let told = |script: &str| {
+            let alone = starts();
             let step = Step::new("list", home.path(), &["sh", "-c", script]);
             let mut program = host.pipe(&step).expect("a start");
             while program.ended().expect("an end").is_none() {
                 host.sleep(Duration::from_millis(2));
             }
+            // The wait for a held pipe is long, and nothing starts in it.
+            drop(alone);
             let told = program.told();
+            let _alone = starts();
             // Its end was taken, so only its group is still its own.
             let taken = [(program.pid(), true)];
             let gone = children::stop_seen(&host, home.path(), &taken, children::Seen::new());

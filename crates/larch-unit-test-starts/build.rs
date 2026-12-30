@@ -49,7 +49,8 @@ fn main() {
     println!("cargo:rerun-if-changed=files.tsv");
     println!("cargo:rerun-if-changed=src/files.c");
     println!("cargo:rerun-if-changed=src/files.h");
-    let files = fs::read_to_string("files.tsv").unwrap_or_else(|error| panic!("files.tsv: {error}"));
+    let files =
+        fs::read_to_string("files.tsv").unwrap_or_else(|error| panic!("files.tsv: {error}"));
     let files = list::file_rows(&files).unwrap_or_else(|error| panic!("files.tsv, {error}"));
     let mut table = table;
     let _ = writeln!(

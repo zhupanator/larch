@@ -327,6 +327,8 @@ static int test_is_right(const char *name, int opens, int changes, FILE *to) {
 }
 
 static int files_are_right(void) {
+  // With the installed git a test does more: that run is for its answers.
+  if (collects) return 1;
   int made = files_tests(), wrong = 0, at = 0;
   const char *only = only_test(), *path = getenv("LARCH_FILE_COUNTS");
   FILE *to = path && *path ? fopen(path, "a") : NULL;

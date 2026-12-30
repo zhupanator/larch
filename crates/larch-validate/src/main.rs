@@ -561,28 +561,36 @@ fn wait(host: &dyn Host, root: &Path, tests: Tests) -> Result<String, String> {
         .map_err(|_| format!("nothing was asked in this clone with these tests; run `{again}`"))?;
     let request = Request::at(PathBuf::from(directory.trim())).ok_or("no request directory")?;
     match wait_for(host, root, tests, &directory, &request) {
-        // At any moment of the wait.
+        // At any moment of the wait, but not once a result was read.
         Err(_) if !request.directory.exists() => {
             let told = cleared(&Git::new(host, root), tests);
-            match fs::read_to_string(root.join(asked_by(tests))) {
-                Ok(asked) if asked != directory => Ok(ANOTHER.to_owned()),
-                _ => told,
+            if noted(root, tests)? == directory {
+                told
+            } else {
+                Ok(ANOTHER.to_owned())
             }
         }
-        told => told,
+        told => told?,
     }
+}
+
+/// The request directory that this clone has noted.
+fn noted(root: &Path, tests: Tests) -> Result<String, String> {
+    fs::read_to_string(root.join(asked_by(tests)))
+        .map_err(|error| format!("what was asked can't be read: {error}"))
 }
 
 const ANOTHER: &str = "WAIT this clone has asked for another validation now";
 
-/// `wait` for `request`, whose `directory` the clone has noted.
+/// `wait` for `request`, whose `directory` the clone has noted. The inner result is what
+/// the waiter is told, the outer error is trouble to find it out.
 fn wait_for(
     host: &dyn Host,
     root: &Path,
     tests: Tests,
     directory: &str,
     request: &Request,
-) -> Result<String, String> {
+) -> Result<Result<String, String>, String> {
     let again = tests.call("validate");
     let began = host.now();
     loop {
@@ -590,17 +598,18 @@ fn wait_for(
         let alive = request.is_alive()?;
         let status = request.status();
         // Last, since the clone can have asked for its next commit meanwhile.
-        let asked = fs::read_to_string(root.join(asked_by(tests)));
-        if asked.map_err(|error| format!("what was asked can't be read: {error}"))? != directory {
-            return Ok(ANOTHER.to_owned());
+        if noted(root, tests)? != directory {
+            return Ok(Ok(ANOTHER.to_owned()));
         }
         // With a result, the commit no longer changes.
         let now = Request::at(request.directory.clone()).ok_or("no request directory")?;
         if now.identity != request.identity {
-            return Ok("WAIT its place in the queue has a later commit now".to_owned());
+            return Ok(Ok(
+                "WAIT its place in the queue has a later commit now".to_owned()
+            ));
         }
         if let Some(status) = status {
-            return tell(&Git::new(host, root), request, &status, tests);
+            return Ok(tell(&Git::new(host, root), request, &status, tests));
         }
         if !alive {
             children::stop(host, &request.directory)?;
@@ -615,11 +624,11 @@ fn wait_for(
             && fs::read_to_string(root.join(TOLD)).ok().as_deref() != Some(directory)
             && write_whole(&root.join(TOLD), directory).is_ok()
         {
-            return Ok(format!("WAIT {failed}; the other tests go on"));
+            return Ok(Ok(format!("WAIT {failed}; the other tests go on")));
         }
         if host.now() >= began + pins::WAIT_S {
             let last = progress.lines().last().unwrap_or("not begun");
-            return Ok(format!("WAIT {last}"));
+            return Ok(Ok(format!("WAIT {last}")));
         }
         host.sleep(Duration::from_secs(1));
     }
@@ -630,10 +639,10 @@ fn wait_for(
 /// commit with the same files says nothing of the way to this one, which is scanned too.
 fn cleared(git: &Git, tests: Tests) -> Result<String, String> {
     let at = git.at()?;
-    let receipt = git.receipt(&at.tree, tests)?;
-    let (head, now) = (&at.commit, git.at()?);
-    if now == at && receipt.as_ref() == Some(head) {
-        let tests = tests.name();
+    let passed = git.has_own_receipt(&at, tests)?;
+    let now = git.at()?;
+    if passed && now == at {
+        let (head, tests) = (at.commit, tests.name());
         return Ok(format!("PASS {head} has a receipt with TESTS={tests}"));
     }
     Err(format!(
@@ -796,23 +805,25 @@ mod tests {
     #[test]
     fn a_waiter_whose_request_is_cleared_away_is_told_of_a_receipt_of_its_commit_alone() {
         let another = "b".repeat(40);
-        for (receipt, moves, start) in [
-            (Some(HEAD), false, "PASS "),
-            (Some(&*another), false, UNKNOWN),
-            (Some(HEAD), true, UNKNOWN),
-            (None, false, UNKNOWN),
+        let of = |commit: &str, tests| format!("{commit}\t{}\n", git::receipt_of(HEAD, tests));
+        let own = of(HEAD, Tests::Mac);
+        let others = of(&another, Tests::Mac);
+        for (receipts, moves, start) in [
+            (own.clone(), false, "PASS "),
+            (others.clone(), false, UNKNOWN),
+            (others + &of(HEAD, Tests::All), false, "PASS "),
+            (own, true, UNKNOWN),
+            (String::new(), false, UNKNOWN),
         ] {
             let (clone, request, alive, host) = asked();
             drop(alive);
             fs::remove_dir_all(&request.directory).expect("cleared");
-            let (answer, later) = (receipt.map(ToOwned::to_owned), another.clone());
+            let (answer, later) = (receipts.clone(), another.clone());
             let looked = std::cell::Cell::new(false);
             host.answers(move |line| {
                 let text = if line.starts_with("git ls-remote") {
                     looked.set(true);
-                    let name = git::receipt_of(HEAD, Tests::Mac);
-                    let given = answer.as_ref().map(|commit| format!("{commit}\t{name}\n"));
-                    given.unwrap_or_default()
+                    answer.clone()
                 } else if moves && looked.get() && line.contains("HEAD^{commit}") {
                     later.clone()
                 } else {
@@ -821,7 +832,7 @@ mod tests {
                 Some((Some(0), text))
             });
             let (Ok(told) | Err(told)) = wait(&host, clone.path(), Tests::Mac);
-            assert!(told.starts_with(start), "{receipt:?} {moves}: {told}");
+            assert!(told.starts_with(start), "{receipts} {moves}: {told}");
             assert!(!request.directory.exists());
         }
     }

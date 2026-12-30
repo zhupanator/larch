@@ -541,7 +541,8 @@ fn a_build_reads_the_compile_state_of_main_and_can_do_without() {
         &build,
         &[
             "        if: steps.state.outcome != 'skipped'\n",
-            "sha256sum --check --strict --quiet SHA256SUMS); then\n",
+            "sha256sum --check --strict --quiet SHA256SUMS \\\n",
+            "wc -l)\" = \"$(wc -l < SHA256SUMS)\"); then\n",
             "            rm -rf -- \"$state\"\n",
         ],
     );

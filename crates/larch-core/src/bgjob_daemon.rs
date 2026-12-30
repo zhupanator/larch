@@ -8,8 +8,9 @@ use std::{env, time::Duration};
 
 use crate::{
     BGJOB_ELAPSED_KEY, BGJOB_RC_KEY, BgjobError, COMMAND_LOG_LIMIT, DuplicatePolicy, KvDocument,
-    ParseOptions, ProcessIdentityHost, RecordedProcessIdentity, ValidationResult, bounded_command,
-    redact, reject_line_value, validate_process_identity,
+    ORDINARY_STOP_GRACE, ParseOptions, ProcessIdentityHost, RecordedProcessIdentity,
+    ValidationResult, bounded_command, process_identity::capped_by_test, redact, reject_line_value,
+    validate_process_identity,
 };
 
 /// Stable waiting status token.
@@ -71,6 +72,8 @@ pub const BGJOB_STDOUT_TAIL_KEY: &str = "STDOUT_TAIL";
 pub const BGJOB_STDERR_TAIL_KEY: &str = "STDERR_TAIL";
 /// Test-only override for the owner grace window.
 pub const ENV_TEST_BGJOB_OWNER_GRACE_S: &str = "LARCH_TEST_BGJOB_OWNER_GRACE_S";
+/// Cap in seconds on [`ordinary_stop_grace`], in debug and coverage builds only.
+pub const ENV_TEST_BGJOB_STOP_GRACE_S: &str = "LARCH_TEST_BGJOB_STOP_GRACE_S";
 /// Test-only override for the daemon poll interval.
 pub const ENV_TEST_BGJOB_DAEMON_POLL_INTERVAL_S: &str = "LARCH_TEST_BGJOB_DAEMON_POLL_INTERVAL_S";
 /// Test-only override for the bounded daemon-start acknowledgement wait.
@@ -312,6 +315,13 @@ pub fn parse_timing_override(
         return Err(invalid());
     }
     Ok(value)
+}
+
+/// The time a job other than an epic's has between its TERM and the KILL of
+/// what is left. Only a debug or coverage build lets a test shorten it.
+#[must_use]
+pub fn ordinary_stop_grace() -> Duration {
+    capped_by_test(ENV_TEST_BGJOB_STOP_GRACE_S, ORDINARY_STOP_GRACE)
 }
 
 /// Return the seconds a job outlives an owner that is proven gone.
@@ -1008,6 +1018,11 @@ mod tests {
         let expired = check_monitor_liveness(&host, Some(&owner()), during_grace.state, 120.0);
         assert!(!expired.suspend_detected);
         assert!(expired.orphaned);
+    }
+
+    #[test]
+    fn an_ordinary_stop_has_two_seconds_when_no_test_caps_them() {
+        assert_eq!(super::ordinary_stop_grace(), Duration::from_secs(2));
     }
 
     #[test]

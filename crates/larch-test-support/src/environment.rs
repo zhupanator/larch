@@ -52,6 +52,15 @@ impl TestEnvironment {
     }
 }
 
+/// `LLVM_PROFILE_FILE` of a run with coverage, for `Command::envs` after
+/// `env_clear`. A larch started without it writes a profile that nobody counts into
+/// its working directory.
+#[must_use]
+pub fn coverage_profile() -> Option<(&'static str, OsString)> {
+    const NAME: &str = "LLVM_PROFILE_FILE";
+    std::env::var_os(NAME).map(|file| (NAME, file))
+}
+
 #[cfg(test)]
 mod tests {
     use super::TestEnvironment;

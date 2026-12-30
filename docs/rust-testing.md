@@ -325,7 +325,8 @@ in process:
   writes the file.
 - `make check-whole-run-git` runs them so too, and compares: an answer that
   differs, is missing or is no longer asked for fails, and so do two answers to
-  one request. CI runs the comparison in `rust-full-whole-run-git`, for pull
+  one request. CI collects the answers in the three parts of
+  `rust-full-whole-run-git` and compares them all in `rust-coverage`, for pull
   requests and after each merge, and in `rust-partial`. How
   git packs and compresses objects depends on its version, so objects are
   compared by their names and contents.

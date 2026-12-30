@@ -1469,7 +1469,15 @@ fn apply_account(command: &mut Command, launch: &PreparedLaunch) {
     }
 }
 
+#[allow(unexpected_cfgs)] // `cargo llvm-cov` supplies the coverage-only test cfg.
 fn inherit_environment(command: &mut Command, request: &ProcessRequest) {
+    // Without it a larch started by larch writes a profile of its own into its
+    // working directory, and what it ran counts for nothing.
+    if cfg!(coverage)
+        && let Some(profile) = env::var_os(larch_env::LLVM_PROFILE_FILE)
+    {
+        command.env(larch_env::LLVM_PROFILE_FILE, profile);
+    }
     for key in ChildEnvironment::production() {
         if let Some(value) = env::var_os(key.name()) {
             command.env(key.name(), value);
@@ -2388,6 +2396,30 @@ mod tests {
         assert!(!inherited.contains(&"GOOGLE_APPLICATION_CREDENTIALS"));
         assert!(!inherited.contains(&"OPENAI_API_KEY"));
         assert!(!inherited.contains(&"CURSOR_CONFIG_DIR"));
+    }
+
+    #[test]
+    #[allow(unexpected_cfgs)] // `cargo llvm-cov` supplies the coverage-only test cfg.
+    fn only_a_build_for_coverage_tells_a_child_where_profiles_go() {
+        let program = ExternalProgram::HostUtility(HostUtilityProgram::Lsof);
+        let request = ProcessRequest::new(
+            program,
+            [""; 0],
+            "/".into(),
+            Duration::from_secs(1),
+            Duration::from_secs(1),
+            NonZeroUsize::MIN,
+        )
+        .expect("request");
+        let mut command = Command::new("never started"); // lint-subprocess-via-runner: ok test only reads the environment that a child would get
+        inherit_environment(&mut command, &request);
+        let given = command
+            .as_std()
+            .get_envs()
+            .find(|(name, _)| *name == larch_env::LLVM_PROFILE_FILE)
+            .and_then(|(_, value)| value.map(OsStr::to_owned));
+        let own = env::var_os(larch_env::LLVM_PROFILE_FILE);
+        assert_eq!(given, own.filter(|_| cfg!(coverage)));
     }
 
     #[test]

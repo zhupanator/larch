@@ -1093,14 +1093,22 @@ jobs:
           source: shard-${{ matrix.shard }}
 
   # The whole runs of /implement-epic answer git from stored answers, and tests
-  # copy stored git repositories. This job makes both anew with the installed git
-  # and compares. It adds nothing to the coverage.
+  # copy stored git repositories. These jobs make both anew with the installed git.
+  # They compare the repositories, and `rust-coverage` compares the answers, since
+  # that takes those of all parts. They add nothing to the coverage.
   rust-full-whole-run-git:
-    name: rust-full whole-run-git
+    name: rust-full whole-run-git ${{ matrix.part }}
     needs: [rust-selection, rust-full-unit-programs, rust-full-other-programs]
     if: always() && (github.event_name != 'pull_request' || needs.rust-selection.result != 'success' || needs.rust-selection.outputs.mode == 'full') && needs.rust-full-unit-programs.result == 'success' && needs.rust-full-other-programs.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        # As many as `rust-coverage` expects in RUST_WHOLE_RUN_GIT_PARTS.
+        part: [1, 2, 3]
+    env:
+      WHOLE_RUN_GIT_PART: ${{ matrix.part }}/${{ strategy.job-total }}
     steps:
       - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
         with:
@@ -1125,9 +1133,9 @@ jobs:
         with:
           programs: unit|other
           fetched: ${{ steps.programs.outcome }}
-      - name: Compare the stored git answers of the whole runs
+      - name: Collect the git answers of the whole runs
         env:
-          LARCH_COLLECT_GIT: ${{ runner.temp }}/whole-run-git.txt
+          LARCH_COLLECT_GIT: ${{ runner.temp }}/whole-run-git-${{ matrix.part }}.txt
           LLVM_PROFILE_FILE: ${{ runner.temp }}/larch-git-%4m.profraw
         run: |
           set -euo pipefail
@@ -1136,11 +1144,16 @@ jobs:
             --binaries-metadata "$target/nextest/binaries-metadata.json" \
             --cargo-metadata "$target/nextest/cargo-metadata.json" \
             --workspace-remap "$GITHUB_WORKSPACE" --target-dir-remap "$target" \
-            --status-level slow \
+            --status-level slow --partition "hash:$WHOLE_RUN_GIT_PART" \
             -E 'package(larch-cli) & kind(bin) & test(/::whole_run::/)'
-          "$target/debug/store-git" whole-run check "$LARCH_COLLECT_GIT"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: whole-run-git-${{ matrix.part }}
+          path: ${{ runner.temp }}/whole-run-git-${{ matrix.part }}.txt
+          if-no-files-found: error
+          retention-days: 1
       - name: Compare the stored git repositories with new ones
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.part == 1 }}
         env:
           LLVM_PROFILE_FILE: ${{ runner.temp }}/larch-git-%4m.profraw
         run: target/llvm-cov-target/debug/store-git check
@@ -1409,6 +1422,7 @@ jobs:
     env:
       RUST_COVERAGE_MIN_LINES: "88.000"
       RUST_COVERAGE_SHARD_COUNT: "16"
+      RUST_WHOLE_RUN_GIT_PARTS: "3"
       RUST_COVERAGE_IGNORE_REGEX: '(^|/)(crates/larch-test-support|tests|fixtures)(/|$)|/build\.rs$'
     outputs:
       mode: ${{ steps.verify-mode.outputs.mode }}
@@ -1504,6 +1518,22 @@ jobs:
         with:
           programs: unit|integration|other
           fetched: ${{ steps.programs.outcome }}
+      - name: Download the git answers of this run
+        if: steps.verify-mode.outputs.mode == 'full'
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: whole-run-git-*
+          path: ${{ runner.temp }}/whole-run-git
+          merge-multiple: true
+      - name: Compare the stored git answers of the whole runs
+        if: steps.verify-mode.outputs.mode == 'full'
+        run: |
+          set -euo pipefail
+          for ((part = 1; part <= RUST_WHOLE_RUN_GIT_PARTS; part++)); do
+            cat "$RUNNER_TEMP/whole-run-git/whole-run-git-$part.txt"
+          done > "$RUNNER_TEMP/whole-run-git.txt"
+          LLVM_PROFILE_FILE="$RUNNER_TEMP/larch-git-%4m.profraw" \
+            target/llvm-cov-target/debug/store-git whole-run check "$RUNNER_TEMP/whole-run-git.txt"
       - name: Report Rust coverage and enforce the line gate
         if: steps.verify-mode.outputs.mode == 'full'
         run: |

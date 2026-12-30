@@ -651,7 +651,7 @@ mod tests {
     fn given(program: impl AsRef<std::ffi::OsStr>) -> Command {
         let mut command = Command::new(program); // lint-subprocess-via-runner: ok the test needs made-up credentials in the environment of a caller
         command.env_clear();
-        for name in ["PATH", "HOME", "TMPDIR"] {
+        for name in ["PATH", "HOME", "TMPDIR", "LLVM_PROFILE_FILE"] {
             command.envs(std::env::var_os(name).map(|value| (name, value)));
         }
         for name in ["ODD_TOKEN", "GH_TOKEN", "GITHUB_TOKEN", "PLAIN"] {

@@ -24,7 +24,7 @@ use std::{
 use tempfile::TempDir;
 
 const HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
-const GRACE_S: u64 = 2;
+const GRACE: Duration = Duration::from_millis(500);
 
 /// A protocol-2 run with steps `s4` in review at PR 51 and `s5` todo, and a
 /// private bgjob registry.
@@ -92,7 +92,7 @@ impl Sandbox {
             .env("LARCH_BGJOB_REGISTRY_ROOT", self.path("registry"))
             .env("LARCH_TEST_BGJOB_DAEMON_POLL_INTERVAL_S", "0.1")
             .env("LARCH_TEST_BGJOB_OWNER_GRACE_S", "0.2")
-            .env("LARCH_TEST_IMPLEMENT_EPIC_STOP_GRACE_S", GRACE_S.to_string())
+            .env("LARCH_TEST_IMPLEMENT_EPIC_STOP_GRACE_S", GRACE.as_secs_f64().to_string())
             .env("LARCH_IMPLEMENT_EPIC_PROTOCOL", "2")
             .env_remove("IMPLEMENT_TMPDIR")
             .env_remove("LARCH_BGJOB_OWNER_PID")
@@ -281,7 +281,7 @@ pub fn wait_until(what: &str, done: impl Fn() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(60);
     while !done() {
         assert!(Instant::now() < deadline, "{what} never happened");
-        sleep(Duration::from_millis(100));
+        sleep(Duration::from_millis(20));
     }
 }
 
@@ -312,7 +312,7 @@ fn jobs_left_running_are_stopped_at_the_record_and_by_the_sweep() {
     };
     let (term, kill) = (of("SIGTERM"), of("SIGKILL"));
     assert!(
-        kill - term >= f64::from(u32::try_from(GRACE_S).expect("small")),
+        kill - term >= GRACE.as_secs_f64(),
         "the stubborn job was killed before its grace: {signals:?}"
     );
     assert_eq!(lines[0], "next agreed");
@@ -529,7 +529,7 @@ fn the_sweep_ends_a_group_the_wrapper_left_behind() {
 
     let started = Instant::now();
     assert_eq!(sandbox.verb(&["stop-jobs"]), ["stopped s4 cli"]);
-    assert!(started.elapsed() >= Duration::from_secs(GRACE_S));
+    assert!(started.elapsed() >= GRACE);
     assert!(!group_alive(nested) && !group_alive(worker));
 }
 
@@ -560,7 +560,7 @@ fn the_sweep_signals_no_process_that_took_a_jobs_number() {
 
     let unanswered = format!("unanswered s4 reused {group}");
     let mut sweep = sandbox.larch();
-    sweep.env(ENV_TEST_PATIENCE_S, "1");
+    sweep.env(ENV_TEST_PATIENCE_S, "0.3");
     let sweep = sweep.args(["implement-epic", "stop-jobs", "--run"]);
     sweep
         .arg(sandbox.run())

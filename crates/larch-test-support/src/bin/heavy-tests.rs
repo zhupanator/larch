@@ -147,7 +147,8 @@ mod tests {
     use super::{judge, run};
     use std::{env, fs, process};
 
-    const SETS: &str = "larch-cli/larch\ta::marked\tpr\tslow\nother/other\ta::plain\tpr\tslow\n";
+    const SETS: &str =
+        "larch-cli/larch\ta::marked\tgithub\tslow\nother/other\ta::plain\tgithub\tslow\n";
 
     /// The warnings, and the tests over the limit.
     fn of<'a>(tests: &'a str, counts: &str) -> (Vec<String>, Vec<&'a str>) {

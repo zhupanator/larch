@@ -18,7 +18,7 @@ use crate::publish::closed;
 use crate::queue::{Queue, Request, write_whole};
 use crate::report;
 use crate::run::{End, Failure, Report, Run, is_its_own, memory_kib};
-use crate::sets::{Set, left_out};
+use crate::sets::{Tests, left_out};
 use crate::suite::{Suite, Unlisted};
 
 /// Exists while the machine is not fit for a validation, with the reason.
@@ -39,8 +39,8 @@ pub struct Settings {
     pub threads: u32,
     /// A measurement runs in full whatever receipt there is.
     pub measure: bool,
-    /// The last set of tests in this run, which its receipt names.
-    pub tests: Set,
+    /// Its receipt names them.
+    pub tests: Tests,
     pub memory_limit_kib: u64,
 }
 
@@ -203,7 +203,10 @@ impl Worker<'_> {
         {
             // The receipt covers the tree, not the commits on the way to it.
             self.of_the_commit(self.steps(&self.secret_scans()?), &before)?;
-            return Ok(format!("the receipt of {commit} covers this tree"));
+            let tests = self.settings.tests.name();
+            return Ok(format!(
+                "the receipt of {commit} covers this tree with TESTS={tests}"
+            ));
         }
         let started = self.host.now();
         self.of_the_commit(self.all_checks(), &before)?;
@@ -216,7 +219,7 @@ impl Worker<'_> {
         Ok(format!(
             "in {} s with TESTS={}, with a receipt at {commit}",
             self.host.now().saturating_sub(began),
-            self.settings.tests.run()
+            self.settings.tests.name()
         ))
     }
 
@@ -683,7 +686,7 @@ mod tests {
             settings: Settings {
                 threads: TEST_THREADS,
                 measure,
-                tests: Set::Merge,
+                tests: Tests::All,
                 memory_limit_kib: MEMORY_LIMIT_KIB,
             },
             signs: Cell::new((0, 0)),

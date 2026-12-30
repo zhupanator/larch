@@ -24,15 +24,18 @@ pub fn listed_tests(arguments: &[&str]) -> BTreeSet<String> {
 /// The marks of `program` that aren't right, where `tests` are its tests.
 ///
 /// They are of no test, which on the Mac fails every validation, or of one that is
-/// ignored: it would run nowhere, and no count shows it. This starts the executable
-/// once.
+/// ignored: it would run nowhere, and no count shows it. A test that Linux doesn't
+/// have can't be left to GitHub, but can have a line that says why it stays on the
+/// Mac. This starts the executable once.
 #[must_use]
 pub fn wrong_marks(program: &str, tests: &BTreeSet<String>) -> Vec<String> {
     let ignored = listed_tests(&["--ignored"]);
     SETS.lines()
         .filter_map(|line| {
             let line = line.strip_prefix(program)?.strip_prefix('\t')?;
-            line.split('\t').next()
+            let (test, rest) = line.split_once('\t')?;
+            let of_macos = !cfg!(target_os = "macos") && rest.starts_with("mac\t");
+            (!of_macos).then_some(test)
         })
         .filter(|test| !tests.contains(*test) || ignored.contains(*test))
         .map(str::to_owned)

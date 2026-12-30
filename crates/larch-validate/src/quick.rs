@@ -13,7 +13,10 @@ use crate::host::{Host, Step};
 use crate::pins::TEST_THREADS;
 use crate::queue::try_lock;
 use crate::run::{End, Report, Run};
-use crate::sets::{Mark, Set, left_out, skipping};
+use crate::sets::{Mark, Tests, left_out, skipping};
+
+/// The list of the test sets. A test of this package checks the names in it.
+const TEST_SETS: (&str, &str) = ("crates/larch-validate/test-sets.tsv", "larch-cli");
 
 /// Files that every package is built or tested with.
 fn is_for_all(path: &str) -> bool {
@@ -57,7 +60,11 @@ pub fn affected(
                     file.starts_with(&directory) && name.contains(file_name(path))
                 })
             };
-            if is_for_all(path) || path.starts_with(&directory) || outside && is_named() {
+            if is_for_all(path)
+                || path.starts_with(&directory)
+                || (path.as_str(), package.as_str()) == TEST_SETS
+                || outside && is_named()
+            {
                 affected.insert(package.clone());
                 untested.truncate(before);
             }
@@ -100,7 +107,12 @@ fn packages(root: &Path) -> Result<Vec<(String, Vec<String>)>, String> {
     Ok(packages)
 }
 
-pub fn run(host: &dyn Host, root: &Path, memory_limit_kib: u64, tests: Set) -> Result<(), String> {
+pub fn run(
+    host: &dyn Host,
+    root: &Path,
+    memory_limit_kib: u64,
+    tests: Tests,
+) -> Result<(), String> {
     let git = Git::new(host, root);
     let changed = git.changed()?;
     let outside: BTreeSet<&str> = changed
@@ -290,6 +302,14 @@ mod tests {
     }
 
     #[test]
+    fn a_change_of_the_test_sets_affects_what_checks_their_names() {
+        let packages = ["larch-cli", "larch-core", "larch-validate"];
+        let packages = packages.map(|name| (name.to_owned(), vec![]));
+        let (affected, _) = affected(&[TEST_SETS.0.to_owned()], &packages, &[]);
+        assert_eq!(Vec::from_iter(affected), ["larch-cli", "larch-validate"]);
+    }
+
+    #[test]
     fn a_run_tests_the_package_that_embeds_a_changed_file() {
         let root = Home::new(tempfile::tempdir().expect("root"));
         for name in ["larch-a", "larch-b"] {
@@ -308,7 +328,7 @@ mod tests {
             };
             Some((Some(0), text.to_owned()))
         });
-        run(&host, root.path(), 1, Set::Mac).expect("a pass");
+        run(&host, root.path(), 1, Tests::Mac).expect("a pass");
         assert!(host.was_asked("cargo test --package larch-a --all-features --locked --no-run"));
         assert!(
             host.was_asked("cargo test --package larch-a --all-features --locked --no-fail-fast")
@@ -328,7 +348,7 @@ mod tests {
         let mark = Mark {
             program: "larch-a/larch",
             test: "a::b",
-            set: Set::Pr,
+            on_mac: false,
         };
         assert!(is_of(&mark, "larch-a") && !is_of(&mark, "larch"));
         let [clippy, build, tests] = compiled(Path::new("/clone"), &affected, &[mark]);
@@ -346,14 +366,14 @@ mod tests {
         let first = try_lock(&directory.join("lock")).expect("a lock");
         assert!(first.is_some());
         let host = FakeHost::default();
-        let why = run(&host, root.path(), 1, Set::Mac).expect_err("the first still runs");
+        let why = run(&host, root.path(), 1, Tests::Mac).expect_err("the first still runs");
         assert!(
             why.starts_with("another `make validate-quick` runs"),
             "{why}"
         );
         assert!(!host.was_asked("validate-linters"));
         drop(first);
-        assert_eq!(run(&host, root.path(), 1, Set::Mac), Ok(()));
+        assert_eq!(run(&host, root.path(), 1, Tests::Mac), Ok(()));
     }
 
     #[test]
@@ -375,7 +395,7 @@ mod tests {
         });
         let compiled = vec![("cargo clippy", 60), ("--no-run", 60)];
         host.lasting.replace(compiled);
-        let why = run(&host, root.path(), 1, Set::Mac).expect_err("a failure");
+        let why = run(&host, root.path(), 1, Tests::Mac).expect_err("a failure");
         assert!(why.starts_with("linters failed\nFAIL one\n"), "{why}");
         assert!(why.ends_with("more\nFAIL two"), "{why}");
         assert_eq!(host.signalled().len(), 2);
@@ -394,7 +414,7 @@ mod tests {
                 _ if line.starts_with("git grep") => Some((code, String::new())),
                 _ => None,
             });
-            run(&host, root.path(), 1, Set::Mac)
+            run(&host, root.path(), 1, Tests::Mac)
         };
         assert_eq!(search(Some(1)), Ok(()));
         for code in [None, Some(2), Some(128)] {

@@ -40,8 +40,8 @@ on:
   # candidate SHA before GitHub advances main.
   merge_group:
     types: [checks_requested]
-  # Each merge runs everything once more, in the `after-merge` job, and
-  # `receipt-recall` looks at the checks of the open pull requests.
+  # Each merge runs everything once more, in the `after-merge`, `rust-full` and
+  # `rust-coverage` jobs, and `receipt-recall` looks at the checks of the open pull requests.
   push:
     branches:
       - main
@@ -73,8 +73,9 @@ env:
   SEGMENT_DOWNLOAD_TIMEOUT_MINS: "2"
 
 jobs:
-  # Everything, once, on Linux, after each merge. All jobs but this and the next
-  # check pull requests and merge groups instead.
+  # After each merge everything runs once, on Linux: this, and the `rust-full` jobs
+  # and `rust-coverage` below, which run all tests. The other jobs check pull
+  # requests and merge groups instead.
   after-merge:
     if: github.event_name == 'push'
     uses: ./.github/workflows/after-merge.yaml
@@ -858,7 +859,6 @@ jobs:
   # the gates still ask for them: a red job is never passed over.
   rust-full-unit-programs:
     name: rust-full unit programs
-    if: github.event_name != 'push'
     uses: ./.github/workflows/rust-coverage-build.yaml
     with:
       role: programs
@@ -867,7 +867,6 @@ jobs:
 
   rust-full-integration-programs:
     name: rust-full integration programs
-    if: github.event_name != 'push'
     uses: ./.github/workflows/rust-coverage-build.yaml
     with:
       role: programs
@@ -876,7 +875,6 @@ jobs:
 
   rust-full-other-programs:
     name: rust-full other programs
-    if: github.event_name != 'push'
     uses: ./.github/workflows/rust-coverage-build.yaml
     with:
       role: programs
@@ -887,7 +885,7 @@ jobs:
   rust-full-doctests:
     name: rust-full doctests
     needs: [rust-selection]
-    if: always() && github.event_name != 'push' && (github.event_name != 'pull_request' || needs.rust-selection.result != 'success' || needs.rust-selection.outputs.mode == 'full')
+    if: always() && (github.event_name != 'pull_request' || needs.rust-selection.result != 'success' || needs.rust-selection.outputs.mode == 'full')
     uses: ./.github/workflows/rust-coverage-build.yaml
     with:
       role: doctests
@@ -1009,7 +1007,7 @@ jobs:
   rust-full-shards:
     name: rust-full shard ${{ matrix.shard }}
     needs: [rust-selection, rust-full-unit-programs, rust-full-integration-programs, rust-full-other-programs]
-    if: always() && github.event_name != 'push' && (github.event_name != 'pull_request' || needs.rust-selection.result != 'success' || needs.rust-selection.outputs.mode == 'full') && needs.rust-full-unit-programs.result == 'success' && needs.rust-full-integration-programs.result == 'success' && needs.rust-full-other-programs.result == 'success'
+    if: always() && (github.event_name != 'pull_request' || needs.rust-selection.result != 'success' || needs.rust-selection.outputs.mode == 'full') && needs.rust-full-unit-programs.result == 'success' && needs.rust-full-integration-programs.result == 'success' && needs.rust-full-other-programs.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     strategy:
@@ -1065,8 +1063,29 @@ jobs:
             --cargo-metadata "$target/nextest/cargo-metadata.json" \
             --workspace-remap "$GITHUB_WORKSPACE" --target-dir-remap "$target" \
             --test-threads "$NEXTEST_TEST_THREADS" \
-            --status-level slow --final-status-level slow \
-            --partition "hash:$COVERAGE_SHARD_INDEX/$COVERAGE_SHARD_COUNT"
+            --status-level slow --final-status-level slow --color never \
+            --partition "hash:$COVERAGE_SHARD_INDEX/$COVERAGE_SHARD_COUNT" 2>&1 \
+            | tee "$RUNNER_TEMP/tests.log"
+      # For programs that read a red run: one line for each failed test, with its
+      # test program, a tab and its name.
+      - name: List the failed tests
+        if: failure()
+        run: |
+          set -euo pipefail
+          # The output of a test may look like a summary too. The last one counts.
+          awk '
+            /^ *Summary \[/ { split("", failed); summary = 1; next }
+            summary && /^ *[A-Z][A-Z0-9 +-]* \[ *[0-9.]+s\] (\( *[0-9]+\/ *[0-9]+\) )?[A-Za-z0-9_:\/-]+ [A-Za-z0-9_:-]+$/ \
+              && !/^ *(PASS|SLOW|LEAK|FLAKY) / { failed[$(NF - 1) "\t" $NF] }
+            END { for (test in failed) print test }
+          ' "$RUNNER_TEMP/tests.log" | sort > "$RUNNER_TEMP/failed-tests.tsv"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: failure()
+        with:
+          name: failed-tests-${{ matrix.shard }}
+          path: ${{ runner.temp }}/failed-tests.tsv
+          if-no-files-found: ignore
+          retention-days: 14
       # docs/rust-testing.md, "Heavy unit tests"
       - name: Name the heavy unit tests
         run: |
@@ -1111,7 +1130,7 @@ jobs:
   rust-full-whole-run-git:
     name: rust-full whole-run-git
     needs: [rust-selection, rust-full-unit-programs, rust-full-other-programs]
-    if: always() && github.event_name != 'push' && (github.event_name != 'pull_request' || needs.rust-selection.result != 'success' || needs.rust-selection.outputs.mode == 'full') && needs.rust-full-unit-programs.result == 'success' && needs.rust-full-other-programs.result == 'success'
+    if: always() && (github.event_name != 'pull_request' || needs.rust-selection.result != 'success' || needs.rust-selection.outputs.mode == 'full') && needs.rust-full-unit-programs.result == 'success' && needs.rust-full-other-programs.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -1160,7 +1179,7 @@ jobs:
   rust-full-policy:
     name: rust-full policy
     needs: [rust-selection, rust-full-integration-programs]
-    if: always() && github.event_name != 'push' && (github.event_name != 'pull_request' || needs.rust-selection.result != 'success' || needs.rust-selection.outputs.mode == 'full') && needs.rust-full-integration-programs.result == 'success'
+    if: always() && (github.event_name != 'pull_request' || needs.rust-selection.result != 'success' || needs.rust-selection.outputs.mode == 'full') && needs.rust-full-integration-programs.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -1181,10 +1200,13 @@ jobs:
           path: ${{ runner.temp }}/rust-test-programs
           merge-multiple: true
       - uses: ./.github/actions/rust-test-programs
+        id: ready
         with:
           programs: integration
           fetched: ${{ steps.programs.outcome }}
-      - name: Run repository policy and plugin validation with the coverage executable
+      # The steps after the scan run even when it failed, so one run names
+      # everything that is wrong.
+      - name: Run repository policy with the coverage executable
         env:
           CLAUDE_PLUGIN_ROOT: ${{ github.workspace }}
           LARCH_BINARY: ${{ github.workspace }}/target/llvm-cov-target/debug/larch
@@ -1194,9 +1216,14 @@ jobs:
           test -x "$LARCH_BINARY"
           scripts/larch.sh --version
           scripts/larch.sh lint all --timing-file "$RUNNER_TEMP/rust-repository-policy-rules-16.tsv"
-          # This call is no part of the coverage.
-          LLVM_PROFILE_FILE="$RUNNER_TEMP/larch-coverage-validation-%p.profraw" \
-            scripts/larch.sh release plugin-runtime --output "$RUNNER_TEMP/plugin"
+      # This call is no part of the coverage.
+      - name: Validate the plugin with the coverage executable
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        env:
+          CLAUDE_PLUGIN_ROOT: ${{ github.workspace }}
+          LARCH_BINARY: ${{ github.workspace }}/target/llvm-cov-target/debug/larch
+          LLVM_PROFILE_FILE: ${{ runner.temp }}/larch-coverage-validation-%p.profraw
+        run: scripts/larch.sh release plugin-runtime --output "$RUNNER_TEMP/plugin"
       - name: Pack the coverage counters
         run: |
           set -euo pipefail
@@ -1216,6 +1243,7 @@ jobs:
           path: ${{ runner.temp }}/rust-repository-policy-rules-*.tsv
           if-no-files-found: error
       - name: Run bootstrap integration with the coverage executable
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         env:
           LARCH_TEST_RUST_BINARY: ${{ github.workspace }}/target/llvm-cov-target/debug/larch
           LLVM_PROFILE_FILE: ${{ runner.temp }}/larch-bootstrap-%p.profraw
@@ -1225,7 +1253,12 @@ jobs:
           read -r LARCH_TEST_RUST_BINARY_SHA256 _ < <(sha256sum "$LARCH_TEST_RUST_BINARY")
           export LARCH_TEST_RUST_BINARY_SHA256
           bash scripts/test-rust-integration-consumer.sh
-          LARCH_BINARY="$LARCH_TEST_RUST_BINARY" make test-findings-classification
+      - name: Run findings classification with the coverage executable
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        env:
+          LARCH_BINARY: ${{ github.workspace }}/target/llvm-cov-target/debug/larch
+          LLVM_PROFILE_FILE: ${{ runner.temp }}/larch-findings-%p.profraw
+        run: make test-findings-classification
 
   # The partial path has a strict package closure but still builds the CLI from
   # the candidate, validates repository policy and plugin projection, and runs
@@ -1405,7 +1438,7 @@ jobs:
   rust-coverage:
     name: rust-coverage
     needs: [rust-selection, rust-full-unit-programs, rust-full-integration-programs, rust-full-other-programs, rust-full-doctests, rust-full-shards, rust-full-policy, rust-full-whole-run-git, rust-full-cache-candidates, rust-partial, rust-skip]
-    if: always() && github.event_name != 'push'
+    if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     env:
@@ -1437,7 +1470,7 @@ jobs:
             mode="$SELECTION_MODE"
           else
             mode=full
-            printf '::warning::rust-selection result=%s; requiring the full Rust path.\n' "$SELECTION_RESULT"
+            [ "$EVENT_NAME" = push ] || printf '::warning::rust-selection result=%s; requiring the full Rust path.\n' "$SELECTION_RESULT"
           fi
           test "$FULL_UNIT_RESULT" = success || { printf '::error::rust-full unit programs result=%s\n' "$FULL_UNIT_RESULT"; exit 1; }
           test "$FULL_INTEGRATION_RESULT" = success || { printf '::error::rust-full integration programs result=%s\n' "$FULL_INTEGRATION_RESULT"; exit 1; }
@@ -1512,6 +1545,11 @@ jobs:
           profiles="$RUNNER_TEMP/rust-coverage-profiles"
           target="$GITHUB_WORKSPACE/target/llvm-cov-target"
           sources=(policy)
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            # On main the tests alone have to reach the floor.
+            sources=()
+            rm -r -- "$profiles/rust-coverage-profiles-policy"
+          fi
           for ((shard = 1; shard <= RUST_COVERAGE_SHARD_COUNT; shard++)); do
             sources+=("shard-$shard")
           done

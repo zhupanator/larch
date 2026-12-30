@@ -155,7 +155,7 @@ VALIDATE_PINS := crates/larch-validate/src/pins.rs .github/workflows/requirement
 VALIDATE_TOOLS = $(HOME)/.cache/larch-validate/tools/$$(cat $(VALIDATE_PINS) | cksum | cut -d' ' -f1)
 VALIDATE_RUN = LARCH_VALIDATE_TOOLS="$(VALIDATE_TOOLS)" PATH="$(VALIDATE_TOOLS)/bin:$$PATH" $(VALIDATE_DRIVER)
 
-# TESTS=pr or TESTS=all takes tests too that are left to GitHub.
+# TESTS=all takes the tests too that are left to GitHub.
 VALIDATE_TESTS = $(if $(TESTS),--tests $(TESTS))
 
 $(VALIDATE_DRIVER): $(wildcard crates/larch-validate/src/*.rs) crates/larch-validate/test-sets.tsv crates/larch-core/src/credential_names.rs crates/larch-core/data/credential-names.mk rust-toolchain.toml

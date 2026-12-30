@@ -12,8 +12,9 @@ make heavy NAME=clean-old CLEAN=1 RUN='rm -rf target/debug/incremental'
 
 `NAME` is made of `a-z`, `0-9` and `-`. `LIMIT` stops the run after so many
 seconds. `CLEAN=1` is for a run that only deletes. It goes before all but the
-repair of a red `main`, and is stopped after 60 s, or after `LIMIT` if that is
-shorter. Ask for it again, and it goes on with what is left. Write a `$` in `RUN` as `$$`, since Make reads it first.
+repair of a red `main`, and is stopped after about 60 s, or after `LIMIT` if
+that is shorter. A deletion that is asked again goes on with what is left. Write
+a `$` in `RUN` as `$$`, since Make reads it first.
 
 ## Why
 

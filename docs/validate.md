@@ -297,8 +297,8 @@ lowest class goes first, and within a class the order asked:
 | Class | Asked with | For whom |
 |---|---|---|
 | 1 | `make validate REPAIR=1` | The repair of a red `main`, and nothing else. |
-| 2 | `make heavy CLEAN=1 ...` | A clean-up, for 60 s at most. See [Heavy runs](heavy-runs.md). |
-| 3 | `make validate ASAP=1` | Only what the operator asks to have early, also through the option `--asap` of larch's skills. |
+| 2 | `make heavy CLEAN=1 ...` | A clean-up, which is stopped after about 60 s. See [Heavy runs](heavy-runs.md). |
+| 3 | `make validate ASAP=1` | Only what the operator asks to have early. |
 | 4 | `make validate` | Every other validation. |
 | 5 | `make heavy ...`, `make validate ARGS=--measure` | Heavy runs and measurements. |
 
@@ -312,7 +312,7 @@ lowest class goes first, and within a class the order asked:
   passes nobody. So never do two run at once.
 
 Equal requests are joined: the same commit, remote, contract, tests and number of
-threads. The joined one has the more urgent class of the two.
+threads. While it waits, the joined one gets the more urgent class of the two.
 
 A clone can go on to a later commit while its request waits. The next `make
 validate` puts that commit in the place of the earlier one, with the more urgent

@@ -179,11 +179,13 @@ impl Request {
         write_whole(&self.path("class"), &format!("{} {asked}", class as u8))
     }
 
-    /// Give it `class` if that is more urgent than its own. The caller holds the
-    /// queue's `lock`.
+    /// Give it `class` if that is more urgent than its own and it still waits. The
+    /// caller holds the queue's `lock`.
     pub fn raise(&self, class: Class) -> Result<(), String> {
         match self.class() {
-            Some((now, asked)) if class < now => self.write_class(class, asked),
+            Some((now, asked)) if class < now && !self.path("began").exists() => {
+                self.write_class(class, asked)
+            }
             _ => Ok(()),
         }
     }
@@ -321,15 +323,16 @@ impl Queue {
         // the numbers alone.
         let mut older = 0;
         for one in self.requests()? {
-            let has_programs = one.path("children").exists();
+            // Its programs are looked for last: what it noted just before its death or
+            // its result counts.
             if !one.is_alive()? {
-                if has_programs {
+                if one.path("children").exists() {
                     left.push(one);
                 }
                 continue;
             }
             // With a result and programs it could not stop them.
-            if one.status().is_some() && !has_programs {
+            if one.status().is_some() && !one.path("children").exists() {
                 continue;
             }
             let class = one.class();
@@ -497,6 +500,11 @@ mod tests {
         assert_eq!(request.class(), Some((Class::Urgent, 7)));
         assert!(renewed(Class::Repair).is_some());
         assert_eq!(request.class(), Some((Class::Repair, 7)));
+
+        let (running, _running_alive) = add(&queue, Class::Validation, 7);
+        fs::write(running.path("began"), "").expect("begun");
+        running.raise(Class::Repair).expect("kept");
+        assert_eq!(running.class(), Some((Class::Validation, 7)));
     }
 
     /// The worker of a request that has begun goes on as the program of a later
@@ -505,9 +513,13 @@ mod tests {
     fn a_turn_that_has_come_is_kept_when_a_repair_is_asked_for() {
         let (_home, queue) = queue();
         let (request, _alive) = add(&queue, Class::Validation, 0);
-        assert!(begins(&queue, &request, 0));
+        ask(&request, "1", "mine");
+        let later = queue.renewed("mine", "later", Class::Validation);
+        let later = later.expect("renewed").expect("the one that waits");
+        let turn = || Ok(Turn::Begun("later".to_owned()));
+        assert_eq!(queue.turn(&request, 0), turn());
         let (repair, _repair_alive) = add(&queue, Class::Repair, 0);
-        assert!(begins(&queue, &request, 0));
+        assert_eq!(queue.turn(&later, 0), turn());
         assert!(waits(&queue, &repair, 0));
     }
 

@@ -545,6 +545,20 @@ mod tests {
     }
 
     #[test]
+    fn a_repair_goes_before_everything_else_that_is_said_of_a_request() {
+        for (words, class) in [
+            ("", Class::Validation),
+            ("--measure", Class::Heavy),
+            ("--measure --asap", Class::Urgent),
+            ("--asap --repair", Class::Repair),
+        ] {
+            let words: Vec<String> = words.split_whitespace().map(ToOwned::to_owned).collect();
+            let options = Options::parse(&words).expect("options");
+            assert_eq!(options.class(), class, "{words:?}");
+        }
+    }
+
+    #[test]
     fn a_waiter_returns_within_its_limit_and_can_ask_again() {
         let (clone, request, _alive, host) = asked();
         fs::write(request.path("progress"), "1 clippy started\n").expect("progress");

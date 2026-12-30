@@ -264,6 +264,10 @@ mod tests {
             let why = run(&host, &|| true, &queue, Path::new("/"), &asked).expect_err("a stop");
             let told = format!("unit was stopped at its limit of {stopped_at} s; ask for it again");
             assert!(why.starts_with(&told), "{why}");
+            assert_eq!(host.signalled(), [100]);
+            // It looks every 5 s, and waits for the service afterwards.
+            let took = host.clock.get();
+            assert!((stopped_at..stopped_at + 15).contains(&took), "{took}");
         }
     }
 

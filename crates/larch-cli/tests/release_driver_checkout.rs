@@ -276,7 +276,7 @@ impl Prepared {
         repository(origin, "bare = true");
         let merged = [("100644", MERGED.0, MERGED.1)];
         let release_sha = commit_to(origin, "main", None, &[("base", &base), ("merged elsewhere", &merged)]);
-        let lagging = git(origin, &["rev-parse", "main^"]);
+        let lagging = git(origin, &["--git-dir=.", "rev-parse", "main^"]);
         let pack = fs::read_dir(origin.join("objects/pack"))
             .expect("pack")
             .map(|entry| {

@@ -446,7 +446,7 @@ impl Worker<'_> {
                 .map(|program| closed(program).map_err(Unlisted::from))
                 .collect()
             },
-            threads: self.settings.threads,
+            places: self.settings.threads,
             goes_on: &|running| {
                 self.sign_of_life(&format!("still running: {running}"));
                 true

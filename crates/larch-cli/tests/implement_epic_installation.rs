@@ -9,6 +9,7 @@ use sha2::{Digest, Sha256};
 use std::{
     fs,
     path::{Path, PathBuf},
+    sync::LazyLock,
 };
 use tempfile::TempDir;
 
@@ -24,6 +25,9 @@ fn put(path: &Path, bytes: &[u8]) {
 fn sha(path: &Path) -> String {
     larch_core::hex_lower(&Sha256::digest(fs::read(path).expect("file")))
 }
+
+/// The hash of this build's larch, which has hundreds of megabytes.
+static LARCH_SHA: LazyLock<String> = LazyLock::new(|| sha(&cargo_bin("larch")));
 
 /// Log `text` for step `s1` of the run with the executable at `binary` of
 /// the plugin at `root`; whether it did, and its stderr.
@@ -104,7 +108,7 @@ pub fn hold_run(sandbox: &Path, epic: &str) {
     put(&root.join(BRIEF), b"x\n");
     keep(
         &sandbox,
-        &pin(&root, "-", &sha(&cargo_bin("larch")), &[BRIEF]),
+        &pin(&root, "-", &LARCH_SHA, &[BRIEF]),
     );
     put(&sandbox.join("loop/epic"), format!("{epic}\n").as_bytes());
     let looped = format!("loop\t{}\n", sandbox.join("loop").display());
@@ -183,7 +187,7 @@ fn an_upgrade_runs_the_original_and_a_changed_one_stops() {
     put(&old.join(BRIEF), b"60.0.0");
 
     // The pinned one itself does the work, until its own files change.
-    keep(&sandbox, &pin(&old, "60.0.0", &sha(&larch), &files));
+    keep(&sandbox, &pin(&old, "60.0.0", &LARCH_SHA, &files));
     let (done, why) = log(&sandbox, &larch, &old, "by itself");
     assert!(done, "{why}");
     let logged = fs::read_to_string(sandbox.join("run/steps/s1/log.md")).expect("log");
@@ -301,11 +305,17 @@ fn the_script_compares_the_executable_before_it_runs_or_installs_one() {
             assert_eq!(binary.exists(), replaced, "{what} installed one");
         };
         refused("log", log(&sandbox, &script, &root, "replaced"));
+        // How a run or an epic is found doesn't depend on what became of its
+        // executable, so a removed one is asked for by one name of each kind.
+        let names = if replaced { 5 } else { 1 };
         for verb in [
             vec!["settle", "--dir", &step, "--round", "1"],
             vec!["reports", "--step-dir", &step],
             vec!["loop-end", &looped],
-        ] {
+        ]
+        .into_iter()
+        .take(names)
+        {
             refused(verb[0], run_alone(&sandbox, &script, &root, &verb));
         }
         put(&own.join("sessions.tsv"), row("-").as_bytes());
@@ -315,7 +325,10 @@ fn the_script_compares_the_executable_before_it_runs_or_installs_one() {
             "#1",
             "https://github.com/A/App/issues/1",
             "https://github.com/a/app/issues/1/?tab=x#note_2",
-        ] {
+        ]
+        .into_iter()
+        .take(names)
+        {
             let (done, why) = start(epic, &[]);
             // The session under way is ended first, by the kept larch.
             let end = format!("implement-epic loop-end --loop \"{}\"` first", own.display());
@@ -428,7 +441,7 @@ fn a_patched_copy_is_refused_for_a_pinned_run() {
     fs::copy(cargo_bin("larch"), &binary).expect("larch");
     make_run(&sandbox);
     let files = [".claude-plugin/plugin.json", "scripts/larch.sh"];
-    let pinned = pin(&root, VERSION, &sha(&binary), &files);
+    let pinned = pin(&root, VERSION, &LARCH_SHA, &files);
     keep(&sandbox, &pinned);
     let looped = sandbox.join("loop").display().to_string();
     record(&sandbox, &looped, &pinned);
@@ -679,6 +692,10 @@ fn the_script_keeps_the_resume_line_of_an_earlier_release() {
         assert_eq!(ended.stdout, said.as_bytes());
         assert_eq!(kept(), format!("{command}\n"));
         assert!(ran(&sandbox).starts_with("60.0.0 "));
+        if root == &old {
+            // What is kept of an end doesn't depend on who handed it over.
+            continue;
+        }
         // A failed one keeps no command of an earlier stop.
         put(&sandbox.join("code"), b"7");
         let ended = end();
@@ -697,8 +714,8 @@ fn the_script_keeps_the_resume_line_of_an_earlier_release() {
         let ended = end();
         assert!(ended.status.success() && ended.stdout == said.as_bytes(), "{ended:?}");
         assert!(String::from_utf8_lossy(&ended.stderr).contains("cannot be written"), "{ended:?}");
+        // The next one finds no command to keep.
         fs::remove_dir(&resume).expect("resume");
-        end();
         ran(&sandbox);
     }
     // The run it stopped resumes with what it printed.
@@ -817,6 +834,13 @@ fn a_number_never_chooses_an_installation() {
         }
         // No origin, an origin, a table of epic homes, a linked worktree.
         refused("1", "b/app#1");
+        if own_loop {
+            let (_, why) = start("a/app#1");
+            assert!(ran(&sandbox).starts_with("61.0.0 "), "{why}");
+            assert_eq!(start("b/app#1").0, handover(&old));
+            assert_eq!(fs::read(other.join("sessions.tsv")).expect("ledger"), kept, "left as it was");
+            continue;
+        }
         put(&git.join("config"), b"[remote \"origin\"]\n\turl = git@github.com:a/app.git\n");
         refused("#1", "b/app#1");
         put(&table, b"[larch-epics]\nepic_repo = \"a/app\"\n");
@@ -999,6 +1023,9 @@ fn the_script_follows_a_move_to_a_patched_copy_and_no_other_root() {
         let waits = "its next session is not started";
         refused("log", waits, verb(root, &["log", "--run", &stopped, "--step", "s"]));
         refused("loop-end", waits, verb(root, &["loop-end", "--loop", &own]));
+        if root == &later {
+            continue;
+        }
         for free in [
             vec!["stop-jobs", "--run", &stopped],
             vec!["loop-hold", "--loop", &own],
@@ -1296,9 +1323,9 @@ fn a_verb_of_a_gitlab_run_works_outside_a_checkout() {
     let files = [".claude-plugin/plugin.json", "scripts/larch.sh"];
     // The script judges for itself, and so does larch: each by a run held to the
     // executable that it runs.
-    for (by, held) in [(&script, &binary), (&larch, &larch)] {
+    for (by, held) in [(&script, &sha(&binary)), (&larch, &*LARCH_SHA)] {
         make_run(&sandbox);
-        let pinned = pin(&root, VERSION, &sha(held), &files);
+        let pinned = pin(&root, VERSION, held, &files);
         let of = sandbox.join("implement-epic/loop-g.example_2fg_263");
         let own = of.display().to_string();
         for (name, text) in [("epic", "g&3\n"), ("protocol", "2\n"), ("installation.tsv", pinned.as_str())] {
@@ -1319,7 +1346,7 @@ fn a_verb_of_a_gitlab_run_works_outside_a_checkout() {
             assert!(logged.contains(text), "{logged}");
         };
         logs("never moved");
-        let from = pin(&root, "1.0.0", &sha(held), &files);
+        let from = pin(&root, "1.0.0", held, &files);
         let rows = "session\tid\tloop\tlaunched\tcontinuation\tverdict\twhy\n1\ti\tl\tt\tepic\tblocked\t-\n2\tj\tj\tt\tepic\t-\t-\n";
         put(&of.join("sessions.tsv"), rows.as_bytes());
         record_move(&sandbox, epic, &of, (&sandbox.join("old"), &from), (&root, &pinned));

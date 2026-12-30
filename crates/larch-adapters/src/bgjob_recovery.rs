@@ -1,11 +1,11 @@
 //! Shared durable background-job recovery for abandoned registry rows.
 
 use larch_core::{
-    BGJOB_RC_STOPPED, BgjobError, JobStopRequest, ORDINARY_STOP_GRACE, ParseOptions,
-    ProcessIdentityHost, RecoveryClaim, RegistryEntry, RegistryRow, STOP_TIME_LIMIT, SlotLock,
-    claim_recovery, clear_completion_residue, completion_result_is_visible, ensure_under,
-    entry_stop_grace, epoch_now, finish_completion_transaction, is_same_job, job_groups,
-    merge_rows, ordered_rows, parse_single_kv_row, phase_barrier, prepare_completion_transaction,
+    BGJOB_RC_STOPPED, BgjobError, JobStopRequest, ParseOptions, ProcessIdentityHost, RecoveryClaim,
+    RegistryEntry, RegistryRow, STOP_TIME_LIMIT, SlotLock, claim_recovery,
+    clear_completion_residue, completion_result_is_visible, ensure_under, entry_stop_grace,
+    epoch_now, finish_completion_transaction, is_same_job, job_groups, merge_rows, ordered_rows,
+    ordinary_stop_grace, parse_single_kv_row, phase_barrier, prepare_completion_transaction,
     read_completion_transaction, read_confined_regular_tail, read_confined_result_env,
     read_merge_result_env, read_row, recovery_claim_entry_path, release_recovery_claim,
     render_rows, result_rows, startup_env_path, stop_is_requested, unlink_entry,
@@ -117,6 +117,8 @@ fn recover_entry(
             return failed(observed, context, reason);
         }
     };
+    // Lets a test start another recovery under this one's claim.
+    let _ = phase_barrier("recovery-claimed");
     let entry = match read_row(recovery_claim_entry_path(&claim)) {
         RegistryRow::Present(entry) => *entry,
         RegistryRow::Missing => {
@@ -229,7 +231,7 @@ fn end_job(
         context,
         until,
     } = request;
-    let grace = entry_stop_grace(entry)?.unwrap_or(ORDINARY_STOP_GRACE);
+    let grace = entry_stop_grace(entry)?.unwrap_or_else(ordinary_stop_grace);
     let mut job = job_groups(entry, registry);
     let stop = job.stop(
         host,

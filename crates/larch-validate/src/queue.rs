@@ -406,8 +406,10 @@ impl Queue {
         Ok(false)
     }
 
-    /// How many quick runs have the turn now.
+    /// How many quick runs have the turn now. `is_alive` takes a dead one's lock for a
+    /// moment, so nobody else may look meanwhile.
     pub fn quick_runs(&self) -> Result<u32, String> {
+        let _lock = self.lock()?;
         let mut runs = 0;
         for one in self.requests()? {
             if one.is_quick()

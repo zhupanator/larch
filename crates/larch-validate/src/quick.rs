@@ -854,15 +854,16 @@ mod tests {
         assert!(why.contains("larch-a/one-1 passed in"), "{why}");
         // It has no library, so it has no examples.
         assert!(!host.was_asked("--doc"));
-        let library = root.path().join("crates/larch-a/src");
-        fs::create_dir(&library).expect("directory");
-        fs::write(library.join("lib.rs"), "").expect("a library");
+        let manifest = root.path().join("crates/larch-a/Cargo.toml");
+        fs::write(manifest, "[lib]\npath = \"src/main.rs\"\n").expect("a library");
         go(&host, root.path()).expect_err("it still fails");
         assert!(
             host.was_asked("cargo test --package larch-a --all-features --locked --no-fail-fast")
         );
         assert!(host.was_asked("--doc -- --test-threads"));
         assert!(!host.was_asked("llvm-cov"));
+        // The first program is to remove what ended runs left.
+        assert!(!root.path().join("target/test-home").exists());
     }
 
     #[test]

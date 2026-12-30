@@ -398,18 +398,26 @@ impl Suite<'_> {
         }
         programs.sort_by_key(|program| need(&program.name).0);
         programs.splice(..0, self.doctests(small));
-        self.mark_as_cleaned()?;
+        // A quick run has no step of its own for this, so its first program does it.
+        if self.packages.is_none() {
+            self.mark_as_cleaned()?;
+        }
         Ok(programs)
     }
 
     /// The examples in the documentation, unless no package has any.
     fn doctests(&self, threads: u32) -> Option<Step> {
-        // Cargo refuses `--doc` for packages without a library.
-        let library = |name: &&str| self.root.join("crates").join(name).join("src/lib.rs");
-        let libraries = self.packages.map(|all| {
-            let has = all.iter().copied().filter(|name| library(name).exists());
-            has.collect::<Vec<&str>>()
-        });
+        // Cargo refuses `--doc` for packages without a library. All others are named, also
+        // one without examples: fewer could mean other features, and so another build.
+        let has_library = |name: &&str| {
+            let package = self.root.join("crates").join(name);
+            package.join("src/lib.rs").exists()
+                || fs::read_to_string(package.join("Cargo.toml"))
+                    .is_ok_and(|manifest| manifest.lines().any(|line| line == "[lib]"))
+        };
+        let libraries = self
+            .packages
+            .map(|all| all.iter().copied().filter(has_library).collect::<Vec<_>>());
         if libraries.as_ref().is_some_and(Vec::is_empty) {
             return None;
         }

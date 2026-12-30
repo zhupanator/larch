@@ -559,6 +559,27 @@ fn write_round_refuses_a_bad_round_and_a_missing_source() {
     );
 }
 
+/// A killed writer leaves its lock file, or the lock directory of an older
+/// larch. Neither may stop a later entry (#9945).
+#[test]
+fn append_entry_passes_what_a_killed_writer_left() {
+    let fixture = Fixture::new();
+    let log = fixture.log_root.parent().expect("parent").join("issues.md");
+    fs::write(log.with_file_name("issues.md.lock"), "").expect("left lock file");
+    fs::create_dir(log.with_file_name("issues.md.lock.d")).expect("left lock directory");
+
+    let output = larch()
+        .args(["run-log", "append-entry", "--log"])
+        .arg(&log)
+        .args(["--category", "Warnings", "--entry", "- after the crash"])
+        .output()
+        .expect("append-entry should launch");
+
+    assert!(output.status.success(), "{output:?}");
+    let body = fs::read_to_string(&log).expect("ledger should read");
+    assert!(body.contains("- after the crash"));
+}
+
 #[test]
 fn append_entry_creates_and_extends_category_sections() {
     let fixture = Fixture::new();
@@ -594,8 +615,8 @@ fn append_entry_creates_and_extends_category_sections() {
     assert!(body.contains("- first"));
     assert!(body.contains("- second"));
     assert!(
-        !log.with_file_name("issues.md.lock.d").exists(),
-        "lock released"
+        !log.with_file_name("issues.md.lock").exists(),
+        "the lock leaves nothing behind"
     );
 
     let bad_category = larch()

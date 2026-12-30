@@ -1530,6 +1530,7 @@ mod design_publish_commands_tests {
         let lease = larch_core::IssueMutationLease {
             run_id: "design-session-8591".to_owned(),
             marker: larch_core::PLAN_MARKER.to_owned(),
+            takeover: false,
         };
         let block = super::super::receipt_mutation(
             &repository,

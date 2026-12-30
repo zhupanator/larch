@@ -337,7 +337,7 @@ pub mod patch_commands_tests {
             path.canonicalize().expect("installed release")
         }
 
-        /// The commits that the release and its copies are of.
+        /// The base release that both copies share.
         pub fn release(&self) -> Release {
             self.release.clone()
         }

@@ -13,6 +13,24 @@ $(foreach name,$(CREDENTIALS),$(if $(filter command,$(origin $(name))),$(error m
 unexport $(CREDENTIALS)
 
 CARGO_DENY_VERSION ?= 0.22.2
+
+# On a Mac, what compiles or tests larch waits for a turn in the queue of
+# `make validate` (docs/heavy-runs.md): SHARED_TURN and HEAVY_TURN stand before
+# such commands. They are empty on Linux, on GitHub, and below a run that has a
+# turn already, which sets LARCH_TURN. The driver is brought up to date first.
+VALIDATE_DRIVER := target/validate/larch-validate
+ifeq ($(or $(wildcard /proc/self),$(filter true,$(GITHUB_ACTIONS)),$(filter held,$(LARCH_TURN))),)
+TURN = env -u MAKEFLAGS -u MFLAGS make -s -f Makefile $(VALIDATE_DRIVER) && exec $(VALIDATE_DRIVER)
+SHARED_TURN = sh -c '$(TURN) shared -- "$$@"' turn
+HEAVY_TURN = sh -c '$(TURN) heavy --shown "$$@"' turn
+# Of `sh -c SCRIPT -- --label NAME -- cargo ...`, the eighth word.
+MARK_TURN = sh -c 'if test "$$8" = cargo; then $(TURN) shared -- "$$@"; else exec "$$@"; fi' turn
+else
+TURN =
+SHARED_TURN =
+HEAVY_TURN =
+MARK_TURN =
+endif
 # `timing harness-mark` is Rust-owned (#8083). The dependency-free
 # `larch-harness-mark` boundary lets developer and CI harnesses start that timer
 # without compiling the released CLI. The separate target directory keeps this
@@ -23,7 +41,8 @@ CARGO_DENY_VERSION ?= 0.22.2
 # temporary binary moves into place atomically so local parallel harnesses never
 # execute a partial helper. The two values are sampled before that build starts
 # so the timer can emit a cold-or-warm bootstrap diagnostic before the child.
-HARNESS_MARK ?= sh -c 'timer=target/harness-mark/larch-harness-mark; LARCH_HARNESS_BOOTSTRAP_START_NS="$$(date +%s)000000000"; if test ! -x "$$timer" || test Makefile -nt "$$timer" || test crates/larch-harness-mark/src/main.rs -nt "$$timer" || test crates/larch-harness-mark/src/harness_mark.rs -nt "$$timer"; then LARCH_HARNESS_BOOTSTRAP_KIND=cold; else LARCH_HARNESS_BOOTSTRAP_KIND=warm; fi; export LARCH_HARNESS_BOOTSTRAP_START_NS LARCH_HARNESS_BOOTSTRAP_KIND; if test "$$LARCH_HARNESS_BOOTSTRAP_KIND" = cold; then mkdir -p target/harness-mark || exit 1; build_directory=$$(mktemp -d target/harness-mark/.build.XXXXXX) || exit 1; if ! rustc --edition=2024 --crate-name larch_harness_mark crates/larch-harness-mark/src/main.rs -o "$$build_directory/larch-harness-mark"; then rmdir "$$build_directory" || true; exit 1; fi; if ! mv "$$build_directory/larch-harness-mark" "$$timer"; then rmdir "$$build_directory" || true; exit 1; fi; rmdir "$$build_directory" || true; fi; exec "$$timer" "$$@"' --
+# A harness that runs Cargo takes its turn first, so the wait is in no figure.
+HARNESS_MARK ?= $(MARK_TURN) sh -c 'timer=target/harness-mark/larch-harness-mark; LARCH_HARNESS_BOOTSTRAP_START_NS="$$(date +%s)000000000"; if test ! -x "$$timer" || test Makefile -nt "$$timer" || test crates/larch-harness-mark/src/main.rs -nt "$$timer" || test crates/larch-harness-mark/src/harness_mark.rs -nt "$$timer"; then LARCH_HARNESS_BOOTSTRAP_KIND=cold; else LARCH_HARNESS_BOOTSTRAP_KIND=warm; fi; export LARCH_HARNESS_BOOTSTRAP_START_NS LARCH_HARNESS_BOOTSTRAP_KIND; if test "$$LARCH_HARNESS_BOOTSTRAP_KIND" = cold; then mkdir -p target/harness-mark || exit 1; build_directory=$$(mktemp -d target/harness-mark/.build.XXXXXX) || exit 1; if ! rustc --edition=2024 --crate-name larch_harness_mark crates/larch-harness-mark/src/main.rs -o "$$build_directory/larch-harness-mark"; then rmdir "$$build_directory" || true; exit 1; fi; if ! mv "$$build_directory/larch-harness-mark" "$$timer"; then rmdir "$$build_directory" || true; exit 1; fi; rmdir "$$build_directory" || true; fi; exec "$$timer" "$$@"' --
 
 .PHONY: lint lint-only test-harnesses test-harnesses-1 shellcheck markdownlint jsonlint actionlint agent-lint agnix gitleaks trufflehog setup test-redact test-scrub-log-secrets test-redact-tmpdir-paths test-append-tool-failure test-append-execution-issue test-collect-agent-results test-blocker test-audit-runs test-check-clean-tree test-check-main-sync test-check-scope-reduction-marker test-plan-review-scope-anchor test-persist-retally-step3-env test-lib-scope-anchor-handoff test-check-stale-plugin test-cache-root-validation test-finalize-sanity-check test-verify-skill-called test-hook-anti-read-poll test-classify-bump test-git-push test-lint-no-raw-stderr-after-quiet-init test-lint-readability-preamble test-design-structure test-decompose-panel-dispatch test-decompose-aggregator test-decompose-file-issues test-design-driver test-design-clarify test-design-publish test-design-postplan-emit test-invoke-plan-validator test-file-design-oos test-emit-plan test-gate-b-dedup-plan test-trailer-helpers test-emit-design-plan-preview test-check-plan-size test-parse-plan-commands test-validate-plan-commands test-step3-review-cap test-run-step3-review test-plan-review-loop test-tally-plan-review test-finalize-plan test-step0b-router-flag-recovery test-scout-plan-archetypes-wrapper test-dispatch-plan-review-panel test-phantom-probe-with-warn test-implement-structure test-oos-disposition-gate test-implement-preflight test-implement-fence-shape test-architectural-guidelines-step test-prompt-text test-step2-dispatch test-refresh-run-logs  test-run-negotiation-round test-launch-claude-subprocess test-launch-claude-review test-dispatch-with-waterfall test-run-external-agent test-run-external-agent-args test-implement-bootstrap test-implement-bootstrap-invoke test-implement-finalize test-flush-execution-issues test-post-tracking-issue test-commit-implementation test-review-and-fix-commit-fixes test-generate-code-flow-diagram test-review-and-fix-write-rejected test-step-16-17 test-write-final-report write-final-report-rust-harness write-final-report-bash-harness test-step-18b-final-report test-token-cost test-render-cost-line test-harness-shards-coverage test-research-structure test-review-structure test-gather-context test-gather-branch-context test-review-core test-dispatch-panel-core test-dispatch-panel-core-dynamic test-dispatch-panel-reuse test-dispatch-panel-limits test-scout-dynamic-archetypes test-dispatch-plan-voters test-collect-findings test-aggregate-findings test-prune-nit-findings test-tally-code-votes test-check-reviewer-failure-threshold test-dispatch-code-voters test-emit-tally test-log-phase test-review-and-fix test-review-and-fix-dispatch test-review-and-fix-convergence test-review-and-fix-parsers test-tracking-issue-write test-larch-log test-capture-session-transcript test-larch-logs-manifest test-larch-logs-batches test-compose-plan-goals-test test-compose-collector-failure-log test-tracking-issue-summary test-tracking-issue-read-sentinel test-compose-review-findings test-token-tally test-token-ledger test-token-report test-timing-ledger test-token-vendor-scrapers test-token-claude-source test-review-and-fix-check-changes test-check-mid-run-dirty-tree test-check-phantom-dirty test-check-reviewers test-degraded-tools-gate test-external-tool-registry test-get-issue-context eval-research test-wait-for-reviewers test-classify-diff-mode test-analyze test-compute-pr-line-counts test-review-and-fix-step5 test-run-step2-dispatch test-prompt-template-invariants test-verify-run-log-completeness test-design-log-publish test-fluff-analysis
 
@@ -100,20 +119,20 @@ rust-fmt:
 	cargo fmt --all -- --check
 
 rust-clippy:
-	cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+	$(SHARED_TURN) cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 
 rust-build:
-	cargo build --workspace --all-targets --all-features --locked
+	$(SHARED_TURN) cargo build --workspace --all-targets --all-features --locked
 
 # All Rust tests with plain `cargo test`: one process for each test program,
 # not for each test. Eight tests at a time were faster than sixteen (#10057).
 # The runner removes the homes of the ended run, whatever its result.
 RUST_TEST_THREADS ?= 8
 rust-test:
-	@result=0; \
-	cargo test --workspace --all-features --locked --no-fail-fast -- --test-threads "$(RUST_TEST_THREADS)" || result=$$?; \
+	@$(if $(HEAVY_TURN),$(HEAVY_TURN) rust-test 0) sh -c 'result=0; \
+	cargo test --workspace --all-features --locked --no-fail-fast -- --test-threads "$$1" || result=$$?; \
 	crates/larch-test-support/isolation/run-test.sh --clean; \
-	exit "$$result"
+	exit "$$result"' rust-test "$(RUST_TEST_THREADS)"
 
 # The prepared git repositories of the tests (docs/rust-testing.md): write them
 # with the installed git, or compare the stored ones with new ones.
@@ -135,7 +154,7 @@ store-whole-run-git check-whole-run-git:
 		whole-run $(if $(filter store%,$@),write,check) "$(WHOLE_RUN_GIT)"
 
 rust-lint:
-	cargo run --quiet --locked --package larch-cli -- lint all
+	$(SHARED_TURN) cargo run --quiet --locked --package larch-cli -- lint all
 
 rust-deny:
 	@test "$$(cargo deny --version)" = "cargo-deny $(CARGO_DENY_VERSION)" \
@@ -148,8 +167,7 @@ lint-only:
 # Validation of a commit on the Mac (docs/validate.md). For larch development
 # only. The driver uses the standard library alone, so rustc builds it in
 # seconds, and the linters wait for no Cargo build.
-.PHONY: validate validate-watch-worker validate-wait validate-quick validate-tools validate-linters heavy
-VALIDATE_DRIVER := target/validate/larch-validate
+.PHONY: validate validate-watch-worker validate-wait validate-quick validate-tools validate-linters heavy quick
 VALIDATE_PINS := crates/larch-validate/src/pins.rs .github/workflows/requirements-lint.txt .github/workflows/requirements-agent-linters.txt
 # One directory for each set of versions, so that no version replaces another.
 VALIDATE_TOOLS = $(HOME)/.cache/larch-validate/tools/$$(cat $(VALIDATE_PINS) | cksum | cut -d' ' -f1)
@@ -205,6 +223,11 @@ heavy: $(VALIDATE_DRIVER)
 	@$(VALIDATE_DRIVER) heavy $(if $(filter 1,$(CLEAN)),--clean) "$$NAME" "$${LIMIT:-0}" sh -c "$${RUN:?names the command to run}"
 endif
 
+# Anything else that compiles or tests a part of larch: RUN='cargo test ...'. Up to
+# four such commands and quick runs share a turn.
+quick:
+	@$(if $(SHARED_TURN),$(subst shared,shared $(VALIDATE_CLASS),$(SHARED_TURN))) sh -c "$${RUN:?names the command to run}"
+
 # Every linter that CI runs, at CI's versions. Each prints its output whole, and
 # `make -k` runs the others after one fails. VALIDATE_CHANGED=1 gives the
 # linters that take files the changed ones only. What the caller set for
@@ -253,7 +276,14 @@ validate-lint-lintlang:
 # Public aggregates and language-specific leaves stay out of shard lists; run
 # them through their focused local targets.
 # New bash harnesses get appended to one shard line.
+ifeq ($(TURN),)
 test-harnesses: test-harnesses-1
+else
+# All shards take one heavy turn, in which this rule isn't there. The options of
+# this `make` don't reach them.
+$(addprefix test-,harnesses):
+	$(HEAVY_TURN) test-harnesses 0 make -k -f Makefile test-harnesses HARNESS_LARCH="$(HARNESS_LARCH)"
+endif
 
 test-harnesses-1: test-hook-anti-read-poll test-prompt-template-invariants test-gate-b-apply-mode test-read-result-env test-token-vendor-scrapers test-external-tool-registry test-resolve-upstream-larch-repo test-cache-root-validation test-architectural-guidelines-step test-check-stale-plugin oos-disposition-gate-bash-harness write-final-report-bash-harness step-7a-bash-harness test-prompt-text flush-execution-issues-bash-harness test-fluff-analysis-corpus
 
@@ -332,7 +362,7 @@ test-check-stale-plugin:
 
 
 test-cache-root-validation:
-	$(HARNESS_MARK) --label $@ -- bash scripts/test-cache-root-validation.sh
+	$(SHARED_TURN) $(HARNESS_MARK) --label $@ -- bash scripts/test-cache-root-validation.sh
 
 test-finalize-sanity-check:
 	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --lib implement_finalize_commands::tests
@@ -385,7 +415,7 @@ test-verify-skill-called:
 
 
 test-hook-anti-read-poll:
-	$(HARNESS_MARK) --label $@ -- bash scripts/test-hook-anti-read-poll.sh
+	$(SHARED_TURN) $(HARNESS_MARK) --label $@ -- bash scripts/test-hook-anti-read-poll.sh
 
 
 # These Rust integration-test entry points are standalone aliases, not
@@ -504,7 +534,7 @@ test-tally-plan-review:
 
 test-findings-classification:
 	@if [ -z "$${LARCH_BINARY:-}" ]; then \
-		cargo build --quiet --locked --package larch-cli --bin larch || exit 1; \
+		$(SHARED_TURN) cargo build --quiet --locked --package larch-cli --bin larch || exit 1; \
 		export LARCH_BINARY="$$(pwd -P)/target/debug/larch"; \
 	fi; \
 	$(HARNESS_MARK) --label $@ -- bash skills/design/scripts/test-findings-classification.sh
@@ -762,20 +792,20 @@ test-dispatch-panel-limits:
 # Manual direct wrapper for the Rust integration harness. It keeps the shell
 # contract independently runnable while rust-full-shards jobs own its CI execution.
 test-review-dispatch-panel:
-	cargo build --locked --package larch-cli
+	$(SHARED_TURN) cargo build --locked --package larch-cli
 	$(HARNESS_MARK) --label $@ -- env LARCH_BINARY=target/debug/larch bash scripts/test-review-dispatch-panel.sh
 
 test-scout-dynamic-archetypes:
 	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --test integration scout_migrated_parity::dynamic_
 
 test-dispatch-plan-voters:
-	cargo build --locked --package larch-cli
+	$(SHARED_TURN) cargo build --locked --package larch-cli
 	$(HARNESS_MARK) --label $@ -- env LARCH_BINARY="$(CURDIR)/target/debug/larch" bash scripts/test-plan-review-dispatch.sh
 
 # `make validate` gives the larch it has built already.
 HARNESS_LARCH ?= $(CURDIR)/target/debug/larch
 build-larch-cli:
-	$(if $(filter $(CURDIR)/target/debug/larch,$(HARNESS_LARCH)),cargo build --locked --package larch-cli,test -x "$(HARNESS_LARCH)")
+	$(if $(filter $(CURDIR)/target/debug/larch,$(HARNESS_LARCH)),$(SHARED_TURN) cargo build --locked --package larch-cli,test -x "$(HARNESS_LARCH)")
 
 .PHONY: build-larch-cli
 test-prompt-template-invariants: build-larch-cli

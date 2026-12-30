@@ -2624,13 +2624,25 @@ fn the_after_merge_secret_scans_read_the_full_history() {
     };
     scan("uses: ./.github/actions/gitleaks-bootstrap\n");
     let secrets = scan("uses: trufflesecurity/trufflehog@");
-    assert_contains_all(
-        secrets,
-        &[
-            "      - name: Require the parts to be in order\n        run: |\n          if [ -n \"$BASE\" ]; then\n            git merge-base --is-ancestor \"$BASE\" \"$HEAD\"\n          fi\n        env:\n          BASE: ${{ matrix.base }}\n          HEAD: ${{ matrix.head || github.sha }}\n",
-            "      - name: Scan this part of the history with TruffleHog\n        if: ${{ !cancelled() }}\n        uses: trufflesecurity/",
-            "          base: ${{ matrix.base }}\n          head: ${{ matrix.head || github.sha }}\n          extra_args: --only-verified\n",
-        ],
+    // These are its last two steps, in full.
+    let steps = secrets
+        .lines()
+        .filter(|line| !line.trim_start().starts_with('#'))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let (_, steps) = steps
+        .split_once("      - name: Require the parts to be in order\n")
+        .expect("order");
+    let (order, scan) = steps
+        .split_once("      - name: Scan this part of the history with TruffleHog\n")
+        .expect("scan");
+    assert_eq!(
+        order,
+        "        run: |\n          if [ -n \"$BASE\" ]; then\n            git merge-base --is-ancestor \"$BASE\" \"$HEAD\"\n          fi\n        env:\n          BASE: ${{ matrix.base }}\n          HEAD: ${{ matrix.head || github.sha }}\n"
+    );
+    assert_eq!(
+        scan.trim_end(),
+        "        if: ${{ !cancelled() }}\n        uses: trufflesecurity/trufflehog@4ef51f69ca6347aaa76a5e64a87eac9c0c909f71\n        with:\n          version: 3.100.1\n          path: ./\n          base: ${{ matrix.base }}\n          head: ${{ matrix.head || github.sha }}\n          extra_args: --only-verified"
     );
     // The first part has no base, each other one begins where the one before ends,
     // and the last ends with the commit of the run. So no commit is left out. The step

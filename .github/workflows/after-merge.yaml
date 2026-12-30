@@ -254,7 +254,7 @@ jobs:
           done
           echo "::error::failed to pull $img after 5 attempts" >&2
           exit 1
-      # A base that isn't in the history of the head would leave commits out.
+      # In another order the parts would scan commits twice.
       - name: Require the parts to be in order
         run: |
           if [ -n "$BASE" ]; then

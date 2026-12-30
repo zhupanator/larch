@@ -805,14 +805,14 @@ fn only_test_builds_and_clippy_use_the_parallel_front_end() {
         &start,
         &[
             "          front_end_threads=8 &&\n",
-            "RUSTC_BOOTSTRAP=1 exec timeout --signal=KILL 240 \"$@\" -Zthreads=%s -Zallow-features= -Fstable-features -Ccodegen-units=4000%s\\n' \\\n              \"$front_end_threads\" \"$own_generics\" > \"$RUNNER_TEMP/rustc-parallel\" &&\n",
+            "printf '#!/bin/bash\\n%s\\nRUSTC_BOOTSTRAP=1 exec timeout --signal=KILL 240 \"$@\" -Zthreads=%s -Zallow-features= -Fstable-features -Ccodegen-units=4000%s\\n' \\\n              \"$same_crate\" \"$front_end_threads\" \"$own_generics\" > \"$RUNNER_TEMP/rustc-parallel\" &&\n",
             // Main's builds from nothing go on without it.
-            "          own_generics= &&\n          if [ \"$CARGO_INCREMENTAL\" = 1 ]; then own_generics=' -Zshare-generics=no'; fi &&\n",
+            "          own_generics= && same_crate= &&\n          if [ \"$CARGO_INCREMENTAL\" = 1 ]; then\n            own_generics=' -Zshare-generics=no' &&\n            same_crate='id=",
         ],
     );
     let clippy = read(".github/actions/rust-clippy/action.yaml");
     assert!(clippy.contains(
-        "*clippy-driver) RUSTC_BOOTSTRAP=1 exec \"$@\" -Zthreads=8 -Zallow-features= -Fstable-features ;;\n"
+        "            RUSTC_BOOTSTRAP=1 exec \"$@\" -Zthreads=8 -Zallow-features= -Fstable-features ;;\n"
     ));
     assert!(clippy.contains("timeout --signal=KILL 300 \"${checks[@]}\"\n"));
     // Both refuse each `#![feature]`, as the ordinary compiler does, also one with an
@@ -919,6 +919,86 @@ fn clippy_checks_again_from_nothing_after_a_failure() {
     fs::write(root.path().join("target"), "").expect("file");
     let (_, seen) = clippy_runs(root.path(), false, true, 0);
     assert_eq!(seen, ["0"]);
+}
+
+/// A release changes only larch's version. Cargo's hashes follow it, and rustc would
+/// find nothing under the names that it gives its memory of each crate.
+#[test]
+fn a_crate_keeps_its_identity_when_only_its_version_changes() {
+    let root = tempfile::tempdir().expect("directory");
+    let bin = root.path().join("bin");
+    fs::create_dir(&bin).expect("bin");
+    let driver = bin.join("clippy-driver");
+    executable(&driver, "#!/bin/bash\nprintf '%s\\n' \"$@\"\n");
+    // macOS has none.
+    executable(&bin.join("timeout"), "#!/bin/bash\nshift 2\nexec \"$@\"\n");
+    let path = std::env::var_os("PATH").expect("PATH");
+    let paths = std::iter::once(bin).chain(std::env::split_paths(&path));
+    let path = std::env::join_paths(paths).expect("PATH");
+
+    let clippy = read(".github/actions/rust-clippy/action.yaml").replace("\n        ", "\n");
+    let (_, clippy) = clippy.split_once("<<'WRAPPER'\n").expect("wrapper");
+    let (clippy, _) = clippy.split_once("\nWRAPPER\n").expect("its end");
+    executable(&root.path().join("clippy"), clippy);
+    let build = step_script(
+        ".github/actions/rust-coverage/action.yaml",
+        "Run Rust coverage phases",
+    );
+    let (_, build) = build.split_once("\nstart_from_state() {\n").expect("start");
+    let (build, _) = build.split_once("\n}\n").expect("end of the function");
+    let (root, driver, path) = (root.path(), &driver, &path);
+    let wrappers = |incremental: &'static str| {
+        let status = isolated("bash", root)
+            .args(["-c", build])
+            .env("HOME", root)
+            .env("RUNNER_TEMP", root)
+            .env("CARGO_INCREMENTAL", incremental)
+            .status();
+        assert!(status.expect("make the wrapper").success());
+        ["clippy", "rustc-parallel"].map(|name| {
+            let wrapper = root.join(name);
+            // `hash` is what Cargo makes from the version, among other things.
+            move |arguments: &str, hash: &str| {
+                let library = format!("larch_core=/deps/{hash}/lib-{hash}.rmeta");
+                let output = isolated("bash", root)
+                    .arg(&wrapper)
+                    .arg(driver)
+                    .args(arguments.split(' '))
+                    .args(["-C", &format!("metadata={hash}")])
+                    .args(["-C", &format!("extra-filename=-{hash}")])
+                    .args(["--extern", &library])
+                    .env("PATH", path)
+                    .env("CARGO_INCREMENTAL", incremental)
+                    .output()
+                    .expect("run the wrapper");
+                let output = String::from_utf8(output.stdout).expect("text");
+                // Cargo looks for the files under the names that it chose.
+                assert!(output.contains(&format!("extra-filename=-{hash}\n")));
+                assert!(output.contains(&library));
+                let (_, identity) = output.split_once("\nmetadata=").expect("metadata");
+                identity.lines().next().expect("identity").to_owned()
+            }
+        })
+    };
+    let (old, new) = ("0123456789abcdef", "fedcba9876543210");
+    let library = "--crate-name larch_core --cfg a";
+    for identity in wrappers("1") {
+        let known = identity(library, old);
+        assert_eq!(known, identity(library, new));
+        assert_eq!(known.len(), 16);
+        for other in [
+            "--crate-name larch_lint --cfg a",
+            "--crate-name larch_core --cfg b",
+            "--crate-name larch_core --cfg a --test",
+            "--crate-name larch_core --cfg a -Copt-level=1",
+        ] {
+            assert_ne!(known, identity(other, old), "{other}");
+        }
+    }
+    // A build that neither saves nor reads a state compiles as Cargo says.
+    for identity in wrappers("0") {
+        assert_eq!(identity(library, old), old);
+    }
 }
 
 /// The state that main saves holds nothing but what rustc remembers, and a pull

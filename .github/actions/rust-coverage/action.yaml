@@ -508,6 +508,11 @@ runs:
           # unstable too. After a change of rust-toolchain.toml, look at the run of
           # `Main compile state`: if rustc no longer knows the option, it warns that no
           # state was saved, and pull requests go on building from nothing.
+          # Cargo gives each crate an identity that depends on its version, and rustc
+          # keeps what it remembers under it. A release would lose all of it. So the
+          # identity comes from the other arguments: without the hashes that Cargo makes
+          # from the version, which are the metadata itself and parts of paths. What
+          # differs between two builds of one crate, such as a feature, stays in it.
           own_generics= && same_crate= &&
           if [ "$CARGO_INCREMENTAL" = 1 ]; then
             own_generics=' -Zshare-generics=no' &&

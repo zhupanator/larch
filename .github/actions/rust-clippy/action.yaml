@@ -33,6 +33,7 @@ runs:
         #!/bin/bash
         case "$1" in
           *clippy-driver)
+            # A crate keeps its identity in a release, as in the rust-coverage action.
             if [ "$CARGO_INCREMENTAL" = 1 ]; then
               id="$(printf '%s\n' "$@" | sed -E 's/[0-9a-f]{16}//g' | sha256sum | cut -c1-16)"
               set -- "${@/#metadata=*/metadata=$id}"

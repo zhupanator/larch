@@ -40,12 +40,15 @@ pub const LIST: [&str; 9] = [
 /// The programs in the order in which to start them, and how many of the
 /// `ALL_TEST_THREADS` places each takes. One place is about one busy processor: a
 /// program that waits for others or for the clock takes fewer than it runs tests at a
-/// time, and one with a single test takes one. A name that no longer fits costs time
-/// and nothing else.
-const NEEDS: [(&str, u32); 14] = [
+/// time, and one with a single test takes one. The step ends with the longest wait, so
+/// one that takes long stands early, however little it computes. A name that no longer
+/// fits, or a new long program that isn't here, costs time and nothing else.
+const NEEDS: [(&str, u32); 15] = [
     ("larch-cli/larch_cli", 8),
     ("larch-cli/integration", 8),
     ("larch-validate/larch_validate", 1),
+    ("larch-validate/main", 1),
+    ("larch-test-support/run_test", 1),
     ("larch-adapters/integration", 2),
     ("larch-adapters/larch_adapters", 4),
     ("larch-lint/integration", 4),
@@ -55,7 +58,6 @@ const NEEDS: [(&str, u32); 14] = [
     ("larch-test-support/count_starts", 1),
     ("larch-test-support/in_process_fixtures", 1),
     ("larch-unit-test-starts/guard", 2),
-    ("larch-validate/main", 1),
     ("larch-core/larch_core", 4),
 ];
 
@@ -333,7 +335,7 @@ fn need(name: &str) -> (usize, u32) {
 
 impl Suite<'_> {
     /// The steps that the list of `LIST` stands for, in the order in which to start them:
-    /// every test program of the build once, and the doctests.
+    /// the doctests, and every test program of the build once.
     pub fn programs(&self, list: &str) -> Result<Vec<Step>, Unlisted> {
         let broken = || Unlisted::Failed("the list of test programs is not whole".to_owned());
         let listed = recorded(list).ok_or_else(broken)?;
@@ -391,12 +393,15 @@ impl Suite<'_> {
         // With another compiler Cargo would build the crates of larch again.
         let [config, own] = &own_compiler();
         doctests.extend([config, own, "--doc", "--", "--test-threads", &threads]);
-        // Each crate has its own count of them.
+        // They take some seconds, which the step would wait for at its end. So they
+        // start first, beside what fills the places. With one place all go one by one.
+        // This Cargo builds nothing and leaves `debug/larch` alone. Each crate has its
+        // own count of them.
         let kind = Kind::Tests {
-            places: small,
+            places: u32::from(self.threads == 1),
             left_out: None,
         };
-        programs.push(counted("doctests", self.root, &doctests).of_kind(kind));
+        programs.insert(0, counted("doctests", self.root, &doctests).of_kind(kind));
         self.mark_as_cleaned()?;
         Ok(programs)
     }
@@ -569,25 +574,25 @@ mod tests {
         assert_eq!(
             started,
             [
+                ("doctests", 0, "4"),
                 ("larch-cli/larch_cli-3", 8, "8"),
                 ("larch-cli/integration-2", 8, "8"),
-                ("larch-adapters/integration-5", 2, "8"),
                 ("larch-validate/main-4", 1, "4"),
+                ("larch-adapters/integration-5", 2, "8"),
                 ("core/core-1", 4, "4"),
-                ("doctests", 4, "4")
             ]
         );
-        assert_eq!(steps[0].cwd, Path::new("/clone/crates/larch-cli"));
+        assert_eq!(steps[1].cwd, Path::new("/clone/crates/larch-cli"));
         let runner = home.path().join(RUNNER).display().to_string();
         let words = [&runner, &path(all[2]), "--test-threads", "8"];
-        assert_eq!(steps[0].argv, words);
+        assert_eq!(steps[1].argv, words);
         let pair = |name: &str, value: &str| (name.to_owned(), value.to_owned());
         let env = [
             pair("CARGO_PKG_NAME", "larch-cli"),
             pair("LLVM_PROFILE_FILE", "/clone/%4m.profraw"),
         ];
-        assert_eq!(steps[0].env, env);
-        let doctests = steps[5].argv.join(" ");
+        assert_eq!(steps[1].env, env);
+        let doctests = steps[0].argv.join(" ");
         let own = own_compiler().join(" ");
         assert!(doctests.ends_with(&format!("--no-fail-fast {own} --doc -- --test-threads 4")));
         assert!(!doctests.contains("runner"), "a doctest is started");
@@ -611,7 +616,7 @@ mod tests {
         let (_home, steps) = listed_without(&messages(&all), &printed(&all), 8, &marks);
         let steps = steps.expect("programs");
         let words = "--test-threads 8 --exact --skip a::b --skip c";
-        assert!(steps[0].argv.join(" ").ends_with(words));
+        assert!(steps[1].argv.join(" ").ends_with(words));
         let left_out: Vec<_> = steps
             .iter()
             .map(|step| match step.kind {
@@ -619,8 +624,8 @@ mod tests {
                 _ => panic!("{} is no program of tests", step.name),
             })
             .collect();
-        assert_eq!(left_out, [Some(2), Some(0), None]);
-        let mut others = steps[1..].iter().flat_map(|step| &step.argv);
+        assert_eq!(left_out, [None, Some(2), Some(0)]);
+        let mut others = steps[2..].iter().flat_map(|step| &step.argv);
         assert!(others.all(|word| word != "--skip"));
 
         let gone = [mark("larch-cli/gone", "a::b")];

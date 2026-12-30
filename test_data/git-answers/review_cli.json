@@ -22,11 +22,25 @@
         "-z",
         "-M50%",
         "HEAD",
-        "67b55e75be90c228b04e5def9fcb896f853fc259"
+        "372802a93442baebb25bab5c4ff7736ffbb0383e"
       ],
       "head": "1b92dd762d06ecb669b10af52410032d57c5fc55",
       "code": 0,
-      "stdout": "1\t0\ta\tb\u00001\t0\ta\nb\u00001\t0\ta\"b\u00001\t0\tdir/å\u00001\t0\tin/a\tb/x\u00001\t0\tin/a\nb/x\u00001\t0\tin/a\"b/x\u00001\t0\tin/dir/å/x\u00001\t0\tin/å/x\u00001\t0\tå\u0000"
+      "stdout": "1\t0\ta\tb\u00001\t0\ta\nb\u00001\t0\ta\"b\u00001\t0\tdir/å\u00001\t0\tå\u0000"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "--numstat",
+        "-z",
+        "-M50%",
+        "HEAD",
+        "96c461950d868f96d4e55d232c312da832560396"
+      ],
+      "head": "1b92dd762d06ecb669b10af52410032d57c5fc55",
+      "code": 0,
+      "stdout": "1\t0\ta\tb/x\u00001\t0\ta\nb/x\u00001\t0\ta\"b/x\u00001\t0\tdir/å/x\u00001\t0\tå/x\u0000"
     },
     {
       "arguments": [
@@ -569,6 +583,25 @@
         "up.txt": "100644 8836ad8aa44eebd8d5a1ec629ddedbfc752e9126"
       }
     },
+    "372802a93442baebb25bab5c4ff7736ffbb0383e": {
+      "parents": [
+        "1b92dd762d06ecb669b10af52410032d57c5fc55"
+      ],
+      "author": "t <t@t> 981173106 +0000",
+      "committer": "t <t@t> 981173106 +0000",
+      "message": "odd\n",
+      "files": {
+        "a\tb": "100644 3880c85b1e5623ae9955c2c4b1e14bb58249ed09",
+        "a\nb": "100644 3880c85b1e5623ae9955c2c4b1e14bb58249ed09",
+        "a\"b": "100644 3880c85b1e5623ae9955c2c4b1e14bb58249ed09",
+        "dir/å": "100644 3880c85b1e5623ae9955c2c4b1e14bb58249ed09",
+        "low.txt": "100644 44c3c3824624046b34f3d260d11ec16ccdcf73be",
+        "other.txt": "100644 7a7039401d7b84322494713b03bc1334f16c7150",
+        "tracked.txt": "100644 df967b96a579e45a18b8251732d16804b2e56a55",
+        "up.txt": "100644 8836ad8aa44eebd8d5a1ec629ddedbfc752e9126",
+        "å": "100644 3880c85b1e5623ae9955c2c4b1e14bb58249ed09"
+      }
+    },
     "3868740db3509a8a55cb8c733c8f7a95e7ef4f35": {
       "parents": [
         "e52c22365e6da4c8e0e4b0424c349ff77917240d",
@@ -667,30 +700,6 @@
         "tracked.txt": "100644 df967b96a579e45a18b8251732d16804b2e56a55"
       }
     },
-    "67b55e75be90c228b04e5def9fcb896f853fc259": {
-      "parents": [
-        "1b92dd762d06ecb669b10af52410032d57c5fc55"
-      ],
-      "author": "t <t@t> 981173106 +0000",
-      "committer": "t <t@t> 981173106 +0000",
-      "message": "odd\n",
-      "files": {
-        "a\tb": "100644 3880c85b1e5623ae9955c2c4b1e14bb58249ed09",
-        "a\nb": "100644 3880c85b1e5623ae9955c2c4b1e14bb58249ed09",
-        "a\"b": "100644 3880c85b1e5623ae9955c2c4b1e14bb58249ed09",
-        "dir/å": "100644 3880c85b1e5623ae9955c2c4b1e14bb58249ed09",
-        "in/a\tb/x": "100644 3880c85b1e5623ae9955c2c4b1e14bb58249ed09",
-        "in/a\nb/x": "100644 3880c85b1e5623ae9955c2c4b1e14bb58249ed09",
-        "in/a\"b/x": "100644 3880c85b1e5623ae9955c2c4b1e14bb58249ed09",
-        "in/dir/å/x": "100644 3880c85b1e5623ae9955c2c4b1e14bb58249ed09",
-        "in/å/x": "100644 3880c85b1e5623ae9955c2c4b1e14bb58249ed09",
-        "low.txt": "100644 44c3c3824624046b34f3d260d11ec16ccdcf73be",
-        "other.txt": "100644 7a7039401d7b84322494713b03bc1334f16c7150",
-        "tracked.txt": "100644 df967b96a579e45a18b8251732d16804b2e56a55",
-        "up.txt": "100644 8836ad8aa44eebd8d5a1ec629ddedbfc752e9126",
-        "å": "100644 3880c85b1e5623ae9955c2c4b1e14bb58249ed09"
-      }
-    },
     "67e38f9af883159a09e459e157046947ec6caf03": {
       "parents": [
         "cd298dc11106884f3a4a799de5221f3edfbf4915"
@@ -733,6 +742,25 @@
         "repair.txt": "100644 36e270e54519e0ac4ce1d3e3a3f3cf3f7002ca02",
         "tracked.txt": "100644 df967b96a579e45a18b8251732d16804b2e56a55",
         "up.txt": "100644 8836ad8aa44eebd8d5a1ec629ddedbfc752e9126"
+      }
+    },
+    "96c461950d868f96d4e55d232c312da832560396": {
+      "parents": [
+        "1b92dd762d06ecb669b10af52410032d57c5fc55"
+      ],
+      "author": "t <t@t> 981173106 +0000",
+      "committer": "t <t@t> 981173106 +0000",
+      "message": "odd\n",
+      "files": {
+        "a\tb/x": "100644 3880c85b1e5623ae9955c2c4b1e14bb58249ed09",
+        "a\nb/x": "100644 3880c85b1e5623ae9955c2c4b1e14bb58249ed09",
+        "a\"b/x": "100644 3880c85b1e5623ae9955c2c4b1e14bb58249ed09",
+        "dir/å/x": "100644 3880c85b1e5623ae9955c2c4b1e14bb58249ed09",
+        "low.txt": "100644 44c3c3824624046b34f3d260d11ec16ccdcf73be",
+        "other.txt": "100644 7a7039401d7b84322494713b03bc1334f16c7150",
+        "tracked.txt": "100644 df967b96a579e45a18b8251732d16804b2e56a55",
+        "up.txt": "100644 8836ad8aa44eebd8d5a1ec629ddedbfc752e9126",
+        "å/x": "100644 3880c85b1e5623ae9955c2c4b1e14bb58249ed09"
       }
     },
     "9fd8a4e2d42468a98212b48789b918c58c3fae34": {

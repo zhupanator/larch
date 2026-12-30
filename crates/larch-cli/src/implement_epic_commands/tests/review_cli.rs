@@ -75,8 +75,7 @@ pub(super) mod review_cli_tests {
     };
 
     const KINDS: [ForgeKind; 2] = [ForgeKind::GitHub, ForgeKind::GitLab];
-    /// For a test of something that no forge has its own rule for (#10254).
-    /// What reads or judges comments, PRs and references takes [`KINDS`].
+    /// For a test whose subject no forge has its own rule for (#10254).
     const GITHUB: [ForgeKind; 1] = [ForgeKind::GitHub];
     const THREAD: &str = "0199a213-81c0-7800-8aa1-bbab2a035a53";
     const GITLAB_USER: &str = "/api/v4/user"; // lint-service-ownership: ok loopback fake GitLab route, not a client request
@@ -5074,7 +5073,7 @@ pub(super) mod review_cli_tests {
         for kind in KINDS {
             let cases: &[&str] = match kind {
                 ForgeKind::GitHub => &["none", "same", "another", "no record"],
-                // The other two cases read no comment.
+                // Those in which another's comment decides.
                 ForgeKind::GitLab => &["same", "another"],
             };
             for case in cases.iter().copied() {
@@ -7130,48 +7129,50 @@ pub(super) mod review_cli_tests {
     /// head tracks stops the checkout, whatever bytes name it.
     #[test]
     fn an_ignored_file_of_any_name_survives() {
-        let names = ["a\tb", "a\"b", "a\nb", "å", "dir/å"];
-        let setup = setup(ForgeKind::GitHub);
-        let clone = setup.clone();
-        git(&clone, &["checkout", "-q", "-b", "odd"]);
-        // A file at the name, and one in a folder of the name.
-        let write = |name: &str, text: &str| {
-            let file = clone.join(name);
-            fs::create_dir_all(file.parent().expect("parent")).expect("dirs");
-            fs::write(&file, text).expect("written");
-        };
-        for name in names {
-            write(name, "tracked");
-            write(&format!("in/{name}/x"), "tracked");
-        }
-        git(&clone, &["add", "-A"]);
-        let identity = ["-c", "user.name=t", "-c", "user.email=t@t"];
-        git(&clone, &[&identity[..], &["commit", "-qm", "odd"]].concat());
-        let head = resolved(&clone, "HEAD").trim().to_owned();
-        git(&clone, &["checkout", "-q", "HEAD~1"]);
-        fs::create_dir_all(clone.join(".git/info")).expect("info");
-        fs::write(clone.join(".git/info/exclude"), "*\n").expect("exclude");
-        git(&clone, &["branch", "-f", "up", &head]);
-        setup.change(1, |change| {
-            change.head.clone_from(&head);
-        });
-        let args = setup.args(&clone, "review", "1");
-        for name in names {
-            for ignored in [name.to_owned(), format!("in/{name}"), format!("{name}/x")] {
-                write(&ignored, "mine");
-                let why = setup.call(&args).expect_err("refused");
-                assert!(why.contains("the clone's ignored "), "{ignored:?}: {why}");
-                assert_eq!(read(&clone, &ignored), "mine");
-                let top = ignored.split('/').next().expect("a name");
-                let top = clone.join(top);
-                if top.is_dir() {
-                    fs::remove_dir_all(top).expect("removed");
-                } else {
-                    fs::remove_file(top).expect("removed");
+        const NAMES: [&str; 5] = ["a\tb", "a\"b", "a\nb", "å", "dir/å"];
+        let at = NAMES.map(str::to_owned);
+        let inside = NAMES.map(|name| format!("{name}/x"));
+        // A round keeps the head it was asked of, so each head has its own.
+        for (tracked, ignored) in [(&at, vec![&at, &inside]), (&inside, vec![&at])] {
+            let setup = setup(ForgeKind::GitHub);
+            let clone = setup.clone();
+            let args = setup.args(&clone, "review", "1");
+            let write = |name: &str, text: &str| {
+                let file = clone.join(name);
+                fs::create_dir_all(file.parent().expect("parent")).expect("dirs");
+                fs::write(&file, text).expect("written");
+            };
+            git(&clone, &["checkout", "-q", "-b", "odd"]);
+            for name in tracked {
+                write(name, "tracked");
+            }
+            git(&clone, &["add", "-A"]);
+            let identity = ["-c", "user.name=t", "-c", "user.email=t@t"];
+            git(&clone, &[&identity[..], &["commit", "-qm", "odd"]].concat());
+            let head = resolved(&clone, "HEAD");
+            git(&clone, &["checkout", "-q", "HEAD~1"]);
+            git(&clone, &["branch", "-f", "up", &head]);
+            setup.change(1, |change| change.head.clone_from(&head));
+            fs::create_dir_all(clone.join(".git/info")).expect("info");
+            fs::write(clone.join(".git/info/exclude"), "*\n").expect("exclude");
+            for ignored in ignored {
+                for (tracked, ignored) in tracked.iter().zip(ignored) {
+                    write(ignored, "mine");
+                    let why = setup.call(&args).expect_err("refused");
+                    assert!(why.contains("the clone's ignored "), "{tracked:?}: {why}");
+                    let tracks = format!(" tracks {tracked}; remove it first");
+                    assert!(why.contains(&tracks), "{ignored:?}: {why}");
+                    assert_eq!(read(&clone, ignored), "mine");
+                    let top = clone.join(ignored.split('/').next().expect("a name"));
+                    if top.is_dir() {
+                        fs::remove_dir_all(top).expect("removed");
+                    } else {
+                        fs::remove_file(top).expect("removed");
+                    }
                 }
             }
+            assert!(!setup.started());
         }
-        assert!(!setup.started());
     }
 
     /// #9783 acceptance 5: the retry is told the checker's fault without

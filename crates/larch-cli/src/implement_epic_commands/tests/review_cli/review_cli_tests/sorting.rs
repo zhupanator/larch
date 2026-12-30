@@ -2073,8 +2073,12 @@ mod sorting_tests {
     /// record comes first.
     #[test]
     fn a_failed_call_never_takes_a_lost_ones_hold() {
-        for (failed, lost, held_part) in [("1-1-1", "9-1-1", "sonnet"), ("9-1-1", "1-1-1", "codex")]
-        {
+        for (failed, lost, held_part) in [
+            ("1-1-1", "9-1-1", "sonnet"),
+            ("9-1-1", "1-1-1", "sonnet"),
+            ("1-1-1", "9-1-1", "codex"),
+            ("9-1-1", "1-1-1", "codex"),
+        ] {
             let setup = setup(ForgeKind::GitHub);
             let clones = [setup.clone(), setup.clone()];
             let calls = [

@@ -49,10 +49,18 @@ fn asked_by(tests: Tests) -> PathBuf {
 /// The request of which a waiter of this clone was told a test that failed early.
 const TOLD: &str = "target/validate/told";
 
+/// Begins the answer of a `wait` whose request the queue has cleared away. It is neither a
+/// pass nor a failure, and has an exit code of its own.
+const UNKNOWN: &str = "UNKNOWN ";
+
 fn main() -> ExitCode {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     match dispatch(&arguments) {
         Ok(()) => ExitCode::SUCCESS,
+        Err(why) if why.starts_with(UNKNOWN) => {
+            println!("{why}");
+            ExitCode::from(3)
+        }
         Err(why) => {
             println!("FAIL {why}");
             ExitCode::FAILURE
@@ -554,6 +562,9 @@ fn wait(host: &dyn Host, root: &Path, tests: Tests) -> Result<String, String> {
     let request = Request::at(PathBuf::from(directory.trim())).ok_or("no request directory")?;
     let began = host.now();
     loop {
+        if !request.directory.exists() {
+            return cleared(&Git::new(host, root), tests);
+        }
         // Look at the worker first: it writes the status before it ends.
         let alive = request.is_alive()?;
         let status = request.status();
@@ -591,6 +602,23 @@ fn wait(host: &dyn Host, root: &Path, tests: Tests) -> Result<String, String> {
         }
         host.sleep(Duration::from_secs(1));
     }
+}
+
+/// What is known of the commit that the clone is at, once its request is gone: the queue
+/// keeps the last ones alone.
+fn cleared(git: &Git, tests: Tests) -> Result<String, String> {
+    let at = git.at()?;
+    if let Some(commit) = git.receipt(&at.tree, tests)? {
+        let (head, tests) = (at.commit, tests.name());
+        return Ok(format!(
+            "PASS the receipt of {commit} covers {head} with TESTS={tests}"
+        ));
+    }
+    Err(format!(
+        "{UNKNOWN}the queue has cleared away what was asked here, and {} has no receipt; run `{}` again",
+        at.commit,
+        tests.call("validate")
+    ))
 }
 
 /// The first line on a failed test, once it is written whole.
@@ -741,6 +769,32 @@ mod tests {
             wait(&host, clone.path(), Tests::Mac),
             Err("tests failed".to_owned())
         );
+    }
+
+    #[test]
+    fn a_waiter_whose_request_is_cleared_away_is_told_what_the_receipt_says() {
+        for has_receipt in [true, false] {
+            let (clone, request, alive, host) = asked();
+            drop(alive);
+            fs::remove_dir_all(&request.directory).expect("cleared");
+            host.answers(move |line| {
+                let receipt = git::receipt_of(HEAD, Tests::Mac);
+                let listed = line.starts_with("git ls-remote") && line.contains(&receipt);
+                let text = match line.starts_with("git ls-remote") {
+                    true if listed && has_receipt => format!("{HEAD}\t{receipt}\n"),
+                    true => String::new(),
+                    false => HEAD.to_owned(),
+                };
+                Some((Some(0), text))
+            });
+            let told = wait(&host, clone.path(), Tests::Mac);
+            if has_receipt {
+                assert!(told.expect("a pass").starts_with("PASS the receipt of"));
+            } else {
+                assert!(told.expect_err("not known").starts_with(UNKNOWN));
+            }
+            assert!(!request.directory.exists());
+        }
     }
 
     #[test]

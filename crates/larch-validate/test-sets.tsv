@@ -397,12 +397,9 @@ larch-cli/larch_cli	implement_epic_commands::tests::kept_installation::kept_inst
 larch-cli/larch_cli	implement_epic_commands::tests::kept_installation::kept_installation_tests::a_second_move_to_the_same_copy_is_cancelled_by_undo	github	0.52 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::kept_installation::kept_installation_tests::a_session_ran_the_copy_its_own_pin_names	github	0.44 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::kept_installation::kept_installation_tests::patch_use_moves_a_run_to_a_copy_of_its_release_and_back	github	1.00 s of processor time
-larch-cli/larch_cli	implement_epic_commands::tests::landing_queue::landing_queue_tests::a_dead_waiters_ticket_is_passed_over_and_a_stopped_waiter_gives_up	mac	cheap; its count varies, as its landing asks for the lock without a pause
-larch-cli/larch_cli	implement_epic_commands::tests::landing_queue::landing_queue_tests::a_second_landing_waits_behind_the_holder_and_a_third_project_runs	mac	cheap; its count varies, as its landing asks for the lock without a pause
 larch-cli/larch_cli	implement_epic_commands::tests::landing_queue::landing_queue_tests::a_wait_past_its_limit_gives_up_and_leaves_the_step_agreed	github	0.79 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::landing_queue::landing_queue_tests::landings_take_the_lock_in_the_order_they_asked	mac	locks taken at the same time on macOS
 larch-cli/larch_cli	implement_epic_commands::tests::landing_queue::landing_queue_tests::three_takers_racing_a_dead_holders_lock_leave_it_to_one	mac	locks taken at the same time on macOS
-larch-cli/larch_cli	implement_epic_commands::tests::landing_v2::landing_v2_tests::a_step_changed_while_waiting_is_blocked_under_the_lock	mac	cheap; its count varies, as its landing asks for the lock without a pause
 larch-cli/larch_cli	implement_epic_commands::tests::lift_carry::lift_carry_tests::a_clean_merge_of_the_target_carries	github	0.36 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::lift_carry::lift_carry_tests::a_conflict_round_carries_only_on_a_clean_check	github	1.68 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::lift_carry::lift_carry_tests::a_reworded_commit_does_not_carry_and_the_new_question_names_it	github	0.26 s of processor time
@@ -596,10 +593,18 @@ larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_own
 larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::a_scripted_owner_lands_its_step_on_gitlab	github	1.45 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::advanced::killed_on_github	github	0.65 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::advanced::killed_on_gitlab	github	0.65 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::advanced::late_on_github	github	9249 opens and 2407 file changes
+larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::advanced::late_on_gitlab	github	9244 opens and 2407 file changes
 larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::advanced::overdue_on_github	github	0.35 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::advanced::overdue_on_gitlab	github	0.35 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::advanced::receipt_on_github	github	0.65 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::advanced::receipt_on_gitlab	github	0.65 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::advanced::reviewer_on_github	github	8057 opens and 1858 file changes
+larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::advanced::reviewer_on_gitlab	github	8057 opens and 1858 file changes
+larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::advanced::uncertain_on_github	github	10182 opens and 2889 file changes
+larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::advanced::uncertain_on_gitlab	github	10190 opens and 2889 file changes
+larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::advanced::unposted_on_github	github	6263 opens and 1773 file changes
+larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::advanced::unposted_on_gitlab	github	6265 opens and 1773 file changes
 larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::clean_first::a_cut_finish_on_github	github	1.43 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::clean_first::a_cut_finish_on_gitlab	github	1.41 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_owner_tests::clean_first::a_cut_log_on_github	github	0.63 s of processor time
@@ -677,8 +682,6 @@ larch-cli/larch_cli	implement_epic_commands::tests::scripted_owner::scripted_own
 larch-cli/larch_cli	implement_epic_commands::tests::skill_reports::skill_reports_tests::a_target_that_never_reports_is_stopped_after_48_waits	github	0.48 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::split_start::split_start_tests::split_start_on_github	github	0.27 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::split_start::split_start_tests::split_start_on_gitlab	github	0.26 s of processor time
-larch-cli/larch_cli	implement_epic_commands::tests::timeline::timeline_tests::a_protocol_one_landing_keeps_version_58s_lines	mac	cheap; its count varies, as its landing asks for the lock without a pause
-larch-cli/larch_cli	implement_epic_commands::tests::timeline::timeline_tests::a_protocol_two_landing_notes_the_lock_wait_and_waits_on_ci_by_head	mac	cheap; its count varies, as its landing asks for the lock without a pause
 larch-cli/larch_cli	implement_epic_commands::tests::transcripts::transcript_tests::a_checkpoint_shows_what_the_transcripts_lack	github	0.24 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::trip_outcomes::trip_outcomes_tests::a_break_a_limit_and_done_name_one_terminal_command	github	0.29 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::trip_outcomes::trip_outcomes_tests::a_cancelled_loop_takes_no_grant_and_keeps_its_evidence	github	0.38 s of processor time
@@ -693,6 +696,7 @@ larch-cli/larch_cli	implement_epic_commands::tests::tripwire_v2::tripwire_v2_tes
 larch-cli/larch_cli	implement_epic_commands::tests::whole_run::baseline::baseline_tests::a_clean_first_review_makes_the_listed_calls_on_both_forges	github	1.25 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::whole_run::baseline::baseline_tests::a_first_review_with_a_finding_makes_the_listed_calls_on_both_forges	github	1.74 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::whole_run::baseline::baseline_tests::a_redundant_owner_command_changes_the_count_alone	github	0.64 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::whole_run::baseline::baseline_tests::a_transferred_clean_step_changes_the_listed_calls_on_both_forges	github	24775 opens and 4700 file changes
 larch-cli/larch_cli	implement_epic_commands::tests::whole_run::baseline::baseline_tests::an_interrupted_first_review_makes_the_listed_calls_on_both_forges	github	1.48 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::whole_run::baseline::baseline_tests::calls_by_handle_end_a_clean_review_as_the_explicit_ones_on_both_forges	github	1.46 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::whole_run::baseline::baseline_tests::calls_by_handle_end_a_finding_as_the_explicit_ones_on_both_forges	github	2.21 s of processor time
@@ -701,6 +705,7 @@ larch-cli/larch_cli	implement_epic_commands::tests::whole_run::baseline::baselin
 larch-cli/larch_cli	implement_epic_commands::tests::whole_run::baseline::baseline_tests::review_first_changes_the_listed_calls_of_a_finding_on_both_forges	github	2.04 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::whole_run::baseline::baseline_tests::review_first_changes_the_listed_calls_of_an_interrupted_review_on_both_forges	github	1.82 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::whole_run::coverage::scenarios::a_run_needs_codex_or_sonnet_and_goes_on_with_one	github	0.27 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::whole_run::coverage::scenarios::a_transferred_step_goes_to_a_new_owner_at_its_triage	github	19963 opens and 3256 file changes
 larch-cli/larch_cli	implement_epic_commands::tests::whole_run::coverage::scenarios::a_version_58_loop_crosses_the_switch_into_a_new_protocol_2_loop	github	4.07 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::whole_run::coverage::scenarios::a_version_58_session_drains_and_its_loop_is_refused_and_ended	github	0.74 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::whole_run::coverage::scenarios::an_epic_of_one_step_runs_from_its_plan_to_done	mac	a likely mistake: how the commands of a run fit together
@@ -720,6 +725,9 @@ larch-cli/larch_cli	implement_epic_commands::tests::whole_run::coverage::scenari
 larch-cli/larch_cli	implement_epic_commands::tests::whole_run::coverage::scenarios::the_fake_panel_answers_fails_times_out_and_loses_its_session	github	2.40 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::whole_run::coverage::scenarios::the_live_version_58_epic_migrates_and_resumes_to_done	github	6.91 s of processor time
 larch-cli/larch_cli	implement_epic_commands::tests::whole_run::coverage::scenarios::the_worst_case_folds_on_github_and_fits_on_gitlab	github	10.15 s of processor time
+larch-cli/larch_cli	implement_epic_commands::tests::whole_run::transferred::transferred_tests::a_transferred_stack_is_agreed_in_its_order	github	12017 opens and 2186 file changes
+larch-cli/larch_cli	implement_epic_commands::tests::whole_run::transferred::transferred_tests::an_owed_approval_holds_the_landing_of_a_transferred_step	github	10879 opens and 2190 file changes
+larch-cli/larch_cli	implement_epic_commands::tests::whole_run::transferred::transferred_tests::an_uncertain_merge_of_a_transferred_step_is_sent_once	github	13085 opens and 2442 file changes
 larch-cli/larch_cli	implement_epic_commands::tests::work_outside::work_outside_tests::three_rounds_without_agreement_go_back_as_a_question	github	0.30 s of processor time
 larch-cli/larch_cli	issue_batch_create_commands::forge_scenarios::issue_forge_scenarios::a_hundred_dependency_only_verdicts_produce_every_result_and_one_success_sentinel	mac	covers much code that no other test of the Mac does
 larch-cli/larch_cli	oos_file_commands::tests::a_label_refused_on_the_second_part_files_both_parts_again	mac	covers much code that no other test of the Mac does

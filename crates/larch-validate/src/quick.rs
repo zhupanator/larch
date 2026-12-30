@@ -300,7 +300,7 @@ pub fn run(
         places: &share,
         goes_on: &|_| {
             // Without an answer it stays as it is.
-            if let Ok(runs) = queue.quick_runs() {
+            if let Ok(Some(runs)) = queue.quick_runs() {
                 share.set(places_of(runs));
             }
             wanted()

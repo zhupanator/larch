@@ -406,10 +406,13 @@ impl Queue {
         Ok(false)
     }
 
-    /// How many quick runs have the turn now. `is_alive` takes a dead one's lock for a
-    /// moment, so nobody else may look meanwhile.
-    pub fn quick_runs(&self) -> Result<u32, String> {
-        let _lock = self.lock()?;
+    /// How many quick runs have the turn now, unless another has the queue's lock: it can
+    /// keep it for long, and who asks this has a run to look after. `is_alive` takes a dead
+    /// one's lock for a moment, so nobody else may look meanwhile.
+    pub fn quick_runs(&self) -> Result<Option<u32>, String> {
+        let Some(_lock) = try_lock(&self.root.join("lock"))? else {
+            return Ok(None);
+        };
         let mut runs = 0;
         for one in self.requests()? {
             if one.is_quick()
@@ -420,7 +423,7 @@ impl Queue {
                 runs += 1;
             }
         }
-        Ok(runs)
+        Ok(Some(runs))
     }
 
     /// Let `request` begin if nothing else is under way and it is the first of those
@@ -556,7 +559,7 @@ mod tests {
         for (run, _) in &runs {
             assert!(waits(&queue, run, 0), "a validation runs");
         }
-        assert_eq!(queue.quick_runs(), Ok(0));
+        assert_eq!(queue.quick_runs(), Ok(Some(0)));
         validation.end("PASS\n").expect("end");
         assert!(waits(&queue, &runs[0].0, 0), "the urgent one is first");
         for (run, _) in runs.iter().rev() {
@@ -566,14 +569,17 @@ mod tests {
         for (run, _) in &runs {
             assert!(began(&queue, run, 0));
         }
-        assert_eq!(queue.quick_runs(), Ok(4));
+        assert_eq!(queue.quick_runs(), Ok(Some(4)));
+        let held = queue.lock().expect("the lock");
+        assert_eq!(queue.quick_runs(), Ok(None), "it doesn't wait");
+        drop(held);
         let (fifth, _fifth_alive) = quick(&queue, Class::Repair, 0);
         let (repair, _repair_alive) = add(&queue, Class::Repair, 0);
         for other in [&fifth, &repair, &heavy] {
             assert!(waits(&queue, other, 0), "four run");
         }
         runs[1].0.end("PASS\n").expect("end");
-        assert_eq!(queue.quick_runs(), Ok(3));
+        assert_eq!(queue.quick_runs(), Ok(Some(3)));
         assert!(waits(&queue, &repair, 0), "three run");
         assert!(began(&queue, &fifth, 0));
     }

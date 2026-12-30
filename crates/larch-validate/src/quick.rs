@@ -413,7 +413,7 @@ mod tests {
             let mark = Mark {
                 program: "larch-cli/integration",
                 test,
-                set: Set::Pr,
+                on_mac: false,
             };
             goes_with(&mark, &["docs/validate.md".to_owned(), changed.to_owned()])
         };
@@ -432,7 +432,7 @@ mod tests {
         let unit = Mark {
             program: "larch-cli/larch",
             test: "git_commands::a",
-            set: Set::Pr,
+            on_mac: false,
         };
         assert!(!goes_with(
             &unit,

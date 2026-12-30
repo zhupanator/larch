@@ -15,7 +15,12 @@ larch versions don't know it. The driver is `crates/larch-validate`.
 | `make validate-wait` | Waits at most 150 s and says `WAIT`, `PASS` or `FAIL`. Call it again on `WAIT`. The first test that fails ends one wait at once: `WAIT ... failed already: <test>`. |
 
 Run `make validate` before a branch's first push and after each later change to
-its code. The checkout must be clean, since the receipt is for a commit.
+its code. The checkout must be clean, since the receipt is for a commit. Leave it
+alone until the answer is there: the checks read its files. When one was written
+meanwhile, also if the edit was taken back, the answer is `FAIL the checkout was
+edited during the validation`, with what the checks found, and says nothing about
+the commit. In the top directory, and in one with a `Cargo.toml`, a new file is
+seen only while it is there, since the checks write into them.
 
 For `make validate-quick`, a package is affected by its own files, by a file
 outside `crates/` that its Rust files name, and by the packages it is built on.

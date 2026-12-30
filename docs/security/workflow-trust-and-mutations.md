@@ -917,7 +917,7 @@ candidate. It compiles the lint and coverage dependencies from the checked-out
 For an expensive Rust cache miss when `main` has a merge queue, the publisher
 treats a merge-group artifact as untrusted input. It requires exactly one successful `CI` merge-group run for
 the final `main` SHA, the `rust-coverage` aggregate, and the named
-`rust-full shard 1` and `rust-lint` producers, then verifies the
+`rust-full cache candidates` and `rust-lint` producers, then verifies the
 candidate manifest, source SHA, canonical key and key-input digest, byte bound,
 regular-file tree, checksums, modes, bounded nanosecond modification times,
 artifact identity, and declared tool versions before saving. It restores and
@@ -1007,14 +1007,17 @@ fields. The structured result preserves the classifier proposal and adds the
 effective execution mode, reason, rollout state, and observation flag after
 cache validation and any safe override; it is an artifact for audit, not an
 authorization token. The stable required `rust-coverage` status accepts only
-both successful full-mode producers or one successful alternative
+all successful full-mode producers or one successful alternative
 (`rust-partial` or `rust-skip`), with every unselected producer skipped. In
-full mode it requires every `rust-full-shards` matrix cell, the parallel
-`rust-full-policy` producer, and the same-run pinned LCOV runtime preparation.
-The aggregate verifies that runtime's checksum, metadata, archive paths,
-extraction boundary, and reported version before an exact-count LCOV merge that
-includes the policy profile and the combined line gate. The separately required `rust-gate`
-validates lint, dependency policy, and the raw producer-result shape without
+full mode it requires the three builds of the test programs, every
+`rust-full-shards` matrix cell, and the parallel `rust-full-policy` producer.
+Those jobs take the programs of their own run and commit alone. The aggregate
+requires the coverage counters of each of them before it applies the combined
+line gate to one report. The builds start before the selection has decided, and
+must succeed in every mode. The aggregate also requires the doctests and the
+comparison with the installed Git. The separately required `rust-gate`
+validates lint, dependency policy, the doctests, the comparison with the
+installed Git, and the raw producer-result shape without
 waiting for `rust-coverage`; either required status fails closed. An
 unavailable selector requires the full path, which must succeed before the
 stable status can pass. Main, manual,
@@ -1051,8 +1054,12 @@ reader may treat it as such.
 - `gitleaks` reads the commits that a push would add before any ref is pushed,
   also when the tree has a receipt already.
 - The checkout must be clean, and its commit and tree the same before the run,
-  after waiting and before the receipt is pushed. The receipt is read back, and
-  counts only if its commit has the tree in its name.
+  after waiting and before the receipt is pushed. A followed file
+  changed while the checks ran leaves no receipt, also when the edit was taken
+  back, and neither does a new file beside one. In the top directory, and in one
+  with a `Cargo.toml`, a new file is seen only while it is there, since the checks
+  write into them. The receipt is read back, and counts only if its commit has the
+  tree in its name.
 - Old receipts are removed under a lease on the commit they name, and only after
   a complete list of open pull requests was read. The command changes no other
   ref.

@@ -7644,7 +7644,7 @@ rust = ["checks contains-pins", "generate check", "lint all", "release plugin-ru
 [[callers]]
 path = ".github/workflows/ci.yaml"
 kind = "ci"
-rust = ["checks contains-pins", "ci rust-select", "ci rust-select-summary", "ci stage-main-cache-candidate", "ci stage-rust-policy-candidate", "release plugin-runtime"]
+rust = ["checks contains-pins", "ci rust-select", "ci rust-select-summary", "ci stage-main-cache-candidate", "ci stage-rust-policy-candidate", "lint all", "release plugin-runtime"]
 
 [[callers]]
 path = ".github/workflows/main-cache-publication.yaml"

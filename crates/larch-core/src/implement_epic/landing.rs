@@ -483,7 +483,12 @@ pub async fn settle_merge(
             MergeResult::ReviewRequired(review) => {
                 let owed = shown.is_some()
                     || match review.kind {
-                        ReviewKind::Approval => forge.approval_owed(pr).await == Ok(true),
+                        ReviewKind::Approval => match forge.approval_owed(pr).await {
+                            Err(failure) if failure.kind == FailureKind::Moved => {
+                                return moved(answer, unrevised, failure);
+                            }
+                            owed => owed == Ok(true),
+                        },
                         _ => change.mergeable == Mergeability::Pending,
                     };
                 return Ok(if owed {

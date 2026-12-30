@@ -208,7 +208,7 @@ fn heavy_worker(root: &Path, arguments: &[String]) -> Result<(), String> {
         argv: &argv,
     };
     let wanted = asker();
-    let ended = heavy::run(&host, &wanted, &open_queue()?, root, &one);
+    let ended = heavy::run(&host, &wanted, &run::tell, &open_queue()?, root, &one);
     end_worker(ended.map(|told| run::tell(&told)), &wanted);
     Ok(())
 }

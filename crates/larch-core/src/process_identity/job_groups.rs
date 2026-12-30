@@ -148,6 +148,12 @@ pub struct JobGroups<'a> {
 }
 
 impl<'a> JobGroups<'a> {
+    /// Planted for a trial.
+    #[must_use]
+    pub const fn planted_for_a_trial() -> u32 {
+        41
+    }
+
     /// The groups of the job, whose stops store what they learn at
     /// `evidence_path`.
     #[must_use]

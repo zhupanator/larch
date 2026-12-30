@@ -59,6 +59,9 @@ outputs:
   cargo-nextest:
     description: Exact cargo-nextest binary cache key.
     value: ${{ steps.keys.outputs.cargo-nextest }}
+  codeql-rust-deps:
+    description: Exact key of what the Rust scan of CodeQL downloads and compiles first.
+    value: ${{ steps.keys.outputs.codeql-rust-deps }}
   coverage-target:
     description: Exact coverage dependency cache key.
     value: ${{ steps.keys.outputs.coverage-target }}
@@ -184,6 +187,7 @@ runs:
           printf 'cargo-inputs=cargo-inputs-v2-%s-%s-%s\n' "$RUNNER_OS" "$RUNNER_ARCH" "$CARGO_INPUTS_HASH"
           printf 'cargo-llvm-cov=cargo-llvm-cov-bin-v1-%s-%s-%s\n' "$RUNNER_OS" "$RUNNER_ARCH" "${{ inputs.cargo-llvm-cov-version }}"
           printf 'cargo-nextest=cargo-nextest-bin-v1-%s-%s-%s\n' "$RUNNER_OS" "$RUNNER_ARCH" "${{ inputs.cargo-nextest-version }}"
+          printf 'codeql-rust-deps=codeql-rust-deps-v1-%s-%s-%s-%s\n' "$RUNNER_OS" "$RUNNER_ARCH" "$RUST_TOOLCHAIN_HASH" "$dependency_digest"
           printf 'coverage-target=%s%s\n' "$coverage_target_prefix" "$dependency_digest"
           printf 'coverage-target-fallback=%s\n' "$coverage_target_fallback"
           printf 'compile-state=compile-state-v7-%s%s-\n' "$coverage_target_prefix" "$dependency_digest"

@@ -82,6 +82,12 @@ also binds target triple, coverage tool, compiler-profile values, feature mode,
 linker choice, Cargo configuration, and schema. Any bound above 2 GiB needs
 explicit PR evidence that transfer cost remains net-positive.
 
+The Rust scan of CodeQL has a cache of its own, `codeql-rust-deps`: the Cargo registry,
+and the macros and build scripts of the dependencies, which the extractor compiles its
+own way. `.github/workflows/codeql.yaml` runs only for a push to `main`; it restores
+the exact key, and saves it after a complete Rust scan that missed it. That job alone
+both uses a cache and may write to code scanning.
+
 The lint and coverage dependency keys end with a digest of the Cargo manifests,
 lockfile, and configuration. The digest leaves out the workspace version, so a
 release publishes no new cache. A dependency update does change it, so pull

@@ -733,6 +733,7 @@ A tab stands between the four cells.
 - **What a shared note can't hold.** A `|`, text that redaction would change, or one of larch's records of a single step (`holds:`, an accepted review, a split's mark and the like).
 - **Changes.** A changed text reaches each step that names the note and isn't finished. A `done` or `dropped` step keeps the text it ran with, stored as `<name>@<n>`, and so the audit shows it. The next checkpoint tells the change on the epic: `shared note <name> named by <steps>`, `shared note <name> changed for <steps>`. For an agent at work it is an amended note like any other.
 - **Faults.** A named note that is missing, stored twice, or no longer matches its digest holds the steps that name it, never with a shorter note. `next` prints ``held `<step>` is held, since its note can't be made whole: <why>`` and starts nothing for them; `brief`, `land` and the other verbs of one step refuse with the same words; other steps go on. The cell stays as it was written. `draft` reports it as a `fault`.
+- **A moved repository.** `loop-relocate` renames it inside a shared text too, and renews that line's digest. A line that was damaged stays so.
 - **Older versions.** A larch without shared notes refuses such a table, `start-run` included, before any agent starts: ``the header names an unknown column `shared` ``.
 
 A new row's counters (`rounds`, `blocking`, `other`, `capped`, `red_after`) are `0`.

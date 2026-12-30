@@ -828,6 +828,33 @@ fn a_held_operation_hides_no_late_owner(kind: ForgeKind) {
     }
 }
 
+/// A step held for its note is told and hides no late owner.
+fn a_faulty_note_hides_no_late_owner(kind: ForgeKind) {
+    let owner = clean_panel(kind);
+    transferred(&owner);
+    let run = run_of(&owner);
+    let mut table = run.table().expect("table");
+    let step = table.get_mut("s1").expect("s1");
+    "|gone|".clone_into(&mut step.note);
+    step.note_fault = Some("lost".to_owned());
+    run.save_table(&table).expect("table");
+    let dir = run.dir.join("steps/s2");
+    fs::create_dir_all(&dir).expect("s2");
+    fs::write(dir.join("deadline"), "1 10 1 9999999999\n").expect("deadline");
+    let running = run.read("running");
+    run.write("running", &format!("{running}s2\n"))
+        .expect("running");
+    let idle = watch(&owner, 700);
+    assert!(
+        idle[0].starts_with("idle s1 -: `s1` is held, since its note"),
+        "{idle:?}"
+    );
+    assert_eq!(watch(&owner, 700), ["late s2 -"]);
+    assert_eq!(watch(&owner, 710), ["watch: waiting"]);
+    let why = "`s1` is held, since its note can't be made whole";
+    assert!(next(&owner).iter().any(|line| line.contains(why)));
+}
+
 /// `view` gives the phase of a partial implementation, calls one that a later
 /// owner went past contradictory, and tells checks by their records.
 fn view_tells_what_is_gone_by(kind: ForgeKind) {
@@ -910,6 +937,7 @@ on_github! {
     lost_on_github a_lost_record_is_named;
     receipt_on_github a_lost_receipt_is_named;
     killed_on_github a_call_cut_in_the_owner_wait_is_told;
+    faulty_on_github a_faulty_note_hides_no_late_owner;
     overdue_on_github a_held_operation_hides_no_late_owner;
     view_on_github view_tells_what_is_gone_by;
     drained_on_github a_drain_in_the_ci_wait_holds_the_review;

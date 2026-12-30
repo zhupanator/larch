@@ -195,7 +195,7 @@ struct Left {
 
 /// What the last `advance` of the due operation of `step` left, once no live
 /// job may have it; `None` for an operation that nothing began.
-fn left_by(dir: &Path, step: &Step) -> Result<Option<Left>, String> {
+fn left_by(dir: &Path, step: &str) -> Result<Option<Left>, String> {
     if live_jobs(dir)
         .0
         .iter()
@@ -203,7 +203,7 @@ fn left_by(dir: &Path, step: &Step) -> Result<Option<Left>, String> {
     {
         return Ok(None);
     }
-    let (owner, _) = newest_owner_of(file_names(dir), dir, &step.name)?;
+    let (owner, _) = newest_owner_of(file_names(dir), dir, step)?;
     let text = read_optional_file(&dir.join(LEFT_FILE))?;
     let cells: Vec<&str> = text.trim_end().splitn(3, '\t').collect();
     if let [of, job, why] = cells[..]
@@ -295,7 +295,7 @@ pub(super) fn watched(run: &Run, now: i64, wake: u64) -> Result<Vec<String>, Str
     let mut idle = Vec::new();
     for (step, _) in found.iter().filter(|(_, at)| **at == Standing::Due) {
         let dir = run.dir.join("steps").join(step);
-        let left = left_by(&dir, named_step(&table, step)?)?;
+        let left = left_by(&dir, step)?;
         if let Some(left) = &left {
             let mark = format!("{step} {}\n", left.job);
             if read_optional_file(&dir.join(TOLD_FILE))? != mark {
@@ -312,8 +312,11 @@ pub(super) fn watched(run: &Run, now: i64, wake: u64) -> Result<Vec<String>, Str
             !held.contains(step.as_str())
         };
         if woken && quiet && counts {
+            let fault = named_step(&table, step).err();
+            let not_begun = fault.as_deref();
+            let not_begun = not_begun.unwrap_or("nothing took its operation on yet");
             idle.push(left.map_or_else(
-                || idle_line(step, "-", "nothing took its operation on yet"),
+                || idle_line(step, "-", not_begun),
                 |left| idle_line(step, &left.job, &left.why),
             ));
         }

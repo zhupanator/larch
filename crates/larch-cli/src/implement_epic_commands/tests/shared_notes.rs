@@ -5,7 +5,7 @@
 #[cfg(test)]
 mod shared_notes_tests {
     use super::super::{
-        World, lines, names,
+        FakeWorkspace, World, block_on, lines, names,
         overflow_parts::overflow_parts_tests::{
             body, body_line, calls, checkpoint, comments, draft, padded, short_title, start,
             started, world,
@@ -13,7 +13,10 @@ mod shared_notes_tests {
     };
     use crate::audit_epic_run_commands::audited::audited;
     use crate::implement_epic_commands::{
-        AddArgs, FoundArgs, SharedNoteArgs, StepOnlyArgs, shared_note, splitting, steps,
+        AddArgs, FoundArgs, SharedNoteArgs, SplitArgs, StepOnlyArgs,
+        attempts::{record_landing, record_reformat, reformat_check, reformat_do},
+        scripted::run_chore,
+        shared_note, splitting, steps,
     };
     use larch_core::implement_epic::{
         forge::ForgeKind,
@@ -23,6 +26,8 @@ mod shared_notes_tests {
 
     const KINDS: [ForgeKind; 2] = [ForgeKind::GitHub, ForgeKind::GitLab];
     const RULES: &str = "Every implementer, fixer and reviewer reads both rule files of the repository in full before writing or judging code.";
+    const SPLIT: &str = "Over the plan's size.\n\n## 1. One\nneeds: -\n- it parses\n\n## 2. Two\nneeds: 1\n- it files\n";
+    const PART: &str = "Part 2 of #2, split at its start (over the plan's size: 900 lines against 400 changed lines)\n\nIt changes one thing.\n";
 
     fn table(kind: ForgeKind, notes: &[String]) -> StateTable {
         let steps = notes.iter().enumerate().map(|(index, note)| {
@@ -200,6 +205,89 @@ mod shared_notes_tests {
         }
     }
 
+    /// Every command of one step refuses a held one before it reads or writes
+    /// the forge, takes a result or changes the state; once the note is
+    /// mended the same command goes on.
+    #[test]
+    fn a_held_step_is_not_worked_on() {
+        for kind in KINDS {
+            let n = names(kind);
+            let mut kept = table(kind, &["reformat paths: a.rs; |gone|".to_owned()]);
+            // As a table that lost a shared line is read.
+            kept.steps[0].note_fault = Some("lost".to_owned());
+            let world = world(kind, "Plan.\n", &kept, &short_title);
+            let part = world.scratch().join("part.md");
+            fs::write(&part, "One thing.\n").expect("part");
+            let dir = world.run.step_dir("s1").expect("step");
+            fs::write(dir.join("split.md"), SPLIT).expect("split");
+            fs::write(dir.join("part-2.md"), PART).expect("part");
+            let split = || {
+                steps::split(&SplitArgs {
+                    run: world.run.dir.clone(),
+                    step: "s1".to_owned(),
+                    project: n.app.to_owned(),
+                    title: "Part".to_owned(),
+                    body_file: part.clone(),
+                })
+                .map(|outcome| outcome.lines)
+            };
+            let (forge, pace, run) = (world.dyn_forge(), &world.pace, &world.run);
+            let workspace = FakeWorkspace::default();
+            for of in [StepKind::Issue, StepKind::Reformat, StepKind::Chore] {
+                kept.steps[0].kind = of;
+                run.save_table(&kept).expect("table");
+                let before = run.read("state.tsv");
+                assert!(before.contains("|gone|"), "{before}");
+                let made = splitting::split_start(&StepOnlyArgs {
+                    run: run.dir.clone(),
+                    step: "s1".to_owned(),
+                });
+                let output = "mr x#1 b h\nreformat full red CI";
+                for (what, refused) in [
+                    ("split", split()),
+                    (
+                        "split-start",
+                        made.and_then(|outcome| Err(outcome.lines.concat())),
+                    ),
+                    (
+                        "chore",
+                        block_on(run_chore(forge, run, "s1")).map(|outcome| outcome.lines),
+                    ),
+                    (
+                        "reformat-do",
+                        block_on(reformat_do(forge, pace, run, &workspace, "s1")),
+                    ),
+                    (
+                        "reformat-check",
+                        block_on(reformat_check(forge, pace, run, &workspace, "s1")),
+                    ),
+                    (
+                        "reformat-record",
+                        block_on(record_reformat(forge, pace, run, "s1", output)),
+                    ),
+                    (
+                        "land-record",
+                        block_on(record_landing(forge, pace, run, "s1", "landed")),
+                    ),
+                ] {
+                    let why = refused.expect_err(what);
+                    assert!(
+                        why.contains("`s1` is held, since its note"),
+                        "{what}: {why}"
+                    );
+                    assert_eq!(run.read("state.tsv"), before, "{what}");
+                    assert_eq!(world.forge.state().calls, [] as [&str; 0], "{what}");
+                }
+            }
+            kept.steps[0].kind = StepKind::Issue;
+            kept.steps[0].note.clear();
+            kept.steps[0].note_fault = None;
+            run.save_table(&kept).expect("table");
+            assert_eq!(split().expect("mended").len(), 1);
+            assert_eq!(calls(&world, "create-issue "), 1);
+        }
+    }
+
     /// Acceptance 7: steps the unfolded description can't hold go to comments
     /// with no row lost, also when the write stops between; once the notes
     /// are shared the description holds them itself.
@@ -278,10 +366,8 @@ mod shared_notes_tests {
             refused(&made.map(|outcome| outcome.lines).expect_err("found"));
 
             let dir = world.run.step_dir("s1").expect("step");
-            let split = "Over the plan's size.\n\n## 1. One\nneeds: -\n- it parses\n\n## 2. Two\nneeds: 1\n- it files\n";
-            fs::write(dir.join("split.md"), split).expect("split");
-            let part = "Part 2 of #2, split at its start (over the plan's size: 900 lines against 400 changed lines)\n\nIt changes one thing.\n";
-            fs::write(dir.join("part-2.md"), part).expect("part");
+            fs::write(dir.join("split.md"), SPLIT).expect("split");
+            fs::write(dir.join("part-2.md"), PART).expect("part");
             let made = splitting::split_start(&StepOnlyArgs {
                 run: world.run.dir.clone(),
                 step: "s1".to_owned(),

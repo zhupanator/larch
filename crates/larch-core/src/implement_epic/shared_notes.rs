@@ -110,6 +110,26 @@ impl Line {
     }
 }
 
+/// `text`, of a state table or any other, with `change` made in it. A shared
+/// note's line gets the digest of its changed text; a broken one stays broken.
+#[must_use]
+pub fn rewritten(text: &str, change: impl Fn(&str) -> String) -> String {
+    if !text.lines().any(is_shared_line) {
+        return change(text);
+    }
+    let lines = text.split_inclusive('\n').map(|line| {
+        let own = line.trim_end_matches(['\n', '\r']);
+        match is_shared_line(own).then(|| Line::parse(own)) {
+            Some(Line::Whole { name, text }) => {
+                let text = change(&text);
+                Line::Whole { name, text }.render() + &line[own.len()..]
+            }
+            _ => change(line),
+        }
+    });
+    lines.collect()
+}
+
 /// The shared notes of a state table, in order.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct SharedNotes {

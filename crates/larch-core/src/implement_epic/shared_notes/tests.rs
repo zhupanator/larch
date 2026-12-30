@@ -66,6 +66,30 @@ fn thirty() -> StateTable {
 }
 
 #[test]
+fn a_change_in_a_state_renews_the_digests_and_mends_nothing() {
+    let mut table = table(&["Read acme/app#7 first. own", "of acme/app#8"]);
+    define(&mut table, "rules", "Read acme/app#7 first.").expect("defined");
+    join(&mut table, "rules", &names(&["s1"])).expect("joined");
+    let moved = |text: &str| text.replace("acme/app", "new/r");
+    let now = StateTable::parse_for(&rewritten(&table.render(), moved), 2).expect("a table");
+    assert_eq!(
+        notes(&now),
+        notes(&table)
+            .iter()
+            .map(|note| moved(note))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(now.steps[0].shared, ["rules"]);
+    assert_eq!(now.held_notes(), [] as [String; 0]);
+
+    let cut = damaged(&table, "first.", "fir");
+    let now = StateTable::parse_for(&rewritten(&cut.render(), moved), 2).expect("a table");
+    assert_eq!(now.held_notes(), cut.held_notes());
+    assert_eq!(now.held_notes().len(), 1);
+    assert_eq!(rewritten("of acme/app#8\n", moved), "of new/r#8\n");
+}
+
+#[test]
 fn repeated_passages_move_and_every_note_stays_to_the_byte() {
     let mut table = thirty();
     let before = (notes(&table), table.render());

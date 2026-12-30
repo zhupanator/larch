@@ -160,7 +160,7 @@ pub fn split(args: &SplitArgs) -> Verb {
     let body = read_file(&args.body_file)?;
     let epic = run.epic();
     with_forge(&epic, async |forge, _| {
-        run.table()?.get_mut(&args.step)?;
+        named_step(&run.table()?, &args.step)?;
         let issue = forge
             .create_issue(&args.project, &args.title, &body, &[])
             .await

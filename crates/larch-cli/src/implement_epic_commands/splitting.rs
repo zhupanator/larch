@@ -7,7 +7,7 @@ use super::{
     binding::with_forge,
     checkpoint::marked_by_run,
     finding::{a_child, adopt},
-    read_optional_file,
+    named_step, read_optional_file,
     recording::StateLock,
     room::unfiled,
     write_atomic,
@@ -89,6 +89,7 @@ fn check(run: &Run, dir: &Path, name: &str) -> Result<Checked, String> {
         .collect::<Result<_, _>>()?;
     let rows = split::parse_rows(&read_optional_file(&dir.join(ROWS_FILE))?)?;
     let table = run.table()?;
+    named_step(&table, name)?;
     let plan = split::plan(&table, name, &parts, &read, &rows)?;
     Ok(Checked {
         text,

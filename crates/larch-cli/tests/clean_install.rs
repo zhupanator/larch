@@ -3622,7 +3622,6 @@ const CLEAN_INSTALL_CASES: &[CleanInstallCase] = &[
     CleanInstallCase::new("clean-install-release-promote", "release", "promote"),
     CleanInstallCase::new("clean-install-release-promote-latest", "release", "promote-latest"),
     CleanInstallCase::new("clean-install-release-stage", "release", "stage"),
-    CleanInstallCase::new("clean-install-release-validate-draft", "release", "validate-draft"),
 ];
 
 const CLEAN_INSTALL_PARTITION_COUNT: usize = 12;

@@ -264,14 +264,16 @@ gh release view "v${NEW_VERSION:?}" --repo "$REPO" --json isDraft --jq '.isDraft
   `main` carries.
 - **`could not be read`, `cannot be fetched`, or `cannot compare Latest`**: the
   state is unknown, which is never taken for a missing branch. Fix the cause
-  and re-run Step 6 with the same version, PR, and source commit.
+  and re-run Step 6, with `release finish --resume` and the same version, PR,
+  and source commit.
 
 ## `stable` advanced but the tag is missing or differs
 
 `release stage` pushes the tag before it creates the draft. `release finish`
 takes the tagged commit as `--source-commit`, re-verifies its shape (first
 parent, `origin/main` ancestry, root and projected versions, assets), and
-fast-forwards `stable` to it last. It never reads the tag ref itself. So the
+fast-forwards `stable` to it last. It refuses when the remote tag names another
+commit. So the
 normal flow cannot advance `stable` ahead of a tag push. The state below is
 reachable only by hand: a deleted or moved tag, or a manual `stable` push.
 Detect it before `release finish` and before Step 7:

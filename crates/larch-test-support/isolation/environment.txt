@@ -1,0 +1,80 @@
+# What a test gets. Both runners follow these lines and add nothing of their own:
+# `run-test.sh`, which Cargo starts, and the compiled `run-test` of the shards on
+# GitHub (src/bin/run-test.rs). tests/run_test.rs compares what they do.
+#
+#   own <mode> <folder>  shared by all runs. Made if it isn't there. It must be a
+#                        directory of this user, not a symlink.
+#   new <mode> <folder>  made for this one process. It must not be there yet.
+#   set <name> <value>   given to every test. Without a value it is empty.
+#   drop <pattern>       never passed on, also where a `keep` names it.
+#   keep <pattern>       passed on where it is set.
+#
+# Nothing else of the caller's environment reaches a test. A pattern may hold `*`.
+# In a folder or a value stand
+#   @isolation@  this folder          @homes@    target/test-home of this checkout
+#   @runs@       larch-test-runs-<uid> below TMPDIR or /tmp
+#   @process@    this process's name, `<pid>-<number>`       @pid@  its pid
+#   @path@       the caller's PATH
+#   @cargo@, @rustup@  the caller's CARGO_HOME and RUSTUP_HOME, or their usual places
+
+# The folders that the tests make, one a process, beside other temporary folders
+# and so outside the checkout. They hold many files, and each costs time to
+# delete: so a later run removes them, and nobody waits for that.
+own 700 @runs@
+# The tests of one process share this home, so none may write to it: a test that
+# needs a home makes its own.
+new 500 @homes@/@process@
+
+# What a test asks that must not run without all this.
+set LARCH_TEST_ISOLATED 1
+# Where `RunFolder` of larch-test-support makes the folders of tests.
+set LARCH_TEST_RUN_FOLDER @runs@
+set HOME @homes@/@process@
+# Refusing stand-ins come before any installed vendor CLI.
+set PATH @isolation@/bin:@path@
+# larch names locks and caches in the shared /tmp by the user.
+set USER larch-test-@pid@
+set LOGNAME larch-test-@pid@
+# `git init` and `git clone` copy nothing into a new repository: the template's
+# 16 files, above all samples of hooks, take a third of its processor time.
+set GIT_TEMPLATE_DIR
+# A commit, fetch or merge starts `git maintenance run --auto` after it, for
+# nothing in a repository as small as a test's.
+set GIT_CONFIG_COUNT 1
+set GIT_CONFIG_KEY_0 maintenance.auto
+set GIT_CONFIG_VALUE_0 false
+# All tests share the startup lock of that user, which larch keeps for half a
+# second after each start of Codex or Cursor. The fakes need no such time.
+set LARCH_EXTERNAL_STARTUP_LOCK_DELAY 0
+# One authority that no server has a certificate of; its key is gone. Octocrab
+# loads the system's certificates for each client, which takes long on a Mac,
+# unless this names others.
+set SSL_CERT_FILE @isolation@/no-authority.pem
+# Tests that run Cargo need the toolchain, which rustup finds by the home.
+set CARGO_HOME @cargo@
+set RUSTUP_HOME @rustup@
+
+drop *_TOKEN
+# A Cargo that a test starts uses the runner of .cargo/config.toml.
+drop CARGO_TARGET_*_RUNNER
+drop NEXTEST_DOUBLE_SPAWN
+
+keep CARGO*
+keep RUST*
+keep LLVM_*
+keep NEXTEST*
+keep __*
+keep PROPTEST_*
+keep LC_*
+keep LANG
+keep TZ
+keep TERM
+keep SHELL
+keep TMPDIR
+keep TMP
+keep TEMP
+keep CI
+keep LARCH_COLLECT_GIT
+keep LARCH_FILE_COUNTS
+keep LARCH_UPDATE_RECORDED_GOLDENS
+keep LARCH_WRITE_V2_BRIEFS

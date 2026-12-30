@@ -314,7 +314,10 @@ fn checkout_with_runner() -> (tempfile::TempDir, PathBuf, PathBuf) {
     fs::create_dir_all(checkout.path().join(isolation)).expect("directory");
     fs::create_dir(checkout.path().join("target")).expect("directory");
     let runner = checkout.path().join(isolation).join("run-test.sh");
-    fs::copy(repository().join(isolation).join("run-test.sh"), &runner).expect("runner");
+    for file in ["run-test.sh", "environment.txt"] {
+        let copy = checkout.path().join(isolation).join(file);
+        fs::copy(repository().join(isolation).join(file), copy).expect("runner");
+    }
     let homes = checkout.path().join("target/test-home");
     (checkout, runner, homes)
 }

@@ -282,23 +282,24 @@ fn answered(
     let now = utc_now();
     let dir = loop_dir(run);
     let settle = |answer: Option<&str>, used: &dyn Fn() -> Result<(), String>| {
-        // The entry of an ended step is its acceptance, also in a new loop,
-        // which has no record of the answer.
-        let entered = asked.is_none().then_some(ACCEPT_UNREAD);
-        let Some(answer) = answer.or(entered) else {
-            return Ok(false);
-        };
-        if !says_accept_unread(answer) {
-            return Err(format!(
-                "settle-merged refused: the operator's answer to {reference} is not `{ACCEPT_UNREAD}`: step {name} stays in review; settle {reference} with `waiting-settle` and act on the answer"
-            ));
-        }
-        if let Some(dir) = &dir
-            && withdrawn(dir, row)?
-        {
-            return Err(format!(
-                "settle-merged refused: {reference} was taken back: settle it with `waiting-settle --withdrawn <why>`, and run this again to ask anew"
-            ));
+        // The entry of an ended step is its acceptance: a new loop has no
+        // record of the answer, and an answer given since changes nothing.
+        if asked.is_some() {
+            let Some(answer) = answer else {
+                return Ok(false);
+            };
+            if !says_accept_unread(answer) {
+                return Err(format!(
+                    "settle-merged refused: the operator's answer to {reference} is not `{ACCEPT_UNREAD}`: step {name} stays in review; settle {reference} with `waiting-settle` and act on the answer"
+                ));
+            }
+            if let Some(dir) = &dir
+                && withdrawn(dir, row)?
+            {
+                return Err(format!(
+                    "settle-merged refused: {reference} was taken back: settle it with `waiting-settle --withdrawn <why>`, and run this again to ask anew"
+                ));
+            }
         }
         let lock = StateLock::take(run, name)?;
         let changed = || format!("settle-merged refused: {name} or {reference} changed meanwhile");
@@ -324,7 +325,9 @@ fn answered(
         }
         finish_ask(run, &lock, row)?;
         let has = |step: &str| table.get(step).is_some();
-        let (_, logs) = waiting::settle_recorded(&mut rows, reference, Some(answer), &now, &has)?;
+        // Logged in the same words each time, so that it is logged once.
+        let (_, logs) =
+            waiting::settle_recorded(&mut rows, reference, Some(ACCEPT_UNREAD), &now, &has)?;
         // The step first: a settle cut short finds its entry and writes the
         // rest, the question last.
         run.save_table(&table)?;

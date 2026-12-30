@@ -562,7 +562,7 @@ mod settling_merged_tests {
     fn a_settle_cut_short_is_finished_once() {
         let fixture = Fixture::new(ForgeKind::GitHub);
         lines(fixture.settle());
-        fixture.answer("q1", YES);
+        fixture.answer("q1", "Accept unread!");
         let waiting = fixture.run.waiting().expect("waiting");
         let forge = fixture.looped.world.forge.clone();
         forge.state().denied.insert("post_comment".to_owned());
@@ -574,6 +574,8 @@ mod settling_merged_tests {
         assert!(late.expect_err("ended").contains("already ended s1"));
         // Nor does it go in a new loop, which has no record of the answer.
         fs::remove_file(fixture.looped.dir().join("answered.tsv")).expect("answers");
+        // An answer given to it since changes nothing.
+        fixture.answer("q1", "hold");
         let late = steps::settle_two(&fixture.run, "q1", None, Some("late"), &Pace::fake(0));
         assert!(late.expect_err("ended").contains("already ended s1"));
         forge.state().denied.remove("post_comment");

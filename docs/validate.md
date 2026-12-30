@@ -351,6 +351,9 @@ class the order asked:
 - `REPAIR=1` wins over `ASAP=1`. Mark nothing as urgent on your own judgment: once
   everything is, the classes are worth nothing.
 - What has begun is never broken off for a more urgent request.
+- A validation or a quick run is stopped 15 minutes after its turn began, with all that it
+  started, so that a test that hangs doesn't stop everybody. It fails, and names what still
+  ran. The wait before the turn doesn't count, nor the time in which the Mac sleeps.
 - After 10 minutes of waiting a validation counts as class 4, and after 30 minutes
   a heavy run or measurement does. So no quick run or validation that is asked later
   goes before it. Classes 1 to 3 still can.

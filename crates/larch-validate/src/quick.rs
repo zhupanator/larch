@@ -13,9 +13,9 @@ use crate::checks::{self, BUILT, Places};
 use crate::children;
 use crate::git::Git;
 use crate::host::{Host, Kind, Step};
-use crate::pins::TEST_THREADS;
+use crate::pins::{TEST_THREADS, TURN_LIMIT_S};
 use crate::queue::{Class, QUICK, Queue, Request, Turn, try_lock};
-use crate::run::{End, Failure, Report, Run, Shown, TURN, tell};
+use crate::run::{End, Failure, Report, Run, Shown, TURN, late, tell};
 use crate::sets::{Mark, Tests, left_out};
 use crate::suite::{self, Suite};
 
@@ -289,6 +289,7 @@ pub fn run(
             .map_or(&directory, |one| &one.request.directory),
         logs: directory.clone(),
         memory_limit_kib,
+        limit_s: TURN_LIMIT_S,
         // Some thirty test programs pass in a run, which are in the log of the tests.
         say: &|line| {
             if !is_passed_program(line) {
@@ -373,6 +374,7 @@ pub fn command(
         directory: &place.request.directory,
         logs,
         memory_limit_kib,
+        limit_s: TURN_LIMIT_S,
         say: &|_| (),
         programs: &|_| Err("no step here lists test programs".to_owned().into()),
         places: &Cell::new(0),
@@ -425,6 +427,7 @@ fn wrong(failures: &[Failure], end: Option<End>, left: Option<String>) -> Vec<St
         End::Memory { during, .. } => {
             format!("{during} was stopped to protect the machine, not for a fault of the code")
         }
+        End::Late { during } => late(&during),
         End::Trouble(why) => why,
     }));
     why.extend(left);

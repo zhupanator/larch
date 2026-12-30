@@ -13,11 +13,13 @@ use crate::children;
 use crate::fsevents::{self, Look};
 use crate::git::{Checkout, Git};
 use crate::host::{Host, Step};
-use crate::pins::{DEADLINE_S, EXPECTED_RUN_S, MACHINE_RETRIES, MACHINE_WAIT_S, RESUME_PERCENT};
+use crate::pins::{
+    DEADLINE_S, EXPECTED_RUN_S, MACHINE_RETRIES, MACHINE_WAIT_S, RESUME_PERCENT, TURN_LIMIT_S,
+};
 use crate::publish::closed;
 use crate::queue::{Queue, Request, Turn, write_whole};
 use crate::report;
-use crate::run::{End, Failure, Report, Run, is_its_own, memory_kib};
+use crate::run::{End, Failure, Report, Run, is_its_own, late, memory_kib};
 use crate::sets::{Tests, left_out};
 use crate::suite::{Suite, Unlisted};
 use crate::trees;
@@ -476,6 +478,7 @@ impl Worker<'_> {
             directory: &self.request.directory,
             logs: self.request.path("logs"),
             memory_limit_kib: self.settings.memory_limit_kib,
+            limit_s: TURN_LIMIT_S,
             say: &|line| self.progress(line),
             // Each is kept from the logins, as any other step.
             programs: &|list| {
@@ -511,6 +514,7 @@ impl Worker<'_> {
             Some(End::Cancelled { during }) => {
                 Some(Stop::Failed(format!("cancelled during {during}")))
             }
+            Some(End::Late { during }) => Some(Stop::Failed(late(&during))),
             // A program that can't be started or looked after says nothing
             // of the code.
             Some(End::Trouble(why)) => Some(Stop::Broken(why)),

@@ -481,6 +481,7 @@ impl Worker<'_> {
             programs: &|list| {
                 Suite {
                     root: &self.root,
+                    packages: None,
                     built: &self.request.path(BUILT),
                     threads: self.settings.threads,
                     left_out: &left_out,
@@ -490,7 +491,7 @@ impl Worker<'_> {
                 .map(|program| closed(program).map_err(Unlisted::from))
                 .collect()
             },
-            places: self.settings.threads,
+            places: &Cell::new(self.settings.threads),
             has_turn: &|| Ok(true),
             goes_on: &|running| {
                 self.sign_of_life(&format!("still running: {running}"));

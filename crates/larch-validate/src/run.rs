@@ -7,6 +7,7 @@
 //! A step can stand for test programs. They run side by side as parts of it: a
 //! failed one ends no other, and the step ends with the last of them.
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::Write;
@@ -37,8 +38,8 @@ pub struct Run<'a> {
     pub say: &'a dyn Fn(&str),
     /// The test programs that a step of `Kind::Lists` printed.
     pub programs: &'a dyn Fn(&str) -> Result<Vec<Step>, Unlisted>,
-    /// How many places the test programs share, see `Kind::Tests`.
-    pub places: u32,
+    /// How many places the test programs share, see `Kind::Tests`. `goes_on` can change it.
+    pub places: &'a Cell<u32>,
     /// Asked every few seconds whether to go on, with the names of what runs.
     pub goes_on: &'a dyn Fn(&str) -> bool,
     /// Asked again and again until it says yes, if a step needs `TURN`.
@@ -389,7 +390,7 @@ impl Run<'_> {
             .parts
             .iter_mut()
             .find(|(_, parts)| !parts.waiting.is_empty())?;
-        let fits = |step: &Step| taken == 0 || taken + step.kind.places() <= self.places;
+        let fits = |step: &Step| taken == 0 || taken + step.kind.places() <= self.places.get();
         let at = parts.waiting.iter().position(fits)?;
         Some((*place, parts.waiting.remove(at)))
     }
@@ -711,7 +712,7 @@ mod tests {
             logs: home.path().to_owned(),
             memory_limit_kib: 9,
             programs: &|_| Err(Unlisted::Trouble("no list".to_owned())),
-            places: 16,
+            places: &Cell::new(16),
             say: &|line| {
                 let line = line.split(", see").next().unwrap_or(line);
                 said.borrow_mut()
@@ -916,7 +917,7 @@ mod tests {
                     assert_eq!(list, "the list");
                     Ok(programs.to_vec())
                 },
-                places: 16,
+                places: &Cell::new(16),
                 say: &|line| {
                     let line = line.split(", see").next().unwrap_or(line);
                     let line = format!("{} {line}", self.host.clock.get());
@@ -1074,7 +1075,7 @@ mod tests {
             logs: suite.home.path().to_owned(),
             memory_limit_kib: 9,
             programs: &|_| Ok(Vec::new()),
-            places: 16,
+            places: &Cell::new(16),
             say: &|line| suite.said.borrow_mut().push(line.to_owned()),
             goes_on: &|_| true,
             has_turn: &|| Ok(true),
@@ -1154,7 +1155,7 @@ mod tests {
             logs: home.path().to_owned(),
             memory_limit_kib: 9,
             programs: &|_| Err(Unlisted::Trouble("no list".to_owned())),
-            places: 16,
+            places: &Cell::new(16),
             say: &|_| {},
             goes_on: &|_| true,
             has_turn: &|| Ok(true),
@@ -1204,7 +1205,7 @@ mod tests {
                 logs: home.path().to_owned(),
                 memory_limit_kib: 9,
                 programs: &|_| listed.take().expect("one list"),
-                places: 16,
+                places: &Cell::new(16),
                 say: &|line| assert!(!line.contains(SECRET)),
                 goes_on: &|_| true,
                 has_turn: &|| Ok(true),
@@ -1262,7 +1263,7 @@ mod tests {
             logs: home.to_owned(),
             memory_limit_kib: u64::MAX,
             programs: &|_| Err(Unlisted::Trouble("no list".to_owned())),
-            places: 16,
+            places: &Cell::new(16),
             say: &|_| {},
             goes_on,
             has_turn: &|| Ok(true),

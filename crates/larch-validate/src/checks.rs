@@ -418,8 +418,8 @@ fn instrumented(places: &Places) -> Vec<Step> {
             .after(&["build"])
     };
     let [config, wrapper] = &own_compiler();
-    let mut list = suite::LIST.to_vec();
-    list.extend([config.as_str(), wrapper]);
+    let list = suite::list(None);
+    let list: Vec<&str> = list.iter().map(String::as_str).collect();
     let compile = in_parallel(
         "build",
         root,

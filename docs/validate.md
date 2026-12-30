@@ -10,7 +10,7 @@ larch versions don't know it. The driver is `crates/larch-validate`.
 | Command | What it does |
 |---|---|
 | `make validate-tools` | Installs the pinned tools. Needed once, and again when a pin changes. |
-| `make validate-quick` | For use while working. Runs the linters on the changed files, and at the same time Clippy and the build of the tests of the affected packages. These tests start once they are built, beside Clippy. A failed linter ends the rest. When it passes, its last line says how many unit and integration tests ran. One at a time in a clone. Before it compiles it waits for its [turn](#one-at-a-time). Gives no receipt. |
+| `make validate-quick` | For use while working. Runs the linters on the changed files, and at the same time Clippy and the build of the tests of the affected packages. These tests start once they are built, beside Clippy, their programs [side by side](#side-by-side-in-a-quick-run). A failed linter ends the rest. When it passes, its last line says how many unit and integration tests there were. One at a time in a clone. Before it compiles it waits for its [turn](#one-at-a-time). Gives no receipt. |
 | `make validate` | Starts the full validation of `HEAD` in the background, or joins an equal one, and returns. |
 | `make validate TESTS=all PR=<number>` | The same with all tests, and starts the receipt check of that pull request once the code passed. A failure is told only by `make validate-wait TESTS=all`. With fewer tests it starts no check. |
 | `make validate-wait` | Waits at most 150 s and says `WAIT`, `PASS` or `FAIL`. Call it again on `WAIT`. The first test that fails ends one wait at once: `WAIT ... failed already: <test>`. `UNKNOWN`: the queue, which keeps the last 20 results, has none for this clone any more, and its commit has no receipt of its own. Ask again. `make` ends with 2 then as after `FAIL`, so read the word. |
@@ -129,6 +129,14 @@ which fails with the last of them. Its log names the programs that passed, shows
 the end of each failed one, and closes with the names of the failed tests. The
 whole output of a program is in a log of its own beside it.
 
+### Side by side in a quick run
+
+`make validate-quick` runs the test programs of the affected packages in the same way. Alone it
+has the 16 places. Quick runs that share a turn divide them, but each has at least 8, which is
+what the largest program takes. It says which programs fail, and not which pass: that
+is in `target/validate/quick/tests.log`, and the output of each program is beside it until
+the next run. `make quick RUN='cargo test ...'` stays plain Cargo, one program after another.
+
 The runner's list stays in the worker's memory. It holds only the settings that
 `SETTINGS` in `crates/larch-validate/src/suite.rs` names: paths, names and how to
 build, no login.
@@ -180,9 +188,7 @@ others ran.
 
 `make validate-quick` also runs the slow integration tests of `larch-cli` in a
 changed file, and in one named after a changed command: a change in
-`src/git_commands.rs` runs all of `tests/git.rs` and `tests/git_*.rs`. It gives all
-programs the same names, so it would leave out a test of another program too that
-has the same full name.
+`src/git_commands.rs` runs all of `tests/git.rs` and `tests/git_*.rs`.
 
 ## What covers macOS
 

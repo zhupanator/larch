@@ -819,12 +819,10 @@ esac
         std::thread::scope(|scope| {
             let reader = scope.spawn(|| ended(&step));
             fs::write(&list, program("sm all", true, false) + &end(false)).expect("list");
-            for _ in 0..500 {
-                if started() == line("sm all") {
-                    break;
-                }
+            let early = (0..500).any(|_| {
                 std::thread::sleep(std::time::Duration::from_millis(20));
-            }
+                started() == line("sm all")
+            });
             let repeated = [
                 program("sm all", true, false),
                 program("old", true, true),
@@ -834,6 +832,7 @@ esac
             ];
             fs::write(&list, repeated.concat()).expect("list");
             assert_eq!(reader.join().expect("a reader"), Some(0));
+            assert!(early, "it waited for the end of the build");
         });
         assert_eq!(started(), line("sm all") + &line("*"));
     }

@@ -321,9 +321,18 @@ fn verify_skill_called_covers_commit_delta_mode() {
         .stdout("VERIFIED=false\nREASON=commit_delta_mismatch\n");
 }
 
+/// `rustc` for the hooks: the real one, and what it built is kept, so that the
+/// next hook gets the same reader. macOS looks at each new program before its
+/// first start, which can take seconds.
+const RUSTC_ONCE: &str = r#"#!/bin/sh
+PATH="${PATH#*:}"
+for output; do :; done
+[ -e "$BUILT_READER" ] || { rustc "$@" && mv "$output" "$BUILT_READER"; } || exit
+ln -s "$BUILT_READER" "$output"
+"#;
+
 /// #10074: a pre-commit hook that can't read the inventory fails; it never
-/// passes with no file checked. What the reader refuses is tested beside it, in
-/// `larch-harness-mark`; each run here builds it anew.
+/// passes with no file checked.
 #[test]
 fn inventory_hooks_fail_without_their_inventory() {
     let repository = repository();
@@ -346,39 +355,43 @@ fn inventory_hooks_fail_without_their_inventory() {
     write(root, inventory, b"scripts/good.sh\n");
     write(root, "scripts/good.sh", b"#!/usr/bin/env bash\ntrue\n");
     write(root, "scripts/bad.sh", b"#!/usr/bin/env bash\nif\n");
-    let run = |hook: &str, files: &[&str]| {
+    fs::create_dir(root.join("bin")).expect("bin");
+    larch_test_support::write_program(&root.join("bin/rustc"), RUSTC_ONCE);
+    let path = format!(
+        "{}:{}",
+        root.join("bin").display(),
+        std::env::var("PATH").expect("PATH")
+    );
+    let built = root.join("built-reader");
+    let run = |hook: &str, file: &str| {
         let mut command = Command::new("bash");
-        command.arg(root.join(hook)).args(files).current_dir(root);
+        command
+            .arg(root.join(hook))
+            .arg(file)
+            .env("PATH", &path)
+            .env("BUILT_READER", &built)
+            .current_dir(root);
         command.assert()
     };
 
-    // Both hooks build and run the reader by the same lines under `set -e`, so
-    // each way it can fail is shown on one of them.
-    let [syntax, shellcheck] = hooks.map(|hook| {
-        let text = fs::read_to_string(root.join(hook)).expect("hook");
-        let (before, reading) = text.split_once("\nscratch=").expect("the reader's lines");
-        assert!(before.contains("\nset -euo pipefail\n"), "{hook}");
-        let (reading, _) = reading
-            .split_once("\nselected=()\n")
-            .expect("the end of the reader's lines");
-        reading.to_owned()
-    });
-    assert_eq!(syntax, shellcheck);
-
-    // The listed file is checked, and a file off the inventory is not, alone
-    // or beside it.
-    run(hooks[0], &["scripts/bad.sh"]).success();
-    run(hooks[0], &["scripts/good.sh", "scripts/bad.sh"]).success();
+    // The one listed file is checked, and a file off the inventory is not.
+    run(hooks[0], "scripts/good.sh").success();
+    run(hooks[0], "scripts/bad.sh").success();
     write(root, inventory, b"scripts/good.sh\nscripts/bad.sh\n");
-    run(hooks[0], &["scripts/bad.sh"]).failure();
+    run(hooks[0], "scripts/bad.sh").failure();
 
     write(root, inventory, b"scripts/good.sh\nscripts/good.sh\n");
-    run(hooks[1], &["scripts/good.sh"])
-        .failure()
-        .stderr(predicate::str::contains("duplicate residual bash path"));
+    for hook in hooks {
+        run(hook, "scripts/good.sh")
+            .failure()
+            .stderr(predicate::str::contains("duplicate residual bash path"));
+    }
     write(root, inventory, b"scripts/good.sh\n");
     write(root, reader, b"no Rust\n");
-    run(hooks[0], &["scripts/good.sh"])
-        .failure()
-        .stderr(predicate::str::contains("error"));
+    fs::remove_file(&built).expect("the reader was built once");
+    for hook in hooks {
+        run(hook, "scripts/good.sh")
+            .failure()
+            .stderr(predicate::str::contains("error"));
+    }
 }

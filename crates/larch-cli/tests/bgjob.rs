@@ -2693,12 +2693,12 @@ fn concurrent_reapers_leave_exactly_one_recovery_owner() {
         &sandbox,
         "concurrent-reapers",
         &tmpdir,
-        "60",
+        AMPLE_BUDGET_S,
         std::process::id().try_into().expect("pid"),
         &[
             "/bin/sh",
             "-c",
-            "exec sleep 60",
+            "exec sleep 600",
         ],
     );
     assert!(started_pgid(&stdout, "concurrent-reapers") > 0);

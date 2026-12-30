@@ -329,9 +329,10 @@ fn a_job_whose_registry_is_gone_ends_with_its_daemon() {
         }
         // A child whose file went with the session would end by itself.
         let written = sandbox.root.path().join("written");
-        let script = format!("set -- - '{}'; {NESTED} sleep 600", written.display());
+        let script = format!("shift; {NESTED} sleep 600");
         let began = Instant::now();
         let mut start = start_script(&sandbox, step, &tmpdir, budget_s, own_pid(), &script);
+        start.arg(&written);
         start.env(ENV_TEST_BGJOB_PHASE_BARRIER_DIR, &barriers);
         assert_started(start);
         let entry = read_entry(&registry_row(&sandbox, step)).expect("row");

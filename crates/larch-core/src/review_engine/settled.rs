@@ -210,10 +210,6 @@ impl Record for Settlement {
         self.place.clone()
     }
 
-    fn place(&self) -> &Place {
-        &self.place
-    }
-
     fn check(&self) -> Result<(), String> {
         if !self.claims.names::<super::claims::Inventory>() || self.claims.place != self.place {
             return Err("the settlement answers no inventory of its round".to_owned());

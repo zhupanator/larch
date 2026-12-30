@@ -35,6 +35,12 @@ pub struct PositionsId {
     pub by: Party,
 }
 
+impl AsRef<Place> for PositionsId {
+    fn as_ref(&self) -> &Place {
+        &self.place
+    }
+}
+
 impl fmt::Display for PositionsId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
@@ -133,10 +139,6 @@ impl Record for Positions {
             exchange: self.exchange,
             by: self.by.clone(),
         }
-    }
-
-    fn place(&self) -> &Place {
-        &self.place
     }
 
     fn check(&self) -> Result<(), String> {

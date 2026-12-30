@@ -119,10 +119,6 @@ impl Record for Landing {
         self.place.clone()
     }
 
-    fn place(&self) -> &Place {
-        &self.place
-    }
-
     fn check(&self) -> Result<(), String> {
         check_rounds::<Inventory>(&self.place, &self.claims)?;
         if self.claims.len() != usize::from(self.place.round) {

@@ -18,13 +18,10 @@ pub trait Record: Serialize + DeserializeOwned {
     /// The version of its form. A change that an older reader would misread or
     /// refuse, a new word included, raises it.
     const VERSION: u32;
-    /// What tells it from every other record of its kind.
-    type Id: PartialEq + fmt::Display;
+    /// What tells it from every other record of its kind, and what it is about.
+    type Id: PartialEq + fmt::Display + AsRef<Place>;
 
     fn id(&self) -> Self::Id;
-
-    /// What it is about.
-    fn place(&self) -> &Place;
 
     /// What its form alone cannot say of its parts.
     ///
@@ -156,7 +153,7 @@ fn take<T: Record>(name: &str, text: &str) -> Result<T, Fault> {
 }
 
 fn check<T: Record>(record: &T) -> Result<(), String> {
-    record.place().check()?;
+    record.id().as_ref().check()?;
     record.check()
 }
 
@@ -176,7 +173,7 @@ impl RecordRef {
     pub fn of<T: Record>(record: &T, text: &str) -> Self {
         Self {
             record: T::KIND.to_owned(),
-            place: record.place().clone(),
+            place: record.id().as_ref().clone(),
             digest: Digest::of(text),
         }
     }
@@ -204,7 +201,7 @@ impl RecordRef {
             why: "it is referred to and missing".to_owned(),
         })?;
         let record: T = take(name, text)?;
-        if *record.place() == self.place {
+        if *record.id().as_ref() == self.place {
             Ok(record)
         } else {
             Err(foreign("it is not of the place referred to"))

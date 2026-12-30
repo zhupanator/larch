@@ -41,6 +41,12 @@ pub struct CallId {
     pub attempt: u32,
 }
 
+impl AsRef<Place> for CallId {
+    fn as_ref(&self) -> &Place {
+        &self.place
+    }
+}
+
 impl CallId {
     /// Refuse a part or an attempt 0, and one that stands for itself.
     ///
@@ -79,10 +85,6 @@ impl Record for CallId {
 
     fn id(&self) -> Self {
         self.clone()
-    }
-
-    fn place(&self) -> &Place {
-        &self.place
     }
 
     fn check(&self) -> Result<(), String> {

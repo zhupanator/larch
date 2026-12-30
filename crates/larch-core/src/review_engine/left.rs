@@ -113,10 +113,6 @@ impl Record for Left {
         self.place.clone()
     }
 
-    fn place(&self) -> &Place {
-        &self.place
-    }
-
     fn check(&self) -> Result<(), String> {
         for repair in &self.repairs {
             repair.change.check()?;

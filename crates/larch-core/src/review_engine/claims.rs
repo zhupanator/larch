@@ -196,10 +196,6 @@ impl Record for Inventory {
         self.place.clone()
     }
 
-    fn place(&self) -> &Place {
-        &self.place
-    }
-
     fn check(&self) -> Result<(), String> {
         if self.revisions.is_empty() {
             return Err("the claims are bound to no revision".to_owned());

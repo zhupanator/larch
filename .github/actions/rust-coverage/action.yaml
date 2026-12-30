@@ -312,6 +312,10 @@ runs:
         test -f "$llvm_cov_tmp/cargo-llvm-cov"
         test ! -L "$llvm_cov_tmp/cargo-llvm-cov"
         install -m 0755 "$llvm_cov_tmp/cargo-llvm-cov" "$HOME/.cargo/bin/cargo-llvm-cov"
+    # The first step here that runs `cargo`. A caller may install beside the caches.
+    - uses: ./.github/actions/rust-toolchain
+      with:
+        step: wait
     - name: Verify pinned coverage tools
       id: verify-coverage-tools
       shell: bash

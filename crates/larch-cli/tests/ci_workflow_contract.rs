@@ -2100,9 +2100,20 @@ fn the_toolchain_is_installed_beside_other_steps() {
     );
     let build = read(COVERAGE_BUILD);
     let (_, rest) = build.split_once(start).expect("start");
-    assert!(rest.contains(
-        "step: wait\n      - uses: ./.github/actions/rust-coverage\n"
-    ));
+    let (rest, _) = rest
+        .split_once("      - uses: ./.github/actions/rust-coverage\n")
+        .expect("coverage action");
+    // The action restores its caches meanwhile, and waits before it runs `cargo`.
+    let action = read(".github/actions/rust-coverage/action.yaml");
+    let (before, _) = action
+        .split_once("    - uses: ./.github/actions/rust-toolchain\n      with:\n        step: wait\n    - name: Verify pinned coverage tools\n")
+        .expect("wait before the first use");
+    for line in rest.lines().chain(before.lines()).map(str::trim_start) {
+        let runs = ["cargo ", "rustc ", "rustup "]
+            .iter()
+            .any(|tool| line.starts_with(tool) || line.contains(&format!("$({tool}")));
+        assert!(!runs, "{line}");
+    }
 
     // The background install fails, and the step that waits makes a second one.
     let folder = tempfile::tempdir().expect("folder");

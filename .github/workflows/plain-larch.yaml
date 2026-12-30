@@ -66,15 +66,6 @@ jobs:
           path: ${{ runner.temp }}/larch
           if-no-files-found: error
           retention-days: 1
-      # The signing workflow builds it so. All else here builds larch-adapters with
-      # every feature, so a fault would first show in a release.
-      - name: Build the release's checking program without the object stores and run it
-        run: |
-          set -euo pipefail
-          cargo build --locked --package larch-adapters --no-default-features --bin larch-release-check
-          version="$(jq -r .version .claude-plugin/plugin.json)"
-          target/debug/larch-release-check release asset-candidate --repo-root . \
-            --tag "v$version" --source-commit "$GITHUB_SHA" --verify-checkout
 
   checks:
     name: ${{ matrix.part }}
@@ -127,9 +118,11 @@ jobs:
         if: ${{ !cancelled() && steps.larch.outcome == 'success' && matrix.part == 'generated' }}
         run: scripts/larch.sh checks contains-pins --every-pin
 
-  # The one harness that needs a build with Cargo, of larch-lint's tests. They need
-  # no `larch`, so they don't wait for `build`.
+  # The one harness that needs a build with Cargo, of larch-lint's tests, and the
+  # release's checking program. Neither needs `larch`, so they don't wait for `build`,
+  # and `checks` doesn't wait for them.
   prompt-text:
+    name: prompt-text and release-check
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     # This profile matches the published dependencies.
@@ -162,6 +155,16 @@ jobs:
           fallback-key: ${{ steps.main-cache-keys.outputs.rust-lint-deps-fallback }}
       - name: Run the harness of prompts and documents
         run: make test-prompt-text
+      # The signing workflow builds it so. All else here builds larch-adapters with
+      # every feature, so a fault would first show in a release.
+      - name: Build the release's checking program without the object stores and run it
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          cargo build --locked --package larch-adapters --no-default-features --bin larch-release-check
+          version="$(jq -r .version .claude-plugin/plugin.json)"
+          target/debug/larch-release-check release asset-candidate --repo-root . \
+            --tag "v$version" --source-commit "$GITHUB_SHA" --verify-checkout
 
   # The same job as in after-merge.yaml. Here main-cache-keys gives no fallback.
   rust-lint:

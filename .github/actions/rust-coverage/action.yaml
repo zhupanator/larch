@@ -150,7 +150,7 @@ runs:
           printf 'COVERAGE_TARGET_CACHE_RESTORE_STARTED=0\n' >> "$GITHUB_ENV"
         fi
     # Keep coverage compiler dependencies separate from Cargo inputs and the
-    # two tool binaries. The fallback prefix is set only for pull requests. It
+    # two tool binaries. main-cache-keys says when the fallback is set. It
     # keeps the toolchain and profile identity, and Cargo's fingerprints decide
     # which restored dependencies still match this checkout.
     - name: Restore coverage dependencies

@@ -1093,6 +1093,38 @@ fn a_crate_keeps_its_identity_when_only_its_version_changes() {
         });
         assert_ne!(named[0], named[1]);
     }
+    // rustc hears of one folder and one name for both versions, and Cargo finds the
+    // files of each under its own, the library's before the compiler ends.
+    let writes = "#!/bin/bash\nset -e; printf '%s\\n' \"$@\"; own=\"${7#extra-filename=}\"\n\
+        for file in liblarch_core@.rmeta liblarch_core@.rlib larch_core@ larch_core@.d; do\n\
+        printf '%s' \"$VERSION\" > \"$9/${file/@/$own}\"\n\
+        test \"$(cat \"$9/${file/@/-$VERSION}\")\" = \"$VERSION\"\ndone\n";
+    larch_test_support::write_program(&bin.join("writes"), writes);
+    let folder = |hash: &str| root.join("deps/larch-core").join(hash).join("out");
+    let told = [old, new].map(|hash| {
+        fs::create_dir_all(folder(hash)).expect("folder");
+        let output = isolated("bash", root)
+            .arg(root.join("build1"))
+            .arg(bin.join("writes"))
+            .args(["--crate-name", "larch_core", "--test", "-C"])
+            .args([&format!("metadata={hash}"), "-C"])
+            .args([&format!("extra-filename=-{hash}"), "--out-dir"])
+            .arg(folder(hash))
+            .env("PATH", format!("{}:{}", bin.display(), std::env::var("PATH").expect("PATH")))
+            .env("VERSION", hash)
+            .output()
+            .expect("run the wrapper");
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).expect("text")
+    });
+    assert_eq!(told[0], told[1]);
+    assert!(!told[0].contains(old), "{}", told[0]);
+    for hash in [old, new] {
+        for (before, after) in [("lib", ".rmeta"), ("lib", ".rlib"), ("", ""), ("", ".d")] {
+            let file = folder(hash).join(format!("{before}larch_core-{hash}{after}"));
+            assert_eq!(fs::read_to_string(file).expect("Cargo's name"), hash);
+        }
+    }
     // A build that neither saves nor reads a state compiles as Cargo says, and so do
     // the crates that Clippy doesn't check.
     for (wrapper, incremental, program) in [
@@ -1500,6 +1532,7 @@ fn cache_keys(event: &str, version_line: &str, serde: &str) -> (Vec<String>, Vec
         "AGENT_LINT_VERSION",
         "AGNIX_VERSION",
         "CARGO_INPUTS_HASH",
+        "CODEQL_HASH",
         "GITLEAKS_BINARY_SHA256",
         "GITLEAKS_VERSION",
         "PIP_AGENT_LINTERS_HASH",
@@ -2309,7 +2342,7 @@ fn the_after_merge_checks_leave_nothing_out() {
     let lint = section(&workflow, "\n  rust-lint:");
     assert!(lint.ends_with(concat!(
         "      - name: Check Rust formatting and run Clippy with warnings denied\n",
-        "        if: ${{ !cancelled() }}\n",
+        "        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}\n",
         "        uses: ./.github/actions/rust-clippy\n",
     )));
     assert!(!lint.contains("compile-state") && !lint.contains("continue-on-error"));
@@ -2355,9 +2388,22 @@ fn the_after_merge_checks_leave_nothing_out() {
             continue;
         }
         let steps = job.split("\n      - ").skip(1).collect::<Vec<_>>();
+        // This one installs it beside the restores, which don't call it.
+        let (installed, beside): (&str, &[&str]) = if id == "rust-lint" {
+            (
+                "id: toolchain\n        if: ${{ !cancelled() }}\n        uses: ./.github/actions/rust-toolchain\n        with:\n          step: wait\n",
+                &[
+                    "uses: ./.github/actions/rust-toolchain\n        with:\n          step: start",
+                    "name: Restore Cargo inputs\n        uses: actions/cache/restore@",
+                    "name: Restore Rust lint dependencies\n        uses: ./.github/actions/restore-rust-lint-deps\n",
+                ],
+            )
+        } else {
+            ("name: Install pinned Rust toolchain\n", &[])
+        };
         let install = steps
             .iter()
-            .position(|step| step.starts_with("name: Install pinned Rust toolchain\n"))
+            .position(|step| step.starts_with(installed))
             .unwrap_or_else(|| panic!("{id} installs no toolchain"));
         for step in &steps[..install] {
             assert!(
@@ -2367,6 +2413,7 @@ fn the_after_merge_checks_leave_nothing_out() {
                     "name: Start Rust coverage job timing\n"
                 ]
                 .iter()
+                .chain(beside)
                 .any(|start| step.starts_with(start)),
                 "{id} runs this before it installs the toolchain: {step}"
             );
@@ -2835,19 +2882,41 @@ fn main_from_nothing_checks_the_plain_larch_too() {
             "            --tag \"v$version\" --source-commit \"$GITHUB_SHA\" --verify-checkout\n",
         ],
     );
-    // `build` installs Rust beside the restores, which may not call it.
-    let toolchain = "- uses: ./.github/actions/rust-toolchain\n        with:\n          step: ";
-    let build = section(&plain, "\n  build:");
-    let (setup, _) = build
-        .split_once(&format!("{toolchain}wait\n      - name: Build larch\n"))
-        .expect("wait");
-    let (_, beside) = setup
-        .split_once(&format!("{toolchain}start\n"))
-        .expect("start");
-    assert!(!beside.contains(" run: "), "{beside}");
+    // A comment could hide what follows it.
+    let job = |path: &str, id: &str| {
+        let text = read(path);
+        let text = text
+            .lines()
+            .filter(|line| !line.trim_start().starts_with('#'))
+            .collect::<Vec<_>>()
+            .join("\n");
+        section(&text, &format!("\n  {id}:")).trim_end().to_owned()
+    };
+    // These install Rust beside the restores, which may not call it. Where a check
+    // runs after a failed step too, the wait does so, and the check needs its success.
+    let toolchain = "uses: ./.github/actions/rust-toolchain\n        with:\n          step: ";
+    let always = "      - id: toolchain\n        if: ${{ !cancelled() }}\n        ";
+    for (id, wait, first) in [
+        ("build", "      - ", "Build larch"),
+        ("prompt-text", always, "Run the harness of prompts and documents"),
+        (
+            "rust-lint",
+            always,
+            "Check Rust formatting and run Clippy with warnings denied",
+        ),
+    ] {
+        let steps = job(PLAIN_LARCH, id);
+        let (setup, _) = steps
+            .split_once(&format!("{wait}{toolchain}wait\n      - name: {first}\n"))
+            .unwrap_or_else(|| panic!("{id} doesn't wait"));
+        let (_, beside) = setup
+            .split_once(&format!("      - {toolchain}start\n"))
+            .unwrap_or_else(|| panic!("{id} doesn't start"));
+        assert!(!beside.contains(" run: "), "{beside}");
+    }
     let generated = "        if: ${{ !cancelled() && steps.larch.outcome == 'success' && matrix.part == 'generated' }}\n";
     assert_eq!(plain.matches(generated).count(), 2);
-    assert_eq!(plain.matches(" if:").count(), 5);
+    assert_eq!(plain.matches(" if:").count(), 7);
     assert_eq!(plain.matches("          name: plain-larch\n").count(), 2);
     for word in [
         "continue-on-error",
@@ -2864,19 +2933,9 @@ fn main_from_nothing_checks_the_plain_larch_too() {
     );
 
     // Clippy runs as in `CI`, but main-cache-keys gives it no fallback here.
-    // A comment could hide what follows it.
-    let text = |path: &str| {
-        let text = read(path);
-        let text = text
-            .lines()
-            .filter(|line| !line.trim_start().starts_with('#'))
-            .collect::<Vec<_>>()
-            .join("\n");
-        section(&text, "\n  rust-lint:").trim_end().to_owned()
-    };
-    let clippy = text(PLAIN_LARCH);
+    let clippy = job(PLAIN_LARCH, "rust-lint");
     assert!(clippy.ends_with("\n        uses: ./.github/actions/rust-clippy"));
-    assert_eq!(text(AFTER_MERGE), clippy);
+    assert_eq!(job(AFTER_MERGE, "rust-lint"), clippy);
 
     // It runs the harness that the call above leaves out. After a failure of that the
     // release's checking program runs all the same, and `checks` waits for neither.
@@ -2889,7 +2948,7 @@ fn main_from_nothing_checks_the_plain_larch_too() {
       # The signing workflow builds it so. All else here builds larch-adapters with
       # every feature, so a fault would first show in a release.
       - name: Build the release's checking program without the object stores and run it
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         run: |
           set -euo pipefail
           cargo build --locked --package larch-adapters --no-default-features --bin larch-release-check
@@ -3118,6 +3177,27 @@ fn codeql_scans_each_merge_and_no_pull_request() {
          cancel-in-progress: false\n\npermissions:\n  contents: read\n"
     ));
     let (analyze, findings) = jobs.split_once("\n  findings:\n").expect("two jobs");
+    let (analyze, checks) = analyze
+        .split_once("      - name: Refuse a Rust scan that misses code\n")
+        .expect("the check of the Rust scan");
+    assert!(checks.starts_with("        if: matrix.language == 'rust'\n"));
+    // Only a good scan of main saves the cache, under the exact key.
+    let save = "      - name: Save the dependencies of the Rust scan
+        if: github.ref == 'refs/heads/main' && matrix.language == 'rust' && \
+                steps.rust-deps.outputs.cache-hit != 'true'
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            /tmp/codeql-target
+          key: ${{ steps.main-cache-keys.outputs.codeql-rust-deps }}
+";
+    let (checks, rest) = checks
+        .split_once(save)
+        .expect("the save, after all checks");
+    assert!(rest.trim_start().starts_with("# A scan with findings is green"));
+    assert!(!checks.contains("uses: ") && !checks.contains("continue-on-error"));
+    assert_eq!(checks.matches("        if: ").count(), 1);
     // The whole job, so that no setting of the scan changes unseen.
     let lines: Vec<_> = analyze
         .lines()
@@ -3125,6 +3205,7 @@ fn codeql_scans_each_merge_and_no_pull_request() {
         .filter(|line| !line.is_empty() && !line.starts_with('#'))
         .collect();
     let codeql = "536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7";
+    let cache = "caa296126883cff596d87d8935842f9db880ef25 # v5.1.0";
     assert_eq!(
         lines,
         [
@@ -3139,17 +3220,39 @@ fn codeql_scans_each_merge_and_no_pull_request() {
             "fail-fast: false",
             "matrix:",
             "language: [actions, c-cpp, rust]",
+            "env:",
+            "CODEQL_EXTRACTOR_RUST_OPTION_CARGO_CFG_OVERRIDES: \"-test\"",
+            "CODEQL_EXTRACTOR_RUST_OPTION_CARGO_FEATURES: default",
+            "CODEQL_EXTRACTOR_RUST_OPTION_CARGO_TARGET_DIR: /tmp/codeql-target",
             "steps:",
             "- uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1",
             "with:",
             "persist-credentials: false",
+            "- id: main-cache-keys",
+            "if: matrix.language == 'rust'",
+            "uses: ./.github/actions/main-cache-keys",
+            "- id: rust-deps",
+            "if: matrix.language == 'rust'",
+            &format!("uses: actions/cache/restore@{cache}"),
+            "with:",
+            "path: |",
+            "~/.cargo/registry",
+            "/tmp/codeql-target",
+            "key: ${{ steps.main-cache-keys.outputs.codeql-rust-deps }}",
+            "- name: Discard a partial restore",
+            "if: matrix.language == 'rust' && steps.rust-deps.outputs.cache-hit != 'true'",
+            "run: rm -rf ~/.cargo/registry /tmp/codeql-target",
             &format!("- uses: github/codeql-action/init@{codeql}"),
             "with:",
             "languages: ${{ matrix.language }}",
             "build-mode: none",
+            "tools: linked",
+            "config-file: ${{ matrix.language == 'rust' && './.github/codeql/rust.yml' || '' }}",
             &format!("- uses: github/codeql-action/analyze@{codeql}"),
+            "id: scan",
             "with:",
             "category: /language:${{ matrix.language }}",
+            "upload-database: ${{ matrix.language != 'rust' }}",
         ]
     );
     assert!(findings.starts_with(
@@ -3159,8 +3262,123 @@ fn codeql_scans_each_merge_and_no_pull_request() {
     assert!(!findings.contains("uses: ") && !findings.contains("continue-on-error"));
 }
 
+/// The Rust scan fails if the extractor left out a file, or could read many of them
+/// only in part.
+#[test]
+fn a_rust_scan_that_misses_code_fails() {
+    let checked = |archive: &str, extraction: &str| {
+        let directory = tempfile::tempdir().expect("directory");
+        let root = directory.path();
+        for path in [
+            "crates/one/src/lib.rs",
+            "crates/one/src/tests.rs",
+            "crates/one/src/two/tests/three.rs",
+            "crates/one/src/two/four_tests.rs",
+            "crates/one/tests/two.rs",
+            ".github/codeql/rust.yml",
+            "database/log/database-trace-command-1.log",
+        ] {
+            fs::create_dir_all(root.join(path).parent().expect("folder")).expect("folder");
+            fs::write(root.join(path), "").expect("file");
+        }
+        fs::write(
+            root.join(".github/codeql/rust.yml"),
+            read(".github/codeql/rust.yml"),
+        )
+        .expect("configuration");
+        fs::write(
+            root.join("database/log/database-trace-command-1.log"),
+            extraction,
+        )
+        .expect("log");
+        fs::write(root.join("archive.txt"), archive).expect("archive");
+        larch_test_support::write_program(
+            &root.join("unzip"),
+            "#!/bin/bash\n[ \"$*\" = '-Z1 database/src.zip' ] && cat archive.txt\n",
+        );
+        let path = std::env::var_os("PATH").expect("PATH");
+        let paths = std::iter::once(root.to_owned()).chain(std::env::split_paths(&path));
+        let script = step_script(CODEQL, "Refuse a Rust scan that misses code");
+        let output = isolated("bash", root)
+            .args(["-c", &script])
+            .env("PATH", std::env::join_paths(paths).expect("PATH"))
+            .env("RUNNER_TEMP", root)
+            .env("GITHUB_WORKSPACE", "/work/larch")
+            .env("DATABASE", "database")
+            .output()
+            .expect("check");
+        assert_eq!(String::from_utf8_lossy(&output.stderr), "");
+        output.status.success()
+    };
+    let whole = "work/larch/crates/one/src/lib.rs\nwork/registry/other.rs\n";
+    let log = |warnings: usize, modules: usize| {
+        "WARN x.rs:1:1: macro expansion failed for 'y'\n".repeat(warnings)
+            + &"INFO x.rs:1:1: semantic analyzer unavailable (not included)\n".repeat(modules)
+            + "INFO total duration: 2min\n"
+    };
+    assert!(checked(whole, &log(0, 0)));
+    assert!(checked(whole, &log(10, 40)));
+    assert!(!checked("work/registry/other.rs\n", &log(0, 0)));
+    assert!(!checked("", &log(0, 0)));
+    assert!(!checked(whole, &log(11, 0)));
+    assert!(!checked(whole, &log(0, 41)));
+    let unparsed = "WARN x.rs:1:1: expected an item\n".repeat(11);
+    assert!(!checked(whole, &(unparsed + &log(0, 0))));
+    for lost in [
+        "ERROR Failed to write trap file for: x.rs: y\n",
+        "WARN unable to archive x.rs: y\n",
+    ] {
+        assert!(!checked(whole, &(lost.to_owned() + &log(0, 0))), "{lost}");
+    }
+    assert!(!checked(whole, ""), "a log without the extractor's own end");
+}
+
+/// A scan is red until GitHub has taken its results in, since `findings` would else
+/// read the alerts of an earlier one.
+#[test]
+fn a_scan_whose_results_github_did_not_take_in_fails() {
+    // `answers` are the statuses that GitHub gives, one after the other.
+    let taken_in = |sarif: &str, answers: &[&str]| {
+        let directory = tempfile::tempdir().expect("directory");
+        let root = directory.path();
+        fs::write(root.join("answers"), answers.join("\n") + "\n").expect("answers");
+        larch_test_support::write_program(
+            &root.join("gh"),
+            "#!/bin/bash\n\
+             [ \"$*\" = 'api repos/o/r/code-scanning/sarifs/id --jq .processing_status' ] || exit 9\n\
+             echo 'secret: from gh' >&2\n\
+             read -r answer < answers\n\
+             sed 1d answers > left && mv left answers\n\
+             [ -n \"$answer\" ] && echo \"$answer\"\n",
+        );
+        larch_test_support::write_program(&root.join("sleep"), "#!/bin/bash\n");
+        let path = std::env::var_os("PATH").expect("PATH");
+        let paths = std::iter::once(root.to_owned()).chain(std::env::split_paths(&path));
+        let script = step_script(CODEQL, "Refuse results that GitHub didn't take in");
+        let output = isolated("bash", root)
+            .args(["-c", &script])
+            .env("PATH", std::env::join_paths(paths).expect("PATH"))
+            .env("GITHUB_REPOSITORY", "o/r")
+            .env("SARIF", sarif)
+            .output()
+            .expect("wait");
+        assert_eq!(String::from_utf8_lossy(&output.stderr), "");
+        let text = String::from_utf8(output.stdout).expect("UTF-8");
+        assert!(!text.contains("secret"), "{text}");
+        assert_eq!(text.is_empty(), output.status.success());
+        output.status.success()
+    };
+    assert!(taken_in("id", &["complete"]));
+    assert!(taken_in("id", &["pending", "", "complete"]), "slow, and once unread");
+    assert!(!taken_in("id", &["failed", "complete"]));
+    assert!(!taken_in("id", &["pending"; 11]));
+    assert!(!taken_in("id", &[]), "no answer");
+    assert!(!taken_in("", &["complete"]), "nothing was handed in");
+}
+
 /// A new alert outside the tests turns the run red, and so does an answer that can't
-/// be read. The public log says no more of an alert than its number.
+/// be read. The public log says no more of an alert than its number, and whether it is in
+/// test code.
 #[test]
 fn a_new_code_scanning_alert_turns_main_red() {
     let findings = |pages: &str, status: u8| {
@@ -3182,8 +3400,6 @@ fn a_new_code_scanning_alert_turns_main_red() {
             .args(["-c", &script])
             .env("PATH", std::env::join_paths(paths).expect("PATH"))
             .env("RUNNER_TEMP", root)
-            .env("KNOWN_ALERTS", "5 27")
-            .env("LAST_OLD_ALERT", "28")
             .env("GITHUB_REPOSITORY", "o/r")
             .env("GITHUB_SERVER_URL", "https://github.com")
             .output()
@@ -3209,37 +3425,36 @@ fn a_new_code_scanning_alert_turns_main_red() {
     };
 
     assert_eq!(findings("[]", 0), (true, summary(0, 0)));
-    let known = page(&[
-        alert("5", "[]"),
-        alert("27", r#"["generated"]"#),
-        alert("28", r#"["test"]"#),
-    ]);
-    assert_eq!(findings(&known, 0), (true, summary(3, 0)));
-    let in_test = format!("{known}{}", page(&[alert("29", r#"["test"]"#)]));
-    let warned = line("warning", 29, " in test code") + &summary(4, 0);
-    assert_eq!(findings(&in_test, 0), (true, warned));
-    // On the second page, and older than the newest known one.
-    let new = format!("{known}{}", page(&[alert("7", "[]")]));
-    let refused = line("error", 7, "") + &summary(4, 1);
-    assert_eq!(findings(&new, 0), (false, refused));
+    let in_test = page(&[alert("28", r#"["test"]"#)]);
+    let warned = line("warning", 28, " in test code");
+    assert_eq!(
+        findings(&in_test, 0),
+        (true, warned.clone() + &summary(1, 0))
+    );
+    // On the second page.
+    for classes in ["[]", r#"["generated"]"#] {
+        let new = format!("{in_test}{}", page(&[alert("7", classes)]));
+        let refused = warned.clone() + &line("error", 7, "") + &summary(2, 1);
+        assert_eq!(findings(&new, 0), (false, refused));
+    }
 
     let unread = (
         false,
         "::error::the open alerts could not be read\n".to_owned(),
     );
-    for answer in ["[]", &known] {
+    for answer in ["[]", &in_test] {
         assert_eq!(findings(answer, 1), unread, "a failed request");
     }
     for answer in [
         String::new(),
         "{}".to_owned(),
         "secret".to_owned(),
-        format!("{known}{{}}"),
+        format!("{in_test}{{}}"),
         page(&[alert(r#""secret""#, "[]")]),
         page(&[alert("1.5", "[]")]),
         page(&[alert("-7", "[]")]),
         page(&[alert("9223372036854775808", r#"["test"]"#)]),
-        format!("{known}{known}"),
+        format!("{in_test}{in_test}"),
         page(&[alert("29", r#""not-a-test""#)]),
         page(&[alert("29", "null")]),
         page(&[alert("29", "[1]")]),

@@ -78,7 +78,7 @@ crate-local tests where the dependency graph permits it.
   host lacks a feature. Never turn a capability skip into an unreported early
   return.
 - `RunLogTree::builder` creates isolated run-log staging, cache, pending, and
-  object-store doubles. `RunLogFixture` names the historical and durability
+  object-store folders. `RunLogFixture` names the historical and durability
   corpora used by reporting parity tests.
 - `DesignSession::builder` creates isolated design sessions with env files,
   plan wire, clarify/pause bodies, and design run-log staging.
@@ -156,6 +156,16 @@ It injects direct process creation, arbitrary Git arguments, `gix` bypasses,
 duplicate owners, a new CLI exception, non-atomic command state, and inventory
 drift. The adapter and CLI suites supply the SHA-1/SHA-256, case, path, filter,
 hook, credential, worktree, interruption, recovery, and `git fsck` fixtures.
+
+## Files for a lint rule
+
+An integration test of `larch-lint` that asks what a rule says uses
+`TempRepo::new()`: a folder without a repository, whose files the helper lists
+where the lint would ask Git. It lists every file and knows no `.gitignore`. A test
+that asks which files Git tracks, ignores or has in its index, what the lint does
+with a tracked symlink, or which folder is the root uses `TempRepo::with_git()`. In
+any other folder, such as one that is no repository, the lint asks the real Git.
+`the_plain_listing_is_that_of_git` holds the two together.
 
 ## Prepared git repositories
 
@@ -339,8 +349,8 @@ in process:
 
 `larch-test-support` owns offline run-log corpora for the #7683 reporting
 migration. `RunLogTree::builder` creates an isolated temporary root with
-staging (`larch-logs/<skill>/<run-id>/`), cache, pending-publication, and a
-local object-store double. Named `RunLogFixture` values cover absent, partial,
+staging (`larch-logs/<skill>/<run-id>/`), cache, pending-publication, and
+object-store folders. Named `RunLogFixture` values cover absent, partial,
 corrupt, checkpoint, interrupted, committed, archive-pending, batch-corpus,
 token/timing/progress, credential-bearing transcript, and historical shapes
 the tolerant reader still accepts: manifest v1, lifecycle schema v1, and the
@@ -350,14 +360,10 @@ legacy panel-prompt-sizes TSV header.
 tree: relative paths, modes, byte content or digests, ordering, durability
 markers, and the supplied `ExecutionSnapshot`. Capture replaces the temporary
 root with `<ROOT>` and redacts credential-bearing lines and URL userinfo.
-`ReportSnapshot::capture` records exact machine fields from JSON reports plus
-normalized prose from final-summary, final-report, and run-statistics files,
-including RFC3339 timestamp substitution.
 
-Use `ReportingParityOracle` to compare two run-log or report snapshots and
+Use `ReportingParityOracle` to compare two run-log snapshots and
 report only differing channels. Prefer typed snapshot equality in tests; use
-`render` only for checked-in review artifacts (`larch-run-log-snapshot-v1`,
-`larch-report-snapshot-v1`). Snapshot reviews must explain every changed
+`render` only for checked-in review artifacts (`larch-run-log-snapshot-v1`). Snapshot reviews must explain every changed
 semantic field. Test success, injected failure, interruption, and corruption
 separately so those states stay distinguishable.
 
@@ -382,10 +388,7 @@ own inputs. Update both files together for an intentional pricing-contract
 change, and review every changed number. `flags.json` records the closed
 count-flag set so the Rust grammar cannot drift wider or narrower.
 
-`LocalObjectStore` is a filesystem double for the documented object-store
-operations (`preflight_prefix`, `list`, `upload_create`, `metadata`,
-`download`). It stays offline, rejects unsafe keys, and never contacts a
-network endpoint. Fixture code must not call `set_current_dir`, `set_var`, or
+Fixture code must not call `set_current_dir`, `set_var`, or
 `remove_var`.
 
 ## Issue fixtures and parity
@@ -399,10 +402,8 @@ edges, OOS manifests, tracking records, and epic proposals.
 `IssueGraphSnapshot::capture` records bounded, stable issue semantics:
 numbers, titles, bodies, states, labels, comments, and both edge sets. It
 redacts credentials and replaces owned roots and repository slugs with stable
-markers. `IssueStdoutSnapshot::capture` preserves ordered `KEY=value` fields
-while separately normalizing prose; both channels receive the same identity
-normalization and credential redaction. Use `IssueParityOracle` to compare
-either kind of snapshot and report only changed channels. Test absent, partial,
+markers. Use `IssueParityOracle` to compare
+two snapshots and report only changed channels. Test absent, partial,
 conflicting, committed, failure, and interruption shapes independently. Review
 every changed semantic field before accepting a parity result.
 
@@ -429,20 +430,10 @@ envs, issue bodies carrying plan blocks, named blocks, clarify threads, and
 pause pointers per `docs/issue-anchored-plan.md`, plan-grammar documents, and
 design run-log staging trees under `larch-logs/design/<run-id>/`.
 
-`DesignSessionSnapshot::capture` records bounded, stable session semantics:
-state, ppid, issue number, repository slug, run id, and redacted file entries.
-It replaces owned roots, design tmpdirs, repository slugs, run ids, and issue
-numbers with stable markers, and redacts credential-bearing lines and GitHub
-tokens. `DesignStdoutSnapshot::capture` preserves ordered `KEY=value` fields
-while separately normalizing prose. Use `DesignParityOracle` to compare either
-kind of snapshot and report only changed channels. Review every changed
-semantic field before accepting a parity result.
-
-`DesignGithubScenario` builds recorded `IssueServiceExchange` queues for the
-design clarify round-trip, pause save/load path, and label mutation-conflict
-retry. It starts the existing loopback `IssueServiceStub`; it is not a second
-GitHub client and never contacts a non-loopback address. Always finish the stub
-so unconsumed exchanges fail the test. Fixture code must not call
+`DesignStdoutSnapshot::capture` preserves ordered `KEY=value` fields
+while separately normalizing prose. It replaces owned roots, design tmpdirs,
+repository slugs, run ids, and issue numbers with stable markers, and redacts
+credential-bearing lines and GitHub tokens. Fixture code must not call
 `set_current_dir`, `set_var`, or `remove_var`.
 
 `larch_core::design` owns the plan-grammar and plan-quality analysis core

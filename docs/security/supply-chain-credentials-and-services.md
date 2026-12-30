@@ -82,6 +82,13 @@ also binds target triple, coverage tool, compiler-profile values, feature mode,
 linker choice, Cargo configuration, and schema. Any bound above 2 GiB needs
 explicit PR evidence that transfer cost remains net-positive.
 
+The Rust scan of CodeQL has a cache of its own, `codeql-rust-deps`: the Cargo registry,
+and the macros and build scripts of the dependencies, which the extractor compiles its
+own way. `.github/workflows/codeql.yaml` runs only for a push to `main`; it restores
+the exact key, and saves it after a complete Rust scan that missed it. The key also binds
+that workflow, and with it the CodeQL version. That job alone
+both uses a cache and may write to code scanning.
+
 The lint and coverage dependency keys end with a digest of the Cargo manifests,
 lockfile, and configuration. The digest leaves out the workspace version, so a
 release publishes no new cache. A dependency update does change it, so pull
@@ -267,15 +274,27 @@ cancels a running scan. Of several waiting ones only the newest is kept. A commi
 that is passed over so gets no scan of its own, but the next one scans the whole
 tree with its changes. Only the scanning jobs hold `security-events: write`, to
 hand in their results. A finding therefore shows after the merge, not before it.
-The job `findings` fails, and with it the run, while an alert is open that is
-neither in test code nor in the workflow's list of older alerts. Fix the code, or
-dismiss the alert with its reason; then the next run is green, or this one when
-`findings` runs again. A new alert in test code is a warning of the run; one that
-is older than the workflow is not named, also when it opens again. The log is
-public and the alerts are not, so it gives their numbers only. `/implement-epic`
-reads this run in its `post-merge` check. `larch red-main enter` files an issue
-with the numbers of new alerts. `larch ci main-health` doesn't read it, so no merge
-waits for it.
+A scan fails until GitHub has taken its results in. The job `findings` then
+fails, and with it the run, while an alert is open that is not in test code. Fix
+the code, or dismiss the alert with its reason; then the next run is green, or
+this one when `findings` runs again. An alert that CodeQL places in test code is a
+warning of the run. The log is public and the alerts are not, so it gives only
+their numbers, and whether they are in test code. `/implement-epic` reads this run
+in its `post-merge` check. `larch red-main enter` files an issue with the numbers
+of new alerts. `larch ci main-health` doesn't read it, so no merge waits for it.
+
+Of the Rust code it scans what larch ships: `.github/codeql/rust.yml` leaves out
+the `tests` folders, the files of test modules and the crate `larch-test-support`,
+and the extractor runs without `cfg(test)`. Test code never runs at a user. A few
+test files whose names don't show it stay in the scan. A contract test fails if
+the list leaves out a file that ships. The scan fails if the extractor missed a
+file or reported an error, or if it could read many files or macros only in part.
+It reads the code as a Linux build with the default features and `test-support`.
+So it doesn't see code for macOS alone, nor the three places in `larch-adapters`
+that are compiled only without `test-support`. Some queries that only count, for
+the makers of CodeQL, are left out too, so the status page of code scanning shows
+no line counts for Rust. GitHub gets no copy of the Rust database, which larch
+doesn't use. All security queries of the suite run.
 
 Three jobs of each run build the coverage-instrumented test programs and `larch`
 from the checked-out commit. Each uploads an archive with the commit, SHA-256

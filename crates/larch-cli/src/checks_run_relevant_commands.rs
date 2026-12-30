@@ -1132,7 +1132,7 @@ mod tests {
         let root = fs::canonicalize(repo.path()).expect("canonical");
         let scripts = root.join("scripts");
         fs::create_dir_all(&scripts).expect("scripts");
-        fs::write(root.join("target.txt"), "present\n").expect("target");
+        fs::write(root.join("target.txt"), "another\n").expect("target");
         fs::write(
             scripts.join("test-scope.sh"),
             "T=\"$REPO_ROOT/target.txt\"\ncontains \"$T\" \"present\" \"ok\"\n",
@@ -1140,15 +1140,14 @@ mod tests {
         .expect("script");
         let changed = root.join("changed.txt");
         fs::write(&changed, "README.md\n").expect("changed");
-        // The changed scope excludes both the script and its target, so the
-        // assertion is skipped and no defect is reported.
-        let code = check_contains_pins(&[
-            OsString::from("--repo-root"),
-            OsString::from(&root),
-            OsString::from("--changed-files"),
-            OsString::from(&changed),
-        ]);
-        assert_eq!(code, ExitCode::SUCCESS);
+        let whole = [OsString::from("--repo-root"), OsString::from(&root)];
+        assert_ne!(check_contains_pins(&whole), ExitCode::SUCCESS);
+        // The changed scope has neither the script nor its target.
+        let scope = [OsString::from("--changed-files"), OsString::from(&changed)];
+        assert_eq!(
+            check_contains_pins(&[whole, scope].concat()),
+            ExitCode::SUCCESS
+        );
     }
 
     #[test]

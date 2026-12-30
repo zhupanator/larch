@@ -3269,6 +3269,7 @@ mod tests {
         porcelain: Option<String>,
         pause_ok: bool,
         gatec: Option<String>,
+        calls: std::rc::Rc<std::cell::RefCell<Vec<String>>>,
     }
 
     impl FakeSeam {
@@ -3296,6 +3297,7 @@ mod tests {
                 porcelain: Some(String::new()),
                 pause_ok: true,
                 gatec: Some("false".to_owned()),
+                calls: std::rc::Rc::default(),
             }
         }
 
@@ -3317,6 +3319,7 @@ mod tests {
 
     impl Step2bSeam for FakeSeam {
         fn larch(&self, args: &[String], _env: &[(String, String)]) -> ChildOutcome {
+            self.calls.borrow_mut().push(args.join(" "));
             let head = (
                 args.first().map(String::as_str),
                 args.get(1).map(String::as_str),
@@ -3459,6 +3462,11 @@ mod tests {
         fn drop(&mut self) {
             TEST_SEAM.with(|cell| *cell.borrow_mut() = None);
         }
+    }
+
+    /// Whether larch was called with these words first.
+    fn called(calls: &std::cell::RefCell<Vec<String>>, words: &str) -> bool {
+        calls.borrow().iter().any(|call| call.starts_with(words))
     }
 
     fn design_dir() -> (tempfile::TempDir, PathBuf) {
@@ -3671,7 +3679,9 @@ mod tests {
         let (_temp, design) = design_dir();
         write_plan(&design, 4, 7);
         let env = source_env(&design, &[]);
-        let _guard = SeamGuard::install(FakeSeam::new(&design));
+        let seam = FakeSeam::new(&design);
+        let calls = std::rc::Rc::clone(&seam.calls);
+        let _guard = SeamGuard::install(seam);
         let argv = vec![
             "--session-env-path".to_owned(),
             env.path().to_string_lossy().into_owned(),
@@ -3679,6 +3689,14 @@ mod tests {
             repo_root(),
         ];
         assert_eq!(step2b_postplan_run(&argv), 0);
+        assert!(called(&calls, "plan check-size "));
+        let result = read_lossy(&design.join(".design-postplan-emit-result.env"));
+        assert!(result.contains("POSTPLAN_EMIT_STATUS=ok\n"), "{result}");
+        assert!(
+            result.contains("PLAN_SIZE_STATUS=under-threshold\n"),
+            "{result}"
+        );
+        assert!(design.join(".completed/step-2b.5").is_file());
     }
 
     #[test]
@@ -3720,7 +3738,9 @@ mod tests {
         let (_temp, design) = design_dir();
         fs::write(design.join(".pause-requested"), "").unwrap();
         let env = source_env(&design, &[("ISSUE_NUMBER", "42")]);
-        let _guard = SeamGuard::install(FakeSeam::new(&design));
+        let seam = FakeSeam::new(&design);
+        let calls = std::rc::Rc::clone(&seam.calls);
+        let _guard = SeamGuard::install(seam);
         let argv = vec![
             "--session-env-path".to_owned(),
             env.path().to_string_lossy().into_owned(),
@@ -3729,6 +3749,8 @@ mod tests {
             "--write-step2b-completion-only".to_owned(),
         ];
         assert_eq!(step2b_postplan_run(&argv), 0);
+        assert!(called(&calls, "design pause-save "));
+        assert!(design.join(".completed/step-2b").is_file());
     }
 
     #[test]
@@ -3827,7 +3849,9 @@ mod tests {
         fs::write(design.join("feature-description.txt"), "Do the thing.\n").unwrap();
         fs::write(design.join(".pause-requested"), "").unwrap();
         let env = source_env(&design, &[("ISSUE_NUMBER", "42")]);
-        let _guard = SeamGuard::install(FakeSeam::new(&design));
+        let seam = FakeSeam::new(&design);
+        let calls = std::rc::Rc::clone(&seam.calls);
+        let _guard = SeamGuard::install(seam);
         let argv = vec![
             "--session-env-path".to_owned(),
             env.path().to_string_lossy().into_owned(),
@@ -3835,6 +3859,8 @@ mod tests {
             repo_root(),
         ];
         assert_eq!(step2b_drafter_run(&argv), 0);
+        assert!(called(&calls, "design pause-save "));
+        assert!(!design.join("plan.txt").exists());
     }
 
     #[test]
@@ -3844,6 +3870,7 @@ mod tests {
         let env = source_env(&design, &[]);
         let mut seam = FakeSeam::new(&design);
         seam.dialectic = true;
+        let calls = std::rc::Rc::clone(&seam.calls);
         let _guard = SeamGuard::install(seam);
         let argv = vec![
             "--session-env-path".to_owned(),
@@ -3852,6 +3879,7 @@ mod tests {
             repo_root(),
         ];
         assert_eq!(step2b_drafter_run(&argv), 0);
+        assert!(called(&calls, "design dialectic-promote-candidates "));
     }
 
     #[test]
@@ -3917,7 +3945,9 @@ mod tests {
         write_plan(&design, 4, 7);
         fs::write(design.join(".pause-requested"), "").unwrap();
         let env = source_env(&design, &[("ISSUE_NUMBER", "42")]);
-        let _guard = SeamGuard::install(FakeSeam::new(&design));
+        let seam = FakeSeam::new(&design);
+        let calls = std::rc::Rc::clone(&seam.calls);
+        let _guard = SeamGuard::install(seam);
         let argv = vec![
             "--session-env-path".to_owned(),
             env.path().to_string_lossy().into_owned(),
@@ -3927,6 +3957,8 @@ mod tests {
             "finalize".to_owned(),
         ];
         assert_eq!(step3b_entry_run(&argv), 0);
+        assert!(called(&calls, "design pause-save "));
+        assert!(!design.join("step3b-finalize-driver.stdout").exists());
     }
 
     #[test]
@@ -3949,7 +3981,12 @@ mod tests {
             "--mode".to_owned(),
             "diagram".to_owned(),
         ];
+        fs::write(design.join("architecture-diagram.md"), "stale\n").unwrap();
         assert_eq!(step3b_entry_run(&argv), 0);
+        assert!(!design.join("architecture-diagram.md").exists());
+        // A diagram that isn't required ends the step.
+        assert!(!design.join("architecture-diagram.skipped").exists());
+        assert!(!design.join(".completed/step-5b.5").exists());
     }
 
     #[test]
@@ -4051,11 +4088,16 @@ mod tests {
 
     #[test]
     fn postplan_emit_entrypoint_unknown_option_rejected() {
-        // Exercises the unknown-option and missing/not-a-dir argument branches.
-        let _ = postplan_emit(&["--bogus".into()]);
-        let _ = postplan_emit(&[]);
-        let _ = postplan_emit(&["--design-tmpdir".into()]);
-        let _ = postplan_emit(&["--design-tmpdir".into(), "/no/such/dir/xyz".into()]);
+        let wrong: [&[&str]; 4] = [
+            &["--bogus"],
+            &[],
+            &["--design-tmpdir"],
+            &["--design-tmpdir", "/no/such/dir/xyz"],
+        ];
+        for arguments in wrong {
+            let given: Vec<OsString> = arguments.iter().map(OsString::from).collect();
+            assert_eq!(postplan_emit(&given), ExitCode::from(2), "{arguments:?}");
+        }
     }
 
     #[test]
@@ -4078,10 +4120,14 @@ mod tests {
         write_plan(&design, 4, 7);
         fs::write(design.join(".pause-requested"), "").unwrap();
         fs::write(design.join("source-env.sh"), "export ISSUE_NUMBER=42\n").unwrap();
-        let _guard = SeamGuard::install(FakeSeam::new(&design));
+        let seam = FakeSeam::new(&design);
+        let calls = std::rc::Rc::clone(&seam.calls);
+        let _guard = SeamGuard::install(seam);
         let mut out = String::new();
         // with_plan_size = false drives the standalone pause branch.
         assert_eq!(postplan_emit_run(&mut out, &design, false, false), 0);
+        assert!(called(&calls, "design pause-save "));
+        assert!(!called(&calls, "plan-review emit "));
     }
 
     #[test]
@@ -4101,9 +4147,11 @@ mod tests {
         write_plan(&design, 4, 7);
         let mut seam = FakeSeam::new(&design);
         seam.validate_mutates = true;
+        let calls = std::rc::Rc::clone(&seam.calls);
         let _guard = SeamGuard::install(seam);
         let mut out = String::new();
         assert_eq!(postplan_emit_run(&mut out, &design, false, true), 0);
+        assert!(called(&calls, "design dialectic-clear-stale "));
     }
 
     #[test]
@@ -4115,6 +4163,7 @@ mod tests {
         let mut seam = FakeSeam::new(&design);
         seam.scout = false;
         seam.validate_defects = true;
+        let calls = std::rc::Rc::clone(&seam.calls);
         let _guard = SeamGuard::install(seam);
         let argv = vec![
             "--session-env-path".to_owned(),
@@ -4122,9 +4171,13 @@ mod tests {
             "--plugin-root".to_owned(),
             repo_root(),
         ];
-        // The scout-missing warning and inline-retry routing both execute; the
-        // run-log write itself is owned by the faked larch child.
         assert_eq!(step2b_drafter_run(&argv), 0);
+        assert!(called(&calls, "run-log append-entry "));
+        assert!(
+            design
+                .join(".step2b-postplan-inline-retry-pending")
+                .is_file()
+        );
     }
 
     #[test]
@@ -4175,6 +4228,7 @@ mod tests {
         let env = source_env(&design, &[("ISSUE_NUMBER", "42")]);
         let mut seam = FakeSeam::new(&design);
         seam.drafter_pause = true;
+        let calls = std::rc::Rc::clone(&seam.calls);
         let _guard = SeamGuard::install(seam);
         let argv = vec![
             "--session-env-path".to_owned(),
@@ -4183,6 +4237,8 @@ mod tests {
             repo_root(),
         ];
         assert_eq!(step2b_drafter_run(&argv), 0);
+        assert!(called(&calls, "design pause-save "));
+        assert!(design.join("plan.txt").is_file());
     }
 
     #[test]
@@ -4214,6 +4270,7 @@ mod tests {
             skip_reason: String::new(),
             model: String::new(),
         };
+        let calls = std::rc::Rc::clone(&seam.calls);
         let _guard = SeamGuard::install(seam);
         let argv = vec![
             "--session-env-path".to_owned(),
@@ -4221,9 +4278,9 @@ mod tests {
             "--plugin-root".to_owned(),
             repo_root(),
         ];
-        // Codex path composes the launch, appends token sidecars, and routes the
-        // successful postplan outcome.
         assert_eq!(step2b_drafter_run(&argv), 0);
+        assert!(called(&calls, "token append-record "));
+        assert!(called(&calls, "plan check-size "));
     }
 
     #[test]

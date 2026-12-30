@@ -2320,13 +2320,16 @@ mod tests {
 
     #[test]
     fn main_entrypoints_refuse_missing_arguments() {
-        // Each argv-less call exercises the argparse-compat refusal arm.
-        let _ = prepare_main(&[]);
-        let _ = annotate_main(&[]);
-        let _ = migrate_deps_main(&[]);
-        let _ = close_original_main(&[]);
-        let _ = panel_dispatch_main(&[]);
-        let _ = aggregate_main(&[]);
+        for main in [
+            prepare_main,
+            annotate_main,
+            migrate_deps_main,
+            close_original_main,
+            panel_dispatch_main,
+            aggregate_main,
+        ] {
+            assert_eq!(main(&[]), ExitCode::from(2));
+        }
     }
 
     #[test]

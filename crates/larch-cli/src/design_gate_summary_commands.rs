@@ -1914,18 +1914,34 @@ mod tests {
     }
 
     #[test]
-    fn render_gate_entry_exercises_error_and_help_paths() {
-        // Invalid choice, missing value, unrecognized argument, missing --gate,
-        // help, and the three happy gates all flow through render_gate.
-        let _ = render_gate(&os(&["--gate", "Z"]));
-        let _ = render_gate(&os(&["--gate"]));
-        let _ = render_gate(&os(&["--gate", "A", "--bogus"]));
-        let _ = render_gate(&os(&[]));
-        let _ = render_gate(&os(&["--help"]));
-        let _ = render_gate(&os(&["--gate", "A"]));
-        let _ = render_gate(&os(&["--gate", "B", "--accepted-count", "2"]));
-        let _ = render_gate(&os(&["--gate", "B", "--accepted-count", "-1"]));
-        let _ = render_gate(&os(&["--gate", "C"]));
+    fn render_gate_exits_with_two_for_wrong_arguments_only() {
+        let wrong: [&[&str]; 5] = [
+            &["--gate", "Z"],
+            &["--gate"],
+            &["--gate", "A", "--bogus"],
+            &[],
+            &["--gate", "B", "--accepted-count", "-1"],
+        ];
+        for arguments in wrong {
+            assert_eq!(
+                render_gate(&os(arguments)),
+                ExitCode::from(2),
+                "{arguments:?}"
+            );
+        }
+        let right: [&[&str]; 4] = [
+            &["--help"],
+            &["--gate", "A"],
+            &["--gate", "B", "--accepted-count", "2"],
+            &["--gate", "C"],
+        ];
+        for arguments in right {
+            assert_eq!(
+                render_gate(&os(arguments)),
+                ExitCode::SUCCESS,
+                "{arguments:?}"
+            );
+        }
     }
 
     #[test]
@@ -2654,14 +2670,19 @@ mod tests {
     }
 
     #[test]
-    fn write_enriched_appends_trailing_newline_when_missing() {
+    fn write_enriched_puts_the_review_detail_before_the_summary() {
         let dir = tempfile::tempdir().expect("tmp");
+        fs::create_dir(dir.path().join("plan-review")).expect("mkdir");
         let out = dir.path().join("final-summary.md");
-        fs::write(&out, "BODY").expect("write"); // no trailing newline
+        fs::write(&out, "BODY").expect("write");
         let load_result = load_issue_detail_groups(dir.path(), None, false);
         assert_eq!(
             write_enriched_post_publish_summary(dir.path(), &out, &load_result),
             0
+        );
+        assert_eq!(
+            fs::read_to_string(&out).expect("summary"),
+            "## Review Phase Detail\n\nNo review rounds completed.\n\nBODY\n"
         );
     }
 

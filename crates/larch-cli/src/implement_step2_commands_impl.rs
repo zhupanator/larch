@@ -723,6 +723,14 @@ static STEP2_CHILD_ENVIRONMENT: Mutex<Vec<(ChildEnvironment, OsString)>> = Mutex
 
 /// Resolve this dispatch's session identity and publish it to every child path.
 fn publish_step2_child_environment(tmpdir: &Path) {
+    let rows = step2_child_rows(tmpdir);
+    publish_session_environment(rows.clone());
+    *STEP2_CHILD_ENVIRONMENT
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = rows;
+}
+
+fn step2_child_rows(tmpdir: &Path) -> Vec<(ChildEnvironment, OsString)> {
     let mut rows = vec![(ChildEnvironment::ImplementTmpdir, tmpdir.as_os_str().into())];
     let session_id = fs::read_to_string(tmpdir.join("session-id")).unwrap_or_default();
     let session_id = session_id.trim();
@@ -739,10 +747,7 @@ fn publish_step2_child_environment(tmpdir: &Path) {
             claude_source.into_os_string(),
         ));
     }
-    publish_session_environment(rows.clone());
-    *STEP2_CHILD_ENVIRONMENT
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner) = rows;
+    rows
 }
 
 /// Run one already-owned `larch` verb with this dispatch's session identity.
@@ -850,25 +855,43 @@ fn dispatch_state(
 
 /// Emit the `bailed` contract for one refusal reason.
 fn emit_bailed(state: &DispatchState, reason: &str, manifest: bool) -> ExitCode {
-    emit_kv("STATUS", "bailed");
-    emit_kv("REASON", reason);
-    emit_kv("TOOL", &state.tool_tag);
-    if manifest {
-        emit_kv("MANIFEST", &state.manifest_path.display().to_string());
-    }
-    emit_dispatch_artifact_rows(state);
-    emit_kv("ORCHESTRATOR_EDIT_AUTHORITY", "forbidden");
+    emit_rows(bailed_rows(state, reason, manifest));
     ExitCode::SUCCESS
 }
 
-/// Emit the transcript and sidecar rows, each only when it holds output.
-fn emit_dispatch_artifact_rows(state: &DispatchState) {
+/// Rows of the Step 2 contract in their order.
+type ContractRows<'a> = Vec<(&'a str, String)>;
+
+fn emit_rows(rows: ContractRows<'_>) {
+    for (key, value) in rows {
+        emit_kv(key, &value);
+    }
+}
+
+fn bailed_rows(state: &DispatchState, reason: &str, manifest: bool) -> ContractRows<'static> {
+    let mut rows = vec![
+        ("STATUS", "bailed".to_owned()),
+        ("REASON", reason.to_owned()),
+        ("TOOL", state.tool_tag.clone()),
+    ];
+    if manifest {
+        rows.push(("MANIFEST", state.manifest_path.display().to_string()));
+    }
+    rows.extend(dispatch_artifact_rows(state));
+    rows.push(("ORCHESTRATOR_EDIT_AUTHORITY", "forbidden".to_owned()));
+    rows
+}
+
+/// The transcript and sidecar rows, each only when it holds output.
+fn dispatch_artifact_rows(state: &DispatchState) -> ContractRows<'static> {
+    let mut rows = Vec::new();
     if nonempty_file(&state.transcript_path) {
-        emit_kv("TRANSCRIPT", &state.transcript_path.display().to_string());
+        rows.push(("TRANSCRIPT", state.transcript_path.display().to_string()));
     }
     if nonempty_file(&state.sidecar_log) {
-        emit_kv("SIDECAR_LOG", &state.sidecar_log.display().to_string());
+        rows.push(("SIDECAR_LOG", state.sidecar_log.display().to_string()));
     }
+    rows
 }
 
 fn nonempty_file(path: &Path) -> bool {
@@ -1923,19 +1946,27 @@ mod impl_tests {
     }
 
     #[test]
-    fn emit_bailed_returns_success_with_and_without_the_manifest_row() {
+    fn a_bail_names_the_manifest_only_when_asked_and_the_logs_with_output() {
         let tmpdir = tempfile::tempdir().expect("tmpdir");
         let repo_root = tmpdir.path().join("repo");
         let state = test_dispatch_state(&tmpdir, &repo_root, "codex");
         test_write_fixture(&state.transcript_path, "transcript output\n");
-        assert_eq!(
-            format!("{:?}", emit_bailed(&state, "some-reason", true)),
-            format!("{:?}", ExitCode::SUCCESS)
-        );
-        assert_eq!(
-            format!("{:?}", emit_bailed(&state, "some-reason", false)),
-            format!("{:?}", ExitCode::SUCCESS)
-        );
+        let bail = |manifest| -> Vec<_> {
+            let rows = bailed_rows(&state, "some-reason", manifest);
+            rows.into_iter().map(|(key, value)| format!("{key}={value}")).collect()
+        };
+        let without = [
+            "STATUS=bailed".to_owned(),
+            "REASON=some-reason".to_owned(),
+            format!("TOOL={}", state.tool_tag),
+            format!("TRANSCRIPT={}", state.transcript_path.display()),
+            "ORCHESTRATOR_EDIT_AUTHORITY=forbidden".to_owned(),
+        ];
+        assert_eq!(bail(false), without);
+        let mut with = without.to_vec();
+        with.insert(3, format!("MANIFEST={}", state.manifest_path.display()));
+        assert_eq!(bail(true), with);
+        assert_eq!(emit_bailed(&state, "some-reason", true), ExitCode::SUCCESS);
     }
 
     #[test]
@@ -2348,13 +2379,20 @@ mod impl_tests {
     }
 
     #[test]
-    fn publish_step2_child_environment_reads_session_identity_files() {
+    fn the_step2_child_environment_has_the_session_identity_of_the_files() {
         let tmpdir = tempfile::tempdir().expect("tmpdir");
+        let folder = (ChildEnvironment::ImplementTmpdir, tmpdir.path().into());
+        assert_eq!(step2_child_rows(tmpdir.path()), std::slice::from_ref(&folder));
         test_write_fixture(&tmpdir.path().join("session-id"), "abc123\n");
         test_write_fixture(&tmpdir.path().join("claude-source.env"), "SOURCE=x\n");
-        // Exercises the session-id and claude-source.env row paths; the
-        // published rows land in a cross-test global, so this intentionally
-        // does not assert on shared state.
-        publish_step2_child_environment(tmpdir.path());
+        let source = tmpdir.path().join("claude-source.env");
+        assert_eq!(
+            step2_child_rows(tmpdir.path()),
+            [
+                folder,
+                (ChildEnvironment::LarchTokenSessionId, "abc123".into()),
+                (ChildEnvironment::LarchClaudeSourceFile, source.into()),
+            ]
+        );
     }
 }

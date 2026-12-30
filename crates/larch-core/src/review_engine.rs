@@ -2,10 +2,31 @@
 //! reviewed.
 //!
 //! It gets its subject and its evidence from its caller, and reads no session,
-//! state table or forge by itself.
+//! state table or forge by itself. This module holds the records its parts
+//! share, one type and one reader each (#9548):
 //!
-//! * [`checks`]: which run of a check counts, and which demanded one is missing.
+//! * [`call`]: the identity of one reviewer call.
+//! * [`checks`]: which run of a check counts, and which demanded one is missing
+//!   (#10467), no record of its own.
+//! * [`claims`]: a round's claims, their groups and the judge's decisions.
+//! * [`position`]: one negotiator's positions in one exchange.
+//! * [`settled`]: what the negotiators settled, item by item.
+//! * [`left`]: what is left after the last round.
+//! * [`landing`]: why a head may land.
+//! * [`record`]: the form all of them are written in, and its reader.
+//! * [`subject`]: what was reviewed, and the names the records use.
 
+pub mod call;
 pub mod checks;
 #[cfg(test)]
 mod checks_tests;
+pub mod claims;
+pub mod landing;
+pub mod left;
+pub mod position;
+pub mod record;
+pub mod settled;
+pub mod subject;
+
+#[cfg(test)]
+mod tests;

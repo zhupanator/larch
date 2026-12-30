@@ -372,6 +372,13 @@ mod settling_merged_tests {
         // As if it had stopped before the question left the list.
         fixture.run.save_waiting(&waiting).expect("waiting");
         forge.state().denied.remove("post_comment");
+        // The operator's word closes no issue but the one it was about.
+        let mut table = fixture.run.table().expect("table");
+        let issue = table.steps[0].issue.replace(format!("{}#3", fixture.app));
+        fixture.run.save_table(&table).expect("table");
+        fixture.refuses("has another issue now");
+        table.steps[0].issue = issue;
+        fixture.run.save_table(&table).expect("table");
         lines(fixture.settle());
         let (_, left, open, comments) = fixture.all();
         assert_eq!((left, open, comments), (0, false, 1));

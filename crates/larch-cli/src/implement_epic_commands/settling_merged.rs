@@ -54,12 +54,7 @@ pub fn settle_at(run: &Run, name: &str, pace: &Pace) -> Verb {
         .filter(|_| step.state.is_landed());
     let mut lines = Vec::new();
     if let Some(entry) = settled_by {
-        if step.issue.as_ref() != Some(&entry.issue) {
-            return Err(refused(format!(
-                "the operator's word was about {}, and `{name}` has another issue now",
-                entry.issue
-            )));
-        }
+        same_issue(&step)?;
         let reference = entry.question;
         let rows = run.waiting()?;
         let left = rows
@@ -327,11 +322,24 @@ fn answered(
     settle_question(pace, places, row, &now, settle)
 }
 
+/// Refuse a settled `step` whose issue is not the one the operator was told of:
+/// their word closes no other.
+fn same_issue(step: &Step) -> Result<(), String> {
+    let other = |entry: &unreviewed::Accepted| step.issue.as_ref() != Some(&entry.issue);
+    unreviewed::all(&step.note).find(other).map_or(Ok(()), |entry| {
+        Err(format!(
+            "settle-merged refused: the operator's word was about {}, and `{}` has another issue now",
+            entry.issue, step.name
+        ))
+    })
+}
+
 /// Say on the settled step's issue what no reviewer read, once, and close the
 /// issue when every step that shares it is finished.
 async fn publish(forge: &dyn RunForge, run: &Run, name: &str) -> Result<Vec<String>, String> {
     let table = run.table()?;
     let step = named_step(&table, name)?;
+    same_issue(step)?;
     let mut lines = vec![format!("step {name} {}", step.state)];
     lines.extend(unreviewed::lines(step));
     let effect = settled_effect(&table, name);

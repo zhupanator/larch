@@ -787,6 +787,7 @@ follows:
   client repository.
 - All coverage phases write to `larch-%4m.profraw`: the processes of one
   executable share four files and merge their counters into them under a lock.
+  Each shard then merges its files into one, and `rust-coverage` merges those.
   With a file for each process, the report took one to four minutes to read
   them.
 - `rust-coverage-benchmark` runs only when a manual dispatch sets

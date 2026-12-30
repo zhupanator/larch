@@ -362,8 +362,10 @@ fn start(host: &Machine, root: &Path, options: &Options) -> Result<(), String> {
         let (threads, tests) = (options.threads, options.tests.name());
         // A request goes on as the program of the later commit, which must read
         // what this one hands it.
-        let contract = pins::CONTRACT;
-        format!("{root}\n{branch}\n{threads:?}\n{tools}\n{limit}\n{contract} {tests} folders")
+        let (contract, origin) = (pins::CONTRACT, &asked.origin);
+        format!(
+            "{root}\n{branch}\n{threads:?}\n{tools}\n{limit}\n{contract} {tests} folders\n{origin}"
+        )
     });
     let renewed =
         |mine: &String| queue.renewed(mine, &identity, options.class(), &|old| asked.give(old));

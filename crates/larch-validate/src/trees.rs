@@ -327,13 +327,15 @@ pub fn prepare(
     };
     have_directory(&own.tree)?;
     // A git that a killed worker had started can go on for some seconds.
-    let lock = own.tree.join(".git/index.lock");
-    for _ in 0..10 {
-        if lock.exists() {
-            host.sleep(Duration::from_secs(1));
+    if is_directory(&own.tree.join(".git")) {
+        let lock = own.tree.join(".git/index.lock");
+        for _ in 0..10 {
+            if lock.exists() {
+                host.sleep(Duration::from_secs(1));
+            }
         }
+        remove(&lock)?;
     }
-    remove(&lock)?;
     let fetched = || {
         own.fetch(clone, request, commit)
             .and_then(|()| own.moves(commit))

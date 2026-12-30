@@ -729,6 +729,12 @@ fn the_cache_candidates_are_staged_with_an_executable_that_the_prune_leaves() {
         .filter(|(_, step)| step.contains("ci stage-main-cache-candidate"))
         .collect::<Vec<_>>();
     assert_eq!(staged.len(), 3);
+    // Only a merge queue has these saved, so nothing else looks for them.
+    for id in ["nextest-cache", "llvm-cov-cache", "cargo-inputs-cache"] {
+        let restore = steps[at(&format!("\n      id: {id}\n"))];
+        let queue_alone = "\n      if: github.event_name == 'merge_group'";
+        assert!(restore.contains(queue_alone), "{id}");
+    }
     for (index, step) in staged {
         assert!(index > prune);
         assert!(step.contains("LARCH_BINARY=\"$RUNNER_TEMP/coverage-larch-preserved\""));

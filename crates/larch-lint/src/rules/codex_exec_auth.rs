@@ -87,7 +87,7 @@ impl Rule for CodexExecAuthRule {
 
     fn check(&self, repository: &Repository) -> Result<RuleOutput, LintError> {
         let mut findings = Vec::new();
-        let vendors = Vendors::registered(repository)?;
+        let vendors = repository.fact(|| Vendors::registered(repository))?;
         for path in repository.paths() {
             // Any other tracked file may be binary.
             if is_shell_path(path.as_str()) {

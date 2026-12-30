@@ -138,7 +138,8 @@ impl LintReport {
     }
 }
 
-/// One completed rule's elapsed time.
+/// One completed rule's elapsed time. For a rule that ran on parts of the
+/// repository side by side, it is the sum over the parts.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RuleTiming {
     name: String,
@@ -159,7 +160,7 @@ impl RuleTiming {
         &self.name
     }
 
-    /// Return elapsed wall-clock time in milliseconds.
+    /// Return the elapsed time in milliseconds.
     #[must_use]
     pub const fn milliseconds(&self) -> u128 {
         self.milliseconds
@@ -229,11 +230,16 @@ pub trait Rule: Sync {
         RuleDispatchPriority::Normal
     }
 
-    /// Whether the findings in a file depend on no other file that
-    /// [`Repository::paths`] lists.
+    /// Whether the rule judges each file that [`Repository::paths`] lists without
+    /// a look at any other file of that list.
     ///
-    /// The runner then checks the repository in parts, and parses a Rust file
-    /// once for all such rules.
+    /// The runner then calls [`Self::check`] once for each part of the repository
+    /// and joins what it says, so that a Rust file is parsed once for all such
+    /// rules. In a part `paths()`, also through a helper such as `PathSelector`,
+    /// lists only the part's files, while a file named by its path can still be
+    /// read. So the findings, warnings and contract lines of the parts must
+    /// together be those of the whole: a line about the repository, a count over
+    /// files or a missing file that is reported once rules this out.
     fn checks_each_file_alone(&self) -> bool {
         false
     }
@@ -419,12 +425,17 @@ fn run_rules(repository: &Repository, rules: &[&dyn Rule]) -> Vec<CompletedRule>
         .into_inner()
         .expect("rule completion lock is not poisoned");
     completed.sort_by_key(|task| (task.index, task.part));
-    join_parts(rules, completed)
+    join_parts(repository, rules, completed)
 }
 
 /// Join what a rule said about each part, in the order of the parts. A rule that
-/// failed on a part has failed, with its first error.
-fn join_parts(rules: &[&dyn Rule], tasks: Vec<CompletedTask>) -> Vec<CompletedRule> {
+/// failed on a part runs once more on the whole repository, so that of several
+/// errors it reports the one that it always did.
+fn join_parts(
+    repository: &Repository,
+    rules: &[&dyn Rule],
+    tasks: Vec<CompletedTask>,
+) -> Vec<CompletedRule> {
     let mut joined: Vec<(usize, Duration, Result<RuleOutput, LintError>)> = Vec::new();
     for task in tasks {
         match joined.last_mut() {
@@ -448,7 +459,10 @@ fn join_parts(rules: &[&dyn Rule], tasks: Vec<CompletedTask>) -> Vec<CompletedRu
         .map(|(index, elapsed, result)| CompletedRule {
             name: rules[index].name(),
             elapsed_milliseconds: elapsed.as_millis(),
-            result,
+            result: match result {
+                Err(_) if rules[index].checks_each_file_alone() => rules[index].check(repository),
+                result => result,
+            },
         })
         .collect()
 }
@@ -615,7 +629,8 @@ mod tests {
     /// Finds each path that the repository lists, and how many it lists.
     struct ListedPaths {
         alone: bool,
-        fails_on: &'static str,
+        /// The files that fail, the first one first.
+        fails_on: &'static [&'static str],
     }
 
     impl Rule for ListedPaths {
@@ -634,10 +649,16 @@ mod tests {
         fn check(&self, repository: &Repository) -> Result<RuleOutput, LintError> {
             let listed = repository.paths().len();
             let mut findings = Vec::new();
-            for path in repository.paths() {
-                if path.as_str() == self.fails_on {
-                    return Err(LintError::new(format!("{path} fails")));
+            for fails in self.fails_on {
+                if repository
+                    .paths()
+                    .iter()
+                    .any(|path| path.as_str() == *fails)
+                {
+                    return Err(LintError::new(format!("{fails} fails")));
                 }
+            }
+            for path in repository.paths() {
                 let read = RustSyntax::parse(path.as_str(), &repository.read_utf8(path)?)?;
                 let line = u32::try_from(read.file().items.len()).expect("line");
                 findings.push(Finding::new(
@@ -674,17 +695,20 @@ mod tests {
             })
         };
 
-        let whole = run(false, "").expect("whole");
+        let whole = run(false, &[]).expect("whole");
         assert_eq!(
             whole,
             ["a.rs:1: one of 3", "b.rs:2: one of 3", "c.rs:3: one of 3"]
         );
-        let parts = run(true, "").expect("parts");
+        let parts = run(true, &[]).expect("parts");
         assert_eq!(
             parts,
             ["a.rs:1: one of 1", "b.rs:2: one of 1", "c.rs:3: one of 1"]
         );
-        assert_eq!(run(true, "b.rs"), Err(LintError::new("b.rs fails")));
+        // The rule names the same error of two as it does for the whole.
+        let errors = &["c.rs", "a.rs"];
+        assert_eq!(run(true, errors), Err(LintError::new("c.rs fails")));
+        assert_eq!(run(true, errors), run(false, errors));
     }
 
     struct ThreeFiles(PathBuf);

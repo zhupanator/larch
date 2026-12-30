@@ -1,9 +1,10 @@
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    any::{Any, TypeId},
+    collections::{BTreeMap, BTreeSet, HashMap},
     fmt,
     path::{Component, Path, PathBuf},
     process::Command,
-    sync::{Arc, OnceLock},
+    sync::{Arc, Mutex, OnceLock},
 };
 
 use globset::{Glob, GlobSet, GlobSetBuilder};
@@ -290,7 +291,7 @@ struct Snapshot {
     sources: BTreeMap<RepoPath, SourceFile>,
     bash_syntax: BTreeMap<RepoPath, OnceLock<Result<Arc<tree_sitter::Tree>, String>>>,
     command_registry_analysis: OnceLock<Arc<CommandRegistryAnalysis>>,
-    package_prefixes: AnalysisCache<Option<BTreeSet<String>>>,
+    facts: Mutex<HashMap<TypeId, Arc<dyn Any + Send + Sync>>>,
 }
 
 impl Repository {
@@ -346,7 +347,7 @@ impl Repository {
                 sources,
                 bash_syntax,
                 command_registry_analysis: OnceLock::new(),
-                package_prefixes: AnalysisCache::new(),
+                facts: Mutex::default(),
             }),
             paths,
         })
@@ -387,14 +388,24 @@ impl Repository {
         self.snapshot.sources.keys()
     }
 
-    /// Return the directories of the workspace's packages, which `read` finds.
-    pub(crate) fn package_prefixes(
+    /// Return what `read` finds in the whole snapshot. It runs once for each type
+    /// `T`, however many parts of the repository a rule checks.
+    pub(crate) fn fact<T: Any + Send + Sync>(
         &self,
-        read: impl FnOnce(&Path) -> Result<Option<BTreeSet<String>>, LintError>,
-    ) -> Result<Arc<Option<BTreeSet<String>>>, LintError> {
-        self.snapshot
-            .package_prefixes
-            .get_or_init(|| read(self.root()))
+        read: impl FnOnce() -> Result<T, LintError>,
+    ) -> Result<Arc<T>, LintError> {
+        let cache = Arc::clone(
+            self.snapshot
+                .facts
+                .lock()
+                .expect("facts lock is not poisoned")
+                .entry(TypeId::of::<T>())
+                .or_insert_with(|| Arc::new(AnalysisCache::<T>::new())),
+        );
+        cache
+            .downcast::<AnalysisCache<T>>()
+            .expect("a fact is stored under its own type")
+            .get_or_init(read)
     }
 
     /// Return the canonical repository root.

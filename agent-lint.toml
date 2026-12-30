@@ -719,8 +719,8 @@ closure-max-content-tokens = 26621
 # conditional tokens.
 # Issue #10291 adds the shared repair of a red default branch.
 conditional-max-lines = 837
-conditional-max-tokens = 20774
-conditional-max-content-tokens = 20702
+conditional-max-tokens = 20820
+conditional-max-content-tokens = 20748
 
 [[lint.prompt-source-budgets]]
 name = "implement"

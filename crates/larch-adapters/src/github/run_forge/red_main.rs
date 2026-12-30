@@ -6,8 +6,8 @@ use super::{
 };
 use crate::github::issue_mutation::IssueMutationOwner;
 use larch_core::{
-    GitHubActionsErrorKind, GitHubActionsService as _, GitHubCloseReason, GitHubIssueState,
-    MAIN_HEALTH_DEFAULT_WORKFLOW, WorkflowRun,
+    GitHubActionsErrorKind, GitHubCloseReason, GitHubIssueState, MAIN_HEALTH_DEFAULT_WORKFLOW,
+    WorkflowRun,
     implement_epic::{
         ci::CheckState,
         forge::{AccessTier, Failure, FailureKind, RunFuture},

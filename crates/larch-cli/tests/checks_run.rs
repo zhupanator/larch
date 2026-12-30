@@ -128,12 +128,11 @@ fn told(output: &Output) -> (Option<i32>, String) {
     (output.status.code(), text.expect("UTF-8"))
 }
 
-/// A shell and its child that stay until they are stopped, by a TERM that neither can
-/// lose. The child says itself that both are there: until it has begun as a program of
-/// its own it is a copy of the shell with its trap, and loses a TERM. The shell has it in
-/// the foreground, since Bash 3.2 can miss a TERM just before its `wait`, or crash of it.
-/// Bash's word on the child's end stays out of the check's output.
-const LINGER: &str = "{ sh -c 'printf \"%s\\n\" $PPID $$ ready > pids; exec sleep 300'; } 2>/dev/null\n";
+/// A shell and its child that stay until they are stopped. The child reports both pids
+/// once it has shed the shell's TERM trap. It runs in the foreground, since Bash 3.2 can
+/// lose a TERM just before its `wait`. The TERM may end the child first, so the shell
+/// then stays a moment for its own. Bash's word on the child's end is not shown.
+const LINGER: &str = "{ sh -c 'printf \"%s\\n\" $PPID $$ ready > pids; exec sleep 300'; sleep 1; } 2>/dev/null\n";
 
 #[test]
 fn a_pass_is_one_line_and_its_log_is_whole() {
@@ -382,7 +381,7 @@ fn a_time_limit_ends_the_check_and_all_it_started_and_keeps_what_it_said() {
     });
 }
 
-/// `cargo test` with `script` for `cargo`, which its limit stopped once it had
+/// `cargo test` with `script` for `cargo`, which its limit stopped after it had
 /// written its pids. A busy machine may take longer than a limit to start the
 /// script, so another check then gets a longer one.
 fn stopped_at_its_limit(script: &str) -> (Sandbox, Option<i32>, String) {
@@ -390,7 +389,14 @@ fn stopped_at_its_limit(script: &str) -> (Sandbox, Option<i32>, String) {
         let sandbox = Sandbox::new(script);
         let (code, answer) = sandbox.run(&["--timeout-s", limit, "cargo", "test"]);
         let pids = fs::read_to_string(sandbox.path("repo/pids"));
-        if pids.is_ok_and(|text| text.ends_with("ready\n")) {
+        // A child that began only after the TERM may have lost it.
+        let written = |file: &str| fs::metadata(sandbox.path(file)).and_then(|data| data.modified());
+        let in_time = || {
+            let started = written("step/checks/1/start.json").expect("start");
+            let limit = Duration::from_secs(limit.parse().expect("limit"));
+            written("repo/pids").expect("pids") < started + limit
+        };
+        if pids.is_ok_and(|text| text.ends_with("ready\n")) && in_time() {
             return (sandbox, code, answer);
         }
     }

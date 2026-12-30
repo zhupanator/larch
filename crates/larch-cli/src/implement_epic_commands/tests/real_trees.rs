@@ -11,7 +11,7 @@
 #[cfg(test)]
 mod real_trees_tests {
     use super::super::{
-        block_on,
+        FakeWorkspace, block_on,
         lifts_landing::lifts_landing_tests::{By, Lifting},
         names, reviewed_at,
         reviewed_gate::reviewed_gate_tests::Gate,
@@ -19,7 +19,7 @@ mod real_trees_tests {
     use crate::implement_epic_commands::{
         CheckWorkerArgs, LandArgs, Outcome, ReviewedArgs,
         checks::{self, ChecksArgs},
-        landing::{land_verb, record_landing},
+        landing::{land_given, land_verb, record_landing},
         lift_carry::{Bare, resolved_paths},
         locks::set_test_locks,
         programs::{set_test_programs, with_test_programs},
@@ -827,6 +827,111 @@ mod real_trees_tests {
             write(&step, "answers-7.md", &answer);
             read_after(&step, 7, &head);
             assert_eq!(last(&step.land()), "merged s1", "{kind:?}");
+        }
+    }
+
+    /// A step agreed at `reviewed` whose landing conflicted, below its cap; its
+    /// owner merged the target in and answers with `head`.
+    fn conflicted(
+        case: Case,
+        kind: ForgeKind,
+        [reviewed, head]: [&String; 2],
+        by: &str,
+    ) -> Lifting {
+        let step = moved(case, kind, reviewed, head);
+        history(case, &step, &[reviewed, head]);
+        let output = format!("conflict {} the forge reports a conflict\n", step.pr);
+        let recorded = block_on(record_landing(
+            step.world.dyn_forge(),
+            &step.world.run,
+            "s1",
+            &output,
+        ))
+        .expect("land-record");
+        assert!(
+            recorded
+                .iter()
+                .any(|line| line.contains("owner s1 why=conflict")),
+            "{recorded:?}"
+        );
+        let answer = format!("## 1. fixed in {head}: resolved by {by}; both kept\n");
+        write(&step, "answers-2.md", &answer);
+        step
+    }
+
+    /// The owner's own landing of its PR at `head`: the last line.
+    fn owner_lands(step: &Lifting, head: &str) -> String {
+        set_test_locks(Some(step.world.run.dir.join("locks")));
+        let landed = block_on(land_given(
+            step.world.dyn_forge(),
+            &step.world.pace,
+            &step.world.run,
+            &FakeWorkspace::default(),
+            "s1",
+            Some((vec![step.pr.clone()], vec![head.to_owned()])),
+        ));
+        set_test_locks(None);
+        last(&landed.expect("land"))
+    }
+
+    /// An ordinary conflict at landing, below the cap: the owner's landing of
+    /// the resolved head is refused for its change, not for the step's state,
+    /// until the round's one check has read it.
+    #[test]
+    fn a_conflict_resolved_below_the_cap_lands_after_its_one_check() {
+        let case = Case("conflict");
+        let [reviewed, head] = case.ids(["reviewed", "head"]);
+        for kind in KINDS {
+            let step = conflicted(case, kind, [&reviewed, &head], "owner");
+            let line = owner_lands(&step, &head);
+            assert!(
+                line.starts_with("blocked no review of "),
+                "{kind:?}: {line}"
+            );
+            assert!(
+                line.contains(&format!("whose change {head} doesn't make")),
+                "{kind:?}: {line}"
+            );
+            let dir = step.world.run.step_dir("s1").expect("dir");
+            let dir = dir.display().to_string();
+            let check = |verb: &str| {
+                let args = [
+                    "checks", verb, "--dir", &dir, "--round", "2", "--into", "3", "codex",
+                ];
+                let cli = ChecksCli::try_parse_from(args).expect("parses");
+                checks::checks(&cli.args).expect(verb).lines
+            };
+            assert_eq!(check("after"), ["codex 1"]);
+            let answer = format!("heads: {head}\nsettled: 1\nlater: none\n");
+            write(&step, "findings-3-codex.md", &answer);
+            assert!(
+                owner_lands(&step, &head).starts_with("blocked no review of "),
+                "answered, not merged"
+            );
+            assert_eq!(check("merge")[0], "wrote findings-3.md");
+            assert_eq!(owner_lands(&step, &head), "merged s1", "{kind:?}");
+        }
+    }
+
+    /// A conflict of table rows alone, merged by `rows`, lands with no check:
+    /// the comparison takes the merge for the reviewed change, as the replay of
+    /// these commits does (`a_conflict_of_table_rows_alone_is_the_same_change`).
+    #[test]
+    fn a_conflict_of_table_rows_lands_with_no_check() {
+        let case = Case("rows");
+        let [reviewed, head] = case.ids(["reviewed", "head"]);
+        for kind in KINDS {
+            let step = conflicted(case, kind, [&reviewed, &head], "rows");
+            step.world.forge.state().tree_judge = Some(|source, pairs| {
+                if !matches!(&source.target, Target::Branch(name) if name == "main") {
+                    return Err("another target".to_owned());
+                }
+                let rows = Case("rows").ids(["reviewed", "head"]);
+                Ok(pairs
+                    .iter()
+                    .position(|(reviewed, head)| [reviewed, head] == [&rows[0], &rows[1]]))
+            });
+            assert_eq!(owner_lands(&step, &head), "merged s1", "{kind:?}");
         }
     }
 

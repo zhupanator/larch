@@ -12,7 +12,9 @@
 #[cfg(test)]
 pub(in crate::implement_epic_commands::tests) mod scripted_driver_tests {
     use super::super::{
-        block_on, lines,
+        block_on,
+        continuation_replay::continuation_replay_tests::checkpoint,
+        lines,
         loop_ledger::loop_ledger_tests::{Loop, finished, value},
         names,
     };
@@ -1399,6 +1401,71 @@ pub(in crate::implement_epic_commands::tests) mod scripted_driver_tests {
             }
             assert_eq!(issues(), before, "nothing is filed");
         }
+    }
+
+    /// What a run under the debugger really posts, by its checkpoint and its
+    /// loop's end: the issue its public entry is filed as, and nothing of the
+    /// private one. The run itself files no issue.
+    #[test]
+    fn a_debugged_run_publishes_its_filed_bug_and_nothing_private() {
+        const LEAK: &str = "a client name in the log";
+        let kind = KINDS[0];
+        let parent = Invocation::of("run-and-debug", false);
+        let looped = Loop::new(kind);
+        let lib = names(kind).lib;
+        looped.world.forge.add_project(lib);
+        set_test_var("LARCH_IMPLEMENT_EPIC_SKILL_BUGS_REPO", lib);
+        set_test_var("CLAUDE_PLUGIN_ROOT", &looped.root().display().to_string());
+        let before = looped.world.forge.state().issues.len();
+        looped.set_parent(Some(&parent.context));
+        let run = session(&looped, 1, &looped.start());
+        table(&run, Step::new("s1", StepKind::Issue, None));
+        let at = run.display().to_string();
+        let anomaly = |rest: &[&str]| {
+            let line = ["implement-epic", "anomaly", "--run", &at];
+            let line = Line::try_parse_from(line.iter().chain(rest)).expect("anomaly");
+            lines(dispatch(line.verb))
+        };
+        let met = ["--by", "s1 own", "--where", "land", "--instead", "x"];
+        anomaly(&[&met[..], &["--what", "land fails"]].concat());
+        assert_eq!(
+            anomaly(&[&met[..], &["--what", LEAK, "--private"]].concat()),
+            ["anomaly P1 - for the debugger"]
+        );
+        let kept = fs::read_to_string(run.join("private-anomalies.md")).expect("private");
+        assert!(kept.contains(LEAK), "kept on this machine");
+        let posted = || {
+            let epic = looped.world.forge.state().issues[names(kind).epic].clone();
+            let comments = epic.comments.into_iter().map(|comment| comment.body);
+            let texts: Vec<String> = std::iter::once(epic.body).chain(comments).collect();
+            texts.join("\n")
+        };
+        let opened = Run::open(&run).expect("run");
+        checkpoint(&looped, &opened).expect("checkpoint");
+        let mut texts = vec![posted()];
+        assert!(
+            !texts[0].contains("Filed as: larch/larch#7"),
+            "not filed yet"
+        );
+        anomaly(&["--entry", "A1", "--filed", "larch/larch#7"]);
+        checkpoint(&looped, &opened).expect("checkpoint");
+        hand_back(&looped, 1, &run, "next");
+        let ended = looped.end();
+        assert_eq!(
+            ended[0],
+            format!("start\t{at}/continue.md"),
+            "the end of a session `next`"
+        );
+        texts.push(posted());
+        assert!(texts[1].contains("Filed as: larch/larch#7"), "the filing");
+        for text in texts {
+            assert!(text.contains("land fails"), "the report");
+            for private in [LEAK, "private-anomalies", &at] {
+                assert!(!text.contains(private), "{private}");
+            }
+        }
+        let after = looped.world.forge.state().issues.len();
+        assert_eq!(after, before, "no bug is filed by the run");
     }
 
     /// The settlement of a public entry is published, so with `--private`, or

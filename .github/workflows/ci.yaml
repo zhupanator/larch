@@ -41,7 +41,7 @@ on:
   merge_group:
     types: [checks_requested]
   # Each merge runs everything once more, in the `after-merge`, `rust-full` and
-  # `rust-coverage` jobs, and `receipt-recall` looks at the checks of the open pull requests.
+  # `rust-coverage` jobs, `test-harnesses`, `agent-sync` and `contains-pins`, and `receipt-recall` looks at the checks of the open pull requests.
   push:
     branches:
       - main
@@ -73,9 +73,9 @@ env:
   SEGMENT_DOWNLOAD_TIMEOUT_MINS: "2"
 
 jobs:
-  # After each merge everything runs once, on Linux: this, and the `rust-full` jobs
-  # and `rust-coverage` below, which run all tests. The other jobs check pull
-  # requests and merge groups instead.
+  # After each merge everything runs once, on Linux: this, the `rust-full` jobs and
+  # `rust-coverage` below, which run all tests, `test-harnesses`, `agent-sync` and
+  # `contains-pins`. The other jobs check pull requests and merge groups instead.
   after-merge:
     if: github.event_name == 'push'
     uses: ./.github/workflows/after-merge.yaml
@@ -257,7 +257,7 @@ jobs:
     # The gate below refuses a skipped shard.
     # Not `always()`: such a job outlasts a cancelled run, and the next push to the
     # pull request waits for it.
-    if: ${{ !cancelled() && github.event_name != 'push' }}
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     strategy:
@@ -2026,7 +2026,7 @@ jobs:
   contains-pins:
     needs: [rust-full-integration-programs]
     # GitHub counts a skipped check as passed, so these always run.
-    if: always() && github.event_name != 'push'
+    if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -2189,7 +2189,7 @@ jobs:
   agent-sync:
     needs: [rust-full-integration-programs]
     # GitHub counts a skipped check as passed, so these always run.
-    if: always() && github.event_name != 'push'
+    if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:

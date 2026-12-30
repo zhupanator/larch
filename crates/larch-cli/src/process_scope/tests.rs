@@ -57,7 +57,7 @@ pub fn output(command: &Command, input: &[u8]) -> Output {
         "a command that first looks at the folder's forge needs the real program for this variable"
     );
     let scope = Scope {
-        arguments,
+        arguments: arguments.clone(),
         environment: changed(BTreeMap::new(), command),
         folder: command
             .get_current_dir()
@@ -68,7 +68,7 @@ pub fn output(command: &Command, input: &[u8]) -> Output {
         errors: Vec::new(),
     };
     let outer = SCOPE.replace(Some(scope));
-    let code = crate::guarded(cli, larch_adapters::build_metadata());
+    let code = crate::guarded(cli, larch_adapters::build_metadata(), &arguments);
     let scope = SCOPE.replace(outer).expect("the scope set above");
     let code = (0..=u8::MAX)
         .find(|value| ExitCode::from(*value) == code)
@@ -210,10 +210,6 @@ pub mod env {
     pub use std::env::{current_exe, split_paths};
 
     use super::scoped;
-
-    pub fn args_os() -> std::vec::IntoIter<OsString> {
-        scoped(|scope| scope.arguments.clone(), || env::args_os().collect()).into_iter()
-    }
 
     pub fn var_os(name: impl AsRef<OsStr>) -> Option<OsString> {
         let name = name.as_ref();

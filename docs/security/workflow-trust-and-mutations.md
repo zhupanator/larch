@@ -899,7 +899,8 @@ The [CI tool bootstrap and caches](supply-chain-credentials-and-services.md#ci-t
 section is the canonical cache-class and publication contract. The `CI`
 workflow validates pull requests, merge groups, and manual dispatches with
 read-only cache restores. A normal `main` push starts the separate trusted
-publisher, which refuses every other event and ref, has only `actions: read`
+publisher. It can also be started by hand on `main`, refuses every other event and
+ref, has only `actions: read`
 and `contents: read` permissions, and is serialized by its own newest-wins
 concurrency group. Validation events do not gain authority to publish a
 compiler-output cache or trusted policy cache.

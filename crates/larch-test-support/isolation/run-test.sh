@@ -3,6 +3,7 @@
 #
 # The test gets a new, empty home, none of the developer's other settings, and a
 # PATH that finds a refusing stand-in before any installed vendor CLI. What the test starts inherits all three.
+# `environment.txt` lists all that is set, passed on and made.
 set -euo pipefail
 
 # What this starts is paid for once a test under nextest, so it starts only
@@ -40,19 +41,17 @@ if [ -L "$homes" ] || { [ -e "$homes" ] && [ ! -d "$homes" ]; }; then
     exit 1
 fi
 
-# The folders that the tests make, one a process, beside other temporary folders
-# and so outside the checkout. They hold many files, and each costs time to
-# delete: so a later run removes them, and nobody waits for that.
 folders="${TMPDIR:-/tmp}"
 folders="${folders%/}/larch-test-runs-$UID"
-if [ ! -d "$folders" ]; then
-    mkdir -m 700 "$folders" 2>/dev/null || true
-fi
-if [ -L "$folders" ] || [ ! -d "$folders" ] || [ ! -O "$folders" ]; then
-    echo "$folders must be a directory of your own, not a symlink or a file. Remove it." >&2
-    exit 1
-fi
-
+own_folder() {
+    if [ ! -d "$2" ]; then
+        mkdir -m "$1" "$2" 2>/dev/null || true
+    fi
+    if [ -L "$2" ] || [ ! -d "$2" ] || [ ! -O "$2" ]; then
+        echo "$2 must be a directory of your own, not a symlink or a file. Remove it." >&2
+        exit 1
+    fi
+}
 # Before #10179 the mark `$1` held the homes of its run, by their pids.
 holds_a_live_test() {
     local home
@@ -95,6 +94,7 @@ remove_ended() {
 # It goes on from inside the directory, which must be the user's alone: then
 # nobody can put another in its place.
 remove_ended_folders() {
+    [ ! -L "$folders" ] && [ -d "$folders" ] || return 0
     cd -P "$folders"
     [ -O . ] && [ -n "$(find . -maxdepth 0 -perm 0700)" ] || return 0
     remove_ended folders
@@ -108,6 +108,9 @@ remove_ended_runs() {
     (remove_ended_folders </dev/null >/dev/null 2>&1 &)
 }
 
+case "$1" in
+--clean | --clean-folders) own_folder 700 "$folders" ;;
+esac
 if [ "$1" = --clean ]; then
     remove_ended_runs
     exit 0
@@ -126,49 +129,144 @@ if [ ! -d "$cleaned" ]; then
         remove_ended_runs
     fi
 fi
-home="$homes/$$-$RANDOM$RANDOM"
-# The tests of one process share this home, so none may write to it: a test that
-# needs a home makes its own.
-mkdir -m 500 "$home"
+process="$$-$RANDOM$RANDOM"
 
-kept=(
-    # What a test asks that must not run without all this.
-    "LARCH_TEST_ISOLATED=1"
-    # Where `RunFolder` of larch-test-support makes the folders of tests.
-    "LARCH_TEST_RUN_FOLDER=$folders"
-    "HOME=$home"
-    "PATH=$here/bin:$PATH"
-    # larch names locks and caches in the shared /tmp by the user.
-    "USER=larch-test-$$"
-    "LOGNAME=larch-test-$$"
-    # `git init` and `git clone` copy nothing into a new repository: the template's
-    # 16 files, above all samples of hooks, take a third of its processor time.
-    "GIT_TEMPLATE_DIR="
-    # A commit, fetch or merge starts `git maintenance run --auto` after it, for
-    # nothing in a repository as small as a test's.
-    "GIT_CONFIG_COUNT=1"
-    "GIT_CONFIG_KEY_0=maintenance.auto"
-    "GIT_CONFIG_VALUE_0=false"
-    # All tests share the startup lock of that user, which larch keeps for half a
-    # second after each start of Codex or Cursor. The fakes need no such time.
-    "LARCH_EXTERNAL_STARTUP_LOCK_DELAY=0"
-    # One authority that no server has a certificate of; its key is gone. Octocrab
-    # loads the system's certificates for each client, which takes long on a Mac,
-    # unless this names others.
-    "SSL_CERT_FILE=$here/no-authority.pem"
-    # Tests that run Cargo need the toolchain, which rustup finds by the home.
-    "CARGO_HOME=${CARGO_HOME:-${HOME:-}/.cargo}"
-    "RUSTUP_HOME=${RUSTUP_HOME:-${HOME:-}/.rustup}"
-)
-for name in $(compgen -e); do
-    case "$name" in
-    HOME | PATH | CARGO_HOME | RUSTUP_HOME | *_TOKEN) ;;
-    CARGO* | RUST* | LLVM_* | NEXTEST* | __* | PROPTEST_* | LC_* | \
-        LANG | TZ | TERM | SHELL | TMPDIR | TMP | TEMP | CI | \
-        LARCH_COLLECT_GIT | LARCH_FILE_COUNTS | LARCH_UPDATE_RECORDED_GOLDENS | LARCH_WRITE_V2_BRIEFS)
-        kept+=("$name=${!name}")
-        ;;
+refuse() {
+    echo "$here/environment.txt: $1, so no test is started" >&2
+    exit 1
+}
+# The text with what stands for its marks, in `expanded`. The parts are joined, not
+# replaced, since Bash 5 gives a `&` in a replacement a meaning.
+expand() {
+    local rest="$1" mark
+    expanded=""
+    while [ "$rest" != "${rest#*@}" ]; do
+        expanded="$expanded${rest%%@*}"
+        rest="${rest#*@}"
+        mark="${rest%%@*}"
+        [ "$rest" != "$mark" ] || refuse "a mark without its end in \`$1\`"
+        rest="${rest#*@}"
+        case "$mark" in
+        isolation) expanded="$expanded$here" ;;
+        homes) expanded="$expanded$homes" ;;
+        runs) expanded="$expanded$folders" ;;
+        process) expanded="$expanded$process" ;;
+        pid) expanded="$expanded$$" ;;
+        path) expanded="$expanded$PATH" ;;
+        cargo) expanded="$expanded${CARGO_HOME:-${HOME:-}/.cargo}" ;;
+        rustup) expanded="$expanded${RUSTUP_HOME:-${HOME:-}/.rustup}" ;;
+        *) refuse "nothing stands for @$mark@" ;;
+        esac
+    done
+    expanded="$expanded$rest"
+}
+
+# `env` below would take such a program for a setting, and start its first argument.
+case "$1" in
+*=*) refuse "\`$1\` has a \`=\`" ;;
+esac
+# PATH would have two folders in place of the stand-ins'.
+case "$here" in
+*:*) refuse "the path of the checkout has a colon" ;;
+esac
+# Each has to start empty: the caller may have a variable of the same name.
+kept=()
+given="|"
+passed=""
+dropped=""
+made=""
+owned=""
+home=""
+path=""
+runs=""
+whole=""
+# The caller's BASHOPTS may have set it.
+shopt -u nocasematch
+[ -r "$here/environment.txt" ] || refuse "can't be read"
+while IFS=" " read -r verb rest || [ -n "$verb" ]; do
+    case "$verb" in
+    "" | "#"*) continue ;;
     esac
+    [ -z "$whole" ] || refuse "it goes on after its end"
+    case "$verb $rest" in
+    *[[:cntrl:]]*) refuse "a tab or another control character in \`$verb\`" ;;
+    esac
+    case "$verb" in
+    own | new)
+        expand "${rest#* }"
+        if [ "$verb" = own ]; then
+            own_folder "${rest%% *}" "$expanded"
+            owned="$expanded"
+        else
+            mkdir -m "${rest%% *}" "$expanded"
+            made="$expanded"
+        fi
+        ;;
+    need | run)
+        expand "$rest"
+        [ -f "$expanded" ] && [ -r "$expanded" ] || refuse "$expanded is missing"
+        [ "$verb" = need ] || [ -x "$expanded" ] || refuse "$expanded can't be started"
+        ;;
+    end)
+        [ -z "$rest" ] || refuse "\`$rest\` after its end"
+        whole=1
+        ;;
+    set)
+        name="${rest%% *}"
+        case "$name" in
+        "" | *[!A-Z0-9_]*) refuse "not a setting: \`$rest\`" ;;
+        esac
+        rest="${rest#"$name"}"
+        expand "${rest# }"
+        kept+=("$name=$expanded")
+        given="$given$name|"
+        case "$name" in
+        HOME) home="$expanded" ;;
+        PATH) path="$expanded" ;;
+        LARCH_TEST_RUN_FOLDER) runs="$expanded" ;;
+        esac
+        ;;
+    drop | keep)
+        case "$rest" in
+        "" | *[!A-Za-z0-9_*]*) refuse "not a pattern: \`$rest\`" ;;
+        esac
+        if [ "$verb" = drop ]; then
+            dropped="$dropped|$rest"
+        else
+            passed="$passed|$rest"
+        fi
+        ;;
+    *) refuse "not a line: \`$verb $rest\`" ;;
+    esac
+done <"$here/environment.txt"
+# A list that lost a part protects no one.
+[ -n "$whole" ] || refuse "its end is missing"
+[ -n "$made" ] && [ "$home" = "$made" ] || refuse "it gives no home of its own"
+[ -n "$owned" ] && [ "$runs" = "$owned" ] || refuse "it gives no folder for the tests' files"
+case "$path" in
+"$here/bin:"?*) ;;
+*) refuse "PATH doesn't start with the stand-ins" ;;
+esac
+for name in USER LOGNAME LARCH_TEST_ISOLATED; do
+    case "$given" in
+    *"|$name|"*) ;;
+    *) refuse "it doesn't set $name" ;;
+    esac
+done
+[ -n "$passed" ] && [ -n "$dropped" ] || refuse "it keeps or drops nothing"
+
+shopt -s extglob
+passed="@(${passed#|})"
+dropped="@(${dropped#|})"
+names="$(compgen -e)"
+IFS=$'\n'
+set -f
+for name in $names; do
+    # Bash 3.2 also lists what is no name for a shell, as `LC_A-B`.
+    # shellcheck disable=SC2053 # patterns
+    if [[ $name != *[!A-Za-z0-9_]* && $name == $passed && $name != $dropped && $given != *"|$name|"* ]]; then
+        kept+=("$name=${!name}")
+    fi
 done
 # `count-starts` records each program the test starts (docs/test-program-starts.md).
 if [ -n "${LARCH_COUNT_STARTS:-}" ]; then

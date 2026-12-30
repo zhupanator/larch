@@ -8,13 +8,15 @@ use std::{
     any::Any,
     collections::{BTreeMap, BTreeSet, VecDeque},
     fmt,
-    io::{self, ErrorKind, Read as _, Write as _},
+    io::{self, Read as _, Write as _},
     net::{Shutdown, TcpListener, TcpStream},
     path::Path,
     sync::{Arc, Mutex, mpsc},
     thread::{self, JoinHandle},
     time::Duration,
 };
+
+use tokio::{net, runtime, sync::oneshot};
 
 use crate::{
     BoundedBytes, ExecutionSnapshot, HttpResponse, HttpResponseBuilder, HttpResponseError,
@@ -572,7 +574,7 @@ pub struct IssueServiceStub {
     base_url: String,
     requests: Arc<Mutex<Vec<IssueServiceRequest>>>,
     completed: mpsc::Receiver<()>,
-    shutdown: Option<mpsc::Sender<()>>,
+    shutdown: Option<oneshot::Sender<()>>,
     worker: Option<JoinHandle<io::Result<()>>>,
 }
 
@@ -616,13 +618,20 @@ impl IssueServiceStub {
         let base_url = format!("http://{}/", listener.local_addr()?);
         let requests = Arc::new(Mutex::new(Vec::new()));
         let worker_requests = Arc::clone(&requests);
-        let (shutdown, receiver) = mpsc::channel();
+        let runtime = runtime::Builder::new_current_thread().enable_io().build()?;
+        let (shutdown, receiver) = oneshot::channel();
         let (complete, completed) = mpsc::channel();
         if responder.is_exhausted() {
             let _ = complete.send(());
         }
         let worker = thread::spawn(move || {
-            serve_issue_stub(listener, responder, worker_requests, receiver, complete)
+            runtime.block_on(serve_issue_stub(
+                listener,
+                responder,
+                worker_requests,
+                receiver,
+                complete,
+            ))
         });
         Ok(Self {
             base_url,
@@ -1080,27 +1089,23 @@ impl Responder {
 }
 
 #[allow(clippy::needless_pass_by_value)] // The worker owns its listener and channels for the thread lifetime.
-fn serve_issue_stub(
+async fn serve_issue_stub(
     listener: TcpListener,
     mut responder: Responder,
     requests: Arc<Mutex<Vec<IssueServiceRequest>>>,
-    shutdown: mpsc::Receiver<()>,
+    mut shutdown: oneshot::Receiver<()>,
     complete: mpsc::Sender<()>,
 ) -> io::Result<()> {
+    let listener = net::TcpListener::from_std(listener)?;
     loop {
-        match shutdown.recv_timeout(Duration::from_millis(5)) {
-            Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
-            Err(mpsc::RecvTimeoutError::Timeout) => {}
-        }
-        match listener.accept() {
-            Ok((socket, _)) => {
-                serve_issue_request(socket, &mut responder, &requests)?;
-                if responder.is_exhausted() {
-                    let _ = complete.send(());
-                }
-            }
-            Err(error) if error.kind() == ErrorKind::WouldBlock => {}
-            Err(error) => return Err(error),
+        let (socket, _) = tokio::select! {
+            biased;
+            _ = &mut shutdown => break,
+            accepted = listener.accept() => accepted?,
+        };
+        serve_issue_request(socket.into_std()?, &mut responder, &requests)?;
+        if responder.is_exhausted() {
+            let _ = complete.send(());
         }
     }
     match responder {

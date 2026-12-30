@@ -9,6 +9,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -37,6 +38,8 @@ pub struct Run<'a> {
     pub places: u32,
     /// Asked every few seconds whether to go on, with the names of what runs.
     pub goes_on: &'a dyn Fn(&str) -> bool,
+    /// Asked again and again until it says yes, if a step needs `TURN`.
+    pub has_turn: &'a dyn Fn() -> Result<bool, String>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -61,6 +64,15 @@ pub enum End {
     /// A program could not be started or looked after.
     Trouble(String),
 }
+
+/// Say it to who waits. `println!` would panic when they are gone and nobody reads any
+/// more, and then nothing would stop the programs of the run.
+pub fn tell(line: &str) {
+    let _ = writeln!(std::io::stdout(), "{line}");
+}
+
+/// A step that needs this waits until the run `has_turn`.
+pub const TURN: &str = "its turn";
 
 /// How a run went. It is a pass only if all is empty.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -154,8 +166,15 @@ impl Run<'_> {
 
     fn go(&self, steps: &[Step], state: &mut State) -> Result<Option<End>, String> {
         let mut waiting: Vec<usize> = (0..steps.len()).collect();
+        let mut waits_for_turn = steps
+            .iter()
+            .any(|step| step.needs.iter().any(|name| name == TURN));
         let mut looked = 0;
         loop {
+            if waits_for_turn && (self.has_turn)()? {
+                state.passed.insert(TURN.to_owned());
+                waits_for_turn = false;
+            }
             // What comes after a failure is not started any more.
             let last = state.failures.keys().next().copied();
             let last = last.unwrap_or(steps.len());
@@ -182,6 +201,10 @@ impl Run<'_> {
                 }
             }
             if state.active.is_empty() {
+                if waits_for_turn && state.failures.is_empty() {
+                    self.host.sleep(POLL);
+                    continue;
+                }
                 break;
             }
             // The clock can be set back.
@@ -619,6 +642,7 @@ mod tests {
                     .push(format!("{} {line}", host.clock.get()));
             },
             goes_on,
+            has_turn: &|| Ok(true),
         };
         let outcome = run.all(steps);
         // What may still run stays on record.
@@ -823,6 +847,7 @@ mod tests {
                     self.said.borrow_mut().push(line);
                 },
                 goes_on,
+                has_turn: &|| Ok(true),
             }
             .all(&steps)
         }
@@ -962,6 +987,7 @@ mod tests {
             places: 16,
             say: &|line| suite.said.borrow_mut().push(line.to_owned()),
             goes_on: &|_| true,
+            has_turn: &|| Ok(true),
         };
         run.take_program(&mut one, Ended::Failed(Some(101)), state);
         let said = suite.said.borrow();
@@ -1041,6 +1067,7 @@ mod tests {
             places: 16,
             say: &|_| {},
             goes_on: &|_| true,
+            has_turn: &|| Ok(true),
         };
         let mut state = State::default();
         for (place, name) in ["two", "one"].iter().enumerate() {
@@ -1090,6 +1117,7 @@ mod tests {
                 places: 16,
                 say: &|line| assert!(!line.contains(SECRET)),
                 goes_on: &|_| true,
+                has_turn: &|| Ok(true),
             }
             .all(&steps);
             let log = fs::read_to_string(home.path().join("tests.log")).unwrap_or_default();
@@ -1147,6 +1175,7 @@ mod tests {
             places: 16,
             say: &|_| {},
             goes_on,
+            has_turn: &|| Ok(true),
         };
         run.all(&steps)
     }

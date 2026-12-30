@@ -1129,6 +1129,48 @@ fn a_resumed_release_is_told_to_keep_its_source_and_its_lifecycle() {
     }
 }
 
+/// The release's source is known from the start but for what merges meanwhile, so
+/// the driver is built there at once.
+#[test]
+fn the_first_driver_is_built_at_the_tip_of_origin_main() {
+    let release = Fixture::new();
+    let checkout = |arguments: &[&str]| git(&release.checkout, arguments);
+    let moves = || release.run(&fence("git merge --quiet --ff-only"), "").status.success();
+    let lagging = release.head();
+
+    // The release has a file of a name that is ignored here.
+    let ignored = release.checkout.join(MERGED.0);
+    write(&release.checkout.join(".git/info/exclude"), MERGED.0, 0o644);
+    fs::write(&ignored, "mine").expect("ignored file");
+    assert!(!moves());
+    assert_eq!(release.head(), lagging);
+    assert_eq!(fs::read_to_string(&ignored).expect("kept"), "mine");
+    fs::remove_file(&ignored).expect("remove");
+
+    // A local branch of the name `origin/main` isn't meant.
+    checkout(&["branch", "-q", "origin/main", &lagging]);
+    checkout(&["config", "branch.main.mergeOptions", "--squash"]);
+    // What `origin` has isn't known before the fetch.
+    checkout(&["update-ref", "refs/remotes/origin/main", &lagging]);
+    assert!(moves());
+    assert_eq!(checkout(&["rev-parse", "main"]), release.release_sha);
+    assert_eq!(checkout(&["symbolic-ref", "HEAD"]), "refs/heads/main");
+    release.run_with(&fence(START), "", &[("FAILING", "run-log lifecycle-start")]);
+    release.assert_built_at(&release.calls()[0], &release.release_sha);
+
+    // A commit of its own stays, on top of that tip and beside it.
+    let commit = ["commit", "-q", "--no-verify", "--allow-empty", "-m", "own"];
+    checkout(&commit);
+    let own = release.head();
+    assert!(!moves());
+    assert_eq!(release.head(), own);
+    checkout(&["reset", "-q", "--hard", &lagging]);
+    checkout(&commit);
+    let own = release.head();
+    assert!(!moves());
+    assert_eq!(release.head(), own);
+}
+
 /// The unit test of `release_steps::flags` has every other way to write them.
 #[test]
 fn approval_is_skipped_only_when_the_arguments_say_so() {

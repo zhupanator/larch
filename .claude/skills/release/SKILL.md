@@ -41,14 +41,28 @@ This is a dev-only checkout skill. Before starting the shared lifecycle:
    flags are parsed. A root path, a duplicate, a missing value, or the flag in a
    later place fails.
 2. Parse and validate every flag from the remaining `$ARGUMENTS`. Reject retired
-   or invalid flags before running a command. Item 4 checks them again before
+   or invalid flags before running a command. Item 5 checks them again before
    it starts the lifecycle.
 3. Check the current branch with `git branch --show-current` and the tree with
-   `git status --porcelain`. Stop if the branch is not `main`. Stop if the tree
+   `git status --porcelain --untracked-files=all`. Stop if the branch is not `main`. Stop if the tree
    is dirty, except that a `--dry-run` may continue only after the operator
    accepts inconsistent preview output. These are raw Git guards, not calls
    through the Rust driver.
-4. Build the exact current checkout, then immediately start the shared
+4. When item 3 found a clean `main`, and neither `--dry-run` nor `--repo` was
+   given, bring it to `origin/main`, from which the release is cut:
+
+   ```bash
+   git fetch --quiet origin +refs/heads/main:refs/remotes/origin/main \
+     && git merge --quiet --ff-only --no-squash --no-overwrite-ignore refs/remotes/origin/main \
+     && git merge-base --is-ancestor HEAD refs/remotes/origin/main
+   ```
+
+   Then Step 5 needs a second driver build only when `main` moves meanwhile. A failure stops nothing: tell the operator the reason, that Step 5
+   will build the driver again, and that commits of their own on `main` belong on a
+   branch. Then go on. `release prepare` still has to compare
+   a given `--repo` with `origin` before anything is fetched. A resumed release
+   doesn't run this item, since its checkout has left `main`.
+5. Build the exact current checkout, then immediately start the shared
    lifecycle through that driver:
 
    ```bash
@@ -60,8 +74,8 @@ It prints `DRY_RUN` and `SKIP_APPROVE` first, and then the output of
 a `--lifecycle-parent-context` left in the arguments. The build then ran, but no
 lifecycle started. Keep both values as `dry_run` and `skip_approve`.
 
-Flag parsing, the raw guard, and the build are the only actions before lifecycle
-start. If the guard or build fails, stop without starting or terminalizing a
+Flag parsing, the raw guard, the fast-forward, and the build are the only actions
+before lifecycle start. If the guard or build fails, stop without starting or terminalizing a
 lifecycle. The lifecycle start is the first Rust-backed command and the first
 release command.
 
@@ -71,7 +85,8 @@ release command.
 
 From Step 5 on, every command must run a driver built from the source of this
 release. Local `main` may lag that source, and a checkout can move. This fence
-puts the checkout at `DRIVER_SOURCE` and builds the driver there. Run it:
+puts the checkout at `DRIVER_SOURCE` and builds the driver there. It has nothing to
+compile when the bootstrap's driver was built at that commit. Run it:
 
 - at the start of Step 5;
 - again before you resume Step 5, 6, 7, or 8 after a failure, a session
@@ -134,8 +149,8 @@ release state. Then return the checkout with `git checkout main`.
 
 The pre-lifecycle bootstrap already parsed the flags, passed the raw Git guard,
 built the working-tree driver, and started the lifecycle. Step 2's command does
-the rest. It fetches `origin/main` and never fast-forwards local `main`, which
-may lag. Tip movement during the run is expected: it pins `RELEASE_SHA` from the
+the rest. It fetches `origin/main` again and doesn't move local `main`, which may
+lag by then. Tip movement during the run is expected: it pins `RELEASE_SHA` from the
 fetched tip, and Step 5 cuts the release branch from that SHA.
 
 ## Step 2 — Prepare (read-only)
@@ -520,7 +535,7 @@ Runtime helpers:
 
 Repo-root helpers referenced from steps above:
 
-- `git fetch origin main` — Step 1 advisory fetch only; do not fast-forward local `main`. Prepare pins `RELEASE_SHA` from the fetched tip.
+- `git fetch origin main` and `git merge --ff-only`: only in the bootstrap. Prepare pins `RELEASE_SHA` from the tip that it fetches itself.
 - `scripts/larch.sh gh resolve-repo`, `scripts/larch.sh redact {tmpdir-paths,secrets}`, `scripts/larch.sh pr create`, `scripts/larch.sh ci wait`, `scripts/larch.sh merge {pr,wait}`, and `scripts/larch.sh bgjob {start,wait,stop}`
 - `scripts/larch.sh session local-cleanup` (Rust `session local-cleanup` contract) — post-merge local teardown
 

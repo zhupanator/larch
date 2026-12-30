@@ -92,18 +92,22 @@ Print: `> **🔶 /design 0: setup**`
 
 ### Red default branch
 
-Run this first of all, before Step 0a:
+Run this first of all. A refused argument ends `/design` before anything is claimed:
 
 ```bash
+"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" design step0-parse \
+  --claude-pid "$PPID" \
+  --plugin-root "${CLAUDE_PLUGIN_ROOT}" \
+  -- <PUBLIC_ARGV_WORDS> &&
 LARCH_CLAUDE_PID="$PPID" "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" red-main enter --skill design
 ```
 
-On `RED_MAIN=mine`, **MANDATORY: READ ENTIRE FILE**: `${CLAUDE_PLUGIN_ROOT}/skills/shared/red-main.md`, and repair the default branch before Step 0a. `/design` never merges, so never add `--may-merge`: the repair ends as a finished pull request, and you tell the operator so. On `claimed`, `retrying` or `refused`, say in one line that the default branch is red, with `RED_MAIN_ISSUES`, and go on. Otherwise just go on.
+On `RED_MAIN=mine`, **MANDATORY: READ ENTIRE FILE**: `${CLAUDE_PLUGIN_ROOT}/skills/shared/red-main.md`, and repair the default branch before Step 0a. `/design` never merges, so never add `--may-merge`. On `claimed`, `retrying` or `refused`, say in one line that the default branch is red, with `RED_MAIN_ISSUES` if there are any, and go on. Otherwise just go on.
 
 ### 0-pre: Public argv validation (before session setup)
 
 **When**: immediately before Step 0a. No `session setup`, `DESIGN_TMPDIR`, or Final summary block on this path.
-Do not run a separate `scripts/larch.sh design parse-flags` fence. Step 0a's `design step0-session` wrapper runs Step 0-pre before `session setup`: it renders shell-quoted `<PUBLIC_ARGV_WORDS>`, keeps verbal tails positional, and aborts on parse failure. For manual debugging, invoke the raw parser with no leading `--`; a leading `--` stops flag parsing and forces the rest into verbal text.
+Do not run a separate `scripts/larch.sh design parse-flags` fence. Take no value from the `step0-parse` before. Step 0a's `design step0-session` wrapper runs Step 0-pre before `session setup`: it renders shell-quoted `<PUBLIC_ARGV_WORDS>`, keeps verbal tails positional, and aborts on parse failure. For manual debugging, invoke the raw parser with no leading `--`; a leading `--` stops flag parsing and forces the rest into verbal text.
 On success, Step 0b consumes the bound booleans, optional `run_id`, `POSITIONAL_KIND`, and `POSITIONAL_VALUE`.
 
 ### 0a: Reviewer session (`DESIGN_TMPDIR`)

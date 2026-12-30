@@ -1093,6 +1093,33 @@ fn a_crate_keeps_its_identity_when_only_its_version_changes() {
         });
         assert_ne!(named[0], named[1]);
     }
+    // rustc hears of one folder and one name for both versions, and Cargo finds the
+    // files of each under its own.
+    let writes = "#!/bin/bash\nprintf '%s\\n' \"$@\"\nprintf '%s' \"$VERSION\" > \"$9/liblarch_core${7#extra-filename=}.rmeta\"\n";
+    larch_test_support::write_program(&bin.join("writes"), writes);
+    let folder = |hash: &str| root.join("deps/larch-core").join(hash).join("out");
+    let told = [old, new].map(|hash| {
+        fs::create_dir_all(folder(hash)).expect("folder");
+        let output = isolated("bash", root)
+            .arg(root.join("build1"))
+            .arg(bin.join("writes"))
+            .args(["--crate-name", "larch_core", "--test", "-C"])
+            .args([&format!("metadata={hash}"), "-C"])
+            .args([&format!("extra-filename=-{hash}"), "--out-dir"])
+            .arg(folder(hash))
+            .env("PATH", format!("{}:{}", bin.display(), std::env::var("PATH").expect("PATH")))
+            .env("VERSION", hash)
+            .output()
+            .expect("run the wrapper");
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).expect("text")
+    });
+    assert_eq!(told[0], told[1]);
+    assert!(!told[0].contains(old), "{}", told[0]);
+    for hash in [old, new] {
+        let file = folder(hash).join(format!("liblarch_core-{hash}.rmeta"));
+        assert_eq!(fs::read_to_string(file).expect("Cargo's name"), hash);
+    }
     // A build that neither saves nor reads a state compiles as Cargo says, and so do
     // the crates that Clippy doesn't check.
     for (wrapper, incremental, program) in [

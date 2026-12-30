@@ -859,7 +859,7 @@ fn a_build_reads_the_compile_state_of_main_and_can_do_without() {
 /// An unstable part of the compiler may build nothing that ships, and a hang or a
 /// crash of it ends in the second build.
 #[test]
-fn only_test_builds_and_clippy_use_the_parallel_front_end() {
+fn only_builds_that_do_not_ship_use_the_parallel_front_end() {
     let path = ".github/actions/rust-coverage/action.yaml";
     let action = read(path);
     let start = section(&action, "\n        start_from_state() {");
@@ -887,8 +887,17 @@ fn only_test_builds_and_clippy_use_the_parallel_front_end() {
         assert_eq!(action.matches(word).count(), 1);
         assert_eq!(clippy.matches(word).count(), 1);
     }
+    // The larch that runs /release stays on the operator's Mac.
+    let makefile = read("Makefile");
+    let (before, after) = makefile.split_once("\nrelease-driver:\n").expect("recipe");
+    let (driver, after) = after.split_once("\n\n").expect("end of the recipe");
+    assert!(driver.contains(
+        "RUSTC_BOOTSTRAP=1 exec perl -e \"alarm shift; exec @ARGV or exit 126\" 240 \"$$@\" -Zthreads=8 -Zallow-features= -Fstable-features'"
+    ));
+    for word in ["RUSTC_BOOTSTRAP", "-Zthreads", "-Zshare-generics"] {
+        assert!(!before.contains(word) && !after.contains(word), "Makefile: {word}");
+    }
     for other in [
-        "Makefile",
         ".cargo/config.toml",
         ".github/workflows/rust-release-assets.yaml",
         AFTER_MERGE,

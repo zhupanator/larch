@@ -31,7 +31,10 @@ pub(in crate::implement_epic_commands::tests) mod landing_queue_tests {
     use std::{
         fs,
         path::{Path, PathBuf},
-        sync::{Arc, Mutex},
+        sync::{
+            Arc, Mutex, OnceLock,
+            atomic::{AtomicI64, Ordering},
+        },
         thread::JoinHandle,
         time::{Duration, Instant},
     };
@@ -147,6 +150,30 @@ pub(in crate::implement_epic_commands::tests) mod landing_queue_tests {
             step,
         ))
         .expect("land")
+    }
+
+    /// [`landed`], by a clock that leaps in the second pause to where the
+    /// queue's limit leaves one poll more: the landing looks three times.
+    fn landed_soon(world: &World, step: &str) -> Vec<String> {
+        let own = Arc::new(OnceLock::<Arc<AtomicI64>>::new());
+        let clock = own.clone();
+        let pace = Pace::fake_then(START, move |now| {
+            if now == START + 20 {
+                let clock = clock.get().expect("the clock");
+                clock.store(START + 7_190, Ordering::SeqCst);
+            }
+        });
+        own.set(pace.clock()).expect("one clock");
+        let lines = block_on(land(
+            world.dyn_forge(),
+            &pace,
+            &world.run,
+            &FakeWorkspace::default(),
+            step,
+        ))
+        .expect("land");
+        assert_eq!(pace.now() - START, 7_200);
+        lines
     }
 
     fn last(lines: &[String]) -> &str {
@@ -614,7 +641,9 @@ pub(in crate::implement_epic_commands::tests) mod landing_queue_tests {
             let timeout = format!("blocked landing queue timeout {}", n.lib);
 
             // The holder itself, an old line of a living pid, and a start
-            // that can't be read all keep their place.
+            // that can't be read all keep their place. Every poll of the
+            // whole limit is in
+            // `a_wait_past_its_limit_gives_up_and_leaves_the_step_agreed`.
             for (file, text) in [(&path, &holds), (&ticket, &waits)] {
                 for line in [
                     started(pid, text),
@@ -622,7 +651,7 @@ pub(in crate::implement_epic_commands::tests) mod landing_queue_tests {
                     format!("{}\tstarted ?\n", text.trim_end()),
                 ] {
                     fs::write(file, &line).expect("line");
-                    assert_eq!(last(&landed(&world, "s1")), timeout, "{line:?}");
+                    assert_eq!(last(&landed_soon(&world, "s1")), timeout, "{line:?}");
                     assert_eq!(fs::read_to_string(file).expect("kept"), line);
                     fs::remove_file(file).expect("remove");
                 }

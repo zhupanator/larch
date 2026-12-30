@@ -1,15 +1,14 @@
 //! Golden-driven black-box contract for the settlement and finalization verbs.
 
-#[path = "support/recorded.rs"]
-#[allow(dead_code)]
-mod recorded_support;
-
 use std::{
     env,
     path::{Path, PathBuf},
 };
 
-use recorded_support::{NormalizationRule, RecordedCase, Program, SeedFile, assert_recorded_case};
+use super::recorded_support::{
+    NormalizationRule, Program, RecordedCase, SeedFile, assert_recorded_case,
+};
+use crate::process_scope::tests::output;
 
 fn repository_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -21,7 +20,6 @@ fn repository_root() -> PathBuf {
 fn fixture_directory() -> PathBuf {
     repository_root().join("crates/larch-cli/tests/fixtures/recorded")
 }
-
 
 fn args(values: &[&str]) -> Vec<String> {
     values.iter().map(|value| (*value).to_owned()).collect()
@@ -36,8 +34,8 @@ fn recorded_case(
     let root = repository_root();
     let plugin_root = root.to_string_lossy().into_owned();
     let path = env::var("PATH").expect("PATH");
-    let binary = env!("CARGO_BIN_EXE_larch");
-    let mut program = Program::new(binary)
+    let binary = "/larch";
+    let mut program = Program::called(output)
         .args(arguments.iter().cloned())
         .env("CLAUDE_PLUGIN_ROOT", &plugin_root)
         .env("LARCH_BINARY", binary)
@@ -157,11 +155,7 @@ fn fake_publish_case(name: &'static str, mode: &str) -> RecordedCase {
             "design log-publish: archive publication failed: run lifecycle finalize failed: run-log incomplete: plan-review-round-1:plan-review/round-1/findings-classification.tsv\nsecond line omitted from the summary\n",
         ));
     }
-    let mut case = step5c_child_case(
-        name,
-        &[],
-        seeds,
-    );
+    let mut case = step5c_child_case(name, &[], seeds);
     let plugin = fixture_directory()
         .join("design_finalize_fake_plugin")
         .to_string_lossy()
@@ -189,16 +183,10 @@ fn step5c_missing_step5b_case() -> RecordedCase {
         ],
         vec![
             SeedFile::text("design/.keep", ""),
-            SeedFile::expanded_text(
-                "source-env.sh",
-                "DESIGN_TMPDIR={sandbox}/design\n",
-            ),
+            SeedFile::expanded_text("source-env.sh", "DESIGN_TMPDIR={sandbox}/design\n"),
         ],
     );
-    case.program = case
-        .program
-        .clone()
-        .env("STANDALONE_HEAVY_FAILED", "true");
+    case.program = case.program.clone().env("STANDALONE_HEAVY_FAILED", "true");
     case
 }
 

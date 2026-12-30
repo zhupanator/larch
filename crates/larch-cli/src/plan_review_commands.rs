@@ -1,5 +1,6 @@
 //! Topology anchor: round gated static plus dynamic.
 
+use crate::process_scope::{env, eprintln, print, println};
 use std::{
     collections::{BTreeMap, BTreeSet},
     env,

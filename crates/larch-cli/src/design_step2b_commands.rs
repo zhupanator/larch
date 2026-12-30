@@ -15,6 +15,7 @@
 //! `plan validate`, `agent launch-*-drafter`, `run-log`, `token`, `timing`) are
 //! reached through the verified `scripts/larch.sh` entrypoint.
 
+use crate::process_scope::{env, eprint, eprintln, print, println};
 use crate::child_credentials::{Needs, without_credentials};
 use std::{
     collections::BTreeMap,
@@ -657,7 +658,7 @@ fn postplan_emit_plan_size(
     );
     let size_kv = parse_kv_both(&check_size.stdout, &check_size.stderr);
     let drift_multiple_default =
-        std::env::var("LARCH_DESIGN_DRIFT_MULTIPLE").unwrap_or_else(|_| "2".to_owned());
+        env::var("LARCH_DESIGN_DRIFT_MULTIPLE").unwrap_or_else(|_| "2".to_owned());
     kv.set(
         "PLAN_SIZE_STATUS",
         kv_get(
@@ -804,7 +805,7 @@ fn postplan_emit_standalone_pause(
     result_env: &Path,
     kv: &mut OrderedKv,
 ) -> i32 {
-    let mut issue_number = std::env::var("ISSUE_NUMBER").unwrap_or_default();
+    let mut issue_number = env::var("ISSUE_NUMBER").unwrap_or_default();
     if issue_number.is_empty() {
         let source_env = design_tmpdir.join("source-env.sh");
         if source_env.is_file() {
@@ -819,7 +820,7 @@ fn postplan_emit_standalone_pause(
         emit(out, "ERROR=issue-unresolved");
         return 1;
     }
-    let repo = std::env::var("REPO").unwrap_or_default();
+    let repo = env::var("REPO").unwrap_or_default();
     pause_save_captured(&plugin_root_from_env(), design_tmpdir, &issue_number, &repo).0
 }
 
@@ -940,7 +941,7 @@ fn self_log_check_size_failure(
 /// Production callers always export `CLAUDE_PLUGIN_ROOT`; the fallback mirrors
 /// `repo_roots.plugin_root`'s repository-root derivation for tests.
 fn plugin_root_from_env() -> PathBuf {
-    match std::env::var_os("CLAUDE_PLUGIN_ROOT") {
+    match env::var_os("CLAUDE_PLUGIN_ROOT") {
         Some(value) if !value.is_empty() && value != "${CLAUDE_PLUGIN_ROOT}" => {
             PathBuf::from(value)
         }
@@ -1076,7 +1077,7 @@ pub fn rehydrate_env(parsed: &WrapperArgs2b) -> Env {
         session_env_path: parsed.session_env_path.clone(),
         claude_pid: parsed.claude_pid.clone(),
         plugin_root: if parsed.plugin_root.is_empty() {
-            std::env::var("CLAUDE_PLUGIN_ROOT").unwrap_or_default()
+            env::var("CLAUDE_PLUGIN_ROOT").unwrap_or_default()
         } else {
             parsed.plugin_root.clone()
         },
@@ -1085,7 +1086,7 @@ pub fn rehydrate_env(parsed: &WrapperArgs2b) -> Env {
     let mut env = load_wrapper_env(&ns);
     let _ = env.insert(
         "STANDALONE_HEAVY_FAILED".to_owned(),
-        std::env::var("STANDALONE_HEAVY_FAILED").unwrap_or_default(),
+        env::var("STANDALONE_HEAVY_FAILED").unwrap_or_default(),
     );
     for (key, value) in load_source_env_allowed(
         &parsed.session_env_path,
@@ -1100,12 +1101,12 @@ pub fn rehydrate_env(parsed: &WrapperArgs2b) -> Env {
 /// `session_env.validate_design_tmpdir` through the shared adapter owner.
 pub fn validate_design_tmpdir_result(candidate: &str) -> Result<(), String> {
     let cache_root = cleanup_cache_sessions_root(
-        std::env::var_os("XDG_CACHE_HOME").as_deref(),
-        std::env::var_os("HOME").as_deref(),
+        env::var_os("XDG_CACHE_HOME").as_deref(),
+        env::var_os("HOME").as_deref(),
     );
     validate_design_tmpdir(
         candidate,
-        std::env::var_os("TMPDIR").as_deref(),
+        env::var_os("TMPDIR").as_deref(),
         &cache_root,
     )
 }
@@ -1663,7 +1664,7 @@ fn git_status_porcelain() -> Option<String> {
     if let Some(seam) = current_seam() {
         return seam.porcelain();
     }
-    let cwd = std::env::current_dir().ok()?;
+    let cwd = env::current_dir().ok()?;
     crate::repository_porcelain(&cwd)
 }
 
@@ -1835,11 +1836,11 @@ fn resolve_step2b_drafter_vendor() -> VendorResult {
     if let Some(seam) = current_seam() {
         return seam.vendor();
     }
-    let codex_present = std::env::var("LARCH_CODEX_BINARY_FOUND").ok().as_deref() == Some("true")
+    let codex_present = env::var("LARCH_CODEX_BINARY_FOUND").ok().as_deref() == Some("true")
         || which_binary("codex");
-    let cursor_present = std::env::var("LARCH_CURSOR_BINARY_FOUND").ok().as_deref() == Some("true")
+    let cursor_present = env::var("LARCH_CURSOR_BINARY_FOUND").ok().as_deref() == Some("true")
         || which_binary("cursor");
-    let env_map: BTreeMap<String, String> = std::env::vars().collect();
+    let env_map: BTreeMap<String, String> = env::vars().collect();
     let ResolveResult {
         vendor,
         mut skip_reason,
@@ -1854,7 +1855,7 @@ fn resolve_step2b_drafter_vendor() -> VendorResult {
         skip_reason: "no-vendor".to_owned(),
     });
     let model = if vendor == "claude" {
-        plan_model(std::env::var("LARCH_DESIGN_PLAN_MODEL").ok())
+        plan_model(env::var("LARCH_DESIGN_PLAN_MODEL").ok())
     } else {
         String::new()
     };

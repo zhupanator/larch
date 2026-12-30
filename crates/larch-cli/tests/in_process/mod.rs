@@ -11,7 +11,12 @@ mod recorded_support;
 
 mod design_dialectic_recorded;
 mod design_gates_recorded;
+mod design_oos_recorded;
 mod design_router_recorded;
+mod design_settle_recorded;
+mod design_step0_recorded;
+mod design_step1_recorded;
+mod design_terminal_recorded;
 mod difficulty_calibration_recorded;
 mod fluff_analysis_recorded;
 mod implement_finalize_recorded;

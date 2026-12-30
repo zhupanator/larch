@@ -12,6 +12,7 @@
 //! the same way the frozen Python module reached them: by re-invoking the larch
 //! entrypoint through the [`Step0Runner`] subprocess seam.
 
+use crate::process_scope::{env, eprintln, println};
 use std::{
     ffi::OsString,
     fs,
@@ -140,10 +141,10 @@ fn run_stall_capture(
 fn validate_core_design_tmpdir(candidate: &str) -> Result<PathBuf, String> {
     validate_design_tmpdir(
         candidate,
-        std::env::var_os("TMPDIR").as_deref(),
+        env::var_os("TMPDIR").as_deref(),
         &cleanup_cache_sessions_root(
-            std::env::var_os("XDG_CACHE_HOME").as_deref(),
-            std::env::var_os("HOME").as_deref(),
+            env::var_os("XDG_CACHE_HOME").as_deref(),
+            env::var_os("HOME").as_deref(),
         ),
     )?;
     let path = resolve_like_python(Path::new(candidate));
@@ -717,7 +718,7 @@ fn stage_terminal_state_with(arguments: &[OsString], runner: &dyn Step0Runner) -
         eprintln!("{STAGE_ERR_PREFIX} {message}");
         return ExitCode::from(2);
     }
-    let plugin_root = PathBuf::from(std::env::var_os("CLAUDE_PLUGIN_ROOT").unwrap_or_default());
+    let plugin_root = PathBuf::from(env::var_os("CLAUDE_PLUGIN_ROOT").unwrap_or_default());
     let (code, _rows) = stage_terminal_state_core(runner, &plugin_root, &argv);
     exit_from_i32(code)
 }
@@ -957,7 +958,7 @@ fn failure_report_with(arguments: &[OsString], runner: &dyn Step0Runner) -> Exit
         eprintln!("{FAILURE_ERR_PREFIX} {message}");
         return ExitCode::from(2);
     }
-    let plugin_root = PathBuf::from(std::env::var_os("CLAUDE_PLUGIN_ROOT").unwrap_or_default());
+    let plugin_root = PathBuf::from(env::var_os("CLAUDE_PLUGIN_ROOT").unwrap_or_default());
     let (code, _rows) = failure_report_core(runner, &plugin_root, &argv);
     exit_from_i32(code)
 }
@@ -1124,7 +1125,7 @@ impl FailureCtx<'_> {
 
     fn resolve_working_tree_root(&self) -> String {
         for key in ["CLAUDE_PROJECT_DIR", "REPO_ROOT"] {
-            if let Ok(value) = std::env::var(key)
+            if let Ok(value) = env::var(key)
                 && !value.is_empty()
             {
                 return value;
@@ -1135,8 +1136,7 @@ impl FailureCtx<'_> {
             return root;
         }
         // `repo_root_probe`: resolve the working-tree root like the Python owner.
-        std::env::current_dir()
-            .map_or_default(|dir| resolve_like_python(&dir).display().to_string())
+        env::current_dir().map_or_default(|dir| resolve_like_python(&dir).display().to_string())
     }
 
     fn tier_a_eligible(&self) -> bool {
@@ -2141,7 +2141,7 @@ struct SummaryCtx {
 fn summary_ctx(env: &Env) -> SummaryCtx {
     let field = |key: &str| -> String {
         env.get(key)
-            .map_or_else(|| std::env::var(key).unwrap_or_default(), String::clone)
+            .map_or_else(|| env::var(key).unwrap_or_default(), String::clone)
     };
     SummaryCtx {
         repo: field("REPO"),
@@ -2559,7 +2559,7 @@ fn try_deactivate_design_run(runner: &dyn Step0Runner, plugin_root: &Path, desig
     let Some(run_id) = resolve_owned_run_id(design_tmpdir) else {
         return;
     };
-    let cwd = std::env::current_dir().map_or_default(|path| path.display().to_string());
+    let cwd = env::current_dir().map_or_default(|path| path.display().to_string());
     let _ = runner.run(
         plugin_root,
         &[

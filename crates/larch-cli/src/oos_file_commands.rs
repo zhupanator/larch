@@ -18,6 +18,7 @@
 //!
 //! Ports `larch.issue.oos_filer`.
 
+use crate::process_scope::{env, println};
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
     env,

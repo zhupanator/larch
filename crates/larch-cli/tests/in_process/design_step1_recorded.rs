@@ -7,16 +7,15 @@
 //! success path where a Rust-owned child returns rc 0), the step1d5 entry
 //! modes, step1d7, step1e-reentry, and step1-log.
 
-#[path = "support/recorded.rs"]
-#[allow(dead_code)]
-mod recorded_support;
-
 use std::{
     env,
     path::{Path, PathBuf},
 };
 
-use recorded_support::{NormalizationRule, RecordedCase, Program, SeedFile, assert_recorded_case};
+use super::recorded_support::{
+    NormalizationRule, Program, RecordedCase, SeedFile, assert_recorded_case,
+};
+use crate::process_scope::tests::output;
 
 fn repository_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -29,7 +28,6 @@ fn fixture_directory() -> PathBuf {
     repository_root().join("crates/larch-cli/tests/fixtures/recorded")
 }
 
-
 /// One recorded Step 1 case whose arguments include the `design` or
 /// `plan` command domain.
 fn recorded_case(
@@ -41,9 +39,9 @@ fn recorded_case(
     let root = repository_root();
     let plugin_root = root.to_string_lossy().into_owned();
     let path = env::var("PATH").expect("PATH");
-    let binary = env!("CARGO_BIN_EXE_larch");
+    let binary = "/larch";
 
-    let mut program = Program::new(binary)
+    let mut program = Program::called(output)
         .args(arguments.iter().cloned())
         .env("CLAUDE_PLUGIN_ROOT", &plugin_root)
         .env("LARCH_BINARY", binary)

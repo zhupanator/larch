@@ -4,16 +4,15 @@
 //! path are covered by injected-seam unit tests. These cases pin the
 //! deterministic verbs and the proceed route's folded env-refresh path.
 
-#[path = "support/recorded.rs"]
-#[allow(dead_code)]
-mod recorded_support;
-
 use std::{
     env,
     path::{Path, PathBuf},
 };
 
-use recorded_support::{NormalizationRule, Program, RecordedCase, SeedFile, assert_recorded_case};
+use super::recorded_support::{
+    NormalizationRule, Program, RecordedCase, SeedFile, assert_recorded_case,
+};
+use crate::process_scope::tests::output;
 
 fn repository_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -35,8 +34,8 @@ fn recorded_case(
     let root = repository_root();
     let plugin_root = root.to_string_lossy().into_owned();
     let path = env::var("PATH").expect("PATH");
-    let binary = env!("CARGO_BIN_EXE_larch");
-    let mut program = Program::new(binary)
+    let binary = "/larch";
+    let mut program = Program::called(output)
         .args(std::iter::once("design".to_owned()).chain(arguments.iter().cloned()))
         .env("CLAUDE_PLUGIN_ROOT", &plugin_root)
         .env("LARCH_BINARY", binary)

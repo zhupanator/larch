@@ -497,8 +497,9 @@ runs:
           # Where a state is saved or read, each crate also compiles the generic
           # functions that it uses. By default larch-cli takes those that larch-core
           # has, and a new one there makes most of its objects stale. This option is
-          # unstable too. After a change of rust-toolchain.toml, look for the warning
-          # of the second build: it hides an option that rustc no longer knows.
+          # unstable too. After a change of rust-toolchain.toml, look at the run of
+          # `Main compile state`: if rustc no longer knows the option, it warns that no
+          # state was saved, and pull requests go on building from nothing.
           own_generics= &&
           if [ "$CARGO_INCREMENTAL" = 1 ]; then own_generics=' -Zshare-generics=no'; fi &&
           front_end_threads=8 &&

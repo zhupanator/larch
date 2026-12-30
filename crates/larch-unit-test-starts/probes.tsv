@@ -16,3 +16,4 @@ probe_other_program	-	true	1	a probe: a program beside the listed one
 probe_panics	-	true	2	a probe: a test that fails comes to fewer starts, and says why itself
 probe_reopened	-	true	1	a probe: a worker outlives its allowance
 probe_reused_threads	-	true	1	a probe: other threads come and go
+the_file_calls_of_a_test_are_counted	-	self	2	starts the probes

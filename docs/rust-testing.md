@@ -597,6 +597,30 @@ neither `CommandExt` nor `MetadataCommand`. In a file that names both, each
 `MetadataCommand::exec(&command)` for the other one.
 [The count of starts](test-program-starts.md) sees integration tests too.
 
+### Heavy unit tests
+
+A unit test of `larch-cli` runs on every Mac unless `crates/larch-validate/test-sets.tsv`
+leaves it to GitHub. On a Mac, calls that name a file queue up over all processes, so a
+test that makes thousands of them delays all others. In a pull request each shard counts
+these calls in every unit test (`crates/larch-unit-test-starts/src/files.c`), and
+`heavy-tests` compares the counts with the marks. A test without a line there
+
+- fails the shard above 4,000 opens or 2,000 changes. Changes are files and folders
+  created, renamed, linked or removed.
+- is named in a warning above 2,000 opens, 1,000 changes or 2.2 s of processor time.
+
+Give such a test the state that it needs in place of the steps that lead there, or
+test the logic in `larch-core`. A test that has to be heavy gets a line: `pr` or `merge`,
+or `mac` with the reason why it stays on the Mac. So does a test that asks again and again
+until another process is done: its count depends on how long that takes.
+
+The marks themselves follow the processor time on a Mac, not these counts. The counts don't
+see:
+
+- a test that computes for long and opens little, except by the warning;
+- calls that `rustix` makes on Linux, which don't go through the C library;
+- calls of other programs, and of a test that runs itself again without its environment.
+
 ### One process for many tests
 
 `make rust-test` runs every test of the workspace with plain `cargo test`: one

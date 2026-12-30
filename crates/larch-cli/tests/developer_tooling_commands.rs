@@ -321,6 +321,22 @@ fn verify_skill_called_covers_commit_delta_mode() {
         .stdout("VERIFIED=false\nREASON=commit_delta_mismatch\n");
 }
 
+/// `rustc` for the hooks: the real one, and what it built is kept, so that the
+/// next hook that asks for the same, word for word but for where it goes, gets
+/// the same reader. macOS looks at each new program before its first start,
+/// which can take seconds.
+const RUSTC_ONCE: &str = r#"#!/bin/sh
+PATH="${PATH#*:}"
+for output; do :; done
+asked() { while [ $# -gt 1 ]; do printf '%s\0' "$1"; shift; done; }
+asked "$@" >"$BUILT_READER.now"
+if [ ! -e "$BUILT_READER" ] || ! cmp -s "$BUILT_READER.now" "$BUILT_READER.asked"; then
+  rustc "$@" && mv "$output" "$BUILT_READER" || exit
+  mv "$BUILT_READER.now" "$BUILT_READER.asked"
+fi
+ln -s "$BUILT_READER" "$output"
+"#;
+
 /// #10074: a pre-commit hook that can't read the inventory fails; it never
 /// passes with no file checked.
 #[test]
@@ -345,9 +361,22 @@ fn inventory_hooks_fail_without_their_inventory() {
     write(root, inventory, b"scripts/good.sh\n");
     write(root, "scripts/good.sh", b"#!/usr/bin/env bash\ntrue\n");
     write(root, "scripts/bad.sh", b"#!/usr/bin/env bash\nif\n");
+    fs::create_dir(root.join("bin")).expect("bin");
+    larch_test_support::write_program(&root.join("bin/rustc"), RUSTC_ONCE);
+    let path = format!(
+        "{}:{}",
+        root.join("bin").display(),
+        std::env::var("PATH").expect("PATH")
+    );
+    let built = root.join("built-reader");
     let run = |hook: &str, file: &str| {
         let mut command = Command::new("bash");
-        command.arg(root.join(hook)).arg(file).current_dir(root);
+        command
+            .arg(root.join(hook))
+            .arg(file)
+            .env("PATH", &path)
+            .env("BUILT_READER", &built)
+            .current_dir(root);
         command.assert()
     };
 
@@ -365,6 +394,7 @@ fn inventory_hooks_fail_without_their_inventory() {
     }
     write(root, inventory, b"scripts/good.sh\n");
     write(root, reader, b"no Rust\n");
+    fs::remove_file(&built).expect("the reader was built once");
     for hook in hooks {
         run(hook, "scripts/good.sh")
             .failure()

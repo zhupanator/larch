@@ -1096,8 +1096,8 @@ pub struct LiftState {
     pub host: String,
     pub project_id: u64,
     pub pr: u64,
-    /// The lifted MR's reference, such as `g/p!12`, which a later restore
-    /// reads and writes through.
+    /// The lifted MR's reference, such as `g/p!12`, as it was then. A later
+    /// restore finds the project by its id.
     #[serde(default)]
     pub change: String,
     pub head: String,

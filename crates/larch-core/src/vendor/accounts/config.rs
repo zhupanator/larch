@@ -254,7 +254,8 @@ impl Reader<'_> {
 }
 
 /// Whether `label` can name an entry.
-fn is_label(label: &str) -> bool {
+#[must_use]
+pub fn is_label(label: &str) -> bool {
     (1..=MAX_LABEL).contains(&label.len())
         && label.as_bytes()[0].is_ascii_alphanumeric()
         && label

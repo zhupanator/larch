@@ -367,7 +367,7 @@ Each of these ordinary public skills forwards to an existing skill and ships und
 
 **Source**: [`skills/im/SKILL.md`](../skills/im/SKILL.md)
 
-Shortcut for `/implement --merge`. `/im <arguments>` is equivalent to `/implement --merge <arguments>`. Any `/implement` **public** flag (`--merge`, `--forked`, `--draft`, `--no-admin-fallback`, `--no-logs-commit`, `--coder`, `--run-id`) may appear after `--merge` and is forwarded verbatim; the mandatory **positional** `<issue-N>` (digits only) is forwarded as the sole non-flag tail. Removed argv surfaces (for example `--quick`, `--inline`, `--issue`) must not be passed.
+Shortcut for `/implement --merge`. `/im <arguments>` is equivalent to `/implement --merge <arguments>`. Any `/implement` **public** flag (`--merge`, `--forked`, `--draft`, `--no-admin-fallback`, `--no-logs-commit`, `--coder`, `--run-id`, `--asap`) may appear after `--merge` and is forwarded verbatim; the mandatory **positional** `<issue-N>` (digits only) is forwarded as the sole non-flag tail. Removed argv surfaces (for example `--quick`, `--inline`, `--issue`) must not be passed.
 
 ### `/f`
 

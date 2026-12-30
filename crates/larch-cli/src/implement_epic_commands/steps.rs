@@ -1107,7 +1107,6 @@ fn step_brief(run: &Run, args: &BriefArgs, root: Option<&str>) -> Verb {
     let part =
         super::debugging::brief_part(run, (&args.step, role.is_panel(), &description), root)?;
     let filled = filled + &brief::name_part(role, part, root, &run.dir);
-    let filled = filled + super::urgent::brief_part(run, role.is_panel());
     let suffix = if number > 1 {
         format!("-{number}")
     } else {

@@ -823,6 +823,7 @@ fn end_loop_as(
         let terminal = Terminal::of(&lines, lines[0].starts_with("ask"));
         (lines, terminal)
     };
+    let lines = super::urgent::resumed(dir, lines);
     // What `scripts/larch.sh`, which reads no ledger for it, tells an
     // operator to resume a refused run with.
     let file = dir.join("resume");

@@ -220,7 +220,7 @@ pub(in crate::implement_epic_commands::tests) mod scripted_driver_tests {
         assert!(!skill.contains("references/v1/"));
         assert!(!skill.contains("protocol 1"));
         assert!(!skill.contains("references/v2/driver.md"));
-        assert!(skill.contains("[<continuation file>] [--limit <n>]\""));
+        assert!(skill.contains("[<continuation file>] [--limit <n>] [--asap]\""));
         assert!(skill.contains("--limit \"$LIMIT\""));
         let text = driver_text();
         for key in [

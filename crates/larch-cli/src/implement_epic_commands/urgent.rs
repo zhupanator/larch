@@ -1,10 +1,16 @@
 //! `/implement-epic --asap` (#10413): every check of the run is urgent in the
 //! queue of a repository that has one.
 
-use super::{Run, ledger::RUN_TSV, write_atomic};
-use std::{fs, path::Path};
+use super::{
+    Run,
+    ledger::{RUN_TSV, read_pairs},
+    looping::read,
+    write_atomic,
+};
+use std::path::Path;
 
-/// The file of the loop directory that says so, for all its sessions.
+/// The file of the loop directory that holds the id of the urgent loop. A later
+/// loop of the epic takes the same directory with another id.
 const URGENT: &str = "asap";
 const PART: &str = "
 **Urgent checks.** The operator started this run with `--asap`. `checks run` marks its checks as urgent by itself. Run each other check that waits in a queue of the repository in its class for urgent work, as the repository's rules name it. Mark nothing else.
@@ -19,26 +25,50 @@ pub fn note(lines: &[String]) -> Result<(), String> {
         .iter()
         .find_map(|line| line.strip_prefix("loop\t"))
         .ok_or("loop-start named no loop for --asap")?;
-    write_atomic(&Path::new(dir).join(URGENT), "")
+    let dir = Path::new(dir);
+    write_atomic(&dir.join(URGENT), &read(dir, "loop"))
 }
 
-/// Whether the run in `dir` is urgent.
-fn is_urgent(dir: &Path) -> bool {
-    let pairs = fs::read_to_string(dir.join(RUN_TSV)).unwrap_or_default();
-    pairs
-        .lines()
-        .find_map(|line| line.strip_prefix("loop\t"))
-        .is_some_and(|dir| Path::new(dir).join(URGENT).exists())
+/// The lines of a `loop-end` in `dir`: the resume line of an urgent loop asks
+/// for the same.
+pub fn resumed(dir: &Path, mut lines: Vec<String>) -> Vec<String> {
+    if is_loop_urgent(dir, &read(dir, "loop")) {
+        for line in &mut lines {
+            if line.starts_with("resume\t") {
+                line.push_str(" --asap");
+            }
+        }
+    }
+    lines
 }
 
-/// Whether `dir` is a step's directory of an urgent run.
-pub fn is_step_of_one(dir: &Path) -> bool {
-    dir.ancestors().nth(2).is_some_and(is_urgent)
+fn is_loop_urgent(dir: &Path, id: &str) -> bool {
+    !id.trim().is_empty() && read(dir, URGENT).trim() == id.trim()
+}
+
+/// Whether the run in `dir` is urgent; `None` where there is no run.
+fn urgency(dir: &Path) -> Option<bool> {
+    let pairs = read_pairs(&dir.join(RUN_TSV));
+    if pairs.is_empty() {
+        return None;
+    }
+    let (place, id) = (pairs.get("loop"), pairs.get("loop_id"));
+    Some(
+        place
+            .zip(id)
+            .is_some_and(|(place, id)| is_loop_urgent(Path::new(place), id)),
+    )
+}
+
+/// Whether the run whose step's directory `dir` is, is urgent; `None` for a
+/// directory of anything else.
+pub fn step_urgency(dir: &Path) -> Option<bool> {
+    dir.ancestors().nth(2).and_then(urgency)
 }
 
 /// What a brief says of it, but for a reviewer CLI, which runs no checks.
 pub fn brief_part(run: &Run, is_panel: bool) -> &'static str {
-    if !is_panel && is_urgent(&run.dir) {
+    if !is_panel && urgency(&run.dir) == Some(true) {
         PART
     } else {
         ""
@@ -47,26 +77,50 @@ pub fn brief_part(run: &Run, is_panel: bool) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::{brief_part, is_step_of_one, note};
+    use super::{brief_part, note, resumed, step_urgency};
     use crate::implement_epic_commands::Run;
     use std::fs;
 
     #[test]
-    fn a_loop_is_urgent_for_each_of_its_runs_once_it_was_noted() {
+    fn a_loop_is_urgent_for_its_own_runs_and_not_for_those_of_the_next() {
         let root = tempfile::tempdir().expect("a directory");
-        let [first, own, other] = ["loop", "run", "other"].map(|name| root.path().join(name));
-        for dir in [&first, &own.join("steps/s1"), &other.join("steps/s1")] {
-            fs::create_dir_all(dir).expect("a directory");
-        }
-        let line = format!("loop\t{}", first.display());
-        fs::write(own.join("run.tsv"), format!("epic\to/r#1\n{line}\n")).expect("a run");
-        let run = Run { dir: own.clone() };
-        assert!(!is_step_of_one(&own.join("steps/s1")));
-        assert_eq!(brief_part(&run, false), "");
-        note(&["protocol\t2".to_owned(), line]).expect("noted");
-        assert!(is_step_of_one(&own.join("steps/s1")));
-        assert!(!is_step_of_one(&other.join("steps/s1")));
-        assert!(brief_part(&run, false).contains("urgent"));
-        assert_eq!(brief_part(&run, true), "");
+        let place = root.path().join("loop");
+        fs::create_dir_all(&place).expect("a directory");
+        fs::write(place.join("loop"), "first\n").expect("the loop's id");
+        let [own, next] = ["first", "second"].map(|id| {
+            let dir = root.path().join(id);
+            fs::create_dir_all(dir.join("steps/s1")).expect("a directory");
+            let place = place.display();
+            fs::write(
+                dir.join("run.tsv"),
+                format!("loop\t{place}\nloop_id\t{id}\n"),
+            )
+            .expect("a run");
+            Run { dir }
+        });
+        let of = |run: &Run| step_urgency(&run.dir.join("steps/s1"));
+        let resume = || {
+            resumed(
+                &place,
+                vec![
+                    "stop\twhy".to_owned(),
+                    "resume\t/implement-epic e".to_owned(),
+                ],
+            )
+        };
+        assert_eq!((of(&own), brief_part(&own, false)), (Some(false), ""));
+        assert_eq!(resume()[1], "resume\t/implement-epic e");
+        note(&[format!("loop\t{}", place.display())]).expect("noted");
+        assert_eq!((of(&own), of(&next)), (Some(true), Some(false)));
+        assert_eq!(resume(), ["stop\twhy", "resume\t/implement-epic e --asap"]);
+        assert!(brief_part(&own, false).contains("urgent"));
+        assert_eq!((brief_part(&own, true), brief_part(&next, false)), ("", ""));
+        // The next loop takes the directory over, without the flag.
+        fs::write(place.join("loop"), "second\n").expect("the loop's id");
+        assert_eq!(
+            (of(&next), resume()[1].as_str()),
+            (Some(false), "resume\t/implement-epic e")
+        );
+        assert_eq!(step_urgency(root.path()), None);
     }
 }

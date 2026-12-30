@@ -956,7 +956,7 @@ The verdict is the first of the table of [The scheduler](#the-scheduler) that ho
 
 ### Urgent checks
 
-`/implement-epic <epic> --asap` makes every check of the loop urgent, in each later session too (#10413). `loop-start --asap` writes the loop directory's `asap` file. `checks run` then gives a check of the run's steps `ASAP=1` in its environment, and each brief but a reviewer's says what to do with a check that starts another way. A repository whose checks wait in no queue isn't changed by it. Only the operator's flag does this, never a text.
+`/implement-epic <epic> --asap` makes every check of the loop urgent, in each later session too (#10413). `loop-start --asap` writes the loop's id into the loop directory's `asap` file, so a later loop of the epic isn't urgent by it, and the `resume` line of `loop-end` ends with `--asap`. `checks run` then gives a check of the run's steps `ASAP=1` in its environment, or an empty one in a run without the flag, and each brief but a reviewer's says what to do with a check that starts another way. A repository whose checks wait in no queue isn't changed by it. Only the operator's flag does this, never a text.
 
 ### A limited run
 

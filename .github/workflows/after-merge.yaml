@@ -122,7 +122,7 @@ jobs:
         run: scripts/larch.sh generate check
       - name: Run contains-pin scanner
         if: ${{ !cancelled() && steps.larch.outcome == 'success' && matrix.part == 'generated' }}
-        run: scripts/larch.sh checks contains-pins
+        run: scripts/larch.sh checks contains-pins --every-pin
 
   rust-lint:
     runs-on: ubuntu-24.04

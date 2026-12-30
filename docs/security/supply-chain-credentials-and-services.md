@@ -23,10 +23,11 @@ Use the existing operational and architecture documents with this reference:
 ### Dependency controls
 
 Rust dependencies are reproducible through the tracked `Cargo.lock` and pinned
-`rust-toolchain.toml`. CI's required `rust-gate` runs a full-SHA-pinned
-`cargo-deny` action against `deny.toml`. It rejects known advisories, unapproved
-licenses, duplicate versions, wildcard requirements, and unapproved registries
-or Git sources. [`ARCHITECTURE.md`](../../ARCHITECTURE.md#dependency-policy)
+`rust-toolchain.toml`. CI's required `rust-gate` runs a
+checksum-pinned `cargo-deny` release against `deny.toml`. After a merge, a
+full-SHA-pinned action runs the same release. It rejects known advisories,
+unapproved licenses, duplicate versions, wildcard requirements, and unapproved
+registries or Git sources. [`ARCHITECTURE.md`](../../ARCHITECTURE.md#dependency-policy)
 owns contributor instructions for dependency changes.
 
 The locked Rustls version includes the fix for
@@ -61,8 +62,9 @@ any event or ref other than `push` or `workflow_dispatch` on
 `refs/heads/main`.
 
 The publisher has only the `contents: read` permission, and `actions: read` in
-the two jobs that read the merge-group run, and a newest-wins
-`main-cache-publication` concurrency group. Lightweight classes
+the two jobs that read the merge-group run. In its `main-cache-publication`
+concurrency group a run goes on to its end, and only the newest of the waiting
+ones follows. Lightweight classes
 (pre-commit packages, agent tools, and gitleaks) are populated
 directly on exact misses. Those jobs install or verify their pinned inputs and
 save the matching cache, but deliberately do not run a lint, test, or secret
@@ -162,7 +164,7 @@ classes stay unpublished there, so CI downloads those inputs and Rust selection
 stays `full`. No pull-request artifact substitutes for a trusted producer.
 
 The `Main compile state` workflow saves rustc's incremental state of the three
-builds of test programs, one for each part and commit, under keys that hold the
+builds of test programs and of Clippy, one for each part and commit, under keys that hold the
 toolchain, the compiler settings and the dependencies. It runs for a push to
 `main` or a manual run on `main`, refuses every other ref, and has only
 `contents: read`. No workflow that a pull request runs saves a cache. The state
@@ -173,7 +175,10 @@ do not use it.
 GitHub [scopes each cache to the ref that created it](https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching).
 A run can restore caches from its own ref, a pull request's base branch, and the
 default branch. A cache saved by a pull request run belongs to its merge ref, so
-neither `main` nor another pull request can restore it. Only a run on
+neither `main` nor another pull request can restore it. The checksums in a compile
+state show that it is whole, not who made it. A pull request whose own workflow
+saves a false one can deceive its own checks, as it can by changing them, so the
+run after the merge starts from nothing. Only a run on
 `refs/heads/main` can write a cache that other pull requests restore. A job that
 signs or publishes a release restores no Actions cache.
 

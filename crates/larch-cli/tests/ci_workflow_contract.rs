@@ -140,6 +140,22 @@ fn retired_python_ci_assets_stay_absent() {
     );
 }
 
+/// The dependency check of a pull request runs a release that it has verified,
+/// with the arguments of the check after a merge.
+#[test]
+fn the_dependency_check_runs_a_verified_release() {
+    let script = step_script(".github/workflows/ci.yaml", "Check Rust dependency policy");
+    let verified = script
+        .find("\"$CARGO_DENY_ARCHIVE_SHA256\" \"$archive\" | sha256sum --check --strict -\n")
+        .expect("checksum");
+    let unpacked = script.find("tar -xzf \"$archive\"").expect("unpack");
+    let run = script
+        .find("--manifest-path ./Cargo.toml --locked --all-features check")
+        .expect("check");
+    assert!(verified < unpacked && unpacked < run);
+    assert!(read(AFTER_MERGE).contains("arguments: --locked --all-features\n"));
+}
+
 #[test]
 fn trusted_base_cache_key_cutovers_fall_back_to_full_rust_ci() {
     let root = repository_root();
@@ -226,11 +242,14 @@ fn a_required_rust_check_refuses_each_job_that_did_not_do_its_work() {
         ),
         ("rust-full-other-programs", "rust-full other programs"),
     ];
-    const FULL: [(&str, &str); 4] = [
+    const FULL: [(&str, &str); 7] = [
         ("rust-full-doctests", "rust-full doctests"),
         ("rust-full-shards", "rust-full shard"),
+        ("rust-full-integration-shards", "rust-full integration shard"),
+        ("rust-full-other-shards", "rust-full other shard"),
         ("rust-full-policy", "rust-full policy"),
         ("rust-full-whole-run-git", "rust-full whole-run-git"),
+        ("rust-full-report-programs", "rust-full report programs"),
     ];
     const OTHER: [(&str, &str); 2] = [
         ("rust-partial", "rust-partial"),
@@ -344,7 +363,7 @@ fn the_stored_git_data_is_compared_once_before_and_after_a_merge() {
         &section(&workflow, "\n  rust-full-whole-run-git:"),
         &[
             "programs: unit|other\n",
-            "-E 'package(larch-cli) & kind(bin) & test(/::whole_run::/)'",
+            "-E 'package(larch-cli) & kind(lib) & test(/::whole_run::/)'",
             "        part: [1, 2, 3]\n",
             "WHOLE_RUN_GIT_PART: ${{ matrix.part }}/${{ strategy.job-total }}\n",
             "--partition \"hash:$WHOLE_RUN_GIT_PART\"",
@@ -358,7 +377,7 @@ fn the_stored_git_data_is_compared_once_before_and_after_a_merge() {
         &[
             "      RUST_WHOLE_RUN_GIT_PARTS: \"3\"\n",
             "part <= RUST_WHOLE_RUN_GIT_PARTS",
-            "debug/store-git whole-run check \"$RUNNER_TEMP/whole-run-git.txt\"\n",
+            "\"$kit/store-git\" whole-run check \"$RUNNER_TEMP/whole-run-git.txt\"\n",
         ],
     );
     assert!(!read(AFTER_MERGE).contains("stored-git"));
@@ -377,6 +396,7 @@ fn the_shards_run_all_programs_that_this_run_built_and_one_report_holds_the_floo
     let programs = read(".github/actions/rust-test-programs/action.yaml");
     let shards = section(&workflow, "\n  rust-full-shards:");
     let coverage = section(&workflow, "\n  rust-coverage:");
+    let kept = section(&workflow, "\n  rust-full-report-programs:");
 
     // One fetch in 150 took minutes. Each has a limit, and the action fetches
     // again after a red one.
@@ -393,7 +413,7 @@ fn the_shards_run_all_programs_that_this_run_built_and_one_report_holds_the_floo
         2
     );
     // Another run's artifact needs a run ID and a token.
-    for text in [&programs, &shards, &coverage] {
+    for text in [&programs, &shards, &kept, &coverage] {
         assert!(!text.contains("run-id:") && !text.contains("github-token:"));
     }
     assert_contains_all(
@@ -409,14 +429,14 @@ fn the_shards_run_all_programs_that_this_run_built_and_one_report_holds_the_floo
         &shards,
         &[
             "fail-fast: false\n",
-            "programs: unit|integration|other\n",
+            "programs: ${{ env.COVERAGE_PROGRAMS }}\n",
             // A red shard names all its failing tests, not only the first.
             "cargo nextest run --no-fail-fast",
             // Tests that share coverage files keep the report from reading one
             // file for each process.
             "LLVM_PROFILE_FILE=\"$target/larch-%4m.profraw\"",
             "--partition \"hash:$COVERAGE_SHARD_INDEX/$COVERAGE_SHARD_COUNT\"",
-            "uses: ./.github/actions/rust-coverage-counters\n        with:\n          source: shard-${{ matrix.shard }}\n",
+            "uses: ./.github/actions/rust-coverage-counters\n        with:\n          source: ${{ env.COVERAGE_SHARD }}\n",
         ],
     );
     assert_contains_all(
@@ -430,17 +450,29 @@ fn the_shards_run_all_programs_that_this_run_built_and_one_report_holds_the_floo
         &coverage,
         &[
             "RUST_COVERAGE_MIN_LINES: \"88.000\"",
-            "programs: unit|integration|other\n",
             "sources=(policy)",
             "shard <= RUST_COVERAGE_SHARD_COUNT",
             "-eq \"${#sources[@]}\"",
-            "cargo llvm-cov report --ignore-filename-regex \"$RUST_COVERAGE_IGNORE_REGEX\"",
+            "test \"$(< \"$kit/commit\")\" = \"$GITHUB_SHA\"",
+            "\"$kit/bin/llvm-cov\" \"${arguments[@]}\") > \"$report\"",
             "::error::the coverage report has no line of %s",
             "LC_ALL=C awk -F: -v minimum=\"$RUST_COVERAGE_MIN_LINES\"",
             "malformed || found_records != hit_records || found == 0 || hit > found",
             "rate = 100 * hit / found",
             "if (rate < minimum)",
             "name: rust-coverage-lcov",
+        ],
+    );
+    // cargo-llvm-cov picks the programs of the report among all that the run built,
+    // and what is kept of them has to give the same report as the whole ones.
+    assert_contains_all(
+        &kept,
+        &[
+            "programs: unit|integration|other\n",
+            "cargo llvm-cov report --ignore-filename-regex \"$RUST_COVERAGE_IGNORE_REGEX\"",
+            "printf '%s\\n' \"$@\" > \"$KIT/arguments\"",
+            "cmp \"$RUNNER_TEMP/whole.info\" \"$RUNNER_TEMP/kept.info\"",
+            "printf '%s\\n' \"$GITHUB_SHA\" > \"$KIT/commit\"",
         ],
     );
 }
@@ -546,13 +578,33 @@ fn a_build_reads_the_compile_state_of_main_and_can_do_without() {
             "restore-keys: ${{ steps.main-cache-keys.outputs.compile-state }}${{ inputs.programs }}-",
         ],
     );
+    let clippy = read(".github/workflows/ci.yaml");
+    let clippy = section(&clippy, "\n  rust-lint:");
+    let state = clippy
+        .split("\n      - ")
+        .find(|step| step.contains("id: state\n"))
+        .expect("restore step for Clippy");
     assert_contains_all(
-        &build,
+        state,
         &[
-            "        if: steps.state.outcome != 'skipped'\n",
+            "if: env.RUST_CI_MODE == 'full' && github.event_name == 'pull_request'\n",
+            "timeout-minutes: 1\n",
+            "continue-on-error: true\n",
+            "uses: actions/cache/restore@",
+            "restore-keys: ${{ steps.main-cache-keys.outputs.compile-state }}clippy-",
+        ],
+    );
+    for job in [&build, &clippy] {
+        assert!(job.contains(
+            "uses: ./.github/actions/check-compile-state\n        if: steps.state.outcome != 'skipped'\n"
+        ));
+    }
+    assert_contains_all(
+        &read(".github/actions/check-compile-state/action.yaml"),
+        &[
             "sha256sum --check --strict --quiet SHA256SUMS \\\n",
             "wc -l)\" = \"$(wc -l < SHA256SUMS)\"); then\n",
-            "            rm -rf -- \"$state\"\n",
+            "          rm -rf -- \"$state\"\n",
         ],
     );
     let action = read(".github/actions/rust-coverage/action.yaml");
@@ -581,7 +633,7 @@ fn a_build_reads_the_compile_state_of_main_and_can_do_without() {
 /// An unstable part of the compiler may build nothing that ships, and a hang or a
 /// crash of it ends in the second build.
 #[test]
-fn only_the_builds_of_test_programs_use_the_parallel_front_end() {
+fn only_the_builds_of_test_programs_and_clippy_use_the_parallel_front_end() {
     let path = ".github/actions/rust-coverage/action.yaml";
     let action = read(path);
     let programs = section(&action, "\n        compile_and_archive_programs() (");
@@ -592,8 +644,14 @@ fn only_the_builds_of_test_programs_use_the_parallel_front_end() {
             "RUSTC_BOOTSTRAP=1 exec timeout --signal=KILL 240 \"$@\" -Zthreads=%s -Zallow-features=",
         ],
     );
-    for word in ["RUSTC_BOOTSTRAP", "-Zthreads"] {
+    let clippy = read(".github/actions/rust-clippy/action.yaml");
+    assert!(clippy.contains(
+        "*clippy-driver) RUSTC_BOOTSTRAP=1 exec \"$@\" -Zthreads=8 -Zallow-features= -Fstable-features ;;\n"
+    ));
+    assert!(clippy.contains("timeout --signal=KILL 300 \"${checks[@]}\"\n"));
+    for word in ["RUSTC_BOOTSTRAP=", "-Zthreads"] {
         assert_eq!(action.matches(word).count(), 1);
+        assert_eq!(clippy.matches(word).count(), 1);
     }
     for other in [
         "Makefile",
@@ -604,6 +662,129 @@ fn only_the_builds_of_test_programs_use_the_parallel_front_end() {
         let text = read(other);
         assert!(!text.contains("RUSTC_BOOTSTRAP") && !text.contains("-Zthreads"));
     }
+}
+
+/// Runs the step of the rust-clippy action in `root` with a `make` that fails as
+/// often as told, and gives its success and what each run of `make` saw. That
+/// `make` starts Clippy's driver as Cargo does, which writes its arguments to
+/// `driver` and leaves something in the incremental folder.
+fn clippy_runs(
+    root: &Path,
+    publish: bool,
+    with_state: bool,
+    failures: usize,
+) -> (bool, Vec<String>) {
+    let bin = root.join("bin");
+    fs::create_dir(&bin).expect("bin");
+    if with_state {
+        fs::create_dir_all(root.join(".cache/larch-compile-state/incremental/old")).expect("state");
+    }
+    executable(
+        &bin.join("make"),
+        &format!(
+            "#!/bin/bash\necho \"$CARGO_INCREMENTAL ${{RUSTC_WRAPPER:+parallel }}$(ls target/debug/incremental 2>/dev/null || true)\" >> runs\n\
+             $RUSTC_WRAPPER bin/clippy-driver rustc\n\
+             [ \"$(wc -l < runs)\" -gt {failures} ]\n"
+        ),
+    );
+    executable(
+        &bin.join("cargo"),
+        "#!/bin/bash\n[ \"$*\" = 'clean --workspace' ]\n",
+    );
+    executable(
+        &bin.join("clippy-driver"),
+        "#!/bin/bash\necho \"${RUSTC_BOOTSTRAP-stable} $*\" >> driver\n\
+         [ -f target ] || { mkdir -p target/debug/incremental && echo new > target/debug/incremental/new; }\n",
+    );
+    // macOS has none.
+    executable(&bin.join("timeout"), "#!/bin/bash\nshift 2\nexec \"$@\"\n");
+    let path = std::env::var_os("PATH").expect("PATH");
+    let paths = std::iter::once(bin).chain(std::env::split_paths(&path));
+    let script = step_script(
+        ".github/actions/rust-clippy/action.yaml",
+        "Check the formatting and run Clippy",
+    );
+    let output = isolated("bash", root)
+        .args(["-c", &script])
+        .current_dir(root)
+        .env("PATH", std::env::join_paths(paths).expect("PATH"))
+        .env("HOME", root)
+        .env("RUNNER_TEMP", root)
+        .env("PUBLISH_STATE", publish.to_string())
+        .env("CARGO_INCREMENTAL", "0")
+        .output()
+        .expect("run Clippy step");
+    let runs = fs::read_to_string(root.join("runs")).expect("runs");
+    (
+        output.status.success(),
+        runs.lines().map(|run| run.trim_end().to_owned()).collect(),
+    )
+}
+
+/// What Clippy finds stays red, and a good change doesn't turn red by the state.
+#[test]
+fn clippy_checks_again_from_nothing_after_a_failure() {
+    let runs = |with_state, failures| {
+        let root = tempfile::tempdir().expect("directory");
+        let runs = clippy_runs(root.path(), false, with_state, failures);
+        let driver = fs::read_to_string(root.path().join("driver")).expect("driver");
+        let parallel = "1 rustc -Zthreads=8 -Zallow-features= -Fstable-features";
+        let expected = [parallel, "stable rustc"];
+        assert_eq!(driver.lines().collect::<Vec<_>>(), expected[..runs.1.len()]);
+        runs
+    };
+    assert_eq!(runs(true, 0), (true, vec!["1 parallel old".into()]));
+    assert_eq!(runs(false, 0), (true, vec!["0 parallel".into()]));
+    let twice = vec!["1 parallel old".into(), "0".into()];
+    assert_eq!(runs(true, 1), (true, twice.clone()));
+    assert_eq!(runs(true, 2), (false, twice));
+
+    // A state that can't be moved to its place, since a file is in the way.
+    let root = tempfile::tempdir().expect("directory");
+    fs::write(root.path().join("target"), "").expect("file");
+    let (_, seen) = clippy_runs(root.path(), false, true, 0);
+    assert_eq!(seen, ["0"]);
+}
+
+/// The state that main saves holds nothing but what rustc remembers, and a pull
+/// request's check starts from it with the same flags and settings.
+#[test]
+fn clippy_starts_from_the_state_that_main_published() {
+    let main = tempfile::tempdir().expect("directory");
+    let published = clippy_runs(main.path(), true, false, 0);
+    assert_eq!(published, (true, vec!["1 parallel".into()]));
+    let state = main.path().join(".cache/larch-compile-state");
+    let mut names: Vec<_> = fs::read_dir(&state)
+        .expect("state")
+        .map(|entry| entry.expect("entry").file_name())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["SHA256SUMS", "incremental"]);
+
+    let pull = tempfile::tempdir().expect("directory");
+    fs::create_dir(pull.path().join(".cache")).expect("cache");
+    fs::rename(&state, pull.path().join(".cache/larch-compile-state")).expect("restore");
+    let whole = step_script(
+        ".github/actions/check-compile-state/action.yaml",
+        "Remove a compile state that is not whole",
+    );
+    let check = isolated("bash", pull.path())
+        .args(["-c", &whole])
+        .env("HOME", pull.path())
+        .status();
+    assert!(check.expect("check").success());
+    let checked = clippy_runs(pull.path(), false, false, 0);
+    assert_eq!(checked, (true, vec!["1 parallel new".into()]));
+    let driver = |root: &Path| fs::read_to_string(root.join("driver")).expect("driver");
+    assert_eq!(driver(main.path()), driver(pull.path()));
+    // One action holds the settings of both.
+    assert_contains_all(
+        &read(".github/actions/rust-clippy/action.yaml"),
+        &[
+            "        CARGO_PROFILE_DEV_DEBUG: \"0\"\n        CARGO_PROFILE_TEST_DEBUG: \"0\"\n",
+            "        unset CARGO_PROFILE_TEST_OPT_LEVEL\n",
+        ],
+    );
 }
 
 /// rustc uses main's compile state only for a build with the same settings.
@@ -618,7 +799,7 @@ fn main_alone_saves_its_compile_state_and_compiles_like_a_pull_request() {
             "cancel-in-progress: false\n",
             "permissions:\n  contents: read\n",
             "    if: github.ref == 'refs/heads/main'\n",
-            "if: github.ref == 'refs/heads/main' && steps.build.outcome == 'success'\n        uses: actions/cache/save@",
+            "if: github.ref == 'refs/heads/main' && (steps.build.outcome == 'success' || steps.clippy.outcome == 'success')\n        uses: actions/cache/save@",
             // Post-merge checks read every run of a push to main.
             "        timeout-minutes: 15\n        continue-on-error: true\n",
         ],
@@ -642,6 +823,8 @@ fn main_alone_saves_its_compile_state_and_compiles_like_a_pull_request() {
 fn only_the_main_publisher_saves_rust_dependency_caches() {
     let ci = read(".github/workflows/ci.yaml") + &read(AFTER_MERGE) + &read(COVERAGE_BUILD);
     let publisher = read(".github/workflows/main-cache-publication.yaml");
+    // Merges come faster than a new cache is made.
+    assert!(publisher.contains("  cancel-in-progress: false\n"));
     let coverage_action = read(".github/actions/rust-coverage/action.yaml");
 
     // Validation restores caches and never writes one.
@@ -956,6 +1139,12 @@ fn isolated(program: &str, directory: &Path) -> std::process::Command {
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_NOSYSTEM", "1");
     command
+}
+
+fn executable(program: &Path, text: &str) {
+    fs::write(program, text).expect("program");
+    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    fs::set_permissions(program, mode).expect("mode");
 }
 
 fn git(directory: &Path, arguments: &[&str]) -> String {
@@ -1475,16 +1664,71 @@ fn the_merge_queue_alone_picks_who_produces_rust_caches() {
 }
 
 /// The jobs of `CI` that run on a push to main as on a pull request.
-const RUST_JOBS_OF_MAIN: [&str; 8] = [
+const RUST_JOBS_OF_MAIN: [&str; 11] = [
     "rust-full-unit-programs",
     "rust-full-integration-programs",
     "rust-full-other-programs",
     "rust-full-doctests",
     "rust-full-shards",
+    "rust-full-integration-shards",
+    "rust-full-other-shards",
     "rust-full-whole-run-git",
     "rust-full-policy",
+    "rust-full-report-programs",
     "rust-coverage",
 ];
+
+/// The jobs that run the tests of each build: the build, its shards, how their
+/// counters are called, and where `rust-coverage` has their number.
+const SHARDS: [(&str, &str, &str, &str); 3] = [
+    ("unit", "shards", "shard", "RUST_COVERAGE_SHARD_COUNT"),
+    (
+        "integration",
+        "integration-shards",
+        "integration-shard",
+        "RUST_INTEGRATION_SHARD_COUNT",
+    ),
+    ("other", "other-shards", "other-shard", "RUST_OTHER_SHARD_COUNT"),
+];
+
+/// Every build has its shards, their partitions make up the whole, and
+/// `rust-coverage` expects the counters of each.
+#[test]
+fn each_build_has_all_its_shards() {
+    let ci = read(".github/workflows/ci.yaml");
+    let coverage = section(&ci, "\n  rust-coverage:");
+    for (build, job, counters, number) in SHARDS {
+        let job = section(&ci, &format!("\n  rust-full-{job}:"));
+        let (_, matrix) = job.split_once("        shard: [").expect("matrix");
+        let (matrix, _) = matrix.split_once(']').expect("matrix");
+        let shards = matrix.split(", ").collect::<Vec<_>>();
+        let whole = (1..=shards.len()).map(|n| n.to_string()).collect::<Vec<_>>();
+        assert_eq!(shards, whole, "{build}");
+        let count = shards.len();
+        assert_contains_all(
+            &job,
+            &[
+                &format!("needs: [rust-selection, rust-full-{build}-programs]\n"),
+                &format!("&& needs.rust-full-{build}-programs.result == 'success'\n"),
+                "fail-fast: false\n",
+                "      COVERAGE_SHARD_INDEX: ${{ matrix.shard }}\n",
+                &format!("      COVERAGE_SHARD_COUNT: \"{count}\"\n"),
+                &format!("      COVERAGE_PROGRAMS: {build}\n"),
+                &format!("      COVERAGE_SHARD: {counters}-${{{{ matrix.shard }}}}\n"),
+            ],
+        );
+        let steps = if build == "unit" { "&" } else { "*" };
+        assert!(job.contains(&format!("    steps: {steps}shard-steps\n")));
+        assert_contains_all(
+            &coverage,
+            &[
+                &format!("      {number}: \"{count}\"\n"),
+                &format!("shard <= {number}; shard++"),
+                &format!("sources+=(\"{counters}-$shard\")"),
+            ],
+        );
+    }
+}
 
 /// Each merge starts one run of everything, which the next merge can't cancel
 /// and which `larch ci main-health` finds as a push run of the `CI` workflow.
@@ -1561,7 +1805,7 @@ fn the_after_merge_checks_leave_nothing_out() {
             "  workflow_call:\n",
             "make --keep-going -o build-larch-cli test-harnesses\n",
             "scripts/larch.sh generate check\n",
-            "scripts/larch.sh checks contains-pins\n",
+            "scripts/larch.sh checks contains-pins --every-pin\n",
             "make rust-fmt\n",
             "make rust-clippy\n",
             "uses: EmbarkStudios/cargo-deny-action@",
@@ -1632,9 +1876,9 @@ fn a_push_to_main_runs_all_tests_of_programs_built_from_nothing() {
         assert!(!run.contains(word), "the shards leave tests out: {word}");
     }
     assert!(run.contains("--partition \"hash:$COVERAGE_SHARD_INDEX/$COVERAGE_SHARD_COUNT\""));
-    assert_contains_all(&shards, &["programs: unit|integration|other\n"]);
+    assert_contains_all(&shards, &["programs: ${{ env.COVERAGE_PROGRAMS }}\n"]);
     let coverage = section(&ci, "\n  rust-coverage:");
-    for job in &RUST_JOBS_OF_MAIN[..7] {
+    for job in &RUST_JOBS_OF_MAIN[..10] {
         assert!(coverage.contains(&format!("needs.{job}.result")), "{job}");
     }
     let build = read(COVERAGE_BUILD);
@@ -1653,6 +1897,7 @@ fn the_toolchain_is_installed_beside_other_steps() {
         "rust-full-shards",
         "rust-full-whole-run-git",
         "rust-full-policy",
+        "rust-full-report-programs",
     ] {
         let job = section(&ci, &format!("\n  {id}:"));
         let (_, rest) = job.split_once(start).expect(id);
@@ -1681,14 +1926,10 @@ fn the_toolchain_is_installed_beside_other_steps() {
         ("cargo", ""),
         ("timeout", "shift 2; exec \"$@\""),
     ] {
-        let program = bin.join(name);
-        fs::write(
-            &program,
-            format!("#!/bin/sh\necho {name} $* >> calls\n{does}\n"),
-        )
-        .expect("program");
-        let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
-        fs::set_permissions(&program, mode).expect("mode");
+        executable(
+            &bin.join(name),
+            &format!("#!/bin/sh\necho {name} $* >> calls\n{does}\n"),
+        );
     }
     let file = |name: &str| folder.path().join(name);
     fs::write(
@@ -1736,7 +1977,7 @@ fn a_red_shard_lists_its_failed_tests() {
          \x20       FAIL [   0.010s] (1/1) larch-core printed::by_a_test\n\
          ────────────\n     Summary [   2.000s] 9 tests run: 5 passed, 4 failed\n\
          \x20       SLOW [  61.000s] ( 1/ 9) larch-core slow::one\n\
-         \x20       FAIL [   0.010s] ( 3/ 9) larch-cli::bin/larch some::test\n\
+         \x20       FAIL [   0.010s] ( 3/ 9) larch-cli some::test\n\
          \x20    TIMEOUT [ 120.000s] ( 4/ 9) larch-cli::integration other::test\n\
          \x20    SIGSEGV [   0.010s] ( 5/ 9) larch-lint third\n\
          \x20 TRY 2 FAIL [   0.010s] larch-core fourth\nerror: test run failed\n",
@@ -1750,7 +1991,7 @@ fn a_red_shard_lists_its_failed_tests() {
     assert!(output.status.success(), "{output:?}");
     assert_eq!(
         fs::read_to_string(folder.path().join("failed-tests.tsv")).expect("list"),
-        "larch-cli::bin/larch\tsome::test\nlarch-cli::integration\tother::test\n\
+        "larch-cli\tsome::test\nlarch-cli::integration\tother::test\n\
          larch-core\tfourth\nlarch-lint\tthird\n"
     );
 

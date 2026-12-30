@@ -298,7 +298,7 @@ new, since a test stops at its first question without an answer:
 
 ```bash
 export LARCH_UPDATE_RECORDED_GOLDENS=1
-cargo test -p larch-cli --bin larch implement_epic_commands::tests::rows::
+cargo test -p larch-cli --lib implement_epic_commands::tests::rows::
 cargo test -p larch-test-support --test recorded_git
 ```
 
@@ -495,8 +495,8 @@ debate_state`.
   `fixtures/`. Update goldens only for an intentional, reviewed contract
   change. Keep the update switch opt-in and disabled in CI. The runner of
   [the environment of a test](#the-environment-of-a-test) passes on only the
-  switches it lists. `LARCH_WRITE_V2_BRIEFS=1 cargo test -p larch-cli --bin
-  larch brief` writes the filled briefs of `/implement-epic` again.
+  switches it lists. `LARCH_WRITE_V2_BRIEFS=1 cargo test -p larch-cli --lib
+  brief` writes the filled briefs of `/implement-epic` again.
 - Property tests cover parsers, codecs, path rules, and other broad input
   spaces. Fix the generator seed in failure output and keep shrinking enabled.
   A property test complements named boundary examples; it does not replace
@@ -694,8 +694,10 @@ Don't use a debug build of larch for work that must outlast a crash of the Mac.
 Coverage is CI-only. The required Rust jobs currently divide ownership as
 follows:
 
-- `rust-lint` runs format and Clippy with incremental compilation and dev/test
-  debug output disabled.
+- `rust-lint` runs format and Clippy with dev/test debug output disabled. In full
+  mode a pull request starts from main's compile state, and every event checks
+  once more from nothing when a check fails; that result counts. Partial mode
+  checks the selected packages once, without a state.
 - `rust-deny` runs the locked all-feature dependency policy in parallel.
 - Three jobs, `rust-full-unit-programs`, `rust-full-integration-programs` and
   `rust-full-other-programs`, build the coverage-instrumented test programs:
@@ -705,8 +707,8 @@ follows:
   decided. Each uploads a nextest archive for the jobs of its own run. In
   partial and skip mode nothing uses them, but the required checks still ask
   for their success.
-- `rust-full-shards`, `rust-full-policy`, `rust-full-whole-run-git` and
-  `rust-full-doctests` are the other full-mode producers; `rust-partial` and
+- The three matrices of shards, `rust-full-policy`, `rust-full-whole-run-git`,
+  `rust-full-report-programs` and `rust-full-doctests` are the other full-mode producers; `rust-partial` and
   `rust-skip` are the mutually exclusive alternatives. `rust-coverage` is the
   stable required aggregate and full-mode coverage gate. Under `if: always()`,
   it validates the selected mode and the results of the jobs that add to the
@@ -716,13 +718,21 @@ follows:
   red producer or too low a coverage blocks the merge. The selected producer
   also runs the bootstrap integration consumer before `rust-coverage` reports
   success.
-- The `rust-full-shards` matrix owns the full locked-workspace test coverage.
-  Its cells compile nothing. They fetch the three archives with a limit of one
-  minute, and once more without a limit if that is not enough. The action `rust-test-programs` checks the commit
-  and checksums of the three archives, unpacks them, and joins their lists of
-  test programs. It fails when a target of the workspace that has tests is in no
-  archive or in two. Each cell then runs `--partition hash:N/16` of all tests
-  and uploads its coverage counters. `rust-full-doctests` compiles and runs the
+- Three matrices own the full locked-workspace test coverage, one for each build,
+  so that its tests start as soon as it is there: `rust-full-shards` for the unit
+  tests of `larch-cli`, `rust-full-integration-shards` and
+  `rust-full-other-shards`. Their cells compile nothing. They fetch the archive
+  of their build with a limit of one minute, and once more without a limit if
+  that is not enough. The action `rust-test-programs` checks its commit and
+  checksums. Each cell then runs one `--partition hash:N/COUNT` of the archive's
+  tests and uploads its coverage counters. In
+  `rust-full-report-programs` the same action joins the three archives, and fails
+  when a target of the workspace that has tests is in no archive or in two. That
+  job works beside the shards and prepares the last one, `rust-coverage`: it
+  keeps the sections with the coverage map of each program, LLVM's two programs,
+  and the call of `llvm-cov` that cargo-llvm-cov makes. It fails unless the kept
+  sections give the same report as the whole programs, for the counters of one
+  small run. `rust-full-doctests` compiles and runs the
   doctests. `rust-full-policy` needs `larch` alone, so it starts before the
   cells. It runs the single `larch lint all` scan, plugin projection validation
   and the bootstrap integration checks, and uploads its counters and per-rule
@@ -822,12 +832,14 @@ that of any push run of `CI`. What installed versions do with it:
 
 ### Rust coverage shard count
 
-The production matrix uses 16 hash partitions. This is a measured tradeoff,
+The tests run in 22 hash partitions: 12 of larch-cli's unit tests, 6 of its
+integration tests and 4 of all other tests. This is a measured tradeoff,
 not a claim that hash partitioning balances test runtime exactly. The shards
 compile nothing: they run the programs of the three builds, so one more shard
 costs its setup, not one more build. The policy job runs in parallel with them.
-A resize changes only the test matrix; `rust-coverage` expects the counters of
-the policy job in addition to those of the configured shard count.
+A resize changes only the matrix of the unit tests, which are about half of the
+time of all tests. `rust-coverage` expects the counters of every partition of the
+three matrices, and those of the policy job.
 
 The next measurement is from the time when every shard compiled the workspace.
 
@@ -844,23 +856,23 @@ post-change shard cohorts before it accepts the result.
 
 The Bash-harness matrix deliberately excludes Cargo-backed Make targets, except
 `test-prompt-text`: it checks the text of skills and documents, and
-`rust-full-shards` does not run for a pull request that changes only those. The
+The shards of `rust-full` do not run for a pull request that changes only those. The
 following focused local targets are covered by the stronger full-workspace
-execution in `rust-full-shards`, whose programs the three builds compile with
+execution in these shards, whose programs the three builds compile with
 `--all-features --locked`:
 
 Each listed Make recipe is the shared `$(HARNESS_MARK) --label $@ --` prefix
 followed by its table command; it has no other recipe lines.
 
-| Focused local Make target | Complete Cargo recipe | `rust-full-shards` nextest surface |
+| Focused local Make target | Complete Cargo recipe | nextest surface of the shards |
 | --- | --- | --- |
 | `test-collect-agent-results` | `cargo test --locked --package larch-cli --test integration collector_commands::` | `collector_commands` |
-| `test-analyze` | `cargo test --locked --package larch-cli --bin larch analyze_issues_commands` | `analyze_issues_commands` |
+| `test-analyze` | `cargo test --locked --package larch-cli --lib analyze_issues_commands` | `analyze_issues_commands` |
 | `test-blocker` | `cargo test --locked --package larch-core --lib prose_blockers` | `prose_blockers` |
 | `test-check-clean-tree` | `cargo test --locked --package larch-cli --test integration cli::clean_tree_reports_clean_and_tracked_or_untracked_dirty_state` | `cli` |
 | `test-check-scope-reduction-marker` | `cargo test --locked --package larch-cli --test integration dirty_tree::scope_` | `dirty_tree` |
 | `test-phantom-probe-with-warn` | `cargo test --locked --package larch-cli --test integration cli::phantom_probe` | `cli` |
-| `test-run-step2-dispatch` | `cargo test --locked --package larch-cli --bin larch implement_step2_commands::commands_tests::run_dispatch` | `larch` binary unit tests |
+| `test-run-step2-dispatch` | `cargo test --locked --package larch-cli --lib implement_step2_commands::commands_tests::run_dispatch` | `larch-cli` library unit tests |
 | `test-step2-dispatch` | `cargo test --locked --package larch-cli --test integration implement_step2_dispatch_parity::` | `implement_step2_dispatch_parity` |
 | `test-git-commit-only` | `cargo test --locked -p larch-cli --test integration git_commands::nul_pathspec_only_commit_preserves_unrelated_staged_content` | `git_commands` |
 | `test-dispatch-code-voters` | `cargo test --locked --package larch-cli --test integration voter_dispatch_commands::` | `voter_dispatch_commands` |
@@ -909,8 +921,8 @@ full-policy timing evidence.
 ### Pull-request Rust selection
 
 `rust-selection` runs only for pull requests. The checkout action supplies the
-tested merge candidate with full history, and a second checkout action supplies
-the pull-request base in an isolated directory. The trusted base copy of the
+tested merge candidate with its history to a depth of 100, and a second checkout
+action supplies the pull-request base in an isolated directory. The trusted base copy of the
 cache-key action derives both the exact `trusted-main-rust-policy` key and its
 Rust-input digest from that isolated base, never from candidate files. The job
 restores and validates that exact entry, then invokes `ci rust-select` through
@@ -972,9 +984,10 @@ The workflow enforces these modes after both live observation windows completed:
   coverage threshold. Dependency policy is skipped only because manifests,
   lockfile, Cargo configuration, and deny inputs are all global `full` inputs.
 - `skip` accepts only supplementary paths with explicit owners: root
-  documentation/configuration files, `.claude/`, `agents/`, `docs/`, and
-  `skills/` (except the `skills/implement-epic` files larch-core compiles in,
-  which are global inputs). The selector records every applicable owner. The normal lint,
+  documentation/configuration files, and the Markdown below `docs/` (except
+  `docs/stall-recovery-report.md`, which tests copy). Tests read the skills, the
+  agents and their scripts, and `make validate` leaves the slowest of these tests to
+  GitHub, so a change of one of those is `full`. The selector records every applicable owner. The normal lint,
   agent, and generated-plugin checks still validate their owned content. Rust
   repository policy and plugin generation run through a verified
   trusted-main executable; bootstrap integration receives that same verified
@@ -1276,7 +1289,8 @@ eligible merge-group miss. The documented pre-consolidation run measured 3–8 s
 restore, 8–12 s for tool setup, 172 s for the former post-report repository
 validation, and 0 s for the intentionally skipped cache publication. Those historical
 timings are not comparable with the covered policy phase; use the policy
-artifact for current per-rule evidence.
+artifact for current per-rule evidence. The rules that check each file alone share
+the parsed files, and the first of them that asks for a file bears its parse.
 
 Cargo registry and Git inputs use a restore-only cache action in every Rust
 lane. The validation workflow never saves a production cache. When `main` has no

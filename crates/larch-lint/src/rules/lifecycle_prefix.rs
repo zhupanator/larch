@@ -357,6 +357,10 @@ impl Rule for LifecyclePrefixRule {
         DESCRIPTION
     }
 
+    fn checks_each_file_alone(&self) -> bool {
+        true
+    }
+
     fn check(&self, repository: &Repository) -> Result<RuleOutput, LintError> {
         let selector = PathSelector::new(&["**/*.rs"], &[])?;
         let mut findings = Vec::new();

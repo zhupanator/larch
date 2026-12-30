@@ -362,13 +362,18 @@ fn the_stored_git_data_is_compared_once_before_and_after_a_merge() {
     assert_contains_all(
         &section(&workflow, "\n  rust-full-whole-run-git:"),
         &[
-            "programs: unit|other\n",
+            "programs: unit\n",
             "-E 'package(larch-cli) & kind(lib) & test(/::whole_run::/)'",
             "        part: [1, 2, 3]\n",
             "WHOLE_RUN_GIT_PART: ${{ matrix.part }}/${{ strategy.job-total }}\n",
             "--partition \"hash:$WHOLE_RUN_GIT_PART\"",
             "path: ${{ runner.temp }}/whole-run-git-${{ matrix.part }}.txt\n          if-no-files-found: error\n",
-            "matrix.part == 1 }}\n",
+        ],
+    );
+    assert_contains_all(
+        &section(&workflow, "\n  rust-full-shards:"),
+        &[
+            "if: ${{ !cancelled() && env.COVERAGE_SHARD == 'other-shard-1' }}\n",
             "run: target/llvm-cov-target/debug/store-git check\n",
         ],
     );
@@ -2011,7 +2016,6 @@ fn the_toolchain_is_installed_beside_other_steps() {
     let ci = read(".github/workflows/ci.yaml");
     for id in [
         "rust-full-shards",
-        "rust-full-whole-run-git",
         "rust-full-policy",
         "test-harnesses",
         "rust-full-report-programs",
@@ -2030,6 +2034,8 @@ fn the_toolchain_is_installed_beside_other_steps() {
     assert_contains_all(
         &rest,
         &[
+            // Every shard fetches it, so its size counts.
+            "! cmp -s \"$library\" \"$twin\" || ln -f \"$twin\" \"$library\"\n",
             "sha256sum toolchain.tar.zst > toolchain.sha256\n",
             "printf '%s\\n' \"$GITHUB_SHA\" > toolchain.commit\n",
             "name: rust-test-programs-toolchain\n",

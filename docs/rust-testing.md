@@ -177,8 +177,8 @@ archive by its manifest.
   the first copy; only those with `@WORKSPACE@` are written for each test.
 - `make store-git` writes every archive with the installed `git`, and
   `make check-stored-git` compares them with new ones. CI runs the check in
-  `rust-full-whole-run-git`, for pull requests and after each merge. No test runs
-  either.
+  the first of the `rust-full-other-shards`, for pull requests and after each
+  merge. No test runs either.
 - `test_data/git/changes/` also holds `answers.txt`: what `git` answered about
   its commits, merge bases, merges and conflicts when it was stored. A test of
   code that asks whether two heads make the same change takes these answers. One
@@ -744,8 +744,8 @@ follows:
   cells. It runs the single `larch lint all` scan, plugin projection validation
   and the bootstrap integration checks, and uploads its counters and per-rule
   timing artifacts. `rust-full-whole-run-git` makes
-  [the stored answers of git](#stored-answers-of-git-in-a-whole-run) and the
-  stored repositories anew and compares them. It adds nothing to the coverage.
+  [the stored answers of git](#stored-answers-of-git-in-a-whole-run) anew. It
+  adds nothing to the coverage.
   `rust-coverage` requires the counters of each cell and of the policy scan,
   makes one report of them over all test programs, requires lines of every
   crate in it, and applies the 88% line threshold to its `LF`/`LH` totals.

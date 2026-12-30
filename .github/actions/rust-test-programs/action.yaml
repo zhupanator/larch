@@ -9,7 +9,7 @@ inputs:
     description: The outcome of the caller's own fetch, which has a time limit. A step in here can't have one.
     required: true
   toolchain:
-    description: Whether to install Rust and the test tools as well. A job that only starts larch needs neither.
+    description: Whether to install Rust as well. A job that only starts what was built needs none.
     required: false
     default: "true"
 
@@ -69,9 +69,7 @@ runs:
           cmp "$RUNNER_TEMP/$part-cargo.json" "$RUNNER_TEMP/${parts[0]}-cargo.json"
           binaries+=("$RUNNER_TEMP/$part-binaries.json")
         done
-        if [ "$TOOLCHAIN" != false ]; then
-          tar --zstd -xf "$source/${parts[0]}.tools.tar.zst" -C "$HOME/.cargo/bin"
-        fi
+        tar --zstd -xf "$source/${parts[0]}.tools.tar.zst" -C "$HOME/.cargo/bin"
         cp "$RUNNER_TEMP/${parts[0]}-cargo.json" "$target/nextest/cargo-metadata.json"
         # One list of test programs for nextest, so that a shard is one hash
         # partition of all tests, however many archives there are.

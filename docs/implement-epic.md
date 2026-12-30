@@ -2187,7 +2187,7 @@ The session agent runs it in the background; a landing owner runs it under its f
    - **A head the landing didn't expect** (a previous landing died after an update) is adopted if it makes the same change. Otherwise `conflict`, since someone pushed. If the comparison is impossible, `blocked`.
    - **Keep commits** (note `never rebased` or `commits kept`): always merge the base in, never rebase. Merge with a merge commit only. End `blocked` if the repo doesn't allow merge commits.
    - **What a merge's answer counts for**: only the forge's own evidence ends a merge ([What a merge's answer means](#what-a-merges-answer-means)). An outcome that stays unknown ends `blocked merge outcome unknown <PR>`.
-   - **A red default branch** (GitHub, protocol 2): just before each merge, and before an approval is lifted, larch reads the default branch as `larch red-main` does, and waits up to 50 minutes until it isn't red. Then the landing ends `blocked main is red <project> run <id>`, or `blocked main can't be read: <why>`, and is started again later. Only `larch red-main land` merges on red.
+   - **A red default branch** (GitHub, protocol 2): just before each merge, and before an approval is lifted, larch reads the default branch as `larch red-main` does, and waits up to 10 minutes until it isn't red. Then the landing ends `blocked main is red <project> run <id>`, or `blocked main can't be read: <why>`, and is started again later. Only `larch red-main land` merges on red.
    - **Tries used up**: end `blocked tries <n>` with the last attempt's line. The session agent starts it again later.
 4. Output: on red, the failure lines; one `head <PR> <last head> <merge commit|->` line per PR; then a last line:
 

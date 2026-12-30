@@ -141,7 +141,7 @@ printf '%s\n' "$head" > "$2/release/larch.built-at"
 /// The driver, which is this build's larch but for the version it reports. What
 /// larch says of itself was asked when the driver was built. Every build links
 /// the same file, which macOS checks once. Larch runs under another name, so that
-/// a list of processes does not show this test as a release.
+/// a list of processes shows this test as a release for a moment only.
 const DRIVER_STUB: &str = r#"#!/bin/bash
 { read -r version && read -r larch && read -r check; } < "$0.build" || exit 1
 case "$*" in
@@ -275,7 +275,7 @@ impl Prepared {
         let origin = temporary.path();
         repository(origin, "bare = true");
         let merged = [("100644", MERGED.0, MERGED.1)];
-        let release_sha = commit_to_main(origin, &[("base", &base), ("merged elsewhere", &merged)]);
+        let release_sha = commit_to(origin, "main", None, &[("base", &base), ("merged elsewhere", &merged)]);
         let lagging = git(origin, &["rev-parse", "main^"]);
         let pack = fs::read_dir(origin.join("objects/pack"))
             .expect("pack")
@@ -304,7 +304,7 @@ impl Prepared {
         // A link that another test makes to one of the shared scripts changes
         // the time of its inode, and nothing of the checkout.
         let settings = format!(
-            "bare = false\n\ttrustctime = false\n\thooksPath = {}\n[remote \"origin\"]\n\turl = {}\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n[branch \"main\"]\n\tremote = origin\n\tmerge = refs/heads/main",
+            "bare = false\n\ttrustctime = false\n\thooksPath = \"{}\"\n[remote \"origin\"]\n\turl = \"{}\"\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n[branch \"main\"]\n\tremote = origin\n\tmerge = refs/heads/main",
             root.join("hooks").display(),
             origin.display(),
         );
@@ -345,11 +345,11 @@ fn repository(directory: &Path, core: &str) {
 /// A commit's subject, and the files it writes: a mode, a path and what it holds.
 type Change<'a> = (&'a str, &'a [(&'a str, &'a str, &'a str)]);
 
-/// Commit `changes` one after another to the `main` of the bare repository
-/// `origin`. Returns the last commit.
-fn commit_to_main(origin: &Path, changes: &[Change<'_>]) -> String {
-    let main = origin.join("refs/heads/main");
-    let mut from = if main.exists() { "from refs/heads/main^0\n" } else { "" };
+/// Commit `changes` one after another to `branch` in the Git directory `git_dir`,
+/// the first on top of `parent`. Returns the last commit.
+fn commit_to(git_dir: &Path, branch: &str, parent: Option<&str>, changes: &[Change<'_>]) -> String {
+    let branch = format!("refs/heads/{branch}");
+    let mut from = parent.map_or_else(String::new, |parent| format!("from {parent}\n"));
     let mut stream = Vec::new();
     for (subject, files) in changes {
         let size = subject.len();
@@ -357,7 +357,7 @@ fn commit_to_main(origin: &Path, changes: &[Change<'_>]) -> String {
         let from = std::mem::take(&mut from);
         write!(
             stream,
-            "commit refs/heads/main\ncommitter Larch CI <ci@example.test> now\ndata {size}\n{subject}\n{from}"
+            "commit {branch}\ncommitter Larch CI <ci@example.test> now\ndata {size}\n{subject}\n{from}"
         )
         .expect("commit");
         for (mode, path, contents) in *files {
@@ -366,18 +366,18 @@ fn commit_to_main(origin: &Path, changes: &[Change<'_>]) -> String {
         }
     }
     let mut import = Command::new("git")
-        .args(["-c", "fastimport.unpackLimit=1", "fast-import"])
+        .args(["--git-dir=.", "-c", "fastimport.unpackLimit=1", "fast-import"])
         .args(["--quiet", "--date-format=now"])
-        .current_dir(origin)
+        .current_dir(git_dir)
         .stdin(Stdio::piped())
         .spawn()
         .expect("git runs");
     let mut input = import.stdin.take().expect("input");
     input.write_all(&stream).expect("commits");
     drop(input);
-    assert!(import.wait().expect("git ends").success(), "commits to main");
-    let main = fs::read_to_string(main).expect("main");
-    main.trim().to_owned()
+    assert!(import.wait().expect("git ends").success(), "commits to {branch}");
+    let last = fs::read_to_string(git_dir.join(branch)).expect("branch");
+    last.trim().to_owned()
 }
 
 /// The checkout's two scripts: the stub of larch's entry point, and that itself.
@@ -417,8 +417,7 @@ impl Fixture {
     /// As [`CUT`] leaves it too: the candidate's branch, worktree and record.
     /// [`the_release_branch_is_cut_beside_a_checkout_that_keeps_its_driver`] and
     /// [`an_earlier_candidate_and_its_record_are_left_alone`] show that it does.
-    /// The candidate is merged. Returns its commit.
-    fn with_merged_candidate() -> (Self, String) {
+    fn with_candidate() -> Self {
         let release = Self::with_driver();
         let new = RELEASE_FILES.map(|path| {
             let old = fs::read_to_string(release.checkout.join(path)).expect("release file");
@@ -429,17 +428,25 @@ impl Fixture {
             .zip(&new)
             .map(|(path, contents)| ("100644", *path, contents.as_str()))
             .collect();
-        let candidate = commit_to_main(&release.origin(), &[("Release", &files)]);
-        git(&release.checkout, &["fetch", "-q", "origin", "main"]);
-        let branch = format!("release/v{NEW}");
+        let (git_dir, branch) = (release.checkout.join(".git"), format!("release/v{NEW}"));
+        let source = &release.release_sha;
+        commit_to(&git_dir, &branch, Some(source), &[("Release", &files)]);
         let worktree = release.worktree.to_str().expect("path");
-        let add = ["worktree", "add", "-q", "-b", &branch, worktree, &candidate];
-        git(&release.checkout, &add);
-        let source = format!("BASELINE_TAG=v1.0.0\nRELEASE_SHA={}\n", release.release_sha);
+        git(&release.checkout, &["worktree", "add", "-q", worktree, &branch]);
+        let source = format!("BASELINE_TAG=v1.0.0\nRELEASE_SHA={source}\n");
         write(&release.record("-notes.redacted.md"), "notes\n", 0o644);
         write(&release.record("-prs.tsv"), "1\tone\n", 0o644);
         write(&release.record(".env"), &source, 0o644);
-        (release, candidate)
+        release
+    }
+
+    /// The candidate is the commit of `origin/main` too. Returns that commit.
+    fn with_merged_candidate() -> (Self, String) {
+        let release = Self::with_candidate();
+        let merge = format!("release/v{NEW}:main");
+        git(&release.origin(), &["fetch", "-q", "../checkout", &merge]);
+        let merged = git(&release.worktree, &["rev-parse", "HEAD"]);
+        (release, merged)
     }
 
     fn make(at_the_release: bool) -> Self {
@@ -578,7 +585,7 @@ impl Fixture {
             .join(format!("cache/larch/release-notes/v{NEW}{suffix}"))
     }
 
-    /// Build the driver and commit the candidate. Returns that commit.
+    /// Commit the candidate with the driver that is there. Returns that commit.
     fn cut(&self) -> String {
         self.succeed(CUT);
         git(&self.worktree, &["rev-parse", "HEAD"])
@@ -669,7 +676,7 @@ fn a_candidate_without_its_baseline_or_source_is_not_begun() {
 /// record cannot pass for that of the next one.
 #[test]
 fn a_failed_copy_leaves_no_complete_record_of_an_abandoned_candidate() {
-    let (release, _candidate) = Fixture::with_merged_candidate();
+    let release = Fixture::with_candidate();
     let worktree = release.worktree.to_str().expect("path");
     let remove = ["worktree", "remove", "--force", worktree];
     git(&release.checkout, &remove);
@@ -692,16 +699,16 @@ fn a_failed_copy_leaves_no_complete_record_of_an_abandoned_candidate() {
 
 #[test]
 fn a_failed_ci_wait_does_not_reach_the_merge() {
-    let (release, _candidate) = Fixture::with_merged_candidate();
-    for extra in [("FAILING", "ci wait"), ("CI_ACTION", "bail")] {
-        let _earlier = release.calls();
+    let release = Fixture::with_candidate();
+    for (waits, extra) in [(1, ("FAILING", "ci wait")), (2, ("CI_ACTION", "bail"))] {
         let output = release.run_with(&fence(MERGE), "", &[extra]);
         assert!(!output.status.success());
-        let calls = release.calls();
-        assert!(
-            !calls.iter().any(|call| call.contains("merge pr")),
-            "{calls:?}"
-        );
+        let commands = release.drivers();
+        let count = |start: &str| {
+            let found = commands.iter().filter(|(_, command)| command.starts_with(start));
+            found.count()
+        };
+        assert_eq!((count("ci wait "), count("merge pr ")), (waits, 0), "{commands:?}");
     }
 }
 
@@ -748,7 +755,7 @@ fn an_empty_baseline_stages_nothing_and_leaves_no_earlier_stage() {
 /// release would drop the ones that merged during the run.
 #[test]
 fn recorded_notes_and_pr_list_change_together() {
-    let (release, _candidate) = Fixture::with_merged_candidate();
+    let release = Fixture::with_candidate();
     let read = |suffix| fs::read_to_string(release.record(suffix)).expect("record");
     let added = [("ADDED", "1")];
     let reconciled = "1\tone\n2\ttwo\n";
@@ -1020,8 +1027,10 @@ fn assert_repaired_driver_finishes(stop: &Stop) {
     assert_eq!(release.events(), history(stop.left, &tagged), "{broken}");
     assert_eq!(release.pin(), earlier, "{broken}");
 
-    let fix = commit_to_main(
+    let fix = commit_to(
         &release.origin(),
+        "main",
+        Some("refs/heads/main^0"),
         &[("fix the driver", &[("100644", "fixed.txt", "the fix\n")])],
     );
     let output = release.run(&fence(DRIVER), &fix);
@@ -1119,6 +1128,7 @@ fn a_resumed_release_is_told_to_keep_its_source_and_its_lifecycle() {
 fn approval_is_skipped_only_when_the_arguments_say_so() {
     let release = Fixture::new();
     for (arguments, skip) in [
+        ("--bump minor", "false"),
         ("--dry-run", "false"),
         ("--bump minor -s", "true"),
     ] {

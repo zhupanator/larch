@@ -7,21 +7,33 @@ pub mod claim;
 
 use crate::{WorkflowRun, logging_util::sanitize_diagnostic_line, redaction::redact};
 use regex::Regex;
-use std::{collections::BTreeSet, sync::LazyLock};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::LazyLock,
+};
 
-/// The test of a [`FailureKey`] whose job names none.
-pub const ANY_TEST: &str = "*";
-/// The most failures one reading keeps.
-pub const MAX_FAILURE_KEYS: usize = 200;
+/// The test of a [`FailureKey`] whose job names none, and the job of one that
+/// stands for more failures than are kept.
+pub const ANY: &str = "*";
+/// The most failures one reading or one incident names.
+pub const MAX_FAILURE_KEYS: usize = 50;
 const DISPLAY_CHARS: usize = 160;
 
-/// One line of nextest's list of failures, a failed test of `cargo test`, or a
-/// failed target of make.
-static FAILED_TEST: LazyLock<Regex> = LazyLock::new(|| {
+/// The line before nextest's last list of its results.
+static SUMMARY: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^\s*Summary \[").expect("summary pattern"));
+/// One line of that list.
+static NEXTEST: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"^\s*(?P<status>[A-Z][A-Z0-9 +-]*) \[\s*[\d.]+s\] (?:\(\s*\d+/\s*\d+\) )?\s*(?P<test>\S+ \S+)\s*$",
+    )
+    .expect("nextest pattern")
+});
+/// A failed test of `cargo test`, or the target at which make stopped.
+static FAILED: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
-        r"^\s*(?:TRY \d+ )?(?:FAIL|TIMEOUT|ABORT|SIG[A-Z]+|LEAK-FAIL) \[[^\]]*\]\s+(?:\(\s*\d+/\d+\)\s+)?(?P<nextest>\S+ \S+)\s*$",
-        r"|^\s*test (?P<cargo>\S.*?) \.\.\. FAILED\s*$",
-        r"|^make(?:\[\d+\])?: \*\*\* \[(?:[^\]]*: )?(?P<make>[^\]\s:]+)\] Error \d+",
+        r"^\s*test (?P<cargo>\S.*?) \.\.\. FAILED\s*$",
+        r"|^make(?:\[\d+\])?: \*\*\* \[(?:[^\]]*: )?(?P<make>[^\]\s:]+)\] Error \d+\s*$",
     ))
     .expect("failed test pattern")
 });
@@ -38,55 +50,94 @@ pub struct FailureKey {
 }
 
 impl FailureKey {
+    fn any() -> Self {
+        Self {
+            job: ANY.to_owned(),
+            test: ANY.to_owned(),
+        }
+    }
+
     /// The name in one bounded line without secrets.
     #[must_use]
     pub fn display(&self) -> String {
-        let name = if self.test == ANY_TEST {
-            self.job.clone()
-        } else {
-            format!("{}: {}", self.job, self.test)
-        };
-        let safe = redact(&sanitize_diagnostic_line(&name))
-            .text()
-            .replace('`', "'");
-        if safe.chars().count() <= DISPLAY_CHARS {
-            return safe;
+        if self.job == ANY {
+            return "more failures than are listed".to_owned();
         }
-        let cut: String = safe.chars().take(DISPLAY_CHARS - 1).collect();
-        format!("{cut}…")
+        if self.test == ANY {
+            return shown(&self.job);
+        }
+        shown(&format!("{}: {}", self.job, self.test))
     }
+}
+
+/// Untrusted `name` in one bounded line without secrets.
+fn shown(name: &str) -> String {
+    let safe = redact(&sanitize_diagnostic_line(name))
+        .text()
+        .replace('`', "'");
+    if safe.chars().count() <= DISPLAY_CHARS {
+        return safe;
+    }
+    let cut: String = safe.chars().take(DISPLAY_CHARS - 1).collect();
+    format!("{cut}…")
+}
+
+/// The failed test that `line` names, if any.
+fn failed_test(line: &str, after_summary: bool) -> Option<String> {
+    if let Some(found) = NEXTEST.captures(line) {
+        let status = &found["status"];
+        let passed = status.contains("PASS")
+            || ["SLOW", "LEAK", "FLAKY"].contains(&status.split(' ').next().unwrap_or_default());
+        return (after_summary && !passed).then(|| found["test"].to_owned());
+    }
+    let found = FAILED.captures(line)?;
+    let test = found.name("cargo").or_else(|| found.name("make"))?;
+    Some(test.as_str().to_owned())
 }
 
 /// The failures of `failed_jobs`, by a log of `job\tstep\tline` rows as
 /// [`crate::render_failed_job_log`] gives it.
 ///
-/// A job without a failed test in its log counts as a whole. A `-gate` job
-/// only repeats the failure of others, so it counts when it is alone.
+/// A job without a failed test in its log counts as a whole. So does each job
+/// when there are more tests than are kept, and a job about secrets, whose log
+/// isn't read. A `-gate` job only repeats the failure of others, so it counts
+/// when it is alone.
 #[must_use]
 pub fn failure_keys(failed_jobs: &[String], log: &str) -> BTreeSet<FailureKey> {
-    let mut keys = BTreeSet::new();
+    let mut steps: BTreeMap<(&str, &str), (bool, BTreeSet<String>)> = BTreeMap::new();
     for row in log.lines() {
         let mut fields = row.splitn(3, '\t');
-        let (Some(job), Some(_step), Some(line)) = (fields.next(), fields.next(), fields.next())
+        let (Some(job), Some(step), Some(line)) = (fields.next(), fields.next(), fields.next())
         else {
             continue;
         };
-        let line = LINE_NOISE.replace_all(line, "");
-        let Some(found) = FAILED_TEST.captures(&line) else {
-            continue;
-        };
-        let test = ["nextest", "cargo", "make"]
-            .iter()
-            .find_map(|name| found.name(name));
-        if let Some(test) = test
-            && failed_jobs.iter().any(|failed| failed == job)
-            && keys.len() < MAX_FAILURE_KEYS
+        if job.to_ascii_lowercase().contains("secret")
+            || !failed_jobs.iter().any(|failed| failed == job)
         {
-            keys.insert(FailureKey {
-                job: job.to_owned(),
-                test: test.as_str().to_owned(),
-            });
+            continue;
         }
+        let line = LINE_NOISE.replace_all(line, "");
+        let (summary, tests) = steps.entry((job, step)).or_default();
+        // The output of a test may look like a failure or a summary too, so
+        // only what follows the step's last summary counts.
+        if SUMMARY.is_match(&line) {
+            *summary = true;
+            tests.clear();
+        } else {
+            tests.extend(failed_test(&line, *summary));
+        }
+    }
+    let mut keys: BTreeSet<_> = steps
+        .into_iter()
+        .flat_map(|((job, _), (_, tests))| {
+            tests.into_iter().map(|test| FailureKey {
+                job: job.to_owned(),
+                test,
+            })
+        })
+        .collect();
+    if keys.len() > MAX_FAILURE_KEYS {
+        keys.clear();
     }
     let gate = |job: &String| job.ends_with("-gate");
     let only_gates = failed_jobs.iter().all(gate);
@@ -94,9 +145,12 @@ pub fn failure_keys(failed_jobs: &[String], log: &str) -> BTreeSet<FailureKey> {
         if !keys.iter().any(|key| &key.job == job) {
             keys.insert(FailureKey {
                 job: job.clone(),
-                test: ANY_TEST.to_owned(),
+                test: ANY.to_owned(),
             });
         }
+    }
+    if keys.len() > MAX_FAILURE_KEYS {
+        keys = BTreeSet::from([FailureKey::any()]);
     }
     keys
 }
@@ -106,7 +160,8 @@ pub fn failure_keys(failed_jobs: &[String], log: &str) -> BTreeSet<FailureKey> {
 pub enum MainState {
     /// The repository has no push run of the workflow.
     NoRuns,
-    /// The newest run with a result succeeded.
+    /// The newest run with a result succeeded. When that took more than one
+    /// attempt, the jobs of the earlier ones tell whether main is good.
     Green { run: WorkflowRun },
     /// The newest run with a result failed.
     Red(RedRun),
@@ -120,27 +175,24 @@ pub struct RedRun {
     pub run: WorkflowRun,
     /// The commit of the oldest failed run since the last green one.
     pub first_red: String,
-    /// The commit of the last green run before that.
+    /// The commit of the last run before that which was green at once.
     pub last_green: Option<String>,
 }
 
 /// Whether a run says anything about its commit, and what.
 ///
-/// A run under way has no result yet. One that is tried again counts as failed
-/// until it ends; the jobs of its earlier attempt tell whether it was. A
-/// cancelled or skipped one, or one with a conclusion that GitHub adds later,
-/// says nothing.
+/// A run that is under way, cancelled or skipped, or that has a conclusion
+/// GitHub adds later, says nothing. But if it was tried again, it counts as
+/// failed; the jobs of its earlier attempt tell whether it was.
 fn result(run: &WorkflowRun) -> Option<bool> {
     if run.head_sha.is_empty() {
         return None;
     }
-    if !run.status.eq_ignore_ascii_case("completed") {
-        return (run.attempt > 1).then_some(false);
-    }
-    match run.conclusion.as_deref()?.to_ascii_lowercase().as_str() {
+    let conclusion = run.conclusion.as_deref().unwrap_or_default();
+    match conclusion.to_ascii_lowercase().as_str() {
         "success" => Some(true),
         "failure" | "timed_out" | "startup_failure" => Some(false),
-        _ => None,
+        _ => (run.attempt > 1).then_some(false),
     }
 }
 
@@ -165,11 +217,15 @@ pub fn main_state(runs: &[WorkflowRun]) -> MainState {
     let mut first_red = &newest.head_sha;
     let mut last_green = None;
     for (run, good) in results {
-        if good {
-            last_green = Some(run.head_sha.clone());
-            break;
+        match (good, run.attempt > 1) {
+            (true, false) => {
+                last_green = Some(run.head_sha.clone());
+                break;
+            }
+            // It failed before, so it is no sure end of the red.
+            (true, true) => {}
+            (false, _) => first_red = &run.head_sha,
         }
-        first_red = &run.head_sha;
     }
     MainState::Red(RedRun {
         run: newest.clone(),
@@ -206,27 +262,80 @@ mod tests {
     #[test]
     fn the_failures_are_the_named_tests_and_the_jobs_that_name_none() {
         let tests = "after-merge / tests";
+        let row =
+            |job: &str, line: &str| format!("{job}\tRun\t2026-12-29T21:16:55.5053301Z {line}");
         let log = [
-            format!("{tests}\tRun\t2026-12-29T21:16:55.5053301Z         FAIL [   0.253s] (1007/2517) larch-cli::bin/larch a::b::stops"),
-            format!("{tests}\tRun\t2026-12-29T21:16:55.5053302Z \u{1b}[31;1m     TIMEOUT\u{1b}[0m [ 60.000s] larch-core c::slow"),
-            format!("{tests}\tRun\t2026-12-29T21:16:55.5053303Z test src/lib.rs - doc (line 3) ... FAILED"),
-            format!("{tests}\tRun\t2026-12-29T21:16:55.5053304Z test result: FAILED. 0 passed; 1 failed"),
-            "after-merge / harnesses\tRun\tmake: *** [Makefile:494: test-plan] Error 1".to_owned(),
-            "passed\tRun\ttest of::another_job ... FAILED".to_owned(),
+            row(
+                tests,
+                "     Summary [   1.000s] 1 test run: 0 passed, 1 failed",
+            ),
+            row(
+                tests,
+                "        FAIL [   0.010s] (1/1) larch-core printed::by_a_test",
+            ),
+            row(tests, "test printed::too ... FAILED"),
+            row(
+                tests,
+                "\u{1b}[31;1m     Summary\u{1b}[0m [   2.000s] 9 tests run",
+            ),
+            row(
+                tests,
+                "        SLOW [  61.000s] ( 1/ 9) larch-core slow::one",
+            ),
+            row(
+                tests,
+                "  TRY 2 PASS [   0.253s] ( 2/ 9) larch-core passed::later",
+            ),
+            row(
+                tests,
+                "        FAIL [   0.253s] ( 3/ 9) larch-cli::bin/larch a::stops",
+            ),
+            row(
+                tests,
+                "\u{1b}[31;1m     TIMEOUT\u{1b}[0m [ 60.000s] larch-core c::slow",
+            ),
+            row(tests, " FAIL + LEAK [   0.010s] ( 5/ 9) larch-core d"),
+            row(tests, "   TRY 2 TMT [   0.010s] ( 6/ 9) larch-core e"),
+            row(tests, "       XFAIL [   0.010s] ( 7/ 9) larch-core f"),
+            row("doc", "test src/lib.rs - doc (line 3) ... FAILED"),
+            row("doc", "test result: FAILED. 0 passed; 1 failed"),
+            row(
+                "harnesses",
+                "make[2]: *** [Makefile:99: optional] Error 1 (ignored)",
+            ),
+            row("harnesses", "make: *** [Makefile:494: test-plan] Error 1"),
+            row(
+                "cut short",
+                "        FAIL [   0.010s] ( 3/ 9) larch-core early::line",
+            ),
+            row("after-merge / secrets", "test password=example ... FAILED"),
+            row("passed", "test of::another_job ... FAILED"),
         ]
         .join("\n");
-        let failed = [tests, "after-merge / harnesses", "lint", "rust-gate"].map(str::to_owned);
+        let failed = [
+            tests,
+            "after-merge / secrets",
+            "cut short",
+            "doc",
+            "harnesses",
+            "rust-gate",
+        ]
+        .map(str::to_owned);
 
         let keys = failure_keys(&failed, &log);
 
         assert_eq!(
             keys.into_iter().collect::<Vec<_>>(),
             [
-                key("after-merge / harnesses", "test-plan"),
-                key(tests, "larch-cli::bin/larch a::b::stops"),
+                key("after-merge / secrets", "*"),
+                key(tests, "larch-cli::bin/larch a::stops"),
                 key(tests, "larch-core c::slow"),
-                key(tests, "src/lib.rs - doc (line 3)"),
-                key("lint", "*"),
+                key(tests, "larch-core d"),
+                key(tests, "larch-core e"),
+                key(tests, "larch-core f"),
+                key("cut short", "*"),
+                key("doc", "src/lib.rs - doc (line 3)"),
+                key("harnesses", "test-plan"),
             ]
         );
         let gate = ["rust-gate".to_owned()];
@@ -234,6 +343,25 @@ mod tests {
             failure_keys(&gate, "").into_iter().collect::<Vec<_>>(),
             [key("rust-gate", "*")]
         );
+    }
+
+    #[test]
+    fn more_failures_than_are_kept_become_their_jobs_or_one() {
+        let rows = |job: &str, count: usize| -> Vec<String> {
+            (0..count)
+                .map(|id| format!("{job}\tRun\ttest t{id} ... FAILED"))
+                .collect()
+        };
+        let failed = ["a", "b"].map(str::to_owned);
+        let log = [rows("a", 50), rows("b", 1)].concat().join("\n");
+        let keys = failure_keys(&failed, &log);
+        assert_eq!(
+            keys.into_iter().collect::<Vec<_>>(),
+            [key("a", "*"), key("b", "*")]
+        );
+        let jobs: Vec<_> = (0..51).map(|id| format!("j{id}")).collect();
+        let keys = failure_keys(&jobs, "");
+        assert_eq!(keys.into_iter().collect::<Vec<_>>(), [key("*", "*")]);
     }
 
     #[test]
@@ -277,6 +405,22 @@ mod tests {
         };
         let runs = [retried, run(2, "success")];
         assert!(matches!(main_state(&runs), MainState::Red(red) if red.first_red == "sha9"));
+        let again = |id, result| WorkflowRun {
+            attempt: 2,
+            ..run(id, result)
+        };
+        let runs = [
+            again(9, "cancelled"),
+            again(8, "success"),
+            run(7, "success"),
+        ];
+        let MainState::Red(red) = main_state(&runs) else {
+            panic!("a failure whose second attempt was cancelled");
+        };
+        assert_eq!(
+            (red.first_red.as_str(), red.last_green.as_deref()),
+            ("sha9", Some("sha7"))
+        );
         assert_eq!(main_state(&[]), MainState::NoRuns);
     }
 }

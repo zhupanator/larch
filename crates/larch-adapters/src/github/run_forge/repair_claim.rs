@@ -25,6 +25,9 @@ pub enum ClaimWrite {
     Written,
     /// Somebody else changed it first. Read it again.
     Lost,
+    /// It is gone, but GitHub didn't say by whose change. What the caller does
+    /// after a removal must bear being done twice.
+    Gone,
     /// This login may not write to the repository.
     Refused(String),
 }
@@ -80,7 +83,12 @@ impl GitHubRunForge<'_> {
         let sent = self.graphql(mutation, json!({"i": input})).await;
         let now = self.claim_commit(project).await?;
         if now == next {
-            return Ok(ClaimWrite::Written);
+            // A commit is one writer's own, but nothing is nobody's.
+            return Ok(if next.is_none() && sent.is_err() {
+                ClaimWrite::Gone
+            } else {
+                ClaimWrite::Written
+            });
         }
         if now.as_deref() != before {
             return Ok(ClaimWrite::Lost);
@@ -164,6 +172,10 @@ mod tests {
 
     /// The answers of one change of the record, up to its last read.
     fn change(sent: Value) -> Vec<Answer> {
+        change_with(200, sent)
+    }
+
+    fn change_with(status: u16, sent: Value) -> Vec<Answer> {
         vec![
             (
                 "GET",
@@ -178,7 +190,7 @@ mod tests {
                 200,
                 json!({"node_id": "R1", "full_name": "o/r", "default_branch": "main"}),
             ),
-            ("POST", "/graphql", 200, sent),
+            ("POST", "/graphql", status, sent),
         ]
     }
 
@@ -201,14 +213,14 @@ mod tests {
     async fn the_ref_says_who_won_whatever_the_answer_was() {
         let ok = json!({"data": {"updateRefs": {"clientMutationId": null}}});
         let refused = json!({"errors": [{"message": "Something went wrong"}]});
-        for (sent, now, result) in [
-            (&ok, "mine", Ok(ClaimWrite::Written)),
+        for (status, sent, now, result) in [
+            (200, &ok, "mine", Ok(ClaimWrite::Written)),
             // The answer was lost, the change was not.
-            (&refused, "mine", Ok(ClaimWrite::Written)),
-            (&refused, "theirs", Ok(ClaimWrite::Lost)),
-            (&refused, "old", Err(FailureKind::Rejected)),
+            (0, &ok, "mine", Ok(ClaimWrite::Written)),
+            (200, &refused, "theirs", Ok(ClaimWrite::Lost)),
+            (200, &refused, "old", Err(FailureKind::Rejected)),
         ] {
-            let mut answers = change(sent.clone());
+            let mut answers = change_with(status, sent.clone());
             answers.push(points_to(now));
             let (written, log) = write(answers, Some("old"), Some("{}")).await;
             assert_eq!(written, result, "{now}: {log:#?}");
@@ -235,14 +247,19 @@ mod tests {
             "{log:#?}"
         );
 
-        let removal = change(ok).split_off(2);
-        let (written, log) = write(removal, Some("old"), None).await;
-        assert_eq!(written, Ok(ClaimWrite::Written));
-        assert!(
-            log.iter()
-                .any(|line| line.contains(&format!(r#""afterOid":"{nothing}""#))),
-            "{log:#?}"
-        );
+        for (status, result) in [(200, ClaimWrite::Written), (0, ClaimWrite::Gone)] {
+            let mut removal = change_with(status, ok.clone()).split_off(2);
+            removal.push(("GET", REF, 404, json!({"message": "Not Found"})));
+            let (written, log) = write(removal, Some("old"), None).await;
+            assert_eq!(written, Ok(result));
+            let last = log.last().expect("a last read");
+            assert!(last.contains(REF), "{log:#?}");
+            assert!(
+                log.iter()
+                    .any(|line| line.contains(&format!(r#""afterOid":"{nothing}""#))),
+                "{log:#?}"
+            );
+        }
     }
 
     #[tokio::test]

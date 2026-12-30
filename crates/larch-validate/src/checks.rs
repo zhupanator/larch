@@ -765,11 +765,46 @@ esac
             let expected = cfg!(target_os = "macos") && !class.is_empty();
             assert_eq!(asks.contains("larch-validate"), expected, "{asks}");
             assert!(!expected || asks.contains(class), "{asks}");
+            assert_eq!(recipes("GITHUB_ACTIONS=false LARCH_TURN=", target), asks);
             for setting in ["LARCH_TURN=held", "GITHUB_ACTIONS=true"] {
                 let asks = recipes(setting, target);
                 assert!(!asks.contains("larch-validate"), "{setting}: {asks}");
             }
         }
+    }
+
+    /// The turn comes before the timer, and only for a harness that runs Cargo.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_harness_that_runs_cargo_waits_for_its_turn_before_the_timer() {
+        let _alone = starts();
+        let home = tempfile::tempdir().expect("home");
+        let driver = home.path().join("driver");
+        std::fs::write(&driver, "#!/bin/sh\nprintf '<%s>' \"$@\"\n").expect("a driver");
+        let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+        std::fs::set_permissions(&driver, mode).expect("its mode");
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let script =
+            "env -u LARCH_TURN -u GITHUB_ACTIONS make -k -j 2 VALIDATE_DRIVER=\"$1\" test-redact";
+        let step = Step::new(
+            "x",
+            &root,
+            &["sh", "-ec", script, "x", &driver.display().to_string()],
+        );
+        let host = Machine {
+            own_groups: true,
+            answer_within: CALL,
+        };
+        let (code, said) = host.capture(&step).expect("an end");
+        assert_eq!(code, Some(0), "{said}");
+        let asked = said
+            .split_once("<shared><--><sh><-c><timer=")
+            .expect("the driver")
+            .1;
+        assert!(
+            asked.contains("<--label><test-redact><--><cargo><test>"),
+            "{asked}"
+        );
     }
 
     #[test]

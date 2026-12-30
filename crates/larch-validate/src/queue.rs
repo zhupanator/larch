@@ -359,11 +359,12 @@ impl Queue {
 
     /// Whether this process was started by a run that has the turn. It must not wait for
     /// one of its own: the two would wait for each other. The record of a run's programs
-    /// comes a moment after their start, so this is asked at each look.
+    /// comes a moment after their start, so this is asked at each look. A heavy run of a
+    /// larch-validate from before the classes doesn't note that it has begun.
     pub fn is_within_a_turn(&self, host: &dyn Host) -> Result<bool, String> {
         let processes = host.processes()?;
         for one in self.requests()? {
-            if one.path("began").exists()
+            if (one.path("began").exists() || !one.path("class").exists())
                 && one.status().is_none()
                 && children::is_below(&one.directory, std::process::id(), &processes)
                 && one.is_alive()?
@@ -642,6 +643,10 @@ mod tests {
         assert!(!below(71), "it has no turn yet");
         assert!(begins(&queue, &run, 0));
         assert!(below(71) && !below(1));
+        for old in ["class", "began"] {
+            fs::remove_file(run.path(old)).expect("a file");
+        }
+        assert!(below(71), "a run from before the classes");
         drop(alive);
         assert!(!below(71), "a dead run has no turn");
     }

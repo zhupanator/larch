@@ -51,8 +51,8 @@ until the cost of our runs is measured.
 `make validate` and `make validate-quick` don't go through it. Both have a
 place in the same queue and a memory guard of their own. A quick run of a
 branch from before that (#10357) knows no queue, and runs beside a heavy run.
-Never put `make validate-wait` into `RUN`: the result could wait for the run,
-and the run for the result.
+Never put `make validate-wait` into `RUN`, nor `make validate-quick` of a clone
+from before this section: they would wait for the run, and the run for them.
 
 ## Smaller commands that compile or test
 

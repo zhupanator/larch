@@ -327,10 +327,7 @@ pub fn command(
         say: &|_| (),
         programs: &|_| Err("no step here lists test programs".to_owned().into()),
         places: 0,
-        goes_on: &|_| {
-            shown.more();
-            wanted()
-        },
+        goes_on: &|_| wanted(),
         has_turn: &|| {
             if !wanted() {
                 return Err("nobody waits for it any more".to_owned());
@@ -339,10 +336,10 @@ pub fn command(
         },
     }
     .all(&[step.after(&[TURN])]);
-    shown.more();
     if left.is_none() {
         place.request.end("a quick run ended\n")?;
     }
+    shown.end(wanted);
     let mut why: Vec<String> = failures
         .iter()
         .map(|failure| {

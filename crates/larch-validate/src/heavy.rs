@@ -158,18 +158,12 @@ pub fn run(
         places: 0,
         has_turn: &|| Ok(true),
         goes_on: &|_| {
-            if let Some(shown) = &shown {
-                shown.more();
-            }
             stopped_late.set(over(host.now()));
             wanted() && !stopped_late.get()
         },
     }
     .all(&[Step::new(name, root, argv)]);
     let seconds = host.now().saturating_sub(began);
-    if let Some(shown) = &shown {
-        shown.more();
-    }
 
     let mut wrong: Vec<String> = Vec::new();
     wrong.extend(report.failures.first().map(|failure| {
@@ -211,6 +205,9 @@ pub fn run(
     // then stops what is left.
     if all_ended {
         request.end(&format!("{told}\n"))?;
+    }
+    if let Some(shown) = shown {
+        shown.end(wanted);
     }
     if wrong.is_empty() {
         return Ok(told);

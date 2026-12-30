@@ -178,7 +178,11 @@ pub fn kept() -> Vec<(String, String)> {
     std::env::vars_os()
         .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)))
         .filter(|(name, _)| foreign(name) && !withheld(name, false))
-        .filter(|(name, _)| !["MAKE", "MFLAGS"].iter().any(|make| name.starts_with(make)))
+        .filter(|(name, _)| {
+            !["MAKE", "MFLAGS", "LARCH_TURN"]
+                .iter()
+                .any(|make| name.starts_with(make))
+        })
         .collect()
 }
 

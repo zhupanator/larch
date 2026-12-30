@@ -19,12 +19,17 @@ CARGO_DENY_VERSION ?= 0.22.2
 # such commands. They are empty on Linux, on GitHub, and below a run that has a
 # turn already, which sets LARCH_TURN. The driver is brought up to date first.
 VALIDATE_DRIVER := target/validate/larch-validate
-ifeq ($(or $(wildcard /proc/self),$(GITHUB_ACTIONS),$(LARCH_TURN)),)
+ifeq ($(or $(wildcard /proc/self),$(filter true,$(GITHUB_ACTIONS)),$(filter held,$(LARCH_TURN))),)
 TURN = env -u MAKEFLAGS -u MFLAGS make -s -f Makefile $(VALIDATE_DRIVER) && exec $(VALIDATE_DRIVER)
 SHARED_TURN = sh -c '$(TURN) shared -- "$$@"' turn
 HEAVY_TURN = sh -c '$(TURN) heavy --shown "$$@"' turn
 # Of `sh -c SCRIPT -- --label NAME -- cargo ...`, the eighth word.
 MARK_TURN = sh -c 'if test "$$8" = cargo; then $(TURN) shared -- "$$@"; else exec "$$@"; fi' turn
+else
+TURN =
+SHARED_TURN =
+HEAVY_TURN =
+MARK_TURN =
 endif
 # `timing harness-mark` is Rust-owned (#8083). The dependency-free
 # `larch-harness-mark` boundary lets developer and CI harnesses start that timer
@@ -124,10 +129,10 @@ rust-build:
 # The runner removes the homes of the ended run, whatever its result.
 RUST_TEST_THREADS ?= 8
 rust-test:
-	@result=0; \
-	$(if $(HEAVY_TURN),$(HEAVY_TURN) rust-test 0) cargo test --workspace --all-features --locked --no-fail-fast -- --test-threads "$(RUST_TEST_THREADS)" || result=$$?; \
+	@$(if $(HEAVY_TURN),$(HEAVY_TURN) rust-test 0) sh -c 'result=0; \
+	cargo test --workspace --all-features --locked --no-fail-fast -- --test-threads "$$1" || result=$$?; \
 	crates/larch-test-support/isolation/run-test.sh --clean; \
-	exit "$$result"
+	exit "$$result"' rust-test "$(RUST_TEST_THREADS)"
 
 # The prepared git repositories of the tests (docs/rust-testing.md): write them
 # with the installed git, or compare the stored ones with new ones.
@@ -271,7 +276,7 @@ validate-lint-lintlang:
 # Public aggregates and language-specific leaves stay out of shard lists; run
 # them through their focused local targets.
 # New bash harnesses get appended to one shard line.
-ifndef TURN
+ifeq ($(TURN),)
 test-harnesses: test-harnesses-1
 else
 # All shards take one heavy turn, in which this rule isn't there. The options of
@@ -357,7 +362,7 @@ test-check-stale-plugin:
 
 
 test-cache-root-validation:
-	$(HARNESS_MARK) --label $@ -- bash scripts/test-cache-root-validation.sh
+	$(SHARED_TURN) $(HARNESS_MARK) --label $@ -- bash scripts/test-cache-root-validation.sh
 
 test-finalize-sanity-check:
 	$(HARNESS_MARK) --label $@ -- cargo test --locked --package larch-cli --lib implement_finalize_commands::tests
@@ -410,7 +415,7 @@ test-verify-skill-called:
 
 
 test-hook-anti-read-poll:
-	$(HARNESS_MARK) --label $@ -- bash scripts/test-hook-anti-read-poll.sh
+	$(SHARED_TURN) $(HARNESS_MARK) --label $@ -- bash scripts/test-hook-anti-read-poll.sh
 
 
 # These Rust integration-test entry points are standalone aliases, not

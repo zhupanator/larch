@@ -7,11 +7,13 @@
 //! A step can stand for test programs. They run side by side as parts of it: a
 //! failed one ends no other, and the step ends with the last of them.
 
-use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread::JoinHandle;
 use std::time::Duration;
 
 use crate::children::{self, Seen};
@@ -72,31 +74,42 @@ pub fn tell(line: &str) {
     let _ = writeln!(std::io::stdout(), "{line}");
 }
 
-/// The output of a program that goes to a file, shown while it runs.
+/// Shows the output of a program, which goes to a file, while it runs. It has a thread of
+/// its own: a reader who takes nothing any more must not hold the queue up.
 pub struct Shown {
-    log: PathBuf,
-    read: Cell<u64>,
+    ended: Arc<AtomicBool>,
+    copies: JoinHandle<()>,
 }
 
 impl Shown {
-    pub const fn of(log: PathBuf) -> Self {
-        Self {
-            log,
-            read: Cell::new(0),
-        }
+    pub fn of(log: PathBuf) -> Self {
+        let ended = Arc::new(AtomicBool::new(false));
+        let told = Arc::clone(&ended);
+        let copies = std::thread::spawn(move || {
+            let mut file = None;
+            loop {
+                // Asked first, so that what came before the end is still copied.
+                let last = told.load(Ordering::Acquire);
+                file = file.or_else(|| File::open(&log).ok());
+                if let Some(file) = &mut file
+                    && std::io::copy(file, &mut std::io::stdout()).is_err()
+                {
+                    return;
+                }
+                if last {
+                    return;
+                }
+                std::thread::sleep(POLL);
+            }
+        });
+        Self { ended, copies }
     }
 
-    /// Show what has been added. Trouble with it is no trouble of the program.
-    pub fn more(&self) {
-        let mut added = Vec::new();
-        let read = File::open(&self.log).and_then(|mut log| {
-            log.seek(SeekFrom::Start(self.read.get()))?;
-            log.read_to_end(&mut added)
-        });
-        if read.is_ok() {
-            self.read.set(self.read.get() + added.len() as u64);
-            let mut out = std::io::stdout().lock();
-            let _ = out.write_all(&added).and_then(|()| out.flush());
+    /// Show the rest, while anybody is there to read it. The run has given its turn away.
+    pub fn end(self, wanted: &dyn Fn() -> bool) {
+        self.ended.store(true, Ordering::Release);
+        while !self.copies.is_finished() && wanted() {
+            std::thread::sleep(POLL);
         }
     }
 }

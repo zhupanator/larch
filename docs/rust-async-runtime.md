@@ -101,6 +101,10 @@ reparenting cannot let a nested group escape and PID reuse cannot redirect a
 signal. It then reaps the direct child. Other platforms use Tokio's safest
 available direct-child kill and reap path.
 
+The runner starts one program at a time in a process: on macOS, programs started
+at the same moment could inherit each other's pipes. So a start outside the
+runner must not run beside another start on a second thread.
+
 ## Deterministic tests
 
 Production uses the multi-thread runtime. Tests use

@@ -626,6 +626,7 @@ fn read(path: &str) -> String {
 }
 
 const AFTER_MERGE: &str = ".github/workflows/after-merge.yaml";
+const CODEQL: &str = ".github/workflows/codeql.yaml";
 const COVERAGE_BUILD: &str = ".github/workflows/rust-coverage-build.yaml";
 const COVERAGE_CACHE_LIMIT: &str = "COVERAGE_TARGET_CACHE_MAX_BYTES: \"2000000000\"";
 
@@ -1777,7 +1778,7 @@ fn the_merge_queue_alone_picks_who_produces_rust_caches() {
 }
 
 /// The jobs of `CI` that run on a push to main as on a pull request.
-const RUST_JOBS_OF_MAIN: [&str; 11] = [
+const RUST_JOBS_OF_MAIN: [&str; 12] = [
     "rust-full-unit-programs",
     "rust-full-integration-programs",
     "rust-full-other-programs",
@@ -1789,6 +1790,7 @@ const RUST_JOBS_OF_MAIN: [&str; 11] = [
     "rust-full-policy",
     "rust-full-report-programs",
     "rust-coverage",
+    "rust-toolchain",
 ];
 
 /// The jobs that run the tests of each build: the build, its shards, how their
@@ -2005,6 +2007,7 @@ fn a_push_to_main_runs_all_tests_of_programs_built_from_nothing() {
 #[test]
 fn the_toolchain_is_installed_beside_other_steps() {
     let start = "uses: ./.github/actions/rust-toolchain\n        with:\n          step: start\n";
+    let later = start.replace("step: start", "step: later");
     let ci = read(".github/workflows/ci.yaml");
     for id in [
         "rust-full-shards",
@@ -2014,16 +2017,36 @@ fn the_toolchain_is_installed_beside_other_steps() {
         "rust-full-report-programs",
     ] {
         let job = section(&ci, &format!("\n  {id}:"));
-        let (_, rest) = job.split_once(start).expect(id);
+        let (_, rest) = job.split_once(&later).expect(id);
         assert!(
-            rest.contains("uses: ./.github/actions/rust-test-programs"),
+            rest.contains("uses: ./.github/actions/rust-test-programs")
+                && rest.contains("|toolchain)\n"),
             "{id}"
         );
+        assert!(!job.contains("[rust-toolchain") && !job.contains(", rust-toolchain"), "{id} waits");
     }
+    // The archive of the toolchain is of this commit and whole, or rustup installs it.
+    let (_, rest) = section(&ci, "\n  rust-toolchain:").split_once(start).map(|(a, b)| (a.to_owned(), b.to_owned())).expect("start");
+    assert_contains_all(
+        &rest,
+        &[
+            "sha256sum toolchain.tar.zst > toolchain.sha256\n",
+            "printf '%s\\n' \"$GITHUB_SHA\" > toolchain.commit\n",
+            "name: rust-test-programs-toolchain\n",
+            "if: steps.installed.outcome == 'success'\n",
+            "if: steps.pack.outcome == 'success'\n",
+        ],
+    );
     let programs = read(".github/actions/rust-test-programs/action.yaml");
-    assert!(programs.contains(
-        "rust-toolchain\n      if: inputs.toolchain != 'false'\n      with:\n        step: wait\n"
-    ));
+    assert_contains_all(
+        &programs,
+        &[
+            "sha256sum --check --strict toolchain.sha256) \\\n          && [ \"$(< \"$source/toolchain.commit\")\" = \"$GITHUB_SHA\" ]; then\n",
+            "pattern: rust-test-programs-@(${{ inputs.programs }})\n",
+            "        else\n          bash \"$RUNNER_TEMP/rust-toolchain-aside.sh\" \"$RUNNER_TEMP/rust-toolchain.sh\"\n",
+            "rust-toolchain\n      if: inputs.toolchain != 'false'\n      with:\n        step: wait\n",
+        ],
+    );
     let build = read(COVERAGE_BUILD);
     let (_, rest) = build.split_once(start).expect("start");
     assert!(rest.contains(
@@ -2061,6 +2084,7 @@ fn the_toolchain_is_installed_beside_other_steps() {
         let output = isolated("bash", folder.path())
             .args(["-c", &script])
             .env("RUNNER_TEMP", folder.path())
+            .env("STEP", "start")
             .env("GITHUB_ENV", file("env"))
             .env(
                 "PATH",
@@ -2277,4 +2301,144 @@ fn a_checkout_keeps_the_token_only_for_a_job_that_fetches() {
         checkouts_that_keep_the_token(&format!("  one:\n{step}{setting}{step}  two:\n{step}")),
         ["one", "two"]
     );
+}
+
+/// `CodeQL` scans main alone, whole, and with no more rights than it needs.
+#[test]
+fn codeql_scans_each_merge_and_no_pull_request() {
+    let workflow = read(CODEQL);
+    let (head, jobs) = workflow.split_once("\njobs:\n").expect("jobs");
+    assert!(head.ends_with(
+        "\non:\n  push:\n    branches:\n      - main\n\nconcurrency:\n  group: codeql-main\n  \
+         cancel-in-progress: false\n\npermissions:\n  contents: read\n"
+    ));
+    let (analyze, findings) = jobs.split_once("\n  findings:\n").expect("two jobs");
+    // The whole job, so that no setting of the scan changes unseen.
+    let lines: Vec<_> = analyze
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .collect();
+    let codeql = "536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7";
+    assert_eq!(
+        lines,
+        [
+            "analyze:",
+            "name: Analyze (${{ matrix.language }})",
+            "runs-on: ubuntu-24.04",
+            "timeout-minutes: 40",
+            "permissions:",
+            "contents: read",
+            "security-events: write",
+            "strategy:",
+            "fail-fast: false",
+            "matrix:",
+            "language: [actions, c-cpp, rust]",
+            "steps:",
+            "- uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1",
+            "with:",
+            "persist-credentials: false",
+            &format!("- uses: github/codeql-action/init@{codeql}"),
+            "with:",
+            "languages: ${{ matrix.language }}",
+            "build-mode: none",
+            &format!("- uses: github/codeql-action/analyze@{codeql}"),
+            "with:",
+            "category: /language:${{ matrix.language }}",
+        ]
+    );
+    assert!(findings.starts_with(
+        "    needs: analyze\n    runs-on: ubuntu-24.04\n    timeout-minutes: 5\n    \
+         permissions:\n      security-events: read\n    steps:\n"
+    ));
+    assert!(!findings.contains("uses: ") && !findings.contains("continue-on-error"));
+}
+
+/// A new alert outside the tests turns the run red, and so does an answer that can't
+/// be read. The public log says no more of an alert than its number.
+#[test]
+fn a_new_code_scanning_alert_turns_main_red() {
+    let findings = |pages: &str, status: u8| {
+        let directory = tempfile::tempdir().expect("directory");
+        let root = directory.path();
+        fs::write(root.join("answer"), pages).expect("answer");
+        executable(
+            &root.join("gh"),
+            &format!(
+                "#!/bin/bash\n\
+                 [ \"$*\" = 'api --paginate repos/o/r/code-scanning/alerts?state=open&ref=refs/heads/main&per_page=100' ] || exit 9\n\
+                 echo 'secret: from gh' >&2\ncat answer\nexit {status}\n"
+            ),
+        );
+        let path = std::env::var_os("PATH").expect("PATH");
+        let paths = std::iter::once(root.to_owned()).chain(std::env::split_paths(&path));
+        let script = step_script(CODEQL, "Refuse a new alert outside the tests");
+        let output = isolated("bash", root)
+            .args(["-c", &script])
+            .env("PATH", std::env::join_paths(paths).expect("PATH"))
+            .env("RUNNER_TEMP", root)
+            .env("KNOWN_ALERTS", "5 27")
+            .env("LAST_OLD_ALERT", "28")
+            .env("GITHUB_REPOSITORY", "o/r")
+            .env("GITHUB_SERVER_URL", "https://github.com")
+            .output()
+            .expect("findings");
+        assert_eq!(String::from_utf8_lossy(&output.stderr), "");
+        let text = String::from_utf8(output.stdout).expect("UTF-8");
+        assert!(!text.contains("secret"), "{text}");
+        (output.status.success(), text)
+    };
+    let alert = |number: &str, classes: &str| {
+        format!(
+            r#"{{"number":{number},"state":"open","rule":{{"id":"secret"}},"most_recent_instance":{{"classifications":{classes},"location":{{"path":"secret"}}}}}}"#
+        )
+    };
+    let page = |alerts: &[String]| format!("[{}]", alerts.join(","));
+    let line = |kind: &str, number: u8, place: &str| {
+        format!(
+            "::{kind}::new alert {number}{place}: https://github.com/o/r/security/code-scanning/{number}\n"
+        )
+    };
+    let summary = |open: u8, new: u8| {
+        format!("{open} alerts are open, {new} of them new outside the tests\n")
+    };
+
+    assert_eq!(findings("[]", 0), (true, summary(0, 0)));
+    let known = page(&[
+        alert("5", "[]"),
+        alert("27", r#"["generated"]"#),
+        alert("28", r#"["test"]"#),
+    ]);
+    assert_eq!(findings(&known, 0), (true, summary(3, 0)));
+    let in_test = format!("{known}{}", page(&[alert("29", r#"["test"]"#)]));
+    let warned = line("warning", 29, " in test code") + &summary(4, 0);
+    assert_eq!(findings(&in_test, 0), (true, warned));
+    // On the second page, and older than the newest known one.
+    let new = format!("{known}{}", page(&[alert("7", "[]")]));
+    let refused = line("error", 7, "") + &summary(4, 1);
+    assert_eq!(findings(&new, 0), (false, refused));
+
+    let unread = (
+        false,
+        "::error::the open alerts could not be read\n".to_owned(),
+    );
+    for answer in ["[]", &known] {
+        assert_eq!(findings(answer, 1), unread, "a failed request");
+    }
+    for answer in [
+        String::new(),
+        "{}".to_owned(),
+        "secret".to_owned(),
+        format!("{known}{{}}"),
+        page(&[alert(r#""secret""#, "[]")]),
+        page(&[alert("1.5", "[]")]),
+        page(&[alert("-7", "[]")]),
+        page(&[alert("9223372036854775808", r#"["test"]"#)]),
+        format!("{known}{known}"),
+        page(&[alert("29", r#""not-a-test""#)]),
+        page(&[alert("29", "null")]),
+        page(&[alert("29", "[1]")]),
+    ] {
+        assert_eq!(findings(&answer, 0), unread, "{answer}");
+    }
 }

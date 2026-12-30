@@ -1294,7 +1294,9 @@ mod tests {
             let of_tests = stem.is_some_and(|stem| {
                 matches!(stem, "tests" | "fixtures") || stem.ends_with("_tests")
             });
-            if of_tests || name == "docs/repository-migration" {
+            // A coverage run leaves its large records beside the sources.
+            let of_coverage = path.extension().is_some_and(|kind| kind == "profraw");
+            if of_tests || of_coverage || name == "docs/repository-migration" {
                 continue;
             }
             if path.is_symlink() {

@@ -14,8 +14,8 @@ mod by_reviewer_tests {
             evidence::{AnswerFile, Finding, Findings, ShortId, Texts, parse_unit, unit_name},
             panel::{ROLES, Setup},
             posted::{
-                Answer, Restored, answer_comments, conversation_comments, marker, parse_marker,
-                public, record_comments, restore,
+                Answer, Posted, Restored, answer_comments, bundle_comments, conversation_comments,
+                marker, parse_marker, public, record_comments, restore,
             },
             record::{read, write},
             subject::{Assignment, Commit, FindingRef, Party, Place, Revision, Unit, WHOLE},
@@ -396,6 +396,57 @@ mod by_reviewer_tests {
         // Of another cycle there is none.
         let other = restore("a/app#1", &Unit::Epic { cycle: 1 }, &comments, &["me"]);
         assert_eq!(other, Restored::default());
+    }
+
+    /// Several files in one comment, or in the few that they fill, come back each by its
+    /// name, the newest of a name, and all or none.
+    #[test]
+    fn files_that_went_together_come_back_apart() {
+        let unit = Unit::Epic { cycle: 2 };
+        let (path, long) = ("review-1/inputs.json", "a-long-word ".repeat(9000));
+        let file = |said: &str| Posted::at(path, format!("{{\n  \"said\": \"{said}\"\n}}\n"));
+        let other = Posted::at(
+            "review-1/sorted.json",
+            format!("{{\"said\": \"{long}\"}}\n"),
+        );
+        let old = bundle_comments(&unit, &[file("```\\n/merge <!-- x")]).expect("one");
+        let new = bundle_comments(&unit, &[file("new"), other.clone()]).expect("several");
+        assert!(old.len() == 1 && new.len() > 1, "{}", new.len());
+        assert!(!old[0].contains("\n/merge"), "{}", old[0]);
+        let all: Vec<IdComment> = (1..)
+            .zip(old.iter().chain(&new))
+            .map(|(id, body)| comment(id, "me", body))
+            .collect();
+        let back = restore("a/app#1", &unit, &all, &["me"]);
+        assert_eq!(back.files.len(), 2);
+        for one in [&file("new"), &other] {
+            assert_eq!(back.has(one), Ok(true));
+        }
+        // A stop between two of the comments.
+        let cut = restore("a/app#1", &unit, &all[..all.len() - 1], &["me"]);
+        assert_eq!(cut.has(&other), Ok(false));
+        assert_eq!(cut.has(&file("```\\n/merge <!-- x")), Ok(true));
+        // Nobody else's counts.
+        assert_eq!(restore("a/app#1", &unit, &all, &["you"]).files.len(), 0);
+    }
+
+    /// Of a claim about security only its number is for everyone.
+    #[test]
+    fn what_tells_of_security_goes_by_name() {
+        let claims = r#"{"claims": [{"id": "B001", "text": "it is slow"}, {"id": "B002", "text": "an attacker steals the credential"}]}"#;
+        let file = Posted::at("review-1/sorted.json", claims.to_owned());
+        let shown = file.clone().for_everyone().expect("JSON");
+        assert!(shown.name.ends_with(&file.name) && shown.name != file.name);
+        assert_eq!(shown.text, "[\"B002\"]\n");
+        let unit = Unit::Epic { cycle: 2 };
+        let bodies = bundle_comments(&unit, std::slice::from_ref(&shown)).expect("one");
+        let back = restore("a/app#1", &unit, &[comment(1, "me", &bodies[0])], &["me"]);
+        assert_eq!((back.has(&shown), back.has(&file)), (Ok(true), Ok(false)));
+        let quiet = Posted::at(
+            "review-1/sorted.json",
+            claims.replace("an attacker steals the credential", "ok"),
+        );
+        assert_eq!(quiet.clone().for_everyone(), Ok(quiet));
     }
 
     #[test]

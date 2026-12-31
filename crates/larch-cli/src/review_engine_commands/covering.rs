@@ -4,7 +4,7 @@
 //! Every rule here is fixed. An owner chooses no retry and no stand-in, and
 //! can't turn a missing answer into one.
 
-use super::driving::{Ended, Out, miss, missed};
+use super::driving::{Ended, Out, miss, missed, waits_for_login};
 use larch_core::review_engine::{
     call::CallId,
     conversation::{Launched, Missed, RunsOn},
@@ -152,6 +152,8 @@ fn attempt<T: AsRef<CallId>>(
             })?;
             Tried::Done(Covered::Answered { answer, instead_of })
         }
+        // Its account is awaited, whatever a later probe says of it.
+        Ended::Out(Out::Unavailable(_)) if waits_for_login(with.dir, call)? => signed_out(),
         Ended::Failed(why) | Ended::Out(Out::Unavailable(why)) => Tried::Missed(why),
         Ended::SignedOut | Ended::Out(Out::SignedOut) => signed_out(),
         Ended::Stopped => Tried::Done(Covered::Stopped),

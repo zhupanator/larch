@@ -141,6 +141,7 @@ mod review_engine_launching_tests {
         let given = call_environment();
         let launching = Launching::new((run, child), clone, (&limits, &given), stop);
         let asked = Asked {
+            demands: None,
             attempts: [ATTEMPTS; 2],
             begin: None,
             keeper: &Keeper {

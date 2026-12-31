@@ -410,6 +410,18 @@ impl Conversation {
         }
     }
 
+    /// Whether the reviewer of `id` was asked for that work and had no login: then
+    /// nobody else takes it, however the reviewer is out by now.
+    #[must_use]
+    pub fn waits_for_login(&self, id: &CallId) -> bool {
+        self.calls.iter().any(|call| {
+            call.signed_out
+                && call.state == State::Planned
+                && call.id.reviewer == id.reviewer
+                && same_work(&call.id, id)
+        })
+    }
+
     /// Choose how `id` is called on `on`, or give the choice made before,
     /// whatever `on` is now.
     ///

@@ -11,8 +11,13 @@ use super::{
 };
 use crate::{
     implement_epic_commands::{
-        account::EpicAccount, advancing::SLOW_FILE, binding::with_forge,
-        evidence_gate::unconfirmed, named_step, programs::programs, review_cli::ReviewClone,
+        account::EpicAccount,
+        advancing::SLOW_FILE,
+        binding::with_forge,
+        evidence_gate::{demands_at, unconfirmed},
+        named_step,
+        programs::programs,
+        review_cli::ReviewClone,
     },
     review_engine_commands::{
         child_rounds::{Child, folder, keep_checked, keep_claims, keep_gaps},
@@ -31,6 +36,7 @@ use larch_core::{
     review_engine::{
         call::{CallId, Duty},
         claims::Inventory,
+        confirmed::{Confirmed, Demands},
         conversation::{ATTEMPTS, Launched, RunsOn},
         left::Gaps,
         material::{Material as CheckMaterial, PrChange},
@@ -148,6 +154,10 @@ impl Round<'_> {
     ) -> Result<Stood, String> {
         let mut worked = false;
         loop {
+            // What every call goes by is there before the call.
+            if hands.works {
+                self.posted(inputs)?;
+            }
             let child = Child::load(&self.dir, &self.place)?;
             let outside = self.outside(&child)?;
             let went = match child.history(|it| it.next(&outside))? {
@@ -344,6 +354,7 @@ impl Round<'_> {
         let books = Books::of(self)?;
         let holds = |id: &str| books.account.holds(id);
         let (_, _, launch) = hands.calls;
+        let demands = demands_at(self.run, self.step, &repairs.revisions);
         let with = Cover {
             dir: &dir,
             panel: &self.panel,
@@ -369,6 +380,7 @@ impl Round<'_> {
                         holds: &holds,
                         ledger: books.ledger(hands.calls),
                         lost,
+                        demands: demands.as_ref(),
                     },
                     &mut |call, chosen, stage| launch(call, chosen, stage),
                 )
@@ -376,6 +388,7 @@ impl Round<'_> {
         })?;
         match over(covered) {
             Ok(checked) => {
+                self.keeper(&root).keep(&checked)?;
                 keep_checked(&self.dir, &checked)?;
                 Ok(None)
             }
@@ -576,6 +589,17 @@ impl Round<'_> {
         let dir = self
             .keeper(&root)
             .conversation(&call.reviewer, &call.assignment);
+        let mut ended = None;
+        for duty in [Duty::Search, Duty::Check] {
+            let before = CallId {
+                duty,
+                ..call.clone()
+            };
+            ended = ended.or(confirming::joined(&dir, &before, &demands)?);
+        }
+        if let Some(confirmed) = ended {
+            return self.confirmed(round, &demands, &confirmed);
+        }
         let books = Books::of(self)?;
         let holds = |id: &str| books.account.holds(id);
         let (_, _, launch) = hands.calls;
@@ -602,14 +626,24 @@ impl Round<'_> {
                 )
             })
         })?;
-        Ok(match over(covered) {
-            Ok(confirmed) => {
-                keep_confirmed(&self.dir, &confirmed)?;
-                let opens = confirming::confirmed(&self.dir, &self.at(round), &demands);
-                opens.map_or_else(Stand::Blocked, |()| Stand::Agreed(round))
-            }
-            Err(stand) => stand,
-        })
+        match over(covered) {
+            Ok(confirmed) => self.confirmed(round, &demands, &confirmed),
+            Err(stand) => Ok(stand),
+        }
+    }
+
+    /// Keep the reviewer's word on the demanded checks, and what it leads to.
+    fn confirmed(
+        &self,
+        round: u8,
+        demands: &Demands,
+        confirmed: &Confirmed,
+    ) -> Result<Stand, String> {
+        let root = self.root();
+        self.keeper(&root).keep(confirmed)?;
+        keep_confirmed(&self.dir, confirmed)?;
+        let opens = confirming::confirmed(&self.dir, &self.at(round), demands);
+        Ok(opens.map_or_else(Stand::Blocked, |()| Stand::Agreed(round)))
     }
 }
 

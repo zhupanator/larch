@@ -115,13 +115,6 @@ pub struct Due<'a> {
     filings: Vec<Filing>,
 }
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "protocol 3's one command, #9738, is its first caller"
-    )
-)]
 impl<'a> Due<'a> {
     /// What the judge of `inventory` sent, and once it is `settled` also what the
     /// settlement released or found. `known` are the earlier defects that its
@@ -160,13 +153,6 @@ impl<'a> Due<'a> {
 /// # Errors
 /// Another review's claims, before anything is filed, and a forge error; what was
 /// filed before stays recorded.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "protocol 3's one command, #9738, is its first caller"
-    )
-)]
 pub async fn file_judged(
     forge: &dyn RunForge,
     run: &Run,

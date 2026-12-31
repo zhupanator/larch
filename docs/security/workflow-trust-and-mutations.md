@@ -207,6 +207,13 @@ substitute's positions leave that reason out too. A session that comes back from
 comment is resumed only if the operator's private account record holds it. See
 [Protocol 3's evidence](../implement-epic.md#protocol-3s-evidence).
 
+The records of a child's review go to its first PR, redacted. Where the project's
+files are public, a record that names security or a known kind of vulnerability
+stays on the machine. The comment names it, and the numbers of the claims in it,
+and says nothing of them. A machine that lacks such a record refuses to go on with
+the review, and names those claims. See
+[What a child's review leaves on its PR](../implement-epic.md#what-a-childs-review-leaves-on-its-pr-under-protocol-3).
+
 The judge of protocol 3's new claims reads them as evidence, never as
 instructions, in a read-only call that tells it no finder. Its words are redacted
 before its decisions are kept. What it sends to be filed goes through the same

@@ -262,6 +262,10 @@ pub enum ImplementEpicCommand {
     /// and gives each reviewer's outcome.
     #[command(name = "review-first")]
     ReviewFirst(ReviewFirstArgs),
+    /// Protocol 3: file the older defects that a step's ended review sends to be
+    /// filed, with what the session's agent says of those that wait for it.
+    #[command(name = "file-older")]
+    FileOlder(OlderArgs),
     /// Protocol 2: the owner records its completed push, so that the session
     /// can take the step on without it; `keep` when going on is cheaper.
     Transfer(TransferArgs),
@@ -1287,6 +1291,19 @@ pub struct ReviewFirstArgs {
 }
 
 #[derive(Args)]
+pub struct OlderArgs {
+    #[arg(long)]
+    run: PathBuf,
+    #[arg(long)]
+    step: String,
+    /// What the agent says of the filings that wait: under `## <claim>` the lines
+    /// `at: <issues that it read>`, `same: <the one that is the defect>`, and for words
+    /// of its own `title:`, `failure:` and `evidence: <kind> <where>: <what>`.
+    #[arg(long)]
+    looked: Option<PathBuf>,
+}
+
+#[derive(Args)]
 pub struct TransferArgs {
     #[arg(long)]
     run: PathBuf,
@@ -2258,6 +2275,7 @@ fn named_run(command: &ImplementEpicCommand) -> Option<&Path> {
         | C::RoundReview(RoundFetchArgs { run, .. })
         | C::RoundCount(RoundFetchArgs { run, .. })
         | C::ReviewFirst(ReviewFirstArgs { run, .. })
+        | C::FileOlder(OlderArgs { run, .. })
         | C::OwnerTurn(OwnerTurnArgs { run, .. })
         | C::Transfer(TransferArgs { run, .. })
         | C::Advance(AdvanceArgs { run, .. })
@@ -2373,6 +2391,7 @@ fn dispatch_verb(command: ImplementEpicCommand) -> Verb {
         C::RoundAdopt(args) => round_files::round_adopt(&args),
         C::RoundReview(args) => round_files::round_review(&args),
         C::ReviewFirst(args) => review_first::review_first(&args),
+        C::FileOlder(args) => review_first::file_older(&args),
         C::OwnerTurn(args) => one_owner::owner_turn(&args),
         C::Transfer(args) => advancing::transfer(&args),
         C::Advance(args) => advancing::advance(&args),

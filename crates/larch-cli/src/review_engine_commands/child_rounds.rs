@@ -38,7 +38,7 @@ use std::{
 };
 
 const CHECKED: &str = "checked.json";
-const GAPS: &str = "gaps.json";
+pub(super) const GAPS: &str = "gaps.json";
 
 /// The records of a child's review.
 pub struct Child {
@@ -170,16 +170,22 @@ impl Child {
         ]
     }
 
+    /// The positions that `named` refers to.
+    ///
+    /// # Errors
+    /// They aren't there.
+    pub fn given(&self, named: &RecordRef) -> Result<Positions, Fault> {
+        let own = self.positions.iter().find(|(record, _)| record == named);
+        own.map(|(_, positions)| positions.clone())
+            .ok_or_else(|| Fault::Unreadable {
+                name: "the positions that a settlement refers to".to_owned(),
+                why: "they aren't there".to_owned(),
+            })
+    }
+
     /// Ask the review's history something, as for the next operation.
     pub fn history<T>(&self, ask: impl FnOnce(&History<'_>) -> T) -> T {
-        let positions = |named: &RecordRef| {
-            let own = self.positions.iter().find(|(record, _)| record == named);
-            own.map(|(_, positions)| positions.clone())
-                .ok_or_else(|| Fault::Unreadable {
-                    name: "the positions that a settlement refers to".to_owned(),
-                    why: "they aren't there".to_owned(),
-                })
-        };
+        let positions = |named: &RecordRef| self.given(named);
         ask(&History {
             place: &self.first,
             rounds: &self.rounds,
@@ -390,7 +396,7 @@ fn numbered(dir: &Path, before: &str, after: &str) -> Result<Vec<usize>, String>
 }
 
 /// The names in `dir`, in order; none when it isn't there.
-fn names(dir: &Path) -> Result<Vec<String>, String> {
+pub(super) fn names(dir: &Path) -> Result<Vec<String>, String> {
     let failed = |error: std::io::Error| format!("{}: {error}", dir.display());
     let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,

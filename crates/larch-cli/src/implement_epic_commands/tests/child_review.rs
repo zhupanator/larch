@@ -483,4 +483,186 @@ pub mod child_review_tests {
         agreed(&child.first(), 2);
         assert_eq!(child.machine.panel.reads().len(), 5);
     }
+
+    /// Everything of the review on this machine is gone, as on another one.
+    fn moves_away(child: &Child) {
+        fs::remove_dir_all(child.run.dir.join("reviews")).expect("the reviews");
+        fs::remove_dir_all(child.step_dir().join("clones")).expect("the clones");
+        for name in fs::read_dir(child.step_dir()).expect("the step") {
+            let path = name.expect("a name").path();
+            let name = path.file_name().expect("a name").to_string_lossy();
+            if name.starts_with("review-") && path.is_dir() {
+                fs::remove_dir_all(&path).expect("a round");
+            }
+        }
+    }
+
+    /// What the comments on `pr` say, in the order in which they went there.
+    fn said(child: &Child, pr: &str) -> String {
+        let state = child.looped.world.forge.state();
+        let comments = state.changes[pr].comments.iter();
+        let said = comments.map(|it| it.body.clone() + "\n").collect();
+        drop(state);
+        said
+    }
+
+    /// The names of the files on `pr`.
+    fn posted(child: &Child, pr: &str) -> Vec<String> {
+        let said = said(child, pr);
+        let names = said.lines().filter_map(|line| line.strip_prefix("%% "));
+        names.map(str::to_owned).collect()
+    }
+
+    /// Acceptance 1, 3 and 7: whatever machine goes on, after each paid answer and each
+    /// request, it has the review as it was, and pays for nothing again.
+    #[test]
+    fn a_review_goes_on_in_a_clean_directory() {
+        let (mut child, pr) = Child::begun();
+        let (_, first) = child.asked();
+        moves_away(&child);
+        child.next_session();
+        let again = request(&child.first());
+        assert_eq!(again.id, first.id);
+        assert_eq!(child.machine.panel.reads().len(), 3);
+        let repair = child.settled(&again);
+        moves_away(&child);
+        let again = request(&child.first());
+        assert_eq!(again.id, repair.id);
+        assert_eq!(child.machine.panel.reads().len(), 4);
+        let head = child.pushes(&pr, "fn login() { keep_both() }\n");
+        let answer = repaired(ITEM, &head);
+        child.answers(&repair.id, &answer).expect("taken");
+        child.checked(&head, ITEM);
+        moves_away(&child);
+        agreed(&child.first(), 2);
+        assert_eq!(child.machine.panel.reads().len(), 5);
+        let mut names = posted(&child, &pr);
+        let all = names.len();
+        names.sort();
+        names.dedup();
+        // Only a conversation goes on, and is there again as it is then.
+        let whole = names.iter().filter(|it| !it.starts_with("conversation-"));
+        assert!(whole.count() > 6 && all > names.len(), "{names:?}");
+    }
+
+    /// Acceptance 7: a post that is refused, or whose answer is lost, ends the job with
+    /// its paid work kept, and the next one puts each record there once.
+    #[test]
+    fn an_interrupted_post_is_made_once() {
+        for posts in 0..3 {
+            for lands in [false, true] {
+                let (child, pr) = Child::begun();
+                child.found();
+                // The negotiator's, for which the next job is.
+                child.says("codex", &format!("## {ITEM}. repair blocking\n{REPAIR}"));
+                let mut state = child.looped.world.forge.state();
+                state.pass_first.insert("post_comment".to_owned(), posts);
+                if lands && posts == 0 {
+                    state.landed_refusals = 1;
+                } else {
+                    state.fail_times.insert("post_comment".to_owned(), 3);
+                }
+                drop(state);
+                for _ in 0..5 {
+                    let args = ReviewFirstArgs {
+                        clone: Vec::new(),
+                        pr_text: Vec::new(),
+                        in_job: true,
+                        ..child.args()
+                    };
+                    match child.first_by(&args, &[]) {
+                        Ok(ended) => assert_eq!(ended.code, 0, "{:?}", ended.lines),
+                        Err(why) => assert!(why.contains("on its PR yet"), "{why}"),
+                    }
+                }
+                let first = request(&child.first());
+                assert_eq!(child.machine.panel.reads().len(), 4);
+                let names = posted(&child, &pr);
+                for name in names.iter().filter(|it| !it.starts_with("conversation-")) {
+                    let there = names.iter().filter(|it| *it == name).count();
+                    assert_eq!(there, 1, "{names:?}");
+                }
+                moves_away(&child);
+                assert_eq!(request(&child.first()).id, first.id);
+            }
+        }
+    }
+
+    /// Acceptance 7: what the review says of security isn't on a PR that anyone reads,
+    /// and a machine that lacks it names the claim and goes on with nothing.
+    #[test]
+    fn a_security_claim_stays_off_a_public_pr() {
+        let (child, pr) = Child::begun();
+        let project = "a/app";
+        let forge = &child.looped.world.forge;
+        (forge.state().settings.get_mut(project).expect("project")).public_files = true;
+        let head = child.head();
+        let finding = FINDING.replace("keep() drops it", "an attacker steals the credential");
+        child.says("codex", &format!("heads: {head}\n{finding}"));
+        child.finds_nothing("sonnet", &head);
+        child.says("claude", "B001 | KEEP | harm | src/auth.rs:1 loses it");
+        assert_eq!(child.job().code, 0);
+        request(&child.first());
+        let names = posted(&child, &pr);
+        assert!(names.iter().any(|it| it.contains("withheld:")), "{names:?}");
+        let said = said(&child, &pr);
+        assert!(!said.contains("attacker"), "{said}");
+        moves_away(&child);
+        let refused = child.first_by(&child.args(), &[]);
+        let told = refused.map_or_else(|why| why, |it| it.lines.join("\n"));
+        assert!(
+            told.contains("kept private") && told.contains("B001"),
+            "{told}"
+        );
+        assert_eq!(child.machine.panel.reads().len(), 3);
+    }
+
+    /// The reviewer's word on the demanded checks comes with the answer that it gives
+    /// anyway: there is no call for it alone.
+    #[test]
+    fn the_demanded_checks_are_confirmed_beside_the_search() {
+        let (child, _) = Child::begun();
+        let head = child.head();
+        let revisions = child.fixed().revisions();
+        TEST_DEMANDS.set(Some(Arc::new(move |_| {
+            Ok(Demands {
+                lists: vec![("demanded.json".to_owned(), Some("one".to_owned()))],
+                words: Vec::new(),
+                left: Vec::new(),
+                repaired: Vec::new(),
+                revisions: revisions.clone(),
+            })
+        })));
+        child.says(
+            "codex",
+            &format!("heads: {head}\nresult: none\nread: src/auth.rs\nfindings: 0\n## lists. holds: AGENTS.md:1 asks for no other"),
+        );
+        child.finds_nothing("sonnet", &head);
+        child.job();
+        agreed(&child.first(), 1);
+        assert_eq!(child.machine.panel.reads().len(), 2);
+        TEST_DEMANDS.set(None);
+    }
+
+    /// An older defect is filed once when the review has ended, and holds nothing up.
+    #[test]
+    fn an_older_defect_is_filed_once() {
+        let (child, _) = Child::begun();
+        let head = child.head();
+        child.says("codex", &format!("heads: {head}\n{FINDING}"));
+        child.finds_nothing("sonnet", &head);
+        child.says(
+            "claude",
+            "B001 | FILE | older | src/auth.rs:1 lost it before too",
+        );
+        child.job();
+        let issues = || child.looped.world.forge.state().issues.len();
+        let before = issues();
+        let after = child.first();
+        agreed(&after, 1);
+        assert!(has(&after, "filed\t"), "{:?}", after.lines);
+        assert_eq!(issues(), before + 1);
+        agreed(&child.first(), 1);
+        assert_eq!(issues(), before + 1);
+    }
 }

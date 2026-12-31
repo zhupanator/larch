@@ -7,11 +7,14 @@
 //! no harm, so a post whose outcome nobody knows is simply made again.
 
 use super::{
-    discussing::positions_file,
+    child_rounds::{GAPS, folder, keep_checked, names},
+    confirming::keep_confirmed,
+    discussing::{SETTLEMENT, positions_file},
     driving::{
         CONVERSATION, Ended, Launcher, Work, asked, drive, is_bound, keep, load, replied,
         restored_file, save, text,
     },
+    sorting::SORTED,
 };
 use crate::{
     implement_epic_commands::round_files::{comments_of, run_account},
@@ -24,14 +27,19 @@ use larch_core::{
     },
     review_engine::{
         call::{CallId, Duty},
+        checked::Checked,
+        confirmed::Confirmed,
         conversation::{Conversation, ConversationId, review_of},
-        evidence::{AnswerFile, unit_name},
+        evidence::{AnswerFile, Findings, unit_name},
+        position::Positions,
         posted::{
-            Answer, ConversationFile, Restored, answer_comments, answer_file,
-            conversation_comments, public, read_answer, record_comments, restore, shown,
+            Answer, ConversationFile, Posted, Restored, answer_comments, answer_file,
+            bundle_comments, conversation_comments, public, read_answer, record_comments, restore,
+            shown,
         },
         record::{Record, RecordRef, take, write},
-        subject::{Assignment, Party, Place, Unit},
+        rounds::ROUNDS,
+        subject::{Assignment, Digest, Party, Place, Unit},
     },
 };
 use std::{
@@ -47,6 +55,15 @@ const ONLY_LOCAL: &str = "only on the machine that ran it: the programs' replies
 /// The directory of a run's reviews, below the run's own. The costs read the
 /// conversations there.
 pub const REVIEWS: &str = "reviews";
+/// The record of a round's inputs, in the round's directory.
+pub const INPUTS: &str = "inputs.json";
+
+/// What the review's pull request is known to have: a digest for each file's name.
+const POSTED: &str = "posted.json";
+
+/// The files of a round in the step's directory that nothing else of the review gives.
+/// Those of `repairs-<k>.json` are the pushes.
+const OF_ROUND: [&str; 4] = [INPUTS, GAPS, SORTED, SETTLEMENT];
 
 /// Where the evidence of one review is.
 pub struct Keeper<'a> {
@@ -427,6 +444,239 @@ impl Keeper<'_> {
         Ok(dir)
     }
 
+    /// What of the review is to be on its pull request, in the order in which it came
+    /// about: the conversations, the answers, and the records of each round in
+    /// `step_dir`. A judge's conversation counts only with the claims that it sorted, so
+    /// it waits for them. What follows from these isn't among them.
+    fn files(&self, step_dir: &Path) -> Result<Vec<Posted>, String> {
+        let mut files = Vec::new();
+        for path in self.conversations()? {
+            let name = path.display().to_string();
+            let text = text(&path.join(CONVERSATION))?.unwrap_or_default();
+            let conversation: Conversation =
+                take(&name, &text).map_err(|fault| fault.to_string())?;
+            let is_sorted = |call: &CallId| {
+                !matches!(call.duty, Duty::Sort | Duty::Join)
+                    || folder(step_dir, call.place.round).join(SORTED).exists()
+            };
+            if !conversation.calls.iter().all(|call| is_sorted(&call.id)) {
+                continue;
+            }
+            let whose = ConversationFile {
+                role: conversation.id.reviewer.clone(),
+                assignment: conversation.id.assignment.clone(),
+            };
+            files.push(Posted {
+                name: whose.to_string(),
+                text: write(&shown(&conversation).map_err(|fault| fault.to_string())?)?,
+            });
+        }
+        for name in names(&self.answers())? {
+            if let Some(round) = name.strip_prefix("discussion-") {
+                let round = round
+                    .parse()
+                    .map_err(|_| format!("{name}: it is no round's"))?;
+                let dir = self.discussion(round);
+                for name in names(&dir)? {
+                    if name.starts_with("positions-") && name.strip_suffix(".json").is_some() {
+                        let text = text(&dir.join(&name))?.unwrap_or_default();
+                        let one: Positions = take(&name, &text).map_err(|why| why.to_string())?;
+                        files.extend(self.to_post::<Positions>(&one.file())?);
+                    }
+                }
+                continue;
+            }
+            let Some(file) = AnswerFile::parse(&name) else {
+                continue;
+            };
+            files.extend(match file.duty {
+                Duty::Search => self.to_post::<Findings>(&file)?,
+                Duty::Check => self.to_post::<Checked>(&file)?,
+                Duty::Confirm => self.to_post::<Confirmed>(&file)?,
+                Duty::Position | Duty::Discuss | Duty::Sort | Duty::Join => None,
+            });
+        }
+        for round in 1..=ROUNDS {
+            let dir = folder(step_dir, round);
+            let there = names(&dir)?;
+            let pushes = there.iter().filter(|it| it.starts_with("repairs-"));
+            for name in OF_ROUND.iter().copied().chain(pushes.map(String::as_str)) {
+                if let Some(text) = text(&dir.join(name))? {
+                    files.push(Posted::at(&format!("review-{round}/{name}"), text));
+                }
+            }
+        }
+        Ok(files)
+    }
+
+    /// The answer that `file` holds here, as it is posted.
+    fn to_post<T: Answer>(&self, file: &AnswerFile) -> Result<Option<Posted>, String> {
+        let answer: Option<T> = self.standing(file)?;
+        answer
+            .map(|answer| {
+                Ok(Posted {
+                    name: file.to_string(),
+                    text: write(&answer)?,
+                })
+            })
+            .transpose()
+    }
+
+    /// The directory of each conversation here.
+    fn conversations(&self) -> Result<Vec<PathBuf>, String> {
+        let mut found = Vec::new();
+        let root = self.answers();
+        for role in names(&root)? {
+            let role = root.join(role);
+            if role.is_dir() {
+                let own = names(&role)?.into_iter().map(|it| role.join(it));
+                found.extend(own.filter(|it| it.join(CONVERSATION).is_file()));
+            }
+        }
+        Ok(found)
+    }
+
+    /// Have on `target`, the review's pull request, everything of the review that is
+    /// here, with the records of its rounds in `step_dir`: what isn't there goes there
+    /// in one piece, and is read back. Where anyone `may_read` it, a file that tells of
+    /// a claim about security goes there by name alone.
+    ///
+    /// # Errors
+    /// The post isn't confirmed, and the same again is safe: it repeats nothing. Or
+    /// another machine went on with the review otherwise.
+    pub async fn post_all(
+        &self,
+        forge: &dyn RunForge,
+        target: &str,
+        (step_dir, may_read): (&Path, bool),
+    ) -> Result<(), String> {
+        let mut files = self.files(step_dir)?;
+        if may_read {
+            files = (files.into_iter())
+                .map(|file| {
+                    // Neither says anything of a claim.
+                    let silent =
+                        file.name.ends_with(INPUTS) || file.name.starts_with("conversation-");
+                    if silent {
+                        Ok(file)
+                    } else {
+                        file.for_everyone()
+                    }
+                })
+                .collect::<Result<_, _>>()?;
+        }
+        let known = self.answers().join(POSTED);
+        let before: BTreeMap<String, String> = (text(&known)?)
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_default();
+        let named = |file: &Posted| {
+            let of = Digest::of(&file.text).as_str().to_owned();
+            (format!("{target} {}", file.name), of)
+        };
+        let now: BTreeMap<String, String> = files.iter().map(named).collect();
+        if now
+            .iter()
+            .all(|(name, digest)| before.get(name) == Some(digest))
+        {
+            return Ok(());
+        }
+        let left = |restored: &Restored| -> Result<Vec<Posted>, String> {
+            let mut left = Vec::new();
+            for file in &files {
+                if !restored
+                    .has(file)
+                    .map_err(|why| format!("{target}: {why}"))?
+                {
+                    left.push(file.clone());
+                }
+            }
+            Ok(left)
+        };
+        let (comments, account) = posts(forge, target).await?;
+        let there = restore(self.subject, self.unit, &comments, &[&account]);
+        let due = left(&there)?;
+        if !due.is_empty() {
+            let mut bodies = bundle_comments(self.unit, &due)?;
+            // A part that is there already was posted before a stop.
+            bodies.retain(|body| {
+                let same =
+                    |it: &IdComment| it.author == account && it.body.trim_end() == body.trim_end();
+                !comments.iter().any(same)
+            });
+            send(forge, target, &bodies).await?;
+            if let Some(one) = left(&self.read(forge, target).await?)?.first() {
+                return Err(format!(
+                    "nothing on {target} shows that {} was posted: post it again",
+                    one.name
+                ));
+            }
+        }
+        let text = serde_json::to_string_pretty(&now).map_err(|error| error.to_string())?;
+        keep(&self.answers(), POSTED, text.as_bytes())
+    }
+
+    /// Bring the review that `target` holds back to this machine, which has nothing of
+    /// it, with the records of its rounds in `step_dir`. `false` where there is none.
+    ///
+    /// # Errors
+    /// Something of it is kept private: then only the machine that ran it goes on. Or as
+    /// [`Self::fetch`].
+    pub async fn bring_back(
+        &self,
+        forge: &dyn RunForge,
+        target: &str,
+        step_dir: &Path,
+    ) -> Result<bool, String> {
+        let restored = self.read(forge, target).await?;
+        let inputs = format!("review-1/{INPUTS}");
+        if !restored.files.contains_key(&inputs) {
+            return Ok(false);
+        }
+        if let Some((name, claims)) = restored.withheld.first_key_value() {
+            let claims: Vec<&str> = claims.iter().map(String::as_str).collect();
+            return Err(format!(
+                "{target} has the review without {name}, which tells of {}: it is kept private, so only the machine that ran the review can go on with it",
+                if claims.is_empty() {
+                    "a claim about security".to_owned()
+                } else {
+                    claims.join(", ")
+                }
+            ));
+        }
+        self.fetch(forge, target).await?;
+        for checked in restored.checks.values() {
+            keep_checked(step_dir, checked)?;
+        }
+        for confirmed in restored.confirmed.values() {
+            keep_confirmed(step_dir, confirmed)?;
+        }
+        // The inputs of the first round are last: with them the review is here.
+        let last = |path: &&String| **path == inputs;
+        let paths = restored.files.keys();
+        for path in paths
+            .clone()
+            .filter(|it| !last(it))
+            .chain(paths.filter(last))
+        {
+            let (round, name) =
+                of_round(path).ok_or_else(|| format!("{path} is no record of a round"))?;
+            let dir = folder(step_dir, round);
+            fs::create_dir_all(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+            if name == SETTLEMENT {
+                for file in restored
+                    .positions
+                    .values()
+                    .filter(|it| it.place.round == round)
+                {
+                    let name = positions_file(file.exchange, &file.by);
+                    save(&dir, &name, file)?;
+                }
+            }
+            keep(&dir, name, restored.files[path].as_bytes())?;
+        }
+        Ok(true)
+    }
+
     async fn read(&self, forge: &dyn RunForge, target: &str) -> Result<Restored, String> {
         let (comments, account) = posts(forge, target).await?;
         Ok(restore(self.subject, self.unit, &comments, &[&account]))
@@ -511,6 +761,17 @@ impl Keeper<'_> {
         }
         Ok(())
     }
+}
+
+/// The round and the name of a file that [`Keeper::files`] names by its path.
+fn of_round(path: &str) -> Option<(u8, &str)> {
+    let (round, name) = path.strip_prefix("review-")?.split_once('/')?;
+    let round = round.parse().ok().filter(|it| (1..=ROUNDS).contains(it))?;
+    let push = |name: &str| {
+        let number = name.strip_prefix("repairs-")?.strip_suffix(".json")?;
+        number.parse::<u8>().ok()
+    };
+    (OF_ROUND.contains(&name) || push(name).is_some()).then_some((round, name))
 }
 
 /// The comments of `target`, and the run's own account.

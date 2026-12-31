@@ -38,6 +38,7 @@ use larch_core::implement_epic::{
 use std::path::{Path, PathBuf};
 
 pub(super) mod child_inputs;
+mod child_older;
 pub mod child_panel;
 mod child_requests;
 pub mod child_review;
@@ -45,6 +46,7 @@ pub(super) mod clean;
 pub mod dispatch;
 mod finish;
 
+pub use child_older::file_older;
 use dispatch::{Collected, EFFECTS, Effects, Prepared};
 
 /// Exit status of a step at the review cap, as `round-review` gives it.

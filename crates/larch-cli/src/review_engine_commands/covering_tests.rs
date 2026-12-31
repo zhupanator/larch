@@ -425,6 +425,20 @@ mod review_engine_covering_tests {
         );
     }
 
+    /// A reviewer that was called and had no login is awaited, also where its program
+    /// is gone by now: nobody stands in, and signed in again it goes on.
+    #[test]
+    fn a_reviewer_without_a_login_is_awaited_whatever_a_probe_says() {
+        let work = call(ROLE, 1, Duty::Search);
+        let child = Child::new();
+        let waits = Ok(Covered::SignedOut(party(ROLE)));
+        assert_eq!(child.cover(&work, &[Does::SignedOut]), waits);
+        child.is_out(ROLE, Some(Out::Unavailable("gone".to_owned())));
+        assert_eq!(child.cover(&work, &[]), waits);
+        child.is_out(ROLE, None);
+        assert_eq!(by(&child.cover(&work, &[Does::Answers])), (ROLE, None));
+    }
+
     /// One answer is never two judgments.
     #[test]
     fn nobody_who_takes_part_stands_in() {

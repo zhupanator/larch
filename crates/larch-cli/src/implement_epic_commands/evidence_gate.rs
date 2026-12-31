@@ -221,7 +221,7 @@ pub(super) async fn judge(
 /// What is missing, or can't be read.
 fn demanded(run: &Run, step: &Step, agreed: &Agreed, repaired: &[String]) -> Result<(), String> {
     let dir = run.step_dir(&step.name)?;
-    demands_of(run, step, agreed, repaired)?.map_or(Ok(()), |demands| {
+    demands_of(run, &step.name, &agreed.left.revisions, repaired)?.map_or(Ok(()), |demands| {
         confirming::confirmed(&dir, agreed.place(), &demands)
     })
 }
@@ -233,8 +233,8 @@ fn demanded(run: &Run, step: &Step, agreed: &Agreed, repaired: &[String]) -> Res
 /// As [`confirming::demands`].
 fn demands_of(
     run: &Run,
-    step: &Step,
-    agreed: &Agreed,
+    step: &str,
+    revisions: &[Revision],
     repaired: &[String],
 ) -> Result<Option<Demands>, String> {
     #[cfg(test)]
@@ -243,15 +243,22 @@ fn demands_of(
     };
     #[cfg(not(test))]
     let found = confirming::demands;
-    let (clones, unread) = clones_of(run, &step.name);
+    let (clones, unread) = clones_of(run, step);
     found(&Stands {
-        step_dir: &run.step_dir(&step.name)?,
+        step_dir: &run.step_dir(step)?,
         clones: &clones,
         unread: &unread,
-        revisions: &agreed.left.revisions,
+        revisions,
         repaired,
     })
     .map(Some)
+}
+
+/// The demanded checks of `step` at `revisions`, for a call to be asked about beside its
+/// own work. `None` while they can't be told: then they are asked about by themselves
+/// once the review has ended.
+pub(super) fn demands_at(run: &Run, step: &str, revisions: &[Revision]) -> Option<Demands> {
+    demands_of(run, step, revisions, &[]).ok().flatten()
 }
 
 /// What the reviewer has still to confirm of `step`, whose review ended; `None` once
@@ -277,7 +284,7 @@ pub(super) async fn unconfirmed(
         Ok((_, repaired)) => repaired,
         Err(why) => return Ok(Err(why)),
     };
-    let demands = match demands_of(run, step, &agreed, &repaired) {
+    let demands = match demands_of(run, &step.name, &agreed.left.revisions, &repaired) {
         Ok(Some(demands)) => demands,
         none => return Ok(none),
     };
@@ -333,7 +340,7 @@ async fn left_on(
     now: &Now<'_>,
     when: When<'_>,
 ) -> Result<Option<String>, String> {
-    match demands_of(run, step, agreed, &[]) {
+    match demands_of(run, &step.name, &agreed.left.revisions, &[]) {
         Ok(Some(demands)) => not_green(forge, now, &demands.left, when).await,
         Ok(None) => Ok(None),
         Err(why) => Ok(Some(one_line(&why))),

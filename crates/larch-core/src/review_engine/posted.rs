@@ -22,6 +22,7 @@ use crate::{
         panel_answer::{Fault, no_key_mark},
         rounds::{IdComment, frame, longest_backtick_run, order_key, unframe},
         settings::limits,
+        sorting::record::is_private,
     },
     redact_issue_text_outbound,
 };
@@ -33,6 +34,14 @@ use std::{
 
 /// What the file name of a conversation begins with.
 const CONVERSATION: &str = "conversation-";
+/// What the name of a comment with several files begins with.
+const BUNDLE: &str = "bundle-";
+/// What the line before each file of a bundle begins with. No line of a record does.
+const EACH: &str = "%% ";
+/// What the name of a file by its path in the step's directory begins with.
+const AT: &str = "at:";
+/// What the name of a file whose text is kept private begins with.
+const WITHHELD: &str = "withheld:";
 
 /// The fields that name something of the caller's: a subject, a step, a check,
 /// a pull request, a project or an assignment, or an item by one of them. A name can look
@@ -155,8 +164,12 @@ impl Answer for Checked {
 }
 
 impl Answer for Confirmed {
+    /// That of its own duty, also where another call was asked for it too.
     fn file(&self) -> AnswerFile {
-        AnswerFile::of(&self.call)
+        AnswerFile {
+            duty: Duty::Confirm,
+            ..AnswerFile::of(&self.call)
+        }
     }
 
     fn calls(&self) -> &[CallId] {
@@ -302,8 +315,17 @@ pub fn read_answer<T: Answer>(place: &Place, file: &AnswerFile, text: &str) -> R
 /// out of a comment by itself, so what it would change isn't posted, nor what it
 /// would change in the whole: a secret that two parts share shows in neither.
 fn comments(unit: &Unit, name: &str, what: &str, text: &str) -> Result<Vec<String>, String> {
-    let shown = spelled(text)?;
-    let whole = frame(&marker(unit, name), what, &shown, "\n");
+    framed(unit, name, what, (text, &spelled(text)?))
+}
+
+/// [`comments`] of a text that is spelled as `shown` there.
+fn framed(
+    unit: &Unit,
+    name: &str,
+    what: &str,
+    (text, shown): (&str, &str),
+) -> Result<Vec<String>, String> {
+    let whole = frame(&marker(unit, name), what, shown, "\n");
     let mut are_public = is_public(&whole);
     let bodies = if whole.len() <= limits::COMMENT_SPLIT {
         vec![whole]
@@ -315,7 +337,7 @@ fn comments(unit: &Unit, name: &str, what: &str, text: &str) -> Result<Vec<Strin
         };
         let budget = limits::COMMENT_SPLIT - part(99_999, 99_999, "").len();
         let mut chunks = Vec::new();
-        let mut rest = shown.as_str();
+        let mut rest = shown;
         while !rest.is_empty() {
             let mut cut = rest.floor_char_boundary(budget);
             // Both fences are longer than the longest run of backticks in it.
@@ -502,6 +524,135 @@ pub fn record_comments<T: Record>(record: &T) -> Result<(RecordRef, Vec<String>)
     Ok((name, comments))
 }
 
+/// One file of a review, as its comments hold it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Posted {
+    /// That of an answer or a conversation, [`Posted::at`], or that of a file that is
+    /// kept private.
+    pub name: String,
+    pub text: String,
+}
+
+impl Posted {
+    /// A file by its path in the step's directory.
+    #[must_use]
+    pub fn at(path: &str, text: String) -> Self {
+        Self {
+            name: format!("{AT}{path}"),
+            text,
+        }
+    }
+
+    /// This one, or, where what it says is about security or may be, only its name
+    /// with the numbers of the claims that are.
+    ///
+    /// # Errors
+    /// It is no JSON.
+    pub fn for_everyone(self) -> Result<Self, String> {
+        let value: Value = serde_json::from_str(&self.text).map_err(|why| why.to_string())?;
+        let mut said = Vec::new();
+        said_in(&value, &mut said);
+        if !is_private(&said.join("\n"), []) {
+            return Ok(self);
+        }
+        let mut claims = BTreeSet::new();
+        private_in(&value, &mut claims);
+        Ok(Self {
+            name: format!("{WITHHELD}{}", self.name),
+            text: serde_json::to_string(&claims).map_err(|why| why.to_string())? + "\n",
+        })
+    }
+}
+
+/// Every text in `value`, but for the names of reviews and commits.
+fn said_in(value: &Value, said: &mut Vec<String>) {
+    match value {
+        Value::String(text) => said.push(text.clone()),
+        Value::Array(all) => all.iter().for_each(|it| said_in(it, said)),
+        Value::Object(all) => (all.iter())
+            .filter(|(name, _)| !matches!(name.as_str(), "place" | "revisions" | "call" | "calls"))
+            .for_each(|(_, it)| said_in(it, said)),
+        Value::Null | Value::Bool(_) | Value::Number(_) => {}
+    }
+}
+
+/// The numbers of the claims and items in `value` that are about security.
+fn private_in(value: &Value, claims: &mut BTreeSet<String>) {
+    match value {
+        Value::Array(all) => all.iter().for_each(|it| private_in(it, claims)),
+        Value::Object(all) => {
+            if let Some(Value::String(id)) = all.get("id").or_else(|| all.get("item")) {
+                let mut said = Vec::new();
+                said_in(value, &mut said);
+                if is_private(&said.join("\n"), []) {
+                    claims.insert(id.clone());
+                }
+            }
+            all.values().for_each(|it| private_in(it, claims));
+        }
+        _ => {}
+    }
+}
+
+/// The comments that hold `files` together: one, or several where they are longer than
+/// a comment may be, and then all of them count or none.
+///
+/// # Errors
+/// As [`answer_comments`].
+pub fn bundle_comments(unit: &Unit, files: &[Posted]) -> Result<Vec<String>, String> {
+    let (mut text, mut shown) = (String::new(), String::new());
+    for file in files {
+        let line = format!("{EACH}{}\n", file.name);
+        let own = spelled(&file.text).map_err(|why| format!("{}: {why}", file.name))?;
+        text.push_str(&(line.clone() + &file.text));
+        shown.push_str(&(line + &own));
+    }
+    let names: Vec<&str> = files.iter().map(|it| it.name.as_str()).collect();
+    let what = format!("Records of the review: {}", names.join(", "));
+    let name = format!("{BUNDLE}{}.md", short(&text));
+    if plain(&shown) != text {
+        return Err(format!("{name} can't be spelled for a comment"));
+    }
+    framed(unit, &name, &what, (&text, &shown))
+}
+
+/// The files that the comment `one` holds: itself, or those of a bundle.
+fn unbundled<'a>(one: Held<'a>, held: &mut Vec<Held<'a>>) {
+    if !one.name.starts_with(BUNDLE) {
+        held.push(one);
+        return;
+    }
+    let text = match &one.text {
+        Ok(text) if one.name == format!("{BUNDLE}{}.md", short(text)) => text,
+        Ok(_) => {
+            let why = "its text is not the one that its name tells".to_owned();
+            held.push(Held {
+                text: Err(why),
+                ..one
+            });
+            return;
+        }
+        Err(_) => {
+            held.push(one);
+            return;
+        }
+    };
+    let mut files: Vec<Held<'a>> = Vec::new();
+    for line in text.split_inclusive('\n') {
+        if let Some(name) = line.strip_prefix(EACH) {
+            files.push(Held {
+                id: one.id,
+                unit: one.unit.clone(),
+                name: name.trim_end().to_owned(),
+                text: Ok(String::new()),
+            });
+        } else if let Some(Held { text: Ok(text), .. }) = files.last_mut() {
+            text.push_str(line);
+        }
+    }
+    held.extend(files);
+}
+
 /// The file that holds what `call` answered. `None` for a judge's, which is in
 /// the round's claims.
 #[must_use]
@@ -529,6 +680,11 @@ pub struct Restored {
     pub skipped: Vec<String>,
     /// The text of each other record, by [`RecordRef::file`].
     pub records: BTreeMap<String, String>,
+    /// The newest text of each file by its path in the step's directory.
+    pub files: BTreeMap<String, String>,
+    /// The names of the files that only the machine that ran the review has, each with
+    /// the claims in it that are kept private.
+    pub withheld: BTreeMap<String, BTreeSet<String>>,
 }
 
 /// A file as comments hold it.
@@ -623,7 +779,11 @@ fn held<'a>(comments: &'a [IdComment], accounts: &[&str]) -> Vec<Held<'a>> {
                 }
             }),
     );
-    held
+    let mut files = Vec::new();
+    for one in held {
+        unbundled(one, &mut files);
+    }
+    files
 }
 
 /// A file of which not every part was seen.
@@ -685,7 +845,19 @@ pub fn restore(subject: &str, unit: &Unit, comments: &[IdComment], accounts: &[&
         |one: &&Held<'_>| one.unit == *unit || one.unit == review.unit && is_record(one);
     for one in held.iter().filter(of_review) {
         let Some(file) = AnswerFile::parse(&one.name) else {
-            if is_record(one)
+            if let Some(path) = one.name.strip_prefix(AT) {
+                match &one.text {
+                    Ok(text) => {
+                        restored.files.insert(path.to_owned(), text.clone());
+                    }
+                    Err(why) => restored.skip(one, why),
+                }
+            } else if let Some(name) = one.name.strip_prefix(WITHHELD)
+                && let Ok(text) = &one.text
+            {
+                let claims = serde_json::from_str(text).unwrap_or_default();
+                restored.withheld.insert(name.to_owned(), claims);
+            } else if is_record(one)
                 && let Err(why) = restored.record(one)
             {
                 restored.skip(one, &why);
@@ -737,6 +909,9 @@ fn content(comment: &IdComment, accounts: &[&str]) -> Result<String, String> {
     }
 }
 
+/// Whether a file is there, `None` where another one is.
+type Has = Result<Option<bool>, String>;
+
 fn first<T: Answer>(
     kept: &mut BTreeMap<AnswerFile, T>,
     file: AnswerFile,
@@ -761,6 +936,54 @@ impl Restored {
             .or_else(|| of(&self.checks, call))
             .or_else(|| of(&self.confirmed, call))
             .or_else(|| of(&self.positions, call))
+    }
+
+    /// Whether `file` is there, or what goes on from it, with nothing left to post.
+    ///
+    /// # Errors
+    /// Another one counts there, which doesn't go on from this one nor it from that.
+    pub fn has(&self, file: &Posted) -> Result<bool, String> {
+        fn of<T: Answer>(there: &BTreeMap<AnswerFile, T>, name: &AnswerFile, text: &str) -> Has {
+            let Some(there) = there.get(name) else {
+                return Ok(Some(false));
+            };
+            let here: T = take(&name.to_string(), text).map_err(|fault| fault.to_string())?;
+            Ok(if here == *there || there.extends(&here) {
+                Some(true)
+            } else if here.extends(there) {
+                Some(false)
+            } else {
+                None
+            })
+        }
+        let Posted { name, text } = file;
+        let found = if let Some(path) = name.strip_prefix(AT) {
+            Some(self.files.get(path) == Some(text))
+        } else if let Some(name) = name.strip_prefix(WITHHELD) {
+            Some(self.withheld.contains_key(name))
+        } else if let Some(whose) = ConversationFile::parse(name) {
+            match self.conversations.get(&whose) {
+                None => Some(false),
+                Some(there) => {
+                    let here: Conversation = take(name, text).map_err(|fault| fault.to_string())?;
+                    if there.goes_on_from(&here) {
+                        Some(true)
+                    } else {
+                        here.goes_on_from(there).then_some(false)
+                    }
+                }
+            }
+        } else {
+            let answer = AnswerFile::parse(name).ok_or_else(|| format!("{name} is no file"))?;
+            match answer.duty {
+                Duty::Search => of(&self.findings, &answer, text)?,
+                Duty::Check => of(&self.checks, &answer, text)?,
+                Duty::Confirm => of(&self.confirmed, &answer, text)?,
+                Duty::Position | Duty::Discuss => of(&self.positions, &answer, text)?,
+                Duty::Sort | Duty::Join => None,
+            }
+        };
+        found.ok_or_else(|| format!("another {name} is there, and this one doesn't go on from it"))
     }
 
     /// Whether the record that `name` refers to is there, unchanged.

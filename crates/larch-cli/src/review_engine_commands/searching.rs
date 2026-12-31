@@ -15,10 +15,11 @@ use larch_core::{
     implement_epic::table::one_line,
     review_engine::{
         call::{CallId, Duty},
+        confirmed::{Demands, split},
         conversation::{Launched, Missed, RunsOn},
         evidence::{AnswerFile, Findings},
         left::Gap,
-        panel::{Panel, Reviewer},
+        panel::{Panel, Reviewer, Right},
         searching::{Material, Texts, read_answer},
         subject::{Assignment, Party, Place, Revision},
     },
@@ -51,6 +52,8 @@ pub struct Asked<'a> {
     pub attempts: [u32; 2],
     /// Asked when a stand-in takes over. The caller asks for the first batch.
     pub begin: Option<&'a Begin<'a>>,
+    /// What the finder that also checks is asked beside its search.
+    pub demands: Option<&'a Demands>,
 }
 
 /// How a round's searches ended. Only the first goes on to the judge. After the
@@ -196,6 +199,8 @@ pub fn one(
     let before = before(asked, &call)?;
     let revisions = asked.material.revisions;
     let bound = bound(revisions)?;
+    let checks = asked.panel.reviewer(finder)?.role.may(Right::Check);
+    let demands = asked.demands.filter(|_| checks);
     let texts = Texts::of(&call)?;
     let version = texts.version();
     let with = Cover {
@@ -229,10 +234,18 @@ pub fn one(
                 call,
                 runs_on,
                 bound: &bound,
-                files: &|chosen, refused| texts.files(asked.material, chosen, refused),
+                files: &|chosen, refused| {
+                    let mut files = texts.files(asked.material, chosen, refused);
+                    if let Some(demands) = demands {
+                        demands.join(&mut files);
+                    }
+                    files
+                },
                 read: &|reply| {
                     let of = (&reply.of.call, setup, version.as_str());
-                    read_answer(of, (revisions, asked.material.owes), before, &reply.answer)
+                    let own = split(&reply.answer).map(|(own, _)| own);
+                    let own = own.as_ref().unwrap_or(&reply.answer);
+                    read_answer(of, (revisions, asked.material.owes), before, own)
                 },
                 lost,
                 holds: asked.holds,

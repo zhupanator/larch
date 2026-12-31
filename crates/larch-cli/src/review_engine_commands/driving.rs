@@ -303,6 +303,35 @@ pub(super) fn answered(dir: &Path, call: &CallId) -> Result<bool, String> {
     Ok(matches!(known, Some(Next::Answered(_))))
 }
 
+/// Whether the reviewer of `call` is still to be called for that work once it has a
+/// login.
+///
+/// # Errors
+/// The record can't be read.
+pub(super) fn waits_for_login(dir: &Path, call: &CallId) -> Result<bool, String> {
+    let kept: Option<Conversation> = load(dir, CONVERSATION, &ConversationId::of(call))?;
+    Ok(kept.is_some_and(|kept| kept.waits_for_login(call)))
+}
+
+/// The call that answered the work of `call`, what it wrote, and the directory of the
+/// files that it read. `None` where this machine didn't make it.
+///
+/// # Errors
+/// The record or the reply can't be read.
+pub(super) fn wrote(
+    dir: &Path,
+    call: &CallId,
+) -> Result<Option<(CallId, String, PathBuf)>, String> {
+    let kept: Option<Conversation> = load(dir, CONVERSATION, &ConversationId::of(call))?;
+    let Some(Next::Answered(by)) = kept.and_then(|kept| kept.known(call)) else {
+        return Ok(None);
+    };
+    Ok(reply(dir, &by)?.map(|reply| {
+        let read = dir.join(call_dir(&by.call)).join(STAGE);
+        (by.call, reply.answer, read)
+    }))
+}
+
 /// The conversation and where it is kept.
 struct Kept<'a> {
     dir: &'a Path,
@@ -461,13 +490,6 @@ fn reply(dir: &Path, of: &Launched) -> Result<Option<Reply>, String> {
 ///
 /// # Errors
 /// It can't be read.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the posting of a child's records, #9738, is its first caller"
-    )
-)]
 pub(super) fn replied(dir: &Path, of: &Launched) -> Result<bool, String> {
     Ok(reply(dir, of)?.is_some())
 }

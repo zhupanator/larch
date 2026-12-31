@@ -15,7 +15,7 @@ mod review_engine_repair_check_tests {
         review_engine::{
             call::{CallId, Duty},
             checked::Checked,
-            claims::Sorting,
+            claims::{Inventory, Sorting},
             conversation::{
                 ATTEMPTS, Began, Conversation, ConversationId, End, Launch, Launched, Ran, Reply,
                 RunsOn, Spent, Terms,
@@ -244,16 +244,28 @@ mod review_engine_repair_check_tests {
             lost: Option<&Launched>,
             reply: &dyn Fn(&Launch, &Path) -> Result<Brought, String>,
         ) -> Result<Ended<Checked>, String> {
+            self.check_beside((round, id, account), &[], lost, reply)
+        }
+
+        /// [`Self::check`], beside the claims `before`.
+        fn check_beside(
+            &self,
+            (round, id, account): (&Round, &CallId, &str),
+            before: &[Inventory],
+            lost: Option<&Launched>,
+            reply: &dyn Fn(&Launch, &Path) -> Result<Brought, String>,
+        ) -> Result<Ended<Checked>, String> {
             let review = [("diff-1.patch".to_owned(), "the whole".to_owned())];
             let material = Material {
                 note: "the note",
                 repairs: &round.repairs,
                 changes: &round.changes,
                 review: &review,
-                before: &[],
+                before,
             };
             check(
                 &Asked {
+                    demands: None,
                     dir: &self.path(),
                     call: id,
                     runs_on: Ok(&runs_on(account)),
@@ -286,6 +298,30 @@ mod review_engine_repair_check_tests {
 
     fn never(_: &Launch, _: &Path) -> Result<Brought, String> {
         panic!("a call that was not due")
+    }
+
+    /// The claims that a check is told not to raise again are part of its question: beside
+    /// another list the same repairs are checked again, once, in the same conversation.
+    #[test]
+    fn another_list_of_earlier_claims_asks_for_a_new_check() {
+        let reviewer = Reviewer::new();
+        let first = round(1, 'c', "none: it writes nothing");
+        let id = call(2, Duty::Check);
+        let done = |_: &Launch, _: &Path| Ok(brought(THREAD, says('c', DONE), 130));
+        let ended = reviewer.check((&first, &id, "a"), None, &done);
+        let Ok(Ended::Answered(checked)) = ended else {
+            panic!("{ended:?}");
+        };
+        let before = [checked.inventory(&[]).expect("inventory")];
+        for asked in [&done as &dyn Fn(&Launch, &Path) -> _, &never] {
+            let again = reviewer.check_beside((&first, &id, "a"), &before, None, asked);
+            let Ok(Ended::Answered(again)) = again else {
+                panic!("{again:?}");
+            };
+            assert_eq!(again.call.part, 2);
+        }
+        let old = reviewer.check((&first, &id, "a"), None, &never);
+        assert_eq!(old, Ok(Ended::Answered(checked)));
     }
 
     /// #9830: the first repair satisfies the example alone and fails its

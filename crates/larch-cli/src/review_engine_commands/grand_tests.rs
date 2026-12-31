@@ -366,6 +366,7 @@ pub(super) mod review_engine_grand_tests {
             .collect();
         assert_eq!((given.calls.begin)(&batch), Ok(None));
         let asked = Asked {
+            demands: None,
             attempts: [ATTEMPTS; 2],
             begin: None,
             keeper: given.keeper,

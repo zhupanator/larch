@@ -585,6 +585,24 @@ pub fn answered(
     }
 }
 
+/// The form of the answers to `due`, as [`answered`] reads them.
+#[must_use]
+pub fn form(due: &[Due]) -> String {
+    let mut text = String::new();
+    for one in due {
+        let _ = writeln!(
+            text,
+            "## {}. fixed in <full commit id>\nchange: <the cause, and what you changed>\nfailed: <test, contract, code or run> <where>: <how it failed without the repair>",
+            one.cause
+        );
+        for case in 1..=one.all_cases().len() {
+            let _ = writeln!(text, "case {case}: test <its name>: <what it shows>");
+        }
+        text.push_str("nearby: code <file>:<line>: <why the path beside it holds>\nrecovery: test <its name>: <what it shows>\nelsewhere: <where you looked, and what you found>\n\n");
+    }
+    text
+}
+
 /// Most faults that a refusal lists, and most characters of each.
 const LISTED: usize = 20;
 const LISTED_CHARS: usize = 300;

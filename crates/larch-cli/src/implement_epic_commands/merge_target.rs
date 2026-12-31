@@ -91,7 +91,7 @@ fn logged_why(dir: &Path, pr: &str) -> Option<String> {
 
 /// The heads of the step's last logged `agreed` line, the ones an owner's own
 /// landing gave `land`; empty when it logged none.
-fn logged_heads(dir: &Path) -> Vec<String> {
+pub(super) fn logged_heads(dir: &Path) -> Vec<String> {
     let Ok(log) = fs::read_to_string(dir.join("log.md")) else {
         return Vec::new();
     };

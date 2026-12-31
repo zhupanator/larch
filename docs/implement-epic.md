@@ -452,7 +452,7 @@ An epic has a protocol number, and so have its loop and its runs. Protocol 2 is 
 
 #### Protocol 3
 
-Nothing in this section can happen in an epic of yours: no flag, setting or variable of a released larch leads to protocol 3. Until a later change says otherwise, it does what protocol 2 does and also keeps where the epic stands (#9548).
+Nothing in this section can happen in an epic of yours: no flag, setting or variable of a released larch leads to protocol 3. Until a later change says otherwise, it does what protocol 2 does and also keeps where the epic stands (#9548) and [what it landed](#what-landed) (#9561).
 
 - **The phase.** The state block has three more lines above its tables: `Phase: <phase> cycle <c> round <r>`, `Outstanding: <references, or none>` and `Run: <run> on <machine>`. The phases are `children`, `grand-review`, `repairs`, `resolution` and `closing`. Cycle and round are 0 with the children, and 1 to 3 after them. They stay in the block's head when its tables [overflow](#size-and-overflow-parts). A block without one of the lines is damaged and refused.
 - **Moves.** `Position::next` in `crates/larch-core/src/implement_epic/phases.rs` lists the legal ones: `children` to the first round of cycle 1, a round to the next one or to `repairs`, `repairs` to the first round of the next cycle or to `resolution`, and `resolution` to `closing`. A checkpoint writes the phase as it is or one move on. It refuses any other move, naming both, and writes nothing.
@@ -587,7 +587,7 @@ Only bounded blocks live in the epic body. A checkpoint rewrites only these bloc
 | Block | Where | Holds |
 |---|---|---|
 | `plan` | body | the Plan table: `Step \| Status \| Issue \| Blocked by \| What`, each row after its blockers, no dropped step |
-| `state` | body | the state, waiting, found, and moved tables as fenced `state.tsv`, `waiting.tsv`, `found.tsv`, `moved.tsv` blocks, plus a `Skill steps: none` line when set |
+| `state` | body | the state, waiting, found, and moved tables as fenced `state.tsv`, `waiting.tsv`, `found.tsv`, `moved.tsv` blocks, plus a `Skill steps: none` line when set; under protocol 3 also `targets.tsv`, `landed.tsv` and `later.tsv` ([What landed](#what-landed)) |
 | `continuation` | body | the last session's `continue.md`; removed when the epic closes |
 | `timeline` | comment per session | the session's step logs (see [Timeline](#timeline)) |
 | `anomalies` | comment per session | the session's `anomalies.md` |
@@ -2424,6 +2424,41 @@ A check the step's note asks for before or after the merge runs around the landi
 
 Wait for the default branch's CI on the merge commit (1 h limit) and print `pipeline <green|red|manual|none> <status> <url>`, or `pipeline superseded cancelled <url>`, and one `tag <name>` per tag on the commit. The wait retries jobs that stopped before their script, diagnoses failed fetches, and exits 3 at its limit; see [Post-merge](#post-merge). A red on the default branch is a bug ([Findings and anomalies](#findings-and-anomalies)); a run stopped at a manual job is not, and neither is a superseded one.
 
+#### What landed
+
+Protocol 3 only, which [no epic of yours uses yet](#protocol-3). The epic's state says which commits on each target branch are the epic's (#9561). The commits are read from the forge into a throwaway clone, so the record outlives every clone of the run. The rules are in `crates/larch-core/src/implement_epic/landed.rs`. The run's copy is its file `landed`, and each checkpoint writes it into the `state` block as three tables:
+
+- **`targets.tsv`** (`project branch start by seen`): one row for each project and branch. `start` is the commit the branch was at before the epic changed it. `by` says what saw it: `step <name>`, before that step started, or `landing <PR>`, the commit before that PR's. A step that started after such a landing follows it: `landing <PR>, step <name>`. The first observation stays, also in later sessions. Only an earlier landing that is recorded late moves the start of a `landing` row back. `seen` is how far the branch's later history was read.
+- **`landed.tsv`** (`pr step branch how reviewed head before last sure within identity undo paths text left`): one row for each PR.
+  - `how` is `squash`, `merge`, `rebase`, `fast-forward`, or `-` when it can't be told.
+  - `reviewed` is the head that the review agreed to, as the step's newest recorded landing was given it. Else it is that of the last `agreed` line of the step's log, if the PR's own head has it in its history, and `-` without either. `head` is the one that merged.
+  - `before` and `last` are commits of the target. The landed patch is what changed between them.
+  - `identity` tells whether two patches change the same lines, and `undo` is that of the patch which takes this one back. No patch can be made from either.
+  - `within` names the PR into whose branch this one merged, or the one whose commits hold its own. Its lines count there, once.
+  - `paths` is the number of changed files and a digest of their names. The names follow only when the PR is in the epic's own project, they have at most 8,000 characters together, and the description may hold them.
+  - `text` is a digest of the PR's title and description. The changed interfaces and the acceptance items with their tests are read there.
+  - `left` is what the step carried on when it landed: `unread:<question>` for a merge accepted unread, `capped:<n>` for findings left at the cap, `alone:<n>` for those the owner decided alone, `disputed:review` for a review disputed to its end.
+- **`later.tsv`** (`project branch commit relation pr identity`): commits that came after a landing and touch a file it changed. `reverts` and `reapplies` name the landing whose whole patch they take back or make again, and `edits` is any other. The landing's own row stays as it was. When a landing is recorded late, the rows since its commits are told anew.
+
+**How sure it is.** `sure` is one of these, told from the commits alone and never from a title or a message:
+
+| `sure` | Meaning |
+| --- | --- |
+| `attributed` | The commits make the PR's change: the same lines, or the tree that git makes of the PR's head on `before`. A commit that a rebase made anew also has the author and the time of the PR's own, and was made by whoever made the last one |
+| `partly: <what is missing>` | The commits are the PR's landing, and something in them is not the PR's, or something of it isn't found |
+| `unknown: <why>` | No commit can be called the PR's: the forge doesn't show it merged, a commit is gone, or the target branch was pushed over and doesn't hold it |
+
+**When it is written.**
+
+- `step start`, `brief`, `chore` and `reformat-do` first record where the default branch of the step's project stands, unless a step's look at it is on record. A skill step doesn't say which projects it will change: there each project of the epic's steps and PRs is looked at, and the epic's own. A project that shows only in a PR of such a step, and a branch that isn't the default one, get their row at their first landing.
+- Each command that leaves a step landed records its PRs before it ends, and so does `next` and each checkpoint. `land` and `reformat-do` don't, since their answer is held to a digest: the command after them does. That covers a run that stopped between a merge and its record, and a PR that a person merged. What can't be read yet gives the line `landed <PR> unrecorded: <why>`, and the next such command tries again.
+- A step doesn't start while a landing of a step it waits for has no record. The four commands above refuse it before they do anything for the step.
+- A new session takes over what earlier runs of its loop recorded and no checkpoint kept.
+- `unknown` is written only for what the forge or its commits show. A failed read, and a branch that git shows older than the forge does, leave the landing unrecorded.
+- A step that was done already adds no landing: its PR isn't the epic's.
+
+**`landed --run <run>`** reads all of it again from the forge, with the merged PRs of dropped steps. A landing on record keeps its commits, its patch and its text as they were: only `sure` changes, and what was unknown is filled in. The command writes that to the run and prints a line for each landing: `landing <PR> <how> <before>..<last> [within <PR>] <stands | reverted <commit> | reapplied <commit>> <sure>`. A line `changed <PR>: …` says what isn't as it was recorded, each time it is asked. If something can't be read now, it changes nothing. The final review of the epic uses the same reading, which needs no clone.
+
 ### Post-merge
 
 `post-merge --run <run> --project <project> --commit <sha>` waits for the default branch's CI on a merge commit (#9196):
@@ -2779,7 +2814,7 @@ The loop driver's text is `SKILL.md` ([The loop driver](#the-loop-driver)). It k
 
 ### Commands
 
-`larch implement-epic <verb> --help` documents each verb. Run: `start-run`, `draft`, `show`, `split`, `split-start`, `step`, `set`, `add`, `shared-note`, `next`. Owners and workers: `brief`, `log`, `deadline`, `record`, `stop-jobs`, `recover`, `check-worker`, `round`, `round-post`, `round-fetch`, `round-adopt`, `round-review`, `round-count`, `settle`, `checks`, `decide`, `reviewed`, `clone`, `fixer-check`. CI and landing: `ci-wait`, `land`, `land-record`, `clean`, `post-merge`. Script steps: `reformat-do`, `reformat-check`, `reformat-record`, `chore`. Skill steps: `skill-record`, `reports`. Watching and cost: `watch`, `context`, `wait`, `await-file`, `price`, `tripwire`, `table`. Findings: `found`, `move`, `anomaly`. Epic: `checkpoint`, `record-session`, `sync`, `reopen`, `waiting-add`, `waiting-check`, `waiting-settle`, `settle-merged`, `waiting-show`, `continuation`, `continuation-read`, `finish`, `rule`. Loop: `loop-start`, `loop-end`, `loop-relocate`, `loop-answer`, `loop-grant`, `loop-hold`, `loop-word`, `loop-report`, `inbox`, `migrate`. Conflicts: `rows`, `merge-target`, `resolution`, `lift-carry`. Reviewers: `reviewers`, `panel`, `review-cli`. Work outside steps: `work-round`.
+`larch implement-epic <verb> --help` documents each verb. Run: `start-run`, `draft`, `show`, `split`, `split-start`, `step`, `set`, `add`, `shared-note`, `next`. Owners and workers: `brief`, `log`, `deadline`, `record`, `stop-jobs`, `recover`, `check-worker`, `round`, `round-post`, `round-fetch`, `round-adopt`, `round-review`, `round-count`, `settle`, `checks`, `decide`, `reviewed`, `clone`, `fixer-check`. CI and landing: `ci-wait`, `land`, `land-record`, `landed` (protocol 3), `clean`, `post-merge`. Script steps: `reformat-do`, `reformat-check`, `reformat-record`, `chore`. Skill steps: `skill-record`, `reports`. Watching and cost: `watch`, `context`, `wait`, `await-file`, `price`, `tripwire`, `table`. Findings: `found`, `move`, `anomaly`. Epic: `checkpoint`, `record-session`, `sync`, `reopen`, `waiting-add`, `waiting-check`, `waiting-settle`, `settle-merged`, `waiting-show`, `continuation`, `continuation-read`, `finish`, `rule`. Loop: `loop-start`, `loop-end`, `loop-relocate`, `loop-answer`, `loop-grant`, `loop-hold`, `loop-word`, `loop-report`, `inbox`, `migrate`. Conflicts: `rows`, `merge-target`, `resolution`, `lift-carry`. Reviewers: `reviewers`, `panel`, `review-cli`. Work outside steps: `work-round`.
 
 Exit codes: 0 success; 1 refused (the reason on stderr); 3 the tripwire tripped, or for `rows` conflicts are left, or for `post-merge` a wait still unsettled at its limit (ask again), or `record` stopped by a forge failure (its `unrecorded` line; run it again); 4 the session cannot be priced, or for `reviewed` the step is blocked; 5 an owner is late. `wait` has codes of its own ([What a wait answers](#what-a-wait-answers)).
 

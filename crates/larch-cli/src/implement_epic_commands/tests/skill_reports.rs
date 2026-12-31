@@ -327,6 +327,7 @@ mod skill_reports_tests {
         let n = names(kind);
         let world = World::new(kind, n.epic);
         world.forge.add_issue(n.epic, "[EPIC] Ship it", "Plan.\n");
+        world.forge.add_project(n.app);
         if protocol == 2 {
             world.run.write("protocol", "2\n").expect("protocol");
         }

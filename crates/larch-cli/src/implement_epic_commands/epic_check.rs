@@ -132,6 +132,7 @@ pub(super) async fn freeze(
         kept
     } else {
         fs::create_dir_all(dir).map_err(|error| unread(dir, &error))?;
+        super::landed::name_again(forge, run).await?;
         let made = Kept {
             moves: moves.len(),
             targets: targets(forge, run, before).await?,

@@ -497,6 +497,7 @@ mod tests {
             url: String::new(),
             author: None,
             resolution: None,
+            members_only: false,
         };
         let drafted = table(&[("1", "-", "-"), ("2", "-", "-"), ("12", "1", "-")]);
         for (body, named) in [

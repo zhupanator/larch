@@ -31,11 +31,9 @@ mod prices_tests {
         let world = World::new(kind, n.epic);
         world.forge.add_project(n.app);
         world.forge.add_issue(n.epic, "[EPIC] Ship it", "Plan.\n");
-        let table = StateTable::new(vec![Step::new(
-            "s1",
-            StepKind::Issue,
-            Some(&format!("{}#2", n.app)),
-        )]);
+        let issue = format!("{}#2", n.app);
+        world.forge.add_issue(&issue, "A step", "Do it.\n");
+        let table = StateTable::new(vec![Step::new("s1", StepKind::Issue, Some(&issue))]);
         world.run.save_table(&table).expect("table");
         world
     }

@@ -386,8 +386,11 @@ pub fn unwritten(run: &Path, epic: &str, n: u32, id: &str, file: &Path, body_now
         return false;
     }
     let text = read(Path::new(""), &file.display().to_string());
-    let held = blocks::read_block(&read(run, "epic.md"), "continuation");
-    held.as_deref().map(str::trim) != Some(text.trim())
+    let kept = read(run, "epic.md");
+    let held = blocks::read_block(&kept, "continuation");
+    let whole = super::readers::whole(run.parent(), &kept);
+    let written = blocks::read_block(&whole, "continuation");
+    written.as_deref().map(str::trim) != Some(text.trim())
         && blocks::read_block(body_now, "continuation") == held
 }
 
@@ -724,12 +727,12 @@ pub fn start_session(
     let _lock = hold_ledger(pace, dir).map_err(|why| format!("{why}: nothing started"))?;
     let mut rows = settled_ledger(dir)?;
     let continuation = choose_continuation(dir, start.epic, start.given, &rows, start.body)?;
-    let state = blocks::read_state(start.body, &super::bindings::runs())?;
-    let steps = state.as_ref().map_or_else(
-        || "steps\tnone".to_owned(),
-        |state| tabbed(&blocks::steps_line(&state.table)),
-    );
-    let given = delivery(dir, state.as_ref(), start.body)?;
+    let body = super::readers::whole(dir.parent(), start.body);
+    let state = blocks::read_state(&body, &super::bindings::runs())?;
+    let steps = state
+        .as_ref()
+        .map(|state| tabbed(&blocks::steps_line(&state.table)));
+    let given = delivery(dir, state.as_ref(), &body)?;
     let spend = spend_line(start.comments);
     let transcript = start.transcript.display().to_string();
     let transcript_id = transcript_id_of(start.transcript)?;
@@ -812,7 +815,7 @@ pub fn start_session(
         format!("id\t{}", issued.id),
         format!("continuation\t{continuation}"),
         format!("answers\t{answers}"),
-        steps,
+        steps.unwrap_or_else(|| "steps\tnone".to_owned()),
         spend,
         format!("limit\t{limit}"),
         format!("tripwire\t{tripwire}"),
@@ -991,6 +994,7 @@ pub(super) fn owes_answer(dir: &Path, body: &str) -> Result<bool, String> {
         return Ok(true);
     }
     let answered = Evidence::<Answered>::read(dir)?;
+    let body = &super::readers::whole(dir.parent(), body);
     let state = blocks::read_state(body, &super::bindings::runs())?;
     let open = state.as_ref().map_or(&[][..], |state| &state.waiting);
     for row in open.iter().filter(|row| answerable(row.kind)) {

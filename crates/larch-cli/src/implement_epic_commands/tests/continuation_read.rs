@@ -15,7 +15,7 @@ mod continuation_read_tests {
         forge::ForgeKind,
         table::{StateTable, Step, StepKind, StepState},
     };
-    use std::{collections::BTreeMap, fs, path::Path};
+    use std::{collections::BTreeMap, fs, os::unix::fs::PermissionsExt as _, path::Path};
 
     const EPIC: &str = "acme/tools#9";
     const HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -339,6 +339,8 @@ mod continuation_read_tests {
             assert_eq!(list, files);
             for rel in files {
                 assert_eq!(fs::read_to_string(own.join(rel)).expect("copy"), rel);
+                let mode = fs::metadata(own.join(rel)).expect("copy").permissions();
+                assert_eq!(mode.mode() & 0o777, 0o600, "{rel}");
             }
         }
         // Under another's round lock nothing is listed or copied.

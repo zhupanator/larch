@@ -403,6 +403,15 @@ pub fn add_two(
     })
 }
 
+/// The lines that `row`, a decision, has in the logs of the steps it holds.
+#[must_use]
+pub fn escalations(row: &WaitingRow) -> Vec<LogLine> {
+    if row.kind != WaitingKind::Decision {
+        return Vec::new();
+    }
+    add_logs_two(row, &row.since, &|_| true)
+}
+
 /// Protocol 2's add lines: a question's `ask: <q> holds <holds>: <why>`
 /// under its log step; a decision's or person's `escalate: held for <ref>:
 /// <why>` under each held step but a person row's own.

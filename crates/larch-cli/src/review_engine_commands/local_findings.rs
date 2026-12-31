@@ -12,7 +12,7 @@ use crate::run_and_debug_commands::review::held_in_turn;
 use larch_core::{
     implement_epic::{
         epic_snapshot::renamed,
-        grand_review::{Findings, FindingsId, earlier, findings, projects},
+        grand_review::{Findings, FindingsId, back, earlier, findings, keep_open, projects},
     },
     review_engine::{
         asking::Request,
@@ -137,6 +137,31 @@ pub struct Before<'a> {
     pub claims: Inventory,
     /// What gives its projects the names that the review has now.
     pub moves: &'a [(String, String)],
+}
+
+/// The findings of the settled `rounds` for each project, by the names that the
+/// projects have now. A defect that a later round found again is in that round's
+/// findings too, so that it is repaired again.
+///
+/// # Errors
+/// As [`known`].
+pub fn to_repair(rounds: &[Before<'_>]) -> Result<Vec<Findings>, String> {
+    let (mut all, mut settled): (Vec<Findings>, Vec<Settlement>) = Default::default();
+    for Before { dir, claims, moves } in rounds {
+        let held = Held::again(dir, claims)?;
+        let Told::Findings(findings) = held.told()? else {
+            return Err(format!("{}: not every finding is worded", claims.place));
+        };
+        let findings = findings.iter().map(|it| renamed(it, moves));
+        let mut own = findings.collect::<Result<Vec<_>, _>>()?;
+        let settlement = renamed(&held.is_settled()?, moves)?;
+        let before: Vec<&Settlement> = settled.iter().collect();
+        let open = back(&renamed(claims, moves)?, Some(&settlement), &before);
+        keep_open(&mut own, &all, |defect, _| open.get(defect).copied());
+        all.extend(own);
+        settled.push(settlement);
+    }
+    Ok(all)
 }
 
 /// What the settled `rounds` of an epic's review confirmed, for the next

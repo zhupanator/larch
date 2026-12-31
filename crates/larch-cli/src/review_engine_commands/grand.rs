@@ -13,7 +13,7 @@ use super::{
     discussing::{Held as Discussed, Negotiated, Negotiator, Step},
     driving::{Ledger, Out, keep, load, save, text, written},
     keeping::Keeper,
-    local_findings::{Before, Told, known},
+    local_findings::{Before, Told, known, to_repair},
     sorting::{self, Begin, CLAIMS, Launcher, SORTED, Sorted, Trees, at_once},
 };
 use larch_core::{
@@ -283,8 +283,9 @@ impl Review<'_> {
     }
 
     /// Each project's findings of this settled round and of all before it, whole,
-    /// by the names that the projects have now. They may be private: only
-    /// [`Findings::public`] is for a forge.
+    /// by the names that the projects have now. A round has the earlier defects too
+    /// that it found again. They may be private: only [`Findings::public`] is for a
+    /// forge.
     ///
     /// # Errors
     /// A round that isn't settled and worded, and records that don't belong
@@ -298,16 +299,7 @@ impl Review<'_> {
             claims: claims.ok_or("the round's claims are gone")?,
             moves: &[],
         });
-        let mut all = Vec::new();
-        for Before { dir, claims, moves } in &rounds {
-            let Told::Findings(findings) = Discussed::again(dir, claims)?.told()? else {
-                return Err(format!("the findings of {} aren't worded", claims.place));
-            };
-            for one in &findings {
-                all.push(renamed(one, moves)?);
-            }
-        }
-        Ok(all)
+        to_repair(&rounds)
     }
 
     fn check(&self) -> Result<(), String> {

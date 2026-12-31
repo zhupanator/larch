@@ -10,8 +10,11 @@ mod review_engine_sorting_tests {
             Ground, Judged, Material, Plan, call, join_files, part_files, plan, read_join,
             read_part, tokens,
         },
-        subject::{Assignment, ClaimId, Commit, Digest, FindingRef, Party, Place, Revision, Unit},
+        subject::{
+            Assignment, ClaimId, ClaimRef, Commit, Digest, FindingRef, Party, Place, Revision, Unit,
+        },
     };
+    use crate::implement_epic::sorting::record::to_file;
 
     const SPEC: &str = "# The issue\n\nAccept KEEP with `requirement`, `harm` or `ordinary`, FILE with\n`older`, and DISCARD with **false**. Save one checked result before\nrouting. There is no appeal.\n";
 
@@ -64,8 +67,8 @@ mod review_engine_sorting_tests {
             base: Commit::new(&"a".repeat(40)).expect("commit"),
             head: Commit::new(&"b".repeat(40)).expect("commit"),
         };
-        Inventory::collect((&place(), &[revision]), vec![search], Vec::new(), proposals)
-            .expect("claims")
+        let of = (&place(), &[revision][..]);
+        Inventory::collect(of, vec![search], Vec::new(), proposals, &[]).expect("claims")
     }
 
     const MATERIAL: Material<'_> = Material {
@@ -355,6 +358,26 @@ mod review_engine_sorting_tests {
         assert_eq!(heads(&apart.routed().expect("routed").file), ["B002"]);
     }
 
+    /// Two claims of one part stay apart, also when each is called the same as a
+    /// third one, whichever of them is named.
+    #[test]
+    fn the_last_call_joins_no_two_claims_of_one_part() {
+        let (inventory, mut plan, judged) = judged([KEEP, FILE, FILE]);
+        plan.parts = vec![vec![id(1), id(2)], vec![id(3)]];
+        let open = judged.open();
+        for answer in [
+            "B001 | SAME | B002 | x",
+            "B001 | SAME | B003 | x\nB002 | SAME | B003 | x",
+            "B003 | SAME | B001 | x\nB002 | SAME | B001 | x",
+        ] {
+            let told = read_join(&plan, &open, answer).expect_err(answer);
+            assert!(told.to_string().contains("kept them apart"), "{told}");
+        }
+        assert!(read_join(&plan, &open, "B003 | SAME | B002 | x").is_ok());
+        let brief = &join_files(&inventory, (&plan, &open), &MATERIAL, None)[0].1;
+        assert!(brief.contains("- B001, B002\n- B003\n"), "{brief}");
+    }
+
     /// Acceptance 12: when the last call fails, nothing that may be a kept defect
     /// is filed.
     #[test]
@@ -366,8 +389,215 @@ mod review_engine_sorting_tests {
         assert_eq!(routed.file.len(), 0);
         let both = ended([FILE, FILE, DROP], None);
         let routed = both.routed().expect("routed");
-        assert_eq!(heads(&routed.file), ["B001", "B002"], "the filing's search");
+        assert_eq!(heads(&routed.file), ["B001", "B002"]);
         assert_eq!(routed.held.len(), 0);
+        let one = to_file(&both, None).expect("filings");
+        assert_eq!(one.len(), 1, "they may be one defect");
+        for word in ["Situation: x", "Situation: y", "one defect or several"] {
+            assert!(one[0].older.claim.texts.join("\n").contains(word), "{word}");
+        }
+        let apart = ended([FILE, FILE, DROP], Some("none"));
+        assert_eq!(to_file(&apart, None).map(|all| all.len()), Ok(2));
+    }
+
+    /// What may be one defect with a claim held back waits with it.
+    #[test]
+    fn what_may_be_one_with_a_held_claim_waits_too() {
+        let mut sorted = ended([KEEP, FILE, FILE], None);
+        let Sorting::Ended { maybe_same, .. } = &mut sorted.sorting else {
+            panic!("not ended");
+        };
+        // The first and the last are of one part.
+        maybe_same.retain(|pair| *pair != (id(1), id(3)));
+        let routed = sorted.routed().expect("routed");
+        assert_eq!(heads(&routed.held), ["B002", "B003"]);
+        assert_eq!(to_file(&sorted, None), Ok(Vec::new()));
+        let ids = |released: &[&ClaimRef]| {
+            let all = to_file(&sorted, Some(released)).expect("filings");
+            let ids: Vec<String> = all.into_iter().map(|it| it.older.claim.id).collect();
+            ids
+        };
+        assert_eq!(ids(&[]), ["B003"], "the second one was the kept defect");
+        let released = ClaimRef {
+            place: place(),
+            claim: id(2),
+        };
+        assert_eq!(ids(&[&released]), ["B002"], "one issue for both");
+    }
+
+    /// `proposals`, each decided as `decisions` say.
+    fn decided(proposals: Vec<Proposal<'_>>, decisions: &[Decision]) -> Inventory {
+        let mut inventory = collect(proposals);
+        let groups = (1..).zip(decisions).map(|(number, decision)| Group {
+            claims: vec![id(number)],
+            outcome: Outcome::Decided {
+                decision: *decision,
+                fact: "x".to_owned(),
+            },
+        });
+        inventory.sorting = Sorting::Ended {
+            calls: vec![call(&place(), &party("child-judge"), Duty::Sort, 1).expect("call")],
+            groups: groups.collect(),
+            maybe_same: Vec::new(),
+            same: Vec::new(),
+        };
+        inventory
+    }
+
+    /// The one issue of `texts`, all to be filed, when the last call failed.
+    fn one_filing(texts: &[String], fact: &str) -> Vec<String> {
+        let places: Vec<String> = (0..texts.len())
+            .map(|it| format!("src/f{it}.rs:1"))
+            .collect();
+        let proposals = (1..).zip(places.iter().zip(texts));
+        let proposals = proposals.map(|(number, (at, text))| proposal("a", number, at, text));
+        let mut all = decided(proposals.collect(), &vec![Decision::FileOlder; texts.len()]);
+        let Sorting::Ended {
+            maybe_same, groups, ..
+        } = &mut all.sorting
+        else {
+            panic!("not ended");
+        };
+        maybe_same.extend((2..=texts.len()).map(|other| (id(1), id(other))));
+        for group in groups {
+            group.outcome = Outcome::Decided {
+                decision: Decision::FileOlder,
+                fact: fact.to_owned(),
+            };
+        }
+        let mut filed = to_file(&all, None).expect("filings");
+        assert_eq!(filed.len(), 1);
+        let older = filed.remove(0).older;
+        let lines = older.line.lines().map(|line| format!("`{line}`"));
+        older.claim.texts.into_iter().chain(lines).collect()
+    }
+
+    /// One issue fits the forge with all its reports and lines, however many,
+    /// and says that they are cut.
+    #[test]
+    fn a_filing_fits_an_issue() {
+        for (count, text) in [(2, "é".repeat(17_000)), (100, "x".repeat(460))] {
+            let all = one_filing(&vec![text; count], &"y".repeat(150));
+            let body = all.join("\n\n");
+            assert!(body.len() < 62_000, "{count}: {}", body.len());
+            assert!(body.contains("are cut to fit"), "{count}");
+        }
+        let short = one_filing(&["one".to_owned(), "two".to_owned()], "x");
+        assert!(!short.concat().contains("are cut to fit"));
+    }
+
+    /// A secret that lies across the cut is redacted before it.
+    #[test]
+    fn a_secret_is_redacted_before_a_report_is_cut() {
+        let secret = format!("ghp_{}", "a1B2c3D4".repeat(5));
+        for before in (14_960..15_010).step_by(5) {
+            let text = format!("{} {secret} {}", "x".repeat(before), "z ".repeat(9_000));
+            let body = one_filing(&[text.clone(), text], "x").concat();
+            assert!(!body.contains("ghp_"), "{before}");
+        }
+    }
+
+    /// Contract 26: what is about security goes to no forge.
+    #[test]
+    fn a_claim_about_security_is_marked_private() {
+        let private = |finder: &str, text: &str| {
+            let one = vec![proposal(finder, 1, "src/a.rs:1", text)];
+            let inventory = decided(one, &[Decision::FileOlder]);
+            to_file(&inventory, None).expect("filings")[0].private
+        };
+        assert!(private("epic-security", "Situation: x"));
+        for text in [
+            "a command injection by a title",
+            "the token is a secret",
+            "it breaks a rule of docs/security",
+            "focus-area: security",
+            "Opening another user's preview runs their script",
+            "XSS in previews",
+        ] {
+            assert!(private("child-generic", text), "{text}");
+        }
+        assert!(!private("child-generic", "Situation: a cut file"));
+    }
+
+    /// Item 9: what an earlier round or check raised is linked, not judged again.
+    #[test]
+    fn a_repeated_claim_is_the_known_one() {
+        let first = decided(
+            vec![
+                Proposal {
+                    title: "a discarded one",
+                    ..proposal("child-generic", 1, "src/a.rs:1", "It is lost.")
+                },
+                proposal("child-generic", 2, "src/a.rs:1", "It is lost."),
+            ],
+            &[Decision::DiscardMinor, Decision::KeepHarm],
+        );
+        let mut check = place();
+        check.round = 2;
+        let raised = |number, at, text| {
+            let mut one = proposal("child-generic", number, at, text);
+            one.from.place = check.clone();
+            one.title = "in other words";
+            one
+        };
+        let mut search = first.answered[0].clone();
+        search.place = check.clone();
+        let collected = |proposals: Vec<Proposal<'_>>| {
+            let of = (&check, &first.revisions[..]);
+            let before = std::slice::from_ref(&first);
+            Inventory::collect(of, vec![search.clone()], Vec::new(), proposals, before)
+                .expect("claims")
+        };
+        let again = || raised(1, "src/a.rs:1", "It is  lost.\nRepair: another");
+        let only = collected(vec![again()]);
+        assert_eq!(only.claims.len(), 0);
+        assert_eq!(only.needs_discussion(), Ok(false), "no judge is needed");
+        let mixed = collected(vec![again(), raised(2, "src/b.rs:1", "It is lost.")]);
+        assert_eq!(mixed.claims.len(), 1);
+        assert_eq!(mixed.sorting, Sorting::Pending);
+        assert_eq!(mixed.known[0].claim.place, place());
+        assert_eq!(
+            mixed.known[0].claim.claim,
+            id(2),
+            "the kept one, which is due again"
+        );
+        assert_eq!(mixed.known[0].from.number, 1);
+        write(&mixed).expect("a whole record");
+        let mut undecided = first.clone();
+        let Sorting::Ended { groups, .. } = &mut undecided.sorting else {
+            panic!("not ended");
+        };
+        groups[0].outcome = Outcome::Unfiltered;
+        let of = (&check, &first.revisions[..]);
+        let also = Inventory::collect(
+            of,
+            vec![search.clone()],
+            Vec::new(),
+            vec![again()],
+            &[undecided],
+        );
+        assert_eq!(also.expect("claims").known[0].claim.claim, id(2));
+
+        // Only what this review has decided is known.
+        let refused = |other: Inventory| {
+            let of = (&check, &first.revisions[..]);
+            Inventory::collect(
+                of,
+                vec![search.clone()],
+                Vec::new(),
+                vec![again()],
+                &[other],
+            )
+            .expect_err("not known")
+        };
+        let mut pending = first.clone();
+        pending.sorting = Sorting::Pending;
+        assert!(refused(pending).contains("not sorted yet"));
+        let mut foreign = first.clone();
+        foreign.place.unit = Unit::Child {
+            step: "8".to_owned(),
+        };
+        assert!(refused(foreign).contains("no part of"));
     }
 
     #[test]
@@ -378,7 +608,7 @@ mod review_engine_sorting_tests {
         let (inventory, plan, two) = judged([KEEP, DROP, FILE]);
         let open = two.open();
         assert_eq!(heads(&open), ["B001", "B003"]);
-        let brief = &join_files(&inventory, &open, &MATERIAL, None)[0].1;
+        let brief = &join_files(&inventory, (&plan, &open), &MATERIAL, None)[0].1;
         assert!(brief.contains("## B001") && brief.contains("## B003"));
         assert!(!brief.contains("B002") && !brief.contains("child-"));
         assert!(!brief.contains("KEEP") && !brief.contains("FILE"));

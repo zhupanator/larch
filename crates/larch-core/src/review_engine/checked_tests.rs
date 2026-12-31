@@ -132,7 +132,7 @@ new: 1";
             checked.verdicts[0].why,
             "an empty tail still passes\n  as src/a.rs:9 shows"
         );
-        let inventory = checked.inventory().expect("inventory");
+        let inventory = checked.inventory(&[]).expect("inventory");
         assert_eq!(inventory.sorting, Sorting::Pending);
         assert_eq!(inventory.claims.len(), 1);
         assert_eq!(inventory.claims[0].at, "src/a.rs:20");
@@ -147,7 +147,10 @@ new: 1";
             ]
         );
         assert_eq!(
-            check(SPLIT).expect("again").inventory().expect("inventory"),
+            check(SPLIT)
+                .expect("again")
+                .inventory(&[])
+                .expect("inventory"),
             inventory
         );
         write(&inventory).expect("an inventory its reader takes");
@@ -181,7 +184,7 @@ new: 1";
     #[test]
     fn a_claim_of_a_check_resolves_to_the_checkers_own_text() {
         let checked = check(SPLIT).expect("read");
-        let inventory = checked.inventory().expect("inventory");
+        let inventory = checked.inventory(&[]).expect("inventory");
         let name = &inventory.claims[0].from[0];
         let texts = Texts::of([], [&checked]).expect("texts");
         let source = texts.resolve(name).expect("there");
@@ -203,13 +206,13 @@ new: 1";
     fn a_check_with_nothing_new_leaves_nothing_due() {
         let checked = check("## 7b-1. done: a\n## 7b-2. done: b\nnew: 0").expect("read");
         assert_eq!(checked.still_due(&repairs().0), []);
-        let inventory = checked.inventory().expect("inventory");
+        let inventory = checked.inventory(&[]).expect("inventory");
         assert_eq!(inventory.claims, []);
         assert_ne!(inventory.sorting, Sorting::Pending, "no judge is needed");
         write(&inventory).expect("an inventory its reader takes");
         let mut foreign = checked;
         foreign.repairs.place.subject = "acme/widgets#8".to_owned();
-        foreign.inventory().expect_err("of another review");
+        foreign.inventory(&[]).expect_err("of another review");
         Texts::of([], [&foreign]).expect_err("of another review");
     }
 
@@ -349,6 +352,7 @@ new: 1";
                 }],
                 older: None,
             }],
+            known: Vec::new(),
             sorting: Sorting::Ended {
                 calls: Vec::new(),
                 groups: vec![Group {
@@ -429,7 +433,7 @@ new: 1";
             claim(3)
         );
         let checked = check(&body).expect("read");
-        let mut judged = checked.inventory().expect("inventory");
+        let mut judged = checked.inventory(&[]).expect("inventory");
         let titles: Vec<&str> = judged.claims.iter().map(|it| it.title.as_str()).collect();
         assert_eq!(titles, ["defect 1", "defect 2", "defect 3"]);
         assert_eq!(judged.sorting, Sorting::Pending);
@@ -479,7 +483,7 @@ new: 1";
         let mut part = second.clone();
         part.call.part = 2;
         let judged = [&second, &part].map(|check| {
-            let mut judged = check.inventory().expect("inventory");
+            let mut judged = check.inventory(&[]).expect("inventory");
             let groups = judged.claims.iter().map(|claim| Group {
                 claims: vec![claim.id.clone()],
                 outcome: Outcome::Decided {

@@ -503,10 +503,22 @@ fn joined_log(
 /// check, and any carried path rule 6 refuses, copying nothing.
 pub fn read(run_dir: &Path, file: Option<&Path>) -> Verb {
     let run = Run::open(run_dir)?;
+    let read = read_of(&run, file)?;
+    if larch_core::implement_epic::protocol::drives_session(run.protocol()?) {
+        run.write(CONTINUATION_READ, "\n")?;
+    }
+    Ok(read)
+}
+
+/// The run file that says `continuation-read` ended well: until then the
+/// session command starts nothing (#9739).
+pub(super) const CONTINUATION_READ: &str = "continuation-read";
+
+fn read_of(run: &Run, file: Option<&Path>) -> Verb {
     run.protocol()?;
     let stale = match file {
         Some(_) => None,
-        None => super::recovering::stale_continuation(&run)?,
+        None => super::recovering::stale_continuation(run)?,
     };
     let given = file.or_else(|| stale.as_ref()?.file());
     let text = match given {
@@ -518,7 +530,7 @@ pub fn read(run_dir: &Path, file: Option<&Path>) -> Verb {
             return Ok(Outcome::ok(lines));
         }
     };
-    let named = check_continuation_for(&run, &text, false)?;
+    let named = check_continuation_for(run, &text, false)?;
     run.write(CONTINUED, &text)?;
     let mut lines = vec![format!(
         "continuation {}",
@@ -527,7 +539,7 @@ pub fn read(run_dir: &Path, file: Option<&Path>) -> Verb {
     // The start of the run compared the epic's own.
     if given.is_some() {
         let whose = "the continuation read in place of the epic's";
-        lines.extend(super::progress::note_contradiction(&run, &text, whose)?);
+        lines.extend(super::progress::note_contradiction(run, &text, whose)?);
     }
     lines.extend(stale.map(|stale| stale.line()));
     let root = run
@@ -547,7 +559,7 @@ pub fn read(run_dir: &Path, file: Option<&Path>) -> Verb {
         }
     }
     let mut plan = Plan {
-        run: &run,
+        run,
         copies: Vec::new(),
         newer: false,
         handback: false,
@@ -578,7 +590,7 @@ pub fn read(run_dir: &Path, file: Option<&Path>) -> Verb {
             steps.push(&path.step);
         }
     }
-    lines.extend(ahead(&run, &steps)?);
+    lines.extend(ahead(run, &steps)?);
     Ok(Outcome::ok(lines))
 }
 
@@ -741,8 +753,25 @@ pub fn was_read(run: &Run, step: &str) -> Result<bool, String> {
     let own = dir.join("handback.md");
     let bytes = fs::read(&own).map_err(|error| format!("{}: {error}", own.display()))?;
     let (digest, written) = (digest(&bytes), stamp(&own)?);
+    Ok(is_refused(&dir, &digest, written) || accounted(run, step, &digest, written, false))
+}
+
+/// Whether the hand-back `run` has for `step` was refused and not recorded
+/// since.
+///
+/// # Errors
+/// Names a hand-back that can't be read.
+pub(super) fn was_refused(run: &Run, step: &str) -> Result<bool, String> {
+    let dir = run.dir.join("steps").join(step);
+    let own = dir.join("handback.md");
+    let bytes = fs::read(&own).map_err(|error| format!("{}: {error}", own.display()))?;
+    let (digest, written) = (digest(&bytes), stamp(&own)?);
+    Ok(is_refused(&dir, &digest, written) && !accounted(run, step, &digest, written, false))
+}
+
+fn is_refused(dir: &Path, digest: &str, written: jiff::Timestamp) -> bool {
     let refused = fs::read_to_string(dir.join(REFUSED)).unwrap_or_default();
-    Ok(refused == refused_line(&digest, written) || accounted(run, step, &digest, written, false))
+    refused == refused_line(digest, written)
 }
 
 /// The text of [`REFUSED`] for the hand-back of `digest`, last written at

@@ -2391,12 +2391,8 @@ mod sorting_tests {
         assert_eq!(rows.iter().filter(|row| row.issue == issue).count(), 1);
     }
 
-    /// #9553, acceptances 9, 11 and 12: under protocol 3 one defect that two
-    /// parts found is one filing, one held back beside a kept claim waits for
-    /// settlement, and a restart files nothing twice.
-    #[test]
-    fn what_protocol_3s_judge_sends_to_be_filed_is_filed_once() {
-        let setup = setup(ForgeKind::GitHub);
+    /// Five claims of the step's first round, as protocol 3's judge sorted them.
+    fn judged(setup: &Setup) -> Inventory {
         let place = Place {
             subject: setup.run.epic(),
             unit: Unit::Child {
@@ -2436,7 +2432,7 @@ mod sorting_tests {
                 fact: "a.rs:1 leaked before".to_owned(),
             },
         };
-        let mut inventory = Inventory {
+        Inventory {
             place: place.clone(),
             revisions: vec![Revision {
                 of: setup.prs[0].clone(),
@@ -2446,6 +2442,7 @@ mod sorting_tests {
             answered: vec![call("child-proposer", Duty::Search)],
             coverage: Vec::new(),
             claims: (1..=5).map(claim).collect(),
+            known: Vec::new(),
             sorting: Sorting::Ended {
                 calls: vec![call("child-judge", Duty::Sort)],
                 groups: vec![
@@ -2457,13 +2454,24 @@ mod sorting_tests {
                 maybe_same: vec![(id(1), id(4))],
                 same: Vec::new(),
             },
-        };
-        let send = |inventory: &Inventory, released: &[&ClaimRef]| {
+        }
+    }
+
+    /// #9553, acceptances 9, 11 and 12: under protocol 3 one defect that two
+    /// parts found is one filing, one held back beside a kept claim waits for
+    /// settlement, and a restart files nothing twice.
+    #[test]
+    fn what_protocol_3s_judge_sends_to_be_filed_is_filed_once() {
+        let setup = setup(ForgeKind::GitHub);
+        let mut inventory = judged(&setup);
+        let place = inventory.place.clone();
+        let id = |number: u32| ClaimId::new(&format!("B{number:03}")).expect("claim id");
+        let send = |inventory: &Inventory, released: Option<&[&ClaimRef]>| {
             let forge = setup.world.dyn_forge();
             block_on(file_judged(forge, &setup.run, "s1", (inventory, released)))
                 .map(|outcome| outcome.lines)
         };
-        let filed = send(&inventory, &[]).expect("filed");
+        let filed = send(&inventory, None).expect("filed");
         let count = |lines: &[String]| lines.iter().filter(|it| it.starts_with("filed\t")).count();
         assert_eq!(count(&filed), 1, "{filed:?}");
         let issue = filed[0].split('\t').nth(1).expect("issue").to_owned();
@@ -2477,24 +2485,40 @@ mod sorting_tests {
 
         // Stopped before its row was written.
         fs::remove_file(setup.dir().join("sorted.tsv")).expect("no row");
-        let again = send(&inventory, &[]).expect("again");
+        let again = send(&inventory, None).expect("again");
         assert!(again[0].contains(&issue), "{again:?}");
         let kept = format!("kept 1 B002 {issue}");
         let released = ClaimRef {
-            place: place.clone(),
+            place,
             claim: id(4),
         };
-        let both = send(&inventory, &[&released]).expect("released");
+        let both = send(&inventory, Some(&[&released])).expect("released");
         assert_eq!((count(&both), &both[0]), (1, &kept), "{both:?}");
         let unheld = ClaimRef {
             claim: id(5),
             ..released
         };
-        assert!(send(&inventory, &[&unheld]).is_err());
+        assert!(send(&inventory, Some(&[&unheld])).is_err());
+
+        // What is about security reaches no forge.
+        let mut private = inventory.clone();
+        private.place.round = 2;
+        for claim in &mut private.claims {
+            claim.from[0].place.round = 2;
+            claim.texts = vec!["A credential is printed".to_owned()];
+        }
+        let Sorting::Ended { calls, .. } = &mut private.sorting else {
+            panic!("not ended");
+        };
+        calls[0].place.round = 2;
+        private.answered[0].place.round = 2;
+        let told = send(&private, None).expect("told");
+        assert_eq!(count(&told), 0, "{told:?}");
+        assert!(told[0].starts_with("private 2 B002"), "{told:?}");
 
         inventory.sorting = Sorting::Pending;
-        assert!(send(&inventory, &[]).is_err_and(|why| why.contains("not sorted")));
+        assert!(send(&inventory, None).is_err_and(|why| why.contains("not sorted")));
         inventory.place.unit = Unit::Epic { cycle: 1 };
-        assert!(send(&inventory, &[]).is_err_and(|why| why.contains("not of step s1")));
+        assert!(send(&inventory, None).is_err_and(|why| why.contains("not of step s1")));
     }
 }

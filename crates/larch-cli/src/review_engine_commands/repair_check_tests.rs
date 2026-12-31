@@ -289,7 +289,7 @@ mod review_engine_repair_check_tests {
             panic!("{ended:?}");
         };
         assert_eq!(checked.still_due(&first.repairs), [due()]);
-        let inventory = checked.inventory().expect("inventory");
+        let inventory = checked.inventory(&[]).expect("inventory");
         assert_eq!(inventory.sorting, Sorting::Pending);
         assert_eq!(inventory.claims.len(), 1);
         // Asked for again, it gives the same claims and launches nothing.

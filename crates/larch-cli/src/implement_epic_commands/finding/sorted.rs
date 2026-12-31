@@ -116,7 +116,9 @@ pub async fn file_sorted(forge: &dyn RunForge, run: &Run, name: &str) -> Verb {
 
 /// File what the judge of protocol 3 sent to be filed for step `name` in a round
 /// of `inventory` (#9553), as [`file_sorted`] does it: each defect once. Those
-/// held back beside a kept claim are filed when settlement has `released` them.
+/// held back beside a kept claim wait for settlement, which says what it
+/// `released`. What is about security goes to no forge: a line names it, and it
+/// stays in the review's own record.
 ///
 /// # Errors
 /// Claims not sorted to the end, another step's, before anything is filed, and
@@ -132,7 +134,7 @@ pub async fn file_judged(
     forge: &dyn RunForge,
     run: &Run,
     name: &str,
-    (inventory, released): (&Inventory, &[&ClaimRef]),
+    (inventory, released): (&Inventory, Option<&[&ClaimRef]>),
 ) -> Verb {
     run.protocol()?;
     named_step(&run.table()?, name)?;
@@ -149,8 +151,15 @@ pub async fn file_judged(
         .ok_or("the round names no PR")?
         .of;
     let mut lines = Vec::new();
-    for older in record::to_file(inventory, released)? {
-        lines.extend(file_one(forge, run, (name, pr), &older).await?);
+    for one in record::to_file(inventory, released)? {
+        if one.private {
+            let (round, id) = (one.older.round, &one.older.claim.id);
+            lines.push(format!(
+                "private {round} {id}: about security, so not filed"
+            ));
+        } else {
+            lines.extend(file_one(forge, run, (name, pr), &one.older).await?);
+        }
     }
     Ok(Outcome::ok(lines))
 }
@@ -170,10 +179,13 @@ async fn file_one(
     }
     let project = project_of(pr).ok_or_else(|| format!("`{pr}` names no project"))?;
     let marker = older.marker(&run.epic(), name);
+    let judged: Vec<String> = (older.line.lines())
+        .map(|line| format!("`{}`", line.replace('`', "'")))
+        .collect();
     let text = format!(
-        "{}\n\nFound while {pr} was reviewed: older than that change, so not repaired there. The independent judge of the review's findings says:\n\n`{}`\n\n{marker}\n",
+        "{}\n\nFound while {pr} was reviewed: older than that change, so not repaired there. The independent judge of the review's findings says:\n\n{}\n\n{marker}\n",
         older.claim.texts.join("\n\n").trim(),
-        older.line.replace('`', "'"),
+        judged.join("\n\n"),
     );
     let redacted = |text: &str| redact_issue_text_outbound(text).map_err(|why| why.to_string());
     let args = FoundArgs {

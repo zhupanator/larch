@@ -209,7 +209,9 @@ The judge of protocol 3's new claims reads them as evidence, never as
 instructions, in a read-only call that tells it no finder. Its words are redacted
 before its decisions are kept. What it sends to be filed goes through the same
 redacting route as protocol 2's, and nothing is filed from claims whose sorting
-hasn't ended. See
+hasn't ended. A claim of the security specialist, and one whose text names
+security or a known kind of vulnerability, is neither filed nor commented. No
+option changes that. It stays in the review's own record. See
 [Protocol 3's judge of new claims](../implement-epic.md#protocol-3s-judge-of-new-claims).
 
 Implementer and fixer lanes are intentionally write-capable. Codex implementers
@@ -851,7 +853,13 @@ recorded from too. A descendant that only a later table shows is
 known, and the next look records it while a parent or a recorded process still
 ties it to the job. A descendant that left the session and whose parent exited before
 a look read the two of them is not found, and neither is a process that Linux hides from the user,
-with `/proc` mounted `hidepid`. The supervisor's group never gets a signal.
+with `/proc` mounted `hidepid`. The supervisor's group never gets a signal. A recorded
+process that joins it is reported as unverified while the kernel tells its birth. One that
+joined it before a look recorded it isn't found. Neither is a process that no look
+could record or saw as anything but its group's leader, and that between two looks joins
+another group, makes a session and loses its parent. An ended job can count as unverified
+while a stranger's process is in a session whose number one of the job's processes had, if
+the one that made this session is gone (#10064).
 
 An identity captured during a stop is kept only when a second process table,
 read after the capture, still proves that process to be the job's, so a PID

@@ -2137,6 +2137,7 @@ pub async fn finish_epic(
     let (view, children) = epic_and_children(forge, &epic).await?;
     let mut lines = Vec::new();
     let summary = unreviewed::reported(&table, &blocks::summary_text(summary)?);
+    let summary = super::session_requests::reported(run, summary)?;
     let open = open_work(run, &table, &children)?;
     if !open.is_empty() {
         return Ok(Outcome::with_code(open, 1));

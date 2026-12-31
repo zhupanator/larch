@@ -327,15 +327,26 @@ pub fn part_files(
 }
 
 /// What the judge of the last call reads: the `open` groups, each with the texts
-/// of all its claims, and nothing of what was decided.
+/// of all its claims, which of them one judge had, and nothing of what was
+/// decided.
 #[must_use]
 pub fn join_files(
     inventory: &Inventory,
-    open: &[&Group],
+    (plan, open): (&Plan, &[&Group]),
     material: &Material<'_>,
     refused: Option<&str>,
 ) -> Vec<(String, String)> {
-    let mut claims = String::new();
+    let mut claims = String::from("Each line has the claims of one part:\n\n");
+    for part in &plan.parts {
+        let heads = open.iter().filter_map(|group| group.claims.first());
+        let own: Vec<&str> = (heads.filter(|id| part.contains(id)))
+            .map(ClaimId::as_str)
+            .collect();
+        if !own.is_empty() {
+            let _ = writeln!(claims, "- {}", own.join(", "));
+        }
+    }
+    claims.push('\n');
     for group in open {
         let mut texts = group.claims.iter().filter_map(|id| inventory.claim(id));
         claims.extend(texts.next().map(shown));
@@ -389,7 +400,8 @@ pub fn read_part(part: &[ClaimId], ground: &Ground<'_>, answer: &str) -> Result<
 /// Read the last call's answer about the `open` groups.
 ///
 /// # Errors
-/// As [`read_part`], and two claims of one part, which its judge kept apart.
+/// As [`read_part`], and two claims of one part in one defect, also through a
+/// third: its judge kept them apart.
 pub fn read_join(plan: &Plan, open: &[&Group], answer: &str) -> Result<Vec<Twin>, Fault> {
     no_key_mark(answer)?;
     let ids: Vec<&str> = (open.iter())
@@ -400,15 +412,19 @@ pub fn read_join(plan: &Plan, open: &[&Group], answer: &str) -> Result<Vec<Twin>
     let part = |id: &str| {
         (plan.parts.iter()).position(|part| part.iter().any(|claim| claim.as_str() == id))
     };
+    let mut taken: BTreeSet<(&str, Option<usize>)> = BTreeSet::new();
+    for twin in &twins {
+        taken.insert((&twin.of, part(&twin.of)));
+    }
     let together: Vec<&str> = (twins.iter())
-        .filter(|twin| part(&twin.id) == part(&twin.of))
+        .filter(|twin| !taken.insert((&twin.of, part(&twin.id))))
         .map(|twin| twin.id.as_str())
         .collect();
     if together.is_empty() {
         Ok(twins)
     } else {
         Err(Fault::new(format!(
-            "{}: one judge saw both claims and kept them apart",
+            "{}: one defect would hold two claims of one part, and their judge kept them apart",
             together.join(", ")
         )))
     }
@@ -555,22 +571,17 @@ impl Judged {
 
     /// The sorted claims, made by `calls`. `twins` are what the last call named,
     /// `None` when it was due and failed: then any two groups of different parts
-    /// may be one defect. Two that are both to be filed stay unmarked, since the
-    /// search for duplicates before a filing decides.
+    /// may be one defect.
     #[must_use]
     pub fn sorted(mut self, calls: Vec<CallId>, twins: Option<&[Twin]>) -> Sorting {
         let mut maybe_same = Vec::new();
         if let Some(twins) = twins {
             self.join(twins);
         } else {
-            let route = |group: &Group| group.outcome.route();
+            let out = |group: &Group| group.outcome.route() == Route::Discard;
             for (at, (part, one)) in self.groups.iter().enumerate() {
                 for (other_part, other) in &self.groups[at + 1..] {
-                    let routes = [route(one), route(other)];
-                    if part != other_part
-                        && !routes.contains(&Route::Discard)
-                        && routes.contains(&Route::Keep)
-                    {
+                    if part != other_part && !out(one) && !out(other) {
                         maybe_same.push((one.claims[0].clone(), other.claims[0].clone()));
                     }
                 }
@@ -605,12 +616,7 @@ impl Judged {
             self.groups = rest;
             // The holder goes first where the outcomes are alike.
             set.sort_by_key(|(_, group)| {
-                let rank = match (&group.outcome, group.outcome.route()) {
-                    (Outcome::Unfiltered, _) => 1,
-                    (_, Route::Keep) => 0,
-                    _ => 2,
-                };
-                (rank, group.claims[0].as_str() != holder)
+                (group.outcome.rank(), group.claims[0].as_str() != holder)
             });
             let mut set = set.into_iter();
             let Some((part, mut lead)) = set.next() else {

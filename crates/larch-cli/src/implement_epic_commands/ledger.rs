@@ -1802,8 +1802,8 @@ fn conclude_as(
     Ok((lines, terminal))
 }
 
-/// End the loop in `dir`, if it has one that didn't end: its last session closed the
-/// epic and broke off before it could hand back (#9574).
+/// End the loop in `dir` whose epic is closed, if its last session broke off before it
+/// could hand back (#9574). One that ended otherwise stays as it is.
 ///
 /// # Errors
 /// Fails on a file error, and when the ledger can't be had.
@@ -1815,12 +1815,13 @@ pub(super) fn end_closed(dir: &Path, pace: &Pace) -> Result<(), String> {
     let mut rows = settled_ledger(dir)?;
     let grants = Evidence::<Grant>::read(dir)?;
     let done = SessionVerdict::Done.as_str();
-    let Some(last) = rows.last_mut().filter(|last| last.verdict != done) else {
+    let cut = |last: &&mut LedgerRow| matches!(last.verdict.as_str(), "-" | BROKEN);
+    let Some(last) = rows.last_mut().filter(cut) else {
         return Ok(());
     };
     super::granting::end_at_loop_end(&grants, done)?;
     done.clone_into(&mut last.verdict);
-    "its session closed the epic and broke off".clone_into(&mut last.why);
+    "the epic is closed, and the session broke off".clone_into(&mut last.why);
     remove_file(&dir.join(TRIPWIRE))?;
     remove_file(&dir.join(STOPPED))?;
     remove_asked(dir)?;

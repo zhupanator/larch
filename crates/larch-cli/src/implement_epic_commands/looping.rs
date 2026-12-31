@@ -445,6 +445,9 @@ fn end_broken_off(
         return Ok(());
     }
     check_loop_pin(dir)?;
+    if read(dir, "epic").trim() != epic || !protocol::keeps_phases(super::check_pin(dir)?) {
+        return Err(format!("{} is not of its loop", dir.display()));
+    }
     let processes = SystemProcesses::new();
     let own = loop_process(lookup, &processes)?;
     let locks = epic_locks(epic, lookup)?;
@@ -459,7 +462,8 @@ fn end_broken_off(
             stopped: &|| stops.stopped(),
         },
     )?;
-    let ended = ledger::end_closed(dir, pace);
+    let ended = ledger::end_closed(dir, pace)
+        .and_then(|()| super::moving::keep_up(epic, dir, pace, &locks));
     release_loop(pace, &locks, epic, own)?;
     ended
 }

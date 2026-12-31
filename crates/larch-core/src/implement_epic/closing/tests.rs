@@ -125,6 +125,10 @@ mod closing_tests {
             &|review| review.taken.clear(),
             &["missing resolution of acme/app C1-R1-F1"],
         );
+        case(
+            &|review| review.resolution = None,
+            &["missing resolution of acme/app C1-R1-F1"],
+        );
         // The remedies are used up, and the last one's recovery has no outcome.
         case(
             &|review| {

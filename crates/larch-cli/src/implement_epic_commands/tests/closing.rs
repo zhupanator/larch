@@ -13,6 +13,7 @@ mod closing_tests {
     };
     use larch_core::{
         implement_epic::{
+            blocks,
             closing::Review,
             forge::{Failure, FailureKind, ForgeKind},
             going_on::{Action, Course},
@@ -232,6 +233,59 @@ mod closing_tests {
     }
 
     #[test]
+    fn a_recovered_close_leaves_other_records_alone() {
+        let ended = Ended::new(ForgeKind::GitHub);
+        let looped = &ended.looped;
+        ended.finish().expect("finish");
+        let [ledger, own] = ["sessions.tsv", "epic"].map(|name| looped.dir().join(name));
+        let text = |path| fs::read_to_string(path).expect("a file of the loop");
+        let is_left = |want: &str| {
+            fs::write(&ledger, want).expect("ledger");
+            assert_eq!(looped.start_in_scratch().expect("the end")[0], "done");
+            assert_eq!(text(&ledger), want);
+        };
+        let rows = text(&ledger);
+        let name = text(&own);
+        fs::write(&own, "other/app#9\n").expect("epic");
+        is_left(&rows);
+        fs::write(&own, name).expect("epic");
+        // Its last session ended at its limit, and a later one closed the epic.
+        let open = rows.trim_end().strip_suffix("\t-\t-").expect("open");
+        is_left(&format!("{open}\tlimit\tthree children\n"));
+    }
+
+    #[test]
+    fn a_comment_that_failed_is_made_by_the_next_finish() {
+        for kind in KINDS {
+            let ended = Ended::new(kind);
+            let mut state = ended.looped.world.forge.state();
+            state.issues.get_mut(ended.looped.epic).expect("epic").open = false;
+            let refusal = Failure::new(FailureKind::Timeout, "no answer");
+            let refusals = [("post_comment".to_owned(), [refusal].into())];
+            state.refusals.extend(refusals);
+            drop(state);
+            ended.finish().expect_err("the comment failed");
+            assert_eq!(ended.kept(), texts(&[]));
+            ended.finish().expect("finish");
+            assert_eq!((ended.kept().len(), ended.closes()), (1, 0));
+        }
+    }
+
+    #[test]
+    fn two_states_on_the_epic_are_no_evidence() {
+        let ended = Ended::new(ForgeKind::GitHub);
+        let mut state = ended.looped.world.forge.state();
+        let issue = state.issues.get_mut(ended.looped.epic).expect("epic");
+        let own = blocks::read_block(&issue.body, "state").expect("state");
+        let [begin, end] = ["begin", "end"].map(|it| format!("<!-- implement-epic:state:{it} -->"));
+        issue.body = format!("{}\n{begin}\n{own}\n{end}\n", issue.body);
+        drop(state);
+        ended.finish().expect_err("which one counts?");
+        assert!(ended.is_open());
+        assert_eq!(ended.kept(), texts(&[]));
+    }
+
+    #[test]
     fn a_decision_ends_no_epic_that_went_on() {
         for kind in KINDS {
             let ended = Ended::new(kind);
@@ -266,7 +320,8 @@ mod closing_tests {
             checkpoint(&ended.looped, &next).expect("checkpoint");
             let why = ended.finish().expect_err("it is behind");
             assert!(why.contains("a state that this run never loaded"), "{why}");
-            assert!(ended.is_open() && ended.kept().is_empty());
+            assert!(ended.is_open());
+            assert_eq!(ended.kept(), texts(&[]));
         }
     }
 

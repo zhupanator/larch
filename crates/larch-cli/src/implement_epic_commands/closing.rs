@@ -68,6 +68,7 @@ fn end_of(table: &StateTable, waiting: &[WaitingRow], progress: &Progress) -> Op
 
 /// [`end_of`] what the epic's description, `body`, holds.
 async fn end_on(forge: &dyn RunForge, epic: &str, body: &str) -> Result<Option<String>, String> {
+    blocks::check_pairs(body)?;
     let recorded = blocks::check_protocol(body, &runs())?;
     let (Some(protocol), Some(content)) = (recorded, blocks::read_block(body, "state")) else {
         return Ok(None);
@@ -193,10 +194,11 @@ pub(super) async fn finish(
         Ok::<_, String>(affected.summary(&view, children.len(), &text))
     };
     let text = of(Some(said))?;
-    // Both copies are there before the close is asked for.
-    write_atomic(&dir.join(FILE), &format!("{end}\n{text}"))?;
+    // Both copies are there before the close is asked for, the loop's last: with it
+    // alone nobody would make the other again.
     let public = format!("{end}\n{}", of(None)?);
     write_comments(forge, &epic, DECISION, &run.session().1, &public).await?;
+    write_atomic(&dir.join(FILE), &format!("{end}\n{text}"))?;
     if !view.open {
         return wrote(run, &text, format!("already-closed {epic}"));
     }

@@ -87,7 +87,9 @@ pub fn missing(position: Position, review: Result<&Review, &str>) -> Vec<String>
                 lines.extend(prs.iter().map(|pr| format!("missing check of late {pr}")));
             }
             Action::Resolve(harms) => {
-                let unsettled = harms.iter().filter(|it| !review.taken.contains(&it.defect));
+                // One that is taken up is settled by a resolution that is on record.
+                let taken = |defect| resolved.frozen && review.taken.contains(defect);
+                let unsettled = harms.iter().filter(|it| !taken(&it.defect));
                 lines.extend(unsettled.map(|harm| {
                     let names: Vec<String> =
                         harm.findings.iter().map(ToString::to_string).collect();

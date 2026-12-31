@@ -1152,8 +1152,9 @@ land their steps, so they may merge a repair too.
 
 On GitLab the same command goes by the pipelines of the default branch (#10537),
 one for each commit. A job decides unless it may fail, and a pipeline that failed
-without a failed job, as by its configuration, is a failure of its own. No job is
-run again.
+without a failed job, as by its configuration, is a failure of its own. Another
+provider's status counts as that of its pipeline. A scheduled pipeline counts only where the
+commit has no other. No job is run again.
 
 - Larch writes these into the project: the ref `refs/larch-repair/v1`, which
   GitLab's pages don't show, the issues named above, and the repair's branch and
@@ -1167,7 +1168,8 @@ run again.
 - Where the project or the login doesn't allow that push, nobody claims the
   repair and no merge waits. `/implement-epic` says so once.
 - `larch red-main land` merges by the project's own method, and only a merge
-  request that GitLab calls mergeable and that owes no approval. A head without a
+  request that GitLab calls mergeable and that owes no approval. It merges
+  nothing while an approval rule of the project is lifted. A head without a
   pipeline waits for one.
 - No test of larch reaches a real GitLab. The tests use a stand-in for its API and
   the installed Git with a local repository. That GitLab takes a push to this ref
@@ -1176,7 +1178,7 @@ run again.
 The ref is removed when nobody repairs and every repair is proven or given up.
 To take a claim away by hand, or before larch is no longer used in a repository,
 delete it with `git push origin :refs/larch-repair/v1`. The next session starts
-again from GitHub's runs.
+again from the forge's runs.
 
 ### Validation receipts
 

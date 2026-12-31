@@ -4,7 +4,7 @@
 use super::{SCAN, Workflow};
 use crate::implement_epic::{
     ci::{Check, CheckState, Conclusion, NO_RUNNER, Optional, Producer, missing_check},
-    forge::{Commit, DefaultCi, Failure, RunForge},
+    forge::{Commit, DefaultCi, Failure, RunForge, RunFuture},
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -75,9 +75,13 @@ fn name_of_run(workflow: &str) -> String {
     format!("{NAMED}run of {workflow}")
 }
 
-/// Whether a job failed that its run passed without.
+/// Whether a job has ended that its run passes without, whatever its result.
 fn is_waived(check: &Check) -> bool {
-    check.failed() && check.optional != Optional::No && !check.required
+    let has_result = matches!(
+        check.state,
+        CheckState::Done(Conclusion::Success | Conclusion::Neutral)
+    );
+    (has_result || check.failed()) && check.optional != Optional::No && !check.required
 }
 
 /// Whether the check passed. `None` for one that says nothing of its commit: it
@@ -221,7 +225,6 @@ fn pipeline_of(read: &DefaultCi) -> Option<Check> {
     Some(Check {
         workflow: "pipeline".to_owned(),
         state: CheckState::Done(conclusion),
-        completed: read.checks.iter().filter_map(|own| own.completed).max(),
         url: read.url.clone(),
         producer: Producer::Run,
         ..missing_check("run".to_owned())
@@ -229,28 +232,32 @@ fn pipeline_of(read: &DefaultCi) -> Option<Check> {
 }
 
 /// Read `branch`, the default one of `project`, by the checks of its newest
-/// commits, without those of the workflow `beside`, which is judged by its runs.
+/// commits, without those of the workflow `beside`, which is judged by its runs. `ci_at`
+/// gives the CI of a commit on a branch.
 ///
 /// # Errors
 /// When the forge can't be asked.
-pub async fn read(
+pub async fn read<'a>(
     forge: &dyn RunForge,
     project: &str,
     branch: &str,
     beside: Option<&str>,
+    ci_at: impl Fn(String, String) -> RunFuture<'a, Option<DefaultCi>>,
 ) -> Result<BranchState, Failure> {
     let mut commits: Vec<(String, Vec<Check>)> = Vec::new();
     let mut names_required = Some(false);
     let mut next = Some(branch.to_owned());
     while let Some(at) = next.filter(|_| commits.len() < MOST_COMMITS) {
         let Commit { id, parents } = forge.commit(project, &at).await?;
-        let read = forge.default_ci(project, &id, branch, None).await?;
+        let read = ci_at(id.clone(), branch.to_owned()).await?;
         let read = read.unwrap_or_default();
         let whole = pipeline_of(&read);
+        let is_pipeline = !read.status.is_empty();
         let DefaultCi {
             mut checks,
             requires,
             undecided,
+            ended,
             ..
         } = read;
         checks.extend(whole);
@@ -264,6 +271,11 @@ pub async fn read(
         for check in &mut checks {
             if undecided.contains(&check.job) {
                 check.state = CheckState::Running;
+            }
+            check.completed = check.completed.or(check.started).or(ended);
+            // A job of GitLab says itself that it may fail.
+            if is_pipeline && !check.required {
+                check.optional = Optional::Ordinary;
             }
         }
         commits.push((id, checks));

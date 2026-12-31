@@ -367,7 +367,13 @@ impl RepairForge for GitHubRepair<'_> {
     fn checks<'a>(&'a self, beside: Option<&'a str>) -> RunFuture<'a, BranchState> {
         Box::pin(async move {
             let (_, branch) = self.default_branch().await?;
-            checks::read(self.forge, self.project, &branch, beside).await
+            let ci_at = |commit: String, branch: String| -> RunFuture<'a, _> {
+                Box::pin(async move {
+                    let project = self.project;
+                    self.forge.default_ci(project, &commit, &branch, None).await
+                })
+            };
+            checks::read(self.forge, self.project, &branch, beside, ci_at).await
         })
     }
 

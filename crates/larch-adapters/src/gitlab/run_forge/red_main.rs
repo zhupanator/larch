@@ -210,7 +210,13 @@ impl RepairForge for GitLabRepair<'_> {
     fn checks<'a>(&'a self, beside: Option<&'a str>) -> RunFuture<'a, BranchState> {
         Box::pin(async move {
             let place = self.place().await?;
-            checks::read(self.forge, self.project, &place.1, beside).await
+            let ci_at = |commit: String, branch: String| -> RunFuture<'a, _> {
+                Box::pin(async move {
+                    let at = (self.project, &*commit, &*branch);
+                    self.forge.default_run(at, None, true, true).await
+                })
+            };
+            checks::read(self.forge, self.project, &place.1, beside, ci_at).await
         })
     }
 
@@ -292,7 +298,17 @@ impl LandForge for GitLabRepair<'_> {
             if change.state != ChangeState::Open || change.base != default_branch {
                 return Ok(Merge::Asked);
             }
-            if self.run_forge().approval_owed(&name).await? {
+            // GitLab counts no approval as owed while a rule is lifted, so none may
+            // be when that is read.
+            let settings = self.forge.value(&["projects", self.project]).await?;
+            let is_lifted = || self.forge.live_lift(Some(&settings)).is_some();
+            let was_lifted = is_lifted();
+            let is_owed = self.run_forge().approval_owed(&name).await?;
+            if was_lifted || is_lifted() {
+                let why = "an approval rule of the project is lifted";
+                return Ok(Merge::Refused(why.to_owned()));
+            }
+            if is_owed {
                 return Ok(Merge::Refused("a review is required".to_owned()));
             }
             if change.mergeable != Mergeability::Clean {
@@ -313,6 +329,7 @@ mod tests {
     use super::*;
     use larch_core::{
         gitlab::GitLabLifecycleConfig,
+        implement_epic::lift::live::LiftWatch,
         red_main::{
             claim::{Me, Skill, short_hash},
             enter::{Entry, enter, red_run},
@@ -377,7 +394,7 @@ mod tests {
         let pipeline = |number: usize| {
             of(number).map(|(status, _)| {
                 json!({"id": number, "sha": sha(number), "ref": "main", "status": status,
-                    "source": "push", "tag": false})
+                    "source": "push", "tag": false, "finished_at": "2026-01-02T00:01:00Z"})
             })
         };
         let parts: Vec<_> = rest.split('/').skip(1).collect();
@@ -404,6 +421,8 @@ mod tests {
                 id.and_then(of).map(|(_, jobs)| jobs.clone())
             }
             ["pipelines", _, "bridges"] => Some(json!([])),
+            // A log that can't be read hides no failure.
+            ["jobs", "12", "trace"] => return json_answer(502, &json!({})),
             ["jobs", _, "trace"] => {
                 let trace = "test x::one ... FAILED\n".to_owned();
                 let answer = HttpResponseBuilder::new(200).body(trace);
@@ -425,6 +444,13 @@ mod tests {
                 let at = iid.parse::<usize>().ok();
                 at.and_then(|at| project.issues.get(at - 1)).cloned()
             }
+            ["merge_requests", "5"] => Some(json!({"id": 1005, "iid": 5, "project_id": 42,
+                "title": "T", "state": "opened", "source_branch": "b", "target_branch": "main",
+                "sha": sha(9), "detailed_merge_status": "mergeable", "web_url": "u"})),
+            ["repository", "merge_base"] => Some(json!({"id": sha(1)})),
+            ["repository", "branches", "main"] => Some(json!({"name": "main",
+                "commit": {"id": sha(1)}})),
+            ["merge_requests", "5", "approvals"] => Some(json!({"approvals_left": 0})),
             ["members", "all", "7"] => {
                 Some(json!({"id": 7, "access_level": 40, "state": "active"}))
             }
@@ -463,6 +489,15 @@ mod tests {
             let entered = enter(repair, &me, &|_| false, &mut BTreeSet::new()).await;
             entered.expect("an answer").entry
         };
+        let failed = || async move {
+            let state = repair.checks(None).await.expect("a state");
+            let BranchState::Known(verdict) = state else {
+                panic!("{state:?}")
+            };
+            let failed = verdict.failed.into_iter();
+            let names: Vec<_> = failed.map(|own| own.name).collect();
+            (names, verdict.ended)
+        };
         let push = |status, jobs| {
             let mut project = project.lock().expect("project");
             project.commits.insert(0, (status, jobs));
@@ -487,7 +522,41 @@ mod tests {
         let issues = project.lock().expect("project").issues.clone();
         assert_eq!(issues.len(), 1);
         assert!(issues[0].to_string().contains("x::one"));
+        // The same job may fail from now on, and the pipeline fails by itself.
+        push("failed", json!([job("test", "failed", true)]));
+        assert_eq!(failed().await, (vec!["run".to_owned()], 1_767_312_060));
+        // The log of a required job can't be read.
+        let mut unread = job("build", "failed", false);
+        unread["id"] = json!(12);
+        push("failed", json!([unread]));
+        assert_eq!(failed().await.0, ["build"]);
         let url = format!("{}/g/p.git", stub.base_url());
         assert!((STORE.read)(&url).expect("a read").is_some());
+    }
+
+    #[tokio::test]
+    async fn a_repair_merges_under_no_lift_of_another_change() {
+        let project = Mutex::new(Project::default());
+        let stub = IssueServiceStub::start_with_handler(move |request| {
+            assert_eq!(request.method.as_str(), "GET", "{}", request.path);
+            answer(&mut project.lock().expect("project"), request)
+        })
+        .expect("GitLab stub");
+        let client = stub_client(stub.base_url()).await;
+        let stop = crate::runtime::Cancellation::new();
+        // A state that can't be read proves no approval rule restored.
+        let folder = tempfile::tempdir().expect("a folder");
+        let dir = folder.path().join("file");
+        std::fs::write(&dir, "").expect("a file");
+        let watch = LiftWatch {
+            dir,
+            holds: |_| false,
+        };
+        let forge = GitLabRunForge::new(&client, GitLabLifecycleConfig::default(), &stop)
+            .with_lift_watch(watch);
+        let repair = GitLabRepair::new(&forge, "g/p", STORE);
+        let merge = repair.merge(5, &sha(9)).await.expect("an answer");
+        let why = "an approval rule of the project is lifted";
+        assert_eq!(merge, Merge::Refused(why.to_owned()));
     }
 }

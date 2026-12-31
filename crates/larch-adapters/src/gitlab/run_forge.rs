@@ -1188,13 +1188,14 @@ impl<'a> GitLabRunForge<'a> {
         project: &GitLabProjectPath,
         sha: &str,
         branch: &str,
+        scheduled_last: bool,
     ) -> Result<Option<GitLabPipeline>, Failure> {
         let listed = self
             .client
             .pipelines_for_sha_on_ref(project, sha, branch, self.cancellation)
             .await
             .map_err(|error| failure(&error))?;
-        for id in default_branch_candidates(&listed, branch) {
+        for id in default_branch_candidates(&listed, branch, scheduled_last) {
             let pipeline = self
                 .client
                 .pipeline(project, id, self.cancellation)
@@ -2826,7 +2827,7 @@ impl GitLabRunForge<'_> {
         branch: &str,
         pipeline: Option<&str>,
     ) -> Result<Option<DefaultCi>, Failure> {
-        self.default_run((project_path, commit, branch), pipeline, false)
+        self.default_run((project_path, commit, branch), pipeline, false, false)
             .await
     }
 
@@ -2836,7 +2837,7 @@ impl GitLabRunForge<'_> {
         commit: &str,
         branch: &str,
     ) -> Result<Option<DefaultCi>, Failure> {
-        self.default_run((project_path, commit, branch), None, true)
+        self.default_run((project_path, commit, branch), None, true, false)
             .await
     }
 
@@ -2845,6 +2846,7 @@ impl GitLabRunForge<'_> {
         (project_path, commit, branch): (&str, &str, &str),
         pipeline: Option<&str>,
         lenient: bool,
+        scheduled_last: bool,
     ) -> Result<Option<DefaultCi>, Failure> {
         let project = project(project_path)?;
         let chosen = match pipeline {
@@ -2859,7 +2861,7 @@ impl GitLabRunForge<'_> {
                     .map_err(|error| failure(&error))?,
             ),
             None => {
-                self.default_branch_pipeline(&project, commit, branch)
+                self.default_branch_pipeline(&project, commit, branch, scheduled_last)
                     .await?
             }
         };
@@ -2873,6 +2875,7 @@ impl GitLabRunForge<'_> {
             pipeline: pipeline.id.to_string(),
             status: pipeline.status.as_wire().to_owned(),
             url: self.pipeline_url(&project, &pipeline),
+            ended: pipeline.finished_at.as_deref().and_then(parse_utc),
             checks,
             retries,
             // A job says itself whether it may fail.

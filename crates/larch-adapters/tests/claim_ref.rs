@@ -3,7 +3,7 @@
 
 use larch_adapters::gitlab::claim_ref::CLAIMS;
 use larch_core::red_main::claim::{CLAIM_REF, ClaimWrite};
-use std::{path::Path, process::Command};
+use std::{path::Path, process::Command, thread};
 
 fn installed_git(folder: &Path, arguments: &[&str]) -> String {
     let mut git = Command::new("git");
@@ -41,6 +41,33 @@ fn of_two_writers_one_wins_and_the_record_goes() {
     assert_eq!(write(Some(&second.commit), None), Ok(ClaimWrite::Gone));
     assert_eq!(read(), None);
     assert_eq!(installed_git(root.path(), &["for-each-ref", CLAIM_REF]), "");
+}
+
+#[test]
+fn of_writers_at_the_same_moment_one_wins() {
+    let (root, url) = project();
+    let write = |before: Option<&str>, after: &str| (CLAIMS.write)(&url, before, Some(after));
+    let mut before = None;
+    for round in 0..3 {
+        let old = before.as_deref();
+        let texts: Vec<_> = (0..4).map(|own| format!("{round} of {own}")).collect();
+        let ends: Vec<_> = thread::scope(|scope| {
+            let write = &write;
+            let mut all = Vec::new();
+            for text in &texts {
+                all.push(scope.spawn(move || write(old, text)));
+            }
+            all.into_iter().map(|one| one.join().expect("a writer")).collect()
+        });
+        let won: Vec<_> = (0..4).filter(|own| ends[*own] == Ok(ClaimWrite::Written)).collect();
+        assert_eq!(won.len(), 1, "{ends:?}");
+        let now = (CLAIMS.read)(&url).expect("a read").expect("a record");
+        assert_eq!(now.text.trim_end(), texts[won[0]]);
+        before = Some(now.commit);
+    }
+    // And no other ref was made.
+    let refs = installed_git(root.path(), &["for-each-ref", "--format=%(refname)"]);
+    assert_eq!(refs.trim_end(), CLAIM_REF);
 }
 
 #[test]

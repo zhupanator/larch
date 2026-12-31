@@ -1043,6 +1043,8 @@ pub struct DefaultCi {
     pub pipeline: String,
     /// The pipeline's own status, such as `failed` (GitLab); empty on GitHub.
     pub status: String,
+    /// When the pipeline ended (GitLab), in seconds since 1970.
+    pub ended: Option<i64>,
     /// The pipeline's page (GitLab); empty on GitHub.
     pub url: String,
     /// Its jobs and statuses, each failed job's `infra` set only when the
@@ -1537,7 +1539,7 @@ pub trait RunForge: Send + Sync {
         since: i64,
     ) -> RunFuture<'a, bool>;
     /// The run or the commit by which `project`'s default branch is red and holds
-    /// a merge, as [`crate::red_main`] reads it; none on GitLab.
+    /// a merge, as [`crate::red_main`] reads it.
     fn red_main<'a>(&'a self, project: &'a str) -> RunFuture<'a, Option<String>>;
     /// Bring the base in. On GitHub this merges the base in. On GitLab it uses
     /// the rebase API only when `may_rebase` (no kept commits) and

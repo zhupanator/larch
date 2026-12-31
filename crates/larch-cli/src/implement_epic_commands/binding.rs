@@ -251,7 +251,7 @@ pub fn with_github_forge<T>(
 ///
 /// # Errors
 /// A malformed lift setting.
-pub(super) fn lift_watch() -> Result<LiftWatch, String> {
+pub fn lift_watch() -> Result<LiftWatch, String> {
     Ok(LiftWatch {
         dir: lift_settings(|name| env::var(name).ok())?.state_dir,
         holds: larch_adapters::lift_holder,

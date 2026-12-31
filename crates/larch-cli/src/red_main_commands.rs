@@ -7,7 +7,7 @@ use crate::{
     blocker_commands::resolve_repo_for,
     github_service::{ServiceFailure, with_github_service_policy},
     gitlab_service::{current_gitlab_origin, with_gitlab_client},
-    implement_epic_commands::bindings::larch_state_dir,
+    implement_epic_commands::{binding::lift_watch, bindings::larch_state_dir},
 };
 use clap::{Args, Subcommand, ValueEnum};
 use larch_adapters::{
@@ -268,8 +268,10 @@ impl Place {
     ) -> Result<T, String> {
         let project = &self.project;
         let done = if let Some(origin) = &self.gitlab {
+            let watch = lift_watch()?;
             with_gitlab_client(origin, async |client, stop| {
-                let forge = GitLabRunForge::new(client, GitLabLifecycleConfig::default(), stop);
+                let forge = GitLabRunForge::new(client, GitLabLifecycleConfig::default(), stop)
+                    .with_lift_watch(watch);
                 let repair = GitLabRepair::new(&forge, project, CLAIMS);
                 work(&repair).await.map_err(|error| error.detail)
             })

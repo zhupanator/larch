@@ -1172,6 +1172,34 @@ pub enum Gate {
     Absent(Unshown),
 }
 
+/// What became of one step of a job that ended.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum StepEnd {
+    Passed,
+    /// It failed, or the job was stopped in it.
+    Failed,
+    /// It stood behind a failure, or behind the job's stop.
+    NotRun,
+    /// Skipped with nothing failed before it, so by its own condition.
+    NotDue,
+}
+
+/// One step of a job.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct JobStep {
+    pub name: String,
+    pub end: StepEnd,
+}
+
+/// The checks of the pipeline below one bridge.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct BelowBridge {
+    /// The bridge's id, as its own check has it.
+    pub bridge: String,
+    /// `None` for a pipeline of another project, whose evidence stays there.
+    pub checks: Option<Vec<Check>>,
+}
+
 /// What a request to start a change's CI did (protocol 2).
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum StartResult {
@@ -1435,6 +1463,28 @@ pub trait RunForge: Send + Sync {
         project: &'a str,
         job: &'a str,
     ) -> RunFuture<'a, Option<String>>;
+    /// The whole log of a job, as the forge has it: untrusted text that may
+    /// hold secrets. `None` when the forge refuses it (not found, gone, or
+    /// forbidden).
+    fn job_log<'a>(&'a self, project: &'a str, job: &'a str) -> RunFuture<'a, Option<String>>;
+    /// The steps of a job that ended, in their order. Empty where the forge has
+    /// none: `GitLab` runs one script.
+    fn job_steps<'a>(&'a self, project: &'a str, job: &'a str) -> RunFuture<'a, Vec<JobStep>>;
+    /// The checks of the pipelines below the one at `url`, which `project` runs:
+    /// those that a bridge waits for, or took a failure from (`GitLab`).
+    fn checks_below<'a>(
+        &'a self,
+        project: &'a str,
+        url: &'a str,
+    ) -> RunFuture<'a, Vec<BelowBridge>>;
+    /// [`Self::default_ci`] for a list of every fault: a failed job whose log
+    /// can't be read is there with no reason, and doesn't cost the others.
+    fn red_default_ci<'a>(
+        &'a self,
+        project: &'a str,
+        commit: &'a str,
+        branch: &'a str,
+    ) -> RunFuture<'a, Option<DefaultCi>>;
     /// The CI that gates `head` of `change` (protocol 2): on GitLab the
     /// merge request's head pipeline, merged-results ones included, with its
     /// bridges and its own state; on
@@ -1788,6 +1838,22 @@ macro_rules! impl_run_forge {
 
             fn checkout_error<'a>(&'a self, project: &'a str, job: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, Option<String>> {
                 Box::pin(self.checkout_error(project, job))
+            }
+
+            fn job_log<'a>(&'a self, project: &'a str, job: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, Option<String>> {
+                Box::pin(self.job_log(project, job))
+            }
+
+            fn job_steps<'a>(&'a self, project: &'a str, job: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, Vec<$crate::implement_epic::forge::JobStep>> {
+                Box::pin(self.job_steps(project, job))
+            }
+
+            fn checks_below<'a>(&'a self, project: &'a str, url: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, Vec<$crate::implement_epic::forge::BelowBridge>> {
+                Box::pin(self.checks_below(project, url))
+            }
+
+            fn red_default_ci<'a>(&'a self, project: &'a str, commit: &'a str, branch: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, Option<$crate::implement_epic::forge::DefaultCi>> {
+                Box::pin(self.red_default_ci(project, commit, branch))
             }
 
             fn gating_ci<'a>(&'a self, change: &'a str, head: &'a str) -> $crate::implement_epic::forge::RunFuture<'a, $crate::implement_epic::forge::Gate> {

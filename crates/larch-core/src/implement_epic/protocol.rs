@@ -116,6 +116,15 @@ pub const fn needs_first_checkpoint(protocol: u8) -> bool {
     since_three(protocol)
 }
 
+/// Whether a red CI run reaches the owner whole (#10500).
+///
+/// That is every failed job with each fault that its log shows, and what was not
+/// checked yet. No push repairs it while a job may still fail.
+#[must_use]
+pub const fn reads_every_fault(protocol: u8) -> bool {
+    since_three(protocol)
+}
+
 /// Whether a reviewer has an id of its own, apart from the CLI it runs on, and
 /// the panel and its prices come from the tables of [`crate::review_engine::panel`].
 #[must_use]

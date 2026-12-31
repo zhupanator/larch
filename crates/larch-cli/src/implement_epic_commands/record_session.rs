@@ -259,17 +259,19 @@ fn patch_of(
 }
 
 /// The loop directories that this machine's records name for the session `key`
-/// of `epic`: its binding's, and each whose ledger holds the session.
+/// of `epic`: its binding's or, without one, each whose ledger holds the
+/// session. The same reference on another host is another epic, whose damaged
+/// ledger says nothing of a session that is bound.
 ///
 /// # Errors
 /// Fails on a record that can't be read.
 fn loops_of(epic: &str, key: &str) -> Result<Vec<PathBuf>, String> {
-    let mut dirs: Vec<PathBuf> = read_binding(key, epic)?
-        .map(|binding| PathBuf::from(binding.loop_dir))
-        .into_iter()
-        .collect();
+    if let Some(binding) = read_binding(key, epic)? {
+        return Ok(vec![PathBuf::from(binding.loop_dir)]);
+    }
+    let mut dirs = Vec::new();
     for dir in loop_dirs(epic)? {
-        if !dirs.contains(&dir) && ledger(&dir)?.iter().any(|row| row.id == key) {
+        if ledger(&dir)?.iter().any(|row| row.id == key) {
             dirs.push(dir);
         }
     }
@@ -284,7 +286,7 @@ fn loops_of(epic: &str, key: &str) -> Result<Vec<PathBuf>, String> {
 /// Refuses two that differ, a loop directory that is there and has lost its
 /// pin, and a session whose protocol nothing names, as when its loop directory
 /// was cleaned away before the epic had a state.
-fn protocol_of(epic: &str, key: &str, state: Option<u8>) -> Result<u8, String> {
+pub fn protocol_of(epic: &str, key: &str, state: Option<u8>) -> Result<u8, String> {
     let mut records = vec![("the epic's state block".to_owned(), state)];
     for dir in loops_of(epic, key)? {
         match fs::symlink_metadata(&dir) {

@@ -1121,6 +1121,8 @@ reader may treat it as such.
   Never run `make validate` on code from a fork.
 - `make push-check` closes its linters and its policy scan off in the same way. The
   scan may start a larch that a validation of another clone on the same Mac has built.
+  It works on a checkout of the pushed commit in `~/.cache/larch-validate/trees`, a repository
+  without the clone's settings and hooks.
   Its Clippy, build and tests run the clone's own code like a `cargo test` of the
   developer, outside of the sandbox and without the variables with logins.
 - To start the test programs itself, the worker has Cargo list them with their

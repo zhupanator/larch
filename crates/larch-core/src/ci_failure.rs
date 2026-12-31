@@ -884,16 +884,3 @@ mod tests {
         assert_eq!(main_health_wait_step(&MainHealthStatus::error("offline"), "abc", 0, 600, 10), MainHealthWaitStep::Ready(MainHealthStatus::error("offline")));
     }
 }
-
-/// probe
-pub fn probe_of_ci() -> u8 {
-    let unused = 1;
-    2
-}
-#[cfg(test)]
-mod probe {
-    #[test]
-    fn probe_fails() {
-        assert_eq!(super::probe_of_ci(), 3);
-    }
-}

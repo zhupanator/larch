@@ -7,7 +7,7 @@
 
 use super::{
     forge::Issue,
-    grand_review::{Finding, Findings, Reference, Repair},
+    grand_review::{Finding, Findings, Reference, Repair, repaired_in},
     lift::{note_parts, with_note},
     sorting::record::{fit_in, is_private},
     table::{StateTable, Step, StepState, project_of},
@@ -170,7 +170,7 @@ impl Waits {
 pub enum Left<'a> {
     /// To be grouped.
     Group(Reference, &'a Finding),
-    /// The same defect was found before in this cycle, and this step repairs it.
+    /// The same defect was found before, and this step of the same cycle repairs it.
     Again(Reference, &'a Finding, String),
     /// No repair is possible: it stays open.
     Open(Reference),
@@ -178,6 +178,23 @@ pub enum Left<'a> {
     Untold(Reference),
     /// The operator moved the child that repairs it out of the epic.
     Moved(Reference),
+}
+
+/// The defects, each with its project, whose child the operator moved out of the
+/// epic. They are no longer the epic's, also when a later round finds them again.
+pub(super) fn moved_defects<'a>(
+    all: &'a [Findings],
+    moved: &BTreeSet<Reference>,
+) -> BTreeSet<(&'a str, &'a ItemId)> {
+    let mut gone = BTreeSet::new();
+    for record in all {
+        for finding in &record.findings {
+            if moved.contains(&record.reference(finding.number)) {
+                gone.insert((record.project.as_str(), finding.known_as()));
+            }
+        }
+    }
+    gone
 }
 
 /// What of the findings at `place` no step of `table` repairs yet. `all` are the
@@ -197,8 +214,9 @@ pub fn left<'a>(
                 .map(|it| (it, step.name.as_str())),
         );
     }
-    // A cycle's rounds read the same frozen code.
-    let cycle = |it: &&Findings| it.place.same_unit(place);
+    // A cycle's rounds read the same frozen code, which lacks the repairs of what
+    // the check before it left.
+    let cycle = |it: &&Findings| repaired_in(&it.place) == repaired_in(place);
     let mut before: BTreeMap<(&str, &ItemId), &str> = BTreeMap::new();
     for record in all.iter().filter(cycle) {
         for finding in &record.findings {
@@ -208,17 +226,7 @@ pub fn left<'a>(
             }
         }
     }
-    let mut gone: BTreeSet<(&str, &ItemId)> = BTreeSet::new();
-    for record in all.iter().filter(cycle) {
-        for finding in &record.findings {
-            if moved.contains(&record.reference(finding.number)) {
-                gone.insert((
-                    &record.project,
-                    finding.first.as_ref().unwrap_or(&finding.defect),
-                ));
-            }
-        }
-    }
+    let gone = moved_defects(all, moved);
     let mut found = Vec::new();
     for record in all.iter().filter(|it| it.place == *place) {
         for finding in &record.findings {
@@ -230,7 +238,7 @@ pub fn left<'a>(
                 continue;
             }
             found.push(
-                if moved.contains(&reference) || gone.contains(&(&record.project, first)) {
+                if moved.contains(&reference) || gone.contains(&(record.project.as_str(), first)) {
                     Left::Moved(reference)
                 } else if open {
                     Left::Open(reference)

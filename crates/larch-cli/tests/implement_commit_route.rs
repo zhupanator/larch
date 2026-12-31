@@ -68,6 +68,7 @@ fn run(
         .args(["implement", verb])
         .args(arguments)
         .env("CLAUDE_PLUGIN_ROOT", &fixture.plugin_root)
+        .env("JAVA_HOME", "/made-up/java")
         .current_dir(&fixture.repo);
     if set_tmpdir {
         command.env("IMPLEMENT_TMPDIR", &fixture.tmpdir);
@@ -394,6 +395,40 @@ fn checks_commit_route_short_circuits_on_failed_checks() {
     assert_eq!(code, 0);
     assert_eq!(kv(&stdout, "NEXT_ACTION"), "checks-failed");
     assert!(stdout.contains("STATUS=fail"));
+}
+
+#[test]
+fn a_nested_larch_gets_the_settings_of_a_checks_tools() {
+    let stub = dispatch_stub(&[(
+        "checks run-relevant",
+        "    printf '%s' \"$JAVA_HOME\" > \"$IMPLEMENT_TMPDIR/java\"\n    exit 1",
+    )]);
+    let fixture = fixture(&stub);
+    let arguments = ["--checks-site", "step7", "--commit-site", "step7"];
+    run(&fixture, "checks-commit-route", &arguments, true);
+    let java = fs::read_to_string(fixture.tmpdir.join("java")).expect("the check ran");
+    assert_eq!(java, "/made-up/java");
+}
+
+#[test]
+fn checks_commit_route_leaves_the_check_for_later_on_request() {
+    let stub = dispatch_stub(&[
+        ("checks run-relevant", "    exit 1"),
+        (
+            "implement commit-route",
+            "    printf 'COMMIT_ROUTE_OUTCOME=continue\\n'\n    exit 0",
+        ),
+    ]);
+    let fixture = fixture(&stub);
+    let (code, stdout, stderr) = run(
+        &fixture,
+        "checks-commit-route",
+        &["--checks-site", "step6", "--commit-site", "step7", "--checks-later"],
+        true,
+    );
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(kv(&stdout, "NEXT_ACTION"), "continue");
+    assert!(!stdout.contains("STATUS=fail"), "{stdout}");
 }
 
 #[test]

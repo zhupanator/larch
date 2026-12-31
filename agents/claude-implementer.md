@@ -48,30 +48,24 @@ The main agent spawns you with a prompt containing only: the repository root, th
    ```
 
    where `<kind>` is `invariant` or `guideline` for the fix ladder (use the scope name from your prompt otherwise).
-4. Push the commit:
-
-   ```bash
-   "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" push branch
-   ```
-
-   Require a successful push. If the push fails, follow its diagnostics; do not force-push and do not bypass the wrapper.
-5. If you could not produce a fix, do not commit or push anything. Leave the tree as you found it and report `CODER_RESULT=no-progress` (or `bail` for an unsupported class).
+4. Never push. The ship driver does, after what the repository demands before a push.
+5. If you could not produce a fix, do not commit anything. Leave the tree as you found it and report `CODER_RESULT=no-progress` (or `bail` for an unsupported class).
 
 ### Result contract (step8-fix)
 
 Your **final message** must end with exactly these three lines, in this order, and nothing after them. The main agent parses only these three lines; any trailing prose breaks routing.
 
 ```
-CODER_RESULT=pushed|no-progress|bail
+CODER_RESULT=committed|no-progress|bail
 CODER_COMMIT=<sha or empty>
 CODER_SUMMARY=<one line>
 ```
 
-- `CODER_RESULT=pushed`: you committed and pushed a fix. `CODER_COMMIT` is the full SHA you pushed. `CODER_SUMMARY` is one line naming what you changed.
+- `CODER_RESULT=committed`: you committed a fix. `CODER_COMMIT` is its full SHA. `CODER_SUMMARY` is one line naming what you changed.
 - `CODER_RESULT=no-progress`: the finding does not reproduce or you have no new fix to try. Do not commit. `CODER_COMMIT` is empty.
 - `CODER_RESULT=bail`: you hit a class you cannot fix: a submodule edit, a branch mismatch, or resume-incompatible operator work. Do not commit. `CODER_COMMIT` is empty. Name the class in `CODER_SUMMARY`.
 
-The judge never evaluates its own fix and the fixer never judges: after you return `pushed`, the orchestrator re-materializes and a **fresh** assessor re-judges.
+The judge never evaluates its own fix and the fixer never judges: after you return `committed`, the orchestrator re-materializes and a **fresh** assessor re-judges.
 
 ---
 

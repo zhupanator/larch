@@ -43,6 +43,10 @@ use crate::{
     implement_preflight_commands::{GovernanceGateOutcome, parse_governance_gate_output},
     implement_scope_disposition_commands::{ship_pr_disposition, validate_ship_disposition},
     migration_governance_commands::lower_sha1,
+    ship_checks::{
+        Beside, Hold, QUICK, check_is_owed, demanded_checks, demanded_merge_checks,
+        has_demanded_list,
+    },
     ship_commands::validate_tmpdir,
 };
 
@@ -103,6 +107,14 @@ const RESUME_PHASE: &str = "ship-pr-rrr-phase14";
 const RESUME_CALLER: &str = "ship_pr_pre_push";
 /// `needs_user_reason` for the one governance refusal the run can repair mid-run.
 pub const GOVERNANCE_STALE_SCOPE_REASON: &str = "migration-governance-stale-plan-base-scope";
+/// `needs_user_reason` when the check beside CI found a fault or has no result.
+pub const CHECK_REASON: &str = "step6-check";
+/// `needs_user_reason` when the list of demanded checks is missing or doesn't hold.
+pub const DEMANDED_LIST_REASON: &str = "demanded-list";
+/// `needs_user_reason` when a check that is demanded before a push failed.
+pub const DEMANDED_FAILED_REASON: &str = "demanded-check-failed";
+/// The result of a Step 6 that may have run no check.
+const STEP6_RESULT: &str = "bgjob/implement-step6-checks.result.env";
 /// Ship-state keys carrying the last governance-gate evidence for route-exit.
 pub const GOVERNANCE_REASONS_KEY: &str = "GOVERNANCE_REASONS";
 pub const GOVERNANCE_RECEIPT_BASE_KEY: &str = "GOVERNANCE_RECEIPT_BASE_SHA";
@@ -268,6 +280,10 @@ fn run_fresh(context: &ShipPrContext, repo_root: &Path) -> Result<ShipResult, Dr
         .map_err(|error| DriverFailure::Result(internal(error)))?;
     let assessments = assessment_gate(context, repo_root)?;
     if context.repo_unavailable {
+        // Nothing is pushed, so the check runs beside nothing.
+        if check_is_owed(&context.tmpdir) {
+            return Err(recheck(context, "the check of the review's changes is due"));
+        }
         patch_done(context).map_err(|error| DriverFailure::Result(internal(error)))?;
         return Ok(ShipResult {
             detail: "local-only".to_owned(),
@@ -316,6 +332,7 @@ fn run_fresh(context: &ShipPrContext, repo_root: &Path) -> Result<ShipResult, Dr
         ..ShipResult::default()
     };
     if phase == "done" {
+        end_beside(context, repo_root)?;
         Ok(result)
     } else {
         run_merge_loop(context, repo_root, number, result.pr_url)
@@ -410,10 +427,8 @@ fn run_resume(
     }
     if safe_regular(&phase14) {
         rebase_for_merge(context, repo_root, number, context.resume.rebase_count)?;
-        fs::remove_file(&phase14).map_err(|error| {
-            DriverFailure::Result(internal(format!("cannot clear phase14 flag: {error}")))
-        })?;
     } else {
+        push_repairs(context, repo_root)?;
         reconcile_open_pull_request(context, repo_root, number)?;
     }
     if !context.merge
@@ -422,6 +437,7 @@ fn run_resume(
         || context.repo_unavailable
         || pull_request.draft()
     {
+        end_beside(context, repo_root)?;
         patch_done(context).map_err(|error| DriverFailure::Result(internal(error)))?;
         return Ok(ShipResult {
             pr_number: result_number(number)?,
@@ -443,6 +459,13 @@ fn run_merge_loop(
     let mut iteration = state_counter(context, "ITERATION", context.resume.iteration);
     let mut rebase_count = state_counter(context, "REBASE_COUNT", context.resume.rebase_count);
     let fix_attempts = state_counter(context, "FIX_ATTEMPTS", context.resume.fix_attempts);
+    // Whether what is due only before the merge has passed on this commit.
+    let mut is_checked = false;
+    let mut beside = Beside::start(&context.tmpdir, repo_root);
+    // Repaired and pushed at once, such a fault costs only the young CI run.
+    if let Some(fault) = beside.as_mut().and_then(|check| check.fault_within(QUICK)) {
+        return Err(recheck(context, fault));
+    }
     loop {
         if iteration > MERGE_LOOP_LIMIT {
             return Err(DriverFailure::Result(stalled(
@@ -464,7 +487,19 @@ fn run_merge_loop(
         if let Some(unread) = fields.get("CI_NOT_READ") {
             eprintln!("ship pr: {}", safe_detail(unread));
         }
-        match required_field(&fields, "ACTION")? {
+        let action = required_field(&fields, "ACTION")?;
+        if let Some(check) = beside.as_mut() {
+            let fault = match action {
+                "already_merged" | "evaluate_failure" => None,
+                // Nothing merges, and no run without CI ends, before the check has.
+                "merge" | "bail" => check.fault(),
+                _ => check.fault_within(Duration::ZERO),
+            };
+            if let Some(fault) = fault {
+                return Err(recheck(context, fault));
+            }
+        }
+        match action {
             "already_merged" => {
                 let pull_request = read_pull_request(context, number)?;
                 if !pull_request.merged() {
@@ -476,14 +511,20 @@ fn run_merge_loop(
             }
             "rebase" | "rebase_then_evaluate" => {
                 rebase_for_merge(context, repo_root, number, rebase_count)?;
+                is_checked = false;
                 rebase_count = rebase_count.saturating_add(1);
                 iteration = iteration.saturating_add(1);
             }
             "wait" => iteration = iteration.saturating_add(1),
             "evaluate_failure" => {
-                return ci_failure(context, number, url, &fields);
+                let fault = (beside.as_mut()).and_then(|check| check.fault_within(Duration::ZERO));
+                return ci_failure(context, number, url, &fields, fault);
             }
             "merge" => {
+                if !std::mem::replace(&mut is_checked, true) {
+                    demanded_merge_checks(&context.tmpdir, repo_root)
+                        .map_err(|hold| held(context, hold))?;
+                }
                 if let Some(result) = main_health_gate(context, None, false)? {
                     return Err(DriverFailure::Result(Box::new(result)));
                 }
@@ -513,6 +554,7 @@ fn run_merge_loop(
                     }
                     MergeDisposition::Rebase => {
                         rebase_for_merge(context, repo_root, number, rebase_count)?;
+                        is_checked = false;
                         rebase_count = rebase_count.saturating_add(1);
                         iteration = iteration.saturating_add(1);
                     }
@@ -570,6 +612,10 @@ fn run_merge_loop(
                         &context.tmpdir,
                     )
                     .map_err(|error| DriverFailure::Result(internal(error.to_string())))?;
+                } else if reason == "no-ci-checks-observed" {
+                    // Without CI the driver goes no further, and a person merges.
+                    demanded_merge_checks(&context.tmpdir, repo_root)
+                        .map_err(|hold| held(context, hold))?;
                 }
                 if reason == "fix-attempts-exhausted" {
                     patch_needs_user(context, reason, reason, "ci-initial")?;
@@ -690,8 +736,21 @@ fn rebase_for_merge(
         .map_err(|error| DriverFailure::Result(internal(error)))?;
     refresh_run_log(context, false);
     prepare_branch(context, repo_root)?;
+    // A push that has to wait, or a break, leaves this for the next run.
+    let phase14 = context.tmpdir.join(PHASE14_FLAG);
+    if !safe_regular(&phase14) {
+        private_atomic_write(
+            &phase14,
+            "RESUME_PHASE=ship-pr-rrr-phase14\n",
+            &context.tmpdir,
+        )
+        .map_err(|error| DriverFailure::Result(internal(error.to_string())))?;
+    }
     push_branch(context, repo_root)?;
     reconcile_open_pull_request(context, repo_root, number)?;
+    fs::remove_file(&phase14).map_err(|error| {
+        DriverFailure::Result(internal(format!("cannot clear phase14 flag: {error}")))
+    })?;
     patch_state(
         context,
         &[
@@ -832,6 +891,7 @@ fn ci_failure(
     number: u64,
     url: String,
     fields: &BTreeMap<String, String>,
+    beside: Option<&str>,
 ) -> Result<ShipResult, DriverFailure> {
     let reason = "first-fixer-non-health";
     let field = |key: &str| fields.get(key).map_or_default(String::as_str);
@@ -879,6 +939,13 @@ fn ci_failure(
                 result.ci_errors_distill_class = class;
             }
         }
+    }
+    if let Some(fault) = beside {
+        evidence.extend([
+            "\nThe local check beside CI found this too. It ran in a fresh checkout, without the files that Git ignores: that one of them is missing there is no fault of the change.\n",
+            fault,
+        ]);
+        any = true;
     }
     if any {
         let path = context.tmpdir.join("ci-errors.md");
@@ -1798,10 +1865,115 @@ fn assessment_gate(
     Ok(notes)
 }
 
-fn push_branch(context: &ShipPrContext, repo_root: &Path) -> Result<(), DriverFailure> {
-    validate_checkout(context, repo_root).map_err(DriverFailure::Result)?;
-    let runtime = GitCommandRuntime::for_repository(repo_root)
-        .map_err(|error| DriverFailure::Result(internal(error)))?;
+/// Send the run to Step 6's check in the worktree, which is what decides, and
+/// whose repair the driver then pushes.
+fn recheck(context: &ShipPrContext, fault: &str) -> DriverFailure {
+    eprintln!("ship pr: the check beside CI: {}", safe_detail(fault));
+    // Its result may be of a run without the check.
+    let _ = fs::remove_file(context.tmpdir.join(STEP6_RESULT));
+    needs_user(
+        context,
+        CHECK_REASON,
+        "run Step 6 with --force-checks true, then relaunch Step 8",
+        "",
+    )
+}
+
+/// Wait for the check beside CI where the run ends without a merge.
+fn end_beside(context: &ShipPrContext, repo_root: &Path) -> Result<(), DriverFailure> {
+    let mut beside = Beside::start(&context.tmpdir, repo_root);
+    let fault = beside.as_mut().and_then(Beside::fault);
+    fault.map_or(Ok(()), |fault| Err(recheck(context, fault)))
+}
+
+fn needs_user(
+    context: &ShipPrContext,
+    reason: &str,
+    detail: &str,
+    evidence: &str,
+) -> DriverFailure {
+    if let Err(error) = patch_needs_user(context, reason, detail, reason) {
+        return error;
+    }
+    DriverFailure::Result(Box::new(ShipResult {
+        outcome: ShipOutcome::NeedsUserInput,
+        needs_user_reason: reason.to_owned(),
+        detail: detail.to_owned(),
+        ci_errors_file: evidence.to_owned(),
+        ..ShipResult::default()
+    }))
+}
+
+/// Run what the repository demands before a push.
+fn demanded_before_push(context: &ShipPrContext, repo_root: &Path) -> Result<(), DriverFailure> {
+    // A run whose pull request an older larch opened never got a list.
+    if !state_value(context, "PR_NUMBER").is_empty() && !has_demanded_list(&context.tmpdir) {
+        return Ok(());
+    }
+    demanded_checks(&context.tmpdir, repo_root).map_err(|hold| held(context, hold))
+}
+
+/// What a check that the repository demands leaves to do.
+fn held(context: &ShipPrContext, hold: Hold) -> DriverFailure {
+    match hold {
+        Hold::List(why) => needs_user(
+            context,
+            DEMANDED_LIST_REASON,
+            &safe_detail(&format!(
+                "{why}; follow skills/implement/references/demanded-checks.md, then relaunch Step 8"
+            )),
+            "",
+        ),
+        Hold::Failed { check, evidence } => needs_user(
+            context,
+            DEMANDED_FAILED_REASON,
+            &safe_detail(&format!("`{check}`, which the repository demands, failed")),
+            &evidence.display().to_string(),
+        ),
+        Hold::Untold(why) => DriverFailure::Result(stalled(why)),
+    }
+}
+
+/// Push the commits that a repair left on top of what was pushed.
+fn push_repairs(context: &ShipPrContext, repo_root: &Path) -> Result<(), DriverFailure> {
+    let failed = |error: String| DriverFailure::Result(stalled(error));
+    let runtime = GitCommandRuntime::for_repository(repo_root).map_err(failed)?;
+    let Some(pushed) = remote_head(context, &runtime)? else {
+        return Ok(());
+    };
+    let repository = GixRepository::open(repo_root).map_err(|error| failed(error.to_string()))?;
+    let head = repository
+        .resolve_revision(&Revision::new(b"HEAD"))
+        .map_err(|error| failed(error.to_string()))?;
+    // A commit that isn't here came from elsewhere, and nothing goes on top of it.
+    let is_ahead = pushed != head.to_hex()
+        && repository
+            .resolve_revision(&Revision::new(pushed.as_bytes()))
+            .and_then(|pushed| repository.is_ancestor(&pushed, &head))
+            .unwrap_or(false);
+    if !is_ahead {
+        return Ok(());
+    }
+    demanded_before_push(context, repo_root)?;
+    // Not by force: a commit that came from elsewhere stays.
+    let output = delegate_larch_with_options(
+        &["push".into(), "branch".into()],
+        &[early_tmpdir_environment(context)],
+        Duration::from_mins(15),
+    )
+    .map_err(failed)?;
+    if output.status().success() {
+        Ok(())
+    } else {
+        Err(failed("the push of the repairs failed".to_owned()))
+    }
+}
+
+/// The commit that the feature branch has on `origin`, if it is there.
+fn remote_head(
+    context: &ShipPrContext,
+    runtime: &GitCommandRuntime,
+) -> Result<Option<String>, DriverFailure> {
     let remote = GitRemote::new("origin")
         .map_err(|error| DriverFailure::Result(stalled(error.to_string())))?;
     let reference_text = format!("refs/heads/{}", context.branch);
@@ -1811,8 +1983,8 @@ fn push_branch(context: &ShipPrContext, repo_root: &Path) -> Result<(), DriverFa
         .runtime
         .block_on(runtime.git_cli().ls_remote(
             LsRemoteRequest {
-                remote: larch_adapters::GitLsRemoteTarget::Configured(remote.clone()),
-                patterns: vec![reference.clone()],
+                remote: larch_adapters::GitLsRemoteTarget::Configured(remote),
+                patterns: vec![reference],
                 heads: true,
                 exit_code: false,
             },
@@ -1821,15 +1993,27 @@ fn push_branch(context: &ShipPrContext, repo_root: &Path) -> Result<(), DriverFa
         .map_err(|_| DriverFailure::Result(stalled("remote branch probe failed")))?;
     let output = String::from_utf8_lossy(probe.output().stdout());
     let fields = output.split_whitespace().collect::<Vec<_>>();
-    let oid = match fields.as_slice() {
-        [] => None,
-        [oid, observed] if valid_oid(oid) && *observed == reference_text => Some((*oid).to_owned()),
-        _ => {
-            return Err(DriverFailure::Result(stalled(
-                "remote branch probe returned an invalid ref",
-            )));
+    match fields.as_slice() {
+        [] => Ok(None),
+        [oid, observed] if valid_oid(oid) && *observed == reference_text => {
+            Ok(Some((*oid).to_owned()))
         }
-    };
+        _ => Err(DriverFailure::Result(stalled(
+            "remote branch probe returned an invalid ref",
+        ))),
+    }
+}
+
+fn push_branch(context: &ShipPrContext, repo_root: &Path) -> Result<(), DriverFailure> {
+    validate_checkout(context, repo_root).map_err(DriverFailure::Result)?;
+    demanded_before_push(context, repo_root)?;
+    let runtime = GitCommandRuntime::for_repository(repo_root)
+        .map_err(|error| DriverFailure::Result(internal(error)))?;
+    let remote = GitRemote::new("origin")
+        .map_err(|error| DriverFailure::Result(stalled(error.to_string())))?;
+    let reference = GitRef::new(format!("refs/heads/{}", context.branch))
+        .map_err(|error| DriverFailure::Result(stalled(error.to_string())))?;
+    let oid = remote_head(context, &runtime)?;
     let force_with_lease = match oid {
         Some(oid) => Some(ForceWithLease::Expecting {
             reference,
@@ -2022,10 +2206,14 @@ mod tests {
     use crate::{
         github_service::with_test_github_service,
         implement_child_seam::{clear_hooks, install_larch},
+        ship_checks::{
+            owe_check,
+            tests::{commit, made_up, ran, value},
+        },
     };
     use larch_adapters::github::OctocrabGitHubService;
     use larch_core::{ProcessOutput, ProcessStatus};
-    use larch_test_support::{IssueServiceExchange, IssueServiceStub};
+    use larch_test_support::{IssueServiceExchange, IssueServiceStub, git};
     use serde_json::json;
     use std::sync::{Arc, Mutex};
     use tempfile::TempDir;
@@ -2309,7 +2497,7 @@ mod tests {
             fields.get("ACTION").map(String::as_str),
             Some("evaluate_failure")
         );
-        let failure = ci_failure(&context, 12, "url".to_owned(), &fields).expect("handoff");
+        let failure = ci_failure(&context, 12, "url".to_owned(), &fields, None).expect("handoff");
         assert_eq!(failure.failed_jobs_count, 3);
         assert_eq!(failure.failed_run_id, "123");
         let evidence = fs::read_to_string(&failure.ci_errors_file).expect("evidence");
@@ -2322,7 +2510,7 @@ mod tests {
         // A list that this wait didn't write is none of its own.
         unread.insert("FAILURES_FILE".to_owned(), String::new());
         unread.insert("FAILED_RUN_IDS".to_owned(), "456".to_owned());
-        let failure = ci_failure(&context, 12, "url".to_owned(), &unread).expect("handoff");
+        let failure = ci_failure(&context, 12, "url".to_owned(), &unread, None).expect("handoff");
         assert_eq!(failure.ci_errors_file, "");
         assert_eq!(failure.ci_errors_distill_class, "github-log-failure");
         assert!(failure.ledger_ready);
@@ -2355,6 +2543,196 @@ mod tests {
         .expect("failure result");
         assert_eq!(postmerge.needs_user_reason, "postmerge-main-ci-fail");
         assert_eq!(state_value(&context, "PHASE"), "emergency-repair");
+        clear_hooks();
+    }
+
+    const CI_FIELDS: &str = "CI_STATUS=x\nBEHIND_COUNT=0\nCONFLICTED=false\nFAILED_RUN_ID=\nBAIL_REASON=no-ci-checks-observed\nITERATION=0\nELAPSED=1\n";
+
+    /// The driver in a made-up repository whose `ci wait` answers `action`, and whose check
+    /// beside CI ends with `check`, after that answer if it `is_slow`. The end has the
+    /// commands that ran too, and whether the check is still owed.
+    fn beside_ci(action: &'static str, check: i32, is_slow: bool) -> (ShipResult, String, bool) {
+        run_beside_ci(action, check, is_slow, "")
+    }
+
+    /// The same with `merge_list` as the list of what is due before the merge.
+    fn run_beside_ci(
+        action: &'static str,
+        check: i32,
+        is_slow: bool,
+        merge_list: &str,
+    ) -> (ShipResult, String, bool) {
+        let (root, context) = fixture();
+        if !merge_list.is_empty() {
+            fs::write(context.tmpdir.join("demanded-merge.json"), merge_list).expect("list");
+        }
+        let repo = made_up(root.path(), None);
+        owe_check(&context.tmpdir).expect("owed");
+        fs::create_dir(context.tmpdir.join("bgjob")).expect("jobs");
+        fs::write(context.tmpdir.join(STEP6_RESULT), "").expect("result");
+        let asked = Arc::new(Mutex::new(String::new()));
+        let log = Arc::clone(&asked);
+        let (answered, answer) = std::sync::mpsc::channel();
+        let answer = Mutex::new(answer);
+        install_larch(move |arguments, _| {
+            let verb = arguments[1].to_string_lossy().into_owned();
+            log.lock().expect("log").extend([verb.as_str(), " "]);
+            Ok(match verb.as_str() {
+                "run-relevant" => {
+                    if is_slow {
+                        let answer = answer.lock().expect("answer");
+                        answer.recv_timeout(Duration::from_mins(1)).expect("CI");
+                    }
+                    output(check, "STATUS=fail a fault\n")
+                }
+                "run" => {
+                    ran(&value(arguments, "--tmpdir"), 2);
+                    output(2, "1 failed\n")
+                }
+                "wait" => {
+                    answered.send(()).expect("the check");
+                    output(0, &format!("ACTION={action}\n{CI_FIELDS}"))
+                }
+                _ => output(1, "MAIN_CI_STATUS=error\n"),
+            })
+        });
+        MAIN_HEADS.set(vec!['a']);
+        let end = run_merge_loop(&context, &repo, 12, "url".to_owned()).expect_err("no merge");
+        clear_hooks();
+        let end = *result(end);
+        assert_eq!(state_value(&context, "BAIL_REASON"), end.needs_user_reason);
+        let is_kept = context.tmpdir.join(STEP6_RESULT).exists();
+        assert_eq!(is_kept, end.needs_user_reason != CHECK_REASON);
+        let asked = asked.lock().expect("log").clone();
+        (end, asked, check_is_owed(&context.tmpdir))
+    }
+
+    #[test]
+    fn a_quick_fault_beside_ci_waits_for_no_ci() {
+        let (end, asked, is_owed) = beside_ci("merge", 1, false);
+        assert_eq!(end.needs_user_reason, CHECK_REASON);
+        assert_eq!(asked, "run-relevant ");
+        assert!(is_owed);
+    }
+
+    #[test]
+    fn nothing_merges_or_ends_before_the_check_beside_ci_has_passed() {
+        // A repository without CI ends with `bail`.
+        for action in ["merge", "bail"] {
+            let (end, asked, is_owed) = beside_ci(action, 1, true);
+            assert_eq!(end.needs_user_reason, CHECK_REASON);
+            assert_eq!(asked, "run-relevant wait ");
+            assert!(is_owed);
+        }
+        let (end, asked, is_owed) = beside_ci("merge", 0, false);
+        assert_eq!(end.needs_user_reason, "");
+        assert_eq!(asked, "run-relevant wait main-health ");
+        assert!(!is_owed);
+    }
+
+    #[test]
+    fn what_is_due_before_the_merge_runs_with_ci_and_without() {
+        for action in ["merge", "bail"] {
+            let list = r#"{"read": ["AGENTS.md"], "checks": [{"rule": "AGENTS.md:1", "words": ["make", "test"]}]}"#;
+            let (end, asked, _) = run_beside_ci(action, 0, false, list);
+            assert_eq!(end.needs_user_reason, DEMANDED_FAILED_REASON);
+            assert_eq!(asked, "run-relevant wait run ");
+        }
+    }
+
+    #[test]
+    fn a_red_ci_run_takes_the_fault_of_the_check_beside_it_along() {
+        let (_root, context) = fixture();
+        install_larch(|_, _| Ok(output(1, "")));
+        let fields = BTreeMap::from([("FAILED_RUN_IDS".to_owned(), "7".to_owned())]);
+        let end = ci_failure(
+            &context,
+            12,
+            "url".to_owned(),
+            &fields,
+            Some("code.py:1: bad\n"),
+        )
+        .expect("handoff");
+        let evidence = fs::read_to_string(end.ci_errors_file).expect("evidence");
+        assert!(
+            evidence.ends_with("no fault of the change.\ncode.py:1: bad\n"),
+            "{evidence}"
+        );
+        clear_hooks();
+    }
+
+    #[test]
+    fn a_failed_demanded_check_keeps_the_branch_at_home() {
+        let (root, context) = fixture();
+        let repo = made_up(root.path(), Some("Before each push run `make test`.\n"));
+        let on_origin = || {
+            let runtime = GitCommandRuntime::for_repository(&repo).expect("runtime");
+            remote_head(&context, &runtime).expect("remote")
+        };
+        let push = |code: i32| {
+            install_larch(move |arguments, _| {
+                assert_eq!(arguments[..2], ["checks", "run"]);
+                ran(&value(arguments, "--tmpdir"), code);
+                Ok(output(code, "1 failed\n"))
+            });
+            let end = push_branch(&context, &repo);
+            clear_hooks();
+            end
+        };
+        let unread = result(push(0).expect_err("no list"));
+        assert_eq!(unread.needs_user_reason, DEMANDED_LIST_REASON);
+        fs::write(
+            context.tmpdir.join("demanded.json"),
+            r#"{"read": ["AGENTS.md"], "checks": [{"rule": "AGENTS.md:1", "words": ["make", "test"]}]}"#,
+        )
+        .expect("list");
+        let failed = result(push(2).expect_err("the check failed"));
+        assert_eq!(failed.needs_user_reason, DEMANDED_FAILED_REASON);
+        assert_eq!(
+            fs::read_to_string(failed.ci_errors_file).expect("evidence"),
+            "1 failed\n"
+        );
+        assert_eq!(on_origin(), None);
+        push(0).expect("pushed");
+        let first = on_origin().expect("the branch");
+
+        // A repair goes on top, after the same check, and not by force.
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let log = Arc::clone(&asked);
+        install_larch(move |arguments, _| {
+            log.lock().expect("log").push(arguments[0].clone());
+            if arguments[0] == "checks" {
+                ran(&value(arguments, "--tmpdir"), 0);
+            }
+            Ok(output(0, ""))
+        });
+        push_repairs(&context, &repo).expect("nothing to push");
+        assert!(asked.lock().expect("log").is_empty());
+        commit(&repo, "three\n");
+        push_repairs(&context, &repo).expect("pushed");
+        assert_eq!(*asked.lock().expect("log"), ["checks", "push"]);
+        // Another's commit on the branch stays as it is.
+        git(&repo, &["push", "--quiet", "origin", "HEAD:feature/ship"]);
+        git(&repo, &["reset", "--quiet", "--hard", &first]);
+        push_repairs(&context, &repo).expect("nothing of ours");
+        assert_eq!(asked.lock().expect("log").len(), 2);
+        // A rebased branch whose check fails stays at home, and the next run starts there.
+        let there = on_origin();
+        commit(&repo, "rebased\n");
+        install_larch(|arguments, _| {
+            if arguments[0] == "checks" {
+                ran(&value(arguments, "--tmpdir"), 2);
+            }
+            Ok(output(2, "1 failed\n"))
+        });
+        let held = rebase_for_merge(&context, &repo, 12, 0).expect_err("the check failed");
+        assert_eq!(result(held).needs_user_reason, DEMANDED_FAILED_REASON);
+        assert_eq!(on_origin(), there);
+        assert!(safe_regular(&context.tmpdir.join(PHASE14_FLAG)));
+        // A run of an older larch, whose pull request is open, has no list.
+        fs::remove_file(context.tmpdir.join("demanded.json")).expect("no list");
+        patch_state(&context, &[("PR_NUMBER", "12".to_owned())]).expect("state");
+        demanded_before_push(&context, &repo).expect("as before");
         clear_hooks();
     }
 

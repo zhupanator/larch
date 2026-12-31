@@ -28,6 +28,7 @@ pub mod phases_tests {
             for round in 1..=3 {
                 let at = |phase: &str| format!("{phase} cycle {cycle} round {round}");
                 moves.push((at("grand-review"), at("repairs")));
+                moves.push((at("grand-review"), at("resolution")));
                 moves.push((at("repairs"), at("resolution")));
                 moves.push((at("resolution"), at("closing")));
                 if round < 3 {

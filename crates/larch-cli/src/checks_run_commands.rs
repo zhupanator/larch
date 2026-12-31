@@ -63,8 +63,8 @@ pub use find::{find, last_of_each};
 pub mod records {
     pub use super::{
         Place, RESULT_FILE, asked_place, canonical_directory, check_directory, emit,
-        find::launches, open_file, output_end, redact, reserve, result_of, start_of, state_of,
-        told, write_json,
+        find::launches, open_file, output_end, redact, reserve, result_of, start_of, starts,
+        state_of, told, write_json,
     };
 }
 
@@ -79,7 +79,7 @@ const VIEW_LINE_BYTES: usize = 900;
 const INDEX_LINES: u64 = 512;
 
 /// What a run by hand takes from the caller, beside the shared list.
-const CALLER_ENVIRONMENT: [ChildEnvironment; 19] = [
+pub const CALLER_ENVIRONMENT: [ChildEnvironment; 19] = [
     ChildEnvironment::XdgCacheHome,
     ChildEnvironment::XdgConfigHome,
     ChildEnvironment::CargoIncremental,
@@ -576,6 +576,22 @@ impl Place {
     pub fn runs(&self, commit: &ObjectId, demand: &Demand) -> Result<bool, String> {
         demanding::by_rule(self, commit, demand).map(|command| command.is_ok())
     }
+}
+
+/// Whether `checks run --demanded <list>` starts the check of `demand`.
+///
+/// # Errors
+/// Why it would refuse.
+pub fn starts(repo_root: &Path, tmpdir: &Path, demand: &Demand, list: &Path) -> Result<(), String> {
+    let directory = (!demand.directory.is_empty()).then(|| Path::new(&demand.directory));
+    let place = asked_place(repo_root, directory, tmpdir)?;
+    match CheckCommand::parse_in(&demand.words, place.at_top()) {
+        Err(_) if !CheckProgram::is_known(&demand.words[0]) => {
+            demanding::command(&place, &demand.words, list)
+        }
+        command => command,
+    }
+    .map(|_| ())
 }
 
 pub fn asked_place(

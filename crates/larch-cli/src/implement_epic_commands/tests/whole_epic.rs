@@ -2,15 +2,16 @@
 //! without `/implement` drives them from the first child to the closing. The host
 //! here does only what an action's lines say. What owners, the driver and the
 //! reviewers judge is played, and every job runs as its own words say.
+mod accounts;
 #[cfg(test)]
-mod whole_epic_tests {
+pub mod whole_epic_tests {
     use super::super::{
         check,
         loop_ledger::loop_ledger_tests::Loop,
         names,
         recovering::recovering_tests::Says,
-        session_command::session_command_tests::{Host, KINDS, parsed, verb},
-        whole_run::{panel::FakePanel, scenario_k::install},
+        session_command::session_command_tests::{Host, parsed, verb},
+        whole_run::{harness::plugin_root, panel::FakePanel, scenario_k::install},
     };
     use crate::implement_epic_commands::{
         ImplementEpicCommand, Outcome,
@@ -61,6 +62,8 @@ mod whole_epic_tests {
     /// Git in this process, and the scripted Codex and Claude.
     struct Machine {
         panel: FakePanel,
+        /// Whose recorded answers git gives here.
+        answers: &'static str,
     }
 
     impl ExternalProcessRunner for Machine {
@@ -71,7 +74,7 @@ mod whole_epic_tests {
         ) -> ProcessFuture<'a> {
             if matches!(request.program(), ExternalProgram::Git(_)) {
                 return Box::pin(
-                    async move { RecordedGit::new("whole_epic").run(request, stop).await },
+                    async move { RecordedGit::new(self.answers).run(request, stop).await },
                 );
             }
             Box::pin(async move { self.panel.programs().run(request, stop).await })
@@ -90,24 +93,32 @@ mod whole_epic_tests {
     }
 
     /// A step's change in the clone of its owner.
-    struct Change {
-        project: String,
-        own: PathBuf,
-        pr: Cell<Option<u32>>,
+    pub(in super::super) struct Change {
+        pub project: String,
+        pub own: PathBuf,
+        pub pr: Cell<Option<u32>>,
         /// The owner's agent and what it is described as.
-        owner: RefCell<(String, String)>,
+        pub owner: RefCell<(String, String)>,
     }
 
-    struct Whole {
-        host: Host,
-        kind: ForgeKind,
-        plot: Arc<Mutex<Plot>>,
-        changes: RefCell<BTreeMap<String, Rc<Change>>>,
+    /// Whether a run stops before what is named.
+    pub(in super::super) type Halts = Box<dyn FnMut(&str) -> bool>;
+
+    pub(in super::super) struct Whole {
+        pub host: Host,
+        pub kind: ForgeKind,
+        pub plot: Arc<Mutex<Plot>>,
+        pub changes: RefCell<BTreeMap<String, Rc<Change>>>,
         /// The number of the PR that is opened next.
         next: Cell<u32>,
         /// The actions given, but for waits.
-        acts: RefCell<Vec<String>>,
-        jobs: RefCell<Vec<String>>,
+        pub acts: RefCell<Vec<String>>,
+        pub jobs: RefCell<Vec<String>>,
+        /// How often the session was told to wait.
+        pub waits: Cell<usize>,
+        /// Asked with `action <kind> <name>` before each action, and with a job's name
+        /// before it runs: `true` ends [`Self::goes`] there, the thing not done.
+        pub halts: RefCell<Halts>,
     }
 
     /// The words after the launcher of the installation, which a job's command begins with.
@@ -147,7 +158,17 @@ mod whole_epic_tests {
 
     impl Whole {
         /// An epic of `steps`, each with its project and its blockers.
-        fn new(kind: ForgeKind, steps: &[(&str, &str, &str)], plot: Plot) -> Self {
+        pub fn new(kind: ForgeKind, steps: &[(&str, &str, &str)], plot: Plot) -> Self {
+            Self::answered("whole_epic", kind, steps, plot)
+        }
+
+        /// [`Self::new`], where git gives the recorded `answers`.
+        pub fn answered(
+            answers: &'static str,
+            kind: ForgeKind,
+            steps: &[(&str, &str, &str)],
+            plot: Plot,
+        ) -> Self {
             let looped = Rc::new(Loop::new(kind));
             install(looped.root(), "99.1.0");
             Host::plugin(&looped);
@@ -176,6 +197,7 @@ mod whole_epic_tests {
                     default: true,
                 };
                 state.branches.insert(format!("{project}:main"), branch);
+                drop(state);
             }
             let mut table = Vec::new();
             for (at, (name, project, blockers)) in steps.iter().enumerate() {
@@ -195,6 +217,7 @@ mod whole_epic_tests {
             "The shop.\n\n## Exit\n\n1. All of it works.\n".clone_into(&mut epic.body);
             drop(state);
             let machine = Arc::new(Machine {
+                answers,
                 panel: FakePanel::new(&looped.world.scratch().join("panel")),
             });
             let plot = Arc::new(Mutex::new(plot));
@@ -221,34 +244,49 @@ mod whole_epic_tests {
                 next: Cell::new(50),
                 acts: RefCell::default(),
                 jobs: RefCell::default(),
+                waits: Cell::default(),
+                halts: RefCell::new(Box::new(|_| false)),
             }
         }
 
-        fn at(&self) -> PathBuf {
+        pub fn at(&self) -> PathBuf {
             self.host.looped.world.scratch().join("git")
         }
 
-        fn pr(&self, change: &Change) -> String {
+        pub fn pr(&self, change: &Change) -> String {
             let number = change.pr.get().expect("a PR");
             format!("{}{}{number}", change.project, names(self.kind).change)
         }
 
         /// Do what the command asks for until the session ends: the lines of its end.
-        fn goes(&self) -> Vec<String> {
+        pub fn goes(&self) -> Vec<String> {
             let mut lines = self.host.call(&[]);
+            // The agent whose start brought the action, and whose end ends a wait.
+            let mut working = false;
             for _ in 0..200 {
                 println!("{}", lines.join("\n"));
                 let act = lines[0].strip_prefix("action ").expect("an action");
                 let (kind, name) = act.split_once(' ').expect("a name");
+                if (self.halts.borrow_mut())(&lines[0]) {
+                    return lines;
+                }
                 if kind != "wait" {
                     self.acts.borrow_mut().push(act.to_owned());
                 }
                 match kind {
                     "end" => return lines,
-                    "wait" => self.runs_jobs(),
+                    "wait" => {
+                        self.waits.set(self.waits.get() + 1);
+                        let ends = working || !self.host.live_jobs().is_empty();
+                        assert!(ends, "a wait for nothing: {lines:?}");
+                        if !self.runs_jobs() {
+                            return lines;
+                        }
+                    }
                     // The answer brings the next action.
                     "start" | "wake" => {
                         lines = self.agent(name, &lines);
+                        working = true;
                         continue;
                     }
                     "record" => {
@@ -259,19 +297,20 @@ mod whole_epic_tests {
                     _ => panic!("{lines:?}"),
                 }
                 lines = self.host.call(&[]);
+                working = false;
             }
             panic!("it never ends: {:?}", self.acts.borrow());
         }
 
         /// The session's text, as it is installed.
-        fn text(&self) -> String {
+        pub fn text(&self) -> String {
             let text = "skills/implement-epic/references/v3/session.md";
             fs::read_to_string(Path::new(&self.host.root).join(text)).expect("the text")
         }
 
         /// Run the command that the session's text gives as `form`, with `given` in the
         /// places it leaves open.
-        fn by_the_text(&self, form: &str, given: &[(&str, &str)]) -> Vec<String> {
+        pub fn by_the_text(&self, form: &str, given: &[(&str, &str)]) -> Vec<String> {
             let text = self.text();
             assert!(text.contains(&format!("`{form}`")), "no `{form}`");
             let dir = self.host.dir();
@@ -288,7 +327,7 @@ mod whole_epic_tests {
         }
 
         /// What only the session can decide.
-        fn judges(&self, name: &str, lines: &[String]) {
+        pub fn judges(&self, name: &str, lines: &[String]) {
             // What the review says happened: the text tells what each word means.
             if name.starts_with('@') && !name.contains(':') {
                 let text = self.text();
@@ -306,9 +345,12 @@ mod whole_epic_tests {
             }
         }
 
-        /// Do what each live job does, and end it.
-        fn runs_jobs(&self) {
+        /// Do what each live job does, and end it. `false` when it was stopped there.
+        pub fn runs_jobs(&self) -> bool {
             for (name, words) in self.host.live_jobs() {
+                if (self.halts.borrow_mut())(&name) {
+                    return false;
+                }
                 let words = called(&self.host.root, &words);
                 self.jobs.borrow_mut().push(name.clone());
                 let done = match words[0] {
@@ -324,7 +366,26 @@ mod whole_epic_tests {
                 };
                 let done = done.unwrap_or_else(|why| panic!("{name}: {why}"));
                 println!("{name}: {}\n{}", done.code, done.lines.join("\n"));
+                // Nobody edits an issue here, so no snapshot may say so.
+                let changed = done.lines.iter().find(|it| it.starts_with("changed "));
+                assert_eq!(changed, None);
                 self.host.ended(&name, &done);
+                self.unregistered(&name);
+            }
+            true
+        }
+
+        /// The registry forgets the ended job `name`, as its daemon has it do.
+        fn unregistered(&self, name: &str) {
+            let (step, job) = name.split_once(':').expect("a job");
+            let dir = self.host.step_dir(step).display().to_string();
+            let registry = self.host.looped.scratch().join("registry");
+            for row in fs::read_dir(registry).expect("the registry") {
+                let row = row.expect("a row").path();
+                let text = fs::read_to_string(&row).unwrap_or_default();
+                if text.contains(&dir) && text.contains(job) {
+                    fs::remove_file(row).expect("removed");
+                }
             }
         }
 
@@ -385,12 +446,16 @@ mod whole_epic_tests {
                 state.branches.get_mut(&main).expect("main").head = merged;
             }
             drop(state);
+            if matches!(&done, Ok(done) if done.code == 0) {
+                let did = format!("land {step}");
+                self.plot.lock().expect("the plot").calls.push(did);
+            }
             done
         }
 
         /// The agent of the request `name` does its work. What the session is told
         /// meanwhile, once it has started that agent.
-        fn agent(&self, name: &str, lines: &[String]) -> Vec<String> {
+        pub fn agent(&self, name: &str, lines: &[String]) -> Vec<String> {
             let (key, _) = Request::named(name).expect("a request");
             let is_new = lines[0].starts_with("action start ");
             let (id, described) = if is_new {
@@ -405,7 +470,7 @@ mod whole_epic_tests {
                     said(lines, "description ").to_owned(),
                 )
             } else {
-                assert!(!said(lines, "say ").is_empty());
+                assert_ne!(said(lines, "say "), "");
                 let id = said(lines, "agent ").to_owned();
                 let known = self
                     .changes
@@ -437,7 +502,7 @@ mod whole_epic_tests {
         }
 
         /// The driver answers all that its turn shows.
-        fn driver(&self, key: &str, told: &str) {
+        pub fn driver(&self, key: &str, told: &str) {
             let cycle = key.strip_prefix("@cycle-").expect("a cycle");
             let call = Regex::new(r"grand-turn --handle [^\s`]+").expect("a pattern");
             let call = call.find(told).expect("its command").as_str();
@@ -452,9 +517,18 @@ mod whole_epic_tests {
                 println!("{request}");
                 let answer = self.judged(cycle, question, &request);
                 let file = self.at().join("driver-answer");
-                fs::write(&file, answer).expect("answer");
-                let taken = format!("{call} --answer {question} --file {}", file.display());
-                let taken = by_handle(&taken);
+                fs::write(&file, &answer).expect("answer");
+                let words = format!("{call} --answer {question} --file {}", file.display());
+                let mut taken = by_handle(&words);
+                // Only the refusal tells which carried items need an answer.
+                if let Err(why) = &taken
+                    && let Some((_, open)) = why.split_once(" carried item(s): ")
+                {
+                    let (open, _) = open.split_once(": name one").expect("what to do");
+                    let answer = about(&answer, open.split(", "));
+                    fs::write(&file, answer).expect("answer");
+                    taken = by_handle(&words);
+                }
                 let taken = taken.unwrap_or_else(|why| panic!("{question}: {why}"));
                 println!("{}", taken.lines.join("\n"));
             }
@@ -473,8 +547,8 @@ mod whole_epic_tests {
                 "choice" => {
                     let binding = request.lines().next().expect("binding");
                     let all = items(request).into_iter();
-                    let all: String = all.map(|it| format!("## {it}. as 2\n")).collect();
-                    marked(&format!("{binding}\n{all}"))
+                    let all: Vec<String> = all.map(|it| format!("## {it}. as 2")).collect();
+                    marked(&format!("{binding}\n{}", all.join("\n")))
                 }
                 name if name.starts_with("repairs") => {
                     let mut text = request.lines().next().expect("binding").to_owned() + "\n";
@@ -493,6 +567,11 @@ mod whole_epic_tests {
                     marked(&text)
                 }
                 "words" => words(request),
+                "panel-specialists" => {
+                    let items = request.lines().filter_map(|it| it.strip_prefix("## "));
+                    let lines: Vec<String> = items.map(|it| format!("{it}: state")).collect();
+                    lines.join("\n") + "\n"
+                }
                 name if name.starts_with("positions") => wants(request, "driver"),
                 _ if request.contains("\n# The harm `") => {
                     weighs(request, &self.plot.lock().expect("the plot").remedies)
@@ -511,7 +590,7 @@ mod whole_epic_tests {
             }
         }
 
-        fn owner(&self, step: &str, (id, described): (&str, &str)) {
+        pub fn owner(&self, step: &str, (id, described): (&str, &str)) {
             let asked = verb(&["owner-turn", "--run", &self.host.dir(), "--step", step]);
             let asked = asked.expect("owner-turn").lines;
             println!("{}", asked.join("\n"));
@@ -529,7 +608,15 @@ mod whole_epic_tests {
             let evidence = said(asked, "review evidence ");
             let text = fs::read_to_string(evidence).expect("the request");
             println!("---- owner of {step}\n{text}\n----");
-            let answer = if request.starts_with("repair-") {
+            let is_repair = request.starts_with("repair-");
+            let did = if is_repair {
+                "repair"
+            } else {
+                "owner-position"
+            };
+            let did = format!("{did} {step}");
+            self.plot.lock().expect("the plot").calls.push(did);
+            let answer = if is_repair {
                 let own = &change.own;
                 let source = format!("lib/{step}.ex");
                 let before = fs::read_to_string(own.join(&source)).expect("source");
@@ -714,18 +801,22 @@ mod whole_epic_tests {
     /// The map of `snapshot`, all of whose obligations hold.
     fn map(snapshot: &Snapshot, id: &Digest) -> String {
         let mut judged = Judged::open(snapshot, id);
-        let path = |line: &str| {
-            let change = &snapshot.gathered.changes[0];
-            vec![format!("{}{line}", change.paths[0].path.as_str())]
+        // Where the path is, and the commit that it was read at.
+        let shown = |path: &str| {
+            let of = |project: &str| path.starts_with(&format!("{}@", project.replace('/', "~")));
+            let mut heads = snapshot.revisions.iter();
+            let head = heads.find(|it| of(&it.project)).expect("its branch");
+            let read_at = Answer::Found(vec![At {
+                project: head.project.clone(),
+                revision: head.head.to_string(),
+            }]);
+            (read_at, Answer::Found(vec![format!("{path}:1")]))
         };
+        let changes = &snapshot.gathered.changes;
         let ledger = &mut judged.ledger;
         for entry in &mut ledger.obligations {
             entry.status = Status::Satisfied;
-            entry.read_at = Answer::Found(vec![At {
-                project: snapshot.revisions[0].project.clone(),
-                revision: snapshot.revisions[0].head.to_string(),
-            }]);
-            entry.code_evidence = Answer::Found(path(":1"));
+            (entry.read_at, entry.code_evidence) = shown(changes[0].paths[0].path.as_str());
             entry.test_evidence = entry.code_evidence.clone();
             entry.reason = String::new();
         }
@@ -737,20 +828,12 @@ mod whole_epic_tests {
             let mut whole = snapshot.criteria.iter().filter(|it| it.is_whole());
             let whole = whole.find(|it| item.id == format!("{}:title", it.source));
             if let Some(whole) = whole {
-                let mut changes = snapshot.gathered.changes.iter();
+                let mut changes = changes.iter();
                 let change = changes.find(|it| it.child == whole.source).expect("landed");
-                let project = whole.source.split('#').next().expect("a project");
-                let mut heads = snapshot.revisions.iter();
-                let head = heads.find(|it| it.project == project).expect("its branch");
                 let mut entry = ledger.obligations[0].clone();
                 entry.id = format!("whole-{}", ledger.obligations.len());
                 entry.requirement = item.text.trim().to_owned();
-                entry.read_at = Answer::Found(vec![At {
-                    project: project.to_owned(),
-                    revision: head.head.to_string(),
-                }]);
-                let path = format!("{}:1", change.paths[0].path.as_str());
-                entry.code_evidence = Answer::Found(vec![path]);
+                (entry.read_at, entry.code_evidence) = shown(change.paths[0].path.as_str());
                 entry.test_evidence = entry.code_evidence.clone();
                 ledger.coverage.push(Covered {
                     items: item.id.clone(),
@@ -773,30 +856,57 @@ mod whole_epic_tests {
         serde_json::to_string(&judged).expect("a map")
     }
 
+    /// The map `judged`, whose first obligation is what the carried `items` are about.
+    fn about<'a>(judged: &str, items: impl Iterator<Item = &'a str>) -> String {
+        let mut judged: Judged = serde_json::from_str(judged).expect("a map");
+        let first = judged.ledger.obligations[0].id.clone();
+        let entries = items.map(|it| (it.to_owned(), Answer::Found(vec![first.clone()])));
+        judged.about.extend(entries);
+        serde_json::to_string(&judged).expect("a map")
+    }
+
+    /// The form of a map in the driver's brief is one that the command reads.
+    #[test]
+    fn the_driver_is_shown_the_form_of_a_map() {
+        let text = plugin_root().join("skills/implement-epic/references/v3/grand-driver.md");
+        let text = fs::read_to_string(text).expect("the brief");
+        let (_, form) = text.split_once("\n```json\n").expect("a form");
+        let (form, _) = form.split_once("\n```\n").expect("its end");
+        let judged: Judged = serde_json::from_str(form).expect("a map");
+        assert_ne!(judged.interfaces.all(), []);
+    }
+
     /// What the reviewers and the judge of an epic say.
     #[derive(Default)]
-    struct Plot {
-        finds: Vec<Find>,
+    pub(in super::super) struct Plot {
+        pub finds: Vec<Find>,
         /// The checks that find no repair done, by their places.
-        fails: Vec<&'static str>,
+        pub fails: Vec<&'static str>,
         /// The remedy for each harm, by a word of it. The first one offered for others.
-        remedies: Vec<(&'static str, &'static str)>,
-        /// The calls so far: what for, and where.
-        calls: Vec<String>,
+        pub remedies: Vec<(&'static str, &'static str)>,
+        /// How many children only tell of a harm, in the docs of their project.
+        pub notes: usize,
+        /// How many owners were replaced, since they were lost.
+        pub successors: usize,
+        /// The last repair of a child may stay unchecked: its rounds were used up.
+        pub unchecked: bool,
+        /// What was done so far, and where: the reviewers' calls, the owners' answers
+        /// and the landings.
+        pub calls: Vec<String>,
     }
 
     /// A defect that every reviewer finds in one place.
     #[derive(Clone)]
-    struct Find {
+    pub(in super::super) struct Find {
         /// `s1` for a child's review, `1-2` for the second round of the first cycle.
-        at: &'static str,
-        title: &'static str,
+        pub at: &'static str,
+        pub title: &'static str,
         /// Its file and line, below the tree.
-        file: &'static str,
+        pub file: &'static str,
         /// What the judge says of it, after the claim's name.
-        judged: &'static str,
+        pub judged: &'static str,
         /// The security specialist reports it too, so that nobody else may read it.
-        private: bool,
+        pub private: bool,
     }
 
     fn file(stage: &Path, name: &str) -> String {
@@ -826,7 +936,7 @@ mod whole_epic_tests {
         };
         let name = own.file_name().expect("a name").to_string_lossy();
         let Some(cycle) = name.strip_prefix("cycle-") else {
-            return name.into_owned();
+            return name.split('.').next().expect("a name").to_owned();
         };
         let round = (1..9).rfind(|it| own.join(format!("round-{it}")).is_dir());
         format!("{cycle}-{}", round.unwrap_or(1))
@@ -887,7 +997,7 @@ mod whole_epic_tests {
                 let tree = project.replace('/', "~");
                 let _ = write!(
                     text,
-                    "## {name} in {project}\ntitle: An order is lost\nfailure: the order is lost\nrequired: it is kept\ncase: two orders\nproof: order twice\nevidence: code {tree}@main/lib/shop.ex:1: it drops it\nrepair: keep both\n"
+                    "## {name} in {project}\ntitle: {title}\nfailure: the order is lost\nrequired: it is kept\ncase: two orders\nproof: order twice\nevidence: code {tree}@main/lib/shop.ex:1: it drops it\nrepair: keep both\n"
                 );
             }
         }
@@ -903,6 +1013,7 @@ mod whole_epic_tests {
         let left = [after("# What has to go\n"), after("# What else is left\n")].concat();
         let headings = left.lines().filter_map(|it| it.strip_prefix("## "));
         let projects = headings.map(|it| it.rsplit_once(" in ").expect("a project").1);
+        let projects = projects.map(|it| it.split(',').next().unwrap_or(it));
         let mut projects: Vec<&str> = projects.collect();
         projects.sort_unstable();
         projects.dedup();
@@ -954,11 +1065,30 @@ mod whole_epic_tests {
         marked(&text)
     }
 
-    /// The answer of `program` to the call that is staged at `stage`.
+    /// What a reviewer says of the checks that the repository demands.
+    const LISTS: &str = "## lists. holds: CONTRIBUTING.md:1 asks for no other";
+
+    /// The answer of `program` to the call that is staged at `stage`, and to the one
+    /// more question that stands at the end of its brief.
     fn reviewer(plot: &Mutex<Plot>, program: &str, stage: &Path) -> String {
         let brief = file(stage, "brief.md");
+        let Some((own, _)) = brief.split_once("\n## One more question\n") else {
+            return answer(
+                &mut plot.lock().expect("the plot"),
+                (program, stage),
+                &brief,
+            );
+        };
+        assert!(stage.join("demanded/brief.md").is_file());
+        let own = answer(&mut plot.lock().expect("the plot"), (program, stage), own);
+        let (own, _) = own
+            .rsplit_once("\nIMPLEMENT-EPIC-ANSWER>>>")
+            .expect("its end");
+        format!("{own}\n{LISTS}\nIMPLEMENT-EPIC-ANSWER>>>\n")
+    }
+
+    fn answer(plot: &mut Plot, (program, stage): (&str, &Path), brief: &str) -> String {
         let place = place_of(stage);
-        let mut plot = plot.lock().expect("the plot");
         let mut says = |duty: &str| plot.calls.push(format!("{duty} {place} {program}"));
         let request = file(stage, "request.md");
         if !request.is_empty() {
@@ -990,9 +1120,7 @@ mod whole_epic_tests {
         let heads = heads.expect("the heads");
         if brief.contains("## lists.") {
             says("confirm");
-            return marked(&format!(
-                "heads: {heads}\n## lists. holds: CONTRIBUTING.md:1 asks for no other"
-            ));
+            return marked(&format!("heads: {heads}\n{LISTS}"));
         }
         let (_, form) = brief
             .rsplit_once("<<<IMPLEMENT-EPIC-ANSWER")
@@ -1012,6 +1140,7 @@ mod whole_epic_tests {
             return marked(&(text + "new: 0"));
         }
         says("search");
+        println!("---- {program} searches {place}: {}", stage.display());
         // The first tree, by the line that tells what the epic changed in it.
         let tree = brief
             .lines()
@@ -1051,7 +1180,7 @@ mod whole_epic_tests {
 
     impl Whole {
         /// Finish the epic by the text's own last steps.
-        fn finishes(&self) {
+        pub fn finishes(&self) {
             let dir = &self.host.run.dir;
             fs::write(dir.join("summary.md"), "All of it works.\n").expect("text");
             let form = "finish --handle <handle> --file <run>/summary.md";
@@ -1062,52 +1191,15 @@ mod whole_epic_tests {
             assert_eq!(end[0], "action end phase-done");
             assert!(Path::new(said(&end, "hand-back ")).is_file());
             assert!(!self.host.looped.world.forge.state().issues[epic].open);
+            self.accounts();
         }
     }
 
-    #[test]
-    fn an_epic_of_one_clean_child_closes() {
-        for kind in KINDS {
-            let n = names(kind);
-            let whole = Whole::new(kind, &[("s1", n.app, "")], Plot::default());
-            let lines = whole.goes();
-            assert_eq!(lines[0], "action end phase-done", "{lines:?}");
-            whole.finishes();
-            println!("{:#?}", whole.plot.lock().expect("plot").calls);
-        }
-    }
-
-    #[test]
-    fn a_finding_of_each_level() {
-        let finds = vec![
-            Find {
-                at: "s1",
-                title: "The first order is lost",
-                file: "lib/s1.ex:1",
-                judged: "KEEP | harm | lib/s1.ex:1 loses it",
-                private: false,
-            },
-            Find {
-                at: "1-1",
-                title: "The second order is lost",
-                file: "lib/s1.ex:2",
-                judged: "KEEP | harm | lib/s1.ex:2 loses it",
-                private: false,
-            },
-        ];
-        let kind = ForgeKind::GitHub;
-        let plot = Plot {
-            finds,
-            ..Plot::default()
-        };
-        let whole = Whole::new(kind, &[("s1", names(kind).app, "")], plot);
-        let lines = whole.goes();
-        assert_eq!(lines[0], "action end phase-done", "{lines:?}");
-        whole.finishes();
-        println!("{:#?}", whole.plot.lock().expect("plot").calls);
-    }
-
-    fn found(at: &'static str, title: &'static str, file: &'static str) -> Find {
+    pub(in super::super) fn found(
+        at: &'static str,
+        title: &'static str,
+        file: &'static str,
+    ) -> Find {
         Find {
             at,
             title,
@@ -1117,26 +1209,108 @@ mod whole_epic_tests {
         }
     }
 
+    /// Run an epic of `steps` to its closing: what was done, in order.
+    fn closed(kind: ForgeKind, steps: &[(&str, &str, &str)], plot: Plot) -> Vec<String> {
+        let whole = Whole::new(kind, steps, plot);
+        let lines = whole.goes();
+        assert_eq!(lines[0], "action end phase-done", "{lines:?}");
+        whole.finishes();
+        let plot = whole.plot.lock().expect("the plot");
+        plot.calls.clone()
+    }
+
+    fn did(calls: &[String], what: &str) -> usize {
+        calls.iter().filter(|it| it.starts_with(what)).count()
+    }
+
+    /// One child with one PR, and nobody finds anything.
+    fn a_clean_epic(kind: ForgeKind) {
+        let calls = closed(kind, &[("s1", names(kind).app, "")], Plot::default());
+        // The generic reviewer reads both areas of its duty, and five specialists do.
+        assert_eq!(did(&calls, "search 1-1 "), 7, "{calls:?}");
+        assert_eq!(did(&calls, "sort "), 0);
+        assert_eq!(did(&calls, "land "), 1);
+    }
+
     #[test]
-    fn every_cycle_finds_something() {
-        let kind = ForgeKind::GitHub;
+    fn a_clean_epic_closes_on_github() {
+        a_clean_epic(ForgeKind::GitHub);
+    }
+
+    #[test]
+    fn a_clean_epic_closes_on_gitlab() {
+        a_clean_epic(ForgeKind::GitLab);
+    }
+
+    /// A finding in the child's review, and one in the epic's own.
+    fn a_finding_of_each_level(kind: ForgeKind) {
+        let plot = Plot {
+            finds: vec![
+                found("s1", "The first order is lost", "lib/s1.ex:1"),
+                found("1-1", "The second order is lost", "lib/s1.ex:2"),
+            ],
+            ..Plot::default()
+        };
+        let calls = closed(kind, &[("s1", names(kind).app, "")], plot);
+        assert_eq!(did(&calls, "repair s1"), 1, "{calls:?}");
+        assert_eq!(did(&calls, "land "), 2);
+        assert_eq!(did(&calls, "check @repairs-1 "), 2);
+    }
+
+    #[test]
+    fn a_finding_of_each_level_is_repaired_on_github() {
+        a_finding_of_each_level(ForgeKind::GitHub);
+    }
+
+    #[test]
+    fn a_finding_of_each_level_is_repaired_on_gitlab() {
+        a_finding_of_each_level(ForgeKind::GitLab);
+    }
+
+    /// Two projects, a finding in each cycle, and two harms that are left after the
+    /// last: one of the library, and one on both sides. Each has its remedy.
+    fn every_cycle_finds_something(kind: ForgeKind, remedies: [&'static str; 2], notes: usize) {
         let n = names(kind);
         let plot = Plot {
             finds: vec![
                 found("1-1", "Every order is lost", "lib/s1.ex:1"),
                 found("2-1", "The order of the library is lost", "lib/s1.ex:2"),
-                found("3-1", "The third order is lost on both sides", "lib/s1.ex:2"),
+                found(
+                    "3-1",
+                    "The third order is lost on both sides",
+                    "lib/shop.ex:1",
+                ),
             ],
             fails: vec!["@repairs-2", "@repairs-3"],
+            remedies: vec![("the library", remedies[0]), ("both sides", remedies[1])],
+            notes,
             ..Plot::default()
         };
-        let whole = Whole::new(kind, &[("s1", n.app, ""), ("s2", n.lib, "s1")], plot);
-        let lines = whole.goes();
-        assert_eq!(lines[0], "action end phase-done", "{lines:?}");
-        whole.finishes();
-        println!("{:#?}", whole.plot.lock().expect("plot").calls);
-        println!("{:#?}", whole.acts.borrow());
-        println!("{:#?}", whole.jobs.borrow());
-        panic!("look");
+        let calls = closed(kind, &[("s1", n.app, ""), ("s2", n.lib, "s1")], plot);
+        // The critical defect brings a second round, and each cycle the next, but for
+        // the third.
+        for (what, times) in [
+            ("search 1-2 ", 7),
+            ("search 1-3 ", 0),
+            ("search 2-2 ", 0),
+            ("search 3-1 ", 7),
+            ("search 4-1 ", 0),
+            ("check @repairs-1 ", 2),
+            ("check @repairs-2 ", 2),
+            ("check @repairs-3 ", 2),
+            ("land ", 10),
+        ] {
+            assert_eq!(did(&calls, what), times, "{what}: {calls:#?}");
+        }
+    }
+
+    #[test]
+    fn every_cycle_finds_something_on_github() {
+        every_cycle_finds_something(ForgeKind::GitHub, ["smaller", "document"], 2);
+    }
+
+    #[test]
+    fn every_cycle_finds_something_on_gitlab() {
+        every_cycle_finds_something(ForgeKind::GitLab, ["revert", "off"], 0);
     }
 }

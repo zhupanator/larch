@@ -3640,6 +3640,13 @@ Whole runs under protocol 2 are unit tests in `crates/larch-cli/src/implement_ep
 
 #### The inventory of outside writes
 
+Whole runs under protocol 3 are in `tests/whole_epic.rs` (#9576). They run on the package that a release ships, without `skills/implement/`, in a project of another language with its own rules and CI:
+
+- **The host** does what an action's lines say, and nothing else. It starts and wakes agents by the printed arguments, runs each job by its own words, and gives the session's calls in the forms that the installed `session.md` shows. An unknown action, a missing line or a wait that nothing ends fails the run. So a schedule, the order of the phases or a retry can only come from the command.
+- **The judgments** are played by a `Plot`: what the reviewers find and where, what the judge says of it, which checks fail, and which remedy is better. The owner and the driver answer the requests that they are shown.
+- **Jobs and Git** run in the test's own process. `test_data/git-answers/whole_epic.json` has [what Git said](rust-testing.md).
+- **At the end of each run** `whole_epic/accounts.rs` reads the run's own records. Every child was searched before it landed, its last repair was checked, and the epic's review read the merged result. Owners and drivers were woken for a judgment alone, and the counts in the summary are those of the run. Nothing was written to the forge twice.
+
 `outside_writes.tsv` beside `whole_run/` lists what a run writes to a forge (#9576), and `outside_writes.rs` compares it with the code. A new operation, request or call that writes fails there until the list has it:
 
 - **`op`**: every operation of the forges' traits, as a read or a write.

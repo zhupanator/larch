@@ -1668,13 +1668,26 @@ impl RunForge for FakeRunForge {
             return boxed(Err(failure));
         }
         let state = self.state();
-        boxed(
-            state
-                .issues
-                .get(issue)
-                .map(|item| Self::issue_view(issue, item))
-                .ok_or_else(|| not_found(issue)),
-        )
+        // GitHub shows a pull request as an issue of its number too.
+        let change = || {
+            let change = state.changes.get(issue)?;
+            (self.kind == ForgeKind::GitHub).then(|| Issue {
+                reference: issue.to_owned(),
+                title: change.title.clone(),
+                body: change.description.clone(),
+                open: change.state == ChangeState::Open,
+                status: None,
+                labels: Vec::new(),
+                url: String::new(),
+                author: None,
+                resolution: None,
+            })
+        };
+        let item = state.issues.get(issue);
+        let item = item.map(|item| Self::issue_view(issue, item));
+        let found = item.or_else(change);
+        drop(state);
+        boxed(found.ok_or_else(|| not_found(issue)))
     }
 
     fn set_status<'a>(&'a self, issue: &'a str, status: ChildStatus) -> RunFuture<'a, ()> {

@@ -403,7 +403,10 @@ mod phase_order_tests {
         let lines = whole.host.call(&[]);
         assert_eq!(lines[0], "action wait -");
         assert!(lines.contains(&"open judge @cycle-1 untold C1-R1-F1".to_owned()));
-        assert!(!lines.iter().any(|it| it.contains("private-1.md")), "{lines:?}");
+        assert!(
+            !lines.iter().any(|it| it.contains("private-1.md")),
+            "{lines:?}"
+        );
     }
 
     /// Acceptance 1: one with findings goes through every phase.

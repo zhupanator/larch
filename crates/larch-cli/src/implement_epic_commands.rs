@@ -1667,9 +1667,12 @@ pub struct WatchArgs {
 struct Repairs {
     /// The new step's note, which names the findings.
     note: String,
-    /// Made right before the issue is, and removed by the caller once it has its
-    /// step: a creation whose reply was lost isn't made again at once.
+    /// Where it is kept that the issue is about to be made, and then which it is: a
+    /// creation whose reply was lost isn't made again at once, and a run without the
+    /// step finds the issue.
     pending: PathBuf,
+    /// The names of the findings, a line each.
+    findings: String,
     /// The private texts that the new step's directory has before the step can
     /// start, by file name.
     kept: Vec<(String, String)>,

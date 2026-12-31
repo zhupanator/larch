@@ -4,6 +4,7 @@
 
 use super::{
     advance::of_version,
+    epic_snapshot::renamed,
     grand_result::{Count, GrandResult},
     grand_review::{Findings, Reference},
     requests::{Cause, Due},
@@ -238,16 +239,26 @@ pub struct Handback {
 }
 
 impl Handback {
-    /// Of a round's `result` and `all` findings of the review so far.
-    #[must_use]
-    pub fn new(result: GrandResult, all: &[Findings], driver: Vec<Assignment>) -> Self {
+    /// Of a round's `result` and `all` findings of the review so far. Either may name
+    /// projects as they were before `moves`.
+    ///
+    /// # Errors
+    /// Names that can't be brought up to date.
+    pub fn new(
+        result: GrandResult,
+        all: &[Findings],
+        driver: Vec<Assignment>,
+        moves: &[(String, String)],
+    ) -> Result<Self, String> {
+        let (place, new) = renamed(&(result.place.clone(), result.findings.clone()), moves)?;
+        let all = renamed(&all.to_vec(), moves)?;
         let mut found_again = Vec::new();
         let mut worst: BTreeMap<&ItemId, bool> = BTreeMap::new();
         let mut confirmed = BTreeSet::new();
-        for record in all.iter().filter(|it| it.place == result.place) {
+        for record in all.iter().filter(|it| it.place == place) {
             for one in &record.findings {
                 let name = record.reference(one.number);
-                if result.findings.contains(&name) {
+                if new.contains(&name) {
                     confirmed.insert(one.known_as());
                 } else {
                     found_again.push(name);
@@ -266,7 +277,7 @@ impl Handback {
             critical: count(true),
             blocking: count(false),
         };
-        Self {
+        Ok(Self {
             version: VERSION,
             confirmed: Count {
                 critical: result.confirmed.critical + again.critical,
@@ -276,16 +287,21 @@ impl Handback {
             result,
             found_again,
             driver,
-        }
+        })
     }
 
     /// It with what the records show `now`: a driver's later turns may have run on
-    /// another model. Unless the records are `whole`, a run that is gone shows none
-    /// any more.
+    /// another model. The records of the agents in `gone` lack a run, whose models they
+    /// don't show any more. Its names may be older than `moves`.
     ///
     /// # Errors
     /// Says what `now` has otherwise.
-    pub fn with(&self, now: &Self, whole: bool) -> Result<Self, String> {
+    pub fn with(
+        &self,
+        now: &Self,
+        gone: &BTreeSet<String>,
+        moves: &[(String, String)],
+    ) -> Result<Self, String> {
         let mut made = now.clone();
         for before in &self.driver {
             let same = made.driver.iter_mut().find(|it| it.agent == before.agent);
@@ -294,21 +310,20 @@ impl Handback {
                 let Assignment { agent, .. } = before;
                 format!("the requests show the driver {agent} otherwise")
             })?;
-            if whole && !before.observed.iter().all(|it| one.observed.contains(it)) {
+            if !gone.contains(&one.agent)
+                && !before.observed.iter().all(|it| one.observed.contains(it))
+            {
                 return Err(format!("the costs show the driver {} otherwise", one.agent));
             }
             one.observed.extend(before.observed.iter().cloned());
             one.observed.sort();
             one.observed.dedup();
         }
-        let result = |it: &Self| {
-            (
-                it.result.clone(),
-                (it.confirmed, it.again),
-                it.found_again.clone(),
-            )
+        let result = |it: &Self| -> Result<_, String> {
+            let again = renamed(&it.found_again, moves)?;
+            Ok((it.result.clone(), (it.confirmed, it.again), again))
         };
-        if result(self) == result(&made) {
+        if result(self)? == result(&made)? {
             Ok(made)
         } else {
             Err("it is not what the round's records give".to_owned())
@@ -432,7 +447,11 @@ mod tests {
             observed: observed.iter().map(|&it| it.to_owned()).collect(),
         };
         let all = [own, other];
-        let made = |driver| Handback::new(result(vec![confirmed.clone()]), &all, driver);
+        let made = |driver| {
+            Handback::new(result(vec![confirmed.clone()]), &all, driver, &[]).expect("made")
+        };
+        let gone =
+            |all: &[&str]| -> BTreeSet<String> { all.iter().map(|&it| it.to_owned()).collect() };
         let first = made(vec![agent("d", &["one"])]);
         assert_eq!(first.found_again, again);
         assert_eq!(first.again.to_string(), "critical=1 blocking=0");
@@ -442,14 +461,22 @@ mod tests {
         assert_eq!(Handback::parse(&text), Ok(first.clone()));
 
         let later = made(vec![agent("d", &["two"]), agent("e", &[])]);
-        assert!(first.with(&later, true).is_err());
-        let later = first.with(&later, false);
+        assert!(first.with(&later, &gone(&["e"]), &[]).is_err());
+        let later = first.with(&later, &gone(&["d"]), &[]);
         let driver = later.expect("the same round").driver;
         assert_eq!(driver, [agent("d", &["one", "two"]), agent("e", &[])]);
-        assert!(first.with(&made(Vec::new()), false).is_err());
+        assert!(first.with(&made(Vec::new()), &gone(&["d"]), &[]).is_err());
         let mut less = made(vec![agent("d", &[])]);
         less.found_again.pop();
-        assert!(first.with(&less, false).is_err());
+        assert!(first.with(&less, &gone(&["d"]), &[]).is_err());
+
+        // A project got another name since, and the result keeps the old one.
+        let moves = [("a/app".to_owned(), "b/app".to_owned())];
+        let now = renamed(&all.to_vec(), &moves[..]).expect("renamed");
+        let driver = first.driver.clone();
+        let now = Handback::new(first.result.clone(), &now, driver, &moves).expect("made");
+        assert_eq!((now.confirmed, now.again), (first.confirmed, first.again));
+        assert_eq!(first.with(&now, &gone(&[]), &moves), Ok(now.clone()));
     }
 
     #[test]

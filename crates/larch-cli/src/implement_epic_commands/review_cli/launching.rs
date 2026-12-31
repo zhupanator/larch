@@ -156,6 +156,10 @@ impl<'a> Launching<'a> {
         if let Some(place) = &ready.place {
             place.starting()?;
         }
+        // The files and the place took their time.
+        if !self.goes_on() {
+            return Err(self.stopped(call));
+        }
         let runner = programs_watched(ready.place.as_ref().map(Place::watch));
         let runtime = LarchRuntime::current_thread().map_err(|error| error.to_string())?;
         let mut stop = self.stop.clone();

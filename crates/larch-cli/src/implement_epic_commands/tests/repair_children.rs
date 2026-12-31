@@ -24,7 +24,7 @@ mod repair_children_tests {
     };
     use larch_core::review_engine::subject::Severity;
     use larch_test_support::LostWrite;
-    use std::{fs, time::Duration};
+    use std::{fs, path::PathBuf, time::Duration};
 
     const KINDS: [ForgeKind; 2] = [ForgeKind::GitHub, ForgeKind::GitLab];
     type Done = Result<(Next, Vec<String>), String>;
@@ -97,6 +97,12 @@ mod repair_children_tests {
         }
 
         fn answer(&self, groups: &[String]) -> Done {
+            self.say(groups)?;
+            self.next()
+        }
+
+        /// The driver's turn alone, which files nothing.
+        fn say(&self, groups: &[String]) -> Result<(), String> {
             let Next::Group(file) = self.next()?.0 else {
                 return Err("nothing to group".to_owned());
             };
@@ -104,8 +110,46 @@ mod repair_children_tests {
             let first = request.lines().next().expect("binding");
             let answer = format!("{OPEN}\n{first}\n{}\n{CLOSE}", groups.concat());
             let world = &self.epic.world;
-            self.with(|it| block_on(answered(&*world.forge, &world.run, it, &answer)))?;
-            self.next()
+            self.with(|it| block_on(answered(&*world.forge, &world.run, it, &answer)))
+        }
+
+        /// What was kept before the issue of finding `number` was made.
+        fn pending(&self, number: u32) -> PathBuf {
+            let end = format!(" C1-R1-F{number}");
+            let all = folder(&self.epic.world.run).join("repairs/C1-R1");
+            let mut all = fs::read_dir(all).expect("folder").map(|it| {
+                let file = it.expect("file").path();
+                let text = fs::read_to_string(&file).expect("text");
+                (file, text)
+            });
+            let is_own = |(file, text): &(PathBuf, String)| {
+                file.to_string_lossy().contains("/pending-") && text.ends_with(&end)
+            };
+            all.find(is_own).expect("kept").0
+        }
+
+        /// The next session begins with the state `table`: the last one recorded no
+        /// more.
+        fn lose(&self, table: &StateTable) {
+            self.epic.world.run.save_table(table).expect("table");
+            self.epic.world.run.save_found(&[]).expect("found");
+        }
+
+        /// Issue 11 of the first project, by one of its members.
+        fn of_a_member(&self) -> String {
+            let app = self.epic.names().app;
+            let there = format!("{app}#11");
+            let forge = &self.epic.world.forge;
+            forge.add_issue(&there, "pages", "text");
+            forge.state().issues.get_mut(&there).expect("issue").author = Some(Account {
+                id: "8".to_owned(),
+                login: "member".to_owned(),
+            });
+            (forge.state().tiers)
+                .entry(app.to_owned())
+                .or_default()
+                .insert("member".to_owned(), AccessTier::Write);
+            there
         }
 
         /// Another machine goes on: it has only what was posted.
@@ -265,7 +309,7 @@ mod repair_children_tests {
             // Nobody knows whether the second arrived: it isn't made again yet.
             let (next, _) = rounds.next().expect("next");
             assert_eq!((next, rounds.created().len()), (Next::Wait, 1));
-            let pending = folder(&rounds.epic.world.run).join("repairs/C1-R1/pending-2");
+            let pending = rounds.pending(2);
             let old = std::time::SystemTime::now() - Duration::from_mins(11);
             (fs::File::options().write(true).open(&pending))
                 .and_then(|file| file.set_modified(old))
@@ -296,7 +340,6 @@ mod repair_children_tests {
             assert_eq!(next, Next::Filed, "{lines:?}");
             assert_eq!(rounds.created().len(), 3);
             assert_eq!(rounds.step(1, 2).issue, Some(late));
-            assert!(!pending.exists());
             for number in 1..=3 {
                 rounds.step(1, number);
             }
@@ -606,18 +649,7 @@ mod repair_children_tests {
             let mut rounds = Rounds::new(kind, some(1, 2, &[]), Vec::new());
             let n = names(kind);
             let before = rounds.table();
-            let there = format!("{}#11", n.app);
-            (rounds.epic.world.forge).add_issue(&there, "pages", "text");
-            (rounds.epic.world.forge.state().issues.get_mut(&there))
-                .expect("issue")
-                .author = Some(Account {
-                id: "8".to_owned(),
-                login: "member".to_owned(),
-            });
-            (rounds.epic.world.forge.state().tiers)
-                .entry(n.app.to_owned())
-                .or_default()
-                .insert("member".to_owned(), AccessTier::Write);
+            let there = rounds.of_a_member();
             let heading = |number: u32| format!("{number} in {}", n.app);
             let same = ["changes: a.rs", "same as: #11: the same"];
             let first = [
@@ -644,6 +676,62 @@ mod repair_children_tests {
             let (again, joined) = (rounds.step(1, 1), rounds.step(2, 1));
             assert_eq!((again.issue, &joined.issue), (Some(there), &own.issue));
             assert_eq!(joined.blocked_by, [again.name]);
+            assert_eq!(rounds.created().len(), 1);
+        }
+    }
+
+    /// What a session filed or used and recorded nowhere is found by what was kept,
+    /// though no list shows it, and groups that name its step wait for that.
+    #[test]
+    fn the_next_session_restores_a_step_before_the_groups_that_need_it() {
+        for kind in KINDS {
+            let rounds = Rounds::new(kind, some(1, 3, &[]), Vec::new());
+            let n = names(kind);
+            let before = rounds.table();
+            let there = rounds.of_a_member();
+            let forge = &rounds.epic.world.forge;
+            forge.state().child_limit = Some(0);
+            let own = |number: u32, more: &[&str]| {
+                group(&format!("{number} in {}", n.app), 1, &[number], more)
+            };
+            let all = [
+                own(1, &["changes: a.rs", "same as: #11: the same"]),
+                own(2, &["changes: c.rs"]),
+                own(3, &["changes: c.rs"]),
+            ];
+            let next = rounds.answer(&all).expect("used").0;
+            assert!(matches!(next, Next::Group(_)), "{next:?}");
+            let used = rounds.step(1, 1);
+            assert_eq!(used.issue.as_ref(), Some(&there));
+            rounds.lose(&before);
+            let next = rounds.next().expect("next").0;
+            assert!(matches!(next, Next::Group(_)), "{next:?}");
+            assert_eq!(rounds.step(1, 1).issue.as_ref(), Some(&there));
+
+            let need = format!("needs: {}: its api", used.name);
+            let rest = group(
+                &format!("1 in {}", n.app),
+                1,
+                &[2, 3],
+                &["changes: c.rs", &need],
+            );
+            rounds.say(&[rest]).expect("taken");
+            rounds.lose(&before);
+            assert_eq!(rounds.next().expect("next").0, Next::Filed);
+            assert_eq!(rounds.step(1, 1).issue.as_ref(), Some(&there));
+            let made = rounds.step(1, 2);
+            assert_eq!(made.blocked_by, [used.name]);
+            assert_eq!(forge.state().issues[&there].comments.len(), 1);
+
+            // The forge doesn't list the new one yet.
+            let made = made.issue.expect("issue");
+            (forge.state().issues.get_mut(&made).expect("made").author) = Some(Account {
+                id: "8".to_owned(),
+                login: "member".to_owned(),
+            });
+            rounds.lose(&before);
+            assert_eq!(rounds.next().expect("next").0, Next::Filed);
+            assert_eq!(rounds.step(1, 3).issue, Some(made));
             assert_eq!(rounds.created().len(), 1);
         }
     }
@@ -767,8 +855,7 @@ mod repair_children_tests {
             let mut found = run.found().expect("found");
             found[0].child_limit = true;
             run.save_found(&found).expect("found");
-            fs::remove_file(folder(run).join("repairs/C1-R1/pending-2")).expect("never made");
-            fs::write(folder(run).join("repairs/C1-R1/pending-1"), "made").expect("pending");
+            fs::remove_file(rounds.pending(2)).expect("never made");
             let (next, _) = rounds.next().expect("next");
             let Next::Group(file) = next else {
                 panic!("the rest is asked anew")

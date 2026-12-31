@@ -62,9 +62,9 @@ pub fn owner(requests: &[Request]) -> Owner<'_> {
     if let Some(end) = ends().find(|end| end.how == How::Failed) {
         return Owner::Lost(format!("the host could not wake it: {}", end.why));
     }
-    let last = ends().rev().filter(|end| end.how != How::Withdrawn);
-    let lost = last.take(2).filter(|end| end.how == How::NoResult);
-    if lost.count() == 2 {
+    let newest = ends().rev().filter(|end| end.how != How::Withdrawn);
+    let empty = newest.take(2).filter(|end| end.how == How::NoResult);
+    if empty.count() == 2 {
         return Owner::Lost("it ended without a result twice".to_owned());
     }
     own[0].agent_id().map_or(Owner::None, Owner::Known)

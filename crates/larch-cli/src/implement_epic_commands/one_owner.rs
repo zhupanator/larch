@@ -227,7 +227,7 @@ pub(super) fn hold_to_account(run: &Run, dir: &Path) -> Result<(), String> {
 fn accounted(dir: &Path, request: &Request) -> Result<(), String> {
     let path = dir.join(ACCOUNT);
     let written = mtime(&path).zip(request.given);
-    if !written.is_some_and(|(written, given)| written >= given) {
+    if written.is_none_or(|(written, given)| written < given) {
         return Err(format!(
             "{} has no account of this turn: end it with `owner-turn --account <file>`",
             path.display()

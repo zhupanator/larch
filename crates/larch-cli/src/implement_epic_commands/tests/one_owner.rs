@@ -58,11 +58,10 @@ mod one_owner_tests {
     fn answer(host: &Host, mode: &str, next: &str) {
         host.hand_back("a", "more", next, None);
         let account = host.step_dir("a").join("account.md");
+        let lines = turn(host, Some(account.clone())).expect("owner-turn").lines;
         if mode == "waits" {
-            let lines = turn(host, Some(account.clone())).expect("owner-turn").lines;
             assert!(has(&lines, "wait: "), "{lines:?}");
         } else {
-            let lines = turn(host, Some(account.clone())).expect("owner-turn").lines;
             assert!(has(&lines, "end: "), "{lines:?}");
             host.agent("id-a", "a own", Says::Ended);
         }

@@ -2106,6 +2106,13 @@ pub fn check_pin(dir: &Path) -> Result<u8, String> {
     Err(bindings::runs().pin_refused(&what, &found))
 }
 
+/// The run of `check-worker`: its compiled form names it by the step directory
+/// alone.
+fn checked_run(args: &CheckWorkerArgs) -> Option<&Path> {
+    let of_step = || args.dir.as_deref()?.parent().and_then(Path::parent);
+    args.run.as_deref().or_else(of_step)
+}
+
 /// The run directory a verb names.
 fn named_run(command: &ImplementEpicCommand) -> Option<&Path> {
     use ImplementEpicCommand as C;
@@ -2187,10 +2194,7 @@ fn named_run(command: &ImplementEpicCommand) -> Option<&Path> {
         | C::Reviewers(ReviewersArgs { run, .. })
         | C::Rows(RowsArgs { run, .. })
         | C::AgentId(AgentIdArgs { run, .. }) => run.as_deref(),
-        // Its compiled form names its run by the step directory alone.
-        C::CheckWorker(CheckWorkerArgs { run, dir, .. }) => run
-            .as_deref()
-            .or_else(|| dir.as_deref()?.parent().and_then(Path::parent)),
+        C::CheckWorker(args) => checked_run(args),
         C::Settle(SettleArgs { dir, .. }) | C::Decide(DecideArgs { dir, .. }) => {
             dir.parent().and_then(Path::parent)
         }

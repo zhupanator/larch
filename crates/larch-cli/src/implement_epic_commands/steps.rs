@@ -1008,6 +1008,17 @@ pub fn brief_at(args: &BriefArgs, root: Option<&str>) -> Verb {
     )
 }
 
+/// Refuse a brief of a role that `protocol` doesn't have.
+fn refuse_role(role: brief::Role, protocol: u8) -> Result<(), String> {
+    match role {
+        brief::Role::Implementer => Err(NO_IMPLEMENTER.to_owned()),
+        brief::Role::Fixer if !protocol::has_fixer(protocol) => {
+            Err("this protocol has no fixer: the step's owner makes every repair".to_owned())
+        }
+        _ => Ok(()),
+    }
+}
+
 /// What `brief --role implementer` refuses under protocol 2: version 58's
 /// implementer went with protocol 1 (#9212).
 const NO_IMPLEMENTER: &str = "no implementer under protocol 2: the owner writes the step's code";
@@ -1017,12 +1028,7 @@ fn step_brief(run: &Run, args: &BriefArgs, root: Option<&str>) -> Verb {
     let role =
         brief::Role::parse(&args.role).ok_or_else(|| format!("unknown role `{}`", args.role))?;
     run.protocol()?;
-    if role == brief::Role::Implementer {
-        return Err(NO_IMPLEMENTER.to_owned());
-    }
-    if role == brief::Role::Fixer && !protocol::has_fixer(run.protocol()?) {
-        return Err("this protocol has no fixer: the step's owner makes every repair".to_owned());
-    }
+    refuse_role(role, run.protocol()?)?;
     let root = root.ok_or_else(|| "CLAUDE_PLUGIN_ROOT is unset".to_owned())?;
     brief::check_root(root)?;
     let template = template_text(&args.template, role, root, run.protocol()?)?;

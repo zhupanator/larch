@@ -1237,10 +1237,10 @@ impl Driver<'_> {
         };
         let last = requests.last();
         let cut = last.is_some_and(Request::is_open);
-        let mut lost = None;
+        let mut gone = None;
         if role == Role::Owner && !cut {
             match self.way_to_owner(step, &dir, &requests)? {
-                Way::Start(why) => lost = why,
+                Way::Start(why) => gone = why,
                 Way::Hold(why) => {
                     view.hold(step, &why);
                     return Ok(false);
@@ -1260,7 +1260,7 @@ impl Driver<'_> {
             None => {
                 let role = if role == Role::Skill { SKILL } else { OWNER };
                 let mut made = self.anew(row, &dir, last, role)?;
-                if let Some(why) = lost {
+                if let Some(why) = gone {
                     // A successor: why it starts, then what the one before left.
                     made.due = vec![Due::new(Cause::Stale, vec![one_line(&why)])];
                     let left = due(&dir, row, &requests, made.number)?;
@@ -1348,10 +1348,10 @@ impl Driver<'_> {
         let run = self.run_dir();
         let stopped = self.verb(&["stop-jobs", "--run", &run, "--step", step])?;
         let unanswered = |line: &&String| line.starts_with("unanswered ");
-        Ok(match stopped.lines.iter().find(unanswered) {
-            Some(line) => Way::Hold(format!("uncertain: {line}")),
-            None => Way::Start(Some(why)),
-        })
+        let left = stopped.lines.iter().find(unanswered);
+        Ok(left.map_or(Way::Start(Some(why)), |line| {
+            Way::Hold(format!("uncertain: {line}"))
+        }))
     }
 
     /// Prepare a request to the owner that the step has. It is made again whole

@@ -157,6 +157,7 @@ route	larch-adapters/src/gitlab/run_forge.rs	status	set_status
 route	larch-adapters/src/gitlab/run_forge.rs	update	update_branch
 route	larch-adapters/src/gitlab/run_forge.rs	write_body	write_epic_body,write_issue_body
 route	larch-adapters/src/gitlab/run_forge/lift.rs	cancel_auto_merge	cancel_auto_merge
+route	larch-adapters/src/gitlab/run_forge/lift.rs	lift_note	post_note
 route	larch-adapters/src/gitlab/run_forge/lift.rs	lift_post	merge_lifting_approval,post_note,file_left_behind
 route	larch-adapters/src/gitlab/run_forge/lift.rs	lift_save_title	save_title
 route	larch-adapters/src/gitlab/run_forge/lift.rs	lift_write_setting	write_approval,recover_approvals
@@ -169,7 +170,7 @@ call	larch-cli/src/implement_epic_commands/checkpoint.rs	adopt_all	add_child	lar
 call	larch-cli/src/implement_epic_commands/checkpoint.rs	clean_parts	delete_comment	larch-cli/src/implement_epic_commands/tests/overflow_parts.rs::a_body_that_fits_again_is_unfolded_and_cleaned_up
 call	larch-cli/src/implement_epic_commands/checkpoint.rs	finish_epic	close_epic	larch-cli/src/implement_epic_commands/tests/whole_run/lost_answers.rs::a_run_from_its_plan_to_done_repeats_no_write
 call	larch-cli/src/implement_epic_commands/checkpoint.rs	plan_note	post_comment	larch-cli/src/implement_epic_commands/tests/whole_run/lost_answers.rs::a_run_from_its_plan_to_done_repeats_no_write
-call	larch-cli/src/implement_epic_commands/checkpoint.rs	post_parts	post_comment	larch-cli/src/implement_epic_commands/tests/overflow_parts.rs::a_failed_part_post_leaves_the_last_checkpoint_on_github,larch-cli/src/implement_epic_commands/tests/whole_run/lost_answers.rs::a_description_in_parts_repeats_no_write
+call	larch-cli/src/implement_epic_commands/checkpoint.rs	post_parts	post_comment	larch-cli/src/implement_epic_commands/tests/overflow_parts.rs::a_failed_part_post_leaves_the_last_checkpoint_on_github
 call	larch-cli/src/implement_epic_commands/checkpoint.rs	reopen_issue	set_status	larch-cli/src/implement_epic_commands/tests/child_issues.rs::reopen_carries_out_the_operators_word_on_both_forges,larch-cli/src/implement_epic_commands/tests/whole_run/lost_answers.rs::child_issues_repeat_no_write
 call	larch-cli/src/implement_epic_commands/checkpoint.rs	sync_children	set_status	larch-cli/src/implement_epic_commands/tests/whole_run/lost_answers.rs::a_run_from_its_plan_to_done_repeats_no_write
 call	larch-cli/src/implement_epic_commands/checkpoint.rs	unadopt	post_comment	larch-cli/src/implement_epic_commands/tests/child_issues.rs::a_plan_issue_the_forge_will_not_make_a_child_is_refused_once

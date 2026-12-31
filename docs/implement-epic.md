@@ -3444,8 +3444,9 @@ Whole runs under protocol 2 are unit tests in `crates/larch-cli/src/implement_ep
 - **`op`**: every operation of the forges' traits, as a read or a write.
 - **`route`**: each function of the GitHub and GitLab adapters that sends a changing request, with the operations it is for. So nothing that is called a read writes.
 - **`call`**: each place in the code that writes, with the tests that interrupt it: the write is refused, its answer is lost after it landed, or the run stops there. Write such a test before you add the line.
+- **`local`**: a call with such a name that changes only a clone on this machine.
 
-`lost_answers.rs` in `whole_run/` interrupts whole runs too. The fake forge loses the first answer to every write, after the write landed, and the caller gives a failed command again, as an agent does. The run has to end as it does without the losses, with no write made twice.
+`lost_answers.rs` in `whole_run/` interrupts whole runs too. The fake forge loses the first answer to every write, after the write landed, and the caller gives a failed command again, as an agent does. The run has to end as it does without the losses, with no write made twice. Edits of a comment aren't compared: one more changes nothing, and their number depends on the minute. Parts of a long description aren't either: a part whose answer was lost is posted again, and the checkpoint deletes the spare one.
 
 #### The landing model
 

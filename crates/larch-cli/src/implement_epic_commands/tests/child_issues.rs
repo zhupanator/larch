@@ -531,7 +531,7 @@ mod child_issues_tests {
         let mut first = block_on(sync_children(world.dyn_forge(), &world.run)).expect("sync");
         first.extend(block_on(sync_children(world.dyn_forge(), &world.run)).expect("sync"));
         assert!(
-            first.contains(&format!("differs s2 {limited} not adopted: child limit")),
+            first.contains(&format!("unadopted {limited} child limit")),
             "{first:?}"
         );
         assert!(

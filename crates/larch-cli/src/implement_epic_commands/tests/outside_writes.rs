@@ -52,10 +52,11 @@ mod outside_writes_tests {
 
     /// The clients that the adapters write through. Each function of them that
     /// changes something is known by `MARKS`, or, in the last two, by its name.
-    const CLIENTS: [&str; 5] = [
+    const CLIENTS: [&str; 6] = [
         "larch-adapters/src/gitlab/rest",
         "larch-adapters/src/gitlab/graphql",
         "larch-adapters/src/gitlab/epic_forge",
+        "larch-core/src/epic_forge",
         "larch-adapters/src/github/issue_mutation",
         "larch-adapters/src/gitlab/issue_mutation",
     ];
@@ -189,15 +190,19 @@ mod outside_writes_tests {
         let marks = Regex::new(MARKS).expect("a pattern");
         let sends = |name: &str, body: &str| marks.is_match(body) && !TRANSPORTS.contains(&name);
         let mut writers: BTreeSet<String> = BTreeSet::new();
-        // Twice, since a client's own function can stand before what it calls.
-        for client in CLIENTS.into_iter().chain(CLIENTS) {
-            let own = client.ends_with("issue_mutation");
-            let called = callers_of(&writers);
-            for (name, body) in files(client).iter().flat_map(|file| functions(file)) {
-                // The owner of issue changes writes in all that isn't a read.
-                let changes = body.contains("pub async fn") && !name.starts_with("read_");
-                if sends(&name, &body) || own && changes || called.is_match(&body) {
-                    writers.insert(name);
+        let mut known = None;
+        // Again until nothing is new: a function can stand before what it calls.
+        while known != Some(writers.len()) {
+            known = Some(writers.len());
+            for client in CLIENTS {
+                let own = client.ends_with("issue_mutation");
+                let called = callers_of(&writers);
+                for (name, body) in files(client).iter().flat_map(|file| functions(file)) {
+                    // The owner of issue changes writes in all that isn't a read.
+                    let changes = body.contains("pub async fn") && !name.starts_with("read_");
+                    if sends(&name, &body) || own && changes || called.is_match(&body) {
+                        writers.insert(name);
+                    }
                 }
             }
         }

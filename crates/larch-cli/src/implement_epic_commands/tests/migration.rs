@@ -346,7 +346,8 @@ pub(in crate::implement_epic_commands::tests) mod migration_tests {
             let mut state = looped.world.forge.state();
             state.lost_writes.push_back(LostWrite::Dropped);
             drop(state);
-            let why = answer(&looped, kind, false).expect_err("not written");
+            let refused = answer(&looped, kind, false).map(|migrated| migrated.printed());
+            let why = refused.expect_err("not written");
             assert!(why.contains("the epic could not be written"), "{why}");
             assert_eq!(body(&looped), before);
             let migrated = answer(&looped, kind, false).expect("written");

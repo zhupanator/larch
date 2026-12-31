@@ -1012,7 +1012,7 @@ async fn target_stands(
         return Ok(None);
     }
     Ok(
-        match super::evidence_gate::target_lost(forge, run, step).await {
+        match super::evidence_gate::target_lost(forge, run, step, pr).await {
             Ok(lost) => lost.map(|(head, why)| {
                 Next::Done(Some(Landing::Blocked(format!("{NO_REVIEW}{head}: {why}"))))
             }),

@@ -30,7 +30,7 @@ use larch_core::{
     checked_run::{CheckState, Subject, Verdict as CheckVerdict},
     implement_epic::{
         ci::{Check, CheckState as CiState, Conclusion},
-        forge::{ChangeRequest, ChangeState, Failure, FailureKind, RunForge},
+        forge::{ChangeRequest, ChangeState, Failure, FailureKind, Gate, RunForge},
         identity::{ObjectSource, StackResult, Target, same_change, stack_change},
         inputs::{self, Inputs, PrInput},
         landing::Outcome as Landed,
@@ -42,7 +42,7 @@ use larch_core::{
         timeline::is_full_sha,
     },
     review_engine::{
-        confirmed::Demands,
+        confirmed::{Demands, LeftToCi},
         gate::{Agreed, Permitted},
         landing::Landing,
         left::{Cause, Touched},
@@ -194,9 +194,13 @@ pub(super) async fn judge(
     if let Some(why) = unpublished(forge, run, step, prs, &agreed).await? {
         return blocked(why);
     }
-    if let Err(why) = demanded(run, step, &agreed, &repaired) {
+    let left = match demanded(run, step, &agreed, &repaired) {
+        Ok(left) => left,
         // The outcome of a landing is one line, and the reviewer's reason may be more.
-        return blocked(one_line(&why));
+        Err(why) => return blocked(one_line(&why)),
+    };
+    if let Some(why) = not_green(forge, &now, &left, None).await? {
+        return blocked(why);
     }
     if keep {
         landing.check()?;
@@ -209,18 +213,22 @@ pub(super) async fn judge(
 }
 
 /// Whether every check that the repository demands passed where the review left the
-/// PRs, and the reviewer confirmed the lists and the owner's word. A head that is
-/// proven to make the same change is asked nothing again: its CI runs anew.
+/// PRs, or is left to CI, and the reviewer confirmed the lists and the owner's word. A
+/// head that is proven to make the same change is asked nothing again: its CI runs anew.
 ///
 /// # Errors
 /// What is missing, or can't be read.
-fn demanded(run: &Run, step: &Step, agreed: &Agreed, repaired: &[String]) -> Result<(), String> {
-    match demands_of(run, step, agreed, repaired)? {
-        Some(demands) => {
-            confirming::confirmed(&run.step_dir(&step.name)?, agreed.place(), &demands)
-        }
-        None => Ok(()),
-    }
+fn demanded(
+    run: &Run,
+    step: &Step,
+    agreed: &Agreed,
+    repaired: &[String],
+) -> Result<Vec<LeftToCi>, String> {
+    let Some(demands) = demands_of(run, step, agreed, repaired)? else {
+        return Ok(Vec::new());
+    };
+    confirming::confirmed(&run.step_dir(&step.name)?, agreed.place(), &demands)?;
+    Ok(demands.left)
 }
 
 /// What the repository demands where the review left the PRs. Only a test has none.
@@ -248,28 +256,54 @@ fn demands_of(
     .map(Some)
 }
 
-/// Why a check that is left to CI holds the landing back: its CI check isn't green at the
-/// head that would land. One that is missing, skipped or cancelled isn't.
+/// Why a check that was left to CI holds a step back: its CI check ended without success,
+/// or CI ended without it. With `landing`, a PR that is about to merge, those of the
+/// other open PRs wait for their own turn.
+///
+/// # Errors
+/// CI that can't be read, and a check that has yet to end where a merge would rest on it.
 async fn not_green(
     forge: &dyn RunForge,
     now: &Now<'_>,
-    demands: &Demands,
+    left: &[LeftToCi],
+    landing: Option<&str>,
 ) -> Result<Option<String>, String> {
-    for it in &demands.left {
-        let at = now.prs.iter().position(|pr| *pr == it.of);
-        let head = at.and_then(|at| now.heads.get(at));
-        let head = head.ok_or_else(|| format!("{} isn't among the step's PRs", it.of))?;
-        let project = project_of(&it.of).unwrap_or_default();
-        let checks = forge.checks(project, head).await;
-        let checks = checks.map_err(|failure| failure.to_string())?;
-        let named: Vec<_> = (checks.iter())
-            .filter(|check| check.name == it.by || check.label() == it.by)
-            .collect();
-        let is_green = |check: &&Check| check.state == CiState::Done(Conclusion::Success);
-        if named.is_empty() || !named.iter().all(is_green) {
+    for LeftToCi { of, check, by, .. } in left {
+        let at = (now.prs.iter().position(|pr| pr == of))
+            .ok_or_else(|| format!("{of} isn't among the step's PRs"))?;
+        let head = &now.heads[at];
+        let has_merged = |pr| {
+            let change = now.changes.get(pr);
+            change.is_some_and(|it| it.state == ChangeState::Merged)
+        };
+        let merged = has_merged(of);
+        if landing.is_some_and(|pr| pr != of) && !merged {
+            continue;
+        }
+        let gate = forge.gating_ci(of, head).await;
+        let checks = match gate.map_err(|failure| failure.to_string())? {
+            Gate::Ours { checks, .. } => checks,
+            Gate::Absent(_) => Vec::new(),
+            Gate::NotYet | Gate::NoHead => {
+                return Err(format!("{of} shows no CI of {head} yet"));
+            }
+        };
+        let moves = |check: &&Check| matches!(check.state, CiState::Pending | CiState::Running);
+        let (named, others): (Vec<_>, Vec<_>) = checks
+            .iter()
+            .partition(|it| it.name == *by || it.label() == *by);
+        // A job that waits for another may show only when that one has ended, and one of a
+        // PR on another only when that one has merged.
+        let may_come = others.iter().any(moves) || !now.prs[..at].iter().all(has_merged);
+        if named.iter().any(moves) || named.is_empty() && may_come {
+            if merged || landing.is_some() {
+                return Err(format!("the CI check `{by}` has yet to end at {head}"));
+            }
+        } else if named.is_empty()
+            || (named.iter()).any(|it| it.state != CiState::Done(Conclusion::Success))
+        {
             return Ok(Some(format!(
-                "{} was left to CI, and its check `{}` isn't green at {head}: run it here, or repair what CI names",
-                it.check, it.by
+                "{check} was left to CI, and its check `{by}` isn't green at {head}: repair what CI names, or run the check here"
             )));
         }
     }
@@ -336,7 +370,8 @@ async fn accounted(
 }
 
 /// Why a PR of `step` may bring in commits that nobody read, though its own head
-/// is as reviewed, or a check that was left to CI isn't green there, and the heads. It is asked once more just before a merge.
+/// is as reviewed, or what was left to CI isn't green there, and the heads. It is asked
+/// once more just before the merge of `pr`.
 ///
 /// # Errors
 /// As [`judge`].
@@ -344,18 +379,22 @@ pub(super) async fn target_lost(
     forge: &dyn RunForge,
     run: &Run,
     step: &Step,
+    pr: &str,
 ) -> Result<Option<(String, String)>, String> {
     let heads = vec!["-".to_owned(); step.mr.len()];
     let now = Now::read(forge, &step.mr, &heads).await?;
     let why = match agreed(run, step)? {
-        Ok(agreed) => match off_target(forge, &run.step_dir(&step.name)?, &now, &agreed).await? {
-            Some(why) => Some(why),
-            None => match demands_of(run, step, &agreed, &[]) {
-                Ok(Some(demands)) => not_green(forge, &now, &demands).await?,
-                Ok(None) => None,
-                Err(why) => Some(one_line(&why)),
-            },
-        },
+        Ok(agreed) => {
+            let dir = run.step_dir(&step.name)?;
+            match off_target(forge, &dir, &now, &agreed).await? {
+                Some(why) => Some(why),
+                None => match demands_of(run, step, &agreed, &[]) {
+                    Ok(Some(demands)) => not_green(forge, &now, &demands.left, Some(pr)).await?,
+                    Ok(None) => None,
+                    Err(why) => Some(one_line(&why)),
+                },
+            }
+        }
         Err(why) => Some(why),
     };
     Ok(why.map(|why| (now.heads.join(","), why)))

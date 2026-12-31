@@ -369,6 +369,20 @@ mod standing_tests {
                 assert_eq!(told(words, &launches).1, stands, "{verdict:?}");
             }
         }
+        // A run that a limit stopped, or one with other tools, wipes out no failure.
+        let failed = || run(1, Verdict::Failed);
+        for launches in [
+            [failed(), run(2, Verdict::TimedOut), left()],
+            [left(), failed(), run(3, Verdict::TimedOut)],
+        ] {
+            assert!(!may_be_left(&start(words, Some(here())), &launches));
+            assert_eq!(told(words, &launches).1, EXIT_MISSING);
+        }
+        let mut newer = start(words, Some(here()));
+        if let Some(subject) = &mut newer.subject {
+            subject.tools = "newer".to_owned();
+        }
+        assert!(!may_be_left(&newer, &[failed()]));
         let asked = start(words, Some(here()));
         assert!(
             earlier_pass(&asked, &[left()]).is_none(),

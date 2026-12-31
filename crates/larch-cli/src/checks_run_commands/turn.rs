@@ -48,17 +48,21 @@ pub(super) enum Turn {
 #[derive(Debug)]
 struct NoRoom {
     why: String,
-    /// Something couldn't be read, so nobody knows whether there is room.
-    unread: bool,
+    /// Whether that was seen. Others may only wait before it, or something couldn't be
+    /// read, so nobody knows whether there is room.
+    is_seen: bool,
 }
 
 impl NoRoom {
     const fn seen(why: String) -> Self {
-        Self { why, unread: false }
+        Self { why, is_seen: true }
     }
 
     const fn unread(why: String) -> Self {
-        Self { why, unread: true }
+        Self {
+            why,
+            is_seen: false,
+        }
     }
 }
 
@@ -89,21 +93,22 @@ impl Room {
     /// that there is no room. `tell` gets the reason of a wait when it begins.
     pub fn turn(&self, within: Duration, leaves: bool, tell: impl Fn(&str)) -> Turn {
         let began = Instant::now();
-        let mut mine = None;
+        let (mut mine, mut is_told) = (None, false);
         loop {
             let no = match self.ask(&mut mine, !within.is_zero()) {
                 Ok(place) => return Turn::Now(place),
                 Err(no) => no,
             };
-            if leaves && !no.unread {
+            if leaves && no.is_seen {
                 return Turn::Left(no.why);
             }
             let left = within.saturating_sub(began.elapsed());
             if left.is_zero() {
                 return Turn::Over(no.why);
             }
-            if began.elapsed() < self.pause {
+            if !is_told {
                 tell(&no.why);
+                is_told = true;
             }
             std::thread::sleep(self.pause.min(left));
         }
@@ -122,11 +127,18 @@ impl Room {
         let _asks = lock(&self.directory.join("look")).map_err(NoRoom::unread)?;
         let (before, last) =
             in_line(&line, mine.as_ref().map(|mine| mine.0)).map_err(NoRoom::unread)?;
-        let found = if before == 0 {
-            self.place()
-        } else {
-            Err(NoRoom::seen(format!("{before} long checks wait before it")))
-        };
+        let found = self.place().and_then(|place| {
+            if before == 0 {
+                begin(&place).map_err(NoRoom::unread)?;
+                Ok(place)
+            } else {
+                let why = format!("{before} long checks wait before it");
+                Err(NoRoom {
+                    why,
+                    is_seen: false,
+                })
+            }
+        });
         if found.is_err() && waits && mine.is_none() {
             let number = last + 1;
             let held = try_lock(&line.join(number.to_string())).map_err(NoRoom::unread)?;
@@ -135,6 +147,7 @@ impl Room {
         found
     }
 
+    /// A place with room for its check, whoever waits for it.
     fn place(&self) -> Result<File, NoRoom> {
         let (place, new) = place(&self.directory, self.places).map_err(NoRoom::unread)?;
         let place = place
@@ -143,7 +156,6 @@ impl Room {
             NoRoom::unread(format!("how busy the machine is can't be read: {why}"))
         })?;
         machine.room(LOAD, new).map_err(NoRoom::seen)?;
-        begin(&place).map_err(NoRoom::unread)?;
         Ok(place)
     }
 }
@@ -232,14 +244,12 @@ mod turn_tests {
                     assert!(matches!(turn, Turn::Now(_)), "{turn:?}");
                     runs.send(name).expect("ran");
                 });
-                waiting.recv().expect("it waits");
+                waiting.recv_timeout(LONG).expect("it waits");
             }
-            let why = over(ask().turn(Duration::ZERO, false, |_| ()));
-            assert!(why.contains("long checks wait before it"), "{why}");
             assert!(running.try_recv().is_err(), "nobody runs beside the first");
             drop(first);
-            assert_eq!(running.recv(), Ok("second"));
-            assert_eq!(running.recv(), Ok("third"));
+            assert_eq!(running.recv_timeout(LONG), Ok("second"));
+            assert_eq!(running.recv_timeout(LONG), Ok("third"));
         });
     }
 
@@ -282,6 +292,32 @@ mod turn_tests {
             assert!(over(ask(unread, leaves)).contains("can't be read"));
         }
         assert!(matches!(ask(|| Ok(CALM), true), Turn::Now(_)));
+        // One that comes behind another isn't left for that: with room it only waits.
+        let home = tempfile::tempdir().expect("home");
+        let line = home.path().join("long-checks/line");
+        fs::create_dir_all(&line).expect("line");
+        let _first = lock(&line.join("7")).expect("one waits");
+        for (look, why) in [
+            ((|| Ok(CALM)) as fn() -> _, "1 long checks wait before it"),
+            (unread, "can't be read"),
+        ] {
+            let turn = room(home.path(), 1, look).turn(Duration::from_millis(12), true, |_| ());
+            assert!(over(turn).contains(why), "{why}");
+        }
+    }
+
+    /// A look that takes longer than the pause hides no wait.
+    #[test]
+    fn a_wait_is_told_once() {
+        let home = tempfile::tempdir().expect("home");
+        let slow = || {
+            std::thread::sleep(Duration::from_millis(6));
+            Err("no answer".to_owned())
+        };
+        let told = std::cell::RefCell::new(Vec::new());
+        let tell = |why: &str| told.borrow_mut().push(why.to_owned());
+        over(room(home.path(), 1, slow).turn(Duration::from_millis(30), true, tell));
+        assert_eq!(told.borrow().len(), 1, "{told:?}");
     }
 
     /// The system that this runs on tells how busy it is.

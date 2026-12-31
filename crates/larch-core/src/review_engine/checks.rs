@@ -38,6 +38,14 @@ impl Launch {
         }
     }
 
+    /// Whether it is of the tree, directory and base of `subject`, with any tools.
+    fn is_on(&self, subject: &Subject) -> bool {
+        self.subject().is_some_and(|ran| {
+            (&ran.tree, &ran.directory, &ran.base)
+                == (&subject.tree, &subject.directory, &subject.base)
+        })
+    }
+
     fn is_left(&self) -> bool {
         matches!(&self.state, CheckState::Ended(record) if record.verdict == Verdict::LeftToCi)
     }
@@ -88,17 +96,14 @@ pub fn may_be_vouched(record: &CheckRecord) -> Result<(), String> {
 /// `subject` with the tools of the last run of `demand` on it.
 ///
 /// An update of a tool takes nothing from a check that passed before it, and
-/// a run after the update counts in its place. `launches` are in the order of their
-/// starts.
+/// a run after the update counts in its place. A check that was left to CI ran with
+/// none. `launches` are in the order of their starts.
 #[must_use]
 pub fn as_last_run(demand: &Demand, subject: Subject, launches: &[Launch]) -> Subject {
-    let tools = launches.iter().rev().find_map(|launch| {
-        let ran = launch.subject()?;
-        let same = launch.state.start().command == demand.words
-            && (&ran.tree, &ran.directory, &ran.base)
-                == (&subject.tree, &subject.directory, &subject.base);
-        same.then(|| ran.tools.clone())
+    let last = last_of(launches, |launch| {
+        launch.state.start().command == demand.words && launch.is_on(&subject)
     });
+    let tools = last.and_then(|last| Some(last.subject()?.tools.clone()));
     Subject {
         tools: tools.unwrap_or(subject.tools),
         ..subject
@@ -121,24 +126,29 @@ pub fn last_run<'a>(
         let start = launch.state.start();
         start.command == command && launch.subject() == Some(subject) && !(own && start.by_hand)
     };
-    let last = |is_left: bool| {
-        let mut newest = launches.iter().rev().filter(of_it);
-        newest.find(|launch| launch.is_left() == is_left)
-    };
-    let ran = last(false);
-    if ran.is_some_and(Launch::tells) {
-        ran
+    last_of(launches, |launch| of_it(&launch))
+}
+
+/// The last of those `launches` that `counts` takes. Once one of them told anything, no
+/// check that was left to CI is among them.
+fn last_of(launches: &[Launch], counts: impl Fn(&Launch) -> bool) -> Option<&Launch> {
+    let counted = || launches.iter().rev().filter(|launch| counts(launch));
+    let ran = || counted().find(|launch| !launch.is_left());
+    if counted().any(Launch::tells) {
+        ran()
     } else {
-        last(true).or(ran)
+        counted().find(|launch| launch.is_left()).or_else(ran)
     }
 }
 
-/// Whether the check that `start` begins may still be left to CI: nothing told of a
-/// commit without any change that it fails there.
+/// Whether the check that `start` begins may still be left to CI: it is of a commit
+/// without any change, and no run told anything there, whatever its tools.
 #[must_use]
 pub fn may_be_left(start: &CheckStart, launches: &[Launch]) -> bool {
     start.subject.as_ref().is_some_and(|subject| {
-        last_run(&start.command, subject, launches).is_none_or(|last| !last.tells())
+        !launches.iter().any(|launch| {
+            launch.state.start().command == start.command && launch.is_on(subject) && launch.tells()
+        })
     })
 }
 

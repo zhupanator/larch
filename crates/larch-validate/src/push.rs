@@ -869,8 +869,8 @@ mod tests {
         let before = lines();
         std::thread::scope(|scope| {
             let older = scope.spawn(checked);
-            let begun = trees::pushed(&state, &root).join("begun");
-            while !begun.exists() && began.elapsed() < Duration::from_secs(30) {
+            let slow_runs = trees::pushed(&state, &root).join("begun");
+            while !slow_runs.exists() && began.elapsed() < Duration::from_secs(30) {
                 std::thread::sleep(Duration::from_millis(20));
             }
             git(&host, &root, &["rm", "--quiet", "slow"]);

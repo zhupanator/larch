@@ -397,6 +397,27 @@ fn checks_commit_route_short_circuits_on_failed_checks() {
 }
 
 #[test]
+fn checks_commit_route_leaves_the_check_for_later_on_request() {
+    let stub = dispatch_stub(&[
+        ("checks run-relevant", "    exit 1"),
+        (
+            "implement commit-route",
+            "    printf 'COMMIT_ROUTE_OUTCOME=continue\\n'\n    exit 0",
+        ),
+    ]);
+    let fixture = fixture(&stub);
+    let (code, stdout, stderr) = run(
+        &fixture,
+        "checks-commit-route",
+        &["--checks-site", "step6", "--commit-site", "step7", "--checks-later"],
+        true,
+    );
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(kv(&stdout, "NEXT_ACTION"), "continue");
+    assert!(!stdout.contains("STATUS=fail"), "{stdout}");
+}
+
+#[test]
 fn checks_commit_route_fails_closed_on_an_unresolvable_repo_root() {
     let fixture = fixture(NOOP_STUB);
     // Corrupt the persisted session repo root so resolution fails closed before

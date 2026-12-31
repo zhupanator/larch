@@ -4,13 +4,18 @@
 //! thread-local answer per composed child so a unit test never starts a
 //! process and never depends on an installed plugin root.
 
-use std::{ffi::OsString, path::PathBuf, time::Duration};
+use std::{
+    ffi::OsString,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 use larch_core::{ChildEnvironment, DuplicatePolicy, KvDocument, ParseOptions, ProcessOutput};
 
+use crate::child_process::ShutdownScope;
 use crate::runtime_entrypoint::{
-    plugin_root, run_verified_larch_watched, run_verified_larch_with_environment,
-    run_verified_larch_with_options,
+    plugin_root, run_verified_larch_in_scope, run_verified_larch_watched,
+    run_verified_larch_with_environment, run_verified_larch_with_options,
 };
 
 #[cfg(test)]
@@ -122,6 +127,26 @@ pub fn delegate_larch_watched(
         return hook(arguments, environment);
     }
     run_verified_larch_watched(arguments, environment, timeout)
+}
+
+/// A verified larch command: its arguments, environment, directory, deadline and scope.
+type ScopedLarch = dyn Fn(
+        &[OsString],
+        &[(ChildEnvironment, OsString)],
+        &Path,
+        Duration,
+        &ShutdownScope,
+    ) -> Result<ProcessOutput, String>
+    + Send;
+
+/// The way to run an already-owned larch command from another thread, whose starter can
+/// end it through the scope.
+pub fn background_larch() -> Box<ScopedLarch> {
+    #[cfg(test)]
+    if let Some(hook) = TEST_LARCH.with(|slot| slot.borrow().clone()) {
+        return Box::new(move |arguments, environment, _, _, _| hook(arguments, environment));
+    }
+    Box::new(run_verified_larch_in_scope)
 }
 
 /// Resolve the active plugin root that owns the verified larch entrypoint.

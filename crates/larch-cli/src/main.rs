@@ -206,6 +206,7 @@ mod session_env_commands;
 mod session_gate_commands;
 mod session_lifecycle_commands;
 mod session_setup_commands;
+mod ship_checks;
 mod ship_commands;
 mod ship_pr_commands;
 mod ship_pre_driver_commands;

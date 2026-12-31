@@ -38,9 +38,10 @@ use crate::{
     migration_governance_commands::lower_sha1,
     push_network::current_branch_from,
     push_rebase::sorted_lossy_unmerged_paths,
+    ship_checks::demanded_list,
     ship_pr_commands::{
-        GOVERNANCE_REASONS_KEY, GOVERNANCE_RECEIPT_BASE_KEY, GOVERNANCE_STALE_SCOPE_REASON,
-        GOVERNANCE_TARGET_BASE_KEY,
+        CHECK_REASON, DEMANDED_FAILED_REASON, DEMANDED_LIST_REASON, GOVERNANCE_REASONS_KEY,
+        GOVERNANCE_RECEIPT_BASE_KEY, GOVERNANCE_STALE_SCOPE_REASON, GOVERNANCE_TARGET_BASE_KEY,
     },
 };
 
@@ -123,6 +124,8 @@ const TRANSIENT_STALL_RETRY: i64 = 4;
 const TRANSIENT_DELAY_SECONDS: u64 = 30;
 /// `NEXT_ACTION` for a sole `stale-plan-base-scope` ship-gate refusal (#8993).
 const GOVERNANCE_REFRESH_ACTION: &str = "governance-refresh";
+/// `NEXT_ACTION` while the list of demanded checks is missing or doesn't hold.
+const DEMANDED_LIST_ACTION: &str = "demanded-list";
 const GOVERNANCE_COUNT_FILE: &str = "ship-governance-refresh.count";
 /// Refresh attempts per run before the route degrades to `operator-bail`.
 const GOVERNANCE_REFRESH_LIMIT: i64 = 2;
@@ -618,6 +621,14 @@ pub fn pre_driver(arguments: &[OsString]) -> ExitCode {
             return ExitCode::from(u8::try_from(seed_rc).unwrap_or(1));
         }
     }
+    // Without a repository to push to, nothing waits for a push.
+    if !(read_kv(&state).get("REPO_UNAVAILABLE")).is_some_and(|value| truthy(value))
+        && let Err(why) = demanded_list(&tmpdir, &repo_root)
+    {
+        emit_kv("DETAIL", &safe_line(&why));
+        emit_kv("NEXT_ACTION", DEMANDED_LIST_ACTION);
+        return ExitCode::from(3);
+    }
     let oos = run_larch(
         &repo_root,
         &[
@@ -788,7 +799,9 @@ fn run_pre_fix_rebase(tmpdir: &Path, context: &PreFixContext) -> ExitCode {
         );
     }
 
-    let pushed = run_rebase_command(cwd, remote, false);
+    // The first push is the driver's, after what the repository demands before it.
+    let is_pushed = !state.get("PR_NUMBER").is_none_or(String::is_empty);
+    let pushed = run_rebase_command(cwd, remote, !is_pushed);
     if pushed.setup_error {
         return pre_fix_failure(&format!("handoff setup failed: {}", pushed.detail));
     }
@@ -1238,6 +1251,9 @@ fn classify_needs_user(reason: &str) -> &'static str {
     match reason {
         "main-ci-fail" | "postmerge-main-ci-fail" => "red-main",
         "scope-disposition" => "halt-scope-disposition",
+        CHECK_REASON => "recheck",
+        DEMANDED_LIST_REASON => DEMANDED_LIST_ACTION,
+        DEMANDED_FAILED_REASON => "demanded-fix",
         "oos-filing" => "oos-pipeline",
         "architectural-assessments" => "assessments",
         "architectural-invariants-assessment" | "architectural-invariants-violation" => {
@@ -1334,6 +1350,10 @@ fn write_route_handoff(
         if !value.is_empty() {
             lines.push(format!("{target}={value}"));
         }
+    }
+    if action == "demanded-fix" {
+        let evidence = safe_line(fields.get("CI_ERRORS_FILE").map_or_default(String::as_str));
+        lines.push(format!("CHECKS_LOG={evidence}"));
     }
     if action == "ci-fix" {
         let failed = fields

@@ -19,7 +19,9 @@ use larch_core::{
     is_valid_plugin_root_value,
 };
 
-use crate::child_process::{bounded_request, bounded_request_in, run_bounded, run_watched};
+use crate::child_process::{
+    ShutdownScope, bounded_request, bounded_request_in, run_bounded, run_bounded_in, run_watched,
+};
 
 const PLUGIN_ROOT_ENV: &str = "CLAUDE_PLUGIN_ROOT";
 const VERIFIED_LARCH_TIMEOUT: Duration = Duration::from_secs(600);
@@ -243,6 +245,29 @@ pub fn run_verified_larch_watched(
 ) -> Result<ProcessOutput, String> {
     let request = verified_request(&plugin_root()?, arguments, environment, None, timeout)?;
     run_watched(request, Box::new(std::io::stderr())).map_err(|error| not_started(&error))
+}
+
+/// Run verified larch in `working_directory` until its end, `timeout` or the end of `scope`.
+///
+/// # Errors
+/// Returns the same resolution and process errors as
+/// [`run_verified_larch_with_options`].
+pub fn run_verified_larch_in_scope(
+    arguments: &[OsString],
+    environment: &[(ChildEnvironment, OsString)],
+    working_directory: &Path,
+    timeout: Duration,
+    scope: &ShutdownScope,
+) -> Result<ProcessOutput, String> {
+    let root = plugin_root()?;
+    let request = verified_request(
+        &root,
+        arguments,
+        environment,
+        Some(working_directory),
+        timeout,
+    )?;
+    run_bounded_in(request, scope).map_err(|error| not_started(error.message()))
 }
 
 fn not_started(error: &str) -> String {

@@ -173,6 +173,7 @@ crates/larch-cli/src/review_engine_commands/searching.rs	gix-read	#7671	typed-re
 crates/larch-cli/src/review_engine_commands/sorting.rs	gix-read	#7671	typed-read
 crates/larch-cli/src/run_log_commands.rs	gix-read	#7671	typed-read
 crates/larch-cli/src/session_closeout_commands.rs	git-cli	#7671	typed-cli,typed-read
+crates/larch-cli/src/ship_checks.rs	gix-read	#7671	typed-read
 crates/larch-cli/src/ship_pr_commands.rs	gix-read	#7671	typed-read
 crates/larch-cli/src/merge_commands.rs	gix-read	#7671	typed-read
 crates/larch-cli/src/ship_pre_driver_commands.rs	gix-read	#7671	typed-read

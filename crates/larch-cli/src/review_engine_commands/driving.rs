@@ -155,6 +155,15 @@ impl From<PanelCallResult> for Brought {
     }
 }
 
+/// Calls [`Ledger::leave`] at the end of a call, also when it panics.
+struct Over<'a>(&'a (dyn Fn(&CallId) + Sync), &'a CallId);
+
+impl Drop for Over<'_> {
+    fn drop(&mut self) {
+        (self.0)(self.1);
+    }
+}
+
 /// Runs one call, by the attempt that it is, in the directory of its files. Its
 /// error means that nothing was launched.
 pub type Launcher<'a> = dyn FnMut(&CallId, &Launch, &Path) -> Result<Brought, String> + 'a;
@@ -188,9 +197,8 @@ pub fn drive<T>(work: &Work<'_, T>, launch: &mut Launcher<'_>) -> Result<Ended<T
                 if let Err(why) = (work.ledger.admit)(&id, &chosen) {
                     return Ok(Ended::NotLaunched(why));
                 }
-                let launched = kept.launch(work, (&id, &chosen), launch);
-                (work.ledger.leave)(&id);
-                launched?;
+                let _over = Over(work.ledger.leave, &id);
+                kept.launch(work, (&id, &chosen), launch)?;
             }
             Next::Uncertain(open) => {
                 let Some(reply) = reply(work.dir, &open)? else {

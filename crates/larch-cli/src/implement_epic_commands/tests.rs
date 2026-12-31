@@ -8,6 +8,7 @@ mod approvals_read;
 mod approvals_restore;
 mod attempts;
 mod bound_checkpoint;
+mod bound_ending;
 mod bound_hand_backs;
 mod broken_session;
 mod caps;

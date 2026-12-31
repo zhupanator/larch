@@ -10,11 +10,11 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
         recovering::recovering_tests::{Says, agent, first},
     };
     use crate::implement_epic_commands::{
-        ImplementEpicCommand, Outcome, Run, StartRunArgs, Verb,
+        ImplementEpicCommand, Outcome, Run, StartRunArgs, Verb, answering,
         binding::Pace,
         bindings::{TEST_NEWEST_PROTOCOL, set_test_var},
         checkpoint::start_run,
-        dispatch,
+        dispatch, outcomes,
         replying::modified,
         session_command::{Ports, repairs_nothing, session_at},
         session_requests::{operation_of, reported, requests_of, save},
@@ -359,7 +359,13 @@ pub(in crate::implement_epic_commands) mod session_command_tests {
                 )
                 .expect("time"),
             };
-            fs::write(self.step_dir(step).join("recorded.tsv"), line.render()).expect("receipt");
+            let dir = self.step_dir(step);
+            fs::write(dir.join("recorded.tsv"), line.render()).expect("receipt");
+            let text = fs::read_to_string(&file).expect("handback");
+            answering::settle(&self.run, &dir, &text).expect("settled");
+            let request = requests_of(&dir).expect("requests").pop().expect("one");
+            outcomes::keep(&dir, &request.name(), &[]).expect("acted on");
+            self.run.write("checkpointed", "").expect("saved");
         }
 
         pub fn record(&self, step: &str) {

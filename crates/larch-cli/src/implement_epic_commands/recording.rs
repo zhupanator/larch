@@ -240,6 +240,10 @@ pub(super) fn record_beside(run: &Run, step: &str, dir: &Path, beside: &mut Vec<
         if unfinished::read(dir)?.is_none() {
             unfinished::end(dir)?;
         }
+        if !again && let Ok(text) = std::str::from_utf8(&bytes) {
+            // It ended between its receipt and the request's own mark.
+            settle_request(run, dir, text)?;
+        }
         let mut lines = vec![replay_line(step, &resolved, &last)];
         // A session that stopped after the receipt has not filed these yet.
         lines.extend(due_lines(dir, step));

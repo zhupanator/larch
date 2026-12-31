@@ -257,9 +257,12 @@ pub(super) fn back(run: &Run, dir: &Path, request: &Request) -> Result<Back, Str
         Ok(Answers::Again | Answers::Changed(_)) => return Ok(Back::Read),
         Ok(Answers::Open) | Err(_) => {}
     }
+    // A receipt alone doesn't settle the request: a record made again does, and
+    // gives the lines that the session may not have seen.
+    let settles = protocol::names_requests(run.protocol()?);
     Ok(if super::carrying::was_refused(run, &request.step)? {
         Back::Refused
-    } else if super::carrying::was_read(run, &request.step)? {
+    } else if !settles && super::carrying::was_read(run, &request.step)? {
         Back::Read
     } else {
         Back::Unrecorded

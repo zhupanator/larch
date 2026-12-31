@@ -2,7 +2,7 @@
 //! call by [`drive`].
 
 use super::{
-    driving::{Ended, Launcher, Ledger, Out, Work, drive},
+    driving::{Ended, Launcher, Ledger, Out, Work, asked as begun, drive, text},
     keeping::restored,
 };
 use crate::implement_epic_commands::review_cli::ReviewClone;
@@ -12,13 +12,14 @@ use larch_core::{
     review_engine::{
         call::{CallId, Duty},
         checked::{Checked, read_answer},
+        confirmed::{Demands, split},
         conversation::{ATTEMPTS, Launched, RunsOn},
         material::{Material, Origin, PrChange, Push, files, revisions},
         record::RecordRef,
-        subject::{Commit, Revision},
+        subject::{Commit, Digest, Revision},
     },
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::{collections::BTreeSet, path::Path};
 
 /// What is to be checked, by whom and where.
@@ -38,14 +39,18 @@ pub struct Asked<'a> {
     pub ledger: Ledger<'a>,
     /// The launch to count as lost, as in [`Work::lost`].
     pub lost: Option<&'a Launched>,
+    /// What the reviewer is asked beside its check.
+    pub demands: Option<&'a Demands>,
 }
 
 /// What a check is bound to: another set of repairs or commits is another
 /// round's.
-#[derive(Serialize)]
-struct Bound<'a> {
-    repairs: &'a RecordRef,
-    revisions: &'a [Revision],
+#[derive(Deserialize, Eq, PartialEq, Serialize)]
+struct Bound {
+    repairs: RecordRef,
+    revisions: Vec<Revision>,
+    /// Of the claims that it is told not to raise again.
+    known: Digest,
 }
 
 /// Have the repairs checked, as [`drive`] does it.
@@ -57,21 +62,44 @@ pub fn check(asked: &Asked<'_>, launch: &mut Launcher<'_>) -> Result<Ended<Check
         return Err(format!("{} is no check", asked.call));
     }
     let revisions = revisions(asked.material.changes);
-    let bound = serde_json::to_string_pretty(&Bound {
-        repairs: asked.repairs,
-        revisions: &revisions,
-    })
-    .map_err(|error| error.to_string())?;
+    let json = |error: serde_json::Error| error.to_string();
+    let before = serde_json::to_string(asked.material.before).map_err(json)?;
+    let now = Bound {
+        repairs: asked.repairs.clone(),
+        revisions: revisions.clone(),
+        known: Digest::of(&before),
+    };
+    let bound = serde_json::to_string_pretty(&now).map_err(json)?;
+    let mut call = asked.call.clone();
+    // The same repairs beside another list of claims are a new part of the work.
+    while let Some(was) = text(&asked.dir.join(begun(&call)))? {
+        let was = serde_json::from_str::<Bound>(&was);
+        let another = |was: &Bound| {
+            was.repairs == now.repairs && was.revisions == now.revisions && was.known != now.known
+        };
+        if !was.as_ref().is_ok_and(another) {
+            break;
+        }
+        call.part += 1;
+    }
     drive(
         &Work {
             dir: asked.dir,
-            call: asked.call,
+            call: &call,
             runs_on: asked.runs_on,
             bound: &bound,
-            files: &|launch, refused| files(asked.material, launch, refused),
+            files: &|launch, refused| {
+                let mut files = files(asked.material, launch, refused);
+                if let Some(demands) = asked.demands {
+                    demands.join(&mut files);
+                }
+                files
+            },
             read: &|reply| {
                 let repairs = (asked.material.repairs, asked.repairs);
-                read_answer(&reply.of.call, repairs, &revisions, &reply.answer)
+                let own = split(&reply.answer).map(|(own, _)| own);
+                let own = own.as_ref().unwrap_or(&reply.answer);
+                read_answer(&reply.of.call, repairs, &revisions, own)
             },
             lost: asked.lost,
             holds: asked.holds,

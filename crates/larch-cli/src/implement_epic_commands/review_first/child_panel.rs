@@ -8,6 +8,7 @@
 use super::{
     Outcome, ReviewFirstArgs, Run, Verb,
     child_inputs::{Inputs, adopt, cloned, fix, lock_file, opened, removed},
+    child_older::{filed, unfiled},
     child_requests::Request,
     child_review::{Books, Hands, Stand, repairs_before},
     dispatch::{Effects, LOCK, newest_job, tell, under_way, wait_line},
@@ -20,7 +21,7 @@ use crate::{
         bindings,
         cleaning::clones_dir,
         clone::Git,
-        evidence_gate::put_on_record,
+        evidence_gate::{demands_at, put_on_record},
         named_step,
         review_cli::{
             call_environment,
@@ -41,7 +42,9 @@ use larch_adapters::runtime::LarchRuntime;
 use larch_core::{
     HeldFile, VendorProgram, account_vendor,
     implement_epic::{
+        brief::child_scope,
         cost::prices::Billing,
+        forge::RunForge,
         settings::{cli_limits, probe_limits},
         table::one_line,
     },
@@ -66,6 +69,11 @@ const REFUSED_EXIT: u8 = 1;
 /// The job's longest time. A wait for a place has no limit of its own, and a job
 /// that this ends is made again.
 const BUDGET_SECONDS: u32 = 24 * 3600;
+
+/// How often the review's records are posted before the job ends without it, and the
+/// time between.
+const POSTS: u32 = 3;
+const POST_SECONDS: u64 = 5;
 
 pub(super) const WHOLE: &str = "whole";
 
@@ -137,6 +145,17 @@ pub fn is_begun(run: &Run, step: &str) -> Result<bool, String> {
     Ok(Inputs::of(&round.dir, &round.place)?.is_some())
 }
 
+/// Whether the review of `step` goes on without the owner's clones: a run before may
+/// have what this one lacks, and a review that came back from its PR needs them.
+///
+/// # Errors
+/// As [`is_begun`].
+pub fn is_whole(run: &Run, step: &str) -> Result<bool, String> {
+    let round = Round::of(run, step)?;
+    let inputs = Inputs::of(&round.dir, &round.place)?;
+    Ok(inputs.is_some_and(|it| it.is_whole()))
+}
+
 fn refuse_added(args: &ReviewFirstArgs) -> Result<(), String> {
     if !args.add.is_empty() || args.context_file.is_some() {
         return Err(
@@ -202,6 +221,7 @@ pub fn look(
     if let Some(request) = &stood.request {
         lines.extend(request.lines(args, &inputs));
     }
+    lines.extend(round.unposted(&stood.stand, &inputs));
     let code = match &stood.stand {
         // The next look tells whether somebody has to be called.
         Stand::Due(_) | Stand::Stopped | Stand::SignedOut(_) => {
@@ -239,20 +259,17 @@ pub fn look(
             lines.push(format!("blocked {}", one_line(why)));
             REFUSED_EXIT
         }
-        Stand::Agreed(round) => {
-            let table = run.table()?;
-            let step = named_step(&table, &args.step)?;
-            // The review stands, and the same call posts it again.
-            if let Err(why) = with_forge(&run.epic(), async |forge, _| {
-                put_on_record(forge, run, step).await
-            }) {
+        Stand::Agreed(number) => match round.ended(&inputs, *number) {
+            Ok(ended) => {
+                lines.extend(ended);
+                0
+            }
+            Err(why) => {
                 lines.push(format!("blocked {}", one_line(&why)));
                 let outcome = Outcome::with_code(lines, REFUSED_EXIT);
                 return Ok(Looked::over(outcome, Stand::Blocked(why)));
             }
-            lines.push(format!("agreed round {round}"));
-            0
-        }
+        },
     };
     Ok(Looked {
         outcome: Outcome::with_code(lines, code),
@@ -262,7 +279,7 @@ pub fn look(
 }
 
 impl<'a> Round<'a> {
-    fn of(run: &'a Run, step: &'a str) -> Result<Self, String> {
+    pub(super) fn of(run: &'a Run, step: &'a str) -> Result<Self, String> {
         let panel = Panel::shipped()?;
         let whole = Assignment::new(WHOLE)?;
         let finders = (panel.finders(Level::Child))
@@ -323,11 +340,9 @@ impl<'a> Round<'a> {
         let (Some(id), Some(answer)) = (&args.request, &args.answer) else {
             return Ok((known, Vec::new()));
         };
-        if known.as_ref().is_none_or(|it| !it.commits.is_dir()) {
+        if known.as_ref().is_none_or(|it| !it.is_whole()) {
             // It may be the first call of a run, to what the one before it asked.
-            let _held = self.held()?;
-            self.adopted(effects)?;
-            known = Inputs::of(&self.dir, &self.place)?;
+            known = Some(self.inputs(args, effects)?.0);
         }
         let inputs = known.as_ref().ok_or("the review has asked nothing yet")?;
         self.accept(args, inputs, (id, answer))?;
@@ -344,9 +359,20 @@ impl<'a> Round<'a> {
         let _held = self.held()?;
         self.adopted(effects)?;
         with_forge(&self.run.epic(), async |forge, _| {
-            let Some(mut inputs) = Inputs::of(&self.dir, &self.place)? else {
-                let fixed = fix(forge, self.run, args, &self.place).await?;
-                return Ok((fixed, Vec::new(), true));
+            let mut known = Inputs::of(&self.dir, &self.place)?;
+            if known.is_none() && self.brought_back(forge, args).await? {
+                known = Inputs::of(&self.dir, &self.place)?;
+            }
+            let mut inputs = match known {
+                Some(inputs) if inputs.is_whole() => inputs,
+                Some(inputs) => {
+                    let known = Some(&inputs.fixed);
+                    fix(forge, self.run, args, &self.place, known).await?
+                }
+                None => {
+                    let fixed = fix(forge, self.run, args, &self.place, None).await?;
+                    return Ok((fixed, Vec::new(), true));
+                }
             };
             let now = opened(forge, self.run, args, &inputs.fixed.prs()).await?;
             let now: Vec<_> = now.into_iter().map(|(opened, _)| opened).collect();
@@ -370,6 +396,94 @@ impl<'a> Round<'a> {
                 format!("differs {why}. The answers don't count until the PR is as it was reviewed")
             }));
             Ok((inputs, told, kept.is_empty()))
+        })
+    }
+
+    /// Put the review that round `number` ended on record, and have filed what it sends
+    /// to be filed. Its lines, the agreement last. The same again repeats nothing.
+    fn ended(&self, inputs: &Inputs, number: u8) -> Result<Vec<String>, String> {
+        let table = self.run.table()?;
+        let step = named_step(&table, self.step)?;
+        self.posted(inputs)?;
+        with_forge(&self.run.epic(), async |forge, _| {
+            put_on_record(forge, self.run, step).await
+        })?;
+        // The next call files what this one can't, and nothing waits for it.
+        let mut lines = filed(self.run, self.step, &[]).unwrap_or_else(|why| {
+            let why = one_line(&why);
+            // The session's agent has it made again.
+            let kept = unfiled(&self.dir, &why);
+            let kept = kept.map_or_else(
+                |why| format!(", and nobody is told: {}", one_line(&why)),
+                |()| String::new(),
+            );
+            vec![format!("note not every older defect is filed: {why}{kept}")]
+        });
+        lines.push(format!("agreed round {number}"));
+        Ok(lines)
+    }
+
+    /// Whether the review came back from the comments of one of the step's PRs, on a
+    /// machine that has nothing of it.
+    async fn brought_back(
+        &self,
+        forge: &dyn RunForge,
+        args: &ReviewFirstArgs,
+    ) -> Result<bool, String> {
+        let table = self.run.table()?;
+        let own = (table.get(self.step)).map_or_else(Vec::new, |step| step.mr.clone());
+        let root = self.root();
+        let keeper = self.keeper(&root);
+        for pr in own
+            .iter()
+            .chain(args.prs.iter().filter(|pr| !own.contains(pr)))
+        {
+            if keeper.bring_back(forge, pr, &self.dir).await? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Post what is here before `stand` waits for somebody, else say why not. A job does
+    /// so itself when it begins, and an agreement before it is given.
+    fn unposted(&self, stand: &Stand, inputs: &Inputs) -> Option<String> {
+        let by_others = matches!(
+            stand,
+            Stand::Due(_) | Stand::Stopped | Stand::SignedOut(_) | Stand::Agreed(_)
+        );
+        let why = (!by_others).then(|| self.posted(inputs).err()).flatten()?;
+        Some(format!("note {}", one_line(&why)))
+    }
+
+    /// Have on the review's first PR what of it isn't there yet, once each change has
+    /// one.
+    ///
+    /// # Errors
+    /// It isn't confirmed to be there: nobody is called then, and nothing is agreed.
+    pub(super) fn posted(&self, inputs: &Inputs) -> Result<(), String> {
+        let prs = inputs.fixed.prs();
+        let Some(pr) = prs
+            .first()
+            .filter(|_| prs.len() == inputs.fixed.changes.len())
+        else {
+            return Ok(());
+        };
+        let root = self.root();
+        let keeper = self.keeper(&root);
+        with_forge(&self.run.epic(), async |forge, pace| {
+            let mut left = POSTS;
+            loop {
+                left -= 1;
+                match keeper.post_all(forge, pr, &self.dir).await {
+                    Err(_) if left > 0 => pace.sleep(POST_SECONDS).await,
+                    ended => {
+                        return ended.map_err(|why| {
+                            format!("the review's records aren't on its PR yet: {why}")
+                        });
+                    }
+                }
+            }
         })
     }
 
@@ -412,6 +526,17 @@ impl<'a> Round<'a> {
         }
         let root = self.root();
         self.keeper(&root).read_anew(&by, &bound(revisions)?)
+    }
+
+    /// What the review covers, and where `files` says that it is written.
+    pub(super) fn scope(&self, files: &str) -> Result<String, String> {
+        let table = self.run.table()?;
+        let row = table.get(self.step);
+        let row = row.ok_or_else(|| format!("no step `{}`", self.step))?;
+        let issue =
+            (row.issue.as_ref()).ok_or_else(|| format!("step {} has no issue", self.step))?;
+        let scope = child_scope(self.step, &self.run.epic(), issue);
+        Ok(format!("{}\n\n{files}", scope.trim()))
     }
 
     pub(super) fn root(&self) -> PathBuf {
@@ -492,7 +617,10 @@ impl<'a> Round<'a> {
 
     pub(super) fn search(&self, inputs: &Inputs, hands: &Hands<'_>) -> Result<Ends, String> {
         let [files, rules] = inputs.texts()?;
+        let scope = self.scope(FILES)?;
         let revisions = inputs.fixed.revisions();
+        let demands = (hands.works).then(|| demands_at(self.run, self.step, &revisions));
+        let demands = demands.flatten();
         let books = Books::of(self)?;
         let root = self.root();
         let (_, _, launch) = hands.calls;
@@ -500,11 +628,12 @@ impl<'a> Round<'a> {
             &Asked {
                 attempts: [ATTEMPTS; 2],
                 begin: None,
+                demands: demands.as_ref(),
                 keeper: &self.keeper(&root),
                 place: &self.place,
                 finders: &self.finders,
                 material: &Material {
-                    scope: SCOPE,
+                    scope: &scope,
                     files: &files,
                     rules: &rules,
                     rule_lists: "",
@@ -604,6 +733,8 @@ impl<'a> Round<'a> {
                 &mut said,
             )
         })??;
+        // The owner may take long, and nothing is to be paid for again.
+        self.posted(&inputs)?;
         let code = match stood.stand {
             Stand::Unopened | Stand::Asks | Stand::Blocked(_) | Stand::Agreed(_) => 0,
             Stand::Uncertain(_) => UNCERTAIN_EXIT,
@@ -652,7 +783,7 @@ impl<'a> Round<'a> {
 }
 
 /// What a reviewer is told of the texts beside its brief.
-const SCOPE: &str = "The change carries out the issue in `issue.md`. `epic.md`, and each `issue-<n>.md` where there is one, are what the issue refers to. Each `pr-<n>.md` is the description of a change and `diff-<n>.patch` the whole change, in the order below. Where the changes go by different rules, every rule file is below the `change-<n>/` of the change that goes by it.";
+const FILES: &str = "Each `pr-<n>.md` is the description of a change and `diff-<n>.patch` the whole change, in the order below. Where the changes go by different rules, every rule file is below the `change-<n>/` of the change that goes by it.";
 
 fn runs_on(one: &Reviewer, billing: Billing) -> RunsOn {
     RunsOn {

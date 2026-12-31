@@ -17,5 +17,3 @@ What is required of it:
 - the behavior that the change itself promises, in its description, documentation and messages.
 
 `issue.md` is the issue with its comments, the oldest first, and `epic.md` the epic. Other issues, in `issue-<i>.md`, are requirements only where the issue refers to them. Judge the change against these, not against its diff alone. What other steps landed before it is context.
-
-A `slow` job that the step's note names is a finding, since every pipeline after the merge waits as long, unless the change's description says why the job is slower and the reason holds.

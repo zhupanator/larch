@@ -29,6 +29,10 @@ pub struct Cover<'a> {
     pub attempts: [u32; 2],
 }
 
+/// Why a proposer's part is missing, for everyone. What its program said stays on this
+/// machine, with the call.
+const GAP: &str = "it gave no answer";
+
 /// Why one is out that may not be called again.
 const SPENT: &str = "it has no attempt left at this";
 
@@ -91,7 +95,7 @@ pub fn cover<T: AsRef<CallId>>(
                 reviewer: call.reviewer.clone(),
                 assignment: call.assignment.clone(),
                 what: None,
-                why: first.why,
+                why: GAP.to_owned(),
             })
         } else {
             Covered::NoReviewer(vec![first])

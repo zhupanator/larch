@@ -584,6 +584,8 @@ mod review_engine_sorting_tests {
         let mut round = Round::child(1);
         round.out = vec![("child-judge", Out::SignedOut)];
         let judge = Party::new("child-judge").expect("party");
+        assert_eq!(round.sort(&nobody), Ok(Sorted::SignedOut(judge.clone())));
+        round.out = vec![("child-judge", gone())];
         assert_eq!(round.sort(&nobody), Ok(Sorted::SignedOut(judge)));
         round.out = Vec::new();
         assert_eq!(round.sort(&|_, _| ends(Ran::Stopped)), Ok(Sorted::Stopped));

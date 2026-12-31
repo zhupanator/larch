@@ -154,6 +154,16 @@
       "arguments": [
         "diff",
         "--no-ext-diff",
+        "4e9139cd3241479cf3902cd364b92aa874e93e8c",
+        "ebf342222bb086fa0f8529452fe41ddfa3022016"
+      ],
+      "code": 0,
+      "stdout": "diff --git a/low.txt b/low.txt\nnew file mode 100644\nindex 0000000..7663aa7\n--- /dev/null\n+++ b/low.txt\n@@ -0,0 +1 @@\n+edited\n"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
         "6655140b483974ff9443d92220771e0b8678e278",
         "9fd8a4e2d42468a98212b48789b918c58c3fae34"
       ],
@@ -286,6 +296,16 @@
       "arguments": [
         "diff",
         "--no-ext-diff",
+        "a9e3e9b5bcfc9c64d488eec8cbd75f071108840d",
+        "ebf342222bb086fa0f8529452fe41ddfa3022016"
+      ],
+      "code": 0,
+      "stdout": "diff --git a/later.txt b/later.txt\nnew file mode 100644\nindex 0000000..c21c935\n--- /dev/null\n+++ b/later.txt\n@@ -0,0 +1 @@\n+unrelated\ndiff --git a/low.txt b/low.txt\nindex 44c3c38..7663aa7 100644\n--- a/low.txt\n+++ b/low.txt\n@@ -1 +1 @@\n-low.txt\n+edited\n"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
         "aef2f5bd55d39b04a7aa878b894c8eeb153b0760",
         "3868740db3509a8a55cb8c733c8f7a95e7ef4f35"
       ],
@@ -303,6 +323,16 @@
       ],
       "code": 0,
       "stdout": "diff --git a/[k]ept.txt b/[k]ept.txt\nnew file mode 100644\nindex 0000000..f719efd\n--- /dev/null\n+++ b/[k]ept.txt\n@@ -0,0 +1 @@\n+two\n"
+    },
+    {
+      "arguments": [
+        "diff",
+        "--no-ext-diff",
+        "b61e7bf14c9da26ca6493023829519ba9e58a61b",
+        "ebf342222bb086fa0f8529452fe41ddfa3022016"
+      ],
+      "code": 0,
+      "stdout": "diff --git a/low.txt b/low.txt\nindex 44c3c38..7663aa7 100644\n--- a/low.txt\n+++ b/low.txt\n@@ -1 +1 @@\n-low.txt\n+edited\n"
     },
     {
       "arguments": [
@@ -465,6 +495,19 @@
       ],
       "code": 1,
       "stdout": "7ee47edbe44d365a9814b25b475c3e99e05fad9b\u0000low.txt\u0000"
+    },
+    {
+      "arguments": [
+        "merge-tree",
+        "--write-tree",
+        "--name-only",
+        "--no-messages",
+        "-z",
+        "a9e3e9b5bcfc9c64d488eec8cbd75f071108840d",
+        "4e9139cd3241479cf3902cd364b92aa874e93e8c"
+      ],
+      "code": 0,
+      "stdout": "b61e7bf14c9da26ca6493023829519ba9e58a61b\u0000"
     },
     {
       "arguments": [
@@ -641,6 +684,18 @@
       "files": {
         "later.txt": "100644 c21c9352f7526e9576892a6631e0e8cf1fccd34d",
         "low.txt": "100644 950b81b7eee953d050aa05a641f8e056c85dd1bd",
+        "tracked.txt": "100644 df967b96a579e45a18b8251732d16804b2e56a55"
+      }
+    },
+    "4e9139cd3241479cf3902cd364b92aa874e93e8c": {
+      "parents": [
+        "cd298dc11106884f3a4a799de5221f3edfbf4915"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "target\n",
+      "files": {
+        "later.txt": "100644 c21c9352f7526e9576892a6631e0e8cf1fccd34d",
         "tracked.txt": "100644 df967b96a579e45a18b8251732d16804b2e56a55"
       }
     },
@@ -866,6 +921,20 @@
         "tracked.txt": "100644 df967b96a579e45a18b8251732d16804b2e56a55"
       }
     },
+    "ebf342222bb086fa0f8529452fe41ddfa3022016": {
+      "parents": [
+        "a9e3e9b5bcfc9c64d488eec8cbd75f071108840d",
+        "4e9139cd3241479cf3902cd364b92aa874e93e8c"
+      ],
+      "author": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "committer": "Larch Fixture <fixture@example.invalid> 981173106 +0000",
+      "message": "Merge branch 'main' into low\n",
+      "files": {
+        "later.txt": "100644 c21c9352f7526e9576892a6631e0e8cf1fccd34d",
+        "low.txt": "100644 7663aa741bec2b1328630882586fb7a2cbc8a255",
+        "tracked.txt": "100644 df967b96a579e45a18b8251732d16804b2e56a55"
+      }
+    },
     "fbaacc7ea19ff26164edb225916ef28f49f67a48": {
       "parents": [
         "a9e3e9b5bcfc9c64d488eec8cbd75f071108840d"
@@ -893,6 +962,11 @@
       "later.txt": "100644 c21c9352f7526e9576892a6631e0e8cf1fccd34d",
       "low.txt": "100644 ddb7034a720044f16dfe9033e6b822f230a4855e",
       "tracked.txt": "100644 df967b96a579e45a18b8251732d16804b2e56a55"
+    },
+    "b61e7bf14c9da26ca6493023829519ba9e58a61b": {
+      "later.txt": "100644 c21c9352f7526e9576892a6631e0e8cf1fccd34d",
+      "low.txt": "100644 44c3c3824624046b34f3d260d11ec16ccdcf73be",
+      "tracked.txt": "100644 df967b96a579e45a18b8251732d16804b2e56a55"
     }
   },
   "blobs": {
@@ -909,6 +983,7 @@
     "58e445017bc8ecfc02531ea17164453f7d216095": "later.txt\n",
     "590e465ba7420265bc3ab315c0f33cfaeb8f871e": "formatted\n",
     "75a065f2ecd06b7ce583333da591c0895a5d7aa1": "late.txt\n",
+    "7663aa741bec2b1328630882586fb7a2cbc8a255": "edited\n",
     "783bc2b1d22ca8ea9cc083aedab7104d474ad4bd": "fix.txt\n",
     "7a7039401d7b84322494713b03bc1334f16c7150": "other.txt\n",
     "8836ad8aa44eebd8d5a1ec629ddedbfc752e9126": "up.txt\n",

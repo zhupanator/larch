@@ -1485,14 +1485,23 @@ are named with the reason:
 - a session setup that isn't finished and whose owner isn't proven gone;
 - one that can't be read, or has a symbolic link in it;
 - a lock (`*.lock`): one that is held isn't written to, so its age tells nothing;
+- one that has, at any depth, a lock that is held, a lock that is a directory, or a
+  session's setup that isn't finished and whose owner isn't proven gone: `TMPDIR`
+  or the cache of a session may lie in it. A lock file that nobody holds doesn't
+  count there, since ended sessions leave theirs;
+- one that was old at the first look and has something new in it at the last,
+  right before the removal, as when the end of a dead background job was recorded
+  in it. It counts as new from then on;
 - in a temporary root, and for an abandoned setup in any, one with a git
-  repository in it, bare or not, or with more than 10,000 entries. There it is
-  looked through at every depth, elsewhere five levels deep.
+  repository in it, bare or not;
+- one with more than 10,000 entries: it can't be looked through.
 
 Entries of other users stay too. Only their number is told, since anybody can
-write a name into `/tmp`. A pointer that can't be read, or an unavailable lease,
-keeps everything. Retention is no lock for a stale session that nothing names.
-What goes is deleted for good. Of each root, stderr names the first 20 entries
+write a name into `/tmp`. A pointer that can't be read or whose value is empty or
+no absolute path, or an unavailable lease, keeps everything. A stale pointer itself
+goes only when what it names is proven gone: a look-up that fails for another
+reason, or such a value, keeps it. Retention is no lock for a stale session that
+nothing names. What goes is deleted for good. Of each root, stderr names the first 20 entries
 that went and the first 20 that stayed, then how many more there are, and a root
 that is skipped or vanishes meanwhile. A cleanup started at a session's start
 writes that into its log (`scripts/cleanup-sessionstart.md`).

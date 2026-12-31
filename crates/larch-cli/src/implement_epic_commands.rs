@@ -138,6 +138,7 @@ mod tests;
 use crate::red_main_commands::enter_for_epic;
 use clap::{Args, Subcommand};
 use larch_core::implement_epic::{
+    already_done,
     ops::RunLists,
     owed_check,
     settings::Settings,
@@ -2574,6 +2575,10 @@ impl Run {
     /// write, and only [`Self::save_accepting`] adds one. The CI checks that
     /// row owes (#9792) stay too: only [`Self::save_accepting`] ends one.
     ///
+    /// Two writes of `state.tsv` pass it by: `loop-relocate` (`relocating.rs`),
+    /// which renames the project in what is saved, and the temporary run of a
+    /// migration for the `reviewed` gate (`migrating.rs`), which has no saved row.
+    ///
     /// # Errors
     /// Refuses a table without a step that has one, and a saved table that
     /// can't be read: nothing is lost by a write.
@@ -2592,6 +2597,7 @@ impl Run {
             let had = saved.get(&step.name);
             step.note = unreviewed::kept(had, &step.note);
             step.note = owed_check::kept(had.map_or("", |had| &had.note), &step.note);
+            step.note = already_done::kept(had, step);
         }
         Ok(())
     }

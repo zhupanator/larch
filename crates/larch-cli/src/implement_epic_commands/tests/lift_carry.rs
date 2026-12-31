@@ -253,6 +253,48 @@ pub(super) mod lift_carry_tests {
         }
     }
 
+    /// #10403: the folder of a conflict is no other change, but a file beside it is.
+    #[test]
+    fn a_conflict_in_a_subfolder_carries_unless_another_file_changes() {
+        for (kind, beside) in in_turn([None, Some("src/b.rs"), Some("src/new.rs")]) {
+            let world = World::new(kind, names(kind).epic);
+            let mut repos = repos();
+            let work = &repos.work;
+            let sources = |first: &str| LINES.replace("one", first);
+            fs::create_dir(work.join("src")).expect("folder");
+            let both = [("src/a.rs", LINES), ("src/b.rs", LINES)];
+            git(work, &["checkout", "-q", "main"]);
+            commit(work, &both, "sources");
+            git(work, &["checkout", "-q", "topic"]);
+            merge_main(work);
+            repos.from = commit(work, &[("src/a.rs", &sources("ONE"))], "pr source");
+            git(work, &["checkout", "-q", "main"]);
+            commit(work, &[("src/a.rs", &sources("uno"))], "clash");
+            git(work, &["checkout", "-q", "topic"]);
+            let merged = recorded_merge(GROUP, work, &["merge", "-q", "--no-edit", "main"]);
+            assert!(!merged, "no conflict");
+            fs::write(work.join("src/a.rs"), sources("ONE\nuno")).expect("resolve");
+            if let Some(beside) = beside {
+                fs::write(work.join(beside), "slipped in\n").expect("edit");
+            }
+            git(work, &["add", "-A"]);
+            git(work, &["commit", "-q", "--no-edit"]);
+            let to = git(work, &["rev-parse", "HEAD"]);
+            let pr = serve(&world, kind, &repos, &to);
+            after_check(&world.run.dir, &to, false, false);
+            let printed = carry(&world.run.dir, &pr, &repos.from, &to);
+            let want = beside.map_or_else(
+                || ": carried".to_owned(),
+                |beside| {
+                    format!(
+                        ": not carried: the merge {to} changes {beside}, which its merge left unconflicted"
+                    )
+                },
+            );
+            assert!(printed[0].ends_with(&want), "{printed:?}");
+        }
+    }
+
     /// Rule 1 with 9 or more PR commits, where `git range-diff` pads every
     /// pair line: a commit added on top of a clean merge of the target does
     /// not carry, even with a clean check after agreement at the new head.

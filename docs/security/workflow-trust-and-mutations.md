@@ -843,9 +843,9 @@ ties it to the job. A descendant that left the session and whose parent exited b
 a look read the two of them is not found, and neither is a process that Linux hides from the user,
 with `/proc` mounted `hidepid`. The supervisor's group never gets a signal. A recorded
 process that joins it is reported as unverified while the kernel tells its birth. One that
-joined it before a look recorded it isn't found. Neither is a group leader that no look
-could record and that, between two looks, joins another group, makes a session and loses
-its parent. An ended job can count as unverified
+joined it before a look recorded it isn't found. Neither is a process that no look
+could record or saw as anything but its group's leader, and that between two looks joins
+another group, makes a session and loses its parent. An ended job can count as unverified
 while a stranger's process is in a session whose number one of the job's processes had, if
 the one that made this session is gone (#10064).
 

@@ -100,8 +100,12 @@ mod scheduler_v2_tests {
         (world, drafted)
     }
 
+    /// The scheduler's lines but those of the default branch's owed checks,
+    /// which have tests of their own.
     fn next(world: &World) -> Vec<String> {
-        lines(steps::next(&world.run))
+        let mut said = lines(steps::next(&world.run));
+        said.retain(|line| !line.starts_with("post-merge "));
+        said
     }
 
     fn op(world: &World, operation: &str, step: &str) -> Vec<String> {

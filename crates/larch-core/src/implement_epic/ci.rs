@@ -1344,6 +1344,9 @@ fn mode_change(file: &ChangedFile) -> bool {
     }
 }
 
+/// Ends a diagnosis that names the code.
+const CODE_LIKELY: &str = "the code's, likely";
+
 /// What a repository fetch that stayed red most likely failed on (rule 6),
 /// from the files the merge changed and the checkout error line.
 #[must_use]
@@ -1386,7 +1389,7 @@ pub fn diagnose(files: &[ChangedFile], error: Option<&str>, gitlab: bool) -> Str
         }
     }
     if !code.is_empty() {
-        return format!("{}: the code's, likely", code.join("; "));
+        return format!("{}: {CODE_LIKELY}", code.join("; "));
     }
     if gitlab {
         let hidden: Vec<&str> = yaml
@@ -1416,7 +1419,7 @@ pub fn diagnose(files: &[ChangedFile], error: Option<&str>, gitlab: bool) -> Str
             format!("{neither}, and the checkout failed reaching the remote ({line}): the runner's")
         }
         (CheckoutCause::Code, Some(line)) => format!(
-            "{neither}, and the checkout failed on what the repository holds ({line}): the code's, likely"
+            "{neither}, and the checkout failed on what the repository holds ({line}): {CODE_LIKELY}"
         ),
         (_, line) => format!(
             "{neither}, and the checkout error ({}) tells neither the runner's nor the code's: undetermined",
@@ -1448,6 +1451,8 @@ pub enum Unsettled {
     RetriedOpen,
     /// The pipeline still reads failed with no failed job after a retry.
     FailedEmpty,
+    /// A pipeline that was there before is not: no sign that none applies.
+    Gone,
 }
 
 impl Unsettled {
@@ -1458,8 +1463,20 @@ impl Unsettled {
             Self::Running => "the pipeline is still running",
             Self::RetriedOpen => "a retried job has not yet finished",
             Self::FailedEmpty => "the pipeline still reads failed with no failed job after a retry",
+            Self::Gone => "the pipeline seen before is gone",
         };
         format!("post-merge on {commit}: {why} at the limit: ask again")
+    }
+
+    /// Why the result stays unknown once the limit has passed (#9792).
+    #[must_use]
+    pub const fn unknown(self) -> &'static str {
+        match self {
+            Self::Running => "the pipeline did not end within the time limit",
+            Self::RetriedOpen => "a retried job did not end within the time limit",
+            Self::FailedEmpty => "the pipeline read failed with no failed job until the time limit",
+            Self::Gone => "the pipeline seen before is gone",
+        }
     }
 }
 
@@ -1589,6 +1606,25 @@ pub fn rerun_held_line(check: &Check, refusal: &super::forge::Failure) -> String
         word(&check.job),
         check.label()
     )
+}
+
+/// The `pipeline` line of a commit whose result can't be known, and why.
+#[must_use]
+pub fn unknown_line(why: &str) -> String {
+    format!("pipeline unknown {why}")
+}
+
+/// Whether a red is the infrastructure's alone: each failed job failed for its
+/// sake or found no runner, and no diagnosis names the code.
+#[must_use]
+pub fn infrastructure_red(checks: &[Check], diagnosed: &[(String, String)]) -> bool {
+    checks
+        .iter()
+        .filter(|check| check.failed())
+        .all(|check| check.infra.is_some() || check.cause.as_deref() == Some(NO_RUNNER))
+        && !diagnosed
+            .iter()
+            .any(|(_, what)| what.ends_with(CODE_LIKELY))
 }
 
 /// The page of the check that decided a settled `verdict`.

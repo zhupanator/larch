@@ -8,7 +8,7 @@ mod elsewhere_tests {
         continuation_replay::continuation_replay_tests::{checkpoint, end, session_two},
         in_turn, lines,
         loop_ledger::loop_ledger_tests::{Loop, value},
-        names, reviewed_at,
+        names, reviewed_at, unowed,
     };
     use crate::implement_epic_commands::{
         CleanArgs, Outcome, Run, StepArgs, StepOnlyArgs,
@@ -470,7 +470,7 @@ mod elsewhere_tests {
                 assert_eq!(fixture.answers_left(), left);
                 let row = fixture.row("s1");
                 assert_eq!((row.state, row.head), (StepState::Merged, vec![sha('a')]));
-                assert!(row.note.ends_with(" settled q1"), "{}", row.note);
+                assert!(unowed(&row.note).ends_with(" settled q1"), "{}", row.note);
             }
         }
     }
@@ -495,7 +495,7 @@ mod elsewhere_tests {
             assert_eq!(output.last().map(String::as_str), Some("already-merged s1"));
             let row = fixture.row("s1");
             assert_eq!((row.state, row.head), (StepState::Merged, vec![sha('d')]));
-            assert_eq!(row.note, "");
+            assert_eq!(unowed(&row.note), "");
             assert!(fixture.starts_s2());
         }
     }
@@ -1074,7 +1074,7 @@ mod elsewhere_tests {
                 let recorded = lines(fixture.record_landed("s1", (verdict, &claim), &[7], 'a'));
                 assert_eq!(recorded.last(), Some(&format!("next {verdict}")));
                 assert_eq!(
-                    (fixture.waiting(), fixture.row("s1").note),
+                    (fixture.waiting(), unowed(&fixture.row("s1").note)),
                     (0, String::new())
                 );
             }
@@ -1491,7 +1491,7 @@ mod elsewhere_tests {
             fixture.lands_heard(false);
             let row = fixture.row("s1");
             assert_eq!((row.state, row.head), (StepState::Merged, vec![sha('a')]));
-            assert!(row.note.ends_with(" settled q1"), "{}", row.note);
+            assert!(unowed(&row.note).ends_with(" settled q1"), "{}", row.note);
             assert!(fixture.starts_s2());
         }
     }

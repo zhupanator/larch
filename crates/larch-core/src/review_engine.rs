@@ -14,6 +14,7 @@
 //! * [`claims`]: a round's claims, their groups and the judge's decisions.
 //! * [`conversation`]: one reviewer's conversation in one review, its sessions,
 //!   calls and usage (#9830).
+//! * [`decision`]: the lines by which a judge decides claims (#9990).
 //! * [`discussion`]: who takes positions on a round's claims, and what they
 //!   settle (#9554).
 //! * [`evidence`]: what one reviewer found, and the names of its files and
@@ -28,6 +29,7 @@
 //! * [`posted`]: the reviewers' records in comments, and their way back (#9550).
 //! * [`record`]: the form all of them are written in, and its reader.
 //! * [`repairs`]: what a push has to repair, and its author's answers (#9830).
+//! * [`sorting`]: the judge's work on new claims (#9553).
 //! * [`subject`]: what was reviewed, and the names the records use.
 
 pub mod asking;
@@ -42,6 +44,7 @@ pub mod claims;
 pub mod conversation;
 #[cfg(test)]
 mod conversation_tests;
+pub mod decision;
 pub mod discussion;
 #[cfg(test)]
 mod discussion_tests;
@@ -62,6 +65,9 @@ pub mod repairs;
 #[cfg(test)]
 mod repairs_tests;
 pub mod settled;
+pub mod sorting;
+#[cfg(test)]
+mod sorting_tests;
 pub mod subject;
 
 #[cfg(test)]

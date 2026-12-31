@@ -50,6 +50,8 @@ pub struct CiStatus {
     pub kind: CiStatusKind,
     pub behind_count: usize,
     pub failed_run_id: Option<String>,
+    /// What keeps a head from being merged though each check it shows is green.
+    pub open_checks: Option<String>,
     pub conflicted: bool,
     pub checks_empty: bool,
     pub checks_observed: bool,
@@ -62,6 +64,7 @@ impl CiStatus {
             kind: CiStatusKind::Pending,
             behind_count: 0,
             failed_run_id: None,
+            open_checks: None,
             conflicted: false,
             checks_empty: false,
             checks_observed: false,
@@ -74,6 +77,7 @@ impl CiStatus {
             kind: CiStatusKind::Error,
             behind_count: 0,
             failed_run_id: None,
+            open_checks: None,
             conflicted: false,
             checks_empty: false,
             checks_observed: false,
@@ -206,7 +210,7 @@ pub fn classify_checks(checks: &[CheckRun], empty_checks_grace: u64) -> CheckObs
     }
 }
 
-fn run_id_from_url(url: &str) -> Option<String> {
+pub fn run_id_from_url(url: &str) -> Option<String> {
     let tail = url.split("/actions/runs/").nth(1)?;
     let id: String = tail.chars().take_while(char::is_ascii_digit).collect();
     (!id.is_empty()).then_some(id)
@@ -250,7 +254,7 @@ mod tests {
     use super::*;
 
     #[rustfmt::skip]
-    fn status(kind: CiStatusKind, behind: usize, conflicted: bool) -> CiStatus { CiStatus { kind, behind_count: behind, failed_run_id: None, conflicted, checks_empty: false, checks_observed: true } }
+    fn status(kind: CiStatusKind, behind: usize, conflicted: bool) -> CiStatus { CiStatus { kind, behind_count: behind, failed_run_id: None, open_checks: None, conflicted, checks_empty: false, checks_observed: true } }
 
     #[test]
     #[rustfmt::skip]

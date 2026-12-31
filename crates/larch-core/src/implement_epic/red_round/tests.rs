@@ -404,6 +404,8 @@ mod red_round_tests {
             step: long.clone(),
             why: format!("{id} {long}"),
             end: vec![long.clone(); 30],
+            whole: String::new(),
+            cut: false,
         };
         let found = |id: usize| Found {
             log: Log::Read(JobFaults {

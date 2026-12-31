@@ -45,6 +45,7 @@ pub use issue::epic_parts;
 mod issue_mutation;
 mod logging_util;
 mod main_cache;
+mod merge_gate;
 pub mod mermaid;
 mod message_error;
 mod migration_governance;
@@ -203,7 +204,7 @@ pub use ci_failure::{
     main_health_flap_status, main_health_wait_step, main_health_without_run, render_failed_job_log,
     sanitize_job_list,
 };
-pub use ci_faults::{Fault, FaultKind, JobFaults, UnreadStep, read_job_faults};
+pub use ci_faults::{Fault, FaultKind, JobFaults, KeptOutput, UnreadStep, read_job_faults};
 pub use ci_monitor::{
     CI_MAX_FIX_ATTEMPTS, CI_MAX_ITERATIONS, CI_MAX_REBASES, CI_POLL_INTERVAL_SECONDS,
     CI_STATUS_FAILURE_LIMIT, CheckObservation, CiCounters, CiDecision, CiStatus, CiStatusKind,
@@ -459,6 +460,7 @@ pub use main_cache::{
     resolve_main_cache_merge_group_source, stage_candidate, validate_main_cache_source_sha,
     verify_candidate,
 };
+pub use merge_gate::{MergeGate, OpenGate, merge_gate};
 pub use migration_governance::{
     BlockerSnapshotRow, FreshnessVerdict, GovernanceGateVerdict, GovernanceIssueSnapshot,
     LeaseAuditFinding, OwnerAdmissionRequest, OwnerAdmissionVerdict, OwnerBlock, OwnerBlockParse,

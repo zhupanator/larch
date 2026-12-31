@@ -14,8 +14,8 @@ use larch_core::{
     review_engine::{
         call::{CallId, Duty},
         conversation::{
-            ATTEMPTS, Call, Charge, Conversation, ConversationId, End, Launch, Launched, Missed,
-            Next, Ran, Reply, RunsOn, Spent, State,
+            Call, Charge, Conversation, ConversationId, End, Launch, Launched, Missed, Next, Ran,
+            Reply, RunsOn, Spent, State, attempts,
         },
         material::earlier_file,
         record::{Record, read, write},
@@ -132,7 +132,7 @@ impl From<PanelCallResult> for Brought {
     }
 }
 
-/// Have `work` answered, in at most [`ATTEMPTS`] calls. `launch` runs one in
+/// Have `work` answered, in at most [`attempts`] calls. `launch` runs one in
 /// the directory of its files. Its error means that nothing was launched.
 ///
 /// # Errors
@@ -182,7 +182,7 @@ pub fn drive<T>(
                 };
                 return Ok(Ended::Answered(answer));
             }
-            Next::Ended(_) if id.attempt < ATTEMPTS => id.attempt += 1,
+            Next::Ended(_) if id.attempt < attempts(&id) => id.attempt += 1,
             Next::Ended(end) => {
                 return Ok(Ended::Failed(match end {
                     End::Failed { why } | End::Refused { why } | End::SessionLost { why } => why,
@@ -214,6 +214,15 @@ pub fn miss(dir: &Path, call: &CallId, why: &str) -> Result<(), String> {
 pub fn missed(dir: &Path, call: &CallId) -> Result<Option<Missed>, String> {
     let kept: Option<Conversation> = load(dir, CONVERSATION, &ConversationId::of(call))?;
     Ok(kept.and_then(|kept| kept.missed.into_iter().find(|it| it.call == *call)))
+}
+
+/// The attempts at the work of `call` that the conversation in `dir` records.
+///
+/// # Errors
+/// The record can't be read.
+pub fn attempted(dir: &Path, call: &CallId) -> Result<Vec<CallId>, String> {
+    let kept: Option<Conversation> = load(dir, CONVERSATION, &ConversationId::of(call))?;
+    Ok(kept.map_or_default(|kept| kept.attempted(call)))
 }
 
 /// The conversation and where it is kept.

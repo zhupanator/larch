@@ -19,6 +19,17 @@ use std::fmt;
 /// The attempts one reviewer has at one duty and part of a round.
 pub const ATTEMPTS: u32 = 2;
 
+/// The attempts of the reviewer of `call`: [`ATTEMPTS`], and one for whoever
+/// stands in for a judge (contract 7).
+#[must_use]
+pub const fn attempts(call: &CallId) -> u32 {
+    if matches!(call.duty, Duty::Sort | Duty::Join) && call.stands_for.is_some() {
+        1
+    } else {
+        ATTEMPTS
+    }
+}
+
 /// Whose conversation, and of which review. No round is in it: a review has
 /// one over all its rounds, and the checks of a cycle's repairs go on in the
 /// one that searched the cycle.
@@ -401,8 +412,9 @@ impl Conversation {
         if own.iter().any(|call| call.id == *id) {
             return barred.map_or_else(|| self.again_planned(id, on), Err);
         }
-        if id.attempt > ATTEMPTS {
-            return Err(format!("{id} is past the {ATTEMPTS} attempts"));
+        let attempts = attempts(id);
+        if id.attempt > attempts {
+            return Err(format!("{id} is past the {attempts} attempts"));
         }
         let made = own.len();
         if usize::try_from(id.attempt) != Ok(made + 1) {
@@ -655,6 +667,21 @@ impl Conversation {
             } => Some(why),
             _ => None,
         }
+    }
+
+    /// The attempts at the work of `id` on record, and those that never came to a
+    /// launch because the reviewer was out.
+    #[must_use]
+    pub fn attempted(&self, id: &CallId) -> Vec<CallId> {
+        let launched = self.calls.iter().filter(|call| call.launches > 0);
+        let mut all: Vec<CallId> = launched.map(|call| call.id.clone()).collect();
+        for missed in &self.missed {
+            if !all.contains(&missed.call) {
+                all.push(missed.call.clone());
+            }
+        }
+        all.retain(|call| same_work(call, id));
+        all
     }
 
     /// Whether the role has an answer to the work of `id`, by whomever.

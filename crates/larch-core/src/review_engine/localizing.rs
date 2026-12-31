@@ -36,6 +36,15 @@ pub fn project_in(tree: &str) -> Option<String> {
     named.then(|| project.replace('~', "/"))
 }
 
+/// The projects of every tree that `text` names, whatever stands around them.
+pub(crate) fn projects_in(text: &str) -> BTreeSet<String> {
+    let of_name = |c: char| c.is_ascii_alphanumeric() || matches!(c, '~' | '.' | '_' | '-');
+    let before = text.match_indices('@').map(|(at, _)| &text[..at]);
+    let names = before.map(|it| &it[it.trim_end_matches(of_name).len()..]);
+    let trees = names.filter(|it| it.contains('~'));
+    trees.map(|it| it.replace('~', "/")).collect()
+}
+
 /// A settled item that is to be repaired: a defect of the epic.
 #[derive(Clone, Copy)]
 pub struct Defect<'a> {
@@ -177,9 +186,9 @@ pub(crate) fn stays_in(
     }
     let several = projects.iter().any(|it| it != own);
     for one in evidence {
-        let of = project_in(&one.reference);
-        let nowhere = of.is_none() && !(several && one.kind == EvidenceKind::Code);
-        if !nowhere && of.as_deref() != Some(own) {
+        let of = projects_in(&one.reference);
+        let nowhere = of.is_empty() && several && one.kind == EvidenceKind::Code;
+        if nowhere || of.iter().any(|it| it != own) {
             return Err(format!(
                 "{what}: evidence {} is not in this project's tree",
                 quoted(&one.reference)

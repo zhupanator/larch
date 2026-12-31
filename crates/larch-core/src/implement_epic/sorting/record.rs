@@ -23,7 +23,7 @@ use crate::{
         asking::severity as grade,
         claims,
         discussion::{Earlier, Sources},
-        localizing::{project_in, stays_in},
+        localizing::{project_in, projects_in, stays_in},
         record::{RecordRef, write},
         settled::{Settled, Settlement},
         sorting::places,
@@ -465,21 +465,24 @@ impl Filing {
     /// that lands in `projects`.
     ///
     /// # Errors
-    /// Blank words, no evidence, no project, and what is of another project.
+    /// Blank words, no evidence, no project, and what is of another project. Words
+    /// about security are never refused: they make the filing private.
     pub fn worded(&self, words: &Words, projects: &[String]) -> Result<Self, String> {
         let what = &self.older.claim.id;
         let own = (self.project.as_deref()).ok_or_else(|| format!("{what} has no project"))?;
+        let mut said = vec![words.title.as_str(), &words.failure];
+        said.extend((words.evidence.iter()).flat_map(|it| [it.reference.as_str(), &it.shows]));
+        let mut one = self.clone();
+        one.private |= is_private(&said.join("\n"), []);
+        if one.private {
+            return Ok(one);
+        }
         filled(what, "title", &words.title)?;
         filled(what, "failure", &words.failure)?;
         check_evidence(what, &words.evidence, true)?;
-        let mut said = vec![words.title.as_str(), &words.failure];
-        said.extend((words.evidence.iter()).flat_map(|it| [it.reference.as_str(), &it.shows]));
         stays_in(what, own, (&said, &words.evidence), projects)?;
-        let private = self.private || is_private(&said.join("\n"), []);
         let lines = shown(&words.evidence).collect();
         let (texts, line) = fitted(vec![words.failure.clone()], lines)?;
-        let mut one = self.clone();
-        one.private = private;
         words.title.clone_into(&mut one.older.claim.title);
         one.older.claim.texts = texts;
         one.older.line = line;
@@ -491,14 +494,10 @@ fn shown(evidence: &[Evidence]) -> impl Iterator<Item = String> {
     (evidence.iter()).map(|it| format!("{}: {}", it.reference, it.shows))
 }
 
-/// The words of a claim's place, one for each file that it names.
-fn words(at: &str) -> impl Iterator<Item = &str> {
-    at.split(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | '`'))
-}
-
 /// The files that a claim lies in, `at` as it says so, without a tree's name.
 fn files(at: &str) -> impl Iterator<Item = String> {
-    words(at).flat_map(|word| {
+    let words = at.split(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | '`'));
+    words.flat_map(|word| {
         let inside = project_in(word).and_then(|_| word.split_once('/'));
         places(inside.map_or(word, |(_, path)| path)).map(|(path, _)| path.to_owned())
     })
@@ -563,7 +562,7 @@ fn project_of_claims(inventory: &claims::Inventory, claims: &[&claims::Claim]) -
     let only = read.first().filter(|_| read.len() == 1);
     let mut all = BTreeSet::new();
     for claim in claims {
-        let mut named: BTreeSet<String> = words(&claim.at).filter_map(project_in).collect();
+        let mut named: BTreeSet<String> = projects_in(&claim.at);
         if named.is_empty() {
             named.insert(only?.clone());
         }

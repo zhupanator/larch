@@ -73,11 +73,7 @@ fn review(run: &Run, inventory: &Inventory) -> Result<Review, String> {
     // No step has such a name.
     let of_epic = |name: &str, what: &str| Review {
         name: format!("@{name}"),
-        // Two checks may differ in the case of a letter alone.
-        rows: run
-            .dir
-            .join(FILED)
-            .join(format!("{name}-{}.tsv", &Digest::of(name).as_str()[..12])),
+        rows: run.dir.join(FILED).join(rows_file(name)),
         found: format!(
             "Found in {what} of {epic}: older than that work, so not repaired there. The review says:"
         ),
@@ -104,6 +100,13 @@ fn review(run: &Run, inventory: &Inventory) -> Result<Review, String> {
         Unit::Resolution { check } => Ok(of_epic(&format!("resolution-{check}"), "the resolution")),
         Unit::Closing { check } => Ok(of_epic(&format!("closing-{check}"), "the last check")),
     }
+}
+
+/// The file of rows of the review `name`. Two names may differ in the case of a
+/// letter alone, and one may be longer than a file's.
+fn rows_file(name: &str) -> String {
+    let short: String = name.chars().take(40).collect();
+    format!("{short}-{}.tsv", &Digest::of(name).as_str()[..12])
 }
 
 /// The older defects that a round sends to be filed.

@@ -447,6 +447,7 @@ mod filing_tests {
         let units = [
             repairs("F1"),
             repairs("f1"),
+            repairs(&"long".repeat(60)),
             Unit::Resolution {
                 check: check.clone(),
             },
@@ -455,7 +456,7 @@ mod filing_tests {
         let mut seen: Vec<String> = Vec::new();
         for (number, unit) in (1..).zip(units) {
             let title = format!("old stop {number}");
-            let at = format!("a~app@main/src/{number}.rs:1");
+            let at = format!("a~app@main/src/{number}.rs:1 (a~app@main/src/{number}.rs:9)");
             let claims = [(at.as_str(), title.as_str(), FILE)];
             let inventory = round(&epic, unit.clone(), &tree, &claims);
             let all: Vec<&String> = seen.iter().collect();
@@ -494,8 +495,14 @@ mod filing_tests {
         for (line, part) in asked.iter().zip(["R1-B001a", "R1-B001b"]) {
             assert!(line.starts_with(&format!("word 1 {part}: ")), "{line}");
         }
-        let foreign = [worded("R1-B001a", "it stops", "a~client@main/src/a.rs:2")];
-        assert!(send(&epic, &inventory, Some(&settlement), &foreign).is_err());
+        for at in [
+            "a~client@main/a.rs:2",
+            "a~app@main/a.rs:2→a~client@main/b.rs:7",
+        ] {
+            let foreign = [worded("R1-B001a", "it stops", at)];
+            let refused = send(&epic, &inventory, Some(&settlement), &foreign);
+            assert!(refused.is_err(), "{refused:?}");
+        }
         let words = [
             worded("R1-B001a", "the reader stops", "src/a.rs:2"),
             worded("R1-B001b", "the writer stops", "src/a.rs:2"),
@@ -537,7 +544,8 @@ mod filing_tests {
                 let refused = send(&epic, &one, None, &[worded("B001", &title, at)]);
                 assert!(refused.is_err(), "{title} {at}: {refused:?}");
             }
-            let hole = [worded("B001", "a credential is printed", &own)];
+            // Also when these words are no good otherwise.
+            let hole = [worded("B001", "a credential is printed", "src/a.rs:2")];
             let told = send(&epic, &one, None, &hole);
             let withheld = "private 1 B001: about security, so not filed";
             let withheld = Ok(vec![withheld.to_owned()]);
@@ -589,7 +597,7 @@ mod filing_tests {
             ("a~web@main/src/a.rs:2", "it reads too much", FILE),
             ("the epic's goal", "nobody says when", FILE),
             (
-                "a~app@main/src/a.rs:3 and a~lib@main/src/b.rs:7",
+                "a~app@main/src/a.rs:3→a~lib@main/src/b.rs:7",
                 "both wait",
                 FILE,
             ),

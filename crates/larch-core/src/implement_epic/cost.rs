@@ -902,7 +902,7 @@ pub fn read_agents_in(files: &[AgentFile], pricing: &Pricing, steps: &[String]) 
             let mut row = row(file, own.as_ref().unwrap_or(transcript), pricing, steps);
             row.parent = parent.cloned();
             if index > 0 {
-                row.id = format!("{}.{}", file.id, index + 1);
+                row.id = format!("{}.{}", file.id, turn.line);
                 row.starts += 1;
                 row.parent = turn.from.as_deref().map(named);
                 let begins = later.entry(file.id.clone()).or_default();
@@ -936,6 +936,8 @@ struct Turn {
     /// be told, and when. Both are empty for the first.
     from: Option<String>,
     begun: String,
+    /// The line of the message that woke it, which later ones don't move.
+    line: usize,
     /// Its lines, `None` for the whole transcript.
     text: Option<String>,
 }
@@ -987,6 +989,7 @@ fn turns<'a>(
                 .is_some_and(is_sessions)
                 .then(|| wake.from.clone()),
             begun: wake.time.clone(),
+            line: wake.line,
             text: Some(lines[at..].join("\n")),
         });
     }
@@ -1354,10 +1357,13 @@ pub fn session_kept(
     let same = |one: &AgentRow, other: &AgentRow| agent_id(&one.id) == agent_id(&other.id);
     let mut all = rows.to_vec();
     for row in all.iter_mut().filter(|row| row.item == "-") {
-        if let Some(old) = earlier
-            .iter()
-            .find(|old| same(row, old) && old.item != "-" && old.id != SHARED_AGENT)
-        {
+        let of = |id: &str| {
+            (earlier.iter())
+                .find(|old| agent_id(&old.id) == id && old.item != "-" && old.id != SHARED_AGENT)
+        };
+        // A later turn of an agent is of the step that the agent was recorded for.
+        let id = agent_id(&row.id);
+        if let Some(old) = of(id).or_else(|| of(id.split_once('.')?.0)) {
             row.item.clone_from(&old.item);
             row.role.clone_from(&old.role);
             row.description.clone_from(&old.description);

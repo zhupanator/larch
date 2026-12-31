@@ -320,6 +320,37 @@ mod broken_session_tests {
         }
     }
 
+    /// B303 and B304 of #10543: a launch that failed in its first second is ended
+    /// all the same, and a comment's rounded cost replaces no exact one.
+    #[test]
+    fn the_better_row_of_a_launch_stays() {
+        let row = |told: &str, input: u64, cost: Amount| AgentRow {
+            cli_key: Some("cli:s1:findings-1-child-generic:1.1:run-1".to_owned()),
+            description: format!("s1 search 1 child-generic {told}"),
+            first: "2026-01-01T00:00:00Z".to_owned(),
+            last: "2026-01-01T00:00:00Z".to_owned(),
+            input,
+            cost,
+            ..AgentRow::default()
+        };
+        let open = row("outstanding, usage incomplete", 0, Amount::Unknown);
+        let failed = row("failed, usage incomplete", 0, Amount::Unknown);
+        let counted = row("failed, usage incomplete", 7, Amount::Unknown);
+        let exact = row("answered", 7, Amount::Known(4_960_000_000));
+        let rounded = row("answered", 7, Amount::Known(5_000_000_000));
+        for (old, new, stays) in [
+            (&open, &failed, &failed),
+            (&failed, &open, &failed),
+            (&open, &counted, &counted),
+            (&counted, &open, &counted),
+            (&rounded, &exact, &exact),
+        ] {
+            let mut calls = [new.clone()];
+            record_session::give_way(&mut vec![old.clone()], &mut calls);
+            assert_eq!(&calls[0], stays);
+        }
+    }
+
     /// #9551: a session that breaks off after it woke an earlier one's owner
     /// has what that owner spent for it recorded late, once.
     #[test]
@@ -365,7 +396,7 @@ mod broken_session_tests {
         spend(&looped, "a2", "m4");
         block_on(checkpoint(forge, &third, None, false, false)).expect("checkpoint");
         let text = costs(&looped.world, looped.epic, &id_of(&third)).concat();
-        assert!(text.contains("\ta2.3\ts1\town\t"), "{text}");
+        assert!(text.contains("\ta2.5\ts1\town\t"), "{text}");
         assert_eq!(carried(&third), (150, true));
     }
 

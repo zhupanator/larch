@@ -1549,7 +1549,7 @@ mod known_cost_tests {
             let rows = read_agents_in(&files[..count], &table, &[]);
             let members = session_members(&rows, 1, &[]);
             assert_eq!(sum(&members), Amount::Known((1 + 2 + 2) * DOLLAR));
-            assert_eq!(members.gaps, ["agent a.2 may be the session's"]);
+            assert_eq!(members.gaps, ["agent a.1 may be the session's"]);
         }
     }
 
@@ -1584,6 +1584,72 @@ mod known_cost_tests {
         let first = session_kept(&rows, 1, &[], &earlier, false);
         assert_eq!(first.rows[1].item, "a");
         assert_eq!(first.rows[1].cost.floor(), Some(2 * DOLLAR));
+    }
+
+    /// B301 of #10543: a sender that can't be read any more makes a turn of its
+    /// own, which takes no other turn's record over.
+    #[test]
+    fn a_new_turn_inherits_no_other_ones_record() {
+        let mut files = family();
+        files[1].transcript = [
+            paid("msg_a", 2, 2),
+            wake("x", 5),
+            paid("msg_b", 6, 4),
+            wake("t", 11),
+            paid("msg_c", 12, 8),
+        ]
+        .join("\n");
+        let second = file(
+            "agent-t",
+            "session 2",
+            Some(LOOP_AGENT),
+            &[paid("msg_t", 10, 1)],
+        );
+        let helper = file("agent-x", "helper", Some("a"), &[paid("msg_x", 3, 16)]);
+        files.extend([second, helper]);
+        let table = Pricing::Table(prices::PriceTable::shipped().expect("prices"));
+        let rows = read_agents_in(&files, &table, &[]);
+        let earlier = recorded(&session_members(&rows, 2, &[]).rows);
+        files[3] = AgentFile {
+            unattributed: true,
+            gaps: vec!["its metadata is unread".to_owned()],
+            ..file("agent-x", "agent-x", None, &[paid("msg_x", 3, 16)])
+        };
+        let rows = read_agents_in(&files, &table, &[]);
+        let members = session_kept(&rows, 2, &[], &earlier, false);
+        assert_eq!(sum(&members), Amount::Known((1 + 8) * DOLLAR));
+        // The first session began before that turn, so the gap is named there.
+        let first = session_members(&rows, 1, &[]);
+        assert_eq!(first.gaps, ["agent a.1 may be the session's"]);
+    }
+
+    /// B302 of #10543: what an owner spends after its metadata was lost is its
+    /// step's still, and counts once.
+    #[test]
+    fn a_turn_after_lost_metadata_is_the_steps() {
+        let table = Pricing::Table(prices::PriceTable::shipped().expect("prices"));
+        let first = [paid("msg_a", 2, 2)];
+        let both = [paid("msg_a", 2, 2), wake("s", 5), paid("msg_b", 6, 4)];
+        // The checkpoint was made before the second turn, or after it.
+        for before in [&first[..], &both[..]] {
+            let mut files = family();
+            files[1] = file("agent-a", "a own", Some("s"), before);
+            let rows = read_agents_in(&files, &table, &[]);
+            let earlier = recorded(&session_members(&rows, 1, &[]).rows);
+            files[1] = AgentFile {
+                unattributed: true,
+                gaps: vec!["its metadata is unread".to_owned()],
+                ..file("agent-a", "agent-a", None, &both)
+            };
+            let rows = read_agents_in(&files, &table, &[]);
+            let members = session_kept(&rows, 1, &[], &earlier, false);
+            let steps = StepInputs {
+                steps: vec!["a".to_owned()],
+                ..StepInputs::default()
+            };
+            let total = step_totals(&members.rows, &steps)["a"];
+            assert_eq!(total, Amount::AtLeast((2 + 4) * DOLLAR));
+        }
     }
 
     #[test]

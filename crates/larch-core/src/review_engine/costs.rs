@@ -29,6 +29,8 @@ use std::{collections::BTreeMap, fmt};
 
 /// What the description of a launch ends with whose usage isn't all known.
 const INCOMPLETE: &str = ", usage incomplete";
+/// How a launch is described whose end nobody recorded yet.
+const OUTSTANDING: &str = "outstanding";
 
 /// The identity of one launch:
 /// `cli:<review>:<answer>:<attempt>.<launch>:<run>`, `<answer>` being the
@@ -137,12 +139,16 @@ pub fn rows(conversation: &Conversation, session: &str) -> Vec<AgentRow> {
         .collect()
 }
 
-/// Whether `row` tells no less of a launch than `other`, another row of it.
+/// Whether `row` tells no less of a launch than `other`, another row of it. Their
+/// tokens are compared and not their costs, which a comment rounds.
 #[must_use]
 pub fn tells_as_much(row: &AgentRow, other: &AgentRow) -> bool {
     let told = |row: &AgentRow| {
-        let whole = !row.description.ends_with(INCOMPLETE);
-        (whole, row.cost.floor(), row.last.clone())
+        let told = row.description.strip_suffix(INCOMPLETE);
+        let is_open = told.is_some_and(|told| told.ends_with(OUTSTANDING));
+        let written = row.write_5m + row.write_1h;
+        let tokens = row.input + row.output + row.cache_read + written;
+        (told.is_none(), tokens, row.last.clone(), !is_open)
     };
     told(row) >= told(other)
 }
@@ -169,7 +175,7 @@ fn ended(call: &Call, launch: u32, one: &Execution) -> &'static str {
             End::Superseded if one.is_open() => "lost",
             End::Superseded => "late",
         },
-        State::Started if is_last => "outstanding",
+        State::Started if is_last => OUTSTANDING,
         State::Ended { .. } | State::Started | State::Planned => "stopped",
     }
 }

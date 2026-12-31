@@ -1456,6 +1456,12 @@ operator-supplied test-seam trust inputs.
 
 Rust-owned `/clean-larch` and SessionStart cleanup use fixed roots, name
 allowlists, age gates, bounded nested-activity checks, and symlink rejection.
+On macOS the fixed root `/tmp` is a link to `private/tmp` beside it. That one
+link is followed, and only for the fixed root. A temporary root that is skipped
+is named. An entry of a temporary root is looked through at every depth, and one
+with more than 10,000 entries stays. There, an entry of another user, one with a git
+repository or a symbolic link in it, one in which a process works, and one with
+a registered background job stay whatever their age, and are named.
 The sweep collects session directories named by live environment state and
 current pointers before it considers deletion, then re-reads that pointer
 authority under the activity lease immediately before recursive removal; those

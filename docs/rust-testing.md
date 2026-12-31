@@ -274,7 +274,7 @@ with `write_program`.
 
 A test that runs `larch cleanup run` sets `LARCH_TEST_TMP_ROOT` (`CLEANUP_TMP_ROOT`)
 to a directory of its fixture and calls `assert_cleanup_stays_in` before each run. The
-cleanup otherwise also sweeps the real `/tmp`, unless it is a symlink, and the fixture's `HOME` hides the pointers
+cleanup otherwise also sweeps the real `/tmp`, on macOS too, and the fixture's `HOME` hides the pointers
 that protect a developer's live sessions. Every build of larch honors the variable, a
 release too.
 

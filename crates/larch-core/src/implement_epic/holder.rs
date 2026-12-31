@@ -54,6 +54,24 @@ pub fn replaced(recorded: Option<&str>, now: Option<&str>) -> bool {
     matches!((recorded, now), (Some(recorded), Some(now)) if recorded != now)
 }
 
+/// Whether two starts that `ps` printed may be those of one process.
+///
+/// They are the same time, or differ as two time zones do: by whole quarters of
+/// an hour, and by 26 hours at most. One that can't be read proves nothing.
+#[must_use]
+pub fn may_be_one_start(recorded: &str, now: &str) -> bool {
+    let time = |text| {
+        jiff::fmt::strtime::parse("%a %b %d %H:%M:%S %Y", text)
+            .and_then(|time| time.to_datetime())
+            .ok()
+    };
+    let (Some(recorded), Some(now)) = (time(recorded), time(now)) else {
+        return true;
+    };
+    let apart = now.duration_since(recorded).as_secs().unsigned_abs();
+    apart <= 26 * 60 * 60 && apart.is_multiple_of(15 * 60)
+}
+
 /// Whether the process that wrote `line` may still run.
 ///
 /// A start that matches or differs settles it; without one on the line, or
@@ -94,6 +112,25 @@ mod tests {
             (None, false, false),
         ] {
             assert_eq!(held(&line, &starts(now), &|_| living), holds, "{now:?}");
+        }
+    }
+
+    #[test]
+    fn a_start_read_in_another_time_zone_may_be_the_same() {
+        let recorded = "Wed Dec 30 22:14:05 2026";
+        for (now, one) in [
+            (recorded, true),
+            ("Thu Dec 31 07:14:05 2026", true),
+            ("Wed Dec 30 16:29:05 2026", true),
+            ("Fri Jan  1 00:14:05 2027", true),
+            // Another second, another minute, more than any two zones.
+            ("Wed Dec 30 22:14:06 2026", false),
+            ("Wed Dec 30 22:19:05 2026", false),
+            ("Fri Jan  1 00:29:05 2027", false),
+            ("no time", true),
+        ] {
+            assert_eq!(may_be_one_start(recorded, now), one, "{now}");
+            assert_eq!(may_be_one_start(now, recorded), one, "{now}");
         }
     }
 

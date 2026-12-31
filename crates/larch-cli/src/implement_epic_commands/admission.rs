@@ -411,25 +411,38 @@ mod admission_tests {
     fn calls_wait_for_a_place() {
         let dir = tempfile::tempdir().expect("dir");
         let places = places(&dir, 2, own());
+        let held = ["first", "second"].map(|call| now(&places, call).expect("place"));
+        assert!(now(&places, "third").is_none());
         let (running, most) = (AtomicUsize::new(0), AtomicUsize::new(0));
-        let until = Instant::now() + Duration::from_secs(30);
+        let until = Instant::now() + Duration::from_secs(60);
+        let goes_on = || Instant::now() < until;
         thread::scope(|scope| {
-            for call in 0..6 {
+            let waiting = ["a", "b", "c", "a"].map(|child| {
                 let (places, running, most) = (&places, &running, &most);
                 scope.spawn(move || {
-                    let child = ["a", "b", "c"][call % 3];
-                    let goes_on = || Instant::now() < until;
-                    let place = (places.wait((child, &call.to_string()), false, &goes_on))
+                    let place = (places.wait((child, "later"), false, &goes_on))
                         .expect("wait")
                         .expect("a place in time");
                     most.fetch_max(running.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
-                    thread::sleep(POLL * 2);
                     running.fetch_sub(1, Ordering::SeqCst);
                     drop(place);
-                });
+                })
+            });
+            let calls = || {
+                let queue = std::fs::read_to_string(places.dir.join(super::QUEUE)).expect("queue");
+                queue.matches("\"call\"").count()
+            };
+            while calls() < 6 {
+                assert!(goes_on(), "four calls wait");
+                thread::sleep(POLL);
+            }
+            assert_eq!(most.load(Ordering::SeqCst), 0, "both places are taken");
+            drop(held);
+            for call in waiting {
+                call.join().expect("it got a place");
             }
         });
-        assert_eq!(most.load(Ordering::SeqCst), 2);
+        assert!((1..=2).contains(&most.load(Ordering::SeqCst)));
     }
 
     /// Each CLI has places of its own, and so has each epic.

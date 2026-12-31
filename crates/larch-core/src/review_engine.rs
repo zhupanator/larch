@@ -33,6 +33,7 @@
 //! * [`posted`]: the reviewers' records in comments, and their way back (#9550).
 //! * [`record`]: the form all of them are written in, and its reader.
 //! * [`repairs`]: what a push has to repair, and its author's answers (#9830).
+//! * [`searching`]: what each finder is asked, and its answer (#9553).
 //! * [`sorting`]: the judge's work on new claims (#9553).
 //! * [`subject`]: what was reviewed, and the names the records use.
 
@@ -75,6 +76,9 @@ mod repairs_tests;
 pub mod rounds;
 #[cfg(test)]
 mod rounds_tests;
+pub mod searching;
+#[cfg(test)]
+mod searching_tests;
 pub mod settled;
 pub mod sorting;
 #[cfg(test)]

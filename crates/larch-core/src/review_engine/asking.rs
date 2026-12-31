@@ -10,7 +10,7 @@ use super::{
     claims::Claim,
     conversation::Launch,
     discussion::{Joint, Kept, Table},
-    material::session,
+    material::{AFRESH, Read, session},
     position::{
         Condition, EXCHANGES, Position, Positions, Refutation, Required, Same, StandsFor, View,
         Wording,
@@ -21,7 +21,7 @@ use super::{
 };
 use crate::{
     implement_epic::{
-        brief::shared_text,
+        brief::section,
         panel_answer::{CLOSE, Fault, OPEN, between_markers, no_key_mark, quoted},
     },
     text::balanced_fence_line_indices,
@@ -68,7 +68,14 @@ pub fn files(
     let goes_on = "Its material is in `review/` where you need it again.";
     let brief = format!(
         "# Take your positions\n\nRead `{REQUEST}` beside this brief whole, and answer it as it says. Your working directory is a clone at the reviewed commit. Reach no network, and change and write no file.\n\n{}",
-        session(launch, goes_on, refused)
+        session(
+            launch,
+            &Read {
+                goes_on,
+                afresh: AFRESH
+            },
+            refused
+        )
     );
     let mut files = vec![
         ("brief.md".to_owned(), brief),
@@ -77,20 +84,6 @@ pub fn files(
     let review = review.iter();
     files.extend(review.map(|(path, text)| (format!("review/{path}"), text.clone())));
     files
-}
-
-/// The part of the shared text under `heading`, the example in it whole.
-fn section(heading: &str) -> Result<String, String> {
-    let lines: Vec<&str> = shared_text(DISCUSS).lines().collect();
-    let fenced = balanced_fence_line_indices(&lines);
-    let starts = |at: &usize| lines[*at].starts_with("## ") && !fenced.contains(at);
-    let first = (0..lines.len())
-        .filter(starts)
-        .find(|at| lines[*at][3..].trim() == heading)
-        .ok_or_else(|| format!("skills/shared/review/discuss.md has no section `{heading}`"))?;
-    let end = (first + 1..lines.len()).find(starts);
-    let own = &lines[first + 1..end.unwrap_or(lines.len())];
-    Ok(own.join("\n").trim().to_owned())
 }
 
 /// The sections of the shared text that a request is made of.
@@ -632,7 +625,7 @@ fn body(
         _ => vec![decide, second],
     };
     for heading in own.into_iter().chain([answer]) {
-        let _ = write!(text, "\n\n{}", section(heading)?);
+        let _ = write!(text, "\n\n{}", section(DISCUSS, heading)?);
     }
     text = text.replace("{{open}}", OPEN).replace("{{close}}", CLOSE);
     let _ = write!(text, "\n\n# The items\n\n{}", items.concat());

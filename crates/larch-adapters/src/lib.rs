@@ -71,15 +71,15 @@ pub use filesystem::{
 pub(crate) use filesystem::{PrivateFileLock, lock_private_file};
 pub use git::{
     AddRequest, ApplyRequest, BranchMutationRequest, CheckoutRequest, CleanRequest, CloneRequest,
-    CommitMessage, CommitRequest, ConfigMutationRequest, ExactDiffRequest, FetchMode, FetchRequest,
-    ForceWithLease, GitCli, GitCliError, GitCliInputError, GitCliInputErrorKind, GitCliPolicy,
-    GitCliResult, GitConfigKey, GitFilePath, GitLsRemoteTarget, GitPath, GitPushTarget, GitRef,
-    GitRefspec, GitRemote, GitToken, GitUrl, GixRepository, InitRequest, InterpretTrailersRequest,
-    LsRemoteRequest, MergeFileRequest, MergeRequest, MergeTreeRequest, PullRequest, PushRequest,
-    RangeDiffRequest, RebaseRequest, RemoteMutationRequest, ResetMode, ResetRequest,
-    RestoreRequest, RmRequest, SparseCheckoutRequest, StashRequest, SubmoduleCheckout,
-    SubmoduleRequest, TagMutationRequest, VersionRequest, WordDiffRequest, WorktreePath,
-    WorktreeRequest, classify_process_error, is_full_ref_name, unified_blob_diff,
+    CommitMessage, CommitRequest, ConfigMutationRequest, EntryKind, ExactDiffRequest, FetchMode,
+    FetchRequest, ForceWithLease, GitCli, GitCliError, GitCliInputError, GitCliInputErrorKind,
+    GitCliPolicy, GitCliResult, GitConfigKey, GitFilePath, GitLsRemoteTarget, GitPath,
+    GitPushTarget, GitRef, GitRefspec, GitRemote, GitToken, GitUrl, GixRepository, InitRequest,
+    InterpretTrailersRequest, LsRemoteRequest, MergeFileRequest, MergeRequest, MergeTreeRequest,
+    PullRequest, PushRequest, RangeDiffRequest, RebaseRequest, RemoteMutationRequest, ResetMode,
+    ResetRequest, RestoreRequest, RmRequest, SparseCheckoutRequest, StashRequest,
+    SubmoduleCheckout, SubmoduleRequest, TagMutationRequest, VersionRequest, WordDiffRequest,
+    WorktreePath, WorktreeRequest, classify_process_error, is_full_ref_name, unified_blob_diff,
 };
 pub use process::{
     NoopProcessObserver, OpenFileHolderStatus, ProcessFileRouting, ProcessOutputRouting,

@@ -28,14 +28,15 @@ use larch_core::{
     ProcessOutput, ProcessRequest, RepositoryRead as _,
     checked_run::{
         CHECK_SCHEMA_VERSION, CheckCommand, CheckEnd, CheckProgram, CheckRecord, CheckStart,
-        CheckState, EXIT_REFUSED, EXIT_UNPROVEN, EXIT_UNSUPPORTED, LineSource, Reader, Reading,
-        Stream, Subject, Verdict, about, judge, one_line, page, render,
+        CheckState, EXIT_LEFT_TO_CI, EXIT_NO_TURN, EXIT_REFUSED, EXIT_UNPROVEN, EXIT_UNSUPPORTED,
+        LineSource, Reader, Reading, Stream, Subject, Verdict, about, judge, one_line, page,
+        render,
     },
     credential_names::is_credential,
     durable::flush,
     private_key_line, redact_output_line, redact_secrets, redact_secrets_streaming,
     review_engine::{
-        checks::{Demand, earlier_pass},
+        checks::{Demand, earlier_pass, may_be_left},
         confirmed::{Output, Tail},
     },
 };
@@ -52,6 +53,9 @@ use crate::{
 mod demanding;
 mod find;
 mod subject;
+mod turn;
+
+use turn::{Room, Turn};
 
 pub use find::{find, last_of_each};
 
@@ -132,6 +136,15 @@ pub struct RunArguments {
     /// `checks find` tells its record from every other by it.
     #[arg(long, value_parser = launch_name)]
     launch: Option<String>,
+    /// The check may take long: it starts when the machine has room, in the order in
+    /// which such checks came, whichever session they are of. Without room it waits, or
+    /// is left to CI where its entry in `--demanded` names the repository's word for that.
+    #[arg(long)]
+    long: bool,
+    /// Wait at most so many seconds for the turn of a `--long` check, and start nothing
+    /// when it has none by then. 0 doesn't wait.
+    #[arg(long, default_value_t = 3600, requires = "long")]
+    wait_s: u64,
     /// Run nothing when this very check passed already on the same tree of a
     /// commit, with the same tools, in the same private directory.
     #[arg(long)]
@@ -204,10 +217,10 @@ pub fn told(why: &str) -> String {
 pub fn run(arguments: &RunArguments) -> ExitCode {
     match answer(arguments) {
         Err(refusal) => {
-            let word = if refusal.exit == EXIT_UNSUPPORTED {
-                "unsupported"
-            } else {
-                "refused"
+            let word = match refusal.exit {
+                EXIT_UNSUPPORTED => "unsupported",
+                EXIT_NO_TURN => "no turn",
+                _ => "refused",
             };
             eprintln!(
                 "checks run: {word}, nothing was started: {}",
@@ -225,13 +238,106 @@ pub fn run(arguments: &RunArguments) -> ExitCode {
 
 /// The answer and exit status of `checks run`, or why it refuses.
 pub fn answer(arguments: &RunArguments) -> Result<(String, u8), Refusal> {
+    let room = (arguments.long)
+        .then(Room::of_this_user)
+        .transpose()
+        .map_err(unsupported)?;
+    answer_in(arguments, room.as_ref())
+}
+
+/// [`answer`], with the room that a long check asks for its place.
+fn answer_in(arguments: &RunArguments, room: Option<&Room>) -> Result<(String, u8), Refusal> {
+    let place = match room {
+        Some(room) => match turn_of(arguments, room)? {
+            Next::Runs(place) => Some(place),
+            Next::Repeats => None,
+            Next::Left(answer) => return Ok(answer),
+        },
+        None => None,
+    };
     let prepared = prepare(arguments)?;
     if arguments.once
         && let Some(answer) = prepared.repeat()
     {
         return Ok(answer);
     }
-    Ok(prepared.run(&redact))
+    let answer = prepared.run(&redact);
+    drop(place);
+    Ok(answer)
+}
+
+/// How a long check goes on.
+enum Next {
+    /// In this place, held while the check runs.
+    Runs(File),
+    /// It has a result already, which `--once` repeats without a place.
+    Repeats,
+    /// CI judges it: the answer.
+    Left((String, u8)),
+}
+
+fn turn_of(arguments: &RunArguments, room: &Room) -> Result<Next, Refusal> {
+    let (_, place) = checked(arguments)?;
+    let start = place.start(arguments.check.clone(), None);
+    let launches = recorded(&place.checks)?;
+    if arguments.once && earlier_pass(&start, &launches).is_some() {
+        return Ok(Next::Repeats);
+    }
+    let left_to = match &arguments.demanded {
+        Some(list) => demanding::left_by(&place, &arguments.check, list).map_err(unsupported)?,
+        None => None,
+    };
+    let left_to = left_to.filter(|_| may_be_left(&start, &launches));
+    let within = Duration::from_secs(arguments.wait_s);
+    let tell = |why: &str| {
+        eprintln!(
+            "checks run: waits up to {} s for its turn: {}",
+            arguments.wait_s,
+            told(why)
+        );
+    };
+    match (room.turn(within, left_to.is_some(), tell), left_to) {
+        (Turn::Now(place), _) => Ok(Next::Runs(place)),
+        (Turn::Left(why), Some(check)) => leave(arguments, &place, check, &why).map(Next::Left),
+        (Turn::Left(why) | Turn::Over(why), _) => Err(Refusal {
+            exit: EXIT_NO_TURN,
+            why,
+        }),
+    }
+}
+
+/// Record that the check isn't run, since the CI check `by` judges it.
+fn leave(
+    arguments: &RunArguments,
+    place: &Place,
+    by: String,
+    why: &str,
+) -> Result<(String, u8), Refusal> {
+    let start = place.start(arguments.check.clone(), arguments.launch.clone());
+    let (directory, _lock) = reserve(&place.checks, &start)?;
+    let why = format!("the CI check `{by}` judges it, since {why}");
+    let record = CheckRecord {
+        start,
+        seconds: 0,
+        end: CheckEnd::NotStarted(why.clone()),
+        verdict: Verdict::LeftToCi,
+        why,
+        exit: EXIT_LEFT_TO_CI,
+        log_complete: false,
+        stdout_bytes: 0,
+        stderr_bytes: 0,
+        tests: None,
+        hooks: None,
+        warnings: 0,
+        held: false,
+        vouchable: false,
+        repeats: None,
+        left_to: Some(by),
+    };
+    let name = directory.display().to_string();
+    write_json(&directory, RESULT_FILE, &record).map_err(|error| format!("{name}: {error}"))?;
+    let answer = render(&record, &Reading::default(), &name, None);
+    Ok((answer, record.exit))
 }
 
 /// What the check recorded in `directory` is and how it ended, then its
@@ -449,6 +555,19 @@ impl Place {
         subject::of_commit(&self.repository, commit, &self.repo_root, directory, words)
     }
 
+    /// Where in the checkout the check runs, empty for its top.
+    fn directory(&self) -> &Path {
+        (self.working_directory.strip_prefix(&self.repo_root)).unwrap_or_else(|_| Path::new(""))
+    }
+
+    /// The CI check that may judge `demand` for `commit`, by the repository's word.
+    ///
+    /// # Errors
+    /// When the word can't be read, or doesn't say so.
+    pub fn leaves(&self, commit: &ObjectId, demand: &Demand) -> Result<Option<String>, String> {
+        demanding::left_to(self, commit, demand)?
+    }
+
     /// Whether `checks run` starts the check of `demand` for `commit`, one of
     /// another program by its rule.
     ///
@@ -521,11 +640,14 @@ pub fn asked_place(
     })
 }
 
-fn asked(arguments: &RunArguments) -> Result<Asked, Refusal> {
-    let unsupported = |why| Refusal {
+const fn unsupported(why: String) -> Refusal {
+    Refusal {
         exit: EXIT_UNSUPPORTED,
         why,
-    };
+    }
+}
+
+fn asked(arguments: &RunArguments) -> Result<Asked, Refusal> {
     let known = CheckCommand::parse(&arguments.check);
     if let (Err(why), None) = (&known, &arguments.demanded) {
         return Err(unsupported(format!(
@@ -549,23 +671,22 @@ fn asked(arguments: &RunArguments) -> Result<Asked, Refusal> {
     })
 }
 
-fn prepare(arguments: &RunArguments) -> Result<Prepared, Refusal> {
-    let Asked {
-        command,
-        start,
-        place,
-    } = asked(arguments)?;
+/// The check, when larch starts it, and its place.
+fn checked(arguments: &RunArguments) -> Result<(CheckCommand, Place), Refusal> {
+    let Asked { command, place, .. } = asked(arguments)?;
     let command = match (command, &arguments.demanded) {
         // Of a check that larch knows, its own reason says more.
         (Err(why), Some(_)) if CheckProgram::is_known(&arguments.check[0]) => Err(why),
         (Err(_), Some(list)) => demanding::command(&place, &arguments.check, list),
         (command, _) => command,
     }
-    .map_err(|why| Refusal {
-        exit: EXIT_UNSUPPORTED,
-        why,
-    })?;
-    let start = place.start(start.command, start.launch);
+    .map_err(unsupported)?;
+    Ok((command, place))
+}
+
+fn prepare(arguments: &RunArguments) -> Result<Prepared, Refusal> {
+    let (command, place) = checked(arguments)?;
+    let start = place.start(arguments.check.clone(), arguments.launch.clone());
     let (directory, lock) = reserve(&place.checks, &start)?;
     Ok(Prepared {
         command,
@@ -715,6 +836,7 @@ fn settle_with(lock: &File, directory: &Path, start: &CheckStart) -> Result<(), 
         held: false,
         vouchable: false,
         repeats: None,
+        left_to: None,
     };
     write_json(directory, RESULT_FILE, &record)
         .map_err(|error| format!("{}: {error}", directory.display()))
@@ -970,6 +1092,7 @@ impl Prepared {
                 && self.start.subject == self.place.subject(&self.start.command),
             vouchable: reading.may_be_vouched(),
             repeats: None,
+            left_to: None,
         };
         if let Err(error) = write_json(&self.directory, RESULT_FILE, &record) {
             let why = format!("the result could not be recorded: {error}");

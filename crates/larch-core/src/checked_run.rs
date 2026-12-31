@@ -14,7 +14,7 @@ mod tests;
 
 pub use answer::{ANSWER_BYTES, LineSource, about, one_line, page, render, several};
 pub use command::{CheckCommand, CheckKind, CheckProgram, DemandedProgram};
-pub use demanded::{rule_place, startable};
+pub use demanded::{leaves_to_ci, rule_place, startable};
 pub use reading::{Block, BlockClass, HookCounts, Reader, Reading, Stream, TestCounts};
 
 pub(crate) use answer::{NAME_CHARS, WHY_CHARS};
@@ -38,6 +38,10 @@ pub const EXIT_LOST: u8 = 85;
 /// A supported check that larch refuses as things stand: an equal one still
 /// runs, or its place is unfit. Nothing was started.
 pub const EXIT_REFUSED: u8 = 86;
+/// A long check had no turn within its time to wait. Nothing was started.
+pub const EXIT_NO_TURN: u8 = 87;
+/// The machine had no room, and the repository leaves the check to CI.
+pub const EXIT_LEFT_TO_CI: u8 = 88;
 /// The words are no supported check. Nothing was started.
 pub const EXIT_UNSUPPORTED: u8 = 2;
 /// `checks find` knows no record of the launch.
@@ -93,6 +97,8 @@ pub enum Verdict {
     /// Exit 0 with a log or a redacted view that is not whole.
     Incomplete,
     NotStarted,
+    /// Not started without room, since the repository leaves it to a CI check.
+    LeftToCi,
     Signal,
     TimedOut,
     Cancelled,
@@ -113,11 +119,26 @@ impl Verdict {
             | Self::Contradictory
             | Self::Incomplete
             | Self::NotStarted
+            | Self::LeftToCi
             | Self::Signal
             | Self::TimedOut
             | Self::Cancelled
             | Self::Lost => false,
         }
+    }
+
+    /// Whether the check itself came to an end that tells something of its subject.
+    #[must_use]
+    pub const fn tells(self) -> bool {
+        !matches!(
+            self,
+            Self::NotStarted
+                | Self::LeftToCi
+                | Self::Signal
+                | Self::TimedOut
+                | Self::Cancelled
+                | Self::Lost
+        )
     }
 
     /// The words the answer starts with, after `check `.
@@ -134,6 +155,7 @@ impl Verdict {
             Self::Contradictory => "contradictory",
             Self::Incomplete => "incompletely recorded",
             Self::NotStarted => "not started",
+            Self::LeftToCi => "left to CI",
             Self::Signal => "ended by a signal",
             Self::TimedOut => "timed out",
             Self::Cancelled => "cancelled",
@@ -227,6 +249,9 @@ pub struct CheckRecord {
     /// The record of the run that this launch counts on, having run nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repeats: Option<String>,
+    /// The CI check that judges in place of this one, for [`Verdict::LeftToCi`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left_to: Option<String>,
 }
 
 /// What a check's private files tell of it.

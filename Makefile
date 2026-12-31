@@ -207,7 +207,7 @@ VALIDATE_TESTS = $(if $(TESTS),--tests $(TESTS))
 # See docs/validate.md for who may use them.
 VALIDATE_CLASS = $(if $(filter 1,$(REPAIR)),--repair) $(if $(filter 1,$(ASAP)),--asap)
 
-$(VALIDATE_DRIVER): $(wildcard crates/larch-validate/src/*.rs) crates/larch-validate/test-sets.tsv crates/larch-core/src/credential_names.rs crates/larch-core/data/credential-names.mk rust-toolchain.toml
+$(VALIDATE_DRIVER): $(wildcard crates/larch-validate/src/*.rs) crates/larch-validate/test-sets.tsv crates/larch-core/src/credential_names.rs crates/larch-core/src/machine_room.rs crates/larch-core/data/credential-names.mk rust-toolchain.toml
 	@mkdir -p target/validate
 	@rustc --edition=2024 --crate-name larch_validate crates/larch-validate/src/main.rs -o $(VALIDATE_DRIVER).$$PPID && mv $(VALIDATE_DRIVER).$$PPID $(VALIDATE_DRIVER)
 

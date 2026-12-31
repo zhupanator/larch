@@ -225,14 +225,13 @@ mod filing_tests {
             block_on(sync_children(epic.world.dyn_forge(), &epic.world.run)).expect("sync");
             assert_eq!(epic.world.run.table().expect("table").steps.len(), 2);
 
+            let mut other = inventory.clone();
+            other.place.subject = "a/other#1".to_owned();
+            let refused = send(&epic, &other, None, &[]).expect_err("another epic's");
+            assert!(refused.contains("nothing was filed"), "{refused}");
             inventory.sorting = Sorting::Pending;
-            assert!(
-                send(&epic, &inventory, None, &[]).is_err_and(|why| why.contains("not sorted"))
-            );
-            inventory.place.subject = "a/other#1".to_owned();
-            assert!(
-                send(&epic, &inventory, None, &[]).is_err_and(|why| why.contains("nothing was"))
-            );
+            let refused = send(&epic, &inventory, None, &[]).expect_err("not decided");
+            assert!(refused.contains("not sorted"), "{refused}");
         }
     }
 

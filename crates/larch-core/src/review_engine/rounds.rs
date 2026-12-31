@@ -153,7 +153,7 @@ impl History<'_> {
 
     /// What the round's check and settlement ask to repair: first what isn't
     /// done, under the condition it had.
-    fn due(&self, round: u8, of: &Round) -> Result<Vec<Due>, String> {
+    pub(super) fn due(&self, round: u8, of: &Round) -> Result<Vec<Due>, String> {
         let mut due = match (&of.checked, self.repaired_before(round)) {
             (Some(checked), Some(repairs)) => checked.still_due(repairs),
             _ => Vec::new(),
@@ -243,6 +243,9 @@ impl History<'_> {
                     || !is_frontier(&checked.call))
             {
                 return Err("its check isn't one of the last repairs".to_owned());
+            }
+            if (of.checked.as_ref()).is_some_and(|it| it.revisions != repairs.revisions) {
+                return Err("its check read other commits than the repairs".to_owned());
             }
         }
         let opened = of.checked.is_some() == (round > 1);

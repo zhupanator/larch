@@ -32,6 +32,8 @@ mod elsewhere;
 mod epic_homes;
 mod epic_locks;
 mod epic_snapshot;
+mod evidence_gate;
+mod evidence_model;
 mod filing;
 mod fixer_limit;
 mod forge_rules;

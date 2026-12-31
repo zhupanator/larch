@@ -21,6 +21,8 @@
 //! * [`evidence`]: what one reviewer found, and the names of its files and
 //!   findings (#9550).
 //! * [`figures`]: what the repairs of a review cost (#9830).
+//! * [`gate`]: whether a child's review ended in agreement, and what came after
+//!   it (#9557).
 //! * [`material`]: what a checker of repairs gets (#9830).
 //! * [`panel`]: who the reviewers are, what each may do and runs on (#9549).
 //! * [`position`]: one negotiator's positions in one exchange.
@@ -60,6 +62,9 @@ pub mod evidence;
 #[cfg(test)]
 mod evidence_tests;
 pub mod figures;
+pub mod gate;
+#[cfg(test)]
+mod gate_tests;
 pub mod landing;
 pub mod left;
 pub mod localizing;

@@ -587,14 +587,15 @@ mod told_tests {
         for (item, severity) in round.settlement.items.iter_mut().zip(ways) {
             item.outcome = Settled::File { severity };
         }
-        for claim in &mut round.inventory.claims {
+        for (number, claim) in (1..).zip(&mut round.inventory.claims) {
+            claim.from[0].number = number;
             "acme~app@main/src/a.rs:3 and acme~app@main/b/c.py:7".clone_into(&mut claim.at);
         }
         round.inventory.claims[3]
             .texts
             .push("acme/app-web waits".to_owned());
         round.inventory.answered.push(CallId {
-            place: at.clone(),
+            place: at,
             reviewer: party("epic-data"),
             stands_for: None,
             assignment: Assignment::whole(),

@@ -5,7 +5,8 @@ use super::{
     Run, bindings,
     checkpoint::under_way,
     landing::{
-        MERGE_SENT, landed_lines, note_lifts, reviewed_gate, unchanged_since_asked, unstarted,
+        MERGE_SENT, landed_lines, note_lifts, proven_landed, reviewed_gate, unchanged_since_asked,
+        unstarted,
     },
     locks::lock_dir,
     recording::modified,
@@ -413,6 +414,8 @@ pub(super) async fn reconciled(
     // Why the first PR that can't be judged can't be.
     let mut unjudged: Option<String> = None;
     let agreed = step_prs(&step.mr, &step.head);
+    let mut landed = step.clone();
+    landed.head.clear();
     for (pr, at) in step.mr.iter().zip(&step.head) {
         let change = match forge.read_change(pr).await {
             Ok(change) => change,
@@ -431,6 +434,7 @@ pub(super) async fn reconciled(
             continue;
         }
         let head = &change.head;
+        landed.head.push(head.clone());
         let commit = change.merge_commit.filter(|commit| is_full_sha(commit));
         let shown = commit.as_deref().unwrap_or("-");
         if unjudged.is_none() {
@@ -454,8 +458,19 @@ pub(super) async fn reconciled(
         return Ok(Err(why));
     }
     output.push_str(&Landing::AlreadyMerged.line(name));
+    let unproven = unproven(forge, run, (step, &landed)).await?;
+    Ok(unproven.map_or(Ok((output, None)), Err))
+}
+
+/// Why the step can't be recorded as merged: its agreement at the heads of
+/// `step`, or what `landed`, the step at the heads that merged, has for evidence.
+async fn unproven(
+    forge: &dyn RunForge,
+    run: &Run,
+    (step, landed): (&Step, &Step),
+) -> Result<Option<String>, String> {
     if let Some(Landing::Blocked(why)) = reviewed_gate(forge, run, step).await {
-        return Ok(Err(why));
+        return Ok(Some(why));
     }
-    Ok(Ok((output, None)))
+    proven_landed(forge, run, landed).await
 }

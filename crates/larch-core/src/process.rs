@@ -485,7 +485,7 @@ impl ExternalProgram {
                 "an allow-listed formatter named by a trusted /implement-epic reformat block"
             }
             Self::Check(_) => {
-                "one supported check whose words `checks run` holds against a closed list of forms"
+                "one supported check whose words `checks run` holds against a closed list of forms, or that the repository's accepted instructions spell out"
             }
         }
     }

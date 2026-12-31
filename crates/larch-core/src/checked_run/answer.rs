@@ -1,7 +1,9 @@
 //! The answer an agent reads: one line for proven success, else both outcomes,
 //! the log and as much of the redacted output as the limit holds.
 
-use super::{Block, BlockClass, CheckEnd, CheckRecord, CheckStart, CheckState, Reading, Verdict};
+use super::{
+    Block, BlockClass, CheckEnd, CheckRecord, CheckStart, CheckState, Reading, UNREAD, Verdict,
+};
 use crate::timestamp::utc_seconds_z;
 use jiff::Timestamp;
 use std::{
@@ -360,13 +362,19 @@ pub fn render(
     if record.repeats.is_some()
         || matches!(record.verdict, Verdict::Passed | Verdict::NotApplicable)
     {
-        let why = if record.why.is_empty() {
+        // Of an unread one the clause on the earlier run says it.
+        let why = if record.why.is_empty() || record.verdict == Verdict::Unread {
             String::new()
         } else {
             format!("; {}", one_line(&record.why, WHY_CHARS))
         };
         let earlier = record.repeats.as_ref().map_or_else(String::new, |first| {
-            format!("; not run again, the same check passed on this tree ({first})")
+            let ended = if record.verdict == Verdict::Unread {
+                format!("ended with 0 on this tree, and {UNREAD}")
+            } else {
+                "passed on this tree".to_owned()
+            };
+            format!("; not run again, the same check {ended} ({first})")
         });
         return format!(
             "check {}: {}{}{}{why}{earlier}; {} s; log {directory}\n",

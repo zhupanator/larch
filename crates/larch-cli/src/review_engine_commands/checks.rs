@@ -3,15 +3,17 @@
 //! doesn't know. Neither runs a check.
 
 use crate::checks_run_commands::records::{
-    RESULT_FILE, asked_place, canonical_directory, check_directory, emit, launches, open_file,
-    redact, reserve, result_of, start_of, state_of, told, write_json,
+    Place, RESULT_FILE, asked_place, canonical_directory, check_directory, emit, launches,
+    open_file, redact, reserve, result_of, start_of, state_of, told, write_json,
 };
 use clap::Args;
 use larch_core::{
-    RepositoryRead as _, Revision,
+    ObjectId, RepositoryRead as _, Revision,
     checked_run::{CheckCommand, CheckEnd, CheckRecord, EXIT_UNPROVEN, Subject, Verdict},
     redact_secrets,
-    review_engine::checks::{Demanded, Launch, may_be_vouched, owed as answer},
+    review_engine::checks::{
+        Demanded, INSTRUCTIONS, Launch, may_be_vouched, owed as answer, own_run,
+    },
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -102,14 +104,11 @@ fn standing(arguments: &OwedArguments) -> Result<(String, u8), String> {
     let tree = place
         .tree_of(&commit)
         .ok_or_else(|| format!("the tree of {} can't be read", arguments.head))?;
-    let text = fs::read_to_string(&arguments.demanded)
-        .map_err(|error| format!("{}: {error}", arguments.demanded.display()))?;
-    let demanded =
-        Demanded::parse(&text).map_err(|why| format!("{}: {why}", arguments.demanded.display()))?;
+    let demanded = demanded_at(&place, &commit, &arguments.demanded)?;
     let subjects: Vec<Result<Subject, String>> = (demanded.checks.iter())
         .map(|demand| place.subject_on(&commit, Path::new(&demand.directory), &demand.words))
         .collect();
-    let launches = recorded(&place.checks)?;
+    let launches = counting(&place, &commit, &demanded, recorded(&place.checks)?)?;
     let (text, exit) = answer(&demanded, &tree, &subjects, &launches);
     // The owner wrote most of it, so it may hold what no agent should read.
     let mut shown = String::new();
@@ -118,6 +117,81 @@ fn standing(arguments: &OwedArguments) -> Result<(String, u8), String> {
         shown.push('\n');
     }
     Ok((redact_secrets(&shown).text().to_owned(), exit))
+}
+
+/// The list in `file`, as it is written.
+pub fn list_in(file: &Path) -> Result<Demanded, String> {
+    fs::read_to_string(file)
+        .map_err(|error| error.to_string())
+        .and_then(|text| Demanded::parse(&text))
+        .map_err(|why| format!("{}: {why}", file.display()))
+}
+
+/// Refuse words that a record may not hold: every agent of the step reads it.
+pub fn recordable(words: &[String]) -> Result<(), String> {
+    let line = words.join(" ");
+    if line.lines().count() != 1 || without_secret(&line)? != line {
+        return Err("the check's words hold a secret or more than one line".to_owned());
+    }
+    Ok(())
+}
+
+/// The list in `file` of what the repository demands for `commit`. Every reader of
+/// such a list for a gate takes it from here.
+///
+/// # Errors
+/// What is wrong with it. One that read no instructions is refused where `commit`
+/// or its accepted base has some: a change can't take them away for itself.
+pub fn demanded_at(place: &Place, commit: &ObjectId, file: &Path) -> Result<Demanded, String> {
+    let demanded = list_in(file)?;
+    if demanded.read.is_empty() {
+        without_instructions(place, commit, file)?;
+        // Without any branch of `origin` only the commit itself can tell.
+        if let Some(base) = place.accepted_base(commit)? {
+            without_instructions(place, &base, file)?;
+        }
+    }
+    Ok(demanded)
+}
+
+fn without_instructions(place: &Place, commit: &ObjectId, file: &Path) -> Result<(), String> {
+    for name in INSTRUCTIONS {
+        if place.text_at(commit, name)?.is_some() {
+            return Err(format!(
+                "{}: `read` names no file, and {name} is at the top of {}: read it, and name it there",
+                file.display(),
+                commit.to_hex()
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// `launches` without the runs by hand of a check that larch runs itself: none of
+/// them stands for the check that `demanded` has for `commit`. Every reader for a
+/// gate takes them from here.
+///
+/// # Errors
+/// When it can't be told whether larch runs such a check.
+pub fn counting(
+    place: &Place,
+    commit: &ObjectId,
+    demanded: &Demanded,
+    mut launches: Vec<Launch>,
+) -> Result<Vec<Launch>, String> {
+    for demand in &demanded.checks {
+        let by_hand = |launch: &Launch| {
+            let start = launch.state.start();
+            start.by_hand
+                && start.command == demand.words
+                && (start.subject.as_ref())
+                    .is_some_and(|subject| subject.directory == demand.directory)
+        };
+        if launches.iter().any(by_hand) && place.runs(commit, demand)? {
+            launches.retain(|launch| !by_hand(launch));
+        }
+    }
+    Ok(launches)
 }
 
 /// `line` with every kind of secret redacted.
@@ -189,21 +263,23 @@ fn by_hand(arguments: &VouchArguments) -> Result<PathBuf, String> {
         return Err("--repo-root and --tmpdir are missing".to_owned());
     };
     let words = &arguments.words;
-    // Every agent of the step reads the words.
-    let line = words.join(" ");
-    if line.lines().count() != 1 || without_secret(&line)? != line {
-        return Err("the check's words hold a secret or more than one line".to_owned());
-    }
+    recordable(words)?;
     let place = asked_place(repo_root, arguments.directory.as_deref(), tmpdir)?;
     if CheckCommand::parse_in(words, place.at_top()).is_ok() {
         return Err("`checks run` supports this check: run it there".to_owned());
     }
-    let start = place.start(words.clone(), None);
+    let mut start = place.start(words.clone(), None);
+    start.by_hand = true;
     if start.subject.is_none() {
         return Err(
             "the checkout has changes that no commit holds, so the run counts for no tree"
                 .to_owned(),
         );
+    }
+    if let Some(run) = own_run(words, start.subject.as_ref(), &recorded(&place.checks)?) {
+        return Err(format!(
+            "larch ran this check on this tree ({run}): read that run, or run it again with `checks run`"
+        ));
     }
     let (directory, _lock) = reserve(&place.checks, &start)?;
     let record = CheckRecord {

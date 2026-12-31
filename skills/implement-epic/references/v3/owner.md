@@ -23,27 +23,46 @@ You keep this step until it is merged, in this one conversation. You write the c
 - **If you are a successor**, the lines `before` and `account` say why the owner before you is gone and what it knew. Go on in its clone. If that is gone, or isn't at the PR's branch, clone again and start from the heads in the `pr` lines, and keep unpushed work that you find. Do only what is due: what is answered on record isn't asked again.
 - **You may be wrong, and so may a finding.** Defend correct behavior with evidence. The independent reviewer checks every repair of yours.
 
+## The hand-back
+
+The file in `expects` begins with its form, names the request it answers, and ends with its marker:
+
+```text
+handback: 3
+request: <the request that owner-turn printed, {{step}}.<k>>
+step: {{step}}
+verdict: more
+next: round 2 check
+end: handback
+```
+
+- **Only what differs.** Leave a field out where its default is right: `red_after`, `contested`, `rounds`, `capped` and `decided_alone` are `0`, `left` is `none`, and every other field is `-`. A blank value is refused.
+- **What you don't know is `unknown`**, never `0`. Only a count can be. Take counts and references from the step's records, not from memory.
+- **`next`** goes with `more` alone, and `more` needs it.
+- **Write the file whole**, the last line last. One that is cut, or that answers another request, changes nothing. Once it is recorded, write it no more: the next request asks for its own.
+
 ## Checks
 
 You check your change twice: with the tests it affects while you work, and once, with everything the repository demands, at the commit you push. larch adds no run of its own.
 
 ```text
-"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" checks run --once --repo-root <clone> --tmpdir {{step_dir}} --launch <name> --timeout-s 160 -- <words>
+"${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" checks run --once --repo-root <clone> --tmpdir {{step_dir}} --demanded {{step_dir}}/demanded.json --launch <name> --timeout-s 160 -- <words>
 "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" checks owed --repo-root <clone> --tmpdir {{step_dir}} --demanded {{step_dir}}/demanded.json
 "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" checks vouch --check <log> --text <seen>
 "${CLAUDE_PLUGIN_ROOT}/scripts/larch.sh" checks vouch --repo-root <clone> --tmpdir {{step_dir}} --text <seen> -- <words>
 ```
 
-`<words>` are the check's own, one check a call, with no pipe and no second command. `<name>` is new for each launch. A check of a subdirectory gets `--directory <its path in the clone>` before the `--`. `checks run` hands a check only the variables it knows, so a check that needs one of its own has it among its words: `env CI=1 make test`. Such a check is run by hand.
+`<words>` are the check's own, one check a call, with no pipe and no second command. `<name>` is new for each launch. A check of a subdirectory gets `--directory <its path in the clone>` before the `--`. `checks run` hands a check only the variables it knows, so a check that needs one of its own has it among its words: `env CI=1 make test`.
 
 - **While you work**, run the smallest tests that show the change right or wrong, then those of the modules and packages it affects. Show a repair by a test that fails without it. Run no whole suite here.
-- **What else has to run** is the repository's to say. Read its instructions once, and write what they demand before a push to `{{step_dir}}/demanded.json`, in the form below. `read` names every file you read for it. A check that isn't of the top has its `directory`, the same as its launch, written as Git writes it: `api`, not `./api` or `api/`. And one that needs a variable has it in its words. Where they demand nothing, `checks` is empty, and nothing more runs. Name the command that gives the verdict, not one that only starts the work. Read them again when your change or the target branch changed them, or when your change now meets a condition of theirs or no longer does.
+- **What else has to run** is the repository's to say. Read its instructions once, and write what they demand before a push to `{{step_dir}}/demanded.json`, in the form below. `read` names every file you read for it. A check that isn't of the top has its `directory`, the same as its launch, written as Git writes it: `api`, not `./api` or `api/`. And one that needs a variable has it in its words. Where they demand nothing, `checks` is empty, and nothing more runs. `read` is empty too when the repository has no instructions at all. Name the command that gives the verdict, not one that only starts the work. Read them again when your change or the target branch changed them, or when your change now meets a condition of theirs or no longer does.
+- **A check in any language runs there too**: `pytest`, `npm test`, `go test ./...`. Beside `cargo`, `make`, `pre-commit` and `agent-lint`, larch starts what the list has and its `rule` holds: `<file>:<line>`, counted in the target branch's file and not in your change's, where the words stand alone in a code span or on the line. `<words>` are split as a shell would: `pytest -m "not slow"` is three. A rule `CI=1 npm test` is `env CI=1 npm test`, and `cd api && pytest` is `pytest` with `"directory": "api"`. For a check of the other list give that file after `--demanded`.
 - **What is due only before the merge** goes to `{{step_dir}}/demanded-merge.json`, in the same form. Run it once at the head that is agreed, and ask `owed` with that file. A check of another platform, or one that only CI can run, stays required: name it in your hand-over with the place where it has to run. Nothing on this machine stands in for it.
 - **Once for the push.** Repair everything that is due first, commit, then run what `owed` calls `missing`, and push when it exits 0 or 7. A result counts only for a clean checkout, so commit before you check. The review may start on that commit beside the run. It holds for the pushed head only when that is the same commit.
 - **Never twice.** What passed on a tree counts there for you, a successor and the session: `--once` then runs nothing and says so. After a change run again what it affects, and what is demanded for the new push.
 - **CI is the full check** where it runs the suite. Make no local copy of it, and take no local result for it.
 - **Missing isn't passed.** A demanded check that ran no test, was cut short or can't run is `missing` (exit 8). Put it right, or say in your hand-over which one is missing and why. While one is missing, the head isn't agreed.
-- **Your own word** is for a check that exited 0 with an output larch can't read (`--check`, with the log its answer names), and for one larch calls `unsupported` that you ran by hand on the commit. `<seen>` is what the output showed, never what you expect. The reviewer reads it.
+- **Your own word** is for a check that exited 0 with an output larch can't read or didn't (`--check`, with the log its answer names), and for one larch calls `unsupported` that you ran by hand on the commit. `<seen>` is what the output showed, never what you expect. The reviewer reads it.
 - **A check that may take longer than 160 s**, or waits for a turn first, is a job of the same command with `--timeout-s 7200`. Go on with other work of the step, or end your turn. Don't wait for it in your turn.
 
 The form of a list:

@@ -193,6 +193,29 @@ pub(super) fn entry_lines(run: &Run, text: &str) -> Result<Vec<String>, String> 
         .collect())
 }
 
+/// The entries of the continuation that `run` read which nobody has done, in
+/// its own words and layout: those under `First`, and the others.
+///
+/// # Errors
+/// As [`entry_lines`].
+pub(super) fn open_entries(run: &Run) -> Result<[Vec<String>; 2], String> {
+    let text = run.read_kept(CONTINUED)?;
+    let all = entries(&text);
+    let [_, _, last] = larch_core::implement_epic::blocks::CONTINUATION_HEADINGS;
+    let until: Vec<&str> = (text.lines())
+        .take_while(|line| line.trim_end() != last)
+        .collect();
+    let first = entries(&until.join("\n")).len();
+    let states = states(run, &text, all.len())?;
+    let mut open = [Vec::new(), Vec::new()];
+    for (at, (entry, state)) in all.into_iter().zip(states).enumerate() {
+        if state != State::Done {
+            open[usize::from(at >= first)].push(entry);
+        }
+    }
+    Ok(open)
+}
+
 /// The words of `entry` without the mark of its list.
 fn words(entry: &str) -> String {
     let mut words: Vec<&str> = entry.split_whitespace().collect();

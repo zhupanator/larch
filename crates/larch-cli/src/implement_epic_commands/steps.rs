@@ -5,6 +5,7 @@ use super::{
     AddArgs, AnomalyArgs, BriefArgs, CheckWorkerArgs, DeadlineArgs, DraftArgs, FileArgs, FoundArgs,
     LogArgs, MoveArgs, Outcome, PanelArgs, Run, RunArgs, SetArgs, SettleArgs, SplitArgs, StepArgs,
     StepOnlyArgs, Verb, WaitingAddArgs, WaitingSettleArgs,
+    answering::{Answers, answers},
     binding::{Pace, is_gitlab, with_forge},
     carrying::is_past,
     checkpoint::{durable, not_adopted_line, session_start, unadopt},
@@ -2074,13 +2075,39 @@ pub(super) fn add_anomaly(
     Ok(number)
 }
 
+/// The skill's hand-back `text` in `file`. Where a hand-back names its request,
+/// one out of form is kept as refused: its agent is asked again once it has
+/// ended, as an owner is.
+fn skill_hand_back(
+    file: &Path,
+    text: &str,
+    step: &str,
+    protocol: u8,
+) -> Result<skill_step::SkillHandback, String> {
+    if !protocol::names_requests(protocol) {
+        return skill_step::parse_for(text, step, protocol);
+    }
+    // One of the long form names no request.
+    super::answering::in_form(text)
+        .and_then(|()| skill_step::parse_for(text, step, protocol))
+        .map_err(
+            |why| match super::carrying::keep_refused(file, &digest(text.as_bytes())) {
+                Ok(()) => why,
+                Err(also) => format!("{why}; {also}"),
+            },
+        )
+}
+
 pub fn skill_record(args: &StepOnlyArgs) -> Verb {
     let run = Run::open(&args.run)?;
     let protocol = run.protocol()?;
     let dir = run.step_dir(&args.step)?;
     let file = dir.join("handback.md");
     let text = read_file(&file)?;
-    let handback = skill_step::parse_for(&text, &args.step, protocol)?;
+    let handback = skill_hand_back(&file, &text, &args.step, protocol)?;
+    if let Answers::Changed(why) | Answers::Late(why) = answers(&run, &dir, &text)? {
+        return Err(format!("{}: {why}", file.display()));
+    }
     run.waiting()?;
     let mut lines = Vec::new();
     let whole = handback.finished;
@@ -2103,7 +2130,7 @@ pub fn skill_record(args: &StepOnlyArgs) -> Verb {
     } else {
         Vec::new()
     };
-    let _lock = StateLock::take(&run, &args.step)?;
+    let lock = StateLock::take(&run, &args.step)?;
     let mut table = run.table()?;
     let mut lists = run.lists()?;
     let mut rows = run.waiting()?;
@@ -2140,6 +2167,12 @@ pub fn skill_record(args: &StepOnlyArgs) -> Verb {
     run.save_table(&table)?;
     run.save_lists(&lists)?;
     run.save_waiting(&rows)?;
+    if whole && let Some((begins, question)) = handback.stop() {
+        let holds = std::slice::from_ref(&args.step);
+        lines.push(super::waitlist::ask_stop(
+            &run, &lock, holds, &begins, &question,
+        )?);
+    }
     let row = handback.row(&skill_agent(&dir, &args.step));
     super::write_atomic(
         &ledger_path,
@@ -2152,6 +2185,7 @@ pub fn skill_record(args: &StepOnlyArgs) -> Verb {
         when: jiff::Timestamp::now(),
     };
     keep_line(&dir, &line)?;
+    super::answering::settle(&run, &dir, &text)?;
     mark_handed_back(&run, &dir)?;
     lines.push(next);
     Ok(Outcome::ok(lines))
@@ -2752,6 +2786,101 @@ pub fn check_continuation_for(
     Ok(named)
 }
 
+const fn under_way(step: &Step) -> bool {
+    matches!(step.state, StepState::Doing | StepState::Review)
+}
+
+/// The steps under way that are still on `run`'s running list.
+///
+/// # Errors
+/// Names the state when it can't be read.
+pub(super) fn left_running(run: &Run) -> Result<Vec<String>, String> {
+    let table = run.table()?;
+    let mut steps = larch_core::implement_epic::table::parse_list(&run.read("running"));
+    steps.retain(|name| table.get(name).is_some_and(under_way));
+    Ok(steps)
+}
+
+/// A step or work that a continuation written in its run has to name.
+pub(super) struct OwedName {
+    pub step: String,
+    /// Its whole directory, not only a file of it.
+    whole: bool,
+    /// What is said of a continuation that doesn't.
+    fault: String,
+}
+
+/// What a continuation written in `run` has to name.
+///
+/// # Errors
+/// Names the state or a step's file that can't be read.
+pub(super) fn owed_names(run: &Run) -> Result<Vec<OwedName>, String> {
+    let since = checkpointed_since(run);
+    let mut owed = Vec::new();
+    for step in &run.table()?.steps {
+        let dir = run.dir.join("steps").join(&step.name);
+        let mut owe = |whole, fault| {
+            let step = step.name.clone();
+            owed.push(OwedName { step, whole, fault });
+        };
+        if under_way(step) && dir.is_dir() {
+            let fault = format!(
+                "{} is under way and its directory {} is not named",
+                step.name,
+                dir.display()
+            );
+            owe(true, fault);
+        }
+        if !under_way(step) && super::unfinished::stands(run, &dir, step)? {
+            let fault = format!(
+                "{}'s hand-back is recorded only in part and its directory {} is not named",
+                step.name,
+                dir.display()
+            );
+            owe(true, fault);
+        }
+        // Its files say what the session was asked, to the next one too.
+        if !under_way(step) && super::outcomes::waits(&dir)? {
+            let fault = format!(
+                "{}'s recorded result waits for the session and its directory {} is not named",
+                step.name,
+                dir.display()
+            );
+            owe(true, fault);
+        }
+        let recorded = fs::metadata(dir.join(super::recording::RECORDED))
+            .and_then(|meta| meta.modified())
+            .ok();
+        if recorded.is_some_and(|when| when > since) {
+            let fault = format!(
+                "{}'s hand-back was recorded after the last checkpoint and is not named",
+                step.name
+            );
+            owe(false, fault);
+        }
+    }
+    // A work with no `result` yet has its sessions, answers and files of
+    // what is left to carry.
+    for key in run.work_keys() {
+        let dir = run.dir.join("steps").join(&key);
+        let ended = dir
+            .join(larch_core::implement_epic::work::RESULT_FILE)
+            .exists();
+        if !ended {
+            let fault = format!(
+                "work {key} is under way and its directory {} is not named",
+                dir.display()
+            );
+            owed.push(OwedName {
+                step: key,
+                whole: true,
+                fault,
+            });
+        }
+    }
+    Ok(owed)
+}
+
 /// Protocol 2's rule 4: a continuation written in its run names every step
 /// under way, every work outside steps not ended (#9184), and every
 /// hand-back recorded since the last checkpoint, and is written only once
@@ -2763,74 +2892,27 @@ fn held_to_run(
     run: &Run,
     named: &[larch_core::implement_epic::continuation::Named],
 ) -> Result<(), String> {
-    let table = run.table()?;
     let run_dir = run
         .dir
         .file_name()
         .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
-    let under_way = |name: &str| {
-        table
-            .get(name)
-            .is_some_and(|step| matches!(step.state, StepState::Doing | StepState::Review))
-    };
     let is_named = |step: &str, whole: bool| {
         named.iter().any(|path| {
             path.run_dir == run_dir && path.step == step && (!whole || path.path.is_empty())
         })
     };
-    let since = checkpointed_since(run);
     let mut faults = Vec::new();
-    for step in larch_core::implement_epic::table::parse_list(&run.read("running")) {
-        if under_way(&step) {
-            // An early end gives up each step no owner will hand back for
-            // (`step give-up`, which keeps its PR): the one move for every
-            // step left on the running list, whatever left it there.
-            faults.push(format!(
-                "{step} is still running (once no owner will hand it back this session, `step give-up` takes it off the running list)"
-            ));
-        }
+    for step in left_running(run)? {
+        // An early end gives up each step no owner will hand back for
+        // (`step give-up`, which keeps its PR): the one move for every
+        // step left on the running list, whatever left it there.
+        faults.push(format!(
+            "{step} is still running (once no owner will hand it back this session, `step give-up` takes it off the running list)"
+        ));
     }
-    for step in &table.steps {
-        let dir = run.dir.join("steps").join(&step.name);
-        if under_way(&step.name) && dir.is_dir() && !is_named(&step.name, true) {
-            faults.push(format!(
-                "{} is under way and its directory {} is not named",
-                step.name,
-                dir.display()
-            ));
-        }
-        if !under_way(&step.name)
-            && super::unfinished::stands(run, &dir, step)?
-            && !is_named(&step.name, true)
-        {
-            faults.push(format!(
-                "{}'s hand-back is recorded only in part and its directory {} is not named",
-                step.name,
-                dir.display()
-            ));
-        }
-        let recorded = fs::metadata(dir.join(super::recording::RECORDED))
-            .and_then(|meta| meta.modified())
-            .ok();
-        if recorded.is_some_and(|when| when > since) && !is_named(&step.name, false) {
-            faults.push(format!(
-                "{}'s hand-back was recorded after the last checkpoint and is not named",
-                step.name
-            ));
-        }
-    }
-    // A work with no `result` yet has its sessions, answers and files of
-    // what is left to carry.
-    for key in run.work_keys() {
-        let dir = run.dir.join("steps").join(&key);
-        let ended = dir
-            .join(larch_core::implement_epic::work::RESULT_FILE)
-            .exists();
-        if !ended && !is_named(&key, true) {
-            faults.push(format!(
-                "work {key} is under way and its directory {} is not named",
-                dir.display()
-            ));
+    for owed in owed_names(run)? {
+        if !is_named(&owed.step, owed.whole) {
+            faults.push(owed.fault);
         }
     }
     if faults.is_empty() {

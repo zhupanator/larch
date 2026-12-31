@@ -49,9 +49,12 @@ impl CiReport {
     }
 
     /// One line for each fault, and for each log or part of it that isn't understood.
-    /// A gate that only repeats another failure comes last.
+    /// These come first, since a result shows only the first lines and the faults found
+    /// beside them can be the smaller part. A gate that only repeats another failure
+    /// comes last.
     #[must_use]
     pub fn lines(&self) -> Vec<String> {
+        let mut open = Vec::new();
         let mut lines = Vec::new();
         let mut gates = Vec::new();
         for failure in &self.failures {
@@ -63,7 +66,7 @@ impl CiReport {
             let faults = match &failure.faults {
                 Ok(faults) => faults,
                 Err(why) => {
-                    lines.push(format!("{check}: no log could be read: {}", one_line(why)));
+                    open.push(format!("{check}: no log could be read: {}", one_line(why)));
                     continue;
                 }
             };
@@ -78,14 +81,15 @@ impl CiReport {
             for (number, unread) in faults.unread.iter().enumerate() {
                 let why = one_line(&unread.why);
                 let output = failure.outputs.get(number).map_or("", String::as_str);
-                lines.push(format!(
+                open.push(format!(
                     "{}: not understood: {why}; {output}",
                     at(&unread.step)
                 ));
             }
         }
-        lines.append(&mut gates);
-        lines
+        open.append(&mut lines);
+        open.append(&mut gates);
+        open
     }
 
     /// The checks that had not ended.
@@ -136,15 +140,6 @@ impl CiReport {
                     continue;
                 }
             };
-            for fault in &faults.faults {
-                let step = one_line(&fault.step);
-                let step = if step.is_empty() {
-                    step
-                } else {
-                    format!("({step}) ")
-                };
-                let _ = writeln!(text, "- {step}{}", describe(fault));
-            }
             for (number, unread) in faults.unread.iter().enumerate() {
                 let step = one_line(&unread.step);
                 let output = failure.outputs.get(number).map_or("", String::as_str);
@@ -157,6 +152,15 @@ impl CiReport {
                     let _ = writeln!(text, "      {line}");
                 }
                 text.push('\n');
+            }
+            for fault in &faults.faults {
+                let step = one_line(&fault.step);
+                let step = if step.is_empty() {
+                    step
+                } else {
+                    format!("({step}) ")
+                };
+                let _ = writeln!(text, "- {step}{}", describe(fault));
             }
         }
         list(&mut text, "Without a result yet", &self.unfinished);
@@ -260,14 +264,14 @@ mod tests {
         assert_eq!(report.checks()[1], "lint https://ci.example/lint");
         let lines = report.lines();
         assert_eq!(
-            lines[..3],
+            [&lines[0], &lines[2], &lines[3]],
             [
+                "odd: not understood: no known form of a fault; read all 1 lines",
                 "lint / Run make lint: lint at a.rs:1: x",
                 "lint / Run make lint: lint at b.rs:2: y",
-                "odd: not understood: no known form of a fault; read all 1 lines",
             ]
         );
-        assert!(lines[3].ends_with(": no log could be read: HTTP 400"));
+        assert!(lines[1].ends_with(": no log could be read: HTTP 400"));
         assert_eq!(lines[4], "gate: gate lint: lint result=failure");
         assert_eq!(
             report.not_checked(),
